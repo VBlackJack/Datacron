@@ -25,7 +25,7 @@ from typer.testing import CliRunner
 import datacron.cli as cli_module
 from datacron import setup_wizard
 from datacron.cli import app
-from datacron.core.memory_protocol import SESSION_START_INSTRUCTION
+from datacron.core.memory_protocol import SESSION_START_INSTRUCTION, WINDSURF_PROTOCOL_BLOCK
 from datacron.installers import mcp_clients, protocol
 from datacron.installers.claude_desktop import ClaudeDesktopConfigError, MCPServerInvocation
 from datacron.installers.protocol import (
@@ -41,6 +41,7 @@ from datacron.installers.protocol import (
     install_memory_protocol,
     uninstall_memory_protocol,
 )
+from datacron.installers.protocol_status import protocol_status
 
 _RUNNER = CliRunner()
 _CURSOR_RULE_RELATIVE_PATH = Path(".cursor") / "rules" / "datacron.mdc"
@@ -970,3 +971,26 @@ class TestInstallerRecoveryP3:
 
 def _raise_unsupported_platform(*_args: object, **_kwargs: object) -> Path:
     raise ClaudeDesktopConfigError("unsupported platform: freebsd14")
+
+
+def test_windsurf_compact_block_leaves_1500_char_user_reserve_and_installs_cleanly(
+    fake_home: Path,
+) -> None:
+    rendered = WINDSURF_PROTOCOL_BLOCK.replace("\n", "\r\n")
+    assert _WINDSURF_GLOBAL_RULE_MAX_CHARS - len(rendered) >= _USER_RULES_RESERVE_CHARS
+
+    rules_path = fake_home / ".codeium" / "windsurf" / "memories" / "global_rules.md"
+    rules_path.parent.mkdir(parents=True, exist_ok=True)
+    user_rules = "# User Global Rules\n" + ("Keep rule text concise.\n" * 58)
+    assert len(user_rules) >= 1300
+    rules_path.write_text(user_rules, encoding="utf-8")
+
+    outcomes = install_memory_protocol("windsurf")
+    assert outcomes[0].successful is True
+    assert outcomes[0].changed is True
+    assert len(rules_path.read_text(encoding="utf-8")) <= _WINDSURF_GLOBAL_RULE_MAX_CHARS
+
+    statuses = protocol_status("windsurf")
+    clients = statuses["clients"]
+    assert len(clients) == 1
+    assert clients[0]["distribution"] == "current"

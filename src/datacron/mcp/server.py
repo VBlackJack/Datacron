@@ -513,7 +513,12 @@ def _build_runbook_writer(
     if vault_config.runbooks is None or settings.read_only:
         return None
     try:
-        runbook_vault_folder(vault_root, runbook_vault, memory_root=memory_root)
+        runbook_vault_folder(
+            vault_root,
+            runbook_vault,
+            memory_root=memory_root,
+            extra_read_vaults=effective_extra_read_vaults(vault_root, settings=settings),
+        )
     except RunbookScopeError as exc:
         # A misconfigured runbook vault must not stop the server: the capture is
         # simply not offered, and the reason is logged where an operator looks.

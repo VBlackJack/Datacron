@@ -359,7 +359,13 @@ async def _get_note_impl(
 
 def _note_freshness(app: DatacronApp, note: Note) -> dict[str, Any] | None:
     """The review verdict ``get_note`` attaches, or ``None`` in a vault without windows."""
-    return freshness_payload(note.tags, note.frontmatter, app.organization, today=utc_today())
+    return freshness_payload(
+        note.tags,
+        note.frontmatter,
+        app.organization,
+        today=utc_today(),
+        rel_path=note.rel_path,
+    )
 
 
 def _validate_section_request(

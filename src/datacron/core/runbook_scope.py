@@ -25,6 +25,7 @@ tools never consult this module, and the runbook capture never consults
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Final, final
@@ -84,7 +85,11 @@ def default_runbook_vault(vault_root: Path, memory_root: Path | None) -> Path:
 
 
 def runbook_vault_folder(
-    vault_root: Path, runbook_vault: Path, *, memory_root: Path | None = None
+    vault_root: Path,
+    runbook_vault: Path,
+    *,
+    memory_root: Path | None = None,
+    extra_read_vaults: Mapping[str, Path] | None = None,
 ) -> str:
     """Return the runbook vault as a vault-relative folder, or refuse it.
 
@@ -92,7 +97,8 @@ def runbook_vault_folder(
     vault's paths, locks and operation journal, and a recovery after a crash
     resolves them where they were written. In the memory vault only
     ``_runbooks`` (or a folder under it) is served; in the docs vault any folder
-    is, the vault root itself included, except the ones the memory vault masks.
+    is, the vault root itself included, except the ones the memory vault or an
+    extra read mount masks.
     """
     root = vault_root.expanduser().resolve()
     folder = runbook_vault.expanduser().resolve()
@@ -115,6 +121,12 @@ def runbook_vault_folder(
         raise RunbookScopeError(
             f"DATACRON_RUNBOOK_VAULT {runbook_vault} is masked by the memory vault {memory}"
         )
+    if extra_read_vaults and parts:
+        extra_prefixes = {prefix.casefold() for prefix in extra_read_vaults}
+        if parts[0].casefold() in extra_prefixes:
+            raise RunbookScopeError(
+                f"DATACRON_RUNBOOK_VAULT {runbook_vault} is masked by extra read vault {parts[0]!r}"
+            )
     # The vault root itself is the empty folder, not ".", so paths join without a dot.
     return PurePosixPath(*parts).as_posix() if parts else ""
 
@@ -133,6 +145,7 @@ def admit_runbook_write(
     runbook_vault: Path | None,
     runbooks: RunbooksConfig,
     memory_root: Path | None = None,
+    extra_read_vaults: Mapping[str, Path] | None = None,
 ) -> RunbookTarget:
     """Return the runbook target of ``path`` or raise :class:`RunbookScopeError`.
 
@@ -146,7 +159,12 @@ def admit_runbook_write(
         raise RunbookScopeError(
             f"runbook write refused: {given!r}; DATACRON_RUNBOOK_VAULT is unset"
         )
-    folder = runbook_vault_folder(vault_root, runbook_vault, memory_root=memory_root)
+    folder = runbook_vault_folder(
+        vault_root,
+        runbook_vault,
+        memory_root=memory_root,
+        extra_read_vaults=extra_read_vaults,
+    )
     candidate = Path(path)
     if not candidate.is_absolute():
         candidate = _physical(str(path), vault_root=vault_root, memory_root=memory_root)

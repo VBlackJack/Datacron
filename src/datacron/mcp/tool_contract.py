@@ -221,6 +221,7 @@ class SearchResultOutput(TypedDict):
     source_vault: NotRequired[VaultSourceKind]
     source_mount: NotRequired[str]
     writable: NotRequired[bool]
+    freshness: NotRequired[FreshnessOutput]
 
 
 class SearchFiltersOutput(TypedDict, total=False):

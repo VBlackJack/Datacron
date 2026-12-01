@@ -1596,6 +1596,34 @@ class SQLiteFTS5Store:
             titles.update({str(row["rel_path"]): str(row["title"]) for row in rows})
         return titles
 
+    async def note_freshness_metadata(
+        self, note_ids: Sequence[str]
+    ) -> dict[str, tuple[list[str], dict[str, object]]]:
+        """Return ``note_id -> (tags, frontmatter)`` for the given indexed notes."""
+        connection = self._require_connection()
+        metadata: dict[str, tuple[list[str], dict[str, object]]] = {}
+        unique = list(dict.fromkeys(note_ids))
+        for start in range(0, len(unique), _TITLE_LOOKUP_BATCH):
+            batch = unique[start : start + _TITLE_LOOKUP_BATCH]
+            placeholders = ",".join("?" for _ in batch)
+            query = (
+                "SELECT note_id, tags_json, frontmatter_json "
+                "FROM notes WHERE note_id IN (" + placeholders + ");"
+            )
+            async with connection.execute(query, batch) as cursor:
+                rows = cast("list[sqlite3.Row]", await cursor.fetchall())
+            for row in rows:
+                tags_raw = json.loads(str(row["tags_json"])) if row["tags_json"] is not None else []
+                fm_raw = (
+                    json.loads(str(row["frontmatter_json"]))
+                    if row["frontmatter_json"] is not None
+                    else {}
+                )
+                tags = [str(item) for item in tags_raw] if isinstance(tags_raw, list) else []
+                fm = cast("dict[str, object]", fm_raw) if isinstance(fm_raw, dict) else {}
+                metadata[str(row["note_id"])] = (tags, fm)
+        return metadata
+
     async def list_temporal_metadata(self) -> dict[str, TemporalMeta]:
         """Return explicit retrieval lifecycle metadata keyed by note_id."""
         generation = await self.get_generation()

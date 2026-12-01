@@ -31,11 +31,13 @@ from typing import Any, Final, final
 from datacron.core.config import OrganizationConfig
 from datacron.organization.rules import resolve_rule
 from datacron.organization.subject_state import LAST_VERIFIED_KEY, frontmatter_day
+from datacron.organization.tags import path_within_scope
 
 __all__ = [
     "FreshnessAssessment",
     "FreshnessStatus",
     "assess_freshness",
+    "assess_verification_date",
     "declares_review_windows",
     "freshness_payload",
     "utc_today",
@@ -104,12 +106,31 @@ def utc_today() -> date:
     return datetime.now(UTC).date()
 
 
+def assess_verification_date(
+    raw_value: object,
+    *,
+    window: int,
+    today: date,
+) -> tuple[FreshnessStatus, str | None, int | None]:
+    """Evaluate a raw ``last_verified`` value against a review window in days."""
+    if raw_value is None or (isinstance(raw_value, str) and not raw_value.strip()):
+        return FreshnessStatus.UNVERIFIED, None, None
+    day = frontmatter_day(raw_value)
+    age_days = None if day is None else (today - date.fromisoformat(day)).days
+    if day is None or age_days is None or age_days < -_CLOCK_SKEW_DAYS:
+        return FreshnessStatus.INVALID, None, None
+    bounded_age = max(age_days, 0)
+    status = FreshnessStatus.STALE if bounded_age > window else FreshnessStatus.FRESH
+    return status, day, bounded_age
+
+
 def assess_freshness(
     tags: Iterable[str],
     frontmatter: Mapping[str, object],
     config: OrganizationConfig | None,
     *,
     today: date,
+    rel_path: str | None = None,
 ) -> FreshnessAssessment:
     """Judge a note's ``last_verified`` against the window of its type.
 
@@ -118,19 +139,27 @@ def assess_freshness(
         frontmatter: The note's parsed frontmatter.
         config: The vault's organization policy, or ``None`` when it has none.
         today: The run date; injected so a verdict never depends on the clock.
+        rel_path: Optional vault-relative path; when supplied alongside a scoped
+            ``config``, notes outside ``config.scope`` evaluate as ``not_governed``.
 
     Returns:
         The verdict. An unparseable or future date is reported as ``invalid``
         instead of raising, so one hand-typed value cannot fail a whole read.
     """
     raw_value = frontmatter.get(LAST_VERIFIED_KEY)
-    rule = resolve_rule(tags, config)
+    in_scope = (
+        rel_path is None
+        or config is None
+        or config.scope is None
+        or path_within_scope(rel_path, config.scope)
+    )
+    rule = resolve_rule(tags, config) if in_scope else None
     rule_tag = None if rule is None else rule.tag
     window = None if rule is None else rule.review_after_days
     # Only a parsed date is ever echoed: the raw value is hand-typed vault text
     # and is returned without the redaction that guards every other field.
-    day = None if raw_value is None else frontmatter_day(raw_value)
     if window is None:
+        day = None if raw_value is None else frontmatter_day(raw_value)
         return FreshnessAssessment(
             status=FreshnessStatus.NOT_GOVERNED,
             rule_tag=rule_tag,
@@ -138,26 +167,9 @@ def assess_freshness(
             last_verified=day,
             age_days=None,
         )
-    if raw_value is None or (isinstance(raw_value, str) and not raw_value.strip()):
-        return FreshnessAssessment(
-            status=FreshnessStatus.UNVERIFIED,
-            rule_tag=rule_tag,
-            review_after_days=window,
-            last_verified=None,
-            age_days=None,
-        )
-    age_days = None if day is None else (today - date.fromisoformat(day)).days
-    if day is None or age_days is None or age_days < -_CLOCK_SKEW_DAYS:
-        return FreshnessAssessment(
-            status=FreshnessStatus.INVALID,
-            rule_tag=rule_tag,
-            review_after_days=window,
-            last_verified=None,
-            age_days=None,
-        )
-    age_days = max(age_days, 0)
+    status, day, age_days = assess_verification_date(raw_value, window=window, today=today)
     return FreshnessAssessment(
-        status=FreshnessStatus.STALE if age_days > window else FreshnessStatus.FRESH,
+        status=status,
         rule_tag=rule_tag,
         review_after_days=window,
         last_verified=day,
@@ -171,6 +183,7 @@ def freshness_payload(
     config: OrganizationConfig | None,
     *,
     today: date,
+    rel_path: str | None = None,
 ) -> dict[str, Any] | None:
     """The verdict mapping a retrieval tool attaches, or ``None`` when it attaches none.
 
@@ -179,4 +192,4 @@ def freshness_payload(
     """
     if not declares_review_windows(config):
         return None
-    return assess_freshness(tags, frontmatter, config, today=today).as_payload()
+    return assess_freshness(tags, frontmatter, config, today=today, rel_path=rel_path).as_payload()

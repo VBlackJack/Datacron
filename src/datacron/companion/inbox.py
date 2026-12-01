@@ -109,6 +109,7 @@ _REVERT_FAILURES: Final[dict[str, tuple[str, HTTPStatus]]] = {
     OperationLogError.__name__: ("inbox_history_unavailable", HTTPStatus.CONFLICT),
     FileNotFoundError.__name__: ("inbox_note_missing", HTTPStatus.NOT_FOUND),
     NoteAdmissionError.__name__: ("inbox_note_missing", HTTPStatus.NOT_FOUND),
+    PathConfinementError.__name__: ("inbox_writes_disabled", HTTPStatus.FORBIDDEN),
     ValueError.__name__: ("inbox_revert_noop", HTTPStatus.CONFLICT),
 }
 
@@ -313,6 +314,7 @@ async def list_companion_inbox(
         safe_path = _redact_path(app, rec.rel_path)
         can_revert = (
             writes_enabled
+            and app.scope.allows_rel_path(rec.rel_path, "write")
             and rec.before_hash is not None
             and rec.before_hash in present
             and content_hash is not None
@@ -403,7 +405,7 @@ async def get_companion_inbox_diff(
         before = await _history(app, rec.before_hash)
     if after is None or (rec.before_hash is not None and before is None):
         return {"status": _STATUS_UNAVAILABLE}
-    if before is not None and len(before) + len(after) > INBOX_DIFF_MAX_SOURCE_BYTES:
+    if (len(before) if before is not None else 0) + len(after) > INBOX_DIFF_MAX_SOURCE_BYTES:
         return {"status": _STATUS_TOO_LARGE}
 
     after_text = _decode(after)

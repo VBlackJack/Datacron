@@ -26,6 +26,7 @@ from datacron.core.memory_protocol import (
     PROTOCOL_MARKER_BEGIN,
     PROTOCOL_MARKER_END,
     SESSION_START_INSTRUCTION,
+    WINDSURF_PROTOCOL_BLOCK,
 )
 from datacron.installers.foreign_files import replace_foreign_file
 from datacron.installers.mcp_clients import (
@@ -51,10 +52,18 @@ __all__ = [
     "PROTOCOL_CLIENT_IDS",
     "PROTOCOL_MARKER_BEGIN",
     "PROTOCOL_MARKER_END",
+    "WINDSURF_PROTOCOL_BLOCK",
     "ProtocolInstallOutcome",
     "install_memory_protocol",
+    "protocol_block_for_client",
     "uninstall_memory_protocol",
 ]
+
+
+def protocol_block_for_client(client_id: str) -> str:
+    """Return the protocol block variant tailored for ``client_id``."""
+    return WINDSURF_PROTOCOL_BLOCK if client_id == WINDSURF else PROTOCOL_BLOCK
+
 
 _LOGGER = get_logger(__name__)
 
@@ -495,6 +504,7 @@ def _apply_to_path(
         changed = (
             _install_block(
                 path,
+                block=protocol_block_for_client(client_id),
                 max_chars=(_WINDSURF_GLOBAL_RULE_MAX_CHARS if client_id == WINDSURF else None),
             )
             if operation == "install"
@@ -634,10 +644,12 @@ def _apply_owned_rule_file(
     )
 
 
-def _install_block(path: Path, *, max_chars: int | None = None) -> bool:
+def _install_block(
+    path: Path, *, block: str = PROTOCOL_BLOCK, max_chars: int | None = None
+) -> bool:
     text, has_bom = _read_text(path)
     newline = _detect_newline(text)
-    rendered = PROTOCOL_BLOCK.replace("\n", newline)
+    rendered = block.replace("\n", newline)
     span = _find_protocol_span(text)
     if span is None:
         updated = f"{text}{newline if text else ''}{rendered}{newline}"

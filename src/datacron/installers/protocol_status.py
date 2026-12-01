@@ -25,7 +25,6 @@ from datacron.core.memory_protocol import (
     CONTRACT_HASH,
     CONTRACT_ID,
     CONTRACT_VERSION,
-    PROTOCOL_BLOCK,
 )
 from datacron.installers.mcp_clients import (
     ANTIGRAVITY,
@@ -45,6 +44,7 @@ from datacron.installers.protocol import (
     _install_path,
     _validate_scope,
     _vscode_user_rule_path,
+    protocol_block_for_client,
 )
 
 _LOGGER = get_logger(__name__)
@@ -75,7 +75,7 @@ def protocol_status(
             "behavior": "unverified",
         }
         if path is not None:
-            row.update(_inspect(path))
+            row.update(_inspect(path, expected_block=protocol_block_for_client(client_id)))
         rows.append(row)
     return {
         "contract_id": CONTRACT_ID,
@@ -101,7 +101,7 @@ def _target(client: str, scope: str, project: Path | None) -> Path | None:
     return _vscode_user_rule_path() if client == VS_CODE else _install_path(client)
 
 
-def _inspect(path: Path) -> dict[str, Any]:
+def _inspect(path: Path, *, expected_block: str | None = None) -> dict[str, Any]:
     row: dict[str, Any] = {"path": str(path), "distribution": "missing"}
     try:
         if not path.is_file():
@@ -112,9 +112,10 @@ def _inspect(path: Path) -> dict[str, Any]:
             return row
         block = text[slice(*span)].rstrip("\r\n")
         found = _VERSION.search(block)
+        expected = expected_block if expected_block is not None else protocol_block_for_client("")
         row.update(
             {
-                "distribution": "current" if block == PROTOCOL_BLOCK else "outdated",
+                "distribution": "current" if block == expected else "outdated",
                 "found_version": found.group(2) if found else None,
                 "declared_hash": found.group(3) if found else None,
                 "block_hash": sha256(block.encode()).hexdigest(),

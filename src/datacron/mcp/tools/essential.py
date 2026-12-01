@@ -264,7 +264,7 @@ def _placement_tag(organization: OrganizationConfig, kind: str) -> str:
     policy = organization.tags
     if policy is None:
         raise EssentialRefusalError(_REFUSAL_NO_TAG_POLICY)
-    namespace = policy.placement_namespace
+    namespace = policy.placement_namespace.casefold()
     declared = {rule.tag for rule in organization.rules}
     allowed = [
         candidate
@@ -458,6 +458,13 @@ async def _create_for_remember(
     return result
 
 
+def _format_remember_replay(record: OperationRecord) -> dict[str, Any]:
+    return {
+        "created": record.op == _OP_CREATE,
+        "appended": record.op == _OP_APPEND,
+    }
+
+
 async def _journal_replay(app: DatacronApp) -> dict[str, Any] | None:
     """Answer a retried request from its journal record, before anything is resolved.
 
@@ -481,13 +488,12 @@ async def _journal_replay(app: DatacronApp) -> dict[str, Any] | None:
         "operation_id": record.operation_id,
         "content_hash": record.after_hash,
         "indexed": False,
-        "created": record.op == _OP_CREATE,
-        "appended": record.op == _OP_APPEND,
+        **_format_remember_replay(record),
         "replayed": True,
     }
 
 
-@replayable_write
+@replayable_write(format_replay=_format_remember_replay)
 async def _remember_impl(
     app: DatacronApp,
     *,
@@ -569,48 +575,70 @@ def _recall_scope_filters(
 
 
 async def _recall_freshness(
-    app: DatacronApp, rel_path: str, payload: dict[str, Any], today: date
-) -> dict[str, Any]:
+    app: DatacronApp,
+    target_id: str,
+    shown_rel_path: str,
+    payload: dict[str, Any],
+    today: date,
+) -> tuple[dict[str, Any], Any]:
     """Judge the returned note's verification against the window of its type.
 
     The read payload already carries tags and frontmatter. When its metadata was
-    dropped for size, the note is read again so a large frontmatter never turns
-    a governed note into an ungoverned one.
+    dropped for size (or its path was redacted), the note is read again so a
+    large frontmatter never turns a governed note into an ungoverned one.
     """
     tags = payload.get("tags")
     frontmatter = payload.get("frontmatter")
-    if payload.get("metadata_truncated") or not isinstance(frontmatter, dict):
+    rel_path = shown_rel_path
+    needs_disk = (
+        bool(payload.get("metadata_truncated"))
+        or not isinstance(frontmatter, dict)
+        or REDACTED in shown_rel_path
+    )
+    if needs_disk:
         try:
-            note = await _read_note_by_rel_path(app, rel_path)
+            note = (
+                await _resolve_note(app, target_id)
+                if CANONICAL_ULID_PATTERN.match(target_id)
+                else await _read_note_by_rel_path(app, shown_rel_path)
+            )
         except (ValueError, FileNotFoundError, NoteAdmissionError, PathConfinementError):
-            # The excerpt was read a moment ago; a note gone since is judged on
-            # no metadata rather than failing the whole recall.
+            note = None
+        if note is None:
             tags, frontmatter = None, None
         else:
-            tags, frontmatter = note.tags, note.frontmatter
-    return assess_freshness(
+            tags, frontmatter, rel_path = note.tags, note.frontmatter, note.rel_path
+    resolved_frontmatter = frontmatter if isinstance(frontmatter, dict) else {}
+    verdict = assess_freshness(
         tags if isinstance(tags, list) else [],
-        frontmatter if isinstance(frontmatter, dict) else {},
+        resolved_frontmatter,
         app.organization,
         today=today,
+        rel_path=None if REDACTED in rel_path else rel_path,
     ).as_payload()
+    return verdict, resolved_frontmatter.get("last_verified")
 
 
 async def _recall_item(
     app: DatacronApp, hit: dict[str, Any], *, today: date
 ) -> dict[str, Any] | None:
-    rel_path = str(hit["note_rel_path"])
+    note_id = str(hit.get("note_id") or "")
+    shown_rel_path = str(hit["note_rel_path"])
+    target_id = note_id if CANONICAL_ULID_PATTERN.match(note_id) else shown_rel_path
+    read_more_id = (
+        note_id if REDACTED in shown_rel_path and target_id == note_id else shown_rel_path
+    )
     trail = _heading_trail(str(hit.get("header_path") or ""))
     payload: dict[str, Any] = {}
     read_more: dict[str, Any] = {
         "tool": "get_note",
-        "id_or_path": rel_path,
+        "id_or_path": read_more_id,
         "heading_path": trail or None,
     }
     if trail:
         payload = await _get_note_impl(
             app,
-            id_or_path=rel_path,
+            id_or_path=target_id,
             fmt="full",
             limit=ESSENTIAL_RECALL_EXCERPT_MAX_CHARS,
             heading_path=trail,
@@ -620,12 +648,12 @@ async def _recall_item(
         # No usable section: read the opening page of the note, capped like a section.
         payload = await _get_note_impl(
             app,
-            id_or_path=rel_path,
+            id_or_path=target_id,
             fmt="full",
             limit=ESSENTIAL_RECALL_EXCERPT_MAX_CHARS,
             with_freshness=False,
         )
-        read_more = {"tool": "get_note", "id_or_path": rel_path, "heading_path": None}
+        read_more = {"tool": "get_note", "id_or_path": read_more_id, "heading_path": None}
         trail = []
         if "error" in payload:
             return None
@@ -646,7 +674,12 @@ async def _recall_item(
     # Results are trimmed to a fixed response budget; a vault that declares no
     # review window keeps exactly the results it had before this field existed.
     if declares_review_windows(app.organization):
-        item["freshness"] = await _recall_freshness(app, rel_path, payload, today)
+        freshness, resolved_last_verified = await _recall_freshness(
+            app, target_id, shown_rel_path, payload, today
+        )
+        item["freshness"] = freshness
+        if payload.get("metadata_truncated") and resolved_last_verified is not None:
+            item["last_verified"] = str(resolved_last_verified)
     return item
 
 
@@ -768,14 +801,14 @@ def _operation_entry(app: DatacronApp, record: OperationRecord, title: str) -> d
 
 def _latest_records(
     records: list[OperationRecord],
-) -> tuple[dict[str, OperationRecord], dict[str, OperationRecord]]:
-    """Index the latest record per note id and per path from one journal read."""
-    by_note_id: dict[str, OperationRecord] = {}
-    by_path: dict[str, OperationRecord] = {}
-    for record in records:
+) -> tuple[dict[str, tuple[int, OperationRecord]], dict[str, tuple[int, OperationRecord]]]:
+    """Index the latest record (with journal order) per note id and per path."""
+    by_note_id: dict[str, tuple[int, OperationRecord]] = {}
+    by_path: dict[str, tuple[int, OperationRecord]] = {}
+    for index, record in enumerate(records):
         if record.note_id is not None:
-            by_note_id[record.note_id] = record
-        by_path[record.rel_path] = record
+            by_note_id[record.note_id] = (index, record)
+        by_path[record.rel_path] = (index, record)
     return by_note_id, by_path
 
 
@@ -806,7 +839,16 @@ async def _out_of_band(
             app.scope, rel_path
         ):
             continue
-        latest = by_note_id.get(note_id) or by_path.get(rel_path)
+        by_id_hit = by_note_id.get(note_id)
+        by_path_hit = by_path.get(rel_path)
+        if by_id_hit is not None and by_path_hit is not None:
+            latest = by_id_hit[1] if by_id_hit[0] >= by_path_hit[0] else by_path_hit[1]
+        elif by_id_hit is not None:
+            latest = by_id_hit[1]
+        elif by_path_hit is not None:
+            latest = by_path_hit[1]
+        else:
+            latest = None
         if latest is None:
             flagged.append((mtime_ns, rel_path, content_hash, _REASON_NO_JOURNAL_RECORD))
         elif latest.after_hash != content_hash:
@@ -858,12 +900,12 @@ async def _what_changed_impl(
     started = time.perf_counter()
     try:
         since_time = _parse_since(since)
-        folder, subject_paths = await _change_scope(app, scope)
     except EssentialRefusalError as exc:
         return _error_response(_TOOL_WHAT_CHANGED, exc, started)
     bounded = _bounded_count(limit, ESSENTIAL_WHAT_CHANGED_MAX_LIMIT)
     try:
         refreshed = await _refresh_index(app)
+        folder, subject_paths = await _change_scope(app, scope)
         records = _admitted_records(app, await app.vault_writer.list_operations())
         window = [
             record
@@ -877,6 +919,8 @@ async def _what_changed_impl(
         titles = await _protected_titles(
             app, [record.rel_path for record in shown] + [item["_path"] for item in shown_oob]
         )
+    except EssentialRefusalError as exc:
+        return _error_response(_TOOL_WHAT_CHANGED, exc, started)
     except OperationLogError as exc:
         return _error_response(_TOOL_WHAT_CHANGED, exc, started)
     except Exception:

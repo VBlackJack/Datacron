@@ -1166,7 +1166,11 @@ class RunbooksConfig(BaseModel):
 
     def template_for(self, slug: str) -> RunbookTemplate:
         """Return the template of the runbook ``slug``: its assignment, else the default."""
-        name = self.assignments.get(slug) or self.default_template or next(iter(self.templates))
+        name = (
+            self.assignments.get(slug.casefold())
+            or self.default_template
+            or next(iter(self.templates))
+        )
         return self.templates[name]
 
     def directory_name(self, slug: str) -> str:

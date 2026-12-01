@@ -42,7 +42,7 @@ from datacron.core.config import (
     load_vault_config,
     validate_extra_vault_prefix,
 )
-from datacron.core.paths import sidecar_index_db, sidecar_vault_config
+from datacron.core.paths import is_within, sidecar_index_db, sidecar_vault_config
 from datacron.core.scope import admits_note_path
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import build_configured_reader
@@ -415,9 +415,27 @@ def _build_runtime_settings(profile: CompanionProfile) -> tuple[Path | None, Set
     for extra_root in extra_map.values():
         if extra_root not in read_paths:
             read_paths.append(extra_root)
-    write_paths = (
-        default_write_paths(vault_root, memory_root=memory_root) if profile.enable_write else []
-    )
+    if profile.enable_write:
+        env_vault = (
+            env_settings.vault_root.expanduser().resolve() if env_settings.vault_root else None
+        )
+        confined_env_writes = (
+            [
+                path
+                for path in (item.expanduser().resolve() for item in env_settings.write_paths)
+                if is_within(path, vault_root)
+                or (memory_root is not None and is_within(path, memory_root))
+            ]
+            if env_vault in (None, vault_root)
+            else []
+        )
+        write_paths = (
+            confined_env_writes
+            if confined_env_writes
+            else default_write_paths(vault_root, memory_root=memory_root)
+        )
+    else:
+        write_paths = []
     updated = env_settings.model_copy(
         update={
             "vault_root": vault_root,
@@ -1075,11 +1093,12 @@ async def run_companion_search(
     folder_raw = str(payload.get("folder") or "").strip()
     folder = folder_raw if folder_raw else None
     mode = str(payload.get("mode") or "fts").strip().lower()
-    app = build_app(settings=settings, vault_root=resolved_root)
-    db_path = sidecar_index_db(resolved_root, settings=settings)
+    search_settings = settings.model_copy(update={"read_only": True, "write_paths": []})
+    app = build_app(settings=search_settings, vault_root=resolved_root)
+    db_path = sidecar_index_db(resolved_root, settings=search_settings)
     if not db_path.is_file():
         raise ValueError(t("companion.errors.index_missing", locale=locale))
-    await app.store.open(db_path)
+    await app.store.open(db_path, read_only=True)
     try:
         if mode == "regex":
             return await search_regex_impl(

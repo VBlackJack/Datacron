@@ -167,3 +167,16 @@ def test_an_ungoverned_verdict_renders_as_its_status_alone() -> None:
     )
 
     assert verdict.as_payload() == {"status": "not_governed"}
+
+
+def test_note_outside_organization_scope_is_not_governed() -> None:
+    verdict = assess_freshness(
+        ["memory/fact"],
+        {"last_verified": "2020-01-01"},
+        _config(),
+        today=_TODAY,
+        rel_path="docs/outside-scope.md",
+    )
+
+    assert verdict.status is FreshnessStatus.NOT_GOVERNED
+    assert verdict.as_payload() == {"status": "not_governed"}

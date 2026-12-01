@@ -253,6 +253,12 @@ class FTS5Store(Protocol):
         """Return ``rel_path -> title`` for the given indexed notes; absent paths are omitted."""
         ...
 
+    async def note_freshness_metadata(
+        self, note_ids: Sequence[str]
+    ) -> dict[str, tuple[list[str], dict[str, object]]]:
+        """Return ``note_id -> (tags, frontmatter)`` for the given indexed notes."""
+        ...
+
     async def list_temporal_metadata(self) -> dict[str, TemporalMeta]:
         """Return explicit retrieval lifecycle metadata keyed by note_id."""
         ...

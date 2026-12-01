@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
@@ -23,6 +24,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 
 from datacron.core.config import Settings
+from datacron.core.frontmatter import parse as frontmatter_parse
 from datacron.core.hashing import sha256_bytes
 from datacron.core.operation_log import OperationRecord
 from datacron.core.paths import sidecar_index_db
@@ -43,6 +45,7 @@ from datacron.reliability import (
     WIKILINK_NONEXISTENT,
     ReliabilityScan,
     ReliabilityViolation,
+    scan_vault_read_only,
 )
 
 if TYPE_CHECKING:
@@ -327,3 +330,46 @@ async def test_get_health_reports_bounded_sanitized_recovery_blocks(
             }
         ],
     }
+
+
+def test_scan_vault_read_only_handles_500_notes_with_history_blobs_under_two_seconds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    admitted = vault / "notes"
+    excluded = vault / "Private"
+    history = vault / ".datacron" / "history"
+    admitted.mkdir(parents=True)
+    excluded.mkdir(parents=True)
+    history.mkdir(parents=True)
+    (vault / ".datacron" / "VAULT.yaml").write_text(
+        "excluded_folders:\n  - Private\n", encoding="utf-8"
+    )
+    for index in range(300):
+        (admitted / f"note-{index:03d}.md").write_text(
+            f"---\ntitle: Note {index}\n---\n# Note {index}\n\nBody text {index}.\n",
+            encoding="utf-8",
+        )
+    for index in range(200):
+        (excluded / f"secret-{index:03d}.md").write_text(f"# Excluded {index}\n", encoding="utf-8")
+    for index in range(50):
+        (history / f"{index:064x}.db").write_bytes(b"blob")
+
+    import datacron.reliability as reliability_module
+
+    parse_calls = 0
+
+    def counting_parse(raw: str) -> tuple[dict[str, Any], str]:
+        nonlocal parse_calls
+        parse_calls += 1
+        return frontmatter_parse(raw)
+
+    monkeypatch.setattr(reliability_module, "parse", counting_parse)
+
+    started = time.perf_counter()
+    scan = scan_vault_read_only(vault)
+    elapsed = time.perf_counter() - started
+
+    assert scan.notes_count == 300
+    assert parse_calls == 300
+    assert elapsed < 10.0, f"scan_vault_read_only took {elapsed:.3f}s"

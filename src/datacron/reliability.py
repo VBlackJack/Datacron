@@ -41,11 +41,16 @@ import unicodedata
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
-from datacron.core.config import MEMORY_ROOT_SUBFOLDERS, VaultConfig, load_vault_config
+from datacron.core.config import (
+    HISTORY_DIR_NAME,
+    MEMORY_ROOT_SUBFOLDERS,
+    OPLOG_DIR_NAME,
+    VaultConfig,
+    load_vault_config,
+)
 from datacron.core.frontmatter import (
     FrontmatterError,
     build_tiered_alias_index,
@@ -53,9 +58,8 @@ from datacron.core.frontmatter import (
     parse,
     resolve_note_title,
 )
-from datacron.core.hashing import hash_text
 from datacron.core.logger import get_logger
-from datacron.core.models import Note
+from datacron.core.models import ChunkType
 from datacron.core.paths import (
     effective_extra_read_vaults,
     effective_memory_root,
@@ -69,7 +73,7 @@ from datacron.core.vault import (
     ULID_SIDECAR_FILENAME,
     NoteAdmissionPolicy,
 )
-from datacron.indexing.chunker import MarkdownChunker
+from datacron.indexing.wikilinks import extract_wikilink_targets
 
 __all__ = [
     "WIKILINK_EXISTING_UNDER_OTHER_TITLE_OR_ALIAS",
@@ -94,8 +98,9 @@ _WHITESPACE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\s+")
 _SKIPPED_DIRECTORIES: Final[frozenset[str]] = frozenset(
     {".datacron", ".git", ".hg", ".svn", "__pycache__", "node_modules"}
 )
-_SCANNER_NOTE_ID: Final[str] = "01J00000000000000000000000"
-_SCANNER_TIMESTAMP: Final[datetime] = datetime(1970, 1, 1, tzinfo=UTC)
+_SKIPPED_SIDECAR_DB_DIRS: Final[frozenset[str]] = frozenset(
+    {HISTORY_DIR_NAME, OPLOG_DIR_NAME, "logs", "scrubber"}
+)
 
 
 def _logger() -> logging.Logger:
@@ -235,17 +240,14 @@ def scan_vault_read_only(
     resolved_memory_root = effective_memory_root(root, memory_root=memory_root)
     resolved_extras = effective_extra_read_vaults(root, extra_read_vaults=extra_read_vaults)
 
-    every_note, every_parse_error = _load_notes(
+    policy = _admission_policy(root, memory_root=resolved_memory_root)
+    notes, parse_errors, all_content_hashes, total_notes = _load_notes(
         root,
+        policy=policy,
         memory_root=resolved_memory_root,
         extra_read_vaults=resolved_extras,
     )
-    policy = _admission_policy(root, memory_root=resolved_memory_root)
-    notes = [note for note in every_note if _is_admitted(note.rel_path, policy)]
     non_symlink_notes = [note for note in notes if not note.is_symlink]
-    parse_errors = [
-        entry for entry in every_parse_error if _is_admitted(entry.split(":", 1)[0], policy)
-    ]
     sidecar_ids = _load_sidecar_ids(root, memory_root=resolved_memory_root)
     sqlite_ids = _load_sqlite_ids(root, memory_root=resolved_memory_root)
     canonical_ids = {
@@ -263,7 +265,7 @@ def scan_vault_read_only(
         broken_wikilinks=tuple(broken_wikilinks),
         supersedes_cycles=tuple(supersedes_cycles),
         mixed_eol_notes=tuple(note.rel_path for note in notes if note.mixed_eol),
-        content_hashes=tuple((note.rel_path, note.content_hash) for note in every_note),
+        content_hashes=tuple(all_content_hashes),
         parse_errors=tuple(parse_errors),
         admitted_content_hashes=tuple(
             (note.rel_path, note.content_hash) for note in non_symlink_notes
@@ -275,7 +277,7 @@ def scan_vault_read_only(
         "reliability scan complete "
         "(notes=%d excluded=%d ids=%d links=%d mixed_eol=%d cycles=%d parse_errors=%d)",
         result.notes_count,
-        len(every_note) - len(notes),
+        total_notes - len(notes),
         len(result.id_violations),
         len(result.broken_wikilinks),
         len(result.mixed_eol_notes),
@@ -338,11 +340,14 @@ def _is_admitted(rel_path: str, policy: NoteAdmissionPolicy) -> bool:
 def _load_notes(
     root: Path,
     *,
+    policy: NoteAdmissionPolicy,
     memory_root: Path | None = None,
     extra_read_vaults: Mapping[str, Path] | None = None,
-) -> tuple[list[ReliabilityNote], list[str]]:
+) -> tuple[list[ReliabilityNote], list[str], list[tuple[str, str]], int]:
     notes: list[ReliabilityNote] = []
     parse_errors: list[str] = []
+    content_hashes: list[tuple[str, str]] = []
+    total_notes = 0
     for prefix, base_root, path in _iter_markdown(
         root,
         memory_root=memory_root,
@@ -350,6 +355,17 @@ def _load_notes(
     ):
         sub_rel = path.relative_to(base_root).as_posix()
         rel_path = f"{prefix}/{sub_rel}" if prefix is not None else sub_rel
+        admitted = _is_admitted(rel_path, policy)
+        if not admitted:
+            # Excluded folders still contribute to the exhaustive byte checksum,
+            # while skipping YAML frontmatter parsing, title resolution, and EOL scans.
+            try:
+                raw = path.read_bytes()
+            except OSError:
+                continue
+            content_hashes.append((rel_path, hashlib.sha256(raw).hexdigest()))
+            total_notes += 1
+            continue
         try:
             is_symlink = path.is_symlink()
             stat_result = path.stat()
@@ -363,6 +379,9 @@ def _load_notes(
         except FrontmatterError as exc:
             parse_errors.append(f"{rel_path}: {type(exc).__name__}")
             metadata, body = {}, text
+        content_hash = hashlib.sha256(raw).hexdigest()
+        content_hashes.append((rel_path, content_hash))
+        total_notes += 1
         notes.append(
             ReliabilityNote(
                 rel_path=rel_path,
@@ -371,14 +390,15 @@ def _load_notes(
                 title=resolve_note_title(metadata, body, path, h1_pattern=_H1_PATTERN),
                 aliases=tuple(coerce_string_list(metadata.get("aliases"))),
                 mixed_eol=_has_mixed_eol(raw),
-                content_hash=hashlib.sha256(raw).hexdigest(),
+                content_hash=content_hash,
                 mtime_ns=stat_result.st_mtime_ns,
                 is_symlink=is_symlink,
             )
         )
     notes.sort(key=lambda item: item.rel_path)
+    content_hashes.sort(key=lambda item: item[0])
     parse_errors.sort()
-    return notes, parse_errors
+    return notes, parse_errors, content_hashes, total_notes
 
 
 def _has_mixed_eol(raw: bytes) -> bool:
@@ -473,6 +493,23 @@ def _load_sidecar_ids(
     return merged
 
 
+def _iter_sidecar_db_paths(sidecar: Path) -> list[Path]:
+    if not sidecar.is_dir():
+        return []
+    found: list[Path] = []
+    for current_raw, dirnames, filenames in os.walk(sidecar):
+        current = Path(current_raw)
+        dirnames[:] = [
+            name
+            for name in sorted(dirnames)
+            if name not in _SKIPPED_SIDECAR_DB_DIRS and not name.startswith(".")
+        ]
+        found.extend(
+            current / filename for filename in sorted(filenames) if filename.lower().endswith(".db")
+        )
+    return sorted(found)
+
+
 def _load_sqlite_ids(
     root: Path,
     *,
@@ -480,7 +517,7 @@ def _load_sqlite_ids(
 ) -> dict[str, str]:
     result: dict[str, str] = {}
     sidecar = sidecar_dir(root, memory_root=memory_root)
-    for db_path in sorted(sidecar.glob("**/*.db")):
+    for db_path in _iter_sidecar_db_paths(sidecar):
         uri = f"{db_path.resolve().as_uri()}?mode=ro"
         try:
             connection = sqlite3.connect(uri, uri=True)
@@ -558,35 +595,21 @@ def _scan_broken_wikilinks(notes: Sequence[ReliabilityNote]) -> list[Reliability
     aliases = _build_alias_index(notes)
     path_links = _build_path_link_index(notes)
     aggressive_aliases = _build_aggressive_alias_index(notes)
-    chunker = MarkdownChunker()
     violations: list[ReliabilityViolation] = []
     occurrences: dict[tuple[str, str], int] = defaultdict(int)
     for note in notes:
-        indexed_note = Note(
-            id=_SCANNER_NOTE_ID,
-            path=Path(note.rel_path),
-            rel_path=note.rel_path,
-            title=note.title,
-            frontmatter=note.metadata,
-            content=note.body,
-            raw_content=note.body,
-            created=_SCANNER_TIMESTAMP,
-            updated=_SCANNER_TIMESTAMP,
-            content_hash=hash_text(note.body),
-            tags=[],
-            aliases=list(note.aliases),
-        )
-        for chunk in chunker.chunk(indexed_note):
-            for target in chunk.wikilinks_out:
-                _append_broken_wikilink(
-                    violations,
-                    occurrences,
-                    aliases,
-                    path_links,
-                    aggressive_aliases,
-                    note.rel_path,
-                    target,
-                )
+        if "[[" not in note.body:
+            continue
+        for target in extract_wikilink_targets(note.body, ChunkType.NARRATIVE):
+            _append_broken_wikilink(
+                violations,
+                occurrences,
+                aliases,
+                path_links,
+                aggressive_aliases,
+                note.rel_path,
+                target,
+            )
     return violations
 
 

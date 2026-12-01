@@ -17,13 +17,17 @@ from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterator
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
-from datacron.core.config import Settings
+from datacron.core.config import RunbooksConfig, Settings
+from datacron.core.runbook_scope import RunbookScopeError, runbook_vault_folder
+from datacron.core.vault_writer import WriteConflictError
+from datacron.core.write_request import ReplayedWriteError
 from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.indexing.reconcile import reconcile
@@ -31,6 +35,8 @@ from datacron.mcp.server import DatacronApp, build_app, create_server
 from datacron.mcp.tools import _append_journal_impl
 from datacron.mcp.tools.runbook import _runbook_capture_impl
 from datacron.mcp.tools.session import session_context
+from datacron.organization.runbook_entries import render_entry
+from datacron.organization.runbooks import RunbookRoutingError, resolve_runbook
 
 _DAY = "2026-10-20"
 _RUNBOOK = "Ops/mail-runbook"
@@ -618,3 +624,189 @@ async def test_a_memory_vault_folder_other_than_runbooks_is_refused(tmp_path: Pa
 
     assert app.runbook_writer is None
     assert "runbook_capture" not in {tool.name for tool in await create_server(app).list_tools()}
+
+
+async def test_runbook_capture_uses_current_disk_bytes_and_retries_cas_conflict(
+    app: DatacronApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = app.vault_root / _TROUBLESHOOTING
+    disk_text = target.read_text(encoding="utf-8") + "\nHuman note before capture.\n"
+    target.write_text(disk_text, encoding="utf-8")
+
+    writer = app.runbook_writer
+    assert writer is not None
+    original_mutate = writer.mutate_note_atomic
+    calls = 0
+
+    async def flaky_mutate(*args: Any, **kwargs: Any) -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise WriteConflictError("note changed since read (hash mismatch)")
+        result: str = await original_mutate(*args, **kwargs)
+        return result
+
+    monkeypatch.setattr(writer, "mutate_note_atomic", flaky_mutate)
+
+    receipt = await _capture(
+        app,
+        "fact",
+        fields={"heading": "State", "fact": "Disk edit tolerated cleanly"},
+        target_role="troubleshooting",
+    )
+
+    assert calls == 2
+    assert receipt["action"] == "appended"
+    updated = _read(app, _TROUBLESHOOTING)
+    assert "Human note before capture." in updated
+    assert "Disk edit tolerated cleanly" in updated
+
+
+async def test_runbook_capture_create_runbook_scaffolds_and_replays_cleanly(
+    app: DatacronApp,
+) -> None:
+    req_id = "runbook-create-scaffold-1"
+    first = await _runbook_capture_impl(
+        app,
+        subject="dns",
+        kind="error_fix",
+        evidence="measured",
+        source="incident 2026-10-20",
+        fields={"symptom": "Primary zone fails over", "fix": "Promote secondary"},
+        observed_on=_DAY,
+        create_runbook=True,
+        request_id=req_id,
+    )
+    second = await _runbook_capture_impl(
+        app,
+        subject="dns",
+        kind="error_fix",
+        evidence="measured",
+        source="incident 2026-10-20",
+        fields={"symptom": "Primary zone fails over", "fix": "Promote secondary"},
+        observed_on=_DAY,
+        create_runbook=True,
+        request_id=req_id,
+    )
+
+    assert first["runbook_created"] is True
+    assert first["action"] == "created"
+    assert (app.vault_root / "Ops" / "dns-runbook" / "README.md").is_file()
+    assert (app.vault_root / "Ops" / "dns-runbook" / "50-troubleshooting.md").is_file()
+    assert second["replayed"] is True
+    assert second["operation_id"] == first["operation_id"]
+    assert second["rel_path"] == first["rel_path"]
+
+
+async def test_runbook_capture_concurrent_replay_preserves_action(
+    app: DatacronApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = await _capture(
+        app,
+        "fact",
+        fields={"heading": "Nodes", "fact": "Node B joined cluster"},
+        request_id="runbook-concurrent-replay-1",
+    )
+    writer = app.runbook_writer
+    assert writer is not None
+    records = await writer.list_operations()
+    record = next(item for item in records if item.operation_id == first["operation_id"])
+
+    async def raise_replayed(*_args: Any, **_kwargs: Any) -> str:
+        raise ReplayedWriteError(record)
+
+    monkeypatch.setattr(writer, "mutate_note_atomic", raise_replayed)
+
+    replay = await _capture(
+        app,
+        "fact",
+        fields={"heading": "Nodes", "fact": "Node B joined cluster"},
+        request_id="runbook-concurrent-replay-1",
+    )
+
+    assert replay["replayed"] is True
+    assert replay["action"] == first["action"]
+
+
+def test_runbooks_by_path_rejects_invalid_slug_and_resolves_mixed_case_assignments() -> None:
+    config = RunbooksConfig.model_validate(
+        {
+            **_RUNBOOKS,
+            "assignments": {"dns": "infra"},
+        }
+    )
+    assert config.template_for("Dns") is config.templates["infra"]
+    with pytest.raises(RunbookRoutingError):
+        resolve_runbook(
+            "Ops/Bad Slug!-runbook",
+            config,
+            None,
+            vault_folder="Ops",
+            children=[],
+            fold_case=False,
+            create=True,
+        )
+
+
+async def test_fenced_markdown_and_monotonic_last_verified_in_runbooks(
+    app: DatacronApp,
+) -> None:
+    config = RunbooksConfig.model_validate(_RUNBOOKS)
+    entry = render_entry(
+        "fact",
+        {"heading": "Notes", "fact": "Script:\n```bash\n# comment\n---\n```"},
+        evidence="measured",
+        observed_on=date(2026, 10, 20),
+        template=config.templates["infra"],
+        redactor=app.secret_redactor,
+    )
+    assert "# comment" in entry.body
+    assert "---" in entry.body
+
+    future = await _capture(
+        app,
+        "error_fix",
+        observed_on="2026-10-25",
+        fields={
+            "symptom": "queue stalled",
+            "cause": "Trace:\n```bash\n# root cause\n```",
+            "fix": "Restart worker",
+        },
+    )
+    assert future["action"] == "appended"
+    older = await _capture(
+        app,
+        "error_fix",
+        observed_on="2026-10-20",
+        fields={
+            "symptom": "queue stalled",
+            "cause": "Trace:\n```bash\n# new cause\n```",
+            "fix": "Drain queue",
+        },
+    )
+    assert older["action"] == "updated"
+
+    # Monotonic last_verified applies to files that already carry frontmatter
+    await _capture(
+        app,
+        "fact",
+        observed_on="2026-10-25",
+        fields={"heading": "Architecture", "fact": "Cluster active"},
+    )
+    await _capture(
+        app,
+        "fact",
+        observed_on="2026-10-20",
+        fields={"heading": "Architecture", "fact": "Older observation"},
+    )
+    arch = _read(app, _ARCHITECTURE)
+    assert "last_verified: '2026-10-25'" in arch or "last_verified: 2026-10-25" in arch
+
+
+def test_runbook_vault_folder_rejects_extra_read_vault_prefix_collision(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    other = tmp_path / "other"
+    (vault / "Ops").mkdir(parents=True)
+    other.mkdir()
+    with pytest.raises(RunbookScopeError, match="extra read vault"):
+        runbook_vault_folder(vault, vault / "Ops", extra_read_vaults={"ops": other})

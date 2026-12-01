@@ -31,7 +31,10 @@ from datacron.core.config import (
     ESSENTIAL_REMEMBER_MAX_CONTENT_CHARS,
     Settings,
 )
+from datacron.core.hashing import sha256_bytes
+from datacron.core.operation_log import OperationJournal, OperationRecord
 from datacron.core.security import REDACTED
+from datacron.core.write_request import ReplayedWriteError
 from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.indexing.reconcile import reconcile
@@ -879,3 +882,128 @@ async def test_remember_does_not_retry_a_request_id_conflict(
 
     assert result["error"]["type"] == "WriteConflictError"
     assert len(calls) == 1
+
+
+async def test_what_changed_sees_new_out_of_band_subject_note_after_refresh(
+    app: DatacronApp,
+) -> None:
+    note_path = app.vault_root / "_memory" / "subjects" / "heimdall" / "new-oob.md"
+    note_path.parent.mkdir(parents=True, exist_ok=True)
+    note_path.write_text(
+        "---\nid: 01J5W0B0000000000000000001\ntitle: New OOB\ntags:\n- project/heimdall\n---\n"
+        "# New OOB\n\nAdded outside tool.\n",
+        encoding="utf-8",
+    )
+
+    changed = await _what_changed_impl(app, scope="heimdall", since="7d")
+
+    assert "error" not in changed
+    assert any(
+        item["rel_path"] == "_memory/subjects/heimdall/new-oob.md"
+        for item in changed["out_of_band"]
+    )
+
+
+async def test_recall_with_redacted_path_uses_ulid_and_syncs_last_verified_on_truncation(
+    open_app: AppFactory,
+) -> None:
+    app = await open_app(
+        {
+            "scope": "_memory",
+            "rules": [{"tag": "memory/fact", "folder": "_memory/facts", "review_after_days": 30}],
+        }
+    )
+    created = await _create_note_ai_impl(
+        app,
+        rel_path="_memory/facts/sk-test1234567890abcdefghijklmnop.md",
+        title="Secret path note",
+        body="RecallTargetBody " + ("filler " * 400),
+        origin="human",
+        confidence="high",
+        tags=["memory/fact"],
+        last_verified="2020-01-01",
+    )
+    recalled = await _recall_impl(app, question="RecallTargetBody", limit=5)
+
+    assert "error" not in recalled
+    item = recalled["results"][0]
+    assert item["read_more"]["id_or_path"] == created["created"]["id"]
+    assert item["freshness"]["status"] == "stale"
+    assert item["last_verified"] == "2020-01-01"
+
+
+async def test_remember_supports_mixed_case_placement_namespace(open_app: AppFactory) -> None:
+    app = await open_app(
+        {
+            "scope": "_memory",
+            "rules": [{"tag": "type/fact", "folder": "_memory/facts"}],
+            "tags": {"placement_namespace": "Type"},
+        }
+    )
+
+    receipt = await _remember_impl(app, content="Case folded namespace fact.")
+
+    assert "error" not in receipt
+    assert receipt["created"] is True
+    assert receipt["rel_path"].startswith("_memory/facts/")
+
+
+async def test_remember_concurrent_replay_preserves_created_and_appended(
+    app: DatacronApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = await _remember_impl(app, content="Concurrent remember.", request_id="rem-replay-1")
+    records = await app.vault_writer.list_operations()
+    record = next(item for item in records if item.operation_id == first["operation_id"])
+
+    async def raise_replayed(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise ReplayedWriteError(record)
+
+    monkeypatch.setattr("datacron.mcp.tools.essential._create_note_ai_impl", raise_replayed)
+    replay = await _remember_impl(app, content="Concurrent remember.", request_id="rem-replay-1")
+
+    assert replay["replayed"] is True
+    assert replay["created"] is True
+    assert replay["appended"] is False
+
+
+async def test_what_changed_picks_newer_out_of_band_record_between_id_and_path(
+    app: DatacronApp,
+) -> None:
+    created = await _create_note_ai_impl(
+        app,
+        rel_path="_memory/facts/2026-10-10-move.md",
+        title="Move target",
+        body="Original",
+        origin="human",
+        confidence="high",
+        tags=["memory/fact"],
+    )
+    note_id = created["created"]["id"]
+    new_path = app.vault_root / "_memory" / "facts" / "2026-10-10-moved.md"
+    raw = (app.vault_root / "_memory" / "facts" / "2026-10-10-move.md").read_text(encoding="utf-8")
+    (app.vault_root / "_memory" / "facts" / "2026-10-10-move.md").unlink()
+    new_path.write_text(raw + "\nEdited externally.\n", encoding="utf-8")
+    # Newer by-path record matching disk hash must win over older by-note-id record
+    journal_rec = OperationRecord(
+        operation_id="01J99999999999999999999999",
+        timestamp=(datetime.now(UTC) + timedelta(seconds=5)).isoformat(),
+        op="write",
+        tool="create_note_ai",
+        note_id=None,
+        rel_path="_memory/facts/2026-10-10-moved.md",
+        before_hash=None,
+        after_hash=sha256_bytes(new_path.read_bytes()),
+        actor="human",
+        parameters={},
+        history_stored=False,
+    )
+    OperationJournal(app.vault_root, retention_days=30, history_mode="full").append_record(
+        journal_rec
+    )
+
+    changed = await _what_changed_impl(app, since="7d")
+    assert "error" not in changed
+    assert not any(
+        item["rel_path"] == "_memory/facts/2026-10-10-moved.md" for item in changed["out_of_band"]
+    )
+    assert note_id

@@ -1078,3 +1078,25 @@ def test_freshness_by_type_text_block_and_empty_vault(tmp_path: Path) -> None:
     assert "_memory/facts/never.md (memory/fact, unverified, window 30 days)" in text
     assert empty.type_freshness == ()
     assert json.loads(render_json(empty))["type_freshness"] == []
+
+
+def test_freshness_days_flags_future_and_unparseable_dates_with_stable_json_keys(
+    tmp_path: Path,
+) -> None:
+    future_vault = tmp_path / "future"
+    bad_vault = tmp_path / "bad"
+    _write(future_vault, f"{_SUBJECT_FOLDER}/heimdall.md", _STATE_TAGS, last_verified="2099-01-01")
+    _write(bad_vault, f"{_SUBJECT_FOLDER}/heimdall.md", _STATE_TAGS, last_verified="not-a-date")
+
+    for vault in (future_vault, bad_vault):
+        plan = plan_organization(
+            vault,
+            _subject_config(since=None),
+            freshness_days=30,
+            today=_TODAY,
+        )
+        payload = json.loads(render_json(plan))
+        assert len(payload["freshness"]) == 1
+        entry = payload["freshness"][0]
+        assert set(entry) == {"age_days", "last_verified", "rel_path", "tag"}
+        assert entry["age_days"] is None

@@ -53,7 +53,11 @@ from datacron.core.paths import (
 from datacron.core.scope import NoteAdmissionError, SingleTenantVaultScope
 from datacron.core.vault import SKIPPED_FOLDERS, NoteAdmissionPolicy
 from datacron.indexing.wikilinks import extract_wikilink_targets
-from datacron.organization.freshness import FreshnessStatus, assess_freshness
+from datacron.organization.freshness import (
+    FreshnessStatus,
+    assess_freshness,
+    assess_verification_date,
+)
 from datacron.organization.rules import matches_naming, resolve_rule
 from datacron.organization.subject_state import (
     LAST_VERIFIED_KEY,
@@ -733,24 +737,27 @@ def _freshness(
     freshness_days: int,
     today: date,
 ) -> tuple[FreshnessEntry, ...]:
-    """List state notes whose ``last_verified`` is missing or older than the threshold."""
+    """List state notes whose ``last_verified`` is missing, invalid, or older than the threshold."""
     entries: list[FreshnessEntry] = []
     for note, tag in state_notes:
-        if note.last_verified is None:
-            entries.append(
-                FreshnessEntry(rel_path=note.rel_path, tag=tag, last_verified=None, age_days=None)
-            )
+        raw_value = (
+            note.last_verified_raw if note.last_verified_raw is not None else note.last_verified
+        )
+        status, day, age_days = assess_verification_date(
+            raw_value,
+            window=freshness_days,
+            today=today,
+        )
+        if status is FreshnessStatus.FRESH:
             continue
-        age_days = (today - date.fromisoformat(note.last_verified)).days
-        if age_days > freshness_days:
-            entries.append(
-                FreshnessEntry(
-                    rel_path=note.rel_path,
-                    tag=tag,
-                    last_verified=note.last_verified,
-                    age_days=age_days,
-                )
+        entries.append(
+            FreshnessEntry(
+                rel_path=note.rel_path,
+                tag=tag,
+                last_verified=day,
+                age_days=age_days,
             )
+        )
     return tuple(sorted(entries, key=lambda item: item.rel_path))
 
 

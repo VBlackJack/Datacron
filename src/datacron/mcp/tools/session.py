@@ -343,7 +343,13 @@ def _full_source(app: DatacronApp, note: Note, limit: int | None = None) -> dict
 
 def _with_freshness(app: DatacronApp, note: Note, item: dict[str, Any]) -> dict[str, Any]:
     """Every source shape carries the verdict, so budget refitting never drops it."""
-    verdict = freshness_payload(note.tags, note.frontmatter, app.organization, today=utc_today())
+    verdict = freshness_payload(
+        note.tags,
+        note.frontmatter,
+        app.organization,
+        today=utc_today(),
+        rel_path=note.rel_path,
+    )
     if verdict is not None:
         item["freshness"] = verdict
     return item

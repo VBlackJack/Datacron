@@ -64,6 +64,7 @@ from datacron.mcp.tools.payloads import (
     _validate_frontmatter_filter,
 )
 from datacron.mcp.tools.retrieval import SearchIndexStaleError, bound_results, protect_results
+from datacron.organization.freshness import declares_review_windows, freshness_payload, utc_today
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -127,10 +128,17 @@ async def _search_text_impl(
     except Exception:
         return _internal_error_response("search_text", started, query=query)
 
+    freshness_by_note = await _search_freshness_by_note(app, raw_results)
+
     stage_started = time.perf_counter()
     results, truncated_for_tokens = bound_results(
         [
-            _search_result_summary(app, result, note_matches=note_matches.get(result.chunk.note_id))
+            _search_result_summary(
+                app,
+                result,
+                note_matches=note_matches.get(result.chunk.note_id),
+                freshness=freshness_by_note.get(result.chunk.note_id),
+            )
             for result in raw_results
         ],
         max_tokens=app.settings.max_result_tokens,
@@ -537,11 +545,40 @@ async def _get_backlinks_impl(
     return payload
 
 
+async def _search_freshness_by_note(
+    app: DatacronApp,
+    raw_results: Sequence[SearchResult],
+) -> dict[str, dict[str, Any]]:
+    """Compute per-note freshness verdicts in one batch when review windows exist."""
+    if not raw_results or not declares_review_windows(app.organization):
+        return {}
+    today = utc_today()
+    note_ids = list(dict.fromkeys(result.chunk.note_id for result in raw_results))
+    meta_by_id = await app.store.note_freshness_metadata(note_ids)
+    freshness_by_note: dict[str, dict[str, Any]] = {}
+    for result in raw_results:
+        note_id = result.chunk.note_id
+        if note_id in freshness_by_note:
+            continue
+        note_tags, note_fm = meta_by_id.get(note_id, ([], {}))
+        verdict = freshness_payload(
+            note_tags,
+            note_fm,
+            app.organization,
+            today=today,
+            rel_path=result.chunk.note_rel_path,
+        )
+        if verdict is not None:
+            freshness_by_note[note_id] = verdict
+    return freshness_by_note
+
+
 def _search_result_summary(
     app: DatacronApp,
     result: SearchResult,
     *,
     note_matches: int | None = None,
+    freshness: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     chunk = result.chunk
     returned_rel_path = _redact_retrieval_text(app, chunk.note_rel_path)
@@ -580,6 +617,8 @@ def _search_result_summary(
         summary["note_matches"] = note_matches
     if result.lifecycle is not None:
         summary["lifecycle"] = result.lifecycle
+    if freshness is not None:
+        summary["freshness"] = freshness
     return summary
 
 
