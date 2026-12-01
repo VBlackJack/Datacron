@@ -151,6 +151,18 @@
     },
     "scrub": {
       "failed": "Échec du contrôle d'intégrité : {detail}"
+    },
+    "doctor": {
+      "help": "Exécute un diagnostic en lecture seule sur le vault, l'index, le confinement et les clients.",
+      "header": "Datacron doctor {version} ({vault_root})",
+      "overall": "État global : {status}",
+      "remediation": "  correctif : {remediation}"
+    },
+    "demo": {
+      "help": "Exécute une démonstration autonome en 4 étapes dans un vault bac à sable isolé.",
+      "keep_dir_help": "Conserve le dossier bac à sable après la fin pour inspection manuelle.",
+      "header": "Démonstration sandbox Datacron ({sandbox_path})",
+      "cleaned_up": "Sandbox nettoyé : {cleaned_up}"
     }
   },
   "companion": {

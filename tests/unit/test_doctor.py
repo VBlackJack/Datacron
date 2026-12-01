@@ -1,0 +1,100 @@
+# Copyright 2026 Julien Bombled
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Unit and CLI tests for ``datacron doctor``."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+from typer.testing import CliRunner
+
+from datacron.bootstrap import initialize_vault
+from datacron.cli import app
+from datacron.core.config import Settings
+from datacron.core.paths import sidecar_index_db, sidecar_vault_config
+from datacron.doctor import run_doctor
+from datacron.indexing.fts5_store import SQLiteFTS5Store
+
+
+async def _touch_index(db_path: Path) -> None:
+    store = SQLiteFTS5Store()
+    await store.open(db_path)
+    await store.close()
+
+
+def _snapshot(root: Path) -> dict[str, tuple[int, bytes]]:
+    return {
+        path.relative_to(root).as_posix(): (path.stat().st_mtime_ns, path.read_bytes())
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def test_doctor_reports_healthy_initialized_vault(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+    (vault / "hello.md").write_text(
+        "---\nid: 01J00000000000000000000011\ntitle: Hello\n---\n# Hello\n",
+        encoding="utf-8",
+    )
+    asyncio.run(_touch_index(sidecar_index_db(vault)))
+    settings = Settings(vault_root=vault, read_paths=[vault], write_paths=[vault])
+
+    report = run_doctor(vault, settings=settings, clients=())
+    payload = report.to_dict()
+
+    assert payload["vault_root"] == str(vault.resolve())
+    checks = {row["name"]: row for row in payload["checks"]}
+    assert checks["vault_directory"]["status"] == "ok"
+    assert checks["vault_config"]["status"] == "ok"
+    assert checks["search_index"]["status"] == "ok"
+    assert checks["write_boundary"]["status"] == "ok"
+    assert checks["health_scan"]["status"] == "ok"
+
+
+def test_doctor_is_strictly_read_only_on_zero_convention_vault(tmp_path: Path) -> None:
+    vault = tmp_path / "plain"
+    vault.mkdir()
+    (vault / "note.md").write_text("# Uninitialized\n", encoding="utf-8")
+    before = _snapshot(vault)
+
+    runner = CliRunner()
+    result = runner.invoke(app, ["doctor", "--vault", str(vault), "--json"])
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    checks = {row["name"]: row for row in payload["checks"]}
+    assert checks["vault_config"]["status"] == "warn"
+    assert checks["search_index"]["status"] == "warn"
+    assert not (vault / ".datacron").exists()
+    assert _snapshot(vault) == before
+
+
+def test_doctor_exits_one_on_corrupt_config_or_missing_vault(tmp_path: Path) -> None:
+    runner = CliRunner()
+    missing = runner.invoke(app, ["doctor", "--vault", str(tmp_path / "missing"), "--json"])
+    assert missing.exit_code == 1
+    assert json.loads(missing.stdout)["overall"] == "error"
+
+    vault = tmp_path / "corrupt"
+    initialize_vault(vault)
+    sidecar_vault_config(vault).write_text("vault_id: [broken", encoding="utf-8")
+    broken = runner.invoke(app, ["doctor", "--vault", str(vault), "--json"])
+    assert broken.exit_code == 1
+    payload = json.loads(broken.stdout)
+    assert payload["overall"] == "error"
+    checks = {row["name"]: row for row in payload["checks"]}
+    assert checks["vault_config"]["status"] == "error"

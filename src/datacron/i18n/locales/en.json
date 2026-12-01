@@ -151,6 +151,18 @@
     },
     "scrub": {
       "failed": "Integrity scrub failed: {detail}"
+    },
+    "doctor": {
+      "help": "Run read-only diagnostics on the vault, index, boundaries, and clients.",
+      "header": "Datacron doctor {version} ({vault_root})",
+      "overall": "Overall status: {status}",
+      "remediation": "  fix: {remediation}"
+    },
+    "demo": {
+      "help": "Run a self-contained 4-step demonstration in an isolated sandbox vault.",
+      "keep_dir_help": "Keep the sandbox directory after completion for manual inspection.",
+      "header": "Datacron sandbox demo ({sandbox_path})",
+      "cleaned_up": "Sandbox cleaned up: {cleaned_up}"
     }
   },
   "companion": {

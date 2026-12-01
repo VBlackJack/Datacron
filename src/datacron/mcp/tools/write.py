@@ -1306,5 +1306,7 @@ async def _revert_note_impl(
     )
 
 
-# Public name for callers outside the MCP package (the Companion memory inbox).
+# Public names for callers outside the MCP package.
+append_journal_impl = _append_journal_impl
+create_note_ai_impl = _create_note_ai_impl
 revert_note_impl = _revert_note_impl

@@ -1069,3 +1069,7 @@ def _build_map_payload(
     if freshness is not None:
         payload["freshness"] = freshness
     return _fit_list_page(app, payload, "headings")
+
+
+# Public name for callers outside the MCP package.
+get_note_impl = _get_note_impl

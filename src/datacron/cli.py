@@ -596,6 +596,76 @@ def status(
     _log_completion("status", started)
 
 
+@app.command(help=t("cli.doctor.help"))
+def doctor(
+    vault: Path | None = typer.Option(
+        None,
+        "--vault",
+        "-v",
+        help=VAULT_ROOT_HELP,
+    ),
+    memory_vault: Path | None = typer.Option(
+        None,
+        "--memory-vault",
+        help=MEMORY_VAULT_HELP,
+    ),
+    as_json: bool = typer.Option(
+        False,
+        "--json",
+        help="Emit structured JSON output instead of text.",
+    ),
+) -> None:
+    """Run read-only diagnostics on the vault, search index, and clients."""
+    from datacron.doctor import run_doctor  # noqa: PLC0415
+
+    vault_root, settings = _bind_cli_vault(vault, memory_vault)
+    started = _log_invocation("doctor", vault=str(vault_root))
+    report = run_doctor(vault_root, settings=settings)
+    if as_json:
+        _print(json.dumps(report.to_dict(), indent=2))
+    else:
+        _print(t("cli.doctor.header", version=report.version, vault_root=report.vault_root))
+        for check in report.checks:
+            _print(f"  [{check.status.upper()}] {check.name}: {check.summary}")
+            if check.remediation:
+                _print(t("cli.doctor.remediation", remediation=check.remediation))
+        _print(t("cli.doctor.overall", status=report.overall))
+    _log_completion("doctor", started)
+    if report.overall == "error":
+        raise typer.Exit(code=1)
+
+
+@app.command(help=t("cli.demo.help"))
+def demo(
+    as_json: bool = typer.Option(
+        False,
+        "--json",
+        help="Emit structured JSON output instead of text.",
+    ),
+    keep_dir: Path | None = typer.Option(
+        None,
+        "--keep-dir",
+        help=t("cli.demo.keep_dir_help"),
+    ),
+) -> None:
+    """Run a sandboxed 4-step walkthrough of Datacron's core guarantees."""
+    from datacron.demo import run_demo  # noqa: PLC0415
+
+    started = _log_invocation("demo", keep_dir=None if keep_dir is None else str(keep_dir))
+    report = run_demo(keep_dir=keep_dir)
+    if as_json:
+        _print(json.dumps(report.to_dict(), indent=2))
+    else:
+        _print(t("cli.demo.header", sandbox_path=report.sandbox_path))
+        for step in report.steps:
+            label = "OK" if step.ok else "FAIL"
+            _print(f"  [{label}] {step.step}: {step.title}")
+        _print(t("cli.demo.cleaned_up", cleaned_up=report.cleaned_up))
+    _log_completion("demo", started)
+    if not all(step.ok for step in report.steps):
+        raise typer.Exit(code=1)
+
+
 def _maintenance_settings(vault_root: Path, settings: Settings) -> Settings:
     """Widen the write scope to the vault root (and memory root) for explicit local maintenance."""
     roots: list[Path] = [vault_root]

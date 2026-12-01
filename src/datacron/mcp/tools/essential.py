@@ -107,7 +107,10 @@ __all__ = [
     "_recall_impl",
     "_remember_impl",
     "_what_changed_impl",
+    "recall_impl",
     "register_essential_tools",
+    "remember_impl",
+    "what_changed_impl",
 ]
 
 _TOOL_REMEMBER: Final[str] = "remember"
@@ -1104,3 +1107,9 @@ def register_essential_tools(
         limit: int = ESSENTIAL_WHAT_CHANGED_DEFAULT_LIMIT,
     ) -> dict[str, Any]:
         return await _what_changed_impl(app, since=since, scope=scope, limit=limit)
+
+
+# Public names for callers outside the MCP package (e.g., CLI demo walkthrough).
+remember_impl = _remember_impl
+recall_impl = _recall_impl
+what_changed_impl = _what_changed_impl
