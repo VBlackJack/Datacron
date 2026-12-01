@@ -35,6 +35,7 @@ et maintient un vault Markdown depuis Claude, sans envoyer le vault complet dans
 | [Frontière de sécurité](security-boundary.md) | Confinement lecture/écriture, garanties, modèle de menace local. |
 | [Scrubber d'intégrité](integrity-scrubber.md) | Détection de corruption silencieuse, sentinelles, passes de scrub. |
 | [Santé opérationnelle et durabilité](operational-health.md) | Mode lecture seule certifié, politique de durabilité, `get_health`. |
+| [Guide d'adoption en entreprise](enterprise-adoption.md) | Profils de déploiement (`enterprise-readonly`, `team-runbook`), `doctor`, `demo`, `audit export` et gabarit de gouvernance. |
 
 ## Travailler au quotidien
 

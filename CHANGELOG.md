@@ -9,6 +9,20 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+### Added
+
+- **Zero-convention vault support**: `remember` creates dated notes inside the first confined directory in `DATACRON_WRITE_PATHS` when `organization` rules are absent (instead of refusing), `datacron status` reports admitted `.md` counts read-only without `VAULT.yaml`, and `datacron reorganize --dry-run --freshness-days` runs without requiring `VAULT.yaml`.
+- **`datacron doctor` & `datacron demo` CLI commands**: `doctor` performs a read-only vault, index, boundary, regex, and protocol diagnostic (`--json` supported); `demo` runs a self-contained 4-step sandbox walkthrough (write, redacted stale recall, `what_changed`, and Companion Inbox atomic revert) with automatic cleanup.
+- **`get_note(as_of=...)` point-in-time reads**: inspects historical note versions retained in `.datacron/history/` as of a UTC date or timestamp while keeping redaction, sandboxing, and read confinement intact.
+- **Enterprise setup presets (`--preset`) and `datacron audit export`**: added `enterprise-readonly` and `team-runbook` presets to `datacron setup`, plus `datacron audit export --format json|csv` (with `--since`, `--until`, `--actor`, `--tool`, `--output`) for sanitized operation-journal exports.
+- **Freshness verdict on `search_text` and compact Windsurf protocol**: `search_text` now returns `freshness` when review windows are declared, `reorganize --freshness-days` flags invalid/future dates consistently, and `WINDSURF_PROTOCOL_BLOCK` preserves a 1500+ character reserve inside Windsurf's 6000-character global rules budget.
+- **Enterprise adoption guide (EN/FR)**: added `docs/en/enterprise-adoption.md` and `docs/fr/enterprise-adoption.md`.
+
+### Fixed
+
+- Resolved audit P1/P2 findings across `runbook_capture` (CAS against current on-disk bytes, scaffold replay/context isolation, fenced Markdown comments/rules, slug/case validation, prefix collision guard), Companion Inbox (read-only search store, non-revertable runbook gating, `create` diff byte cap, confined `DATACRON_WRITE_PATHS` preservation), `what_changed` (out-of-band subject visibility and newest record selection), `recall` (redacted-path ULID lookup and `last_verified` sync), and freshness scope checks (`not_governed` outside `organization.scope`).
+- Sped up `scan_vault_read_only` (`get_health`) by skipping `.datacron/history/`, `oplog/`, `logs/`, and `scrubber/` in SQLite sidecar walks, short-circuiting wikilink extraction on notes without `[[`, and skipping YAML/title parsing on excluded notes while preserving exhaustive content hashes.
+
 ## [2026.1103.00] - 2026-11-03
 
 ### Fixed

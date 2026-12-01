@@ -375,3 +375,11 @@ note indexée admise ; un succès vide signifie que le motif n'a produit aucun r
 ## Bibliothèque lisible hors ligne
 
 [Préparer la navigation, consolider les notes et revoir les archives](human-library.md).
+
+## Lectures temporelles et diagnostics
+
+- Passer `as_of` (date ISO-8601 ou horodatage UTC) à `get_note` pour consulter les octets historiques conservés dans `.datacron/history/` avec les mêmes garanties de rédaction et de confinement que la lecture courante.
+- Exécuter `datacron doctor` pour un diagnostic en lecture seule (`--json` disponible) couvrant le vault, l'index, le confinement, le moteur regex et les clients.
+- Exécuter `datacron demo` pour lancer une démonstration autonome en 4 étapes dans un bac à sable nettoyé automatiquement.
+- Exécuter `datacron audit export --format json|csv` pour exporter les métadonnées d'opérations assainies en revue de conformité.
+- Voir le [Guide d'adoption en entreprise](enterprise-adoption.md) pour les presets de déploiement (`--preset enterprise-readonly` et `--preset team-runbook`).

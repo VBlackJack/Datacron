@@ -359,3 +359,11 @@ note; an empty successful result means the pattern did not produce a visible mat
 ## Offline human-readable library
 
 [Prepare navigation, consolidate notes and review archives](human-library.md).
+
+## Point-in-time reads and diagnostics
+
+- Pass `as_of` (ISO-8601 date or UTC timestamp) to `get_note` to inspect historical note bytes retained in `.datacron/history/` under the same redaction and confinement guarantees as current reads.
+- Run `datacron doctor` for a read-only diagnostic report (`--json` supported) covering vault access, index health, boundaries, regex backend, and client protocols.
+- Run `datacron demo` to execute a self-contained 4-step sandbox walkthrough with automatic cleanup.
+- Run `datacron audit export --format json|csv` to export sanitized operation metadata for compliance reviews.
+- See the [Enterprise adoption guide](enterprise-adoption.md) for deployment presets (`--preset enterprise-readonly` and `--preset team-runbook`).

@@ -35,6 +35,7 @@ a Markdown vault from Claude, without sending the whole vault into the context.
 | [Security boundary](security-boundary.md) | Read/write confinement, guarantees, local threat model. |
 | [Integrity scrubber](integrity-scrubber.md) | Silent-corruption detection, canaries, scrub passes. |
 | [Operational health and durability](operational-health.md) | Certified read-only mode, durability policy, `get_health`. |
+| [Enterprise adoption guide](enterprise-adoption.md) | Organization deployment profiles (`enterprise-readonly`, `team-runbook`), `doctor`, `demo`, `audit export`, and governance template. |
 
 ## Work day to day
 
