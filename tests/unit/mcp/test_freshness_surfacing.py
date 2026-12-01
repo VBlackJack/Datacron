@@ -388,7 +388,12 @@ async def test_get_note_over_the_wire_accepts_a_status_only_verdict_and_a_sectio
 
 def test_the_size_estimate_does_not_count_a_null_freshness_key() -> None:
     payload: dict[str, Any] = {"format": "full", "id": "n1", "content": "text"}
-    padded_keys = [key for key in GetNoteOutput.__annotations__ if key != "freshness"]
+    padded_keys = [
+        key
+        for key in GetNoteOutput.__annotations__
+        if key
+        not in {"freshness", "as_of", "historical", "historical_timestamp", "historical_op_id"}
+    ]
     expected = len(
         json.dumps({**dict.fromkeys(padded_keys), **payload}, indent=2, ensure_ascii=True)
     )
