@@ -1,0 +1,186 @@
+# Copyright 2026 Julien Bombled
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Tests for point-in-time historical reads via ``get_note(as_of=...)``."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from datacron.core.config import Settings
+from datacron.core.hashing import sha256_bytes
+from datacron.core.operation_log import OperationJournal, OperationRecord
+from datacron.core.paths import sidecar_index_db
+from datacron.core.security import REDACTED
+from datacron.indexing.chunker import MarkdownChunker
+from datacron.indexing.fts5_store import SQLiteFTS5Store
+from datacron.mcp.server import DatacronApp, build_app
+from datacron.mcp.tools import (
+    _append_journal_impl,
+    _create_note_ai_impl,
+    _get_note_impl,
+    _patch_note_section_impl,
+)
+
+
+@pytest.fixture
+async def hist_app(tmp_vault: Path) -> AsyncIterator[DatacronApp]:
+    cfg_dir = tmp_vault / ".datacron"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "VAULT.yaml").write_text("excluded_folders:\n  - Private\n", encoding="utf-8")
+    settings = Settings(
+        vault_root=tmp_vault,
+        read_paths=[tmp_vault],
+        write_paths=[tmp_vault],
+        durability="best-effort",
+    )
+    store = SQLiteFTS5Store()
+    await store.open(sidecar_index_db(tmp_vault, settings=settings))
+    try:
+        yield build_app(
+            settings=settings,
+            vault_root=tmp_vault,
+            chunker=MarkdownChunker(),
+            store=store,
+        )
+    finally:
+        await store.close()
+
+
+async def test_get_note_as_of_reads_historical_snapshot_across_formats(
+    hist_app: DatacronApp,
+) -> None:
+    rel = "_memory/facts/asof-note.md"
+    v1 = await _create_note_ai_impl(
+        hist_app,
+        rel_path=rel,
+        title="AsOf Note",
+        body="# AsOf Note\n\n## Log\n\nVersion one marker.\n",
+        origin="human",
+        confidence="high",
+        tags=["memory/fact"],
+    )
+    recs_after_v1 = await hist_app.vault_writer.list_operations()
+    op1 = next(r for r in recs_after_v1 if r.rel_path == rel)
+
+    v2 = await _append_journal_impl(
+        hist_app,
+        rel_path=rel,
+        heading="Log",
+        entry="Version two marker.",
+        expected_hash=v1["content_hash"],
+    )
+    assert v2["content_hash"] != v1["content_hash"]
+
+    past_full = await _get_note_impl(hist_app, id_or_path=rel, fmt="full", as_of=op1.timestamp)
+    assert "error" not in past_full
+    assert past_full["historical"] is True
+    assert past_full["as_of"] == op1.timestamp
+    assert past_full["historical_op_id"] == op1.operation_id
+    assert past_full["content_hash"] == v1["content_hash"]
+    assert "Version one marker." in past_full["content"]
+    assert "Version two marker." not in past_full["content"]
+
+    past_meta = await _get_note_impl(hist_app, id_or_path=rel, fmt="metadata", as_of=op1.timestamp)
+    assert past_meta["historical"] is True
+    assert past_meta["content_hash"] == v1["content_hash"]
+
+    past_map = await _get_note_impl(hist_app, id_or_path=rel, fmt="map", as_of=op1.timestamp)
+    assert past_map["historical"] is True
+    assert past_map["headings"]
+
+
+async def test_get_note_as_of_redacts_secrets_in_historical_bytes(hist_app: DatacronApp) -> None:
+    rel = "_memory/facts/asof-secret.md"
+    v1 = await _create_note_ai_impl(
+        hist_app,
+        rel_path=rel,
+        title="Secret History",
+        body="# Secret History\n\n## Details\n\npassword=hist-secret-999\n",
+        origin="human",
+        confidence="high",
+        tags=["memory/fact"],
+    )
+    op1 = next(r for r in await hist_app.vault_writer.list_operations() if r.rel_path == rel)
+    await _patch_note_section_impl(
+        hist_app,
+        rel_path=rel,
+        heading="Details",
+        new_content="password=cleared-now",
+        expected_hash=v1["content_hash"],
+    )
+
+    past = await _get_note_impl(hist_app, id_or_path=rel, fmt="full", as_of=op1.timestamp)
+
+    assert REDACTED in past["content"]
+    assert "hist-secret-999" not in past["content"]
+
+
+async def test_get_note_as_of_uses_before_hash_and_enforces_errors(
+    hist_app: DatacronApp,
+) -> None:
+    rel = "_memory/facts/before-hash.md"
+    v1_bytes = b"---\nid: 01J5B0F0000000000000000001\ntitle: Before\n---\n# Before\n\nInitial.\n"
+    v2_bytes = b"---\nid: 01J5B0F0000000000000000001\ntitle: Before\n---\n# Before\n\nUpdated.\n"
+    h1 = sha256_bytes(v1_bytes)
+    h2 = sha256_bytes(v2_bytes)
+    history_dir = hist_app.vault_root / ".datacron" / "history"
+    history_dir.mkdir(parents=True, exist_ok=True)
+    (history_dir / h1).write_bytes(v1_bytes)
+    (history_dir / h2).write_bytes(v2_bytes)
+    target_file = hist_app.vault_root / rel
+    target_file.parent.mkdir(parents=True, exist_ok=True)
+    target_file.write_bytes(v2_bytes)
+
+    t_op = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+    OperationJournal(hist_app.vault_root, retention_days=30, history_mode="full").append_record(
+        OperationRecord(
+            operation_id="01J5B0F0000000000000000099",
+            timestamp=t_op.isoformat(),
+            op="patch_section",
+            tool="patch_note_section",
+            note_id="01J5B0F0000000000000000001",
+            rel_path=rel,
+            before_hash=h1,
+            after_hash=h2,
+            actor="tester",
+            parameters={},
+            history_stored=True,
+        )
+    )
+
+    prior_date = (t_op - timedelta(days=1)).date().isoformat()
+    before = await _get_note_impl(hist_app, id_or_path=rel, fmt="full", as_of=prior_date)
+    assert "error" not in before
+    assert before["content_hash"] == h1
+    assert "Initial." in before["content"]
+
+    bad_chunk = await _get_note_impl(
+        hist_app, id_or_path="01J5B0F0000000000000000001::0", fmt="full", as_of="2026-06-15"
+    )
+    assert "error" in bad_chunk
+
+    bad_fmt = await _get_note_impl(hist_app, id_or_path=rel, fmt="chunk", as_of="2026-06-15")
+    assert "error" in bad_fmt
+
+    bad_date = await _get_note_impl(hist_app, id_or_path=rel, fmt="full", as_of="not-a-date")
+    assert "error" in bad_date
+
+    excluded = await _get_note_impl(
+        hist_app, id_or_path="Private/secret.md", fmt="full", as_of="2026-06-15"
+    )
+    assert "error" in excluded

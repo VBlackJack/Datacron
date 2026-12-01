@@ -200,6 +200,10 @@ class GetNoteOutput(TypedDict, total=False):
     source_mount: str | None
     writable: bool | None
     freshness: FreshnessOutput
+    as_of: str
+    historical: bool
+    historical_timestamp: str
+    historical_op_id: str
 
 
 class SearchResultOutput(TypedDict):

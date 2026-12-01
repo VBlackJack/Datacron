@@ -120,6 +120,7 @@ from datacron.setup_wizard import (
     SetupPlan,
     SetupResult,
     _scopes_for,
+    apply_setup_preset,
     default_write_paths,
     existing_client_settings,
     get_user_write_env,
@@ -269,9 +270,16 @@ ops_app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
+audit_app = typer.Typer(
+    name="audit",
+    help=t("cli.audit.help"),
+    no_args_is_help=True,
+    add_completion=False,
+)
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(protocol_app, name="protocol")
 app.add_typer(ops_app, name="ops")
+app.add_typer(audit_app, name="audit")
 app.add_typer(library_app, name="library")
 
 
@@ -594,6 +602,90 @@ def status(
     _print(f"  regex:      {_regex_backend_label(settings)}")
     _print(f"  log file:   {log_dir / today_log}")
     _log_completion("status", started)
+
+
+@audit_app.command(name="export", help=t("cli.audit.export_help"))
+def audit_export(
+    vault: Path | None = typer.Option(
+        None,
+        "--vault",
+        "-v",
+        help=VAULT_ROOT_HELP,
+    ),
+    memory_vault: Path | None = typer.Option(
+        None,
+        "--memory-vault",
+        help=MEMORY_VAULT_HELP,
+    ),
+    output_format: str = typer.Option(
+        "json",
+        "--format",
+        "-f",
+        help="Output format (json or csv).",
+    ),
+    since: str | None = typer.Option(
+        None,
+        "--since",
+        help="Only include records at or after this ISO-8601 timestamp.",
+    ),
+    until: str | None = typer.Option(
+        None,
+        "--until",
+        help="Only include records at or before this ISO-8601 timestamp.",
+    ),
+    actor: str | None = typer.Option(
+        None,
+        "--actor",
+        help="Filter by exact actor identifier.",
+    ),
+    tool: str | None = typer.Option(
+        None,
+        "--tool",
+        help="Filter by exact tool name.",
+    ),
+    output: Path | None = typer.Option(
+        None,
+        "--output",
+        "-o",
+        help="Write the export to a file instead of stdout.",
+    ),
+) -> None:
+    """Export sanitized operation-journal records for compliance review."""
+    from datacron.audit_export import (  # noqa: PLC0415
+        audit_records_for_export,
+        export_audit_csv,
+        export_audit_json,
+        parse_audit_timestamp,
+    )
+
+    fmt = output_format.strip().lower()
+    if fmt not in {"json", "csv"}:
+        _error(f"Unknown export format {output_format!r}. Expected 'json' or 'csv'.")
+    try:
+        since_dt = parse_audit_timestamp(since) if since is not None else None
+        until_dt = parse_audit_timestamp(until) if until is not None else None
+    except ValueError as exc:
+        _error(str(exc))
+
+    vault_root, settings = _bind_cli_vault(vault, memory_vault)
+    started = _log_invocation("audit_export", vault=str(vault_root), format=fmt)
+    records = audit_records_for_export(
+        vault_root,
+        settings=settings,
+        since=since_dt,
+        until=until_dt,
+        actor=actor,
+        tool=tool,
+    )
+    rendered = export_audit_csv(records) if fmt == "csv" else export_audit_json(vault_root, records)
+    if output is not None:
+        resolved_out = output.expanduser().resolve()
+        resolved_out.parent.mkdir(parents=True, exist_ok=True)
+        resolved_out.write_text(rendered, encoding="utf-8")
+        _print(t("cli.audit.exported", count=len(records), output=resolved_out))
+    else:
+        _print(rendered.rstrip("\n") if fmt == "csv" else rendered)
+    _log_completion("audit_export", started)
 
 
 @app.command(help=t("cli.doctor.help"))
@@ -1920,6 +2012,64 @@ def _print_baseline_comparison(comparison: BaselineComparison) -> None:
         )
 
 
+def _apply_cli_setup_preset(
+    preset: str | None,
+    plan: SetupPlan,
+    *,
+    durability: str | None,
+    tool_profile: str | None,
+    enable_write: bool | None,
+    write_path: Path | None,
+    read_only: bool | None,
+    runbook_vault: Path | None,
+) -> SetupPlan:
+    if preset is None:
+        return plan
+    explicit_fields: set[str] = set()
+    if durability is not None:
+        explicit_fields.add("durability")
+    if tool_profile is not None:
+        explicit_fields.add("tool_profile")
+    if enable_write is not None or write_path is not None:
+        explicit_fields.add("enable_write")
+    if read_only is not None:
+        explicit_fields.add("read_only")
+    if runbook_vault is not None:
+        explicit_fields.add("runbook_vault_path")
+    try:
+        return apply_setup_preset(preset, plan, explicit_fields=explicit_fields)
+    except ValueError as exc:
+        _error(str(exc))
+
+
+def _prompt_read_only_and_protocol(
+    *,
+    read_only: bool | None,
+    protocol_enabled: bool,
+    assume_yes: bool,
+    current: tuple[bool, bool] | None,
+) -> tuple[bool | None, bool]:
+    if read_only is not None or assume_yes:
+        resolved_read_only = read_only
+    else:
+        _explain(_SetupPrompt.READ_ONLY)
+        current_read_only = None if current is None else current[1]
+        _explain_current(current_read_only)
+        answer = typer.confirm(
+            "Configure certified read-only mode?", default=bool(current_read_only)
+        )
+        resolved_read_only = _kept_or_answer(answer, current_read_only)
+    if protocol_enabled or assume_yes:
+        resolved_protocol = protocol_enabled
+    else:
+        _explain(_SetupPrompt.PROTOCOL)
+        resolved_protocol = typer.confirm(
+            "Install the Datacron memory protocol in detected client instructions?",
+            default=False,
+        )
+    return resolved_read_only, resolved_protocol
+
+
 @app.command()
 def setup(
     vault: Path | None = typer.Option(
@@ -2030,6 +2180,11 @@ def setup(
         "--protocol",
         help="Install the Datacron memory protocol into detected client instructions.",
     ),
+    preset: str | None = typer.Option(
+        None,
+        "--preset",
+        help="Optional enterprise preset (enterprise-readonly or team-runbook).",
+    ),
 ) -> None:
     """Guided end-to-end setup: initialize, wire an MCP client, and index.
 
@@ -2084,25 +2239,12 @@ def setup(
         resolved_write_paths,
         assume_yes,
     )
-    resolved_read_only: bool | None
-    if read_only is not None or assume_yes:
-        resolved_read_only = read_only
-    else:
-        _explain(_SetupPrompt.READ_ONLY)
-        current_read_only = None if current is None else current[1]
-        _explain_current(current_read_only)
-        answer = typer.confirm(
-            "Configure certified read-only mode?", default=bool(current_read_only)
-        )
-        resolved_read_only = _kept_or_answer(answer, current_read_only)
-    if protocol_enabled or assume_yes:
-        resolved_protocol = protocol_enabled
-    else:
-        _explain(_SetupPrompt.PROTOCOL)
-        resolved_protocol = typer.confirm(
-            "Install the Datacron memory protocol in detected client instructions?",
-            default=False,
-        )
+    resolved_read_only, resolved_protocol = _prompt_read_only_and_protocol(
+        read_only=read_only,
+        protocol_enabled=protocol_enabled,
+        assume_yes=assume_yes,
+        current=current,
+    )
 
     plan = SetupPlan(
         vault_path=resolved_vault,
@@ -2121,6 +2263,16 @@ def setup(
         runbook_vault_path=resolved_runbook_vault,
         force=force,
         reset=reset,
+    )
+    plan = _apply_cli_setup_preset(
+        preset,
+        plan,
+        durability=durability,
+        tool_profile=tool_profile,
+        enable_write=enable_write,
+        write_path=write_path,
+        read_only=read_only,
+        runbook_vault=runbook_vault,
     )
 
     from datacron.installers.claude_desktop import ClaudeDesktopConfigError  # noqa: PLC0415

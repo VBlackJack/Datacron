@@ -163,6 +163,11 @@
       "keep_dir_help": "Conserve le dossier bac à sable après la fin pour inspection manuelle.",
       "header": "Démonstration sandbox Datacron ({sandbox_path})",
       "cleaned_up": "Sandbox nettoyé : {cleaned_up}"
+    },
+    "audit": {
+      "help": "Exporte les enregistrements assainis du journal d'opérations pour revue de conformité.",
+      "export_help": "Exporte le journal d'opérations en JSON ou CSV sans contenu des notes.",
+      "exported": "{count} enregistrement(s) d'audit exporté(s) vers {output}."
     }
   },
   "companion": {

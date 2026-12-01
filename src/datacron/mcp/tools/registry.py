@@ -302,6 +302,7 @@ def register_tools(server: MCPServer[Any], app: Any) -> None:
         limit: int | None = None,
         heading_path: list[str] | None = None,
         heading_occurrence: StrictInt | None = None,
+        as_of: str | None = None,
     ) -> GetNoteOutput:
         return cast(
             "GetNoteOutput",
@@ -313,6 +314,7 @@ def register_tools(server: MCPServer[Any], app: Any) -> None:
                 limit=limit,
                 heading_path=heading_path,
                 heading_occurrence=heading_occurrence,
+                as_of=as_of,
             ),
         )
 

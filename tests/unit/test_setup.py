@@ -44,7 +44,10 @@ from datacron.setup_wizard import (
     CLIENT_CLAUDE_CODE,
     CLIENT_CLAUDE_DESKTOP,
     CLIENT_NONE,
+    SETUP_PRESET_ENTERPRISE_READONLY,
+    SETUP_PRESET_TEAM_RUNBOOK,
     SetupPlan,
+    apply_setup_preset,
     claude_code_stdio_config,
     run_setup,
 )
@@ -1697,3 +1700,67 @@ def test_setup_plan_accepts_runbooks_in_the_memory_vault_and_nothing_else_there(
                 )
             )
         )
+
+
+def test_enterprise_setup_presets_apply_expected_policies_and_cli_flags(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    base = SetupPlan(vault_path=vault, client=CLIENT_NONE, build_index=False)
+
+    ro_plan = apply_setup_preset(SETUP_PRESET_ENTERPRISE_READONLY, base)
+    assert ro_plan.read_only is True
+    assert ro_plan.enable_write is False
+    assert ro_plan.durability == "strict"
+    assert ro_plan.tool_profile == "essential"
+
+    with pytest.raises(ValueError, match="enterprise-readonly"):
+        apply_setup_preset(
+            SETUP_PRESET_ENTERPRISE_READONLY,
+            SetupPlan(vault_path=vault, enable_write=True),
+            explicit_fields={"enable_write"},
+        )
+
+    team_plan = apply_setup_preset(SETUP_PRESET_TEAM_RUNBOOK, base)
+    assert team_plan.read_only is False
+    assert team_plan.enable_write is True
+    assert team_plan.durability == "strict"
+    assert team_plan.tool_profile == "standard"
+    assert team_plan.runbook_vault_path == vault.resolve() / "runbooks"
+
+    cli_ro = _runner.invoke(
+        app,
+        [
+            "setup",
+            "--vault",
+            str(vault),
+            "--client",
+            "none",
+            "--no-index",
+            "--preset",
+            "enterprise-readonly",
+            "--yes",
+        ],
+    )
+    assert cli_ro.exit_code == 0, cli_ro.output
+    assert "read-only" in cli_ro.output.lower()
+
+    team_vault = tmp_path / "team"
+    team_vault.mkdir()
+    cli_team = _runner.invoke(
+        app,
+        [
+            "setup",
+            "--vault",
+            str(team_vault),
+            "--client",
+            "none",
+            "--no-index",
+            "--preset",
+            "team-runbook",
+            "--yes",
+        ],
+    )
+    assert cli_team.exit_code == 0, cli_team.output
+    assert (team_vault / "runbooks").is_dir()

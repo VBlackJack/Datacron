@@ -102,12 +102,16 @@ __all__ = [
     "CLIENT_NONE",
     "DEFAULT_WRITE_SUBFOLDERS",
     "INSTALL_SCOPE_CHOICES",
+    "SETUP_PRESET_CHOICES",
+    "SETUP_PRESET_ENTERPRISE_READONLY",
+    "SETUP_PRESET_TEAM_RUNBOOK",
     "MachineWriteEnvResult",
     "ResetExecutionError",
     "ResetGuardError",
     "ResetResult",
     "SetupPlan",
     "SetupResult",
+    "apply_setup_preset",
     "claude_code_stdio_config",
     "configure_user_write_env",
     "default_write_paths",
@@ -137,6 +141,13 @@ INSTALL_SCOPE_CHOICES: Final[tuple[str, ...]] = (
     INSTALL_SCOPE_BOTH,
     INSTALL_SCOPE_USER,
     INSTALL_SCOPE_PROJECT,
+)
+
+SETUP_PRESET_ENTERPRISE_READONLY: Final[str] = "enterprise-readonly"
+SETUP_PRESET_TEAM_RUNBOOK: Final[str] = "team-runbook"
+SETUP_PRESET_CHOICES: Final[tuple[str, ...]] = (
+    SETUP_PRESET_ENTERPRISE_READONLY,
+    SETUP_PRESET_TEAM_RUNBOOK,
 )
 
 # Default write-enabled subfolders. The vault root itself is deliberately never
@@ -324,6 +335,49 @@ class SetupResult:
     reset_result: ResetResult | None = None
     warnings: list[str] = field(default_factory=list)
     client_errors: list[str] = field(default_factory=list)
+
+
+def apply_setup_preset(
+    preset: str,
+    plan: SetupPlan,
+    *,
+    explicit_fields: set[str] | None = None,
+) -> SetupPlan:
+    """Apply enterprise configuration defaults to ``plan`` for ``preset``."""
+    explicit = explicit_fields or set()
+    cleaned = preset.strip().lower()
+    if cleaned not in SETUP_PRESET_CHOICES:
+        raise ValueError(
+            f"Unknown preset {preset!r}. Expected one of {list(SETUP_PRESET_CHOICES)}."
+        )
+    if cleaned == SETUP_PRESET_ENTERPRISE_READONLY:
+        if "enable_write" in explicit and plan.enable_write:
+            raise ValueError("Preset 'enterprise-readonly' cannot be combined with write access.")
+        return replace(
+            plan,
+            read_only=True,
+            enable_write=False,
+            write_paths=[],
+            durability=plan.durability if "durability" in explicit else "strict",
+            tool_profile=plan.tool_profile if "tool_profile" in explicit else "essential",
+        )
+    if "read_only" in explicit and plan.read_only:
+        raise ValueError("Preset 'team-runbook' cannot be combined with read-only mode.")
+    default_runbook = (
+        plan.vault_path.expanduser().resolve() / RUNBOOKS_SUBFOLDER_NAME.lstrip("_")
+        if plan.memory_vault_path is None
+        else plan.memory_vault_path.expanduser().resolve() / RUNBOOKS_SUBFOLDER_NAME
+    )
+    return replace(
+        plan,
+        read_only=False,
+        enable_write=plan.enable_write if "enable_write" in explicit else True,
+        durability=plan.durability if "durability" in explicit else "strict",
+        tool_profile=plan.tool_profile if "tool_profile" in explicit else "standard",
+        runbook_vault_path=(
+            plan.runbook_vault_path if "runbook_vault_path" in explicit else default_runbook
+        ),
+    )
 
 
 def _validate_plan(plan: SetupPlan) -> None:
@@ -695,6 +749,8 @@ def _prepare_write_setup(
     )
     for write_path in write_paths:
         write_path.mkdir(parents=True, exist_ok=True)
+    if plan.runbook_vault_path is not None:
+        plan.runbook_vault_path.expanduser().resolve().mkdir(parents=True, exist_ok=True)
     single_writer_warning = _single_writer_warning(memory_root or vault_root)
     if single_writer_warning is not None:
         warnings.append(single_writer_warning)

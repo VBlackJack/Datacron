@@ -1,0 +1,141 @@
+# Copyright 2026 Julien Bombled
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Unit and CLI tests for compliance audit export (``datacron audit export``)."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+from pathlib import Path
+
+from typer.testing import CliRunner
+
+from datacron.audit_export import AUDIT_EXPORT_FIELDS, AUDIT_EXPORT_SCHEMA
+from datacron.bootstrap import initialize_vault
+from datacron.cli import app
+from datacron.core.operation_log import OperationJournal, OperationRecord
+
+
+def _seed_journal(vault: Path) -> None:
+    initialize_vault(vault)
+    journal = OperationJournal(vault, retention_days=30, history_mode="full")
+    journal.append_record(
+        OperationRecord(
+            operation_id="01J5A000000000000000000001",
+            timestamp="2026-10-01T10:00:00+00:00",
+            op="create",
+            tool="create_note_ai",
+            note_id="01J5N000000000000000000001",
+            rel_path="_memory/facts/a.md",
+            before_hash=None,
+            after_hash="a" * 64,
+            actor="alice",
+            parameters={"request_id": "req-1", "title_chars": 5},
+            history_stored=True,
+        )
+    )
+    journal.append_record(
+        OperationRecord(
+            operation_id="01J5A000000000000000000002",
+            timestamp="2026-10-05T14:00:00+00:00",
+            op="append",
+            tool="append_journal",
+            note_id="01J5N000000000000000000001",
+            rel_path="_memory/facts/a.md",
+            before_hash="a" * 64,
+            after_hash="b" * 64,
+            actor="bob",
+            parameters={"heading": "Journal"},
+            history_stored=True,
+        )
+    )
+
+
+def test_audit_export_json_and_filters(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    _seed_journal(vault)
+    runner = CliRunner()
+
+    all_res = runner.invoke(app, ["audit", "export", "--vault", str(vault), "--format", "json"])
+    assert all_res.exit_code == 0, all_res.output
+    payload = json.loads(all_res.stdout)
+    assert payload["schema"] == AUDIT_EXPORT_SCHEMA
+    assert payload["count"] == 2
+    assert [row["actor"] for row in payload["records"]] == ["alice", "bob"]
+
+    filtered = runner.invoke(
+        app,
+        [
+            "audit",
+            "export",
+            "--vault",
+            str(vault),
+            "--format",
+            "json",
+            "--since",
+            "2026-10-03T00:00:00+00:00",
+            "--actor",
+            "bob",
+            "--tool",
+            "append_journal",
+        ],
+    )
+    assert filtered.exit_code == 0, filtered.output
+    f_payload = json.loads(filtered.stdout)
+    assert f_payload["count"] == 1
+    assert f_payload["records"][0]["operation_id"] == "01J5A000000000000000000002"
+
+
+def test_audit_export_csv_and_output_file(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    _seed_journal(vault)
+    out_file = tmp_path / "exports" / "audit.csv"
+    runner = CliRunner()
+
+    res = runner.invoke(
+        app,
+        [
+            "audit",
+            "export",
+            "--vault",
+            str(vault),
+            "--format",
+            "csv",
+            "--until",
+            "2026-10-02T00:00:00+00:00",
+            "--output",
+            str(out_file),
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert out_file.is_file()
+    rows = list(csv.DictReader(io.StringIO(out_file.read_text(encoding="utf-8"))))
+    assert list(rows[0].keys()) == list(AUDIT_EXPORT_FIELDS)
+    assert len(rows) == 1
+    assert rows[0]["actor"] == "alice"
+    assert rows[0]["request_id"] == "req-1"
+
+
+def test_audit_export_empty_uninitialized_vault_writes_nothing(tmp_path: Path) -> None:
+    vault = tmp_path / "plain"
+    vault.mkdir()
+    runner = CliRunner()
+
+    res = runner.invoke(app, ["audit", "export", "--vault", str(vault)])
+    assert res.exit_code == 0, res.output
+    payload = json.loads(res.stdout)
+    assert payload["count"] == 0
+    assert payload["records"] == []
+    assert not (vault / ".datacron").exists()

@@ -163,6 +163,11 @@
       "keep_dir_help": "Keep the sandbox directory after completion for manual inspection.",
       "header": "Datacron sandbox demo ({sandbox_path})",
       "cleaned_up": "Sandbox cleaned up: {cleaned_up}"
+    },
+    "audit": {
+      "help": "Export sanitized operation-journal records for compliance review.",
+      "export_help": "Export operation-journal records as JSON or CSV without note content.",
+      "exported": "Exported {count} audit record(s) to {output}."
     }
   },
   "companion": {
