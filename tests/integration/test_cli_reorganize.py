@@ -722,3 +722,21 @@ def test_freshness_by_type_option_uses_each_rule_window(
         ("_memory/facts/2026-08-29-stale.md", "stale"),
     ]
     assert "type_freshness" not in json.loads(plain.stdout)
+
+
+def test_reorganize_freshness_runs_without_vault_yaml(runner: CliRunner, tmp_path: Path) -> None:
+    vault = tmp_path / "plain"
+    vault.mkdir()
+    (vault / "note.md").write_text("# Plain note\n", encoding="utf-8")
+
+    result = runner.invoke(
+        app, ["reorganize", "--dry-run", "--freshness-days", "30", "--json", "--vault", str(vault)]
+    )
+    plain = runner.invoke(app, ["reorganize", "--dry-run", "--vault", str(vault)])
+
+    assert result.exit_code == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["scope"] is None
+    assert payload["freshness"] == []
+    assert not (vault / ".datacron").exists()
+    assert plain.exit_code == 2

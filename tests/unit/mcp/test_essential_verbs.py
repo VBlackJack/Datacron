@@ -286,13 +286,51 @@ async def test_remember_refuses_a_placement_tag_in_the_state_note_namespace(
     assert not (app.vault_root / "_memory" / "facts").exists()
 
 
-async def test_remember_refuses_a_vault_without_organization_rules(open_app: AppFactory) -> None:
+async def test_remember_creates_note_in_zero_convention_vault_within_write_paths(
+    open_app: AppFactory, tmp_vault: Path
+) -> None:
+    notes_dir = tmp_vault / "inbox"
+    notes_dir.mkdir(parents=True, exist_ok=True)
+    app = await open_app(None, write_paths=[notes_dir])
+
+    first = await _remember_impl(
+        app, content="Always run backups before upgrades.", kind="decision"
+    )
+    second = await _remember_impl(
+        app, content="Always run backups before upgrades.", kind="decision"
+    )
+
+    assert "error" not in first
+    assert first["created"] is True
+    assert first["rel_path"].startswith("inbox/")
+    assert "decision" in _read(app, first["rel_path"])
+    assert "error" not in second
+    assert second["rel_path"].endswith("-2.md")
+
+
+async def test_remember_without_organization_refuses_when_no_writable_path(
+    open_app: AppFactory, tmp_path: Path
+) -> None:
+    readonly_app = await open_app(None, read_only=True)
+    outside_app = await open_app(None, write_paths=[tmp_path / "unrelated"])
+
+    res_ro = await _remember_impl(readonly_app, content="Blocked read-only.")
+    res_out = await _remember_impl(outside_app, content="Blocked outside vault.")
+
+    assert "error" in res_ro
+    assert "error" in res_out
+    assert "no writable path" in res_out["error"]["message"]
+
+
+async def test_remember_without_organization_refuses_unknown_about_target(
+    open_app: AppFactory,
+) -> None:
     app = await open_app(None)
 
-    result = await _remember_impl(app, content="Where would this go?")
+    result = await _remember_impl(app, content="Orphan.", about="unknown-subject")
 
     assert "error" in result
-    assert "organization" in result["error"]["message"]
+    assert "no existing note" in result["error"]["message"]
 
 
 @pytest.mark.parametrize("content", ["", "   \n  "])

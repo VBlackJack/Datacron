@@ -58,9 +58,12 @@ Appended entries go under the single heading `Remembered`, as a dated line:
 compare-and-swap protected: on a conflict it is retried exactly once with the fresh hash.
 
 Without `about`, a new note is created in the folder that the vault's organization rules
-declare for the kind (placement tag `<placement_namespace>/<kind>`). With a subject that has
-no state note, the note carries the placement tag and the subject tag, and its folder is the
-one the first matching rule returns. The file name satisfies the rule's `naming` template.
+declare for the kind (placement tag `<placement_namespace>/<kind>`), with a file name matching
+the rule's `naming` template. When the vault declares no `organization` rules (zero-convention
+mode), `remember` writes directly into the first configured directory in `DATACRON_WRITE_PATHS`
+under `<YYYY-MM-DD>-<slug>.md` with tag `[kind]`. With a subject that has no state note, the
+note carries the placement tag and the subject tag, and its folder is the one the first
+matching rule returns.
 
 The receipt is `rel_path`, `operation_id`, `content_hash`, `indexed`, `created` and
 `appended`. Treat the memory as saved only when `indexed` is `true`. A replay (`replayed: true`)
@@ -74,7 +77,7 @@ What is refused, and why:
 | Empty or oversized `content`, a multi-line `source` | Bounded input. |
 | A `kind` outside `fact`, `decision`, `preference` | The kinds map to placement tags; nothing else is invented. |
 | A kind whose placement tag has no organization rule, or sits in the state-note namespace | A note must land where the vault says it belongs, and a state note is never created as a side effect. |
-| A vault with no `organization` rules, when a note would have to be created | There is no declared place to put it; point `about` at an existing note or declare the rules (see [vault organization](organization.md)). |
+| No writable path inside the vault when creating a note without `organization` rules | Zero-convention mode requires at least one confined directory in `DATACRON_WRITE_PATHS`. |
 | A path outside `DATACRON_WRITE_PATHS` | Same confinement and same error as `append_journal`. |
 | A note already exists at the derived path | Pass `about` with that path to add to it. |
 

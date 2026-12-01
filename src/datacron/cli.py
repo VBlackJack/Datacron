@@ -565,7 +565,7 @@ def status(
     config = _load_vault_yaml_or_exit(vault_root, settings=settings)
     initialized = config is not None
 
-    if config is not None:
+    if config is not None or vault_root.is_dir():
         reader = build_configured_reader(vault_root, read_only=True, settings=settings)
         note_count = len(asyncio.run(reader.stat_notes()))
     else:
@@ -1448,10 +1448,12 @@ def reorganize(
             exit_code=_EXIT_CONFIGURATION_ERROR,
         )
     if config is None:
-        _error(
-            _REORGANIZE_NO_CONFIG.format(vault_root=vault_root),
-            exit_code=_EXIT_CONFIGURATION_ERROR,
-        )
+        if freshness_days is None and not freshness_by_type:
+            _error(
+                _REORGANIZE_NO_CONFIG.format(vault_root=vault_root),
+                exit_code=_EXIT_CONFIGURATION_ERROR,
+            )
+        config = VaultConfig()
 
     try:
         plan = plan_organization(

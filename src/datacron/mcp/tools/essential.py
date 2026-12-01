@@ -53,11 +53,17 @@ from datacron.core.config import (
     ESSENTIAL_WHAT_CHANGED_MAX_LIMIT,
     ESSENTIAL_WHAT_CHANGED_MAX_OUT_OF_BAND,
     ESSENTIAL_WHAT_CHANGED_SUMMARY_MAX_CHARS,
+    MEMORY_SUBFOLDER_NAME,
     OrganizationConfig,
     OrganizationRule,
 )
 from datacron.core.operation_log import OperationLogError, OperationRecord
-from datacron.core.paths import PathConfinementError
+from datacron.core.paths import (
+    PathConfinementError,
+    effective_memory_root,
+    is_memory_root_rel_path,
+    is_within,
+)
 from datacron.core.scope import NoteAdmissionError, admits_note_path
 from datacron.core.security import REDACTED
 from datacron.core.vault_writer import WriteConflictError
@@ -138,11 +144,12 @@ _COVERAGE_STATEMENT: Final[str] = (
     "reconcile, or on a read-only server, is not visible here."
 )
 
-_REFUSAL_NO_ORGANIZATION: Final[str] = (
-    "remember needs the vault's organization rules to place a new note: declare "
-    "'organization' with a placement rule per kind and a tag policy in "
-    ".datacron/VAULT.yaml, or pass 'about' as the path or id of an existing note"
+_REFUSAL_NO_WRITABLE_PATH: Final[str] = (
+    "remember cannot create a new note without organization rules because no writable path "
+    "is configured inside the vault; configure DATACRON_WRITE_PATHS or pass 'about' as an "
+    "existing note path or id"
 )
+_ZERO_CONVENTION_COLLISION_LIMIT: Final[int] = 10
 _REFUSAL_NO_TAG_POLICY: Final[str] = (
     "remember needs organization.tags with a placement_namespace to name the "
     "placement tag of a new note; declare it in .datacron/VAULT.yaml"
@@ -333,6 +340,34 @@ class _Plan:
         self.tags = tags or []
 
 
+def _zero_convention_folder(app: DatacronApp) -> str | None:
+    """Return the first writable folder admitted inside vault_root or memory_root."""
+    if app.settings.read_only or not app.settings.write_paths:
+        return None
+    vault_root = app.vault_root.expanduser().resolve()
+    mem_root = effective_memory_root(vault_root, settings=app.settings)
+    for raw_path in app.settings.write_paths:
+        resolved = raw_path.expanduser().resolve()
+        if is_within(resolved, vault_root):
+            rel = resolved.relative_to(vault_root).as_posix()
+            folder = "" if rel == "." else rel
+        elif mem_root is not None and is_within(resolved, mem_root):
+            rel = resolved.relative_to(mem_root).as_posix()
+            folder = MEMORY_SUBFOLDER_NAME if rel == "." else rel
+        else:
+            continue
+        probe = f"{folder}/probe{_MARKDOWN_SUFFIX}" if folder else f"probe{_MARKDOWN_SUFFIX}"
+        if (
+            mem_root is not None
+            and not is_within(resolved, vault_root)
+            and not is_memory_root_rel_path(probe)
+        ):
+            continue
+        if app.scope.allows_rel_path(probe, "write"):
+            return folder
+    return None
+
+
 async def _plan_remember(app: DatacronApp, about: str | None, kind: str) -> _Plan:
     reference = about.strip() if isinstance(about, str) else ""
     if reference:
@@ -341,7 +376,14 @@ async def _plan_remember(app: DatacronApp, about: str | None, kind: str) -> _Pla
             return _Plan(append_to=existing)
     organization = app.organization
     if organization is None or not organization.rules:
-        raise EssentialRefusalError(_REFUSAL_NO_ORGANIZATION)
+        if reference:
+            raise EssentialRefusalError(
+                f"about {reference!r} names no existing note and no organization subjects are "
+                "declared; repeat with an existing note path or id, or omit 'about'"
+            )
+        if _zero_convention_folder(app) is None:
+            raise EssentialRefusalError(_REFUSAL_NO_WRITABLE_PATH)
+        return _Plan(tags=[kind])
     if not reference:
         return _Plan(tags=[_placement_tag(organization, kind)])
     matches = matching_subject_tags(reference, organization)
@@ -417,6 +459,45 @@ async def _append_with_retry(
     return result
 
 
+async def _create_zero_convention_remember(
+    app: DatacronApp,
+    *,
+    tags: list[str],
+    content: str,
+    kind: str,
+    source: str | None,
+    actor: str,
+) -> dict[str, Any]:
+    folder = _zero_convention_folder(app)
+    if folder is None:
+        raise EssentialRefusalError(_REFUSAL_NO_WRITABLE_PATH)
+    today = _today()
+    title = _derive_title(content, kind)
+    base_stem = f"{today}-{_slugify(title) or kind}"
+    body = _format_body(title, content, source)
+    for attempt in range(1, _ZERO_CONVENTION_COLLISION_LIMIT + 1):
+        suffix = "" if attempt == 1 else f"-{attempt}"
+        stem = f"{base_stem}{suffix}"
+        rel_path = f"{folder}/{stem}{_MARKDOWN_SUFFIX}" if folder else f"{stem}{_MARKDOWN_SUFFIX}"
+        result = await _create_note_ai_impl(
+            app,
+            rel_path=rel_path,
+            title=title,
+            body=body,
+            origin=ESSENTIAL_REMEMBER_ORIGIN,
+            confidence=ESSENTIAL_REMEMBER_CONFIDENCE,
+            tags=tags,
+            actor=actor,
+            request_id=None,
+        )
+        if not (_failed(result) and result["error"].get("type") == _FILE_EXISTS_ERROR):
+            return result
+    raise EssentialRefusalError(
+        f"a note already exists at {base_stem}{_MARKDOWN_SUFFIX}; repeat with 'about' pointing to "
+        "it, or word the memory differently"
+    )
+
+
 async def _create_for_remember(
     app: DatacronApp,
     *,
@@ -427,6 +508,10 @@ async def _create_for_remember(
     actor: str,
 ) -> dict[str, Any]:
     organization = app.organization
+    if organization is None or not organization.rules:
+        return await _create_zero_convention_remember(
+            app, tags=tags, content=content, kind=kind, source=source, actor=actor
+        )
     rule: OrganizationRule | None = resolve_rule(tags, organization)
     if rule is None:
         raise EssentialRefusalError(f"no organization rule governs the tags {tags}")

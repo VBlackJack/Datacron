@@ -61,9 +61,12 @@ protégée par comparaison de hash : en cas de conflit, elle est retentée exact
 le hash à jour.
 
 Sans `about`, une nouvelle note est créée dans le dossier que les règles d'organisation du vault
-déclarent pour ce type (tag de placement `<placement_namespace>/<kind>`). Avec un sujet sans note
-d'état, la note porte le tag de placement et le tag du sujet, et son dossier est celui que la
-première règle applicable renvoie. Le nom de fichier respecte le modèle `naming` de la règle.
+déclarent pour ce type (tag de placement `<placement_namespace>/<kind>`), avec un nom conforme
+au modèle `naming`. Quand le vault ne déclare aucune règle `organization` (mode sans convention),
+`remember` écrit directement dans le premier dossier configuré dans `DATACRON_WRITE_PATHS` sous
+`<YYYY-MM-DD>-<slug>.md` avec le tag `[kind]`. Avec un sujet sans note d'état, la note porte
+le tag de placement et le tag du sujet, et son dossier est celui que la première règle
+applicable renvoie.
 
 Le reçu contient `rel_path`, `operation_id`, `content_hash`, `indexed`, `created` et `appended`.
 Considère le souvenir comme enregistré seulement quand `indexed` vaut `true`. Un rejeu
@@ -77,7 +80,7 @@ Ce qui est refusé, et pourquoi :
 | Un `content` vide ou trop long, une `source` sur plusieurs lignes | Entrée bornée. |
 | Un `kind` hors de `fact`, `decision`, `preference` | Les types correspondent à des tags de placement ; rien d'autre n'est inventé. |
 | Un type dont le tag de placement n'a pas de règle d'organisation, ou se trouve dans l'espace de noms des notes d'état | Une note doit aller là où le vault dit qu'elle va, et une note d'état n'est jamais créée par effet de bord. |
-| Un vault sans règles `organization`, quand il faudrait créer une note | Aucun emplacement n'est déclaré ; vise une note existante avec `about` ou déclare les règles (voir [organisation du vault](organization.md)). |
+| Aucun dossier autorisé en écriture pour créer une note sans règles `organization` | Le mode sans convention exige au moins un dossier confiné dans `DATACRON_WRITE_PATHS`. |
 | Un chemin hors de `DATACRON_WRITE_PATHS` | Même confinement et même erreur que `append_journal`. |
 | Une note existe déjà au chemin dérivé | Passe `about` avec ce chemin pour la compléter. |
 

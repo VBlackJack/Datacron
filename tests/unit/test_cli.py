@@ -756,6 +756,22 @@ class TestStatusCountsWithoutReading:
         assert result.exit_code == 0
         assert not sidecar.exists()
 
+    def test_status_counts_notes_without_vault_yaml_and_writes_nothing(
+        self, runner: CliRunner, tmp_path: Path
+    ) -> None:
+        vault = tmp_path / "plain"
+        vault.mkdir()
+        (vault / "alpha.md").write_text("# Alpha\n", encoding="utf-8")
+        (vault / "sub").mkdir()
+        (vault / "sub" / "beta.md").write_text("# Beta\n", encoding="utf-8")
+
+        result = runner.invoke(app, ["status", "--vault", str(vault)])
+
+        assert result.exit_code == 0, result.stdout
+        assert "no (run `datacron init`)" in result.stdout
+        assert "notes:      2" in result.stdout
+        assert not (vault / ".datacron").exists()
+
 
 @pytest.mark.parametrize("command", ["status", "index", "reindex"])
 @pytest.mark.parametrize(
