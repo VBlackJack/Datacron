@@ -102,6 +102,7 @@ english.PresetTeamRunbook=Team Runbook (strict durability, confined writes, shar
 english.PresetInvalidSilent=Unknown /PRESET= value. Expected 'enterprise-readonly' or 'team-runbook'.
 english.PresetWriteConflict=/PRESET=enterprise-readonly cannot be combined with /ENABLEWRITE or /MACHINEWIDEWRITE.
 english.PresetRunbookWriteConflict=/PRESET=team-runbook cannot be combined with /DISABLEWRITE.
+english.PresetReadOnlyRunbookConflict=/PRESET=enterprise-readonly cannot be combined with /RUNBOOKVAULT=. The Enterprise Read-Only preset does not use a runbooks folder.
 french.ReinstallCaption=Configuration Datacron existante
 french.ReinstallDescription=Choisissez ce que cette installation doit faire avec le vault selectionne.
 french.ReinstallSubCaption=Garder conserve la configuration et l'index genere. Reinitialiser les supprime avant le setup ; les identites de notes, l'audit, les logs et les fichiers Markdown restent inchanges.
@@ -142,6 +143,7 @@ french.PresetTeamRunbook=Team Runbook (durabilite stricte, ecritures confinees, 
 french.PresetInvalidSilent=Valeur /PRESET= inconnue. Valeurs attendues : 'enterprise-readonly' ou 'team-runbook'.
 french.PresetWriteConflict=/PRESET=enterprise-readonly ne peut pas etre combine avec /ENABLEWRITE ou /MACHINEWIDEWRITE.
 french.PresetRunbookWriteConflict=/PRESET=team-runbook ne peut pas etre combine avec /DISABLEWRITE.
+french.PresetReadOnlyRunbookConflict=/PRESET=enterprise-readonly ne peut pas etre combine avec /RUNBOOKVAULT=. Le preset Enterprise Read-Only n'utilise pas de dossier de runbooks.
 
 [Files]
 Source: "{#PayloadPath}"; DestDir: "{app}"; DestName: "datacron.exe"; Flags: ignoreversion
@@ -289,6 +291,18 @@ begin
     Result := Trim(VaultPage.Values[1]);
 end;
 
+function SelectedPreset: String;
+begin
+  if WizardSilent then
+    Result := NormalizePreset(CommandLineValue('PRESET'))
+  else if PresetPage.SelectedValueIndex = 1 then
+    Result := PresetNameEnterpriseReadOnly
+  else if PresetPage.SelectedValueIndex = 2 then
+    Result := PresetNameTeamRunbook
+  else
+    Result := '';
+end;
+
 function SelectedRunbookVaultPath: String;
 var
   InheritedRunbook: String;
@@ -297,6 +311,12 @@ begin
     the server then uses _runbooks beside _memory. A silent run reuses the
     recorded folder unless /RUNBOOKVAULT= names another, /VAULT= switches vaults,
     or /SINGLEVAULT drops a memory vault that hosted the previous runbook folder. }
+  Result := '';
+  { The Enterprise Read-Only preset has no runbooks: setup refuses
+    --runbook-vault together with it, so neither the recorded folder nor the
+    wizard field is ever used for that preset. }
+  if SelectedPreset = PresetNameEnterpriseReadOnly then
+    Exit;
   if WizardSilent then
   begin
     Result := CommandLineValue('RUNBOOKVAULT');
@@ -413,18 +433,6 @@ begin
     Result := WritePage.Values[1];
 end;
 
-function SelectedPreset: String;
-begin
-  if WizardSilent then
-    Result := NormalizePreset(CommandLineValue('PRESET'))
-  else if PresetPage.SelectedValueIndex = 1 then
-    Result := PresetNameEnterpriseReadOnly
-  else if PresetPage.SelectedValueIndex = 2 then
-    Result := PresetNameTeamRunbook
-  else
-    Result := '';
-end;
-
 function QuotedArgument(const Value: String): String;
 begin
   { Quote unconditionally, and double a trailing backslash. A drive root such
@@ -528,9 +536,15 @@ begin
   if InitialMemoryPath = '' then
     InitialMemoryPath := Trim(PreviousMemoryVaultPath);
 
-  InitialRunbookPath := CommandLineValue('RUNBOOKVAULT');
-  if InitialRunbookPath = '' then
-    InitialRunbookPath := Trim(PreviousRunbookVaultPath);
+  { No runbook folder is prefilled for the Enterprise Read-Only preset. }
+  if NormalizePreset(CommandLineValue('PRESET')) = PresetNameEnterpriseReadOnly then
+    InitialRunbookPath := ''
+  else
+  begin
+    InitialRunbookPath := CommandLineValue('RUNBOOKVAULT');
+    if InitialRunbookPath = '' then
+      InitialRunbookPath := Trim(PreviousRunbookVaultPath);
+  end;
 
   VaultPage := CreateInputDirPage(
     wpWelcome,
@@ -646,6 +660,22 @@ begin
   LastDetectedVaultPath := SidecarRoot;
 end;
 
+procedure UpdateRunbookFieldState;
+var
+  RunbookEnabled: Boolean;
+begin
+  { The runbook field is meaningless for Enterprise Read-Only: disable it. }
+  RunbookEnabled := PresetPage.SelectedValueIndex <> 1;
+  VaultPage.Edits[2].Enabled := RunbookEnabled;
+  VaultPage.Buttons[2].Enabled := RunbookEnabled;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = VaultPage.ID then
+    UpdateRunbookFieldState;
+end;
+
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   if WizardSilent then
@@ -714,6 +744,13 @@ begin
   begin
     MarkSetupFailure(CustomMessage('PresetWriteConflict'));
     Result := CustomMessage('PresetWriteConflict');
+    Exit;
+  end;
+  if (SelectedPresetValue = PresetNameEnterpriseReadOnly) and
+     (CommandLineValue('RUNBOOKVAULT') <> '') then
+  begin
+    MarkSetupFailure(CustomMessage('PresetReadOnlyRunbookConflict'));
+    Result := CustomMessage('PresetReadOnlyRunbookConflict');
     Exit;
   end;
   if WizardSilent and
