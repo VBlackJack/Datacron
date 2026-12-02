@@ -249,7 +249,8 @@ bloquante sur la surface d'injection le compare au registre `MCPServer` vivant. 
 adossée à un processus est `search_regex`, qui démarre l'exécutable ripgrep configuré avec des
 arguments de motif et de glob fournis explicitement par l'appelant. Quand cet exécutable ne peut
 pas être lancé, `search_regex` ne démarre aucun processus : il compile le motif fourni par
-l'appelant avec le module `re` de Python et l'évalue contre les corps de chunks indexés dans ce
+l'appelant avec le module `re` de Python, qui décide de sa validité, et l'évalue avec le module
+`regex` (exécution seulement, sous l'échéance) contre les corps de chunks indexés dans ce
 processus. Ce chemin refuse les motifs trop longs et les formes catastrophiques connues avant
 toute lecture de l'index (un premier filtre, pas la protection), puis exécute chaque ligne sous
 un délai strict égal au temps restant de l'échéance de recherche. En cas de dépassement, la

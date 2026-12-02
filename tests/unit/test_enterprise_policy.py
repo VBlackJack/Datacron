@@ -613,3 +613,11 @@ def test_load_system_policy_rejects_duplicate_yaml_keys(tmp_path: Path) -> None:
     )
     with pytest.raises(SystemPolicyError, match="duplicate mapping key"):
         load_system_policy(policy_file)
+
+
+def test_policy_secret_patterns_accept_colon_sets_and_refuse_posix_classes() -> None:
+    pattern = r"password[:=]\s*(?P<secret>\S+)"
+    accepted = EnterprisePolicy(extra_secret_redaction_patterns=(pattern,))
+    assert accepted.extra_secret_redaction_patterns == (pattern,)
+    with pytest.raises(ValidationError, match="unsupported regex syntax"):
+        EnterprisePolicy(extra_secret_redaction_patterns=("[[:digit:]]+",))

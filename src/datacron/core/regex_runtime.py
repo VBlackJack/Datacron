@@ -16,19 +16,25 @@
 Static shape checks (see ``regex_safety``) cannot prove a pattern linear: shapes such as
 ``(?:a+a+)?a+b`` slip through. This module adds the guarantee the static check lacks, a
 wall-clock limit on every match, by running the pattern on the third-party ``regex``
-engine with a per-call ``timeout`` and ``concurrent=True`` (which releases the GIL, so a
-runaway match cannot freeze the event loop or other threads).
+engine with a per-call ``timeout`` and ``concurrent=True`` (which releases the GIL, so
+other threads keep running while a match is in progress).
+
+The bound is per call: a runaway match ends after at most the timeout. A caller that runs
+this synchronously inside an async handler still blocks its event loop for up to that
+timeout per timed-out string; only a caller that runs it in a worker thread keeps the
+loop free.
 
 ``re`` stays the validity gate: a pattern is accepted only if ``re.compile`` accepts it,
 and constructs that ``regex`` reads differently from ``re`` (fuzzy matching, POSIX
-classes) are refused. ``regex`` is used for execution only, in VERSION0 mode, which
-keeps ``re`` semantics. Built-in Datacron patterns stay on ``re``.
+classes inside a character set) are refused. ``regex`` is used for execution only, in
+VERSION0 mode, which keeps ``re`` semantics. Built-in Datacron patterns stay on ``re``.
 """
 
 from __future__ import annotations
 
 import math
 import re
+import warnings
 from collections.abc import Callable
 from typing import Final
 
@@ -58,7 +64,10 @@ _SUPPORTED_FLAGS: Final[int] = sum(_FLAG_MAP) | int(re.UNICODE)
 
 # The body of a ``{...}`` that regex reads as a fuzzy-matching constraint (``{e<=1}``,
 # ``{1<=i<=2,s<=1}``) while re reads the same text as literal characters.
+# The optional ``:charset`` suffix (``{e<=1:[a-z]}``) follows the constraint list.
 _FUZZY_BRACE_BODY: Final[re.Pattern[str]] = re.compile(r"[\s\d<>=+,ides]*[ides][\s\d<>=+,ides]*")
+_FUZZY_BODY_CHARS: Final[frozenset[str]] = frozenset(" \t\r\n0123456789<>=+,ides")
+_VERBOSE_INLINE_FLAG: Final[re.Pattern[str]] = re.compile(r"\(\?[a-zA-Z]*x")
 
 
 class UntrustedRegexError(ValueError):
@@ -78,26 +87,62 @@ class RegexTimeoutError(TimeoutError):
         self.timeout = timeout
 
 
-def _engine_only_construct(pattern: str) -> str | None:
+def _engine_only_construct(pattern: str, flags: int = 0) -> str | None:
     """Name a construct ``regex`` reads differently from ``re``, or None.
 
     ``re`` accepts both as literal text, so ``re.compile`` alone would not refuse them.
+    A ``[:`` is only special inside an open character set (``[[:alpha:]]``); at the top
+    level ``[:=]`` is an ordinary set and both engines read it alike. Braces inside a
+    set, after an escape or in a verbose-mode comment are literal for both engines.
     """
+    verbose = bool(int(flags) & int(re.VERBOSE)) or _VERBOSE_INLINE_FLAG.search(pattern) is not None
     index = 0
     length = len(pattern)
+    in_set = False
     while index < length:
         char = pattern[index]
         if char == "\\":
             index += 2
             continue
-        if char == "[" and pattern.startswith("[:", index):
-            return "POSIX character class"
-        if char == "{":
-            close = pattern.find("}", index)
-            if close != -1 and _FUZZY_BRACE_BODY.fullmatch(pattern, index + 1, close):
-                return "fuzzy matching constraint"
+        if in_set:
+            if char == "[" and pattern.startswith("[:", index):
+                return "POSIX character class"
+            if char == "]":
+                in_set = False
+            index += 1
+            continue
+        if char == "[":
+            in_set = True
+            index += 1
+            if pattern.startswith("^", index):
+                index += 1
+            if pattern.startswith("]", index):
+                index += 1
+            continue
+        if verbose and char == "#":
+            newline = pattern.find("\n", index)
+            index = length if newline == -1 else newline + 1
+            continue
+        if char == "{" and _is_fuzzy_brace(pattern, index):
+            return "fuzzy matching constraint"
         index += 1
     return None
+
+
+def _is_fuzzy_brace(pattern: str, start: int) -> bool:
+    """Whether the ``{`` at ``start`` opens a fuzzy constraint, with or without ``:set``."""
+    for end in range(start + 1, len(pattern)):
+        char = pattern[end]
+        if char == "}":
+            return _FUZZY_BRACE_BODY.fullmatch(pattern, start + 1, end) is not None
+        if char == ":":
+            return (
+                _FUZZY_BRACE_BODY.fullmatch(pattern, start + 1, end) is not None
+                and pattern.find("}", end) != -1
+            )
+        if char not in _FUZZY_BODY_CHARS:
+            return False
+    return False
 
 
 def compile_untrusted(
@@ -119,10 +164,14 @@ def compile_untrusted(
     if unsupported:
         raise UntrustedRegexError(f"unsupported regex flags: {unsupported:#x}")
     try:
-        reference = re.compile(pattern, int(flags))
+        # re warns about a nested-set look-alike such as "[[:alpha:]]"; that case is
+        # decided by the engine-only check below, whatever the warning filters say.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", FutureWarning)
+            reference = re.compile(pattern, int(flags))
     except re.error as exc:
         raise UntrustedRegexError(str(exc)) from exc
-    construct = _engine_only_construct(pattern)
+    construct = _engine_only_construct(pattern, int(flags))
     if construct is not None:
         raise UntrustedRegexError(
             f"unsupported regex syntax ({construct}); escape it to match literally"

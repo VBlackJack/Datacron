@@ -23,13 +23,14 @@ import asyncio
 import threading
 import time
 from collections.abc import AsyncIterator
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
 from datacron.core.models import Chunk, ChunkType
 from datacron.core.protocols import FTS5Store
 from datacron.core.regex_safety import has_catastrophic_regex_shape
+from datacron.indexing import ripgrep as ripgrep_module
 from datacron.indexing.ripgrep import (
     _RISKY_REPETITION_PATTERN,
     RegexFallbackError,
@@ -99,10 +100,19 @@ async def test_bypass_patterns_end_in_a_fallback_error_within_the_bound(pattern:
     assert time.perf_counter() - started < _TIMEOUT_SECONDS + _WALL_CLOCK_SLACK_SECONDS
 
 
-async def test_a_bad_search_neither_freezes_the_loop_nor_leaks_a_thread() -> None:
-    # Start the loop's idle executor worker first, so it is not mistaken for a leak.
-    await asyncio.to_thread(lambda: None)
-    baseline = threading.active_count()
+async def test_a_bad_search_neither_freezes_the_loop_nor_leaves_a_busy_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    worker_finished = threading.Event()
+    real_scan = ripgrep_module._scan_indexed_chunks
+
+    def _observed_scan(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return real_scan(*args, **kwargs)
+        finally:
+            worker_finished.set()
+
+    monkeypatch.setattr(ripgrep_module, "_scan_indexed_chunks", _observed_scan)
     ticks = 0
 
     async def _ticker() -> None:
@@ -120,14 +130,16 @@ async def test_a_bad_search_neither_freezes_the_loop_nor_leaks_a_thread() -> Non
 
     # 1 s of search at one tick per 50 ms is about 20; a frozen loop would tick once.
     assert ticks >= _MIN_TICKS
-    assert _threads_settle_to(baseline)
+    # The worker that ran the match has returned: it did not keep running after the error.
+    assert worker_finished.wait(_WALL_CLOCK_SLACK_SECONDS)
+    # And the pool still serves a small search promptly.
+    started = time.perf_counter()
+    assert await _search("needle", ["hay needle hay"]) != []
+    assert time.perf_counter() - started < _WALL_CLOCK_SLACK_SECONDS
 
 
-def _threads_settle_to(baseline: int) -> bool:
-    deadline = time.monotonic() + _WALL_CLOCK_SLACK_SECONDS + 1.0
-    while threading.active_count() > baseline and time.monotonic() < deadline:
-        time.sleep(0.05)
-    return threading.active_count() <= baseline
+async def test_a_colon_set_is_an_ordinary_fallback_pattern() -> None:
+    assert await _search("TODO[:]", ["a TODO: b", "no marker"]) != []
 
 
 async def test_a_benign_pattern_keeps_its_snippet() -> None:

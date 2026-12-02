@@ -25,6 +25,7 @@ from datacron.core import security
 from datacron.core.config import Settings
 from datacron.core.logger import _RedactingFormatter
 from datacron.core.operation_log import OperationContext
+from datacron.core.regex_safety import validate_secret_redaction_patterns
 from datacron.core.security import REDACTED, REDACTION_TIMEOUT_WITHHELD, SecretRedactor
 from datacron.core.vault_writer import FilesystemVaultWriter, SecretWriteBlockedError
 
@@ -140,3 +141,61 @@ async def test_write_guard_refuses_on_timeout_and_names_pattern(tmp_path: Path) 
         )
     assert time.monotonic() - started < SLOW_BUDGET_SECONDS + 2.0
     assert not (vault / "note.md").exists()
+
+
+COLON_SET_PATTERN = r"password[:=]\s*(?P<secret>\S+)"
+
+
+def test_validator_accepts_a_colon_set_and_the_redactor_runs_it() -> None:
+    assert validate_secret_redaction_patterns([COLON_SET_PATTERN]) == [COLON_SET_PATTERN]
+    redactor = SecretRedactor((COLON_SET_PATTERN,))
+    assert redactor.redact_text("password=hunter2 end") == f"password={REDACTED} end"
+    assert redactor.redact_text("password: hunter2") == f"password: {REDACTED}"
+
+
+def test_validator_refuses_a_posix_class_inside_a_set() -> None:
+    with pytest.raises(ValueError, match="unsupported regex syntax"):
+        validate_secret_redaction_patterns(["[[:digit:]]+"])
+
+
+def test_after_text_timeout_refuses_even_when_before_text_also_times_out() -> None:
+    redactor = SecretRedactor((rf"ZQX\d{{6}}|{SLOW_PATTERN}",))
+    before = "a" * 5000 + "\n"
+    after = before + "ZQX123456\n"
+    assert redactor.contains_write_secret_change(before, after) is True
+    assert redactor.pop_write_timeout_identity() == "custom[0]"
+
+
+def test_a_read_timeout_does_not_taint_a_later_genuine_write_refusal(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    writer = FilesystemVaultWriter(
+        vault,
+        Settings(
+            write_paths=[vault],
+            block_secret_writes=True,
+            secret_redaction_patterns=[SLOW_PATTERN],
+        ),
+    )
+    redactor = writer._secret_redactor
+    assert redactor.redact_text(SLOW_TEXT) == REDACTION_TIMEOUT_WITHHELD
+    with pytest.raises(SecretWriteBlockedError) as raised:
+        writer._guard_secret_write(b"token: ghp_" + b"a1B2c3D4e5F6g7H8i9J0" * 2)
+    assert "timeout" not in str(raised.value)
+    assert "secret redaction rule" in str(raised.value)
+
+
+def test_known_slow_text_is_not_rerun_within_the_redactor_lifetime() -> None:
+    redactor = SecretRedactor((SLOW_PATTERN,))
+    assert redactor.redact_text(SLOW_TEXT) == REDACTION_TIMEOUT_WITHHELD
+    started = time.monotonic()
+    assert redactor.redact_text(SLOW_TEXT) == REDACTION_TIMEOUT_WITHHELD
+    assert time.monotonic() - started < TEST_TIMEOUT_SECONDS / 4
+
+
+def test_timeout_memo_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(security, "TIMEOUT_MEMO_MAX_ENTRIES", 2)
+    redactor = SecretRedactor((SLOW_PATTERN,))
+    for size in (5000, 5001, 5002):
+        redactor.redact_text("a" * size)
+    assert len(redactor._timed_out) == 2

@@ -115,15 +115,48 @@ def test_helper_refuses_engine_only_syntax_that_re_reads_as_literal(pattern: str
         compile_untrusted(pattern)
 
 
-@pytest.mark.parametrize("pattern", [r"a\{e<=1\}", r"a{2,3}", r"a{,3}", r"[\[:]", r"x{ab}"])
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        r"a\{e<=1\}",
+        r"a{2,3}",
+        r"a{,3}",
+        r"[\[:]",
+        r"x{ab}",
+        r"key[:=](\w+)",
+        r"\d{2}[:h]\d{2}",
+        r"[:alpha:]",
+        r"TODO[:]",
+        r"[{d}]",
+        "(?x) a  # comment {e}\n b",
+    ],
+)
 def test_helper_accepts_escaped_or_ordinary_braces(pattern: str) -> None:
     compiled = compile_untrusted(pattern)
-    subject = "a{e<=1} aaa"
+    subject = "a{e<=1} aaa key:val 12h30 TODO: d} ab {d} a b :alph"
     expected = re.compile(pattern).search(subject)
     actual = compiled.search(subject)
     assert (actual is None) == (expected is None)
     if actual is not None and expected is not None:
         assert actual.span() == expected.span()
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [r"a{e<=1:[a-z]}", r"(?:ab){1<=s<=2:[0-9]}", r"[[:alpha:]]+", r"x[^[:digit:]]", r"[]a[:b:]]"],
+)
+def test_helper_refuses_fuzzy_charset_form_and_posix_class_inside_a_set(pattern: str) -> None:
+    with pytest.raises(UntrustedRegexError, match="unsupported regex syntax"):
+        compile_untrusted(pattern)
+
+
+def test_top_level_posix_looking_text_matches_like_re() -> None:
+    subject = "a key:val"
+    actual = compile_untrusted(r"key[:=](\w+)").search(subject)
+    expected = re.compile(r"key[:=](\w+)").search(subject)
+    assert actual is not None
+    assert expected is not None
+    assert actual.span() == expected.span()
 
 
 def test_helper_refuses_unsupported_flags() -> None:

@@ -19,13 +19,15 @@ from __future__ import annotations
 
 import base64
 import bisect
+import hashlib
 import logging
 import re
 import threading
-from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections import Counter, OrderedDict
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from functools import partial
+from typing import Any, Final, TypeVar
 
 import regex
 
@@ -48,6 +50,10 @@ REDACTION_TIMEOUT_WITHHELD: Final[str] = "[REDACTED: redaction timeout]"
 # Wall-clock limit of one custom pattern on one text. Read at call time.
 CUSTOM_REDACTION_TIMEOUT_SECONDS: Final[float] = 1.0
 CUSTOM_PATTERN_IDENTITY_FORMAT: Final[str] = "custom[{index}]"
+# Most (pattern, text) pairs remembered as timed out, so the same slow text is not run
+# again within one redactor's lifetime. Oldest entries are evicted first.
+TIMEOUT_MEMO_MAX_ENTRIES: Final[int] = 256
+_T = TypeVar("_T")
 _LOGGER: Final[logging.Logger] = logging.getLogger("datacron.security")
 _SNIPPET_MAX_CHARS: Final[int] = 160
 
@@ -300,19 +306,42 @@ class SecretRedactor:
         )
         self._state = threading.local()
         self._warned: set[str] = set()
+        self._timed_out: OrderedDict[tuple[str, bytes], None] = OrderedDict()
+        self._timed_out_lock = threading.Lock()
 
     def pop_write_timeout_identity(self) -> str | None:
         """Return and clear the identity of the pattern that timed out in this thread.
 
-        Set by the ``contains_write_secret*`` checks, which treat a timeout as a found
-        secret, so a caller can tell a timeout refusal from a genuine match.
+        Set only by the ``contains_write_secret*`` checks, which treat a timeout while
+        scanning the text being written as a found secret, so a caller can tell a timeout
+        refusal from a genuine match. Each check resets it first, so a timeout seen on a
+        read path never leaks into a later write refusal on a reused thread.
         """
         identity: str | None = getattr(self._state, "timeout_identity", None)
         self._state.timeout_identity = None
         return identity
 
+    def _run_custom(self, pattern: UntrustedPattern, text: str, operation: Callable[[], _T]) -> _T:
+        """Run one custom-pattern call, skipping a (pattern, text) pair that timed out.
+
+        A repeat of a pair already known to time out raises at once instead of blocking
+        the caller for the full limit again.
+        """
+        key = (pattern.identity, hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest())
+        with self._timed_out_lock:
+            known = key in self._timed_out
+        if known:
+            raise RegexTimeoutError(pattern.identity, CUSTOM_REDACTION_TIMEOUT_SECONDS)
+        try:
+            return operation()
+        except RegexTimeoutError:
+            with self._timed_out_lock:
+                self._timed_out[key] = None
+                while len(self._timed_out) > TIMEOUT_MEMO_MAX_ENTRIES:
+                    self._timed_out.popitem(last=False)
+            raise
+
     def _note_timeout(self, error: RegexTimeoutError) -> None:
-        self._state.timeout_identity = error.identity
         if error.identity in self._warned or getattr(self._state, "reporting", False):
             return
         # Once per pattern, and never re-entrantly: the log formatter redacts the warning
@@ -329,12 +358,15 @@ class SecretRedactor:
         finally:
             self._state.reporting = False
 
-    @staticmethod
     def _finditer(
-        pattern: re.Pattern[str] | UntrustedPattern, text: str
+        self, pattern: re.Pattern[str] | UntrustedPattern, text: str
     ) -> list[re.Match[str]] | list[regex.Match[str]]:
         if isinstance(pattern, UntrustedPattern):
-            return pattern.finditer(text, timeout=CUSTOM_REDACTION_TIMEOUT_SECONDS)
+            return self._run_custom(
+                pattern,
+                text,
+                partial(pattern.finditer, text, timeout=CUSTOM_REDACTION_TIMEOUT_SECONDS),
+            )
         return list(pattern.finditer(text))
 
     @classmethod
@@ -358,10 +390,16 @@ class SecretRedactor:
             redacted = pattern.sub(self._replace_secret_group, redacted)
         try:
             for custom in self._custom_patterns:
-                redacted = custom.sub(
-                    self._replace_custom_match,
-                    redacted,
-                    timeout=CUSTOM_REDACTION_TIMEOUT_SECONDS,
+                current = redacted
+                redacted = self._run_custom(
+                    custom,
+                    current,
+                    partial(
+                        custom.sub,
+                        self._replace_custom_match,
+                        current,
+                        timeout=CUSTOM_REDACTION_TIMEOUT_SECONDS,
+                    ),
                 )
         except RegexTimeoutError as error:
             self._note_timeout(error)
@@ -423,20 +461,28 @@ class SecretRedactor:
                 return True
         try:
             for custom in self._custom_patterns:
-                if custom.search(text, timeout=CUSTOM_REDACTION_TIMEOUT_SECONDS) is not None:
+                hit = self._run_custom(
+                    custom,
+                    text,
+                    partial(custom.search, text, timeout=CUSTOM_REDACTION_TIMEOUT_SECONDS),
+                )
+                if hit is not None:
                     return True
         except RegexTimeoutError as error:
             self._note_timeout(error)
             return True
         return False
 
-    def _write_findings(self, text: str) -> Counter[str]:
+    def _write_findings(self, text: str) -> tuple[Counter[str], str | None]:
         """Count the normalized high-confidence secret values ``text`` holds.
 
         One whole-text pass per detector, so multi-line credentials (PEM blocks, a value
         on the line after its label, YAML block scalars of any depth) are seen whole.
+        The second item is the identity of the first custom pattern that timed out, or
+        None: such a text was not fully scanned and may hold a secret.
         """
         found: Counter[str] = Counter()
+        timed_out: str | None = None
         for name, pattern in self._named_patterns:
             if name in _WRITE_PATTERN_NAMES:
                 for hit in pattern.finditer(text):
@@ -449,25 +495,35 @@ class SecretRedactor:
             found.update(_labelled_write_values(labelled))
         for custom in self._custom_patterns:
             try:
-                hits = custom.finditer(text, timeout=CUSTOM_REDACTION_TIMEOUT_SECONDS)
+                hits = self._run_custom(
+                    custom,
+                    text,
+                    partial(custom.finditer, text, timeout=CUSTOM_REDACTION_TIMEOUT_SECONDS),
+                )
             except RegexTimeoutError as error:
-                # Fail closed: an unscanned text may hold a secret, so count it as found.
                 self._note_timeout(error)
-                found[f"<redaction timeout: {error.identity}>"] += 1
+                if timed_out is None:
+                    timed_out = error.identity
                 continue
             for custom_hit in hits:
                 left, right = self._secret_span(custom_hit)
                 found[text[left:right]] += 1
-        return found
+        return found, timed_out
 
     def contains_write_secret(self, text: str) -> bool:
         """Return whether ``text`` holds a high-confidence secret worth blocking a write for.
 
         Unlike :meth:`contains_secret` this ignores prose mentions of secret words and only
         reports credential formats, labelled assignments with a secret-looking value, bearer
-        or basic credentials, and operator-configured custom patterns.
+        or basic credentials, and operator-configured custom patterns. A custom pattern that
+        times out counts as a finding.
         """
-        return bool(self._write_findings(text))
+        self._state.timeout_identity = None
+        found, timed_out = self._write_findings(text)
+        if timed_out is not None:
+            self._state.timeout_identity = timed_out
+            return True
+        return bool(found)
 
     def contains_write_secret_change(self, before: str | None, after: str) -> bool:
         """Return whether turning ``before`` into ``after`` adds a secret to the note.
@@ -476,13 +532,19 @@ class SecretRedactor:
         the write is blocked when ``after`` holds a finding more often than ``before``.
         Secrets already stored in the note therefore never block a later write, while any
         way of assembling one (appending, filling a template, deleting a breaker) does.
+        A custom pattern that times out on ``after`` always blocks the write, whatever
+        ``before`` did: the new text could not be scanned.
         """
-        after_findings = self._write_findings(after)
+        self._state.timeout_identity = None
+        after_findings, after_timeout = self._write_findings(after)
+        if after_timeout is not None:
+            self._state.timeout_identity = after_timeout
+            return True
         if not after_findings:
             return False
         if before is None:
             return True
-        before_findings = self._write_findings(before)
+        before_findings, _before_timeout = self._write_findings(before)
         return any(count > before_findings[value] for value, count in after_findings.items())
 
     def scan_text(self, text: str) -> list[SecretMatch]:

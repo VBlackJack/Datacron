@@ -680,10 +680,11 @@ async def _fallback_indexed_regex_search(
     The pattern is refused or compiled before the index is touched, so a rejected
     pattern costs no I/O. The scan then streams the index in bounded batches and
     stops at the first ``limit`` admitted matches, so the deadline is only reached
-    by a query that matches nothing. The deadline is observed between batches: it
-    cannot preempt ``re`` while it holds the GIL inside one batch, which is what
-    bounds a batch rather than the whole scan. Installing ripgrep avoids this
-    fallback entirely.
+    by a query that matches nothing. Each batch runs in a worker thread on the
+    ``regex`` engine under a per-call timeout equal to the time left before the
+    deadline, so a runaway match ends at the deadline instead of outliving it, and
+    the event loop stays free meanwhile. Installing ripgrep avoids this fallback
+    entirely.
 
     Filter order is deliberate and load-bearing. ``glob`` is lexical and free, the
     regex is the selective step, and ``admit`` is a filesystem call costing

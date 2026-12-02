@@ -86,4 +86,9 @@ def test_compiled_pattern_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_regex_only_syntax_is_refused() -> None:
     with pytest.raises(ValidationError, match="not a valid regex"):
-        RunbookRole(stem="a", match="[:alpha:]")
+        RunbookRole(stem="a", match="[a[:digit:]]+")
+
+
+def test_top_level_colon_set_is_an_ordinary_role_pattern() -> None:
+    role = RunbookRole(stem="a", match="[:alpha:]+")
+    assert role.matches(":") is True

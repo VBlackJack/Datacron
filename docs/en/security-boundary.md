@@ -238,7 +238,8 @@ The blocking injection-surface property compares it with the live `MCPServer` re
 The only process-backed capability is `search_regex`, which starts the configured
 ripgrep executable with explicit caller-provided pattern and glob arguments. When that
 executable cannot be launched, `search_regex` starts no process at all: it compiles the
-caller-provided pattern with Python `re` and evaluates it against indexed chunk bodies in
+caller-provided pattern with Python `re`, which decides validity, and evaluates it with the
+`regex` module (execution only, under the deadline) against indexed chunk bodies in
 this process. That path refuses over-long patterns and known catastrophic shapes before
 reading the index (a first filter, not the protection), then runs each line under a hard
 timeout equal to the time left in the search deadline. On timeout the search ends with the
