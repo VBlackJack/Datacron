@@ -21,6 +21,7 @@ via :func:`reset_settings_cache`.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import stat
@@ -55,6 +56,12 @@ from datacron.core.memory_protocol import (
 )
 from datacron.core.policy import EnterprisePolicy, load_system_policy
 from datacron.core.query_expansion import default_query_expansion, normalize_term_map
+from datacron.core.regex_runtime import (
+    RegexTimeoutError,
+    UntrustedPattern,
+    UntrustedRegexError,
+    compile_untrusted,
+)
 from datacron.core.regex_safety import (
     DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH,
     has_catastrophic_regex_shape,
@@ -307,6 +314,14 @@ RUNBOOK_CAPTURE_KINDS: Final[tuple[str, ...]] = (
     "open_question",
 )
 RUNBOOK_MARKDOWN_SUFFIX: Final[str] = ".md"
+# A role pattern runs against file stems, so a stem longer than a filename component
+# cannot be a real file and is never offered to the pattern.
+RUNBOOK_ROLE_MAX_STEM_LENGTH: Final[int] = 255
+RUNBOOK_ROLE_MATCH_TIMEOUT_SECONDS: Final[float] = 0.25
+RUNBOOK_ROLE_PATTERN_CACHE_SIZE: Final[int] = 256
+
+# Plain stdlib logger: ``datacron.core.logger`` imports this module, so it cannot be used here.
+_LOGGER = logging.getLogger(__name__)
 RUNBOOK_NAMING_SLUG: Final[str] = "slug"
 RUNBOOK_NAMING_SERVICE: Final[str] = "service"
 DEFAULT_RUNBOOK_DIRECTORY_NAMING: Final[str] = "{slug}-runbook"
@@ -912,7 +927,8 @@ class RunbookRole(BaseModel):
             raise ValueError(f"runbook role match has a catastrophic regex shape: {pattern!r}")
         try:
             re.compile(pattern)
-        except re.error as exc:
+            _runbook_role_pattern(pattern)
+        except (re.error, UntrustedRegexError) as exc:
             raise ValueError(f"runbook role match is not a valid regex: {pattern!r}") from exc
         return pattern
 
@@ -925,15 +941,47 @@ class RunbookRole(BaseModel):
 
     @model_validator(mode="after")
     def _stem_satisfies_match(self) -> RunbookRole:
-        if re.fullmatch(self.match, self.stem) is None:
+        try:
+            own_stem_matches = self._fullmatch(self.stem)
+        except RegexTimeoutError as exc:
+            raise ValueError(
+                f"runbook role pattern {self.match!r} exceeded its "
+                f"{RUNBOOK_ROLE_MATCH_TIMEOUT_SECONDS:g}s time limit on its own stem"
+            ) from exc
+        if not own_stem_matches:
             raise ValueError(
                 f"runbook role stem {self.stem!r} does not match its own pattern {self.match!r}"
             )
         return self
 
     def matches(self, stem: str) -> bool:
-        """Return whether an existing file stem plays this role."""
-        return re.fullmatch(self.match, stem) is not None
+        """Return whether an existing file stem plays this role.
+
+        A stem over the filename length cap never matches. A pattern that exceeds its
+        time limit is treated as not matching, and the event is logged by role stem.
+        """
+        try:
+            return self._fullmatch(stem)
+        except RegexTimeoutError as exc:
+            _LOGGER.warning(
+                "runbook role %r pattern %r exceeded its %gs time limit; treated as no match",
+                self.stem,
+                self.match,
+                exc.timeout,
+            )
+            return False
+
+    def _fullmatch(self, stem: str) -> bool:
+        if len(stem) > RUNBOOK_ROLE_MAX_STEM_LENGTH:
+            return False
+        compiled = _runbook_role_pattern(self.match)
+        return compiled.fullmatch(stem, timeout=RUNBOOK_ROLE_MATCH_TIMEOUT_SECONDS) is not None
+
+
+@lru_cache(maxsize=RUNBOOK_ROLE_PATTERN_CACHE_SIZE)
+def _runbook_role_pattern(pattern: str) -> UntrustedPattern:
+    """Compile a role pattern once; the cache is keyed by the pattern text."""
+    return compile_untrusted(pattern, identity="runbook role pattern")
 
 
 @final
