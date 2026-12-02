@@ -1,6 +1,6 @@
 # Parcours quotidiens et validation mesurée
 
-[English](../en/daily-workflows.md) | **Français**
+**Français** | [English](../en/daily-workflows.md)
 
 ## Démarrer avec du contexte utile
 
@@ -24,8 +24,9 @@ sections peuvent alors céder la place à un extrait borné de la note entière.
 ## État actuel et historique
 
 La recherche rétrograde les notes explicitement marquées `archived: true`,
-`status: archived`, ou portant les anciens tags frontmatter `memory/archive` ou
-`meta/archive`. Le chemin et la date de modification ne prouvent pas ce statut.
+`status: archived`, ou portant un tag d'archive (`archive/compacted`, `archive/journal-digest`,
+`memory/archive`, `meta/archive`, `#tags` en ligne ou `archive_tags:` déclaré dans `VAULT.yaml`).
+Le chemin et la date de modification ne prouvent pas ce statut.
 Les signaux d'invalidation et de remplacement gardent leur priorité. Les résultats
 historiques exposent `lifecycle` : `archived`, `invalidated` ou `superseded`.
 L'absence de ce champ ne certifie pas que l'information est actuelle.

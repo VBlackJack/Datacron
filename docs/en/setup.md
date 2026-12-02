@@ -272,7 +272,7 @@ datacron protocol uninstall --client all
 | `DATACRON_TOOL_DESCRIPTION_PROFILE` | `standard` | Tool description profile: `standard` or opt-in `compact`. |
 | `DATACRON_TOOL_PROFILE` | `standard` | Tool profile: `standard` (23 tools) or opt-in `essential` (5 tools, see the [essential profile](essential-profile.md)). An unknown value refuses to start. |
 | `DATACRON_POLICY_FILE` | unset | Explicit path to the locked enterprise `policy.yaml` file; merges taking the strictest security ceiling per field when an OS system policy also exists. See [Security boundary](security-boundary.md). |
-| `DATACRON_BLOCK_SECRET_WRITES` | `false` | Opt-in write secret guard rejecting writes and `apply_organization_manifest` commits that match `SecretRedactor` patterns before commit. |
+| `DATACRON_BLOCK_SECRET_WRITES` | `false` | Opt-in write secret guard rejecting single-note writes (journaled or not), `apply_organization_manifest` commits, and `runbook_capture` (`source` included) that match `SecretRedactor` patterns before commit. |
 
 Path lists use the OS separator: `:` on Unix, `;` on Windows.
 
@@ -361,12 +361,12 @@ For the next steps, move on to the [user guide](user-guide.md).
 
 ## 12. Datacron Companion, Dual-Vault migration & maintenance CLI
 
-- **Graphical Control Panel (`datacron companion`)**: launches a local control panel on `127.0.0.1` (session-token CSRF and `Host`/`Origin` validation) with 9 tabs (Dashboard, Vaults & Topology, Search & Preview, Graph & Compaction, MCP Clients, History & Audit with JSON/CSV Export, Memory Inbox, Diagnostics (`Doctor`) with Stats & Governance (`GET /api/stats`), Settings) and live FR/EN switching. `--vault` and `--memory-vault` are saved into the Companion profile before it starts; `--vault` without `--memory-vault` is a single-vault choice and clears the stored memory vault. An invalid profile is refused rather than replaced:
+- **Graphical Control Panel (`datacron companion`)**: launches a local control panel on `127.0.0.1` (session-token CSRF, CSP nonce, `Host`/`Origin` validation on **both `GET` and `POST`** API routes, `Path.home()` refusal, and HTTP `403` mapping for policy/read-only/confinement violations) with 9 tabs (Dashboard, Vaults & Topology, Search & Preview, Graph & Compaction, MCP Clients, History & Audit with JSON/CSV Export, Memory Inbox, Diagnostics (`Doctor`) with Stats & Governance (`GET /api/stats`), Settings) and live FR/EN switching. Compaction respects locked `policy.yaml` ceilings. `--vault` and `--memory-vault` are saved into the Companion profile before it starts; `--vault` without `--memory-vault` is a single-vault choice and clears the stored memory vault. An invalid profile is refused rather than replaced:
   ```bash
   datacron companion --vault /path/to/vault
   ```
 - **Enterprise diagnostics, stats, and CI governance CLI**: run `datacron doctor` (`--json`, `--support-bundle <file.json>`), `datacron stats --json`, `datacron demo`, `datacron scan-secrets` (`--format text|json|sarif`), `datacron check` (`--format text|json|sarif`, `--strict`), `datacron policy validate|show|schema`, `datacron template validate|schema`, `datacron audit export --format json|csv`, and `datacron glossary import <file>`. See the [Enterprise adoption guide](enterprise-adoption.md).
-- **Atomic Single-to-Dual Vault Migration (`datacron migrate-memory`)**: copies `.datacron/`, `_memory/` and `_runbooks/` (when present) from an existing single vault into a dedicated memory vault, verifies every copied file by SHA-256, rebuilds the FTS5 index across both roots, and reconfigures the detected MCP clients (`--client all --scope user` by default; `--client none` leaves them unchanged). The source copies are kept unless you pass `--cleanup-source`. `--enable-write` / `--no-write` set the write allowlist of the reconfigured clients; omitted, each client keeps its current write setting.
+- **Atomic Single-to-Dual Vault Migration (`datacron migrate-memory`)**: copies `.datacron/`, `_memory/` and `_runbooks/` (when present) from an existing single vault into a dedicated memory vault under locked `policy.yaml` checks (`force_read_only`, `allowed_write_roots`), verifies every copied file by SHA-256, rebuilds the FTS5 index across both roots, and reconfigures the detected MCP clients (`--client all --scope user` by default; `--client none` leaves them unchanged). The source copies are kept unless you pass `--cleanup-source`. `--enable-write` / `--no-write` set the write allowlist of the reconfigured clients; omitted, each client keeps its current write setting.
 
   **Stop the running MCP clients and Datacron servers first**: a write made during the copy is not carried over. Afterwards, restart the clients, check that they read the memory vault, then remove `.datacron/` and `_memory/` from the documentation vault (or rerun with `--cleanup-source`). With `--client none`, run `datacron setup --memory-vault ...` to point the clients at the new location.
 
@@ -378,7 +378,7 @@ For the next steps, move on to the [user guide](user-guide.md).
   ```bash
   datacron graph-health --vault /path/to/vault --json
   ```
-- **Smart Memory Compaction (`datacron compact-memory`)**: consolidates `_memory/journal/` notes older than `--older-than-days` (default `30`) into monthly archive digests (`_memory/archive/journal-YYYY-MM.md`) while preserving wikilinks. With `--apply`, each compacted source journal gets the `archive/compacted` and `memory/archive` tags and a `compacted_into` field naming its digest; its `status` is not changed. The vault is given with `--vault` (or as a positional argument):
+- **Smart Memory Compaction (`datacron compact-memory`)**: enforces locked `policy.yaml` ceilings (`force_read_only`, `allowed_write_roots`) and consolidates `_memory/journal/` notes older than `--older-than-days` (default `30`) into monthly archive digests (`_memory/archive/journal-YYYY-MM.md`) while preserving wikilinks. With `--apply`, each compacted source journal gets the `archive/compacted` and `memory/archive` tags and a `compacted_into` field naming its digest; its `status` is not changed. The vault is given with `--vault` (or as a positional argument):
   ```bash
   datacron compact-memory --vault /path/to/vault --older-than-days 30 --dry-run
   datacron compact-memory --vault /path/to/vault --older-than-days 30 --apply
@@ -423,10 +423,12 @@ $version = & .venv\Scripts\python.exe -c "from datacron import __version__; prin
 & .venv\Scripts\python.exe packaging\windows\build_installer.py --app-version $version
 ```
 
-The wrapper runs `dist/datacron.exe --version` and requires an exact match with the requested
-installer version before starting Inno Setup. A missing or stale executable stops the build with
-an explicit error. Direct ISCC compilation is intentionally rejected by the `.iss` file so local
-and CI builds cannot bypass this check.
+The wrapper runs `dist/datacron.exe --version`, requires an exact match with the requested
+installer version, and forwards a reserved `/DPayloadPath` define to Inno Setup before
+starting compilation. On Linux, `scripts/build_installer.sh` clears and verifies the binary's
+executable stack flag (`PT_GNU_STACK`) via `scripts/clear_execstack.py`. A missing or stale
+executable stops the build with an explicit error. Direct ISCC compilation is intentionally
+rejected by the `.iss` file so local and CI builds cannot bypass this check.
 
 ## Troubleshooting
 

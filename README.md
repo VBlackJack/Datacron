@@ -197,7 +197,7 @@ Useful environment variables:
 | `DATACRON_EXTRA_READ_VAULTS` | empty | optional read-only secondary vault mounts (`prefix=path` separated by OS path separator or JSON object) |
 | `DATACRON_READ_PATHS` | empty | read allowlist; client setup sets it to the vault(s) |
 | `DATACRON_WRITE_PATHS` | empty | write allowlist; empty = write tools disabled |
-| `DATACRON_POLICY_FILE` | unset | optional override path for the locked enterprise `policy.yaml` file (otherwise uses the OS system path) |
+| `DATACRON_POLICY_FILE` | unset | optional explicit overlay for locked enterprise `policy.yaml` (merges at the strictest ceiling per field with the OS policy path) |
 | `DATACRON_BLOCK_SECRET_WRITES` | `false` | opt-in write secret guard rejecting writes that match `SecretRedactor` patterns |
 | `DATACRON_MAX_RESULT_COUNT` | `20` | maximum number of results returned |
 | `DATACRON_MAX_RESULT_TOKENS` | `8000` | token budget for search results |
@@ -299,14 +299,14 @@ machine-local absolute paths, so a synced vault carries them to every machine. P
 | Surface | Current state |
 |---|---|
 | Vault reading | `list_notes`, `get_note`, resources `datacron://vault/map`, `vault/info`, `policy/active` |
-| Search | SQLite FTS5/BM25, single-word, multi-word phrase and hyphenated `query_expansion`, `freshness` verdicts, temporal re-rank, `ripgrep` via `search_regex` |
+| Search | SQLite FTS5/BM25, single-word, multi-word phrase, hyphenated and diacritic-insensitive `query_expansion`, `freshness` verdicts, temporal re-rank, `ripgrep` via `search_regex` |
 | Local graph | Wikilinks and backlinks via `get_backlinks` |
 | Writing | 9 confined note tools + 1 organization batch, journaled and disabled by default without `DATACRON_WRITE_PATHS` |
 | MCP transport | Python MCP SDK v2 through `MCPServer`, local stdio only; modern `2026-07-28` protocol and legacy `2025-11-25` compatibility, with no HTTP listener |
 | Index | `datacron index` incremental, `datacron reindex` full, conditional repair on read |
 | Organization | Optional `organization` block in `VAULT.yaml`; `datacron reorganize --dry-run` measures the gap read-only, `apply_organization_manifest` applies |
 | Evaluation | `datacron eval` over the real MCP pipeline: recall@k, MRR, nDCG, freshness, latency, and payload tokens |
-| Guided setup | `datacron setup`: init + index + MCP registration in one command (`--memory-vault`, `--preset enterprise-readonly|team-runbook`, `--from-template`) |
+| Guided setup | `datacron setup`: init + index + MCP registration in one command (`--memory-vault`, `--single-vault`, `--preset enterprise-readonly|team-runbook`, `--from-template`) |
 | Graphical control panel | `datacron companion`: local graphical control panel (`127.0.0.1`, 9 tabs) for topology, search, graph diagnostics, compaction, MCP clients, audit export (JSON/CSV), memory inbox, Doctor with Stats & Governance (`GET /api/stats`), and CAS settings |
 | Enterprise & CI governance | Locked `policy.yaml` ceilings, `datacron doctor` (`--support-bundle`), `datacron stats`, `datacron scan-secrets`, `datacron check --format sarif`, `datacron audit export`, `datacron policy`/`template`, `datacron glossary import`, and `datacron demo` |
 | Clients | Auto-detect and register via `datacron setup --client all`: Claude Desktop, Claude Code, Cursor, Gemini CLI, Antigravity, LM Studio, Codex CLI, Windsurf, VS Code |

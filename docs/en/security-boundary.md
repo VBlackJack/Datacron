@@ -62,10 +62,14 @@ Writes are confined to the vault root and, in addition, must fall within an expl
 and not writable, and a path outside note admission is neither. Every note write passes
 the same admission as a read, on the path as given and on the path it resolves to, before
 the note is opened, and the refusal is the same whether the note exists or not. A write
-also refuses a path that crosses a symlink or a junction below the vault root, even one
-that stays inside the vault; other reparse points, such as OneDrive cloud placeholders,
-are not links and are written normally. A refused path is reported as the vault-relative path the client sent; the
-resolved host path is only logged locally.
+and every host-path guard in `datacron.core.link_guards` also refuse paths that traverse a
+symlink, junction, or link reparse point along the full ancestor chain (exempting only
+macOS system firmlinks `/var`, `/tmp`, and `/etc`); other reparse points, such as OneDrive
+cloud placeholders, are not links and are handled normally. Operation recovery repair
+(`repair_recovery`) likewise checks `assert_within_write_paths` and lexical path/link
+safety before `.resolve()` and rechecks them inside advisory locks. A refused path is
+reported as the vault-relative path the client sent; the resolved host path is only
+logged locally.
 
 Runbook files have a second, separate write root, the runbook vault
 (`DATACRON_RUNBOOK_VAULT`, else `_runbooks` beside `_memory`), always inside the served vault. Only the
@@ -93,11 +97,14 @@ workstation settings cannot relax organizational security ceilings:
 
 - Linux: `/etc/datacron/policy.yaml`
 - macOS: `/Library/Application Support/Datacron/policy.yaml`
-- Windows: `%ProgramData%\Datacron\policy.yaml` (resolved via Shell Known Folders)
-- Overlay / explicit override: `DATACRON_POLICY_FILE` (explicit file path; fails closed if missing or symlinked; merges taking the strictest security ceiling per field when an OS-level `policy.yaml` also exists)
+- Windows: `%ProgramData%\Datacron\policy.yaml` resolved from the OS kernel (`GetSystemWindowsDirectoryW`) and HKLM `SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\ProgramData`, ignoring user-overridable `PROGRAMDATA` and `SYSTEMDRIVE` environment variables
+- Overlay / explicit override: `DATACRON_POLICY_FILE` (explicit file path; fails closed if missing or symlinked along any ancestor component via `datacron.core.link_guards`; merges taking the strictest security ceiling per field when an OS-level `policy.yaml` also exists)
 
-Any malformed file, unknown field, invalid regex pattern, or symlinked path component fails
-closed at startup. Supported enforcement fields:
+Any malformed file, unknown field, invalid or catastrophic regex pattern (checked via the
+shared AST-based `re._parser` guard in `datacron.core.regex_safety`), or symlinked path
+component fails closed at startup. Policy ceilings stay enforced across `Settings.model_copy`,
+Companion, `compact-memory`, `migrate-memory`, `setup`, `glossary import`, and
+`runbook_capture`. Supported enforcement fields:
 
 - `force_read_only`: enforces certified read-only mode (`DATACRON_READ_ONLY=true`) and refuses mutating registrations.
 - `forbid_disable_secret_redaction`: refuses `DATACRON_REDACT_SECRETS=off`.
@@ -129,22 +136,24 @@ durable. Exact note history is not scrubbed because it is the reversible source
 material, not an output log.
 
 The default detector covers labelled passwords, tokens, keys and fingerprints
-(including compound and quoted keys such as `DB_PASSWORD=`, `"api_key":` or
-`secret_key:`, and the French labels `mot de passe` and `mdp`), Bearer and Basic
+(including compound, quoted, and Markdown bold/italic/backtick-wrapped labels such as
+`DB_PASSWORD=`, `"api_key":`, `**Password:**`, or YAML block scalars `|`/`>`, plus the
+French labels `mot de passe` and `mdp`), Bearer and Basic
 credentials, passwords in URL userinfo, common token prefixes (GitHub, GitLab,
 HashiCorp Vault `hvs.`/`hvb.`, npm `npm_`, PyPI `pypi-`, Slack tokens and webhooks,
 Stripe, Google API keys, OpenAI-style keys, Anthropic, JWTs), Azure Storage
-`AccountKey=` credentials, AWS access keys, PEM and PGP private keys, and
-secret-bearing heading slugs. Additional regular expressions can be supplied as a
+`AccountKey=` credentials, AWS access keys, linear-time PEM and PGP private keys, and
+secret-bearing heading slugs, while skipping already redacted `[REDACTED]` markers. Additional regular expressions can be supplied as a
 JSON string list in `DATACRON_SECRET_REDACTION_PATTERNS` or through
-`extra_secret_redaction_patterns` in `policy.yaml`. A custom expression may
+`extra_secret_redaction_patterns` in `policy.yaml` (both validated through `datacron.core.regex_safety` to reject nested repetition, quantified alternation, repeated backreferences, and long runs of consecutive unbounded quantifiers). A custom expression may
 define a named group called `secret` to preserve the surrounding match; otherwise
 the complete match is replaced.
 
 When `DATACRON_BLOCK_SECRET_WRITES=true` (or `block_secret_writes: true` in `policy.yaml`),
-ordinary vault writes inspect the target content before commit and fail closed with
-`SecretWriteBlockedError` if a secret pattern matches (`revert_note` remains allowed so
-operators can roll back prior history). Point-in-time reads (`get_note(as_of=...)`) keep
+ordinary journaled and non-journaled vault writes, `apply_organization_manifest`, and
+`runbook_capture` (including its `source` metadata) inspect target content before commit
+and fail closed with `SecretWriteBlockedError` if a secret pattern matches (`revert_note`
+remains allowed so operators can roll back prior history). Point-in-time reads (`get_note(as_of=...)`) keep
 the same redaction, confinement, and sandbox guarantees as live reads. Operators can also
 audit existing admitted notes read-only with `datacron scan-secrets --format text|json|sarif`
 (or export an anonymized support snapshot via `datacron doctor --support-bundle <file.json>`,
@@ -218,3 +227,11 @@ The server boundary accesses no private SDK manager. It delegates to the public
 `MCPServer.call_tool` API, then translates an unknown tool name to JSON-RPC error `-32602`.
 An absent resource also uses `-32602`, while an internal resource-read failure is sanitized to
 `-32603` without exposing exception details.
+
+## Companion local HTTP boundary
+
+Datacron Companion binds exclusively to loopback `127.0.0.1` (`datacron companion`), serves a
+single HTML document protected by a per-process Content Security Policy nonce and session
+token header, validates `Host` and `Origin` on **both `GET` and `POST`** API routes, refuses
+saving the user profile home root (`Path.home()`) as a vault topology target, and maps
+`ReadOnlyModeError`, `PathConfinementError`, and `SystemPolicyError` to HTTP `403`.

@@ -63,9 +63,13 @@ Les écritures sont confinées à la racine du vault et doivent en plus tomber d
 être lisible et non inscriptible, et un chemin hors admission n'est ni l'un ni l'autre. Toute
 écriture de note passe la même admission qu'une lecture, sur le chemin tel que donné et sur le
 chemin résolu, avant que la note soit ouverte, et le refus est identique que la note existe ou
-non. Une écriture refuse aussi un chemin qui traverse un lien symbolique ou une jonction sous
-la racine du vault, même quand il reste dans le vault ; les autres points d'analyse, comme les
-fichiers fantômes cloud de OneDrive, ne sont pas des liens et sont écrits normalement. Un chemin refusé est rapporté sous la forme relative au vault
+non. Une écriture et toute garde de chemin hôte dans `datacron.core.link_guards` refusent aussi un
+chemin qui traverse un lien symbolique, une jonction ou un point d'analyse de lien sur toute la
+chaîne des ancêtres (seuls les firmlinks système macOS `/var`, `/tmp` et `/etc` étant exemptés) ;
+les autres points d'analyse, comme les fichiers fantômes cloud de OneDrive, ne sont pas des liens
+et sont traités normalement. La réparation de reprise (`repair_recovery`) applique également
+`assert_within_write_paths` et les contrôles lexicaux de chemin et de lien avant `.resolve()`, puis
+les revérifie sous verrou consultatif. Un chemin refusé est rapporté sous la forme relative au vault
 envoyée par le client ; le chemin résolu sur l'hôte n'est journalisé que localement.
 
 Les fichiers de runbook ont une seconde racine d'écriture, distincte, le vault runbooks
@@ -97,11 +101,14 @@ plafonds de sécurité :
 
 - Linux : `/etc/datacron/policy.yaml`
 - macOS : `/Library/Application Support/Datacron/policy.yaml`
-- Windows : `%ProgramData%\Datacron\policy.yaml` (résolu via les dossiers connus système)
-- Complément explicite : `DATACRON_POLICY_FILE` (chemin explicite ; échoue en mode fermé s'il est absent ou lié symboliquement ; fusionne au plafond de sécurité le plus strict champ par champ lorsqu'un `policy.yaml` OS existe déjà)
+- Windows : `%ProgramData%\Datacron\policy.yaml` résolu via le noyau OS (`GetSystemWindowsDirectoryW`) et HKLM `SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\ProgramData`, en ignorant les variables utilisateur `PROGRAMDATA` et `SYSTEMDRIVE`
+- Complément explicite : `DATACRON_POLICY_FILE` (chemin explicite ; échoue en mode fermé s'il est absent ou lié symboliquement sur l'un quelconque de ses ancêtres via `datacron.core.link_guards` ; fusionne au plafond de sécurité le plus strict champ par champ lorsqu'un `policy.yaml` OS existe déjà)
 
-Tout fichier malformé, clé inconnue, regex invalide ou composant lien symbolique échoue de
-façon fermée au démarrage. Champs pris en charge :
+Tout fichier malformé, clé inconnue, regex invalide ou catastrophique (vérifiée via la garde AST
+`re._parser` partagée dans `datacron.core.regex_safety`) ou composant lien symbolique échoue de
+façon fermée au démarrage. Les plafonds de politique restent appliqués dans `Settings.model_copy`,
+Companion, `compact-memory`, `migrate-memory`, `setup`, `glossary import` et `runbook_capture`.
+Champs pris en charge :
 
 - `force_read_only` : impose le mode lecture seule certifié (`DATACRON_READ_ONLY=true`) et refuse l'enregistrement des outils d'écriture.
 - `forbid_disable_secret_redaction` : refuse `DATACRON_REDACT_SECRETS=off`.
@@ -133,21 +140,25 @@ durables. L'historique exact des notes n'est pas expurgé car il constitue le ma
 réversible, pas un journal de sortie.
 
 Le détecteur par défaut couvre les mots de passe étiquetés, les tokens, les clés et
-empreintes (y compris les clés composées ou entre guillemets comme `DB_PASSWORD=`,
-`"api_key":` ou `secret_key:`, et les libellés `mot de passe` et `mdp`), les identifiants
-Bearer et Basic, les mots de passe placés dans une URL, les préfixes de token courants (GitHub,
-GitLab, HashiCorp Vault `hvs.`/`hvb.`, npm `npm_`, PyPI `pypi-`, jetons et webhooks Slack,
-Stripe, clés d'API Google, clés de type OpenAI, Anthropic, JWT), les identifiants Azure
-Storage `AccountKey=`, les clés d'accès AWS, les clés privées PEM et PGP et les slugs de
-titre porteurs de secrets. Des expressions régulières supplémentaires peuvent être fournies
-sous forme de liste JSON de chaînes dans `DATACRON_SECRET_REDACTION_PATTERNS` ou via
-`extra_secret_redaction_patterns` dans `policy.yaml`. Une expression personnalisée peut définir
-un groupe nommé `secret` pour préserver le contexte de la correspondance ; sinon la
-correspondance complète est remplacée.
+empreintes (y compris les clés composées, entre guillemets ou mises en forme Markdown en gras,
+italique ou code comme `DB_PASSWORD=`, `"api_key":`, `**Password:**` ou en scalaires de bloc YAML
+`|`/`>`, ainsi que les libellés `mot de passe` et `mdp`), les identifiants Bearer et Basic, les
+mots de passe placés dans une URL, les préfixes de token courants (GitHub, GitLab, HashiCorp Vault
+`hvs.`/`hvb.`, npm `npm_`, PyPI `pypi-`, jetons et webhooks Slack, Stripe, clés d'API Google, clés
+de type OpenAI, Anthropic, JWT), les identifiants Azure Storage `AccountKey=`, les clés d'accès
+AWS, les clés privées PEM et PGP analysées en temps linéaire et les slugs de titre porteurs de
+secrets, tout en ignorant les marqueurs `[REDACTED]` déjà masqués. Des expressions régulières
+supplémentaires peuvent être fournies sous forme de liste JSON de chaînes dans
+`DATACRON_SECRET_REDACTION_PATTERNS` ou via `extra_secret_redaction_patterns` dans `policy.yaml`
+(toutes deux validées par `datacron.core.regex_safety` pour rejeter répétitions imbriquées,
+alternances quantifiées, rétro-références répétées et suites de quantificateurs non bornés). Une
+expression personnalisée peut définir un groupe nommé `secret` pour préserver le contexte de la
+correspondance ; sinon la correspondance complète est remplacée.
 
 Lorsque `DATACRON_BLOCK_SECRET_WRITES=true` (ou `block_secret_writes: true` dans
-`policy.yaml`), les écritures courantes inspectent le contenu cible avant commit et échouent
-de façon fermée avec `SecretWriteBlockedError` si un motif secret correspond (`revert_note`
+`policy.yaml`), les écritures courantes journalisées ou non, `apply_organization_manifest` et
+`runbook_capture` (y compris son paramètre `source`) inspectent le contenu cible avant commit et
+échouent de façon fermée avec `SecretWriteBlockedError` si un motif secret correspond (`revert_note`
 reste autorisé pour restaurer l'historique antérieur). Les lectures temporelles
 (`get_note(as_of=...)`) conservent les mêmes garanties de rédaction, confinement et sandbox
 que les lectures courantes. Les opérateurs peuvent aussi auditer les notes admises en
@@ -224,3 +235,11 @@ La frontière serveur n'accède à aucun gestionnaire privé du SDK. Elle délè
 `MCPServer.call_tool` puis traduit un nom d'outil inconnu en erreur JSON-RPC `-32602`. Une
 ressource absente utilise également `-32602`, tandis qu'une panne interne de lecture de ressource
 est assainie en `-32603` sans exposer le détail de l'exception.
+
+## Frontière HTTP locale du Companion
+
+Datacron Companion écoute exclusivement sur l'interface locale `127.0.0.1` (`datacron companion`),
+sert une page HTML unique protégée par un nonce CSP par processus et un jeton de session en en-tête,
+valide `Host` et `Origin` sur les routes API **`GET` comme `POST`**, refuse d'enregistrer la racine
+du profil utilisateur (`Path.home()`) comme cible de vault, et traduit `ReadOnlyModeError`,
+`PathConfinementError` et `SystemPolicyError` en statut HTTP `403`.

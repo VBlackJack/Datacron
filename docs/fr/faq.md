@@ -13,8 +13,8 @@ Le setup interactif utilise le chemin de vault sélectionné ; son défaut est l
 Les versions actuelles expliquent ce choix avant de poser la question. Le mode non interactif
 `setup --yes` n'adopte plus un dossier arbitraire : il exige `--vault`,
 `DATACRON_VAULT_ROOT` ou un `.datacron/VAULT.yaml` existant dans le dossier courant. La racine du
-profil utilisateur est toujours refusée, même si elle est passée explicitement. Un sous-dossier
-dédié dans le profil reste valide.
+profil utilisateur (`Path.home()`) est toujours refusée dans le setup CLI et Datacron Companion,
+même si elle est passée explicitement. Un sous-dossier dédié dans le profil reste valide.
 
 Retire uniquement les entrées MCP de Datacron pour la mauvaise cible, puis configure le bon
 dossier :
@@ -41,7 +41,8 @@ Par défaut, les assistants IA peuvent lire tes notes mais jamais les modifier. 
 de créer et mettre à jour des notes, active **Autoriser mes assistants IA à écrire des notes**
 dans Datacron Setup. L'autorisation par défaut couvre uniquement trois sous-dossiers dédiés :
 `<vault>/_memory`, `<vault>/_drafts` et `<vault>/_journal`. Tout le reste reste intouchable. Le mode
-certifié `--read-only` bloque l'écriture même quand cette autorisation est activée.
+certifié `--read-only` et une politique entreprise verrouillée `policy.yaml` (`force_read_only`,
+`allowed_write_roots`) bloquent l'écriture même quand cette autorisation est activée.
 
 Tu peux activer l'écriture plus tard en relançant le setup, puis redémarrer l'assistant IA pour
 qu'il recharge la configuration :
@@ -213,9 +214,9 @@ Datacron-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /VAULT="C:\Users\me\Notes" /IND
 - `/MACHINEWIDEWRITE` : persiste aussi cette allowlist dans l'environnement utilisateur ; ignoré
   sans `/ENABLEWRITE`.
 
-Sans `/RESETCONFIG`, la configuration existante est conservée. Sans `/ENABLEWRITE`, l'installeur
-ne passe aucun flag d'écriture au setup et laisse inchangé un environnement utilisateur
-d'écriture existant.
+Sans `/RESETCONFIG`, la configuration existante est conservée. Sans `/ENABLEWRITE`, `/DISABLEWRITE`
+ni `/PRESET=...`, l'installeur ne passe aucun flag d'écriture au setup et laisse inchangé un
+environnement utilisateur d'écriture existant.
 
 ## Que supprime le désinstalleur Windows et que laisse-t-il en place ?
 
@@ -236,9 +237,11 @@ désinstaller l'exécutable.
 
 ## Où sont les logs et comment diagnostiquer un problème ?
 
-Le setup crée `<vault>/.datacron/logs/`, et `datacron status --vault "CHEMIN_VAULT"` affiche le
+Le setup crée `<vault>/.datacron/logs/`, `datacron status --vault "CHEMIN_VAULT"` affiche le
 vault, le nombre de notes, l'état de l'index, la base d'index et le chemin attendu du log quotidien
-dans le sidecar. Commence le diagnostic par cette commande et vérifie qu'elle pointe vers le vault
+dans le sidecar, et `datacron doctor --vault "CHEMIN_VAULT"` (ou `--support-bundle support-bundle.json`,
+fonctionnel même si `policy.yaml` est invalide et nettoyant chemins et secrets) contrôle politique
+système, index et clients en lecture seule. Commence le diagnostic par ces commandes sur le vault
 voulu.
 
 L'emplacement actif du FileLogger est contrôlé par `DATACRON_LOG_DIR` ; son défaut actuel est

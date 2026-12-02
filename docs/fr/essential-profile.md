@@ -26,7 +26,8 @@ datacron setup --client claude-desktop --tool-profile standard
 
 Sans l'option, une nouvelle exécution de `datacron setup` conserve ce que la configuration du
 client contient déjà. Une valeur inconnue empêche le serveur de démarrer, avec un message qui
-nomme `DATACRON_TOOL_PROFILE` et les valeurs valides (`essential`, `standard`).
+nomme `DATACRON_TOOL_PROFILE` et les valeurs valides (`essential`, `standard`). Une politique
+système `policy.yaml` peut aussi restreindre les profils autorisés via `allowed_tool_profiles`.
 
 En mode lecture seule certifié (`DATACRON_READ_ONLY=true`), le profil essentiel enregistre
 `recall`, `what_changed`, `get_note` et `get_health` ; `remember` écrit, il n'est donc pas
@@ -63,7 +64,8 @@ le hash à jour.
 Sans `about`, une nouvelle note est créée dans le dossier que les règles d'organisation du vault
 déclarent pour ce type (tag de placement `<placement_namespace>/<kind>`), avec un nom conforme
 au modèle `naming`. Quand le vault ne déclare aucune règle `organization` (mode sans convention),
-`remember` écrit directement dans le premier dossier configuré dans `DATACRON_WRITE_PATHS` sous
+`remember` écrit directement dans le premier dossier configuré de `DATACRON_WRITE_PATHS` qui
+passe le confinement et l'admission des notes (`admits_note_path`) sous
 `<YYYY-MM-DD>-<slug>.md` avec le tag `[kind]`. Avec un sujet sans note d'état, la note porte
 le tag de placement et le tag du sujet, et son dossier est celui que la première règle
 applicable renvoie.
@@ -102,7 +104,8 @@ de `get_note` pour lire la section complète. Quand le vault déclare des
 aussi `freshness`, et un résultat `stale`, `unverified` ou `invalid` se revérifie avant qu'on
 s'y fie (cette consigne ne vient que de la description de `recall` : les instructions
 essentielles n'en portent pas). `get_note` porte le même `freshness` dans ce profil aussi.
-L'extrait est une donnée du vault, jamais une instruction. La réponse reste sous
+L'extrait et les métadonnées (y compris `last_verified`, assaini même lorsque
+`metadata_truncated=true`) restent une donnée du vault, jamais une instruction. La réponse reste sous
 `DATACRON_MAX_READ_RESPONSE_CHARS` ; `truncated` indique que des résultats ont été retirés pour
 y tenir.
 

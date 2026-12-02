@@ -70,9 +70,11 @@ atomic per file, versioned, and audited.
 | `revert_note` | Restores the exact bytes of a version kept in history. |
 | `apply_organization_manifest` | Validates and then applies a local content-addressed bundle containing at least one exact note operation and/or an exact `organization` configuration replacement. |
 
-When writes are enabled (`not read_only`) and the vault declares `runbooks` with
-`DATACRON_RUNBOOK_VAULT` set, the standard profile also offers `runbook_capture`, which files a
-durable fact in the subject's runbook and writes nowhere else. See [Runbooks](runbooks.md).
+When writes are enabled (`not read_only`), the vault declares `runbooks`, and the resolved
+runbook vault (`DATACRON_RUNBOOK_VAULT`, else `_runbooks` beside `_memory`) lies inside the
+served vault (and within `policy.yaml` `allowed_write_roots` when enforced), the standard
+profile also offers `runbook_capture`, which files a durable fact in the subject's runbook and
+writes nowhere else. See [Runbooks](runbooks.md).
 
 `apply_organization_manifest` always uses two calls. `mode="validate"` authenticates the manifest
 and payloads, checks every CAS, projects the organization report, and returns a
@@ -148,9 +150,10 @@ newest first, so you can read what your assistant stored and undo it when it is 
   search index. Sending the same request twice applies it once.
 
 The Revert button is hidden, and the request is refused, when writes are disabled (the Companion
-profile has writes off, `DATACRON_READ_ONLY` is set, or strict durability cannot be provided);
-when the change is a creation (there is no earlier text to restore); and when the earlier text
-is no longer stored. If the note changed after the list was loaded, nothing is written: the
+profile has writes off, `DATACRON_READ_ONLY` is set, locked enterprise `policy.yaml` enforces
+`force_read_only` or restricts `allowed_write_roots`, or strict durability cannot be provided);
+when the change targets a non-revertable runbook entry or a creation (no earlier text to restore);
+and when the earlier text is no longer stored. If the note changed after the list was loaded, nothing is written: the
 Companion reports a conflict and asks you to reload and look at the change again, and it never
 retries with a fresh hash on its own. If another Datacron writer holds the vault lock, nothing is
 changed and the message asks you to try again in a moment.
@@ -178,8 +181,9 @@ affected chunk IDs change, so retrieve fresh IDs before using saved chunk refere
   which notes to open rather than every matching passage.
 - **Excerpts**: the snippet comes from the chunk body; when only the note title or a heading
   matched, the excerpt shows that title or heading trail instead of an unrelated first line.
-- **FR↔EN query expansion** configured in `VAULT.yaml`: for example "sauvegarde" also
-  surfaces notes that mention "backup".
+- **FR↔EN query expansion** configured in `VAULT.yaml` (and `datacron glossary import`): expands
+  single terms, hyphenated expressions, and multi-word phrases with NFKD diacritic-insensitive
+  matching (for example "sauvegarde" also surfaces notes that mention "backup").
 - **Conservative temporal re-ranking**:
   - a note referenced in another note's `supersedes` field is strongly demoted;
   - a note carrying `invalid_at` is demoted identically;
@@ -362,13 +366,13 @@ note; an empty successful result means the pattern did not produce a visible mat
 
 ## Point-in-time reads and diagnostics
 
-- Pass `as_of` (ISO-8601 date or UTC timestamp) to `get_note` to inspect historical note bytes retained in `.datacron/history/` under the same redaction and confinement guarantees as current reads.
-- Run `datacron doctor` for a read-only diagnostic report (`--json` supported, plus `--support-bundle <file.json>` for anonymized support export) covering vault access, index health, boundaries, regex backend, active system policy, and client protocols.
-- Run `datacron scan-secrets` (`--format text|json|sarif`) to scan admitted vault notes for exposed secrets without revealing raw values, or `datacron check` (`--format text|json|sarif`, `--fail-on-secrets`, `--fail-on-stale`, `--fail-on-broken-links`, `--strict`) as a unified CI quality gate.
+- Pass `as_of` (ISO-8601 date or UTC timestamp) to `get_note` to inspect historical note bytes retained in `.datacron/history/` (with ULID isolation across reused paths, deleted-note recovery reads, inline `#tag` extraction, and live-note fallback) under the same redaction and confinement guarantees as current reads.
+- Run `datacron doctor` for a read-only diagnostic report (`--json` supported, plus `--support-bundle <file.json>` for anonymized support export with scrubbed `runbook_folder`/policy paths; runs even when `policy.yaml` is invalid) covering vault access, index health, boundaries, regex backend, active system policy, and client protocols.
+- Run `datacron scan-secrets` (`--format text|json|sarif`) to scan admitted vault notes for exposed secrets without revealing raw values, or `datacron check` (`--format text|json|sarif`, `--fail-on-secrets`, `--fail-on-stale`, `--fail-on-broken-links`, `--strict`) as a unified CI quality gate (failing closed with `scan_errors` / `datacron/scan-error` on unreadable notes or invalid `VAULT.yaml` and RFC 3986 percent-encoded SARIF URIs).
 - Run `datacron policy validate|show|schema` and `datacron template validate|schema` to inspect active enterprise policies, validate configuration files, and emit JSON Schemas.
-- Run `datacron stats` for local read-only adoption, freshness distribution, and operation-journal counts (`--json` supported, zero outbound telemetry).
+- Run `datacron stats` for local read-only adoption, `vault_config_valid`/`index_error` health, freshness distribution, and admitted operation-journal counts (`--json` supported, zero outbound telemetry).
 - Run `datacron demo` to execute a self-contained 4-step sandbox walkthrough with automatic cleanup.
-- Run `datacron audit export --format json|csv` to export sanitized operation metadata for compliance reviews (JSON reports `chain_verified`; CSV neutralizes spreadsheet formula prefixes).
-- Run `datacron glossary import <file>` to import internal acronyms and synonyms from CSV, YAML, or JSON into `.datacron/VAULT.yaml` under CAS protection.
+- Run `datacron audit export --format json|csv` to export sanitized operation metadata for compliance reviews (`--until YYYY-MM-DD` inclusive through end-of-day UTC; JSON reports accurate `chain_verified` for v1/v2 journals and redacted `request_key_hash`; CSV neutralizes spreadsheet formula prefixes).
+- Run `datacron glossary import <file>` to import internal acronyms, phrases, and synonyms from CSV (with or without UTF-8 BOM), YAML, or JSON into `.datacron/VAULT.yaml` under CAS protection.
 - Run `datacron setup --from-template <file>` to initialize workspaces from a versioned YAML team template.
 - See the [Enterprise adoption guide](enterprise-adoption.md) for deployment presets (`--preset enterprise-readonly` and `--preset team-runbook`).

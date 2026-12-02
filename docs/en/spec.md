@@ -59,13 +59,14 @@ demand, so each subdirectory is not guaranteed to exist before the feature that 
 | `.datacron/oplog/batches/` | Prepared payloads and `pending`/`committed` receipts for recoverable organization batches |
 | `.datacron/locks/` | Local advisory locks created during writes |
 | `.datacron/scrubber/` | Integrity checkpoint and canaries |
+| `.datacron/companion/review-state.json` | Companion Memory Inbox reviewed marks (max 10,000, CAS-protected) |
 | `.datacron/logs/` | Vault-local directory created by initialization but not selected for runtime logs by default |
 
 Runtime logs default to `~/.datacron/logs`; `DATACRON_LOG_DIR` can select another location.
 
 `VAULT.yaml` accepts, among others, `datacron_version`, `vault_id`, `created`, `encoding`,
 `line_endings`, `history_retention_days`, `history_mode`, `folders`, `excluded_folders`,
-`excluded_files`, `query_expansion`, and `organization`. `line_endings` is `lf` or `crlf`; `history_mode` is
+`excluded_files`, `archive_tags`, `query_expansion`, `organization`, and `runbooks`. `line_endings` is `lf` or `crlf`; `history_mode` is
 `full` or `redacted`. `datacron_version` is a provenance stamp for the build that wrote the file,
 not a format compatibility gate.
 
@@ -193,7 +194,7 @@ the authorized roots are rejected.
 Each committed write appends one ASCII JSON object per line to
 `.datacron/oplog/operations.jsonl`. Format 2 records contain `prev_hash`, the SHA-256 of the
 previous canonical JSON line, or `null` for the first line. Reads through `audit_query` verify
-the full chain. A legacy journal is durably migrated to format 2 before its next append.
+the full chain. Read-only consumers such as `datacron audit export` and `datacron stats` also inspect legacy format 1 journals without rewriting them and accurately report `chain_verified: false`. A legacy journal is durably migrated to format 2 before its next append.
 The write path verifies only the part of the chain it reads: it establishes the baseline for a
 note from the newest record naming that note, and chain-verifies every line from the tail down
 to that record. A torn tail, a rewritten recent record and a journal cut off at its head all
@@ -235,7 +236,7 @@ report hash, and bounded hashes for every member; it retains no note payload.
 
 ## 9. MCP tool surface
 
-In standard mode with writes effectively enabled, the server registers exactly the closed manifest described below. In
+In standard mode with writes effectively enabled, the server registers exactly the closed manifest described below (`DATACRON_TOOL_PROFILE=essential` registers 5 verbs instead, and when `runbooks` is declared inside a valid runbook vault `runbook_capture` is also offered). In
 certified read-only mode (`DATACRON_READ_ONLY=true`), every mutating tool is removed and only
 read, advisory, and operational tools remain exposed.
 
@@ -245,8 +246,8 @@ read, advisory, and operational tools remain exposed.
 | Read | `prepare_follow_up` | Prepare sourced follow-up plans without writing. |
 | Read | `get_follow_up` | Latest structured follow-up revisions with snapshot-bound pagination. |
 | Read | `list_notes` | Paginated list, filterable by folder, tags, and top-level frontmatter |
-| Read | `get_note` | Read by ULID, chunk ID, or path, in `full`, `chunk`, `map`, or `metadata` format |
-| Read | `search_text` | FTS5 BM25 search weighting titles and heading trails, scoped by folder, tags, or frontmatter, with optionally historical temporal ranking |
+| Read | `get_note` | Read by ULID, chunk ID, or path, in `full`, `chunk`, `map`, or `metadata` format, with optional `as_of` point-in-time reads (ULID-isolated, deleted notes, inline `#tags`) |
+| Read | `search_text` | FTS5 BM25 search weighting titles and heading trails, scoped by folder, tags, or frontmatter, attaching `freshness` verdicts when configured and temporal re-ranking |
 | Read | `search_regex` | Ripgrep regex search with a bounded indexed fallback, filterable by glob |
 | Read | `get_backlinks` | Chunks whose wikilinks target a ULID or resolved alias |
 | Advisory | `contradiction_scan` | Deterministic candidates and a proposed write call; never writes |
@@ -282,6 +283,7 @@ Write tools are opt-in at the effect level:
   effectively enabled and the scope is the single-tenant vault scope, so the same gate also
   removes it under `strict` durability with no directory flush;
 - each target must be inside the vault and below at least one allowlisted root;
+- if `DATACRON_BLOCK_SECRET_WRITES=true` or `policy.yaml` `block_secret_writes: true`, target content matching a secret pattern is refused with `SecretWriteBlockedError` (except `revert_note`);
 - the durability mode must permit the write.
 
 Two path exceptions are internal to `apply_organization_manifest`. Every note source and target

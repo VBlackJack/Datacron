@@ -273,13 +273,13 @@ datacron protocol uninstall --client all
 | `DATACRON_MAX_READ_RESPONSE_CHARS` | `131072` (minimum `4096`) | Plafond du JSON de `get_note` et `list_notes`, métadonnées et échappement compris. |
 | `DATACRON_SESSION_CONTEXT_SECTIONS` | `{}` (aucune section) | objet JSON associant les notes aux chemins de titres des [extraits d'orientation](note-sections.md) ; `{}` conserve la lecture de la première page. |
 | `DATACRON_CHUNK_MAX_TOKENS` | `1024` | Taille cible max des chunks. |
-| `DATACRON_RIPGREP_PATH` | `rg` | Binaire ripgrep. Un chemin absolu est la forme fiable : un client MCP ne transmet pas son propre PATH au serveur qu'il demarre. |
-| `DATACRON_REGEX_FALLBACK_TIMEOUT_SECONDS` | `10.0` | Budget d'un balayage complet du repli indexe, utilise seulement quand ripgrep est absent. |
-| `DATACRON_REGEX_FALLBACK_MAX_PATTERN_LENGTH` | `512` | Longueur maximale de motif acceptee par le repli indexe. |
+| `DATACRON_RIPGREP_PATH` | `rg` | Binaire ripgrep. Un chemin absolu est la forme fiable : un client MCP ne transmet pas son propre PATH au serveur qu'il démarre. |
+| `DATACRON_REGEX_FALLBACK_TIMEOUT_SECONDS` | `10.0` | Budget d'un balayage complet du repli indexé, utilisé seulement quand ripgrep est absent. |
+| `DATACRON_REGEX_FALLBACK_MAX_PATTERN_LENGTH` | `512` | Longueur maximale de motif acceptée par le repli indexé. |
 | `DATACRON_TOOL_DESCRIPTION_PROFILE` | `standard` | Profil de description : `standard` ou `compact` en opt-in. |
 | `DATACRON_TOOL_PROFILE` | `standard` | Profil d'outils : `standard` (23 outils) ou `essential` en opt-in (5 outils, voir le [profil essentiel](essential-profile.md)). Une valeur inconnue empêche le démarrage. |
 | `DATACRON_POLICY_FILE` | non définie | Chemin explicite vers le fichier de politique système verrouillée `policy.yaml` ; fusionne au plafond de sécurité le plus strict champ par champ lorsqu'une politique OS existe déjà. Voir [Frontière de sécurité](security-boundary.md). |
-| `DATACRON_BLOCK_SECRET_WRITES` | `false` | Garde d'écriture optionnelle qui refuse avant commit les écritures et lots `apply_organization_manifest` correspondant aux motifs `SecretRedactor`. |
+| `DATACRON_BLOCK_SECRET_WRITES` | `false` | Garde d'écriture optionnelle qui refuse avant commit les écritures unitaires (journalisées ou non), lots `apply_organization_manifest` et `runbook_capture` (`source` inclus) correspondant aux motifs `SecretRedactor`. |
 
 Les listes de chemins utilisent le séparateur de l'OS : `:` sous Unix, `;` sous Windows.
 
@@ -372,12 +372,12 @@ Pour la suite, passe au [guide utilisateur](user-guide.md).
 
 ## 12. Datacron Companion, migration Dual-Vault et maintenance CLI
 
-- **Panneau de contrôle graphique (`datacron companion`)** : lance un panneau de contrôle local sur `127.0.0.1` (protection CSRF par jeton de session et validation `Host`/`Origin`) avec 9 vues (Tableau de bord, Vaults & Topologie, Recherche & Aperçu, Graphe & Compaction, Clients MCP, Historique & Audit avec export JSON/CSV, Boîte de réception mémoire, Diagnostics (`Doctor`) avec Statistiques & Gouvernance (`GET /api/stats`), Réglages) et bascule FR/EN à chaud. `--vault` et `--memory-vault` sont enregistrés dans le profil Companion avant le démarrage ; `--vault` sans `--memory-vault` est un choix Single-Vault et efface le vault mémoire enregistré. Un profil invalide est refusé plutôt que remplacé :
+- **Panneau de contrôle graphique (`datacron companion`)** : lance un panneau de contrôle local sur `127.0.0.1` (protection CSRF par jeton de session, nonce CSP, validation `Host`/`Origin` sur **`GET` comme `POST`**, refus de `Path.home()` et codes HTTP `403` sur violations de politique/lecture seule/confinement) avec 9 vues (Tableau de bord, Vaults & Topologie, Recherche & Aperçu, Graphe & Compaction, Clients MCP, Historique & Audit avec export JSON/CSV, Boîte de réception mémoire, Diagnostics (`Doctor`) avec Statistiques & Gouvernance (`GET /api/stats`), Réglages) et bascule FR/EN à chaud. La compaction respecte les plafonds `policy.yaml`. `--vault` et `--memory-vault` sont enregistrés dans le profil Companion avant le démarrage ; `--vault` sans `--memory-vault` est un choix Single-Vault et efface le vault mémoire enregistré. Un profil invalide est refusé plutôt que remplacé :
   ```bash
   datacron companion --vault /chemin/vers/vault
   ```
 - **CLI de diagnostics de parc, statistiques et gouvernance CI** : exécuter `datacron doctor` (`--json`, `--support-bundle <fichier.json>`), `datacron stats --json`, `datacron demo`, `datacron scan-secrets` (`--format text|json|sarif`), `datacron check` (`--format text|json|sarif`, `--strict`), `datacron policy validate|show|schema`, `datacron template validate|schema`, `datacron audit export --format json|csv` et `datacron glossary import <fichier>`. Voir le [Guide d'adoption en entreprise](enterprise-adoption.md).
-- **Migration atomique Single-Vault vers Dual-Vault (`datacron migrate-memory`)** : copie `.datacron/`, `_memory/` et `_runbooks/` (s'il existe) depuis un vault unique existant vers un vault mémoire dédié, vérifie chaque fichier copié par SHA-256, reconstruit l'index FTS5 sur les deux racines et reconfigure les clients MCP détectés (`--client all --scope user` par défaut ; `--client none` les laisse inchangés). Les copies sources sont conservées, sauf si vous passez `--cleanup-source`. `--enable-write` / `--no-write` fixent la liste d'écriture autorisée des clients reconfigurés ; omis, chaque client garde son réglage d'écriture actuel.
+- **Migration atomique Single-Vault vers Dual-Vault (`datacron migrate-memory`)** : copie `.datacron/`, `_memory/` et `_runbooks/` (s'il existe) depuis un vault unique existant vers un vault mémoire dédié sous contrôle de `policy.yaml` (`force_read_only`, `allowed_write_roots`), vérifie chaque fichier copié par SHA-256, reconstruit l'index FTS5 sur les deux racines et reconfigure les clients MCP détectés (`--client all --scope user` par défaut ; `--client none` les laisse inchangés). Les copies sources sont conservées, sauf si vous passez `--cleanup-source`. `--enable-write` / `--no-write` fixent la liste d'écriture autorisée des clients reconfigurés ; omis, chaque client garde son réglage d'écriture actuel.
 
   **Arrêtez d'abord les clients MCP et les serveurs Datacron en cours d'exécution** : une écriture faite pendant la copie n'est pas reportée. Ensuite, redémarrez les clients, vérifiez qu'ils lisent le vault mémoire, puis supprimez `.datacron/` et `_memory/` du vault de documentation (ou relancez avec `--cleanup-source`). Avec `--client none`, lancez `datacron setup --memory-vault ...` pour diriger les clients vers le nouvel emplacement.
 
@@ -389,7 +389,7 @@ Pour la suite, passe au [guide utilisateur](user-guide.md).
   ```bash
   datacron graph-health --vault /chemin/vers/vault --json
   ```
-- **Compaction intelligente de la mémoire (`datacron compact-memory`)** : consolide les notes `_memory/journal/` plus anciennes que `--older-than-days` (défaut `30`) en digests mensuels (`_memory/archive/journal-YYYY-MM.md`) en préservant les wikilinks. Avec `--apply`, chaque journal source compacté reçoit les tags `archive/compacted` et `memory/archive` et un champ `compacted_into` qui nomme son digest ; son `status` n'est pas modifié. Le vault se donne avec `--vault` (ou en argument positionnel) :
+- **Compaction intelligente de la mémoire (`datacron compact-memory`)** : applique les plafonds `policy.yaml` (`force_read_only`, `allowed_write_roots`) et consolide les notes `_memory/journal/` plus anciennes que `--older-than-days` (défaut `30`) en digests mensuels (`_memory/archive/journal-YYYY-MM.md`) en préservant les wikilinks. Avec `--apply`, chaque journal source compacté reçoit les tags `archive/compacted` et `memory/archive` et un champ `compacted_into` qui nomme son digest ; son `status` n'est pas modifié. Le vault se donne avec `--vault` (ou en argument positionnel) :
   ```bash
   datacron compact-memory --vault /chemin/vers/vault --older-than-days 30 --dry-run
   datacron compact-memory --vault /chemin/vers/vault --older-than-days 30 --apply
@@ -434,11 +434,13 @@ $version = & .venv\Scripts\python.exe -c "from datacron import __version__; prin
 & .venv\Scripts\python.exe packaging\windows\build_installer.py --app-version $version
 ```
 
-Le wrapper exécute `dist/datacron.exe --version` et exige une correspondance exacte avec la
-version demandée pour l'installeur avant de lancer Inno Setup. Un exécutable absent ou périmé
-arrête la compilation avec une erreur explicite. La compilation ISCC directe est volontairement
-refusée par le fichier `.iss` afin que les builds locaux et CI ne puissent pas contourner ce
-contrôle.
+Le wrapper exécute `dist/datacron.exe --version`, exige une correspondance exacte avec la
+version demandée pour l'installeur et transmet un `/DPayloadPath` réservé à Inno Setup
+avant de lancer la compilation. Sous Linux, `scripts/build_installer.sh` efface et vérifie
+le drapeau de pile exécutable (`PT_GNU_STACK`) via `scripts/clear_execstack.py`. Un
+exécutable absent ou périmé arrête la compilation avec une erreur explicite. La compilation
+ISCC directe est volontairement refusée par le fichier `.iss` afin que les builds locaux et CI
+ne puissent pas contourner ce contrôle.
 
 ## Dépannage
 

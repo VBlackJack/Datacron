@@ -12,8 +12,9 @@ These answers describe the current Datacron behavior. For the complete workflows
 Interactive setup uses the vault path you select; its default is the current directory. Current
 releases explain that choice before prompting. Non-interactive `setup --yes` no longer adopts an
 arbitrary directory: it requires `--vault`, `DATACRON_VAULT_ROOT`, or an existing
-`.datacron/VAULT.yaml` in the current directory. The user profile root itself is always refused,
-even when passed explicitly. A dedicated subfolder inside the profile remains valid.
+`.datacron/VAULT.yaml` in the current directory. The user profile root itself (`Path.home()`) is
+always refused in CLI setup and Datacron Companion, even when passed explicitly. A dedicated
+subfolder inside the profile remains valid.
 
 Remove only Datacron's MCP entries for the wrong target, then set up the correct folder:
 
@@ -38,8 +39,9 @@ index, not client registrations.
 By default, AI assistants can read your notes but never change them. To let them create and
 update notes, enable **Let my AI assistants write notes** in Datacron Setup. The default
 permission covers only three dedicated subfolders: `<vault>/_memory`, `<vault>/_drafts`, and
-`<vault>/_journal`. Everything else stays untouched. Certified `--read-only` mode blocks writing
-even when this permission is enabled.
+`<vault>/_journal`. Everything else stays untouched. Certified `--read-only` mode and locked
+enterprise `policy.yaml` ceilings (`force_read_only`, `allowed_write_roots`) block writing even
+when this permission is enabled.
 
 You can enable writing later by running setup again, then restarting the AI assistant so it
 reloads the configuration:
@@ -203,8 +205,9 @@ Datacron-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /VAULT="C:\Users\me\Notes" /IND
 - `/MACHINEWIDEWRITE`: also persist that allowlist in the user environment; ignored unless
   `/ENABLEWRITE` is present.
 
-Without `/RESETCONFIG`, existing configuration is kept. Without `/ENABLEWRITE`, the installer
-passes no write flag to setup and leaves an existing user write environment unchanged.
+Without `/RESETCONFIG`, existing configuration is kept. Without `/ENABLEWRITE`, `/DISABLEWRITE`,
+or `/PRESET=...`, the installer passes no write flag to setup and leaves an existing user write
+environment unchanged.
 
 ## What does the Windows uninstaller remove, and what does it leave behind?
 
@@ -223,9 +226,11 @@ manually and project registrations for other vaults may remain; remove them with
 
 ## Where are the logs, and how do I diagnose a problem?
 
-Setup creates `<vault>/.datacron/logs/`, and `datacron status --vault "VAULT_PATH"` reports the
-vault, note count, index state, index database, and the expected daily sidecar log path. Start
-diagnosis with that command and verify it points to the intended vault.
+Setup creates `<vault>/.datacron/logs/`, `datacron status --vault "VAULT_PATH"` reports the
+vault, note count, index state, index database, and expected daily sidecar log path, and
+`datacron doctor --vault "VAULT_PATH"` (or `--support-bundle support-bundle.json`, which works even
+when `policy.yaml` is invalid and scrubs paths and secrets automatically) checks system policy,
+index, and clients read-only. Start diagnosis with those commands and verify the intended vault.
 
 The active FileLogger location is controlled by `DATACRON_LOG_DIR`; its current default is
 `~/.datacron/logs`. If the sidecar log directory is empty, check that environment value and the

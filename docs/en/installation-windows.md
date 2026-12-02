@@ -1,6 +1,6 @@
 # Windows installation (installer)
 
-[Français](../fr/installation-windows.md) | **English**
+**English** | [Français](../fr/installation-windows.md)
 
 This page covers the graphical `Datacron-Setup.exe` installer: one double-click, no
 Python and no terminal, that installs Datacron for your user account and
@@ -31,7 +31,7 @@ see the [frequently asked questions](faq.md).
    - **Runbooks folder inside the vault (optional)**: leave empty for the default `_runbooks` folder beside `_memory`, or point to a dedicated project runbooks folder.
 4. Leave **Index now** checked to build the index immediately (recommended), or
    uncheck it to do it later.
-5. **Choose a deployment profile** (Preset page, optional): pick **Custom** to choose write permissions manually on the next page, **Enterprise Read-Only** for certified read-only mode with strict durability, or **Team Runbook** for strict durability with confined write access and shared runbooks.
+5. **Choose a deployment profile** (Preset page, optional): pick **Custom** to choose write permissions manually on the next page, **Enterprise Read-Only** for certified read-only mode with strict durability, or **Team Runbook** for strict durability with confined write access and shared runbooks. Selecting **Enterprise Read-Only** or **Team Runbook** skips the manual Write page and ignores any stale machine-wide write checkbox from a prior install.
 6. **Allow note writing** (optional, Custom profile): by default, your AI assistants can read your notes
    but never change them. On a first install both boxes are unchecked; on a reinstall the
    first box shows the choice the previous install recorded. Check **Let my AI assistants
@@ -95,10 +95,13 @@ Datacron-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /VAULT="C:\Users\me\Notes"
 Options:
 
 - `/MEMORYVAULT="C:\Users\me\Datacron-Memory"`: optional dedicated Memory Vault root for Dual-Vault mode.
-  Without it, the Memory Vault recorded by the previous install is kept.
+  Without it, the Memory Vault recorded by the previous install is kept only when `/VAULT=`
+  names the same vault (switching to another vault does not inherit a stale Memory Vault).
 - `/SINGLEVAULT`: return a Dual-Vault install to Single-Vault. Cannot be combined with
   `/MEMORYVAULT=`.
-- `/RUNBOOKVAULT="C:\Users\me\Notes\_runbooks"`: optional runbooks folder inside the vault.
+- `/RUNBOOKVAULT="C:\Users\me\Notes\_runbooks"`: optional runbooks folder inside the vault
+  (kept on silent reinstall only when `/VAULT=` names the same vault; clearing it on
+  reinstall removes the recorded HKCU `RunbookVaultPath` registry value).
 - `/RESETCONFIG`: reset the config and index (instead of keeping).
 - `/INDEX`: index during installation. Without this switch, the index is not built at
   that time.

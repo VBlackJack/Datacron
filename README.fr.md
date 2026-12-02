@@ -197,7 +197,7 @@ Variables d'environnement utiles :
 | `DATACRON_EXTRA_READ_VAULTS` | vide | montages secondaires optionnels en lecture seule (`prefix=chemin` séparés par le séparateur OS ou objet JSON) |
 | `DATACRON_READ_PATHS` | vide | allowlist de lecture ; le setup des clients la fixe au(x) vault(s) |
 | `DATACRON_WRITE_PATHS` | vide | allowlist d'écriture ; vide = write tools désactivés |
-| `DATACRON_POLICY_FILE` | non définie | surcharge explicite du chemin de politique système verrouillée `policy.yaml` (sinon chemin système de l'OS) |
+| `DATACRON_POLICY_FILE` | non définie | complément explicite pour la politique verrouillée `policy.yaml` (fusionné au plafond le plus strict avec le chemin système de l'OS) |
 | `DATACRON_BLOCK_SECRET_WRITES` | `false` | garde d'écriture optionnelle qui refuse les écritures correspondant aux motifs `SecretRedactor` |
 | `DATACRON_MAX_RESULT_COUNT` | `20` | nombre max de résultats retournés |
 | `DATACRON_MAX_RESULT_TOKENS` | `8000` | budget token des résultats de recherche |
@@ -299,14 +299,14 @@ vault synchronisé les emporte partout. Passer `--scope user` pour en garder le 
 | Surface | État actuel |
 |---|---|
 | Lecture vault | `list_notes`, `get_note`, resources `datacron://vault/map`, `vault/info`, `policy/active` |
-| Recherche | SQLite FTS5/BM25, expansion lexicale de mots, expressions multi-mots et traits d'union (`query_expansion`), verdicts `freshness`, re-rank temporel, `ripgrep` via `search_regex` |
+| Recherche | SQLite FTS5/BM25, expansion lexicale insensible aux diacritiques (mots, locutions multi-mots et traits d'union) via `query_expansion`, verdicts `freshness`, re-rank temporel, `ripgrep` via `search_regex` |
 | Graphe local | Wikilinks et backlinks via `get_backlinks` |
 | Écriture | 9 tools de note + 1 lot d'organisation, confinés et journalisés, désactivés par défaut sans `DATACRON_WRITE_PATHS` |
 | Transport MCP | SDK Python MCP v2 via `MCPServer`, stdio local uniquement ; protocole moderne `2026-07-28` et compatibilité legacy `2025-11-25`, sans listener HTTP |
 | Index | `datacron index` incrémental, `datacron reindex` complet, réparation conditionnelle à la lecture |
 | Organisation | Bloc `organization` facultatif dans `VAULT.yaml` ; `datacron reorganize --dry-run` mesure l'écart en lecture seule, `apply_organization_manifest` applique |
 | Évaluation | `datacron eval` sur le pipeline MCP réel : recall@k, MRR, nDCG, fraîcheur, latence et payload tokens |
-| Setup guidé | `datacron setup` : init + index + enregistrement MCP en une commande (`--memory-vault`, `--preset enterprise-readonly|team-runbook`, `--from-template`) |
+| Setup guidé | `datacron setup` : init + index + enregistrement MCP en une commande (`--memory-vault`, `--single-vault`, `--preset enterprise-readonly|team-runbook`, `--from-template`) |
 | Panneau graphique | `datacron companion` : panneau de contrôle graphique local (`127.0.0.1`, 9 vues) pour la topologie, la recherche, le graphe, la compaction, les clients MCP, l'export d'audit (JSON/CSV), la boîte de réception mémoire, Doctor avec Statistiques & Gouvernance (`GET /api/stats`) et les réglages CAS |
 | Gouvernance entreprise & CI | Plafonds `policy.yaml` verrouillés, `datacron doctor` (`--support-bundle`), `datacron stats`, `datacron scan-secrets`, `datacron check --format sarif`, `datacron audit export`, `datacron policy`/`template`, `datacron glossary import` et `datacron demo` |
 | Clients | Auto-détection et enregistrement via `datacron setup --client all` : Claude Desktop, Claude Code, Cursor, Gemini CLI, Antigravity, LM Studio, Codex CLI, Windsurf, VS Code |

@@ -31,7 +31,7 @@ consulte les [questions fréquentes](faq.md).
    - **Dossier des runbooks dans le vault (optionnel)** : laisse vide pour le dossier `_runbooks` par défaut à côté de `_memory`, ou indique un dossier dédié aux runbooks projet.
 4. Laisse cochée la case **Indexer maintenant** pour construire l'index tout de
    suite (recommandé), ou décoche-la pour le faire plus tard.
-5. **Choisir un profil de déploiement** (page Profil de déploiement, optionnel) : choisis **Configuration personnalisée** pour régler manuellement les droits d'écriture à l'étape suivante, **Enterprise Read-Only** pour la lecture seule certifiée et la durabilité stricte, ou **Team Runbook** pour la durabilité stricte avec écritures confinées et runbooks partagés.
+5. **Choisir un profil de déploiement** (page Profil de déploiement, optionnel) : choisis **Configuration personnalisée** pour régler manuellement les droits d'écriture à l'étape suivante, **Enterprise Read-Only** pour la lecture seule certifiée et la durabilité stricte, ou **Team Runbook** pour la durabilité stricte avec écritures confinées et runbooks partagés. Choisir **Enterprise Read-Only** ou **Team Runbook** saute la page d'écriture manuelle et ignore une éventuelle case machine précédente.
 6. **Autoriser l'écriture de notes** (facultatif, profil personnalisé) : par défaut, tes assistants IA peuvent
    lire tes notes mais jamais les modifier. À la première installation, les deux cases
    sont décochées ; lors d'une réinstallation, la première case reprend le choix
@@ -98,10 +98,13 @@ Datacron-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /VAULT="C:\Users\moi\Notes"
 Options :
 
 - `/MEMORYVAULT="C:\Users\moi\Datacron-Memory"` : racine optionnelle du Vault Mémoire dédié pour le mode Dual-Vault.
-  Sans lui, le Vault Mémoire enregistré par l'installation précédente est conservé.
+  Sans lui, le Vault Mémoire enregistré par l'installation précédente n'est conservé que si
+  `/VAULT=` désigne le même vault (changer de vault n'hérite pas d'un ancien chemin mémoire).
 - `/SINGLEVAULT` : ramène une installation Dual-Vault à un vault unique. Incompatible
   avec `/MEMORYVAULT=`.
-- `/RUNBOOKVAULT="C:\Users\moi\Notes\_runbooks"` : dossier optionnel des runbooks dans le vault.
+- `/RUNBOOKVAULT="C:\Users\moi\Notes\_runbooks"` : dossier optionnel des runbooks dans le vault
+  (conservé en mise à jour silencieuse seulement si `/VAULT=` désigne le même vault ; le
+  vider supprime la valeur de registre HKCU `RunbookVaultPath`).
 - `/RESETCONFIG` : réinitialise la config et l'index (au lieu de garder).
 - `/INDEX` : indexe pendant l'installation. Sans ce commutateur, l'index n'est pas
   construit à ce moment-là.
