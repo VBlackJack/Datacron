@@ -620,24 +620,16 @@ async def migrate_vault_to_dual(
     resolved_vault, resolved_memory = _validate_migration_roots(vault_root, memory_root)
     base = enforce_system_policy(settings or get_settings())
     if base.read_only:
-        raise MigrationError(
-            "Migration is not permitted while read-only mode or enterprise policy is active."
-        )
+        raise MigrationError(t("migration.error.read_only_blocked"))
     _, active_policy = load_system_policy()
     if active_policy is not None and active_policy.allowed_write_roots:
         allowed_roots = active_policy.allowed_write_roots
-        if (not cleanup_only or not keep_source) and not any(
-            is_within(resolved_memory, root) for root in allowed_roots
-        ):
-            raise MigrationError(
-                "Target memory vault lies outside enterprise policy allowed_write_roots."
-            )
+        if not cleanup_only and not any(is_within(resolved_memory, root) for root in allowed_roots):
+            raise MigrationError(t("migration.error.target_outside_allowed_roots"))
         if (cleanup_only or not keep_source) and not any(
             is_within(resolved_vault, root) for root in allowed_roots
         ):
-            raise MigrationError(
-                "Source vault cleanup lies outside enterprise policy allowed_write_roots."
-            )
+            raise MigrationError(t("migration.error.source_outside_allowed_roots"))
     if cleanup_only:
         return await _cleanup_source_only(resolved_vault, resolved_memory, base)
     warnings: list[str] = []

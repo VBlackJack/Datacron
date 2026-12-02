@@ -24,14 +24,57 @@ from functools import wraps
 from typing import TYPE_CHECKING, Any, ParamSpec, overload
 
 from datacron.core.hashing import hash_text
+from datacron.core.vault_writer import WriteConflictError
 from datacron.core.write_request import ACTIVE_WRITE_REQUEST, ReplayedWriteError, WriteRequest
 from datacron.mcp.tools.payloads import _error_response
 
 if TYPE_CHECKING:
     from datacron.core.operation_log import OperationRecord
+    from datacron.core.protocols import VaultWriter
 
 _P = ParamSpec("_P")
 _REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+_REQUEST_FINGERPRINT_PARAMETER = "request_fingerprint"
+_REFUSAL_REQUEST_REUSED = "request_id was already used with different arguments"
+
+
+async def journal_replay(
+    writer: VaultWriter,
+    format_replay: Callable[[OperationRecord], dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Answer a retried request from ``writer``'s journal tail before resolving anything."""
+    request = ACTIVE_WRITE_REQUEST.get()
+    if request is None:
+        return None
+    record = await writer.latest_record_for_request(request.key_hash)
+    if record is None:
+        return None
+    if record.parameters.get(_REQUEST_FINGERPRINT_PARAMETER) != request.fingerprint:
+        raise WriteConflictError(_REFUSAL_REQUEST_REUSED)
+    request.record = record
+    return {
+        "rel_path": record.rel_path,
+        "operation_id": record.operation_id,
+        "content_hash": record.after_hash,
+        "indexed": False,
+        **format_replay(record),
+        "replayed": True,
+    }
+
+
+async def latest_operation_id(
+    writer: VaultWriter,
+    rel_path: str,
+    content_hash: str,
+) -> str | None:
+    """Return the journal tail operation ID matching ``rel_path`` and ``content_hash``."""
+    try:
+        record = await writer.latest_record_for_path(rel_path)
+    except Exception:
+        return None
+    if record is not None and record.after_hash == content_hash:
+        return record.operation_id
+    return None
 
 
 @overload

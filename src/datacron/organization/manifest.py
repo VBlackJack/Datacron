@@ -84,6 +84,7 @@ from datacron.core.paths import (
     assert_within_paths,
     is_memory_root_folder,
     is_memory_root_rel_path,
+    is_within,
     read_ulid_sidecar_strict,
     reject_duplicate_json_keys,
     reject_nonfinite_json_constant,
@@ -235,14 +236,6 @@ def _reject_external_ads_or_unc(path: Path) -> None:
         )
 
 
-def _is_within(candidate: Path, root: Path) -> bool:
-    try:
-        candidate.relative_to(root)
-    except ValueError:
-        return False
-    return True
-
-
 def _resolve_plain_vault_root(vault_root: Path) -> Path:
     if not vault_root.is_absolute():
         raise OrganizationManifestError("vault_path_invalid", "vault_root must be absolute")
@@ -320,9 +313,9 @@ def _resolve_external_manifest(manifest_path: Path, vault_root: Path) -> tuple[P
     resolved_vault = _resolve_plain_vault_root(vault_root)
     bundle_root = resolved_manifest.parent
     if (
-        _is_within(resolved_manifest, resolved_vault)
-        or _is_within(bundle_root, resolved_vault)
-        or _is_within(resolved_vault, bundle_root)
+        is_within(resolved_manifest, resolved_vault)
+        or is_within(bundle_root, resolved_vault)
+        or is_within(resolved_vault, bundle_root)
     ):
         raise OrganizationManifestError(
             "bundle_path_invalid",
@@ -1604,7 +1597,7 @@ def _validate_organization_bundle(
 ) -> ValidatedOrganizationBundle:
     sidecar_root = _effective_scope_memory_root(scope) or resolved_vault
     for check_root in {resolved_vault, sidecar_root}:
-        if _is_within(bundle.bundle_root, check_root) or _is_within(
+        if is_within(bundle.bundle_root, check_root) or is_within(
             check_root,
             bundle.bundle_root,
         ):

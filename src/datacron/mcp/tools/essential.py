@@ -22,9 +22,11 @@ the sandbox envelope and the audit trail of the tool it delegates to.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 import unicodedata
+from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
 
@@ -32,6 +34,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from mcp.types import ToolAnnotations
 
+from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import (
     CANONICAL_ULID_PATTERN,
     ESSENTIAL_RECALL_DEFAULT_LIMIT,
@@ -67,7 +70,7 @@ from datacron.core.paths import (
 from datacron.core.scope import NoteAdmissionError, admits_note_path
 from datacron.core.security import REDACTED
 from datacron.core.vault_writer import WriteConflictError
-from datacron.core.write_request import ACTIVE_WRITE_REQUEST, ReplayedWriteError
+from datacron.core.write_request import ReplayedWriteError
 from datacron.mcp.tools.ops import _admitted_records
 from datacron.mcp.tools.payloads import (
     _audit,
@@ -87,7 +90,11 @@ from datacron.mcp.tools.retrieval import protect_note_title
 from datacron.mcp.tools.search import _repair_index_on_read, _search_text_impl
 from datacron.mcp.tools.subject_state import load_subject_notes
 from datacron.mcp.tools.write import _append_journal_impl, _create_note_ai_impl
-from datacron.mcp.tools.write_requests import replayable_write
+from datacron.mcp.tools.write_requests import (
+    journal_replay,
+    latest_operation_id,
+    replayable_write,
+)
 from datacron.organization.freshness import (
     assess_freshness,
     declares_review_windows,
@@ -130,10 +137,8 @@ _DURATION_UNITS: Final[dict[str, str]] = {"d": "days", "h": "hours"}
 _CAS_CONFLICT_ERROR: Final[str] = "WriteConflictError"
 # The writer's message for a stale expected_hash; a request_id conflict never carries it.
 _CAS_CONFLICT_MARKER: Final[str] = "hash mismatch"
-_REQUEST_FINGERPRINT_PARAMETER: Final[str] = "request_fingerprint"
 _OP_CREATE: Final[str] = "create"
 _OP_APPEND: Final[str] = "append"
-_REFUSAL_REQUEST_REUSED: Final[str] = "request_id was already used with different arguments"
 _FILE_EXISTS_ERROR: Final[str] = "FileExistsError"
 _NANOSECONDS_PER_SECOND: Final[int] = 1_000_000_000
 
@@ -421,13 +426,7 @@ async def _plan_remember(app: DatacronApp, about: str | None, kind: str) -> _Pla
 
 async def _latest_operation_id(app: DatacronApp, rel_path: str, content_hash: str) -> str | None:
     """Return the id of the record just committed for the note: the journal tail for its path."""
-    try:
-        record = await app.vault_writer.latest_record_for_path(rel_path)
-    except Exception:
-        return None
-    if record is not None and record.after_hash == content_hash:
-        return record.operation_id
-    return None
+    return await latest_operation_id(app.vault_writer, rel_path, content_hash)
 
 
 def _failed(result: dict[str, Any]) -> bool:
@@ -562,23 +561,7 @@ async def _journal_replay(app: DatacronApp) -> dict[str, Any] | None:
     intervening write, a UTC midnight or a changed resolution never writes twice. A
     request id reused with other arguments fails as the writer fails it.
     """
-    request = ACTIVE_WRITE_REQUEST.get()
-    if request is None:
-        return None
-    record = await app.vault_writer.latest_record_for_request(request.key_hash)
-    if record is None:
-        return None
-    if record.parameters.get(_REQUEST_FINGERPRINT_PARAMETER) != request.fingerprint:
-        raise WriteConflictError(_REFUSAL_REQUEST_REUSED)
-    request.record = record
-    return {
-        "rel_path": record.rel_path,
-        "operation_id": record.operation_id,
-        "content_hash": record.after_hash,
-        "indexed": False,
-        **_format_remember_replay(record),
-        "replayed": True,
-    }
+    return await journal_replay(app.vault_writer, _format_remember_replay)
 
 
 @replayable_write(format_replay=_format_remember_replay)
@@ -703,6 +686,7 @@ async def _recall_freshness(
         app.organization,
         today=today,
         rel_path=None if REDACTED in rel_path else rel_path,
+        fold_case=filesystem_folds_case(app.vault_root),
     ).as_payload()
     return verdict, resolved_frontmatter.get("last_verified")
 
@@ -919,6 +903,39 @@ async def _out_of_band(
     by_note_id, by_path = _latest_records(records)
     since_ns = int(since.timestamp() * _NANOSECONDS_PER_SECOND)
     indexed = await app.store.list_indexed_notes_with_mtime()
+    flagged = await asyncio.to_thread(
+        _collect_out_of_band_flags,
+        app,
+        indexed,
+        by_note_id,
+        by_path,
+        since_ns,
+        folder,
+        subject_paths,
+    )
+    return [
+        {
+            "rel_path": _redact_retrieval_text(app, rel_path),
+            "content_hash": content_hash,
+            "modified_at": datetime.fromtimestamp(
+                mtime_ns / _NANOSECONDS_PER_SECOND, tz=UTC
+            ).isoformat(),
+            "reason": reason,
+            "_path": rel_path,
+        }
+        for mtime_ns, rel_path, content_hash, reason in flagged
+    ]
+
+
+def _collect_out_of_band_flags(
+    app: DatacronApp,
+    indexed: Mapping[str, tuple[str, str, int | None]],
+    by_note_id: Mapping[str, tuple[int, OperationRecord]],
+    by_path: Mapping[str, tuple[int, OperationRecord]],
+    since_ns: int,
+    folder: str | None,
+    subject_paths: set[str] | None,
+) -> list[tuple[int, str, str, str]]:
     flagged: list[tuple[int, str, str, str]] = []
     for rel_path, (note_id, content_hash, mtime_ns) in indexed.items():
         if mtime_ns is None or mtime_ns < since_ns:
@@ -942,18 +959,7 @@ async def _out_of_band(
         elif latest.after_hash != content_hash:
             flagged.append((mtime_ns, rel_path, content_hash, _REASON_HASH_DIFFERS))
     flagged.sort(reverse=True)
-    return [
-        {
-            "rel_path": _redact_retrieval_text(app, rel_path),
-            "content_hash": content_hash,
-            "modified_at": datetime.fromtimestamp(
-                mtime_ns / _NANOSECONDS_PER_SECOND, tz=UTC
-            ).isoformat(),
-            "reason": reason,
-            "_path": rel_path,
-        }
-        for mtime_ns, rel_path, content_hash, reason in flagged
-    ]
+    return flagged
 
 
 async def _protected_titles(app: DatacronApp, rel_paths: list[str]) -> dict[str, str]:
@@ -994,7 +1000,9 @@ async def _what_changed_impl(
     try:
         refreshed = await _refresh_index(app)
         folder, subject_paths = await _change_scope(app, scope)
-        records = _admitted_records(app, await app.vault_writer.list_operations())
+        records = await asyncio.to_thread(
+            _admitted_records, app, await app.vault_writer.list_operations()
+        )
         window = [
             record
             for record in reversed(records)

@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
@@ -101,7 +102,7 @@ async def _get_note_history_impl(
         # escape to the SDK, which returns str(exc) to the caller -- errno, host path
         # and user name included.
         return _internal_error_response("get_note_history", started, note=cleaned_note)
-    records = _admitted_records(app, records)
+    records = await asyncio.to_thread(_admitted_records, app, records)
     matching = [record for record in records if cleaned_note in (record.rel_path, record.note_id)]
     if request_id is not None:
         matching = [
@@ -156,7 +157,7 @@ async def _audit_query_impl(
     except Exception:
         return _internal_error_response("audit_query", started)
 
-    records = _admitted_records(app, records)
+    records = await asyncio.to_thread(_admitted_records, app, records)
     cleaned_tool = tool.strip() if tool else None
     cleaned_note = note.strip() if note else None
     matching: list[OperationRecord] = []

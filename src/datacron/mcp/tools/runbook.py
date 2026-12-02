@@ -81,7 +81,11 @@ from datacron.mcp.tools.write import (
     _execute_write_tool,
     _reconcile_committed_write,
 )
-from datacron.mcp.tools.write_requests import replayable_write
+from datacron.mcp.tools.write_requests import (
+    journal_replay,
+    latest_operation_id,
+    replayable_write,
+)
 from datacron.mcp.tools.write_validation import _serialize_preserving_frontmatter
 from datacron.organization.runbook_entries import (
     RUNBOOK_EVIDENCE,
@@ -135,8 +139,6 @@ _PHASE_FIELD: Final[str] = "phase"
 _COMMAND_KIND: Final[str] = "command"
 _LAST_VERIFIED: Final[str] = "last_verified"
 _UPDATED: Final[str] = "updated"
-_REQUEST_FINGERPRINT_PARAMETER: Final[str] = "request_fingerprint"
-_REFUSAL_REQUEST_REUSED: Final[str] = "request_id was already used with different arguments"
 _CAS_CONFLICT_MARKER: Final[str] = "hash mismatch"
 _RUNBOOK_CAS_RETRIES: Final[int] = 1
 _LOGGER = get_logger(__name__)
@@ -462,33 +464,15 @@ def _format_runbook_replay(record: OperationRecord) -> dict[str, Any]:
 
 async def _journal_replay(app: DatacronApp) -> dict[str, Any] | None:
     """Answer a retried request from its journal record before anything is resolved."""
-    request = ACTIVE_WRITE_REQUEST.get()
-    if request is None:
+    if app.runbook_writer is None:
         return None
-    record = await app.vault_writer.latest_record_for_request(request.key_hash)
-    if record is None:
-        return None
-    if record.parameters.get(_REQUEST_FINGERPRINT_PARAMETER) != request.fingerprint:
-        raise WriteConflictError(_REFUSAL_REQUEST_REUSED)
-    request.record = record
-    return {
-        "rel_path": record.rel_path,
-        "operation_id": record.operation_id,
-        "content_hash": record.after_hash,
-        "indexed": False,
-        **_format_runbook_replay(record),
-        "replayed": True,
-    }
+    return await journal_replay(app.runbook_writer, _format_runbook_replay)
 
 
 async def _latest_operation_id(app: DatacronApp, rel_path: str, content_hash: str) -> str | None:
-    try:
-        record = await app.vault_writer.latest_record_for_path(rel_path)
-    except Exception:
+    if app.runbook_writer is None:
         return None
-    if record is not None and record.after_hash == content_hash:
-        return record.operation_id
-    return None
+    return await latest_operation_id(app.runbook_writer, rel_path, content_hash)
 
 
 def _plan(

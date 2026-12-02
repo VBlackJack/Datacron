@@ -131,6 +131,7 @@ def assess_freshness(
     *,
     today: date,
     rel_path: str | None = None,
+    fold_case: bool | None = None,
 ) -> FreshnessAssessment:
     """Judge a note's ``last_verified`` against the window of its type.
 
@@ -141,6 +142,8 @@ def assess_freshness(
         today: The run date; injected so a verdict never depends on the clock.
         rel_path: Optional vault-relative path; when supplied alongside a scoped
             ``config``, notes outside ``config.scope`` evaluate as ``not_governed``.
+        fold_case: Optional filesystem case-folding flag; falls back to OS default
+            when omitted.
 
     Returns:
         The verdict. An unparseable or future date is reported as ``invalid``
@@ -151,7 +154,7 @@ def assess_freshness(
         rel_path is None
         or config is None
         or config.scope is None
-        or path_within_scope(rel_path, config.scope)
+        or path_within_scope(rel_path, config.scope, fold_case=fold_case)
     )
     rule = resolve_rule(tags, config) if in_scope else None
     rule_tag = None if rule is None else rule.tag
@@ -184,6 +187,7 @@ def freshness_payload(
     *,
     today: date,
     rel_path: str | None = None,
+    fold_case: bool | None = None,
 ) -> dict[str, Any] | None:
     """The verdict mapping a retrieval tool attaches, or ``None`` when it attaches none.
 
@@ -192,4 +196,11 @@ def freshness_payload(
     """
     if not declares_review_windows(config):
         return None
-    return assess_freshness(tags, frontmatter, config, today=today, rel_path=rel_path).as_payload()
+    return assess_freshness(
+        tags,
+        frontmatter,
+        config,
+        today=today,
+        rel_path=rel_path,
+        fold_case=fold_case,
+    ).as_payload()

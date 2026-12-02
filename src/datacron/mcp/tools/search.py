@@ -21,6 +21,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from pathlib import PurePath
 from typing import TYPE_CHECKING, Any, Final
 
+from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import (
     CANONICAL_ULID_PATTERN,
     GROUPED_OVERFETCH_GROWTH,
@@ -554,6 +555,7 @@ async def _search_freshness_by_note(
     if not raw_results or not declares_review_windows(app.organization):
         return {}
     today = utc_today()
+    fold_case = filesystem_folds_case(app.vault_root)
     note_ids = list(dict.fromkeys(result.chunk.note_id for result in raw_results))
     meta_by_id = await app.store.note_freshness_metadata(note_ids)
     freshness_by_note: dict[str, dict[str, Any]] = {}
@@ -568,6 +570,7 @@ async def _search_freshness_by_note(
             app.organization,
             today=today,
             rel_path=result.chunk.note_rel_path,
+            fold_case=fold_case,
         )
         if verdict is not None:
             freshness_by_note[note_id] = verdict

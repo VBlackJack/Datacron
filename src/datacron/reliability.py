@@ -32,7 +32,6 @@ trusted value means.
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import os
 import re
@@ -64,6 +63,7 @@ from datacron.core.models import ChunkType
 from datacron.core.paths import (
     effective_extra_read_vaults,
     effective_memory_root,
+    is_link_stat,
     is_memory_root_folder,
     read_ulid_mappings,
     sidecar_dir,
@@ -411,6 +411,79 @@ def _has_mixed_eol(raw: bytes) -> bool:
     return sum((has_crlf, has_lf, has_cr)) > 1
 
 
+def _should_skip_subdir(
+    name: str,
+    *,
+    is_origin_root: bool,
+    excluded_top_folded: set[str] | None,
+    fold_case: bool,
+    skip_memory_root_folders: bool,
+) -> bool:
+    if name in _SKIPPED_DIRECTORIES or name.startswith("."):
+        return True
+    if not is_origin_root:
+        return False
+    if skip_memory_root_folders and (
+        is_memory_root_folder(name) if fold_case else name in MEMORY_ROOT_SUBFOLDERS
+    ):
+        return True
+    key = name.casefold() if fold_case else name
+    return bool(excluded_top_folded and key in excluded_top_folded)
+
+
+def _collect_dir_markdown(
+    scan_root: Path,
+    root_label: str | None,
+    origin_root: Path,
+    *,
+    excluded_top_folded: set[str] | None = None,
+    fold_case: bool = False,
+    skip_memory_root_folders: bool = False,
+) -> list[tuple[str | None, Path, Path]]:
+    try:
+        root_stat = scan_root.lstat()
+    except OSError:
+        return []
+    if is_link_stat(root_stat) or not scan_root.is_dir():
+        return []
+
+    results: list[tuple[str | None, Path, Path]] = []
+    stack: list[Path] = [scan_root]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as scanned:
+                entries = sorted(scanned, key=lambda item: item.name)
+        except OSError:
+            continue
+        subdirs: list[Path] = []
+        is_origin_root = current == origin_root
+        for entry in entries:
+            if entry.is_symlink():
+                continue
+            try:
+                entry_stat = entry.stat(follow_symlinks=False)
+                if is_link_stat(entry_stat):
+                    continue
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            name = entry.name
+            if is_dir:
+                if not _should_skip_subdir(
+                    name,
+                    is_origin_root=is_origin_root,
+                    excluded_top_folded=excluded_top_folded,
+                    fold_case=fold_case,
+                    skip_memory_root_folders=skip_memory_root_folders,
+                ):
+                    subdirs.append(Path(entry.path))
+            elif name.lower().endswith(_MARKDOWN_SUFFIX):
+                results.append((root_label, origin_root, Path(entry.path)))
+        stack.extend(reversed(subdirs))
+    return results
+
+
 def _iter_markdown(
     root: Path,
     *,
@@ -424,57 +497,22 @@ def _iter_markdown(
         if extra_read_vaults
         else set()
     )
-    for current_raw, dirnames, filenames in os.walk(root):
-        current = Path(current_raw)
-        dirnames[:] = [
-            name
-            for name in sorted(dirnames)
-            if name not in _SKIPPED_DIRECTORIES
-            and not name.startswith(".")
-            and not (
-                memory_root is not None
-                and current == root
-                and (is_memory_root_folder(name) if fold_case else name in MEMORY_ROOT_SUBFOLDERS)
-            )
-            and not (current == root and (name.casefold() if fold_case else name) in extra_keys)
-        ]
-        paths.extend(
-            (None, root, current / filename)
-            for filename in sorted(filenames)
-            if filename.lower().endswith(".md")
+    paths.extend(
+        _collect_dir_markdown(
+            root,
+            None,
+            root,
+            excluded_top_folded=extra_keys,
+            fold_case=fold_case,
+            skip_memory_root_folders=memory_root is not None,
         )
-    for mem_sub in (
-        [memory_root / name for name in MEMORY_ROOT_SUBFOLDERS] if memory_root is not None else []
-    ):
-        if memory_root is not None and mem_sub.is_dir():
-            for current_raw, dirnames, filenames in os.walk(mem_sub):
-                current = Path(current_raw)
-                dirnames[:] = [
-                    name
-                    for name in sorted(dirnames)
-                    if name not in _SKIPPED_DIRECTORIES and not name.startswith(".")
-                ]
-                paths.extend(
-                    (None, memory_root, current / filename)
-                    for filename in sorted(filenames)
-                    if filename.lower().endswith(".md")
-                )
+    )
+    if memory_root is not None:
+        for name in MEMORY_ROOT_SUBFOLDERS:
+            paths.extend(_collect_dir_markdown(memory_root / name, None, memory_root))
     if extra_read_vaults:
         for prefix, extra_root in extra_read_vaults.items():
-            if not extra_root.is_dir():
-                continue
-            for current_raw, dirnames, filenames in os.walk(extra_root):
-                current = Path(current_raw)
-                dirnames[:] = [
-                    name
-                    for name in sorted(dirnames)
-                    if name not in _SKIPPED_DIRECTORIES and not name.startswith(".")
-                ]
-                paths.extend(
-                    (prefix, extra_root, current / filename)
-                    for filename in sorted(filenames)
-                    if filename.lower().endswith(".md")
-                )
+            paths.extend(_collect_dir_markdown(extra_root, prefix, extra_root))
     return paths
 
 
@@ -495,7 +533,7 @@ def _load_sidecar_ids(
                 require_string_pairs=True,
                 invalid_object_is_empty=True,
             )
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
             _logger().warning("cannot read ID sidecar %s: %s", path, exc)
             continue
         merged.update(payload)

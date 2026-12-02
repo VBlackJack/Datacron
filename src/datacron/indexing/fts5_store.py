@@ -1625,14 +1625,17 @@ class SQLiteFTS5Store:
             async with connection.execute(query, batch) as cursor:
                 rows = cast("list[sqlite3.Row]", await cursor.fetchall())
             for row in rows:
-                tags_raw = json.loads(str(row["tags_json"])) if row["tags_json"] is not None else []
                 fm_raw = (
                     json.loads(str(row["frontmatter_json"]))
                     if row["frontmatter_json"] is not None
                     else {}
                 )
-                tags = [str(item) for item in tags_raw] if isinstance(tags_raw, list) else []
                 fm = cast("dict[str, object]", fm_raw) if isinstance(fm_raw, dict) else {}
+                if row["tags_json"] is not None:
+                    tags_raw = json.loads(str(row["tags_json"]))
+                    tags = [str(item) for item in tags_raw] if isinstance(tags_raw, list) else []
+                else:
+                    tags = extract_tags(fm, "")
                 metadata[str(row["note_id"])] = (tags, fm)
         return metadata
 

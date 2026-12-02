@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import date
 from pathlib import Path
@@ -42,6 +43,7 @@ from datacron.core.config import (
     load_vault_config,
 )
 from datacron.core.frontmatter import FrontmatterError
+from datacron.core.logger import get_logger
 from datacron.core.operation_log import OperationJournal, OperationLogError
 from datacron.core.paths import (
     PathConfinementError,
@@ -69,6 +71,8 @@ __all__ = [
     "compute_vault_stats",
     "compute_vault_stats_async",
 ]
+
+_LOGGER = get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +128,7 @@ class VaultStatsReport:
     audit: AuditActivityStats
     vault_config_valid: bool = True
     index_error: str | None = None
+    runbook_scope_error: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the report to a JSON-compatible dictionary."""
@@ -143,7 +148,7 @@ def _resolve_runbook_prefix(
     vault_root: Path,
     settings: Settings,
     memory_root: Path | None,
-) -> str:
+) -> tuple[str, str | None]:
     extra_vaults = effective_extra_read_vaults(vault_root, settings=settings)
     if settings.runbook_vault is not None:
         try:
@@ -154,10 +159,11 @@ def _resolve_runbook_prefix(
                 extra_read_vaults=extra_vaults,
             )
             cleaned = folder.strip("/")
-            return f"{cleaned}/" if cleaned else ""
-        except RunbookScopeError:
-            pass
-    return f"{RUNBOOKS_SUBFOLDER_NAME}/"
+            return (f"{cleaned}/" if cleaned else ""), None
+        except RunbookScopeError as exc:
+            _LOGGER.warning("Runbook scope error while collecting vault stats: %s", exc)
+            return f"{RUNBOOKS_SUBFOLDER_NAME}/", str(exc)
+    return f"{RUNBOOKS_SUBFOLDER_NAME}/", None
 
 
 async def _scan_notes_stats(
@@ -167,11 +173,16 @@ async def _scan_notes_stats(
     org_cfg: OrganizationConfig | None,
     ref_day: date,
     runbook_prefix: str,
+    prefetched_note_entries: Mapping[str, tuple[Path, int]] | None = None,
 ) -> tuple[int, int, int, int, int, FreshnessBreakdown]:
     if not vault_root.is_dir():
         return 0, 0, 0, 0, 0, FreshnessBreakdown()
     reader = build_configured_reader(vault_root, read_only=True, settings=settings)
-    note_entries = await reader.stat_notes()
+    note_entries = (
+        prefetched_note_entries
+        if prefetched_note_entries is not None
+        else await reader.stat_notes()
+    )
     total_notes = len(note_entries)
     fold_case = filesystem_folds_case(vault_root)
     memory_prefix = f"{MEMORY_SUBFOLDER_NAME}/"
@@ -181,6 +192,7 @@ async def _scan_notes_stats(
     runbook_notes = 0
     parse_errors = 0
     counts: Counter[FreshnessStatus] = Counter()
+    review_windows = declares_review_windows(org_cfg)
 
     for rel_path, (abs_path, _mtime_ns) in sorted(note_entries.items()):
         normalized_rel = rel_path.replace("\\", "/")
@@ -189,6 +201,8 @@ async def _scan_notes_stats(
             memory_notes += 1
         elif rb_cmp == "" or cmp_rel.startswith(rb_cmp):
             runbook_notes += 1
+        if not review_windows:
+            continue
         try:
             note = await reader.read_note(abs_path)
         except (OSError, UnicodeDecodeError, FrontmatterError, ValueError):
@@ -200,17 +214,18 @@ async def _scan_notes_stats(
             org_cfg,
             today=ref_day,
             rel_path=normalized_rel,
+            fold_case=fold_case,
         )
         counts[verdict.status] += 1
 
     docs_notes = max(total_notes - memory_notes - runbook_notes, 0)
     freshness = FreshnessBreakdown(
-        review_windows_configured=declares_review_windows(org_cfg),
+        review_windows_configured=review_windows,
         fresh=counts[FreshnessStatus.FRESH],
         stale=counts[FreshnessStatus.STALE],
         unverified=counts[FreshnessStatus.UNVERIFIED],
         invalid=counts[FreshnessStatus.INVALID],
-        not_governed=counts[FreshnessStatus.NOT_GOVERNED],
+        not_governed=(counts[FreshnessStatus.NOT_GOVERNED] if review_windows else total_notes),
     )
     return total_notes, docs_notes, memory_notes, runbook_notes, parse_errors, freshness
 
@@ -288,6 +303,7 @@ async def compute_vault_stats_async(
     *,
     settings: Settings | None = None,
     today: date | None = None,
+    prefetched_note_entries: Mapping[str, tuple[Path, int]] | None = None,
 ) -> VaultStatsReport:
     """Collect local vault adoption, freshness, and audit metrics strictly read-only."""
     resolved_vault = vault_root.expanduser().resolve()
@@ -299,7 +315,9 @@ async def compute_vault_stats_async(
     cfg_path = sidecar_vault_config(resolved_vault, settings=active)
     cfg_present, cfg_valid, vault_cfg = _load_vault_config_safe(cfg_path)
     org_cfg = vault_cfg.organization if vault_cfg is not None else None
-    runbook_prefix = _resolve_runbook_prefix(resolved_vault, active, memory_root)
+    runbook_prefix, runbook_scope_error = _resolve_runbook_prefix(
+        resolved_vault, active, memory_root
+    )
     admission_policy = NoteAdmissionPolicy(
         excluded_folders=SKIPPED_FOLDERS
         | (frozenset(vault_cfg.excluded_folders) if vault_cfg is not None else frozenset()),
@@ -322,6 +340,7 @@ async def compute_vault_stats_async(
         org_cfg=org_cfg,
         ref_day=today or utc_today(),
         runbook_prefix=runbook_prefix,
+        prefetched_note_entries=prefetched_note_entries,
     )
     index_present, indexed_notes, chunk_count, index_error = await _read_index_stats(
         sidecar_index_db(resolved_vault, settings=active)
@@ -351,6 +370,7 @@ async def compute_vault_stats_async(
         audit=audit,
         vault_config_valid=cfg_valid,
         index_error=index_error,
+        runbook_scope_error=runbook_scope_error,
     )
 
 

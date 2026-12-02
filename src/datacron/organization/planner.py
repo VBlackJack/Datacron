@@ -28,7 +28,7 @@ import hashlib
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import date
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any, Final, final
@@ -57,6 +57,7 @@ from datacron.organization.freshness import (
     FreshnessStatus,
     assess_freshness,
     assess_verification_date,
+    utc_today,
 )
 from datacron.organization.rules import matches_naming, resolve_rule
 from datacron.organization.subject_state import (
@@ -726,11 +727,6 @@ def _evaluate_subject_folder(
     return found
 
 
-def _utc_today() -> date:
-    """The run date every freshness age is measured against."""
-    return datetime.now(UTC).date()
-
-
 def _freshness(
     state_notes: Iterable[tuple[OrganizationNoteSnapshot, str]],
     *,
@@ -873,7 +869,7 @@ def _plan_snapshots(
                     organization,
                 )
             )
-    run_date = today if today is not None else _utc_today()
+    run_date = today if today is not None else utc_today()
     freshness: tuple[FreshnessEntry, ...] | None = None
     if freshness_days is not None:
         freshness = _freshness(

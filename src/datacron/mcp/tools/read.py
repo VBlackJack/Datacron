@@ -29,6 +29,7 @@ from pydantic_core import to_jsonable_python
 from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import CANONICAL_ULID_PATTERN, TOKEN_ESTIMATE_CHARS_PER_TOKEN
 from datacron.core.frontmatter import (
+    FrontmatterError,
     coerce_string_list,
     extract_tags,
     matches_frontmatter_filter,
@@ -45,6 +46,7 @@ from datacron.core.models import Chunk, ChunkType, Note
 from datacron.core.operation_log import OperationLogError, OperationRecord
 from datacron.core.paths import (
     PathConfinementError,
+    assert_vault_rel_path,
     read_ulid_mappings,
     sidecar_dir,
 )
@@ -322,18 +324,40 @@ def _select_historical_record(
     *,
     id_or_path: str,
     as_of_raw: str,
-) -> tuple[str, str, str]:
+) -> tuple[str, str, str, str, str | None]:
     before = [(ts, rec) for ts, rec in matched if ts <= cutoff]
     if before:
         _ts, rec = before[-1]
         if not rec.after_hash:
             raise FileNotFoundError(f"Note {id_or_path!r} had no content at {as_of_raw!r}")
-        return rec.after_hash, rec.timestamp, rec.operation_id
+        return rec.after_hash, rec.timestamp, rec.operation_id, rec.rel_path, rec.note_id
     if matched:
         _ts, earliest = matched[0]
         if earliest.before_hash is not None:
-            return earliest.before_hash, earliest.timestamp, earliest.operation_id
+            return (
+                earliest.before_hash,
+                earliest.timestamp,
+                earliest.operation_id,
+                earliest.rel_path,
+                earliest.note_id,
+            )
     raise FileNotFoundError(f"No recorded history for {id_or_path!r} at or before {as_of_raw!r}")
+
+
+def _assert_latest_ulid_admitted(
+    app: DatacronApp,
+    raw_records: Sequence[OperationRecord],
+    note_id: str,
+    id_or_path: str,
+) -> None:
+    for rec in reversed(raw_records):
+        if rec.note_id == note_id:
+            if not (
+                app.scope.allows_rel_path(rec.rel_path, "read")
+                and admits_note_path(app.scope, rec.rel_path)
+            ):
+                raise NoteAdmissionError(f"Access denied for {id_or_path!r}")
+            return
 
 
 def _resolve_historical_target(
@@ -342,20 +366,24 @@ def _resolve_historical_target(
     live_note: Note | None,
     admitted: Sequence[OperationRecord],
     *,
+    is_ulid: bool,
     fold_case: bool,
 ) -> tuple[str | None, str]:
     target_id = live_note.id if live_note is not None else None
     target_rel = live_note.rel_path if live_note is not None else None
-    if target_rel is None:
-        is_ulid = bool(_ULID_PATTERN.match(id_or_path.strip()))
+    if is_ulid:
+        target_id = id_or_path.strip()
+        if target_rel is None:
+            for rec in reversed(admitted):
+                if rec.note_id == target_id:
+                    target_rel = rec.rel_path
+                    break
+    elif target_rel is None:
         key = _normalize_rel_path_key(id_or_path, fold_case=fold_case)
-        if not is_ulid and (
-            not app.scope.allows_rel_path(key, "read") or not admits_note_path(app.scope, key)
-        ):
+        if not app.scope.allows_rel_path(key, "read") or not admits_note_path(app.scope, key):
             raise NoteAdmissionError(f"Access denied for {id_or_path!r}")
         for rec in reversed(admitted):
-            rec_key = _normalize_rel_path_key(rec.rel_path, fold_case=fold_case)
-            if (is_ulid and rec.note_id == id_or_path.strip()) or (not is_ulid and rec_key == key):
+            if _normalize_rel_path_key(rec.rel_path, fold_case=fold_case) == key:
                 target_id = rec.note_id
                 target_rel = rec.rel_path
                 break
@@ -391,20 +419,20 @@ def _collect_matching_operations(
     target_id: str | None,
     target_rel: str,
     *,
+    is_ulid: bool,
     fold_case: bool,
 ) -> list[tuple[datetime, OperationRecord]]:
     target_key = _normalize_rel_path_key(target_rel, fold_case=fold_case)
     matched: list[tuple[datetime, OperationRecord]] = []
     for rec in admitted:
-        rec_key = _normalize_rel_path_key(rec.rel_path, fold_case=fold_case)
-        matches_id = target_id is not None and rec.note_id == target_id
-        matches_path = rec_key == target_key and (
-            target_id is None or rec.note_id is None or rec.note_id == target_id
-        )
-        if matches_id or matches_path:
-            stamp = datetime.fromisoformat(rec.timestamp)
-            stamp = stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=UTC)
-            matched.append((stamp.astimezone(UTC), rec))
+        if is_ulid:
+            if target_id is None or rec.note_id != target_id:
+                continue
+        elif _normalize_rel_path_key(rec.rel_path, fold_case=fold_case) != target_key:
+            continue
+        stamp = datetime.fromisoformat(rec.timestamp)
+        stamp = stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=UTC)
+        matched.append((stamp.astimezone(UTC), rec))
     matched.sort(key=lambda item: item[0])
     return matched
 
@@ -443,7 +471,11 @@ def _build_historical_note(
 ) -> Note:
     text = raw_bytes.decode("utf-8")
     parse_source = text[1:] if text.startswith("\ufeff") else text
-    metadata, body = parse_frontmatter(parse_source)
+    try:
+        metadata, body = parse_frontmatter(parse_source)
+    except FrontmatterError:
+        metadata = {}
+        body = parse_source
     meta_id = metadata.get("id")
     note_id = str(meta_id) if isinstance(meta_id, str) and meta_id else (target_id or "")
     return Note(
@@ -469,6 +501,9 @@ async def _resolve_historical_note(
 ) -> tuple[Note, dict[str, Any]]:
     if _CHUNK_ID_SEPARATOR in id_or_path:
         raise ValueError("as_of cannot be combined with chunk_id lookup")
+    is_ulid = bool(_ULID_PATTERN.match(id_or_path.strip()))
+    if not is_ulid:
+        assert_vault_rel_path(id_or_path)
     cutoff = _parse_as_of(as_of_raw)
     fold_case = filesystem_folds_case(app.vault_root)
 
@@ -481,24 +516,33 @@ async def _resolve_historical_note(
         live_note = None
         admission_error = exc
 
+    if is_ulid and admission_error is not None:
+        raise admission_error
+
     raw_records = await app.vault_writer.list_operations()
+    if is_ulid:
+        _assert_latest_ulid_admitted(app, raw_records, id_or_path.strip(), id_or_path)
     admitted = await asyncio.to_thread(_admit_historical_records, app, raw_records)
     try:
         target_id, target_rel = _resolve_historical_target(
-            app, id_or_path, live_note, admitted, fold_case=fold_case
+            app, id_or_path, live_note, admitted, is_ulid=is_ulid, fold_case=fold_case
         )
     except FileNotFoundError:
         if admission_error is not None:
             raise admission_error from None
         raise
-    matched = _collect_matching_operations(admitted, target_id, target_rel, fold_case=fold_case)
-    target_hash, hist_ts, hist_op_id = _select_historical_record(
+    matched = _collect_matching_operations(
+        admitted, target_id, target_rel, is_ulid=is_ulid, fold_case=fold_case
+    )
+    target_hash, hist_ts, hist_op_id, hist_rel, hist_note_id = _select_historical_record(
         matched, cutoff, id_or_path=id_or_path, as_of_raw=as_of_raw
     )
     raw_bytes = await _load_historical_bytes(
-        app, target_hash, target_rel, live_note, id_or_path=id_or_path
+        app, target_hash, hist_rel, live_note, id_or_path=id_or_path
     )
-    note = _build_historical_note(raw_bytes, target_rel, target_hash, target_id, hist_ts)
+    note = _build_historical_note(
+        raw_bytes, hist_rel, target_hash, hist_note_id or target_id, hist_ts
+    )
     extra = {
         "as_of": as_of_raw.strip(),
         "historical": True,
@@ -629,6 +673,7 @@ def _note_freshness(app: DatacronApp, note: Note) -> dict[str, Any] | None:
         app.organization,
         today=utc_today(),
         rel_path=note.rel_path,
+        fold_case=filesystem_folds_case(app.vault_root),
     )
 
 

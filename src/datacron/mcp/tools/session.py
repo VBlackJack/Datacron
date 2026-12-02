@@ -20,6 +20,7 @@ import json
 import time
 from typing import TYPE_CHECKING, Any, Final, Literal
 
+from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import TOKEN_ESTIMATE_CHARS_PER_TOKEN
 from datacron.core.memory_protocol import (
     CONTRACT_HASH,
@@ -352,6 +353,7 @@ def _with_freshness(app: DatacronApp, note: Note, item: dict[str, Any]) -> dict[
         app.organization,
         today=utc_today(),
         rel_path=note.rel_path,
+        fold_case=filesystem_folds_case(app.vault_root),
     )
     if verdict is not None:
         item["freshness"] = verdict
