@@ -1,0 +1,293 @@
+# Copyright 2026 Julien Bombled
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Shared helpers for the ``datacron`` command modules.
+
+The root CLI and the enterprise command module both bind a vault, print, fail, and
+log through these helpers. They used to live in ``datacron.cli`` as private names,
+which the enterprise module reached through lazy imports of the root CLI.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+from typing import Final, NoReturn
+
+import typer
+from pydantic import ValidationError
+
+from datacron.core.config import (
+    SIDECAR_DIR_NAME,
+    VAULT_CONFIG_FILENAME,
+    Settings,
+    enforce_system_policy,
+    get_settings,
+)
+from datacron.core.durability import atomic_durable_write
+from datacron.core.logger import get_logger
+from datacron.core.paths import assert_unlinked_host_path, sidecar_vault_config
+from datacron.core.policy import SystemPolicyError
+from datacron.i18n import t
+
+__all__ = [
+    "EXIT_FAILURE",
+    "EXIT_USAGE_ERROR",
+    "atomic_write_cli_output",
+    "bind_cli_vault",
+    "echo_line",
+    "fail",
+    "fallback_policy_error_settings",
+    "is_system_policy_error",
+    "log_completion",
+    "log_invocation",
+    "resolve_vault_root",
+    "settings_for_cli_vault",
+]
+
+EXIT_FAILURE: Final[int] = 1
+EXIT_USAGE_ERROR: Final[int] = 2
+# The logger keeps the root CLI's name so existing log filters and records stay unchanged.
+_LOGGER = get_logger("datacron.cli")
+
+
+def echo_line(message: str) -> None:
+    """Write to stdout via Typer (testable and stream-safe)."""
+    typer.echo(message)
+
+
+def fail(message: str, *, exit_code: int = EXIT_FAILURE) -> NoReturn:
+    """Print ``message`` in red on stderr and exit with ``exit_code``."""
+    typer.secho(message, fg=typer.colors.RED, err=True)
+    raise typer.Exit(code=exit_code)
+
+
+def resolve_vault_root(
+    explicit: Path | None,
+    settings: Settings,
+    *,
+    error_exit_code: int = EXIT_FAILURE,
+) -> Path:
+    """Return the explicit vault, the configured one, or the current directory if initialized."""
+    if explicit is not None:
+        return explicit.expanduser().resolve()
+    if settings.vault_root is not None:
+        return settings.vault_root
+    cwd = Path.cwd().resolve()
+    if sidecar_vault_config(cwd, settings=settings).exists():
+        return cwd
+    fail(t("cli.error.no_vault_root"), exit_code=error_exit_code)
+
+
+def _is_within_any(path: Path, roots: list[Path]) -> bool:
+    resolved = path.expanduser().resolve()
+    return any(resolved == root or resolved.is_relative_to(root) for root in roots)
+
+
+def settings_for_cli_vault(
+    settings: Settings,
+    vault_root: Path,
+    *,
+    memory_root: Path | None = None,
+    explicit_vault: bool = False,
+    default_empty_write_paths: bool = True,
+) -> Settings:
+    """Bind a CLI vault without widening configured non-empty scopes.
+
+    The environment memory root follows the server's rule (``effective_memory_root``):
+    it applies unless ``DATACRON_VAULT_ROOT`` names another vault. Bound to that other
+    vault, it used to point the command at the environment's memory vault: indexing a
+    test vault rewrote the real memory index. A distinct memory vault for another vault
+    needs ``--memory-vault``.
+
+    With ``DATACRON_VAULT_ROOT`` unset, an explicit ``--vault`` cannot be checked against
+    the environment. A vault that holds its own ``.datacron/VAULT.yaml`` is self-contained
+    and is refused rather than bound to the environment memory vault; any other explicit
+    vault is bound with a warning that names the memory vault in use.
+    """
+    resolved_vault = vault_root.expanduser().resolve()
+    env_vault = (
+        settings.vault_root.expanduser().resolve() if settings.vault_root is not None else None
+    )
+    foreign_vault = env_vault is not None and env_vault != resolved_vault
+    resolved_memory: Path | None
+    if memory_root is not None:
+        resolved_memory = memory_root.expanduser().resolve()
+    elif foreign_vault:
+        resolved_memory = None
+        if settings.memory_root is not None:
+            typer.secho(
+                t(
+                    "cli.warning.env_memory_root_ignored",
+                    memory_root=settings.memory_root,
+                    vault=resolved_vault,
+                ),
+                fg=typer.colors.YELLOW,
+                err=True,
+            )
+    else:
+        resolved_memory = settings.memory_root
+        if resolved_memory is not None and env_vault is None and explicit_vault:
+            env_memory = resolved_memory.expanduser().resolve()
+            own_config = resolved_vault / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME
+            if env_memory != resolved_vault and own_config.is_file():
+                fail(
+                    t(
+                        "cli.error.self_contained_vault_with_env_memory",
+                        vault=resolved_vault,
+                        memory_root=env_memory,
+                    ),
+                    exit_code=EXIT_USAGE_ERROR,
+                )
+            typer.secho(
+                t("cli.warning.env_memory_root_used", memory_root=env_memory, vault=resolved_vault),
+                fg=typer.colors.YELLOW,
+                err=True,
+            )
+    updates: dict[str, object] = {"vault_root": vault_root, "memory_root": resolved_memory}
+    roots: list[Path] = [resolved_vault]
+    if resolved_memory is not None and resolved_memory != resolved_vault:
+        roots.append(resolved_memory)
+    if not settings.read_paths:
+        updates["read_paths"] = list(roots)
+    write_paths = list(settings.write_paths)
+    if foreign_vault:
+        write_paths = [path for path in write_paths if _is_within_any(path, roots)]
+    if not write_paths and default_empty_write_paths:
+        updates["write_paths"] = list(roots)
+    elif write_paths != list(settings.write_paths):
+        updates["write_paths"] = write_paths
+    return enforce_system_policy(settings.model_copy(update=updates))
+
+
+def is_system_policy_error(exc: BaseException) -> bool:
+    """Return whether ``exc`` is a direct or Pydantic-wrapped ``SystemPolicyError``."""
+    if isinstance(exc, SystemPolicyError):
+        return True
+    if isinstance(exc, ValidationError):
+        errors = exc.errors()
+        return bool(errors) and all(
+            isinstance((err.get("ctx") or {}).get("error"), SystemPolicyError) for err in errors
+        )
+    return False
+
+
+def fallback_policy_error_settings(
+    vault_root: Path,
+    *,
+    memory_root: Path | None = None,
+) -> Settings:
+    """Build baseline Settings without policy enforcement for ``doctor`` diagnostics."""
+    resolved_vault = vault_root.expanduser().resolve()
+    resolved_mem = memory_root.expanduser().resolve() if memory_root is not None else None
+    roots = [resolved_vault]
+    if resolved_mem is not None and resolved_mem != resolved_vault:
+        roots.append(resolved_mem)
+    raw_write_paths = os.environ.get("DATACRON_WRITE_PATHS", "").strip()
+    parsed_writes = (
+        [
+            Path(part.strip()).expanduser().resolve()
+            for part in raw_write_paths.split(os.pathsep)
+            if part.strip()
+        ]
+        if raw_write_paths
+        else []
+    )
+    return Settings.model_construct(
+        vault_root=resolved_vault,
+        memory_root=resolved_mem,
+        read_paths=list(roots),
+        write_paths=parsed_writes,
+    )
+
+
+def bind_cli_vault(
+    vault: Path | None,
+    memory_vault: Path | None,
+    *,
+    error_exit_code: int = EXIT_FAILURE,
+    require_existing: bool = False,
+    allow_policy_error: bool = False,
+    default_empty_write_paths: bool = True,
+) -> tuple[Path, Settings]:
+    """Resolve one command's vault and bind its settings, the same way for every command.
+
+    ``require_existing`` refuses a vault directory that does not exist, for the commands
+    that would otherwise create a sidecar at a mistyped path.
+    """
+    try:
+        base_settings = get_settings()
+    except (SystemPolicyError, ValidationError) as exc:
+        if not (allow_policy_error and is_system_policy_error(exc)):
+            fail(str(exc), exit_code=error_exit_code)
+        raw_env_vault = os.environ.get("DATACRON_VAULT_ROOT", "").strip()
+        env_vault = Path(raw_env_vault).expanduser().resolve() if raw_env_vault else None
+        if vault is not None:
+            vault_root = vault.expanduser().resolve()
+        elif env_vault is not None:
+            vault_root = env_vault
+        else:
+            cwd = Path.cwd().resolve()
+            if (cwd / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).exists():
+                vault_root = cwd
+            else:
+                fail(t("cli.error.no_vault_root"), exit_code=error_exit_code)
+        foreign_vault = env_vault is not None and env_vault != vault_root
+        raw_env_mem = os.environ.get("DATACRON_MEMORY_ROOT", "").strip()
+        eff_mem = (
+            memory_vault
+            if memory_vault is not None
+            else (None if foreign_vault else (Path(raw_env_mem) if raw_env_mem else None))
+        )
+        return vault_root, fallback_policy_error_settings(vault_root, memory_root=eff_mem)
+    vault_root = resolve_vault_root(vault, base_settings, error_exit_code=error_exit_code)
+    if require_existing and not vault_root.is_dir():
+        fail(t("cli.error.vault_not_found", path=vault_root), exit_code=EXIT_USAGE_ERROR)
+    try:
+        return vault_root, settings_for_cli_vault(
+            base_settings,
+            vault_root,
+            memory_root=memory_vault,
+            explicit_vault=vault is not None,
+            default_empty_write_paths=default_empty_write_paths,
+        )
+    except SystemPolicyError as exc:
+        if not allow_policy_error:
+            fail(str(exc), exit_code=error_exit_code)
+        return vault_root, fallback_policy_error_settings(
+            vault_root,
+            memory_root=memory_vault if memory_vault is not None else base_settings.memory_root,
+        )
+
+
+def log_invocation(name: str, **details: object) -> float:
+    """Log the start of CLI command ``name`` and return its start time."""
+    started = time.perf_counter()
+    _LOGGER.info("cli.%s started %s", name, details)
+    return started
+
+
+def log_completion(name: str, started: float) -> None:
+    """Log the completion of CLI command ``name`` with its duration."""
+    duration_ms = (time.perf_counter() - started) * 1000
+    _LOGGER.info("cli.%s completed in %.1fms", name, duration_ms)
+
+
+def atomic_write_cli_output(output: Path, content: str) -> Path:
+    """Write a CLI export artifact atomically, refusing symlinked path components."""
+    raw_abs = assert_unlinked_host_path(output, allow_missing=True)
+    resolved_out = raw_abs.parent.resolve() / raw_abs.name
+    resolved_out.parent.mkdir(parents=True, exist_ok=True)
+    atomic_durable_write(resolved_out, content.encode("utf-8"))
+    return resolved_out
