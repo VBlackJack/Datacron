@@ -48,6 +48,16 @@ _CANARY: str = "ReleaseSmokeCanary"
 _REDACTION_CANARY: str = "ReleaseSmokeSecret42"
 _REDACTION_PATTERN: str = r"ReleaseSmokeSecret[0-9]+"
 _TIMEOUT_SECONDS: int = 180
+_ENV_PREFIX: str = "DATACRON_"
+
+
+def _inherited_env() -> dict[str, str]:
+    """The caller's environment without any Datacron variable.
+
+    A developer shell may export DATACRON_MEMORY_ROOT or DATACRON_WRITE_PATHS for a
+    real vault; the smoke run must never reach it.
+    """
+    return {key: value for key, value in os.environ.items() if not key.startswith(_ENV_PREFIX)}
 
 
 def _isolated_env(root: Path) -> dict[str, str]:
@@ -126,7 +136,7 @@ def main() -> int:
         env = _isolated_env(Path(workspace))
         indexed = subprocess.run(  # noqa: S603 - the executable is a resolved argument
             [str(executable), "index", "--vault", str(vault)],
-            env={**os.environ, **env},
+            env={**_inherited_env(), **env},
             capture_output=True,
             text=True,
             check=False,
