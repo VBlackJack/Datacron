@@ -86,6 +86,31 @@ The underlying reader and durable writer retain their own path-containment check
 `VaultScope` is the replacement seam for a future ACL or namespace policy; the
 current implementation is not a multi-tenant isolation mechanism.
 
+## Locked enterprise system policy (`policy.yaml`)
+
+Administrators can deploy a read-only OS-level policy file outside user control so local
+workstation settings cannot relax organizational security ceilings:
+
+- Linux: `/etc/datacron/policy.yaml`
+- macOS: `/Library/Application Support/Datacron/policy.yaml`
+- Windows: `%ProgramData%\Datacron\policy.yaml`
+- Override: `DATACRON_POLICY_FILE` (explicit file path; fails closed if missing or symlinked)
+
+Any malformed file, unknown field, invalid regex pattern, or symlinked path component fails
+closed at startup. Supported enforcement fields:
+
+- `force_read_only`: enforces certified read-only mode (`DATACRON_READ_ONLY=true`) and refuses mutating registrations.
+- `forbid_disable_secret_redaction`: refuses `DATACRON_REDACT_SECRETS=off`.
+- `required_redact_secrets`: sets a non-overridable minimum (`log`, `retrieval`, or `all`).
+- `require_strict_durability`: forces `DATACRON_DURABILITY=strict`.
+- `block_secret_writes`: enables the write secret guard even if `DATACRON_BLOCK_SECRET_WRITES` is false.
+- `allowed_tool_profiles`: restricts `DATACRON_TOOL_PROFILE` (for instance `["essential"]`).
+- `allowed_write_roots`: enforces that every configured `DATACRON_WRITE_PATHS` entry lies within an approved parent root.
+- `extra_secret_redaction_patterns`: appends validated regular expressions to `SecretRedactor`.
+
+Inspect and validate policies offline with `datacron policy validate <file>`,
+`datacron policy show`, and `datacron policy schema`.
+
 ## Secret redaction
 
 Secrets should not be stored in a Markdown vault. Use a secret manager and enable
@@ -106,12 +131,24 @@ material, not an output log.
 The default detector covers labelled passwords, tokens, keys and fingerprints
 (including compound and quoted keys such as `DB_PASSWORD=`, `"api_key":` or
 `secret_key:`, and the French labels `mot de passe` and `mdp`), Bearer and Basic
-credentials, passwords in URL userinfo, common token prefixes (GitHub, GitLab, Slack,
-Stripe, Google API keys, OpenAI-style keys, JWTs), AWS access keys, PEM and PGP private
-keys, and secret-bearing heading slugs. Additional regular expressions can be supplied as a
-JSON string list in `DATACRON_SECRET_REDACTION_PATTERNS`. A custom expression may
+credentials, passwords in URL userinfo, common token prefixes (GitHub, GitLab,
+HashiCorp Vault `hvs.`/`hvb.`, npm `npm_`, PyPI `pypi-`, Slack tokens and webhooks,
+Stripe, Google API keys, OpenAI-style keys, Anthropic, JWTs), Azure Storage
+`AccountKey=` credentials, AWS access keys, PEM and PGP private keys, and
+secret-bearing heading slugs. Additional regular expressions can be supplied as a
+JSON string list in `DATACRON_SECRET_REDACTION_PATTERNS` or through
+`extra_secret_redaction_patterns` in `policy.yaml`. A custom expression may
 define a named group called `secret` to preserve the surrounding match; otherwise
 the complete match is replaced.
+
+When `DATACRON_BLOCK_SECRET_WRITES=true` (or `block_secret_writes: true` in `policy.yaml`),
+ordinary vault writes inspect the target content before commit and fail closed with
+`SecretWriteBlockedError` if a secret pattern matches (`revert_note` remains allowed so
+operators can roll back prior history). Point-in-time reads (`get_note(as_of=...)`) keep
+the same redaction, confinement, and sandbox guarantees as live reads. Operators can also
+audit existing admitted notes read-only with `datacron scan-secrets --format text|json|sarif`
+(or export an anonymized support snapshot via `datacron doctor --support-bundle <file.json>`,
+which hashes paths, scrubs local roots, and passes output through `SecretRedactor`).
 
 Example:
 

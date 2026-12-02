@@ -89,6 +89,32 @@ Le lecteur sous-jacent et l'écrivain durable conservent leurs propres contrôle
 de chemin. `VaultScope` est la couture de remplacement pour une future politique d'ACL ou
 d'espace de noms ; l'implémentation actuelle n'est pas un mécanisme d'isolation multi-tenant.
 
+## Politique système verrouillée (`policy.yaml`)
+
+Les administrateurs peuvent déployer un fichier de politique OS en lecture seule hors de
+portée utilisateur afin que la configuration locale du poste ne puisse pas relâcher les
+plafonds de sécurité :
+
+- Linux : `/etc/datacron/policy.yaml`
+- macOS : `/Library/Application Support/Datacron/policy.yaml`
+- Windows : `%ProgramData%\Datacron\policy.yaml`
+- Surcharge : `DATACRON_POLICY_FILE` (chemin explicite ; échoue en mode fermé s'il est absent ou lié symboliquement)
+
+Tout fichier malformé, clé inconnue, regex invalide ou composant lien symbolique échoue de
+façon fermée au démarrage. Champs pris en charge :
+
+- `force_read_only` : impose le mode lecture seule certifié (`DATACRON_READ_ONLY=true`) et refuse l'enregistrement des outils d'écriture.
+- `forbid_disable_secret_redaction` : refuse `DATACRON_REDACT_SECRETS=off`.
+- `required_redact_secrets` : impose un plancher non contournable (`log`, `retrieval` ou `all`).
+- `require_strict_durability` : force `DATACRON_DURABILITY=strict`.
+- `block_secret_writes` : active la garde d'écriture sur les secrets même si `DATACRON_BLOCK_SECRET_WRITES` vaut false.
+- `allowed_tool_profiles` : restreint `DATACRON_TOOL_PROFILE` (par exemple `["essential"]`).
+- `allowed_write_roots` : impose que chaque entrée de `DATACRON_WRITE_PATHS` se trouve sous une racine approuvée.
+- `extra_secret_redaction_patterns` : ajoute des expressions régulières validées à `SecretRedactor`.
+
+Inspecter et valider les politiques hors ligne avec `datacron policy validate <fichier>`,
+`datacron policy show` et `datacron policy schema`.
+
 ## Expurgation des secrets
 
 Les secrets ne devraient pas être stockés dans un vault Markdown. Utilise un gestionnaire de
@@ -110,12 +136,24 @@ Le détecteur par défaut couvre les mots de passe étiquetés, les tokens, les 
 empreintes (y compris les clés composées ou entre guillemets comme `DB_PASSWORD=`,
 `"api_key":` ou `secret_key:`, et les libellés `mot de passe` et `mdp`), les identifiants
 Bearer et Basic, les mots de passe placés dans une URL, les préfixes de token courants (GitHub,
-GitLab, Slack, Stripe, clés d'API Google, clés de type OpenAI, JWT), les clés d'accès AWS, les
-clés privées PEM et PGP et les slugs de titre porteurs de secrets. Des expressions régulières
-supplémentaires peuvent être fournies sous forme de liste JSON de chaînes dans
-`DATACRON_SECRET_REDACTION_PATTERNS`. Une expression personnalisée peut définir un groupe nommé
-`secret` pour préserver le contexte de la correspondance ; sinon la correspondance complète est
-remplacée.
+GitLab, HashiCorp Vault `hvs.`/`hvb.`, npm `npm_`, PyPI `pypi-`, jetons et webhooks Slack,
+Stripe, clés d'API Google, clés de type OpenAI, Anthropic, JWT), les identifiants Azure
+Storage `AccountKey=`, les clés d'accès AWS, les clés privées PEM et PGP et les slugs de
+titre porteurs de secrets. Des expressions régulières supplémentaires peuvent être fournies
+sous forme de liste JSON de chaînes dans `DATACRON_SECRET_REDACTION_PATTERNS` ou via
+`extra_secret_redaction_patterns` dans `policy.yaml`. Une expression personnalisée peut définir
+un groupe nommé `secret` pour préserver le contexte de la correspondance ; sinon la
+correspondance complète est remplacée.
+
+Lorsque `DATACRON_BLOCK_SECRET_WRITES=true` (ou `block_secret_writes: true` dans
+`policy.yaml`), les écritures courantes inspectent le contenu cible avant commit et échouent
+de façon fermée avec `SecretWriteBlockedError` si un motif secret correspond (`revert_note`
+reste autorisé pour restaurer l'historique antérieur). Les lectures temporelles
+(`get_note(as_of=...)`) conservent les mêmes garanties de rédaction, confinement et sandbox
+que les lectures courantes. Les opérateurs peuvent aussi auditer les notes admises en
+lecture seule avec `datacron scan-secrets --format text|json|sarif` (ou exporter un cliché
+anonymisé via `datacron doctor --support-bundle <fichier.json>`, qui hache les chemins,
+nettoie les racines locales et passe la sortie par `SecretRedactor`).
 
 Exemple :
 

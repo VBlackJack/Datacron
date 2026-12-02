@@ -44,6 +44,8 @@ d'indexation est différé et n'annule jamais l'enregistrement des clients. Opti
 - `datacron setup --vault CHEMIN_DOCS --single-vault` - ramène une installation Dual-Vault en vault unique : les entrées clientes perdent `DATACRON_MEMORY_ROOT`. Sans cette option, une nouvelle exécution sur le même vault conserve le vault mémoire déjà nommé par son entrée cliente, et une exécution sur un autre vault démarre en vault unique.
 - `datacron setup --enable-write --machine-wide-write` - active aussi explicitement l'allowlist dans l'environnement utilisateur pour les futurs clients.
 - `datacron setup --durability strict --read-only` - mode durabilité strict et lecture seule certifiée.
+- `datacron setup --preset enterprise-readonly` / `--preset team-runbook` - applique un profil d'entreprise préconfiguré (`enterprise-readonly` impose la lecture seule, `team-runbook` configure les runbooks partagés et la durabilité stricte).
+- `datacron setup --from-template CHEMIN` - applique un gabarit YAML d'équipe versionné, validable via `datacron template validate`.
 - `datacron setup --tool-profile essential` - enregistre le [profil essentiel](essential-profile.md) de 5 outils (`standard` revient aux 23 outils). Une nouvelle exécution sans l'option conserve ce que chaque configuration de client contient déjà.
 - `datacron setup --no-write` / `datacron setup --no-read-only` - retire une allowlist d'écriture ou un mode lecture seule existant des configs client. Une relance qui ne nomme aucune des deux formes garde ce que chaque config client contient déjà, et le récapitulatif affiche les réglages réellement écrits, conservés compris. Pointer le setup vers un autre vault retire les chemins d'écriture conservés qui sont en dehors. En interactif, les questions écriture et lecture seule proposent par défaut le réglage que contient déjà l'entrée client de ce vault : Entrée le garde, seule une réponse explicite le change.
 - `datacron setup --no-index` - saute la construction de l'index.
@@ -276,6 +278,8 @@ datacron protocol uninstall --client all
 | `DATACRON_REGEX_FALLBACK_MAX_PATTERN_LENGTH` | `512` | Longueur maximale de motif acceptee par le repli indexe. |
 | `DATACRON_TOOL_DESCRIPTION_PROFILE` | `standard` | Profil de description : `standard` ou `compact` en opt-in. |
 | `DATACRON_TOOL_PROFILE` | `standard` | Profil d'outils : `standard` (23 outils) ou `essential` en opt-in (5 outils, voir le [profil essentiel](essential-profile.md)). Une valeur inconnue empêche le démarrage. |
+| `DATACRON_POLICY_FILE` | non définie | Surcharge explicite du fichier de politique système verrouillée `policy.yaml` ; sinon Datacron lit le chemin système de l'OS. Voir [Frontière de sécurité](security-boundary.md). |
+| `DATACRON_BLOCK_SECRET_WRITES` | `false` | Garde d'écriture optionnelle qui refuse avant commit les écritures correspondant aux motifs `SecretRedactor`. |
 
 Les listes de chemins utilisent le séparateur de l'OS : `:` sous Unix, `;` sous Windows.
 
@@ -368,10 +372,11 @@ Pour la suite, passe au [guide utilisateur](user-guide.md).
 
 ## 12. Datacron Companion, migration Dual-Vault et maintenance CLI
 
-- **Panneau de contrôle graphique (`datacron companion`)** : lance un panneau de contrôle local sur `127.0.0.1` (protection CSRF par jeton de session et validation `Host`/`Origin`) avec 8 vues (Tableau de bord, Vaults & Topologie, Recherche & Aperçu, Graphe & Compaction, Clients MCP, Historique & Audit, Boîte de réception mémoire, Réglages) et bascule FR/EN à chaud. `--vault` et `--memory-vault` sont enregistrés dans le profil Companion avant le démarrage ; `--vault` sans `--memory-vault` est un choix Single-Vault et efface le vault mémoire enregistré. Un profil invalide est refusé plutôt que remplacé :
+- **Panneau de contrôle graphique (`datacron companion`)** : lance un panneau de contrôle local sur `127.0.0.1` (protection CSRF par jeton de session et validation `Host`/`Origin`) avec 9 vues (Tableau de bord, Vaults & Topologie, Recherche & Aperçu, Graphe & Compaction, Clients MCP, Historique & Audit avec export JSON/CSV, Boîte de réception mémoire, Diagnostics (`Doctor`) avec Statistiques & Gouvernance (`GET /api/stats`), Réglages) et bascule FR/EN à chaud. `--vault` et `--memory-vault` sont enregistrés dans le profil Companion avant le démarrage ; `--vault` sans `--memory-vault` est un choix Single-Vault et efface le vault mémoire enregistré. Un profil invalide est refusé plutôt que remplacé :
   ```bash
   datacron companion --vault /chemin/vers/vault
   ```
+- **CLI de diagnostics de parc, statistiques et gouvernance CI** : exécuter `datacron doctor` (`--json`, `--support-bundle <fichier.json>`), `datacron stats --json`, `datacron demo`, `datacron scan-secrets` (`--format text|json|sarif`), `datacron check` (`--format text|json|sarif`, `--strict`), `datacron policy validate|show|schema`, `datacron template validate|schema`, `datacron audit export --format json|csv` et `datacron glossary import <fichier>`. Voir le [Guide d'adoption en entreprise](enterprise-adoption.md).
 - **Migration atomique Single-Vault vers Dual-Vault (`datacron migrate-memory`)** : copie `.datacron/`, `_memory/` et `_runbooks/` (s'il existe) depuis un vault unique existant vers un vault mémoire dédié, vérifie chaque fichier copié par SHA-256, reconstruit l'index FTS5 sur les deux racines et reconfigure les clients MCP détectés (`--client all --scope user` par défaut ; `--client none` les laisse inchangés). Les copies sources sont conservées, sauf si vous passez `--cleanup-source`. `--enable-write` / `--no-write` fixent la liste d'écriture autorisée des clients reconfigurés ; omis, chaque client garde son réglage d'écriture actuel.
 
   **Arrêtez d'abord les clients MCP et les serveurs Datacron en cours d'exécution** : une écriture faite pendant la copie n'est pas reportée. Ensuite, redémarrez les clients, vérifiez qu'ils lisent le vault mémoire, puis supprimez `.datacron/` et `_memory/` du vault de documentation (ou relancez avec `--cleanup-source`). Avec `--client none`, lancez `datacron setup --memory-vault ...` pour diriger les clients vers le nouvel emplacement.

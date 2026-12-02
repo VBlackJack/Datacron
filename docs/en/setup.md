@@ -44,6 +44,8 @@ Useful options:
 - `datacron setup --vault DOCS_PATH --single-vault` - return a Dual-Vault install to Single-Vault: the client entries drop `DATACRON_MEMORY_ROOT`. Without it, a rerun on the same vault keeps the memory vault its client entry already names, and a rerun on another vault starts in Single-Vault.
 - `datacron setup --enable-write --machine-wide-write` - also opt in to the user environment allowlist for future clients.
 - `datacron setup --durability strict --read-only` - strict durability and certified read-only mode.
+- `datacron setup --preset enterprise-readonly` / `--preset team-runbook` - apply a preconfigured enterprise profile (`enterprise-readonly` enforces read-only, `team-runbook` configures shared runbooks and strict durability).
+- `datacron setup --from-template PATH` - apply a versioned YAML team setup template validated with `datacron template validate`.
 - `datacron setup --tool-profile essential` - register the 5-tool [essential profile](essential-profile.md) (`standard` returns to the 23 tools). A rerun that omits the option keeps what each client config already holds.
 - `datacron setup --no-write` / `datacron setup --no-read-only` - remove an existing write allowlist or read-only mode from the client configs. A rerun that names neither form keeps what each client config already holds, and the summary prints the settings actually written, preserved ones included. Pointing setup at another vault drops preserved write paths that lie outside it. Interactively, the write and read-only prompts default to the setting this vault's existing client entry holds: Enter keeps it, only an explicit answer changes it.
 - `datacron setup --no-index` - skip building the index.
@@ -269,6 +271,8 @@ datacron protocol uninstall --client all
 | `DATACRON_REGEX_FALLBACK_MAX_PATTERN_LENGTH` | `512` | Longest pattern the indexed fallback accepts. |
 | `DATACRON_TOOL_DESCRIPTION_PROFILE` | `standard` | Tool description profile: `standard` or opt-in `compact`. |
 | `DATACRON_TOOL_PROFILE` | `standard` | Tool profile: `standard` (23 tools) or opt-in `essential` (5 tools, see the [essential profile](essential-profile.md)). An unknown value refuses to start. |
+| `DATACRON_POLICY_FILE` | unset | Optional path override for the locked enterprise `policy.yaml` file; when unset, Datacron checks the OS system policy path. See [Security boundary](security-boundary.md). |
+| `DATACRON_BLOCK_SECRET_WRITES` | `false` | Opt-in write secret guard rejecting writes that match `SecretRedactor` patterns before commit. |
 
 Path lists use the OS separator: `:` on Unix, `;` on Windows.
 
@@ -357,10 +361,11 @@ For the next steps, move on to the [user guide](user-guide.md).
 
 ## 12. Datacron Companion, Dual-Vault migration & maintenance CLI
 
-- **Graphical Control Panel (`datacron companion`)**: launches a local control panel on `127.0.0.1` (session-token CSRF and `Host`/`Origin` validation) with 8 tabs (Dashboard, Vaults & Topology, Search & Preview, Graph & Compaction, MCP Clients, History & Audit, Memory Inbox, Settings) and live FR/EN switching. `--vault` and `--memory-vault` are saved into the Companion profile before it starts; `--vault` without `--memory-vault` is a single-vault choice and clears the stored memory vault. An invalid profile is refused rather than replaced:
+- **Graphical Control Panel (`datacron companion`)**: launches a local control panel on `127.0.0.1` (session-token CSRF and `Host`/`Origin` validation) with 9 tabs (Dashboard, Vaults & Topology, Search & Preview, Graph & Compaction, MCP Clients, History & Audit with JSON/CSV Export, Memory Inbox, Diagnostics (`Doctor`) with Stats & Governance (`GET /api/stats`), Settings) and live FR/EN switching. `--vault` and `--memory-vault` are saved into the Companion profile before it starts; `--vault` without `--memory-vault` is a single-vault choice and clears the stored memory vault. An invalid profile is refused rather than replaced:
   ```bash
   datacron companion --vault /path/to/vault
   ```
+- **Enterprise diagnostics, stats, and CI governance CLI**: run `datacron doctor` (`--json`, `--support-bundle <file.json>`), `datacron stats --json`, `datacron demo`, `datacron scan-secrets` (`--format text|json|sarif`), `datacron check` (`--format text|json|sarif`, `--strict`), `datacron policy validate|show|schema`, `datacron template validate|schema`, `datacron audit export --format json|csv`, and `datacron glossary import <file>`. See the [Enterprise adoption guide](enterprise-adoption.md).
 - **Atomic Single-to-Dual Vault Migration (`datacron migrate-memory`)**: copies `.datacron/`, `_memory/` and `_runbooks/` (when present) from an existing single vault into a dedicated memory vault, verifies every copied file by SHA-256, rebuilds the FTS5 index across both roots, and reconfigures the detected MCP clients (`--client all --scope user` by default; `--client none` leaves them unchanged). The source copies are kept unless you pass `--cleanup-source`. `--enable-write` / `--no-write` set the write allowlist of the reconfigured clients; omitted, each client keeps its current write setting.
 
   **Stop the running MCP clients and Datacron servers first**: a write made during the copy is not carried over. Afterwards, restart the clients, check that they read the memory vault, then remove `.datacron/` and `_memory/` from the documentation vault (or rerun with `--cleanup-source`). With `--client none`, run `datacron setup --memory-vault ...` to point the clients at the new location.

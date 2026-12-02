@@ -32,10 +32,10 @@ et maintient un vault Markdown depuis Claude, sans envoyer le vault complet dans
 
 | Document | Pour quoi |
 |---|---|
-| [Frontière de sécurité](security-boundary.md) | Confinement lecture/écriture, garanties, modèle de menace local. |
+| [Frontière de sécurité](security-boundary.md) | Confinement lecture/écriture, plafonds verrouillés `policy.yaml`, `block_secret_writes`, garanties, modèle de menace local. |
 | [Scrubber d'intégrité](integrity-scrubber.md) | Détection de corruption silencieuse, sentinelles, passes de scrub. |
-| [Santé opérationnelle et durabilité](operational-health.md) | Mode lecture seule certifié, politique de durabilité, `get_health`. |
-| [Guide d'adoption en entreprise](enterprise-adoption.md) | Profils de déploiement (`enterprise-readonly`, `team-runbook`), `doctor`, `demo`, `audit export` et gabarit de gouvernance. |
+| [Santé opérationnelle et durabilité](operational-health.md) | Mode lecture seule certifié, politique de durabilité, `get_health`, `doctor`, `stats`, `scan-secrets`, `check`. |
+| [Guide d'adoption en entreprise](enterprise-adoption.md) | Profils de déploiement (`enterprise-readonly`, `team-runbook`), `policy`/`template`, `doctor --support-bundle`, `stats`, `scan-secrets`, `check`, `audit export` et gabarit de gouvernance. |
 
 ## Travailler au quotidien
 
