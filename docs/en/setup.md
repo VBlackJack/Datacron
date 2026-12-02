@@ -272,7 +272,7 @@ datacron protocol uninstall --client all
 | `DATACRON_TOOL_DESCRIPTION_PROFILE` | `standard` | Tool description profile: `standard` or opt-in `compact`. |
 | `DATACRON_TOOL_PROFILE` | `standard` | Tool profile: `standard` (23 tools) or opt-in `essential` (5 tools, see the [essential profile](essential-profile.md)). An unknown value refuses to start. |
 | `DATACRON_POLICY_FILE` | unset | Explicit path to the locked enterprise `policy.yaml` file; merges taking the strictest security ceiling per field when an OS system policy also exists. See [Security boundary](security-boundary.md). |
-| `DATACRON_BLOCK_SECRET_WRITES` | `false` | Opt-in write secret guard rejecting single-note writes (journaled or not), `apply_organization_manifest` commits, and `runbook_capture` (`source` included) that match `SecretRedactor` patterns before commit. |
+| `DATACRON_BLOCK_SECRET_WRITES` | `false` | Opt-in write secret guard rejecting single-note writes (journaled or not), `apply_organization_manifest` commits, and `runbook_capture` (`source` included) before commit when the resulting note holds a high-confidence credential it did not already hold; manifest payloads are checked whole. |
 
 Path lists use the OS separator: `:` on Unix, `;` on Windows.
 

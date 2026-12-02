@@ -511,7 +511,7 @@ class FilesystemVaultWriter:
         if self._settings.block_secret_writes:
             for resolved in bundle.operations:
                 candidate_text = resolved.payload.raw_bytes.decode("utf-8", errors="replace")
-                if self._secret_redactor.contains_secret(candidate_text):
+                if self._secret_redactor.contains_write_secret(candidate_text):
                     raise SecretWriteBlockedError(
                         "Write refused: organization manifest payload matches a secret "
                         "redaction rule while block_secret_writes is enabled."
@@ -895,11 +895,13 @@ class FilesystemVaultWriter:
                 "re-read and retry with exact expected_hash"
             )
 
-    def _guard_secret_write(self, after_bytes: bytes) -> None:
+    def _guard_secret_write(self, after_bytes: bytes, before_bytes: bytes | None = None) -> None:
         if not self._settings.block_secret_writes:
             return
-        candidate_text = after_bytes.decode("utf-8", errors="replace")
-        if self._secret_redactor.contains_secret(candidate_text):
+        if self._secret_redactor.contains_write_secret_change(
+            before_bytes.decode("utf-8", errors="replace") if before_bytes is not None else None,
+            after_bytes.decode("utf-8", errors="replace"),
+        ):
             raise SecretWriteBlockedError(
                 "Write refused: content matches a secret redaction rule "
                 "while block_secret_writes is enabled."
@@ -912,7 +914,7 @@ class FilesystemVaultWriter:
         after_bytes: bytes,
     ) -> str:
         """Write unlogged content, then apply retention without deleting its backup."""
-        self._guard_secret_write(after_bytes)
+        self._guard_secret_write(after_bytes, before_bytes)
         preserved: set[str] = set()
         if before_bytes is not None:
             preserved.add(self._operation_journal.store_history(before_bytes))
@@ -929,7 +931,7 @@ class FilesystemVaultWriter:
         note_id: str | None,
         operation: OperationContext,
     ) -> str:
-        self._guard_secret_write(after_bytes)
+        self._guard_secret_write(after_bytes, before_bytes)
         before_hash = sha256_bytes(before_bytes) if before_bytes is not None else None
         after_hash = sha256_bytes(after_bytes)
         resolved_note_id = self._resolve_operation_note_id(

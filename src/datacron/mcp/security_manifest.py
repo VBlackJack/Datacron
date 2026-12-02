@@ -25,7 +25,8 @@ ToolCapabilities = frozenset[str]
 MCP_TOOL_CAPABILITIES: Final[MappingProxyType[str, ToolCapabilities]] = MappingProxyType(
     {
         "list_notes": frozenset({"vault_read"}),
-        "get_note": frozenset({"vault_read"}),
+        # as_of returns history blob content and operation ids, like get_note_history.
+        "get_note": frozenset({"vault_read", "audit_metadata_read"}),
         "session_context": frozenset({"vault_read", "indexed_vault_read"}),
         "prepare_follow_up": frozenset({"vault_read"}),
         "get_follow_up": frozenset({"vault_read"}),

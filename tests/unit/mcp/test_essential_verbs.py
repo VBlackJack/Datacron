@@ -986,6 +986,24 @@ async def test_remember_supports_mixed_case_placement_namespace(open_app: AppFac
     assert receipt["rel_path"].startswith("_memory/facts/")
 
 
+def test_placement_tag_matches_case_insensitively_and_keeps_rule_spelling() -> None:
+    from datacron.core.config import (
+        OrganizationConfig,
+        OrganizationRule,
+        OrganizationTagPolicy,
+    )
+    from datacron.mcp.tools.essential import _placement_tag
+
+    # model_construct bypasses the lowercase-rule validator: the helper must still be
+    # case-insensitive on both sides and return the declared spelling.
+    organization = OrganizationConfig.model_construct(
+        rules=(OrganizationRule.model_construct(tag="Type/fact", folder="_memory/facts"),),
+        tags=OrganizationTagPolicy.model_construct(placement_namespace="Type"),
+    )
+
+    assert _placement_tag(organization, "fact") == "Type/fact"
+
+
 async def test_remember_concurrent_replay_preserves_created_and_appended(
     app: DatacronApp, monkeypatch: pytest.MonkeyPatch
 ) -> None:

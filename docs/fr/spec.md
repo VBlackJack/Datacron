@@ -294,7 +294,7 @@ Les write tools sont opt-in au niveau des effets:
   effectivement activées et que le périmètre n'est pas le scope de vault mono-locataire, donc
   la même condition le retire aussi en durabilité `strict` sans flush de répertoire;
 - chaque cible doit être dans le vault et sous au moins une racine de l'allowlist;
-- si `DATACRON_BLOCK_SECRET_WRITES=true` ou `policy.yaml` `block_secret_writes: true`, un contenu cible correspondant à un motif secret est refusé avec `SecretWriteBlockedError` (sauf `revert_note`);
+- si `DATACRON_BLOCK_SECRET_WRITES=true` ou `policy.yaml` `block_secret_writes: true`, une écriture dont la note résultante contient un identifiant à haute confiance que la note ne contenait pas déjà est refusée avec `SecretWriteBlockedError`, `revert_note` compris ; les secrets déjà présents dans la note ne bloquent pas les écritures suivantes, et un secret ne peut pas être assemblé en plusieurs écritures, suppressions comprises ;
 - le mode de durabilité doit autoriser l'écriture.
 
 Deux exceptions de chemin sont internes à `apply_organization_manifest`. Chaque source et cible

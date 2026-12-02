@@ -151,9 +151,24 @@ the complete match is replaced.
 
 When `DATACRON_BLOCK_SECRET_WRITES=true` (or `block_secret_writes: true` in `policy.yaml`),
 ordinary journaled and non-journaled vault writes, `apply_organization_manifest`,
-`runbook_capture` (including its `source` metadata), and `revert_note` inspect target
-content before commit and fail closed with `SecretWriteBlockedError` if a secret pattern
-matches (including reverts targeting earlier revisions that contain an unredacted secret). Point-in-time reads (`get_note(as_of=...)`) keep
+`runbook_capture` (including its `source` metadata), and `revert_note` inspect target content, and all pass through the same
+guard before commit. A write is refused with `SecretWriteBlockedError` when the resulting note
+contains a high-confidence credential that the note did not already contain. The guard compares
+the credentials found in the whole note before and after the write, so assembling a secret across
+several writes is refused, including by deletion (removing a line that broke a PEM block or
+separated a label from its value). A secret already stored in a note does not block later
+writes, and a revert that restores a revision containing a secret the current note lacks is
+refused. Organization manifest payloads are checked whole, since they carry no previous
+content. Detected kinds: known token formats, `Authorization`/Bearer/Basic credentials, passwords
+in URLs, `AccountKey=` and webhook credentials, PEM private keys, labelled assignments with a
+secret-looking value (`password: ...`, `DB_PASSWORD=...`, also a value on the next line or in a
+YAML block scalar at any depth), and custom patterns. Placeholders (`<token>`, `${VAR}`,
+`{{ var }}`, `%VAR%`, `%(name)s`, `YOUR_TOKEN_HERE`, `your-token-here`, `[REDACTED]`) and plain
+prose labels ("The token is stored in Vault", `password: documentation`) are ignored: a value made
+of letters only counts only in assignment or environment form (`password=...`, `DB_PASSWORD: ...`),
+and a Bearer or Basic token needs a digit or symbol, or a Basic value that decodes to
+`user:password`. The dash form `password-Xk9mP2vL8q` is not detected on writes,
+because it cannot be told apart from prose like `password-reset`. Point-in-time reads (`get_note(as_of=...)`) keep
 the same redaction, confinement, and sandbox guarantees as live reads. Operators can also
 audit existing admitted notes read-only with `datacron scan-secrets --format text|json|sarif`
 (or export an anonymized support snapshot via `datacron doctor --support-bundle <file.json>`,

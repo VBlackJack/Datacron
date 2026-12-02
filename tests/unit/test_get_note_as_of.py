@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -352,3 +353,252 @@ def test_build_historical_note_falls_back_on_corrupt_frontmatter() -> None:
     )
     assert note.frontmatter == {}
     assert "Body text" in note.content
+
+
+def _history_op(
+    rel: str,
+    *,
+    op_id: str,
+    stamp: datetime,
+    note_id: str,
+    before: bytes | None,
+    after: bytes,
+    parameters: dict[str, str | None] | None = None,
+    op: str = "patch_section",
+) -> OperationRecord:
+    return OperationRecord(
+        operation_id=op_id,
+        timestamp=stamp.isoformat(),
+        op=op,
+        tool="apply_organization_manifest" if parameters else "patch_note_section",
+        note_id=note_id,
+        rel_path=rel,
+        before_hash=sha256_bytes(before) if before is not None else None,
+        after_hash=sha256_bytes(after),
+        actor="tester",
+        parameters=dict(parameters or {}),
+        history_stored=before is not None,
+    )
+
+
+def _store_history(app: DatacronApp, *blobs: bytes) -> None:
+    history_dir = app.vault_root / ".datacron" / "history"
+    history_dir.mkdir(parents=True, exist_ok=True)
+    for blob in blobs:
+        (history_dir / sha256_bytes(blob)).write_bytes(blob)
+
+
+async def test_get_note_as_of_by_path_refuses_note_moved_into_excluded_folder(
+    hist_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rel = "notes/plan.md"
+    created = await _create_note_ai_impl(
+        hist_app,
+        rel_path=rel,
+        title="Plan",
+        body="# Plan\n\nOriginal plan.\n",
+        origin="human",
+        confidence="high",
+        tags=["memory/fact"],
+    )
+    note_id = created["created"]["id"]
+    ops = [r for r in await hist_app.vault_writer.list_operations() if r.note_id == note_id]
+    # Keep the snapshot retrievable so only the admission check can refuse the read.
+    _store_history(hist_app, (hist_app.vault_root / rel).read_bytes())
+    (hist_app.vault_root / rel).unlink()
+    await hist_app.store.delete_note(note_id)
+    moved = OperationRecord(
+        operation_id="01M8VHH00000000000000MOVEP",
+        timestamp=(datetime.now(UTC) + timedelta(seconds=5)).isoformat(),
+        op="apply_organization_manifest",
+        tool="apply_organization_manifest",
+        note_id=note_id,
+        rel_path="Private/plan.md",
+        before_hash=ops[0].after_hash,
+        after_hash=ops[0].after_hash,
+        actor="test",
+        parameters={},
+        history_stored=False,
+    )
+    monkeypatch.setattr(
+        hist_app.vault_writer,
+        "list_operations",
+        lambda *_args, **_kwargs: _async_return([*ops, moved]),
+    )
+
+    by_path = await _get_note_impl(hist_app, id_or_path=rel, fmt="full", as_of=ops[0].timestamp)
+    by_id = await _get_note_impl(hist_app, id_or_path=note_id, fmt="full", as_of=ops[0].timestamp)
+
+    assert "error" in by_id
+    assert "error" in by_path
+    assert "Access denied" in by_path["error"]["message"]
+    assert "Original plan." not in json.dumps(by_path)
+
+
+async def test_get_note_as_of_batch_move_by_destination_path_is_not_found_before_move(
+    hist_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_bytes = b"---\nid: 01J5B0F0000000000000000002\ntitle: Moved\n---\n# Moved\n\nBody.\n"
+    _store_history(hist_app, source_bytes)
+    dest = "notes/dest.md"
+    t_move = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+    move = _history_op(
+        dest,
+        op_id="01J5B0F0000000000000000098",
+        stamp=t_move,
+        note_id="01J5B0F0000000000000000002",
+        before=source_bytes,
+        after=source_bytes,
+        op="apply_organization_manifest",
+        parameters={
+            "batch_member_kind": "move_replace_exact",
+            "source_rel_path": "notes/source.md",
+            "target_before_hash": None,
+        },
+    )
+    monkeypatch.setattr(
+        hist_app.vault_writer,
+        "list_operations",
+        lambda *_args, **_kwargs: _async_return([move]),
+    )
+
+    before_move = await _get_note_impl(
+        hist_app, id_or_path=dest, fmt="full", as_of=(t_move - timedelta(days=1)).isoformat()
+    )
+    after_move = await _get_note_impl(
+        hist_app, id_or_path=dest, fmt="full", as_of=(t_move + timedelta(days=1)).isoformat()
+    )
+
+    assert "error" in before_move
+    assert "Body." not in json.dumps(before_move)
+    assert "error" not in after_move
+
+
+async def test_get_note_as_of_before_creation_outside_datacron_is_not_found(
+    hist_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rel = "notes/external.md"
+    v1 = (
+        b"---\nid: 01J5B0F0000000000000000003\ntitle: Ext\ncreated: 2026-06-10T00:00:00+00:00\n"
+        b"---\n# Ext\n\nOld.\n"
+    )
+    v2 = v1 + b"More.\n"
+    _store_history(hist_app, v1, v2)
+    t_op = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+    rec = _history_op(
+        rel,
+        op_id="01J5B0F0000000000000000097",
+        stamp=t_op,
+        note_id="01J5B0F0000000000000000003",
+        before=v1,
+        after=v2,
+    )
+    monkeypatch.setattr(
+        hist_app.vault_writer,
+        "list_operations",
+        lambda *_args, **_kwargs: _async_return([rec]),
+    )
+
+    too_early = await _get_note_impl(hist_app, id_or_path=rel, fmt="full", as_of="2026-06-01")
+    existed = await _get_note_impl(hist_app, id_or_path=rel, fmt="full", as_of="2026-06-12")
+
+    assert "error" in too_early
+    assert "error" not in existed
+    assert "Old." in existed["content"]
+
+
+async def test_get_note_as_of_ignores_non_ulid_frontmatter_id(
+    hist_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rel = "notes/short-id.md"
+    body = b"---\nid: my-note\ntitle: Short\n---\n# Short\n\nBody.\n"
+    _store_history(hist_app, body)
+    t_op = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+    rec = _history_op(
+        rel,
+        op_id="01J5B0F0000000000000000096",
+        stamp=t_op,
+        note_id="01J5B0F0000000000000000004",
+        before=None,
+        after=body,
+        op="create",
+    )
+    monkeypatch.setattr(
+        hist_app.vault_writer,
+        "list_operations",
+        lambda *_args, **_kwargs: _async_return([rec]),
+    )
+
+    result = await _get_note_impl(hist_app, id_or_path=rel, fmt="full", as_of="2026-06-16")
+
+    assert "error" not in result
+    assert result["id"] == "01J5B0F0000000000000000004"
+
+
+async def _read_created_as_of(
+    hist_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+    created_line: bytes,
+    as_of: str,
+) -> dict[str, object]:
+    rel = "notes/created-variant.md"
+    v1 = b"---\nid: 01J5B0F0000000000000000005\ntitle: Var\n" + created_line
+    v1 += b"---\n# Var\n\nOld.\n"
+    v2 = v1 + b"More.\n"
+    _store_history(hist_app, v1, v2)
+    rec = _history_op(
+        rel,
+        op_id="01J5B0F0000000000000000095",
+        stamp=datetime(2026, 6, 15, 12, 0, tzinfo=UTC),
+        note_id="01J5B0F0000000000000000005",
+        before=v1,
+        after=v2,
+    )
+    monkeypatch.setattr(
+        hist_app.vault_writer,
+        "list_operations",
+        lambda *_args, **_kwargs: _async_return([rec]),
+    )
+    return await _get_note_impl(hist_app, id_or_path=rel, fmt="full", as_of=as_of)
+
+
+@pytest.mark.parametrize(
+    "created_line",
+    [
+        b"created: 05/03/2026\n",
+        b'created: "{{date}}"\n',
+        b'created: ""\n',
+        b"created: 20260305\n",
+    ],
+)
+async def test_get_note_as_of_unparseable_created_stays_readable(
+    hist_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+    created_line: bytes,
+) -> None:
+    result = await _read_created_as_of(hist_app, monkeypatch, created_line, "2026-06-01")
+
+    assert "error" not in result
+    assert "Old." in str(result["content"])
+
+
+@pytest.mark.parametrize(
+    ("as_of", "readable"),
+    [
+        ("2026-03-04T09:59:00+00:00", False),
+        ("2026-03-04T10:01:00+00:00", True),
+    ],
+)
+async def test_get_note_as_of_date_only_created_uses_earliest_timezone(
+    hist_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+    as_of: str,
+    readable: bool,
+) -> None:
+    result = await _read_created_as_of(hist_app, monkeypatch, b"created: 2026-03-05\n", as_of)
+
+    assert ("error" not in result) is readable

@@ -17,8 +17,10 @@
 
 from __future__ import annotations
 
+import base64
 import bisect
 import re
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
@@ -49,16 +51,23 @@ _SECRET_KEY_NAME: Final[str] = (
     rf"(?<![A-Za-z0-9_-])[_-]*(?:[A-Za-z0-9]+[_-]+)*(?:{_SECRET_KEYWORDS})"
     r"(?:[_-]key)?(?![A-Za-z0-9])"
 )
+# A value glued to a "[REDACTED]" marker without whitespace ("[REDACTED].tail",
+# "\"[REDACTED]\"tail") is a leaked tail, not a finished redaction. Every retrieval
+# pattern that skips an already-redacted value consumes such a tail whole, so the
+# result is a lone marker. A marker followed by punctuation then whitespace or the
+# end stays untouched.
+_REDACTED_TAIL: Final[str] = r"[\"']?\[REDACTED\][,;.:)\]\"'!?]*+[^\s,;.:)\]\"'!?][^\s]*"
 _LABELLED_SECRET: Final[str] = (
     rf"(?i)(?P<prefix>(?<![A-Za-z0-9_-])[\"'*`]*{_SECRET_KEY_NAME}[\"'*`]*+[ \t]*+"
     r"(?::|=|\bis\b)[\"'*`]*+\s*+)"
-    r"(?P<secret>(?![\"']?\[REDACTED\][\"']?(?:[\s,;]|$))"
+    rf"(?P<secret>{_REDACTED_TAIL}|(?![\"']?\[REDACTED\][\"']?[,;.:)\]\"'!?]*+(?:\s|$))"
     r"(?:\"(?:\\.|[^\"\\\r\n])*\"|'(?:\\.|[^'\\\r\n])*'|"
     r"[|>][+-]?(?:\r?\n(?:[ \t]*\r?\n)*+[ \t]+\S[^\r\n]*)+|[^\s,;]+))"
 )
 _BEARER_SECRET: Final[str] = (
     r"(?i)(?P<prefix>\b(?:Bearer|Basic)\s+)"
-    r"(?P<secret>(?!\[REDACTED\](?:[\s,;]|$))[A-Za-z0-9._~+/-]{12,}={0,2})"
+    rf"(?P<secret>{_REDACTED_TAIL}|"
+    r"(?!\[REDACTED\][,;.:)\]\"'!?]*+(?:\s|$))[A-Za-z0-9._~+/-]{12,}={0,2})"
 )
 _KNOWN_TOKEN: Final[str] = (
     r"\b(?P<secret>(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
@@ -70,8 +79,8 @@ _KNOWN_TOKEN: Final[str] = (
 )
 _ENTERPRISE_CREDENTIAL: Final[str] = (
     r"(?P<prefix>(?:AccountKey[ \t]*=|https://hooks\.slack\.com/services/))"
-    r"(?P<secret>(?!\[REDACTED\](?:[\s,;]|$))"
-    r"[A-Za-z0-9+/]{32,}={0,2}|T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{12,})"
+    rf"(?P<secret>{_REDACTED_TAIL}|(?!\[REDACTED\][,;.:)\]\"'!?]*+(?:\s|$))"
+    r"(?:[A-Za-z0-9+/]{32,}={0,2}|T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{12,}))"
 )
 # The scheme starts where a run of scheme characters starts, for the same reason as
 # the key name above: a start at every word boundary rescanned "a-a-a-..." to its end
@@ -83,7 +92,8 @@ _URL_USERINFO_SECRET: Final[str] = (
 _SLUGGED_SECRET: Final[str] = (
     r"(?i)(?P<prefix>\b(?:password|passwd|pwd|token|api[_-]?key|access[_-]?key|"
     r"private[_-]?key|client[_-]?secret|fingerprint|thumbprint)-)"
-    r"(?P<secret>(?!\[REDACTED\](?:[\s,;]|$))[A-Za-z0-9][A-Za-z0-9._-]{3,})"
+    rf"(?P<secret>{_REDACTED_TAIL}|"
+    r"(?!\[REDACTED\][,;.:)\]\"'!?]*+(?:\s|$))[A-Za-z0-9][A-Za-z0-9._-]{3,})"
 )
 _PEM_PRIVATE_KEY: Final[str] = (
     r"(?s)(?P<secret>-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----"
@@ -99,7 +109,154 @@ _DEFAULT_NAMED_PATTERNS: Final[tuple[tuple[str, str], ...]] = (
     ("known_token", _KNOWN_TOKEN),
     ("url_userinfo_secret", _URL_USERINFO_SECRET),
 )
+# Write-side detection keeps only high-confidence signals: concrete credential formats
+# plus assignments with an explicit "=" or ":" separator and a secret-looking value.
+# Prose such as "the token is stored in Vault", "token-based" or "[[api-key-rotation]]"
+# is never a write-time secret. Fingerprints and thumbprints are public identifiers.
+_WRITE_SECRET_KEYWORDS: Final[str] = (
+    r"password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|"
+    r"private[_-]?key|client[_-]?secret|mdp|mot\s+de\s+passe"
+)
+_WRITE_KEY_NAME: Final[str] = (
+    rf"(?<![A-Za-z0-9_-])[_-]*(?:[A-Za-z0-9]+[_-]+)*(?:{_WRITE_SECRET_KEYWORDS})"
+    r"(?:[_-]key)?(?![A-Za-z0-9])"
+)
+# The value may sit on the next line ("password:" then the value), or be a YAML block
+# scalar ("password: |" then indented lines of any depth). The dash form
+# "password-Xk9mP2vL8q" is deliberately not a write-time signal: it is indistinguishable
+# from "password-reset".
+_WRITE_LABELLED_SECRET: Final[re.Pattern[str]] = re.compile(
+    rf"(?i)[\"'*`]*(?P<key>{_WRITE_KEY_NAME})[\"'*`]*+[ \t]*+(?P<sep>:|=)[\"'*`]*+[ \t]*+"
+    r"(?P<nl>\r?\n[ \t]*+)?"
+    r"(?P<value>\"(?:\\.|[^\"\\\r\n])*\"|'(?:\\.|[^'\\\r\n])*'|"
+    r"[|>][+-]?(?:\r?\n(?:[ \t]*\r?\n)*+[ \t]+\S[^\r\n]*)+|[^\s,;]+)"
+)
+# One linear pass: the scheme, then a run of token characters. Underscore is a token
+# character here so that "YOUR_ACCESS_TOKEN" is judged whole rather than cut at "YOUR".
+_WRITE_BEARER_SECRET: Final[re.Pattern[str]] = re.compile(
+    r"(?i)\b(?P<scheme>Bearer|Basic)\s+(?P<secret>[A-Za-z0-9._~+/_-]{12,}={0,2})"
+)
+_WRITE_MIN_VALUE_CHARS: Final[int] = 8
+_WRITE_MIN_WORD_VALUE_CHARS: Final[int] = 12
+_WRITE_VALUE_TRIM: Final[str] = "\"'`*.,;)]!?"
+_WRITE_QUOTE_TRIM: Final[str] = "\"'`*"
+_WRITE_PLACEHOLDER_PREFIXES: Final[tuple[str, ...]] = ("[", "http://", "https://")
+# A value made only of uppercase letters (or only of lowercase letters and dashes) that
+# contains one of these words is documentation, never a credential.
+_WRITE_PLACEHOLDER_WORDS: Final[tuple[str, ...]] = (
+    "YOUR",
+    "REPLACE",
+    "EXAMPLE",
+    "CHANGE",
+    "PLACEHOLDER",
+    "XXX",
+    "TODO",
+    "HERE",
+    "CHANGEME",
+)
+# A placeholder word counts only as a whole token: delimited by the value edges, "_", "-"
+# or ".", so "exchange2019" (CHANGE) and "somewhere42" (HERE) stay real secrets.
+_WRITE_PLACEHOLDER_TOKEN_SPLIT: Final[re.Pattern[str]] = re.compile(r"[_.-]+")
+_WRITE_UPPER_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(r"[A-Z0-9_]+")
+_WRITE_LOWER_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(r"[a-z0-9_-]+")
+# "%VAR%", "%(name)s" and "%s" are templating placeholders (the whole value must match:
+# a value that merely starts with "%" is a real secret), as are "<...>", "${...}",
+# "$(...)" and "{{...}}".
+_WRITE_PERCENT_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(
+    r"%(?:[A-Za-z_][A-Za-z0-9_]*%|\([A-Za-z_][A-Za-z0-9_]*\)[sdr]|[sdr])"
+)
+_WRITE_WRAPPED_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(
+    r"<\S*>|\$\{\S*\}|\$\(\S*\)|\$?\{\{[^{}\r\n]*\}\}"
+)
+# An UPPER_SNAKE key ("DB_PASSWORD") is an environment variable, where a value made of
+# letters only is a real secret; after a prose label ("Password: documentation") it is not.
+_WRITE_ENV_KEY: Final[re.Pattern[str]] = re.compile(r"[A-Z0-9]+(?:_[A-Z0-9]+)+")
+_WRITE_PATTERN_NAMES: Final[frozenset[str]] = frozenset(
+    {"pem_private_key", "enterprise_credential", "known_token", "url_userinfo_secret"}
+)
+_BASIC_CREDENTIALS: Final[re.Pattern[bytes]] = re.compile(rb"[\x20-\x7e]+:[\x20-\x7e]+")
 _SENSITIVE_KEY: Final[re.Pattern[str]] = re.compile(rf"(?i){_SECRET_KEY_NAME}")
+
+
+def _has_placeholder_token(value: str) -> bool:
+    """Return whether an upper-cased ``value`` holds a placeholder word as a whole token."""
+    return any(
+        token in _WRITE_PLACEHOLDER_WORDS for token in _WRITE_PLACEHOLDER_TOKEN_SPLIT.split(value)
+    )
+
+
+def _is_placeholder(value: str) -> bool:
+    """Return whether ``value`` is documentation or a template, not a credential."""
+    if value.startswith(_WRITE_PLACEHOLDER_PREFIXES) or REDACTED in value:
+        return True
+    if (
+        _WRITE_PERCENT_PLACEHOLDER.fullmatch(value) is not None
+        or _WRITE_WRAPPED_PLACEHOLDER.fullmatch(value) is not None
+    ):
+        return True
+    if _WRITE_UPPER_PLACEHOLDER.fullmatch(value) is not None:
+        return _has_placeholder_token(value)
+    if _WRITE_LOWER_PLACEHOLDER.fullmatch(value) is not None:
+        return _has_placeholder_token(value.upper())
+    return False
+
+
+def _looks_like_secret_value(raw: str, *, word_label: bool = False) -> bool:
+    """Judge one assignment value; ``word_label`` accepts long letters-only values."""
+    value = raw.strip(_WRITE_VALUE_TRIM)
+    while value.startswith(REDACTED):
+        value = value[len(REDACTED) :].strip(_WRITE_VALUE_TRIM + ":")
+        if not value:
+            return False
+        raw = value
+    if len(value) < _WRITE_MIN_VALUE_CHARS:
+        return False
+    if _is_placeholder(value) or _is_placeholder(raw.strip(_WRITE_QUOTE_TRIM)):
+        return False
+    if any(char.isdigit() for char in value) or any(
+        not char.isalnum() and char not in "_-." for char in value
+    ):
+        return True
+    return word_label and len(value) >= _WRITE_MIN_WORD_VALUE_CHARS and value.isalpha()
+
+
+def _labelled_write_values(found: re.Match[str]) -> list[str]:
+    """Return the normalized secret values one labelled assignment holds."""
+    value = found.group("value")
+    key = found.group("key").strip("_-")
+    word_label = found.group("sep") == "=" or _WRITE_ENV_KEY.fullmatch(key) is not None
+    if value.startswith(("|", ">")):
+        lines = [line.strip() for line in split_markdown_lines(value)[1:]]
+        return [
+            line.strip(_WRITE_VALUE_TRIM)
+            for line in lines
+            if line
+            and not any(ch.isspace() for ch in line)
+            and _looks_like_secret_value(line, word_label=word_label)
+        ]
+    if found.group("nl") is not None and value.endswith(":"):
+        return []
+    if _looks_like_secret_value(value, word_label=word_label):
+        return [value.strip(_WRITE_VALUE_TRIM)]
+    return []
+
+
+def _basic_credentials(value: str) -> bool:
+    """Return whether ``value`` is base64 that decodes to a ``user:password`` pair."""
+    try:
+        decoded = base64.b64decode(value + "=" * (-len(value) % 4), validate=True)
+    except ValueError:
+        return False
+    return _BASIC_CREDENTIALS.fullmatch(decoded) is not None
+
+
+def _bearer_write_secret(found: re.Match[str]) -> bool:
+    value = found.group("secret")
+    if _looks_like_secret_value(value):
+        return True
+    if found.group("scheme").lower() != "basic" or _is_placeholder(value):
+        return False
+    return _basic_credentials(value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,6 +338,54 @@ class SecretRedactor:
             if pattern.search(text) is not None:
                 return True
         return False
+
+    def _write_findings(self, text: str) -> Counter[str]:
+        """Count the normalized high-confidence secret values ``text`` holds.
+
+        One whole-text pass per detector, so multi-line credentials (PEM blocks, a value
+        on the line after its label, YAML block scalars of any depth) are seen whole.
+        """
+        found: Counter[str] = Counter()
+        for name, pattern in self._named_patterns:
+            if name in _WRITE_PATTERN_NAMES:
+                for hit in pattern.finditer(text):
+                    left, right = self._secret_span(pattern, hit)
+                    found[text[left:right]] += 1
+        for bearer in _WRITE_BEARER_SECRET.finditer(text):
+            if _bearer_write_secret(bearer):
+                found[bearer.group("secret")] += 1
+        for labelled in _WRITE_LABELLED_SECRET.finditer(text):
+            found.update(_labelled_write_values(labelled))
+        for custom in self._custom_patterns:
+            for hit in custom.finditer(text):
+                left, right = self._secret_span(custom, hit)
+                found[text[left:right]] += 1
+        return found
+
+    def contains_write_secret(self, text: str) -> bool:
+        """Return whether ``text`` holds a high-confidence secret worth blocking a write for.
+
+        Unlike :meth:`contains_secret` this ignores prose mentions of secret words and only
+        reports credential formats, labelled assignments with a secret-looking value, bearer
+        or basic credentials, and operator-configured custom patterns.
+        """
+        return bool(self._write_findings(text))
+
+    def contains_write_secret_change(self, before: str | None, after: str) -> bool:
+        """Return whether turning ``before`` into ``after`` adds a secret to the note.
+
+        The findings of both texts are compared as multisets of normalized secret values:
+        the write is blocked when ``after`` holds a finding more often than ``before``.
+        Secrets already stored in the note therefore never block a later write, while any
+        way of assembling one (appending, filling a template, deleting a breaker) does.
+        """
+        after_findings = self._write_findings(after)
+        if not after_findings:
+            return False
+        if before is None:
+            return True
+        before_findings = self._write_findings(before)
+        return any(count > before_findings[value] for value, count in after_findings.items())
 
     def scan_text(self, text: str) -> list[SecretMatch]:
         """Return deduplicated, redacted secret findings ordered by line number."""

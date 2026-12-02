@@ -157,9 +157,26 @@ correspondance ; sinon la correspondance complète est remplacée.
 
 Lorsque `DATACRON_BLOCK_SECRET_WRITES=true` (ou `block_secret_writes: true` dans
 `policy.yaml`), les écritures courantes journalisées ou non, `apply_organization_manifest`,
-`runbook_capture` (y compris son paramètre `source`) et `revert_note` inspectent le contenu cible
-avant commit et échouent de façon fermée avec `SecretWriteBlockedError` si un motif secret
-correspond (y compris lorsqu'une restauration vise une version antérieure contenant un secret non expurgé). Les lectures temporelles
+`runbook_capture` (y compris son paramètre `source`) et `revert_note` inspectent le contenu cible, et passent toutes par la même
+garde avant commit. Une écriture est refusée avec `SecretWriteBlockedError` lorsque la note
+résultante contient un identifiant à haute confiance que la note ne contenait pas déjà. La garde
+compare les identifiants trouvés dans toute la note avant et après l'écriture : assembler un
+secret en plusieurs écritures est donc refusé, y compris par suppression (retirer une ligne qui
+cassait un bloc PEM ou séparait un libellé de sa valeur). Un secret déjà présent dans une note ne
+bloque pas les écritures suivantes, et une restauration qui rétablit une révision contenant un
+secret absent de la note courante est refusée. Les charges utiles de manifeste d'organisation sont
+vérifiées en entier, faute de contenu précédent. Types détectés : formats de jetons connus,
+identifiants `Authorization`/Bearer/Basic, mots de passe dans une URL, identifiants `AccountKey=`
+et webhooks, clés privées PEM, affectations libellées avec une valeur d'allure secrète
+(`password: ...`, `DB_PASSWORD=...`, y compris une valeur sur la ligne suivante ou dans un
+scalaire de bloc YAML à toute profondeur) et motifs personnalisés. Les valeurs fictives
+(`<token>`, `${VAR}`, `{{ var }}`, `%VAR%`, `%(name)s`, `YOUR_TOKEN_HERE`, `your-token-here`,
+`[REDACTED]`) et les libellés de prose ("The token is stored in Vault", `password: documentation`)
+sont ignorés : une valeur composée de lettres seules ne compte qu'en forme d'affectation ou de
+variable d'environnement (`password=...`, `DB_PASSWORD: ...`), et un jeton Bearer ou Basic doit
+contenir un chiffre ou un symbole, ou une valeur Basic qui se décode en `user:password`. La forme
+à tiret `password-Xk9mP2vL8q` n'est pas détectée à l'écriture, car elle ne se distingue
+pas de la prose comme `password-reset`. Les lectures temporelles
 (`get_note(as_of=...)`) conservent les mêmes garanties de rédaction, confinement et sandbox
 que les lectures courantes. Les opérateurs peuvent aussi auditer les notes admises en
 lecture seule avec `datacron scan-secrets --format text|json|sarif` (ou exporter un cliché

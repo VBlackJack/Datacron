@@ -96,6 +96,32 @@ _TRAILING_REL_PATH_RE: Final[re.Pattern[str]] = re.compile(
     r"(?:[/\\]|\.[A-Za-z0-9]{1,12}(?=[\s'\"`,;()\[\]{}.]|$))))+)"
 )
 
+_USER_DIR_FALLBACK_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:[A-Za-z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/)|/home/|/Users/)"
+    r"[^\\/'\"`\s<>,;:]+",
+    re.IGNORECASE,
+)
+_WINDOWS_DRIVE_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z]:[/\\]")
+_MIN_USERNAME_SCRUB_CHARS: Final[int] = 3
+_USER_TAG: Final[str] = "<user>"
+# Account names that are also ordinary words: scrubbing them as bare tokens would destroy the
+# readability of the bundle, and path-based replacements already removed them from paths.
+_GENERIC_USERNAMES: Final[frozenset[str]] = frozenset(
+    {
+        "user",
+        "users",
+        "admin",
+        "administrator",
+        "root",
+        "guest",
+        "default",
+        "public",
+        "owner",
+        "test",
+    }
+)
+_SCRUB_TAG_RE: Final[str] = r"<[^<>\s]*>"
+
 DoctorStatus = Literal["ok", "warn", "error"]
 _STATUS_ORDER: Final[dict[DoctorStatus, int]] = {"ok": 0, "warn": 1, "error": 2}
 
@@ -574,7 +600,21 @@ def _replace_case_insensitive(text: str, needle: str, tag: str) -> str:
     return re.sub(re.escape(needle), lambda _match: tag, text, flags=re.IGNORECASE)
 
 
-def _scrub_roots(text: str, replacements: Sequence[tuple[str, str]]) -> str:
+def _scrub_username(text: str, username: str) -> str:
+    """Replace ``username`` only as a whole token, never inside ``<...>`` tags."""
+    pattern = re.compile(
+        rf"({_SCRUB_TAG_RE})|(?<![\w-])(?<!\w\.){re.escape(username)}(?![\w-])(?!\.\w)",
+        re.IGNORECASE,
+    )
+    return pattern.sub(lambda match: match.group(1) or _USER_TAG, text)
+
+
+def _scrub_roots(
+    text: str,
+    replacements: Sequence[tuple[str, str]],
+    *,
+    username: str | None = None,
+) -> str:
     cleaned = text
     fold = sys.platform == "win32"
     for raw_root, tag in replacements:
@@ -585,6 +625,9 @@ def _scrub_roots(text: str, replacements: Sequence[tuple[str, str]]) -> str:
             if fold
             else cleaned.replace(raw_root, tag)
         )
+    if username:
+        cleaned = _scrub_username(cleaned, username)
+    cleaned = _USER_DIR_FALLBACK_RE.sub("<home>", cleaned)
     cleaned = _QUOTED_SINGLE_TAIL_RE.sub(
         lambda match: f"{match.group(1)}/{_hash_path_value(match.group(2))}",
         cleaned,
@@ -599,37 +642,49 @@ def _scrub_roots(text: str, replacements: Sequence[tuple[str, str]]) -> str:
     )
 
 
+def _path_spellings(path: Path) -> list[str]:
+    """Return every textual form a path can take inside an exception message."""
+    plain = str(path)
+    # OSError messages embed the filename in repr form, with doubled backslashes.
+    return [plain, path.as_posix(), plain.replace("\\", "\\\\")]
+
+
 def _add_path_replacement(replacements: list[tuple[str, str]], path: Path, tag: str) -> None:
-    replacements.extend([(str(path), tag), (path.as_posix(), tag)])
+    replacements.extend((spelling, tag) for spelling in _path_spellings(path))
     try:
         resolved = path.expanduser().resolve()
     except OSError:
         return
-    replacements.extend([(str(resolved), tag), (resolved.as_posix(), tag)])
+    replacements.extend((spelling, tag) for spelling in _path_spellings(resolved))
 
 
 def _anonymize_value(
     value: Any,
     *,
     replacements: Sequence[tuple[str, str]],
+    username: str | None = None,
     key_name: str = "",
 ) -> Any:
     if isinstance(value, str):
         if key_name in _PATH_HASH_KEYS and value:
             return _hash_path_value(value)
-        return _scrub_roots(value, replacements)
+        return _scrub_roots(value, replacements, username=username)
     if isinstance(value, list):
         if key_name in _PATH_LIST_HASH_KEYS:
             return [
                 _hash_path_value(item) if isinstance(item, str) and item else item for item in value
             ]
-        return [_anonymize_value(item, replacements=replacements) for item in value]
+        return [
+            _anonymize_value(item, replacements=replacements, username=username) for item in value
+        ]
     if isinstance(value, dict):
         return {
             (_hash_actor_value(str(key)) if key_name in _ACTOR_MAP_KEYS else key): (
                 item
                 if key_name in _ACTOR_MAP_KEYS
-                else _anonymize_value(item, replacements=replacements, key_name=str(key))
+                else _anonymize_value(
+                    item, replacements=replacements, username=username, key_name=str(key)
+                )
             )
             for key, item in value.items()
         }
@@ -695,6 +750,13 @@ async def build_support_bundle_async(
     if active.ripgrep_path and active.ripgrep_path != "rg":
         hashed_rg = _hash_path_value(active.ripgrep_path)
         _add_path_replacement(replacements_list, Path(active.ripgrep_path), hashed_rg)
+    username = Path.home().name
+    scrub_username: str | None = (
+        username
+        if len(username) >= _MIN_USERNAME_SCRUB_CHARS
+        and username.casefold() not in _GENERIC_USERNAMES
+        else None
+    )
     replacements_list.sort(key=lambda pair: len(pair[0]), reverse=True)
 
     raw_bundle: dict[str, Any] = {
@@ -709,7 +771,9 @@ async def build_support_bundle_async(
         "doctor": doctor_report.to_dict(),
         "stats": stats_report.to_dict(),
     }
-    anonymized = _anonymize_value(raw_bundle, replacements=replacements_list)
+    anonymized = _anonymize_value(
+        raw_bundle, replacements=replacements_list, username=scrub_username
+    )
     anonymized_dict = anonymized if isinstance(anonymized, dict) else {}
     redacted = SecretRedactor.from_settings(active).redact_value(anonymized_dict)
     return dict(redacted) if isinstance(redacted, dict) else anonymized_dict

@@ -279,7 +279,7 @@ datacron protocol uninstall --client all
 | `DATACRON_TOOL_DESCRIPTION_PROFILE` | `standard` | Profil de description : `standard` ou `compact` en opt-in. |
 | `DATACRON_TOOL_PROFILE` | `standard` | Profil d'outils : `standard` (23 outils) ou `essential` en opt-in (5 outils, voir le [profil essentiel](essential-profile.md)). Une valeur inconnue empêche le démarrage. |
 | `DATACRON_POLICY_FILE` | non définie | Chemin explicite vers le fichier de politique système verrouillée `policy.yaml` ; fusionne au plafond de sécurité le plus strict champ par champ lorsqu'une politique OS existe déjà. Voir [Frontière de sécurité](security-boundary.md). |
-| `DATACRON_BLOCK_SECRET_WRITES` | `false` | Garde d'écriture optionnelle qui refuse avant commit les écritures unitaires (journalisées ou non), lots `apply_organization_manifest` et `runbook_capture` (`source` inclus) correspondant aux motifs `SecretRedactor`. |
+| `DATACRON_BLOCK_SECRET_WRITES` | `false` | Garde d'écriture optionnelle qui refuse avant commit les écritures unitaires (journalisées ou non), lots `apply_organization_manifest` et `runbook_capture` (`source` inclus) dont la note résultante contient un identifiant à haute confiance qu'elle ne contenait pas déjà ; les charges de manifeste sont vérifiées en entier. |
 
 Les listes de chemins utilisent le séparateur de l'OS : `:` sous Unix, `;` sous Windows.
 
