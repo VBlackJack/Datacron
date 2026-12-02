@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 
 import pytest
@@ -148,3 +149,98 @@ def test_note_already_holding_a_secret_accepts_a_clean_append(tmp_path: Path) ->
     digest = sha256_bytes((vault / "note.md").read_bytes())
     _write(_writer(vault), legacy + "A clean follow-up line.\n", digest)
     assert "clean follow-up" in (vault / "note.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        r"(?i)a+A+a+",
+        r"(?i:a+A+a+)",
+        r"[Ѐ-ӿ]+[Ѐ-ӿ]+[Ѐ-ӿ]+",
+        r"\w+[Ѐ-ӿ]+\w+",
+        r"[Ā-̀]+[Ȁ-Ѐ]+[Ā-̀]+",
+        r"Ѐ+[^a]+Ѐ+",
+    ],
+)
+def test_regex_overlap_check_is_conservative_for_flags_and_high_codepoints(pattern: str) -> None:
+    assert has_catastrophic_regex_shape(pattern) is True
+
+
+def test_regex_overlap_check_honours_flags_passed_separately() -> None:
+    assert has_catastrophic_regex_shape("a+A+a+", 0) is False
+    assert has_catastrophic_regex_shape("a+A+a+", int(re.IGNORECASE)) is True
+
+
+@pytest.mark.parametrize("pattern", [r"[A-Z]+\d+[a-z]+", r"\d+\s+\d+\s+\d+", r"(?i)a+b"])
+def test_regex_overlap_check_keeps_disjoint_patterns_accepted(pattern: str) -> None:
+    assert has_catastrophic_regex_shape(pattern) is False
+
+
+def _change(before: str | None, after: str) -> bool:
+    return SecretRedactor().contains_write_secret_change(before, after)
+
+
+_PEM_BEGIN = "-----BEGIN PRIVATE KEY-----"
+_PEM_END = "-----END PRIVATE KEY-----"
+_PEM_BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"
+
+
+def test_pem_key_split_across_writes_is_blocked() -> None:
+    first = f"# N\n\n{_PEM_BEGIN}\n{_PEM_BODY}\n"
+    assert _change("# N\n\n", first) is True
+    assert _change(first, first + _PEM_END + "\n") is True
+
+
+def test_pem_body_added_inside_existing_template_is_blocked() -> None:
+    template = f"# N\n\n{_PEM_BEGIN}\n{_PEM_END}\n"
+    filled = f"# N\n\n{_PEM_BEGIN}\n{_PEM_BODY}\n{_PEM_END}\n"
+    assert _change(template, filled) is True
+
+
+def test_clean_append_after_complete_pem_block_is_allowed() -> None:
+    held = f"# N\n\n{_PEM_BEGIN}\n{_PEM_BODY}\n{_PEM_END}\n"
+    assert _change(held, held + "A clean line.\n") is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Authorization: Bearer abcdef0123456789abcdefXYZ",
+        "Authorization: Basic dXNlcjpwYXNzd29yZDEyMw==",
+        "DB_PASSWORD=CorrectHorseBatteryStaple",
+        "password: CorrectHorseBatteryStaple",
+        "password:\nXk9mP2vL8q\n",
+        "password:\n  Xk9#mP2$vL8q\n",
+        "password: |\n  Xk9mP2vL8q\n",
+        "pwd=%Xk9mP2vL8q",
+    ],
+)
+def test_write_detector_keeps_formats_the_old_guard_blocked(text: str) -> None:
+    assert SecretRedactor().contains_write_secret(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Basic configuration-management notes",
+        "password: %PASSWORD_VAR%",
+        "pwd=%(password)s",
+        "password:\nusername: someone\n",
+        "password-reset and password-Xk9mP2vL8q are prose-like",
+    ],
+)
+def test_write_detector_still_passes_placeholders_and_prose(text: str) -> None:
+    assert SecretRedactor().contains_write_secret(text) is False
+
+
+def test_multi_line_credential_completed_by_a_write_is_blocked() -> None:
+    assert _change("# N\n\npassword:\n", "# N\n\npassword:\nXk9mP2vL8q\n") is True
+    assert _change("# N\n\npassword: |\n", "# N\n\npassword: |\n  Xk9mP2vL8q\n") is True
+    assert _change("# N\n", "# N\npassword:\n  Xk9mP2vL8q\n") is True
+
+
+def test_redacted_marker_punctuation_terminator_needs_whitespace_or_end() -> None:
+    redactor = SecretRedactor()
+    assert redactor.contains_secret("password is [REDACTED].") is False
+    assert redactor.contains_secret("password: [REDACTED].realvalue") is True
+    assert "realvalue" not in redactor.redact_text("password: [REDACTED].realvalue")

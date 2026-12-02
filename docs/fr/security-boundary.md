@@ -157,9 +157,20 @@ correspondance ; sinon la correspondance complète est remplacée.
 
 Lorsque `DATACRON_BLOCK_SECRET_WRITES=true` (ou `block_secret_writes: true` dans
 `policy.yaml`), les écritures courantes journalisées ou non, `apply_organization_manifest`,
-`runbook_capture` (y compris son paramètre `source`) et `revert_note` inspectent le contenu cible
-avant commit et échouent de façon fermée avec `SecretWriteBlockedError` si un motif secret
-correspond (y compris lorsqu'une restauration vise une version antérieure contenant un secret non expurgé). Les lectures temporelles
+`runbook_capture` (y compris son paramètre `source`) et `revert_note` inspectent le texte
+qu'une écriture introduit avant commit et échouent de façon fermée avec `SecretWriteBlockedError`
+si ce texte, avec ses lignes voisines, contient un identifiant à haute confiance (y compris
+lorsqu'une restauration vise une version antérieure contenant un secret non expurgé). Le contenu
+déjà présent dans une note ne bloque pas les écritures suivantes. Détecté : formats de jetons
+connus, identifiants `Authorization`/Bearer/Basic, mots de passe dans une URL, identifiants
+`AccountKey=` et webhooks, affectations libellées avec une valeur d'allure secrète
+(`password: ...`, `DB_PASSWORD=...`, y compris une valeur sur la ligne suivante ou dans un
+scalaire de bloc YAML) et motifs personnalisés. Une clé privée PEM est refusée dès qu'une ligne
+introduite est un marqueur BEGIN ou END, ou se trouve dans un bloc BEGIN..END du résultat : une
+clé ne peut pas être assemblée en plusieurs écritures. La prose comme "the token is stored in
+Vault" et les valeurs fictives comme `<token>`, `${VAR}`, `%VAR%` et `[REDACTED]` passent. La
+forme à tiret `password-Xk9mP2vL8q` n'est pas détectée à l'écriture, car elle ne se distingue
+pas de la prose comme `password-reset`. Les lectures temporelles
 (`get_note(as_of=...)`) conservent les mêmes garanties de rédaction, confinement et sandbox
 que les lectures courantes. Les opérateurs peuvent aussi auditer les notes admises en
 lecture seule avec `datacron scan-secrets --format text|json|sarif` (ou exporter un cliché

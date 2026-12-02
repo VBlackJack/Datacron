@@ -151,9 +151,18 @@ the complete match is replaced.
 
 When `DATACRON_BLOCK_SECRET_WRITES=true` (or `block_secret_writes: true` in `policy.yaml`),
 ordinary journaled and non-journaled vault writes, `apply_organization_manifest`,
-`runbook_capture` (including its `source` metadata), and `revert_note` inspect target
-content before commit and fail closed with `SecretWriteBlockedError` if a secret pattern
-matches (including reverts targeting earlier revisions that contain an unredacted secret). Point-in-time reads (`get_note(as_of=...)`) keep
+`runbook_capture` (including its `source` metadata), and `revert_note` inspect the text a
+write introduces before commit and fail closed with `SecretWriteBlockedError` if that text, with
+its neighbouring lines, holds a high-confidence credential (including reverts targeting earlier
+revisions that contain an unredacted secret). Content already stored in a note does not block
+later writes. Detected: known token formats, `Authorization`/Bearer/Basic credentials, passwords
+in URLs, `AccountKey=` and webhook credentials, labelled assignments with a secret-looking value
+(`password: ...`, `DB_PASSWORD=...`, also a value on the next line or in a YAML block scalar), and
+custom patterns. A PEM private key is refused when any introduced line is a BEGIN or END marker
+or lies inside a BEGIN..END block of the result, so a key cannot be assembled across writes.
+Prose such as "the token is stored in Vault" and placeholders such as `<token>`, `${VAR}`,
+`%VAR%` and `[REDACTED]` pass. The dash form `password-Xk9mP2vL8q` is not detected on writes,
+because it cannot be told apart from prose like `password-reset`. Point-in-time reads (`get_note(as_of=...)`) keep
 the same redaction, confinement, and sandbox guarantees as live reads. Operators can also
 audit existing admitted notes read-only with `datacron scan-secrets --format text|json|sarif`
 (or export an anonymized support snapshot via `datacron doctor --support-bundle <file.json>`,

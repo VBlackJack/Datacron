@@ -283,7 +283,7 @@ Write tools are opt-in at the effect level:
   effectively enabled and the scope is the single-tenant vault scope, so the same gate also
   removes it under `strict` durability with no directory flush;
 - each target must be inside the vault and below at least one allowlisted root;
-- if `DATACRON_BLOCK_SECRET_WRITES=true` or `policy.yaml` `block_secret_writes: true`, target content matching a secret pattern is refused with `SecretWriteBlockedError` (except `revert_note`);
+- if `DATACRON_BLOCK_SECRET_WRITES=true` or `policy.yaml` `block_secret_writes: true`, a write whose introduced text (with its neighbouring lines) holds a high-confidence credential is refused with `SecretWriteBlockedError` (except `revert_note`); pre-existing content does not block later writes, and a PEM private key cannot be assembled across writes;
 - the durability mode must permit the write.
 
 Two path exceptions are internal to `apply_organization_manifest`. Every note source and target

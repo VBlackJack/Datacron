@@ -91,7 +91,7 @@ from datacron.core.recovery import (
     RecoveryRepairResult,
 )
 from datacron.core.scope import assert_path_chain_without_links
-from datacron.core.security import SecretRedactor, introduced_text
+from datacron.core.security import SecretRedactor
 from datacron.core.vault import ULID_SIDECAR_FILENAME
 from datacron.core.write_request import ACTIVE_WRITE_REQUEST, ReplayedWriteError
 
@@ -898,11 +898,10 @@ class FilesystemVaultWriter:
     def _guard_secret_write(self, after_bytes: bytes, before_bytes: bytes | None = None) -> None:
         if not self._settings.block_secret_writes:
             return
-        candidate_text = introduced_text(
+        if self._secret_redactor.contains_write_secret_change(
             before_bytes.decode("utf-8", errors="replace") if before_bytes is not None else None,
             after_bytes.decode("utf-8", errors="replace"),
-        )
-        if self._secret_redactor.contains_write_secret(candidate_text):
+        ):
             raise SecretWriteBlockedError(
                 "Write refused: content matches a secret redaction rule "
                 "while block_secret_writes is enabled."

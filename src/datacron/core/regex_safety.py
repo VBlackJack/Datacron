@@ -29,6 +29,7 @@ __all__ = [
 DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH: Final[int] = 512
 _CONSECUTIVE_UNBOUNDED_LIMIT: Final[int] = 3
 _SAMPLE_CODEPOINTS: Final[int] = 512
+_IGNORECASE_FLAG: Final[int] = int(re.IGNORECASE)
 _CATEGORY_CLASSES: Final[dict[str, str]] = {
     "digit": r"\d",
     "not_digit": r"\D",
@@ -47,12 +48,33 @@ _REPEAT_OPCODES: Final[frozenset[Any]] = frozenset(
 )
 
 
+# Codepoints at or above the bound are not enumerated. Each class of them is modelled by
+# one sentinel so categories and negations stay comparable, and any explicit literal or
+# range reaching the bound makes the set unknown (treated as overlapping).
+_HIGH_DIGIT: Final[int] = _SAMPLE_CODEPOINTS
+_HIGH_SPACE: Final[int] = _SAMPLE_CODEPOINTS + 1
+_HIGH_WORD: Final[int] = _SAMPLE_CODEPOINTS + 2
+_HIGH_OTHER: Final[int] = _SAMPLE_CODEPOINTS + 3
+_ALL_HIGH: Final[frozenset[int]] = frozenset({_HIGH_DIGIT, _HIGH_SPACE, _HIGH_WORD, _HIGH_OTHER})
+_UNIVERSE: Final[frozenset[int]] = frozenset(range(_SAMPLE_CODEPOINTS)) | _ALL_HIGH
+_CATEGORY_HIGH: Final[dict[str, frozenset[int]]] = {
+    "digit": frozenset({_HIGH_DIGIT}),
+    "not_digit": _ALL_HIGH - {_HIGH_DIGIT},
+    "space": frozenset({_HIGH_SPACE}),
+    "not_space": _ALL_HIGH - {_HIGH_SPACE},
+    "word": frozenset({_HIGH_DIGIT, _HIGH_WORD}),
+    "not_word": frozenset({_HIGH_SPACE, _HIGH_OTHER}),
+}
+
+
 def _category_codepoints(category: Any) -> frozenset[int] | None:
-    pattern = _CATEGORY_CLASSES.get(str(category).replace("CATEGORY_", "").lower())
+    name = str(category).replace("CATEGORY_", "").lower()
+    pattern = _CATEGORY_CLASSES.get(name)
     if pattern is None:
         return None
     compiled = re.compile(pattern)
-    return frozenset(cp for cp in range(_SAMPLE_CODEPOINTS) if compiled.fullmatch(chr(cp)))
+    low = frozenset(cp for cp in range(_SAMPLE_CODEPOINTS) if compiled.fullmatch(chr(cp)))
+    return low | _CATEGORY_HIGH[name]
 
 
 def _in_codepoints(items: Any) -> frozenset[int] | None:
@@ -62,9 +84,13 @@ def _in_codepoints(items: Any) -> frozenset[int] | None:
         if opcode == _RE_PARSER.NEGATE:
             negate = True
         elif opcode == _RE_PARSER.LITERAL:
+            if value >= _SAMPLE_CODEPOINTS:
+                return None
             members.add(value)
         elif opcode == _RE_PARSER.RANGE:
-            members.update(range(value[0], min(value[1], _SAMPLE_CODEPOINTS - 1) + 1))
+            if value[1] >= _SAMPLE_CODEPOINTS:
+                return None
+            members.update(range(value[0], value[1] + 1))
         elif opcode == _RE_PARSER.CATEGORY:
             cat = _category_codepoints(value)
             if cat is None:
@@ -72,23 +98,25 @@ def _in_codepoints(items: Any) -> frozenset[int] | None:
             members |= cat
         else:
             return None
-    universe = frozenset(range(_SAMPLE_CODEPOINTS))
-    return universe - members if negate else frozenset(members)
+    return _UNIVERSE - members if negate else frozenset(members)
 
 
-def _repeat_codepoints(inner: Any) -> frozenset[int] | None:
-    """Return the sampled codepoints a single-atom repeat body can match, or None if unknown."""
-    if len(inner) != 1:
+def _repeat_codepoints(inner: Any, *, ignorecase: bool) -> frozenset[int] | None:
+    """Return the modelled codepoints a single-atom repeat body can match, or None if unknown.
+
+    Unknown means "may overlap anything": case folding is not modelled, so any
+    IGNORECASE scope makes every set unknown.
+    """
+    if ignorecase or len(inner) != 1:
         return None
     opcode, value = inner[0]
-    universe = frozenset(range(_SAMPLE_CODEPOINTS))
     result: frozenset[int] | None = None
     if opcode == _RE_PARSER.LITERAL:
-        result = frozenset({value})
+        result = frozenset({value}) if value < _SAMPLE_CODEPOINTS else None
     elif opcode == _RE_PARSER.NOT_LITERAL:
-        result = universe - {value}
+        result = _UNIVERSE - {value} if value < _SAMPLE_CODEPOINTS else None
     elif opcode == _RE_PARSER.ANY:
-        result = universe - {ord("\n")}
+        result = _UNIVERSE - {ord("\n")}
     elif opcode == _RE_PARSER.IN:
         result = _in_codepoints(value)
     elif opcode == _RE_PARSER.CATEGORY:
@@ -96,52 +124,66 @@ def _repeat_codepoints(inner: Any) -> frozenset[int] | None:
     return result
 
 
-def _check_repeat_node(av: Any, *, in_repeat: bool) -> tuple[bool, bool]:
+def _check_repeat_node(av: Any, *, in_repeat: bool, ignorecase: bool) -> tuple[bool, bool]:
     min_count, max_count, inner = av
     is_variable = (min_count != max_count) or (max_count == _RE_PARSER.MAXREPEAT)
     is_multi = (max_count == _RE_PARSER.MAXREPEAT) or (max_count > 1)
     if in_repeat and is_variable:
         return True, False
-    if _subpattern_has_catastrophic_node(inner, in_repeat=in_repeat or is_multi):
+    if _subpattern_has_catastrophic_node(
+        inner, in_repeat=in_repeat or is_multi, ignorecase=ignorecase
+    ):
         return True, False
     return False, max_count == _RE_PARSER.MAXREPEAT
 
 
-def _check_non_repeat_node(opcode: Any, av: Any, *, in_repeat: bool) -> bool:
+def _check_non_repeat_node(opcode: Any, av: Any, *, in_repeat: bool, ignorecase: bool) -> bool:
     result = False
     if opcode in {_RE_PARSER.SUBPATTERN, _RE_PARSER.ATOMIC_GROUP}:
         inner = av[-1] if opcode == _RE_PARSER.SUBPATTERN else av
-        result = _subpattern_has_catastrophic_node(inner, in_repeat=in_repeat)
+        scoped = ignorecase
+        if opcode == _RE_PARSER.SUBPATTERN:
+            scoped = (ignorecase or bool(av[1] & _IGNORECASE_FLAG)) and not av[2] & _IGNORECASE_FLAG
+        result = _subpattern_has_catastrophic_node(inner, in_repeat=in_repeat, ignorecase=scoped)
     elif opcode == _RE_PARSER.BRANCH:
         result = in_repeat or any(
-            _subpattern_has_catastrophic_node(branch, in_repeat=False) for branch in av[1]
+            _subpattern_has_catastrophic_node(branch, in_repeat=False, ignorecase=ignorecase)
+            for branch in av[1]
         )
     elif opcode in {_RE_PARSER.ASSERT, _RE_PARSER.ASSERT_NOT}:
-        result = _subpattern_has_catastrophic_node(av[1], in_repeat=in_repeat)
+        result = _subpattern_has_catastrophic_node(
+            av[1], in_repeat=in_repeat, ignorecase=ignorecase
+        )
     elif opcode == _RE_PARSER.GROUPREF:
         result = in_repeat
     elif opcode == _RE_PARSER.GROUPREF_EXISTS:
         yes_pat, no_pat = av[1], av[2]
         result = (
             in_repeat
-            or _subpattern_has_catastrophic_node(yes_pat, in_repeat=in_repeat)
+            or _subpattern_has_catastrophic_node(
+                yes_pat, in_repeat=in_repeat, ignorecase=ignorecase
+            )
             or (
                 no_pat is not None
-                and _subpattern_has_catastrophic_node(no_pat, in_repeat=in_repeat)
+                and _subpattern_has_catastrophic_node(
+                    no_pat, in_repeat=in_repeat, ignorecase=ignorecase
+                )
             )
         )
     return result
 
 
-def _subpattern_has_catastrophic_node(nodes: Any, *, in_repeat: bool) -> bool:
+def _subpattern_has_catastrophic_node(nodes: Any, *, in_repeat: bool, ignorecase: bool) -> bool:
     consecutive_unbounded = 0
     previous_set: frozenset[int] | None = None
     for opcode, av in nodes:
         if opcode in _REPEAT_OPCODES:
-            catastrophic, unbounded = _check_repeat_node(av, in_repeat=in_repeat)
+            catastrophic, unbounded = _check_repeat_node(
+                av, in_repeat=in_repeat, ignorecase=ignorecase
+            )
             if catastrophic:
                 return True
-            current_set = _repeat_codepoints(av[2]) if unbounded else None
+            current_set = _repeat_codepoints(av[2], ignorecase=ignorecase) if unbounded else None
             disjoint = (
                 consecutive_unbounded > 0
                 and previous_set is not None
@@ -160,18 +202,23 @@ def _subpattern_has_catastrophic_node(nodes: Any, *, in_repeat: bool) -> bool:
             continue
         consecutive_unbounded = 0
         previous_set = None
-        if _check_non_repeat_node(opcode, av, in_repeat=in_repeat):
+        if _check_non_repeat_node(opcode, av, in_repeat=in_repeat, ignorecase=ignorecase):
             return True
     return False
 
 
-def has_catastrophic_regex_shape(pattern: str) -> bool:
-    """Return True if ``pattern`` has nested repetition, quantified alternation, or backrefs."""
+def has_catastrophic_regex_shape(pattern: str, flags: int = 0) -> bool:
+    """Return True if ``pattern`` has nested repetition, quantified alternation, or backrefs.
+
+    ``flags`` are the ``re`` flags the caller will compile with; inline flags are read
+    from the pattern itself.
+    """
     try:
-        parsed = _RE_PARSER.parse(pattern)
+        parsed = _RE_PARSER.parse(pattern, int(flags))
     except re.error:
         return False
-    return _subpattern_has_catastrophic_node(parsed, in_repeat=False)
+    ignorecase = bool((int(flags) | parsed.state.flags) & _IGNORECASE_FLAG)
+    return _subpattern_has_catastrophic_node(parsed, in_repeat=False, ignorecase=ignorecase)
 
 
 def validate_secret_redaction_patterns(patterns: Sequence[str]) -> list[str]:
