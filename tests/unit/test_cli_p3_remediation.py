@@ -173,3 +173,13 @@ def test_setup_prompts_are_translated() -> None:
         "cli.setup.current_setting",
     ):
         assert t(key, locale="fr") != t(key, locale="en")
+
+
+def test_preset_and_tool_profile_messages_carry_no_python_reprs() -> None:
+    from datacron.setup_wizard import SetupPlan, apply_setup_preset
+
+    with pytest.raises(ValueError, match="Expected one of") as excinfo:
+        apply_setup_preset("nope", SetupPlan(vault_path=Path(".")))
+
+    assert "[" not in str(excinfo.value)
+    assert "enterprise-readonly, team-runbook" in str(excinfo.value)
