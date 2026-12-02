@@ -10,11 +10,19 @@ Datacron s'exécute comme un processus MCP stdio purement local, sans télémét
 
 - **Listes d'autorisation strictes en lecture et écriture** : `DATACRON_READ_PATHS` et `DATACRON_WRITE_PATHS` confinent chaque outil à des dossiers explicites. `excluded_folders` masque les répertoires sensibles à la recherche, aux listes et à `get_note`.
 - **Mode lecture seule certifié (`DATACRON_READ_ONLY=true`)** : retire tous les outils d'écriture dès l'enregistrement au démarrage, adapté aux pilotes d'audit et de consultation documentaire.
-- **Politique système verrouillée (`policy.yaml`)** : les administrateurs peuvent déployer un fichier de politique OS en lecture seule (`/etc/datacron/policy.yaml` sous Linux, `/Library/Application Support/Datacron/policy.yaml` sous macOS, `%ProgramData%\Datacron\policy.yaml` résolu via Win32 `GetSystemWindowsDirectoryW` et HKLM `ProgramData` sous Windows en ignorant les variables utilisateur `PROGRAMDATA`/`SYSTEMDRIVE`) et le compléter via `DATACRON_POLICY_FILE` (fusion au plafond le plus strict champ par champ) pour imposer des limites non contournables sur `Settings.model_copy`, MCP, Companion, `setup`, `glossary import`, `compact-memory` et `migrate-memory` (`force_read_only`, `forbid_disable_secret_redaction`, `required_redact_secrets`, `require_strict_durability`, `block_secret_writes`, `allowed_tool_profiles`, `allowed_write_roots` y compris `runbook_capture`, et `extra_secret_redaction_patterns` validées). Tout fichier invalide, regex catastrophique ou composant lien symbolique sur un ancêtre quelconque échoue de façon fermée. Valider ou inspecter les politiques avec `datacron policy validate <fichier>`, `datacron policy show` et `datacron policy schema`.
-- **Rédaction des secrets à la lecture et garde d'écriture** : les identifiants et secrets détectés par `SecretRedactor` (jetons AWS/GCP/GitHub/OpenAI/Anthropic/HashiCorp Vault/npm/PyPI, webhooks Slack, clés PEM, clés Azure Storage, libellés Markdown et scalaires de bloc YAML) sont remplacés par `[REDACTED]` dans `search_text`, `search_regex`, `get_note`, `recall`, et les sorties `scan-secrets` / `check`, sans modifier les fichiers sur disque. Activer `DATACRON_BLOCK_SECRET_WRITES=true` ou définir `block_secret_writes: true` dans `policy.yaml` pour refuser les écritures unitaires (journalisées ou non), les lots `apply_organization_manifest` et `runbook_capture` (paramètre `source` inclus) dont la note résultante contient un identifiant à haute confiance qu'elle ne contenait pas déjà (exception : la charge d'un manifeste est vérifiée en entier, tout identifiant qu'elle contient refuse donc le lot ; l'assemblage en plusieurs écritures, suppressions comprises, est refusé ; les secrets déjà présents dans une note ne bloquent pas les écritures suivantes ; les valeurs fictives et les libellés de prose sont ignorés).
-- **Durabilité compare-and-swap (`DATACRON_DURABILITY=strict`)** : toute écriture vérifie le hash du fichier avant écriture, journalise l'opération dans `.datacron/oplog/` et conserve l'historique exact dans `.datacron/history/`.
+- **Politique système verrouillée (`policy.yaml`)** : un administrateur dépose un fichier de politique dans un dossier commun à toute la machine :
+  - Windows : `%ProgramData%\Datacron\policy.yaml` (Datacron localise lui-même le vrai dossier ProgramData ; les variables d'environnement de l'utilisateur ne peuvent pas le rediriger)
+  - macOS : `/Library/Application Support/Datacron/policy.yaml`
+  - Linux : `/etc/datacron/policy.yaml`
 
-Voir [Frontière de sécurité](security-boundary.md) et [Santé opérationnelle et durabilité](operational-health.md) pour le contrat complet.
+  Protège le fichier et son dossier pour que seuls les administrateurs puissent les modifier : Datacron lit le fichier mais ne vérifie pas qui en est propriétaire. `DATACRON_POLICY_FILE` peut désigner un second fichier de politique ; quand les deux existent, la valeur la plus stricte de chaque champ l'emporte.
+
+  La politique fixe des plafonds qu'aucun réglage utilisateur ne peut assouplir : `force_read_only`, `forbid_disable_secret_redaction`, `required_redact_secrets`, `require_strict_durability`, `block_secret_writes`, `allowed_tool_profiles`, `allowed_write_roots` (qui borne aussi `runbook_capture`) et `extra_secret_redaction_patterns`. Ils s'appliquent au serveur MCP, au Companion, à `setup`, `glossary import`, `compact-memory` et `migrate-memory`. Datacron refuse de démarrer avec un fichier de politique mal formé, contenant une expression régulière dangereuse ou placé derrière un lien symbolique, plutôt que de l'ignorer. Vérifie un fichier avant de le déployer avec `datacron policy validate <fichier>` ; `datacron policy show` affiche la politique active et `datacron policy schema` son schéma JSON.
+- **Expurgation des secrets** : les identifiants probables (jetons cloud et d'API, webhooks, clés privées et secrets `clé: valeur`) sont remplacés par `[REDACTED]` dans la sortie de `search_text`, `search_regex`, `get_note`, `recall`, `scan-secrets` et `check`. Les fichiers sur disque ne sont pas modifiés.
+- **Garde d'écriture des secrets (optionnelle)** : avec `DATACRON_BLOCK_SECRET_WRITES=true`, ou `block_secret_writes: true` dans `policy.yaml`, une écriture est refusée quand la note qu'elle produit contient un identifiant à haute confiance que la note ne contenait pas avant. Les secrets déjà présents dans une note ne bloquent pas les écritures suivantes et les valeurs fictives sont ignorées. Les cas particuliers (manifestes d'organisation, `runbook_capture`) sont décrits dans la frontière de sécurité.
+- **Historique exact et audit** : chaque modification qu'apporte Datacron à une note existante conserve les octets précédents dans `.datacron/history/` (avec le `history_mode: full` par défaut, pendant `history_retention_days`) et est enregistrée dans `.datacron/oplog/`. Une écriture est refusée si la note a changé depuis le `expected_hash` de l'appelant (obligatoire pour les modifications de préambule) ou depuis la dernière écriture enregistrée par Datacron. Les modifications faites hors de Datacron ne sont pas enregistrées. `DATACRON_DURABILITY=strict` ajoute une garantie : les écritures sont refusées quand le système de fichiers ne peut pas confirmer un vidage durable du répertoire.
+
+Voir [Frontière de sécurité](security-boundary.md) pour les règles complètes et [Santé opérationnelle et durabilité](operational-health.md) pour la durabilité et la lecture seule.
 
 ## Profils de déploiement recommandés
 
@@ -22,8 +30,8 @@ Choisir la topologie et le preset adaptés à la politique de l'équipe :
 
 | Cas d'usage | Topologie recommandée | Commande d'installation |
 |---|---|---|
-| Pilote de consultation documentaire (lecture seule) | Single-Vault ou Dual-Vault, zéro modification dans les dépôts partagés | `datacron setup --vault /chemin/vault --preset enterprise-readonly --client all --yes` |
-| Équipe d'ingénierie partageant des runbooks sous Git | Dépôt partagé + durabilité stricte + `runbook_capture` | `datacron setup --vault /chemin/vault --preset team-runbook --client all --yes` |
+| Pilote de consultation documentaire (lecture seule) | Dual-Vault avec `--scope user`, pour ne pas modifier le dossier de docs partagé (le Single-Vault y ajoute `.datacron/`, et le `--scope both` par défaut y écrit des fichiers de configuration client) | `datacron setup --vault /chemin/docs --memory-vault /chemin/memoire-datacron --preset enterprise-readonly --client all --scope user --yes` |
+| Équipe d'ingénierie partageant des runbooks sous Git | Dépôt partagé + durabilité stricte + `runbook_capture` (en Single-Vault, le setup ajoute `.datacron/`, `_memory/`, `_drafts/`, `_journal/` et `_runbooks/` à ce dépôt) | `datacron setup --vault /chemin/vault --preset team-runbook --client all --yes` |
 | Poste développeur avec docs d'équipe + mémoire personnelle | Dual-Vault (`--vault /chemin/docs-equipe --memory-vault /chemin/memoire-perso`) | `datacron setup --vault /chemin/docs-equipe --memory-vault /chemin/memoire-perso --enable-write --durability strict --yes` |
 
 Les vaults sans convention préalable (sans `.datacron/VAULT.yaml`) fonctionnent immédiatement : `datacron status` compte les notes en lecture seule, `datacron reorganize --dry-run --freshness-days 30` contrôle la fraîcheur et `remember` écrit des notes datées directement dans le premier dossier admis de `DATACRON_WRITE_PATHS`.
@@ -68,30 +76,37 @@ datacron policy validate .\policy.yaml --json
 
 ## Évaluation rapide et diagnostic de parc
 
-Valider Datacron sans risque en 90 secondes avant de brancher un dépôt réel, puis contrôler chaque poste ou dépôt CI en lecture seule :
+Essayer Datacron sans risque avant de brancher un dépôt réel, puis contrôler chaque poste ou dépôt CI en lecture seule :
 
 ```powershell
-# 1. Exécuter une démonstration autonome en 4 étapes dans un sandbox isolé
+# 1. Exécuter une démonstration en 4 étapes dans un vault d'exemple temporaire (écriture, expurgation, audit, annulation), supprimé ensuite
 datacron demo
 
-# 2. Contrôler en lecture seule la santé du vault, des frontières, de la politique (signale system_policy en erreur même sur policy.yaml invalide) et des clients
+# 2. Contrôler vault, index, frontières d'écriture, politique système et instructions des clients, en lecture seule
+#    (un policy.yaml invalide est signalé comme une erreur, sans plantage)
 datacron doctor --vault C:\chemin\vers\vault --json
 
-# 3. Générer un bundle de diagnostic anonymisé (nettoie secrets, extra vaults, runbook_folder, chemins policy/ripgrep/locaux et noms d'acteurs, écriture atomique)
+# 3. Produire un bundle de support à joindre à un ticket : secrets expurgés, racines locales et
+#    nom d'utilisateur remplacés par des marqueurs, autres chemins et noms d'acteurs remplacés
+#    par des hashs courts, aucun contenu de note
 datacron doctor --vault C:\chemin\vers\vault --support-bundle support-bundle.json
 
-# 4. Détecter les secrets exposés ou exécuter la porte qualité CI (scan_errors en échec fermé code 1 ; URI SARIF encodées RFC 3986)
+# 4. Détecter les secrets exposés, ou exécuter tous les contrôles CI (code de sortie 1 si une porte échoue ou si une note est illisible)
 datacron scan-secrets --vault C:\chemin\vers\vault --format sarif
-datacron check --vault C:\chemin\vers\vault --format sarif --fail-on-secrets --fail-on-stale --fail-on-broken-links
+datacron check --vault C:\chemin\vers\vault --format sarif --strict
 
-# 5. Mesurer localement l'adoption, vault_config_valid/index_error, les compteurs admis et le vrai chain_verified (zéro télémétrie)
+# 5. Mesures locales d'adoption, de fraîcheur et de chaîne d'audit (rien n'est envoyé)
 datacron stats --vault C:\chemin\vers\vault --json
 
-# 6. Exporter les journaux d'audit en lecture seule (chemins admis, secrets et request_key_hash expurgés, --until YYYY-MM-DD inclusif UTC, chain_verified v1/v2, CSV sûr, écriture atomique)
+# 6. Exporter la piste d'audit pour une revue de conformité (sans contenu de note, secrets expurgés, CSV sûr dans un tableur)
 datacron audit export --vault C:\chemin\vers\vault --format csv --output audit-trail.csv
 ```
 
-Datacron Companion (`datacron companion`) intègre aussi un onglet **Diagnostics** (`Doctor`) avec une carte **Statistiques & Gouvernance** (`GET /api/stats`) et des boutons **Exporter l'audit (JSON/CSV)** dans l'onglet **Historique & Audit**.
+Le bundle de support est pseudonymisé plutôt qu'anonyme : ses hashs ne sont pas salés, si bien
+qu'un même chemin donne toujours le même marqueur et qu'un chemin devinable peut être reconnu.
+Relis-le avant de le partager hors de ton organisation.
+
+Datacron Companion (`datacron companion`) affiche les mêmes diagnostics dans son onglet **Diagnostics**, avec un panneau **Métriques locales d'adoption & gouvernance**, et propose les boutons **Exporter l'audit (JSON)** et **Exporter l'audit (CSV)** dans l'onglet **Historique & Audit**.
 
 ## Gouvernance, fraîcheur et audit temporel
 

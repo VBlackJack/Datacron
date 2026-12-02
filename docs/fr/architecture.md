@@ -443,7 +443,7 @@ datacron/                              # GitHub: VBlackJack/Datacron
 │   ├── config_contract.py             # Contrat CAS de config Companion / VAULT.yaml
 │   ├── contradictions.py              # Candidats et propositions de contradiction
 │   ├── demo.py                        # Démonstration autonome en 4 étapes (`datacron demo`)
-│   ├── doctor.py                      # Diagnostic en lecture seule et bundle de support anonymisé
+│   ├── doctor.py                      # Diagnostic en lecture seule et bundle de support pseudonymisé
 │   ├── glossary.py                    # Importateur `query_expansion` dans `VAULT.yaml` (CSV/YAML/JSON)
 │   ├── graph_health.py                # Analyse des wikilinks cassés et santé du graphe
 │   ├── memory_compaction.py           # Compaction des anciennes notes sous politique et CAS

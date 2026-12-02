@@ -32,7 +32,7 @@ présents (JSON ou TOML selon le client). Elle pose des questions avec des valeu
 `init`, enregistre les clients, indexe, et affiche un récapitulatif par client. Un échec
 d'indexation est différé et n'annule jamais l'enregistrement des clients. Options utiles :
 
-- `datacron setup --yes` - accepte tous les défauts, sans question (installation automatique).
+- `datacron setup --yes --vault CHEMIN` - accepte tous les défauts, sans question (installation automatique). `--yes` doit connaître le vault : passe `--vault`, définis `DATACRON_VAULT_ROOT`, ou lance-le depuis un dossier qui contient déjà `.datacron/VAULT.yaml`.
 - `datacron setup --scope both` - écrit la config au niveau **utilisateur** et **projet** (défaut) ; `user` ou `project` pour restreindre.
 - `datacron setup --vault CHEMIN --client claude-desktop` - cible un seul client précis.
 - `datacron setup --vault CHEMIN --client antigravity` - enregistre Antigravity dans ses
@@ -44,7 +44,10 @@ d'indexation est différé et n'annule jamais l'enregistrement des clients. Opti
 - `datacron setup --vault CHEMIN_DOCS --single-vault` - ramène une installation Dual-Vault en vault unique : les entrées clientes perdent `DATACRON_MEMORY_ROOT`. Sans cette option, une nouvelle exécution sur le même vault conserve le vault mémoire déjà nommé par son entrée cliente, et une exécution sur un autre vault démarre en vault unique.
 - `datacron setup --enable-write --machine-wide-write` - active aussi explicitement l'allowlist dans l'environnement utilisateur pour les futurs clients.
 - `datacron setup --durability strict --read-only` - mode durabilité strict et lecture seule certifiée.
-- `datacron setup --preset enterprise-readonly` / `--preset team-runbook` - applique un profil d'entreprise préconfiguré (`enterprise-readonly` impose la lecture seule, `team-runbook` configure les runbooks partagés et la durabilité stricte).
+- `datacron setup --preset enterprise-readonly` / `--preset team-runbook` - applique un profil d'entreprise préconfiguré :
+  - `enterprise-readonly` : lecture seule certifiée, durabilité stricte et le [profil essentiel](essential-profile.md) en lecture seule (4 outils : `recall`, `what_changed`, `get_note`, `get_health`). Il refuse `--enable-write`, `--write-path`, `--runbook-vault` et `--no-read-only`.
+  - `team-runbook` : écriture dans les dossiers par défaut (`_memory`, `_drafts`, `_journal`), durabilité stricte, le profil standard de 23 outils et un dossier `_runbooks` à côté de `_memory`. Il refuse `--read-only` et `--no-write`. En mode Single-Vault, ce dossier `_runbooks` est créé dans le vault.
+  - `--durability` et `--tool-profile` (et `--runbook-vault` pour `team-runbook`) remplacent les valeurs du preset ; une relance avec un preset réapplique son profil d'outils.
 - `datacron setup --from-template CHEMIN` - applique un gabarit YAML d'équipe versionné, validable via `datacron template validate`.
 - `datacron setup --tool-profile essential` - enregistre le [profil essentiel](essential-profile.md) de 5 outils (`standard` revient aux 23 outils). Une nouvelle exécution sans l'option conserve ce que chaque configuration de client contient déjà.
 - `datacron setup --no-write` / `datacron setup --no-read-only` - retire une allowlist d'écriture ou un mode lecture seule existant des configs client. Une relance qui ne nomme aucune des deux formes garde ce que chaque config client contient déjà, et le récapitulatif affiche les réglages réellement écrits, conservés compris. Pointer le setup vers un autre vault retire les chemins d'écriture conservés qui sont en dehors. En interactif, les questions écriture et lecture seule proposent par défaut le réglage que contient déjà l'entrée client de ce vault : Entrée le garde, seule une réponse explicite le change.
@@ -52,6 +55,11 @@ d'indexation est différé et n'annule jamais l'enregistrement des clients. Opti
 - `datacron setup --client claude-code` - affiche un snippet de config stdio prêt à coller dans Claude Code.
 - `datacron setup --client none` - configure le vault sans écrire ni afficher de config client.
 - `datacron setup --protocol` - installe aussi le protocole mémoire dans les instructions des clients détectés ; sans ce flag, la réponse unattended par défaut est non. L'installeur Windows active cette étape automatiquement.
+
+Pour essayer Datacron sur des notes d'exemple d'abord, lance `datacron demo` : il travaille dans
+un vault temporaire, montre une écriture confinée, une recherche avec expurgation des secrets, une
+mise à jour auditée et une annulation, puis supprime ce vault. Tes notes et les configurations de
+tes clients ne sont pas touchées.
 
 Les sections ci-dessous décrivent les **mêmes étapes manuellement**, si tu préfères tout
 contrôler pas à pas.
@@ -62,10 +70,10 @@ Avant de commencer, vérifie que tu disposes de :
 
 | Prérequis | Détail |
 |---|---|
-| Python 3.11+ | `python --version` doit renvoyer 3.11 ou plus. |
-| `ripgrep` | Binaire `rg` accessible dans le `PATH`. Nécessaire pour `search_regex`. |
+| Python 3.11+ (inutile avec l'installeur Windows) | `python --version` doit renvoyer 3.11 ou plus. |
+| `ripgrep` (recommandé) | Le binaire `rg` dans le `PATH` rend `search_regex` rapide. Sans lui, `search_regex` se rabat sur un balayage plus lent des notes indexées, avec la syntaxe des expressions régulières de Python. L'installeur Windows n'inclut pas ripgrep. |
 | Un vault Markdown | N'importe quel dossier de fichiers `.md`. Il reste un dossier normal. |
-| Un client MCP | Claude Desktop (installateur automatique) ou tout client MCP stdio. |
+| Un client MCP | Claude Desktop (installeur automatique) ou tout client MCP stdio. |
 
 Vérification rapide de `ripgrep` :
 
@@ -79,6 +87,26 @@ un binaire précis avec la variable `DATACRON_RIPGREP_PATH`.
 
 ## 2. Installation
 
+Choisis une voie :
+
+### Installeur Windows
+
+`Datacron-Setup.exe` installe `datacron.exe` pour ton compte utilisateur, sans Python ni
+terminal, et lance le parcours guidé pour toi. Voir [Installation Windows](installation-windows.md) ;
+tu peux sauter le reste de cette section.
+
+### Depuis PyPI
+
+Installe-le dans un environnement virtuel ou avec `pipx install datacron` : sous Windows, un
+`pip install` simple hors environnement virtuel peut placer `datacron.exe` dans un dossier
+Scripts absent de ton `PATH`.
+
+```bash
+python -m pip install datacron
+```
+
+### Depuis les sources
+
 Depuis un clone du dépôt :
 
 ```bash
@@ -91,10 +119,10 @@ Pour installer uniquement l'application, sans les outils de développement :
 python -m pip install -e .
 ```
 
-L'installation expose deux commandes :
+Une installation Python (PyPI ou sources) expose deux commandes :
 
 - `datacron` - la CLI (init, index, statut, éval, gestion du serveur MCP).
-- `datacron-mcp` - l'entrée directe du serveur stdio, utilisée par l'installateur.
+- `datacron-mcp` - l'entrée directe du serveur stdio, utilisée par l'installeur.
 
 Vérifie que la CLI répond :
 
@@ -155,17 +183,18 @@ Datacron 2026.0714.00
   vault_id:   01J...
   created:    2026-07-14T...
   notes:      312
-  index:      built (312 notes, 1450 chunks)
+  index:      built (312 notes, 1450 chunks) (/chemin/vers/vault/.datacron/index/datacron.db)
   regex:      ripgrep (rg)
   log file:   ~/.datacron/logs/datacron_20260714.log
 ```
 
 Si `initialized: no` apparaît, relance `datacron init`. Si `index: not built` ou `empty`,
-relance `datacron index`.
+relance `datacron index`. Quand ripgrep est introuvable, la ligne `regex:` affiche
+`indexed fallback - ripgrep not found (rg)` et indique comment corriger.
 
 ## 6. Brancher un client MCP
 
-### Claude Desktop (installateur automatique)
+### Claude Desktop (installeur automatique)
 
 ```bash
 datacron mcp install --client claude-desktop --vault /chemin/vers/vault
@@ -199,7 +228,7 @@ DATACRON_VAULT_ROOT=/chemin/vers/vault datacron-mcp
 ```
 
 Déclare cette commande dans la configuration MCP du client. Le serveur lit les messages
-JSON-RPC sur stdin et répond sur stdout ; les logs partent dans le FileLogger, jamais sur
+JSON-RPC sur stdin et répond sur stdout ; les logs partent dans le fichier de log, jamais sur
 stdout (réservé au protocole).
 
 Antigravity est détecté uniquement par son profil actif `~/.gemini/antigravity`. Sa
@@ -263,8 +292,11 @@ datacron protocol uninstall --client all
 | `DATACRON_VAULT_ROOT` | non définie | Fallback après `--vault` ; le répertoire courant n'est accepté que s'il contient `.datacron/VAULT.yaml`. |
 | `DATACRON_MEMORY_ROOT` | non définie | Racine optionnelle du vault mémoire dédié ; héberge `.datacron/` et `_memory/` en laissant `DATACRON_VAULT_ROOT` intact. |
 | `DATACRON_EXTRA_READ_VAULTS` | vide | Montages secondaires optionnels en lecture seule (`prefix=chemin` séparés par le séparateur OS ou objet JSON). Chaque préfixe devient un dossier de premier niveau du vault et l'emporte sur un dossier docs du même nom, comparé sans tenir compte de la casse : ce dossier docs sort du parcours, de l'index et de la recherche tant que le montage est configuré (ses fichiers restent sur le disque), même quand le chemin du montage n'existe pas. Le serveur journalise un avertissement au démarrage pour un tel dossier masqué et pour un chemin de montage qui n'est pas un dossier existant. Un montage qui contient la racine du vault, la racine mémoire ou un autre montage, ou qui se trouve à l'intérieur, est refusé. |
-| `DATACRON_READ_PATHS` | vide | Allowlist de lecture ; l'installateur la fixe au vault (et au vault mémoire s'il est configuré). |
+| `DATACRON_READ_PATHS` | vide | Allowlist de lecture ; l'installeur la fixe au vault (et au vault mémoire s'il est configuré). |
 | `DATACRON_WRITE_PATHS` | vide | Allowlist d'écriture ; **vide = écriture désactivée**. |
+| `DATACRON_READ_ONLY` | `false` | `true` démarre le serveur en lecture seule certifiée : tous les outils d'écriture sont retirés. Voir [Santé opérationnelle](operational-health.md#mode-lecture-seule-certifié). |
+| `DATACRON_DURABILITY` | `best-effort` | `strict` refuse les écritures quand le système de fichiers ne peut pas garantir un vidage durable du répertoire. Voir [Santé opérationnelle](operational-health.md#mode-de-durabilité). |
+| `DATACRON_LOG_DIR` | `~/.datacron/logs` | Dossier des fichiers de log quotidiens. |
 | `DATACRON_RUNBOOK_VAULT` | `_runbooks` à côté de `_memory` | Dossier qui contient les runbooks, un sous-dossier par projet ; demandé par le setup interactif, écrit par `datacron setup --runbook-vault`. Seule la capture de runbook y écrit. Voir [Runbooks](runbooks.md#configurer-le-vault-runbooks). |
 | `DATACRON_MAX_RESULT_COUNT` | `20` | Nombre max de résultats retournés. |
 | `DATACRON_MAX_RESULT_TOKENS` | `8000` | Budget token des résultats de recherche. |
@@ -372,7 +404,7 @@ Pour la suite, passe au [guide utilisateur](user-guide.md).
 
 ## 12. Datacron Companion, migration Dual-Vault et maintenance CLI
 
-- **Panneau de contrôle graphique (`datacron companion`)** : lance un panneau de contrôle local sur `127.0.0.1` (protection CSRF par jeton de session, nonce CSP, validation `Host`/`Origin` sur **`GET` comme `POST`**, refus de `Path.home()` et codes HTTP `403` sur violations de politique/lecture seule/confinement) avec 9 vues (Tableau de bord, Vaults & Topologie, Recherche & Aperçu, Graphe & Compaction, Clients MCP, Historique & Audit avec export JSON/CSV, Boîte de réception mémoire, Diagnostics (`Doctor`) avec Statistiques & Gouvernance (`GET /api/stats`), Réglages) et bascule FR/EN à chaud. La compaction respecte les plafonds `policy.yaml`. `--vault` et `--memory-vault` sont enregistrés dans le profil Companion avant le démarrage ; `--vault` sans `--memory-vault` est un choix Single-Vault et efface le vault mémoire enregistré. Un profil invalide est refusé plutôt que remplacé :
+- **Panneau de contrôle graphique (`datacron companion`)** : ouvre un panneau de contrôle local dans une fenêtre de navigateur, servi sur `127.0.0.1` uniquement. Il compte 9 onglets : Accueil, Vaults & Index, Recherche, Graphe & Mémoire, Clients MCP, Historique & Audit (avec export JSON et CSV), Boîte de réception mémoire, Diagnostics (avec le panneau Métriques locales d'adoption & gouvernance) et Réglages. L'interface passe de l'anglais au français sans redémarrage. La compaction respecte les plafonds `policy.yaml`. La façon dont le panneau protège son serveur HTTP local est décrite dans la [frontière de sécurité](security-boundary.md). `--vault` et `--memory-vault` sont enregistrés dans le profil Companion avant le démarrage ; `--vault` sans `--memory-vault` est un choix Single-Vault et efface le vault mémoire enregistré. Un profil invalide est refusé plutôt que remplacé :
   ```bash
   datacron companion --vault /chemin/vers/vault
   ```
@@ -447,7 +479,7 @@ ne puissent pas contourner ce contrôle.
 | Symptôme | Cause probable | Correctif |
 |---|---|---|
 | `No vault root provided` | Ni `--vault`, ni `DATACRON_VAULT_ROOT`, ni `.datacron/VAULT.yaml` dans le dossier courant. | Passe `--vault` ou définis `DATACRON_VAULT_ROOT`. |
-| `search_regex` échoue | `ripgrep` introuvable. | Installe `rg` ou définis `DATACRON_RIPGREP_PATH`. |
+| `search_regex` est lent, ou `datacron status` affiche `indexed fallback` | Le serveur ne trouve pas `ripgrep`. | Installe `rg` et redémarre le client, ou définis `DATACRON_RIPGREP_PATH` avec le chemin absolu de `rg`. |
 | `regex fallback exceeded its advisory timeout` | ripgrep est absent et le repli indexé a épuisé son budget, ce qu'une requête sans aucune correspondance peut faire sur un vault volumineux. | Installe ripgrep, ou restreins `glob`, ou augmente `DATACRON_REGEX_FALLBACK_TIMEOUT_SECONDS`. `datacron status` nomme le backend utilisé. |
 | Les write tools renvoient une erreur | `DATACRON_WRITE_PATHS` vide (comportement normal par défaut). | Définis l'allowlist d'écriture (section 8). |
 | `index: not built` dans `status` | Index jamais construit. | `datacron index --vault ...`. |
