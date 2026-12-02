@@ -227,15 +227,7 @@
       "header": "Datacron sandbox demo ({sandbox_path})",
       "cleaned_up": "Sandbox cleaned up: {cleaned_up}",
       "step_ok": "OK",
-      "step_fail": "FAIL",
-      "step_confined_write": "Confined write inside _memory/",
-      "step_grounded_recall": "Grounded recall with freshness and secret redaction",
-      "step_audit_tracking": "Audited update and what_changed ledger",
-      "step_inbox_revert": "Companion Inbox diff and atomic revert",
-      "err_policy_blocked": "Cannot run `datacron demo` while an active enterprise system policy disables sandbox writes or blocks sample secret fixtures.",
-      "err_keep_dir": "Demo --keep-dir must be empty or not yet exist: {sandbox}",
-      "err_create_failed": "Demo step failed creating sample note: {detail}",
-      "err_append_failed": "Demo step failed appending sample note: {detail}"
+      "step_fail": "FAIL"
     },
     "audit": {
       "help": "Export sanitized operation-journal records for compliance review.",
@@ -370,7 +362,6 @@
       "subtitle": "Local vault, memory & MCP control panel",
       "connected": "Connected to Datacron {version}",
       "refresh": "Refresh (F5)",
-      "save": "Save (Ctrl+S)",
       "language_label": "Language",
       "busy": "Another operation is running; wait for it to finish.",
       "bool_true": "true",
@@ -390,7 +381,6 @@
     },
     "home": {
       "headline": "Vault Readiness & Overview",
-      "status_ready": "Vault Ready",
       "status_unconfigured": "Vault Not Configured",
       "status_dual": "Dual-Vault Active (Docs + Memory)",
       "status_single": "Single-Vault Mode",
@@ -570,7 +560,15 @@
       "stats_field_redaction": "redaction",
       "stats_field_policy": "policy",
       "policy_active": "active",
-      "policy_inactive": "inactive"
+      "policy_inactive": "inactive",
+      "check_vault_directory": "Vault directory",
+      "check_vault_config": "Vault configuration",
+      "check_search_index": "Search index",
+      "check_write_boundary": "Write boundary",
+      "check_durability_and_regex": "Durability and regex engine",
+      "check_system_policy": "Enterprise policy",
+      "check_client_protocols": "Client memory protocols",
+      "check_health_scan": "Vault health scan"
     },
     "inbox": {
       "headline": "Memory Inbox: review what was written",
@@ -639,7 +637,8 @@
       "reset_confirm": "Replace the invalid VAULT.yaml with the defaults shown here? Its vault identity, folders and organization settings are lost.",
       "query_expansion_invalid": "Query expansion must be a JSON object.",
       "saved": "Settings saved.",
-      "nothing_to_save": "Nothing to save."
+      "nothing_to_save": "Nothing to save.",
+      "partial_saved": "Partially saved: the vault configuration was saved, the preferences were not ({error})."
     },
     "migration": {
       "profile_not_updated": "The migration succeeded but the Companion profile could not be updated; set the docs vault to {vault} and the memory vault to {memory_vault}, then save the topology.",

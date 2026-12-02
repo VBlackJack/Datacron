@@ -227,15 +227,7 @@
       "header": "Démonstration sandbox Datacron ({sandbox_path})",
       "cleaned_up": "Sandbox nettoyé : {cleaned_up}",
       "step_ok": "OK",
-      "step_fail": "ÉCHEC",
-      "step_confined_write": "Écriture confinée dans _memory/",
-      "step_grounded_recall": "Rappel sourcé avec fraîcheur et masquage des secrets",
-      "step_audit_tracking": "Mise à jour auditée et registre what_changed",
-      "step_inbox_revert": "Diff boîte de réception Companion et annulation atomique",
-      "err_policy_blocked": "Impossible d'exécuter `datacron demo` lorsque la politique système entreprise désactive l'écriture ou bloque les exemples de secrets.",
-      "err_keep_dir": "L'option --keep-dir de demo doit être vide ou ne pas encore exister : {sandbox}",
-      "err_create_failed": "L'étape demo a échoué lors de la création de la note exemple : {detail}",
-      "err_append_failed": "L'étape demo a échoué lors de l'ajout à la note exemple : {detail}"
+      "step_fail": "ÉCHEC"
     },
     "audit": {
       "help": "Exporte les enregistrements assainis du journal d'opérations pour revue de conformité.",
@@ -370,7 +362,6 @@
       "subtitle": "Panneau de contrôle local des vaults, de la mémoire et du MCP",
       "connected": "Connecté à Datacron {version}",
       "refresh": "Actualiser (F5)",
-      "save": "Enregistrer (Ctrl+S)",
       "language_label": "Langue",
       "busy": "Une autre opération est en cours ; attendez qu'elle se termine.",
       "bool_true": "vrai",
@@ -390,7 +381,6 @@
     },
     "home": {
       "headline": "État de préparation et vue d'ensemble",
-      "status_ready": "Vault opérationnel",
       "status_unconfigured": "Vault non configuré",
       "status_dual": "Mode Dual-Vault actif (Docs + Mémoire)",
       "status_single": "Mode Single-Vault",
@@ -570,7 +560,15 @@
       "stats_field_redaction": "expurgation",
       "stats_field_policy": "politique",
       "policy_active": "active",
-      "policy_inactive": "inactive"
+      "policy_inactive": "inactive",
+      "check_vault_directory": "Dossier du vault",
+      "check_vault_config": "Configuration du vault",
+      "check_search_index": "Index de recherche",
+      "check_write_boundary": "Frontière d'écriture",
+      "check_durability_and_regex": "Durabilité et moteur regex",
+      "check_system_policy": "Politique système",
+      "check_client_protocols": "Protocoles mémoire des clients",
+      "check_health_scan": "Analyse de santé du vault"
     },
     "inbox": {
       "headline": "Boîte de réception mémoire : relire ce qui a été écrit",
@@ -639,7 +637,8 @@
       "reset_confirm": "Remplacer le VAULT.yaml invalide par les valeurs par défaut affichées ? Son identité de vault, ses dossiers et ses réglages d'organisation sont perdus.",
       "query_expansion_invalid": "L'expansion de requêtes doit être un objet JSON.",
       "saved": "Réglages enregistrés.",
-      "nothing_to_save": "Rien à enregistrer."
+      "nothing_to_save": "Rien à enregistrer.",
+      "partial_saved": "Enregistrement partiel : la configuration du vault est enregistrée, les préférences ne le sont pas ({error})."
     },
     "migration": {
       "profile_not_updated": "La migration a réussi mais le profil Companion n'a pas pu être mis à jour ; indiquez {vault} comme vault de documentation et {memory_vault} comme vault mémoire, puis enregistrez la topologie.",
