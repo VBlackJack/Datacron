@@ -810,3 +810,33 @@ def test_runbook_vault_folder_rejects_extra_read_vault_prefix_collision(tmp_path
     other.mkdir()
     with pytest.raises(RunbookScopeError, match="extra read vault"):
         runbook_vault_folder(vault, vault / "Ops", extra_read_vaults={"ops": other})
+
+
+async def test_runbook_capture_uses_separate_runbook_writer_instance(
+    app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    assert app.runbook_writer is not None
+    original_mutate = app.runbook_writer.mutate_note_atomic
+    original_latest = app.runbook_writer.latest_record_for_path
+
+    async def spy_mutate(*args: object, **kwargs: object) -> object:
+        calls.append("mutate")
+        return await original_mutate(*args, **kwargs)  # type: ignore[arg-type]
+
+    async def spy_latest(*args: object, **kwargs: object) -> object:
+        calls.append("latest_record_for_path")
+        return await original_latest(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(app.runbook_writer, "mutate_note_atomic", spy_mutate)
+    monkeypatch.setattr(app.runbook_writer, "latest_record_for_path", spy_latest)
+
+    res = await _capture(
+        app,
+        "fact",
+        observed_on="2026-10-25",
+        fields={"heading": "Architecture", "fact": "Separated writer route verified."},
+    )
+    assert res["action"] in {"appended", "created", "updated"}
+    assert calls == ["mutate", "latest_record_for_path"]

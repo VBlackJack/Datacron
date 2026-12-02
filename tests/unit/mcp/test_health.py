@@ -373,3 +373,26 @@ def test_scan_vault_read_only_handles_500_notes_with_history_blobs_under_two_sec
     assert scan.notes_count == 300
     assert parse_calls == 300
     assert elapsed < 10.0, f"scan_vault_read_only took {elapsed:.3f}s of CPU time"
+
+
+def test_reliability_skips_symlink_dir_and_tolerates_non_utf8_sidecar_ulids(
+    tmp_path: Path,
+) -> None:
+    import contextlib
+    import os
+
+    vault = tmp_path / "vault"
+    outside = tmp_path / "outside"
+    (vault / "notes").mkdir(parents=True)
+    outside.mkdir()
+    (vault / "notes" / "ok.md").write_text("# OK\n", encoding="utf-8")
+    (outside / "leak.md").write_text("# Leak\n", encoding="utf-8")
+    sidecar = vault / ".datacron"
+    sidecar.mkdir(parents=True)
+    (sidecar / "ulids.json").write_bytes(b"\xff\xfe\xfd")
+
+    with contextlib.suppress(OSError):
+        os.symlink(outside, vault / "notes" / "linked_dir", target_is_directory=True)
+
+    scan = scan_vault_read_only(vault)
+    assert scan.notes_count == 1

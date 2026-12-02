@@ -284,3 +284,71 @@ async def test_get_note_as_of_isolates_reused_path_by_ulid(hist_app: DatacronApp
         hist_app, id_or_path=second["created"]["id"], fmt="full", as_of=ops_a[0].timestamp
     )
     assert "error" in b_before_birth
+
+
+async def test_get_note_as_of_blocks_excluded_ulid_and_leading_slash(
+    hist_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Historical ULID reads must not bypass excluded_folders or accept rooted paths."""
+    rel = "_memory/facts/will-exclude.md"
+    created = await _create_note_ai_impl(
+        hist_app,
+        rel_path=rel,
+        title="Secret later",
+        body="# Secret later\n\nBody.\n",
+        origin="human",
+        confidence="high",
+        tags=["memory/fact"],
+    )
+    note_id = created["created"]["id"]
+    ops = [r for r in await hist_app.vault_writer.list_operations() if r.note_id == note_id]
+    (hist_app.vault_root / rel).unlink()
+    await hist_app.store.delete_note(note_id)
+
+    moved_record = OperationRecord(
+        operation_id="01M8VHH00000000000000MOVED",
+        timestamp=datetime.now(UTC).isoformat(),
+        op="move",
+        tool="apply_organization_manifest",
+        note_id=note_id,
+        rel_path="Private/moved.md",
+        before_hash=ops[0].after_hash,
+        after_hash=ops[0].after_hash,
+        actor="test",
+        parameters={},
+        history_stored=False,
+    )
+    monkeypatch.setattr(
+        hist_app.vault_writer,
+        "list_operations",
+        lambda *_args, **_kwargs: _async_return([*ops, moved_record]),
+    )
+
+    ulid_res = await _get_note_impl(
+        hist_app, id_or_path=note_id, fmt="full", as_of=ops[0].timestamp
+    )
+    assert "error" in ulid_res
+
+    slash_res = await _get_note_impl(
+        hist_app, id_or_path=f"/{rel}", fmt="full", as_of=ops[0].timestamp
+    )
+    assert "error" in slash_res
+
+
+async def _async_return(value: list[OperationRecord]) -> list[OperationRecord]:
+    return value
+
+
+def test_build_historical_note_falls_back_on_corrupt_frontmatter() -> None:
+    from datacron.mcp.tools.read import _build_historical_note
+
+    note = _build_historical_note(
+        b"---\ntitle: [unterminated\n---\n\nBody text\n",
+        "_memory/facts/bad-yaml.md",
+        "a" * 64,
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        datetime.now(UTC).isoformat(),
+    )
+    assert note.frontmatter == {}
+    assert "Body text" in note.content

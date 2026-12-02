@@ -336,3 +336,25 @@ def test_audit_export_v1_reports_chain_unverified_and_until_includes_full_day(
     assert "ghp_123456789012345678901234" not in str(records[0]["request_id"])
     exported = json.loads(export_audit_json(vault, records, chain_verified=verified))
     assert exported["chain_verified"] is False
+
+
+def test_audit_export_rejects_symlinked_oplog_dir(tmp_path: Path) -> None:
+    import os
+    import shutil
+
+    from datacron.audit_export import audit_records_with_chain_status
+    from datacron.core.paths import PathConfinementError
+
+    vault = tmp_path / "vault-sym"
+    initialize_vault(vault)
+    oplog = vault / ".datacron" / "oplog"
+    shutil.rmtree(oplog)
+    outside = tmp_path / "outside-oplog"
+    outside.mkdir()
+    try:
+        os.symlink(outside, oplog, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks require elevated privileges on this Windows host")
+
+    with pytest.raises(PathConfinementError):
+        audit_records_with_chain_status(vault)

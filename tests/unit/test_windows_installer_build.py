@@ -124,6 +124,8 @@ def test_payload_version_rejects_a_missing_executable(tmp_path: Path) -> None:
     "argument",
     [
         "/DAppVersion=2026.0721.99",
+        "/DPayloadPath=dist/fake.exe",
+        "/dpayloadpath=C:/evil.exe",
         "/DPayloadVersionVerified=2026.0721.99",
     ],
 )

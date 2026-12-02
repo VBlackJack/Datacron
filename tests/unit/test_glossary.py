@@ -208,3 +208,8 @@ def test_glossary_import_dry_run_formats_and_read_only_refusal(tmp_path: Path) -
     bom_csv.write_bytes(b"\xef\xbb\xbfk8s,kubernetes\n")
     res_bom = import_glossary(vault2, bom_csv, fmt="csv")
     assert res_bom.imported_terms == 1
+
+    oversized = tmp_path / "huge.yaml"
+    oversized.write_bytes(b"term: [a]\n" * 600_000)
+    with pytest.raises(GlossaryImportError, match="limit"):
+        import_glossary(vault2, oversized, fmt="yaml")

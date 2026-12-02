@@ -52,7 +52,11 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 $Entry = Join-Path $RepoRoot "packaging\datacron_launcher.py"
 $WorkPath = Join-Path $RepoRoot "build\pyinstaller"
-$DistPath = Join-Path $RepoRoot $OutputDir
+$DistPath = if ([System.IO.Path]::IsPathRooted($OutputDir)) {
+    $OutputDir
+} else {
+    Join-Path $RepoRoot $OutputDir
+}
 $ExeName = "datacron"
 
 try {

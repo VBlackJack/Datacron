@@ -1044,9 +1044,9 @@ def test_inbox_view_is_rendered_with_labelled_focusable_controls() -> None:
         assert "aria-label=" not in control or "data-i18n-aria=" in control, control
     # Native controls are keyboard reachable; the scrollable diff region is focusable.
     assert re.search(r'id="inbox-diff"[^>]*tabindex="0"', section)
-    # Rows are built by the page script with button semantics and a tab stop.
-    assert 'item.setAttribute("role", "button")' in html
-    assert 'item.setAttribute("tabindex", "0")' in html
+    # Rows are built by the page script as native button elements.
+    assert 'const item = document.createElement("button")' in html
+    assert 'item.type = "button"' in html
     assert 'window.confirm(formatText(i18nText("inbox.revert_confirm")' in html
 
 

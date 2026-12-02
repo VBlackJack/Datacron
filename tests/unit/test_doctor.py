@@ -226,3 +226,31 @@ def test_doctor_localizes_french_and_reports_invalid_policy_under_cli_json(
         assert checks["system_policy"]["status"] == "error"
     finally:
         reset_settings_cache()
+
+
+def test_support_bundle_scrubs_trailing_paths_in_doctor_details(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datacron.core.config import reset_settings_cache
+    from datacron.doctor import build_support_bundle
+
+    vault = tmp_path / "vault"
+    extra = tmp_path / "secret-extra-mount"
+    initialize_vault(vault)
+    extra.mkdir()
+    monkeypatch.setenv("DATACRON_WRITE_PATHS", str(vault))
+    reset_settings_cache()
+    try:
+        settings = Settings(
+            vault_root=vault,
+            read_paths=[vault, extra],
+            write_paths=[vault],
+            extra_read_vaults={"secretcorp": extra},
+        )
+        bundle = build_support_bundle(vault, settings=settings, clients=())
+    finally:
+        reset_settings_cache()
+
+    dumped = json.dumps(bundle)
+    assert "secret-extra-mount" not in dumped
+    assert "secretcorp" not in dumped

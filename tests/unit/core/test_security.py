@@ -120,3 +120,38 @@ def test_a_dotenv_file_in_the_working_directory_is_not_read(
     monkeypatch.delenv("DATACRON_REDACT_SECRETS", raising=False)
 
     assert Settings().redact_secrets == DEFAULT_REDACT_SECRETS
+
+
+@pytest.mark.parametrize(
+    ("raw", "leaked"),
+    [
+        ('password: "abc\\"def"', "def"),
+        ("password: 'abc\\'def'", "def"),
+        (
+            "password: |\n  first-secret-line\n\n  second-secret-line\nafter: ok\n",
+            "second-secret-line",
+        ),
+    ],
+)
+def test_labelled_secret_redacts_escaped_quotes_and_multiline_yaml_with_blanks(
+    raw: str, leaked: str
+) -> None:
+    redacted = SecretRedactor().redact_text(raw)
+    assert leaked not in redacted
+    assert REDACTED in redacted
+
+
+def test_quoted_redacted_placeholder_is_not_flagged_by_scan_text() -> None:
+    text = "password: \"[REDACTED]\"\napi_key: '[REDACTED]'\n"
+    assert SecretRedactor().scan_text(text) == []
+
+
+def test_scan_text_scales_linearly_with_many_matches() -> None:
+    import time
+
+    line = "ghp_abcdefghijklmnopqrstuvwxyz012345\n"
+    text = line * 400
+    started = time.perf_counter()
+    findings = SecretRedactor().scan_text(text)
+    assert len(findings) == 400
+    assert time.perf_counter() - started < 1.5

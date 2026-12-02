@@ -214,3 +214,14 @@ def test_stats_runbook_vault_at_root_and_non_mutating_v1_oplog(tmp_path: Path) -
     assert report.runbook_notes == 1
     assert report.audit.total_operations == 1
     assert oplog_file.read_bytes() == before_bytes
+
+
+def test_stats_surfaces_invalid_runbook_scope_error(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    outside = tmp_path / "outside-runbook"
+    initialize_vault(vault)
+    outside.mkdir()
+    settings = Settings(vault_root=vault, read_paths=[vault], runbook_vault=outside)
+    report = compute_vault_stats(vault, settings=settings, today=date(2026, 10, 15))
+    assert report.runbook_scope_error is not None
+    assert str(outside) not in report.runbook_scope_error

@@ -365,7 +365,7 @@ def test_companion_ui_accessibility_and_keyboard_support() -> None:
     assert 'aria-current="page"' in html
     assert "async function runAction(" in html
     assert 'document.documentElement.lang = currentLang || "en"' in html
-    assert 'role="button" tabindex="0" data-jump="vaults"' in html
+    assert '<button type="button" class="list-item" data-jump="vaults"' in html
 
 
 def test_cli_config_set_partial_merge_and_companion_vault_flag(tmp_path: Path) -> None:

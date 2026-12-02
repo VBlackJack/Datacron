@@ -222,6 +222,27 @@ begin
     Delete(Result, Length(Result), 1);
 end;
 
+function PathIsInside(const Candidate, Root: String): Boolean;
+var
+  NormCandidate: String;
+  NormRoot: String;
+begin
+  Result := False;
+  NormCandidate := NormalizePathEntry(Candidate);
+  NormRoot := NormalizePathEntry(Root);
+  if (NormCandidate = '') or (NormRoot = '') then
+    Exit;
+  if CompareText(NormCandidate, NormRoot) = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
+  if (Length(NormRoot) > 0) and (NormRoot[Length(NormRoot)] <> '\') then
+    NormRoot := NormRoot + '\';
+  if Length(NormCandidate) >= Length(NormRoot) then
+    Result := CompareText(Copy(NormCandidate, 1, Length(NormRoot)), NormRoot) = 0;
+end;
+
 function NormalizePreset(const Value: String): String;
 var
   Lowered: String;
@@ -269,10 +290,13 @@ begin
 end;
 
 function SelectedRunbookVaultPath: String;
+var
+  InheritedRunbook: String;
 begin
   { Optional: empty lets datacron setup keep what the client entry holds, and
     the server then uses _runbooks beside _memory. A silent run reuses the
-    recorded folder unless /RUNBOOKVAULT= names another or /VAULT= switches vaults. }
+    recorded folder unless /RUNBOOKVAULT= names another, /VAULT= switches vaults,
+    or /SINGLEVAULT drops a memory vault that hosted the previous runbook folder. }
   if WizardSilent then
   begin
     Result := CommandLineValue('RUNBOOKVAULT');
@@ -281,7 +305,12 @@ begin
          NormalizePathEntry(CommandLineValue('VAULT')),
          NormalizePathEntry(PreviousVaultPath)
        ) = 0) then
-      Result := Trim(PreviousRunbookVaultPath);
+    begin
+      InheritedRunbook := Trim(PreviousRunbookVaultPath);
+      if not (CommandLineSwitchPresent('SINGLEVAULT') and
+              PathIsInside(InheritedRunbook, PreviousMemoryVaultPath)) then
+        Result := InheritedRunbook;
+    end;
   end
   else
     Result := Trim(VaultPage.Values[2]);
@@ -343,7 +372,9 @@ end;
 function WriteToolsChecked: Boolean;
 begin
   if WizardSilent then
-    Result := CommandLineSwitchPresent('ENABLEWRITE')
+    Result :=
+      CommandLineSwitchPresent('ENABLEWRITE') or
+      (NormalizePreset(CommandLineValue('PRESET')) = PresetNameTeamRunbook)
   else
     Result := WritePage.Values[0];
 end;
@@ -1037,13 +1068,19 @@ begin
   else
   begin
     if SelectedPresetValue = PresetNameEnterpriseReadOnly then
-      RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '0')
+    begin
+      RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '0');
+      RemoveWriteEnvAdded;
+    end
     else if SelectedPresetValue = PresetNameTeamRunbook then
       RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '1')
     else if Choice = WriteChoiceEnable then
       RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '1')
     else if Choice = WriteChoiceDisable then
+    begin
       RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '0');
+      RemoveWriteEnvAdded;
+    end;
     if MachineWide then
       RecordWriteEnvReceipt(HadWriteEnv);
     Parameters := 'protocol install --client all --scope user';

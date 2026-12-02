@@ -176,7 +176,7 @@ _GLUED_CLAUSE: Final[re.Pattern[str]] = re.compile(
 def _language_pairs() -> list[tuple[Path, Path]]:
     english = _REPO_ROOT / "docs" / "en"
     french = _REPO_ROOT / "docs" / "fr"
-    return [(page, french / page.name) for page in sorted(english.glob("*.md"))]
+    return [(page, french / page.relative_to(english)) for page in sorted(english.rglob("*.md"))]
 
 
 def test_documentation_keeps_clauses_apart_from_their_conjunction() -> None:
@@ -202,27 +202,30 @@ def _links_near_top(page: Path, target: str) -> bool:
 
 
 def test_every_public_page_links_to_its_translation() -> None:
+    english_root = _REPO_ROOT / "docs" / "en"
+    french_root = _REPO_ROOT / "docs" / "fr"
     pairs = _language_pairs()
     assert pairs, "no English documentation page was found"
     findings: list[str] = []
     for english, french in pairs:
+        rel = english.relative_to(english_root).as_posix()
         if not french.is_file():
-            findings.append(f"docs/fr/{english.name} is missing")
+            findings.append(f"docs/fr/{rel} is missing")
             continue
-        if not _links_near_top(english, f"(../fr/{english.name})"):
+        if not _links_near_top(english, f"(../fr/{rel})"):
             findings.append(
-                f"docs/en/{english.name} does not link to its translation "
+                f"docs/en/{rel} does not link to its translation "
                 f"within its first {_TRANSLATION_LINK_WINDOW} lines"
             )
-        if not _links_near_top(french, f"(../en/{english.name})"):
+        if not _links_near_top(french, f"(../en/{rel})"):
             findings.append(
-                f"docs/fr/{french.name} does not link to its translation "
+                f"docs/fr/{rel} does not link to its translation "
                 f"within its first {_TRANSLATION_LINK_WINDOW} lines"
             )
     orphans = sorted(
-        page.name
-        for page in (_REPO_ROOT / "docs" / "fr").glob("*.md")
-        if not (_REPO_ROOT / "docs" / "en" / page.name).is_file()
+        page.relative_to(french_root).as_posix()
+        for page in french_root.rglob("*.md")
+        if not (english_root / page.relative_to(french_root)).is_file()
     )
     findings.extend(f"docs/fr/{name} has no English counterpart" for name in orphans)
     assert not findings, "\n".join(findings)
@@ -262,19 +265,25 @@ _CHANGELOG: Final[Path] = _REPO_ROOT / "CHANGELOG.md"
 def _release_note_files() -> list[Path]:
     notes = [_CHANGELOG]
     for language in ("en", "fr"):
-        notes.extend(sorted((_REPO_ROOT / "docs" / language).glob(_RELEASE_NOTES_PATTERN)))
+        notes.extend(sorted((_REPO_ROOT / "docs" / language).rglob(_RELEASE_NOTES_PATTERN)))
     return notes
 
 
-def release_note_violations(path: Path, root: Path) -> list[str]:
-    """Every character of ``path`` outside ASCII and the French accented letters."""
+def release_note_violations(
+    path: Path,
+    root: Path,
+    *,
+    ascii_only: bool = False,
+) -> list[str]:
+    """Every character of ``path`` outside ASCII (and French accents when permitted)."""
     findings: list[str] = []
     relative = path.relative_to(root).as_posix()
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         findings.extend(
             f"{relative}:{number}: U+{ord(character):04X} is not allowed in release notes"
             for character in line
-            if ord(character) > _ASCII_LIMIT and character not in _FRENCH_ACCENTED_LETTERS
+            if ord(character) > _ASCII_LIMIT
+            and (ascii_only or character not in _FRENCH_ACCENTED_LETTERS)
         )
     return findings
 
@@ -293,7 +302,11 @@ def test_release_notes_are_ascii_plus_french_accents() -> None:
     findings = [
         finding
         for path in _release_note_files()
-        for finding in release_note_violations(path, _REPO_ROOT)
+        for finding in release_note_violations(
+            path,
+            _REPO_ROOT,
+            ascii_only=(path == _CHANGELOG),
+        )
     ]
     assert not findings, "\n".join(findings)
 

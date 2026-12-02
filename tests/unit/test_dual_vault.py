@@ -586,3 +586,45 @@ def test_migrate_memory_moves_runbooks_with_memory(tmp_path: Path) -> None:
     assert res.exit_code == 0, res.output
     assert (memory_vault / "_runbooks" / "billing-runbook" / "README.md").read_bytes() == expected
     assert not (docs_vault / "_runbooks").exists()
+
+
+def test_migrate_cleanup_only_allows_memory_root_outside_write_allowlist(tmp_path: Path) -> None:
+    import os
+
+    docs_vault = tmp_path / "docs-cleanup"
+    memory_vault = tmp_path / "ro-memory"
+    (docs_vault / "_memory").mkdir(parents=True)
+    (docs_vault / "_memory" / "INIT.md").write_text("# Init\n", encoding="utf-8")
+    initialize_vault(docs_vault)
+
+    first = CliRunner().invoke(
+        cli_app,
+        [
+            "migrate-memory",
+            "--vault",
+            str(docs_vault),
+            "--memory-vault",
+            str(memory_vault),
+            "--keep-source",
+            "--client",
+            "none",
+        ],
+        env={"DATACRON_WRITE_PATHS": os.pathsep.join([str(docs_vault), str(memory_vault)])},
+    )
+    assert first.exit_code == 0, first.output
+    assert (docs_vault / "_memory").exists()
+
+    res = CliRunner().invoke(
+        cli_app,
+        [
+            "migrate-memory",
+            "--vault",
+            str(docs_vault),
+            "--memory-vault",
+            str(memory_vault),
+            "--cleanup-only",
+        ],
+        env={"DATACRON_WRITE_PATHS": str(docs_vault)},
+    )
+    assert res.exit_code == 0, res.output
+    assert not (docs_vault / "_memory").exists()

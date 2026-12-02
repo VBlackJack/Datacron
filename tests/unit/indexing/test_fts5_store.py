@@ -2131,3 +2131,35 @@ class TestFts5RequirementP3:
 
         with pytest.raises(sqlite3.OperationalError, match="disk is full"):
             await store.open(tmp_path / "index.db")
+
+
+async def test_note_freshness_metadata_falls_back_when_tags_json_is_null(
+    tmp_path: Path,
+    note_factory: NoteFactory,
+    chunk_factory: ChunkFactory,
+) -> None:
+    store = SQLiteFTS5Store()
+    db_path = _db_path(tmp_path)
+    await store.open(db_path)
+    try:
+        note = note_factory(
+            id="01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            rel_path="_memory/projects/legacy.md",
+            frontmatter={"tags": ["project/alpha"], "status": "active"},
+            tags=["project/alpha"],
+        )
+        await store.upsert_note(note, [chunk_factory(note_id=note.id, note_rel_path=note.rel_path)])
+    finally:
+        await store.close()
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE notes SET tags_json = NULL WHERE note_id = ?", (note.id,))
+        conn.commit()
+
+    await store.open(db_path)
+    try:
+        meta = await store.note_freshness_metadata([note.id])
+        assert note.id in meta
+        assert "project/alpha" in meta[note.id][0]
+    finally:
+        await store.close()

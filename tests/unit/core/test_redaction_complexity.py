@@ -60,6 +60,8 @@ def test_keys_starting_inside_a_run_are_still_detected(text: str, secret: str) -
         r"(a?a)+$",
         r"(?P<x>a+)(?P=x)+$",
         r"a+a+a+a+a+a+$",
+        r"(?>a+)+$",
+        r"(a++)+$",
     ],
 )
 def test_catastrophic_regex_shape_catches_parser_bypasses(pattern: str) -> None:

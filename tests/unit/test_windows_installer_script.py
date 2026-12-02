@@ -240,3 +240,27 @@ def test_enterprise_presets_are_exposed_and_wired() -> None:
     assert "' --preset ' + SelectedPresetValue" in body
     assert "RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '0')" in body
     assert "RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '1')" in body
+
+
+def test_revoking_write_access_cleans_installer_env_receipt() -> None:
+    """Disabling writes or choosing enterprise-readonly removes installer-created env."""
+    body = _source()
+    setup_proc = body[body.index("procedure RunDatacronSetup") :]
+    assert setup_proc.count("RemoveWriteEnvAdded;") >= 2
+
+
+def test_silent_singlevault_drops_runbook_inside_removed_memory_vault() -> None:
+    """Switching silently to /SINGLEVAULT must not inherit a RunbookVaultRoot inside memory."""
+    body = _source()
+    fn = body[
+        body.index("function SelectedRunbookVaultPath") : body.index("function EffectiveVaultPath")
+    ]
+    assert "CommandLineSwitchPresent('SINGLEVAULT')" in fn
+    assert "PathIsInside(InheritedRunbook, PreviousMemoryVaultPath)" in fn
+
+
+def test_silent_team_runbook_preset_honors_machinewidewrite() -> None:
+    """Silent /PRESET=team-runbook /MACHINEWIDEWRITE must imply write tools enabled."""
+    body = _source()
+    fn = body[body.index("function WriteToolsChecked") : body.index("function WriteChoice")]
+    assert "NormalizePreset(CommandLineValue('PRESET')) = PresetNameTeamRunbook" in fn

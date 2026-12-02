@@ -31,6 +31,8 @@ import pytest
 from pydantic.fields import FieldInfo
 from ulid import ULID
 
+from datacron import doctor as doctor_mod
+from datacron.core import policy as policy_mod
 from datacron.core.config import Settings, reset_settings_cache
 from datacron.core.hashing import hash_text
 from datacron.core.logger import shutdown_logging
@@ -43,6 +45,9 @@ ChunkFactory = Callable[..., Chunk]
 
 _DEMO_VAULT_DIR: Final[Path] = Path(__file__).parent / "fixtures" / "demo-vault"
 FROZEN_TIMESTAMP: Final[datetime] = datetime(2026, 5, 17, 12, 0, 0, tzinfo=UTC)
+_ORIGINAL_DEFAULT_SYSTEM_POLICY_PATH: Final[Callable[[], Path]] = (
+    policy_mod.default_system_policy_path
+)
 
 
 def _settings_env_var(name: str, field: FieldInfo) -> str:
@@ -95,15 +100,33 @@ def _isolated_env(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> Iterator[None]:
-    """Strip Datacron env vars, isolate the user profile and point logs to a tmp dir."""
+    """Strip Datacron env vars, isolate system policy, user profile, and logs."""
     for key in _ENV_VARS:
         monkeypatch.delenv(key, raising=False)
     _isolate_user_profile(monkeypatch, tmp_path)
+    isolated_policy = tmp_path / "system-policy" / "policy.yaml"
+    monkeypatch.setattr(policy_mod, "default_system_policy_path", lambda: isolated_policy)
+    monkeypatch.setattr(doctor_mod, "default_system_policy_path", lambda: isolated_policy)
     monkeypatch.setenv("DATACRON_LOG_DIR", str(tmp_path / "logs"))
     reset_settings_cache()
     yield
     shutdown_logging()
     reset_settings_cache()
+
+
+@pytest.fixture
+def real_default_system_policy_path(
+    _isolated_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Callable[[], Path]:
+    """Restore OS system-policy lookup for tests that inspect platform paths."""
+    monkeypatch.setattr(
+        policy_mod, "default_system_policy_path", _ORIGINAL_DEFAULT_SYSTEM_POLICY_PATH
+    )
+    monkeypatch.setattr(
+        doctor_mod, "default_system_policy_path", _ORIGINAL_DEFAULT_SYSTEM_POLICY_PATH
+    )
+    return _ORIGINAL_DEFAULT_SYSTEM_POLICY_PATH
 
 
 @pytest.fixture
@@ -167,7 +190,7 @@ def frozen_timestamp() -> datetime:
 def note_factory() -> NoteFactory:
     """Build :class:`Note` instances in-memory without touching the filesystem.
 
-    Intended for downstream tests (e.g. Codex's chunker) that need to feed a
+    Intended for downstream tests (e.g. chunker unit tests) that need to feed a
     populated Note into pure-function code paths. All fields can be overridden
     via kwargs; ``content_hash`` is recomputed from ``raw_content`` whenever
     the caller does not pin it explicitly.

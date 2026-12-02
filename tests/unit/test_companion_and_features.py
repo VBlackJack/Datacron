@@ -51,6 +51,7 @@ from datacron.config_contract import (
     write_vault_config_cas,
 )
 from datacron.core.config import Settings
+from datacron.core.durability import ReadOnlyModeError
 from datacron.graph_health import analyze_vault_graph
 from datacron.memory_compaction import compact_vault_memory
 
@@ -487,7 +488,7 @@ def test_companion_wcag_aa_i18n_stats_and_force_read_only_enforcement(
     from datacron.companion.api import save_vault_config
     from datacron.companion.theme import WCAG_AA_TEXT_RATIO, verify_theme_wcag_aa
     from datacron.companion.ui import render_companion_html
-    from datacron.config_contract import ConfigValidationError, write_companion_profile_cas
+    from datacron.config_contract import write_companion_profile_cas
     from datacron.core.config import reset_settings_cache
     from datacron.core.policy import ENV_POLICY_FILE
 
@@ -512,7 +513,7 @@ def test_companion_wcag_aa_i18n_stats_and_force_read_only_enforcement(
     monkeypatch.setenv(ENV_POLICY_FILE, str(policy_file))
     reset_settings_cache()
     try:
-        with pytest.raises(ConfigValidationError):
+        with pytest.raises(ReadOnlyModeError):
             asyncio.run(
                 save_vault_config(
                     {"values": {"archive_tags": ["old/tag"]}},
@@ -597,3 +598,69 @@ def test_companion_ui_i18n_export_wcag_headings_and_home_root_refusal(
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_companion_preferences_readonly_and_strict_headers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import http.client
+    import threading
+    from urllib.parse import urlparse
+
+    from datacron.bootstrap import initialize_vault
+    from datacron.companion.api import save_companion_preferences
+    from datacron.companion.server import create_companion_server
+    from datacron.companion.theme import WCAG_AA_TEXT_RATIO, verify_theme_wcag_aa
+    from datacron.core.config import reset_settings_cache
+    from datacron.core.durability import ReadOnlyModeError
+    from datacron.core.policy import ENV_POLICY_FILE
+
+    ratios = verify_theme_wcag_aa()
+    assert ratios["btn_primary_text_on_accent"] >= WCAG_AA_TEXT_RATIO
+    assert ratios["diff_add_on_surface"] >= WCAG_AA_TEXT_RATIO
+
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+    profile_path = tmp_path / "companion.json"
+    policy_file = tmp_path / "policy.yaml"
+    policy_file.write_text("policy_version: 1\nforce_read_only: true\n", encoding="utf-8")
+    monkeypatch.setenv("DATACRON_VAULT_ROOT", str(vault))
+    monkeypatch.setenv("DATACRON_READ_PATHS", str(vault))
+    monkeypatch.setenv(ENV_POLICY_FILE, str(policy_file))
+    reset_settings_cache()
+    try:
+        with pytest.raises(ReadOnlyModeError):
+            asyncio.run(save_companion_preferences({"locale": "fr"}, profile_path=profile_path))
+
+        server, url, token = create_companion_server(profile_path=profile_path, port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            parsed_url = urlparse(url)
+            conn = http.client.HTTPConnection(
+                parsed_url.hostname or "127.0.0.1", parsed_url.port or 80, timeout=5
+            )
+            conn.request("GET", "/", headers={"X-Datacron-Token": token})
+            home = conn.getresponse()
+            home.read()
+            csp = home.getheader("Content-Security-Policy") or ""
+            assert "'unsafe-inline'" not in csp
+            assert "style-src 'nonce-" in csp
+            assert home.getheader("Referrer-Policy") == "no-referrer"
+
+            payload = json.dumps({"locale": "fr"}).encode("utf-8")
+            conn.request(
+                "POST",
+                "/api/preferences",
+                body=payload,
+                headers={"X-Datacron-Token": token, "Content-Type": "application/json"},
+            )
+            pref_resp = conn.getresponse()
+            assert pref_resp.status == int(HTTPStatus.FORBIDDEN)
+            conn.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+    finally:
+        reset_settings_cache()

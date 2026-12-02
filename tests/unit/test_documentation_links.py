@@ -80,6 +80,22 @@ def heading_anchors(content: str) -> set[str]:
 
 
 def _markdown_files() -> Iterator[Path]:
+    git = shutil.which("git")
+    if git is not None:
+        listing = subprocess.run(
+            [git, "-c", "safe.directory=*", "ls-files", "-z"],
+            cwd=_REPO_ROOT,
+            capture_output=True,
+            check=True,
+            timeout=_GIT_TIMEOUT_SECONDS,
+        ).stdout.decode("utf-8")
+        for name in sorted(filter(None, listing.split("\0"))):
+            path = _REPO_ROOT / name
+            if path.suffix != ".md" or not path.is_file():
+                continue
+            if any(path == root or root in path.parents for root in _DOCUMENTATION_ROOTS):
+                yield path
+        return
     for root in _DOCUMENTATION_ROOTS:
         if root.is_file():
             yield root
@@ -109,7 +125,7 @@ def _internal_links(path: Path) -> Iterator[tuple[int, str, str]]:
                 continue
             # Any other URI scheme, not a fixed list: the install instructions
             # carry lmstudio:// deep links, and a new client brings its own.
-            if target.startswith("#") or _URI_SCHEME.match(target):
+            if _URI_SCHEME.match(target):
                 continue
             page, _, anchor = target.partition("#")
             yield number, page, anchor

@@ -46,6 +46,7 @@ def test_absent_default_policy_is_inert() -> None:
         assert policy is None
 
 
+@pytest.mark.usefixtures("real_default_system_policy_path")
 def test_default_system_policy_path_is_platform_specific() -> None:
     path = default_system_policy_path()
     assert path.name == "policy.yaml"
@@ -239,6 +240,7 @@ def test_enterprise_policy_rejects_catastrophic_regex(
         reset_settings_cache()
 
 
+@pytest.mark.usefixtures("real_default_system_policy_path")
 def test_default_system_policy_path_ignores_windows_programdata_env_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -493,6 +495,7 @@ def test_enterprise_policy_validation_and_loader_edge_cases(tmp_path: Path) -> N
         load_system_policy(bad_utf8)
 
 
+@pytest.mark.usefixtures("real_default_system_policy_path")
 def test_windows_system_drive_policy_ignores_spoofed_systemdrive(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -600,3 +603,13 @@ def test_vault_writer_repair_and_runbook_admit_enforce_scope_and_lexicals(
             runbook_vault=vault / "Ops",
             runbooks=runbooks_cfg,
         )
+
+
+def test_load_system_policy_rejects_duplicate_yaml_keys(tmp_path: Path) -> None:
+    policy_file = tmp_path / "dup-policy.yaml"
+    policy_file.write_text(
+        "policy_version: 1\nforce_read_only: false\nforce_read_only: true\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(SystemPolicyError, match="duplicate mapping key"):
+        load_system_policy(policy_file)
