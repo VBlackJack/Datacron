@@ -154,7 +154,9 @@ filter: every custom pattern also runs under a hard runtime timeout (the `regex`
 and `re` syntax stays the validity rule, so regex-only syntax such as fuzzy matching
 `{e<=1}` or POSIX `[[:alpha:]]` is refused. If a pattern times out, Datacron fails closed:
 a read returns a withheld marker instead of the text, a write is refused, and a log line is
-withheld. Built-in patterns are linear-time and keep using `re`.
+withheld. A text whose scan timed out stays withheld or refused for up to five minutes
+(a fixed time-to-live), then the pattern runs on it again. Built-in patterns are linear-time
+and keep using `re`.
 
 When `DATACRON_BLOCK_SECRET_WRITES=true` (or `block_secret_writes: true` in `policy.yaml`),
 ordinary journaled and non-journaled vault writes, `apply_organization_manifest`,

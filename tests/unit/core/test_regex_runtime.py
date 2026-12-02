@@ -194,3 +194,41 @@ def test_a_spent_budget_times_out_without_matching(timeout: float) -> None:
     compiled = compile_untrusted("a", identity="spent")
     with pytest.raises(RegexTimeoutError):
         compiled.search("a", timeout=timeout)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        r"\(?x#a{e<=1}",
+        r"\(?x#[[:digit:]]",
+        "(?x:a)b#c{e<=1}",
+        "[(?x]#a{e<=1}",
+        "(?x)(?-x:a#b{e<=1})",
+        "(?x)(?-x:#[[:digit:]])",
+    ],
+)
+def test_verbose_detection_is_not_fooled_by_look_alike_flag_text(pattern: str) -> None:
+    with pytest.raises(UntrustedRegexError):
+        compile_untrusted(pattern)
+
+
+def test_warning_suppression_leaves_global_filters_untouched_under_threads() -> None:
+    import threading
+    import warnings
+
+    from datacron.core.regex_safety import has_catastrophic_regex_shape
+
+    before = list(warnings.filters)
+
+    def work() -> None:
+        for _ in range(200):
+            with contextlib.suppress(UntrustedRegexError):
+                compile_untrusted(r"[[:digit:]]")
+            has_catastrophic_regex_shape(r"[[:digit:]]+")
+
+    threads = [threading.Thread(target=work) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert warnings.filters == before

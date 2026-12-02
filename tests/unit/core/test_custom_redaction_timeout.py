@@ -199,3 +199,30 @@ def test_timeout_memo_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     for size in (5000, 5001, 5002):
         redactor.redact_text("a" * size)
     assert len(redactor._timed_out) == 2
+
+
+def test_timeout_memo_entry_expires_after_the_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(security, "TIMEOUT_MEMO_TTL_SECONDS", 0.3)
+    redactor = SecretRedactor((SLOW_PATTERN,))
+    assert redactor.redact_text(SLOW_TEXT) == REDACTION_TIMEOUT_WITHHELD
+    time.sleep(0.4)
+    started = time.monotonic()
+    assert redactor.redact_text(SLOW_TEXT) == REDACTION_TIMEOUT_WITHHELD
+    assert time.monotonic() - started >= TEST_TIMEOUT_SECONDS / 2
+
+
+def test_raising_the_timeout_reruns_the_pattern(monkeypatch: pytest.MonkeyPatch) -> None:
+    redactor = SecretRedactor((SLOW_PATTERN,))
+    assert redactor.redact_text(SLOW_TEXT) == REDACTION_TIMEOUT_WITHHELD
+    monkeypatch.setattr(security, "CUSTOM_REDACTION_TIMEOUT_SECONDS", TEST_TIMEOUT_SECONDS * 2)
+    started = time.monotonic()
+    assert redactor.redact_text(SLOW_TEXT) == REDACTION_TIMEOUT_WITHHELD
+    assert time.monotonic() - started >= TEST_TIMEOUT_SECONDS
+
+
+def test_identical_call_within_the_ttl_returns_immediately() -> None:
+    redactor = SecretRedactor((SLOW_PATTERN,))
+    redactor.redact_text(SLOW_TEXT)
+    started = time.monotonic()
+    assert redactor.redact_text(SLOW_TEXT) == REDACTION_TIMEOUT_WITHHELD
+    assert time.monotonic() - started < TEST_TIMEOUT_SECONDS / 4

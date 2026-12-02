@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 import warnings
 from collections.abc import Callable
 from typing import Final
@@ -67,7 +68,28 @@ _SUPPORTED_FLAGS: Final[int] = sum(_FLAG_MAP) | int(re.UNICODE)
 # The optional ``:charset`` suffix (``{e<=1:[a-z]}``) follows the constraint list.
 _FUZZY_BRACE_BODY: Final[re.Pattern[str]] = re.compile(r"[\s\d<>=+,ides]*[ides][\s\d<>=+,ides]*")
 _FUZZY_BODY_CHARS: Final[frozenset[str]] = frozenset(" \t\r\n0123456789<>=+,ides")
-_VERBOSE_INLINE_FLAG: Final[re.Pattern[str]] = re.compile(r"\(\?[a-zA-Z]*x")
+# Global inline flag groups at the very start of a pattern: ``(?x)``, ``(?ix)(?m)``.
+_LEADING_GLOBAL_FLAGS: Final[re.Pattern[str]] = re.compile(r"(?:\(\?[aiLmsux]+\))+")
+# Any group that turns flags off (``(?-x:...)``, ``(?i-x:...)``).
+_SCOPED_FLAG_OFF: Final[re.Pattern[str]] = re.compile(r"\(\?[a-zA-Z]*-[a-zA-Z]*x")
+# Serialises the FutureWarning suppression: ``warnings.catch_warnings`` saves and restores
+# the global filter list, and overlapping threads leave a stuck filter behind.
+WARNINGS_SUPPRESSION_LOCK: Final[threading.Lock] = threading.Lock()
+
+
+def _is_verbose(pattern: str, flags: int) -> bool:
+    """Whether ``#`` starts a comment for the whole pattern.
+
+    Only the VERBOSE flag or a leading global flag group counts. A pattern that switches
+    flags off somewhere (``(?-x:...)``) is read as non-verbose, which only makes the
+    engine-only check stricter.
+    """
+    if _SCOPED_FLAG_OFF.search(pattern) is not None:
+        return False
+    if int(flags) & int(re.VERBOSE):
+        return True
+    leading = _LEADING_GLOBAL_FLAGS.match(pattern)
+    return leading is not None and "x" in leading.group(0)
 
 
 class UntrustedRegexError(ValueError):
@@ -95,7 +117,7 @@ def _engine_only_construct(pattern: str, flags: int = 0) -> str | None:
     level ``[:=]`` is an ordinary set and both engines read it alike. Braces inside a
     set, after an escape or in a verbose-mode comment are literal for both engines.
     """
-    verbose = bool(int(flags) & int(re.VERBOSE)) or _VERBOSE_INLINE_FLAG.search(pattern) is not None
+    verbose = _is_verbose(pattern, flags)
     index = 0
     length = len(pattern)
     in_set = False
@@ -154,7 +176,7 @@ def compile_untrusted(
     """Validate ``pattern`` with ``re``, then compile it for time-limited execution.
 
     ``identity`` labels the pattern in ``RegexTimeoutError`` (for example its index in a
-    settings list). The static shape check is the caller's, run before this.
+    settings list). The static shape check is the caller's and runs after this compile.
 
     Raises:
         UntrustedRegexError: ``re`` rejects the pattern, a flag is unsupported, or the
@@ -166,7 +188,7 @@ def compile_untrusted(
     try:
         # re warns about a nested-set look-alike such as "[[:alpha:]]"; that case is
         # decided by the engine-only check below, whatever the warning filters say.
-        with warnings.catch_warnings():
+        with WARNINGS_SUPPRESSION_LOCK, warnings.catch_warnings():
             warnings.simplefilter("ignore", FutureWarning)
             reference = re.compile(pattern, int(flags))
     except re.error as exc:

@@ -22,7 +22,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
-from datacron.core.regex_runtime import UntrustedRegexError, compile_untrusted
+from datacron.core.regex_runtime import (
+    WARNINGS_SUPPRESSION_LOCK,
+    UntrustedRegexError,
+    compile_untrusted,
+)
 
 __all__ = [
     "DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH",
@@ -332,7 +336,7 @@ def has_catastrophic_regex_shape(pattern: str, flags: int = 0) -> bool:
     from the pattern itself.
     """
     try:
-        with warnings.catch_warnings():
+        with WARNINGS_SUPPRESSION_LOCK, warnings.catch_warnings():
             # The nested-set look-alike warning is not this check's to raise.
             warnings.simplefilter("ignore", FutureWarning)
             parsed = _RE_PARSER.parse(pattern, int(flags))

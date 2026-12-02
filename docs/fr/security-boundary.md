@@ -161,7 +161,9 @@ strict (module `regex`), et la syntaxe `re` reste la règle de validité, donc u
 propre à `regex` comme la correspondance approximative `{e<=1}` ou le POSIX `[[:alpha:]]`
 est refusée. Si un motif dépasse le délai, Datacron échoue en mode fermé : une lecture
 renvoie un marqueur de retenue au lieu du texte, une écriture est refusée et une ligne de
-journal est retenue. Les motifs intégrés sont en temps linéaire et continuent d'utiliser `re`.
+journal est retenue. Un texte dont l'analyse a dépassé le délai reste retenu ou refusé
+jusqu'à cinq minutes (durée de vie fixe), puis le motif est de nouveau exécuté sur lui. Les
+motifs intégrés sont en temps linéaire et continuent d'utiliser `re`.
 
 Lorsque `DATACRON_BLOCK_SECRET_WRITES=true` (ou `block_secret_writes: true` dans
 `policy.yaml`), les écritures courantes journalisées ou non, `apply_organization_manifest`,

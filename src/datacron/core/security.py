@@ -23,6 +23,7 @@ import hashlib
 import logging
 import re
 import threading
+import time
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -51,8 +52,12 @@ REDACTION_TIMEOUT_WITHHELD: Final[str] = "[REDACTED: redaction timeout]"
 CUSTOM_REDACTION_TIMEOUT_SECONDS: Final[float] = 1.0
 CUSTOM_PATTERN_IDENTITY_FORMAT: Final[str] = "custom[{index}]"
 # Most (pattern, text) pairs remembered as timed out, so the same slow text is not run
-# again within one redactor's lifetime. Oldest entries are evicted first.
+# again right away. Oldest entries are evicted first.
 TIMEOUT_MEMO_MAX_ENTRIES: Final[int] = 256
+# How long a (pattern, text, timeout) triple stays remembered as timed out, in seconds
+# (monotonic clock). After it, the pattern runs again, so a transient overload does not
+# withhold that text for the life of the server.
+TIMEOUT_MEMO_TTL_SECONDS: Final[float] = 300.0
 _T = TypeVar("_T")
 _LOGGER: Final[logging.Logger] = logging.getLogger("datacron.security")
 _SNIPPET_MAX_CHARS: Final[int] = 160
@@ -306,7 +311,7 @@ class SecretRedactor:
         )
         self._state = threading.local()
         self._warned: set[str] = set()
-        self._timed_out: OrderedDict[tuple[str, bytes], None] = OrderedDict()
+        self._timed_out: OrderedDict[tuple[str, float, bytes], float] = OrderedDict()
         self._timed_out_lock = threading.Lock()
 
     def pop_write_timeout_identity(self) -> str | None:
@@ -321,22 +326,39 @@ class SecretRedactor:
         self._state.timeout_identity = None
         return identity
 
-    def _run_custom(self, pattern: UntrustedPattern, text: str, operation: Callable[[], _T]) -> _T:
-        """Run one custom-pattern call, skipping a (pattern, text) pair that timed out.
+    @staticmethod
+    def _text_digest(text: str) -> bytes:
+        return hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest()
 
-        A repeat of a pair already known to time out raises at once instead of blocking
-        the caller for the full limit again.
+    def _run_custom(
+        self,
+        pattern: UntrustedPattern,
+        text: str,
+        operation: Callable[[], _T],
+        digest: bytes | None = None,
+    ) -> _T:
+        """Run one custom-pattern call, skipping a pair that recently timed out.
+
+        A repeat of a (pattern, text, timeout) triple that timed out within
+        ``TIMEOUT_MEMO_TTL_SECONDS`` raises at once instead of blocking the caller for
+        the full limit again. ``digest`` is the text hash when the caller computed it once.
         """
-        key = (pattern.identity, hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest())
+        timeout = CUSTOM_REDACTION_TIMEOUT_SECONDS
+        key = (pattern.identity, timeout, digest if digest is not None else self._text_digest(text))
+        now = time.monotonic()
         with self._timed_out_lock:
-            known = key in self._timed_out
+            recorded = self._timed_out.get(key)
+            known = recorded is not None and now - recorded < TIMEOUT_MEMO_TTL_SECONDS
+            if recorded is not None and not known:
+                del self._timed_out[key]
         if known:
-            raise RegexTimeoutError(pattern.identity, CUSTOM_REDACTION_TIMEOUT_SECONDS)
+            raise RegexTimeoutError(pattern.identity, timeout)
         try:
             return operation()
         except RegexTimeoutError:
             with self._timed_out_lock:
-                self._timed_out[key] = None
+                self._timed_out[key] = time.monotonic()
+                self._timed_out.move_to_end(key)
                 while len(self._timed_out) > TIMEOUT_MEMO_MAX_ENTRIES:
                     self._timed_out.popitem(last=False)
             raise
@@ -459,12 +481,14 @@ class SecretRedactor:
         for pattern in self._patterns:
             if pattern.search(text) is not None:
                 return True
+        digest = self._text_digest(text) if self._custom_patterns else None
         try:
             for custom in self._custom_patterns:
                 hit = self._run_custom(
                     custom,
                     text,
                     partial(custom.search, text, timeout=CUSTOM_REDACTION_TIMEOUT_SECONDS),
+                    digest,
                 )
                 if hit is not None:
                     return True
@@ -493,12 +517,14 @@ class SecretRedactor:
                 found[bearer.group("secret")] += 1
         for labelled in _WRITE_LABELLED_SECRET.finditer(text):
             found.update(_labelled_write_values(labelled))
+        digest = self._text_digest(text) if self._custom_patterns else None
         for custom in self._custom_patterns:
             try:
                 hits = self._run_custom(
                     custom,
                     text,
                     partial(custom.finditer, text, timeout=CUSTOM_REDACTION_TIMEOUT_SECONDS),
+                    digest,
                 )
             except RegexTimeoutError as error:
                 self._note_timeout(error)
