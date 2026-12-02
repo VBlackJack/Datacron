@@ -124,6 +124,7 @@ _GET_ROUTES: Final[dict[str, PostHandler]] = {
 _EXCLUSIVE_ROUTES: Final[frozenset[str]] = frozenset(
     {
         "/api/topology",
+        "/api/preferences",
         "/api/vault-config",
         "/api/sync",
         "/api/migrate",
@@ -138,7 +139,7 @@ def _html_csp(nonce: str) -> str:
     return (
         "default-src 'self'; "
         f"script-src 'nonce-{nonce}'; "
-        "style-src 'unsafe-inline'; "
+        f"style-src 'nonce-{nonce}'; "
         "img-src 'self' data:; "
         "object-src 'none'; "
         "base-uri 'none'; "
@@ -224,6 +225,7 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -235,6 +237,7 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", _html_csp(nonce))
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()

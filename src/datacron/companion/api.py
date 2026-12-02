@@ -51,6 +51,7 @@ from datacron.core.config import (
     load_vault_config,
     validate_extra_vault_prefix,
 )
+from datacron.core.durability import ReadOnlyModeError
 from datacron.core.paths import (
     effective_memory_root,
     is_within,
@@ -185,7 +186,6 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "subtitle",
             "connected",
             "refresh",
-            "save",
             "language_label",
             "busy",
             "bool_true",
@@ -211,12 +211,12 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
         "home",
         (
             "headline",
-            "status_ready",
             "status_unconfigured",
             "status_dual",
             "status_single",
             "mode_dual",
             "mode_single",
+            "mode_unconfigured",
             "cta_configure",
             "cta_sync",
             "cta_search",
@@ -242,10 +242,12 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "save_topology",
             "sync_now",
             "rebuild_now",
+            "rebuild_confirm",
             "migrate_title",
             "migrate_desc",
             "migrate_keep_source",
             "migrate_reconfigure_clients",
+            "install_scope_label",
             "migrate_button",
             "migrate_cleanup_confirm",
             "migrate_clients_reminder",
@@ -266,7 +268,9 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
         "search",
         (
             "headline",
+            "query_label",
             "query_placeholder",
+            "folder_label",
             "folder_placeholder",
             "mode_label",
             "mode_fts",
@@ -306,6 +310,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "scope_label",
             "enable_write_label",
             "configure_button",
+            "configure_confirm",
             "status_configured",
             "status_not_configured",
             "status_installed",
@@ -632,7 +637,7 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
 def _require_writable_companion(settings: Settings, locale: str) -> None:
     """Refuse mutating Companion operations while read-only mode or policy is active."""
     if settings.read_only:
-        raise ConfigValidationError(t("companion.errors.read_only_policy", locale=locale))
+        raise ReadOnlyModeError(t("companion.errors.read_only_policy", locale=locale))
 
 
 async def save_companion_topology(
@@ -693,6 +698,7 @@ async def save_companion_preferences(
     persist a typed but unsaved vault path or create a vault at it.
     """
     locale = companion_locale(profile_path)
+    _require_writable_companion(enforce_system_policy(get_settings()), locale)
     preferences = payload.get("preferences")
     if not isinstance(preferences, Mapping):
         raise ValueError(t("companion.errors.preferences_mapping_missing", locale=locale))
@@ -701,6 +707,14 @@ async def save_companion_preferences(
         raise ValueError(
             t("companion.errors.unknown_preference", locale=locale, keys=", ".join(unknown))
         )
+    _, active_policy = load_system_policy()
+    if (
+        active_policy is not None
+        and active_policy.require_strict_durability
+        and "durability" in preferences
+        and preferences["durability"] != "strict"
+    ):
+        raise ConfigValidationError(t("companion.errors.strict_durability_required", locale=locale))
     snapshot = read_companion_profile(profile_path)
     expected_hash = payload.get("expected_hash")
     exp_str = (
@@ -1287,7 +1301,7 @@ async def run_companion_mcp_setup(
     scope = str(payload.get("install_scope", "both")).strip()
     requested_write = bool(payload.get("enable_write", profile_snap.profile.enable_write))
     if settings.read_only and requested_write:
-        raise ConfigValidationError(t("companion.errors.read_only_policy", locale=locale))
+        raise ReadOnlyModeError(t("companion.errors.read_only_policy", locale=locale))
     _, active_policy = load_system_policy()
     enable_write = False if settings.read_only else requested_write
     write_roots = (

@@ -64,9 +64,11 @@ body {
   flex-direction: column;
   overflow: hidden;
 }
-.shell { display: flex; flex: 1; overflow: hidden; }
+.shell { display: flex; flex: 1; min-height: 0; overflow: hidden; }
 .nav-rail {
   width: var(--rail-width);
+  flex-shrink: 0;
+  overflow-y: auto;
   background: var(--surface);
   border-right: 1px solid var(--card);
   display: flex;
@@ -198,6 +200,11 @@ textarea { font-family: var(--font-mono); min-height: 90px; resize: vertical; }
   color: var(--text-secondary);
 }
 .list-item {
+  width: 100%;
+  text-align: left;
+  color: var(--text-primary);
+  font: inherit;
+  display: block;
   background: var(--highlight);
   border: 1px solid var(--border);
   border-radius: var(--control-radius);
@@ -212,9 +219,33 @@ textarea { font-family: var(--font-mono); min-height: 90px; resize: vertical; }
 .panel h3 { font-size: 13px; margin: 10px 0 6px 0; color: var(--text-primary); }
 .panel ul { list-style: none; display: flex; flex-direction: column; gap: 4px; }
 .panel li { overflow-wrap: anywhere; }
-.btn:disabled { opacity: 0.55; cursor: not-allowed; }
-.list-item.selected { border-color: var(--accent); }
+.btn:disabled {
+  background: var(--surface);
+  color: var(--text-secondary);
+  border-color: var(--card);
+  cursor: not-allowed;
+}
+.list-item.selected {
+  border-color: var(--accent);
+  border-left: 4px solid var(--accent);
+  background: var(--surface);
+  outline: 1px solid var(--accent);
+}
 .list-meta { font-size: 11px; color: var(--text-secondary); }
+.check-row {
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.check-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+.input-compact { width: 180px; max-width: 100%; }
+.input-narrow { width: 160px; max-width: 100%; }
 .diff-box { max-height: 480px; white-space: pre; overflow: auto; }
 .diff-line { display: block; }
 .diff-add { color: var(--success); border-left: 3px solid var(--success); padding-left: 6px; }
@@ -222,6 +253,23 @@ textarea { font-family: var(--font-mono); min-height: 90px; resize: vertical; }
 .diff-hunk { color: var(--info); }
 .diff-meta { color: var(--text-secondary); }
 [hidden] { display: none !important; }
+@media (max-width: 900px), (max-height: 700px) {
+  body { height: auto; min-height: 100vh; overflow-y: auto; }
+  .shell { overflow: visible; }
+  .grid-4, .grid-2 { grid-template-columns: 1fr; }
+}
+@media (max-width: 900px) {
+  .shell { flex-direction: column; }
+  .nav-rail {
+    width: 100%;
+    border-right: none;
+    border-bottom: 1px solid var(--card);
+    max-height: 260px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
 """
 
 _HTML_BODY: Final[str] = """
@@ -279,14 +327,14 @@ _HTML_BODY: Final[str] = """
       </div>
       <div class="card">
         <h2 data-i18n="home.getting_started_title"></h2>
-        <div class="list-item" role="button" tabindex="0" data-jump="vaults"
-          data-i18n="home.step1_title"></div>
-        <div class="list-item" role="button" tabindex="0" data-jump="vaults"
-          data-i18n="home.step2_title"></div>
-        <div class="list-item" role="button" tabindex="0" data-jump="vaults"
-          data-i18n="home.step3_title"></div>
-        <div class="list-item" role="button" tabindex="0" data-jump="mcp"
-          data-i18n="home.step4_title"></div>
+        <button type="button" class="list-item" data-jump="vaults"
+          data-i18n="home.step1_title"></button>
+        <button type="button" class="list-item" data-jump="vaults"
+          data-i18n="home.step2_title"></button>
+        <button type="button" class="list-item" data-jump="vaults"
+          data-i18n="home.step3_title"></button>
+        <button type="button" class="list-item" data-jump="mcp"
+          data-i18n="home.step4_title"></button>
       </div>
     </section>
 
@@ -310,14 +358,20 @@ _HTML_BODY: Final[str] = """
       <div class="card">
         <h2 data-i18n="vaults.migrate_title"></h2>
         <p data-i18n="vaults.migrate_desc"></p>
-        <label class="row">
+        <label class="row check-row">
           <input type="checkbox" id="chk-keep-source" checked />
           <span data-i18n="vaults.migrate_keep_source"></span>
         </label>
-        <label class="row">
+        <label class="row check-row">
           <input type="checkbox" id="chk-migrate-clients" checked />
           <span data-i18n="vaults.migrate_reconfigure_clients"></span>
         </label>
+        <div class="row">
+          <div>
+            <label for="sel-migrate-scope" data-i18n="vaults.install_scope_label"></label>
+            <select id="sel-migrate-scope" class="input-compact"></select>
+          </div>
+        </div>
         <div class="row">
           <button class="btn btn-primary" id="btn-migrate-dual"
             data-i18n="vaults.migrate_button"></button>
@@ -332,29 +386,38 @@ _HTML_BODY: Final[str] = """
       <h1 class="headline" tabindex="-1" data-i18n="search.headline"></h1>
       <div class="card">
         <div class="grid-2">
-          <input type="text" id="inp-search-query" aria-label="Search query"
-            data-i18n-aria="search.query_placeholder"
-            data-i18n-placeholder="search.query_placeholder" />
-          <input type="text" id="inp-search-folder" aria-label="Folder filter"
-            data-i18n-aria="search.folder_placeholder"
-            data-i18n-placeholder="search.folder_placeholder" />
+          <div>
+            <label for="inp-search-query" data-i18n="search.query_label"></label>
+            <input type="text" id="inp-search-query" aria-label="Search query"
+              data-i18n-aria="search.query_placeholder"
+              data-i18n-placeholder="search.query_placeholder" />
+          </div>
+          <div>
+            <label for="inp-search-folder" data-i18n="search.folder_label"></label>
+            <input type="text" id="inp-search-folder" aria-label="Folder filter"
+              data-i18n-aria="search.folder_placeholder"
+              data-i18n-placeholder="search.folder_placeholder" />
+          </div>
         </div>
         <div class="row">
-          <select id="sel-search-mode" aria-label="Search mode"
-            data-i18n-aria="search.mode_label" style="width:180px;">
-            <option value="fts" data-i18n="search.mode_fts"></option>
-            <option value="regex" data-i18n="search.mode_regex"></option>
-          </select>
+          <div>
+            <label for="sel-search-mode" data-i18n="search.mode_label"></label>
+            <select id="sel-search-mode" aria-label="Search mode"
+              data-i18n-aria="search.mode_label" class="input-compact">
+              <option value="fts" data-i18n="search.mode_fts"></option>
+              <option value="regex" data-i18n="search.mode_regex"></option>
+            </select>
+          </div>
           <button class="btn btn-primary" id="btn-search-run"
             data-i18n="search.run_button"></button>
           <button class="btn" id="btn-search-clear" data-i18n="search.clear_button"></button>
         </div>
       </div>
       <div class="grid-2">
-        <div class="card" id="search-results-list"></div>
+        <div class="card" id="search-results-list" aria-live="polite"></div>
         <div class="card">
           <h2 data-i18n="search.preview_title"></h2>
-          <div id="search-preview-box" class="mono-box"></div>
+          <div id="search-preview-box" class="mono-box panel" aria-live="polite"></div>
         </div>
       </div>
     </section>
@@ -371,14 +434,14 @@ _HTML_BODY: Final[str] = """
       <div class="card">
         <h2 data-i18n="graph.compaction_title"></h2>
         <label for="inp-compact-days" data-i18n="graph.compaction_days_label"></label>
-        <input type="number" id="inp-compact-days" value="30" min="0" style="width:160px;" />
+        <input type="number" id="inp-compact-days" value="30" min="0" class="input-narrow" />
         <div class="row">
           <button class="btn" id="btn-compact-preview"
             data-i18n="graph.compaction_preview_btn"></button>
           <button class="btn btn-primary" id="btn-compact-apply"
             data-i18n="graph.compaction_apply_btn"></button>
         </div>
-        <div id="compact-output" class="mono-box"></div>
+        <div id="compact-output" class="mono-box panel" aria-live="polite"></div>
       </div>
     </section>
 
@@ -395,7 +458,7 @@ _HTML_BODY: Final[str] = """
             <select id="sel-mcp-scope"></select>
           </div>
         </div>
-        <label class="row">
+        <label class="row check-row">
           <input type="checkbox" id="chk-mcp-write" checked />
           <span data-i18n="mcp.enable_write_label"></span>
         </label>
@@ -418,7 +481,7 @@ _HTML_BODY: Final[str] = """
           <button class="btn" id="btn-audit-export-csv"
             data-i18n="history.export_csv"></button>
         </div>
-        <div id="history-output" class="mono-box panel"></div>
+        <div id="history-output" class="mono-box panel" aria-live="polite"></div>
       </div>
     </section>
 
@@ -426,24 +489,36 @@ _HTML_BODY: Final[str] = """
       <h1 class="headline" tabindex="-1" data-i18n="inbox.headline"></h1>
       <div class="card" role="group" aria-label="Inbox filters"
         data-i18n-aria="inbox.filters_label">
-        <label class="row">
+        <label class="row check-row">
           <input type="checkbox" id="chk-inbox-unreviewed" aria-label="Unreviewed only"
             data-i18n-aria="inbox.filter_unreviewed" checked />
           <span data-i18n="inbox.filter_unreviewed"></span>
         </label>
         <div class="grid-2">
-          <input type="text" id="inp-inbox-note" aria-label="Note path filter"
-            data-i18n-aria="inbox.filter_note" data-i18n-placeholder="inbox.filter_note" />
-          <input type="text" id="inp-inbox-tool" aria-label="Tool filter"
-            data-i18n-aria="inbox.filter_tool" data-i18n-placeholder="inbox.filter_tool" />
-          <input type="text" id="inp-inbox-actor" aria-label="Actor filter"
-            data-i18n-aria="inbox.filter_actor" data-i18n-placeholder="inbox.filter_actor" />
-          <select id="sel-inbox-since" aria-label="Period" data-i18n-aria="inbox.filter_since">
-            <option value="all" data-i18n="inbox.since_all"></option>
-            <option value="24h" data-i18n="inbox.since_24h"></option>
-            <option value="7d" data-i18n="inbox.since_7d"></option>
-            <option value="30d" data-i18n="inbox.since_30d"></option>
-          </select>
+          <div>
+            <label for="inp-inbox-note" data-i18n="inbox.filter_note"></label>
+            <input type="text" id="inp-inbox-note" aria-label="Note path filter"
+              data-i18n-aria="inbox.filter_note" data-i18n-placeholder="inbox.filter_note" />
+          </div>
+          <div>
+            <label for="inp-inbox-tool" data-i18n="inbox.filter_tool"></label>
+            <input type="text" id="inp-inbox-tool" aria-label="Tool filter"
+              data-i18n-aria="inbox.filter_tool" data-i18n-placeholder="inbox.filter_tool" />
+          </div>
+          <div>
+            <label for="inp-inbox-actor" data-i18n="inbox.filter_actor"></label>
+            <input type="text" id="inp-inbox-actor" aria-label="Actor filter"
+              data-i18n-aria="inbox.filter_actor" data-i18n-placeholder="inbox.filter_actor" />
+          </div>
+          <div>
+            <label for="sel-inbox-since" data-i18n="inbox.filter_since"></label>
+            <select id="sel-inbox-since" aria-label="Period" data-i18n-aria="inbox.filter_since">
+              <option value="all" data-i18n="inbox.since_all"></option>
+              <option value="24h" data-i18n="inbox.since_24h"></option>
+              <option value="7d" data-i18n="inbox.since_7d"></option>
+              <option value="30d" data-i18n="inbox.since_30d"></option>
+            </select>
+          </div>
         </div>
         <div class="row">
           <button class="btn btn-primary" id="btn-inbox-reload" aria-label="Reload the inbox"
@@ -507,7 +582,7 @@ _HTML_BODY: Final[str] = """
           <h2 data-i18n="settings.errors_title"></h2>
           <ul id="vault-cfg-error-list"></ul>
         </div>
-        <label class="row" id="row-vault-cfg-reset" hidden>
+        <label class="row check-row" id="row-vault-cfg-reset" hidden>
           <input type="checkbox" id="chk-vault-cfg-reset" />
           <span data-i18n="settings.reset_label"></span>
         </label>
@@ -530,7 +605,8 @@ _HTML_BODY: Final[str] = """
         <div class="row">
           <button class="btn btn-primary" id="btn-save-vault-cfg"
             data-i18n="settings.save_vault_config_btn"></button>
-          <span class="badge" id="lbl-cas-hash"></span>
+          <span class="hint" id="lbl-cas-hash-title" data-i18n="settings.cas_hash_label"></span>
+          <span class="badge" id="lbl-cas-hash" aria-labelledby="lbl-cas-hash-title"></span>
         </div>
       </div>
     </section>
@@ -548,6 +624,9 @@ let APP_STATE = null;
 // the fields edited since, and fails with a conflict if the file changed meanwhile.
 let VAULT_CFG_BASE = null;
 let BUSY = false;
+let GRAPH_CACHE = null;
+let HISTORY_CACHE = null;
+let STATS_CACHE = null;
 
 function i18nText(dotted) {
   const source = (APP_STATE && APP_STATE.i18n) || FALLBACK_I18N;
@@ -573,14 +652,27 @@ async function apiCall(path, method = "GET", body = null) {
     headers,
     body: body !== null ? JSON.stringify(body) : null
   });
-  const data = await res.json();
+  const rawText = await res.text();
+  let data = {};
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch (_parseErr) {
+      data = { error: rawText.slice(0, 200) };
+    }
+  }
   if (!res.ok) {
-    const failure = new Error(data.error || ("HTTP " + res.status));
+    const fallbackErr = ("HTTP " + res.status + " " + (res.statusText || "")).trim();
+    const failure = new Error((data && data.error) || fallbackErr);
     failure.status = res.status;
     failure.payload = data;
     throw failure;
   }
   return data;
+}
+
+function refreshActionAvailability() {
+  updateVaultCfgSaveState();
 }
 
 async function runAction(btn, fn) {
@@ -590,18 +682,24 @@ async function runAction(btn, fn) {
   }
   BUSY = true;
   const buttons = Array.from(document.querySelectorAll("button.btn"));
-  const previous = buttons.map((b) => b.disabled);
   buttons.forEach((b) => { b.disabled = true; });
+  const origText = btn ? btn.textContent : null;
+  if (btn && origText) {
+    btn.textContent = origText + "...";
+  }
   document.body.setAttribute("aria-busy", "true");
   try {
     await fn();
   } catch (err) {
     setStatus(err && err.message ? err.message : String(err));
   } finally {
-    buttons.forEach((b, i) => { b.disabled = previous[i]; });
+    buttons.forEach((b) => { b.disabled = false; });
+    if (btn && origText !== null) {
+      btn.textContent = origText;
+    }
     document.body.removeAttribute("aria-busy");
     BUSY = false;
-    updateVaultCfgSaveState();
+    refreshActionAvailability();
   }
 }
 
@@ -695,6 +793,7 @@ function appendList(container, title, lines) {
 }
 
 function renderGraph(out) {
+  GRAPH_CACHE = out;
   const box = document.getElementById("graph-output");
   box.replaceChildren();
   appendRows(box, i18nText("graph.summary_title"), [
@@ -769,6 +868,7 @@ function renderMigration(mig, clientsRequested) {
 }
 
 function renderHistory(out) {
+  HISTORY_CACHE = out;
   const box = document.getElementById("history-output");
   box.replaceChildren();
   const ops = out.operations || [];
@@ -828,6 +928,7 @@ async function loadDoctor() {
 }
 
 function renderStats(stats) {
+  STATS_CACHE = stats;
   const box = document.getElementById("doctor-stats-output");
   box.replaceChildren();
   const fr = stats.freshness || {};
@@ -921,10 +1022,9 @@ function renderInboxList() {
     list.textContent = i18nText("inbox.empty");
   }
   INBOX.rows.forEach((row) => {
-    const item = document.createElement("div");
+    const item = document.createElement("button");
+    item.type = "button";
     item.className = "list-item" + (row.operation_id === INBOX.selected ? " selected" : "");
-    item.setAttribute("role", "button");
-    item.setAttribute("tabindex", "0");
     if (row.operation_id === INBOX.selected) item.setAttribute("aria-current", "true");
     const title = document.createElement("div");
     title.textContent = row.title || row.rel_path;
@@ -936,14 +1036,7 @@ function renderInboxList() {
     ].join("  |  ");
     item.appendChild(title);
     item.appendChild(meta);
-    const open = () => runAction(null, () => openInboxRow(row.operation_id));
-    item.addEventListener("click", open);
-    item.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" || ev.key === " ") {
-        ev.preventDefault();
-        open();
-      }
-    });
+    item.addEventListener("click", () => runAction(null, () => openInboxRow(row.operation_id)));
     list.appendChild(item);
   });
   document.getElementById("inbox-summary").textContent = formatText(
@@ -1228,7 +1321,9 @@ function renderState(state) {
   document.getElementById("stat-chunks").textContent = String(rdy.index_stats.chunk_count);
   document.getElementById("stat-gen").textContent = String(rdy.index_stats.generation);
   document.getElementById("stat-mode").textContent = i18nText(
-    rdy.vault_mode === "dual" ? "home.mode_dual" : "home.mode_single"
+    rdy.vault_mode === "dual"
+      ? "home.mode_dual"
+      : (rdy.vault_ready ? "home.mode_single" : "home.mode_unconfigured")
   );
 
   const badge = document.getElementById("home-status-badge");
@@ -1265,6 +1360,7 @@ function renderState(state) {
 
   populateSelect("sel-mcp-client", state.choices.clients, "all");
   populateSelect("sel-mcp-scope", state.choices.scopes, "both");
+  populateSelect("sel-migrate-scope", state.choices.scopes, "both");
   populateSelect("sel-durability", state.choices.durability_modes, prof.durability);
   populateSelect("sel-timeout", state.choices.timeouts, prof.cli_timeout_seconds);
   document.getElementById("chk-mcp-write").checked = Boolean(prof.enable_write);
@@ -1327,9 +1423,41 @@ async function savePreferences(preferences) {
 }
 
 async function saveLanguage() {
-  await savePreferences({ ui_language: document.getElementById("lang-select").value });
-  await refreshState();
+  const lang = document.getElementById("lang-select").value;
+  const res = await savePreferences({ ui_language: lang });
+  if (APP_STATE) {
+    APP_STATE.i18n = res.i18n;
+    APP_STATE.profile_snapshot = res.profile_snapshot;
+    const rdy = APP_STATE.readiness;
+    applyTranslations(res.i18n, lang);
+    setStatus(res.i18n.app.connected);
+    document.getElementById("stat-mode").textContent = i18nText(
+      rdy.vault_mode === "dual"
+        ? "home.mode_dual"
+        : (rdy.vault_ready ? "home.mode_single" : "home.mode_unconfigured")
+    );
+    const badge = document.getElementById("home-status-badge");
+    if (rdy.vault_mode === "dual") badge.textContent = res.i18n.home.status_dual;
+    else if (rdy.vault_ready) badge.textContent = res.i18n.home.status_single;
+    else badge.textContent = res.i18n.home.status_unconfigured;
+    renderMcpTargets(APP_STATE.mcp_targets);
+    const cfgStatus = document.getElementById("lbl-vault-cfg-status");
+    const vcfg = APP_STATE.vault_config_snapshot;
+    if (cfgStatus && vcfg) {
+      cfgStatus.textContent = i18nText(
+        !vcfg.valid ? "settings.config_invalid"
+          : (vcfg.present ? "settings.config_valid" : "settings.config_absent")
+      );
+    }
+  } else {
+    applyTranslations(res.i18n, lang);
+  }
+  renderInboxAll();
+  if (GRAPH_CACHE) renderGraph(GRAPH_CACHE);
+  if (HISTORY_CACHE) renderHistory(HISTORY_CACHE);
+  if (STATS_CACHE) renderStats(STATS_CACHE);
   if (DOCTOR_LOADED) await loadDoctor();
+  else renderDoctorEmptyHint();
 }
 
 async function saveVaultConfig() {
@@ -1368,6 +1496,24 @@ async function saveVaultConfig() {
   setStatus(i18nText("settings.saved"));
 }
 
+function renderSearchPreview(item) {
+  const box = document.getElementById("search-preview-box");
+  box.replaceChildren();
+  if (!item) return;
+  appendRows(box, item.note_rel_path || "", [
+    ["chunk_id", item.chunk_id || "-"],
+    ["section", item.section_title || "-"],
+    ["source", item.source_vault || "docs"],
+    ["score", item.score !== undefined ? item.score : "-"]
+  ]);
+  const text = item.text || item.snippet || item.content || "";
+  if (text) {
+    const body = document.createElement("p");
+    body.textContent = text;
+    box.appendChild(body);
+  }
+}
+
 async function executeSearch() {
   const res = await apiCall("/api/search", "POST", {
     query: document.getElementById("inp-search-query").value,
@@ -1375,52 +1521,56 @@ async function executeSearch() {
     mode: document.getElementById("sel-search-mode").value
   });
   const listEl = document.getElementById("search-results-list");
-  listEl.innerHTML = "";
+  listEl.replaceChildren();
   const items = res.results || [];
   if (!items.length) {
     listEl.textContent = i18nText("search.empty_state");
+    renderSearchPreview(null);
     return;
   }
-  items.forEach((item) => {
-    const div = document.createElement("div");
-    div.className = "list-item";
-    div.setAttribute("role", "button");
-    div.setAttribute("tabindex", "0");
+  const buttons = [];
+  items.forEach((item, index) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "list-item" + (index === 0 ? " selected" : "");
+    if (index === 0) btn.setAttribute("aria-current", "true");
     const src = item.source_vault || "docs";
     const sec = item.section_title || "-";
-    div.textContent = `[${src}] ${item.note_rel_path} (${sec})`;
-    const selectItem = () => {
-      document.getElementById("search-preview-box").textContent = JSON.stringify(item, null, 2);
-    };
-    div.addEventListener("click", selectItem);
-    div.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" || ev.key === " ") {
-        ev.preventDefault();
-        selectItem();
-      }
+    btn.textContent = `[${src}] ${item.note_rel_path} (${sec})`;
+    btn.addEventListener("click", () => {
+      buttons.forEach((b) => {
+        b.classList.remove("selected");
+        b.removeAttribute("aria-current");
+      });
+      btn.classList.add("selected");
+      btn.setAttribute("aria-current", "true");
+      renderSearchPreview(item);
     });
-    listEl.appendChild(div);
+    buttons.push(btn);
+    listEl.appendChild(btn);
   });
-  document.getElementById("search-preview-box").textContent = JSON.stringify(items[0], null, 2);
+  renderSearchPreview(items[0]);
 }
 
 function clearSearch() {
   document.getElementById("inp-search-query").value = "";
-  document.getElementById("search-results-list").innerHTML = "";
-  document.getElementById("search-preview-box").textContent = "";
+  document.getElementById("search-results-list").replaceChildren();
+  renderSearchPreview(null);
 }
 
 async function runMigration() {
   const keepSource = document.getElementById("chk-keep-source").checked;
   const reconfigure = document.getElementById("chk-migrate-clients").checked;
-  if (!keepSource && !window.confirm(i18nText("vaults.migrate_cleanup_confirm"))) return;
+  if (!keepSource && reconfigure && !window.confirm(i18nText("vaults.migrate_cleanup_confirm"))) {
+    return;
+  }
   const out = await apiCall("/api/migrate", "POST", {
     vault_path: document.getElementById("inp-vault").value.trim(),
     memory_vault_path: document.getElementById("inp-mem-vault").value.trim(),
     keep_source: keepSource,
     confirm_cleanup: !keepSource,
     client: reconfigure ? "all" : "none",
-    install_scope: "user"
+    install_scope: document.getElementById("sel-migrate-scope").value || "both"
   });
   await refreshState();
   renderMigration(out.migration, reconfigure);
@@ -1438,6 +1588,24 @@ async function runCleanupOnly() {
   renderMigration(out.migration, false);
 }
 
+function renderCompaction(out) {
+  const box = document.getElementById("compact-output");
+  box.replaceChildren();
+  const rows = Object.entries(out || {})
+    .filter(([_k, v]) => !Array.isArray(v) && (v === null || typeof v !== "object"))
+    .map(([k, v]) => [k, v]);
+  if (rows.length) appendRows(box, i18nText("graph.compaction_title"), rows);
+  Object.entries(out || {}).forEach(([k, v]) => {
+    if (Array.isArray(v)) {
+      appendList(box, k, v.map((entry) =>
+        typeof entry === "string"
+          ? entry
+          : Object.entries(entry).map(([ek, ev]) => ek + "=" + ev).join(", ")
+      ));
+    }
+  });
+}
+
 window.addEventListener("DOMContentLoaded", () => {
   applyTranslations(FALLBACK_I18N, document.documentElement.lang);
   document.querySelectorAll(".nav-btn").forEach((btn) => {
@@ -1453,12 +1621,6 @@ window.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll("[data-jump]").forEach((el) => {
     const target = el.getAttribute("data-jump");
     el.addEventListener("click", () => activateTab(target, true));
-    el.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" || ev.key === " ") {
-        ev.preventDefault();
-        activateTab(target, true);
-      }
-    });
   });
   document.getElementById("home-cta-vaults").addEventListener("click",
     () => activateTab("vaults", true));
@@ -1485,6 +1647,7 @@ window.addEventListener("DOMContentLoaded", () => {
   }));
   const syncRebuildBtn = document.getElementById("btn-sync-rebuild");
   syncRebuildBtn.addEventListener("click", () => runAction(syncRebuildBtn, async () => {
+    if (!window.confirm(i18nText("vaults.rebuild_confirm"))) return;
     const out = await apiCall("/api/sync", "POST", { rebuild: true });
     await refreshState();
     renderSync(out);
@@ -1518,7 +1681,7 @@ window.addEventListener("DOMContentLoaded", () => {
       older_than_days: parseInt(document.getElementById("inp-compact-days").value || "30", 10),
       dry_run: true
     });
-    document.getElementById("compact-output").textContent = JSON.stringify(out, null, 2);
+    renderCompaction(out);
   }));
   const compactApplyBtn = document.getElementById("btn-compact-apply");
   compactApplyBtn.addEventListener("click", () => runAction(compactApplyBtn, async () => {
@@ -1527,14 +1690,17 @@ window.addEventListener("DOMContentLoaded", () => {
       older_than_days: parseInt(document.getElementById("inp-compact-days").value || "30", 10),
       dry_run: false
     });
-    document.getElementById("compact-output").textContent = JSON.stringify(out, null, 2);
+    renderCompaction(out);
     await refreshState();
   }));
   const mcpBtn = document.getElementById("btn-mcp-configure");
   mcpBtn.addEventListener("click", () => runAction(mcpBtn, async () => {
+    const client = document.getElementById("sel-mcp-client").value;
+    const scope = document.getElementById("sel-mcp-scope").value;
+    if (!window.confirm(formatText(i18nText("mcp.configure_confirm"), { client, scope }))) return;
     renderMcpSetup(await apiCall("/api/mcp-setup", "POST", {
-      client: document.getElementById("sel-mcp-client").value,
-      install_scope: document.getElementById("sel-mcp-scope").value,
+      client,
+      install_scope: scope,
       enable_write: document.getElementById("chk-mcp-write").checked
     }));
   }));
@@ -1583,7 +1749,12 @@ window.addEventListener("DOMContentLoaded", () => {
     if (ev.key === "F5") { ev.preventDefault(); runAction(globalRefreshBtn, refreshState); }
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
       ev.preventDefault();
-      if (!saveVaultCfgBtn.disabled) runAction(saveVaultCfgBtn, saveVaultConfig);
+      const activePage = document.querySelector(".page.active");
+      if (activePage && activePage.id === "tab-vaults") {
+        runAction(saveTopoBtn, saveTopology);
+      } else if (activePage && activePage.id === "tab-settings" && !saveVaultCfgBtn.disabled) {
+        runAction(saveVaultCfgBtn, saveVaultConfig);
+      }
     }
   });
   runAction(null, refreshState);
@@ -1592,6 +1763,12 @@ window.addEventListener("DOMContentLoaded", () => {
 
 _I18N_TEXT_PATTERN: Final[re.Pattern[str]] = re.compile(
     r'(?P<open>data-i18n="(?P<key>[a-z_]+\.[a-z0-9_]+)"[^>]*>)(?P<close></)'
+)
+_I18N_ARIA_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r'aria-label="[^"]*"(?P<mid>(?:\s+[^>]*?)?\s+)data-i18n-aria="(?P<key>[a-z_]+\.[a-z0-9_]+)"'
+)
+_I18N_PLACEHOLDER_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r'data-i18n-placeholder="(?P<key>[a-z_]+\.[a-z0-9_]+)"'
 )
 
 
@@ -1616,7 +1793,24 @@ def _fill_fallback_labels(body: str, bundle: Mapping[str, Mapping[str, str]]) ->
         text = _lookup(bundle, match.group("key"))
         return f"{match.group('open')}{html.escape(text)}{match.group('close')}"
 
-    return _I18N_TEXT_PATTERN.sub(_replace, body)
+    def _replace_aria(match: re.Match[str]) -> str:
+        text = _lookup(bundle, match.group("key"))
+        key = match.group("key")
+        mid = match.group("mid") or " "
+        if text:
+            return f'aria-label="{html.escape(text)}"{mid}data-i18n-aria="{key}"'
+        return match.group(0)
+
+    def _replace_placeholder(match: re.Match[str]) -> str:
+        text = _lookup(bundle, match.group("key"))
+        key = match.group("key")
+        if text:
+            return f'placeholder="{html.escape(text)}" data-i18n-placeholder="{key}"'
+        return match.group(0)
+
+    rendered = _I18N_TEXT_PATTERN.sub(_replace, body)
+    rendered = _I18N_ARIA_PATTERN.sub(_replace_aria, rendered)
+    return _I18N_PLACEHOLDER_PATTERN.sub(_replace_placeholder, rendered)
 
 
 def _script_json(value: object) -> str:
@@ -1648,7 +1842,7 @@ def render_companion_html(
         '  <meta charset="utf-8" />\n'
         '  <meta name="viewport" content="width=device-width, initial-scale=1" />\n'
         f"  <title>{html.escape(_lookup(bundle, 'app.title'))}</title>\n"
-        f"  <style>{css}</style>\n"
+        f"  <style{nonce_attr}>{css}</style>\n"
         "</head>\n"
         "<body>\n"
         f"{body}\n"
