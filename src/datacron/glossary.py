@@ -19,6 +19,7 @@ import csv
 import io
 import json
 import re
+import stat
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -28,7 +29,9 @@ import yaml
 
 from datacron.config_contract import read_vault_config_snapshot, write_vault_config_cas
 from datacron.core.config import Settings, enforce_system_policy, get_settings
+from datacron.core.link_guards import inspect_unlinked_host_path
 from datacron.core.query_expansion import normalize_term_map
+from datacron.i18n import t
 
 __all__ = [
     "GLOSSARY_FORMATS",
@@ -39,6 +42,7 @@ __all__ = [
 ]
 
 GLOSSARY_FORMATS: Final[frozenset[str]] = frozenset({"csv", "yaml", "json"})
+_GLOSSARY_MAX_BYTES: Final[int] = 5 * 1024 * 1024
 _HEADER_WORDS: Final[frozenset[str]] = frozenset(
     {"term", "acronym", "source", "key", "terme", "acronyme"}
 )
@@ -76,7 +80,7 @@ def _detect_format(path: Path, fmt: str | None) -> str:
             cleaned = "yaml"
         if cleaned not in GLOSSARY_FORMATS:
             raise GlossaryImportError(
-                f"Unsupported glossary format {fmt!r}. Expected one of {sorted(GLOSSARY_FORMATS)}."
+                t("glossary.unsupported_format", fmt=fmt, allowed=sorted(GLOSSARY_FORMATS))
             )
         return cleaned
     suffix = path.suffix.lower()
@@ -86,9 +90,7 @@ def _detect_format(path: Path, fmt: str | None) -> str:
         return "yaml"
     if suffix == ".json":
         return "json"
-    raise GlossaryImportError(
-        f"Cannot infer glossary format from {path.name!r}; pass --format csv|yaml|json."
-    )
+    raise GlossaryImportError(t("glossary.cannot_infer_format", name=path.name))
 
 
 def _split_equivalents(raw_value: object) -> list[str]:
@@ -99,13 +101,11 @@ def _split_equivalents(raw_value: object) -> list[str]:
         for entry in raw_value:
             if not isinstance(entry, str):
                 raise GlossaryImportError(
-                    f"Glossary equivalents must contain strings; got {type(entry).__name__}"
+                    t("glossary.equiv_element_str", type_name=type(entry).__name__)
                 )
             items.extend(_split_equivalents(entry))
         return [item for item in items if item]
-    raise GlossaryImportError(
-        f"Glossary equivalents must be a string or list; got {type(raw_value).__name__}"
-    )
+    raise GlossaryImportError(t("glossary.equiv_type", type_name=type(raw_value).__name__))
 
 
 def _parse_csv_glossary(raw_text: str) -> dict[str, list[str]]:
@@ -120,9 +120,7 @@ def _parse_csv_glossary(raw_text: str) -> dict[str, list[str]]:
         if not entries and first.casefold() in _HEADER_WORDS:
             continue
         if len(row) < _MIN_CSV_COLUMNS:
-            raise GlossaryImportError(
-                f"CSV glossary row {index + 1} needs at least 2 columns (term, equivalents)."
-            )
+            raise GlossaryImportError(t("glossary.csv_min_cols", row=index + 1))
         term = first.lower()
         equivalents: list[str] = []
         for cell in row[1:]:
@@ -136,9 +134,7 @@ def _parse_structured_glossary(decoded: object) -> dict[str, list[str]]:
     if isinstance(decoded, Mapping):
         for raw_term, raw_eq in decoded.items():
             if not isinstance(raw_term, str):
-                raise GlossaryImportError(
-                    f"Glossary term keys must be strings; got {type(raw_term).__name__}"
-                )
+                raise GlossaryImportError(t("glossary.key_type", type_name=type(raw_term).__name__))
             term = raw_term.strip().lower()
             if not term:
                 continue
@@ -147,22 +143,17 @@ def _parse_structured_glossary(decoded: object) -> dict[str, list[str]]:
     if isinstance(decoded, list):
         for idx, item in enumerate(decoded):
             if not isinstance(item, Mapping):
-                raise GlossaryImportError(
-                    f"Glossary list entry #{idx + 1} must be an object with 'term' and "
-                    "'equivalents'."
-                )
+                raise GlossaryImportError(t("glossary.list_item_object", index=idx + 1))
             raw_term = item.get("term")
             if not isinstance(raw_term, str) or not raw_term.strip():
-                raise GlossaryImportError(f"Glossary list entry #{idx + 1} needs a string 'term'.")
+                raise GlossaryImportError(t("glossary.list_item_term", index=idx + 1))
             term = raw_term.strip().lower()
             raw_eq = item.get("equivalents")
             if raw_eq is None:
-                raise GlossaryImportError(f"Glossary entry for {term!r} is missing 'equivalents'.")
+                raise GlossaryImportError(t("glossary.missing_equivalents", term=term))
             _record_glossary_entry(entries, term, _split_equivalents(raw_eq))
         return entries
-    raise GlossaryImportError(
-        "Glossary payload must be a mapping or a list of {term, equivalents}."
-    )
+    raise GlossaryImportError(t("glossary.invalid_root"))
 
 
 def _record_glossary_entry(
@@ -183,16 +174,38 @@ def _record_glossary_entry(
         target.pop(term, None)
 
 
+def _read_bounded_glossary_text(path: Path) -> tuple[Path, str]:
+    try:
+        safe_path, leaf_stat = inspect_unlinked_host_path(path, allow_missing=False)
+    except FileNotFoundError as exc:
+        raise GlossaryImportError(t("glossary.not_found", path=path)) from exc
+    except (OSError, ValueError) as exc:
+        raise GlossaryImportError(t("glossary.refused", path=path, detail=exc)) from exc
+    if leaf_stat is None or not stat.S_ISREG(leaf_stat.st_mode):
+        raise GlossaryImportError(t("glossary.not_regular", path=safe_path))
+    if leaf_stat.st_size > _GLOSSARY_MAX_BYTES:
+        raise GlossaryImportError(
+            t("glossary.exceeds_limit", path=safe_path, limit=_GLOSSARY_MAX_BYTES)
+        )
+    resolved = safe_path.resolve()
+    try:
+        with safe_path.open("rb") as fh:
+            raw_bytes = fh.read(_GLOSSARY_MAX_BYTES + 1)
+        if len(raw_bytes) > _GLOSSARY_MAX_BYTES:
+            raise GlossaryImportError(
+                t("glossary.exceeds_limit", path=safe_path, limit=_GLOSSARY_MAX_BYTES)
+            )
+        return resolved, raw_bytes.decode("utf-8-sig")
+    except GlossaryImportError:
+        raise
+    except (OSError, UnicodeDecodeError) as exc:
+        raise GlossaryImportError(t("glossary.cannot_read", path=resolved, detail=exc)) from exc
+
+
 def parse_glossary_file(path: Path, *, fmt: str | None = None) -> tuple[str, dict[str, list[str]]]:
     """Parse a CSV, YAML, or JSON glossary file into ``term -> [equivalents]``."""
-    resolved = path.expanduser().resolve()
-    if not resolved.is_file():
-        raise GlossaryImportError(f"Glossary file not found: {resolved}")
+    resolved, raw_text = _read_bounded_glossary_text(path)
     resolved_fmt = _detect_format(resolved, fmt)
-    try:
-        raw_text = resolved.read_bytes().decode("utf-8-sig")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise GlossaryImportError(f"Cannot read glossary file {resolved}: {exc}") from exc
 
     if resolved_fmt == "csv":
         parsed = _parse_csv_glossary(raw_text)
@@ -200,17 +213,21 @@ def parse_glossary_file(path: Path, *, fmt: str | None = None) -> tuple[str, dic
         try:
             decoded = yaml.safe_load(raw_text)
         except yaml.YAMLError as exc:
-            raise GlossaryImportError(f"Invalid YAML glossary {resolved}: {exc}") from exc
+            raise GlossaryImportError(
+                t("glossary.invalid_yaml", path=resolved, detail=exc)
+            ) from exc
         parsed = _parse_structured_glossary(decoded)
     else:
         try:
             decoded = json.loads(raw_text)
         except json.JSONDecodeError as exc:
-            raise GlossaryImportError(f"Invalid JSON glossary {resolved}: {exc}") from exc
+            raise GlossaryImportError(
+                t("glossary.invalid_json", path=resolved, detail=exc)
+            ) from exc
         parsed = _parse_structured_glossary(decoded)
 
     if not parsed:
-        raise GlossaryImportError(f"No valid term mappings found in {resolved}.")
+        raise GlossaryImportError(t("glossary.empty", path=resolved))
     return resolved_fmt, parsed
 
 

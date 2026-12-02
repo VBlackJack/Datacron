@@ -29,6 +29,7 @@ __all__ = [
     "assert_unlinked_host_path",
     "inspect_unlinked_host_path",
     "is_link_stat",
+    "is_within",
 ]
 
 FILE_ATTRIBUTE_REPARSE_POINT: Final[int] = 0x0400
@@ -106,3 +107,16 @@ def assert_unlinked_host_path(target: Path, *, allow_missing: bool = False) -> P
     """Validate that no existing component of ``target`` is a symlink or junction."""
     raw_abs, _ = inspect_unlinked_host_path(target, allow_missing=allow_missing)
     return raw_abs
+
+
+def is_within(path: Path, root: Path) -> bool:
+    """Return ``True`` if ``path`` is the same as or a descendant of ``root``.
+
+    Both arguments are resolved (symlinks followed). No I/O check is performed
+    on existence - this is a pure path-relationship test.
+    """
+    try:
+        Path(path).expanduser().resolve().relative_to(Path(root).expanduser().resolve())
+    except ValueError:
+        return False
+    return True

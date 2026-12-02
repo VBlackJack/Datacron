@@ -196,7 +196,8 @@ async def scan_vault_secrets_async(
         except OSError:
             scan_errors.append(emitted_rel)
             continue
-        for match in redactor.scan_text(raw_text):
+        found_matches = await asyncio.to_thread(redactor.scan_text, raw_text)
+        for match in found_matches:
             findings.append(
                 SecretFinding(
                     rel_path=emitted_rel,

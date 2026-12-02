@@ -23,7 +23,7 @@ import sqlite3
 import sys
 import time
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, NoReturn, final
@@ -78,6 +78,7 @@ from datacron.core.paths import (
     is_memory_root_folder,
     is_memory_root_rel_path,
     read_ulid_mappings,
+    resolve_sidecar_root,
     resolve_vault_rel_target,
     sidecar_dir,
     sidecar_index_db,
@@ -928,8 +929,7 @@ class FilesystemVaultWriter:
         note_id: str | None,
         operation: OperationContext,
     ) -> str:
-        if operation.op != "revert":
-            self._guard_secret_write(after_bytes)
+        self._guard_secret_write(after_bytes)
         before_hash = sha256_bytes(before_bytes) if before_bytes is not None else None
         after_hash = sha256_bytes(after_bytes)
         resolved_note_id = self._resolve_operation_note_id(
@@ -1587,14 +1587,7 @@ class FilesystemVaultWriter:
             match = _FRONTMATTER_ID_PATTERN.search(frontmatter_block)
             if match is not None:
                 return match.group(1)
-        sidecar_path = (
-            sidecar_dir(
-                self._vault_root,
-                memory_root=self._memory_root,
-                settings=self._settings,
-            )
-            / ULID_SIDECAR_FILENAME
-        )
+        sidecar_path = self._validated_ulid_sidecar_path()
         if not sidecar_path.is_file():
             return None
         try:
@@ -1603,6 +1596,8 @@ class FilesystemVaultWriter:
                 require_string_pairs=True,
                 invalid_object_is_empty=True,
             )
+        except PathConfinementError:
+            raise
         except (OSError, UnicodeDecodeError, ValueError):
             return None
         return payload.get(rel_path.as_posix())
@@ -1775,8 +1770,8 @@ class FilesystemVaultWriter:
         if not db_path.is_file():
             return False
         try:
-            with sqlite3.connect(
-                db_path, timeout=self._settings.vault_lock_timeout_seconds
+            with closing(
+                sqlite3.connect(db_path, timeout=self._settings.vault_lock_timeout_seconds)
             ) as connection:
                 row = connection.execute(
                     "SELECT 1 FROM ulid_paths WHERE note_id = ? LIMIT 1",
@@ -1788,7 +1783,12 @@ class FilesystemVaultWriter:
             ) from exc
         return row is not None
 
-    def _ulid_exists_in_sidecar(self, note_id: str) -> bool:
+    def _validated_ulid_sidecar_path(self) -> Path:
+        root = resolve_sidecar_root(
+            self._vault_root,
+            memory_root=self._memory_root,
+            settings=self._settings,
+        )
         sidecar_path = (
             sidecar_dir(
                 self._vault_root,
@@ -1797,6 +1797,16 @@ class FilesystemVaultWriter:
             )
             / ULID_SIDECAR_FILENAME
         )
+        assert_path_chain_without_links(sidecar_path, anchor=root, allow_missing=True)
+        return sidecar_path
+
+    def _ulid_exists_in_sidecar(self, note_id: str) -> bool:
+        try:
+            sidecar_path = self._validated_ulid_sidecar_path()
+        except PathConfinementError as exc:
+            raise UlidVerificationError(
+                f"could not verify ULID uniqueness in sidecar: {exc}"
+            ) from exc
         if not sidecar_path.is_file():
             return False
         try:

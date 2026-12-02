@@ -38,9 +38,11 @@ from datacron.config_contract import (
 )
 from datacron.core.config import Settings, enforce_system_policy, reset_settings_cache
 from datacron.core.hashing import sha256_bytes
+from datacron.core.link_guards import assert_unlinked_host_path
 from datacron.core.logger import shutdown_logging
 from datacron.core.paths import sidecar_index_db
 from datacron.core.security import REDACTED
+from datacron.i18n import t
 from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.mcp.server import build_app
@@ -142,6 +144,127 @@ def _configure_sandbox(sandbox: Path) -> tuple[Path, Path]:
     return vault, profile_path
 
 
+async def _demo_confined_write(app: Any) -> DemoStepResult:
+    remembered = await remember_impl(
+        app,
+        content="Adopt TLS 1.3 across all internal services.",
+        kind="decision",
+        source="security-review",
+        actor="demo-agent",
+    )
+    return DemoStepResult(
+        step="confined_write",
+        title=t("demo.step_confined_write"),
+        ok=("error" not in remembered and bool(remembered.get("indexed"))),
+        highlights={
+            "rel_path": remembered.get("rel_path"),
+            "operation_id": remembered.get("operation_id"),
+            "indexed": remembered.get("indexed"),
+        },
+    )
+
+
+async def _demo_grounded_recall(app: Any, stale_rel: str) -> tuple[DemoStepResult, str]:
+    created_stale = await create_note_ai_impl(
+        app,
+        rel_path=stale_rel,
+        title="Staging endpoint",
+        body=f"# Staging endpoint\n\n{_DEMO_SECRET_TEXT}\n\n## Remembered\n\nInitial state.\n",
+        origin="human",
+        confidence="high",
+        tags=["memory/fact"],
+        last_verified=_DEMO_STALE_DATE,
+        actor="demo-setup",
+    )
+    pre_hash_raw = created_stale.get("content_hash")
+    if not isinstance(pre_hash_raw, str) or not pre_hash_raw:
+        detail = created_stale.get("error", created_stale)
+        raise ValueError(t("demo.err_create_failed", detail=detail))
+    recalled = await recall_impl(app, question="Staging endpoint", limit=5)
+    read_stale = await get_note_impl(app, id_or_path=stale_rel, fmt="full")
+    recalled_items = recalled.get("results", [])
+    freshness = read_stale.get("freshness")
+    freshness_status = freshness.get("status") if isinstance(freshness, dict) else None
+    redacted_ok = (
+        REDACTED in str(read_stale.get("content", ""))
+        and _DEMO_SECRET_VALUE not in str(read_stale)
+        and _DEMO_SECRET_VALUE not in str(recalled)
+    )
+    step = DemoStepResult(
+        step="grounded_recall",
+        title=t("demo.step_grounded_recall"),
+        ok=(redacted_ok and freshness_status == "stale" and len(recalled_items) >= 1),
+        highlights={
+            "rel_path": stale_rel,
+            "freshness_status": freshness_status,
+            "secret_redacted": redacted_ok,
+            "recall_hits": len(recalled_items),
+        },
+    )
+    return step, pre_hash_raw
+
+
+async def _demo_audit_tracking(
+    app: Any, stale_rel: str, pre_append_hash: str
+) -> tuple[DemoStepResult, str, str]:
+    appended = await append_journal_impl(
+        app,
+        rel_path=stale_rel,
+        heading="Remembered",
+        entry="- 2026-12-01 (fact): Verified endpoint checklist.",
+        expected_hash=pre_append_hash,
+        actor="demo-reviewer",
+    )
+    latest_rec = await app.vault_writer.latest_record_for_path(stale_rel)
+    append_op_id = "" if latest_rec is None else latest_rec.operation_id
+    post_hash_raw = appended.get("content_hash")
+    if not isinstance(post_hash_raw, str) or not post_hash_raw:
+        raise ValueError(t("demo.err_append_failed", detail=appended.get("error", appended)))
+    changed = await what_changed_impl(app, since="1d")
+    step = DemoStepResult(
+        step="audit_tracking",
+        title=t("demo.step_audit_tracking"),
+        ok=(bool(append_op_id) and "error" not in appended and "error" not in changed),
+        highlights={
+            "operation_id": append_op_id,
+            "notes_changed": len(changed.get("notes", [])),
+        },
+    )
+    return step, append_op_id, post_hash_raw
+
+
+async def _demo_inbox_revert(
+    vault: Path,
+    profile_path: Path,
+    stale_rel: str,
+    append_op_id: str,
+    pre_append_hash: str,
+    post_append_hash: str,
+) -> DemoStepResult:
+    inbox = await list_companion_inbox({"unreviewed": "false"}, profile_path=profile_path)
+    diff = await get_companion_inbox_diff({"operation_id": append_op_id}, profile_path=profile_path)
+    reverted = await revert_companion_inbox(
+        {"operation_id": append_op_id, "expected_hash": post_append_hash},
+        profile_path=profile_path,
+    )
+    restored_hash = sha256_bytes((vault / stale_rel).read_bytes())
+    return DemoStepResult(
+        step="inbox_revert",
+        title=t("demo.step_inbox_revert"),
+        ok=(
+            inbox.get("returned", 0) >= _MIN_INBOX_OPERATIONS
+            and diff.get("status") == "diff"
+            and reverted.get("status") == "reverted"
+            and restored_hash == pre_append_hash
+        ),
+        highlights={
+            "inbox_operations": inbox.get("total"),
+            "diff_added": diff.get("added"),
+            "restored_matches_original": restored_hash == pre_append_hash,
+        },
+    )
+
+
 async def _execute_demo_steps(vault: Path, profile_path: Path) -> tuple[DemoStepResult, ...]:
     settings = enforce_system_policy(
         Settings(
@@ -157,12 +280,10 @@ async def _execute_demo_steps(vault: Path, profile_path: Path) -> tuple[DemoStep
         or settings.block_secret_writes
         or (vault / "_memory") not in settings.write_paths
     ):
-        raise ValueError(
-            "Cannot run `datacron demo` while an active enterprise system policy "
-            "disables sandbox writes or blocks sample secret fixtures."
-        )
+        raise ValueError(t("demo.err_policy_blocked"))
     store = SQLiteFTS5Store()
     await store.open(sidecar_index_db(vault, settings=settings))
+    stale_rel = "_memory/facts/2020-01-01-staging.md"
     try:
         app = build_app(
             settings=settings,
@@ -170,120 +291,21 @@ async def _execute_demo_steps(vault: Path, profile_path: Path) -> tuple[DemoStep
             chunker=MarkdownChunker(),
             store=store,
         )
-        # Step 1: Confined write
-        remembered = await remember_impl(
-            app,
-            content="Adopt TLS 1.3 across all internal services.",
-            kind="decision",
-            source="security-review",
-            actor="demo-agent",
-        )
-        step1 = DemoStepResult(
-            step="confined_write",
-            title="Confined write inside _memory/",
-            ok=("error" not in remembered and bool(remembered.get("indexed"))),
-            highlights={
-                "rel_path": remembered.get("rel_path"),
-                "operation_id": remembered.get("operation_id"),
-                "indexed": remembered.get("indexed"),
-            },
-        )
-
-        # Step 2: Grounded recall with freshness & secret redaction
-        stale_rel = "_memory/facts/2020-01-01-staging.md"
-        created_stale = await create_note_ai_impl(
-            app,
-            rel_path=stale_rel,
-            title="Staging endpoint",
-            body=f"# Staging endpoint\n\n{_DEMO_SECRET_TEXT}\n\n## Remembered\n\nInitial state.\n",
-            origin="human",
-            confidence="high",
-            tags=["memory/fact"],
-            last_verified=_DEMO_STALE_DATE,
-            actor="demo-setup",
-        )
-        recalled = await recall_impl(app, question="Staging endpoint", limit=5)
-        read_stale = await get_note_impl(app, id_or_path=stale_rel, fmt="full")
-        recalled_items = recalled.get("results", [])
-        freshness_status = (
-            read_stale.get("freshness", {}).get("status")
-            if isinstance(read_stale.get("freshness"), dict)
-            else None
-        )
-        redacted_ok = (
-            REDACTED in str(read_stale.get("content", ""))
-            and _DEMO_SECRET_VALUE not in str(read_stale)
-            and _DEMO_SECRET_VALUE not in str(recalled)
-        )
-        step2 = DemoStepResult(
-            step="grounded_recall",
-            title="Grounded recall with freshness and secret redaction",
-            ok=(redacted_ok and freshness_status == "stale" and len(recalled_items) >= 1),
-            highlights={
-                "rel_path": stale_rel,
-                "freshness_status": freshness_status,
-                "secret_redacted": redacted_ok,
-                "recall_hits": len(recalled_items),
-            },
-        )
-
-        # Step 3: Append & what_changed audit trail
-        pre_hash_raw = created_stale.get("content_hash")
-        if not isinstance(pre_hash_raw, str) or not pre_hash_raw:
-            detail = created_stale.get("error", created_stale)
-            raise ValueError(f"Demo step failed creating sample note: {detail}")
-        pre_append_hash = pre_hash_raw
-        appended = await append_journal_impl(
-            app,
-            rel_path=stale_rel,
-            heading="Remembered",
-            entry="- 2026-12-01 (fact): Verified endpoint checklist.",
-            expected_hash=pre_append_hash,
-            actor="demo-reviewer",
-        )
-        latest_rec = await app.vault_writer.latest_record_for_path(stale_rel)
-        append_op_id = "" if latest_rec is None else latest_rec.operation_id
-        post_hash_raw = appended.get("content_hash")
-        if not isinstance(post_hash_raw, str) or not post_hash_raw:
-            raise ValueError(
-                f"Demo step failed appending sample note: {appended.get('error', appended)}"
-            )
-        post_append_hash = post_hash_raw
-        changed = await what_changed_impl(app, since="1d")
-        step3 = DemoStepResult(
-            step="audit_tracking",
-            title="Audited update and what_changed ledger",
-            ok=(bool(append_op_id) and "error" not in appended and "error" not in changed),
-            highlights={
-                "operation_id": append_op_id,
-                "notes_changed": len(changed.get("notes", [])),
-            },
+        step1 = await _demo_confined_write(app)
+        step2, pre_append_hash = await _demo_grounded_recall(app, stale_rel)
+        step3, append_op_id, post_append_hash = await _demo_audit_tracking(
+            app, stale_rel, pre_append_hash
         )
     finally:
         await store.close()
 
-    # Step 4: Companion Inbox diff & atomic revert
-    inbox = await list_companion_inbox({"unreviewed": "false"}, profile_path=profile_path)
-    diff = await get_companion_inbox_diff({"operation_id": append_op_id}, profile_path=profile_path)
-    reverted = await revert_companion_inbox(
-        {"operation_id": append_op_id, "expected_hash": post_append_hash},
-        profile_path=profile_path,
-    )
-    restored_hash = sha256_bytes((vault / stale_rel).read_bytes())
-    step4 = DemoStepResult(
-        step="inbox_revert",
-        title="Companion Inbox diff and atomic revert",
-        ok=(
-            inbox.get("returned", 0) >= _MIN_INBOX_OPERATIONS
-            and diff.get("status") == "diff"
-            and reverted.get("status") == "reverted"
-            and restored_hash == pre_append_hash
-        ),
-        highlights={
-            "inbox_operations": inbox.get("total"),
-            "diff_added": diff.get("added"),
-            "restored_matches_original": restored_hash == pre_append_hash,
-        },
+    step4 = await _demo_inbox_revert(
+        vault,
+        profile_path,
+        stale_rel,
+        append_op_id,
+        pre_append_hash,
+        post_append_hash,
     )
     return (step1, step2, step3, step4)
 
@@ -311,9 +333,10 @@ def _isolated_demo_env() -> Iterator[None]:
 def run_demo(*, keep_dir: Path | None = None) -> DemoReport:
     """Run the 4-step sandboxed Datacron demonstration."""
     if keep_dir is not None:
-        sandbox = keep_dir.expanduser().resolve()
+        safe_keep = assert_unlinked_host_path(keep_dir, allow_missing=True)
+        sandbox = safe_keep.expanduser().resolve()
         if sandbox.exists() and (not sandbox.is_dir() or any(sandbox.iterdir())):
-            raise ValueError(f"Demo --keep-dir must be empty or not yet exist: {sandbox}")
+            raise ValueError(t("demo.err_keep_dir", sandbox=sandbox))
         sandbox.mkdir(parents=True, exist_ok=True)
         with _isolated_demo_env():
             vault, profile_path = _configure_sandbox(sandbox)

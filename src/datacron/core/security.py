@@ -50,10 +50,11 @@ _SECRET_KEY_NAME: Final[str] = (
     r"(?:[_-]key)?(?![A-Za-z0-9])"
 )
 _LABELLED_SECRET: Final[str] = (
-    rf"(?i)(?P<prefix>(?<![A-Za-z0-9_-])[\"'*`]*{_SECRET_KEY_NAME}[\"'*`]*[ \t]*"
-    r"(?::|=|\bis\b)[\"'*`]*\s*)"
-    r"(?P<secret>(?!\"?\[REDACTED\]\"?(?:[\s,;]|$))"
-    r"(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[|>][+-]?(?:\r?\n[ \t]+\S[^\r\n]*)+|[^\s,;]+))"
+    rf"(?i)(?P<prefix>(?<![A-Za-z0-9_-])[\"'*`]*{_SECRET_KEY_NAME}[\"'*`]*+[ \t]*+"
+    r"(?::|=|\bis\b)[\"'*`]*+\s*+)"
+    r"(?P<secret>(?![\"']?\[REDACTED\][\"']?(?:[\s,;]|$))"
+    r"(?:\"(?:\\.|[^\"\\\r\n])*\"|'(?:\\.|[^'\\\r\n])*'|"
+    r"[|>][+-]?(?:\r?\n(?:[ \t]*\r?\n)*+[ \t]+\S[^\r\n]*)+|[^\s,;]+))"
 )
 _BEARER_SECRET: Final[str] = (
     r"(?i)(?P<prefix>\b(?:Bearer|Basic)\s+)"
@@ -97,9 +98,6 @@ _DEFAULT_NAMED_PATTERNS: Final[tuple[tuple[str, str], ...]] = (
     ("bearer_secret", _BEARER_SECRET),
     ("known_token", _KNOWN_TOKEN),
     ("url_userinfo_secret", _URL_USERINFO_SECRET),
-)
-_DEFAULT_PATTERNS: Final[tuple[str, ...]] = tuple(
-    pattern for _name, pattern in _DEFAULT_NAMED_PATTERNS
 )
 _SENSITIVE_KEY: Final[re.Pattern[str]] = re.compile(rf"(?i){_SECRET_KEY_NAME}")
 
@@ -168,10 +166,7 @@ class SecretRedactor:
         protected = value
         for pattern in (*self._patterns, *self._custom_patterns):
             for match in pattern.finditer(source):
-                group = "secret" if "secret" in pattern.groupindex else 0
-                left, right = match.span(group)
-                if left < 0 or right < 0:
-                    left, right = match.span(0)
+                left, right = self._secret_span(pattern, match)
                 if left < 0 or right < 0 or left >= end or right <= start:
                     continue
                 secret = source[left:right]
@@ -204,21 +199,55 @@ class SecretRedactor:
             ),
         ]
         seen: set[tuple[int, str]] = set()
-        matches: list[SecretMatch] = []
+        hits: list[tuple[int, str]] = []
+        line_secrets: dict[int, list[str]] = {}
         for rule_name, pattern in all_rules:
             for found in pattern.finditer(text):
                 line_num = bisect.bisect_right(line_starts, found.start()) if line_starts else 1
                 key = (line_num, rule_name)
-                if key in seen:
-                    continue
-                seen.add(key)
-                raw_line = lines[line_num - 1].rstrip("\r\n") if lines else ""
-                snippet = self.redact_fragment(raw_line, text, line_num, line_num)
-                if len(snippet) > _SNIPPET_MAX_CHARS:
-                    snippet = snippet[: _SNIPPET_MAX_CHARS - 3] + "..."
-                matches.append(SecretMatch(line=line_num, rule=rule_name, snippet=snippet))
+                if key not in seen:
+                    seen.add(key)
+                    hits.append(key)
+                left, right = self._secret_span(pattern, found)
+                if left >= 0 and right > left:
+                    secret = text[left:right]
+                    start_line = bisect.bisect_right(line_starts, left) if line_starts else 1
+                    end_line = bisect.bisect_right(line_starts, right - 1) if line_starts else 1
+                    for touched_line in range(start_line, end_line + 1):
+                        line_secrets.setdefault(touched_line, []).append(secret)
+
+        snippet_cache: dict[int, str] = {}
+        matches: list[SecretMatch] = []
+        for line_num, rule_name in hits:
+            snippet = snippet_cache.get(line_num)
+            if snippet is None:
+                snippet = self._build_line_snippet(
+                    lines[line_num - 1].rstrip("\r\n") if lines else "",
+                    line_secrets.get(line_num, ()),
+                )
+                snippet_cache[line_num] = snippet
+            matches.append(SecretMatch(line=line_num, rule=rule_name, snippet=snippet))
         matches.sort(key=lambda item: (item.line, item.rule))
         return matches
+
+    @staticmethod
+    def _secret_span(pattern: re.Pattern[str], match: re.Match[str]) -> tuple[int, int]:
+        group: str | int = "secret" if "secret" in pattern.groupindex else 0
+        left, right = match.span(group)
+        if left < 0 or right < 0:
+            return match.span(0)
+        return left, right
+
+    def _build_line_snippet(self, raw_line: str, secrets: Sequence[str]) -> str:
+        protected = raw_line
+        for secret in secrets:
+            if not secret or secret not in raw_line:
+                return REDACTED
+            protected = protected.replace(secret, REDACTED)
+        snippet = self.redact_text(protected)
+        if len(snippet) > _SNIPPET_MAX_CHARS:
+            return snippet[: _SNIPPET_MAX_CHARS - 3] + "..."
+        return snippet
 
     @staticmethod
     def _replace_secret_group(match: re.Match[str]) -> str:

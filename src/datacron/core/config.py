@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from functools import lru_cache
@@ -41,6 +42,8 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from datacron.core.frontmatter import assert_unique_yaml_mapping_keys
+from datacron.core.link_guards import inspect_unlinked_host_path, is_within
 from datacron.core.memory_protocol import (
     SESSION_DEFAULT_PATHS,
     SESSION_DEFAULT_SECTIONS,
@@ -900,6 +903,11 @@ class RunbookRole(BaseModel):
         if not isinstance(value, str) or not value.strip():
             raise ValueError("runbook role match must be a non-empty regular expression")
         pattern = value.strip()
+        if len(pattern) > DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH:
+            raise ValueError(
+                "runbook role match exceeds maximum pattern length of "
+                f"{DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH} characters"
+            )
         if has_catastrophic_regex_shape(pattern):
             raise ValueError(f"runbook role match has a catastrophic regex shape: {pattern!r}")
         try:
@@ -1324,12 +1332,28 @@ class VaultConfig(BaseModel):
         return normalize_term_map(raw_map)
 
 
+_VAULT_CONFIG_MAX_BYTES: Final[int] = 1024 * 1024
+
+
 def load_vault_config(path: Path) -> VaultConfig | None:
     """Load ``.datacron/VAULT.yaml`` from ``path`` if it exists."""
-    if not path.exists():
+    try:
+        safe_path, leaf_stat = inspect_unlinked_host_path(path, allow_missing=False)
+    except FileNotFoundError:
         return None
-    with path.open(encoding="utf-8") as fh:
-        data = yaml.safe_load(fh)
+    if leaf_stat is None or not stat.S_ISREG(leaf_stat.st_mode):
+        raise ValueError(f"{path} must be a regular file.")
+    if leaf_stat.st_size > _VAULT_CONFIG_MAX_BYTES:
+        raise ValueError(
+            f"{path} is {leaf_stat.st_size} bytes; limit is {_VAULT_CONFIG_MAX_BYTES}."
+        )
+    with safe_path.open("rb") as fh:
+        raw_bytes = fh.read(_VAULT_CONFIG_MAX_BYTES + 1)
+    if len(raw_bytes) > _VAULT_CONFIG_MAX_BYTES:
+        raise ValueError(f"{path} exceeds the {_VAULT_CONFIG_MAX_BYTES}-byte limit.")
+    raw_text = raw_bytes.decode("utf-8")
+    assert_unique_yaml_mapping_keys(raw_text)
+    data = yaml.safe_load(raw_text)
     if not isinstance(data, dict):
         raise ValueError(f"{path} must be a YAML mapping; found {type(data).__name__}.")
     return VaultConfig.model_validate(data)
@@ -1808,13 +1832,19 @@ class Settings(BaseSettings):
             raise ValueError(f"DATACRON_TOOL_PROFILE must be one of {sorted(VALID_TOOL_PROFILES)}")
         return normalized
 
+    @staticmethod
+    def _validate_scrub_relative_path(raw: str, *, message: str) -> Path:
+        path = Path(raw)
+        if path.is_absolute() or path.drive or path.root or ".." in path.parts or path == Path("."):
+            raise ValueError(message)
+        return path
+
     @field_validator("scrub_checkpoint_path", "scrub_canary_dir", mode="before")
     @classmethod
     def _normalize_scrub_relative_path(cls, value: object) -> Path:
-        path = Path(str(value))
-        if path.is_absolute() or path.drive or ".." in path.parts or path == Path("."):
-            raise ValueError("scrubber paths must be non-empty vault-relative paths")
-        return path
+        return cls._validate_scrub_relative_path(
+            str(value), message="scrubber paths must be non-empty vault-relative paths"
+        )
 
     @field_validator("scrub_canaries", mode="before")
     @classmethod
@@ -1832,9 +1862,9 @@ class Settings(BaseSettings):
         for raw_name, raw_content in value.items():
             if not isinstance(raw_name, str) or not isinstance(raw_content, str):
                 raise TypeError("scrub_canaries keys and values must be strings")
-            name = Path(raw_name)
-            if name.is_absolute() or name.drive or ".." in name.parts or name == Path("."):
-                raise ValueError("scrub canary names must be safe relative paths")
+            name = cls._validate_scrub_relative_path(
+                raw_name, message="scrub canary names must be safe relative paths"
+            )
             canaries[name.as_posix()] = raw_content
         return canaries
 
@@ -1853,8 +1883,6 @@ def _policy_write_updates(
     settings: Settings,
     policy: EnterprisePolicy,
 ) -> dict[str, object]:
-    from datacron.core.paths import is_within  # noqa: PLC0415
-
     updates: dict[str, object] = {}
     if policy.force_read_only:
         if not settings.read_only:

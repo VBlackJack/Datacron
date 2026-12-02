@@ -30,6 +30,7 @@ from typing import Any, Final, Literal, final
 import yaml
 from pydantic import BaseModel, ConfigDict, field_validator
 
+from datacron.core.frontmatter import assert_unique_yaml_mapping_keys
 from datacron.core.link_guards import inspect_unlinked_host_path, is_link_stat
 from datacron.core.regex_safety import validate_secret_redaction_patterns
 
@@ -348,6 +349,7 @@ def _load_single_policy_file(
 
     try:
         raw_text = raw_abs.read_bytes().decode("utf-8")
+        assert_unique_yaml_mapping_keys(raw_text)
         decoded = yaml.safe_load(raw_text)
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise SystemPolicyError(f"Failed to parse system policy file {target}: {exc}") from exc

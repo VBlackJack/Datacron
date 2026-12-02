@@ -35,7 +35,12 @@ from datacron.core.config import (
     load_vault_config,
 )
 from datacron.core.operation_log import OperationJournal, OperationRecord
-from datacron.core.paths import PathConfinementError, effective_memory_root, sidecar_vault_config
+from datacron.core.paths import (
+    PathConfinementError,
+    assert_unlinked_host_path,
+    effective_memory_root,
+    sidecar_vault_config,
+)
 from datacron.core.scope import NoteAdmissionPolicy, SingleTenantVaultScope, admits_note_path
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import SKIPPED_FOLDERS
@@ -163,11 +168,14 @@ def audit_records_with_chain_status(
     op: str | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Read and filter sanitized journal records plus hash-chain verification state."""
-    resolved_vault = vault_root.expanduser().resolve()
+    safe_vault = assert_unlinked_host_path(vault_root, allow_missing=True)
+    resolved_vault = safe_vault.expanduser().resolve()
     active = settings or get_settings()
     memory_root = effective_memory_root(resolved_vault, settings=active)
     storage_root = memory_root if memory_root is not None else resolved_vault
+    assert_unlinked_host_path(storage_root, allow_missing=True)
     oplog_dir = storage_root / SIDECAR_DIR_NAME / OPLOG_DIR_NAME
+    assert_unlinked_host_path(oplog_dir, allow_missing=True)
     if not oplog_dir.is_dir():
         return [], True
     vault_cfg = (

@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import stat
 from pathlib import Path
 from typing import Any, Final, Literal, final
 
@@ -22,6 +23,9 @@ import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 
 from datacron.core.config import VaultConfig
+from datacron.core.frontmatter import assert_unique_yaml_mapping_keys
+from datacron.core.link_guards import inspect_unlinked_host_path
+from datacron.i18n import t
 
 __all__ = [
     "TEAM_TEMPLATE_VERSION",
@@ -31,6 +35,7 @@ __all__ = [
 ]
 
 TEAM_TEMPLATE_VERSION: Final[int] = 1
+_TEAM_TEMPLATE_MAX_BYTES: Final[int] = 1024 * 1024
 
 
 class TeamTemplateError(ValueError):
@@ -62,25 +67,25 @@ class TeamTemplate(BaseModel):
     @classmethod
     def _validate_version(cls, value: object) -> int:
         if isinstance(value, bool) or not isinstance(value, int):
-            raise ValueError(f"template_version must be integer {TEAM_TEMPLATE_VERSION}")
+            raise ValueError(t("team_template.version_int", expected=TEAM_TEMPLATE_VERSION))
         if value != TEAM_TEMPLATE_VERSION:
             raise ValueError(
-                f"Unsupported template_version {value}; expected {TEAM_TEMPLATE_VERSION}"
+                t(
+                    "team_template.version_unsupported",
+                    value=value,
+                    expected=TEAM_TEMPLATE_VERSION,
+                )
             )
         return value
 
     @model_validator(mode="after")
     def _validate_coherent_setup_options(self) -> TeamTemplate:
         if self.read_only is True and self.enable_write is True:
-            raise ValueError("Team template cannot combine read_only=true with enable_write=true.")
+            raise ValueError(t("team_template.conflict_ro_write"))
         if self.preset == "enterprise-readonly" and self.enable_write is True:
-            raise ValueError(
-                "Team template cannot combine preset='enterprise-readonly' with enable_write=true."
-            )
+            raise ValueError(t("team_template.conflict_preset_write"))
         if self.preset == "team-runbook" and self.read_only is True:
-            raise ValueError(
-                "Team template cannot combine preset='team-runbook' with read_only=true."
-            )
+            raise ValueError(t("team_template.conflict_preset_ro"))
         return self
 
     def vault_config_values(self) -> dict[str, Any]:
@@ -98,17 +103,44 @@ class TeamTemplate(BaseModel):
 
 def load_team_template(path: Path) -> TeamTemplate:
     """Load and strictly validate a YAML team setup template file."""
-    resolved = path.expanduser().resolve()
-    if not resolved.is_file():
-        raise TeamTemplateError(f"Team template file not found: {resolved}")
     try:
-        raw_text = resolved.read_bytes().decode("utf-8")
+        safe_path, leaf_stat = inspect_unlinked_host_path(path, allow_missing=False)
+    except FileNotFoundError as exc:
+        raise TeamTemplateError(t("team_template.not_found", path=path)) from exc
+    except (OSError, ValueError) as exc:
+        raise TeamTemplateError(t("team_template.refused", path=path, detail=exc)) from exc
+    if leaf_stat is None or not stat.S_ISREG(leaf_stat.st_mode):
+        raise TeamTemplateError(t("team_template.not_regular", path=safe_path))
+    if leaf_stat.st_size > _TEAM_TEMPLATE_MAX_BYTES:
+        raise TeamTemplateError(
+            t(
+                "team_template.exceeds_limit",
+                path=safe_path,
+                limit=_TEAM_TEMPLATE_MAX_BYTES,
+            )
+        )
+    resolved = safe_path.resolve()
+    try:
+        with safe_path.open("rb") as fh:
+            raw_bytes = fh.read(_TEAM_TEMPLATE_MAX_BYTES + 1)
+        if len(raw_bytes) > _TEAM_TEMPLATE_MAX_BYTES:
+            raise TeamTemplateError(
+                t(
+                    "team_template.exceeds_limit",
+                    path=safe_path,
+                    limit=_TEAM_TEMPLATE_MAX_BYTES,
+                )
+            )
+        raw_text = raw_bytes.decode("utf-8")
+        assert_unique_yaml_mapping_keys(raw_text)
         decoded = yaml.safe_load(raw_text)
+    except TeamTemplateError:
+        raise
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
-        raise TeamTemplateError(f"Failed to read team template {resolved}: {exc}") from exc
+        raise TeamTemplateError(t("team_template.read_failed", path=resolved, detail=exc)) from exc
 
     if not isinstance(decoded, dict):
-        raise TeamTemplateError(f"Team template {resolved} must be a YAML mapping")
+        raise TeamTemplateError(t("team_template.must_be_mapping", path=resolved))
 
     try:
         template = TeamTemplate.model_validate(decoded)
@@ -116,5 +148,5 @@ def load_team_template(path: Path) -> TeamTemplate:
         if vault_overrides:
             VaultConfig.model_validate(vault_overrides)
     except (ValidationError, ValueError, TypeError) as exc:
-        raise TeamTemplateError(f"Invalid team template {resolved}: {exc}") from exc
+        raise TeamTemplateError(t("team_template.invalid", path=resolved, detail=exc)) from exc
     return template

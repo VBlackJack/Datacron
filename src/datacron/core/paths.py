@@ -45,6 +45,7 @@ from datacron.core.link_guards import (
     assert_unlinked_host_path,
     inspect_unlinked_host_path,
     is_link_stat,
+    is_within,
 )
 
 __all__ = [
@@ -302,19 +303,6 @@ def read_ulid_sidecar_strict(path: Path, *, max_bytes: int) -> tuple[bytes, dict
 
 def _resolve(path: Path) -> Path:
     return Path(path).expanduser().resolve()
-
-
-def is_within(path: Path, root: Path) -> bool:
-    """Return ``True`` if ``path`` is the same as or a descendant of ``root``.
-
-    Both arguments are resolved (symlinks followed). No I/O check is performed
-    on existence - this is a pure path-relationship test.
-    """
-    try:
-        _resolve(path).relative_to(_resolve(root))
-    except ValueError:
-        return False
-    return True
 
 
 def assert_within_resolved_roots(
