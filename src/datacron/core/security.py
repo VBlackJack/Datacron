@@ -226,7 +226,7 @@ def _labelled_write_values(found: re.Match[str]) -> list[str]:
     key = found.group("key").strip("_-")
     word_label = found.group("sep") == "=" or _WRITE_ENV_KEY.fullmatch(key) is not None
     if value.startswith(("|", ">")):
-        lines = [line.strip() for line in value.splitlines()[1:]]
+        lines = [line.strip() for line in split_markdown_lines(value)[1:]]
         return [
             line.strip(_WRITE_VALUE_TRIM)
             for line in lines
