@@ -513,8 +513,7 @@ class FilesystemVaultWriter:
                 candidate_text = resolved.payload.raw_bytes.decode("utf-8", errors="replace")
                 if self._secret_redactor.contains_write_secret(candidate_text):
                     raise SecretWriteBlockedError(
-                        "Write refused: organization manifest payload matches a secret "
-                        "redaction rule while block_secret_writes is enabled."
+                        self._secret_block_message("organization manifest payload")
                     )
         with self._advisory_lock("mutation"):
             self._batch_transaction.validate_journal_roots()
@@ -902,10 +901,19 @@ class FilesystemVaultWriter:
             before_bytes.decode("utf-8", errors="replace") if before_bytes is not None else None,
             after_bytes.decode("utf-8", errors="replace"),
         ):
-            raise SecretWriteBlockedError(
-                "Write refused: content matches a secret redaction rule "
-                "while block_secret_writes is enabled."
+            raise SecretWriteBlockedError(self._secret_block_message("content"))
+
+    def _secret_block_message(self, subject: str) -> str:
+        identity = self._secret_redactor.pop_write_timeout_identity()
+        if identity is not None:
+            return (
+                f"Write refused: redaction timeout, custom secret redaction pattern {identity} "
+                f"could not scan the {subject} in time while block_secret_writes is enabled."
             )
+        return (
+            f"Write refused: {subject} matches a secret redaction rule "
+            "while block_secret_writes is enabled."
+        )
 
     def _write_without_operation_sync(
         self,

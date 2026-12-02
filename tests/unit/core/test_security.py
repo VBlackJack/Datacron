@@ -155,3 +155,10 @@ def test_scan_text_scales_linearly_with_many_matches() -> None:
     findings = SecretRedactor().scan_text(text)
     assert len(findings) == 400
     assert time.perf_counter() - started < 1.5
+
+
+def test_custom_pattern_behaviour_unchanged_within_time_limit() -> None:
+    redactor = SecretRedactor((r"internal-[a-z]+",))
+    assert redactor.redact_text("see internal-wiki") == f"see {REDACTED}"
+    assert redactor.contains_secret("internal-wiki")
+    assert [m.rule for m in redactor.scan_text("a\ninternal-x\n")] == ["custom_pattern_0"]

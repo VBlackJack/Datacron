@@ -19,18 +19,36 @@ from __future__ import annotations
 
 import base64
 import bisect
+import logging
 import re
+import threading
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
+import regex
+
 from datacron.core.config import Settings
 from datacron.core.markdown_headings import split_markdown_lines
+from datacron.core.regex_runtime import RegexTimeoutError, UntrustedPattern, compile_untrusted
 
-__all__ = ["REDACTED", "SecretMatch", "SecretRedactor"]
+__all__ = [
+    "CUSTOM_REDACTION_TIMEOUT_SECONDS",
+    "REDACTED",
+    "REDACTION_TIMEOUT_WITHHELD",
+    "SecretMatch",
+    "SecretRedactor",
+]
 
 REDACTED: Final[str] = "[REDACTED]"
+# Replaces a whole text when an operator-configured pattern exceeds its time limit: the
+# text cannot be proven free of secrets, so none of it is returned.
+REDACTION_TIMEOUT_WITHHELD: Final[str] = "[REDACTED: redaction timeout]"
+# Wall-clock limit of one custom pattern on one text. Read at call time.
+CUSTOM_REDACTION_TIMEOUT_SECONDS: Final[float] = 1.0
+CUSTOM_PATTERN_IDENTITY_FORMAT: Final[str] = "custom[{index}]"
+_LOGGER: Final[logging.Logger] = logging.getLogger("datacron.security")
 _SNIPPET_MAX_CHARS: Final[int] = 160
 
 # The keyword may carry a prefix joined by "_" or "-" (DB_PASSWORD, GITHUB_TOKEN,
@@ -276,7 +294,48 @@ class SecretRedactor:
             (name, re.compile(pattern)) for name, pattern in _DEFAULT_NAMED_PATTERNS
         )
         self._patterns = tuple(compiled for _name, compiled in self._named_patterns)
-        self._custom_patterns = tuple(re.compile(pattern) for pattern in custom_patterns)
+        self._custom_patterns = tuple(
+            compile_untrusted(pattern, identity=CUSTOM_PATTERN_IDENTITY_FORMAT.format(index=index))
+            for index, pattern in enumerate(custom_patterns)
+        )
+        self._state = threading.local()
+        self._warned: set[str] = set()
+
+    def pop_write_timeout_identity(self) -> str | None:
+        """Return and clear the identity of the pattern that timed out in this thread.
+
+        Set by the ``contains_write_secret*`` checks, which treat a timeout as a found
+        secret, so a caller can tell a timeout refusal from a genuine match.
+        """
+        identity: str | None = getattr(self._state, "timeout_identity", None)
+        self._state.timeout_identity = None
+        return identity
+
+    def _note_timeout(self, error: RegexTimeoutError) -> None:
+        self._state.timeout_identity = error.identity
+        if error.identity in self._warned or getattr(self._state, "reporting", False):
+            return
+        # Once per pattern, and never re-entrantly: the log formatter redacts the warning
+        # itself with these same patterns.
+        self._warned.add(error.identity)
+        self._state.reporting = True
+        try:
+            _LOGGER.warning(
+                "custom secret redaction pattern %s exceeded its %gs time limit; "
+                "text withheld or write refused",
+                error.identity,
+                error.timeout,
+            )
+        finally:
+            self._state.reporting = False
+
+    @staticmethod
+    def _finditer(
+        pattern: re.Pattern[str] | UntrustedPattern, text: str
+    ) -> list[re.Match[str]] | list[regex.Match[str]]:
+        if isinstance(pattern, UntrustedPattern):
+            return pattern.finditer(text, timeout=CUSTOM_REDACTION_TIMEOUT_SECONDS)
+        return list(pattern.finditer(text))
 
     @classmethod
     def from_settings(cls, settings: Settings) -> SecretRedactor:
@@ -284,12 +343,29 @@ class SecretRedactor:
         return cls(settings.secret_redaction_patterns)
 
     def redact_text(self, value: str) -> str:
-        """Return ``value`` with detected secret values replaced."""
+        """Return ``value`` with detected secret values replaced.
+
+        Fails closed: if a custom pattern exceeds its time limit the whole text is
+        replaced by :data:`REDACTION_TIMEOUT_WITHHELD`.
+        """
+        redacted = self.try_redact_text(value)
+        return REDACTION_TIMEOUT_WITHHELD if redacted is None else redacted
+
+    def try_redact_text(self, value: str) -> str | None:
+        """Like :meth:`redact_text`, but return None when a custom pattern timed out."""
         redacted = value
         for pattern in self._patterns:
             redacted = pattern.sub(self._replace_secret_group, redacted)
-        for pattern in self._custom_patterns:
-            redacted = pattern.sub(self._replace_custom_match, redacted)
+        try:
+            for custom in self._custom_patterns:
+                redacted = custom.sub(
+                    self._replace_custom_match,
+                    redacted,
+                    timeout=CUSTOM_REDACTION_TIMEOUT_SECONDS,
+                )
+        except RegexTimeoutError as error:
+            self._note_timeout(error)
+            return None
         return redacted
 
     def redact_value(self, value: Any) -> Any:
@@ -321,22 +397,37 @@ class SecretRedactor:
         start = sum(map(len, lines[: line_start - 1]))
         end = start + sum(map(len, lines[line_start - 1 : line_end]))
         protected = value
-        for pattern in (*self._patterns, *self._custom_patterns):
-            for match in pattern.finditer(source):
-                left, right = self._secret_span(pattern, match)
-                if left < 0 or right < 0 or left >= end or right <= start:
-                    continue
-                secret = source[left:right]
-                if not secret or secret not in value:
-                    return REDACTED
-                protected = protected.replace(secret, REDACTED)
+        try:
+            all_patterns: tuple[re.Pattern[str] | UntrustedPattern, ...] = (
+                *self._patterns,
+                *self._custom_patterns,
+            )
+            for pattern in all_patterns:
+                for match in self._finditer(pattern, source):
+                    left, right = self._secret_span(match)
+                    if left < 0 or right < 0 or left >= end or right <= start:
+                        continue
+                    secret = source[left:right]
+                    if not secret or secret not in value:
+                        return REDACTED
+                    protected = protected.replace(secret, REDACTED)
+        except RegexTimeoutError as error:
+            self._note_timeout(error)
+            return REDACTION_TIMEOUT_WITHHELD
         return self.redact_text(protected)
 
     def contains_secret(self, text: str) -> bool:
         """Return whether ``text`` matches any built-in or custom secret rule."""
-        for pattern in (*self._patterns, *self._custom_patterns):
+        for pattern in self._patterns:
             if pattern.search(text) is not None:
                 return True
+        try:
+            for custom in self._custom_patterns:
+                if custom.search(text, timeout=CUSTOM_REDACTION_TIMEOUT_SECONDS) is not None:
+                    return True
+        except RegexTimeoutError as error:
+            self._note_timeout(error)
+            return True
         return False
 
     def _write_findings(self, text: str) -> Counter[str]:
@@ -349,7 +440,7 @@ class SecretRedactor:
         for name, pattern in self._named_patterns:
             if name in _WRITE_PATTERN_NAMES:
                 for hit in pattern.finditer(text):
-                    left, right = self._secret_span(pattern, hit)
+                    left, right = self._secret_span(hit)
                     found[text[left:right]] += 1
         for bearer in _WRITE_BEARER_SECRET.finditer(text):
             if _bearer_write_secret(bearer):
@@ -357,8 +448,15 @@ class SecretRedactor:
         for labelled in _WRITE_LABELLED_SECRET.finditer(text):
             found.update(_labelled_write_values(labelled))
         for custom in self._custom_patterns:
-            for hit in custom.finditer(text):
-                left, right = self._secret_span(custom, hit)
+            try:
+                hits = custom.finditer(text, timeout=CUSTOM_REDACTION_TIMEOUT_SECONDS)
+            except RegexTimeoutError as error:
+                # Fail closed: an unscanned text may hold a secret, so count it as found.
+                self._note_timeout(error)
+                found[f"<redaction timeout: {error.identity}>"] += 1
+                continue
+            for custom_hit in hits:
+                left, right = self._secret_span(custom_hit)
                 found[text[left:right]] += 1
         return found
 
@@ -396,7 +494,7 @@ class SecretRedactor:
             line_starts.append(offset)
             offset += len(line_text)
 
-        all_rules: list[tuple[str, re.Pattern[str]]] = [
+        all_rules: list[tuple[str, re.Pattern[str] | UntrustedPattern]] = [
             *self._named_patterns,
             *(
                 (f"custom_pattern_{index}", compiled)
@@ -406,14 +504,25 @@ class SecretRedactor:
         seen: set[tuple[int, str]] = set()
         hits: list[tuple[int, str]] = []
         line_secrets: dict[int, list[str]] = {}
+        timed_out: set[str] = set()
         for rule_name, pattern in all_rules:
-            for found in pattern.finditer(text):
+            try:
+                found_matches = self._finditer(pattern, text)
+            except RegexTimeoutError as error:
+                self._note_timeout(error)
+                timeout_key = (1, rule_name)
+                if timeout_key not in seen:
+                    seen.add(timeout_key)
+                    hits.append(timeout_key)
+                timed_out.add(rule_name)
+                continue
+            for found in found_matches:
                 line_num = bisect.bisect_right(line_starts, found.start()) if line_starts else 1
                 key = (line_num, rule_name)
                 if key not in seen:
                     seen.add(key)
                     hits.append(key)
-                left, right = self._secret_span(pattern, found)
+                left, right = self._secret_span(found)
                 if left >= 0 and right > left:
                     secret = text[left:right]
                     start_line = bisect.bisect_right(line_starts, left) if line_starts else 1
@@ -424,6 +533,11 @@ class SecretRedactor:
         snippet_cache: dict[int, str] = {}
         matches: list[SecretMatch] = []
         for line_num, rule_name in hits:
+            if rule_name in timed_out:
+                matches.append(
+                    SecretMatch(line=line_num, rule=rule_name, snippet=REDACTION_TIMEOUT_WITHHELD)
+                )
+                continue
             snippet = snippet_cache.get(line_num)
             if snippet is None:
                 snippet = self._build_line_snippet(
@@ -436,8 +550,8 @@ class SecretRedactor:
         return matches
 
     @staticmethod
-    def _secret_span(pattern: re.Pattern[str], match: re.Match[str]) -> tuple[int, int]:
-        group: str | int = "secret" if "secret" in pattern.groupindex else 0
+    def _secret_span(match: re.Match[str] | regex.Match[str]) -> tuple[int, int]:
+        group: str | int = "secret" if "secret" in match.re.groupindex else 0
         left, right = match.span(group)
         if left < 0 or right < 0:
             return match.span(0)
@@ -455,7 +569,7 @@ class SecretRedactor:
         return snippet
 
     @staticmethod
-    def _replace_secret_group(match: re.Match[str]) -> str:
+    def _replace_secret_group(match: re.Match[str] | regex.Match[str]) -> str:
         start, end = match.span("secret")
         if start < 0 or end < 0:
             return REDACTED
@@ -465,7 +579,7 @@ class SecretRedactor:
         return f"{matched[:relative_start]}{REDACTED}{matched[relative_end:]}"
 
     @staticmethod
-    def _replace_custom_match(match: re.Match[str]) -> str:
+    def _replace_custom_match(match: re.Match[str] | regex.Match[str]) -> str:
         if "secret" not in match.re.groupindex:
             return REDACTED
         return SecretRedactor._replace_secret_group(match)
