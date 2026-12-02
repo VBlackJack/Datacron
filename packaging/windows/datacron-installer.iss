@@ -102,6 +102,7 @@ english.PresetTeamRunbook=Team Runbook (strict durability, confined writes, shar
 english.PresetInvalidSilent=Unknown /PRESET= value. Expected 'enterprise-readonly' or 'team-runbook'.
 english.PresetWriteConflict=/PRESET=enterprise-readonly cannot be combined with /ENABLEWRITE or /MACHINEWIDEWRITE.
 english.PresetRunbookWriteConflict=/PRESET=team-runbook cannot be combined with /DISABLEWRITE.
+english.PresetReadOnlyRunbookDrop=The runbooks folder you entered will be ignored with the Enterprise Read-Only preset, which does not use runbooks. Continue with this preset?
 english.PresetReadOnlyRunbookConflict=/PRESET=enterprise-readonly cannot be combined with /RUNBOOKVAULT=. The Enterprise Read-Only preset does not use a runbooks folder.
 french.ReinstallCaption=Configuration Datacron existante
 french.ReinstallDescription=Choisissez ce que cette installation doit faire avec le vault selectionne.
@@ -143,6 +144,7 @@ french.PresetTeamRunbook=Team Runbook (durabilite stricte, ecritures confinees, 
 french.PresetInvalidSilent=Valeur /PRESET= inconnue. Valeurs attendues : 'enterprise-readonly' ou 'team-runbook'.
 french.PresetWriteConflict=/PRESET=enterprise-readonly ne peut pas etre combine avec /ENABLEWRITE ou /MACHINEWIDEWRITE.
 french.PresetRunbookWriteConflict=/PRESET=team-runbook ne peut pas etre combine avec /DISABLEWRITE.
+french.PresetReadOnlyRunbookDrop=Le dossier des runbooks saisi sera ignore avec le preset Enterprise Read-Only, qui n'utilise pas de runbooks. Continuer avec ce preset ?
 french.PresetReadOnlyRunbookConflict=/PRESET=enterprise-readonly ne peut pas etre combine avec /RUNBOOKVAULT=. Le preset Enterprise Read-Only n'utilise pas de dossier de runbooks.
 
 [Files]
@@ -641,6 +643,20 @@ var
   SidecarRoot: String;
 begin
   Result := True;
+  { The runbook field sits on the vault page, before the preset page: a folder
+    typed there is discarded when Enterprise Read-Only is picked afterwards. }
+  if (not WizardSilent) and (CurPageID = PresetPage.ID) and
+     (PresetPage.SelectedValueIndex = 1) and
+     (Trim(VaultPage.Values[2]) <> '') then
+  begin
+    Result := SuppressibleMsgBox(
+      CustomMessage('PresetReadOnlyRunbookDrop'),
+      mbConfirmation,
+      MB_YESNO,
+      IDYES
+    ) = IDYES;
+    Exit;
+  end;
   if CurPageID <> VaultPage.ID then
     Exit;
 
@@ -746,7 +762,10 @@ begin
     Result := CustomMessage('PresetWriteConflict');
     Exit;
   end;
+  { Only a preset given on the command line conflicts: an interactive choice of
+    Enterprise Read-Only is confirmed on the preset page instead. }
   if (SelectedPresetValue = PresetNameEnterpriseReadOnly) and
+     (NormalizePreset(CommandLineValue('PRESET')) = PresetNameEnterpriseReadOnly) and
      (CommandLineValue('RUNBOOKVAULT') <> '') then
   begin
     MarkSetupFailure(CustomMessage('PresetReadOnlyRunbookConflict'));

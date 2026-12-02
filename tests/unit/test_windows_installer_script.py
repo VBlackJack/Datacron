@@ -283,6 +283,7 @@ def test_enterprise_readonly_never_passes_or_records_a_runbook_folder() -> None:
     ]
     guard = (
         "(SelectedPresetValue = PresetNameEnterpriseReadOnly) and\n"
+        "     (NormalizePreset(CommandLineValue('PRESET')) = PresetNameEnterpriseReadOnly) and\n"
         "     (CommandLineValue('RUNBOOKVAULT') <> '')"
     )
     assert guard in prepare
@@ -293,3 +294,29 @@ def test_enterprise_readonly_never_passes_or_records_a_runbook_folder() -> None:
     assert "VaultPage.Edits[2].Enabled := RunbookEnabled;" in body
     assert "VaultPage.Buttons[2].Enabled := RunbookEnabled;" in body
     assert "then\n    InitialRunbookPath := ''\n  else" in body
+
+
+def test_readonly_preset_confirms_before_dropping_a_typed_runbook_folder() -> None:
+    """The runbook field precedes the preset page: leaving it with the preset must ask first."""
+    body = _source().replace("\r\n", "\n")
+    nxt = body[
+        body.index("function NextButtonClick") : body.index("procedure UpdateRunbookFieldState")
+    ]
+    assert "(not WizardSilent) and (CurPageID = PresetPage.ID) and" in nxt
+    assert "(PresetPage.SelectedValueIndex = 1) and" in nxt
+    assert "(Trim(VaultPage.Values[2]) <> '')" in nxt
+    assert "CustomMessage('PresetReadOnlyRunbookDrop')" in nxt
+    assert "MB_YESNO" in nxt
+    assert "= IDYES;" in nxt
+    # The confirmation is localized both ways.
+    assert "english.PresetReadOnlyRunbookDrop=" in body
+    assert "french.PresetReadOnlyRunbookDrop=" in body
+    # The command-line conflict applies only to a preset passed on the command line.
+    prepare = body[
+        body.index("function PrepareToInstall") : body.index("function UserPathContains")
+    ]
+    at = prepare.index("CustomMessage('PresetReadOnlyRunbookConflict')")
+    assert (
+        "NormalizePreset(CommandLineValue('PRESET')) = PresetNameEnterpriseReadOnly"
+        in prepare[at - 300 : at]
+    )
