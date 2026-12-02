@@ -119,7 +119,7 @@ runbook files troubleshooting under `50-troubleshooting`, another under
 | Key | Meaning |
 |---|---|
 | `stem` | File stem a creation uses, without `.md`. It must match its own `match`, and no other role's pattern, or the next capture could not find the file again. |
-| `match` | Regular expression matched against the whole stem. A pattern with nested repetition is refused. |
+| `match` | Regular expression matched against the whole stem. A pattern with nested repetition is refused, and one that exceeds the runtime timeout finds no role (a warning is logged). Stems longer than 255 characters are never matched. |
 | `title` | The `# ` title of a file this role creates. A role without one is never created, only written into when its file exists. |
 
 ## Capturing a fact: `runbook_capture`
