@@ -37,9 +37,11 @@ from datacron.core.config import (
 from datacron.core.operation_log import OperationJournal, OperationRecord
 from datacron.core.paths import (
     PathConfinementError,
-    assert_unlinked_host_path,
     effective_memory_root,
     sidecar_vault_config,
+)
+from datacron.core.paths import (
+    assert_unlinked_host_path as _assert_unlinked_host_path,
 )
 from datacron.core.scope import NoteAdmissionPolicy, SingleTenantVaultScope, admits_note_path
 from datacron.core.security import SecretRedactor
@@ -154,6 +156,14 @@ def _record_admitted(scope: SingleTenantVaultScope, record: OperationRecord) -> 
         return admits_note_path(scope, record.rel_path)
     except PathConfinementError:
         return False
+
+
+def assert_unlinked_host_path(target: Path, *, allow_missing: bool = False) -> Path:
+    """Run the link guard, reporting a linked component as a path confinement error."""
+    try:
+        return _assert_unlinked_host_path(target, allow_missing=allow_missing)
+    except ValueError as exc:
+        raise PathConfinementError(str(exc)) from exc
 
 
 def audit_records_with_chain_status(

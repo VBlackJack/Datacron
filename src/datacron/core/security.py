@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import bisect
 import re
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
@@ -26,7 +27,7 @@ from typing import Any, Final
 from datacron.core.config import Settings
 from datacron.core.markdown_headings import split_markdown_lines
 
-__all__ = ["REDACTED", "SecretMatch", "SecretRedactor"]
+__all__ = ["REDACTED", "SecretMatch", "SecretRedactor", "introduced_text"]
 
 REDACTED: Final[str] = "[REDACTED]"
 _SNIPPET_MAX_CHARS: Final[int] = 160
@@ -52,13 +53,13 @@ _SECRET_KEY_NAME: Final[str] = (
 _LABELLED_SECRET: Final[str] = (
     rf"(?i)(?P<prefix>(?<![A-Za-z0-9_-])[\"'*`]*{_SECRET_KEY_NAME}[\"'*`]*+[ \t]*+"
     r"(?::|=|\bis\b)[\"'*`]*+\s*+)"
-    r"(?P<secret>(?![\"']?\[REDACTED\][\"']?(?:[\s,;]|$))"
+    r"(?P<secret>(?![\"']?\[REDACTED\][\"']?(?:[\s,;.)\]\"'!?]|$))"
     r"(?:\"(?:\\.|[^\"\\\r\n])*\"|'(?:\\.|[^'\\\r\n])*'|"
     r"[|>][+-]?(?:\r?\n(?:[ \t]*\r?\n)*+[ \t]+\S[^\r\n]*)+|[^\s,;]+))"
 )
 _BEARER_SECRET: Final[str] = (
     r"(?i)(?P<prefix>\b(?:Bearer|Basic)\s+)"
-    r"(?P<secret>(?!\[REDACTED\](?:[\s,;]|$))[A-Za-z0-9._~+/-]{12,}={0,2})"
+    r"(?P<secret>(?!\[REDACTED\](?:[\s,;.)\]\"'!?]|$))[A-Za-z0-9._~+/-]{12,}={0,2})"
 )
 _KNOWN_TOKEN: Final[str] = (
     r"\b(?P<secret>(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
@@ -70,7 +71,7 @@ _KNOWN_TOKEN: Final[str] = (
 )
 _ENTERPRISE_CREDENTIAL: Final[str] = (
     r"(?P<prefix>(?:AccountKey[ \t]*=|https://hooks\.slack\.com/services/))"
-    r"(?P<secret>(?!\[REDACTED\](?:[\s,;]|$))"
+    r"(?P<secret>(?!\[REDACTED\](?:[\s,;.)\]\"'!?]|$))"
     r"[A-Za-z0-9+/]{32,}={0,2}|T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{12,})"
 )
 # The scheme starts where a run of scheme characters starts, for the same reason as
@@ -83,7 +84,7 @@ _URL_USERINFO_SECRET: Final[str] = (
 _SLUGGED_SECRET: Final[str] = (
     r"(?i)(?P<prefix>\b(?:password|passwd|pwd|token|api[_-]?key|access[_-]?key|"
     r"private[_-]?key|client[_-]?secret|fingerprint|thumbprint)-)"
-    r"(?P<secret>(?!\[REDACTED\](?:[\s,;]|$))[A-Za-z0-9][A-Za-z0-9._-]{3,})"
+    r"(?P<secret>(?!\[REDACTED\](?:[\s,;.)\]\"'!?]|$))[A-Za-z0-9][A-Za-z0-9._-]{3,})"
 )
 _PEM_PRIVATE_KEY: Final[str] = (
     r"(?s)(?P<secret>-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----"
@@ -99,7 +100,67 @@ _DEFAULT_NAMED_PATTERNS: Final[tuple[tuple[str, str], ...]] = (
     ("known_token", _KNOWN_TOKEN),
     ("url_userinfo_secret", _URL_USERINFO_SECRET),
 )
+# Write-side detection keeps only high-confidence signals: concrete credential formats
+# plus assignments with an explicit "=" or ":" separator and a secret-looking value.
+# Prose such as "the token is stored in Vault", "token-based" or "[[api-key-rotation]]"
+# is never a write-time secret. Fingerprints and thumbprints are public identifiers.
+_WRITE_SECRET_KEYWORDS: Final[str] = (
+    r"password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|"
+    r"private[_-]?key|client[_-]?secret|mdp|mot\s+de\s+passe"
+)
+_WRITE_KEY_NAME: Final[str] = (
+    rf"(?<![A-Za-z0-9_-])[_-]*(?:[A-Za-z0-9]+[_-]+)*(?:{_WRITE_SECRET_KEYWORDS})"
+    r"(?:[_-]key)?(?![A-Za-z0-9])"
+)
+_WRITE_LABELLED_SECRET: Final[re.Pattern[str]] = re.compile(
+    rf"(?i)[\"'*`]*{_WRITE_KEY_NAME}[\"'*`]*+[ \t]*+(?::|=)[\"'*`]*+[ \t]*+"
+    r"(?P<value>\"(?:\\.|[^\"\\\r\n])*\"|'(?:\\.|[^'\\\r\n])*'|[^\s,;]+)"
+)
+_WRITE_MIN_VALUE_CHARS: Final[int] = 8
+_WRITE_VALUE_TRIM: Final[str] = "\"'`*.,;)]!?"
+_WRITE_PLACEHOLDER_PREFIXES: Final[tuple[str, ...]] = (
+    "[",
+    "<",
+    "${",
+    "$(",
+    "{{",
+    "%",
+    "http://",
+    "https://",
+)
+_WRITE_PATTERN_NAMES: Final[frozenset[str]] = frozenset(
+    {"pem_private_key", "enterprise_credential", "known_token", "url_userinfo_secret"}
+)
 _SENSITIVE_KEY: Final[re.Pattern[str]] = re.compile(rf"(?i){_SECRET_KEY_NAME}")
+
+
+def _looks_like_secret_value(raw: str) -> bool:
+    value = raw.strip(_WRITE_VALUE_TRIM)
+    if len(value) < _WRITE_MIN_VALUE_CHARS or value.startswith(_WRITE_PLACEHOLDER_PREFIXES):
+        return False
+    if REDACTED in value:
+        return False
+    return any(char.isdigit() for char in value) or any(
+        not char.isalnum() and char not in "_-." for char in value
+    )
+
+
+def introduced_text(before: str | None, after: str) -> str:
+    """Return the lines of ``after`` that are not already present in ``before``.
+
+    Lines are compared as a multiset, so a duplicated line counts as introduced once more
+    than ``before`` held it. Without a ``before`` the whole ``after`` text is introduced.
+    """
+    if before is None:
+        return after
+    remaining = Counter(before.splitlines(keepends=True))
+    introduced: list[str] = []
+    for line in after.splitlines(keepends=True):
+        if remaining[line] > 0:
+            remaining[line] -= 1
+        else:
+            introduced.append(line)
+    return "".join(introduced)
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,6 +242,21 @@ class SecretRedactor:
             if pattern.search(text) is not None:
                 return True
         return False
+
+    def contains_write_secret(self, text: str) -> bool:
+        """Return whether ``text`` holds a high-confidence secret worth blocking a write for.
+
+        Unlike :meth:`contains_secret` this ignores prose mentions of secret words and only
+        reports credential formats, labelled assignments with a secret-looking value, and
+        operator-configured custom patterns.
+        """
+        for name, pattern in self._named_patterns:
+            if name in _WRITE_PATTERN_NAMES and pattern.search(text) is not None:
+                return True
+        for found in _WRITE_LABELLED_SECRET.finditer(text):
+            if _looks_like_secret_value(found.group("value")):
+                return True
+        return any(pattern.search(text) is not None for pattern in self._custom_patterns)
 
     def scan_text(self, text: str) -> list[SecretMatch]:
         """Return deduplicated, redacted secret findings ordered by line number."""

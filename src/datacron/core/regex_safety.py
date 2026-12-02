@@ -28,6 +28,15 @@ __all__ = [
 
 DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH: Final[int] = 512
 _CONSECUTIVE_UNBOUNDED_LIMIT: Final[int] = 3
+_SAMPLE_CODEPOINTS: Final[int] = 512
+_CATEGORY_CLASSES: Final[dict[str, str]] = {
+    "digit": r"\d",
+    "not_digit": r"\D",
+    "space": r"\s",
+    "not_space": r"\S",
+    "word": r"\w",
+    "not_word": r"\W",
+}
 _RE_PARSER: Any = importlib.import_module("re._parser")
 _REPEAT_OPCODES: Final[frozenset[Any]] = frozenset(
     {
@@ -36,6 +45,55 @@ _REPEAT_OPCODES: Final[frozenset[Any]] = frozenset(
         _RE_PARSER.POSSESSIVE_REPEAT,
     }
 )
+
+
+def _category_codepoints(category: Any) -> frozenset[int] | None:
+    pattern = _CATEGORY_CLASSES.get(str(category).replace("CATEGORY_", "").lower())
+    if pattern is None:
+        return None
+    compiled = re.compile(pattern)
+    return frozenset(cp for cp in range(_SAMPLE_CODEPOINTS) if compiled.fullmatch(chr(cp)))
+
+
+def _in_codepoints(items: Any) -> frozenset[int] | None:
+    members: set[int] = set()
+    negate = False
+    for opcode, value in items:
+        if opcode == _RE_PARSER.NEGATE:
+            negate = True
+        elif opcode == _RE_PARSER.LITERAL:
+            members.add(value)
+        elif opcode == _RE_PARSER.RANGE:
+            members.update(range(value[0], min(value[1], _SAMPLE_CODEPOINTS - 1) + 1))
+        elif opcode == _RE_PARSER.CATEGORY:
+            cat = _category_codepoints(value)
+            if cat is None:
+                return None
+            members |= cat
+        else:
+            return None
+    universe = frozenset(range(_SAMPLE_CODEPOINTS))
+    return universe - members if negate else frozenset(members)
+
+
+def _repeat_codepoints(inner: Any) -> frozenset[int] | None:
+    """Return the sampled codepoints a single-atom repeat body can match, or None if unknown."""
+    if len(inner) != 1:
+        return None
+    opcode, value = inner[0]
+    universe = frozenset(range(_SAMPLE_CODEPOINTS))
+    result: frozenset[int] | None = None
+    if opcode == _RE_PARSER.LITERAL:
+        result = frozenset({value})
+    elif opcode == _RE_PARSER.NOT_LITERAL:
+        result = universe - {value}
+    elif opcode == _RE_PARSER.ANY:
+        result = universe - {ord("\n")}
+    elif opcode == _RE_PARSER.IN:
+        result = _in_codepoints(value)
+    elif opcode == _RE_PARSER.CATEGORY:
+        result = _category_codepoints(value)
+    return result
 
 
 def _check_repeat_node(av: Any, *, in_repeat: bool) -> tuple[bool, bool]:
@@ -77,16 +135,31 @@ def _check_non_repeat_node(opcode: Any, av: Any, *, in_repeat: bool) -> bool:
 
 def _subpattern_has_catastrophic_node(nodes: Any, *, in_repeat: bool) -> bool:
     consecutive_unbounded = 0
+    previous_set: frozenset[int] | None = None
     for opcode, av in nodes:
         if opcode in _REPEAT_OPCODES:
             catastrophic, unbounded = _check_repeat_node(av, in_repeat=in_repeat)
             if catastrophic:
                 return True
-            consecutive_unbounded = consecutive_unbounded + 1 if unbounded else 0
+            current_set = _repeat_codepoints(av[2]) if unbounded else None
+            disjoint = (
+                consecutive_unbounded > 0
+                and previous_set is not None
+                and current_set is not None
+                and previous_set.isdisjoint(current_set)
+            )
+            if not unbounded:
+                consecutive_unbounded = 0
+            elif disjoint:
+                consecutive_unbounded = 1
+            else:
+                consecutive_unbounded += 1
+            previous_set = current_set
             if consecutive_unbounded >= _CONSECUTIVE_UNBOUNDED_LIMIT:
                 return True
             continue
         consecutive_unbounded = 0
+        previous_set = None
         if _check_non_repeat_node(opcode, av, in_repeat=in_repeat):
             return True
     return False
