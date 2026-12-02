@@ -13,7 +13,7 @@ Le setup interactif utilise le chemin de vault sélectionné ; son défaut est l
 Les versions actuelles expliquent ce choix avant de poser la question. Le mode non interactif
 `setup --yes` n'adopte plus un dossier arbitraire : il exige `--vault`,
 `DATACRON_VAULT_ROOT` ou un `.datacron/VAULT.yaml` existant dans le dossier courant. La racine du
-profil utilisateur (`Path.home()`) est toujours refusée dans le setup CLI et Datacron Companion,
+dossier de ton profil utilisateur est toujours refusée dans le setup CLI et Datacron Companion,
 même si elle est passée explicitement. Un sous-dossier dédié dans le profil reste valide.
 
 Retire uniquement les entrées MCP de Datacron pour la mauvaise cible, puis configure le bon
@@ -235,6 +235,31 @@ protocole projet installés manuellement et les enregistrements projet d'autres 
 peuvent rester ; retire-les avec `datacron protocol uninstall` ou `datacron unregister` avant de
 désinstaller l'exécutable.
 
+## Ai-je besoin de ripgrep ?
+
+Non, mais c'est recommandé. `search_regex` utilise ripgrep quand le serveur le trouve. Sans
+ripgrep, il se rabat sur un balayage intégré, qui :
+
+- est plus lent et ne parcourt que les notes indexées : une note modifiée hors de Datacron est
+  vue une fois que l'index l'a rattrapée ;
+- utilise la syntaxe des expressions régulières de Python au lieu de celle de ripgrep, si bien
+  que quelques motifs se comportent différemment ;
+- refuse les motifs de plus de 512 caractères et s'arrête quand son budget de temps
+  (`DATACRON_REGEX_FALLBACK_TIMEOUT_SECONDS`) est épuisé, ce qu'une requête sans aucune
+  correspondance peut atteindre sur un vault volumineux.
+
+L'installeur Windows n'inclut pas ripgrep. `datacron status` indique le backend utilisé sur sa
+ligne `regex:`. Pour ajouter ripgrep :
+
+1. Installe-le : `winget install BurntSushi.ripgrep.MSVC` sous Windows, `apt install ripgrep`
+   ou `brew install ripgrep` ailleurs.
+2. Redémarre ton client IA : un client déjà lancé garde son ancien `PATH`.
+3. Vérifie ce que voit le serveur : `datacron status` vérifie le `PATH` du terminal où il
+   s'exécute, tandis que le serveur lancé par ton client donne sa propre vue dans
+   `capabilities.regex_search_ripgrep` de `session_context`. S'il vaut toujours `false` après
+   le redémarrage, définis `DATACRON_RIPGREP_PATH` avec le chemin absolu de `rg` (sous Windows,
+   `(Get-Command rg).Source` l'affiche) dans l'environnement du serveur.
+
 ## Où sont les logs et comment diagnostiquer un problème ?
 
 Le setup crée `<vault>/.datacron/logs/`, `datacron status --vault "CHEMIN_VAULT"` affiche le
@@ -244,7 +269,7 @@ fonctionnel même si `policy.yaml` est invalide et nettoyant chemins et secrets)
 système, index et clients en lecture seule. Commence le diagnostic par ces commandes sur le vault
 voulu.
 
-L'emplacement actif du FileLogger est contrôlé par `DATACRON_LOG_DIR` ; son défaut actuel est
+L'emplacement des fichiers de log d'exécution est contrôlé par `DATACRON_LOG_DIR` ; son défaut actuel est
 `~/.datacron/logs`. Si le dossier de logs du sidecar est vide, vérifie cette variable
 d'environnement et le dossier par défaut. Définis `DATACRON_LOG_DIR` sur
 `<vault>/.datacron/logs` dans l'environnement du serveur si tu veux colocaliser les logs et le
