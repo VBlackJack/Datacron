@@ -198,7 +198,7 @@ Variables d'environnement utiles :
 | `DATACRON_READ_PATHS` | vide | allowlist de lecture ; le setup des clients la fixe au(x) vault(s) |
 | `DATACRON_WRITE_PATHS` | vide | allowlist d'écriture ; vide = write tools désactivés |
 | `DATACRON_POLICY_FILE` | non définie | complément explicite pour la politique verrouillée `policy.yaml` (fusionné au plafond le plus strict avec le chemin système de l'OS) |
-| `DATACRON_BLOCK_SECRET_WRITES` | `false` | garde d'écriture optionnelle qui refuse les écritures correspondant aux motifs `SecretRedactor` |
+| `DATACRON_BLOCK_SECRET_WRITES` | `false` | garde d'écriture optionnelle qui refuse une écriture dont la note résultante contient un identifiant à haute confiance qu'elle ne contenait pas déjà (les charges de manifeste sont vérifiées en entier) |
 | `DATACRON_MAX_RESULT_COUNT` | `20` | nombre max de résultats retournés |
 | `DATACRON_MAX_RESULT_TOKENS` | `8000` | budget token des résultats de recherche |
 | `DATACRON_REPAIR_MIN_INTERVAL_SECONDS` | `30` | intervalle minimal entre les sweeps repair-on-read ; `0` = chaque lecture |
@@ -425,7 +425,7 @@ le comportement sur tes propres notes, utilise `datacron eval` et un jeu de ques
 - Le contenu retourné aux clients est enveloppé dans `<vault_content>...</vault_content>`.
 - Les résultats sont bornés par nombre et par budget token.
 - Les accès filesystem sont confinés par `DATACRON_READ_PATHS` et `DATACRON_WRITE_PATHS`, avec plafonds non contournables au niveau OS via `policy.yaml` / `DATACRON_POLICY_FILE`.
-- Les secrets probables sont expurgés dans les journaux et à la lecture (`SecretRedactor`), et `DATACRON_BLOCK_SECRET_WRITES=true` (ou `block_secret_writes: true` dans `policy.yaml`) refuse toute écriture contenant un secret avant commit.
+- Les secrets probables sont expurgés dans les journaux et à la lecture (`SecretRedactor`), et `DATACRON_BLOCK_SECRET_WRITES=true` (ou `block_secret_writes: true` dans `policy.yaml`) refuse, avant commit, une écriture dont la note résultante contient un identifiant à haute confiance qu'elle ne contenait pas déjà (les charges de manifeste sont vérifiées en entier).
 - Les opérations MCP sont auditées dans les logs locaux et exportables via `datacron audit export --format json|csv` (preuve `chain_verified` et neutralisation des formules).
 
 ## Commandes CLI

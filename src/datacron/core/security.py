@@ -152,7 +152,11 @@ _WRITE_PLACEHOLDER_WORDS: Final[tuple[str, ...]] = (
     "XXX",
     "TODO",
     "HERE",
+    "CHANGEME",
 )
+# A placeholder word counts only as a whole token: delimited by the value edges, "_", "-"
+# or ".", so "exchange2019" (CHANGE) and "somewhere42" (HERE) stay real secrets.
+_WRITE_PLACEHOLDER_TOKEN_SPLIT: Final[re.Pattern[str]] = re.compile(r"[_.-]+")
 _WRITE_UPPER_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(r"[A-Z0-9_]+")
 _WRITE_LOWER_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(r"[a-z0-9_-]+")
 # "%VAR%", "%(name)s" and "%s" are templating placeholders (the whole value must match:
@@ -162,7 +166,7 @@ _WRITE_PERCENT_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(
     r"%(?:[A-Za-z_][A-Za-z0-9_]*%|\([A-Za-z_][A-Za-z0-9_]*\)[sdr]|[sdr])"
 )
 _WRITE_WRAPPED_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(
-    r"<\S*>|\$\{\S*\}|\$\(\S*\)|\{\{\S*\}\}"
+    r"<\S*>|\$\{\S*\}|\$\(\S*\)|\$?\{\{[^{}\r\n]*\}\}"
 )
 # An UPPER_SNAKE key ("DB_PASSWORD") is an environment variable, where a value made of
 # letters only is a real secret; after a prose label ("Password: documentation") it is not.
@@ -172,6 +176,13 @@ _WRITE_PATTERN_NAMES: Final[frozenset[str]] = frozenset(
 )
 _BASIC_CREDENTIALS: Final[re.Pattern[bytes]] = re.compile(rb"[\x20-\x7e]+:[\x20-\x7e]+")
 _SENSITIVE_KEY: Final[re.Pattern[str]] = re.compile(rf"(?i){_SECRET_KEY_NAME}")
+
+
+def _has_placeholder_token(value: str) -> bool:
+    """Return whether an upper-cased ``value`` holds a placeholder word as a whole token."""
+    return any(
+        token in _WRITE_PLACEHOLDER_WORDS for token in _WRITE_PLACEHOLDER_TOKEN_SPLIT.split(value)
+    )
 
 
 def _is_placeholder(value: str) -> bool:
@@ -184,19 +195,20 @@ def _is_placeholder(value: str) -> bool:
     ):
         return True
     if _WRITE_UPPER_PLACEHOLDER.fullmatch(value) is not None:
-        return any(word in value for word in _WRITE_PLACEHOLDER_WORDS)
+        return _has_placeholder_token(value)
     if _WRITE_LOWER_PLACEHOLDER.fullmatch(value) is not None:
-        upper = value.upper()
-        return any(word in upper for word in _WRITE_PLACEHOLDER_WORDS)
+        return _has_placeholder_token(value.upper())
     return False
 
 
 def _looks_like_secret_value(raw: str, *, word_label: bool = False) -> bool:
     """Judge one assignment value; ``word_label`` accepts long letters-only values."""
     value = raw.strip(_WRITE_VALUE_TRIM)
-    if value.startswith(REDACTED):
-        remainder = value[len(REDACTED) :].strip(_WRITE_VALUE_TRIM + ":")
-        return bool(remainder) and _looks_like_secret_value(remainder, word_label=word_label)
+    while value.startswith(REDACTED):
+        value = value[len(REDACTED) :].strip(_WRITE_VALUE_TRIM + ":")
+        if not value:
+            return False
+        raw = value
     if len(value) < _WRITE_MIN_VALUE_CHARS:
         return False
     if _is_placeholder(value) or _is_placeholder(raw.strip(_WRITE_QUOTE_TRIM)):

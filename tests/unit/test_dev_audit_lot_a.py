@@ -364,3 +364,51 @@ def test_guard_scales_linearly_on_long_lines_and_many_existing_secrets() -> None
     started = time.perf_counter()
     assert redactor.contains_write_secret_change(many, many) is False
     assert time.perf_counter() - started < 1.0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ansible_password: \"{{ lookup('env', 'PW') }}\"",
+        'password: "{{ vault_pw }}"',
+        "password: '{{ vault_pw }}'",
+        'token: "${{ secrets.GITHUB_TOKEN }}"',
+    ],
+)
+def test_quoted_template_placeholders_with_spaces_pass_the_guard(text: str) -> None:
+    assert SecretRedactor().contains_write_secret(text) is False
+
+
+def test_template_with_a_real_secret_suffix_is_blocked() -> None:
+    assert SecretRedactor().contains_write_secret('password: "{{ vault_pw }}Xk9mP2vL8q"') is True
+
+
+def test_many_redacted_markers_neither_crash_nor_stall() -> None:
+    redactor = SecretRedactor()
+    text = "password: " + REDACTED * 5000
+    started = time.perf_counter()
+    assert redactor.contains_write_secret_change(text, text + "\nmore prose\n") is False
+    assert isinstance(redactor.redact_text(text), str)
+    assert time.perf_counter() - started < 1.0
+    assert redactor.contains_write_secret("password: " + REDACTED * 5000 + "Xk9mP2vL8q") is True
+
+
+@pytest.mark.parametrize(
+    "text", ["password=exchange2019", "DB_PASSWORD=somewhere42", "password=nowhere2hide"]
+)
+def test_placeholder_words_inside_a_real_secret_do_not_make_it_a_placeholder(text: str) -> None:
+    assert SecretRedactor().contains_write_secret(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "YOUR_ACCESS_TOKEN=YOUR_ACCESS_TOKEN",
+        "token: your-token-here",
+        "api_key: REPLACE_ME_WITH_KEY",
+        "password: changeme-example-value",
+        "password: changeme",
+    ],
+)
+def test_whole_token_placeholder_words_still_pass_the_guard(text: str) -> None:
+    assert SecretRedactor().contains_write_secret(text) is False
