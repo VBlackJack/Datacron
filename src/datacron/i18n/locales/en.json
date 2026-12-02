@@ -189,7 +189,8 @@
     "config": {
       "saved": "Configuration saved ({config_path}, hash={content_hash}).",
       "invalid": "Invalid Datacron configuration: {detail}",
-      "read_only_refused": "Refusing to write VAULT.yaml: read-only mode is active (DATACRON_READ_ONLY or the enterprise policy force_read_only)."
+      "read_only_refused": "Refusing to write VAULT.yaml: read-only mode is active (DATACRON_READ_ONLY or the enterprise policy force_read_only).",
+      "companion_read_only_refused": "Refusing to change the Companion profile: read-only mode is active (DATACRON_READ_ONLY or the enterprise policy force_read_only); only ui_language may change."
     },
     "companion": {
       "launching": "Datacron Companion listening on {url}",

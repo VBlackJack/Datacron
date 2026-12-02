@@ -1608,10 +1608,15 @@ async function saveVaultConfig() {
       await savePreferences(preferences);
     } catch (err) {
       if (!vaultConfigSaved) throw err;
-      await refreshState();
-      setStatus(formatText(i18nText("settings.partial_saved"), {
+      const partial = formatText(i18nText("settings.partial_saved"), {
         error: err && err.message ? err.message : String(err)
-      }));
+      });
+      try {
+        await refreshState();
+      } catch (refreshErr) {
+        // The partial-save message matters more than a failed refresh.
+      }
+      setStatus(partial);
       return;
     }
   }

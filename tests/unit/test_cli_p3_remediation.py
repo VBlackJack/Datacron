@@ -183,3 +183,26 @@ def test_preset_and_tool_profile_messages_carry_no_python_reprs() -> None:
 
     assert "[" not in str(excinfo.value)
     assert "enterprise-readonly, team-runbook" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("values", "expected_exit"),
+    [({"durability": "strict"}, EXIT_VALIDATION_ERROR), ({"ui_language": "en"}, 0)],
+)
+def test_config_set_companion_target_follows_the_read_only_rule(
+    values: dict[str, str],
+    expected_exit: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile = tmp_path / "companion.json"
+    monkeypatch.setenv("DATACRON_COMPANION_CONFIG", str(profile))
+    monkeypatch.setenv("DATACRON_READ_ONLY", "true")
+    reset_settings_cache()
+
+    result = _RUNNER.invoke(
+        app, ["config", "set", "--target", "companion", "--values-json", json.dumps(values)]
+    )
+
+    assert result.exit_code == expected_exit, result.output
+    assert profile.exists() is (expected_exit == 0)

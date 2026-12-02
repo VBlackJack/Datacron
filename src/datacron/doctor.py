@@ -380,18 +380,27 @@ def _client_write_boundary(
     ``doctor`` runs in a shell whose DATACRON_WRITE_PATHS is usually empty, while the
     server reads the client entry that ``datacron setup --enable-write`` wrote. One
     entry with a confined path is enough; read-only is reported only when every entry
-    says so. ``None`` leaves the shell's verdict (writes blocked) standing.
+    says so. ``None`` leaves the shell's verdict (writes blocked) standing. A path
+    outside the policy allowed_write_roots does not count: the server refuses it.
     """
+    try:
+        _, policy = load_system_policy()
+    except SystemPolicyError:
+        return None
+    ceiling = policy.allowed_write_roots if policy is not None else ()
     writable: list[RegisteredClientEntry] = []
     confined: list[str] = []
     for entry in entries:
         if entry.read_only:
             continue
         entry_paths = [
-            str(path.expanduser().resolve())
-            for path in entry.write_paths
-            if is_within(path, vault_root)
-            or (memory_root is not None and is_within(path, memory_root))
+            str(resolved)
+            for resolved in (path.expanduser().resolve() for path in entry.write_paths)
+            if (
+                is_within(resolved, vault_root)
+                or (memory_root is not None and is_within(resolved, memory_root))
+            )
+            and (not ceiling or any(is_within(resolved, root) for root in ceiling))
         ]
         if entry_paths:
             writable.append(entry)

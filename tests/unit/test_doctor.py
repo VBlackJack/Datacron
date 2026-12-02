@@ -26,8 +26,9 @@ from typer.testing import CliRunner
 from datacron import setup_wizard
 from datacron.bootstrap import initialize_vault
 from datacron.cli import app
-from datacron.core.config import Settings
+from datacron.core.config import Settings, reset_settings_cache
 from datacron.core.paths import sidecar_index_db, sidecar_vault_config
+from datacron.core.policy import ENV_POLICY_FILE
 from datacron.doctor import run_doctor
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.installers.mcp_clients import ClientTarget
@@ -479,3 +480,47 @@ def test_doctor_write_boundary_skips_client_configs_when_no_client_is_inspected(
     checks = {row.name: row for row in run_doctor(vault, settings=settings, clients=()).checks}
 
     assert checks["write_boundary"].status == "warn"
+
+
+def test_doctor_write_boundary_ignores_client_paths_outside_the_policy_ceiling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+    allowed = vault.resolve() / "_drafts"
+    policy = tmp_path / "policy.yaml"
+    policy.write_text(
+        f"policy_version: 1\nallowed_write_roots:\n  - {allowed.as_posix()}\n", encoding="utf-8"
+    )
+    monkeypatch.setenv(ENV_POLICY_FILE, str(policy))
+    reset_settings_cache()
+    _register_cursor_entry(
+        tmp_path,
+        monkeypatch,
+        {
+            "DATACRON_VAULT_ROOT": str(vault.resolve()),
+            "DATACRON_WRITE_PATHS": str(vault.resolve() / "_memory"),
+        },
+    )
+    try:
+        check = _write_boundary(vault)
+    finally:
+        reset_settings_cache()
+
+    assert check["status"] == "warn"
+
+
+def test_doctor_write_boundary_survives_an_unresolvable_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+
+    def no_home(**_kwargs: object) -> list[object]:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(setup_wizard, "discover_targets", no_home)
+
+    check = _write_boundary(vault)
+
+    assert check["status"] == "warn"

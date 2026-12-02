@@ -3308,6 +3308,15 @@ def config_set_cmd(
         raise typer.Exit(code=EXIT_VALIDATION_ERROR) from exc
 
     if clean_target == "companion":
+        # Same rule as the Companion preferences API: under read-only mode or the
+        # policy force_read_only, only the UI language may change.
+        try:
+            companion_read_only = enforce_system_policy(get_settings()).read_only
+        except (SystemPolicyError, ValidationError) as exc:
+            _error(str(exc), exit_code=EXIT_VALIDATION_ERROR)
+        if companion_read_only and not (decoded and set(decoded) <= {"ui_language"}):
+            typer.echo(f"Error: {t('cli.config.companion_read_only_refused')}", err=True)
+            raise typer.Exit(code=ConfigReadOnlyError.exit_code)
         current_comp = read_companion_profile()
         # Without an explicit precondition, guard against an edit made between this
         # read and the write: the merge is based on the content just read.

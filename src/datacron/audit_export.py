@@ -85,7 +85,10 @@ class AuditExportResult:
     """Sanitized records, chain state, and how many matching records the scope withheld.
 
     ``omitted_count`` is ``None`` when a ``rel_path`` filter is set: a count for one
-    named path would tell whether an excluded note has journal activity.
+    named path would tell whether an excluded note has journal activity. Narrow time,
+    actor or op filters still narrow what the count covers, and the journal lives in the
+    storage root, so it also counts records about vaults that share that root. The
+    export runs locally for someone who can already read the journal file.
     """
 
     records: list[dict[str, Any]]

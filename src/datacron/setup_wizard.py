@@ -1261,7 +1261,8 @@ def registered_client_entries(vault_root: Path) -> list[RegisteredClientEntry] |
                     read_only=read_only,
                 )
             )
-    except (ClaudeDesktopConfigError, MCPClientError, OSError, ValueError) as exc:
+    # RuntimeError: Path.home() cannot be resolved (service accounts, stripped env).
+    except (ClaudeDesktopConfigError, MCPClientError, OSError, ValueError, RuntimeError) as exc:
         _LOGGER.warning("doctor could not read registered client entries: %s", exc)
         return None
     return entries
