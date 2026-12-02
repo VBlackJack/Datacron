@@ -15,9 +15,10 @@
 
 from __future__ import annotations
 
+import importlib
 import re
 from collections.abc import Sequence
-from typing import Final
+from typing import Any, Final
 
 __all__ = [
     "DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH",
@@ -26,55 +27,70 @@ __all__ = [
 ]
 
 DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH: Final[int] = 512
-_BRACE_QUANTIFIER_RE: Final[re.Pattern[str]] = re.compile(r"^\{\d+(?:,\d*)?\}")
-_BACKREF_QUANTIFIER_RE: Final[re.Pattern[str]] = re.compile(r"\\[1-9]\d*(?:[+*]|\{\d)")
+_CONSECUTIVE_UNBOUNDED_LIMIT: Final[int] = 3
+_RE_PARSER: Any = importlib.import_module("re._parser")
+_REPEAT_OPCODES: Final[frozenset[Any]] = frozenset({_RE_PARSER.MAX_REPEAT, _RE_PARSER.MIN_REPEAT})
+
+
+def _check_repeat_node(av: Any, *, in_repeat: bool) -> tuple[bool, bool]:
+    min_count, max_count, inner = av
+    is_variable = (min_count != max_count) or (max_count == _RE_PARSER.MAXREPEAT)
+    is_multi = (max_count == _RE_PARSER.MAXREPEAT) or (max_count > 1)
+    if in_repeat and is_variable:
+        return True, False
+    if _subpattern_has_catastrophic_node(inner, in_repeat=in_repeat or is_multi):
+        return True, False
+    return False, max_count == _RE_PARSER.MAXREPEAT
+
+
+def _check_non_repeat_node(opcode: Any, av: Any, *, in_repeat: bool) -> bool:
+    if opcode == _RE_PARSER.SUBPATTERN:
+        return _subpattern_has_catastrophic_node(av[-1], in_repeat=in_repeat)
+    if opcode == _RE_PARSER.BRANCH:
+        return in_repeat or any(
+            _subpattern_has_catastrophic_node(branch, in_repeat=False) for branch in av[1]
+        )
+    if opcode in {_RE_PARSER.ASSERT, _RE_PARSER.ASSERT_NOT}:
+        return _subpattern_has_catastrophic_node(av[1], in_repeat=in_repeat)
+    if opcode == _RE_PARSER.GROUPREF:
+        return in_repeat
+    if opcode == _RE_PARSER.GROUPREF_EXISTS:
+        yes_pat, no_pat = av[1], av[2]
+        return (
+            in_repeat
+            or _subpattern_has_catastrophic_node(yes_pat, in_repeat=in_repeat)
+            or (
+                no_pat is not None
+                and _subpattern_has_catastrophic_node(no_pat, in_repeat=in_repeat)
+            )
+        )
+    return False
+
+
+def _subpattern_has_catastrophic_node(nodes: Any, *, in_repeat: bool) -> bool:
+    consecutive_unbounded = 0
+    for opcode, av in nodes:
+        if opcode in _REPEAT_OPCODES:
+            catastrophic, unbounded = _check_repeat_node(av, in_repeat=in_repeat)
+            if catastrophic:
+                return True
+            consecutive_unbounded = consecutive_unbounded + 1 if unbounded else 0
+            if consecutive_unbounded >= _CONSECUTIVE_UNBOUNDED_LIMIT:
+                return True
+            continue
+        consecutive_unbounded = 0
+        if _check_non_repeat_node(opcode, av, in_repeat=in_repeat):
+            return True
+    return False
 
 
 def has_catastrophic_regex_shape(pattern: str) -> bool:
-    """Return True if ``pattern`` has nested repetition or quantified alternation."""
-    if _BACKREF_QUANTIFIER_RE.search(pattern):
-        return True
-    stack: list[bool] = []
-    in_char_class = False
-    index = 0
-    length = len(pattern)
-    while index < length:
-        char = pattern[index]
-        if char == "\\":
-            index += 2
-            continue
-        if in_char_class:
-            if char == "]":
-                in_char_class = False
-            index += 1
-            continue
-        if char == "[":
-            in_char_class = True
-            index += 1
-            continue
-        if char == "(":
-            stack.append(False)
-            index += 1
-            continue
-        if char == ")":
-            has_inner = stack.pop() if stack else False
-            next_slice = pattern[index + 1 :]
-            is_quantified = next_slice.startswith(("+", "*")) or bool(
-                _BRACE_QUANTIFIER_RE.match(next_slice)
-            )
-            if has_inner and is_quantified:
-                return True
-            if (has_inner or is_quantified) and stack:
-                stack[-1] = True
-            index += 1
-            continue
-        if stack and (
-            char in {"+", "*", "|"}
-            or (char == "{" and bool(_BRACE_QUANTIFIER_RE.match(pattern[index:])))
-        ):
-            stack[-1] = True
-        index += 1
-    return False
+    """Return True if ``pattern`` has nested repetition, quantified alternation, or backrefs."""
+    try:
+        parsed = _RE_PARSER.parse(pattern)
+    except re.error:
+        return False
+    return _subpattern_has_catastrophic_node(parsed, in_repeat=False)
 
 
 def validate_secret_redaction_patterns(patterns: Sequence[str]) -> list[str]:

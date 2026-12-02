@@ -44,6 +44,7 @@ from datacron.core.config import (
 from datacron.core.frontmatter import FrontmatterError
 from datacron.core.operation_log import OperationJournal, OperationLogError
 from datacron.core.paths import (
+    PathConfinementError,
     effective_extra_read_vaults,
     effective_memory_root,
     sidecar_index_db,
@@ -51,7 +52,8 @@ from datacron.core.paths import (
 )
 from datacron.core.policy import SystemPolicyError, load_system_policy
 from datacron.core.runbook_scope import RunbookScopeError, runbook_vault_folder
-from datacron.core.vault import build_configured_reader
+from datacron.core.scope import NoteAdmissionPolicy, SingleTenantVaultScope, admits_note_path
+from datacron.core.vault import SKIPPED_FOLDERS, build_configured_reader
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.organization.freshness import (
     FreshnessStatus,
@@ -120,19 +122,21 @@ class VaultStatsReport:
     chunk_count: int
     freshness: FreshnessBreakdown
     audit: AuditActivityStats
+    vault_config_valid: bool = True
+    index_error: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the report to a JSON-compatible dictionary."""
         return asdict(self)
 
 
-def _load_vault_config_safe(cfg_path: Path) -> tuple[bool, VaultConfig | None]:
+def _load_vault_config_safe(cfg_path: Path) -> tuple[bool, bool, VaultConfig | None]:
     if not cfg_path.is_file():
-        return False, None
+        return False, True, None
     try:
-        return True, load_vault_config(cfg_path)
+        return True, True, load_vault_config(cfg_path)
     except (OSError, TypeError, ValueError, ValidationError, yaml.YAMLError):
-        return True, None
+        return True, False, None
 
 
 def _resolve_runbook_prefix(
@@ -211,21 +215,33 @@ async def _scan_notes_stats(
     return total_notes, docs_notes, memory_notes, runbook_notes, parse_errors, freshness
 
 
-async def _read_index_stats(db_path: Path) -> tuple[bool, int, int]:
+async def _read_index_stats(db_path: Path) -> tuple[bool, int, int, str | None]:
     if not db_path.is_file():
-        return False, 0, 0
+        return False, 0, 0, None
     store = SQLiteFTS5Store()
     try:
         await store.open(db_path, read_only=True)
         index_stats = await store.stats()
-        return True, index_stats.note_count, index_stats.chunk_count
-    except (OSError, RuntimeError, ValueError, sqlite3.Error):
-        return True, 0, 0
+        return True, index_stats.note_count, index_stats.chunk_count, None
+    except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+        return True, 0, 0, type(exc).__name__
     finally:
         await store.close()
 
 
-def _read_audit_stats(storage_root: Path) -> AuditActivityStats:
+def _record_admitted(scope: SingleTenantVaultScope, rel_path: str) -> bool:
+    if not rel_path or not rel_path.casefold().endswith(".md"):
+        return True
+    try:
+        return admits_note_path(scope, rel_path)
+    except PathConfinementError:
+        return False
+
+
+def _read_audit_stats(
+    storage_root: Path,
+    scope: SingleTenantVaultScope,
+) -> AuditActivityStats:
     oplog_dir = storage_root / SIDECAR_DIR_NAME / OPLOG_DIR_NAME
     if not oplog_dir.is_dir():
         return AuditActivityStats()
@@ -235,25 +251,26 @@ def _read_audit_stats(storage_root: Path) -> AuditActivityStats:
         history_mode=DEFAULT_HISTORY_MODE,
     )
     try:
-        records = journal.read_records(allow_migration=False)
+        records, chain_verified = journal.read_records_with_status(allow_migration=False)
     except (OSError, OperationLogError, ValueError) as exc:
         return AuditActivityStats(chain_verified=False, journal_error=str(exc))
 
-    op_counts = dict(sorted(Counter(rec.op for rec in records).items()))
-    tool_counts = dict(sorted(Counter(rec.tool for rec in records).items()))
-    actor_counts = dict(sorted(Counter(rec.actor for rec in records).items()))
-    unique_notes = len({rec.rel_path for rec in records if rec.rel_path})
-    earliest = min((rec.timestamp for rec in records), default=None)
-    latest = max((rec.timestamp for rec in records), default=None)
+    admitted_records = [rec for rec in records if _record_admitted(scope, rec.rel_path)]
+    op_counts = dict(sorted(Counter(rec.op for rec in admitted_records).items()))
+    tool_counts = dict(sorted(Counter(rec.tool for rec in admitted_records).items()))
+    actor_counts = dict(sorted(Counter(rec.actor for rec in admitted_records).items()))
+    unique_notes = len({rec.rel_path for rec in admitted_records if rec.rel_path})
+    earliest = min((rec.timestamp for rec in admitted_records), default=None)
+    latest = max((rec.timestamp for rec in admitted_records), default=None)
     return AuditActivityStats(
-        total_operations=len(records),
+        total_operations=len(admitted_records),
         unique_notes_modified=unique_notes,
         operations_by_op=op_counts,
         operations_by_tool=tool_counts,
         operations_by_actor=actor_counts,
         earliest_operation=earliest,
         latest_operation=latest,
-        chain_verified=True,
+        chain_verified=chain_verified,
         journal_error=None,
     )
 
@@ -280,9 +297,17 @@ async def compute_vault_stats_async(
     storage_root = memory_root if dual_vault and memory_root is not None else resolved_vault
 
     cfg_path = sidecar_vault_config(resolved_vault, settings=active)
-    cfg_present, vault_cfg = _load_vault_config_safe(cfg_path)
+    cfg_present, cfg_valid, vault_cfg = _load_vault_config_safe(cfg_path)
     org_cfg = vault_cfg.organization if vault_cfg is not None else None
     runbook_prefix = _resolve_runbook_prefix(resolved_vault, active, memory_root)
+    admission_policy = NoteAdmissionPolicy(
+        excluded_folders=SKIPPED_FOLDERS
+        | (frozenset(vault_cfg.excluded_folders) if vault_cfg is not None else frozenset()),
+        excluded_files=(
+            frozenset(vault_cfg.excluded_files) if vault_cfg is not None else frozenset()
+        ),
+    )
+    scope = SingleTenantVaultScope(resolved_vault, active, admission_policy)
 
     (
         total_notes,
@@ -298,10 +323,10 @@ async def compute_vault_stats_async(
         ref_day=today or utc_today(),
         runbook_prefix=runbook_prefix,
     )
-    index_present, indexed_notes, chunk_count = await _read_index_stats(
+    index_present, indexed_notes, chunk_count, index_error = await _read_index_stats(
         sidecar_index_db(resolved_vault, settings=active)
     )
-    audit = await asyncio.to_thread(_read_audit_stats, storage_root)
+    audit = await asyncio.to_thread(_read_audit_stats, storage_root, scope)
 
     return VaultStatsReport(
         version=__version__,
@@ -324,6 +349,8 @@ async def compute_vault_stats_async(
         chunk_count=chunk_count,
         freshness=freshness,
         audit=audit,
+        vault_config_valid=cfg_valid,
+        index_error=index_error,
     )
 
 

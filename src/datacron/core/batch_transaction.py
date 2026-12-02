@@ -35,7 +35,6 @@ from typing import (
     Concatenate,
     Final,
     Literal,
-    NoReturn,
     ParamSpec,
     TypeAlias,
     TypeVar,
@@ -95,6 +94,7 @@ from datacron.core.paths import (
     assert_within_paths,
     effective_memory_root,
     is_memory_rel_path,
+    strict_json_loads,
 )
 from datacron.core.recovery import BlockedOperation
 from datacron.core.scope import assert_path_chain_without_links
@@ -735,6 +735,7 @@ class OrganizationBatchTransaction:
         self._remove_orphan_stages({pending.batch_id for pending in batches})
         return BatchRecoveryOutcome(recovered=recovered)
 
+    @_following_vault_case
     def inspect(self) -> tuple[BlockedOperation, ...]:
         """Inspect pending batches without changing vault or sidecar bytes.
 
@@ -3036,10 +3037,11 @@ def _recovery_alias_index(
 
 def _sidecar_mapping(data: bytes, *, label: str) -> dict[str, str]:
     try:
-        payload = json.loads(
+        payload = strict_json_loads(
             data.decode("utf-8", errors="strict"),
-            object_pairs_hook=_unique_json_object,
-            parse_constant=_reject_json_constant,
+            duplicate_message="duplicate JSON key: {key}",
+            constant_message="non-finite JSON number is forbidden: {value}",
+            error_factory=OperationLogError,
         )
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise OperationLogError(f"invalid {label} JSON") from exc
@@ -3869,29 +3871,17 @@ def _json_bytes(payload: object) -> bytes:
 
 def _json_object(data: bytes, label: str) -> dict[str, object]:
     try:
-        payload = json.loads(
+        payload = strict_json_loads(
             data.decode("ascii", errors="strict"),
-            object_pairs_hook=_unique_json_object,
-            parse_constant=_reject_json_constant,
+            duplicate_message="duplicate JSON key: {key}",
+            constant_message="non-finite JSON number is forbidden: {value}",
+            error_factory=OperationLogError,
         )
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise OperationLogError(f"invalid {label} JSON") from exc
     if not isinstance(payload, dict):
         raise OperationLogError(f"{label} must be a JSON object")
     return payload
-
-
-def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise OperationLogError(f"duplicate JSON key: {key}")
-        result[key] = value
-    return result
-
-
-def _reject_json_constant(value: str) -> NoReturn:
-    raise OperationLogError(f"non-finite JSON number is forbidden: {value}")
 
 
 def _read_bounded_file(path: Path, *, limit: int, label: str) -> bytes:

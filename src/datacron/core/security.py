@@ -50,37 +50,43 @@ _SECRET_KEY_NAME: Final[str] = (
     r"(?:[_-]key)?(?![A-Za-z0-9])"
 )
 _LABELLED_SECRET: Final[str] = (
-    rf"(?i)(?P<prefix>[\"']?{_SECRET_KEY_NAME}[\"']?\s*(?::|=|\bis\b)\s*)"
-    r"(?P<secret>\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s,;]+)"
+    rf"(?i)(?P<prefix>(?<![A-Za-z0-9_-])[\"'*`]*{_SECRET_KEY_NAME}[\"'*`]*[ \t]*"
+    r"(?::|=|\bis\b)[\"'*`]*\s*)"
+    r"(?P<secret>(?!\"?\[REDACTED\]\"?(?:[\s,;]|$))"
+    r"(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[|>][+-]?(?:\r?\n[ \t]+\S[^\r\n]*)+|[^\s,;]+))"
 )
 _BEARER_SECRET: Final[str] = (
-    r"(?i)(?P<prefix>\b(?:Bearer|Basic)\s+)(?P<secret>[A-Za-z0-9._~+/-]{12,}={0,2})"
+    r"(?i)(?P<prefix>\b(?:Bearer|Basic)\s+)"
+    r"(?P<secret>(?!\[REDACTED\](?:[\s,;]|$))[A-Za-z0-9._~+/-]{12,}={0,2})"
 )
 _KNOWN_TOKEN: Final[str] = (
-    r"(?P<secret>\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+    r"\b(?P<secret>(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
     r"sk-[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|"
     r"xox[abprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|"
     r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|"
-    r"hv[bs]\.[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{30,})\b)"
+    r"hv[bs]\.[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{30,}))"
+    r"(?![A-Za-z0-9_])"
 )
 _ENTERPRISE_CREDENTIAL: Final[str] = (
-    r"(?P<prefix>(?:AccountKey\s*=|https://hooks\.slack\.com/services/))"
-    r"(?P<secret>[A-Za-z0-9+/]{32,}={0,2}|T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{12,})"
+    r"(?P<prefix>(?:AccountKey[ \t]*=|https://hooks\.slack\.com/services/))"
+    r"(?P<secret>(?!\[REDACTED\](?:[\s,;]|$))"
+    r"[A-Za-z0-9+/]{32,}={0,2}|T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{12,})"
 )
 # The scheme starts where a run of scheme characters starts, for the same reason as
 # the key name above: a start at every word boundary rescanned "a-a-a-..." to its end
 # once per segment. Leading digits and marks stay in the (preserved) prefix.
 _URL_USERINFO_SECRET: Final[str] = (
     r"(?P<prefix>(?<![A-Za-z0-9+.-])[0-9+.-]*[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]+:)"
-    r"(?P<secret>[^\s@/]+)(?=@)"
+    r"(?P<secret>(?!\[REDACTED\]@)[^\s@/]+)(?=@)"
 )
 _SLUGGED_SECRET: Final[str] = (
     r"(?i)(?P<prefix>\b(?:password|passwd|pwd|token|api[_-]?key|access[_-]?key|"
     r"private[_-]?key|client[_-]?secret|fingerprint|thumbprint)-)"
-    r"(?P<secret>[A-Za-z0-9][A-Za-z0-9._-]{3,})"
+    r"(?P<secret>(?!\[REDACTED\](?:[\s,;]|$))[A-Za-z0-9][A-Za-z0-9._-]{3,})"
 )
 _PEM_PRIVATE_KEY: Final[str] = (
-    r"(?s)(?P<secret>-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----.*?"
+    r"(?s)(?P<secret>-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----"
+    r"(?:[^-]|-(?!----(?:BEGIN|END) ))*?"
     r"-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----)"
 )
 _DEFAULT_NAMED_PATTERNS: Final[tuple[tuple[str, str], ...]] = (
@@ -164,7 +170,9 @@ class SecretRedactor:
             for match in pattern.finditer(source):
                 group = "secret" if "secret" in pattern.groupindex else 0
                 left, right = match.span(group)
-                if left >= end or right <= start:
+                if left < 0 or right < 0:
+                    left, right = match.span(0)
+                if left < 0 or right < 0 or left >= end or right <= start:
                     continue
                 secret = source[left:right]
                 if not secret or secret not in value:
@@ -215,6 +223,8 @@ class SecretRedactor:
     @staticmethod
     def _replace_secret_group(match: re.Match[str]) -> str:
         start, end = match.span("secret")
+        if start < 0 or end < 0:
+            return REDACTED
         relative_start = start - match.start()
         relative_end = end - match.start()
         matched = match.group(0)

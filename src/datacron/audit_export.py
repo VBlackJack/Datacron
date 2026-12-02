@@ -18,8 +18,9 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -43,12 +44,14 @@ __all__ = [
     "AUDIT_EXPORT_FIELDS",
     "AUDIT_EXPORT_SCHEMA",
     "audit_records_for_export",
+    "audit_records_with_chain_status",
     "export_audit_csv",
     "export_audit_json",
     "parse_audit_timestamp",
 ]
 
 AUDIT_EXPORT_SCHEMA: Final[str] = "datacron-audit-export-v1"
+_DATE_ONLY_PATTERN: Final[re.Pattern[str]] = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _CSV_FORMULA_PREFIXES: Final[tuple[str, ...]] = ("=", "+", "-", "@", "\t", "\r", "\n")
 _CSV_FORMULA_CHARS: Final[frozenset[str]] = frozenset({"=", "+", "-", "@"})
 AUDIT_EXPORT_FIELDS: Final[tuple[str, ...]] = (
@@ -66,11 +69,14 @@ AUDIT_EXPORT_FIELDS: Final[tuple[str, ...]] = (
 )
 
 
-def parse_audit_timestamp(raw: str) -> datetime:
+def parse_audit_timestamp(raw: str, *, end_of_day: bool = False) -> datetime:
     """Parse an ISO-8601 date or timestamp into UTC."""
     cleaned = raw.strip()
     if not cleaned:
         raise ValueError("Timestamp filter must not be empty")
+    if end_of_day and _DATE_ONLY_PATTERN.fullmatch(cleaned):
+        day = date.fromisoformat(cleaned)
+        return datetime(day.year, day.month, day.day, 23, 59, 59, 999999, tzinfo=UTC)
     parsed = datetime.fromisoformat(cleaned)
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=UTC)
@@ -89,8 +95,12 @@ def _sanitize_record(
     *,
     redactor: SecretRedactor | None = None,
 ) -> dict[str, Any]:
-    raw_request_id = record.parameters.get("request_id")
+    raw_request_id = record.parameters.get("request_key_hash")
+    if raw_request_id is None:
+        raw_request_id = record.parameters.get("request_id")
     request_id = str(raw_request_id) if raw_request_id is not None else None
+    if request_id is not None and redactor is not None:
+        request_id = redactor.redact_text(request_id)
     rel_path = redactor.redact_text(record.rel_path) if redactor is not None else record.rel_path
     actor = redactor.redact_text(record.actor) if redactor is not None else record.actor
     return {
@@ -141,7 +151,7 @@ def _record_admitted(scope: SingleTenantVaultScope, record: OperationRecord) -> 
         return False
 
 
-def audit_records_for_export(
+def audit_records_with_chain_status(
     vault_root: Path,
     *,
     settings: Settings | None = None,
@@ -151,15 +161,15 @@ def audit_records_for_export(
     tool: str | None = None,
     rel_path: str | None = None,
     op: str | None = None,
-) -> list[dict[str, Any]]:
-    """Read and filter sanitized operation-journal records strictly read-only."""
+) -> tuple[list[dict[str, Any]], bool]:
+    """Read and filter sanitized journal records plus hash-chain verification state."""
     resolved_vault = vault_root.expanduser().resolve()
     active = settings or get_settings()
     memory_root = effective_memory_root(resolved_vault, settings=active)
     storage_root = memory_root if memory_root is not None else resolved_vault
     oplog_dir = storage_root / SIDECAR_DIR_NAME / OPLOG_DIR_NAME
     if not oplog_dir.is_dir():
-        return []
+        return [], True
     vault_cfg = (
         load_vault_config(sidecar_vault_config(resolved_vault, settings=active)) or VaultConfig()
     )
@@ -176,8 +186,8 @@ def audit_records_for_export(
         retention_days=DEFAULT_HISTORY_RETENTION_DAYS,
         history_mode=DEFAULT_HISTORY_MODE,
     )
-    records = journal.read_records(allow_migration=False)
-    return [
+    records, chain_verified = journal.read_records_with_status(allow_migration=False)
+    filtered = [
         _sanitize_record(rec, redactor=redactor)
         for rec in records
         if _record_admitted(scope, rec)
@@ -191,6 +201,32 @@ def audit_records_for_export(
             op=op,
         )
     ]
+    return filtered, chain_verified
+
+
+def audit_records_for_export(
+    vault_root: Path,
+    *,
+    settings: Settings | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    actor: str | None = None,
+    tool: str | None = None,
+    rel_path: str | None = None,
+    op: str | None = None,
+) -> list[dict[str, Any]]:
+    """Read and filter sanitized operation-journal records strictly read-only."""
+    records, _chain_verified = audit_records_with_chain_status(
+        vault_root,
+        settings=settings,
+        since=since,
+        until=until,
+        actor=actor,
+        tool=tool,
+        rel_path=rel_path,
+        op=op,
+    )
+    return records
 
 
 def export_audit_json(

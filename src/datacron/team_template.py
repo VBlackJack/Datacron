@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Final, Literal, final
 
 import yaml
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 
 from datacron.core.config import VaultConfig
 
@@ -68,6 +68,20 @@ class TeamTemplate(BaseModel):
                 f"Unsupported template_version {value}; expected {TEAM_TEMPLATE_VERSION}"
             )
         return value
+
+    @model_validator(mode="after")
+    def _validate_coherent_setup_options(self) -> TeamTemplate:
+        if self.read_only is True and self.enable_write is True:
+            raise ValueError("Team template cannot combine read_only=true with enable_write=true.")
+        if self.preset == "enterprise-readonly" and self.enable_write is True:
+            raise ValueError(
+                "Team template cannot combine preset='enterprise-readonly' with enable_write=true."
+            )
+        if self.preset == "team-runbook" and self.read_only is True:
+            raise ValueError(
+                "Team template cannot combine preset='team-runbook' with read_only=true."
+            )
+        return self
 
     def vault_config_values(self) -> dict[str, Any]:
         """Return only the non-empty ``VAULT.yaml`` overrides declared by this template."""

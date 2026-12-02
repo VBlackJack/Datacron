@@ -41,6 +41,7 @@ from datacron.core.batch_transaction import (
     BatchRecoveryOutcome,
     OrganizationBatchTransaction,
 )
+from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import (
     CANONICAL_ULID_PATTERN,
     MEMORY_ROOT_SUBFOLDERS,
@@ -893,6 +894,16 @@ class FilesystemVaultWriter:
                 "re-read and retry with exact expected_hash"
             )
 
+    def _guard_secret_write(self, after_bytes: bytes) -> None:
+        if not self._settings.block_secret_writes:
+            return
+        candidate_text = after_bytes.decode("utf-8", errors="replace")
+        if self._secret_redactor.contains_secret(candidate_text):
+            raise SecretWriteBlockedError(
+                "Write refused: content matches a secret redaction rule "
+                "while block_secret_writes is enabled."
+            )
+
     def _write_without_operation_sync(
         self,
         target: Path,
@@ -900,6 +911,7 @@ class FilesystemVaultWriter:
         after_bytes: bytes,
     ) -> str:
         """Write unlogged content, then apply retention without deleting its backup."""
+        self._guard_secret_write(after_bytes)
         preserved: set[str] = set()
         if before_bytes is not None:
             preserved.add(self._operation_journal.store_history(before_bytes))
@@ -916,13 +928,8 @@ class FilesystemVaultWriter:
         note_id: str | None,
         operation: OperationContext,
     ) -> str:
-        if self._settings.block_secret_writes and operation.op != "revert":
-            candidate_text = after_bytes.decode("utf-8", errors="replace")
-            if self._secret_redactor.contains_secret(candidate_text):
-                raise SecretWriteBlockedError(
-                    "Write refused: content matches a secret redaction rule "
-                    "while block_secret_writes is enabled."
-                )
+        if operation.op != "revert":
+            self._guard_secret_write(after_bytes)
         before_hash = sha256_bytes(before_bytes) if before_bytes is not None else None
         after_hash = sha256_bytes(after_bytes)
         resolved_note_id = self._resolve_operation_note_id(
@@ -1248,12 +1255,20 @@ class FilesystemVaultWriter:
         if not pending_path.is_file():
             raise FileNotFoundError(f"pending operation not found: {cleaned_operation_id}")
         initial = self._operation_journal.read_pending(pending_path)
-        candidate = self._resolve_record_candidate(initial.rel_path)
+        candidate = assert_within_write_paths(
+            self._resolve_record_candidate(initial.rel_path),
+            self._settings,
+        )
         safe_rel_path = self._safe_relative_path(candidate)
         with (
             self._advisory_lock(f"note:{self._lock_key(candidate)}"),
             self._advisory_lock("oplog"),
         ):
+            candidate = assert_within_write_paths(
+                self._resolve_record_candidate(initial.rel_path),
+                self._settings,
+            )
+            safe_rel_path = self._safe_relative_path(candidate)
             original, current_bytes, current_hash, blocked = self._load_repair_state(
                 pending_path,
                 initial,
@@ -1629,32 +1644,25 @@ class FilesystemVaultWriter:
             return self._memory_root
         return self._vault_root
 
-    def _resolve_record_candidate(self, rel_path: str) -> Path:
-        return (
-            resolve_vault_rel_target(
-                self._vault_root,
-                rel_path,
-                memory_root=self._memory_root,
-                settings=self._settings,
-            )
-            .expanduser()
-            .resolve()
-        )
-
-    def _resolve_target(self, rel_path: str) -> tuple[Path, Path]:
+    def _lexical_record_target(self, rel_path: str) -> Path:
         assert_vault_rel_path(rel_path)
-        # The link check reads the lexical spelling, before anything resolves it
-        # or creates a folder along it. It used to run on the resolved target,
-        # after mkdir: resolution had already followed any symlink or junction on
-        # the way, so the check could only ever see the place it led to, and the
-        # missing folders had been created there first.
         lexical = resolve_vault_rel_target(
             self._vault_root,
             rel_path,
             memory_root=self._memory_root,
             settings=self._settings,
         ).expanduser()
-        assert_path_chain_without_links(lexical, allow_missing=True)
+        assert_path_chain_without_links(
+            lexical,
+            anchor=self._anchor_for_rel_path(rel_path),
+            allow_missing=True,
+        )
+        return lexical
+
+    def _resolve_record_candidate(self, rel_path: str) -> Path:
+        return self._lexical_record_target(rel_path).resolve()
+
+    def _resolve_target(self, rel_path: str) -> tuple[Path, Path]:
         candidate = self._resolve_record_candidate(rel_path)
         target = assert_within_write_paths(candidate, self._settings)
         return target, self._safe_relative_path(target)
@@ -1719,9 +1727,9 @@ class FilesystemVaultWriter:
         ):
             yield
 
-    @staticmethod
-    def _lock_key(target: Path) -> str:
-        return os.path.normcase(str(target))
+    def _lock_key(self, target: Path) -> str:
+        raw = str(target)
+        return raw.casefold() if filesystem_folds_case(self._vault_root) else raw
 
     def _ulid_exists(self, note_id: str) -> bool:
         """Return whether an authoritative identity source contains ``note_id``.

@@ -38,6 +38,10 @@ from datacron.core.config import (
     RunbooksConfig,
 )
 from datacron.core.paths import (
+    ASCII_CONTROL_CHAR_BOUNDARY,
+    PathConfinementError,
+    assert_unlinked_host_path,
+    assert_vault_rel_path,
     canonical_memory_root_rel_path,
     is_memory_root_folder,
     is_memory_root_rel_path,
@@ -165,10 +169,29 @@ def admit_runbook_write(
         memory_root=memory_root,
         extra_read_vaults=extra_read_vaults,
     )
+    if any(ord(character) < ASCII_CONTROL_CHAR_BOUNDARY for character in given) or (
+        given.replace("\\", "/").startswith("//")
+    ):
+        raise RunbookScopeError(f"runbook write refused: {given!r}")
     candidate = Path(path)
     if not candidate.is_absolute():
-        candidate = _physical(str(path), vault_root=vault_root, memory_root=memory_root)
-    resolved = candidate.expanduser().resolve()
+        try:
+            assert_vault_rel_path(given)
+        except PathConfinementError as exc:
+            raise RunbookScopeError(
+                f"runbook write refused: {given!r} is outside DATACRON_RUNBOOK_VAULT ({exc})"
+            ) from exc
+        resolved_vault = vault_root.expanduser().resolve()
+        resolved_memory = memory_root.expanduser().resolve() if memory_root is not None else None
+        lexical = _physical(given, vault_root=resolved_vault, memory_root=resolved_memory)
+    else:
+        lexical = candidate
+    try:
+        assert_unlinked_host_path(lexical, allow_missing=True)
+        assert_unlinked_host_path(runbook_vault, allow_missing=True)
+    except (OSError, ValueError) as exc:
+        raise RunbookScopeError(f"runbook write refused: {given!r}: {exc}") from exc
+    resolved = lexical.expanduser().resolve()
     base = runbook_vault.expanduser().resolve()
     if not is_within(resolved, base) or resolved == base:
         raise RunbookScopeError(

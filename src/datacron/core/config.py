@@ -27,7 +27,7 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Final, final
+from typing import Annotated, Any, Final, Self, final
 
 import yaml
 from pydantic import (
@@ -1742,6 +1742,18 @@ class Settings(BaseSettings):
             object.__setattr__(self, key, value)
         return self
 
+    def model_copy(
+        self,
+        *,
+        update: Mapping[str, Any] | None = None,
+        deep: bool = False,
+    ) -> Self:
+        """Copy settings while re-enforcing any active locked enterprise system policy."""
+        copied = super().model_copy(update=update, deep=deep)
+        for key, value in _system_policy_updates(copied).items():
+            object.__setattr__(copied, key, value)
+        return copied
+
     @field_validator("redact_secrets", mode="before")
     @classmethod
     def _normalize_redact_secrets(cls, value: object) -> str:
@@ -1925,7 +1937,11 @@ def enforce_system_policy(
     updates = _system_policy_updates(settings, policy=policy)
     if not updates:
         return settings
-    return settings.model_copy(update=updates)
+    copied = settings.model_copy()
+    if policy is not None:
+        for key, value in _system_policy_updates(copied, policy=policy).items():
+            object.__setattr__(copied, key, value)
+    return copied
 
 
 @lru_cache(maxsize=1)

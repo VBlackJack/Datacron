@@ -24,8 +24,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import BinaryIO, Final, NoReturn, TypeAlias
+from typing import BinaryIO, Final, TypeAlias
 
+from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import (
     DEFAULT_OPERATION_HISTORY_PURGE_MIN_INTERVAL_SECONDS,
     HISTORY_DIR_NAME,
@@ -42,6 +43,7 @@ from datacron.core.durability import (
 from datacron.core.hashing import sha256_bytes
 from datacron.core.logger import get_logger
 from datacron.core.paths import is_link_stat as _is_link
+from datacron.core.paths import strict_json_loads
 
 JsonScalar: TypeAlias = str | int | float | bool | None
 
@@ -70,7 +72,6 @@ Sixty-four bits, which makes a collision between two of a vault's request keys a
 practical impossibility, and costs one integer per keyed record rather than a
 113-byte string.
 """
-_FILE_ATTRIBUTE_REPARSE_POINT: Final[int] = 0x0400
 _RECORD_KEYS_V2: Final[frozenset[str]] = frozenset(
     {
         "actor",
@@ -738,24 +739,44 @@ class OperationJournal:
         path.unlink()
         _durable_flush_directory(self._guard_pending_root())
 
-    def read_records(self, *, allow_migration: bool = True) -> list[OperationRecord]:
+    def read_records_with_status(
+        self,
+        *,
+        allow_migration: bool = True,
+    ) -> tuple[list[OperationRecord], bool]:
+        """Return ``(records, chain_verified)``; v1 unchained logs yield ``False``."""
         operations_path = self._guard_operations_path()
         if not operations_path.is_file():
-            return []
+            return [], True
         if not allow_migration:
             data = operations_path.read_bytes()
-            records = _parse_records(data, verify_chain=False)
-            if not records:
-                return []
-            versions = {record.format_version for record in records}
-            if versions == {1}:
-                return records
-            if versions == {_FORMAT_VERSION}:
-                return _parse_records(data, verify_chain=True)
-            raise OperationLogError("operation log contains mixed legacy and chained records")
+            first_line = _first_nonempty_ascii_line(data)
+            if first_line is None:
+                return [], True
+            try:
+                first_payload = _strict_json_loads(first_line)
+            except (json.JSONDecodeError, _StrictJsonError) as exc:
+                raise OperationLogError("invalid JSONL at line 1") from exc
+            first_record = OperationRecord.from_dict(first_payload)
+            if first_record.format_version == 1:
+                records = _parse_records(data, verify_chain=False)
+                if any(record.format_version != 1 for record in records):
+                    raise OperationLogError(
+                        "operation log contains mixed legacy and chained records"
+                    )
+                return records, False
+            if first_record.format_version == _FORMAT_VERSION:
+                return _parse_records(data, verify_chain=True), True
+            raise OperationLogError(
+                f"operation record schema requires format_version {_FORMAT_VERSION}"
+            )
         self._ensure_tail_state()
         operations_path = self._guard_operations_path()
-        return _parse_records(operations_path.read_bytes(), verify_chain=True)
+        return _parse_records(operations_path.read_bytes(), verify_chain=True), True
+
+    def read_records(self, *, allow_migration: bool = True) -> list[OperationRecord]:
+        records, _chain_verified = self.read_records_with_status(allow_migration=allow_migration)
+        return records
 
     def latest_record_for_path(self, rel_path: str) -> OperationRecord | None:
         """Return the latest committed record for one exact vault-relative path.
@@ -780,14 +801,15 @@ class OperationJournal:
             return None
         self._ensure_tail_state()
         operations_path = self._guard_operations_path()
-        path_identity = _relative_path_identity(rel_path)
+        fold_case = filesystem_folds_case(self._vault_root)
+        path_identity = _relative_path_identity(rel_path, fold_case=fold_case)
         match: OperationRecord | None = None
         for _offset, record in _iter_verified_records_reverse(operations_path):
             if match is not None:
                 # Reaching the next record verified the match against the line it
                 # chains to, which is the only reason to have read one line further.
                 return match
-            if _relative_path_identity(record.rel_path) == path_identity:
+            if _relative_path_identity(record.rel_path, fold_case=fold_case) == path_identity:
                 match = record
         return match
 
@@ -1081,8 +1103,11 @@ def _add_record_hashes(record: OperationRecord, retained: set[str]) -> None:
     retained.add(record.after_hash)
 
 
-def _relative_path_identity(rel_path: str) -> str:
-    return os.path.normcase(rel_path)
+def _relative_path_identity(rel_path: str, *, fold_case: bool | None = None) -> str:
+    if fold_case is None:
+        return os.path.normcase(rel_path)
+    normalized = rel_path.replace("\\", "/") if os.name == "nt" else rel_path
+    return normalized.casefold() if fold_case else normalized
 
 
 def _require_exact_record_keys(payload: dict[object, object]) -> None:
@@ -1342,25 +1367,25 @@ def _parses_as_json(fragment: bytes) -> bool:
     return True
 
 
+def _first_nonempty_ascii_line(data: bytes) -> str | None:
+    try:
+        text = data.decode("ascii", errors="strict")
+    except UnicodeDecodeError as exc:
+        raise OperationLogError("operation log must be ASCII JSONL") from exc
+    for raw_line in text.split("\n"):
+        cleaned = raw_line.rstrip("\r")
+        if cleaned:
+            return cleaned
+    return None
+
+
 def _strict_json_loads(text: str) -> object:
-    return json.loads(
+    return strict_json_loads(
         text,
-        object_pairs_hook=_unique_json_object,
-        parse_constant=_reject_json_constant,
+        duplicate_message="duplicate JSON key: {key}",
+        constant_message="non-finite JSON number is forbidden: {value}",
+        error_factory=_StrictJsonError,
     )
-
-
-def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise _StrictJsonError(f"duplicate JSON key: {key}")
-        result[key] = value
-    return result
-
-
-def _reject_json_constant(value: str) -> NoReturn:
-    raise _StrictJsonError(f"non-finite JSON number is forbidden: {value}")
 
 
 def _atomic_write(path: Path, data: bytes) -> None:
