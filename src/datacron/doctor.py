@@ -22,7 +22,7 @@ import re
 import shutil
 import sqlite3
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -83,6 +83,9 @@ _PATH_HASH_KEYS: Final[frozenset[str]] = frozenset(
 _PATH_LIST_HASH_KEYS: Final[frozenset[str]] = frozenset({"write_paths", "allowed_write_roots"})
 _ACTOR_MAP_KEYS: Final[frozenset[str]] = frozenset({"operations_by_actor"})
 _HASH_PREFIX_CHARS: Final[int] = 12
+_TRAILING_REL_PATH_RE: Final[re.Pattern[str]] = re.compile(
+    r"(<(?:vault|memory|runbook_vault|extra_vault:[0-9a-f]+)>)([/\\][^\s'\"`,;()\[\]{}]+)"
+)
 
 DoctorStatus = Literal["ok", "warn", "error"]
 _STATUS_ORDER: Final[dict[DoctorStatus, int]] = {"ok": 0, "warn": 1, "error": 2}
@@ -136,7 +139,11 @@ def _format_error_detail(exc: Exception) -> str:
 
 
 async def _check_vault_directory(
-    vault_root: Path, settings: Settings, *, locale: str = DEFAULT_LOCALE
+    vault_root: Path,
+    settings: Settings,
+    *,
+    locale: str = DEFAULT_LOCALE,
+    prefetched_note_entries: Mapping[str, tuple[Path, int]] | None = None,
 ) -> DoctorCheck:
     if not vault_root.is_dir():
         return DoctorCheck(
@@ -147,8 +154,13 @@ async def _check_vault_directory(
             details={"exists": False},
         )
     try:
-        reader = build_configured_reader(vault_root, read_only=True, settings=settings)
-        notes = await reader.stat_notes()
+        notes = (
+            prefetched_note_entries
+            if prefetched_note_entries is not None
+            else await build_configured_reader(
+                vault_root, read_only=True, settings=settings
+            ).stat_notes()
+        )
     except (OSError, ValueError, ValidationError, yaml.YAMLError) as exc:
         return DoctorCheck(
             name="vault_directory",
@@ -476,6 +488,7 @@ async def run_doctor_async(
     settings: Settings | None = None,
     clients: Sequence[str] | None = None,
     locale: str | None = None,
+    prefetched_note_entries: Mapping[str, tuple[Path, int]] | None = None,
 ) -> DoctorReport:
     """Inspect a Datacron vault and client environment strictly read-only."""
     active_locale = locale or DEFAULT_LOCALE
@@ -484,7 +497,12 @@ async def run_doctor_async(
     memory_root = effective_memory_root(resolved_vault, settings=active)
     extra_vaults = effective_extra_read_vaults(resolved_vault, settings=active)
 
-    vault_check = await _check_vault_directory(resolved_vault, active, locale=active_locale)
+    vault_check = await _check_vault_directory(
+        resolved_vault,
+        active,
+        locale=active_locale,
+        prefetched_note_entries=prefetched_note_entries,
+    )
     cfg_check, _cfg = _check_vault_config(resolved_vault, active, locale=active_locale)
     index_check = await _check_search_index(resolved_vault, active, locale=active_locale)
     write_check = _check_write_boundary(
@@ -558,7 +576,10 @@ def _scrub_roots(text: str, replacements: Sequence[tuple[str, str]]) -> str:
             if fold
             else cleaned.replace(raw_root, tag)
         )
-    return cleaned
+    return _TRAILING_REL_PATH_RE.sub(
+        lambda match: f"{match.group(1)}/{_hash_path_value(match.group(2))}",
+        cleaned,
+    )
 
 
 def _add_path_replacement(replacements: list[tuple[str, str]], path: Path, tag: str) -> None:
@@ -611,10 +632,27 @@ async def build_support_bundle_async(
     memory_root = effective_memory_root(resolved_vault, settings=active)
     extra_vaults = effective_extra_read_vaults(resolved_vault, settings=active)
 
+    prefetched_entries: Mapping[str, tuple[Path, int]] | None = None
+    if resolved_vault.is_dir():
+        try:
+            prefetched_entries = await build_configured_reader(
+                resolved_vault, read_only=True, settings=active
+            ).stat_notes()
+        except (OSError, ValueError, ValidationError, yaml.YAMLError):
+            prefetched_entries = None
+
     doctor_report = await run_doctor_async(
-        resolved_vault, settings=active, clients=clients, locale=locale
+        resolved_vault,
+        settings=active,
+        clients=clients,
+        locale=locale,
+        prefetched_note_entries=prefetched_entries,
     )
-    stats_report = await compute_vault_stats_async(resolved_vault, settings=active)
+    stats_report = await compute_vault_stats_async(
+        resolved_vault,
+        settings=active,
+        prefetched_note_entries=prefetched_entries,
+    )
 
     replacements_list: list[tuple[str, str]] = []
     _add_path_replacement(replacements_list, vault_root, "<vault>")
@@ -624,9 +662,10 @@ async def build_support_bundle_async(
     if active.runbook_vault is not None:
         _add_path_replacement(replacements_list, active.runbook_vault, "<runbook_vault>")
     for prefix, extra_root in extra_vaults.items():
-        _add_path_replacement(replacements_list, extra_root, f"<extra_vault:{prefix}>")
+        prefix_digest = hashlib.sha256(prefix.encode("utf-8")).hexdigest()[:_HASH_PREFIX_CHARS]
+        _add_path_replacement(replacements_list, extra_root, f"<extra_vault:{prefix_digest}>")
     for check in doctor_report.checks:
-        for detail_key in ("policy_path", "ripgrep_path", "runbook_folder"):
+        for detail_key in ("policy_path", "ripgrep_path"):
             raw_val = check.details.get(detail_key)
             if isinstance(raw_val, str) and raw_val:
                 _add_path_replacement(replacements_list, Path(raw_val), _hash_path_value(raw_val))

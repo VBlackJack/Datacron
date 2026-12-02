@@ -219,7 +219,8 @@ def doctor(
             t("cli.doctor.header", version=report.version, vault_root=report.vault_root)
         )
         for item in report.checks:
-            root_cli._print(f"  [{item.status.upper()}] {item.name}: {item.summary}")
+            status_label = t(f"cli.doctor.status_{item.status}")
+            root_cli._print(f"  [{status_label}] {item.name}: {item.summary}")
             if item.remediation:
                 root_cli._print(t("cli.doctor.remediation", remediation=item.remediation))
         root_cli._print(t("cli.doctor.overall", status=report.overall))
@@ -245,7 +246,7 @@ def demo(
     else:
         root_cli._print(t("cli.demo.header", sandbox_path=report.sandbox_path))
         for step in report.steps:
-            label = "OK" if step.ok else "FAIL"
+            label = t("cli.demo.step_ok") if step.ok else t("cli.demo.step_fail")
             root_cli._print(f"  [{label}] {step.step}: {step.title}")
         root_cli._print(t("cli.demo.cleaned_up", cleaned_up=report.cleaned_up))
     root_cli._log_completion("demo", started)
@@ -425,7 +426,8 @@ def check(
             )
         )
         for item in report.findings:
-            root_cli._print(f"  [{item.level.upper()}] {item.rel_path}:{item.line} {item.message}")
+            level_label = t(f"cli.check.level_{item.level}")
+            root_cli._print(f"  [{level_label}] {item.rel_path}:{item.line} {item.message}")
     root_cli._log_completion("check", started)
     if not report.passed:
         raise typer.Exit(code=1)

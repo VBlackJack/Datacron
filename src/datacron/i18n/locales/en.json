@@ -78,7 +78,10 @@
       "memory_vault_prompt": "Memory vault path (leave empty for single-vault)",
       "memory_vault_kept": "Kept the dedicated memory vault {path} named by the existing client entry. Pass --single-vault to return to Single-Vault.",
       "single_vault_conflict": "--single-vault cannot be combined with --memory-vault or --dual-vault.",
-      "from_template_help": "YAML team template file supplying VAULT.yaml conventions and setup defaults."
+      "from_template_help": "YAML team template file supplying VAULT.yaml conventions and setup defaults.",
+      "policy_read_only_refused": "Active read-only mode or enterprise system policy refuses mutating setup options.",
+      "policy_strict_durability_override": "Enterprise policy requires strict durability; overriding durability to 'strict'.",
+      "policy_tool_profile_restricted": "Enterprise policy restricts tool profile to {allowed}; using {selected!r}."
     },
     "status": {
       "memory_root": "  memory_root: {memory_root}",
@@ -158,13 +161,26 @@
       "header": "Datacron doctor {version} ({vault_root})",
       "overall": "Overall status: {status}",
       "remediation": "  fix: {remediation}",
-      "support_bundle_written": "Anonymized support bundle written to {output}."
+      "support_bundle_written": "Anonymized support bundle written to {output}.",
+      "status_ok": "OK",
+      "status_warn": "WARN",
+      "status_error": "ERROR"
     },
     "demo": {
       "help": "Run a self-contained 4-step demonstration in an isolated sandbox vault.",
       "keep_dir_help": "Keep the sandbox directory after completion for manual inspection.",
       "header": "Datacron sandbox demo ({sandbox_path})",
-      "cleaned_up": "Sandbox cleaned up: {cleaned_up}"
+      "cleaned_up": "Sandbox cleaned up: {cleaned_up}",
+      "step_ok": "OK",
+      "step_fail": "FAIL",
+      "step_confined_write": "Confined write inside _memory/",
+      "step_grounded_recall": "Grounded recall with freshness and secret redaction",
+      "step_audit_tracking": "Audited update and what_changed ledger",
+      "step_inbox_revert": "Companion Inbox diff and atomic revert",
+      "err_policy_blocked": "Cannot run `datacron demo` while an active enterprise system policy disables sandbox writes or blocks sample secret fixtures.",
+      "err_keep_dir": "Demo --keep-dir must be empty or not yet exist: {sandbox}",
+      "err_create_failed": "Demo step failed creating sample note: {detail}",
+      "err_append_failed": "Demo step failed appending sample note: {detail}"
     },
     "audit": {
       "help": "Export sanitized operation-journal records for compliance review.",
@@ -191,7 +207,21 @@
     },
     "check": {
       "help": "Run unified CI quality checks (secrets, broken links, freshness) with SARIF support.",
-      "summary": "Quality check passed={passed} (secrets={secrets}, broken_links={broken}, stale={stale}, invalid_freshness={invalid})."
+      "summary": "Quality check passed={passed} (secrets={secrets}, broken_links={broken}, stale={stale}, invalid_freshness={invalid}).",
+      "level_error": "ERROR",
+      "level_warning": "WARNING"
+    },
+    "reorganize": {
+      "dry_run_help": "Required. Report only: this release never moves, renames or rewrites a note.",
+      "json_help": "Emit the stable machine-readable report instead of text.",
+      "kind_help": "Restrict the report to one deviation kind.",
+      "freshness_help": "Also list the state notes whose last_verified is missing or older than N days. Informative: the exit code is unchanged.",
+      "freshness_by_type_help": "Also list the governed notes that are stale, unverified or invalid under the review_after_days of their own rule. Informative: the exit code is unchanged.",
+      "requires_dry_run": "datacron reorganize currently supports --dry-run only. Pass --dry-run explicitly: no other mode exists yet, and the flag must never become implicit.",
+      "no_config": "No .datacron/VAULT.yaml found under {vault_root}.",
+      "bad_kind": "Unknown --kind {value!r}. Expected one of: {allowed}.",
+      "bad_vault": "Vault root is not a readable directory: {vault_root}.",
+      "bad_config": "Invalid organization configuration: {detail}"
     },
     "policy": {
       "help": "Validate, inspect, or emit the JSON Schema for locked enterprise policy.yaml files.",
@@ -309,6 +339,7 @@
       "status_single": "Single-Vault Mode",
       "mode_dual": "Dual",
       "mode_single": "Single",
+      "mode_unconfigured": "Unconfigured",
       "cta_configure": "Configure Vault",
       "cta_sync": "Synchronize & Verify Index",
       "cta_search": "Test Hybrid Search",
@@ -330,12 +361,14 @@
       "save_topology": "Save Topology",
       "sync_now": "Synchronize Index (Incremental)",
       "rebuild_now": "Atomic Full Rebuild",
+      "rebuild_confirm": "Rebuild the full FTS5 index from scratch? This replaces the current index database atomically.",
       "migrate_title": "Migrate Single-Vault to Dual-Vault",
       "migrate_desc": "Copy .datacron/ and _memory/ into the Dedicated Memory Vault with SHA-256 verification, rebuild the index and reconfigure the detected MCP clients. The Docs Vault copies are removed only if you uncheck the box below and confirm.",
       "migrate_keep_source": "Keep source copies in Docs Vault (--keep-source)",
       "migrate_button": "Run Dual-Vault Migration",
       "memory_from_env_hint": "Memory vault from the environment: {path}",
       "migrate_reconfigure_clients": "Reconfigure the detected MCP clients for the new layout",
+      "install_scope_label": "Client configuration scope",
       "migrate_cleanup_confirm": "Remove .datacron/ and _memory/ from the Docs Vault after the verified copy? Every client still pointing at the old layout will stop seeing its memory.",
       "migrate_clients_reminder": "MCP clients were not reconfigured: open MCP Clients and configure them for the Dual-Vault layout now.",
       "result_verified": "Verified files",
@@ -352,7 +385,9 @@
     },
     "search": {
       "headline": "Interactive Vault Search",
+      "query_label": "Search query",
       "query_placeholder": "Enter FTS5 query or regex pattern...",
+      "folder_label": "Folder filter",
       "folder_placeholder": "Optional folder filter (e.g. _memory or Architecture)",
       "mode_fts": "FTS5 BM25",
       "mode_regex": "Regex",
@@ -386,6 +421,7 @@
       "scope_label": "Installation Scope",
       "enable_write_label": "Enable confined write tools (_memory, _drafts, _journal)",
       "configure_button": "Configure Selected Client",
+      "configure_confirm": "Update configuration for {client} ({scope})? Existing Datacron server entries will be overwritten.",
       "status_configured": "configured",
       "status_not_configured": "not configured",
       "status_installed": "installed",
@@ -547,7 +583,8 @@
       "inbox_note_missing": "The note no longer exists at this path.",
       "inbox_revert_noop": "The note already has that earlier text.",
       "audit_export_invalid_format": "Audit export format must be 'json' or 'csv'.",
-      "read_only_policy": "Writes and configuration changes are disabled while read-only mode is active."
+      "read_only_policy": "Writes and configuration changes are disabled while read-only mode is active.",
+      "strict_durability_required": "Strict write durability is enforced by enterprise system policy."
     }
   },
   "eval": {
@@ -573,11 +610,72 @@
       "cleanup_blocked": "Source cleanup refused: {path} could not be moved ({detail}). Nothing was deleted and the copy in the memory vault is complete and verified. Close every Datacron server and client using the documentation vault, then run the source cleanup again (Companion: Remove the migrated source; command line: the cleanup-only option of migrate-memory).",
       "cleanup_rollback_incomplete": "Source cleanup refused: {path} could not be moved ({detail}), and these moves could not be undone (original <- current location): {stranded}. Nothing was deleted; move these entries back by hand.",
       "cleanup_without_copy": "No completed migration was found in {memory_vault}; run the full migration before a cleanup-only run.",
-      "cleanup_source_differs": "The source was not removed: {count} source file(s) are not in the memory vault as copied: {paths}. Copy or merge them into the memory vault first, or run the full migration again while the memory vault is unchanged."
+      "cleanup_source_differs": "The source was not removed: {count} source file(s) are not in the memory vault as copied: {paths}. Copy or merge them into the memory vault first, or run the full migration again while the memory vault is unchanged.",
+      "read_only_blocked": "Migration is not permitted while read-only mode or enterprise policy is active.",
+      "target_outside_allowed_roots": "Target memory vault lies outside enterprise policy allowed_write_roots.",
+      "source_outside_allowed_roots": "Source vault cleanup lies outside enterprise policy allowed_write_roots."
     },
     "warning": {
       "tombstone_left": "The source was moved out of the documentation vault, but {path} could not be deleted ({detail}); delete it by hand.",
       "cleanup_skipped_client_errors": "The source was kept because an MCP client could not be reconfigured; fix the client configuration, then run the source cleanup (Companion: Remove the migrated source; command line: the cleanup-only option of migrate-memory)."
     }
+  },
+  "demo": {
+    "step_confined_write": "Confined write inside _memory/",
+    "step_grounded_recall": "Grounded recall with freshness and secret redaction",
+    "step_audit_tracking": "Audited update and what_changed ledger",
+    "step_inbox_revert": "Companion Inbox diff and atomic revert",
+    "err_policy_blocked": "Cannot run `datacron demo` while an active enterprise system policy disables sandbox writes or blocks sample secret fixtures.",
+    "err_keep_dir": "Demo --keep-dir must be empty or not yet exist: {sandbox}",
+    "err_create_failed": "Demo step failed creating sample note: {detail}",
+    "err_append_failed": "Demo step failed appending sample note: {detail}"
+  },
+  "glossary": {
+    "not_found": "Glossary file not found: {path}",
+    "refused": "Refusing glossary path {path}: {detail}",
+    "not_regular": "Glossary path must be a regular file: {path}",
+    "exceeds_limit": "Glossary file {path} exceeds {limit}-byte limit",
+    "cannot_read": "Cannot read glossary file {path}: {detail}",
+    "unsupported_format": "Unsupported glossary format {fmt!r}. Expected one of {allowed}.",
+    "cannot_infer_format": "Cannot infer glossary format from {name!r}; pass --format csv|yaml|json.",
+    "equiv_element_str": "Glossary equivalents must contain strings; got {type_name}",
+    "equiv_type": "Glossary equivalents must be a string or list; got {type_name}",
+    "csv_min_cols": "CSV glossary row {row} needs at least 2 columns (term, equivalents).",
+    "key_type": "Glossary term keys must be strings; got {type_name}",
+    "list_item_object": "Glossary list entry #{index} must be an object with 'term' and 'equivalents'.",
+    "list_item_term": "Glossary list entry #{index} needs a string 'term'.",
+    "missing_equivalents": "Glossary entry for {term!r} is missing 'equivalents'.",
+    "invalid_root": "Glossary payload must be a mapping or a list of {term, equivalents}.",
+    "invalid_yaml": "Invalid YAML glossary {path}: {detail}",
+    "invalid_json": "Invalid JSON glossary {path}: {detail}",
+    "empty": "No valid term mappings found in {path}."
+  },
+  "team_template": {
+    "version_int": "template_version must be integer {expected}",
+    "version_unsupported": "Unsupported template_version {value}; expected {expected}",
+    "conflict_ro_write": "Team template cannot combine read_only=true with enable_write=true.",
+    "conflict_preset_write": "Team template cannot combine preset='enterprise-readonly' with enable_write=true.",
+    "conflict_preset_ro": "Team template cannot combine preset='team-runbook' with read_only=true.",
+    "not_found": "Team template file not found: {path}",
+    "refused": "Refusing team template path {path}: {detail}",
+    "not_regular": "Team template path must be a regular file: {path}",
+    "exceeds_limit": "Team template {path} exceeds {limit}-byte limit",
+    "read_failed": "Failed to read team template {path}: {detail}",
+    "must_be_mapping": "Team template {path} must be a YAML mapping",
+    "invalid": "Invalid team template {path}: {detail}"
+  },
+  "quality_check": {
+    "vault_yaml_failed": "Failed to load VAULT.yaml: {detail}",
+    "note_read_failed": "Failed to read or parse note: {detail}",
+    "stale_note": "Note verification is stale (age={age}d, window={window}d, rule={rule}).",
+    "invalid_freshness": "Invalid or future last_verified frontmatter date.",
+    "secret_detected": "Potential secret ({rule}): {snippet}",
+    "secret_scan_read_failed": "Failed to read note for secret scanning: {rel_path}",
+    "broken_wikilink": "Broken wikilink target [[{alias}]]."
+  },
+  "protocol": {
+    "cursor_manual": "Cursor global rules are set in Settings > Rules (there is no user-global rules file). Paste this block there:\n\n{block}",
+    "claude_desktop_install": "no rules file and the chat does not present server instructions; add this line to the Claude preferences: {instruction}",
+    "claude_desktop_uninstall": "no rules file to clean; remove the session start line from the Claude preferences if you added it"
   }
 }

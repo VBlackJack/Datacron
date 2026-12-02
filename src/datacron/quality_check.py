@@ -25,6 +25,7 @@ import yaml
 from pydantic import ValidationError
 
 from datacron import __version__
+from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import Settings, get_settings, load_vault_config
 from datacron.core.error_text import describe_config_error
 from datacron.core.frontmatter import FrontmatterError
@@ -32,6 +33,7 @@ from datacron.core.paths import sidecar_vault_config
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import build_configured_reader
 from datacron.graph_health import analyze_vault_graph
+from datacron.i18n import t
 from datacron.organization.freshness import (
     FreshnessStatus,
     assess_freshness,
@@ -191,7 +193,7 @@ async def _collect_freshness_findings(
                     level="error",
                     rel_path=".datacron/VAULT.yaml",
                     line=1,
-                    message=f"Failed to load VAULT.yaml: {detail}",
+                    message=t("quality_check.vault_yaml_failed", detail=detail),
                 )
             ],
         )
@@ -225,7 +227,7 @@ async def _collect_freshness_findings(
                     level="error",
                     rel_path=emitted_rel,
                     line=1,
-                    message=f"Failed to read or parse note: {detail}",
+                    message=t("quality_check.note_read_failed", detail=detail),
                 )
             )
             continue
@@ -235,6 +237,7 @@ async def _collect_freshness_findings(
             org_cfg,
             today=today,
             rel_path=normalized_rel,
+            fold_case=filesystem_folds_case(vault_root),
         )
         if verdict.status is FreshnessStatus.STALE:
             stale_count += 1
@@ -244,9 +247,11 @@ async def _collect_freshness_findings(
                     level="warning",
                     rel_path=emitted_rel,
                     line=1,
-                    message=(
-                        f"Note verification is stale (age={verdict.age_days}d, "
-                        f"window={verdict.review_after_days}d, rule={verdict.rule_tag})."
+                    message=t(
+                        "quality_check.stale_note",
+                        age=verdict.age_days,
+                        window=verdict.review_after_days,
+                        rule=verdict.rule_tag,
                     ),
                 )
             )
@@ -258,10 +263,78 @@ async def _collect_freshness_findings(
                     level="error",
                     rel_path=emitted_rel,
                     line=1,
-                    message="Invalid or future last_verified frontmatter date.",
+                    message=t("quality_check.invalid_freshness"),
                 )
             )
     return stale_count, invalid_count, error_count, findings
+
+
+def _collect_secret_findings(
+    secret_report: Any,
+    *,
+    redactor: SecretRedactor | None,
+) -> list[QualityFinding]:
+    findings: list[QualityFinding] = []
+    for secret_hit in secret_report.findings:
+        rel_path_out = (
+            redactor.redact_text(secret_hit.rel_path)
+            if redactor is not None
+            else secret_hit.rel_path
+        )
+        findings.append(
+            QualityFinding(
+                rule_id=_RULE_SECRET,
+                level="error",
+                rel_path=rel_path_out,
+                line=secret_hit.line,
+                message=t(
+                    "quality_check.secret_detected",
+                    rule=secret_hit.rule,
+                    snippet=secret_hit.snippet,
+                ),
+            )
+        )
+    for err_path in secret_report.scan_errors:
+        findings.append(
+            QualityFinding(
+                rule_id=_RULE_SCAN_ERROR,
+                level="error",
+                rel_path=err_path,
+                line=1,
+                message=t("quality_check.secret_scan_read_failed", rel_path=err_path),
+            )
+        )
+    return findings
+
+
+async def _collect_broken_link_findings(
+    resolved_vault: Path,
+    *,
+    settings: Settings,
+    redactor: SecretRedactor | None,
+) -> tuple[int, list[QualityFinding]]:
+    if not resolved_vault.is_dir():
+        return 0, []
+    graph_report = await analyze_vault_graph(resolved_vault, settings=settings)
+    findings: list[QualityFinding] = []
+    for broken in graph_report.broken_links:
+        source_norm = broken.source_rel_path.replace("\\", "/")
+        source_out = redactor.redact_text(source_norm) if redactor is not None else source_norm
+        alias_out = (
+            redactor.redact_text(broken.target_alias)
+            if redactor is not None
+            else broken.target_alias
+        )
+        findings.append(
+            QualityFinding(
+                rule_id=_RULE_BROKEN_LINK,
+                level="warning",
+                rel_path=source_out,
+                line=1,
+                message=t("quality_check.broken_wikilink", alias=alias_out),
+            )
+        )
+    return graph_report.broken_link_count, findings
 
 
 async def run_quality_check_async(
@@ -279,57 +352,14 @@ async def run_quality_check_async(
     redactor = (
         SecretRedactor.from_settings(active) if SecretRedactor.retrieval_enabled(active) else None
     )
-    findings: list[QualityFinding] = []
 
     secret_report = await scan_vault_secrets_async(resolved_vault, settings=active)
-    for secret_hit in secret_report.findings:
-        rel_path_out = (
-            redactor.redact_text(secret_hit.rel_path)
-            if redactor is not None
-            else secret_hit.rel_path
-        )
-        findings.append(
-            QualityFinding(
-                rule_id=_RULE_SECRET,
-                level="error",
-                rel_path=rel_path_out,
-                line=secret_hit.line,
-                message=f"Potential secret ({secret_hit.rule}): {secret_hit.snippet}",
-            )
-        )
+    findings = _collect_secret_findings(secret_report, redactor=redactor)
 
-    for err_path in secret_report.scan_errors:
-        findings.append(
-            QualityFinding(
-                rule_id=_RULE_SCAN_ERROR,
-                level="error",
-                rel_path=err_path,
-                line=1,
-                message=f"Failed to read note for secret scanning: {err_path}",
-            )
-        )
-
-    broken_link_count = 0
-    if resolved_vault.is_dir():
-        graph_report = await analyze_vault_graph(resolved_vault, settings=active)
-        broken_link_count = graph_report.broken_link_count
-        for broken in graph_report.broken_links:
-            source_norm = broken.source_rel_path.replace("\\", "/")
-            source_out = redactor.redact_text(source_norm) if redactor is not None else source_norm
-            alias_out = (
-                redactor.redact_text(broken.target_alias)
-                if redactor is not None
-                else broken.target_alias
-            )
-            findings.append(
-                QualityFinding(
-                    rule_id=_RULE_BROKEN_LINK,
-                    level="warning",
-                    rel_path=source_out,
-                    line=1,
-                    message=f"Broken wikilink target [[{alias_out}]].",
-                )
-            )
+    broken_link_count, link_findings = await _collect_broken_link_findings(
+        resolved_vault, settings=active, redactor=redactor
+    )
+    findings.extend(link_findings)
 
     (
         stale_count,

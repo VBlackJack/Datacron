@@ -28,6 +28,7 @@ from datacron.core.memory_protocol import (
     SESSION_START_INSTRUCTION,
     WINDSURF_PROTOCOL_BLOCK,
 )
+from datacron.i18n import t
 from datacron.installers.foreign_files import replace_foreign_file
 from datacron.installers.mcp_clients import (
     ALL_CLIENT_IDS,
@@ -73,22 +74,11 @@ PROTOCOL_CLIENT_IDS: Final[tuple[str, ...]] = tuple(
     client_id for client_id in ALL_CLIENT_IDS if client_id not in _PROTOCOL_EXCLUDED_CLIENT_IDS
 )
 
-_CURSOR_MANUAL_INSTRUCTIONS: Final[str] = "\n".join(
-    (
-        "Cursor global rules are set in Settings > Rules "
-        "(there is no user-global rules file). Paste this block there:",
-        "",
-        PROTOCOL_BLOCK,
-    )
+_CURSOR_MANUAL_INSTRUCTIONS: Final[str] = t("protocol.cursor_manual", block=PROTOCOL_BLOCK)
+_CLAUDE_DESKTOP_MANUAL_INSTALL: Final[str] = t(
+    "protocol.claude_desktop_install", instruction=SESSION_START_INSTRUCTION
 )
-_CLAUDE_DESKTOP_MANUAL_INSTALL: Final[str] = (
-    "no rules file and the chat does not present server instructions; "
-    f"add this line to the Claude preferences: {SESSION_START_INSTRUCTION}"
-)
-_CLAUDE_DESKTOP_MANUAL_UNINSTALL: Final[str] = (
-    "no rules file to clean; remove the session start line from the Claude preferences "
-    "if you added it"
-)
+_CLAUDE_DESKTOP_MANUAL_UNINSTALL: Final[str] = t("protocol.claude_desktop_uninstall")
 _CURSOR_RULE_FRONTMATTER: Final[str] = (
     "---\ndescription: Datacron memory protocol\nalwaysApply: true\n---"
 )

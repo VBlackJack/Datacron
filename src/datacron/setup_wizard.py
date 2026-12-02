@@ -844,6 +844,53 @@ def _enforce_setup_write_roots(plan: SetupPlan, allowed_roots: tuple[Path, ...])
     return replace(plan, write_paths=allowed_defaults)
 
 
+def _enforce_read_only_setup(plan: SetupPlan, *, read_only_enforced: bool) -> SetupPlan:
+    if not read_only_enforced:
+        return plan
+    if (
+        plan.enable_write
+        or plan.write_paths
+        or plan.machine_wide_write
+        or plan.reset
+        or plan.vault_config_overrides
+        or plan.runbook_vault_path is not None
+        or plan.read_only is False
+    ):
+        raise ValueError(t("cli.setup.policy_read_only_refused"))
+    return replace(
+        plan,
+        read_only=True,
+        enable_write=False,
+        write_paths=[],
+        runbook_vault_path=None,
+    )
+
+
+def _apply_policy_ceilings(
+    plan: SetupPlan,
+    policy: EnterprisePolicy,
+    warnings: list[str],
+) -> SetupPlan:
+    updated = plan
+    if policy.require_strict_durability and updated.durability != "strict":
+        warnings.append(t("cli.setup.policy_strict_durability_override"))
+        updated = replace(updated, durability="strict")
+    if policy.allowed_tool_profiles:
+        effective_profile = updated.tool_profile or "standard"
+        if effective_profile not in policy.allowed_tool_profiles:
+            warnings.append(
+                t(
+                    "cli.setup.policy_tool_profile_restricted",
+                    allowed=list(policy.allowed_tool_profiles),
+                    selected=policy.allowed_tool_profiles[0],
+                )
+            )
+            updated = replace(updated, tool_profile=policy.allowed_tool_profiles[0])
+    if policy.allowed_write_roots:
+        updated = _enforce_setup_write_roots(updated, policy.allowed_write_roots)
+    return updated
+
+
 def _enforce_setup_policy(
     plan: SetupPlan,
     settings: Settings,
@@ -851,46 +898,11 @@ def _enforce_setup_policy(
     warnings: list[str],
 ) -> SetupPlan:
     """Enforce active read-only and enterprise policy ceilings on ``SetupPlan``."""
-    updated = plan
     read_only_enforced = settings.read_only or (policy is not None and policy.force_read_only)
-    if read_only_enforced:
-        if (
-            updated.enable_write
-            or updated.write_paths
-            or updated.machine_wide_write
-            or updated.reset
-            or updated.vault_config_overrides
-            or updated.runbook_vault_path is not None
-            or updated.read_only is False
-        ):
-            raise ValueError(
-                "Active read-only mode or enterprise system policy refuses mutating setup options."
-            )
-        updated = replace(
-            updated,
-            read_only=True,
-            enable_write=False,
-            write_paths=[],
-            runbook_vault_path=None,
-        )
+    updated = _enforce_read_only_setup(plan, read_only_enforced=read_only_enforced)
     if policy is None:
         return updated
-    if policy.require_strict_durability and updated.durability != "strict":
-        warnings.append(
-            "Enterprise policy requires strict durability; overriding durability to 'strict'."
-        )
-        updated = replace(updated, durability="strict")
-    if policy.allowed_tool_profiles:
-        effective_profile = updated.tool_profile or "standard"
-        if effective_profile not in policy.allowed_tool_profiles:
-            warnings.append(
-                f"Enterprise policy restricts tool profile to {list(policy.allowed_tool_profiles)};"
-                f" using {policy.allowed_tool_profiles[0]!r}."
-            )
-            updated = replace(updated, tool_profile=policy.allowed_tool_profiles[0])
-    if policy.allowed_write_roots:
-        updated = _enforce_setup_write_roots(updated, policy.allowed_write_roots)
-    return updated
+    return _apply_policy_ceilings(updated, policy, warnings)
 
 
 async def run_setup(plan: SetupPlan) -> SetupResult:
@@ -1010,6 +1022,7 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
             )
             _LOGGER.info("cli.setup indexed %d notes for %s", indexed_notes, vault_root)
         except Exception as exc:
+            _LOGGER.warning("cli.setup indexing failed for %s: %s", vault_root, exc)
             index_error = f"{type(exc).__name__}: {exc}"
 
     _LOGGER.info("cli.setup completed for %s", vault_root)

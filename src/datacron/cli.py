@@ -1427,31 +1427,20 @@ def reindex(
     memory_vault: Path | None = typer.Option(None, "--memory-vault", help=MEMORY_VAULT_HELP),
 ) -> None:
     """Build, validate, and atomically publish a complete FTS5 replacement."""
-    vault_root, settings = _bind_cli_vault(vault, memory_vault)
+    vault_root, settings = _bind_cli_vault(vault, memory_vault, require_existing=True)
     asyncio.run(_run_index(vault_root, drop_first=True, settings=settings))
 
 
-_REORGANIZE_DRY_RUN_HELP: Final[str] = (
-    "Required. Report only: this release never moves, renames or rewrites a note."
-)
-_REORGANIZE_JSON_HELP: Final[str] = "Emit the stable machine-readable report instead of text."
-_REORGANIZE_KIND_HELP: Final[str] = "Restrict the report to one deviation kind."
-_REORGANIZE_FRESHNESS_HELP: Final[str] = (
-    "Also list the state notes whose last_verified is missing or older than N days. "
-    "Informative: the exit code is unchanged."
-)
-_REORGANIZE_FRESHNESS_BY_TYPE_HELP: Final[str] = (
-    "Also list the governed notes that are stale, unverified or invalid under the "
-    "review_after_days of their own rule. Informative: the exit code is unchanged."
-)
-_REORGANIZE_REQUIRES_DRY_RUN: Final[str] = (
-    "datacron reorganize currently supports --dry-run only. Pass --dry-run explicitly: "
-    "no other mode exists yet, and the flag must never become implicit."
-)
-_REORGANIZE_NO_CONFIG: Final[str] = "No .datacron/VAULT.yaml found under {vault_root}."
-_REORGANIZE_BAD_KIND: Final[str] = "Unknown --kind {value!r}. Expected one of: {allowed}."
-_REORGANIZE_BAD_VAULT: Final[str] = "Vault root is not a readable directory: {vault_root}."
-_REORGANIZE_BAD_CONFIG: Final[str] = "Invalid organization configuration: {detail}"
+_REORGANIZE_DRY_RUN_HELP: Final[str] = t("cli.reorganize.dry_run_help")
+_REORGANIZE_JSON_HELP: Final[str] = t("cli.reorganize.json_help")
+_REORGANIZE_KIND_HELP: Final[str] = t("cli.reorganize.kind_help")
+_REORGANIZE_FRESHNESS_HELP: Final[str] = t("cli.reorganize.freshness_help")
+_REORGANIZE_FRESHNESS_BY_TYPE_HELP: Final[str] = t("cli.reorganize.freshness_by_type_help")
+_REORGANIZE_REQUIRES_DRY_RUN: Final[str] = t("cli.reorganize.requires_dry_run")
+_REORGANIZE_NO_CONFIG: Final[str] = t("cli.reorganize.no_config")
+_REORGANIZE_BAD_KIND: Final[str] = t("cli.reorganize.bad_kind")
+_REORGANIZE_BAD_VAULT: Final[str] = t("cli.reorganize.bad_vault")
+_REORGANIZE_BAD_CONFIG: Final[str] = t("cli.reorganize.bad_config")
 _EXIT_DEVIATIONS_FOUND: Final[int] = 1
 _EXIT_CONFIGURATION_ERROR: Final[int] = 2
 _EXIT_USAGE_ERROR: Final[int] = 2

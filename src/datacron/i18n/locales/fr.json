@@ -2,7 +2,7 @@
   "contradiction": {
     "provenance": {
       "contradiction": "CORRECTION",
-      "refinement": "MISE A JOUR",
+      "refinement": "MISE À JOUR",
       "open_question": "QUESTION OUVERTE",
       "source_connector": "Voir"
     }
@@ -78,7 +78,10 @@
       "memory_vault_prompt": "Chemin du vault mémoire (laisser vide pour un vault unique)",
       "memory_vault_kept": "Vault mémoire dédié {path} conservé, tel que l'entrée cliente existante le nomme. Passez --single-vault pour revenir à un vault unique.",
       "single_vault_conflict": "--single-vault ne peut pas être combiné avec --memory-vault ou --dual-vault.",
-      "from_template_help": "Fichier modèle YAML d'équipe fournissant les conventions VAULT.yaml et défauts de configuration."
+      "from_template_help": "Fichier modèle YAML d'équipe fournissant les conventions VAULT.yaml et défauts de configuration.",
+      "policy_read_only_refused": "Le mode lecture seule ou la politique système refuse les options modifiant la configuration.",
+      "policy_strict_durability_override": "La politique système impose la durabilité stricte ; passage forcé à 'strict'.",
+      "policy_tool_profile_restricted": "La politique système restreint le profil d'outils à {allowed} ; utilisation de {selected!r}."
     },
     "status": {
       "memory_root": "  memory_root: {memory_root}",
@@ -87,11 +90,11 @@
     "migrate_memory": {
       "help": "Migrer .datacron/ et _memory/ d'un vault unique vers un répertoire mémoire Dual-Vault dédié.",
       "completed": "Migration mémoire Dual-Vault terminée.",
-      "vault_line": "  docs vault:   {vault}",
-      "memory_line": "  memory vault: {memory_vault}",
-      "copied_line": "  verified:     {verified} fichiers ({memory_files} mémoire, {sidecar_files} sidecar)",
-      "indexed_line": "  indexed:      {notes} notes ({chunks} fragments)",
-      "source_cleaned_line": "  source:       {state}",
+      "vault_line": "  vault docs :    {vault}",
+      "memory_line": "  vault mémoire : {memory_vault}",
+      "copied_line": "  vérifiés :      {verified} fichiers ({memory_files} mémoire, {sidecar_files} sidecar)",
+      "indexed_line": "  indexées :      {notes} notes ({chunks} fragments)",
+      "source_cleaned_line": "  source :        {state}",
       "state_cleaned": "nettoyé (.datacron/ et _memory/ supprimés du vault de documentation)",
       "state_kept": "conservé (par défaut ; --cleanup-source le supprime)",
       "same_root": "Le vault mémoire doit être un répertoire différent du vault de documentation : {path}",
@@ -158,13 +161,26 @@
       "header": "Datacron doctor {version} ({vault_root})",
       "overall": "État global : {status}",
       "remediation": "  correctif : {remediation}",
-      "support_bundle_written": "Pack de diagnostic anonymisé écrit vers {output}."
+      "support_bundle_written": "Pack de diagnostic anonymisé écrit vers {output}.",
+      "status_ok": "OK",
+      "status_warn": "ALERTE",
+      "status_error": "ERREUR"
     },
     "demo": {
       "help": "Exécute une démonstration autonome en 4 étapes dans un vault bac à sable isolé.",
       "keep_dir_help": "Conserve le dossier bac à sable après la fin pour inspection manuelle.",
       "header": "Démonstration sandbox Datacron ({sandbox_path})",
-      "cleaned_up": "Sandbox nettoyé : {cleaned_up}"
+      "cleaned_up": "Sandbox nettoyé : {cleaned_up}",
+      "step_ok": "OK",
+      "step_fail": "ÉCHEC",
+      "step_confined_write": "Écriture confinée dans _memory/",
+      "step_grounded_recall": "Rappel sourcé avec fraîcheur et masquage des secrets",
+      "step_audit_tracking": "Mise à jour auditée et registre what_changed",
+      "step_inbox_revert": "Diff boîte de réception Companion et annulation atomique",
+      "err_policy_blocked": "Impossible d'exécuter `datacron demo` lorsque la politique système entreprise désactive l'écriture ou bloque les exemples de secrets.",
+      "err_keep_dir": "L'option --keep-dir de demo doit être vide ou ne pas encore exister : {sandbox}",
+      "err_create_failed": "L'étape demo a échoué lors de la création de la note exemple : {detail}",
+      "err_append_failed": "L'étape demo a échoué lors de l'ajout à la note exemple : {detail}"
     },
     "audit": {
       "help": "Exporte les enregistrements assainis du journal d'opérations pour revue de conformité.",
@@ -191,7 +207,21 @@
     },
     "check": {
       "help": "Exécute la porte qualité CI unifiée (secrets, liens cassés, fraîcheur) avec export SARIF.",
-      "summary": "Contrôle qualité statut={passed} (secrets={secrets}, liens_cassés={broken}, obsolètes={stale}, fraîcheur_invalide={invalid})."
+      "summary": "Contrôle qualité statut={passed} (secrets={secrets}, liens_cassés={broken}, obsolètes={stale}, fraîcheur_invalide={invalid}).",
+      "level_error": "ERREUR",
+      "level_warning": "AVERTISSEMENT"
+    },
+    "reorganize": {
+      "dry_run_help": "Requis. Rapport uniquement : cette version ne déplace, ne renomme et ne réécrit jamais une note.",
+      "json_help": "Émet le rapport structuré stable au lieu du texte.",
+      "kind_help": "Restreint le rapport à un type d'écart.",
+      "freshness_help": "Liste aussi les notes d'état dont last_verified est absent ou plus ancien que N jours. Informatif : le code de retour est inchangé.",
+      "freshness_by_type_help": "Liste aussi les notes gouvernées obsolètes, non vérifiées ou invalides selon le review_after_days de leur règle. Informatif : le code de retour est inchangé.",
+      "requires_dry_run": "datacron reorganize prend actuellement uniquement en charge --dry-run. Passez --dry-run explicitement : aucun autre mode n'existe et ce drapeau ne doit jamais être implicite.",
+      "no_config": "Aucun fichier .datacron/VAULT.yaml trouvé sous {vault_root}.",
+      "bad_kind": "--kind {value!r} inconnu. Valeurs attendues : {allowed}.",
+      "bad_vault": "La racine du vault n'est pas un répertoire lisible : {vault_root}.",
+      "bad_config": "Configuration d'organisation invalide : {detail}"
     },
     "policy": {
       "help": "Valide, inspecte ou exporte le schéma JSON d'un fichier policy.yaml entreprise.",
@@ -309,6 +339,7 @@
       "status_single": "Mode Single-Vault",
       "mode_dual": "Double",
       "mode_single": "Unique",
+      "mode_unconfigured": "Non configuré",
       "cta_configure": "Configurer le Vault",
       "cta_sync": "Synchroniser et vérifier l'index",
       "cta_search": "Tester la recherche hybride",
@@ -330,12 +361,14 @@
       "save_topology": "Enregistrer la topologie",
       "sync_now": "Synchroniser l'index (incrémental)",
       "rebuild_now": "Reconstruction complète atomique",
+      "rebuild_confirm": "Reconstruire entièrement l'index FTS5 ? Cela remplace de façon atomique la base d'index actuelle.",
       "migrate_title": "Migrer d'un Single-Vault vers Dual-Vault",
       "migrate_desc": "Copie .datacron/ et _memory/ vers le Vault Mémoire dédié avec vérification SHA-256, reconstruit l'index et reconfigure les clients MCP détectés. Les copies du Vault Docs ne sont supprimées que si vous décochez la case ci-dessous et confirmez.",
       "migrate_keep_source": "Conserver les fichiers sources dans le Vault Docs (--keep-source)",
       "migrate_button": "Lancer la migration Dual-Vault",
       "memory_from_env_hint": "Vault mémoire issu de l'environnement : {path}",
       "migrate_reconfigure_clients": "Reconfigurer les clients MCP détectés pour la nouvelle organisation",
+      "install_scope_label": "Portée de configuration des clients",
       "migrate_cleanup_confirm": "Supprimer .datacron/ et _memory/ du Vault Docs après la copie vérifiée ? Tout client encore pointé vers l'ancienne organisation ne verra plus sa mémoire.",
       "migrate_clients_reminder": "Les clients MCP n'ont pas été reconfigurés : ouvrez Clients MCP et configurez-les maintenant pour l'organisation Dual-Vault.",
       "result_verified": "Fichiers vérifiés",
@@ -352,7 +385,9 @@
     },
     "search": {
       "headline": "Recherche interactive dans le Vault",
+      "query_label": "Requête de recherche",
       "query_placeholder": "Saisissez une requête FTS5 ou une expression régulière...",
+      "folder_label": "Filtre de dossier",
       "folder_placeholder": "Filtre de dossier optionnel (ex. _memory ou Architecture)",
       "mode_fts": "FTS5 BM25",
       "mode_regex": "Regex",
@@ -386,6 +421,7 @@
       "scope_label": "Portée d'installation",
       "enable_write_label": "Activer les outils d'écriture confinés (_memory, _drafts, _journal)",
       "configure_button": "Configurer le client sélectionné",
+      "configure_confirm": "Mettre à jour la configuration de {client} ({scope}) ? L'entrée Datacron existante sera remplacée.",
       "status_configured": "configuré",
       "status_not_configured": "non configuré",
       "status_installed": "installé",
@@ -547,7 +583,8 @@
       "inbox_note_missing": "La note n'existe plus à ce chemin.",
       "inbox_revert_noop": "La note a déjà ce texte antérieur.",
       "audit_export_invalid_format": "Le format d'export d'audit doit être 'json' ou 'csv'.",
-      "read_only_policy": "Les écritures et changements de configuration sont désactivés en mode lecture seule."
+      "read_only_policy": "Les écritures et changements de configuration sont désactivés en mode lecture seule.",
+      "strict_durability_required": "La durabilité stricte des écritures est imposée par la politique système."
     }
   },
   "eval": {
@@ -573,11 +610,72 @@
       "cleanup_blocked": "Nettoyage de la source refusé : {path} n'a pas pu être déplacé ({detail}). Rien n'a été supprimé et la copie dans le vault mémoire est complète et vérifiée. Fermez tout serveur et tout client Datacron qui utilise le vault de documentation, puis relancez le nettoyage de la source (Companion : Supprimer la source migrée ; ligne de commande : l'option de nettoyage seul de migrate-memory).",
       "cleanup_rollback_incomplete": "Nettoyage de la source refusé : {path} n'a pas pu être déplacé ({detail}), et ces déplacements n'ont pas pu être annulés (emplacement d'origine <- emplacement actuel) : {stranded}. Rien n'a été supprimé ; remettez ces éléments en place à la main.",
       "cleanup_without_copy": "Aucune migration terminée n'a été trouvée dans {memory_vault} ; lancez la migration complète avant un nettoyage seul.",
-      "cleanup_source_differs": "La source n'a pas été supprimée : {count} fichier(s) source ne sont pas dans le vault mémoire tels que copiés : {paths}. Copiez-les ou fusionnez-les d'abord dans le vault mémoire, ou relancez la migration complète tant que le vault mémoire n'a pas changé."
+      "cleanup_source_differs": "La source n'a pas été supprimée : {count} fichier(s) source ne sont pas dans le vault mémoire tels que copiés : {paths}. Copiez-les ou fusionnez-les d'abord dans le vault mémoire, ou relancez la migration complète tant que le vault mémoire n'a pas changé.",
+      "read_only_blocked": "La migration n'est pas autorisée tant que le mode lecture seule ou la stratégie d'entreprise est active.",
+      "target_outside_allowed_roots": "Le vault mémoire cible se trouve hors de allowed_write_roots de la stratégie d'entreprise.",
+      "source_outside_allowed_roots": "Le nettoyage du vault source se trouve hors de allowed_write_roots de la stratégie d'entreprise."
     },
     "warning": {
       "tombstone_left": "La source a été retirée du vault de documentation, mais {path} n'a pas pu être supprimé ({detail}) ; supprimez-le à la main.",
       "cleanup_skipped_client_errors": "La source a été conservée car un client MCP n'a pas pu être reconfiguré ; corrigez la configuration du client, puis lancez le nettoyage de la source (Companion : Supprimer la source migrée ; ligne de commande : l'option de nettoyage seul de migrate-memory)."
     }
+  },
+  "demo": {
+    "step_confined_write": "Écriture confinée dans _memory/",
+    "step_grounded_recall": "Rappel sourcé avec fraîcheur et masquage des secrets",
+    "step_audit_tracking": "Mise à jour auditée et registre what_changed",
+    "step_inbox_revert": "Diff boîte de réception Companion et annulation atomique",
+    "err_policy_blocked": "Impossible d'exécuter `datacron demo` lorsque la politique système entreprise désactive l'écriture ou bloque les exemples de secrets.",
+    "err_keep_dir": "L'option --keep-dir de demo doit être vide ou ne pas encore exister : {sandbox}",
+    "err_create_failed": "L'étape demo a échoué lors de la création de la note exemple : {detail}",
+    "err_append_failed": "L'étape demo a échoué lors de l'ajout à la note exemple : {detail}"
+  },
+  "glossary": {
+    "not_found": "Fichier glossaire introuvable : {path}",
+    "refused": "Chemin de glossaire refusé {path} : {detail}",
+    "not_regular": "Le chemin du glossaire doit être un fichier régulier : {path}",
+    "exceeds_limit": "Le fichier glossaire {path} dépasse la limite de {limit} octets",
+    "cannot_read": "Impossible de lire le fichier glossaire {path} : {detail}",
+    "unsupported_format": "Format de glossaire non supporté {fmt!r}. Attendu : {allowed}.",
+    "cannot_infer_format": "Impossible de déduire le format du glossaire depuis {name!r} ; passez --format csv|yaml|json.",
+    "equiv_element_str": "Les équivalents du glossaire doivent contenir des chaînes ; reçu {type_name}",
+    "equiv_type": "Les équivalents du glossaire doivent être une chaîne ou une liste ; reçu {type_name}",
+    "csv_min_cols": "La ligne {row} du glossaire CSV exige au moins 2 colonnes (term, equivalents).",
+    "key_type": "Les clés de termes du glossaire doivent être des chaînes ; reçu {type_name}",
+    "list_item_object": "L'entrée #{index} de la liste du glossaire doit être un objet avec 'term' et 'equivalents'.",
+    "list_item_term": "L'entrée #{index} de la liste du glossaire exige une chaîne 'term'.",
+    "missing_equivalents": "L'entrée du glossaire pour {term!r} manque 'equivalents'.",
+    "invalid_root": "Le contenu du glossaire doit être un objet ou une liste de {term, equivalents}.",
+    "invalid_yaml": "Glossaire YAML invalide {path} : {detail}",
+    "invalid_json": "Glossaire JSON invalide {path} : {detail}",
+    "empty": "Aucune correspondance valide trouvée dans {path}."
+  },
+  "team_template": {
+    "version_int": "template_version doit être l'entier {expected}",
+    "version_unsupported": "template_version non supportée {value} ; attendu {expected}",
+    "conflict_ro_write": "Un gabarit d'équipe ne peut pas combiner read_only=true et enable_write=true.",
+    "conflict_preset_write": "Un gabarit d'équipe ne peut pas combiner preset='enterprise-readonly' et enable_write=true.",
+    "conflict_preset_ro": "Un gabarit d'équipe ne peut pas combiner preset='team-runbook' et read_only=true.",
+    "not_found": "Fichier gabarit d'équipe introuvable : {path}",
+    "refused": "Chemin de gabarit d'équipe refusé {path} : {detail}",
+    "not_regular": "Le chemin du gabarit d'équipe doit être un fichier régulier : {path}",
+    "exceeds_limit": "Le gabarit d'équipe {path} dépasse la limite de {limit} octets",
+    "read_failed": "Échec de lecture du gabarit d'équipe {path} : {detail}",
+    "must_be_mapping": "Le gabarit d'équipe {path} doit être un objet YAML",
+    "invalid": "Gabarit d'équipe invalide {path} : {detail}"
+  },
+  "quality_check": {
+    "vault_yaml_failed": "Échec du chargement de VAULT.yaml : {detail}",
+    "note_read_failed": "Échec de lecture ou d'analyse de la note : {detail}",
+    "stale_note": "Vérification de la note obsolète (âge={age}j, fenêtre={window}j, règle={rule}).",
+    "invalid_freshness": "Date last_verified invalide ou future dans le frontmatter.",
+    "secret_detected": "Secret potentiel ({rule}) : {snippet}",
+    "secret_scan_read_failed": "Échec de lecture de la note pour l'analyse de secrets : {rel_path}",
+    "broken_wikilink": "Cible de lien wiki cassée [[{alias}]]."
+  },
+  "protocol": {
+    "cursor_manual": "Les règles globales Cursor sont définies dans Settings > Rules (il n'existe pas de fichier global utilisateur). Collez ce bloc :\n\n{block}",
+    "claude_desktop_install": "aucun fichier de règles et le chat ne présente pas les instructions serveur ; ajoutez cette ligne dans les préférences Claude : {instruction}",
+    "claude_desktop_uninstall": "aucun fichier de règles à nettoyer ; retirez la ligne de démarrage de session des préférences Claude si vous l'aviez ajoutée"
   }
 }
