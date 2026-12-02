@@ -39,7 +39,12 @@ from datacron.core.frontmatter import (
 from datacron.core.frontmatter import (
     parse as parse_frontmatter,
 )
-from datacron.core.hashing import FRESHNESS_CONTRACT_ID, sha256_bytes
+from datacron.core.hashing import (
+    FRESHNESS_CONTRACT_ID,
+    NOTE_ID_LENGTH,
+    derive_note_id,
+    sha256_bytes,
+)
 from datacron.core.markdown_headings import MarkdownHeading, markdown_headings, split_markdown_lines
 from datacron.core.markdown_sections import heading_ancestry
 from datacron.core.models import Chunk, ChunkType, Note
@@ -285,6 +290,11 @@ async def _list_notes_from_index(
     return notes, total
 
 
+_BATCH_MEMBER_KIND_KEY: Final = "batch_member_kind"
+_SOURCE_REL_PATH_KEY: Final = "source_rel_path"
+_MOVE_MEMBER_KIND: Final = "move_replace_exact"
+
+
 def _parse_as_of(raw: str) -> datetime:
     cleaned = raw.strip()
     if not cleaned:
@@ -318,28 +328,54 @@ def _parse_note_dt(value: object, fallback_iso: str) -> datetime:
     return fallback if fallback.tzinfo is not None else fallback.replace(tzinfo=UTC)
 
 
+def _before_state_at_record_path(rec: OperationRecord, *, fold_case: bool) -> bool:
+    """Whether ``rec.before_hash`` is content that sat at ``rec.rel_path``.
+
+    A create has no before state. An organization move records the bytes of its
+    source (or the replaced bytes) against the destination path, so its before
+    state never existed at that path.
+    """
+    if rec.before_hash is None:
+        return False
+    if rec.parameters.get(_BATCH_MEMBER_KIND_KEY) == _MOVE_MEMBER_KIND:
+        return False
+    source = rec.parameters.get(_SOURCE_REL_PATH_KEY)
+    if isinstance(source, str) and source:
+        return _normalize_rel_path_key(source, fold_case=fold_case) == _normalize_rel_path_key(
+            rec.rel_path, fold_case=fold_case
+        )
+    return True
+
+
 def _select_historical_record(
     matched: list[tuple[datetime, OperationRecord]],
     cutoff: datetime,
     *,
     id_or_path: str,
     as_of_raw: str,
-) -> tuple[str, str, str, str, str | None]:
+    is_ulid: bool,
+    fold_case: bool,
+) -> tuple[str, str, str, str, str | None, bool]:
     before = [(ts, rec) for ts, rec in matched if ts <= cutoff]
     if before:
         _ts, rec = before[-1]
         if not rec.after_hash:
             raise FileNotFoundError(f"Note {id_or_path!r} had no content at {as_of_raw!r}")
-        return rec.after_hash, rec.timestamp, rec.operation_id, rec.rel_path, rec.note_id
+        return rec.after_hash, rec.timestamp, rec.operation_id, rec.rel_path, rec.note_id, False
     if matched:
         _ts, earliest = matched[0]
-        if earliest.before_hash is not None:
+        # By identity a move keeps the note's content; by path only a before state
+        # that sat at the requested path proves the note existed there.
+        if earliest.before_hash is not None and (
+            is_ulid or _before_state_at_record_path(earliest, fold_case=fold_case)
+        ):
             return (
                 earliest.before_hash,
                 earliest.timestamp,
                 earliest.operation_id,
                 earliest.rel_path,
                 earliest.note_id,
+                True,
             )
     raise FileNotFoundError(f"No recorded history for {id_or_path!r} at or before {as_of_raw!r}")
 
@@ -358,6 +394,17 @@ def _assert_latest_ulid_admitted(
             ):
                 raise NoteAdmissionError(f"Access denied for {id_or_path!r}")
             return
+
+
+def _assert_identities_latest_admitted(
+    app: DatacronApp,
+    raw_records: Sequence[OperationRecord],
+    note_ids: Sequence[str | None],
+    id_or_path: str,
+) -> None:
+    for note_id in dict.fromkeys(note_ids):
+        if note_id:
+            _assert_latest_ulid_admitted(app, raw_records, note_id, id_or_path)
 
 
 def _resolve_historical_target(
@@ -477,7 +524,12 @@ def _build_historical_note(
         metadata = {}
         body = parse_source
     meta_id = metadata.get("id")
-    note_id = str(meta_id) if isinstance(meta_id, str) and meta_id else (target_id or "")
+    if isinstance(meta_id, str) and len(meta_id) == NOTE_ID_LENGTH:
+        note_id = meta_id
+    elif target_id is not None and len(target_id) == NOTE_ID_LENGTH:
+        note_id = target_id
+    else:
+        note_id = derive_note_id(target_rel)
     return Note(
         id=note_id,
         path=Path(target_rel),
@@ -534,15 +586,30 @@ async def _resolve_historical_note(
     matched = _collect_matching_operations(
         admitted, target_id, target_rel, is_ulid=is_ulid, fold_case=fold_case
     )
-    target_hash, hist_ts, hist_op_id, hist_rel, hist_note_id = _select_historical_record(
-        matched, cutoff, id_or_path=id_or_path, as_of_raw=as_of_raw
+    target_hash, hist_ts, hist_op_id, hist_rel, hist_note_id, pre_history = (
+        _select_historical_record(
+            matched,
+            cutoff,
+            id_or_path=id_or_path,
+            as_of_raw=as_of_raw,
+            is_ulid=is_ulid,
+            fold_case=fold_case,
+        )
     )
+    if not is_ulid:
+        # A path lookup must not outrun the latest-location check the identity
+        # route applies: the note may have moved into an excluded or denied folder.
+        _assert_identities_latest_admitted(app, raw_records, [target_id, hist_note_id], id_or_path)
     raw_bytes = await _load_historical_bytes(
         app, target_hash, hist_rel, live_note, id_or_path=id_or_path
     )
     note = _build_historical_note(
         raw_bytes, hist_rel, target_hash, hist_note_id or target_id, hist_ts
     )
+    if pre_history:
+        declared = note.frontmatter.get("created")
+        if declared is not None and _parse_note_dt(declared, hist_ts) > cutoff:
+            raise FileNotFoundError(f"Note {id_or_path!r} did not exist at {as_of_raw!r}")
     extra = {
         "as_of": as_of_raw.strip(),
         "historical": True,
@@ -661,6 +728,8 @@ async def _get_note_impl(
         note_id=note.id,
         note_rel_path=note.rel_path,
         truncated=bool(payload.get("truncated", False)),
+        as_of=as_of.strip() if as_of is not None else None,
+        historical=historical_fields is not None,
     )
     return payload
 
