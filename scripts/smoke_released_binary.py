@@ -102,17 +102,19 @@ async def _round_trip(executable: Path, vault: Path, env: dict[str, str]) -> dic
         search = await session.call_tool("search_text", {"query": _CANARY})
         regex_search = await session.call_tool("search_regex", {"pattern": _CANARY})
         payloads = []
+        texts: list[str] = []
         for response in (health, search, regex_search):
-            if response.is_error or not isinstance(response.content[0], TextContent):
+            first = response.content[0]
+            if response.is_error or not isinstance(first, TextContent):
                 raise RuntimeError("the released binary returned a tool error")
-            payloads.append(json.loads(response.content[0].text))
+            texts.append(first.text)
+            payloads.append(json.loads(first.text))
         if not payloads[1]["returned"]:
             raise RuntimeError("the released binary could not retrieve the canary note")
         if not payloads[2]["returned"]:
             raise RuntimeError("the released binary regex fallback returned nothing")
-        if any(
-            _REDACTION_CANARY in response.content[0].text for response in (search, regex_search)
-        ):
+        # texts[0] is get_health; the two searches are the outputs that carry note text.
+        if any(_REDACTION_CANARY in text for text in texts[1:]):
             raise RuntimeError("the released binary leaked a custom-pattern secret")
         return {
             "regex_fallback_returned": payloads[2]["returned"],
