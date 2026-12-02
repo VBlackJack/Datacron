@@ -366,7 +366,7 @@ def _zero_convention_folder(app: DatacronApp) -> str | None:
             and not is_memory_root_rel_path(probe)
         ):
             continue
-        if app.scope.allows_rel_path(probe, "write"):
+        if app.scope.allows_rel_path(probe, "write") and admits_note_path(app.scope, probe):
             return folder
     return None
 
@@ -767,7 +767,7 @@ async def _recall_item(
         )
         item["freshness"] = freshness
         if payload.get("metadata_truncated") and resolved_last_verified is not None:
-            item["last_verified"] = str(resolved_last_verified)
+            item["last_verified"] = _sanitize_retrieval_metadata(app, str(resolved_last_verified))
     return item
 
 

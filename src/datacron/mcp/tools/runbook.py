@@ -58,7 +58,7 @@ from datacron.core.frontmatter import (
 from datacron.core.hashing import sha256_bytes
 from datacron.core.logger import get_logger
 from datacron.core.markdown_headings import markdown_headings, split_markdown_lines
-from datacron.core.markdown_sections import append_entry_to_heading
+from datacron.core.markdown_sections import SectionStructureError, append_entry_to_heading
 from datacron.core.markdown_tables import section_own_text, upsert_table_row
 from datacron.core.operation_log import OperationContext, OperationRecord
 from datacron.core.paths import (
@@ -267,12 +267,13 @@ def _child_folders(app: DatacronApp) -> list[str]:
     vault, _folder = _runbook_vault(app)
     if not _readable_directory(app, vault):
         return []
-    return sorted(
-        entry.name
-        for entry in os.scandir(vault)
-        if entry.is_dir(follow_symlinks=False)
-        and entry.name.casefold() not in RUNBOOK_EXCLUDED_DIRECTORIES
-    )
+    with os.scandir(vault) as entries:
+        return sorted(
+            entry.name
+            for entry in entries
+            if entry.is_dir(follow_symlinks=False)
+            and entry.name.casefold() not in RUNBOOK_EXCLUDED_DIRECTORIES
+        )
 
 
 def locate_runbook(app: DatacronApp, subject: str, *, create: bool = False) -> RunbookLocation:
@@ -297,11 +298,12 @@ def _file_stems(app: DatacronApp, location: RunbookLocation) -> list[str]:
     if not location.exists or not _readable_directory(app, folder):
         return []
     suffix = RUNBOOK_MARKDOWN_SUFFIX
-    return sorted(
-        entry.name[: -len(suffix)]
-        for entry in os.scandir(folder)
-        if entry.is_file(follow_symlinks=False) and entry.name.casefold().endswith(suffix)
-    )
+    with os.scandir(folder) as entries:
+        return sorted(
+            entry.name[: -len(suffix)]
+            for entry in entries
+            if entry.is_file(follow_symlinks=False) and entry.name.casefold().endswith(suffix)
+        )
 
 
 def _without_provenance(text: str) -> str:
@@ -530,12 +532,21 @@ async def _runbook_capture_impl(
         if not isinstance(fields, Mapping):
             raise RunbookEntryError("fields must be an object of strings")
         cleaned_source = _source(source)
+        if (
+            app.settings.block_secret_writes
+            and app.secret_redactor.redact_text(cleaned_source) != cleaned_source
+        ):
+            raise RunbookEntryError(
+                "field 'source' holds what looks like a secret; nothing was written. "
+                "Capture the step without the value, or with a placeholder"
+            )
         observed = _observed(observed_on)
         if not dry_run:
             replayed = await _journal_replay(app)
             if replayed is not None:
                 return replayed
-        location, target_file = _plan(
+        location, target_file = await asyncio.to_thread(
+            _plan,
             app,
             subject=subject,
             kind=kind,
@@ -564,7 +575,7 @@ async def _runbook_capture_impl(
             redactor=app.secret_redactor,
         )
         current = (
-            _read_exact(_physical(app, target_file.rel_path))
+            await asyncio.to_thread(_read_exact, _physical(app, target_file.rel_path))
             if target_file.exists
             else _new_file(location.template, target_file.role)
         )
@@ -594,7 +605,15 @@ async def _runbook_capture_impl(
             return plan
     except ReplayedWriteError:
         raise
-    except (RunbookRoutingError, RunbookEntryError, RunbookScopeError, WriteConflictError) as exc:
+    except (
+        RunbookRoutingError,
+        RunbookEntryError,
+        RunbookScopeError,
+        WriteConflictError,
+        FrontmatterError,
+        SectionStructureError,
+        ValueError,
+    ) as exc:
         return _error_response(RUNBOOK_TOOL_NAME, exc, started)
     except Exception:
         return _internal_error_response(RUNBOOK_TOOL_NAME, started)

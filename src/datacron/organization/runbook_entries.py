@@ -222,6 +222,8 @@ def _prose(name: str, text: str) -> str:
             raise RunbookEntryError(
                 f"field {name!r} holds a line Markdown reads as a heading: {line.strip()!r}"
             )
+    if open_fence is not None:
+        raise RunbookEntryError(f"field {name!r} has an unclosed fenced code block")
     return text
 
 

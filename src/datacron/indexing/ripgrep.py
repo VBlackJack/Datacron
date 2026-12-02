@@ -43,6 +43,7 @@ from datacron.core.config import (
     DEFAULT_REGEX_FALLBACK_TIMEOUT_SECONDS,
     DEFAULT_REGEX_MAX_FRAME_BYTES,
     DEFAULT_RIPGREP_PATH,
+    MEMORY_ROOT_SUBFOLDERS,
     REGEX_FALLBACK_SCAN_BATCH_CHUNKS,
     REGEX_STREAM_READ_BYTES,
     Settings,
@@ -163,7 +164,8 @@ def _build_roots_to_search(
         derived_extra: dict[str, Path] = {}
         mem_root = effective_memory_root(vault_root, settings=settings)
         if mem_root is not None:
-            derived_extra["_memory"] = mem_root / "_memory"
+            for subfolder in MEMORY_ROOT_SUBFOLDERS:
+                derived_extra[subfolder] = mem_root / subfolder
         for prefix, ext_root in effective_extra_read_vaults(vault_root, settings=settings).items():
             derived_extra[prefix] = ext_root
         if derived_extra:
@@ -442,7 +444,8 @@ async def _terminate_ripgrep(proc: Process) -> None:
     the child is already dead and cannot produce more.
     """
     if proc.returncode is None:
-        proc.kill()
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
     if proc.stdout is not None:
         with contextlib.suppress(Exception):
             await proc.stdout.read()
@@ -650,7 +653,11 @@ def _build_command(rg_path: str, pattern: str, glob: str | None) -> list[str]:
         "--hidden",
     ]
     if glob:
-        command.extend(["--glob", glob])
+        normalized_glob = glob
+        while normalized_glob.startswith("./"):
+            normalized_glob = normalized_glob[2:]
+        if normalized_glob:
+            command.extend(["--glob", normalized_glob])
     command.extend(["--glob", _DOT_FOLDER_EXCLUSION_GLOB, "--", pattern, "."])
     return command
 

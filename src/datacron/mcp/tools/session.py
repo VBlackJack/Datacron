@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -160,7 +161,7 @@ async def session_context(
         result["identity"] = "clarification_required" if matched_people > 1 else "not_resolved"
         _fit_sources(app, result, maximum, loaded_notes)
         if subject and subject.strip():
-            _attach_runbook(app, subject, result, maximum)
+            await _attach_runbook(app, subject, result, maximum)
         result["truncated"] = bool(
             result["omitted"] or any(x["truncated"] for x in result["sources"])
         )
@@ -214,7 +215,9 @@ async def _attach_subject_state(
     return [item.rel_path for item in state.state_notes[:listed]]
 
 
-def _attach_runbook(app: DatacronApp, subject: str, result: dict[str, Any], maximum: int) -> None:
+async def _attach_runbook(
+    app: DatacronApp, subject: str, result: dict[str, Any], maximum: int
+) -> None:
     """Point at the subject's existing runbook, only with room left after the sources.
 
     It is attached after the sources are fitted and dropped when it does not fit,
@@ -226,7 +229,7 @@ def _attach_runbook(app: DatacronApp, subject: str, result: dict[str, Any], maxi
     if not runbook_capture_offered(app):
         return
     try:
-        location = locate_runbook(app, subject)
+        location = await asyncio.to_thread(locate_runbook, app, subject)
     except Exception:
         _LOGGER.debug("No runbook pointer for session_context", exc_info=True)
         return

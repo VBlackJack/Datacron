@@ -33,7 +33,7 @@ from pydantic import ValidationError
 
 from datacron.core.case_folding import case_folding_for, fold_path_key
 from datacron.core.config import (
-    MEMORY_SUBFOLDER_NAME,
+    MEMORY_ROOT_SUBFOLDERS,
     SIDECAR_DIR_NAME,
     OrganizationConfig,
     VaultConfig,
@@ -82,7 +82,8 @@ from datacron.core.manifest_types import (
 from datacron.core.paths import (
     PathConfinementError,
     assert_within_paths,
-    is_memory_rel_path,
+    is_memory_root_folder,
+    is_memory_root_rel_path,
     read_ulid_sidecar_strict,
     reject_duplicate_json_keys,
     reject_nonfinite_json_constant,
@@ -518,7 +519,7 @@ def _root_for_rel_path(
     if (
         normalized.casefold() == SIDECAR_DIR_NAME.casefold()
         or normalized.casefold().startswith(f"{SIDECAR_DIR_NAME.casefold()}/")
-        or is_memory_rel_path(normalized)
+        or is_memory_root_rel_path(normalized)
     ):
         return effective_mem
     return vault_root
@@ -736,17 +737,6 @@ def _read_expected_note(
         )
 
 
-def _read_expected_file(path: Path, *, expected_sha256: str, label: str) -> None:
-    if not path.is_file():
-        raise OrganizationManifestError("source_missing", f"{label} is not a file: {path}")
-    actual_sha256 = sha256_bytes(_read_bounded_bytes(path, limit=MAX_PAYLOAD_BYTES, label=label))
-    if actual_sha256 != expected_sha256:
-        raise OrganizationManifestError(
-            "source_hash_mismatch",
-            f"{label} hash mismatch; expected {expected_sha256}, got {actual_sha256}",
-        )
-
-
 def _read_live_config(
     path: Path,
 ) -> tuple[bytes, dict[str, object], VaultConfig]:
@@ -901,20 +891,21 @@ def _initial_admitted_roots(
     roots: list[tuple[Path, Path]] = [(vault_root, vault_root)]
     if mem_root is None:
         return roots
-    mem_subdir = mem_root / MEMORY_SUBFOLDER_NAME
-    try:
-        unlinked_mem = assert_path_chain_without_links(
-            mem_subdir,
-            anchor=mem_root,
-            allow_missing=True,
-        )
-    except (FileNotFoundError, LinkedPathError, OSError) as exc:
-        raise OrganizationManifestError(
-            "vault_path_invalid",
-            f"Linked or unreadable memory directory: {exc}",
-        ) from exc
-    if unlinked_mem.is_dir():
-        roots.append((mem_root, unlinked_mem))
+    for subfolder in MEMORY_ROOT_SUBFOLDERS:
+        mem_subdir = mem_root / subfolder
+        try:
+            unlinked_mem = assert_path_chain_without_links(
+                mem_subdir,
+                anchor=mem_root,
+                allow_missing=True,
+            )
+        except (FileNotFoundError, LinkedPathError, OSError) as exc:
+            raise OrganizationManifestError(
+                "vault_path_invalid",
+                f"Linked or unreadable memory directory: {exc}",
+            ) from exc
+        if unlinked_mem.is_dir():
+            roots.append((mem_root, unlinked_mem))
     return roots
 
 
@@ -938,7 +929,7 @@ def _collect_admitted_note_paths(vault_root: Path, scope: VaultScope) -> tuple[P
                 mem_root is not None
                 and anchor_root == vault_root
                 and directory == vault_root
-                and entry.name.casefold() == MEMORY_SUBFOLDER_NAME.casefold()
+                and is_memory_root_folder(entry.name)
             ):
                 continue
             try:

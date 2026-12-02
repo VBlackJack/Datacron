@@ -27,6 +27,7 @@ from datacron.core.config import (
     GROUPED_OVERFETCH_MAX_CHUNKS,
     MAX_SEARCH_QUERY_CHARS,
     MAX_SEARCH_QUERY_TERMS,
+    MEMORY_ROOT_SUBFOLDERS,
     TEMPORAL_OVERFETCH_FACTOR,
 )
 from datacron.core.frontmatter import normalize_tag_filter
@@ -123,12 +124,11 @@ async def _search_text_impl(
             group_by_note=group_by_note,
             timings_ms=timings_ms,
         )
+        freshness_by_note = await _search_freshness_by_note(app, raw_results)
     except (DuplicateNoteIdentityError, SearchIndexStaleError) as exc:
         return _error_response("search_text", exc, started, query=query)
     except Exception:
         return _internal_error_response("search_text", started, query=query)
-
-    freshness_by_note = await _search_freshness_by_note(app, raw_results)
 
     stage_started = time.perf_counter()
     results, truncated_for_tokens = bound_results(
@@ -229,11 +229,12 @@ def _authorized_search_folder(app: DatacronApp, folder: str | None) -> str | Non
 
 
 def _regex_extra_roots(app: DatacronApp) -> dict[str, Path]:
-    """Return any out-of-tree roots (`_memory` or `extra_read_vaults`) for regex search."""
+    """Return any out-of-tree roots (memory subfolders or `extra_read_vaults`) for regex search."""
     extra: dict[str, Path] = {}
     mem_root = effective_memory_root(app.vault_root, settings=app.settings)
     if mem_root is not None:
-        extra["_memory"] = mem_root / "_memory"
+        for subfolder in MEMORY_ROOT_SUBFOLDERS:
+            extra[subfolder] = mem_root / subfolder
     for prefix, ext_root in effective_extra_read_vaults(
         app.vault_root, settings=app.settings
     ).items():

@@ -44,6 +44,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
+from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import (
     HISTORY_DIR_NAME,
     MEMORY_ROOT_SUBFOLDERS,
@@ -63,6 +64,7 @@ from datacron.core.models import ChunkType
 from datacron.core.paths import (
     effective_extra_read_vaults,
     effective_memory_root,
+    is_memory_root_folder,
     read_ulid_mappings,
     sidecar_dir,
     sidecar_vault_config,
@@ -416,8 +418,11 @@ def _iter_markdown(
     extra_read_vaults: Mapping[str, Path] | None = None,
 ) -> list[tuple[str | None, Path, Path]]:
     paths: list[tuple[str | None, Path, Path]] = []
-    extra_folded = (
-        {prefix.casefold() for prefix in extra_read_vaults} if extra_read_vaults else set()
+    fold_case = filesystem_folds_case(root)
+    extra_keys = (
+        {(prefix.casefold() if fold_case else prefix) for prefix in extra_read_vaults}
+        if extra_read_vaults
+        else set()
     )
     for current_raw, dirnames, filenames in os.walk(root):
         current = Path(current_raw)
@@ -426,8 +431,12 @@ def _iter_markdown(
             for name in sorted(dirnames)
             if name not in _SKIPPED_DIRECTORIES
             and not name.startswith(".")
-            and not (memory_root is not None and current == root and name in MEMORY_ROOT_SUBFOLDERS)
-            and not (current == root and name.casefold() in extra_folded)
+            and not (
+                memory_root is not None
+                and current == root
+                and (is_memory_root_folder(name) if fold_case else name in MEMORY_ROOT_SUBFOLDERS)
+            )
+            and not (current == root and (name.casefold() if fold_case else name) in extra_keys)
         ]
         paths.extend(
             (None, root, current / filename)
@@ -736,27 +745,37 @@ def _scan_supersedes_cycles(
 
 def _find_cycles(graph: Mapping[str, Sequence[str]]) -> list[tuple[str, ...]]:
     cycles: set[tuple[str, ...]] = set()
-    visiting: set[str] = set()
-    visited: set[str] = set()
-    stack: list[str] = []
+    state: dict[str, int] = {}
+    path: list[str] = []
+    pos_in_path: dict[str, int] = {}
 
-    def visit(node: str) -> None:
-        if node in visiting:
-            start = stack.index(node)
-            cycles.add(_canonical_cycle((*stack[start:], node)))
-            return
-        if node in visited:
-            return
-        visiting.add(node)
-        stack.append(node)
-        for target in graph.get(node, ()):
-            visit(target)
-        stack.pop()
-        visiting.remove(node)
-        visited.add(node)
-
-    for node in sorted(graph):
-        visit(node)
+    for start in sorted(graph):
+        if state.get(start, 0) != 0:
+            continue
+        state[start] = 1
+        pos_in_path[start] = 0
+        path.append(start)
+        dfs_stack: list[tuple[str, int]] = [(start, 0)]
+        while dfs_stack:
+            node, idx = dfs_stack[-1]
+            neighbors = graph.get(node, ())
+            if idx < len(neighbors):
+                dfs_stack[-1] = (node, idx + 1)
+                target = neighbors[idx]
+                target_state = state.get(target, 0)
+                if target_state == 1:
+                    start_idx = pos_in_path[target]
+                    cycles.add(_canonical_cycle((*path[start_idx:], target)))
+                elif target_state == 0:
+                    state[target] = 1
+                    pos_in_path[target] = len(path)
+                    path.append(target)
+                    dfs_stack.append((target, 0))
+            else:
+                dfs_stack.pop()
+                path.pop()
+                pos_in_path.pop(node, None)
+                state[node] = 2
     return sorted(cycles)
 
 

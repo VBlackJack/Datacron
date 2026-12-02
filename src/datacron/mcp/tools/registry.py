@@ -291,7 +291,9 @@ def register_tools(server: MCPServer[Any], app: Any) -> None:
             "Section reads require full format and a note input, include source line spans "
             "and the original note hash, and paginate relative to the redacted section. "
             "Every format carries the same freshness as recall when the vault declares "
-            "review windows."
+            "review windows. Pass as_of (ISO date or UTC timestamp) to read the note's "
+            "historical state at or before that time; as_of cannot be combined with "
+            "chunk_id or format='chunk'."
         ),
         annotations=_READ_ANNOTATIONS,
     )
