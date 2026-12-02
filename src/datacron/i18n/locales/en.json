@@ -81,7 +81,7 @@
       "from_template_help": "YAML team template file supplying VAULT.yaml conventions and setup defaults.",
       "policy_read_only_refused": "Active read-only mode or enterprise system policy refuses mutating setup options.",
       "policy_strict_durability_override": "Enterprise policy requires strict durability; overriding durability to 'strict'.",
-      "policy_tool_profile_restricted": "Enterprise policy restricts tool profile to {allowed}; using {selected!r}.",
+      "policy_tool_profile_restricted": "Enterprise policy restricts tool profile to {allowed}; using '{selected}'.",
       "preset_ro_no_write": "Preset 'enterprise-readonly' cannot be combined with write access.",
       "preset_ro_no_write_paths": "Preset 'enterprise-readonly' cannot be combined with --write-path.",
       "preset_ro_no_runbook": "Preset 'enterprise-readonly' cannot be combined with --runbook-vault.",
@@ -89,7 +89,7 @@
       "preset_team_no_ro": "Preset 'team-runbook' cannot be combined with read-only mode.",
       "preset_team_no_disable_write": "Preset 'team-runbook' cannot be combined with --no-write.",
       "os_error": "Setup stopped on a filesystem error: {detail}",
-      "unknown_preset": "Unknown preset {preset!r}. Expected one of {choices}.",
+      "unknown_preset": "Unknown preset '{preset}'. Expected one of: {choices}.",
       "reset_link_refused": "Datacron reset refused: target inside index is a symlink or reparse point: '{path}'.",
       "runbook_outside_allowed_write_roots": "Requested runbook_vault_path is outside enterprise policy allowed_write_roots.",
       "write_path_outside_allowed_roots": "Requested write path {path} falls outside enterprise policy allowed_write_roots.",
@@ -127,7 +127,14 @@
       "read_only_explain_3": "Choose yes to block writes even when write directories were allowlisted.",
       "protocol_explain_1": "The memory protocol adds Datacron workflow instructions to supported client files.",
       "protocol_explain_2": "Default: no, which leaves all client instruction files unchanged.",
-      "protocol_explain_3": "Choose yes to add or update only Datacron's marked instruction blocks."
+      "protocol_explain_3": "Choose yes to add or update only Datacron's marked instruction blocks.",
+      "current_setting": "Current setting for this vault: {value}. Press Enter to keep it.",
+      "answer_yes": "yes",
+      "answer_no": "no",
+      "read_only_prompt": "Configure certified read-only mode?",
+      "protocol_prompt": "Install the Datacron memory protocol in detected client instructions?",
+      "reset_prompt": "Reset Datacron configuration and generated index for this vault?",
+      "reset_cancelled": "Reset cancelled; nothing changed."
     },
     "status": {
       "memory_root": "  memory_root: {memory_root}",
@@ -181,7 +188,8 @@
     },
     "config": {
       "saved": "Configuration saved ({config_path}, hash={content_hash}).",
-      "invalid": "Invalid Datacron configuration: {detail}"
+      "invalid": "Invalid Datacron configuration: {detail}",
+      "read_only_refused": "Refusing to write VAULT.yaml: read-only mode is active (DATACRON_READ_ONLY or the enterprise policy force_read_only)."
     },
     "companion": {
       "launching": "Datacron Companion listening on {url}",
@@ -249,11 +257,11 @@
       "imported_summary": "Glossary imported: {imported} source term(s), {added} new, {updated} updated ({total} total)."
     },
     "scan_secrets": {
-      "help": "Scan admitted vault notes read-only for exposed secrets and tokens.",
+      "help": "Scan admitted vault notes read-only for exposed secrets and tokens. Exit codes: 0 nothing found, 1 findings or unreadable notes (or the Datacron configuration is invalid), 2 invalid option or vault path.",
       "summary": "Secret scan checked {notes} note(s): {findings} potential finding(s)."
     },
     "check": {
-      "help": "Run unified CI quality checks (secrets, broken links, freshness) with SARIF support.",
+      "help": "Run unified CI quality checks (secrets, broken links, freshness) with SARIF support. Exit codes: 0 checks passed, 1 a check failed (or the Datacron configuration is invalid), 2 invalid option or vault path.",
       "summary": "Quality check passed={passed} (secrets={secrets}, broken_links={broken}, stale={stale}, invalid_freshness={invalid}).",
       "level_error": "ERROR",
       "level_warning": "WARNING"

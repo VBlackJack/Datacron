@@ -334,8 +334,11 @@ def _explain_current(current: bool | None) -> None:
     """Say which setting this vault already holds, when there is one."""
     if current is not None:
         _print(
-            f"  Current setting for this vault: {'yes' if current else 'no'}. "
-            "Press Enter to keep it."
+            "  "
+            + t(
+                "cli.setup.current_setting",
+                value=t("cli.setup.answer_yes") if current else t("cli.setup.answer_no"),
+            )
         )
 
 
@@ -1816,16 +1819,14 @@ def _prompt_read_only_and_protocol(
         _explain(_SetupPrompt.READ_ONLY)
         current_read_only = None if current is None else current[1]
         _explain_current(current_read_only)
-        answer = typer.confirm(
-            "Configure certified read-only mode?", default=bool(current_read_only)
-        )
+        answer = typer.confirm(t("cli.setup.read_only_prompt"), default=bool(current_read_only))
         resolved_read_only = _kept_or_answer(answer, current_read_only)
     if protocol_enabled or assume_yes:
         resolved_protocol = protocol_enabled
     else:
         _explain(_SetupPrompt.PROTOCOL)
         resolved_protocol = typer.confirm(
-            "Install the Datacron memory protocol in detected client instructions?",
+            t("cli.setup.protocol_prompt"),
             default=False,
         )
     return resolved_read_only, resolved_protocol
@@ -1964,7 +1965,10 @@ def setup(
     """
     started = _log_invocation("setup", assume_yes=assume_yes)
     template = _load_cli_team_template(from_template)
-    eff_preset = _coalesce_option(preset, None if template is None else template.preset)
+    raw_preset = _coalesce_option(preset, None if template is None else template.preset)
+    # Presets are matched case-insensitively downstream; the runbook prompt below compared
+    # the raw value, so "Enterprise-ReadOnly" asked for a runbook vault the preset refuses.
+    eff_preset = None if raw_preset is None else raw_preset.strip().lower()
     eff_durability = _coalesce_option(durability, None if template is None else template.durability)
     eff_tool_profile = _coalesce_option(
         tool_profile, None if template is None else template.tool_profile
@@ -1999,10 +2003,10 @@ def setup(
     if reset and not assume_yes:
         _explain(_SetupPrompt.RESET)
         if not typer.confirm(
-            "Reset Datacron configuration and generated index for this vault?",
+            t("cli.setup.reset_prompt"),
             default=False,
         ):
-            _print("Reset cancelled; nothing changed.")
+            _print(t("cli.setup.reset_cancelled"))
             _log_completion("setup", started)
             return
     resolved_client = _prompt_client(client, assume_yes)
@@ -3281,6 +3285,7 @@ def config_set_cmd(
     from datacron.config_contract import (  # noqa: PLC0415
         EXIT_VALIDATION_ERROR,
         ConfigContractError,
+        ConfigReadOnlyError,
         merge_companion_profile_values,
         read_companion_profile,
         write_companion_profile_cas,
@@ -3345,6 +3350,11 @@ def config_set_cmd(
     # differs. Merging the snapshot here used to send every default along, and on an
     # invalid file the snapshot carries nothing but defaults.
     try:
+        # Bound settings already carry the policy's force_read_only; `glossary import`
+        # refuses in the same case. VAULT.yaml's own read_only key is not consulted, so
+        # `config set` can still turn it off.
+        if settings.read_only:
+            raise ConfigReadOnlyError(t("cli.config.read_only_refused"))
         snap = write_vault_config_cas(
             vault_root,
             decoded,

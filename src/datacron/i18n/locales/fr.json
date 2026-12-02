@@ -81,7 +81,7 @@
       "from_template_help": "Fichier modèle YAML d'équipe fournissant les conventions VAULT.yaml et défauts de configuration.",
       "policy_read_only_refused": "Le mode lecture seule ou la politique système refuse les options modifiant la configuration.",
       "policy_strict_durability_override": "La politique système impose la durabilité stricte ; passage forcé à 'strict'.",
-      "policy_tool_profile_restricted": "La politique système restreint le profil d'outils à {allowed} ; utilisation de {selected!r}.",
+      "policy_tool_profile_restricted": "La politique système restreint le profil d'outils à {allowed} ; utilisation de '{selected}'.",
       "preset_ro_no_write": "Le preset 'enterprise-readonly' ne peut pas être combiné avec un accès en écriture.",
       "preset_ro_no_write_paths": "Le preset 'enterprise-readonly' ne peut pas être combiné avec --write-path.",
       "preset_ro_no_runbook": "Le preset 'enterprise-readonly' ne peut pas être combiné avec --runbook-vault.",
@@ -89,7 +89,7 @@
       "preset_team_no_ro": "Le preset 'team-runbook' ne peut pas être combiné avec le mode lecture seule.",
       "preset_team_no_disable_write": "Le preset 'team-runbook' ne peut pas être combiné avec --no-write.",
       "os_error": "La configuration s'est arrêtée sur une erreur du système de fichiers : {detail}",
-      "unknown_preset": "Preset inconnu {preset!r}. Attendu parmi {choices}.",
+      "unknown_preset": "Preset inconnu '{preset}'. Attendu parmi : {choices}.",
       "reset_link_refused": "Réinitialisation Datacron refusée : une cible dans l'index est un lien symbolique ou point d'analyse : '{path}'.",
       "runbook_outside_allowed_write_roots": "Le chemin runbook_vault_path demandé est hors de allowed_write_roots de la stratégie d'entreprise.",
       "write_path_outside_allowed_roots": "Le chemin d'écriture {path} est hors de allowed_write_roots de la stratégie d'entreprise.",
@@ -127,7 +127,14 @@
       "read_only_explain_3": "Choisissez oui pour bloquer les écritures même si des répertoires d'écriture ont été autorisés.",
       "protocol_explain_1": "Le protocole mémoire ajoute les instructions Datacron aux fichiers des clients supportés.",
       "protocol_explain_2": "Défaut : non, ce qui laisse les instructions clients inchangées.",
-      "protocol_explain_3": "Choisissez oui pour ajouter ou mettre à jour uniquement les blocs balisés Datacron."
+      "protocol_explain_3": "Choisissez oui pour ajouter ou mettre à jour uniquement les blocs balisés Datacron.",
+      "current_setting": "Réglage actuel pour ce vault : {value}. Appuyez sur Entrée pour le conserver.",
+      "answer_yes": "oui",
+      "answer_no": "non",
+      "read_only_prompt": "Configurer le mode lecture seule certifié ?",
+      "protocol_prompt": "Installer le protocole mémoire Datacron dans les instructions des clients détectés ?",
+      "reset_prompt": "Réinitialiser la configuration Datacron et l'index généré pour ce vault ?",
+      "reset_cancelled": "Réinitialisation annulée ; rien n'a changé."
     },
     "status": {
       "memory_root": "  memory_root: {memory_root}",
@@ -181,7 +188,8 @@
     },
     "config": {
       "saved": "Configuration enregistrée ({config_path}, hash={content_hash}).",
-      "invalid": "Configuration Datacron invalide : {detail}"
+      "invalid": "Configuration Datacron invalide : {detail}",
+      "read_only_refused": "Écriture de VAULT.yaml refusée : le mode lecture seule est actif (DATACRON_READ_ONLY ou force_read_only de la politique système)."
     },
     "companion": {
       "launching": "Datacron Companion à l'écoute sur {url}",
@@ -249,11 +257,11 @@
       "imported_summary": "Glossaire importé : {imported} terme(s) source, {added} ajoutés, {updated} mis à jour ({total} au total)."
     },
     "scan_secrets": {
-      "help": "Analyse les notes admises du vault en lecture seule pour détecter les secrets exposés.",
+      "help": "Analyse les notes admises du vault en lecture seule pour détecter les secrets exposés. Codes de sortie : 0 rien trouvé, 1 détections ou notes illisibles (ou la configuration Datacron est invalide), 2 option ou chemin de vault invalide.",
       "summary": "Analyse des secrets sur {notes} note(s) : {findings} alerte(s) potentielle(s)."
     },
     "check": {
-      "help": "Exécute la porte qualité CI unifiée (secrets, liens cassés, fraîcheur) avec export SARIF.",
+      "help": "Exécute la porte qualité CI unifiée (secrets, liens cassés, fraîcheur) avec export SARIF. Codes de sortie : 0 contrôles réussis, 1 un contrôle a échoué (ou la configuration Datacron est invalide), 2 option ou chemin de vault invalide.",
       "summary": "Contrôle qualité statut={passed} (secrets={secrets}, liens_cassés={broken}, obsolètes={stale}, fraîcheur_invalide={invalid}).",
       "level_error": "ERREUR",
       "level_warning": "AVERTISSEMENT"

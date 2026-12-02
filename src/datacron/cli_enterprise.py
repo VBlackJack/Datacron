@@ -29,6 +29,7 @@ from datacron.audit_export import (
 )
 from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP
 from datacron.cli_support import (
+    EXIT_USAGE_ERROR,
     atomic_write_cli_output,
     bind_cli_vault,
     echo_line,
@@ -151,14 +152,17 @@ def audit_export(
     """Export sanitized operation-journal records for compliance review."""
     fmt = output_format.strip().lower()
     if fmt not in {"json", "csv"}:
-        fail(t("cli.enterprise.err_unknown_export_format", fmt=output_format))
+        fail(
+            t("cli.enterprise.err_unknown_export_format", fmt=output_format),
+            exit_code=EXIT_USAGE_ERROR,
+        )
     try:
         since_dt = parse_audit_timestamp(since) if since is not None else None
         until_dt = parse_audit_timestamp(until, end_of_day=True) if until is not None else None
     except ValueError as exc:
-        fail(str(exc))
+        fail(str(exc), exit_code=EXIT_USAGE_ERROR)
 
-    vault_root, settings = bind_cli_vault(vault, memory_vault)
+    vault_root, settings = bind_cli_vault(vault, memory_vault, error_exit_code=EXIT_USAGE_ERROR)
     started = log_invocation("audit_export", vault=str(vault_root), format=fmt)
     try:
         records, chain_verified = audit_records_with_chain_status(
@@ -356,9 +360,14 @@ def scan_secrets(
     """Scan admitted vault notes for exposed secrets without revealing raw values."""
     fmt = output_format.strip().lower()
     if fmt not in {"text", "json", "sarif"}:
-        fail(t("cli.enterprise.err_unknown_report_format", fmt=output_format))
+        fail(
+            t("cli.enterprise.err_unknown_report_format", fmt=output_format),
+            exit_code=EXIT_USAGE_ERROR,
+        )
 
-    vault_root, settings = bind_cli_vault(vault, memory_vault, require_existing=True)
+    vault_root, settings = bind_cli_vault(
+        vault, memory_vault, require_existing=True, error_exit_code=EXIT_USAGE_ERROR
+    )
     started = log_invocation("scan_secrets", vault=str(vault_root), format=fmt)
     report = scan_vault_secrets(vault_root, settings=settings)
     if fmt == "json":
@@ -394,9 +403,14 @@ def check(
     """Run unified read-only CI quality checks (secrets, broken links, freshness)."""
     fmt = output_format.strip().lower()
     if fmt not in {"text", "json", "sarif"}:
-        fail(t("cli.enterprise.err_unknown_report_format", fmt=output_format))
+        fail(
+            t("cli.enterprise.err_unknown_report_format", fmt=output_format),
+            exit_code=EXIT_USAGE_ERROR,
+        )
 
-    vault_root, settings = bind_cli_vault(vault, memory_vault, require_existing=True)
+    vault_root, settings = bind_cli_vault(
+        vault, memory_vault, require_existing=True, error_exit_code=EXIT_USAGE_ERROR
+    )
     started = log_invocation("check", vault=str(vault_root), format=fmt, strict=strict)
     report = run_quality_check(
         vault_root,

@@ -61,6 +61,7 @@ __all__ = [
     "CompanionProfileSnapshot",
     "ConfigCasConflictError",
     "ConfigContractError",
+    "ConfigReadOnlyError",
     "ConfigValidationError",
     "LinkedPathError",
     "SymlinkDetectedError",
@@ -97,6 +98,12 @@ class ConfigContractError(ValueError):
 
 class ConfigValidationError(ConfigContractError):
     """Raised when configuration values fail schema validation."""
+
+    exit_code: int = EXIT_VALIDATION_ERROR
+
+
+class ConfigReadOnlyError(ConfigContractError):
+    """Raised when a configuration write is refused because read-only mode is active."""
 
     exit_code: int = EXIT_VALIDATION_ERROR
 

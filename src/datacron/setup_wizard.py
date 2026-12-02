@@ -353,7 +353,7 @@ def apply_setup_preset(
     cleaned = preset.strip().lower()
     if cleaned not in SETUP_PRESET_CHOICES:
         raise ValueError(
-            t("cli.setup.unknown_preset", preset=preset, choices=list(SETUP_PRESET_CHOICES))
+            t("cli.setup.unknown_preset", preset=preset, choices=", ".join(SETUP_PRESET_CHOICES))
         )
     if cleaned == SETUP_PRESET_ENTERPRISE_READONLY:
         if "enable_write" in explicit and plan.enable_write:
@@ -914,7 +914,7 @@ def _apply_policy_ceilings(
             warnings.append(
                 t(
                     "cli.setup.policy_tool_profile_restricted",
-                    allowed=list(policy.allowed_tool_profiles),
+                    allowed=", ".join(policy.allowed_tool_profiles),
                     selected=policy.allowed_tool_profiles[0],
                 )
             )
