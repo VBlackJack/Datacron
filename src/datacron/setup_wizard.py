@@ -34,11 +34,12 @@ from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Final, Literal, Protocol, cast
+from typing import Any, Final, Literal, Protocol, cast
 
 import yaml
 
 from datacron.bootstrap import BootstrapResult, initialize_vault
+from datacron.config_contract import read_vault_config_snapshot, write_vault_config_cas
 from datacron.core.config import (
     INDEX_DIR_NAME,
     MEMORY_SUBFOLDER_NAME,
@@ -286,6 +287,7 @@ class SetupPlan:
     runbook_vault_path: Path | None = None
     force: bool = False
     reset: bool = False
+    vault_config_overrides: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -840,6 +842,20 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
     )
     vault_root, memory_root, bootstrap, reset_result = _bootstrap_setup_vaults(plan)
     _require_loadable_vault_config(vault_root, memory_root=memory_root)
+    if plan.vault_config_overrides:
+        override_settings = (
+            settings
+            if memory_root is None
+            else settings.model_copy(update={"vault_root": vault_root, "memory_root": memory_root})
+        )
+        snap = read_vault_config_snapshot(vault_root, settings=override_settings)
+        write_vault_config_cas(
+            vault_root,
+            plan.vault_config_overrides,
+            settings=override_settings,
+            expected_hash=snap.content_hash if snap.present else None,
+            expect_absent=not snap.present,
+        )
 
     write_paths, machine_write_env = _prepare_write_setup(plan, vault_root, memory_root, warnings)
 

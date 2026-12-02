@@ -1,0 +1,289 @@
+# Copyright 2026 Julien Bombled
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Import curated internal acronyms and synonym maps into ``VAULT.yaml``."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Final
+
+import yaml
+
+from datacron.config_contract import read_vault_config_snapshot, write_vault_config_cas
+from datacron.core.config import Settings, get_settings
+from datacron.core.query_expansion import normalize_term_map
+
+__all__ = [
+    "GLOSSARY_FORMATS",
+    "GlossaryImportError",
+    "GlossaryImportResult",
+    "import_glossary",
+    "parse_glossary_file",
+]
+
+GLOSSARY_FORMATS: Final[frozenset[str]] = frozenset({"csv", "yaml", "json"})
+_HEADER_WORDS: Final[frozenset[str]] = frozenset(
+    {"term", "acronym", "source", "key", "terme", "acronyme"}
+)
+_SYNONYM_SPLIT_RE: Final[re.Pattern[str]] = re.compile(r"[;|]")
+_MIN_CSV_COLUMNS: Final[int] = 2
+
+
+class GlossaryImportError(ValueError):
+    """Raised when a glossary input file or target config cannot be imported safely."""
+
+
+@dataclass(frozen=True, slots=True)
+class GlossaryImportResult:
+    """Summary of one glossary import run into ``VAULT.yaml`` ``query_expansion``."""
+
+    vault_root: str
+    source_path: str
+    format: str
+    imported_terms: int
+    added_terms: int
+    updated_terms: int
+    total_terms: int
+    dry_run: bool
+    content_hash: str
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the result into a JSON-compatible dictionary."""
+        return asdict(self)
+
+
+def _detect_format(path: Path, fmt: str | None) -> str:
+    if fmt is not None:
+        cleaned = fmt.strip().lower()
+        if cleaned == "yml":
+            cleaned = "yaml"
+        if cleaned not in GLOSSARY_FORMATS:
+            raise GlossaryImportError(
+                f"Unsupported glossary format {fmt!r}. Expected one of {sorted(GLOSSARY_FORMATS)}."
+            )
+        return cleaned
+    suffix = path.suffix.lower()
+    if suffix == ".csv":
+        return "csv"
+    if suffix in {".yaml", ".yml"}:
+        return "yaml"
+    if suffix == ".json":
+        return "json"
+    raise GlossaryImportError(
+        f"Cannot infer glossary format from {path.name!r}; pass --format csv|yaml|json."
+    )
+
+
+def _split_equivalents(raw_value: object) -> list[str]:
+    if isinstance(raw_value, str):
+        return [part.strip().lower() for part in _SYNONYM_SPLIT_RE.split(raw_value) if part.strip()]
+    if isinstance(raw_value, (list, tuple)):
+        items: list[str] = []
+        for entry in raw_value:
+            items.extend(
+                _split_equivalents(entry)
+                if isinstance(entry, str)
+                else [str(entry).strip().lower()]
+            )
+        return [item for item in items if item]
+    raise GlossaryImportError(
+        f"Glossary equivalents must be a string or list; got {type(raw_value).__name__}"
+    )
+
+
+def _parse_csv_glossary(raw_text: str) -> dict[str, list[str]]:
+    entries: dict[str, list[str]] = {}
+    reader = csv.reader(io.StringIO(raw_text))
+    for index, row in enumerate(reader):
+        if not row:
+            continue
+        first = row[0].strip()
+        if not first or first.startswith("#"):
+            continue
+        if not entries and first.casefold() in _HEADER_WORDS:
+            continue
+        if len(row) < _MIN_CSV_COLUMNS:
+            raise GlossaryImportError(
+                f"CSV glossary row {index + 1} needs at least 2 columns (term, equivalents)."
+            )
+        term = first.lower()
+        equivalents: list[str] = []
+        for cell in row[1:]:
+            equivalents.extend(_split_equivalents(cell))
+        _record_glossary_entry(entries, term, equivalents)
+    return entries
+
+
+def _parse_structured_glossary(decoded: object) -> dict[str, list[str]]:
+    entries: dict[str, list[str]] = {}
+    if isinstance(decoded, Mapping):
+        for raw_term, raw_eq in decoded.items():
+            term = str(raw_term).strip().lower()
+            if not term:
+                continue
+            _record_glossary_entry(entries, term, _split_equivalents(raw_eq))
+        return entries
+    if isinstance(decoded, list):
+        for idx, item in enumerate(decoded):
+            if not isinstance(item, Mapping):
+                raise GlossaryImportError(
+                    f"Glossary list entry #{idx + 1} must be an object with 'term' and "
+                    "'equivalents'."
+                )
+            term = str(item.get("term", "")).strip().lower()
+            if not term:
+                raise GlossaryImportError(f"Glossary list entry #{idx + 1} is missing 'term'.")
+            raw_eq = item.get("equivalents")
+            if raw_eq is None:
+                raise GlossaryImportError(f"Glossary entry for {term!r} is missing 'equivalents'.")
+            _record_glossary_entry(entries, term, _split_equivalents(raw_eq))
+        return entries
+    raise GlossaryImportError(
+        "Glossary payload must be a mapping or a list of {term, equivalents}."
+    )
+
+
+def _record_glossary_entry(
+    target: dict[str, list[str]],
+    term: str,
+    equivalents: Sequence[str],
+) -> None:
+    if not term:
+        return
+    bucket = target.setdefault(term, [])
+    for candidate in equivalents:
+        cleaned = candidate.strip().lower()
+        if not cleaned or cleaned == term:
+            continue
+        if cleaned not in bucket:
+            bucket.append(cleaned)
+    if not bucket:
+        target.pop(term, None)
+
+
+def parse_glossary_file(path: Path, *, fmt: str | None = None) -> tuple[str, dict[str, list[str]]]:
+    """Parse a CSV, YAML, or JSON glossary file into ``term -> [equivalents]``."""
+    resolved = path.expanduser().resolve()
+    if not resolved.is_file():
+        raise GlossaryImportError(f"Glossary file not found: {resolved}")
+    resolved_fmt = _detect_format(resolved, fmt)
+    try:
+        raw_text = resolved.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise GlossaryImportError(f"Cannot read glossary file {resolved}: {exc}") from exc
+
+    if resolved_fmt == "csv":
+        parsed = _parse_csv_glossary(raw_text)
+    elif resolved_fmt == "yaml":
+        try:
+            decoded = yaml.safe_load(raw_text)
+        except yaml.YAMLError as exc:
+            raise GlossaryImportError(f"Invalid YAML glossary {resolved}: {exc}") from exc
+        parsed = _parse_structured_glossary(decoded)
+    else:
+        try:
+            decoded = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            raise GlossaryImportError(f"Invalid JSON glossary {resolved}: {exc}") from exc
+        parsed = _parse_structured_glossary(decoded)
+
+    if not parsed:
+        raise GlossaryImportError(f"No valid term mappings found in {resolved}.")
+    return resolved_fmt, parsed
+
+
+def _merge_term_maps(
+    base: Mapping[str, Sequence[str]],
+    incoming: Mapping[str, Sequence[str]],
+) -> tuple[dict[str, list[str]], int, int]:
+    merged: dict[str, list[str]] = {
+        str(term).strip().lower(): [str(item).strip().lower() for item in eq if str(item).strip()]
+        for term, eq in base.items()
+        if str(term).strip()
+    }
+    added = 0
+    updated = 0
+    for term, equivalents in incoming.items():
+        if term not in merged:
+            added += 1
+            merged[term] = list(equivalents)
+            continue
+        existing = merged[term]
+        changed = False
+        for eq in equivalents:
+            if eq not in existing:
+                existing.append(eq)
+                changed = True
+        if changed:
+            updated += 1
+    return normalize_term_map(merged), added, updated
+
+
+def import_glossary(
+    vault_root: Path,
+    source_path: Path,
+    *,
+    fmt: str | None = None,
+    replace: bool = False,
+    dry_run: bool = False,
+    settings: Settings | None = None,
+) -> GlossaryImportResult:
+    """Import internal acronyms/synonyms into ``VAULT.yaml`` ``query_expansion`` under CAS."""
+    resolved_vault = vault_root.expanduser().resolve()
+    active = settings or get_settings()
+    resolved_fmt, incoming = parse_glossary_file(source_path, fmt=fmt)
+
+    snapshot = read_vault_config_snapshot(resolved_vault, settings=active)
+    if snapshot.present and not snapshot.valid:
+        raise GlossaryImportError("VAULT.yaml is invalid; repair it before importing a glossary.")
+
+    existing_map_raw = snapshot.values.get("query_expansion")
+    existing_map: Mapping[str, Sequence[str]] = (
+        existing_map_raw if isinstance(existing_map_raw, Mapping) else {}
+    )
+    if replace:
+        final_map = normalize_term_map(incoming)
+        added = sum(1 for term in final_map if term not in existing_map)
+        updated = sum(1 for term in final_map if term in existing_map)
+    else:
+        final_map, added, updated = _merge_term_maps(existing_map, incoming)
+
+    content_hash = snapshot.content_hash
+    if not dry_run:
+        written = write_vault_config_cas(
+            resolved_vault,
+            {"query_expansion": final_map},
+            settings=active,
+            expected_hash=snapshot.content_hash if snapshot.present else None,
+            expect_absent=not snapshot.present,
+        )
+        content_hash = written.content_hash
+
+    return GlossaryImportResult(
+        vault_root=str(resolved_vault),
+        source_path=str(source_path.expanduser().resolve()),
+        format=resolved_fmt,
+        imported_terms=len(incoming),
+        added_terms=added,
+        updated_terms=updated,
+        total_terms=len(final_map),
+        dry_run=dry_run,
+        content_hash=content_hash,
+    )

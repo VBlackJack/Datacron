@@ -77,7 +77,8 @@
       "runbook_vault_prompt": "Dossier des runbooks dans le vault (laisser vide pour le défaut)",
       "memory_vault_prompt": "Chemin du vault mémoire (laisser vide pour un vault unique)",
       "memory_vault_kept": "Vault mémoire dédié {path} conservé, tel que l'entrée cliente existante le nomme. Passez --single-vault pour revenir à un vault unique.",
-      "single_vault_conflict": "--single-vault ne peut pas être combiné avec --memory-vault ou --dual-vault."
+      "single_vault_conflict": "--single-vault ne peut pas être combiné avec --memory-vault ou --dual-vault.",
+      "from_template_help": "Fichier modèle YAML d'équipe fournissant les conventions VAULT.yaml et défauts de configuration."
     },
     "status": {
       "memory_root": "  memory_root: {memory_root}",
@@ -168,6 +169,20 @@
       "help": "Exporte les enregistrements assainis du journal d'opérations pour revue de conformité.",
       "export_help": "Exporte le journal d'opérations en JSON ou CSV sans contenu des notes.",
       "exported": "{count} enregistrement(s) d'audit exporté(s) vers {output}."
+    },
+    "stats": {
+      "help": "Affiche les statistiques locales d'adoption, fraîcheur et journal en lecture seule.",
+      "header": "Statistiques Datacron {version} ({vault_root})",
+      "notes_line": "  notes :     {total} au total ({docs} docs, {memory} mémoire, {runbooks} runbooks)",
+      "index_line": "  index :     présent={present}, notes_indexées={notes}, fragments={chunks}",
+      "freshness_line": "  fraîcheur : à_jour={fresh}, obsolètes={stale}, non_vérifiées={unverified}, invalides={invalid}",
+      "audit_line": "  audit :     opérations={ops}, notes_modifiées={notes}, chaîne_vérifiée={verified}"
+    },
+    "glossary": {
+      "help": "Gère les glossaires query_expansion dans VAULT.yaml.",
+      "import_help": "Importe des acronymes et synonymes depuis CSV, YAML ou JSON dans VAULT.yaml.",
+      "dry_run_summary": "Simulation glossaire : {imported} terme(s) source, {added} ajoutés, {updated} mis à jour ({total} au total).",
+      "imported_summary": "Glossaire importé : {imported} terme(s) source, {added} ajoutés, {updated} mis à jour ({total} au total)."
     }
   },
   "companion": {

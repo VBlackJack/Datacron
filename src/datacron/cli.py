@@ -31,7 +31,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, NoReturn
+from typing import TYPE_CHECKING, Final, NoReturn, TypeVar
 
 import click
 import typer
@@ -131,6 +131,9 @@ from datacron.setup_wizard import (
 if TYPE_CHECKING:
     from datacron.eval.baseline import BaselineComparison
     from datacron.reliability import ReliabilityScan, ReliabilityViolation
+    from datacron.team_template import TeamTemplate
+
+_OptT = TypeVar("_OptT")
 
 __all__ = ["app", "mcp_entry"]
 
@@ -277,10 +280,17 @@ audit_app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
+glossary_app = typer.Typer(
+    name="glossary",
+    help=t("cli.glossary.help"),
+    no_args_is_help=True,
+    add_completion=False,
+)
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(protocol_app, name="protocol")
 app.add_typer(ops_app, name="ops")
 app.add_typer(audit_app, name="audit")
+app.add_typer(glossary_app, name="glossary")
 app.add_typer(library_app, name="library")
 
 
@@ -764,6 +774,145 @@ def demo(
     _log_completion("demo", started)
     if not all(step.ok for step in report.steps):
         raise typer.Exit(code=1)
+
+
+@app.command(help=t("cli.stats.help"))
+def stats(
+    vault: Path | None = typer.Option(
+        None,
+        "--vault",
+        "-v",
+        help=VAULT_ROOT_HELP,
+    ),
+    memory_vault: Path | None = typer.Option(
+        None,
+        "--memory-vault",
+        help=MEMORY_VAULT_HELP,
+    ),
+    as_json: bool = typer.Option(
+        False,
+        "--json",
+        help="Emit structured JSON output instead of text.",
+    ),
+) -> None:
+    """Compute local adoption, freshness, and audit activity metrics read-only."""
+    from datacron.stats import compute_vault_stats  # noqa: PLC0415
+
+    vault_root, settings = _bind_cli_vault(vault, memory_vault, require_existing=True)
+    started = _log_invocation("stats", vault=str(vault_root))
+    report = compute_vault_stats(vault_root, settings=settings)
+    if as_json:
+        _print(json.dumps(report.to_dict(), indent=2))
+    else:
+        _print(t("cli.stats.header", version=report.version, vault_root=report.vault_root))
+        _print(
+            t(
+                "cli.stats.notes_line",
+                total=report.total_notes,
+                docs=report.docs_notes,
+                memory=report.memory_notes,
+                runbooks=report.runbook_notes,
+            )
+        )
+        _print(
+            t(
+                "cli.stats.index_line",
+                present=report.index_present,
+                notes=report.indexed_notes,
+                chunks=report.chunk_count,
+            )
+        )
+        _print(
+            t(
+                "cli.stats.freshness_line",
+                fresh=report.freshness.fresh,
+                stale=report.freshness.stale,
+                unverified=report.freshness.unverified,
+                invalid=report.freshness.invalid,
+            )
+        )
+        _print(
+            t(
+                "cli.stats.audit_line",
+                ops=report.audit.total_operations,
+                notes=report.audit.unique_notes_modified,
+                verified=report.audit.chain_verified,
+            )
+        )
+    _log_completion("stats", started)
+
+
+@glossary_app.command(name="import", help=t("cli.glossary.import_help"))
+def glossary_import(
+    source: Path = typer.Argument(..., help="CSV, YAML, or JSON glossary file."),
+    vault: Path | None = typer.Option(
+        None,
+        "--vault",
+        "-v",
+        help=VAULT_ROOT_HELP,
+    ),
+    memory_vault: Path | None = typer.Option(
+        None,
+        "--memory-vault",
+        help=MEMORY_VAULT_HELP,
+    ),
+    output_format: str | None = typer.Option(
+        None,
+        "--format",
+        "-f",
+        help="Input file format override (csv, yaml, or json).",
+    ),
+    replace: bool = typer.Option(
+        False,
+        "--replace",
+        help="Replace existing query_expansion instead of merging.",
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Validate and report counts without modifying VAULT.yaml.",
+    ),
+    as_json: bool = typer.Option(
+        False,
+        "--json",
+        help="Emit structured JSON output instead of text.",
+    ),
+) -> None:
+    """Import internal acronyms and synonyms into VAULT.yaml query_expansion."""
+    from datacron.config_contract import (  # noqa: PLC0415
+        ConfigCasConflictError,
+        ConfigValidationError,
+    )
+    from datacron.glossary import GlossaryImportError, import_glossary  # noqa: PLC0415
+
+    vault_root, settings = _bind_cli_vault(vault, memory_vault, require_existing=True)
+    started = _log_invocation("glossary.import", vault=str(vault_root), dry_run=dry_run)
+    try:
+        result = import_glossary(
+            vault_root,
+            source,
+            fmt=output_format,
+            replace=replace,
+            dry_run=dry_run,
+            settings=settings,
+        )
+    except (GlossaryImportError, ConfigCasConflictError, ConfigValidationError, OSError) as exc:
+        _error(str(exc))
+
+    if as_json:
+        _print(json.dumps(result.to_dict(), indent=2))
+    else:
+        key = "cli.glossary.dry_run_summary" if result.dry_run else "cli.glossary.imported_summary"
+        _print(
+            t(
+                key,
+                imported=result.imported_terms,
+                added=result.added_terms,
+                updated=result.updated_terms,
+                total=result.total_terms,
+            )
+        )
+    _log_completion("glossary.import", started)
 
 
 def _maintenance_settings(vault_root: Path, settings: Settings) -> Settings:
@@ -2050,6 +2199,21 @@ def _apply_cli_setup_preset(
         _error(str(exc))
 
 
+def _load_cli_team_template(from_template: Path | None) -> TeamTemplate | None:
+    if from_template is None:
+        return None
+    from datacron.team_template import TeamTemplateError, load_team_template  # noqa: PLC0415
+
+    try:
+        return load_team_template(from_template)
+    except TeamTemplateError as exc:
+        _error(str(exc))
+
+
+def _coalesce_option(cli_value: _OptT | None, template_value: _OptT | None) -> _OptT | None:
+    return cli_value if cli_value is not None else template_value
+
+
 def _prompt_read_only_and_protocol(
     *,
     read_only: bool | None,
@@ -2193,6 +2357,11 @@ def setup(
         "--preset",
         help="Optional enterprise preset (enterprise-readonly or team-runbook).",
     ),
+    from_template: Path | None = typer.Option(
+        None,
+        "--from-template",
+        help=t("cli.setup.from_template_help"),
+    ),
 ) -> None:
     """Guided end-to-end setup: initialize, wire an MCP client, and index.
 
@@ -2205,6 +2374,16 @@ def setup(
     or provide flags to script the whole setup.
     """
     started = _log_invocation("setup", assume_yes=assume_yes)
+    template = _load_cli_team_template(from_template)
+    eff_preset = _coalesce_option(preset, None if template is None else template.preset)
+    eff_durability = _coalesce_option(durability, None if template is None else template.durability)
+    eff_tool_profile = _coalesce_option(
+        tool_profile, None if template is None else template.tool_profile
+    )
+    eff_read_only = _coalesce_option(read_only, None if template is None else template.read_only)
+    eff_enable_write = _coalesce_option(
+        enable_write, None if template is None else template.enable_write
+    )
 
     resolved_vault = _prompt_vault(vault, assume_yes)
     resolved_memory_vault = _prompt_memory_vault(
@@ -2226,15 +2405,17 @@ def setup(
             return
     resolved_client = _prompt_client(client, assume_yes)
     resolved_scope = _prompt_scope(scope, resolved_client, assume_yes)
-    resolved_durability = _prompt_durability(durability, assume_yes)
+    resolved_durability = _prompt_durability(eff_durability, assume_yes)
     # Interactive prompts default to what this vault's client entry already holds,
     # so Enter on a rerun keeps it. They defaulted to "no", and a "no" now removes
     # the setting, so Enter silently took write access away.
     current: tuple[bool, bool] | None = None
-    if not assume_yes and ((enable_write is None and write_path is None) or read_only is None):
+    if not assume_yes and (
+        (eff_enable_write is None and write_path is None) or eff_read_only is None
+    ):
         current = existing_client_settings(resolved_vault, resolved_client, resolved_scope)
     resolved_enable_write, resolved_write_paths = _prompt_write(
-        enable_write,
+        eff_enable_write,
         write_path,
         resolved_vault,
         assume_yes,
@@ -2248,7 +2429,7 @@ def setup(
         assume_yes,
     )
     resolved_read_only, resolved_protocol = _prompt_read_only_and_protocol(
-        read_only=read_only,
+        read_only=eff_read_only,
         protocol_enabled=protocol_enabled,
         assume_yes=assume_yes,
         current=current,
@@ -2266,20 +2447,21 @@ def setup(
         client=resolved_client,
         install_scope=resolved_scope,
         durability=resolved_durability,
-        tool_profile=None if tool_profile is None else tool_profile.strip().lower(),
+        tool_profile=None if eff_tool_profile is None else eff_tool_profile.strip().lower(),
         read_only=resolved_read_only,
         runbook_vault_path=resolved_runbook_vault,
         force=force,
         reset=reset,
+        vault_config_overrides={} if template is None else template.vault_config_values(),
     )
     plan = _apply_cli_setup_preset(
-        preset,
+        eff_preset,
         plan,
-        durability=durability,
-        tool_profile=tool_profile,
-        enable_write=enable_write,
+        durability=eff_durability,
+        tool_profile=eff_tool_profile,
+        enable_write=eff_enable_write,
         write_path=write_path,
-        read_only=read_only,
+        read_only=eff_read_only,
         runbook_vault=runbook_vault,
     )
 

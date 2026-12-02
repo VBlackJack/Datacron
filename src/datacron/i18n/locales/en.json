@@ -77,7 +77,8 @@
       "runbook_vault_prompt": "Runbooks folder inside the vault (leave empty for the default)",
       "memory_vault_prompt": "Memory vault path (leave empty for single-vault)",
       "memory_vault_kept": "Kept the dedicated memory vault {path} named by the existing client entry. Pass --single-vault to return to Single-Vault.",
-      "single_vault_conflict": "--single-vault cannot be combined with --memory-vault or --dual-vault."
+      "single_vault_conflict": "--single-vault cannot be combined with --memory-vault or --dual-vault.",
+      "from_template_help": "YAML team template file supplying VAULT.yaml conventions and setup defaults."
     },
     "status": {
       "memory_root": "  memory_root: {memory_root}",
@@ -168,6 +169,20 @@
       "help": "Export sanitized operation-journal records for compliance review.",
       "export_help": "Export operation-journal records as JSON or CSV without note content.",
       "exported": "Exported {count} audit record(s) to {output}."
+    },
+    "stats": {
+      "help": "Report local adoption, freshness, and operation-journal metrics read-only.",
+      "header": "Datacron stats {version} ({vault_root})",
+      "notes_line": "  notes:     {total} total ({docs} docs, {memory} memory, {runbooks} runbooks)",
+      "index_line": "  index:     present={present}, indexed_notes={notes}, chunks={chunks}",
+      "freshness_line": "  freshness: fresh={fresh}, stale={stale}, unverified={unverified}, invalid={invalid}",
+      "audit_line": "  audit:     operations={ops}, notes_modified={notes}, chain_verified={verified}"
+    },
+    "glossary": {
+      "help": "Manage VAULT.yaml query_expansion glossaries.",
+      "import_help": "Import internal acronyms and synonyms from CSV, YAML, or JSON into VAULT.yaml.",
+      "dry_run_summary": "Glossary dry-run: {imported} source term(s), {added} new, {updated} updated ({total} total).",
+      "imported_summary": "Glossary imported: {imported} source term(s), {added} new, {updated} updated ({total} total)."
     }
   },
   "companion": {
