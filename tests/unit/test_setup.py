@@ -1727,7 +1727,7 @@ def test_enterprise_setup_presets_apply_expected_policies_and_cli_flags(
     assert team_plan.enable_write is True
     assert team_plan.durability == "strict"
     assert team_plan.tool_profile == "standard"
-    assert team_plan.runbook_vault_path == vault.resolve() / "runbooks"
+    assert team_plan.runbook_vault_path == vault.resolve() / "_runbooks"
 
     cli_ro = _runner.invoke(
         app,
@@ -1763,7 +1763,7 @@ def test_enterprise_setup_presets_apply_expected_policies_and_cli_flags(
         ],
     )
     assert cli_team.exit_code == 0, cli_team.output
-    assert (team_vault / "runbooks").is_dir()
+    assert (team_vault / "_runbooks").is_dir()
 
 
 def test_setup_from_team_template_and_cli_precedence(tmp_path: Path) -> None:
@@ -1818,7 +1818,7 @@ def test_setup_from_team_template_and_cli_precedence(tmp_path: Path) -> None:
         ],
     )
     assert res.exit_code == 0, res.output
-    assert (vault / "runbooks").is_dir()
+    assert (vault / "_runbooks").is_dir()
     snap = read_vault_config_snapshot(vault)
     assert "_scratch" in snap.values["excluded_folders"]
     assert "status/retired" in snap.values["archive_tags"]

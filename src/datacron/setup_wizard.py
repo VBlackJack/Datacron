@@ -50,6 +50,7 @@ from datacron.core.config import (
     VAULT_CONFIG_FILENAME,
     Settings,
     VaultConfig,
+    enforce_system_policy,
     get_settings,
     load_vault_config,
 )
@@ -58,10 +59,12 @@ from datacron.core.logger import get_logger
 from datacron.core.paths import (
     LINK_REPARSE_TAGS,
     is_link_stat,
+    is_within,
     sidecar_index_db,
     sidecar_index_dir,
     sidecar_vault_config,
 )
+from datacron.core.policy import EnterprisePolicy, load_system_policy
 from datacron.core.vault import build_configured_reader
 from datacron.i18n import t
 from datacron.indexing.chunker import MarkdownChunker
@@ -366,7 +369,7 @@ def apply_setup_preset(
     if "read_only" in explicit and plan.read_only:
         raise ValueError("Preset 'team-runbook' cannot be combined with read-only mode.")
     default_runbook = (
-        plan.vault_path.expanduser().resolve() / RUNBOOKS_SUBFOLDER_NAME.lstrip("_")
+        plan.vault_path.expanduser().resolve() / RUNBOOKS_SUBFOLDER_NAME
         if plan.memory_vault_path is None
         else plan.memory_vault_path.expanduser().resolve() / RUNBOOKS_SUBFOLDER_NAME
     )
@@ -808,6 +811,90 @@ def _bootstrap_setup_vaults(
     return bootstrap.vault_path, None, bootstrap, reset_result
 
 
+def _enforce_setup_write_roots(plan: SetupPlan, allowed_roots: tuple[Path, ...]) -> SetupPlan:
+    if plan.runbook_vault_path is not None and not any(
+        is_within(plan.runbook_vault_path.expanduser().resolve(), root) for root in allowed_roots
+    ):
+        raise ValueError(
+            "Requested runbook_vault_path is outside enterprise policy allowed_write_roots."
+        )
+    if plan.write_paths:
+        for candidate in plan.write_paths:
+            resolved = candidate.expanduser().resolve()
+            if not any(is_within(resolved, root) for root in allowed_roots):
+                raise ValueError(
+                    f"Requested write path {resolved} falls outside "
+                    "enterprise policy allowed_write_roots."
+                )
+        return plan
+    if not plan.enable_write:
+        return plan
+    resolved_vault = plan.vault_path.expanduser().resolve()
+    resolved_memory = (
+        None if plan.memory_vault_path is None else plan.memory_vault_path.expanduser().resolve()
+    )
+    default_roots = (
+        default_write_paths(resolved_vault)
+        if resolved_memory is None
+        else default_write_paths(resolved_vault, resolved_memory)
+    )
+    allowed_defaults = [
+        path for path in default_roots if any(is_within(path, root) for root in allowed_roots)
+    ]
+    if not allowed_defaults:
+        raise ValueError("Default write paths fall outside enterprise policy allowed_write_roots.")
+    return replace(plan, write_paths=allowed_defaults)
+
+
+def _enforce_setup_policy(
+    plan: SetupPlan,
+    settings: Settings,
+    policy: EnterprisePolicy | None,
+    warnings: list[str],
+) -> SetupPlan:
+    """Enforce active read-only and enterprise policy ceilings on ``SetupPlan``."""
+    updated = plan
+    read_only_enforced = settings.read_only or (policy is not None and policy.force_read_only)
+    if read_only_enforced:
+        if (
+            updated.enable_write
+            or updated.write_paths
+            or updated.machine_wide_write
+            or updated.reset
+            or updated.vault_config_overrides
+            or updated.runbook_vault_path is not None
+            or updated.read_only is False
+        ):
+            raise ValueError(
+                "Active read-only mode or enterprise system policy refuses mutating setup options."
+            )
+        updated = replace(
+            updated,
+            read_only=True,
+            enable_write=False,
+            write_paths=[],
+            runbook_vault_path=None,
+        )
+    if policy is None:
+        return updated
+    if policy.require_strict_durability and updated.durability != "strict":
+        warnings.append(
+            "Enterprise policy requires strict durability; overriding durability to 'strict'."
+        )
+        updated = replace(updated, durability="strict")
+    if policy.allowed_tool_profiles:
+        effective_profile = updated.tool_profile or "standard"
+        if effective_profile not in policy.allowed_tool_profiles:
+            warnings.append(
+                f"Enterprise policy restricts tool profile to {list(policy.allowed_tool_profiles)};"
+                f" using {policy.allowed_tool_profiles[0]!r}."
+            )
+            updated = replace(updated, tool_profile=policy.allowed_tool_profiles[0])
+    if policy.allowed_write_roots:
+        updated = _enforce_setup_write_roots(updated, policy.allowed_write_roots)
+    return updated
+
+
 async def run_setup(plan: SetupPlan) -> SetupResult:
     """Run the full setup sequence for ``plan`` and return a summary.
 
@@ -831,8 +918,10 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
     """
     _validate_plan(plan)
     warnings: list[str] = []
-    settings = get_settings()
+    settings = enforce_system_policy(get_settings())
+    _, active_policy = load_system_policy()
     plan = _inherit_memory_vault(plan, warnings)
+    plan = _enforce_setup_policy(plan, settings, active_policy, warnings)
 
     _LOGGER.info(
         "cli.setup started (vault=%s, memory_vault=%s, client=%s)",

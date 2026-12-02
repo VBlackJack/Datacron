@@ -278,8 +278,8 @@ datacron protocol uninstall --client all
 | `DATACRON_REGEX_FALLBACK_MAX_PATTERN_LENGTH` | `512` | Longueur maximale de motif acceptee par le repli indexe. |
 | `DATACRON_TOOL_DESCRIPTION_PROFILE` | `standard` | Profil de description : `standard` ou `compact` en opt-in. |
 | `DATACRON_TOOL_PROFILE` | `standard` | Profil d'outils : `standard` (23 outils) ou `essential` en opt-in (5 outils, voir le [profil essentiel](essential-profile.md)). Une valeur inconnue empêche le démarrage. |
-| `DATACRON_POLICY_FILE` | non définie | Surcharge explicite du fichier de politique système verrouillée `policy.yaml` ; sinon Datacron lit le chemin système de l'OS. Voir [Frontière de sécurité](security-boundary.md). |
-| `DATACRON_BLOCK_SECRET_WRITES` | `false` | Garde d'écriture optionnelle qui refuse avant commit les écritures correspondant aux motifs `SecretRedactor`. |
+| `DATACRON_POLICY_FILE` | non définie | Chemin explicite vers le fichier de politique système verrouillée `policy.yaml` ; fusionne au plafond de sécurité le plus strict champ par champ lorsqu'une politique OS existe déjà. Voir [Frontière de sécurité](security-boundary.md). |
+| `DATACRON_BLOCK_SECRET_WRITES` | `false` | Garde d'écriture optionnelle qui refuse avant commit les écritures et lots `apply_organization_manifest` correspondant aux motifs `SecretRedactor`. |
 
 Les listes de chemins utilisent le séparateur de l'OS : `:` sous Unix, `;` sous Windows.
 

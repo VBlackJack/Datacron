@@ -74,12 +74,15 @@ from datacron.core.operation_log import (
     OperationLogError,
 )
 from datacron.core.paths import (
+    is_link_stat,
     read_ulid_mappings,
     resolve_sidecar_root,
     sidecar_dir,
     sidecar_index_db,
     sidecar_vault_config,
 )
+from datacron.core.policy import SystemPolicyError
+from datacron.core.regex_safety import validate_secret_redaction_patterns
 from datacron.core.scope import SingleTenantVaultScope
 from datacron.core.vault import (
     MIGRATED_ULID_SIDECAR_FILENAME,
@@ -487,7 +490,10 @@ def _bind_cli_vault(
     ``require_existing`` refuses a vault directory that does not exist, for the commands
     that would otherwise create a sidecar at a mistyped path.
     """
-    base_settings = get_settings()
+    try:
+        base_settings = get_settings()
+    except (SystemPolicyError, ValidationError) as exc:
+        _error(str(exc), exit_code=error_exit_code)
     vault_root = _resolve_vault_root(vault, base_settings, error_exit_code=error_exit_code)
     if require_existing and not vault_root.is_dir():
         _error(t("cli.error.vault_not_found", path=vault_root), exit_code=_EXIT_USAGE_ERROR)
@@ -629,6 +635,30 @@ def status(
     _log_completion("status", started)
 
 
+def _atomic_write_cli_output(output: Path, content: str) -> Path:
+    """Write a CLI export artifact atomically, refusing symlinked path components."""
+    import tempfile  # noqa: PLC0415
+
+    raw_abs = Path(os.path.abspath(os.fspath(output.expanduser())))
+    temp_abs = Path(os.path.abspath(tempfile.gettempdir()))
+    try:
+        rel_to_temp = raw_abs.relative_to(temp_abs)
+        start = temp_abs
+        parts = rel_to_temp.parts
+    except ValueError:
+        start = Path(raw_abs.anchor) if raw_abs.anchor else Path("/")
+        parts = raw_abs.relative_to(start).parts
+    current = start
+    for part in parts:
+        current = current / part
+        if current.exists() and is_link_stat(os.lstat(current)):
+            raise ValueError(f"Refusing linked output path component: {current}")
+    resolved_out = raw_abs.parent.resolve() / raw_abs.name
+    resolved_out.parent.mkdir(parents=True, exist_ok=True)
+    atomic_durable_write(resolved_out, content.encode("utf-8"))
+    return resolved_out
+
+
 @audit_app.command(name="export", help=t("cli.audit.export_help"))
 def audit_export(
     vault: Path | None = typer.Option(
@@ -668,6 +698,16 @@ def audit_export(
         "--tool",
         help="Filter by exact tool name.",
     ),
+    rel_path: str | None = typer.Option(
+        None,
+        "--rel-path",
+        help="Filter by exact vault-relative path.",
+    ),
+    op: str | None = typer.Option(
+        None,
+        "--op",
+        help="Filter by exact journal operation kind.",
+    ),
     output: Path | None = typer.Option(
         None,
         "--output",
@@ -702,14 +742,17 @@ def audit_export(
             until=until_dt,
             actor=actor,
             tool=tool,
+            rel_path=rel_path,
+            op=op,
         )
     except (OSError, OperationLogError, ValueError) as exc:
         _error(str(exc))
     rendered = export_audit_csv(records) if fmt == "csv" else export_audit_json(vault_root, records)
     if output is not None:
-        resolved_out = output.expanduser().resolve()
-        resolved_out.parent.mkdir(parents=True, exist_ok=True)
-        resolved_out.write_text(rendered, encoding="utf-8")
+        try:
+            resolved_out = _atomic_write_cli_output(output, rendered)
+        except (OSError, ValueError) as exc:
+            _error(str(exc))
         _print(t("cli.audit.exported", count=len(records), output=resolved_out))
     else:
         _print(rendered.rstrip("\n") if fmt == "csv" else rendered)
@@ -751,9 +794,10 @@ def doctor(
     started = _log_invocation("doctor", vault=str(vault_root))
     if support_bundle is not None:
         bundle = build_support_bundle(vault_root, settings=settings)
-        resolved_out = support_bundle.expanduser().resolve()
-        resolved_out.parent.mkdir(parents=True, exist_ok=True)
-        resolved_out.write_text(json.dumps(bundle, indent=2), encoding="utf-8")
+        try:
+            resolved_out = _atomic_write_cli_output(support_bundle, json.dumps(bundle, indent=2))
+        except (OSError, ValueError) as exc:
+            _error(str(exc))
         if as_json:
             _print(json.dumps(bundle, indent=2))
         else:
@@ -792,10 +836,14 @@ def demo(
     ),
 ) -> None:
     """Run a sandboxed 4-step walkthrough of Datacron's core guarantees."""
+    from datacron.config_contract import ConfigCasConflictError  # noqa: PLC0415
     from datacron.demo import run_demo  # noqa: PLC0415
 
     started = _log_invocation("demo", keep_dir=None if keep_dir is None else str(keep_dir))
-    report = run_demo(keep_dir=keep_dir)
+    try:
+        report = run_demo(keep_dir=keep_dir)
+    except (SystemPolicyError, ConfigCasConflictError, ValueError, OSError) as exc:
+        _error(str(exc))
     if as_json:
         _print(json.dumps(report.to_dict(), indent=2))
     else:
@@ -1093,7 +1141,7 @@ def policy_validate(
         if loaded is None:
             raise SystemPolicyError(f"System policy file not found: {file_path}")
         if loaded.extra_secret_redaction_patterns:
-            Settings._parse_secret_redaction_patterns(list(loaded.extra_secret_redaction_patterns))
+            validate_secret_redaction_patterns(list(loaded.extra_secret_redaction_patterns))
     except (SystemPolicyError, ValueError, TypeError) as exc:
         if as_json:
             _print(json.dumps({"valid": False, "error": str(exc)}, indent=2))
@@ -2479,6 +2527,45 @@ def _apply_cli_setup_preset(
         _error(str(exc))
 
 
+def _prefill_cli_preset_options(
+    eff_preset: str | None,
+    *,
+    durability: str | None,
+    tool_profile: str | None,
+    enable_write: bool | None,
+    write_path: Path | None,
+    read_only: bool | None,
+    runbook_vault: Path | None,
+) -> tuple[str | None, str | None, bool | None, bool | None]:
+    if eff_preset is None:
+        return durability, tool_profile, read_only, enable_write
+    preset_defaults = _apply_cli_setup_preset(
+        eff_preset,
+        SetupPlan(
+            vault_path=Path("."),
+            enable_write=bool(enable_write),
+            read_only=read_only,
+            durability=durability or DEFAULT_DURABILITY_MODE,
+            tool_profile=None if tool_profile is None else tool_profile.strip().lower(),
+        ),
+        durability=durability,
+        tool_profile=tool_profile,
+        enable_write=enable_write,
+        write_path=write_path,
+        read_only=read_only,
+        runbook_vault=runbook_vault,
+    )
+    resolved_durability = durability or preset_defaults.durability
+    resolved_tool_profile = tool_profile or preset_defaults.tool_profile
+    resolved_read_only = read_only if read_only is not None else preset_defaults.read_only
+    resolved_enable_write = (
+        enable_write
+        if (enable_write is not None or write_path is not None)
+        else preset_defaults.enable_write
+    )
+    return resolved_durability, resolved_tool_profile, resolved_read_only, resolved_enable_write
+
+
 def _load_cli_team_template(from_template: Path | None) -> TeamTemplate | None:
     if from_template is None:
         return None
@@ -2663,6 +2750,15 @@ def setup(
     eff_read_only = _coalesce_option(read_only, None if template is None else template.read_only)
     eff_enable_write = _coalesce_option(
         enable_write, None if template is None else template.enable_write
+    )
+    eff_durability, eff_tool_profile, eff_read_only, eff_enable_write = _prefill_cli_preset_options(
+        eff_preset,
+        durability=eff_durability,
+        tool_profile=eff_tool_profile,
+        enable_write=eff_enable_write,
+        write_path=write_path,
+        read_only=eff_read_only,
+        runbook_vault=runbook_vault,
     )
 
     resolved_vault = _prompt_vault(vault, assume_yes)

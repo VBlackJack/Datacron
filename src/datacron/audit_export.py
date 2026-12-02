@@ -29,10 +29,15 @@ from datacron.core.config import (
     OPLOG_DIR_NAME,
     SIDECAR_DIR_NAME,
     Settings,
+    VaultConfig,
     get_settings,
+    load_vault_config,
 )
 from datacron.core.operation_log import OperationJournal, OperationRecord
-from datacron.core.paths import effective_memory_root
+from datacron.core.paths import PathConfinementError, effective_memory_root, sidecar_vault_config
+from datacron.core.scope import NoteAdmissionPolicy, SingleTenantVaultScope, admits_note_path
+from datacron.core.security import SecretRedactor
+from datacron.core.vault import SKIPPED_FOLDERS
 
 __all__ = [
     "AUDIT_EXPORT_FIELDS",
@@ -44,7 +49,7 @@ __all__ = [
 ]
 
 AUDIT_EXPORT_SCHEMA: Final[str] = "datacron-audit-export-v1"
-_CSV_FORMULA_PREFIXES: Final[tuple[str, ...]] = ("=", "+", "-", "@", "\t", "\r")
+_CSV_FORMULA_PREFIXES: Final[tuple[str, ...]] = ("=", "+", "-", "@", "\t", "\r", "\n")
 _CSV_FORMULA_CHARS: Final[frozenset[str]] = frozenset({"=", "+", "-", "@"})
 AUDIT_EXPORT_FIELDS: Final[tuple[str, ...]] = (
     "operation_id",
@@ -79,16 +84,22 @@ def _record_timestamp(record: OperationRecord) -> datetime:
     return parsed.astimezone(UTC)
 
 
-def _sanitize_record(record: OperationRecord) -> dict[str, Any]:
+def _sanitize_record(
+    record: OperationRecord,
+    *,
+    redactor: SecretRedactor | None = None,
+) -> dict[str, Any]:
     raw_request_id = record.parameters.get("request_id")
     request_id = str(raw_request_id) if raw_request_id is not None else None
+    rel_path = redactor.redact_text(record.rel_path) if redactor is not None else record.rel_path
+    actor = redactor.redact_text(record.actor) if redactor is not None else record.actor
     return {
         "operation_id": record.operation_id,
         "timestamp": record.timestamp,
         "op": record.op,
         "tool": record.tool,
-        "actor": record.actor,
-        "rel_path": record.rel_path,
+        "actor": actor,
+        "rel_path": rel_path,
         "note_id": record.note_id,
         "before_hash": record.before_hash,
         "after_hash": record.after_hash,
@@ -121,6 +132,15 @@ def _matches_filters(
     return op is None or record.op == op
 
 
+def _record_admitted(scope: SingleTenantVaultScope, record: OperationRecord) -> bool:
+    if not record.rel_path or not record.rel_path.casefold().endswith(".md"):
+        return True
+    try:
+        return admits_note_path(scope, record.rel_path)
+    except PathConfinementError:
+        return False
+
+
 def audit_records_for_export(
     vault_root: Path,
     *,
@@ -140,16 +160,28 @@ def audit_records_for_export(
     oplog_dir = storage_root / SIDECAR_DIR_NAME / OPLOG_DIR_NAME
     if not oplog_dir.is_dir():
         return []
+    vault_cfg = (
+        load_vault_config(sidecar_vault_config(resolved_vault, settings=active)) or VaultConfig()
+    )
+    admission_policy = NoteAdmissionPolicy(
+        excluded_folders=SKIPPED_FOLDERS | frozenset(vault_cfg.excluded_folders),
+        excluded_files=frozenset(vault_cfg.excluded_files),
+    )
+    scope = SingleTenantVaultScope(resolved_vault, active, admission_policy)
+    redactor = (
+        SecretRedactor.from_settings(active) if SecretRedactor.retrieval_enabled(active) else None
+    )
     journal = OperationJournal(
         storage_root,
         retention_days=DEFAULT_HISTORY_RETENTION_DAYS,
         history_mode=DEFAULT_HISTORY_MODE,
     )
-    records = journal.read_records()
+    records = journal.read_records(allow_migration=False)
     return [
-        _sanitize_record(rec)
+        _sanitize_record(rec, redactor=redactor)
         for rec in records
-        if _matches_filters(
+        if _record_admitted(scope, rec)
+        and _matches_filters(
             rec,
             since=since,
             until=until,
@@ -184,7 +216,7 @@ def _neutralize_csv_cell(value: object) -> object:
     if value is None:
         return ""
     if isinstance(value, str):
-        stripped = value.lstrip(" \t\r")
+        stripped = value.lstrip(" \t\r\n")
         if value.startswith(_CSV_FORMULA_PREFIXES) or (
             bool(stripped) and stripped[0] in _CSV_FORMULA_CHARS
         ):

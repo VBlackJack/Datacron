@@ -36,7 +36,7 @@ from datacron.config_contract import (
     write_companion_profile_cas,
     write_vault_config_cas,
 )
-from datacron.core.config import Settings, reset_settings_cache
+from datacron.core.config import Settings, enforce_system_policy, reset_settings_cache
 from datacron.core.hashing import sha256_bytes
 from datacron.core.logger import shutdown_logging
 from datacron.core.paths import sidecar_index_db
@@ -143,13 +143,24 @@ def _configure_sandbox(sandbox: Path) -> tuple[Path, Path]:
 
 
 async def _execute_demo_steps(vault: Path, profile_path: Path) -> tuple[DemoStepResult, ...]:
-    settings = Settings(
-        vault_root=vault,
-        read_paths=[vault],
-        write_paths=[vault / "_memory"],
-        durability="best-effort",
-        log_dir=vault / ".datacron" / "logs",
+    settings = enforce_system_policy(
+        Settings(
+            vault_root=vault,
+            read_paths=[vault],
+            write_paths=[vault / "_memory"],
+            durability="best-effort",
+            log_dir=vault / ".datacron" / "logs",
+        )
     )
+    if (
+        settings.read_only
+        or settings.block_secret_writes
+        or (vault / "_memory") not in settings.write_paths
+    ):
+        raise ValueError(
+            "Cannot run `datacron demo` while an active enterprise system policy "
+            "disables sandbox writes or blocks sample secret fixtures."
+        )
     store = SQLiteFTS5Store()
     await store.open(sidecar_index_db(vault, settings=settings))
     try:
@@ -217,7 +228,11 @@ async def _execute_demo_steps(vault: Path, profile_path: Path) -> tuple[DemoStep
         )
 
         # Step 3: Append & what_changed audit trail
-        pre_append_hash = str(created_stale["content_hash"])
+        pre_hash_raw = created_stale.get("content_hash")
+        if not isinstance(pre_hash_raw, str) or not pre_hash_raw:
+            detail = created_stale.get("error", created_stale)
+            raise ValueError(f"Demo step failed creating sample note: {detail}")
+        pre_append_hash = pre_hash_raw
         appended = await append_journal_impl(
             app,
             rel_path=stale_rel,
@@ -228,7 +243,12 @@ async def _execute_demo_steps(vault: Path, profile_path: Path) -> tuple[DemoStep
         )
         latest_rec = await app.vault_writer.latest_record_for_path(stale_rel)
         append_op_id = "" if latest_rec is None else latest_rec.operation_id
-        post_append_hash = str(appended["content_hash"])
+        post_hash_raw = appended.get("content_hash")
+        if not isinstance(post_hash_raw, str) or not post_hash_raw:
+            raise ValueError(
+                f"Demo step failed appending sample note: {appended.get('error', appended)}"
+            )
+        post_append_hash = post_hash_raw
         changed = await what_changed_impl(app, since="1d")
         step3 = DemoStepResult(
             step="audit_tracking",
@@ -290,6 +310,8 @@ def run_demo(*, keep_dir: Path | None = None) -> DemoReport:
     """Run the 4-step sandboxed Datacron demonstration."""
     if keep_dir is not None:
         sandbox = keep_dir.expanduser().resolve()
+        if sandbox.exists() and (not sandbox.is_dir() or any(sandbox.iterdir())):
+            raise ValueError(f"Demo --keep-dir must be empty or not yet exist: {sandbox}")
         sandbox.mkdir(parents=True, exist_ok=True)
         with _isolated_demo_env():
             vault, profile_path = _configure_sandbox(sandbox)

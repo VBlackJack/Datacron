@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from datacron.cli import app
@@ -58,3 +59,29 @@ def test_demo_keep_dir_preserves_sandbox_and_ignores_caller_env(tmp_path: Path) 
     assert keep_dir.is_dir()
     assert (keep_dir / "vault" / ".datacron" / "VAULT.yaml").is_file()
     assert "[OK] confined_write:" in result.stdout
+
+    # Reusing a non-empty --keep-dir fails cleanly instead of ConfigCasConflictError traceback.
+    runner = CliRunner()
+    reuse_res = runner.invoke(app, ["demo", "--keep-dir", str(keep_dir)])
+    assert reuse_res.exit_code != 0
+    assert "Traceback" not in reuse_res.output
+
+
+def test_demo_reports_clean_error_when_system_policy_blocks_demo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import datacron.core.policy as policy_mod
+    from datacron.core.config import reset_settings_cache
+
+    policy_file = tmp_path / "policy.yaml"
+    policy_file.write_text("policy_version: 1\nblock_secret_writes: true\n", encoding="utf-8")
+    monkeypatch.setattr(policy_mod, "default_system_policy_path", lambda: policy_file)
+    reset_settings_cache()
+    try:
+        runner = CliRunner()
+        res = runner.invoke(app, ["demo"])
+        assert res.exit_code != 0
+        assert "Traceback" not in res.output
+        assert "policy" in res.output.lower()
+    finally:
+        reset_settings_cache()

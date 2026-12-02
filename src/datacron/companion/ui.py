@@ -825,23 +825,30 @@ function renderStats(stats) {
   appendRows(box, null, [
     [
       i18nText("doctor.stats_notes"),
-      stats.total_notes + " (docs=" + stats.docs_notes + ", memory=" + stats.memory_notes +
-        ", runbooks=" + stats.runbook_notes + ")"
+      stats.total_notes + " (" +
+        i18nText("doctor.stats_field_docs") + "=" + stats.docs_notes + ", " +
+        i18nText("doctor.stats_field_memory") + "=" + stats.memory_notes + ", " +
+        i18nText("doctor.stats_field_runbooks") + "=" + stats.runbook_notes + ")"
     ],
     [
       i18nText("doctor.stats_freshness"),
-      "fresh=" + (fr.fresh || 0) + ", stale=" + (fr.stale || 0) +
-        ", unverified=" + (fr.unverified || 0) + ", invalid=" + (fr.invalid || 0)
+      i18nText("doctor.stats_field_fresh") + "=" + (fr.fresh || 0) + ", " +
+        i18nText("doctor.stats_field_stale") + "=" + (fr.stale || 0) + ", " +
+        i18nText("doctor.stats_field_unverified") + "=" + (fr.unverified || 0) + ", " +
+        i18nText("doctor.stats_field_invalid") + "=" + (fr.invalid || 0)
     ],
     [
       i18nText("doctor.stats_audit"),
-      "ops=" + (audit.total_operations || 0) + ", notes=" + (audit.unique_notes_modified || 0) +
-        ", chain_verified=" + String(audit.chain_verified)
+      i18nText("doctor.stats_field_ops") + "=" + (audit.total_operations || 0) + ", " +
+        i18nText("doctor.stats_field_notes") + "=" + (audit.unique_notes_modified || 0) + ", " +
+        i18nText("doctor.stats_field_chain_verified") + "=" + String(audit.chain_verified)
     ],
     [
       i18nText("doctor.stats_governance"),
-      "read_only=" + String(stats.read_only) + ", durability=" + stats.durability +
-        ", redaction=" + stats.secret_redaction + ", policy=" + policyLabel
+      i18nText("doctor.stats_field_read_only") + "=" + String(stats.read_only) + ", " +
+        i18nText("doctor.stats_field_durability") + "=" + stats.durability + ", " +
+        i18nText("doctor.stats_field_redaction") + "=" + stats.secret_redaction + ", " +
+        i18nText("doctor.stats_field_policy") + "=" + policyLabel
     ]
   ]);
 }

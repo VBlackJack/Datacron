@@ -124,3 +124,74 @@ def test_glossary_import_rejects_malformed_or_missing_input(tmp_path: Path) -> N
     bad_ext.write_text("a,b\n", encoding="utf-8")
     with pytest.raises(GlossaryImportError, match="Cannot infer"):
         import_glossary(vault, bad_ext)
+
+
+def test_glossary_import_dry_run_formats_and_read_only_refusal(tmp_path: Path) -> None:
+    from datacron.core.config import Settings
+
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+
+    csv_file = tmp_path / "header.csv"
+    csv_file.write_text("term,synonyms\nsre,site reliability engineering|ops\n", encoding="utf-8")
+    dry_res = import_glossary(vault, csv_file, fmt="csv", dry_run=True)
+    assert dry_res.dry_run is True
+    assert "sre" not in read_vault_config_snapshot(vault).values.get("query_expansion", {})
+
+    bad_yaml = tmp_path / "bad.yaml"
+    bad_yaml.write_text("- not-a-mapping\n", encoding="utf-8")
+    with pytest.raises(GlossaryImportError):
+        import_glossary(vault, bad_yaml)
+
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{broken-json", encoding="utf-8")
+    with pytest.raises(GlossaryImportError):
+        import_glossary(vault, bad_json)
+
+    with pytest.raises(GlossaryImportError, match="read-only"):
+        import_glossary(
+            vault,
+            csv_file,
+            settings=Settings(vault_root=vault, read_paths=[vault], read_only=True),
+        )
+
+    # Extra parser branches to validate YAML/JSON shapes and error paths
+    yaml_list = tmp_path / "terms_list.yaml"
+    yaml_list.write_text("- term: zero_trust\n  equivalents: [ztna]\n", encoding="utf-8")
+    res_list = import_glossary(vault, yaml_list, fmt="yaml")
+    assert res_list.imported_terms == 1
+
+    bad_yaml_dict = tmp_path / "bad_dict.yaml"
+    bad_yaml_dict.write_text("bad_key: 123\n", encoding="utf-8")
+    with pytest.raises(GlossaryImportError):
+        import_glossary(vault, bad_yaml_dict)
+
+    bad_yaml_item = tmp_path / "bad_item.yaml"
+    bad_yaml_item.write_text("- not_a_dict\n", encoding="utf-8")
+    with pytest.raises(GlossaryImportError):
+        import_glossary(vault, bad_yaml_item)
+
+    empty_yaml = tmp_path / "empty.yaml"
+    empty_yaml.write_text("{}\n", encoding="utf-8")
+    with pytest.raises(GlossaryImportError, match="No valid"):
+        import_glossary(vault, empty_yaml)
+
+    json_mapping = tmp_path / "map.json"
+    json_mapping.write_text(json.dumps({"iam": "identity and access management"}), encoding="utf-8")
+    res_json_map = import_glossary(vault, json_mapping, fmt="json")
+    assert res_json_map.imported_terms == 1
+
+    # Merge new equivalent onto existing term + reject invalid VAULT.yaml
+    merge_yaml = tmp_path / "merge.yaml"
+    merge_yaml.write_text("iam:\n  - idp\n", encoding="utf-8")
+    res_merge = import_glossary(vault, merge_yaml)
+    assert res_merge.updated_terms == 1
+
+    bad_bytes = tmp_path / "bad_bytes.csv"
+    bad_bytes.write_bytes(b"\xff\xfe\xfd")
+    with pytest.raises(GlossaryImportError):
+        import_glossary(vault, bad_bytes, fmt="csv")
+
+    (vault / ".datacron" / "VAULT.yaml").write_text("vault_id: [broken", encoding="utf-8")
+    with pytest.raises(GlossaryImportError, match=r"VAULT\.yaml is invalid"):
+        import_glossary(vault, merge_yaml)

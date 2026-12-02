@@ -176,3 +176,41 @@ def test_stats_reports_freshness_index_and_journal_metrics(tmp_path: Path) -> No
     text_res = runner.invoke(app, ["stats", "--vault", str(vault)])
     assert text_res.exit_code == 0, text_res.output
     assert "fresh=" in text_res.output or "à_jour=" in text_res.output
+
+
+def test_stats_runbook_vault_at_root_and_non_mutating_v1_oplog(tmp_path: Path) -> None:
+    vault = tmp_path / "rb-root"
+    initialize_vault(vault)
+    (vault / "_memory" / "facts").mkdir(parents=True, exist_ok=True)
+    (vault / "_memory" / "facts" / "m.md").write_text("# M\n", encoding="utf-8")
+    (vault / "ops" / "svc" / "README.md").parent.mkdir(parents=True, exist_ok=True)
+    (vault / "ops" / "svc" / "README.md").write_text("# Runbook\n", encoding="utf-8")
+
+    oplog_file = vault / ".datacron" / "oplog" / "operations.jsonl"
+    v1_line = (
+        json.dumps(
+            {
+                "operation_id": "01J5V100000000000000000088",
+                "timestamp": "2026-10-01T10:00:00+00:00",
+                "op": "create",
+                "tool": "remember",
+                "note_id": "01J5S000000000000000000088",
+                "rel_path": "_memory/facts/m.md",
+                "before_hash": None,
+                "after_hash": "a" * 64,
+                "actor": "alice",
+                "parameters": {},
+                "history_stored": False,
+            }
+        )
+        + "\n"
+    )
+    oplog_file.write_bytes(v1_line.encode("ascii"))
+    before_bytes = oplog_file.read_bytes()
+
+    settings = Settings(vault_root=vault, read_paths=[vault], runbook_vault=vault)
+    report = compute_vault_stats(vault, settings=settings, today=date(2026, 10, 15))
+    assert report.memory_notes == 1
+    assert report.runbook_notes == 1
+    assert report.audit.total_operations == 1
+    assert oplog_file.read_bytes() == before_bytes

@@ -506,6 +506,14 @@ class FilesystemVaultWriter:
         fault_injector: BatchFaultInjector | None,
     ) -> BatchApplyResult:
         self._write_policy.ensure_writable()
+        if self._settings.block_secret_writes:
+            for resolved in bundle.operations:
+                candidate_text = resolved.payload.raw_bytes.decode("utf-8", errors="replace")
+                if self._secret_redactor.contains_secret(candidate_text):
+                    raise SecretWriteBlockedError(
+                        "Write refused: organization manifest payload matches a secret "
+                        "redaction rule while block_secret_writes is enabled."
+                    )
         with self._advisory_lock("mutation"):
             self._batch_transaction.validate_journal_roots()
             recovery = self._recover_operations_sync(purge_history=False)

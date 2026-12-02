@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -50,6 +51,7 @@ from datacron.core.config import (
     validate_extra_vault_prefix,
 )
 from datacron.core.paths import is_within, sidecar_index_db, sidecar_vault_config
+from datacron.core.policy import load_system_policy
 from datacron.core.scope import admits_note_path
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import build_configured_reader
@@ -584,6 +586,12 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
     }
 
 
+def _require_writable_companion(settings: Settings, locale: str) -> None:
+    """Refuse mutating Companion operations while read-only mode or policy is active."""
+    if settings.read_only:
+        raise ConfigValidationError(t("companion.errors.read_only_policy", locale=locale))
+
+
 async def save_companion_topology(
     payload: Mapping[str, Any],
     *,
@@ -591,6 +599,7 @@ async def save_companion_topology(
 ) -> dict[str, Any]:
     """Validate and save Companion topology & preferences under CAS protection."""
     locale = companion_locale(profile_path)
+    _require_writable_companion(enforce_system_policy(get_settings()), locale)
     expected_hash = payload.get("expected_hash")
     exp_str = str(expected_hash) if isinstance(expected_hash, str) and expected_hash else None
     values = payload.get("profile")
@@ -694,6 +703,7 @@ async def save_vault_config(
     profile_snap = read_companion_profile(profile_path)
     locale = companion_locale(profile_path)
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
+    _require_writable_companion(settings, locale)
     resolved_root = _require_vault(vault_root, locale)
     expected_hash = payload.get("expected_hash")
     exp_str = str(expected_hash) if isinstance(expected_hash, str) and expected_hash else None
@@ -734,6 +744,7 @@ async def run_companion_sync(
     profile_snap = read_companion_profile(profile_path)
     locale = companion_locale(profile_path)
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
+    _require_writable_companion(settings, locale)
     resolved_root = _require_vault(vault_root, locale)
     sidecar_target = settings.memory_root if settings.memory_root is not None else resolved_root
     initialize_vault(sidecar_target)
@@ -966,6 +977,7 @@ async def run_companion_migration(
     """
     profile_snap = read_companion_profile(profile_path)
     locale = companion_locale(profile_path)
+    _require_writable_companion(enforce_system_policy(get_settings()), locale)
     vault_str = str(payload.get("vault_path") or profile_snap.profile.vault_path).strip()
     mem_str = str(
         payload.get("memory_vault_path") or profile_snap.profile.memory_vault_path
@@ -1210,13 +1222,38 @@ async def run_companion_mcp_setup(
 ) -> dict[str, Any]:
     """Configure MCP client registrations using SetupPlan and run_setup."""
     profile_snap = read_companion_profile(profile_path)
+    locale = companion_locale(profile_path)
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
-    resolved_root = _require_vault(vault_root, companion_locale(profile_path))
+    resolved_root = _require_vault(vault_root, locale)
     client = str(payload.get("client", "all")).strip()
     scope = str(payload.get("install_scope", "both")).strip()
-    enable_write = bool(payload.get("enable_write", profile_snap.profile.enable_write))
+    requested_write = bool(payload.get("enable_write", profile_snap.profile.enable_write))
+    if settings.read_only and requested_write:
+        raise ConfigValidationError(t("companion.errors.read_only_policy", locale=locale))
+    _, active_policy = load_system_policy()
+    enable_write = False if settings.read_only else requested_write
     write_roots = (
         default_write_paths(resolved_root, memory_root=settings.memory_root) if enable_write else []
+    )
+    if active_policy is not None and active_policy.allowed_write_roots and write_roots:
+        write_roots = [
+            path
+            for path in write_roots
+            if any(is_within(path, root) for root in active_policy.allowed_write_roots)
+        ]
+    durability = (
+        "strict"
+        if (active_policy is not None and active_policy.require_strict_durability)
+        else profile_snap.profile.durability
+    )
+    tool_profile = (
+        active_policy.allowed_tool_profiles[0]
+        if (
+            active_policy is not None
+            and active_policy.allowed_tool_profiles
+            and settings.tool_profile not in active_policy.allowed_tool_profiles
+        )
+        else settings.tool_profile
     )
     res = await run_setup(
         SetupPlan(
@@ -1227,7 +1264,9 @@ async def run_companion_mcp_setup(
             write_paths=write_roots,
             client=client,
             install_scope=scope,
-            durability=profile_snap.profile.durability,
+            durability=durability,
+            tool_profile=tool_profile,
+            read_only=True if settings.read_only else None,
         )
     )
     return {
@@ -1353,7 +1392,8 @@ async def export_companion_audit(
     since_dt = parse_audit_timestamp(since_raw) if since_raw is not None else None
     until_dt = parse_audit_timestamp(until_raw) if until_raw is not None else None
 
-    records = audit_records_for_export(
+    records = await asyncio.to_thread(
+        audit_records_for_export,
         resolved_root,
         settings=settings,
         since=since_dt,

@@ -27,7 +27,7 @@ from typing import Any, Final
 import yaml
 
 from datacron.config_contract import read_vault_config_snapshot, write_vault_config_cas
-from datacron.core.config import Settings, get_settings
+from datacron.core.config import Settings, enforce_system_policy, get_settings
 from datacron.core.query_expansion import normalize_term_map
 
 __all__ = [
@@ -247,7 +247,12 @@ def import_glossary(
 ) -> GlossaryImportResult:
     """Import internal acronyms/synonyms into ``VAULT.yaml`` ``query_expansion`` under CAS."""
     resolved_vault = vault_root.expanduser().resolve()
-    active = settings or get_settings()
+    active = enforce_system_policy(settings or get_settings())
+    if not dry_run and active.read_only:
+        raise GlossaryImportError(
+            "Cannot import glossary into VAULT.yaml while read-only mode "
+            "or enterprise policy is active."
+        )
     resolved_fmt, incoming = parse_glossary_file(source_path, fmt=fmt)
 
     snapshot = read_vault_config_snapshot(resolved_vault, settings=active)

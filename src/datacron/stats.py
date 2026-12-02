@@ -27,6 +27,7 @@ import yaml
 from pydantic import ValidationError
 
 from datacron import __version__
+from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import (
     DEFAULT_HISTORY_MODE,
     DEFAULT_HISTORY_RETENTION_DAYS,
@@ -148,7 +149,8 @@ def _resolve_runbook_prefix(
                 memory_root=memory_root,
                 extra_read_vaults=extra_vaults,
             )
-            return folder.rstrip("/") + "/"
+            cleaned = folder.strip("/")
+            return f"{cleaned}/" if cleaned else ""
         except RunbookScopeError:
             pass
     return f"{RUNBOOKS_SUBFOLDER_NAME}/"
@@ -167,7 +169,10 @@ async def _scan_notes_stats(
     reader = build_configured_reader(vault_root, read_only=True, settings=settings)
     note_entries = await reader.stat_notes()
     total_notes = len(note_entries)
+    fold_case = filesystem_folds_case(vault_root)
     memory_prefix = f"{MEMORY_SUBFOLDER_NAME}/"
+    mem_cmp = memory_prefix.casefold() if fold_case else memory_prefix
+    rb_cmp = runbook_prefix.casefold() if fold_case else runbook_prefix
     memory_notes = 0
     runbook_notes = 0
     parse_errors = 0
@@ -175,9 +180,10 @@ async def _scan_notes_stats(
 
     for rel_path, (abs_path, _mtime_ns) in sorted(note_entries.items()):
         normalized_rel = rel_path.replace("\\", "/")
-        if normalized_rel.startswith(memory_prefix):
+        cmp_rel = normalized_rel.casefold() if fold_case else normalized_rel
+        if cmp_rel.startswith(mem_cmp):
             memory_notes += 1
-        elif normalized_rel.startswith(runbook_prefix):
+        elif rb_cmp == "" or cmp_rel.startswith(rb_cmp):
             runbook_notes += 1
         try:
             note = await reader.read_note(abs_path)
@@ -229,7 +235,7 @@ def _read_audit_stats(storage_root: Path) -> AuditActivityStats:
         history_mode=DEFAULT_HISTORY_MODE,
     )
     try:
-        records = journal.read_records()
+        records = journal.read_records(allow_migration=False)
     except (OSError, OperationLogError, ValueError) as exc:
         return AuditActivityStats(chain_verified=False, journal_error=str(exc))
 
@@ -295,7 +301,7 @@ async def compute_vault_stats_async(
     index_present, indexed_notes, chunk_count = await _read_index_stats(
         sidecar_index_db(resolved_vault, settings=active)
     )
-    audit = _read_audit_stats(storage_root)
+    audit = await asyncio.to_thread(_read_audit_stats, storage_root)
 
     return VaultStatsReport(
         version=__version__,

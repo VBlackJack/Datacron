@@ -20,15 +20,18 @@ When an administrator provisions a system-level ``policy.yaml`` (or sets
 
 from __future__ import annotations
 
+import ctypes
 import os
-import re
 import stat
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Final, Literal, final
 
 import yaml
 from pydantic import BaseModel, ConfigDict, field_validator
+
+from datacron.core.regex_safety import validate_secret_redaction_patterns
 
 __all__ = [
     "ENV_POLICY_FILE",
@@ -38,6 +41,7 @@ __all__ = [
     "SystemPolicyError",
     "default_system_policy_path",
     "load_system_policy",
+    "merge_policies",
     "resolve_system_policy_path",
 ]
 
@@ -51,7 +55,6 @@ _IO_REPARSE_TAG_MOUNT_POINT: Final[int] = 0xA0000003
 _LINK_REPARSE_TAGS: Final[frozenset[int]] = frozenset(
     {_IO_REPARSE_TAG_SYMLINK, _IO_REPARSE_TAG_MOUNT_POINT}
 )
-_WINDOWS_FALLBACK_PROGRAMDATA: Final[str] = r"C:\ProgramData"
 
 
 class SystemPolicyError(ValueError):
@@ -70,12 +73,55 @@ def _is_link_stat(component_stat: os.stat_result) -> bool:
     return reparse_tag in _LINK_REPARSE_TAGS
 
 
+def _windows_program_data_dir() -> Path:
+    """Resolve the system ProgramData path via Shell Known Folder without user env."""
+    if sys.platform == "win32":
+        try:
+
+            class _GUID(ctypes.Structure):
+                _fields_ = [
+                    ("Data1", ctypes.c_uint32),
+                    ("Data2", ctypes.c_uint16),
+                    ("Data3", ctypes.c_uint16),
+                    ("Data4", ctypes.c_uint8 * 8),
+                ]
+
+            folder_id = _GUID(
+                0x62AB5D82,
+                0xFDC1,
+                0x4DC3,
+                (ctypes.c_uint8 * 8)(0xA9, 0xDD, 0x07, 0x0D, 0x1D, 0x49, 0x5D, 0x97),
+            )
+            windll = getattr(ctypes, "windll", None)
+            if windll is not None:
+                path_ptr = ctypes.c_wchar_p()
+                hr = int(
+                    windll.shell32.SHGetKnownFolderPath(
+                        ctypes.byref(folder_id),
+                        0,
+                        None,
+                        ctypes.byref(path_ptr),
+                    )
+                )
+                try:
+                    if hr == 0 and path_ptr.value:
+                        return Path(path_ptr.value)
+                finally:
+                    if path_ptr.value is not None:
+                        windll.ole32.CoTaskMemFree(path_ptr)
+        except OSError:
+            pass
+    system_drive = os.environ.get("SYSTEMDRIVE", "C:").strip() or "C:"
+    if not system_drive.endswith(("\\", "/")):
+        system_drive = f"{system_drive}\\"
+    return Path(system_drive) / "ProgramData"
+
+
 def default_system_policy_path() -> Path:
     """Return the standard OS administrator policy path for the current platform."""
     platform_name = sys.platform
     if platform_name == "win32":
-        program_data = os.environ.get("PROGRAMDATA") or _WINDOWS_FALLBACK_PROGRAMDATA
-        return Path(program_data) / "Datacron" / POLICY_FILENAME
+        return _windows_program_data_dir() / "Datacron" / POLICY_FILENAME
     if platform_name == "darwin":
         return Path("/Library/Application Support/Datacron") / POLICY_FILENAME
     return Path("/etc/datacron") / POLICY_FILENAME
@@ -165,15 +211,10 @@ class EnterprisePolicy(BaseModel):
             return ()
         if not isinstance(value, (list, tuple)) or not all(isinstance(item, str) for item in value):
             raise ValueError("extra_secret_redaction_patterns must be a list of regex strings")
-        patterns = [item for item in value if item]
-        for pattern in patterns:
-            try:
-                re.compile(pattern)
-            except re.error as exc:
-                raise ValueError(
-                    f"Invalid extra_secret_redaction_patterns regex {pattern!r}: {exc}"
-                ) from exc
-        return tuple(patterns)
+        try:
+            return tuple(validate_secret_redaction_patterns(value))
+        except ValueError as exc:
+            raise ValueError(f"Invalid extra_secret_redaction_patterns entry: {exc}") from exc
 
     def enforced_summary(self) -> dict[str, Any]:
         """Return a JSON-serializable summary of active policy constraints."""
@@ -199,34 +240,136 @@ class EnterprisePolicy(BaseModel):
         return summary
 
 
-def load_system_policy(path: Path | None = None) -> tuple[Path, EnterprisePolicy | None]:
-    """Load the enterprise system policy file, failing closed on any invalid file.
-
-    Returns ``(resolved_path, None)`` when using the default OS location and no
-    policy file is provisioned. If ``path`` is supplied explicitly or named via
-    ``DATACRON_POLICY_FILE``, a missing file raises :class:`SystemPolicyError`.
-    """
-    if path is not None:
-        target, explicit = path.expanduser(), True
-    else:
-        target, explicit = resolve_system_policy_path()
-
+def _path_is_within(child: Path, parent: Path) -> bool:
     try:
-        st = os.lstat(target)
-    except FileNotFoundError as exc:
-        if explicit:
-            raise SystemPolicyError(f"System policy file not found: {target}") from exc
-        return target, None
-    except OSError as exc:
-        raise SystemPolicyError(f"Cannot inspect system policy file {target}: {exc}") from exc
+        child.relative_to(parent)
+        return True
+    except ValueError:
+        return False
 
-    if _is_link_stat(st):
-        raise SystemPolicyError(f"Refusing linked system policy file: {target}")
-    if not stat.S_ISREG(st.st_mode):
+
+def _merge_redaction_floor(
+    first: Literal["log", "retrieval", "all"] | None,
+    second: Literal["log", "retrieval", "all"] | None,
+) -> Literal["log", "retrieval", "all"] | None:
+    if first is None:
+        return second
+    if second is None:
+        return first
+    if first == second:
+        return first
+    return "all"
+
+
+def merge_policies(base: EnterprisePolicy, overlay: EnterprisePolicy) -> EnterprisePolicy:
+    """Combine two policies using the strictest security ceiling on every field."""
+    if base.allowed_tool_profiles and overlay.allowed_tool_profiles:
+        profiles = tuple(
+            item for item in base.allowed_tool_profiles if item in overlay.allowed_tool_profiles
+        )
+        if not profiles:
+            raise SystemPolicyError(
+                "Conflicting allowed_tool_profiles between OS policy and DATACRON_POLICY_FILE"
+            )
+    else:
+        profiles = base.allowed_tool_profiles or overlay.allowed_tool_profiles
+
+    if base.allowed_write_roots and overlay.allowed_write_roots:
+        roots: list[Path] = []
+        for root in overlay.allowed_write_roots:
+            if any(_path_is_within(root, base_root) for base_root in base.allowed_write_roots) and (
+                root not in roots
+            ):
+                roots.append(root)
+        for base_root in base.allowed_write_roots:
+            if (
+                any(_path_is_within(base_root, root) for root in overlay.allowed_write_roots)
+                and base_root not in roots
+            ):
+                roots.append(base_root)
+        if not roots:
+            raise SystemPolicyError(
+                "Conflicting allowed_write_roots between OS policy and DATACRON_POLICY_FILE"
+            )
+        merged_roots = tuple(roots)
+    else:
+        merged_roots = base.allowed_write_roots or overlay.allowed_write_roots
+
+    merged_patterns = tuple(
+        dict.fromkeys(
+            [
+                *base.extra_secret_redaction_patterns,
+                *overlay.extra_secret_redaction_patterns,
+            ]
+        )
+    )
+    return EnterprisePolicy(
+        policy_version=POLICY_SCHEMA_VERSION,
+        force_read_only=base.force_read_only or overlay.force_read_only,
+        forbid_disable_secret_redaction=(
+            base.forbid_disable_secret_redaction or overlay.forbid_disable_secret_redaction
+        ),
+        required_redact_secrets=_merge_redaction_floor(
+            base.required_redact_secrets,
+            overlay.required_redact_secrets,
+        ),
+        require_strict_durability=(
+            base.require_strict_durability or overlay.require_strict_durability
+        ),
+        block_secret_writes=base.block_secret_writes or overlay.block_secret_writes,
+        allowed_tool_profiles=profiles,
+        allowed_write_roots=merged_roots,
+        extra_secret_redaction_patterns=merged_patterns,
+    )
+
+
+def _policy_walk_components(raw_abs: Path) -> tuple[Path, ...]:
+    """Return existing-path components from filesystem anchor (or temp root) to ``raw_abs``."""
+    temp_abs = Path(os.path.abspath(tempfile.gettempdir()))
+    try:
+        rel_to_temp = raw_abs.relative_to(temp_abs)
+    except ValueError:
+        anchor = Path(raw_abs.anchor) if raw_abs.anchor else Path("/")
+        rel_parts = raw_abs.relative_to(anchor).parts
+        start = anchor
+    else:
+        rel_parts = rel_to_temp.parts
+        start = temp_abs
+    chain: list[Path] = []
+    current = start
+    for part in rel_parts:
+        current = current / part
+        chain.append(current)
+    return tuple(chain) if chain else (raw_abs,)
+
+
+def _load_single_policy_file(
+    target: Path,
+    *,
+    explicit: bool,
+) -> tuple[Path, EnterprisePolicy | None]:
+    raw_abs = Path(os.path.abspath(os.fspath(target.expanduser())))
+    leaf_stat: os.stat_result | None = None
+    for component in _policy_walk_components(raw_abs):
+        try:
+            component_stat = os.lstat(component)
+        except FileNotFoundError as exc:
+            if explicit:
+                raise SystemPolicyError(f"System policy file not found: {target}") from exc
+            return raw_abs, None
+        except OSError as exc:
+            raise SystemPolicyError(
+                f"Cannot inspect system policy file {component}: {exc}"
+            ) from exc
+        if _is_link_stat(component_stat):
+            raise SystemPolicyError(f"Refusing linked system policy path component: {component}")
+        leaf_stat = component_stat
+
+    if leaf_stat is None or not stat.S_ISREG(leaf_stat.st_mode):
         raise SystemPolicyError(f"System policy path must be a regular file: {target}")
 
     try:
-        raw_text = target.read_bytes().decode("utf-8")
+        raw_text = raw_abs.read_bytes().decode("utf-8")
         decoded = yaml.safe_load(raw_text)
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise SystemPolicyError(f"Failed to parse system policy file {target}: {exc}") from exc
@@ -239,4 +382,28 @@ def load_system_policy(path: Path | None = None) -> tuple[Path, EnterprisePolicy
         policy = EnterprisePolicy.model_validate(payload)
     except ValueError as exc:
         raise SystemPolicyError(f"Invalid system policy file {target}: {exc}") from exc
-    return target.resolve(), policy
+    return raw_abs.resolve(), policy
+
+
+def load_system_policy(path: Path | None = None) -> tuple[Path, EnterprisePolicy | None]:
+    """Load the enterprise system policy file, failing closed on any invalid file.
+
+    When ``path`` is supplied explicitly, only that file is validated and loaded.
+    Otherwise, the default OS administrator policy is always checked first, and any
+    ``DATACRON_POLICY_FILE`` overlay is merged taking the strictest ceiling on each
+    field so a user variable can never relax OS-deployed constraints.
+    """
+    if path is not None:
+        return _load_single_policy_file(path.expanduser(), explicit=True)
+
+    os_path, os_policy = _load_single_policy_file(default_system_policy_path(), explicit=False)
+    raw_env = os.environ.get(ENV_POLICY_FILE, "").strip()
+    if not raw_env:
+        return os_path, os_policy
+
+    env_path, env_policy = _load_single_policy_file(Path(raw_env), explicit=True)
+    if env_policy is None:  # pragma: no cover - explicit=True raises if missing
+        raise SystemPolicyError(f"System policy file not found: {raw_env}")
+    if os_policy is not None:
+        return env_path, merge_policies(os_policy, env_policy)
+    return env_path, env_policy

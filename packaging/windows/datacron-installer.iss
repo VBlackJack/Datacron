@@ -98,6 +98,7 @@ english.PresetEnterpriseReadOnly=Enterprise Read-Only (certified read-only, esse
 english.PresetTeamRunbook=Team Runbook (strict durability, confined writes, shared runbooks)
 english.PresetInvalidSilent=Unknown /PRESET= value. Expected 'enterprise-readonly' or 'team-runbook'.
 english.PresetWriteConflict=/PRESET=enterprise-readonly cannot be combined with /ENABLEWRITE or /MACHINEWIDEWRITE.
+english.PresetRunbookWriteConflict=/PRESET=team-runbook cannot be combined with /DISABLEWRITE.
 french.ReinstallCaption=Configuration Datacron existante
 french.ReinstallDescription=Choisissez ce que cette installation doit faire avec le vault selectionne.
 french.ReinstallSubCaption=Garder conserve la configuration et l'index genere. Reinitialiser les supprime avant le setup ; les identites de notes, l'audit, les logs et les fichiers Markdown restent inchanges.
@@ -137,6 +138,7 @@ french.PresetEnterpriseReadOnly=Enterprise Read-Only (lecture seule certifiee, o
 french.PresetTeamRunbook=Team Runbook (durabilite stricte, ecritures confinees, runbooks partages)
 french.PresetInvalidSilent=Valeur /PRESET= inconnue. Valeurs attendues : 'enterprise-readonly' ou 'team-runbook'.
 french.PresetWriteConflict=/PRESET=enterprise-readonly ne peut pas etre combine avec /ENABLEWRITE ou /MACHINEWIDEWRITE.
+french.PresetRunbookWriteConflict=/PRESET=team-runbook ne peut pas etre combine avec /DISABLEWRITE.
 
 [Files]
 Source: "..\..\dist\datacron.exe"; DestDir: "{app}"; DestName: "datacron.exe"; Flags: ignoreversion
@@ -673,6 +675,14 @@ begin
     Result := CustomMessage('PresetWriteConflict');
     Exit;
   end;
+  if WizardSilent and
+     (SelectedPresetValue = PresetNameTeamRunbook) and
+     CommandLineSwitchPresent('DISABLEWRITE') then
+  begin
+    MarkSetupFailure(CustomMessage('PresetRunbookWriteConflict'));
+    Result := CustomMessage('PresetRunbookWriteConflict');
+    Exit;
+  end;
   { Normalize once, here, so every later use agrees: a path ending in a backslash
     would otherwise escape the closing quote of every Exec() and every shortcut
     command line built from it. A path carrying its own double quote cannot be
@@ -1014,7 +1024,11 @@ begin
   end
   else
   begin
-    if Choice = WriteChoiceEnable then
+    if SelectedPresetValue = PresetNameEnterpriseReadOnly then
+      RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '0')
+    else if SelectedPresetValue = PresetNameTeamRunbook then
+      RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '1')
+    else if Choice = WriteChoiceEnable then
       RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '1')
     else if Choice = WriteChoiceDisable then
       RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '0');

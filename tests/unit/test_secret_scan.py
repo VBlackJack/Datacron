@@ -124,3 +124,114 @@ def test_block_secret_writes_guard_enforced_by_settings_and_policy(
         assert not (mem_dir / "secret.md").exists()
     finally:
         reset_settings_cache()
+
+
+def test_scan_text_redacts_multiline_pem_with_inline_secret_bytes() -> None:
+    redactor = SecretRedactor()
+    pem = (
+        "-----BEGIN PRIVATE KEY----- INLINE_KEY_MATERIAL_987654321\n"
+        "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKg=\n"
+        "-----END PRIVATE KEY-----\n"
+    )
+    hits = redactor.scan_text(pem)
+    assert hits
+    for hit in hits:
+        assert "INLINE_KEY_MATERIAL_987654321" not in hit.snippet
+        assert REDACTED in hit.snippet
+
+
+def test_scan_vault_secrets_and_quality_check_redact_secret_filenames(tmp_path: Path) -> None:
+    from datacron.quality_check import run_quality_check
+
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+    secret_name = f"notes-{_FAKE_HASHICORP}.md"
+    (vault / secret_name).write_text(f"# Leak\n\ntoken: {_FAKE_NPM}\n", encoding="utf-8")
+    (vault / "linker.md").write_text(
+        f"# Linker\n\nSee [[{secret_name}]] and [[missing-{_FAKE_HASHICORP}]].\n",
+        encoding="utf-8",
+    )
+
+    scan_rep = scan_vault_secrets(vault)
+    assert all(_FAKE_HASHICORP not in item.rel_path for item in scan_rep.findings)
+    assert all(_FAKE_NPM not in item.snippet for item in scan_rep.findings)
+
+    qc = run_quality_check(vault, fail_on_secrets=True, fail_on_broken_links=True)
+    serialized = json.dumps(qc.to_sarif())
+    assert _FAKE_HASHICORP not in serialized
+    assert _FAKE_NPM not in serialized
+
+
+def test_block_secret_writes_enforced_in_apply_organization_manifest(tmp_path: Path) -> None:
+    from datacron.core.hashing import sha256_bytes
+    from datacron.core.scope import SingleTenantVaultScope
+    from datacron.organization.manifest import (
+        load_organization_bundle,
+        validate_organization_bundle,
+    )
+
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+    (vault / "_memory").mkdir(parents=True, exist_ok=True)
+    vault_yaml = (
+        b"schema_version: 1\n"
+        b"history_mode: full\n"
+        b"organization:\n"
+        b"  scope: _memory\n"
+        b"  rules:\n"
+        b"    - tag: memory/fact\n"
+        b"      folder: _memory/facts\n"
+        b"      naming: kebab-case\n"
+    )
+    (vault / ".datacron" / "VAULT.yaml").write_bytes(vault_yaml)
+    note_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    raw_bytes = (
+        f"---\nid: {note_id}\ntitle: Leak\ntags:\n  - memory/fact\n---\n\n"
+        f"# Leak\n\ntoken: {_FAKE_HASHICORP}\n"
+    ).encode()
+    payload_sha = sha256_bytes(raw_bytes)
+    bundle_dir = tmp_path / "bundle"
+    payloads_dir = bundle_dir / "payloads"
+    payloads_dir.mkdir(parents=True)
+    (payloads_dir / f"{payload_sha}.md").write_bytes(raw_bytes)
+    manifest_data = {
+        "schema": "organization-apply-v1",
+        "operations": [
+            {
+                "kind": "create_exact",
+                "target": "_memory/facts/secret-batch.md",
+                "payload_sha256": payload_sha,
+                "result": {"id": note_id, "aliases": []},
+            }
+        ],
+    }
+    manifest_path = bundle_dir / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest_data), encoding="utf-8")
+
+    settings = Settings(
+        vault_root=vault,
+        read_paths=[vault],
+        write_paths=[vault / "_memory"],
+        block_secret_writes=True,
+    )
+    scope = SingleTenantVaultScope(vault, settings)
+    loaded = load_organization_bundle(manifest_path, vault_root=vault)
+    validated = validate_organization_bundle(loaded, vault_root=vault, scope=scope)
+    writer = FilesystemVaultWriter(vault, settings)
+
+    with pytest.raises(SecretWriteBlockedError, match="block_secret_writes"):
+        asyncio.run(
+            writer.apply_organization_manifest(
+                validated,
+                confirmation_token="d" * 64,
+                projected_report_sha256="e" * 64,
+                precommit_validator=lambda: None,
+                operation=OperationContext(
+                    op="apply_manifest",
+                    tool="apply_organization_manifest",
+                    actor="test",
+                    parameters={},
+                ),
+            )
+        )
+    assert not (vault / "_memory" / "facts" / "secret-batch.md").exists()

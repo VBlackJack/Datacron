@@ -1,7 +1,7 @@
 ---
 title: Datacron local security boundary
-verified: 2026-09-20
-tested_on: "Datacron MCP stdio / mcp 2.0.0 / Python 3.11.15"
+verified: 2026-12-02
+tested_on: "Datacron MCP stdio / mcp 2.0.0 / Python 3.11"
 ---
 
 # Datacron local security boundary
@@ -93,8 +93,8 @@ workstation settings cannot relax organizational security ceilings:
 
 - Linux: `/etc/datacron/policy.yaml`
 - macOS: `/Library/Application Support/Datacron/policy.yaml`
-- Windows: `%ProgramData%\Datacron\policy.yaml`
-- Override: `DATACRON_POLICY_FILE` (explicit file path; fails closed if missing or symlinked)
+- Windows: `%ProgramData%\Datacron\policy.yaml` (resolved via Shell Known Folders)
+- Overlay / explicit override: `DATACRON_POLICY_FILE` (explicit file path; fails closed if missing or symlinked; merges taking the strictest security ceiling per field when an OS-level `policy.yaml` also exists)
 
 Any malformed file, unknown field, invalid regex pattern, or symlinked path component fails
 closed at startup. Supported enforcement fields:

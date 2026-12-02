@@ -52,6 +52,11 @@ from datacron.core.memory_protocol import (
 )
 from datacron.core.policy import EnterprisePolicy, load_system_policy
 from datacron.core.query_expansion import default_query_expansion, normalize_term_map
+from datacron.core.regex_safety import (
+    DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH,
+    has_catastrophic_regex_shape,
+    validate_secret_redaction_patterns,
+)
 from datacron.i18n import t
 
 # Pydantic's prefix on a ValueError raised by a validator; dropped from CLI messages.
@@ -121,7 +126,6 @@ CHUNK_CONTEXT_SEPARATOR: Final[str] = " / "
 SUPERSEDED_DEMOTION_FACTOR: Final[float] = 0.1
 CONFIDENCE_PENALTY: Final[dict[str, float]] = {"low": 0.7, "needs_verification": 0.5}
 DEFAULT_RIPGREP_PATH: Final[str] = "rg"
-DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH: Final[int] = 512
 # Budget for one complete indexed fallback scan. The scan streams the index and
 # stops at the first `limit` matches, so this ceiling is only reached by a query
 # that matches nothing: measured at 1.7s over 94589 chunks, warm cache. The
@@ -1331,57 +1335,6 @@ def load_vault_config(path: Path) -> VaultConfig | None:
     return VaultConfig.model_validate(data)
 
 
-_BRACE_QUANTIFIER_RE: Final[re.Pattern[str]] = re.compile(r"^\{\d+(?:,\d*)?\}")
-_BACKREF_QUANTIFIER_RE: Final[re.Pattern[str]] = re.compile(r"\\[1-9]\d*(?:[+*]|\{\d)")
-
-
-def has_catastrophic_regex_shape(pattern: str) -> bool:
-    """Return True if ``pattern`` has nested repetition or quantified alternation."""
-    if _BACKREF_QUANTIFIER_RE.search(pattern):
-        return True
-    stack: list[bool] = []
-    in_char_class = False
-    index = 0
-    length = len(pattern)
-    while index < length:
-        char = pattern[index]
-        if char == "\\":
-            index += 2
-            continue
-        if in_char_class:
-            if char == "]":
-                in_char_class = False
-            index += 1
-            continue
-        if char == "[":
-            in_char_class = True
-            index += 1
-            continue
-        if char == "(":
-            stack.append(False)
-            index += 1
-            continue
-        if char == ")":
-            has_inner = stack.pop() if stack else False
-            next_slice = pattern[index + 1 :]
-            is_quantified = next_slice.startswith(("+", "*")) or bool(
-                _BRACE_QUANTIFIER_RE.match(next_slice)
-            )
-            if has_inner and is_quantified:
-                return True
-            if (has_inner or is_quantified) and stack:
-                stack[-1] = True
-            index += 1
-            continue
-        if stack and (
-            char in {"+", "*", "|"}
-            or (char == "{" and bool(_BRACE_QUANTIFIER_RE.match(pattern[index:])))
-        ):
-            stack[-1] = True
-        index += 1
-    return False
-
-
 def _split_path_list(value: str | list[str | Path] | None) -> list[Path]:
     """Parse the OS-dependent path separator into a list of resolved Paths.
 
@@ -1814,19 +1767,7 @@ class Settings(BaseSettings):
             value = decoded
         if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
             raise TypeError("secret_redaction_patterns must be a list of regex strings")
-        patterns = [item for item in value if item]
-        for pattern in patterns:
-            if len(pattern) > DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH:
-                raise ValueError(f"secret redaction regex exceeds max length: {pattern!r}")
-            if has_catastrophic_regex_shape(pattern):
-                raise ValueError(
-                    f"secret redaction regex rejected as potentially catastrophic: {pattern!r}"
-                )
-            try:
-                re.compile(pattern)
-            except re.error as exc:
-                raise ValueError(f"invalid secret redaction regex: {pattern!r}") from exc
-        return patterns
+        return validate_secret_redaction_patterns(value)
 
     @field_validator("durability", mode="before")
     @classmethod
@@ -1952,9 +1893,7 @@ def _policy_security_updates(
         updates["tool_profile"] = policy.allowed_tool_profiles[0]
 
     if policy.extra_secret_redaction_patterns:
-        validated = Settings._parse_secret_redaction_patterns(
-            list(policy.extra_secret_redaction_patterns)
-        )
+        validated = validate_secret_redaction_patterns(list(policy.extra_secret_redaction_patterns))
         merged_patterns = list(settings.secret_redaction_patterns)
         for pattern in validated:
             if pattern not in merged_patterns:

@@ -245,7 +245,7 @@ def _tracked_source_files() -> list[Path]:
     git = shutil.which("git")
     assert git is not None, "the licence guard needs Git to list the tracked files"
     listing = subprocess.run(
-        [git, "ls-files", "-z"],
+        [git, "-c", "safe.directory=*", "ls-files", "-z"],
         cwd=_REPO_ROOT,
         capture_output=True,
         check=True,

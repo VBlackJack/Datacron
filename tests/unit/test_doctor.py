@@ -19,6 +19,7 @@ import asyncio
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from datacron.bootstrap import initialize_vault
@@ -129,3 +130,56 @@ def test_doctor_support_bundle_anonymizes_paths_and_excludes_note_content(
     assert payload["doctor"]["vault_root"].startswith("<path:")
     assert payload["stats"]["vault_root"].startswith("<path:")
     assert payload["stats"]["total_notes"] == 1
+
+
+def test_doctor_support_bundle_anonymizes_policy_extra_vaults_and_actors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datacron.core.config import Settings, reset_settings_cache
+    from datacron.core.operation_log import OperationJournal, OperationRecord
+    from datacron.core.policy import ENV_POLICY_FILE
+    from datacron.doctor import build_support_bundle
+
+    vault = tmp_path / "main-vault"
+    extra_vault = tmp_path / "corp-secret-extra-vault"
+    initialize_vault(vault)
+    extra_vault.mkdir()
+    (extra_vault / "doc.md").write_text("# Doc\n", encoding="utf-8")
+
+    OperationJournal(vault, retention_days=30, history_mode="full").append_record(
+        OperationRecord(
+            operation_id="01J5OP00000000000000000077",
+            timestamp="2026-10-10T09:00:00+00:00",
+            op="create",
+            tool="remember",
+            note_id="01J5S000000000000000000077",
+            rel_path="_memory/facts/n.md",
+            before_hash=None,
+            after_hash="a" * 64,
+            actor="secret-corp-username",
+            parameters={},
+            history_stored=False,
+        )
+    )
+
+    policy_file = tmp_path / "corp-secret-policy-dir" / "policy.yaml"
+    policy_file.parent.mkdir()
+    policy_file.write_text("policy_version: 1\n", encoding="utf-8")
+    monkeypatch.setenv(ENV_POLICY_FILE, str(policy_file))
+    reset_settings_cache()
+    try:
+        settings = Settings(
+            vault_root=vault,
+            read_paths=[vault, extra_vault],
+            extra_read_vaults={"corpdocs": extra_vault},
+        )
+        bundle = build_support_bundle(vault, settings=settings, clients=())
+    finally:
+        reset_settings_cache()
+
+    dumped = json.dumps(bundle)
+    assert "corp-secret-policy-dir" not in dumped
+    assert "corp-secret-extra-vault" not in dumped
+    assert "secret-corp-username" not in dumped
+    actor_map = bundle["stats"]["audit"]["operations_by_actor"]
+    assert all(str(k).startswith("<actor:") for k in actor_map)

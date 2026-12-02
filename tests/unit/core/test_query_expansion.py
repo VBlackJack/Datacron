@@ -61,3 +61,10 @@ def test_expand_terms_supports_multiword_and_hyphenated_phrases() -> None:
         ["pare feu", "firewall"],
         ["rules"],
     ]
+    assert expand_terms(["pare-feu"], term_map) == [["pare-feu", "firewall"]]
+    assert expand_terms(["api_gateway"], {"api_gateway": ["gateway"]}) == [
+        ["api_gateway", "gateway"]
+    ]
+    assert expand_terms(["api_gateway"], {"api gateway": ["gateway"]}) == [
+        ["api_gateway", "gateway"]
+    ]

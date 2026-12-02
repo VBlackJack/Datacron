@@ -738,10 +738,21 @@ class OperationJournal:
         path.unlink()
         _durable_flush_directory(self._guard_pending_root())
 
-    def read_records(self) -> list[OperationRecord]:
+    def read_records(self, *, allow_migration: bool = True) -> list[OperationRecord]:
         operations_path = self._guard_operations_path()
         if not operations_path.is_file():
             return []
+        if not allow_migration:
+            data = operations_path.read_bytes()
+            records = _parse_records(data, verify_chain=False)
+            if not records:
+                return []
+            versions = {record.format_version for record in records}
+            if versions == {1}:
+                return records
+            if versions == {_FORMAT_VERSION}:
+                return _parse_records(data, verify_chain=True)
+            raise OperationLogError("operation log contains mixed legacy and chained records")
         self._ensure_tail_state()
         operations_path = self._guard_operations_path()
         return _parse_records(operations_path.read_bytes(), verify_chain=True)

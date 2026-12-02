@@ -342,6 +342,20 @@
       "stats_freshness": "Fraîcheur",
       "stats_audit": "Chaîne d'audit",
       "stats_governance": "Gouvernance & politique",
+      "stats_field_docs": "docs",
+      "stats_field_memory": "mémoire",
+      "stats_field_runbooks": "runbooks",
+      "stats_field_fresh": "à jour",
+      "stats_field_stale": "obsolètes",
+      "stats_field_unverified": "non vérifiées",
+      "stats_field_invalid": "invalides",
+      "stats_field_ops": "opérations",
+      "stats_field_notes": "notes",
+      "stats_field_chain_verified": "chaîne vérifiée",
+      "stats_field_read_only": "lecture seule",
+      "stats_field_durability": "durabilité",
+      "stats_field_redaction": "expurgation",
+      "stats_field_policy": "politique",
       "policy_active": "active",
       "policy_inactive": "inactive"
     },
@@ -459,7 +473,8 @@
       "inbox_history_unavailable": "Le texte antérieur de ce changement n'est plus conservé : il ne peut pas être restauré.",
       "inbox_note_missing": "La note n'existe plus à ce chemin.",
       "inbox_revert_noop": "La note a déjà ce texte antérieur.",
-      "audit_export_invalid_format": "Le format d'export d'audit doit être 'json' ou 'csv'."
+      "audit_export_invalid_format": "Le format d'export d'audit doit être 'json' ou 'csv'.",
+      "read_only_policy": "Les écritures et changements de configuration sont désactivés en mode lecture seule."
     }
   },
   "eval": {

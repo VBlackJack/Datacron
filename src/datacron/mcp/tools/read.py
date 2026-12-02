@@ -37,7 +37,7 @@ from datacron.core.frontmatter import (
 from datacron.core.frontmatter import (
     parse as parse_frontmatter,
 )
-from datacron.core.hashing import FRESHNESS_CONTRACT_ID
+from datacron.core.hashing import FRESHNESS_CONTRACT_ID, sha256_bytes
 from datacron.core.markdown_headings import MarkdownHeading, markdown_headings, split_markdown_lines
 from datacron.core.markdown_sections import heading_ancestry
 from datacron.core.models import Chunk, ChunkType, Note
@@ -335,29 +335,14 @@ def _select_historical_record(
     raise FileNotFoundError(f"No recorded history for {id_or_path!r} at or before {as_of_raw!r}")
 
 
-async def _resolve_historical_note(
+def _resolve_historical_target(
     app: DatacronApp,
     id_or_path: str,
-    as_of_raw: str,
-) -> tuple[Note, dict[str, Any]]:
-    if _CHUNK_ID_SEPARATOR in id_or_path:
-        raise ValueError("as_of cannot be combined with chunk_id lookup")
-    cutoff = _parse_as_of(as_of_raw)
-    fold_case = filesystem_folds_case(app.vault_root)
-
-    try:
-        live_note = await _resolve_note(app, id_or_path)
-    except FileNotFoundError:
-        live_note = None
-
-    raw_records = await app.vault_writer.list_operations()
-    admitted = [
-        rec
-        for rec in raw_records
-        if app.scope.allows_rel_path(rec.rel_path, "read")
-        and admits_note_path(app.scope, rec.rel_path)
-    ]
-
+    live_note: Note | None,
+    admitted: Sequence[OperationRecord],
+    *,
+    fold_case: bool,
+) -> tuple[str | None, str]:
     target_id = live_note.id if live_note is not None else None
     target_rel = live_note.rel_path if live_note is not None else None
     if target_rel is None:
@@ -379,7 +364,16 @@ async def _resolve_historical_note(
         app.scope, target_rel
     ):
         raise NoteAdmissionError(f"Access denied for {id_or_path!r}")
+    return target_id, target_rel
 
+
+def _collect_matching_operations(
+    admitted: Sequence[OperationRecord],
+    target_id: str | None,
+    target_rel: str,
+    *,
+    fold_case: bool,
+) -> list[tuple[datetime, OperationRecord]]:
     target_key = _normalize_rel_path_key(target_rel, fold_case=fold_case)
     matched: list[tuple[datetime, OperationRecord]] = []
     for rec in admitted:
@@ -389,21 +383,47 @@ async def _resolve_historical_note(
             stamp = stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=UTC)
             matched.append((stamp.astimezone(UTC), rec))
     matched.sort(key=lambda item: item[0])
+    return matched
 
-    target_hash, hist_ts, hist_op_id = _select_historical_record(
-        matched, cutoff, id_or_path=id_or_path, as_of_raw=as_of_raw
-    )
+
+async def _load_historical_bytes(
+    app: DatacronApp,
+    target_hash: str,
+    target_rel: str,
+    live_note: Note | None,
+    *,
+    id_or_path: str,
+) -> bytes:
     raw_bytes = await app.vault_writer.read_history_bytes(target_hash)
-    if raw_bytes is None:
-        raise ValueError(
-            f"Historical snapshot {target_hash[:12]} for {id_or_path!r} is no longer retained"
-        )
+    if raw_bytes is not None:
+        return raw_bytes
+    if live_note is not None and live_note.content_hash == target_hash:
+        return live_note.raw_content.encode("utf-8")
+    try:
+        live_path = app.scope.authorize_note_rel_path(target_rel)
+        current_bytes = await asyncio.to_thread(live_path.read_bytes)
+    except (OSError, NoteAdmissionError, PathConfinementError):
+        current_bytes = None
+    if current_bytes is not None and sha256_bytes(current_bytes) == target_hash:
+        return current_bytes
+    raise ValueError(
+        f"Historical snapshot {target_hash[:12]} for {id_or_path!r} is no longer retained"
+    )
+
+
+def _build_historical_note(
+    raw_bytes: bytes,
+    target_rel: str,
+    target_hash: str,
+    target_id: str | None,
+    hist_ts: str,
+) -> Note:
     text = raw_bytes.decode("utf-8")
     parse_source = text[1:] if text.startswith("\ufeff") else text
     metadata, body = parse_frontmatter(parse_source)
     meta_id = metadata.get("id")
     note_id = str(meta_id) if isinstance(meta_id, str) and meta_id else (target_id or "")
-    note = Note(
+    return Note(
         id=note_id,
         path=Path(target_rel),
         rel_path=target_rel,
@@ -417,6 +437,41 @@ async def _resolve_historical_note(
         tags=coerce_string_list(metadata.get("tags")),
         aliases=coerce_string_list(metadata.get("aliases")),
     )
+
+
+async def _resolve_historical_note(
+    app: DatacronApp,
+    id_or_path: str,
+    as_of_raw: str,
+) -> tuple[Note, dict[str, Any]]:
+    if _CHUNK_ID_SEPARATOR in id_or_path:
+        raise ValueError("as_of cannot be combined with chunk_id lookup")
+    cutoff = _parse_as_of(as_of_raw)
+    fold_case = filesystem_folds_case(app.vault_root)
+
+    try:
+        live_note: Note | None = await _resolve_note(app, id_or_path)
+    except FileNotFoundError:
+        live_note = None
+
+    raw_records = await app.vault_writer.list_operations()
+    admitted = [
+        rec
+        for rec in raw_records
+        if app.scope.allows_rel_path(rec.rel_path, "read")
+        and admits_note_path(app.scope, rec.rel_path)
+    ]
+    target_id, target_rel = _resolve_historical_target(
+        app, id_or_path, live_note, admitted, fold_case=fold_case
+    )
+    matched = _collect_matching_operations(admitted, target_id, target_rel, fold_case=fold_case)
+    target_hash, hist_ts, hist_op_id = _select_historical_record(
+        matched, cutoff, id_or_path=id_or_path, as_of_raw=as_of_raw
+    )
+    raw_bytes = await _load_historical_bytes(
+        app, target_hash, target_rel, live_note, id_or_path=id_or_path
+    )
+    note = _build_historical_note(raw_bytes, target_rel, target_hash, target_id, hist_ts)
     extra = {
         "as_of": as_of_raw.strip(),
         "historical": True,

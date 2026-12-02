@@ -27,11 +27,17 @@ from datacron.cli import app
 from datacron.core.config import Settings, enforce_system_policy, reset_settings_cache
 from datacron.core.policy import (
     ENV_POLICY_FILE,
+    EnterprisePolicy,
     SystemPolicyError,
     default_system_policy_path,
     load_system_policy,
+    merge_policies,
 )
 from datacron.doctor import run_doctor
+from datacron.glossary import GlossaryImportError, import_glossary
+from datacron.mcp.server import build_app
+from datacron.mcp.tools.runbook import runbook_capture_offered
+from datacron.setup_wizard import SetupPlan, run_setup
 
 
 def test_absent_default_policy_is_inert() -> None:
@@ -221,5 +227,267 @@ def test_enterprise_policy_rejects_catastrophic_regex(
     try:
         with pytest.raises(ValueError, match="catastrophic"):
             Settings()
+        with pytest.raises(SystemPolicyError, match="catastrophic"):
+            load_system_policy(redos_policy)
+        monkeypatch.delenv(ENV_POLICY_FILE, raising=False)
+        reset_settings_cache()
+        runner = CliRunner()
+        val_res = runner.invoke(app, ["policy", "validate", str(redos_policy), "--json"])
+        assert val_res.exit_code != 0
+        assert json.loads(val_res.stdout)["valid"] is False
     finally:
         reset_settings_cache()
+
+
+def test_default_system_policy_path_ignores_windows_programdata_env_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    import datacron.core.policy as policy_mod
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert policy_mod.default_system_policy_path() == Path("/etc/datacron/policy.yaml")
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert policy_mod.default_system_policy_path() == Path(
+        "/Library/Application Support/Datacron/policy.yaml"
+    )
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("PROGRAMDATA", r"C:\Temp\FakeProgramData")
+    resolved = policy_mod.default_system_policy_path()
+    assert "FakeProgramData" not in str(resolved)
+    assert resolved.name == "policy.yaml"
+
+
+def test_system_policy_merges_with_os_policy_and_rejects_linked_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import datacron.core.policy as policy_mod
+
+    vault_parent = tmp_path / "roots"
+    sub_root = vault_parent / "team"
+    sub_root.mkdir(parents=True)
+
+    os_policy = tmp_path / "os_policy.yaml"
+    os_policy.write_text(
+        "\n".join(
+            [
+                "policy_version: 1",
+                "force_read_only: true",
+                "required_redact_secrets: log",
+                "allowed_tool_profiles: [essential, standard]",
+                f"allowed_write_roots: [{vault_parent}]",
+                'extra_secret_redaction_patterns: ["CORP-[0-9]{4}"]',
+            ]
+        ),
+        encoding="utf-8",
+    )
+    env_policy = tmp_path / "env_policy.yaml"
+    env_policy.write_text(
+        "\n".join(
+            [
+                "policy_version: 1",
+                "force_read_only: false",
+                "required_redact_secrets: retrieval",
+                "block_secret_writes: true",
+                "allowed_tool_profiles: [standard]",
+                f"allowed_write_roots: [{sub_root}]",
+                'extra_secret_redaction_patterns: ["ORG-[0-9]{4}"]',
+            ]
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(policy_mod, "default_system_policy_path", lambda: os_policy)
+    monkeypatch.setenv(ENV_POLICY_FILE, str(env_policy))
+    reset_settings_cache()
+    try:
+        _path, merged = load_system_policy()
+        assert merged is not None
+        assert merged.force_read_only is True
+        assert merged.block_secret_writes is True
+        assert merged.required_redact_secrets == "all"
+        assert merged.allowed_tool_profiles == ("standard",)
+        assert merged.allowed_write_roots == (sub_root.resolve(),)
+        assert merged.extra_secret_redaction_patterns == ("CORP-[0-9]{4}", "ORG-[0-9]{4}")
+
+        with pytest.raises(SystemPolicyError, match="Conflicting allowed_tool_profiles"):
+            merge_policies(
+                EnterprisePolicy(allowed_tool_profiles=("essential",)),
+                EnterprisePolicy(allowed_tool_profiles=("standard",)),
+            )
+        with pytest.raises(SystemPolicyError, match="Conflicting allowed_write_roots"):
+            merge_policies(
+                EnterprisePolicy(allowed_write_roots=(tmp_path / "a",)),
+                EnterprisePolicy(allowed_write_roots=(tmp_path / "b",)),
+            )
+    finally:
+        reset_settings_cache()
+
+    # Symlinked parent directory fails closed when os.lstat reports a symlink.
+    real_dir = tmp_path / "real_dir"
+    real_dir.mkdir()
+    target_policy = real_dir / "policy.yaml"
+    target_policy.write_text("policy_version: 1\n", encoding="utf-8")
+    link_dir = tmp_path / "link_dir"
+    try:
+        link_dir.symlink_to(real_dir, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks require elevated privileges on this Windows host")
+    with pytest.raises(SystemPolicyError, match="linked"):
+        load_system_policy(link_dir / "policy.yaml")
+
+
+def test_allowed_write_roots_disables_runbook_capture_outside_approved_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    mem_dir = vault / "_memory"
+    mem_dir.mkdir(parents=True)
+    initialize_vault(vault)
+    (vault / ".datacron" / "VAULT.yaml").write_text(
+        "\n".join(
+            [
+                "vault_id: 01J50000000000000000000001",
+                "runbooks:",
+                "  templates:",
+                "    infra:",
+                "      language: en",
+                "      readme: README",
+                "      observation_label: On site",
+                "      roles:",
+                "        troubleshooting:",
+                "          stem: 50-troubleshooting",
+                "          match: '^50-troubleshooting$'",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    policy_file = tmp_path / "policy.yaml"
+    policy_file.write_text(
+        f"policy_version: 1\nallowed_write_roots:\n  - {mem_dir}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(ENV_POLICY_FILE, str(policy_file))
+    reset_settings_cache()
+    try:
+        settings = Settings(vault_root=vault, read_paths=[vault], write_paths=[mem_dir])
+        app_bundle = build_app(settings=settings, vault_root=vault)
+        assert app_bundle.runbook_writer is None
+        assert runbook_capture_offered(app_bundle) is False
+    finally:
+        reset_settings_cache()
+
+
+def test_force_read_only_blocks_setup_glossary_and_cli_commands_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+    csv_file = tmp_path / "glossary.csv"
+    csv_file.write_text("slo,service level objective\n", encoding="utf-8")
+
+    policy_file = tmp_path / "policy.yaml"
+    policy_file.write_text("policy_version: 1\nforce_read_only: true\n", encoding="utf-8")
+    monkeypatch.setenv(ENV_POLICY_FILE, str(policy_file))
+    reset_settings_cache()
+    try:
+        with pytest.raises(GlossaryImportError, match="read-only"):
+            import_glossary(vault, csv_file)
+
+        with pytest.raises(ValueError, match="read-only"):
+            asyncio.run(run_setup(SetupPlan(vault_path=vault, enable_write=True, client="none")))
+    finally:
+        reset_settings_cache()
+
+    bad_policy = tmp_path / "bad.yaml"
+    bad_policy.write_text("unknown_field: 1\n", encoding="utf-8")
+    monkeypatch.setenv(ENV_POLICY_FILE, str(bad_policy))
+    reset_settings_cache()
+    try:
+        runner = CliRunner()
+        for args in (
+            ["stats", "--vault", str(vault)],
+            ["scan-secrets", "--vault", str(vault)],
+            ["check", "--vault", str(vault)],
+            ["audit", "export", "--vault", str(vault)],
+        ):
+            res = runner.invoke(app, args)
+            assert res.exit_code != 0
+            assert "Traceback" not in res.output
+    finally:
+        reset_settings_cache()
+
+
+def test_enterprise_policy_validation_and_loader_edge_cases(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    import datacron.core.policy as policy_mod
+
+    # Reparse tag stat classification (Windows link vs cloud placeholder)
+    assert policy_mod._is_link_stat(
+        SimpleNamespace(st_mode=0, st_file_attributes=0x0400, st_reparse_tag=None)  # type: ignore[arg-type]
+    )
+    assert policy_mod._is_link_stat(
+        SimpleNamespace(st_mode=0, st_file_attributes=0x0400, st_reparse_tag=0xA000000C)  # type: ignore[arg-type]
+    )
+    assert not policy_mod._is_link_stat(
+        SimpleNamespace(st_mode=0, st_file_attributes=0x0400, st_reparse_tag=0x9000101A)  # type: ignore[arg-type]
+    )
+
+    for bad_payload in (
+        {"policy_version": True},
+        {"allowed_tool_profiles": 123},
+        {"allowed_tool_profiles": [123]},
+        {"allowed_tool_profiles": ["invalid-profile"]},
+        {"allowed_write_roots": 123},
+        {"allowed_write_roots": [""]},
+        {"extra_secret_redaction_patterns": "not-a-list"},
+        {"extra_secret_redaction_patterns": ["[unclosed"]},
+    ):
+        with pytest.raises(ValidationError):
+            EnterprisePolicy.model_validate(bad_payload)
+
+    summary = EnterprisePolicy(
+        allowed_tool_profiles="essential",  # type: ignore[arg-type]
+        allowed_write_roots=str(tmp_path),  # type: ignore[arg-type]
+        extra_secret_redaction_patterns=("FOO-[0-9]+",),
+        forbid_disable_secret_redaction=True,
+        required_redact_secrets="all",
+        require_strict_durability=True,
+        block_secret_writes=True,
+    ).enforced_summary()
+    assert summary["allowed_tool_profiles"] == ["essential"]
+    assert summary["extra_secret_redaction_pattern_count"] == 1
+
+    assert (
+        merge_policies(
+            EnterprisePolicy(required_redact_secrets=None),
+            EnterprisePolicy(required_redact_secrets="log"),
+        ).required_redact_secrets
+        == "log"
+    )
+    assert (
+        merge_policies(
+            EnterprisePolicy(required_redact_secrets="all"),
+            EnterprisePolicy(required_redact_secrets="all"),
+        ).required_redact_secrets
+        == "all"
+    )
+
+    with pytest.raises(SystemPolicyError, match="regular file"):
+        load_system_policy(tmp_path)
+
+    non_dict = tmp_path / "list.yaml"
+    non_dict.write_text("- item1\n", encoding="utf-8")
+    with pytest.raises(SystemPolicyError, match="YAML mapping"):
+        load_system_policy(non_dict)
+
+    bad_utf8 = tmp_path / "bytes.yaml"
+    bad_utf8.write_bytes(b"\xff\xfe\xfd")
+    with pytest.raises(SystemPolicyError, match="parse"):
+        load_system_policy(bad_utf8)

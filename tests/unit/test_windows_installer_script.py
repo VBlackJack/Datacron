@@ -236,4 +236,7 @@ def test_enterprise_presets_are_exposed_and_wired() -> None:
     assert "CommandLineValue('PRESET')" in body
     assert "PresetInvalidSilent" in body
     assert "PresetWriteConflict" in body
+    assert "PresetRunbookWriteConflict" in body
     assert "' --preset ' + SelectedPresetValue" in body
+    assert "RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '0')" in body
+    assert "RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '1')" in body

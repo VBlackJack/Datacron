@@ -108,8 +108,10 @@ Options:
 - `/MACHINEWIDEWRITE`: also apply the write allowlist to the user environment.
   Ignored unless `/ENABLEWRITE` is present.
 - `/PRESET=enterprise-readonly` or `/PRESET=team-runbook`: apply the corresponding deployment
-  preset during setup (also selectable interactively on the Deployment Profile page).
-  `/PRESET=enterprise-readonly` cannot be combined with `/ENABLEWRITE` or `/MACHINEWIDEWRITE`.
+  preset during setup (also selectable interactively on the Deployment Profile page) and persist
+  the effective write choice in installer state. `/PRESET=enterprise-readonly` cannot be combined
+  with `/ENABLEWRITE` or `/MACHINEWIDEWRITE`; `/PRESET=team-runbook` cannot be combined with
+  `/DISABLEWRITE`.
 
 ## 6. Uninstall
 

@@ -337,11 +337,11 @@ Schéma complet, gabarits de nom et contrat de rapport :
 Datacron fournit des diagnostics opérationnels en lecture seule, des exports d'audit
 assainis et des contrôles qualité au format SARIF pour les postes et pipelines CI :
 
-- **`datacron doctor` (`--json`, `--support-bundle <fichier.json>`)** : contrôle l'accès au vault, `VAULT.yaml`, l'index FTS5, les frontières de confinement, le moteur regex, la politique système `policy.yaml` active et les protocoles clients. `--support-bundle` génère un instantané `datacron-support-bundle-v1` avec chemins hachés, racines locales nettoyées et expurgation `SecretRedactor`.
-- **`datacron stats` (`--json`)** : calcule localement les métriques d'adoption, la répartition de fraîcheur et l'état de la chaîne du journal d'opérations, sans aucune télémétrie sortante.
-- **`datacron scan-secrets` (`--format text|json|sarif`)** : analyse les notes admises via `SecretRedactor` sans jamais exposer les valeurs brutes, avec un code de sortie `1` si des secrets sont détectés.
+- **`datacron doctor` (`--json`, `--support-bundle <fichier.json>`)** : contrôle l'accès au vault, `VAULT.yaml`, l'index FTS5, les frontières de confinement, le moteur regex, la politique système `policy.yaml` active et les protocoles clients. `--support-bundle` écrit atomiquement un instantané `datacron-support-bundle-v1` avec chemins et acteurs hachés, racines locales/extra/policy/ripgrep nettoyées et expurgation `SecretRedactor`.
+- **`datacron stats` (`--json`)** : calcule en lecture seule stricte les métriques d'adoption, la répartition de fraîcheur et l'état de la chaîne du journal d'opérations, sans aucune télémétrie sortante.
+- **`datacron scan-secrets` (`--format text|json|sarif`)** : analyse les notes admises via `SecretRedactor` (y compris les secrets multilignes) sans jamais exposer les valeurs brutes, avec un code de sortie `1` si des secrets sont détectés.
 - **`datacron check` (`--format text|json|sarif`, `--fail-on-secrets`, `--fail-on-stale`, `--fail-on-broken-links`, `--strict`)** : porte qualité CI unifiée vérifiant secrets, wikilinks cassés et fraîcheur de révision en SARIF 2.1.0, JSON ou texte.
-- **`datacron audit export` (`--format json|csv --output <fichier>`)** : exporte les métadonnées d'opérations assainies ; le JSON inclut `chain_verified` et le CSV neutralise les préfixes de formules tableur.
+- **`datacron audit export` (`--format json|csv --rel-path <chemin> --op <op> --output <fichier>`)** : exporte les métadonnées admises et expurgées sans réécrire un journal hérité ; le JSON inclut `chain_verified`, le CSV neutralise les préfixes de formules et `--output` écrit atomiquement sans suivre les liens symboliques.
 
 Voir le [Guide d'adoption en entreprise](enterprise-adoption.md) pour les parcours de déploiement.
 

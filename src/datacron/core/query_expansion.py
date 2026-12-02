@@ -86,12 +86,14 @@ def _build_phrase_lookup(
     phrase_lookup: dict[tuple[str, ...], list[str]] = {}
     for key, equivalents in normalized.items():
         token_seq = _phrase_tokens(key)
-        if not token_seq:
-            continue
-        bucket = phrase_lookup.setdefault(token_seq, [])
-        for eq in equivalents:
-            if eq not in bucket:
-                bucket.append(eq)
+        candidates: list[tuple[str, ...]] = [(key,)] if key else []
+        if token_seq and token_seq != (key,):
+            candidates.append(token_seq)
+        for candidate in candidates:
+            bucket = phrase_lookup.setdefault(candidate, [])
+            for eq in equivalents:
+                if eq not in bucket:
+                    bucket.append(eq)
     return phrase_lookup
 
 
@@ -107,6 +109,11 @@ def _match_phrase_span(
         equivalents = phrase_lookup.get(candidate)
         if equivalents is not None:
             return span, equivalents
+    sub_tokens = _phrase_tokens(normalized_terms[index])
+    if len(sub_tokens) > 1:
+        equivalents = phrase_lookup.get(sub_tokens)
+        if equivalents is not None:
+            return 1, equivalents
     return None
 
 

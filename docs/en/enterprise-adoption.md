@@ -10,8 +10,8 @@ Datacron runs as a single local stdio MCP server with no outbound telemetry, no 
 
 - **Fail-closed read and write allowlists**: `DATACRON_READ_PATHS` and `DATACRON_WRITE_PATHS` confine every tool to explicit folders. `excluded_folders` hides sensitive directories from search, listings, and `get_note`.
 - **Certified read-only mode (`DATACRON_READ_ONLY=true`)**: removes every mutating MCP tool from registration at startup, suited for audit and documentation-discovery rollouts.
-- **Locked enterprise system policy (`policy.yaml`)**: administrators can provision a read-only OS-level policy file (`/etc/datacron/policy.yaml` on Linux, `/Library/Application Support/Datacron/policy.yaml` on macOS, `%ProgramData%\Datacron\policy.yaml` on Windows, or via `DATACRON_POLICY_FILE`) to enforce non-overridable security ceilings (`force_read_only`, `forbid_disable_secret_redaction`, `required_redact_secrets`, `require_strict_durability`, `block_secret_writes`, `allowed_tool_profiles`, `allowed_write_roots`, `extra_secret_redaction_patterns`). Malformed or symlinked policy files fail closed. Validate or inspect policies with `datacron policy validate <file>`, `datacron policy show`, and `datacron policy schema`.
-- **Retrieval secret redaction and write guard**: credentials and key-value secrets matched by `SecretRedactor` (including AWS/GCP/GitHub/OpenAI/Anthropic/HashiCorp Vault/npm/PyPI tokens, Slack webhooks, and Azure Storage keys) are replaced with `[REDACTED]` in `search_text`, `search_regex`, `get_note`, and `recall`, without altering files on disk. Enable `DATACRON_BLOCK_SECRET_WRITES=true` or set `block_secret_writes: true` in `policy.yaml` to reject writes whose content matches a secret pattern.
+- **Locked enterprise system policy (`policy.yaml`)**: administrators can provision a read-only OS-level policy file (`/etc/datacron/policy.yaml` on Linux, `/Library/Application Support/Datacron/policy.yaml` on macOS, `%ProgramData%\Datacron\policy.yaml` resolved via Shell Known Folders on Windows) and optionally overlay `DATACRON_POLICY_FILE` (merged taking the strictest security ceiling per field) to enforce non-overridable limits across MCP, Companion, `setup`, and `glossary import` (`force_read_only`, `forbid_disable_secret_redaction`, `required_redact_secrets`, `require_strict_durability`, `block_secret_writes`, `allowed_tool_profiles`, `allowed_write_roots` including `runbook_capture`, and validated `extra_secret_redaction_patterns`). Malformed files, catastrophic regexes, or symlinked path components fail closed. Validate or inspect policies with `datacron policy validate <file>`, `datacron policy show`, and `datacron policy schema`.
+- **Retrieval secret redaction and write guard**: credentials and key-value secrets matched by `SecretRedactor` (including AWS/GCP/GitHub/OpenAI/Anthropic/HashiCorp Vault/npm/PyPI tokens, Slack webhooks, PEM keys, and Azure Storage keys) are replaced with `[REDACTED]` in `search_text`, `search_regex`, `get_note`, `recall`, and `scan-secrets` / `check` outputs, without altering files on disk. Enable `DATACRON_BLOCK_SECRET_WRITES=true` or set `block_secret_writes: true` in `policy.yaml` to reject both single-note writes and `apply_organization_manifest` commits whose content matches a secret pattern.
 - **Compare-and-swap durability (`DATACRON_DURABILITY=strict`)**: mutations verify the file hash before writing, journal every change into `.datacron/oplog/`, and store exact history blobs in `.datacron/history/`.
 
 See [Security boundary](security-boundary.md) and [Operational health and durability](operational-health.md) for the full contract.
@@ -77,7 +77,7 @@ datacron demo
 # 2. Verify workstation health, boundaries, index, policy, and client instructions read-only
 datacron doctor --vault C:\path\to\vault --json
 
-# 3. Write an anonymized diagnostic support bundle (scrubs secrets and local root paths)
+# 3. Write an anonymized diagnostic support bundle (scrubs secrets, extra vaults, policy/ripgrep/root paths, and actor IDs atomically)
 datacron doctor --vault C:\path\to\vault --support-bundle support-bundle.json
 
 # 4. Scan for exposed secrets or run the unified CI quality gate in SARIF 2.1.0 format
@@ -87,7 +87,7 @@ datacron check --vault C:\path\to\vault --format sarif --fail-on-secrets --fail-
 # 5. Measure local adoption, freshness distribution, and journal chain health (zero telemetry)
 datacron stats --vault C:\path\to\vault --json
 
-# 6. Export sanitized audit trails (JSON includes chain_verified; CSV escapes formulas)
+# 6. Export sanitized audit trails read-only (admitted paths only, redacted secrets, formula-safe CSV, atomic write)
 datacron audit export --vault C:\path\to\vault --format csv --output audit-trail.csv
 ```
 
@@ -98,7 +98,7 @@ Datacron Companion (`datacron companion`) also includes a **Diagnostics** (`Doct
 Teams maintain living knowledge reliably over time by combining three primitives:
 
 - **Per-type review windows (`review_after_days`)**: `search_text`, `recall`, `session_context`, and `get_note` attach a structured `freshness` verdict (`fresh`, `stale`, `unverified`, `invalid`) so outdated procedures are re-verified before reuse.
-- **Point-in-time reads (`get_note(as_of=...)`)**: inspect what a note contained on a given UTC date or timestamp using `.datacron/history/`, preserving the same redaction, confinement, and sandbox wrapping as live reads.
+- **Point-in-time reads (`get_note(as_of=...)`)**: inspect what a note contained on a given UTC date or timestamp using `.datacron/history/` (with live-note fallback for the current version), preserving the same redaction, confinement, and sandbox wrapping as live reads.
 - **Human supervision (`datacron companion`)**: review unreviewed changes per actor, inspect unified diffs, or execute a one-click atomic revert back to the exact prior bytes.
 
 ## Reusable team instruction snippet

@@ -21,7 +21,7 @@ on:
         type: boolean
         default: true
   push:
-    branches: [main, "feature/**", "fix/**", "delivery/**"]
+    branches: [main, dev, "feature/**", "fix/**", "delivery/**"]
   pull_request:
     branches: [main]
 

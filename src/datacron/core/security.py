@@ -205,7 +205,7 @@ class SecretRedactor:
                     continue
                 seen.add(key)
                 raw_line = lines[line_num - 1].rstrip("\r\n") if lines else ""
-                snippet = self.redact_text(raw_line)
+                snippet = self.redact_fragment(raw_line, text, line_num, line_num)
                 if len(snippet) > _SNIPPET_MAX_CHARS:
                     snippet = snippet[: _SNIPPET_MAX_CHARS - 3] + "..."
                 matches.append(SecretMatch(line=line_num, rule=rule_name, snippet=snippet))

@@ -143,18 +143,21 @@ async def scan_vault_secrets_async(
     reader = build_configured_reader(resolved_vault, read_only=True, settings=active)
     note_entries = await reader.stat_notes()
     redactor = SecretRedactor.from_settings(active)
+    redact_paths = SecretRedactor.retrieval_enabled(active)
     findings: list[SecretFinding] = []
 
     for rel_path, (abs_path, _mtime_ns) in sorted(note_entries.items()):
         normalized_rel = rel_path.replace("\\", "/")
+        emitted_rel = redactor.redact_text(normalized_rel) if redact_paths else normalized_rel
         try:
-            raw_text = abs_path.read_bytes().decode("utf-8", errors="replace")
+            raw_bytes = await asyncio.to_thread(abs_path.read_bytes)
+            raw_text = raw_bytes.decode("utf-8", errors="replace")
         except OSError:
             continue
         for match in redactor.scan_text(raw_text):
             findings.append(
                 SecretFinding(
-                    rel_path=normalized_rel,
+                    rel_path=emitted_rel,
                     line=match.line,
                     rule=match.rule,
                     snippet=match.snippet,

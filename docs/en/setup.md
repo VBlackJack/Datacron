@@ -271,8 +271,8 @@ datacron protocol uninstall --client all
 | `DATACRON_REGEX_FALLBACK_MAX_PATTERN_LENGTH` | `512` | Longest pattern the indexed fallback accepts. |
 | `DATACRON_TOOL_DESCRIPTION_PROFILE` | `standard` | Tool description profile: `standard` or opt-in `compact`. |
 | `DATACRON_TOOL_PROFILE` | `standard` | Tool profile: `standard` (23 tools) or opt-in `essential` (5 tools, see the [essential profile](essential-profile.md)). An unknown value refuses to start. |
-| `DATACRON_POLICY_FILE` | unset | Optional path override for the locked enterprise `policy.yaml` file; when unset, Datacron checks the OS system policy path. See [Security boundary](security-boundary.md). |
-| `DATACRON_BLOCK_SECRET_WRITES` | `false` | Opt-in write secret guard rejecting writes that match `SecretRedactor` patterns before commit. |
+| `DATACRON_POLICY_FILE` | unset | Explicit path to the locked enterprise `policy.yaml` file; merges taking the strictest security ceiling per field when an OS system policy also exists. See [Security boundary](security-boundary.md). |
+| `DATACRON_BLOCK_SECRET_WRITES` | `false` | Opt-in write secret guard rejecting writes and `apply_organization_manifest` commits that match `SecretRedactor` patterns before commit. |
 
 Path lists use the OS separator: `:` on Unix, `;` on Windows.
 

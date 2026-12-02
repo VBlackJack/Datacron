@@ -307,11 +307,11 @@ Full schema, naming templates, and report contract:
 Datacron exposes read-only operational diagnostics, sanitized compliance exports, and SARIF
 quality gates for workstation and repository pipelines:
 
-- **`datacron doctor` (`--json`, `--support-bundle <file.json>`)**: checks vault accessibility, `VAULT.yaml`, FTS5 index health, confinement boundaries, regex backend, active locked `policy.yaml`, and installed client rules. `--support-bundle` emits a `datacron-support-bundle-v1` JSON snapshot with hashed path fields, scrubbed local roots, and `SecretRedactor` scrubbing.
-- **`datacron stats` (`--json`)**: computes purely local adoption metrics, review freshness distributions, and operation-journal chain health with zero outbound telemetry.
-- **`datacron scan-secrets` (`--format text|json|sarif`)**: scans admitted notes using `SecretRedactor` (line-aware matching) without exposing raw secrets, exiting with status `1` when findings exist.
+- **`datacron doctor` (`--json`, `--support-bundle <file.json>`)**: checks vault accessibility, `VAULT.yaml`, FTS5 index health, confinement boundaries, regex backend, active locked `policy.yaml`, and installed client rules. `--support-bundle` atomically writes a `datacron-support-bundle-v1` JSON snapshot with hashed path/actor fields, scrubbed local/extra/policy/ripgrep roots, and `SecretRedactor` scrubbing.
+- **`datacron stats` (`--json`)**: computes purely local adoption metrics, review freshness distributions, and operation-journal chain health strictly read-only with zero outbound telemetry.
+- **`datacron scan-secrets` (`--format text|json|sarif`)**: scans admitted notes using `SecretRedactor` (line-aware and multiline matching) without exposing raw secrets, exiting with status `1` when findings exist.
 - **`datacron check` (`--format text|json|sarif`, `--fail-on-secrets`, `--fail-on-stale`, `--fail-on-broken-links`, `--strict`)**: runs unified CI checks over secrets, broken wikilinks, and review freshness in SARIF 2.1.0, JSON, or text.
-- **`datacron audit export` (`--format json|csv --output <file>`)**: exports sanitized operation metadata; JSON includes `chain_verified`, while CSV neutralizes spreadsheet formula prefixes.
+- **`datacron audit export` (`--format json|csv --rel-path <path> --op <op> --output <file>`)**: exports admitted, redacted operation metadata strictly read-only without mutating legacy logs; JSON includes `chain_verified`, CSV neutralizes spreadsheet formula prefixes, and `--output` writes atomically without following symlinks.
 
 See the [Enterprise adoption guide](enterprise-adoption.md) for deployment workflows.
 

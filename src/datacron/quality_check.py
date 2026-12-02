@@ -28,6 +28,7 @@ from datacron import __version__
 from datacron.core.config import Settings, get_settings, load_vault_config
 from datacron.core.frontmatter import FrontmatterError
 from datacron.core.paths import sidecar_vault_config
+from datacron.core.security import SecretRedactor
 from datacron.core.vault import build_configured_reader
 from datacron.graph_health import analyze_vault_graph
 from datacron.organization.freshness import (
@@ -232,15 +233,23 @@ async def run_quality_check_async(
     """Run unified read-only CI checks across secrets, wikilinks, and freshness."""
     resolved_vault = vault_root.expanduser().resolve()
     active = settings or get_settings()
+    redactor = (
+        SecretRedactor.from_settings(active) if SecretRedactor.retrieval_enabled(active) else None
+    )
     findings: list[QualityFinding] = []
 
     secret_report = await scan_vault_secrets_async(resolved_vault, settings=active)
     for secret_hit in secret_report.findings:
+        rel_path_out = (
+            redactor.redact_text(secret_hit.rel_path)
+            if redactor is not None
+            else secret_hit.rel_path
+        )
         findings.append(
             QualityFinding(
                 rule_id=_RULE_SECRET,
                 level="error",
-                rel_path=secret_hit.rel_path,
+                rel_path=rel_path_out,
                 line=secret_hit.line,
                 message=f"Potential secret ({secret_hit.rule}): {secret_hit.snippet}",
             )
@@ -251,13 +260,23 @@ async def run_quality_check_async(
         graph_report = await analyze_vault_graph(resolved_vault, settings=active)
         broken_link_count = graph_report.broken_link_count
         for broken in graph_report.broken_links:
+            source_out = (
+                redactor.redact_text(broken.source_rel_path)
+                if redactor is not None
+                else broken.source_rel_path
+            )
+            alias_out = (
+                redactor.redact_text(broken.target_alias)
+                if redactor is not None
+                else broken.target_alias
+            )
             findings.append(
                 QualityFinding(
                     rule_id=_RULE_BROKEN_LINK,
                     level="warning",
-                    rel_path=broken.source_rel_path,
+                    rel_path=source_out,
                     line=1,
-                    message=f"Broken wikilink target [[{broken.target_alias}]].",
+                    message=f"Broken wikilink target [[{alias_out}]].",
                 )
             )
 

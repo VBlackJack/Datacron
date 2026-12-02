@@ -1,7 +1,7 @@
 ---
 title: Frontière de sécurité locale de Datacron
-verified: 2026-09-20
-tested_on: "Datacron MCP stdio / mcp 2.0.0 / Python 3.11.15"
+verified: 2026-12-02
+tested_on: "Datacron MCP stdio / mcp 2.0.0 / Python 3.11"
 ---
 
 # Frontière de sécurité locale de Datacron
@@ -97,8 +97,8 @@ plafonds de sécurité :
 
 - Linux : `/etc/datacron/policy.yaml`
 - macOS : `/Library/Application Support/Datacron/policy.yaml`
-- Windows : `%ProgramData%\Datacron\policy.yaml`
-- Surcharge : `DATACRON_POLICY_FILE` (chemin explicite ; échoue en mode fermé s'il est absent ou lié symboliquement)
+- Windows : `%ProgramData%\Datacron\policy.yaml` (résolu via les dossiers connus système)
+- Complément explicite : `DATACRON_POLICY_FILE` (chemin explicite ; échoue en mode fermé s'il est absent ou lié symboliquement ; fusionne au plafond de sécurité le plus strict champ par champ lorsqu'un `policy.yaml` OS existe déjà)
 
 Tout fichier malformé, clé inconnue, regex invalide ou composant lien symbolique échoue de
 façon fermée au démarrage. Champs pris en charge :

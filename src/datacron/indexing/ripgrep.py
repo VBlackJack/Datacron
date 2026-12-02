@@ -40,20 +40,22 @@ from typing import Any, Final, final
 
 from datacron.core.config import (
     DEFAULT_MAX_RESULT_COUNT,
-    DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH,
     DEFAULT_REGEX_FALLBACK_TIMEOUT_SECONDS,
     DEFAULT_REGEX_MAX_FRAME_BYTES,
     DEFAULT_RIPGREP_PATH,
     REGEX_FALLBACK_SCAN_BATCH_CHUNKS,
     REGEX_STREAM_READ_BYTES,
     Settings,
-    has_catastrophic_regex_shape,
 )
 from datacron.core.logger import get_logger
 from datacron.core.markdown_headings import split_markdown_lines
 from datacron.core.models import Chunk, SearchResult
 from datacron.core.paths import effective_extra_read_vaults, effective_memory_root
 from datacron.core.protocols import FTS5Store
+from datacron.core.regex_safety import (
+    DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH,
+    has_catastrophic_regex_shape,
+)
 
 __all__ = [
     "RegexFallbackError",

@@ -113,8 +113,9 @@ Options :
   l'environnement utilisateur. Ignoré sans `/ENABLEWRITE`.
 - `/PRESET=enterprise-readonly` ou `/PRESET=team-runbook` : applique le preset de déploiement
   correspondant pendant la configuration (également sélectionnable sur la page Profil de
-  déploiement). `/PRESET=enterprise-readonly` est incompatible avec `/ENABLEWRITE` et
-  `/MACHINEWIDEWRITE`.
+  déploiement) et enregistre l'état d'écriture effectif dans l'installeur.
+  `/PRESET=enterprise-readonly` est incompatible avec `/ENABLEWRITE` et `/MACHINEWIDEWRITE` ;
+  `/PRESET=team-runbook` est incompatible avec `/DISABLEWRITE`.
 
 ## 6. Désinstaller
 

@@ -20,11 +20,18 @@ import io
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
-from datacron.audit_export import AUDIT_EXPORT_FIELDS, AUDIT_EXPORT_SCHEMA, export_audit_csv
+from datacron.audit_export import (
+    AUDIT_EXPORT_FIELDS,
+    AUDIT_EXPORT_SCHEMA,
+    audit_records_for_export,
+    export_audit_csv,
+)
 from datacron.bootstrap import initialize_vault
 from datacron.cli import app
+from datacron.config_contract import write_vault_config_cas
 from datacron.core.operation_log import OperationJournal, OperationRecord
 
 
@@ -196,3 +203,93 @@ def test_audit_export_fails_closed_on_tampered_journal(tmp_path: Path) -> None:
     runner = CliRunner()
     res = runner.invoke(app, ["audit", "export", "--vault", str(vault)])
     assert res.exit_code != 0
+
+
+def test_audit_export_does_not_mutate_v1_journal_and_filters_admission_redacts_secrets(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "v1vault"
+    initialize_vault(vault)
+    write_vault_config_cas(vault, {"excluded_folders": ["Private"]}, expect_absent=False)
+    oplog_file = vault / ".datacron" / "oplog" / "operations.jsonl"
+    v1_lines = (
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "operation_id": "01J5V100000000000000000001",
+                        "timestamp": "2026-10-01T10:00:00+00:00",
+                        "op": "create",
+                        "tool": "create_note_ai",
+                        "note_id": "01J5N000000000000000000010",
+                        "rel_path": "_memory/facts/tok-ghp_123456789012345678901234.md",
+                        "before_hash": None,
+                        "after_hash": "a" * 64,
+                        "actor": "alice",
+                        "parameters": {},
+                        "history_stored": False,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "operation_id": "01J5V100000000000000000002",
+                        "timestamp": "2026-10-01T11:00:00+00:00",
+                        "op": "append",
+                        "tool": "append_journal",
+                        "note_id": "01J5N000000000000000000011",
+                        "rel_path": "Private/hidden.md",
+                        "before_hash": "a" * 64,
+                        "after_hash": "b" * 64,
+                        "actor": "bob",
+                        "parameters": {},
+                        "history_stored": False,
+                    }
+                ),
+            ]
+        )
+        + "\n"
+    )
+    oplog_file.write_bytes(v1_lines.encode("ascii"))
+    before_bytes = oplog_file.read_bytes()
+
+    records = audit_records_for_export(vault)
+    assert oplog_file.read_bytes() == before_bytes
+    assert len(records) == 1
+    assert "ghp_123456789012345678901234" not in records[0]["rel_path"]
+
+    # CSV leading newline formula trigger neutralized
+    csv_out = export_audit_csv([{"actor": "\n=CMD()", "rel_path": "a.md"}])
+    assert "'\n=CMD()" in csv_out
+
+    # CLI --rel-path / --op filters and symlink refusal on --output
+    runner = CliRunner()
+    v2_vault = tmp_path / "v2vault"
+    _seed_journal(v2_vault)
+    filtered = runner.invoke(
+        app,
+        [
+            "audit",
+            "export",
+            "--vault",
+            str(v2_vault),
+            "--rel-path",
+            "_memory/facts/a.md",
+            "--op",
+            "append",
+        ],
+    )
+    assert filtered.exit_code == 0, filtered.output
+    assert json.loads(filtered.stdout)["count"] == 1
+
+    real_out = tmp_path / "real.json"
+    real_out.write_text("{}", encoding="utf-8")
+    link_out = tmp_path / "link.json"
+    try:
+        link_out.symlink_to(real_out)
+    except OSError:
+        pytest.skip("symlinks require elevated privileges on this Windows host")
+    sym_res = runner.invoke(
+        app,
+        ["audit", "export", "--vault", str(v2_vault), "--output", str(link_out)],
+    )
+    assert sym_res.exit_code != 0

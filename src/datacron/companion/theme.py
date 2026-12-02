@@ -46,7 +46,7 @@ DARK_THEME_COLORS: Final[MappingProxyType[str, str]] = MappingProxyType(
         "focus": "#8BE9FD",
         "success": "#50FA7B",
         "warning": "#FFB86C",
-        "error": "#FF5555",
+        "error": "#FF9E9E",
         "info": "#8BE9FD",
     }
 )
@@ -100,7 +100,7 @@ def contrast_ratio(foreground_hex: str, background_hex: str) -> float:
 
 
 def verify_theme_wcag_aa() -> dict[str, float]:
-    """Verify all primary/secondary text and border pairs meet WCAG 2.1 AA thresholds."""
+    """Verify all primary/secondary text, badge, and border pairs meet WCAG 2.1 AA."""
     c = DARK_THEME_COLORS
     checks = {
         "text_primary_on_background": contrast_ratio(c["text_primary"], c["background"]),
@@ -109,6 +109,11 @@ def verify_theme_wcag_aa() -> dict[str, float]:
         "text_secondary_on_background": contrast_ratio(c["text_secondary"], c["background"]),
         "text_secondary_on_surface": contrast_ratio(c["text_secondary"], c["surface"]),
         "text_secondary_on_card": contrast_ratio(c["text_secondary"], c["card"]),
+        "badge_ok_on_highlight": contrast_ratio(c["success"], c["highlight"]),
+        "badge_warn_on_highlight": contrast_ratio(c["warning"], c["highlight"]),
+        "badge_err_on_highlight": contrast_ratio(c["error"], c["highlight"]),
+        "badge_info_on_highlight": contrast_ratio(c["info"], c["highlight"]),
+        "badge_err_on_card": contrast_ratio(c["error"], c["card"]),
         "border_on_background": contrast_ratio(c["border"], c["background"]),
         "focus_on_background": contrast_ratio(c["focus"], c["background"]),
     }

@@ -342,6 +342,20 @@
       "stats_freshness": "Freshness",
       "stats_audit": "Audit chain",
       "stats_governance": "Governance & policy",
+      "stats_field_docs": "docs",
+      "stats_field_memory": "memory",
+      "stats_field_runbooks": "runbooks",
+      "stats_field_fresh": "fresh",
+      "stats_field_stale": "stale",
+      "stats_field_unverified": "unverified",
+      "stats_field_invalid": "invalid",
+      "stats_field_ops": "ops",
+      "stats_field_notes": "notes",
+      "stats_field_chain_verified": "chain verified",
+      "stats_field_read_only": "read-only",
+      "stats_field_durability": "durability",
+      "stats_field_redaction": "redaction",
+      "stats_field_policy": "policy",
       "policy_active": "active",
       "policy_inactive": "inactive"
     },
@@ -459,7 +473,8 @@
       "inbox_history_unavailable": "The earlier text of this change is no longer stored, so it cannot be restored.",
       "inbox_note_missing": "The note no longer exists at this path.",
       "inbox_revert_noop": "The note already has that earlier text.",
-      "audit_export_invalid_format": "Audit export format must be 'json' or 'csv'."
+      "audit_export_invalid_format": "Audit export format must be 'json' or 'csv'.",
+      "read_only_policy": "Writes and configuration changes are disabled while read-only mode is active."
     }
   },
   "eval": {

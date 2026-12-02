@@ -478,3 +478,46 @@ def test_companion_http_server_endpoints_and_csrf_protection(tmp_path: Path) -> 
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_companion_wcag_aa_i18n_stats_and_force_read_only_enforcement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datacron.bootstrap import initialize_vault
+    from datacron.companion.api import save_vault_config
+    from datacron.companion.theme import WCAG_AA_TEXT_RATIO, verify_theme_wcag_aa
+    from datacron.companion.ui import render_companion_html
+    from datacron.config_contract import ConfigValidationError, write_companion_profile_cas
+    from datacron.core.config import reset_settings_cache
+    from datacron.core.policy import ENV_POLICY_FILE
+
+    ratios = verify_theme_wcag_aa()
+    assert ratios["badge_err_on_highlight"] >= WCAG_AA_TEXT_RATIO
+    assert ratios["badge_err_on_card"] >= WCAG_AA_TEXT_RATIO
+
+    html = render_companion_html("test-session-token")
+    assert 'i18nText("doctor.stats_field_docs")' in html
+    assert 'i18nText("doctor.stats_field_policy")' in html
+
+    vault = tmp_path / "ro-vault"
+    initialize_vault(vault)
+    profile_path = tmp_path / "companion.json"
+    write_companion_profile_cas(
+        {"vault_path": str(vault), "memory_vault_path": "", "enable_write": True},
+        path=profile_path,
+        expect_absent=True,
+    )
+    policy_file = tmp_path / "policy.yaml"
+    policy_file.write_text("policy_version: 1\nforce_read_only: true\n", encoding="utf-8")
+    monkeypatch.setenv(ENV_POLICY_FILE, str(policy_file))
+    reset_settings_cache()
+    try:
+        with pytest.raises(ConfigValidationError):
+            asyncio.run(
+                save_vault_config(
+                    {"values": {"archive_tags": ["old/tag"]}},
+                    profile_path=profile_path,
+                )
+            )
+    finally:
+        reset_settings_cache()

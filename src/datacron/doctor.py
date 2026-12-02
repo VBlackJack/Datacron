@@ -38,7 +38,12 @@ from datacron.core.paths import (
     sidecar_index_db,
     sidecar_vault_config,
 )
-from datacron.core.policy import SystemPolicyError, load_system_policy
+from datacron.core.policy import (
+    SystemPolicyError,
+    default_system_policy_path,
+    load_system_policy,
+    resolve_system_policy_path,
+)
 from datacron.core.runbook_scope import RunbookScopeError, runbook_vault_folder
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import build_configured_reader
@@ -64,6 +69,7 @@ _PATH_HASH_KEYS: Final[frozenset[str]] = frozenset(
     {"vault_root", "memory_root", "config_path", "db_path", "policy_path", "ripgrep_path"}
 )
 _PATH_LIST_HASH_KEYS: Final[frozenset[str]] = frozenset({"write_paths", "allowed_write_roots"})
+_ACTOR_MAP_KEYS: Final[frozenset[str]] = frozenset({"operations_by_actor"})
 _HASH_PREFIX_CHARS: Final[int] = 12
 
 DoctorStatus = Literal["ok", "warn", "error"]
@@ -431,7 +437,9 @@ async def run_doctor_async(
     runtime_check = _check_durability_and_regex(active)
     policy_check = _check_system_policy()
     protocol_check = _check_client_protocols(clients)
-    health_check = _check_health_scan(resolved_vault, memory_root, extra_vaults)
+    health_check = await asyncio.to_thread(
+        _check_health_scan, resolved_vault, memory_root, extra_vaults
+    )
 
     checks = (
         vault_check,
@@ -467,6 +475,11 @@ def _hash_path_value(raw: str) -> str:
     return f"<path:{digest}>"
 
 
+def _hash_actor_value(raw: str) -> str:
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:_HASH_PREFIX_CHARS]
+    return f"<actor:{digest}>"
+
+
 def _scrub_roots(text: str, replacements: Sequence[tuple[str, str]]) -> str:
     cleaned = text
     for raw_root, tag in replacements:
@@ -493,7 +506,11 @@ def _anonymize_value(
         return [_anonymize_value(item, replacements=replacements) for item in value]
     if isinstance(value, dict):
         return {
-            key: _anonymize_value(item, replacements=replacements, key_name=str(key))
+            (_hash_actor_value(str(key)) if key_name in _ACTOR_MAP_KEYS else key): (
+                item
+                if key_name in _ACTOR_MAP_KEYS
+                else _anonymize_value(item, replacements=replacements, key_name=str(key))
+            )
             for key, item in value.items()
         }
     return value
@@ -509,6 +526,7 @@ async def build_support_bundle_async(
     resolved_vault = vault_root.expanduser().resolve()
     active = settings or get_settings()
     memory_root = effective_memory_root(resolved_vault, settings=active)
+    extra_vaults = effective_extra_read_vaults(resolved_vault, settings=active)
 
     doctor_report = await run_doctor_async(resolved_vault, settings=active, clients=clients)
     stats_report = await compute_vault_stats_async(resolved_vault, settings=active)
@@ -522,6 +540,27 @@ async def build_support_bundle_async(
     if memory_root is not None:
         replacements_list.extend(
             [(str(memory_root), "<memory>"), (memory_root.as_posix(), "<memory>")]
+        )
+    for prefix, extra_root in extra_vaults.items():
+        tag = f"<extra_vault:{prefix}>"
+        replacements_list.extend([(str(extra_root), tag), (extra_root.as_posix(), tag)])
+    for check in doctor_report.checks:
+        for detail_key in ("policy_path", "ripgrep_path"):
+            raw_val = check.details.get(detail_key)
+            if isinstance(raw_val, str) and raw_val:
+                hashed = _hash_path_value(raw_val)
+                replacements_list.extend([(raw_val, hashed), (Path(raw_val).as_posix(), hashed)])
+    for candidate_path in (
+        resolve_system_policy_path()[0],
+        default_system_policy_path(),
+    ):
+        raw_str = str(candidate_path)
+        hashed = _hash_path_value(raw_str)
+        replacements_list.extend([(raw_str, hashed), (candidate_path.as_posix(), hashed)])
+    if active.ripgrep_path and active.ripgrep_path != "rg":
+        hashed_rg = _hash_path_value(active.ripgrep_path)
+        replacements_list.extend(
+            [(active.ripgrep_path, hashed_rg), (Path(active.ripgrep_path).as_posix(), hashed_rg)]
         )
     replacements_list.sort(key=lambda pair: len(pair[0]), reverse=True)
 

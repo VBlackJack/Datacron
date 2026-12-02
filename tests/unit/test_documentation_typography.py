@@ -102,7 +102,7 @@ def _tracked_text_files() -> Iterator[Path]:
     suffix, which saves reading it at all.
     """
     listing = subprocess.run(
-        ["git", "ls-files", "-z"],
+        ["git", "-c", "safe.directory=*", "ls-files", "-z"],
         cwd=_REPO_ROOT,
         capture_output=True,
         check=True,

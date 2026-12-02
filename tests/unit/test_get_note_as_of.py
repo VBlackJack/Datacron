@@ -184,3 +184,42 @@ async def test_get_note_as_of_uses_before_hash_and_enforces_errors(
         hist_app, id_or_path="Private/secret.md", fmt="full", as_of="2026-06-15"
     )
     assert "error" in excluded
+
+
+async def test_get_note_as_of_resolves_latest_version_and_unedited_note(
+    hist_app: DatacronApp,
+) -> None:
+    rel = "_memory/facts/current-version.md"
+    created = await _create_note_ai_impl(
+        hist_app,
+        rel_path=rel,
+        title="Current Version",
+        body="# Current Version\n\n## Details\n\nFirst state.\n",
+        origin="human",
+        confidence="high",
+        tags=["memory/fact"],
+    )
+    ops = [r for r in await hist_app.vault_writer.list_operations() if r.rel_path == rel]
+    latest_ts = ops[-1].timestamp
+
+    # Unedited created note resolved at its creation timestamp and today's UTC date
+    at_create = await _get_note_impl(hist_app, id_or_path=rel, fmt="full", as_of=latest_ts)
+    assert "error" not in at_create
+    assert at_create["content_hash"] == created["content_hash"]
+    assert "First state." in at_create["content"]
+
+    # After patching, querying at the latest op timestamp resolves the live version
+    patched = await _patch_note_section_impl(
+        hist_app,
+        rel_path=rel,
+        heading="Details",
+        new_content="Updated live state.",
+        expected_hash=created["content_hash"],
+    )
+    ops_after = [r for r in await hist_app.vault_writer.list_operations() if r.rel_path == rel]
+    at_latest = await _get_note_impl(
+        hist_app, id_or_path=rel, fmt="full", as_of=ops_after[-1].timestamp
+    )
+    assert "error" not in at_latest
+    assert at_latest["content_hash"] == patched["content_hash"]
+    assert "Updated live state." in at_latest["content"]
