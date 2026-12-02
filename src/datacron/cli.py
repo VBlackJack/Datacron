@@ -1745,13 +1745,13 @@ async def _repair_note_id(
 ) -> _IdRepairOutcome:
     """Apply one identity repair and report the divergence count it cleared."""
     from datacron.mcp.tools.write_validation import (  # noqa: PLC0415
-        _validate_expected_hash,
         is_canonical_ulid,
         replace_frontmatter_id,
+        validate_expected_hash,
     )
     from datacron.reliability import scan_vault_read_only  # noqa: PLC0415
 
-    cleaned_hash = _validate_expected_hash(expected_hash)
+    cleaned_hash = validate_expected_hash(expected_hash)
     if cleaned_hash is None:
         raise ValueError("--expected-hash is required")
     rel_path = rel_path.strip().replace("\\", "/")

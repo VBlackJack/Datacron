@@ -65,6 +65,23 @@ from datacron.core.frontmatter import (
 )
 from datacron.core.hashing import NOTE_ID_LENGTH, derive_note_id, sha256_bytes
 from datacron.core.logger import get_logger
+from datacron.core.manifest_types import (
+    MAX_INVENTORY_NOTE_BYTES,
+    MAX_MANIFEST_BYTES,
+    MAX_OPERATION_COUNT,
+    MAX_PAYLOAD_BYTES,
+    MAX_TOTAL_PAYLOAD_BYTES,
+    IdentitySidecarCaseCanonicalization,
+    OrganizationManifestError,
+    OrganizationScopeNotePrecondition,
+    ResolvedOrganizationOperation,
+    ValidatedOrganizationBundle,
+    canonicalize_identity_sidecar_case_collisions,
+    hash_identity_sidecar_case_canonicalizations,
+    normalize_vault_rel_path,
+    parse_organization_config_document,
+    parse_organization_note_strict,
+)
 from datacron.core.operation_log import (
     JsonScalar,
     OperationContext,
@@ -87,23 +104,6 @@ from datacron.core.vault import (
     SKIPPED_FOLDERS,
     ULID_SIDECAR_FILENAME,
     NoteAdmissionPolicy,
-)
-from datacron.organization.manifest import (
-    MAX_INVENTORY_NOTE_BYTES,
-    MAX_MANIFEST_BYTES,
-    MAX_OPERATION_COUNT,
-    MAX_PAYLOAD_BYTES,
-    MAX_TOTAL_PAYLOAD_BYTES,
-    IdentitySidecarCaseCanonicalization,
-    OrganizationManifestError,
-    OrganizationScopeNotePrecondition,
-    ResolvedOrganizationOperation,
-    ValidatedOrganizationBundle,
-    canonicalize_identity_sidecar_case_collisions,
-    hash_identity_sidecar_case_canonicalizations,
-    normalize_vault_rel_path,
-    parse_organization_config_document,
-    parse_organization_note_strict,
 )
 
 __all__ = [

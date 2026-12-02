@@ -506,13 +506,17 @@ def _assert_markdown_rel_path(cleaned_rel_path: str) -> None:
             raise ValueError(f"rel_path must not use the reserved device name {part!r}")
 
 
-def _validate_expected_hash(expected_hash: str | None) -> str | None:
+def validate_expected_hash(expected_hash: str | None) -> str | None:
+    """Validate and strip an optional 64-character lowercase SHA-256 hash."""
     if expected_hash is None:
         return None
     cleaned = expected_hash.strip()
     if not _CONTENT_HASH_PATTERN.fullmatch(cleaned):
         raise ValueError(f"expected_hash must be a lowercase {HASH_HEX_LENGTH}-character SHA-256")
     return cleaned
+
+
+_validate_expected_hash = validate_expected_hash
 
 
 def is_canonical_ulid(value: str) -> bool:

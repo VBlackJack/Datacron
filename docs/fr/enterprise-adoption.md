@@ -10,8 +10,8 @@ Datacron s'exécute comme un processus MCP stdio purement local, sans télémét
 
 - **Listes d'autorisation strictes en lecture et écriture** : `DATACRON_READ_PATHS` et `DATACRON_WRITE_PATHS` confinent chaque outil à des dossiers explicites. `excluded_folders` masque les répertoires sensibles à la recherche, aux listes et à `get_note`.
 - **Mode lecture seule certifié (`DATACRON_READ_ONLY=true`)** : retire tous les outils d'écriture dès l'enregistrement au démarrage, adapté aux pilotes d'audit et de consultation documentaire.
-- **Politique système verrouillée (`policy.yaml`)** : les administrateurs peuvent déployer un fichier de politique OS en lecture seule (`/etc/datacron/policy.yaml` sous Linux, `/Library/Application Support/Datacron/policy.yaml` sous macOS, `%ProgramData%\Datacron\policy.yaml` sous Windows, ou via `DATACRON_POLICY_FILE`) pour imposer des plafonds de sécurité non contournables (`force_read_only`, `forbid_disable_secret_redaction`, `required_redact_secrets`, `require_strict_durability`, `allowed_tool_profiles`, `allowed_write_roots`, `extra_secret_redaction_patterns`). Tout fichier invalide ou lien symbolique échoue de façon fermée.
-- **Rédaction des secrets à la lecture** : les identifiants et secrets détectés par `SecretRedactor` sont remplacés par `[REDACTED]` dans `search_text`, `search_regex`, `get_note` et `recall`, sans modifier les fichiers sur disque.
+- **Politique système verrouillée (`policy.yaml`)** : les administrateurs peuvent déployer un fichier de politique OS en lecture seule (`/etc/datacron/policy.yaml` sous Linux, `/Library/Application Support/Datacron/policy.yaml` sous macOS, `%ProgramData%\Datacron\policy.yaml` sous Windows, ou via `DATACRON_POLICY_FILE`) pour imposer des plafonds de sécurité non contournables (`force_read_only`, `forbid_disable_secret_redaction`, `required_redact_secrets`, `require_strict_durability`, `block_secret_writes`, `allowed_tool_profiles`, `allowed_write_roots`, `extra_secret_redaction_patterns`). Tout fichier invalide ou lien symbolique échoue de façon fermée. Valider ou inspecter les politiques avec `datacron policy validate <fichier>`, `datacron policy show` et `datacron policy schema`.
+- **Rédaction des secrets à la lecture et garde d'écriture** : les identifiants et secrets détectés par `SecretRedactor` (jetons AWS/GCP/GitHub/OpenAI/Anthropic/HashiCorp Vault/npm/PyPI, webhooks Slack et clés Azure Storage) sont remplacés par `[REDACTED]` dans `search_text`, `search_regex`, `get_note` et `recall`, sans modifier les fichiers sur disque. Activer `DATACRON_BLOCK_SECRET_WRITES=true` ou définir `block_secret_writes: true` dans `policy.yaml` pour refuser toute écriture contenant un motif secret.
 - **Durabilité compare-and-swap (`DATACRON_DURABILITY=strict`)** : toute écriture vérifie le hash du fichier avant écriture, journalise l'opération dans `.datacron/oplog/` et conserve l'historique exact dans `.datacron/history/`.
 
 Voir [Frontière de sécurité](security-boundary.md) et [Santé opérationnelle et durabilité](operational-health.md) pour le contrat complet.
@@ -57,16 +57,18 @@ organization:
       review_after_days: 60
 ```
 
-Les acronymes internes et synonymes métiers s'importent aussi de façon incrémentale depuis un fichier CSV, YAML ou JSON sous protection CAS :
+Les acronymes internes, expressions multi-mots ou avec trait d'union et synonymes métiers s'importent aussi de façon incrémentale depuis un fichier CSV, YAML ou JSON dans `query_expansion` sous protection CAS, et les gabarits d'équipe se valident en CI avant déploiement (`datacron template validate <fichier>` et `datacron template schema`) :
 
 ```powershell
 datacron glossary import .\glossary.csv --vault C:\chemin\vers\vault --dry-run
 datacron glossary import .\glossary.csv --vault C:\chemin\vers\vault
+datacron template validate .\team-template.yaml --json
+datacron policy validate .\policy.yaml --json
 ```
 
 ## Évaluation rapide et diagnostic de parc
 
-Valider Datacron sans risque en 90 secondes avant de brancher un dépôt réel, puis contrôler chaque poste en lecture seule :
+Valider Datacron sans risque en 90 secondes avant de brancher un dépôt réel, puis contrôler chaque poste ou dépôt CI en lecture seule :
 
 ```powershell
 # 1. Exécuter une démonstration autonome en 4 étapes dans un sandbox isolé
@@ -75,14 +77,21 @@ datacron demo
 # 2. Contrôler en lecture seule la santé du vault, des frontières, de la politique et des clients
 datacron doctor --vault C:\chemin\vers\vault --json
 
-# 3. Mesurer localement l'adoption, la fraîcheur et l'intégrité du journal (zéro télémétrie)
+# 3. Générer un bundle de diagnostic anonymisé (sans chemins locaux ni secrets)
+datacron doctor --vault C:\chemin\vers\vault --support-bundle support-bundle.json
+
+# 4. Détecter les secrets exposés ou exécuter la porte qualité CI au format SARIF 2.1.0
+datacron scan-secrets --vault C:\chemin\vers\vault --format sarif
+datacron check --vault C:\chemin\vers\vault --format sarif --fail-on-secrets --fail-on-stale --fail-on-broken-links
+
+# 5. Mesurer localement l'adoption, la fraîcheur et l'intégrité du journal (zéro télémétrie)
 datacron stats --vault C:\chemin\vers\vault --json
 
-# 4. Exporter les journaux d'audit assainis (JSON avec chain_verified ; CSV protégé contre les formules)
+# 6. Exporter les journaux d'audit assainis (JSON avec chain_verified ; CSV protégé contre les formules)
 datacron audit export --vault C:\chemin\vers\vault --format csv --output audit-trail.csv
 ```
 
-Datacron Companion (`datacron companion`) intègre aussi un onglet **Diagnostics** (`Doctor`) et des boutons **Exporter l'audit (JSON/CSV)** dans l'onglet **Historique & Audit**.
+Datacron Companion (`datacron companion`) intègre aussi un onglet **Diagnostics** (`Doctor`) avec une carte **Statistiques & Gouvernance** (`GET /api/stats`) et des boutons **Exporter l'audit (JSON/CSV)** dans l'onglet **Historique & Audit**.
 
 ## Gouvernance, fraîcheur et audit temporel
 

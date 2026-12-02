@@ -120,7 +120,7 @@ async def test_tool_mode_calls_impl_and_never_direct_store_branch(
         )
         return payload
 
-    monkeypatch.setattr("datacron.eval.harness._search_text_impl", fake_search_impl)
+    monkeypatch.setattr("datacron.eval.harness.search_text_impl", fake_search_impl)
     report = await _silent_harness().run(
         [
             EvalQuestion(

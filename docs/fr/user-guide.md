@@ -379,7 +379,9 @@ note indexée admise ; un succès vide signifie que le motif n'a produit aucun r
 ## Lectures temporelles et diagnostics
 
 - Passer `as_of` (date ISO-8601 ou horodatage UTC) à `get_note` pour consulter les octets historiques conservés dans `.datacron/history/` avec les mêmes garanties de rédaction et de confinement que la lecture courante.
-- Exécuter `datacron doctor` pour un diagnostic en lecture seule (`--json` disponible) couvrant le vault, l'index, le confinement, le moteur regex, la politique système active et les clients.
+- Exécuter `datacron doctor` pour un diagnostic en lecture seule (`--json` disponible, ainsi que `--support-bundle <fichier.json>` pour un export anonymisé) couvrant le vault, l'index, le confinement, le moteur regex, la politique système active et les clients.
+- Exécuter `datacron scan-secrets` (`--format text|json|sarif`) pour détecter des secrets exposés dans les notes admises sans exposer les valeurs brutes, ou `datacron check` (`--format text|json|sarif`, `--fail-on-secrets`, `--fail-on-stale`, `--fail-on-broken-links`, `--strict`) comme porte qualité CI unifiée.
+- Exécuter `datacron policy validate|show|schema` et `datacron template validate|schema` pour inspecter la politique système active, valider les fichiers de configuration et exporter leurs schémas JSON.
 - Exécuter `datacron stats` pour afficher localement les métriques d'adoption, de fraîcheur et du journal d'opérations (`--json` disponible, sans aucune télémétrie sortante).
 - Exécuter `datacron demo` pour lancer une démonstration autonome en 4 étapes dans un bac à sable nettoyé automatiquement.
 - Exécuter `datacron audit export --format json|csv` pour exporter les métadonnées d'opérations assainies en revue de conformité (le JSON inclut `chain_verified` ; le CSV neutralise les formules).

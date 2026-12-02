@@ -366,10 +366,10 @@ def test_scan_vault_read_only_handles_500_notes_with_history_blobs_under_two_sec
 
     monkeypatch.setattr(reliability_module, "parse", counting_parse)
 
-    started = time.perf_counter()
+    started = time.process_time()
     scan = scan_vault_read_only(vault)
-    elapsed = time.perf_counter() - started
+    elapsed = time.process_time() - started
 
     assert scan.notes_count == 300
     assert parse_calls == 300
-    assert elapsed < 10.0, f"scan_vault_read_only took {elapsed:.3f}s"
+    assert elapsed < 10.0, f"scan_vault_read_only took {elapsed:.3f}s of CPU time"

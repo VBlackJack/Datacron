@@ -60,6 +60,7 @@ from datacron.core.durability import (
 )
 from datacron.core.hashing import sha256_bytes
 from datacron.core.logger import get_logger
+from datacron.core.manifest_types import ValidatedOrganizationBundle
 from datacron.core.operation_log import (
     HistoryUnavailableError,
     OperationContext,
@@ -91,7 +92,6 @@ from datacron.core.scope import assert_path_chain_without_links
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import ULID_SIDECAR_FILENAME
 from datacron.core.write_request import ACTIVE_WRITE_REQUEST, ReplayedWriteError
-from datacron.organization.manifest import ValidatedOrganizationBundle
 
 __all__ = [
     "FAULT_POINTS",

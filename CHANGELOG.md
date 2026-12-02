@@ -19,6 +19,14 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - **Adoption telemetry & team onboarding CLI**: added pure local read-only `datacron stats`, CAS-protected `datacron glossary import` (CSV/YAML/JSON), and shareable `datacron setup --from-template <file>` team templates.
 - **Freshness verdict on `search_text` and compact Windsurf protocol**: `search_text` now returns `freshness` when review windows are declared, `reorganize --freshness-days` flags invalid/future dates consistently, and `WINDSURF_PROTOCOL_BLOCK` preserves a 1500+ character reserve inside Windsurf's 6000-character global rules budget.
 - **Enterprise adoption guide (EN/FR)**: added `docs/en/enterprise-adoption.md` and `docs/fr/enterprise-adoption.md`.
+- **Phrase-level and hyphenated `query_expansion`**: extended `expand_terms` in retrieval with token-sequence phrase lookup so multi-word and hyphenated domain expressions expand cleanly in `search_text` and `recall`.
+- **Enterprise secret scanner & opt-in write secret guard**: added HashiCorp Vault, npm, PyPI, Slack webhook, and Azure Storage key patterns to `SecretRedactor`, added read-only `datacron scan-secrets` (`text`/`json`/`sarif`), and added opt-in `block_secret_writes` (`DATACRON_BLOCK_SECRET_WRITES` / `policy.yaml`).
+- **Policy/template governance CLI & unified CI quality gate**: added `datacron policy validate|show|schema`, `datacron template validate|schema`, and `datacron check` (`--format text|json|sarif`, `--fail-on-secrets`, `--fail-on-stale`, `--fail-on-broken-links`, `--strict`).
+- **Companion Stats & Governance view & anonymized support bundle**: added `GET /api/stats` (`Stats & Governance` card inside Doctor tab) and `datacron doctor --support-bundle <file.json>` with hashed path fields, scrubbed vault/memory/home roots, and `SecretRedactor` scrubbing.
+
+### Changed
+
+- Retired remaining architectural import-purity debts in `test_import_purity.py` by extracting pure manifest models and helpers into `datacron.core.manifest_types` and publishing public `validate_expected_hash` and `search_text_impl` entry points.
 
 ### Fixed
 

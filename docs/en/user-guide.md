@@ -363,7 +363,9 @@ note; an empty successful result means the pattern did not produce a visible mat
 ## Point-in-time reads and diagnostics
 
 - Pass `as_of` (ISO-8601 date or UTC timestamp) to `get_note` to inspect historical note bytes retained in `.datacron/history/` under the same redaction and confinement guarantees as current reads.
-- Run `datacron doctor` for a read-only diagnostic report (`--json` supported) covering vault access, index health, boundaries, regex backend, active system policy, and client protocols.
+- Run `datacron doctor` for a read-only diagnostic report (`--json` supported, plus `--support-bundle <file.json>` for anonymized support export) covering vault access, index health, boundaries, regex backend, active system policy, and client protocols.
+- Run `datacron scan-secrets` (`--format text|json|sarif`) to scan admitted vault notes for exposed secrets without revealing raw values, or `datacron check` (`--format text|json|sarif`, `--fail-on-secrets`, `--fail-on-stale`, `--fail-on-broken-links`, `--strict`) as a unified CI quality gate.
+- Run `datacron policy validate|show|schema` and `datacron template validate|schema` to inspect active enterprise policies, validate configuration files, and emit JSON Schemas.
 - Run `datacron stats` for local read-only adoption, freshness distribution, and operation-journal counts (`--json` supported, zero outbound telemetry).
 - Run `datacron demo` to execute a self-contained 4-step sandbox walkthrough with automatic cleanup.
 - Run `datacron audit export --format json|csv` to export sanitized operation metadata for compliance reviews (JSON reports `chain_verified`; CSV neutralizes spreadsheet formula prefixes).
