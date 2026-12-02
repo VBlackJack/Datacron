@@ -55,6 +55,7 @@ from datacron.core.config import (
     Settings,
     VaultConfig,
     configuration_error_detail,
+    enforce_system_policy,
     get_settings,
     load_vault_config,
 )
@@ -447,7 +448,7 @@ def _settings_for_cli_vault(
         updates["write_paths"] = list(roots)
     elif write_paths != list(settings.write_paths):
         updates["write_paths"] = write_paths
-    return settings.model_copy(update=updates)
+    return enforce_system_policy(settings.model_copy(update=updates))
 
 
 def _bind_cli_vault(
@@ -669,14 +670,17 @@ def audit_export(
 
     vault_root, settings = _bind_cli_vault(vault, memory_vault)
     started = _log_invocation("audit_export", vault=str(vault_root), format=fmt)
-    records = audit_records_for_export(
-        vault_root,
-        settings=settings,
-        since=since_dt,
-        until=until_dt,
-        actor=actor,
-        tool=tool,
-    )
+    try:
+        records = audit_records_for_export(
+            vault_root,
+            settings=settings,
+            since=since_dt,
+            until=until_dt,
+            actor=actor,
+            tool=tool,
+        )
+    except (OSError, OperationLogError, ValueError) as exc:
+        _error(str(exc))
     rendered = export_audit_csv(records) if fmt == "csv" else export_audit_json(vault_root, records)
     if output is not None:
         resolved_out = output.expanduser().resolve()
@@ -708,9 +712,13 @@ def doctor(
     ),
 ) -> None:
     """Run read-only diagnostics on the vault, search index, and clients."""
+    from datacron.core.policy import SystemPolicyError  # noqa: PLC0415
     from datacron.doctor import run_doctor  # noqa: PLC0415
 
-    vault_root, settings = _bind_cli_vault(vault, memory_vault)
+    try:
+        vault_root, settings = _bind_cli_vault(vault, memory_vault)
+    except (SystemPolicyError, ValidationError) as exc:
+        _error(str(exc))
     started = _log_invocation("doctor", vault=str(vault_root))
     report = run_doctor(vault_root, settings=settings)
     if as_json:
@@ -763,7 +771,7 @@ def _maintenance_settings(vault_root: Path, settings: Settings) -> Settings:
     roots: list[Path] = [vault_root]
     if settings.memory_root is not None and settings.memory_root != vault_root:
         roots.append(settings.memory_root)
-    return settings.model_copy(update={"write_paths": roots})
+    return enforce_system_policy(settings.model_copy(update={"write_paths": roots}))
 
 
 def _ops_writer(vault_root: Path, settings: Settings) -> FilesystemVaultWriter:

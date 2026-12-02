@@ -35,6 +35,7 @@ from datacron.core.paths import (
     sidecar_index_db,
     sidecar_vault_config,
 )
+from datacron.core.policy import SystemPolicyError, load_system_policy
 from datacron.core.runbook_scope import RunbookScopeError, runbook_vault_folder
 from datacron.core.vault import build_configured_reader
 from datacron.indexing.fts5_store import SQLiteFTS5Store
@@ -47,6 +48,7 @@ __all__ = [
     "DoctorReport",
     "DoctorStatus",
     "run_doctor",
+    "run_doctor_async",
 ]
 
 DoctorStatus = Literal["ok", "warn", "error"]
@@ -94,7 +96,7 @@ class DoctorReport:
         }
 
 
-def _check_vault_directory(vault_root: Path, settings: Settings) -> DoctorCheck:
+async def _check_vault_directory(vault_root: Path, settings: Settings) -> DoctorCheck:
     if not vault_root.is_dir():
         return DoctorCheck(
             name="vault_directory",
@@ -105,7 +107,7 @@ def _check_vault_directory(vault_root: Path, settings: Settings) -> DoctorCheck:
         )
     try:
         reader = build_configured_reader(vault_root, read_only=True, settings=settings)
-        notes = asyncio.run(reader.stat_notes())
+        notes = await reader.stat_notes()
     except (OSError, ValueError, ValidationError, yaml.YAMLError) as exc:
         return DoctorCheck(
             name="vault_directory",
@@ -172,7 +174,7 @@ async def _read_index_count(db_path: Path) -> int:
         await store.close()
 
 
-def _check_search_index(vault_root: Path, settings: Settings) -> DoctorCheck:
+async def _check_search_index(vault_root: Path, settings: Settings) -> DoctorCheck:
     db_path = sidecar_index_db(vault_root, settings=settings)
     if not db_path.is_file():
         return DoctorCheck(
@@ -183,7 +185,7 @@ def _check_search_index(vault_root: Path, settings: Settings) -> DoctorCheck:
             details={"db_path": str(db_path), "present": False},
         )
     try:
-        count = asyncio.run(_read_index_count(db_path))
+        count = await _read_index_count(db_path)
     except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
         return DoctorCheck(
             name="search_index",
@@ -365,7 +367,37 @@ def _check_health_scan(
     )
 
 
-def run_doctor(
+def _check_system_policy() -> DoctorCheck:
+    try:
+        policy_path, policy = load_system_policy()
+    except SystemPolicyError as exc:
+        return DoctorCheck(
+            name="system_policy",
+            status="error",
+            summary=f"Locked system policy failed to load: {exc}",
+            remediation="Repair or verify the enterprise policy.yaml file and permissions.",
+            details={"active": False, "valid": False},
+        )
+    if policy is None:
+        return DoctorCheck(
+            name="system_policy",
+            status="ok",
+            summary="No locked system policy file active.",
+            details={"active": False, "policy_path": str(policy_path)},
+        )
+    return DoctorCheck(
+        name="system_policy",
+        status="ok",
+        summary=f"Locked system policy active ({policy_path}).",
+        details={
+            "active": True,
+            "policy_path": str(policy_path),
+            "enforced": policy.enforced_summary(),
+        },
+    )
+
+
+async def run_doctor_async(
     vault_root: Path,
     *,
     settings: Settings | None = None,
@@ -377,11 +409,12 @@ def run_doctor(
     memory_root = effective_memory_root(resolved_vault, settings=active)
     extra_vaults = effective_extra_read_vaults(resolved_vault, settings=active)
 
-    vault_check = _check_vault_directory(resolved_vault, active)
+    vault_check = await _check_vault_directory(resolved_vault, active)
     cfg_check, _cfg = _check_vault_config(resolved_vault, active)
-    index_check = _check_search_index(resolved_vault, active)
+    index_check = await _check_search_index(resolved_vault, active)
     write_check = _check_write_boundary(resolved_vault, active, memory_root, extra_vaults)
     runtime_check = _check_durability_and_regex(active)
+    policy_check = _check_system_policy()
     protocol_check = _check_client_protocols(clients)
     health_check = _check_health_scan(resolved_vault, memory_root, extra_vaults)
 
@@ -391,6 +424,7 @@ def run_doctor(
         index_check,
         write_check,
         runtime_check,
+        policy_check,
         protocol_check,
         health_check,
     )
@@ -401,3 +435,13 @@ def run_doctor(
         overall=overall,
         checks=checks,
     )
+
+
+def run_doctor(
+    vault_root: Path,
+    *,
+    settings: Settings | None = None,
+    clients: Sequence[str] | None = None,
+) -> DoctorReport:
+    """Synchronous wrapper around :func:`run_doctor_async`."""
+    return asyncio.run(run_doctor_async(vault_root, settings=settings, clients=clients))

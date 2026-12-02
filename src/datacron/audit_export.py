@@ -44,6 +44,8 @@ __all__ = [
 ]
 
 AUDIT_EXPORT_SCHEMA: Final[str] = "datacron-audit-export-v1"
+_CSV_FORMULA_PREFIXES: Final[tuple[str, ...]] = ("=", "+", "-", "@", "\t", "\r")
+_CSV_FORMULA_CHARS: Final[frozenset[str]] = frozenset({"=", "+", "-", "@"})
 AUDIT_EXPORT_FIELDS: Final[tuple[str, ...]] = (
     "operation_id",
     "timestamp",
@@ -162,16 +164,32 @@ def audit_records_for_export(
 def export_audit_json(
     vault_root: Path,
     records: Sequence[dict[str, Any]],
+    *,
+    chain_verified: bool = True,
 ) -> str:
     """Serialize sanitized audit records into a versioned JSON envelope."""
     payload = {
         "schema": AUDIT_EXPORT_SCHEMA,
         "exported_at": datetime.now(tz=UTC).isoformat(),
         "vault_root": str(vault_root.expanduser().resolve()),
+        "chain_verified": chain_verified,
         "count": len(records),
         "records": list(records),
     }
     return json.dumps(payload, indent=2)
+
+
+def _neutralize_csv_cell(value: object) -> object:
+    """Prefix leading spreadsheet formula triggers so CSV exports cannot execute formulas."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        stripped = value.lstrip(" \t\r")
+        if value.startswith(_CSV_FORMULA_PREFIXES) or (
+            bool(stripped) and stripped[0] in _CSV_FORMULA_CHARS
+        ):
+            return f"'{value}"
+    return value
 
 
 def export_audit_csv(records: Sequence[dict[str, Any]]) -> str:
@@ -181,6 +199,6 @@ def export_audit_csv(records: Sequence[dict[str, Any]]) -> str:
     writer.writeheader()
     for row in records:
         writer.writerow(
-            {field: "" if row.get(field) is None else row[field] for field in AUDIT_EXPORT_FIELDS}
+            {field: _neutralize_csv_cell(row.get(field)) for field in AUDIT_EXPORT_FIELDS}
         )
     return buffer.getvalue()

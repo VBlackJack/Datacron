@@ -22,7 +22,7 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from datacron.audit_export import AUDIT_EXPORT_FIELDS, AUDIT_EXPORT_SCHEMA
+from datacron.audit_export import AUDIT_EXPORT_FIELDS, AUDIT_EXPORT_SCHEMA, export_audit_csv
 from datacron.bootstrap import initialize_vault
 from datacron.cli import app
 from datacron.core.operation_log import OperationJournal, OperationRecord
@@ -72,6 +72,7 @@ def test_audit_export_json_and_filters(tmp_path: Path) -> None:
     assert all_res.exit_code == 0, all_res.output
     payload = json.loads(all_res.stdout)
     assert payload["schema"] == AUDIT_EXPORT_SCHEMA
+    assert payload["chain_verified"] is True
     assert payload["count"] == 2
     assert [row["actor"] for row in payload["records"]] == ["alice", "bob"]
 
@@ -136,6 +137,62 @@ def test_audit_export_empty_uninitialized_vault_writes_nothing(tmp_path: Path) -
     res = runner.invoke(app, ["audit", "export", "--vault", str(vault)])
     assert res.exit_code == 0, res.output
     payload = json.loads(res.stdout)
+    assert payload["chain_verified"] is True
     assert payload["count"] == 0
     assert payload["records"] == []
     assert not (vault / ".datacron").exists()
+
+
+def test_audit_export_csv_neutralizes_formula_injection() -> None:
+    records = [
+        {
+            "operation_id": "01J5A000000000000000000001",
+            "timestamp": "2026-10-01T10:00:00+00:00",
+            "op": "create",
+            "tool": "create_note_ai",
+            "actor": "=CMD|'/C calc'!A0",
+            "rel_path": "_memory/facts/+evil.md",
+            "note_id": "@SUM(1+1)",
+            "before_hash": "-1+1",
+            "after_hash": "  =HYPERLINK()",
+            "history_stored": True,
+            "request_id": "\t@cmd",
+        },
+        {
+            "operation_id": "01J5A000000000000000000002",
+            "timestamp": "2026-10-02T10:00:00+00:00",
+            "op": "append",
+            "tool": "append_journal",
+            "actor": "alice",
+            "rel_path": "_memory/facts/normal-note.md",
+            "note_id": "01J5N000000000000000000002",
+            "before_hash": "a" * 64,
+            "after_hash": "b" * 64,
+            "history_stored": True,
+            "request_id": None,
+        },
+    ]
+    rendered = export_audit_csv(records)
+    rows = list(csv.DictReader(io.StringIO(rendered)))
+    assert len(rows) == 2
+    assert rows[0]["actor"] == "'=CMD|'/C calc'!A0"
+    assert rows[0]["rel_path"] == "_memory/facts/+evil.md"
+    assert rows[0]["note_id"] == "'@SUM(1+1)"
+    assert rows[0]["before_hash"] == "'-1+1"
+    assert rows[0]["after_hash"] == "'  =HYPERLINK()"
+    assert rows[0]["request_id"] == "'\t@cmd"
+    assert rows[1]["actor"] == "alice"
+    assert rows[1]["rel_path"] == "_memory/facts/normal-note.md"
+    assert rows[1]["request_id"] == ""
+
+
+def test_audit_export_fails_closed_on_tampered_journal(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    _seed_journal(vault)
+    oplog_file = vault / ".datacron" / "oplog" / "operations.jsonl"
+    raw = oplog_file.read_text(encoding="utf-8")
+    oplog_file.write_text(raw.replace('"alice"', '"mallory"'), encoding="utf-8")
+
+    runner = CliRunner()
+    res = runner.invoke(app, ["audit", "export", "--vault", str(vault)])
+    assert res.exit_code != 0

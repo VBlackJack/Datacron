@@ -50,6 +50,7 @@ from datacron.core.memory_protocol import (
     SESSION_MAX_SECTIONS,
     SESSION_NOTE_CHARS,
 )
+from datacron.core.policy import EnterprisePolicy, load_system_policy
 from datacron.core.query_expansion import default_query_expansion, normalize_term_map
 from datacron.i18n import t
 
@@ -1780,6 +1781,13 @@ class Settings(BaseSettings):
             object.__setattr__(self, "read_paths", merged)
         return self
 
+    @model_validator(mode="after")
+    def _apply_system_policy(self) -> Settings:
+        updates = _system_policy_updates(self)
+        for key, value in updates.items():
+            object.__setattr__(self, key, value)
+        return self
+
     @field_validator("redact_secrets", mode="before")
     @classmethod
     def _normalize_redact_secrets(cls, value: object) -> str:
@@ -1875,6 +1883,107 @@ class Settings(BaseSettings):
                 raise ValueError("scrub canary names must be safe relative paths")
             canaries[name.as_posix()] = raw_content
         return canaries
+
+
+def _combine_redaction_floor(current: str, required: str | None) -> str:
+    if required is None or current == "all":
+        return current
+    if required == "all" or current == "off":
+        return required
+    if current == required:
+        return current
+    return "all"
+
+
+def _policy_write_updates(
+    settings: Settings,
+    policy: EnterprisePolicy,
+) -> dict[str, object]:
+    from datacron.core.paths import is_within  # noqa: PLC0415
+
+    updates: dict[str, object] = {}
+    if policy.force_read_only:
+        if not settings.read_only:
+            updates["read_only"] = True
+        if settings.write_paths:
+            updates["write_paths"] = []
+        if settings.runbook_vault is not None:
+            updates["runbook_vault"] = None
+        return updates
+    if not policy.allowed_write_roots:
+        return updates
+    allowed_roots = policy.allowed_write_roots
+    filtered_writes = [
+        path
+        for path in settings.write_paths
+        if any(is_within(path, root) for root in allowed_roots)
+    ]
+    if filtered_writes != settings.write_paths:
+        updates["write_paths"] = filtered_writes
+    if settings.runbook_vault is not None and not any(
+        is_within(settings.runbook_vault, root) for root in allowed_roots
+    ):
+        updates["runbook_vault"] = None
+    return updates
+
+
+def _policy_security_updates(
+    settings: Settings,
+    policy: EnterprisePolicy,
+) -> dict[str, object]:
+    updates: dict[str, object] = {}
+    effective_redact = settings.redact_secrets
+    if policy.forbid_disable_secret_redaction and effective_redact == "off":
+        effective_redact = "all"
+    effective_redact = _combine_redaction_floor(
+        effective_redact,
+        policy.required_redact_secrets,
+    )
+    if effective_redact != settings.redact_secrets:
+        updates["redact_secrets"] = effective_redact
+
+    if policy.require_strict_durability and settings.durability != "strict":
+        updates["durability"] = "strict"
+
+    if policy.allowed_tool_profiles and settings.tool_profile not in policy.allowed_tool_profiles:
+        updates["tool_profile"] = policy.allowed_tool_profiles[0]
+
+    if policy.extra_secret_redaction_patterns:
+        validated = Settings._parse_secret_redaction_patterns(
+            list(policy.extra_secret_redaction_patterns)
+        )
+        merged_patterns = list(settings.secret_redaction_patterns)
+        for pattern in validated:
+            if pattern not in merged_patterns:
+                merged_patterns.append(pattern)
+        if merged_patterns != settings.secret_redaction_patterns:
+            updates["secret_redaction_patterns"] = merged_patterns
+    return updates
+
+
+def _system_policy_updates(
+    settings: Settings,
+    policy: EnterprisePolicy | None = None,
+) -> dict[str, object]:
+    resolved_policy = policy
+    if resolved_policy is None:
+        _path, resolved_policy = load_system_policy()
+    if resolved_policy is None:
+        return {}
+    updates = _policy_write_updates(settings, resolved_policy)
+    updates.update(_policy_security_updates(settings, resolved_policy))
+    return updates
+
+
+def enforce_system_policy(
+    settings: Settings,
+    policy: EnterprisePolicy | None = None,
+) -> Settings:
+    """Return ``settings`` with any active locked enterprise policy ceilings enforced."""
+    updates = _system_policy_updates(settings, policy=policy)
+    if not updates:
+        return settings
+    return settings.model_copy(update=updates)
 
 
 @lru_cache(maxsize=1)

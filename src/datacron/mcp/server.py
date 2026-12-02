@@ -67,6 +67,7 @@ from datacron.core.config import (
     RunbooksConfig,
     Settings,
     VaultConfig,
+    enforce_system_policy,
     extra_mount_warnings,
     get_settings,
     load_vault_config,
@@ -358,7 +359,7 @@ def build_app(
     test that supplies its own doubles never triggers the heavyweight
     aiosqlite/mistletoe imports.
     """
-    resolved_settings = settings or get_settings()
+    resolved_settings = enforce_system_policy(settings or get_settings())
     resolved_root = vault_root.expanduser().resolve()
     resolved_memory_root = effective_memory_root(resolved_root, settings=resolved_settings)
     # Settings validates its own roots, but the CLI, Companion and ``--vault`` bindings
