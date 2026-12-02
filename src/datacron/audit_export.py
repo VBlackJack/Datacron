@@ -20,6 +20,7 @@ import io
 import json
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Final
@@ -46,10 +47,13 @@ from datacron.core.paths import (
 from datacron.core.scope import NoteAdmissionPolicy, SingleTenantVaultScope, admits_note_path
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import SKIPPED_FOLDERS
+from datacron.i18n import t
 
 __all__ = [
     "AUDIT_EXPORT_FIELDS",
     "AUDIT_EXPORT_SCHEMA",
+    "AuditExportResult",
+    "audit_export_result",
     "audit_records_for_export",
     "audit_records_with_chain_status",
     "export_audit_csv",
@@ -76,11 +80,28 @@ AUDIT_EXPORT_FIELDS: Final[tuple[str, ...]] = (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class AuditExportResult:
+    """Sanitized records, chain state, and how many matching records the scope withheld.
+
+    ``omitted_count`` is ``None`` when a ``rel_path`` filter is set: a count for one
+    named path would tell whether an excluded note has journal activity.
+    """
+
+    records: list[dict[str, Any]]
+    chain_verified: bool
+    omitted_count: int | None
+
+
 def parse_audit_timestamp(raw: str, *, end_of_day: bool = False) -> datetime:
-    """Parse an ISO-8601 date or timestamp into UTC."""
+    """Parse an ISO-8601 date or timestamp into UTC.
+
+    A date alone and a timestamp without an offset are read as UTC: ``--since
+    2026-12-01`` starts at 00:00 UTC, and ``--until 2026-12-01`` ends at 23:59:59 UTC.
+    """
     cleaned = raw.strip()
     if not cleaned:
-        raise ValueError("Timestamp filter must not be empty")
+        raise ValueError(t("audit_export.empty_filter"))
     if end_of_day and _DATE_ONLY_PATTERN.fullmatch(cleaned):
         day = date.fromisoformat(cleaned)
         return datetime(day.year, day.month, day.day, 23, 59, 59, 999999, tzinfo=UTC)
@@ -178,6 +199,31 @@ def audit_records_with_chain_status(
     op: str | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Read and filter sanitized journal records plus hash-chain verification state."""
+    result = audit_export_result(
+        vault_root,
+        settings=settings,
+        since=since,
+        until=until,
+        actor=actor,
+        tool=tool,
+        rel_path=rel_path,
+        op=op,
+    )
+    return result.records, result.chain_verified
+
+
+def audit_export_result(
+    vault_root: Path,
+    *,
+    settings: Settings | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    actor: str | None = None,
+    tool: str | None = None,
+    rel_path: str | None = None,
+    op: str | None = None,
+) -> AuditExportResult:
+    """Read and filter sanitized journal records, counting those the admission scope withholds."""
     safe_vault = assert_unlinked_host_path(vault_root, allow_missing=True)
     resolved_vault = safe_vault.expanduser().resolve()
     active = settings or get_settings()
@@ -187,7 +233,7 @@ def audit_records_with_chain_status(
     oplog_dir = storage_root / SIDECAR_DIR_NAME / OPLOG_DIR_NAME
     assert_unlinked_host_path(oplog_dir, allow_missing=True)
     if not oplog_dir.is_dir():
-        return [], True
+        return AuditExportResult([], True, None if rel_path is not None else 0)
     vault_cfg = (
         load_vault_config(sidecar_vault_config(resolved_vault, settings=active)) or VaultConfig()
     )
@@ -205,11 +251,10 @@ def audit_records_with_chain_status(
         history_mode=DEFAULT_HISTORY_MODE,
     )
     records, chain_verified = journal.read_records_with_status(allow_migration=False)
-    filtered = [
-        _sanitize_record(rec, redactor=redactor)
-        for rec in records
-        if _record_admitted(scope, rec)
-        and _matches_filters(
+    filtered: list[dict[str, Any]] = []
+    omitted = 0
+    for rec in records:
+        if not _matches_filters(
             rec,
             since=since,
             until=until,
@@ -217,9 +262,13 @@ def audit_records_with_chain_status(
             tool=tool,
             rel_path=rel_path,
             op=op,
-        )
-    ]
-    return filtered, chain_verified
+        ):
+            continue
+        if _record_admitted(scope, rec):
+            filtered.append(_sanitize_record(rec, redactor=redactor))
+        else:
+            omitted += 1
+    return AuditExportResult(filtered, chain_verified, None if rel_path is not None else omitted)
 
 
 def audit_records_for_export(
@@ -252,14 +301,21 @@ def export_audit_json(
     records: Sequence[dict[str, Any]],
     *,
     chain_verified: bool = True,
+    omitted_count: int | None = None,
 ) -> str:
-    """Serialize sanitized audit records into a versioned JSON envelope."""
+    """Serialize sanitized audit records into a versioned JSON envelope.
+
+    ``omitted_count`` (additive to the v1 schema) is the number of records that
+    matched the filters but sit outside the current admission scope; ``null`` when
+    unknown or withheld for a ``rel_path`` filter.
+    """
     payload = {
         "schema": AUDIT_EXPORT_SCHEMA,
         "exported_at": datetime.now(tz=UTC).isoformat(),
         "vault_root": str(vault_root.expanduser().resolve()),
         "chain_verified": chain_verified,
         "count": len(records),
+        "omitted_count": omitted_count,
         "records": list(records),
     }
     return json.dumps(payload, indent=2)

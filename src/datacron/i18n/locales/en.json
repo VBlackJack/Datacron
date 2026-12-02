@@ -232,7 +232,8 @@
     "audit": {
       "help": "Export sanitized operation-journal records for compliance review.",
       "export_help": "Export operation-journal records as JSON or CSV without note content.",
-      "exported": "Exported {count} audit record(s) to {output}."
+      "exported": "Exported {count} audit record(s) to {output}.",
+      "omitted": "{count} matching record(s) withheld: they concern notes outside the current admission scope."
     },
     "stats": {
       "help": "Report local adoption, freshness, and operation-journal metrics read-only.",
@@ -288,8 +289,8 @@
     "enterprise": {
       "opt_json": "Emit structured JSON output instead of text.",
       "opt_export_format": "Output format (json or csv).",
-      "opt_audit_since": "Only include records at or after this ISO-8601 timestamp.",
-      "opt_audit_until": "Only include records at or before this ISO-8601 timestamp.",
+      "opt_audit_since": "Only include records at or after this ISO-8601 timestamp. A date alone or a time without offset is read as UTC (a date starts at 00:00 UTC).",
+      "opt_audit_until": "Only include records at or before this ISO-8601 timestamp. A date alone or a time without offset is read as UTC (a date ends at 23:59:59 UTC).",
       "opt_audit_actor": "Filter by exact actor identifier.",
       "opt_audit_tool": "Filter by exact tool name.",
       "opt_audit_rel_path": "Filter by exact vault-relative path.",
@@ -794,5 +795,8 @@
     "cursor_manual": "Cursor global rules are set in Settings > Rules (there is no user-global rules file). Paste this block there:\n\n{block}",
     "claude_desktop_install": "no rules file and the chat does not present server instructions; add this line to the Claude preferences: {instruction}",
     "claude_desktop_uninstall": "no rules file to clean; remove the session start line from the Claude preferences if you added it"
+  },
+  "audit_export": {
+    "empty_filter": "Timestamp filter must not be empty."
   }
 }

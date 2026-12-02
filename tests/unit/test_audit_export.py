@@ -18,6 +18,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -26,8 +27,11 @@ from typer.testing import CliRunner
 from datacron.audit_export import (
     AUDIT_EXPORT_FIELDS,
     AUDIT_EXPORT_SCHEMA,
+    audit_export_result,
     audit_records_for_export,
     export_audit_csv,
+    export_audit_json,
+    parse_audit_timestamp,
 )
 from datacron.bootstrap import initialize_vault
 from datacron.cli import app
@@ -358,3 +362,65 @@ def test_audit_export_rejects_symlinked_oplog_dir(tmp_path: Path) -> None:
 
     with pytest.raises(PathConfinementError):
         audit_records_with_chain_status(vault)
+
+
+def _journal_with_excluded_note(vault: Path) -> None:
+    initialize_vault(vault)
+    write_vault_config_cas(vault, {"excluded_folders": ["Private"]}, expect_absent=False)
+    journal = OperationJournal(vault, retention_days=30, history_mode="full")
+    for index, rel_path in enumerate(("_memory/a.md", "Private/hidden.md", "Private/other.md")):
+        journal.append_record(
+            OperationRecord(
+                operation_id=f"01J5A00000000000000000010{index}",
+                timestamp=f"2026-10-0{index + 1}T10:00:00+00:00",
+                op="create",
+                tool="create_note_ai",
+                note_id=f"01J5N00000000000000000010{index}",
+                rel_path=rel_path,
+                before_hash=None,
+                after_hash="a" * 64,
+                actor="alice",
+                parameters={},
+                history_stored=False,
+            )
+        )
+
+
+def test_audit_export_counts_records_withheld_by_the_admission_scope(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    _journal_with_excluded_note(vault)
+
+    everything = audit_export_result(vault)
+    since_second = audit_export_result(vault, since=datetime(2026, 10, 3, tzinfo=UTC))
+    one_path = audit_export_result(vault, rel_path="Private/hidden.md")
+
+    assert [row["rel_path"] for row in everything.records] == ["_memory/a.md"]
+    assert everything.omitted_count == 2
+    assert since_second.omitted_count == 1
+    assert one_path.records == []
+    assert one_path.omitted_count is None
+
+
+def test_audit_export_json_and_cli_report_the_omitted_count(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    _journal_with_excluded_note(vault)
+
+    as_json = CliRunner().invoke(app, ["audit", "export", "--vault", str(vault)])
+    as_csv = CliRunner().invoke(app, ["audit", "export", "--vault", str(vault), "--format", "csv"])
+
+    assert as_json.exit_code == 0, as_json.output
+    assert json.loads(as_json.stdout)["omitted_count"] == 2
+    assert as_csv.exit_code == 0, as_csv.output
+    assert "2" in as_csv.stderr
+    assert "Private" not in as_csv.stdout
+    envelope = json.loads(export_audit_json(vault, []))
+    assert envelope["omitted_count"] is None
+
+
+def test_date_only_audit_filters_are_utc_day_bounds() -> None:
+    assert parse_audit_timestamp("2026-12-01") == datetime(2026, 12, 1, tzinfo=UTC)
+    assert parse_audit_timestamp("2026-12-01", end_of_day=True) == datetime(
+        2026, 12, 1, 23, 59, 59, 999999, tzinfo=UTC
+    )
+    with pytest.raises(ValueError, match="empty"):
+        parse_audit_timestamp("  ")

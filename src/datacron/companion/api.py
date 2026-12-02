@@ -23,7 +23,7 @@ from typing import Any, Final
 
 from datacron import __version__
 from datacron.audit_export import (
-    audit_records_with_chain_status,
+    audit_export_result,
     export_audit_csv,
     export_audit_json,
     parse_audit_timestamp,
@@ -1575,8 +1575,8 @@ async def export_companion_audit(
     since_dt = parse_audit_timestamp(since_raw) if since_raw is not None else None
     until_dt = parse_audit_timestamp(until_raw, end_of_day=True) if until_raw is not None else None
 
-    records, chain_verified = await asyncio.to_thread(
-        audit_records_with_chain_status,
+    result = await asyncio.to_thread(
+        audit_export_result,
         resolved_root,
         settings=settings,
         since=since_dt,
@@ -1586,12 +1586,18 @@ async def export_companion_audit(
         rel_path=_audit_filter_text(params, "rel_path"),
         op=_audit_filter_text(params, "op"),
     )
+    records = result.records
     if fmt == "csv":
         content = export_audit_csv(records)
         content_type = "text/csv; charset=utf-8"
         filename = "datacron-audit-export.csv"
     else:
-        content = export_audit_json(resolved_root, records, chain_verified=chain_verified)
+        content = export_audit_json(
+            resolved_root,
+            records,
+            chain_verified=result.chain_verified,
+            omitted_count=result.omitted_count,
+        )
         content_type = "application/json; charset=utf-8"
         filename = "datacron-audit-export.json"
     return {
@@ -1600,7 +1606,8 @@ async def export_companion_audit(
         "content_type": content_type,
         "content": content,
         "count": len(records),
-        "chain_verified": chain_verified,
+        "chain_verified": result.chain_verified,
+        "omitted_count": result.omitted_count,
     }
 
 

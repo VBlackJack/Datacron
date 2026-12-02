@@ -232,7 +232,8 @@
     "audit": {
       "help": "Exporte les enregistrements assainis du journal d'opérations pour revue de conformité.",
       "export_help": "Exporte le journal d'opérations en JSON ou CSV sans contenu des notes.",
-      "exported": "{count} enregistrement(s) d'audit exporté(s) vers {output}."
+      "exported": "{count} enregistrement(s) d'audit exporté(s) vers {output}.",
+      "omitted": "{count} entrée(s) correspondante(s) non exportée(s) : elles concernent des notes hors du périmètre d'admission actuel."
     },
     "stats": {
       "help": "Affiche les statistiques locales d'adoption, fraîcheur et journal en lecture seule.",
@@ -288,8 +289,8 @@
     "enterprise": {
       "opt_json": "Émet une sortie JSON structurée au lieu de texte.",
       "opt_export_format": "Format de sortie (json ou csv).",
-      "opt_audit_since": "Inclut uniquement les entrées à partir de cet horodatage ISO-8601.",
-      "opt_audit_until": "Inclut uniquement les entrées jusqu'à cet horodatage ISO-8601.",
+      "opt_audit_since": "Inclut uniquement les entrées à partir de cet horodatage ISO-8601. Une date seule ou une heure sans décalage est lue en UTC (une date commence à 00:00 UTC).",
+      "opt_audit_until": "Inclut uniquement les entrées jusqu'à cet horodatage ISO-8601. Une date seule ou une heure sans décalage est lue en UTC (une date se termine à 23:59:59 UTC).",
       "opt_audit_actor": "Filtre par identifiant exact d'acteur.",
       "opt_audit_tool": "Filtre par nom exact d'outil.",
       "opt_audit_rel_path": "Filtre par chemin relatif exact au vault.",
@@ -794,5 +795,8 @@
     "cursor_manual": "Les règles globales Cursor sont définies dans Settings > Rules (il n'existe pas de fichier global utilisateur). Collez ce bloc :\n\n{block}",
     "claude_desktop_install": "aucun fichier de règles et le chat ne présente pas les instructions serveur ; ajoutez cette ligne dans les préférences Claude : {instruction}",
     "claude_desktop_uninstall": "aucun fichier de règles à nettoyer ; retirez la ligne de démarrage de session des préférences Claude si vous l'aviez ajoutée"
+  },
+  "audit_export": {
+    "empty_filter": "Le filtre d'horodatage ne doit pas être vide."
   }
 }

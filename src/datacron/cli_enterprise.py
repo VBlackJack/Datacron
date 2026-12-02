@@ -22,7 +22,7 @@ from typing import Annotated
 import typer
 
 from datacron.audit_export import (
-    audit_records_with_chain_status,
+    audit_export_result,
     export_audit_csv,
     export_audit_json,
     parse_audit_timestamp,
@@ -165,7 +165,7 @@ def audit_export(
     vault_root, settings = bind_cli_vault(vault, memory_vault, error_exit_code=EXIT_USAGE_ERROR)
     started = log_invocation("audit_export", vault=str(vault_root), format=fmt)
     try:
-        records, chain_verified = audit_records_with_chain_status(
+        result = audit_export_result(
             vault_root,
             settings=settings,
             since=since_dt,
@@ -177,11 +177,20 @@ def audit_export(
         )
     except (OSError, OperationLogError, ValueError) as exc:
         fail(str(exc))
+    records = result.records
     rendered = (
         export_audit_csv(records)
         if fmt == "csv"
-        else export_audit_json(vault_root, records, chain_verified=chain_verified)
+        else export_audit_json(
+            vault_root,
+            records,
+            chain_verified=result.chain_verified,
+            omitted_count=result.omitted_count,
+        )
     )
+    if result.omitted_count:
+        # CSV has no envelope: say on stderr that the admission scope withheld records.
+        typer.echo(t("cli.audit.omitted", count=result.omitted_count), err=True)
     if output is not None:
         try:
             resolved_out = atomic_write_cli_output(output, rendered)
