@@ -17,16 +17,19 @@
 
 from __future__ import annotations
 
+import bisect
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Final
 
 from datacron.core.config import Settings
 from datacron.core.markdown_headings import split_markdown_lines
 
-__all__ = ["REDACTED", "SecretRedactor"]
+__all__ = ["REDACTED", "SecretMatch", "SecretRedactor"]
 
 REDACTED: Final[str] = "[REDACTED]"
+_SNIPPET_MAX_CHARS: Final[int] = 160
 
 # The keyword may carry a prefix joined by "_" or "-" (DB_PASSWORD, GITHUB_TOKEN,
 # AWS_SECRET_ACCESS_KEY) and a "_key" suffix (secret_key), and may be quoted as a
@@ -57,7 +60,12 @@ _KNOWN_TOKEN: Final[str] = (
     r"(?P<secret>\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
     r"sk-[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|"
     r"xox[abprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|"
-    r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b)"
+    r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|"
+    r"hv[bs]\.[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{30,})\b)"
+)
+_ENTERPRISE_CREDENTIAL: Final[str] = (
+    r"(?P<prefix>(?:AccountKey\s*=|https://hooks\.slack\.com/services/))"
+    r"(?P<secret>[A-Za-z0-9+/]{32,}={0,2}|T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{12,})"
 )
 # The scheme starts where a run of scheme characters starts, for the same reason as
 # the key name above: a start at every word boundary rescanned "a-a-a-..." to its end
@@ -75,22 +83,38 @@ _PEM_PRIVATE_KEY: Final[str] = (
     r"(?s)(?P<secret>-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----.*?"
     r"-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----)"
 )
-_DEFAULT_PATTERNS: Final[tuple[str, ...]] = (
-    _PEM_PRIVATE_KEY,
-    _LABELLED_SECRET,
-    _SLUGGED_SECRET,
-    _BEARER_SECRET,
-    _KNOWN_TOKEN,
-    _URL_USERINFO_SECRET,
+_DEFAULT_NAMED_PATTERNS: Final[tuple[tuple[str, str], ...]] = (
+    ("pem_private_key", _PEM_PRIVATE_KEY),
+    ("enterprise_credential", _ENTERPRISE_CREDENTIAL),
+    ("labelled_secret", _LABELLED_SECRET),
+    ("slugged_secret", _SLUGGED_SECRET),
+    ("bearer_secret", _BEARER_SECRET),
+    ("known_token", _KNOWN_TOKEN),
+    ("url_userinfo_secret", _URL_USERINFO_SECRET),
+)
+_DEFAULT_PATTERNS: Final[tuple[str, ...]] = tuple(
+    pattern for _name, pattern in _DEFAULT_NAMED_PATTERNS
 )
 _SENSITIVE_KEY: Final[re.Pattern[str]] = re.compile(rf"(?i){_SECRET_KEY_NAME}")
+
+
+@dataclass(frozen=True, slots=True)
+class SecretMatch:
+    """One redacted secret detection hit anchored by 1-based line number."""
+
+    line: int
+    rule: str
+    snippet: str
 
 
 class SecretRedactor:
     """Redact likely secret values without interpreting vault content."""
 
     def __init__(self, custom_patterns: Sequence[str] = ()) -> None:
-        self._patterns = tuple(re.compile(pattern) for pattern in _DEFAULT_PATTERNS)
+        self._named_patterns = tuple(
+            (name, re.compile(pattern)) for name, pattern in _DEFAULT_NAMED_PATTERNS
+        )
+        self._patterns = tuple(compiled for _name, compiled in self._named_patterns)
         self._custom_patterns = tuple(re.compile(pattern) for pattern in custom_patterns)
 
     @classmethod
@@ -147,6 +171,46 @@ class SecretRedactor:
                     return REDACTED
                 protected = protected.replace(secret, REDACTED)
         return self.redact_text(protected)
+
+    def contains_secret(self, text: str) -> bool:
+        """Return whether ``text`` matches any built-in or custom secret rule."""
+        for pattern in (*self._patterns, *self._custom_patterns):
+            if pattern.search(text) is not None:
+                return True
+        return False
+
+    def scan_text(self, text: str) -> list[SecretMatch]:
+        """Return deduplicated, redacted secret findings ordered by line number."""
+        lines = split_markdown_lines(text)
+        line_starts: list[int] = []
+        offset = 0
+        for line_text in lines:
+            line_starts.append(offset)
+            offset += len(line_text)
+
+        all_rules: list[tuple[str, re.Pattern[str]]] = [
+            *self._named_patterns,
+            *(
+                (f"custom_pattern_{index}", compiled)
+                for index, compiled in enumerate(self._custom_patterns)
+            ),
+        ]
+        seen: set[tuple[int, str]] = set()
+        matches: list[SecretMatch] = []
+        for rule_name, pattern in all_rules:
+            for found in pattern.finditer(text):
+                line_num = bisect.bisect_right(line_starts, found.start()) if line_starts else 1
+                key = (line_num, rule_name)
+                if key in seen:
+                    continue
+                seen.add(key)
+                raw_line = lines[line_num - 1].rstrip("\r\n") if lines else ""
+                snippet = self.redact_text(raw_line)
+                if len(snippet) > _SNIPPET_MAX_CHARS:
+                    snippet = snippet[: _SNIPPET_MAX_CHARS - 3] + "..."
+                matches.append(SecretMatch(line=line_num, rule=rule_name, snippet=snippet))
+        matches.sort(key=lambda item: (item.line, item.rule))
+        return matches
 
     @staticmethod
     def _replace_secret_group(match: re.Match[str]) -> str:

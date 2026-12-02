@@ -1693,6 +1693,7 @@ class Settings(BaseSettings):
     )
     redact_secrets: str = DEFAULT_REDACT_SECRETS
     secret_redaction_patterns: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    block_secret_writes: bool = False
     read_only: bool = False
     durability: str = DEFAULT_DURABILITY_MODE
     tool_description_profile: str = DEFAULT_TOOL_DESCRIPTION_PROFILE
@@ -1944,6 +1945,8 @@ def _policy_security_updates(
 
     if policy.require_strict_durability and settings.durability != "strict":
         updates["durability"] = "strict"
+    if policy.block_secret_writes and not settings.block_secret_writes:
+        updates["block_secret_writes"] = True
 
     if policy.allowed_tool_profiles and settings.tool_profile not in policy.allowed_tool_profiles:
         updates["tool_profile"] = policy.allowed_tool_profiles[0]

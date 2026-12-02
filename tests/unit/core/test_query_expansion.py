@@ -44,3 +44,20 @@ def test_normalize_term_map_is_bidirectional() -> None:
 
     assert term_map["supervision"] == ["monitoring"]
     assert term_map["monitoring"] == ["supervision"]
+
+
+def test_expand_terms_supports_multiword_and_hyphenated_phrases() -> None:
+    term_map = {
+        "slo": ["service level objective"],
+        "pare-feu": ["firewall"],
+    }
+
+    assert expand_terms(["slo"], term_map) == [["slo", "service level objective"]]
+    assert expand_terms(["service", "level", "objective"], term_map) == [
+        ["service level objective", "slo"]
+    ]
+    assert expand_terms(["firewall"], term_map) == [["firewall", "pare-feu"]]
+    assert expand_terms(["pare", "feu", "rules"], term_map) == [
+        ["pare feu", "firewall"],
+        ["rules"],
+    ]

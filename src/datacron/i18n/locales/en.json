@@ -183,6 +183,10 @@
       "import_help": "Import internal acronyms and synonyms from CSV, YAML, or JSON into VAULT.yaml.",
       "dry_run_summary": "Glossary dry-run: {imported} source term(s), {added} new, {updated} updated ({total} total).",
       "imported_summary": "Glossary imported: {imported} source term(s), {added} new, {updated} updated ({total} total)."
+    },
+    "scan_secrets": {
+      "help": "Scan admitted vault notes read-only for exposed secrets and tokens.",
+      "summary": "Secret scan checked {notes} note(s): {findings} potential finding(s)."
     }
   },
   "companion": {

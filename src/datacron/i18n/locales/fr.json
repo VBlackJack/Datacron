@@ -183,6 +183,10 @@
       "import_help": "Importe des acronymes et synonymes depuis CSV, YAML ou JSON dans VAULT.yaml.",
       "dry_run_summary": "Simulation glossaire : {imported} terme(s) source, {added} ajoutés, {updated} mis à jour ({total} au total).",
       "imported_summary": "Glossaire importé : {imported} terme(s) source, {added} ajoutés, {updated} mis à jour ({total} au total)."
+    },
+    "scan_secrets": {
+      "help": "Analyse les notes admises du vault en lecture seule pour détecter les secrets exposés.",
+      "summary": "Analyse des secrets sur {notes} note(s) : {findings} alerte(s) potentielle(s)."
     }
   },
   "companion": {

@@ -11,10 +11,11 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Query-time term expansion for curated bilingual vault vocabulary."""
+"""Query-time term and phrase expansion for curated bilingual and domain vocabulary."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import Final
 
@@ -26,10 +27,11 @@ __all__ = [
     "query_expansion_seed",
 ]
 
-# V1 is token-level only: callers expand terms after the FTS tokenizer has
-# split the query, so multi-word and hyphenated phrases such as "at rest" or
-# "pare-feu" are intentionally outside matching until phrase-level expansion is
-# designed.
+_TOKEN_EXTRACT_RE: Final[re.Pattern[str]] = re.compile(r"[^\W_]+", re.UNICODE)
+
+# Token and phrase expansion: entries are indexed both by exact string and by
+# extracted alphanumeric token sequence so multi-word and hyphenated phrases such
+# as "service level objective" or "pare-feu" match FTS5 queries seamlessly.
 DEFAULT_QUERY_EXPANSION: Final[dict[str, tuple[str, ...]]] = {
     "supervision": ("monitoring",),
     "sauvegarde": ("backup",),
@@ -74,29 +76,79 @@ def normalize_term_map(term_map: Mapping[str, Sequence[str]]) -> dict[str, list[
     return normalized
 
 
+def _phrase_tokens(text: str) -> tuple[str, ...]:
+    return tuple(_TOKEN_EXTRACT_RE.findall(text.lower()))
+
+
+def _build_phrase_lookup(
+    normalized: Mapping[str, Sequence[str]],
+) -> dict[tuple[str, ...], list[str]]:
+    phrase_lookup: dict[tuple[str, ...], list[str]] = {}
+    for key, equivalents in normalized.items():
+        token_seq = _phrase_tokens(key)
+        if not token_seq:
+            continue
+        bucket = phrase_lookup.setdefault(token_seq, [])
+        for eq in equivalents:
+            if eq not in bucket:
+                bucket.append(eq)
+    return phrase_lookup
+
+
+def _match_phrase_span(
+    normalized_terms: Sequence[str],
+    index: int,
+    max_span: int,
+    phrase_lookup: Mapping[tuple[str, ...], Sequence[str]],
+) -> tuple[int, Sequence[str]] | None:
+    limit = min(max_span, len(normalized_terms) - index)
+    for span in range(limit, 0, -1):
+        candidate = tuple(normalized_terms[index : index + span])
+        equivalents = phrase_lookup.get(candidate)
+        if equivalents is not None:
+            return span, equivalents
+    return None
+
+
 def expand_terms(
     terms: list[str],
     term_map: Mapping[str, Sequence[str]],
 ) -> list[list[str]]:
-    """Each term becomes a deduplicated group ``[term, *equivalents]``.
+    """Expand single tokens and multi-word phrases into ``[term_or_phrase, *equivalents]``.
 
-    Lookup is case-insensitive. The input term stays first and keeps its
-    original spelling; configured equivalents are normalized to lowercase.
+    Lookup is case-insensitive and token-aware so hyphenated entries and
+    multi-word equivalents (e.g. ``pare-feu`` or ``service level objective``)
+    expand both forward and in reverse. The matched token or joined phrase keeps
+    its original spelling first in its group.
     """
+    cleaned_terms = [str(raw_term).strip() for raw_term in terms if str(raw_term).strip()]
+    if not cleaned_terms:
+        return []
     lookup = normalize_term_map(term_map)
+    phrase_lookup = _build_phrase_lookup(lookup)
+    max_span = max((len(key) for key in phrase_lookup), default=1)
+    folded_terms = [item.lower() for item in cleaned_terms]
+
     groups: list[list[str]] = []
-    for raw_term in terms:
-        term = str(raw_term).strip()
-        if not term:
+    index = 0
+    while index < len(cleaned_terms):
+        matched = _match_phrase_span(folded_terms, index, max_span, phrase_lookup)
+        if matched is None:
+            groups.append([cleaned_terms[index]])
+            index += 1
             continue
-        seen = {term.lower()}
-        group = [term]
-        for equivalent in lookup.get(term.lower(), []):
-            if equivalent in seen:
+        span, equivalents = matched
+        head = " ".join(cleaned_terms[index : index + span])
+        seen = {head.lower()}
+        group = [head]
+        for equivalent in equivalents:
+            eq_key = equivalent.lower()
+            if eq_key in seen:
                 continue
             group.append(equivalent)
-            seen.add(equivalent)
+            seen.add(eq_key)
         groups.append(group)
+        index += span
     return groups
 
 

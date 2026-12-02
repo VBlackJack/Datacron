@@ -100,6 +100,7 @@ class EnterprisePolicy(BaseModel):
     forbid_disable_secret_redaction: bool = False
     required_redact_secrets: Literal["log", "retrieval", "all"] | None = None
     require_strict_durability: bool = False
+    block_secret_writes: bool = False
     allowed_tool_profiles: tuple[str, ...] = ()
     allowed_write_roots: tuple[Path, ...] = ()
     extra_secret_redaction_patterns: tuple[str, ...] = ()
@@ -185,6 +186,8 @@ class EnterprisePolicy(BaseModel):
             summary["required_redact_secrets"] = self.required_redact_secrets
         if self.require_strict_durability:
             summary["require_strict_durability"] = True
+        if self.block_secret_writes:
+            summary["block_secret_writes"] = True
         if self.allowed_tool_profiles:
             summary["allowed_tool_profiles"] = list(self.allowed_tool_profiles)
         if self.allowed_write_roots:

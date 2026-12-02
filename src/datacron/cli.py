@@ -915,6 +915,55 @@ def glossary_import(
     _log_completion("glossary.import", started)
 
 
+@app.command(name="scan-secrets", help=t("cli.scan_secrets.help"))
+def scan_secrets(
+    vault: Path | None = typer.Option(
+        None,
+        "--vault",
+        "-v",
+        help=VAULT_ROOT_HELP,
+    ),
+    memory_vault: Path | None = typer.Option(
+        None,
+        "--memory-vault",
+        help=MEMORY_VAULT_HELP,
+    ),
+    output_format: str = typer.Option(
+        "text",
+        "--format",
+        "-f",
+        help="Output format (text, json, or sarif).",
+    ),
+) -> None:
+    """Scan admitted vault notes for exposed secrets without revealing raw values."""
+    from datacron.secret_scan import scan_vault_secrets  # noqa: PLC0415
+
+    fmt = output_format.strip().lower()
+    if fmt not in {"text", "json", "sarif"}:
+        _error(f"Unknown format {output_format!r}. Expected 'text', 'json', or 'sarif'.")
+
+    vault_root, settings = _bind_cli_vault(vault, memory_vault, require_existing=True)
+    started = _log_invocation("scan_secrets", vault=str(vault_root), format=fmt)
+    report = scan_vault_secrets(vault_root, settings=settings)
+    if fmt == "json":
+        _print(json.dumps(report.to_dict(), indent=2))
+    elif fmt == "sarif":
+        _print(json.dumps(report.to_sarif(), indent=2))
+    else:
+        _print(
+            t(
+                "cli.scan_secrets.summary",
+                findings=report.finding_count,
+                notes=report.scanned_notes,
+            )
+        )
+        for item in report.findings:
+            _print(f"  {item.rel_path}:{item.line} [{item.rule}] {item.snippet}")
+    _log_completion("scan_secrets", started)
+    if report.finding_count > 0:
+        raise typer.Exit(code=1)
+
+
 def _maintenance_settings(vault_root: Path, settings: Settings) -> Settings:
     """Widen the write scope to the vault root (and memory root) for explicit local maintenance."""
     roots: list[Path] = [vault_root]

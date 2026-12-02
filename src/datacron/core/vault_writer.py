@@ -100,6 +100,7 @@ __all__ = [
     "FilesystemVaultWriter",
     "OperationRecoveryError",
     "RecoveryRepairResult",
+    "SecretWriteBlockedError",
     "UlidCollisionError",
     "UlidVerificationError",
     "WriteConflictError",
@@ -155,6 +156,10 @@ class UlidVerificationError(ValueError):
 
 class OperationRecoveryError(OperationLogError):
     """Raised when a pending operation cannot be reconciled by exact hash."""
+
+
+class SecretWriteBlockedError(ValueError):
+    """Raised when ``block_secret_writes`` rejects content matching a secret rule."""
 
 
 @dataclass(frozen=True)
@@ -903,6 +908,13 @@ class FilesystemVaultWriter:
         note_id: str | None,
         operation: OperationContext,
     ) -> str:
+        if self._settings.block_secret_writes and operation.op != "revert":
+            candidate_text = after_bytes.decode("utf-8", errors="replace")
+            if self._secret_redactor.contains_secret(candidate_text):
+                raise SecretWriteBlockedError(
+                    "Write refused: content matches a secret redaction rule "
+                    "while block_secret_writes is enabled."
+                )
         before_hash = sha256_bytes(before_bytes) if before_bytes is not None else None
         after_hash = sha256_bytes(after_bytes)
         resolved_note_id = self._resolve_operation_note_id(
