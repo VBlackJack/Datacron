@@ -28,9 +28,11 @@ see the [frequently asked questions](faq.md).
      On a reinstall the field shows the Memory Vault recorded by the previous install.
      Clearing it is how you return to Single-Vault; otherwise setup keeps the Memory
      Vault your client entries already name.
+   - **Runbooks folder inside the vault (optional)**: leave empty for the default `_runbooks` folder beside `_memory`, or point to a dedicated project runbooks folder.
 4. Leave **Index now** checked to build the index immediately (recommended), or
    uncheck it to do it later.
-5. **Allow note writing** (optional): by default, your AI assistants can read your notes
+5. **Choose a deployment profile** (Preset page, optional): pick **Custom** to choose write permissions manually on the next page, **Enterprise Read-Only** for certified read-only mode with strict durability, or **Team Runbook** for strict durability with confined write access and shared runbooks.
+6. **Allow note writing** (optional, Custom profile): by default, your AI assistants can read your notes
    but never change them. On a first install both boxes are unchecked; on a reinstall the
    first box shows the choice the previous install recorded. Check **Let my AI assistants
    write notes (in 3 dedicated subfolders only)** to let them create and update notes
@@ -41,7 +43,7 @@ see the [frequently asked questions](faq.md).
    keeps the current permission of your clients; unchecking a checked box removes it.
    Leaving the second box unchecked does not change a permission that was already
    remembered.
-6. Finish. The installer adds `datacron.exe` to your **user PATH**, creates the Start
+7. Finish. The installer adds `datacron.exe` to your **user PATH**, creates the Start
    menu shortcuts, then runs setup: it registers Datacron with each detected AI
    client, installs supported global memory instructions, and indexes the vault. Cursor still
    shows a manual **Settings > Rules** step. Claude Desktop has no rules file and its chat does
@@ -96,6 +98,7 @@ Options:
   Without it, the Memory Vault recorded by the previous install is kept.
 - `/SINGLEVAULT`: return a Dual-Vault install to Single-Vault. Cannot be combined with
   `/MEMORYVAULT=`.
+- `/RUNBOOKVAULT="C:\Users\me\Notes\_runbooks"`: optional runbooks folder inside the vault.
 - `/RESETCONFIG`: reset the config and index (instead of keeping).
 - `/INDEX`: index during installation. Without this switch, the index is not built at
   that time.
@@ -130,9 +133,10 @@ are never touched.**
 
 ## 8. Windsurf: the global rules limit
 
-Windsurf accepts at most 6000 characters in its global rules file, and the Datacron memory
-protocol block alone takes about 5800 of them, leaving about 200 for your own rules. If you
-already have global rules in Windsurf, the installer registers Datacron but reports that the
-memory instructions could not be installed in every client: Windsurf's rules file is left
-untouched, and the Datacron tools still work there. The
+Windsurf accepts at most 6000 characters in its global rules file. Datacron installs a compact
+Windsurf-specific memory protocol block of about 1,520 characters (leaving about 4,470 characters
+for your own rules, compared to about 5,800 characters for other clients). If your existing
+rules plus the compact block still exceed 6000 characters, the installer registers Datacron but
+reports that the memory instructions could not be installed in every client: Windsurf's rules file
+is left untouched, and the Datacron tools still work there. The
 [FAQ explains what happens and how to free the space](faq.md#why-did-the-memory-protocol-install-fail-for-windsurf).

@@ -183,3 +183,46 @@ def test_doctor_support_bundle_anonymizes_policy_extra_vaults_and_actors(
     assert "secret-corp-username" not in dumped
     actor_map = bundle["stats"]["audit"]["operations_by_actor"]
     assert all(str(k).startswith("<actor:") for k in actor_map)
+
+
+def test_doctor_localizes_french_and_reports_invalid_policy_under_cli_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datacron.core.config import reset_settings_cache
+    from datacron.core.policy import ENV_POLICY_FILE
+    from datacron.doctor import build_support_bundle
+
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+    fr_report = run_doctor(vault, locale="fr", clients=())
+    fr_checks = {row.name: row for row in fr_report.checks}
+    assert "VAULT.yaml" in fr_checks["vault_config"].summary
+    assert "proprement" in fr_checks["vault_config"].summary
+
+    runbook_dir = vault / "Team-Runbooks"
+    runbook_dir.mkdir()
+    settings = Settings(
+        vault_root=vault,
+        read_paths=[vault],
+        write_paths=[vault],
+        runbook_vault=runbook_dir,
+    )
+    bundle = build_support_bundle(vault, settings=settings, clients=())
+    wb_details = {row["name"]: row for row in bundle["doctor"]["checks"]}["write_boundary"][
+        "details"
+    ]
+    assert wb_details["runbook_folder"].startswith("<path:")
+
+    bad_policy = tmp_path / "bad_policy.yaml"
+    bad_policy.write_text("policy_version: 99\n", encoding="utf-8")
+    monkeypatch.setenv(ENV_POLICY_FILE, str(bad_policy))
+    reset_settings_cache()
+    try:
+        runner = CliRunner()
+        res = runner.invoke(app, ["doctor", "--vault", str(vault), "--json"])
+        assert res.exit_code == 1
+        payload = json.loads(res.stdout)
+        checks = {row["name"]: row for row in payload["checks"]}
+        assert checks["system_policy"]["status"] == "error"
+    finally:
+        reset_settings_cache()

@@ -35,6 +35,7 @@ from datacron.core.config import Settings, reset_settings_cache
 from datacron.core.hashing import hash_text
 from datacron.core.logger import shutdown_logging
 from datacron.core.models import Chunk, ChunkType, Note
+from datacron.core.policy import ENV_POLICY_FILE
 from datacron.core.vault import FilesystemVaultReader
 
 NoteFactory = Callable[..., Note]
@@ -57,7 +58,10 @@ def _settings_env_var(name: str, field: FieldInfo) -> str:
 # list; test_isolated_env_strips_every_settings_variable guards the derivation. The former
 # manual list named no variable outside Settings, so nothing is appended by hand here.
 _ENV_VARS: Final[tuple[str, ...]] = tuple(
-    sorted(_settings_env_var(name, field) for name, field in Settings.model_fields.items())
+    sorted(
+        {_settings_env_var(name, field) for name, field in Settings.model_fields.items()}
+        | {ENV_POLICY_FILE}
+    )
 )
 # Client installers locate their config files from the user profile (Path.home(),
 # APPDATA, LOCALAPPDATA, XDG_CONFIG_HOME). A test that reaches one with a real profile

@@ -812,26 +812,13 @@ def test_protocol_block_has_single_marked_source() -> None:
 
 
 def test_the_protocol_block_leaves_a_client_room_for_its_own_rules() -> None:
-    """A block that fills the budget makes the install fail for every real user.
-
-    Windsurf's global rules file holds 6000 characters and the rendered block takes
-    most of that, so anyone with substantial existing rules cannot install. This
-    pins the shape of the problem rather than the current number: the block must
-    leave a named reserve, and when it does not, that is a product decision about
-    what the protocol says, not a test to loosen.
-    """
-    rendered = PROTOCOL_BLOCK.replace("\n", "\r\n")
+    """Windsurf uses WINDSURF_PROTOCOL_BLOCK, leaving ample reserve for user rules."""
+    rendered = WINDSURF_PROTOCOL_BLOCK.replace("\n", "\r\n")
     reserve = _WINDSURF_GLOBAL_RULE_MAX_CHARS - len(rendered)
-    assert reserve >= 0, "the block alone exceeds the smallest client budget"
-    if reserve < _USER_RULES_RESERVE_CHARS:
-        pytest.xfail(
-            f"the block leaves {reserve} characters of the {_WINDSURF_GLOBAL_RULE_MAX_CHARS} "
-            f"budget, under the {_USER_RULES_RESERVE_CHARS} a user needs for their own "
-            "rules; a shorter Windsurf variant is the open product decision, and until "
-            "it is taken the limit and its workaround are documented in docs/en/faq.md "
-            "(Why did the memory protocol install fail for Windsurf?) and in "
-            "docs/en/installation-windows.md section 8"
-        )
+    assert reserve >= _USER_RULES_RESERVE_CHARS, (
+        f"Windsurf block leaves only {reserve} characters of the "
+        f"{_WINDSURF_GLOBAL_RULE_MAX_CHARS} budget"
+    )
 
 
 def test_the_windsurf_reserve_keeps_the_room_gained_by_contract_1_3_0() -> None:
@@ -914,35 +901,37 @@ class TestInstallerRecoveryP3:
         repository all leave zero bytes, and the install was then permanently
         stuck on a message about content the file does not have.
         """
-        path = fake_home / ".codex" / "AGENTS.md"
+        path = fake_home / _VSCODE_RULE_RELATIVE_PATH
         path.parent.mkdir(parents=True)
         path.write_bytes(b"")
 
-        outcomes = protocol.install_memory_protocol("codex-cli")
+        outcomes = protocol.install_memory_protocol("vscode")
 
         assert outcomes[0].successful is True
         assert PROTOCOL_MARKER_BEGIN in path.read_text(encoding="utf-8")
 
     def test_a_file_holding_only_whitespace_is_also_written(self, fake_home: Path) -> None:
         """Blank lines are not content either, and read the same to a person."""
-        path = fake_home / ".codex" / "AGENTS.md"
+        path = fake_home / _VSCODE_RULE_RELATIVE_PATH
         path.parent.mkdir(parents=True)
         path.write_text("\n\n  \n", encoding="utf-8")
 
-        outcomes = protocol.install_memory_protocol("codex-cli")
+        outcomes = protocol.install_memory_protocol("vscode")
 
         assert outcomes[0].successful is True
+        assert PROTOCOL_MARKER_BEGIN in path.read_text(encoding="utf-8")
 
     def test_real_foreign_content_is_still_refused(self, fake_home: Path) -> None:
-        """The guard must keep doing the job it was written for."""
-        path = fake_home / ".codex" / "AGENTS.md"
+        """Owned rule files must still refuse to overwrite foreign content."""
+        path = fake_home / _VSCODE_RULE_RELATIVE_PATH
         path.parent.mkdir(parents=True)
         path.write_text("# My own rules\n", encoding="utf-8")
 
-        outcomes = protocol.install_memory_protocol("codex-cli")
+        outcomes = protocol.install_memory_protocol("vscode")
 
-        assert outcomes[0].successful is True
-        assert "# My own rules" in path.read_text(encoding="utf-8")
+        assert outcomes[0].successful is False
+        assert "refusing to overwrite" in outcomes[0].detail
+        assert path.read_text(encoding="utf-8") == "# My own rules\n"
 
     def test_client_detection_survives_a_platform_without_claude_desktop(
         self, monkeypatch: pytest.MonkeyPatch

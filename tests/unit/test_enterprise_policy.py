@@ -491,3 +491,112 @@ def test_enterprise_policy_validation_and_loader_edge_cases(tmp_path: Path) -> N
     bad_utf8.write_bytes(b"\xff\xfe\xfd")
     with pytest.raises(SystemPolicyError, match="parse"):
         load_system_policy(bad_utf8)
+
+
+def test_windows_system_drive_policy_ignores_spoofed_systemdrive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    import datacron.core.policy as policy_mod
+
+    monkeypatch.setenv("SYSTEMDRIVE", "Z:")
+    monkeypatch.setenv("PROGRAMDATA", "Z:\\SpoofedProgramData")
+    if sys.platform == "win32":
+        resolved = policy_mod.default_system_policy_path()
+        assert not str(resolved).upper().startswith("Z:")
+
+
+def test_settings_model_copy_reapplies_enterprise_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    policy_file = tmp_path / "policy.yaml"
+    policy_file.write_text(
+        "policy_version: 1\nforce_read_only: true\nrequired_redact_secrets: all\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(ENV_POLICY_FILE, str(policy_file))
+    reset_settings_cache()
+    try:
+        base = Settings(vault_root=vault, read_paths=[vault], write_paths=[vault])
+        copied = base.model_copy(
+            update={"read_only": False, "redact_secrets": "off", "write_paths": [vault]}
+        )
+        assert copied.read_only is True
+        assert copied.write_paths == []
+        assert copied.redact_secrets == "all"
+    finally:
+        reset_settings_cache()
+
+
+def test_vault_writer_repair_and_runbook_admit_enforce_scope_and_lexicals(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+    import hashlib
+
+    from datacron.core.config import RunbookRole, RunbooksConfig, RunbookTemplate
+    from datacron.core.operation_log import OperationJournal, OperationRecord
+    from datacron.core.paths import PathConfinementError
+    from datacron.core.runbook_scope import RunbookScopeError, admit_runbook_write
+    from datacron.core.vault_writer import FilesystemVaultWriter
+
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+    (vault / "docs").mkdir()
+    (vault / "docs" / "ro.md").write_text("# RO\n", encoding="utf-8")
+    (vault / "_memory" / "facts").mkdir(parents=True)
+
+    journal = OperationJournal(vault, retention_days=30, history_mode="full")
+    journal.write_pending(
+        OperationRecord(
+            operation_id="01J6REP0000000000000000001",
+            timestamp="2026-10-10T09:00:00+00:00",
+            op="create",
+            tool="create_note_ai",
+            note_id="01J6REP0000000000000000002",
+            rel_path="docs/ro.md",
+            before_hash=None,
+            after_hash="a" * 64,
+            actor="alice",
+            parameters={},
+            history_stored=False,
+        )
+    )
+    settings = Settings(vault_root=vault, read_paths=[vault], write_paths=[vault / "_memory"])
+    writer = FilesystemVaultWriter(vault, settings)
+    disk_hash = hashlib.sha256((vault / "docs" / "ro.md").read_bytes()).hexdigest()
+    with pytest.raises(PathConfinementError):
+        asyncio.run(
+            writer.repair_recovery(
+                operation_id="01J6REP0000000000000000001",
+                action="adopt-disk",
+                expected_disk_hash=disk_hash,
+                actor="cli",
+            )
+        )
+
+    runbooks_cfg = RunbooksConfig(
+        templates={
+            "infra": RunbookTemplate(
+                language="en",
+                readme="README",
+                observation_label="On site",
+                roles={
+                    "troubleshooting": RunbookRole(
+                        stem="50-troubleshooting",
+                        match=r"^50-troubleshooting$",
+                    )
+                },
+            )
+        }
+    )
+    with pytest.raises(RunbookScopeError, match="outside DATACRON_RUNBOOK_VAULT"):
+        admit_runbook_write(
+            "Ops/mail-runbook/../other.md",
+            vault_root=vault,
+            runbook_vault=vault / "Ops",
+            runbooks=runbooks_cfg,
+        )

@@ -195,3 +195,16 @@ def test_glossary_import_dry_run_formats_and_read_only_refusal(tmp_path: Path) -
     (vault / ".datacron" / "VAULT.yaml").write_text("vault_id: [broken", encoding="utf-8")
     with pytest.raises(GlossaryImportError, match=r"VAULT\.yaml is invalid"):
         import_glossary(vault, merge_yaml)
+
+    # Reject non-string equivalents / keys and accept UTF-8 BOM
+    vault2 = tmp_path / "vault2"
+    initialize_vault(vault2)
+    bad_list_yaml = tmp_path / "bad_list.yaml"
+    bad_list_yaml.write_text("term: [true, 42]\n", encoding="utf-8")
+    with pytest.raises(GlossaryImportError, match="must contain strings"):
+        import_glossary(vault2, bad_list_yaml, fmt="yaml")
+
+    bom_csv = tmp_path / "bom.csv"
+    bom_csv.write_bytes(b"\xef\xbb\xbfk8s,kubernetes\n")
+    res_bom = import_glossary(vault2, bom_csv, fmt="csv")
+    assert res_bom.imported_terms == 1

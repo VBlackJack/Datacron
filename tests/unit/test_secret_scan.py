@@ -235,3 +235,45 @@ def test_block_secret_writes_enforced_in_apply_organization_manifest(tmp_path: P
             )
         )
     assert not (vault / "_memory" / "facts" / "secret-batch.md").exists()
+
+
+def test_secret_redactor_markdown_yaml_boundaries_pem_and_sarif_encoding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datacron.quality_check import run_quality_check
+    from datacron.secret_scan import sarif_uri
+
+    redactor = SecretRedactor()
+    assert REDACTED in redactor.redact_text("**Password:** supersecretvalue99")
+    yaml_block = "password: |\n  supersecretvalue99\n"
+    assert "supersecretvalue99" not in redactor.redact_text(yaml_block)
+    assert redactor.contains_secret("password: [REDACTED]") is False
+    assert REDACTED in redactor.redact_text(f"tok-{_FAKE_NPM}")
+    assert sarif_uri("sub\\my note #1.md") == "sub/my%20note%20%231.md"
+
+    opt = SecretRedactor(custom_patterns=(r"token=(?P<secret>abc)|plain_tag",))
+    out = opt.redact_text("plain_tag token=abc")
+    assert out == "[REDACTED] token=[REDACTED]"
+
+    vault = tmp_path / "broken-vault"
+    initialize_vault(vault)
+    (vault / ".datacron" / "VAULT.yaml").write_text(
+        "organization:\n  scope: _memory\n  rules:\n    - tag: kind/fact\n"
+        "      folder: _memory\n      review_after_days: 30\n",
+        encoding="utf-8",
+    )
+    bad_note = vault / "_memory" / "broken note.md"
+    bad_note.parent.mkdir(parents=True, exist_ok=True)
+    bad_note.write_bytes(b"\xff\xfe# Body\n")
+    qc_corrupt = run_quality_check(vault)
+    assert qc_corrupt.passed is False
+    assert "scan_errors" in qc_corrupt.failed_gates
+    assert any(
+        "broken%20note.md" in r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+        for r in qc_corrupt.to_sarif()["runs"][0]["results"]
+    )
+
+    monkeypatch.setattr(Path, "read_bytes", lambda _self: (_ for _ in ()).throw(OSError("denied")))
+    rep = scan_vault_secrets(vault)
+    assert rep.scan_errors
+    assert any(r["ruleId"] == "datacron/scan-error" for r in rep.to_sarif()["runs"][0]["results"])

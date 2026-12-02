@@ -521,3 +521,79 @@ def test_companion_wcag_aa_i18n_stats_and_force_read_only_enforcement(
             )
     finally:
         reset_settings_cache()
+
+
+def test_companion_ui_i18n_export_wcag_headings_and_home_root_refusal(
+    tmp_path: Path,
+) -> None:
+    import http.client
+    import re
+    import threading
+    from urllib.parse import urlparse
+
+    from datacron.bootstrap import initialize_vault
+    from datacron.companion.api import companion_i18n_bundle, save_companion_topology
+    from datacron.companion.server import create_companion_server
+    from datacron.companion.theme import WCAG_AA_NON_TEXT_RATIO, verify_theme_wcag_aa
+    from datacron.companion.ui import render_companion_html
+
+    ratios = verify_theme_wcag_aa()
+    assert ratios["border_on_card"] >= WCAG_AA_NON_TEXT_RATIO
+    assert ratios["border_on_surface"] >= WCAG_AA_NON_TEXT_RATIO
+    assert ratios["border_on_highlight"] >= WCAG_AA_NON_TEXT_RATIO
+
+    ui_source = Path("src/datacron/companion/ui.py").read_text(encoding="utf-8")
+    referenced = {
+        key
+        for key in (
+            set(re.findall(r'i18nText\("([^"]+)"\)', ui_source))
+            | set(re.findall(r'data-i18n(?:-placeholder|-aria)?="([^"]+)"', ui_source))
+        )
+        if re.fullmatch(r"[a-z_]+\.[a-z0-9_]+", key)
+    }
+    for locale in ("en", "fr"):
+        bundle = companion_i18n_bundle(locale)
+        for dotted in sorted(referenced):
+            section, key = dotted.split(".", 1)
+            assert section in bundle, f"Missing section {section!r} in {locale} bundle"
+            assert key in bundle[section], f"Missing key {dotted!r} in {locale} bundle"
+
+    html = render_companion_html("test-session-token")
+    assert 'id="doctor-output" class="mono-box panel" aria-live="polite"></div>' in html
+    assert '<h3 data-i18n="search.preview_title">' not in html
+    assert '<h3 data-i18n="settings.errors_title">' not in html
+    assert 'data-i18n-aria="nav.primary_aria"' in html
+    assert ".btn {\n  min-height:" in ui_source
+    assert "border: 1px solid var(--border);" in ui_source
+
+    profile_path = tmp_path / "companion.json"
+    with pytest.raises(ValueError, match=r"user profile|racine du profil"):
+        asyncio.run(
+            save_companion_topology(
+                {"profile": {"vault_path": str(Path.home())}},
+                profile_path=profile_path,
+            )
+        )
+
+    vault = tmp_path / "origin-vault"
+    initialize_vault(vault)
+    server, url, token = create_companion_server(profile_path=profile_path, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        parsed_url = urlparse(url)
+        conn = http.client.HTTPConnection(
+            parsed_url.hostname or "127.0.0.1", parsed_url.port or 80, timeout=5
+        )
+        conn.request(
+            "GET",
+            "/api/state",
+            headers={"X-Datacron-Token": token, "Origin": "https://evil.example"},
+        )
+        resp = conn.getresponse()
+        assert resp.status == int(HTTPStatus.FORBIDDEN)
+        conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

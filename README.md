@@ -274,11 +274,12 @@ mutation. `history_mode=full` is required at validation time. If Datacron derive
 case-collision cleanup, also review `identity_sidecar_case_canonicalization_count` and its
 content-free SHA-256 before applying; both proofs are token-bound and retained in the durable
 receipt.
-An existing `replace_exact` or `move_replace_exact` source must carry its `id` in frontmatter; an
-identity available only from the sidecar is unsupported by this v1 schema. If the batch is already
-durably committed but index reconciliation or the planner oracle fails, the response says so
-explicitly (`committed_index_incomplete` or `committed_report_mismatch`) and the same call can be
-retried with the same token.
+An existing `replace_exact` source without a frontmatter `id` is accepted when the ULID sidecar
+maps its exact path to the identity named by the manifest and the payload writes that `id` into
+frontmatter; an existing `move_replace_exact` source must carry its `id` in frontmatter. If the
+batch is already durably committed but index reconciliation or the planner oracle fails, the
+response says so explicitly (`committed_index_incomplete` or `committed_report_mismatch`) and the
+same call can be retried with the same token.
 An organization-batch blocker is reported by `datacron ops inspect` with a `pending_batch_` reason
 and both single-note repair actions unavailable; use the full offline rollback procedure in the
 operational-health guide rather than repairing or quarantining one member.
@@ -514,7 +515,7 @@ Technical references:
 
 ## Development
 
-CI runs the invariants and the entire regression suite on Linux/Python 3.12 for changes limited to the READMEs, CHANGELOG, and Markdown pages under `docs/fr/` or `docs/en/`. All other changes retain the six Linux/Windows and Python 3.11-3.13 combinations. Publications require the full matrix, as do empty or unverifiable diffs. ShellCheck, the dependency audit, and the required `Quality gate` remain active in both paths. The first push of a new branch also uses the full matrix because no previous comparison point is available.
+CI runs the invariants and the entire regression suite on Linux/Python 3.12 for changes limited to the READMEs, CHANGELOG, and Markdown pages under `docs/fr/` or `docs/en/`. All other changes retain the full seven-leg matrix (Linux and Windows on Python 3.11-3.13, plus macOS on Python 3.12). Publications require the full matrix, as do empty or unverifiable diffs. ShellCheck, the dependency audit, the declared dependency floor (`lowest-direct`), and the required `Quality gate` remain active in both paths. The first push of a new branch also uses the full matrix because no previous comparison point is available.
 
 ```bash
 python -m pip install -e ".[dev]"

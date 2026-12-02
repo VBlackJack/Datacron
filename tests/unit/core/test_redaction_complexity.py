@@ -50,3 +50,26 @@ def test_keys_starting_inside_a_run_are_still_detected(text: str, secret: str) -
     redacted = SecretRedactor().redact_text(text)
     assert secret not in redacted
     assert REDACTED in redacted
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        r"(?#[)(a+)+$",
+        "(?x)#[\n(a+)+$",
+        r"(a?a)+$",
+        r"(?P<x>a+)(?P=x)+$",
+        r"a+a+a+a+a+a+$",
+    ],
+)
+def test_catastrophic_regex_shape_catches_parser_bypasses(pattern: str) -> None:
+    from datacron.core.regex_safety import has_catastrophic_regex_shape
+
+    assert has_catastrophic_regex_shape(pattern) is True
+
+
+def test_catastrophic_regex_shape_allows_benign_patterns() -> None:
+    from datacron.core.regex_safety import has_catastrophic_regex_shape
+
+    assert has_catastrophic_regex_shape(r"^FOO-[0-9]{4,8}$") is False
+    assert has_catastrophic_regex_shape("[unclosed") is False

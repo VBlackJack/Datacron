@@ -89,9 +89,10 @@ installations, but its `<YOUR_VAULT>` placeholders must be replaced in the MCP e
 ## Why did the memory protocol install fail for Windsurf?
 
 Windsurf keeps its global rules in `~/.codeium/windsurf/memories/global_rules.md` and accepts at
-most 6000 characters in that file. The Datacron protocol block alone takes about 5800 of them, so
-about 200 characters remain for your own rules. As soon as the file already holds more than
-that, the install is refused for Windsurf.
+most 6000 characters in that file. Datacron installs a compact Windsurf-specific block of about
+1,520 characters (leaving about 4,470 characters for your own rules, compared to the ~5,800-character
+block used on other clients). Only if your existing rules plus that compact block exceed 6000
+characters is the install refused for Windsurf.
 
 What happens:
 
@@ -102,17 +103,16 @@ What happens:
   Windsurf, with the size of the block, the size of your existing rules, and how many characters
   are over the limit. The other clients are installed normally.
 
-To free the space, move your own global rules out of `global_rules.md`, for example into a
-workspace rule under `.windsurf/rules/` of the project that needs them, until the file holds
-less than about 200 characters of your text. Then run the install again:
+To free the space, move excess global rules out of `global_rules.md`, for example into a
+workspace rule under `.windsurf/rules/` of the project that needs them, until enough budget
+remains for your rules plus the compact ~1,520-character block. Then run the install again:
 
 ```bash
 datacron protocol install --client windsurf
 ```
 
 If you prefer to keep your global rules where they are, leave the protocol out of Windsurf: the
-tools keep working, and the other clients still receive the protocol. A shorter
-Windsurf-specific protocol block is not available yet.
+tools keep working, and the other clients still receive the protocol.
 
 ## Why does the CLI say "Unknown client X" when the documentation lists it?
 
@@ -192,9 +192,14 @@ Datacron-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /VAULT="C:\Users\me\Notes" /IND
 ```
 
 - `/VAULT="PATH"`: select the vault; required for a silent install.
+- `/MEMORYVAULT="PATH"`: optional dedicated Memory Vault root for Dual-Vault mode.
+- `/SINGLEVAULT`: return a Dual-Vault install to Single-Vault (cannot be combined with `/MEMORYVAULT=`).
+- `/RUNBOOKVAULT="PATH"`: optional runbooks folder inside the vault.
 - `/INDEX`: build the index during installation. Without it, silent setup skips indexing.
 - `/RESETCONFIG`: delete the selected vault's Datacron config and generated index before setup.
+- `/PRESET=enterprise-readonly` or `/PRESET=team-runbook`: apply the corresponding deployment preset.
 - `/ENABLEWRITE`: enable write tools with the `_memory`, `_drafts`, and `_journal` allowlist.
+- `/DISABLEWRITE`: remove the write allowlist from every client entry.
 - `/MACHINEWIDEWRITE`: also persist that allowlist in the user environment; ignored unless
   `/ENABLEWRITE` is present.
 
@@ -209,8 +214,10 @@ protocol blocks, the application directory and shortcuts, Datacron's user `PATH`
 installer's registry state. Other MCP servers in shared config files are preserved.
 
 It never deletes the vault, Markdown notes, or the `.datacron` sidecar, including the config,
-index, identities, history, operation journal, audit data, and logs. It also leaves an existing
-`DATACRON_WRITE_PATHS` user environment value unchanged. Project protocol blocks installed
+index, identities, history, operation journal, audit data, and logs. It removes `DATACRON_WRITE_PATHS`
+from the user environment only when this installer created it (`/MACHINEWIDEWRITE` or the second
+write box) and nobody changed it since; any pre-existing or user-modified `DATACRON_WRITE_PATHS`
+value is left unchanged. Project protocol blocks installed
 manually and project registrations for other vaults may remain; remove them with
 `datacron protocol uninstall` or `datacron unregister` before uninstalling the executable.
 

@@ -293,3 +293,46 @@ def test_audit_export_does_not_mutate_v1_journal_and_filters_admission_redacts_s
         ["audit", "export", "--vault", str(v2_vault), "--output", str(link_out)],
     )
     assert sym_res.exit_code != 0
+
+
+def test_audit_export_v1_reports_chain_unverified_and_until_includes_full_day(
+    tmp_path: Path,
+) -> None:
+    from datacron.audit_export import (
+        audit_records_with_chain_status,
+        export_audit_json,
+        parse_audit_timestamp,
+    )
+
+    assert parse_audit_timestamp("2026-10-02", end_of_day=True).hour == 23
+
+    vault = tmp_path / "v1check"
+    initialize_vault(vault)
+    oplog_file = vault / ".datacron" / "oplog" / "operations.jsonl"
+    oplog_file.write_text(
+        json.dumps(
+            {
+                "operation_id": "01J5V100000000000000000009",
+                "timestamp": "2026-10-02T15:30:00+00:00",
+                "op": "create",
+                "tool": "create_note_ai",
+                "note_id": "01J5N000000000000000000099",
+                "rel_path": "_memory/facts/day.md",
+                "before_hash": None,
+                "after_hash": "c" * 64,
+                "actor": "alice",
+                "parameters": {"request_id": "ghp_123456789012345678901234"},
+                "history_stored": False,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    records, verified = audit_records_with_chain_status(
+        vault, until=parse_audit_timestamp("2026-10-02", end_of_day=True)
+    )
+    assert verified is False
+    assert len(records) == 1
+    assert "ghp_123456789012345678901234" not in str(records[0]["request_id"])
+    exported = json.loads(export_audit_json(vault, records, chain_verified=verified))
+    assert exported["chain_verified"] is False

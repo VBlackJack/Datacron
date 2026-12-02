@@ -33,6 +33,7 @@ _INSTALLER_OUTPUT: Final[Path] = _REPO_ROOT / "dist-installer" / "Datacron-Setup
 _VERSION_PATTERN: Final[re.Pattern[str]] = re.compile(r"^\d{4}\.\d{4}\.\d{2}$")
 _RESERVED_ISCC_DEFINES: Final[tuple[str, ...]] = (
     "/dappversion",
+    "/dpayloadpath",
     "/dpayloadversionverified",
 )
 
@@ -142,9 +143,11 @@ def build_installer(
         raise InstallerBuildError(f"Installer script is missing: {_INSTALLER_SCRIPT}")
 
     print(f"[installer] Validated payload: {validated_output}", flush=True)
+    resolved_payload = executable.expanduser().resolve()
     command = [
         str(compiler),
         f"/DAppVersion={app_version}",
+        f"/DPayloadPath={resolved_payload}",
         f"/DPayloadVersionVerified={app_version}",
         *additional_iscc_arguments,
         str(_INSTALLER_SCRIPT),

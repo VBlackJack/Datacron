@@ -368,7 +368,7 @@ def test_mcp_v2_docs_read_only_inventory_matches_runtime_mutators(relative_path:
                 "If that timestamp is unavailable or there are no live-note mtimes, it reports "
                 "`null`",
                 "after every successfully published full rebuild, including an empty one",
-                "Exclusion is a read/admission policy, not a write ACL",
+                "Exclusion governs both read and write note admission (`admits_note_path`)",
                 "including folders that `excluded_folders` omits from admitted reads, indexing, "
                 "and the integrity counters",
                 "health instead synthesizes a transient `checkpoint_unreadable` anomaly in memory",
@@ -378,7 +378,7 @@ def test_mcp_v2_docs_read_only_inventory_matches_runtime_mutators(relative_path:
                 "attempts a directory flush",
                 "VaultWriter note writes attempt their own directory flush",
                 "degraded target-file fsync fallback",
-                "Maintenance paths that bypass VaultWriter do not inherit even that behavior",
+                "Maintenance paths that bypass VaultWriter use `atomic_durable_write` directly",
                 "`DATACRON_LOG_DIR`",
                 "`DATACRON_WRITE_PATHS`",
                 "current directory only when it contains `.datacron/VAULT.yaml`",
@@ -422,7 +422,8 @@ def test_mcp_v2_docs_read_only_inventory_matches_runtime_mutators(relative_path:
                 "Si cet horodatage est indisponible ou s'il n'existe aucun mtime de note vivante, "
                 "elle rapporte `null`",
                 "après chaque publication réussie d'un reindex complet, y compris vide",
-                "L'exclusion est une politique de lecture/admission, pas une ACL d'écriture",
+                "L'exclusion gouverne à la fois l'admission en lecture et en écriture "
+                "(`admits_note_path`)",
                 "y compris les dossiers que `excluded_folders` écarte des lectures admises, "
                 "de l'indexation et des compteurs d'intégrité",
                 "la santé synthétise à la place une anomalie transitoire "
@@ -433,7 +434,8 @@ def test_mcp_v2_docs_read_only_inventory_matches_runtime_mutators(relative_path:
                 "tente un flush de répertoire",
                 "Les écritures de notes par VaultWriter tentent leur propre flush de répertoire",
                 "fallback dégradé de fsync du fichier cible",
-                "Les chemins de maintenance qui contournent VaultWriter",
+                "Les chemins de maintenance qui contournent VaultWriter appellent "
+                "`atomic_durable_write` directement",
                 "`DATACRON_LOG_DIR`",
                 "`DATACRON_WRITE_PATHS`",
                 "répertoire courant seulement s'il contient `.datacron/VAULT.yaml`",

@@ -170,13 +170,11 @@ réglages, redémarre le serveur et réconcilie l'index avant d'attendre l'accor
 défaut situé dans un dossier exclu n'est pas signalé, et `get_note` refuse un tel chemin avec
 `note_not_admitted`.
 
-L'exclusion est une politique de lecture/admission, pas une ACL d'écriture. Les outils
-ordinaires limités à une note autorisent leurs chemins séparément via `DATACRON_WRITE_PATHS` ; un
-chemin exclu qui est aussi autorisé en écriture reste donc atteignable par un appel direct à un
-mutateur ordinaire. `apply_organization_manifest` est plus strict : chaque source et cible note doit
-aussi passer la politique live d'admission et rester dans le `organization.scope` live inchangé.
-Garde les chemins d'écriture disjoints du contenu exclu si l'exclusion doit aussi signifier non
-inscriptible pour les mutateurs ordinaires.
+L'exclusion gouverne à la fois l'admission en lecture et en écriture (`admits_note_path`). Les
+mutateurs ordinaires sur une note comme `apply_organization_manifest` refusent les chemins situés
+dans `excluded_folders` ou couverts par `excluded_files`, même s'ils relèvent de
+`DATACRON_WRITE_PATHS`, et `apply_organization_manifest` impose en plus de rester dans le
+`organization.scope` live inchangé.
 
 `vault_checksum` est l'exception délibérée. Il reste exhaustif et porte son propre `notes_count`,
 donc les deux nombres diffèrent quand au moins une note Markdown lisible est réellement exclue.
@@ -390,6 +388,6 @@ aucun fichier. Le succès prouve seulement que la primitive est supportée pour 
 permissions et le moment de démarrage courants. Les écritures de notes par VaultWriter tentent leur
 propre flush de répertoire ; si cette tentative est indisponible ou échoue, elles utilisent un
 fallback dégradé de fsync du fichier cible et journalisent un avertissement. Les chemins de
-maintenance qui contournent VaultWriter n'héritent même pas de ce comportement ; `ops repair-id`
-réaligne actuellement `ulids.json` par remplacement d'un fichier temporaire sans flush explicite
-du fichier ni du répertoire.
+maintenance qui contournent VaultWriter appellent `atomic_durable_write` directement (`ops repair-id`
+réaligne `ulids.json` par fichier temporaire, flush du fichier cible et flush de répertoire au
+mieux, sans passer par les contrôles de politique de durabilité de VaultWriter).

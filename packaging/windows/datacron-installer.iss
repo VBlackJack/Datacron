@@ -21,6 +21,9 @@
 #if !SameStr(AppVersion, PayloadVersionVerified)
   #error AppVersion does not match the validated dist/datacron.exe version
 #endif
+#ifndef PayloadPath
+  #define PayloadPath "..\..\dist\datacron.exe"
+#endif
 
 ; Direct ISCC compilation is intentionally blocked above. The shared local and
 ; CI wrapper validates dist/datacron.exe --version before supplying the proof.
@@ -141,7 +144,7 @@ french.PresetWriteConflict=/PRESET=enterprise-readonly ne peut pas etre combine 
 french.PresetRunbookWriteConflict=/PRESET=team-runbook ne peut pas etre combine avec /DISABLEWRITE.
 
 [Files]
-Source: "..\..\dist\datacron.exe"; DestDir: "{app}"; DestName: "datacron.exe"; Flags: ignoreversion
+Source: "{#PayloadPath}"; DestDir: "{app}"; DestName: "datacron.exe"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Datacron Companion"; Filename: "{app}\datacron.exe"; Parameters: "{code:CompanionShortcutParameters}"
@@ -269,11 +272,15 @@ function SelectedRunbookVaultPath: String;
 begin
   { Optional: empty lets datacron setup keep what the client entry holds, and
     the server then uses _runbooks beside _memory. A silent run reuses the
-    recorded folder unless /RUNBOOKVAULT= names another. }
+    recorded folder unless /RUNBOOKVAULT= names another or /VAULT= switches vaults. }
   if WizardSilent then
   begin
     Result := CommandLineValue('RUNBOOKVAULT');
-    if Result = '' then
+    if (Result = '') and (Trim(PreviousVaultPath) <> '') and
+       (CompareText(
+         NormalizePathEntry(CommandLineValue('VAULT')),
+         NormalizePathEntry(PreviousVaultPath)
+       ) = 0) then
       Result := Trim(PreviousRunbookVaultPath);
   end
   else
@@ -363,11 +370,14 @@ end;
 
 function MachineWideWriteRequested: Boolean;
 begin
-  { Fail-safe: machine-wide is only honored when write tools are enabled. }
+  { Fail-safe: machine-wide is only honored when write tools are enabled.
+    A preset selection skips WritePage, so any stale checkbox is ignored. }
   if not WriteToolsChecked then
     Result := False
   else if WizardSilent then
     Result := CommandLineSwitchPresent('MACHINEWIDEWRITE')
+  else if PresetPage.SelectedValueIndex <> 0 then
+    Result := False
   else
     Result := WritePage.Values[1];
 end;
@@ -964,7 +974,9 @@ begin
       InstallerStateKey,
       InstallerRunbookVaultValue,
       RunbookVaultPath
-    );
+    )
+  else
+    RegDeleteValue(HKCU, InstallerStateKey, InstallerRunbookVaultValue);
 
   ResetConfiguration := ResetConfigurationRequested;
   { User scope only: project scope writes five client configs and their backups

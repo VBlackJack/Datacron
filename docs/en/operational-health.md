@@ -153,12 +153,10 @@ index use the policy captured at server startup, so restart the server and recon
 after changing those settings before expecting all three views to agree. A defect inside an
 excluded folder is not reported, and `get_note` refuses such a path with `note_not_admitted`.
 
-Exclusion is a read/admission policy, not a write ACL. Ordinary single-note tools authorize
-paths independently through `DATACRON_WRITE_PATHS`; an excluded path that is also write-authorized
-can still be reached by a direct ordinary mutator call. `apply_organization_manifest` is stricter:
-every note source and target must also pass the live admission policy and stay inside the unchanged
-live `organization.scope`. Keep write paths disjoint from excluded content when exclusion must also
-mean non-writable for ordinary mutators.
+Exclusion governs both read and write note admission (`admits_note_path`). Both ordinary
+single-note mutators and `apply_organization_manifest` refuse paths inside `excluded_folders` or
+matching `excluded_files`, even when they fall under `DATACRON_WRITE_PATHS`, and `apply_organization_manifest`
+additionally keeps every note source and target inside the unchanged live `organization.scope`.
 
 `vault_checksum` is the deliberate exception. It stays exhaustive and carries its own
 `notes_count`, so the two numbers differ when at least one readable Markdown note is actually
@@ -358,5 +356,6 @@ directory and calls `fsync`. The probe creates no file. Success proves only that
 the primitive is supported for the current filesystem, permissions, and startup
 moment. VaultWriter note writes attempt their own directory flush; when that attempt is unavailable
 or fails, they use a degraded target-file fsync fallback and log a warning. Maintenance paths that
-bypass VaultWriter do not inherit even that behavior; `ops repair-id` currently realigns
-`ulids.json` with a temporary-file replacement without an explicit file or directory flush.
+bypass VaultWriter use `atomic_durable_write` directly (`ops repair-id` realigns `ulids.json`
+with a temporary-file write, target-file flush, and best-effort directory flush rather than full
+VaultWriter durability policy checks).

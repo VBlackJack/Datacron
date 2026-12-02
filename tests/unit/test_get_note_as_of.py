@@ -223,3 +223,64 @@ async def test_get_note_as_of_resolves_latest_version_and_unedited_note(
     assert "error" not in at_latest
     assert at_latest["content_hash"] == patched["content_hash"]
     assert "Updated live state." in at_latest["content"]
+
+
+async def test_get_note_as_of_isolates_reused_path_by_ulid(hist_app: DatacronApp) -> None:
+    from datacron.mcp.tools.write import _create_note_ai_impl, _patch_note_section_impl
+
+    rel = "_memory/facts/reused.md"
+    first = await _create_note_ai_impl(
+        hist_app,
+        rel_path=rel,
+        title="Note A",
+        body="# Note A\n\n## Details\n\nAlpha #inline_a\n",
+        origin="human",
+        confidence="high",
+        tags=["memory/fact"],
+    )
+    await _patch_note_section_impl(
+        hist_app,
+        rel_path=rel,
+        heading="Details",
+        new_content="Alpha v2.",
+        expected_hash=first["content_hash"],
+    )
+    first_path = hist_app.vault_root / rel
+    first_path.unlink()
+    second = await _create_note_ai_impl(
+        hist_app,
+        rel_path=rel,
+        title="Note B",
+        body="# Note B\n\n## Details\n\nBeta #inline_b\n",
+        origin="human",
+        confidence="high",
+        tags=["memory/fact"],
+    )
+    ops_b = [
+        r
+        for r in await hist_app.vault_writer.list_operations()
+        if r.note_id == second["created"]["id"]
+    ]
+    # Inline #tag preserved on historical read and Note A's timestamp is not returned as Note B
+    at_b = await _get_note_impl(
+        hist_app, id_or_path=second["created"]["id"], fmt="full", as_of=ops_b[-1].timestamp
+    )
+    assert "error" not in at_b
+    assert "inline_b" in at_b["tags"]
+    assert "Beta" in at_b["content"]
+    # Deleted Note A still resolvable by its ULID as_of its creation
+    ops_a = [
+        r
+        for r in await hist_app.vault_writer.list_operations()
+        if r.note_id == first["created"]["id"]
+    ]
+    at_a = await _get_note_impl(
+        hist_app, id_or_path=first["created"]["id"], fmt="full", as_of=ops_a[0].timestamp
+    )
+    assert "error" not in at_a
+    assert "Alpha" in at_a["content"]
+    assert "inline_a" in at_a["tags"]
+    b_before_birth = await _get_note_impl(
+        hist_app, id_or_path=second["created"]["id"], fmt="full", as_of=ops_a[0].timestamp
+    )
+    assert "error" in b_before_birth

@@ -68,3 +68,10 @@ def test_expand_terms_supports_multiword_and_hyphenated_phrases() -> None:
     assert expand_terms(["api_gateway"], {"api gateway": ["gateway"]}) == [
         ["api_gateway", "gateway"]
     ]
+
+
+def test_expand_terms_folds_diacritics_preserving_spelling() -> None:
+    term_map = {"sécurité": ["security"], "disponibilité": ["availability"]}
+
+    assert expand_terms(["securite"], term_map) == [["securite", "security"]]
+    assert expand_terms(["disponibilite"], term_map) == [["disponibilite", "availability"]]

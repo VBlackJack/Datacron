@@ -68,6 +68,12 @@ if [[ "${CLEAN}" -eq 1 ]]; then
   rm -rf -- "${WORK_PATH}" "${DIST_PATH}"
 fi
 
+if [[ "$(uname -s)" == "Linux" ]] && [[ -f "${REPO_ROOT}/scripts/clear_execstack.py" ]]; then
+  log "Clearing executable-stack requests from Python runtime shared libraries."
+  BASE_PREFIX="$("${PYTHON}" -c 'import sys; print(sys.base_prefix)')"
+  "${PYTHON}" "${REPO_ROOT}/scripts/clear_execstack.py" clear "${BASE_PREFIX}"
+fi
+
 log "Running PyInstaller."
 "${PYTHON}" -m PyInstaller \
   --noconfirm \
@@ -82,6 +88,10 @@ log "Running PyInstaller."
   --workpath "${WORK_PATH}" \
   --specpath "${WORK_PATH}" \
   "${ENTRY}"
+
+if [[ "$(uname -s)" == "Linux" ]] && [[ -f "${REPO_ROOT}/scripts/clear_execstack.py" ]]; then
+  "${PYTHON}" "${REPO_ROOT}/scripts/clear_execstack.py" check-toc "${WORK_PATH}/${EXE_NAME}/PKG-00.toc"
+fi
 
 readonly EXE_PATH="${DIST_PATH}/${EXE_NAME}"
 [[ -f "${EXE_PATH}" ]] || fail "Build reported success but ${EXE_PATH} is missing."

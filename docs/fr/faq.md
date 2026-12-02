@@ -95,9 +95,10 @@ est une alternative manuelle pour les installations Python, mais ses placeholder
 ## Pourquoi l'installation du protocole mémoire échoue-t-elle pour Windsurf ?
 
 Windsurf garde ses règles globales dans `~/.codeium/windsurf/memories/global_rules.md` et
-n'accepte pas plus de 6000 caractères dans ce fichier. Le bloc de protocole Datacron en occupe
-à lui seul environ 5800 : il reste environ 200 caractères pour tes propres règles. Dès que le
-fichier en contient davantage, l'installation est refusée pour Windsurf.
+n'accepte pas plus de 6000 caractères dans ce fichier. Datacron installe un bloc compact dédié à
+Windsurf d'environ 1520 caractères (laissant environ 4470 caractères pour tes propres règles, contre
+environ 5800 caractères pour les autres clients). L'installation n'est refusée pour Windsurf que si
+tes règles existantes plus ce bloc compact dépassent 6000 caractères.
 
 Ce qui se passe :
 
@@ -108,17 +109,16 @@ Ce qui se passe :
   Windsurf, avec la taille du bloc, la taille de tes règles existantes et le nombre de caractères
   en trop. Les autres clients sont installés normalement.
 
-Pour libérer la place, sors tes propres règles globales de `global_rules.md`, par exemple dans
-une règle d'espace de travail sous `.windsurf/rules/` du projet qui en a besoin, jusqu'à ce que le
-fichier contienne moins d'environ 200 caractères de ton texte. Relance ensuite l'installation :
+Pour libérer la place, déplace l'excédent hors de `global_rules.md`, par exemple dans une règle
+d'espace de travail sous `.windsurf/rules/` du projet concerné, jusqu'à libérer assez de place pour
+tes règles et le bloc compact d'environ 1520 caractères. Relance ensuite l'installation :
 
 ```bash
 datacron protocol install --client windsurf
 ```
 
 Si tu préfères garder tes règles globales où elles sont, laisse le protocole hors de Windsurf :
-les outils continuent de fonctionner, et les autres clients reçoivent toujours le protocole. Un
-bloc de protocole plus court, propre à Windsurf, n'existe pas encore.
+les outils continuent de fonctionner, et les autres clients reçoivent toujours le protocole.
 
 ## Pourquoi la CLI répond-elle "Unknown client X" alors que la documentation le mentionne ?
 
@@ -201,10 +201,15 @@ Datacron-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /VAULT="C:\Users\me\Notes" /IND
 ```
 
 - `/VAULT="CHEMIN"` : sélectionne le vault ; obligatoire pour une installation silencieuse.
+- `/MEMORYVAULT="CHEMIN"` : racine optionnelle du Vault Mémoire dédié en mode Dual-Vault.
+- `/SINGLEVAULT` : ramène une installation Dual-Vault à un vault unique (incompatible avec `/MEMORYVAULT=`).
+- `/RUNBOOKVAULT="CHEMIN"` : dossier optionnel des runbooks dans le vault.
 - `/INDEX` : construit l'index pendant l'installation. Sans lui, le setup silencieux n'indexe pas.
 - `/RESETCONFIG` : supprime la configuration et l'index généré du vault avant le setup.
+- `/PRESET=enterprise-readonly` ou `/PRESET=team-runbook` : applique le preset de déploiement correspondant.
 - `/ENABLEWRITE` : active les outils d'écriture avec l'allowlist `_memory`, `_drafts` et
   `_journal`.
+- `/DISABLEWRITE` : retire la liste d'autorisation d'écriture de chaque entrée cliente.
 - `/MACHINEWIDEWRITE` : persiste aussi cette allowlist dans l'environnement utilisateur ; ignoré
   sans `/ENABLEWRITE`.
 
@@ -222,8 +227,10 @@ serveurs MCP des fichiers de configuration partagés sont préservés.
 
 Il ne supprime jamais le vault, les notes Markdown ni le sidecar `.datacron`, y compris la
 configuration, l'index, les identités, l'historique, le journal d'opérations, les données d'audit
-et les logs. Il laisse aussi inchangée une valeur utilisateur `DATACRON_WRITE_PATHS` existante.
-Les blocs de protocole projet installés manuellement et les enregistrements projet d'autres vaults
+et les logs. Il retire `DATACRON_WRITE_PATHS` de l'environnement utilisateur uniquement si cet
+installeur l'a créée (`/MACHINEWIDEWRITE` ou la seconde case d'écriture) et que personne ne l'a
+modifiée depuis ; une valeur préexistante ou modifiée manuellement reste inchangée. Les blocs de
+protocole projet installés manuellement et les enregistrements projet d'autres vaults
 peuvent rester ; retire-les avec `datacron protocol uninstall` ou `datacron unregister` avant de
 désinstaller l'exécutable.
 

@@ -274,11 +274,12 @@ composant authentifié invalide la confirmation avant mutation. `history_mode=fu
 la validation. Si Datacron dérive un nettoyage de collisions de casse du sidecar, contrôle aussi
 `identity_sidecar_case_canonicalization_count` et son SHA-256 content-free avant d'appliquer ; ces
 deux preuves sont liées au token et conservées dans le reçu durable.
-Une source existante de `replace_exact` ou `move_replace_exact` doit porter son `id` dans le
-frontmatter ; une identité disponible uniquement dans le sidecar n'est pas prise en charge par ce
-schéma v1. Si le batch a déjà atteint son commit durable mais que la réconciliation ou l'oracle
-planner échoue, la réponse le dit explicitement (`committed_index_incomplete` ou
-`committed_report_mismatch`) et le même appel peut être rejoué avec le même token.
+Une source existante de `replace_exact` sans `id` de frontmatter est acceptée lorsque le sidecar
+ULID associe son chemin exact à l'identité nommée par le manifeste et que la charge écrit cet `id`
+dans le frontmatter ; une source `move_replace_exact` doit porter son `id` dans le frontmatter. Si
+le batch a déjà atteint son commit durable mais que la réconciliation ou l'oracle planner échoue,
+la réponse le dit explicitement (`committed_index_incomplete` ou `committed_report_mismatch`) et le
+même appel peut être rejoué avec le même token.
 Un blocage de batch d'organisation est rapporté par `datacron ops inspect` avec une raison
 `pending_batch_` et les deux réparations limitées à une note indisponibles ; applique alors le
 rollback hors ligne complet du guide de santé opérationnelle, sans réparer ni isoler un seul membre.
@@ -514,7 +515,7 @@ Références techniques :
 
 ## Développement
 
-La CI exécute les invariants et toute la suite de régression sur Linux/Python 3.12 pour les changements limités aux README, au CHANGELOG et aux pages Markdown de `docs/fr/` ou `docs/en/`. Tout autre changement conserve les six combinaisons Linux/Windows et Python 3.11-3.13. Les publications imposent la matrice complète ; un diff vide ou invérifiable aussi. ShellCheck, l'audit des dépendances et le contrôle obligatoire `Quality gate` restent actifs dans les deux parcours. La première poussée d'une nouvelle branche utilise également la matrice complète, faute de point de comparaison précédent.
+La CI exécute les invariants et toute la suite de régression sur Linux/Python 3.12 pour les changements limités aux README, au CHANGELOG et aux pages Markdown de `docs/fr/` ou `docs/en/`. Tout autre changement conserve les sept jambes de la matrice complète (Linux et Windows sur Python 3.11-3.13, plus macOS sur Python 3.12). Les publications imposent la matrice complète ; un diff vide ou invérifiable aussi. ShellCheck, l'audit des dépendances, la vérification du plancher des dépendances (`lowest-direct`) et le contrôle obligatoire `Quality gate` restent actifs dans les deux parcours. La première poussée d'une nouvelle branche utilise également la matrice complète, faute de point de comparaison précédent.
 
 ```bash
 python -m pip install -e ".[dev]"

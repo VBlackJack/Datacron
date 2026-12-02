@@ -23,7 +23,7 @@ on:
   push:
     branches: [main, dev, "feature/**", "fix/**", "delivery/**"]
   pull_request:
-    branches: [main]
+    branches: [main, dev]
 
 # Read-only by default: no job here writes to the repository, and a push run
 # otherwise received the repository's default token scope.
