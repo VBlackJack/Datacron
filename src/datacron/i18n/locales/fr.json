@@ -187,6 +187,25 @@
     "scan_secrets": {
       "help": "Analyse les notes admises du vault en lecture seule pour détecter les secrets exposés.",
       "summary": "Analyse des secrets sur {notes} note(s) : {findings} alerte(s) potentielle(s)."
+    },
+    "check": {
+      "help": "Exécute la porte qualité CI unifiée (secrets, liens cassés, fraîcheur) avec export SARIF.",
+      "summary": "Contrôle qualité passed={passed} (secrets={secrets}, liens_cassés={broken}, obsolètes={stale}, fraîcheur_invalide={invalid})."
+    },
+    "policy": {
+      "help": "Valide, inspecte ou exporte le schéma JSON d'un fichier policy.yaml entreprise.",
+      "validate_help": "Valide strictement un fichier policy.yaml entreprise.",
+      "show_help": "Affiche la politique système verrouillée actuellement active.",
+      "schema_help": "Émet le schéma JSON des fichiers policy.yaml entreprise.",
+      "valid": "Politique système valide : {path}",
+      "active": "Politique système verrouillée active ({path}) :",
+      "inactive": "Aucune politique système verrouillée active (vérifié : {path})."
+    },
+    "template": {
+      "help": "Valide ou exporte le schéma JSON des gabarits de configuration d'équipe.",
+      "validate_help": "Valide un fichier gabarit YAML d'équipe.",
+      "schema_help": "Émet le schéma JSON des gabarits YAML d'équipe.",
+      "valid": "Gabarit d'équipe valide : {path}"
     }
   },
   "companion": {

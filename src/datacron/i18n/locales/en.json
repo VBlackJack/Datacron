@@ -187,6 +187,25 @@
     "scan_secrets": {
       "help": "Scan admitted vault notes read-only for exposed secrets and tokens.",
       "summary": "Secret scan checked {notes} note(s): {findings} potential finding(s)."
+    },
+    "check": {
+      "help": "Run unified CI quality checks (secrets, broken links, freshness) with SARIF support.",
+      "summary": "Quality check passed={passed} (secrets={secrets}, broken_links={broken}, stale={stale}, invalid_freshness={invalid})."
+    },
+    "policy": {
+      "help": "Validate, inspect, or emit the JSON Schema for locked enterprise policy.yaml files.",
+      "validate_help": "Validate an enterprise policy.yaml file fail-closed.",
+      "show_help": "Show the currently active locked enterprise policy.",
+      "schema_help": "Emit the JSON Schema for enterprise policy.yaml files.",
+      "valid": "System policy valid: {path}",
+      "active": "Locked system policy active ({path}):",
+      "inactive": "No locked system policy file active (checked {path})."
+    },
+    "template": {
+      "help": "Validate or emit the JSON Schema for shareable team setup templates.",
+      "validate_help": "Validate a YAML team setup template.",
+      "schema_help": "Emit the JSON Schema for YAML team setup templates.",
+      "valid": "Team template valid: {path}"
     }
   },
   "companion": {

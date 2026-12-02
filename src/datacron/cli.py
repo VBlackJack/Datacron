@@ -286,11 +286,25 @@ glossary_app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
+policy_app = typer.Typer(
+    name="policy",
+    help=t("cli.policy.help"),
+    no_args_is_help=True,
+    add_completion=False,
+)
+template_app = typer.Typer(
+    name="template",
+    help=t("cli.template.help"),
+    no_args_is_help=True,
+    add_completion=False,
+)
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(protocol_app, name="protocol")
 app.add_typer(ops_app, name="ops")
 app.add_typer(audit_app, name="audit")
 app.add_typer(glossary_app, name="glossary")
+app.add_typer(policy_app, name="policy")
+app.add_typer(template_app, name="template")
 app.add_typer(library_app, name="library")
 
 
@@ -962,6 +976,204 @@ def scan_secrets(
     _log_completion("scan_secrets", started)
     if report.finding_count > 0:
         raise typer.Exit(code=1)
+
+
+@app.command(help=t("cli.check.help"))
+def check(
+    vault: Path | None = typer.Option(
+        None,
+        "--vault",
+        "-v",
+        help=VAULT_ROOT_HELP,
+    ),
+    memory_vault: Path | None = typer.Option(
+        None,
+        "--memory-vault",
+        help=MEMORY_VAULT_HELP,
+    ),
+    output_format: str = typer.Option(
+        "text",
+        "--format",
+        "-f",
+        help="Output format (text, json, or sarif).",
+    ),
+    fail_on_secrets: bool = typer.Option(
+        True,
+        "--fail-on-secrets/--no-fail-on-secrets",
+        help="Fail when exposed secrets are detected.",
+    ),
+    fail_on_stale: bool = typer.Option(
+        False,
+        "--fail-on-stale",
+        help="Fail when stale or invalid-freshness notes are detected.",
+    ),
+    fail_on_broken_links: bool = typer.Option(
+        False,
+        "--fail-on-broken-links",
+        help="Fail when broken wikilinks are detected.",
+    ),
+    strict: bool = typer.Option(
+        False,
+        "--strict",
+        help="Enable all failure gates (secrets, stale notes, and broken links).",
+    ),
+) -> None:
+    """Run unified read-only CI quality checks (secrets, broken links, freshness)."""
+    from datacron.quality_check import run_quality_check  # noqa: PLC0415
+
+    fmt = output_format.strip().lower()
+    if fmt not in {"text", "json", "sarif"}:
+        _error(f"Unknown format {output_format!r}. Expected 'text', 'json', or 'sarif'.")
+
+    vault_root, settings = _bind_cli_vault(vault, memory_vault, require_existing=True)
+    started = _log_invocation("check", vault=str(vault_root), format=fmt, strict=strict)
+    report = run_quality_check(
+        vault_root,
+        settings=settings,
+        fail_on_secrets=fail_on_secrets or strict,
+        fail_on_stale=fail_on_stale or strict,
+        fail_on_broken_links=fail_on_broken_links or strict,
+    )
+    if fmt == "json":
+        _print(json.dumps(report.to_dict(), indent=2))
+    elif fmt == "sarif":
+        _print(json.dumps(report.to_sarif(), indent=2))
+    else:
+        _print(
+            t(
+                "cli.check.summary",
+                passed=report.passed,
+                secrets=report.secret_count,
+                broken=report.broken_link_count,
+                stale=report.stale_count,
+                invalid=report.invalid_freshness_count,
+            )
+        )
+        for item in report.findings:
+            _print(f"  [{item.level.upper()}] {item.rel_path}:{item.line} {item.message}")
+    _log_completion("check", started)
+    if not report.passed:
+        raise typer.Exit(code=1)
+
+
+@policy_app.command(name="validate", help=t("cli.policy.validate_help"))
+def policy_validate(
+    file_path: Path = typer.Argument(..., help="Path to an enterprise policy.yaml file."),
+    as_json: bool = typer.Option(
+        False,
+        "--json",
+        help="Emit structured JSON output instead of text.",
+    ),
+) -> None:
+    """Validate an enterprise policy.yaml file fail-closed before deployment."""
+    from datacron.core.policy import SystemPolicyError, load_system_policy  # noqa: PLC0415
+
+    started = _log_invocation("policy.validate", path=str(file_path))
+    try:
+        resolved_path, loaded = load_system_policy(file_path)
+        if loaded is None:
+            raise SystemPolicyError(f"System policy file not found: {file_path}")
+        if loaded.extra_secret_redaction_patterns:
+            Settings._parse_secret_redaction_patterns(list(loaded.extra_secret_redaction_patterns))
+    except (SystemPolicyError, ValueError, TypeError) as exc:
+        if as_json:
+            _print(json.dumps({"valid": False, "error": str(exc)}, indent=2))
+            raise typer.Exit(code=1) from None
+        _error(str(exc))
+
+    payload = {
+        "valid": True,
+        "policy_path": str(resolved_path),
+        "enforced": loaded.enforced_summary(),
+    }
+    if as_json:
+        _print(json.dumps(payload, indent=2))
+    else:
+        _print(t("cli.policy.valid", path=resolved_path))
+    _log_completion("policy.validate", started)
+
+
+@policy_app.command(name="show", help=t("cli.policy.show_help"))
+def policy_show(
+    as_json: bool = typer.Option(
+        False,
+        "--json",
+        help="Emit structured JSON output instead of text.",
+    ),
+) -> None:
+    """Show the currently active locked enterprise policy, if present."""
+    from datacron.core.policy import SystemPolicyError, load_system_policy  # noqa: PLC0415
+
+    started = _log_invocation("policy.show")
+    try:
+        policy_path, loaded = load_system_policy()
+    except SystemPolicyError as exc:
+        _error(str(exc))
+    payload = {
+        "active": loaded is not None,
+        "policy_path": str(policy_path),
+        "enforced": {} if loaded is None else loaded.enforced_summary(),
+    }
+    if as_json:
+        _print(json.dumps(payload, indent=2))
+    elif loaded is None:
+        _print(t("cli.policy.inactive", path=policy_path))
+    else:
+        _print(t("cli.policy.active", path=policy_path))
+        for key, value in loaded.enforced_summary().items():
+            _print(f"  {key}: {value}")
+    _log_completion("policy.show", started)
+
+
+@policy_app.command(name="schema", help=t("cli.policy.schema_help"))
+def policy_schema() -> None:
+    """Emit the JSON Schema for enterprise policy.yaml files."""
+    from datacron.core.policy import EnterprisePolicy  # noqa: PLC0415
+
+    _print(json.dumps(EnterprisePolicy.model_json_schema(), indent=2))
+
+
+@template_app.command(name="validate", help=t("cli.template.validate_help"))
+def template_validate(
+    file_path: Path = typer.Argument(..., help="Path to a YAML team setup template."),
+    as_json: bool = typer.Option(
+        False,
+        "--json",
+        help="Emit structured JSON output instead of text.",
+    ),
+) -> None:
+    """Validate a shareable team onboarding template before versioning it."""
+    from datacron.team_template import TeamTemplateError, load_team_template  # noqa: PLC0415
+
+    started = _log_invocation("template.validate", path=str(file_path))
+    try:
+        loaded = load_team_template(file_path)
+    except TeamTemplateError as exc:
+        if as_json:
+            _print(json.dumps({"valid": False, "error": str(exc)}, indent=2))
+            raise typer.Exit(code=1) from None
+        _error(str(exc))
+
+    payload = {
+        "valid": True,
+        "template_path": str(file_path.expanduser().resolve()),
+        "name": loaded.name,
+        "preset": loaded.preset,
+        "vault_config_keys": sorted(loaded.vault_config_values()),
+    }
+    if as_json:
+        _print(json.dumps(payload, indent=2))
+    else:
+        _print(t("cli.template.valid", path=payload["template_path"]))
+    _log_completion("template.validate", started)
+
+
+@template_app.command(name="schema", help=t("cli.template.schema_help"))
+def template_schema() -> None:
+    """Emit the JSON Schema for team setup template YAML files."""
+    from datacron.team_template import TeamTemplate  # noqa: PLC0415
+
+    _print(json.dumps(TeamTemplate.model_json_schema(), indent=2))
 
 
 def _maintenance_settings(vault_root: Path, settings: Settings) -> Settings:
