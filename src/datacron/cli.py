@@ -40,20 +40,11 @@ from pydantic import ValidationError
 from rich.console import Console
 from rich.progress import Progress, TaskID, TextColumn
 
-from datacron import __version__
+from datacron import __version__, cli_support
 from datacron.bootstrap import initialize_vault
 from datacron.cli_enterprise import register_enterprise_commands
 from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP
 from datacron.cli_library import app as library_app
-from datacron.cli_support import EXIT_USAGE_ERROR as _EXIT_USAGE_ERROR
-from datacron.cli_support import bind_cli_vault as _bind_cli_vault
-from datacron.cli_support import echo_line as _print
-from datacron.cli_support import fail as _error
-from datacron.cli_support import is_system_policy_error as _is_system_policy_error
-from datacron.cli_support import log_completion as _log_completion
-from datacron.cli_support import log_invocation as _log_invocation
-from datacron.cli_support import resolve_vault_root as _resolve_vault_root
-from datacron.cli_support import settings_for_cli_vault as _settings_for_cli_vault
 from datacron.core.config import (
     DEFAULT_DURABILITY_MODE,
     LOG_FILENAME_PATTERN,
@@ -148,6 +139,17 @@ _OptT = TypeVar("_OptT")
 __all__ = ["app", "mcp_entry"]
 
 _LOGGER = get_logger(__name__)
+# Former private helpers, now shared with the enterprise commands (datacron.cli_support).
+# Plain assignments keep them module attributes: tests and cli_library patch or import them.
+_EXIT_USAGE_ERROR = cli_support.EXIT_USAGE_ERROR
+_bind_cli_vault = cli_support.bind_cli_vault
+_print = cli_support.echo_line
+_error = cli_support.fail
+_is_system_policy_error = cli_support.is_system_policy_error
+_log_completion = cli_support.log_completion
+_log_invocation = cli_support.log_invocation
+_resolve_vault_root = cli_support.resolve_vault_root
+_settings_for_cli_vault = cli_support.settings_for_cli_vault
 
 # Index states reported by `datacron status`. Each names the remedy that applies to it and
 # only to it: a rebuild repairs damaged bytes, and nothing about a rebuild frees a lock.
