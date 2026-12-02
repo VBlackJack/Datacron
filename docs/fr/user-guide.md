@@ -379,7 +379,10 @@ note indexée admise ; un succès vide signifie que le motif n'a produit aucun r
 ## Lectures temporelles et diagnostics
 
 - Passer `as_of` (date ISO-8601 ou horodatage UTC) à `get_note` pour consulter les octets historiques conservés dans `.datacron/history/` avec les mêmes garanties de rédaction et de confinement que la lecture courante.
-- Exécuter `datacron doctor` pour un diagnostic en lecture seule (`--json` disponible) couvrant le vault, l'index, le confinement, le moteur regex et les clients.
+- Exécuter `datacron doctor` pour un diagnostic en lecture seule (`--json` disponible) couvrant le vault, l'index, le confinement, le moteur regex, la politique système active et les clients.
+- Exécuter `datacron stats` pour afficher localement les métriques d'adoption, de fraîcheur et du journal d'opérations (`--json` disponible, sans aucune télémétrie sortante).
 - Exécuter `datacron demo` pour lancer une démonstration autonome en 4 étapes dans un bac à sable nettoyé automatiquement.
-- Exécuter `datacron audit export --format json|csv` pour exporter les métadonnées d'opérations assainies en revue de conformité.
+- Exécuter `datacron audit export --format json|csv` pour exporter les métadonnées d'opérations assainies en revue de conformité (le JSON inclut `chain_verified` ; le CSV neutralise les formules).
+- Exécuter `datacron glossary import <fichier>` pour importer des acronymes et synonymes depuis CSV, YAML ou JSON dans `.datacron/VAULT.yaml` sous protection CAS.
+- Exécuter `datacron setup --from-template <fichier>` pour initialiser un poste à partir d'un gabarit YAML d'équipe versionné.
 - Voir le [Guide d'adoption en entreprise](enterprise-adoption.md) pour les presets de déploiement (`--preset enterprise-readonly` et `--preset team-runbook`).

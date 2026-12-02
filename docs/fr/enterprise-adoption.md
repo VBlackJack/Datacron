@@ -10,6 +10,7 @@ Datacron s'exécute comme un processus MCP stdio purement local, sans télémét
 
 - **Listes d'autorisation strictes en lecture et écriture** : `DATACRON_READ_PATHS` et `DATACRON_WRITE_PATHS` confinent chaque outil à des dossiers explicites. `excluded_folders` masque les répertoires sensibles à la recherche, aux listes et à `get_note`.
 - **Mode lecture seule certifié (`DATACRON_READ_ONLY=true`)** : retire tous les outils d'écriture dès l'enregistrement au démarrage, adapté aux pilotes d'audit et de consultation documentaire.
+- **Politique système verrouillée (`policy.yaml`)** : les administrateurs peuvent déployer un fichier de politique OS en lecture seule (`/etc/datacron/policy.yaml` sous Linux, `/Library/Application Support/Datacron/policy.yaml` sous macOS, `%ProgramData%\Datacron\policy.yaml` sous Windows, ou via `DATACRON_POLICY_FILE`) pour imposer des plafonds de sécurité non contournables (`force_read_only`, `forbid_disable_secret_redaction`, `required_redact_secrets`, `require_strict_durability`, `allowed_tool_profiles`, `allowed_write_roots`, `extra_secret_redaction_patterns`). Tout fichier invalide ou lien symbolique échoue de façon fermée.
 - **Rédaction des secrets à la lecture** : les identifiants et secrets détectés par `SecretRedactor` sont remplacés par `[REDACTED]` dans `search_text`, `search_regex`, `get_note` et `recall`, sans modifier les fichiers sur disque.
 - **Durabilité compare-and-swap (`DATACRON_DURABILITY=strict`)** : toute écriture vérifie le hash du fichier avant écriture, journalise l'opération dans `.datacron/oplog/` et conserve l'historique exact dans `.datacron/history/`.
 
@@ -27,6 +28,42 @@ Choisir la topologie et le preset adaptés à la politique de l'équipe :
 
 Les vaults sans convention préalable (sans `.datacron/VAULT.yaml`) fonctionnent immédiatement : `datacron status` compte les notes en lecture seule, `datacron reorganize --dry-run --freshness-days 30` contrôle la fraîcheur et `remember` écrit des notes datées directement dans le premier dossier admis de `DATACRON_WRITE_PATHS`.
 
+Sous Windows, l'installeur graphique (`Datacron-Setup.exe`) expose également les presets `enterprise-readonly` et `team-runbook` en mode interactif et silencieux (`/PRESET=enterprise-readonly` ou `/PRESET=team-runbook`).
+
+### Gabarits d'équipe partageables (`--from-template`) et glossaires
+
+Standardiser le déploiement des postes en versionnant un gabarit YAML dans Git (`datacron setup --vault C:\chemin\vault --from-template team-template.yaml --client all --yes`) :
+
+```yaml
+template_version: 1
+name: Core Operations
+preset: team-runbook
+excluded_folders:
+  - .git
+  - _archive
+  - _scratch
+archive_tags:
+  - status/retired
+query_expansion:
+  slo:
+    - service level objective
+organization:
+  scope: _memory
+  tags:
+    placement_namespace: kind
+  rules:
+    - tag: kind/runbook
+      folder: _memory/runbooks
+      review_after_days: 60
+```
+
+Les acronymes internes et synonymes métiers s'importent aussi de façon incrémentale depuis un fichier CSV, YAML ou JSON sous protection CAS :
+
+```powershell
+datacron glossary import .\glossary.csv --vault C:\chemin\vers\vault --dry-run
+datacron glossary import .\glossary.csv --vault C:\chemin\vers\vault
+```
+
 ## Évaluation rapide et diagnostic de parc
 
 Valider Datacron sans risque en 90 secondes avant de brancher un dépôt réel, puis contrôler chaque poste en lecture seule :
@@ -35,12 +72,17 @@ Valider Datacron sans risque en 90 secondes avant de brancher un dépôt réel, 
 # 1. Exécuter une démonstration autonome en 4 étapes dans un sandbox isolé
 datacron demo
 
-# 2. Contrôler en lecture seule la santé du vault, des frontières, de l'index et des clients
+# 2. Contrôler en lecture seule la santé du vault, des frontières, de la politique et des clients
 datacron doctor --vault C:\chemin\vers\vault --json
 
-# 3. Exporter les journaux d'audit assainis (JSON ou CSV, sans corps des notes)
+# 3. Mesurer localement l'adoption, la fraîcheur et l'intégrité du journal (zéro télémétrie)
+datacron stats --vault C:\chemin\vers\vault --json
+
+# 4. Exporter les journaux d'audit assainis (JSON avec chain_verified ; CSV protégé contre les formules)
 datacron audit export --vault C:\chemin\vers\vault --format csv --output audit-trail.csv
 ```
+
+Datacron Companion (`datacron companion`) intègre aussi un onglet **Diagnostics** (`Doctor`) et des boutons **Exporter l'audit (JSON/CSV)** dans l'onglet **Historique & Audit**.
 
 ## Gouvernance, fraîcheur et audit temporel
 

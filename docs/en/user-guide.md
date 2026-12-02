@@ -363,7 +363,10 @@ note; an empty successful result means the pattern did not produce a visible mat
 ## Point-in-time reads and diagnostics
 
 - Pass `as_of` (ISO-8601 date or UTC timestamp) to `get_note` to inspect historical note bytes retained in `.datacron/history/` under the same redaction and confinement guarantees as current reads.
-- Run `datacron doctor` for a read-only diagnostic report (`--json` supported) covering vault access, index health, boundaries, regex backend, and client protocols.
+- Run `datacron doctor` for a read-only diagnostic report (`--json` supported) covering vault access, index health, boundaries, regex backend, active system policy, and client protocols.
+- Run `datacron stats` for local read-only adoption, freshness distribution, and operation-journal counts (`--json` supported, zero outbound telemetry).
 - Run `datacron demo` to execute a self-contained 4-step sandbox walkthrough with automatic cleanup.
-- Run `datacron audit export --format json|csv` to export sanitized operation metadata for compliance reviews.
+- Run `datacron audit export --format json|csv` to export sanitized operation metadata for compliance reviews (JSON reports `chain_verified`; CSV neutralizes spreadsheet formula prefixes).
+- Run `datacron glossary import <file>` to import internal acronyms and synonyms from CSV, YAML, or JSON into `.datacron/VAULT.yaml` under CAS protection.
+- Run `datacron setup --from-template <file>` to initialize workspaces from a versioned YAML team template.
 - See the [Enterprise adoption guide](enterprise-adoption.md) for deployment presets (`--preset enterprise-readonly` and `--preset team-runbook`).

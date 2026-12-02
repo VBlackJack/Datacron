@@ -222,3 +222,18 @@ def test_optional_runbook_folder_is_exposed_and_wired() -> None:
         body.replace("\r\n", "\n")
     )
     assert "CommandLineValue('RUNBOOKVAULT')" in body
+
+
+def test_enterprise_presets_are_exposed_and_wired() -> None:
+    """The installer exposes enterprise presets in wizard and silent modes."""
+    body = _source()
+    assert "english.PresetEnterpriseReadOnly=" in body
+    assert "french.PresetEnterpriseReadOnly=" in body
+    assert "english.PresetTeamRunbook=" in body
+    assert "french.PresetTeamRunbook=" in body
+    assert "PresetNameEnterpriseReadOnly = 'enterprise-readonly'" in body
+    assert "PresetNameTeamRunbook = 'team-runbook'" in body
+    assert "CommandLineValue('PRESET')" in body
+    assert "PresetInvalidSilent" in body
+    assert "PresetWriteConflict" in body
+    assert "' --preset ' + SelectedPresetValue" in body

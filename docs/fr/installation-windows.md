@@ -111,6 +111,10 @@ Options :
   une variable utilisateur `DATACRON_WRITE_PATHS` existante reste inchangée.
 - `/MACHINEWIDEWRITE` : applique aussi la liste d'autorisation d'écriture à
   l'environnement utilisateur. Ignoré sans `/ENABLEWRITE`.
+- `/PRESET=enterprise-readonly` ou `/PRESET=team-runbook` : applique le preset de déploiement
+  correspondant pendant la configuration (également sélectionnable sur la page Profil de
+  déploiement). `/PRESET=enterprise-readonly` est incompatible avec `/ENABLEWRITE` et
+  `/MACHINEWIDEWRITE`.
 
 ## 6. Désinstaller
 

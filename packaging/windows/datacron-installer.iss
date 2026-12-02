@@ -90,6 +90,14 @@ english.SetupStartFailed=Could not start datacron.exe.
 english.SetupExitCode=datacron setup returned exit code %1.
 english.WriteSwitchConflict=/ENABLEWRITE and /DISABLEWRITE cannot be combined.
 english.SingleVaultConflict=/SINGLEVAULT and /MEMORYVAULT= cannot be combined.
+english.PresetPageCaption=Deployment profile (optional preset)
+english.PresetPageDescription=Choose an optional enterprise preset or keep custom configuration.
+english.PresetPageSubCaption=Enterprise Read-Only removes write access and applies strict audit durability. Team Runbook enables strict durability and shared runbooks. Custom lets you choose write permissions manually.
+english.PresetCustom=Custom configuration (configure permissions on the next page)
+english.PresetEnterpriseReadOnly=Enterprise Read-Only (certified read-only, essential tools, strict audit)
+english.PresetTeamRunbook=Team Runbook (strict durability, confined writes, shared runbooks)
+english.PresetInvalidSilent=Unknown /PRESET= value. Expected 'enterprise-readonly' or 'team-runbook'.
+english.PresetWriteConflict=/PRESET=enterprise-readonly cannot be combined with /ENABLEWRITE or /MACHINEWIDEWRITE.
 french.ReinstallCaption=Configuration Datacron existante
 french.ReinstallDescription=Choisissez ce que cette installation doit faire avec le vault selectionne.
 french.ReinstallSubCaption=Garder conserve la configuration et l'index genere. Reinitialiser les supprime avant le setup ; les identites de notes, l'audit, les logs et les fichiers Markdown restent inchanges.
@@ -121,6 +129,14 @@ french.SetupStartFailed=Impossible de lancer datacron.exe.
 french.SetupExitCode=datacron setup a retourne le code de sortie %1.
 french.WriteSwitchConflict=/ENABLEWRITE et /DISABLEWRITE ne peuvent pas etre combines.
 french.SingleVaultConflict=/SINGLEVAULT et /MEMORYVAULT= ne peuvent pas etre combines.
+french.PresetPageCaption=Profil de deploiement (preset optionnel)
+french.PresetPageDescription=Choisissez un preset entreprise optionnel ou gardez une configuration personnalisee.
+french.PresetPageSubCaption=Enterprise Read-Only retire l'ecriture et active la durabilite stricte. Team Runbook active la durabilite stricte et les runbooks partages. Personnalise permet de regler les droits manuellement.
+french.PresetCustom=Configuration personnalisee (regler les droits a l'etape suivante)
+french.PresetEnterpriseReadOnly=Enterprise Read-Only (lecture seule certifiee, outils essentiels, audit strict)
+french.PresetTeamRunbook=Team Runbook (durabilite stricte, ecritures confinees, runbooks partages)
+french.PresetInvalidSilent=Valeur /PRESET= inconnue. Valeurs attendues : 'enterprise-readonly' ou 'team-runbook'.
+french.PresetWriteConflict=/PRESET=enterprise-readonly ne peut pas etre combine avec /ENABLEWRITE ou /MACHINEWIDEWRITE.
 
 [Files]
 Source: "..\..\dist\datacron.exe"; DestDir: "{app}"; DestName: "datacron.exe"; Flags: ignoreversion
@@ -143,10 +159,13 @@ const
   WriteChoiceKeep = 0;
   WriteChoiceEnable = 1;
   WriteChoiceDisable = 2;
+  PresetNameEnterpriseReadOnly = 'enterprise-readonly';
+  PresetNameTeamRunbook = 'team-runbook';
 
 var
   VaultPage: TInputDirWizardPage;
   ReinstallPage: TInputOptionWizardPage;
+  PresetPage: TInputOptionWizardPage;
   WritePage: TInputOptionWizardPage;
   IndexNowCheckBox: TNewCheckBox;
   PreviousVaultPath: String;
@@ -156,6 +175,7 @@ var
   VaultPath: String;
   MemoryVaultPath: String;
   RunbookVaultPath: String;
+  SelectedPresetValue: String;
   ExistingConfigDetected: Boolean;
   SetupFailed: Boolean;
   PathsPrepared: Boolean;
@@ -195,6 +215,18 @@ begin
   StringChangeEx(Result, '/', '\', True);
   while (Length(Result) > 3) and (Result[Length(Result)] = '\') do
     Delete(Result, Length(Result), 1);
+end;
+
+function NormalizePreset(const Value: String): String;
+var
+  Lowered: String;
+begin
+  Lowered := Lowercase(Trim(Value));
+  if (Lowered = PresetNameEnterpriseReadOnly) or
+     (Lowered = PresetNameTeamRunbook) then
+    Result := Lowered
+  else
+    Result := '';
 end;
 
 function SelectedVaultPath: String;
@@ -336,6 +368,18 @@ begin
     Result := CommandLineSwitchPresent('MACHINEWIDEWRITE')
   else
     Result := WritePage.Values[1];
+end;
+
+function SelectedPreset: String;
+begin
+  if WizardSilent then
+    Result := NormalizePreset(CommandLineValue('PRESET'))
+  else if PresetPage.SelectedValueIndex = 1 then
+    Result := PresetNameEnterpriseReadOnly
+  else if PresetPage.SelectedValueIndex = 2 then
+    Result := PresetNameTeamRunbook
+  else
+    Result := '';
 end;
 
 function QuotedArgument(const Value: String): String;
@@ -484,8 +528,26 @@ begin
   else
     ReinstallPage.SelectedValueIndex := 0;
 
-  WritePage := CreateInputOptionPage(
+  PresetPage := CreateInputOptionPage(
     ReinstallPage.ID,
+    CustomMessage('PresetPageCaption'),
+    CustomMessage('PresetPageDescription'),
+    CustomMessage('PresetPageSubCaption'),
+    True,
+    False
+  );
+  PresetPage.Add(CustomMessage('PresetCustom'));
+  PresetPage.Add(CustomMessage('PresetEnterpriseReadOnly'));
+  PresetPage.Add(CustomMessage('PresetTeamRunbook'));
+  if NormalizePreset(CommandLineValue('PRESET')) = PresetNameEnterpriseReadOnly then
+    PresetPage.SelectedValueIndex := 1
+  else if NormalizePreset(CommandLineValue('PRESET')) = PresetNameTeamRunbook then
+    PresetPage.SelectedValueIndex := 2
+  else
+    PresetPage.SelectedValueIndex := 0;
+
+  WritePage := CreateInputOptionPage(
+    PresetPage.ID,
     CustomMessage('WritePageCaption'),
     CustomMessage('WritePageDescription'),
     CustomMessage('WritePageSubCaption'),
@@ -510,6 +572,7 @@ begin
   VaultPath := '';
   MemoryVaultPath := '';
   RunbookVaultPath := '';
+  SelectedPresetValue := '';
   SetupFailed := False;
   PathsPrepared := False;
 end;
@@ -544,9 +607,11 @@ function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   if WizardSilent then
     Result := (PageID = VaultPage.ID) or (PageID = ReinstallPage.ID)
-      or (PageID = WritePage.ID)
+      or (PageID = PresetPage.ID) or (PageID = WritePage.ID)
   else if PageID = ReinstallPage.ID then
     Result := not ExistingConfigDetected
+  else if PageID = WritePage.ID then
+    Result := PresetPage.SelectedValueIndex <> 0
   else
     Result := False;
 end;
@@ -589,6 +654,23 @@ begin
   begin
     MarkSetupFailure(CustomMessage('SingleVaultConflict'));
     Result := CustomMessage('SingleVaultConflict');
+    Exit;
+  end;
+  SelectedPresetValue := SelectedPreset;
+  if (CommandLineValue('PRESET') <> '') and
+     (NormalizePreset(CommandLineValue('PRESET')) = '') then
+  begin
+    MarkSetupFailure(CustomMessage('PresetInvalidSilent'));
+    Result := CustomMessage('PresetInvalidSilent');
+    Exit;
+  end;
+  if WizardSilent and
+     (SelectedPresetValue = PresetNameEnterpriseReadOnly) and
+     (CommandLineSwitchPresent('ENABLEWRITE') or
+      CommandLineSwitchPresent('MACHINEWIDEWRITE')) then
+  begin
+    MarkSetupFailure(CustomMessage('PresetWriteConflict'));
+    Result := CustomMessage('PresetWriteConflict');
     Exit;
   end;
   { Normalize once, here, so every later use agrees: a path ending in a backslash
@@ -890,8 +972,17 @@ begin
     Parameters := Parameters + ' --reset';
   if not ShouldIndexNow then
     Parameters := Parameters + ' --no-index';
+  if SelectedPresetValue <> '' then
+    Parameters := Parameters + ' --preset ' + SelectedPresetValue;
   Choice := WriteChoice;
   MachineWide := MachineWideWriteRequested;
+  if SelectedPresetValue = PresetNameEnterpriseReadOnly then
+  begin
+    Choice := WriteChoiceKeep;
+    MachineWide := False;
+  end
+  else if SelectedPresetValue = PresetNameTeamRunbook then
+    Choice := WriteChoiceKeep;
   { setup accepts --machine-wide-write only together with --enable-write. }
   if MachineWide then
     Choice := WriteChoiceEnable;

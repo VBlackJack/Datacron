@@ -10,6 +10,7 @@ Datacron runs as a single local stdio MCP server with no outbound telemetry, no 
 
 - **Fail-closed read and write allowlists**: `DATACRON_READ_PATHS` and `DATACRON_WRITE_PATHS` confine every tool to explicit folders. `excluded_folders` hides sensitive directories from search, listings, and `get_note`.
 - **Certified read-only mode (`DATACRON_READ_ONLY=true`)**: removes every mutating MCP tool from registration at startup, suited for audit and documentation-discovery rollouts.
+- **Locked enterprise system policy (`policy.yaml`)**: administrators can provision a read-only OS-level policy file (`/etc/datacron/policy.yaml` on Linux, `/Library/Application Support/Datacron/policy.yaml` on macOS, `%ProgramData%\Datacron\policy.yaml` on Windows, or via `DATACRON_POLICY_FILE`) to enforce non-overridable security ceilings (`force_read_only`, `forbid_disable_secret_redaction`, `required_redact_secrets`, `require_strict_durability`, `allowed_tool_profiles`, `allowed_write_roots`, `extra_secret_redaction_patterns`). Malformed or symlinked policy files fail closed.
 - **Retrieval secret redaction**: credentials and key-value secrets matched by `SecretRedactor` are replaced with `[REDACTED]` in `search_text`, `search_regex`, `get_note`, and `recall`, without altering files on disk.
 - **Compare-and-swap durability (`DATACRON_DURABILITY=strict`)**: mutations verify the file hash before writing, journal every change into `.datacron/oplog/`, and store exact history blobs in `.datacron/history/`.
 
@@ -27,6 +28,42 @@ Pick the topology and preset that match the team's governance posture:
 
 Zero-convention vaults (no `.datacron/VAULT.yaml`) are supported out of the box: `datacron status` counts notes read-only, `datacron reorganize --dry-run --freshness-days 30` reports review freshness, and `remember` writes dated notes directly inside the first admitted directory in `DATACRON_WRITE_PATHS`.
 
+On Windows, the graphical installer (`Datacron-Setup.exe`) also exposes the `enterprise-readonly` and `team-runbook` presets both interactively and in unattended mode (`/PRESET=enterprise-readonly` or `/PRESET=team-runbook`).
+
+### Shareable team templates (`--from-template`) and glossaries
+
+Standardize onboarding across workstations by versioning a YAML team template in Git (`datacron setup --vault C:\path\vault --from-template team-template.yaml --client all --yes`):
+
+```yaml
+template_version: 1
+name: Core Operations
+preset: team-runbook
+excluded_folders:
+  - .git
+  - _archive
+  - _scratch
+archive_tags:
+  - status/retired
+query_expansion:
+  slo:
+    - service level objective
+organization:
+  scope: _memory
+  tags:
+    placement_namespace: kind
+  rules:
+    - tag: kind/runbook
+      folder: _memory/runbooks
+      review_after_days: 60
+```
+
+Internal acronyms and bilingual domain terms can also be imported incrementally from CSV, YAML, or JSON files under CAS protection:
+
+```powershell
+datacron glossary import .\glossary.csv --vault C:\path\to\vault --dry-run
+datacron glossary import .\glossary.csv --vault C:\path\to\vault
+```
+
 ## Fast evaluation and fleet diagnostics
 
 Validate Datacron safely in 90 seconds before wiring a production repository, then audit every workstation read-only:
@@ -35,12 +72,17 @@ Validate Datacron safely in 90 seconds before wiring a production repository, th
 # 1. Run a self-contained 4-step sandbox walkthrough (writes, redaction, audit, revert)
 datacron demo
 
-# 2. Verify workstation health, boundaries, index, and client instructions read-only
+# 2. Verify workstation health, boundaries, index, policy, and client instructions read-only
 datacron doctor --vault C:\path\to\vault --json
 
-# 3. Export sanitized audit trails (JSON or CSV, zero note body content)
+# 3. Measure local adoption, freshness distribution, and journal chain health (zero telemetry)
+datacron stats --vault C:\path\to\vault --json
+
+# 4. Export sanitized audit trails (JSON includes chain_verified; CSV escapes formulas)
 datacron audit export --vault C:\path\to\vault --format csv --output audit-trail.csv
 ```
+
+Datacron Companion (`datacron companion`) also includes a **Diagnostics** (`Doctor`) view and direct **Export Audit (JSON/CSV)** buttons in the **History & Audit** tab.
 
 ## Governance, freshness, and point-in-time auditability
 
