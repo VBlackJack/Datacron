@@ -151,17 +151,23 @@ the complete match is replaced.
 
 When `DATACRON_BLOCK_SECRET_WRITES=true` (or `block_secret_writes: true` in `policy.yaml`),
 ordinary journaled and non-journaled vault writes, `apply_organization_manifest`,
-`runbook_capture` (including its `source` metadata), and `revert_note` inspect the text a
-write introduces before commit and fail closed with `SecretWriteBlockedError` if that text, with
-its neighbouring lines, holds a high-confidence credential (including reverts targeting earlier
-revisions that contain an unredacted secret). Content already stored in a note does not block
-later writes. Detected: known token formats, `Authorization`/Bearer/Basic credentials, passwords
-in URLs, `AccountKey=` and webhook credentials, labelled assignments with a secret-looking value
-(`password: ...`, `DB_PASSWORD=...`, also a value on the next line or in a YAML block scalar), and
-custom patterns. A PEM private key is refused when any introduced line is a BEGIN or END marker
-or lies inside a BEGIN..END block of the result, so a key cannot be assembled across writes.
-Prose such as "the token is stored in Vault" and placeholders such as `<token>`, `${VAR}`,
-`%VAR%` and `[REDACTED]` pass. The dash form `password-Xk9mP2vL8q` is not detected on writes,
+`runbook_capture` (including its `source` metadata), and `revert_note` inspect target content, and all pass through the same
+guard before commit. A write is refused with `SecretWriteBlockedError` when the resulting note
+contains a high-confidence credential that the note did not already contain. The guard compares
+the credentials found in the whole note before and after the write, so assembling a secret across
+several writes is refused, including by deletion (removing a line that broke a PEM block or
+separated a label from its value). A secret already stored in a note does not block later
+writes, and a revert that restores a revision containing a secret the current note lacks is
+refused. Organization manifest payloads are checked whole, since they carry no previous
+content. Detected kinds: known token formats, `Authorization`/Bearer/Basic credentials, passwords
+in URLs, `AccountKey=` and webhook credentials, PEM private keys, labelled assignments with a
+secret-looking value (`password: ...`, `DB_PASSWORD=...`, also a value on the next line or in a
+YAML block scalar at any depth), and custom patterns. Placeholders (`<token>`, `${VAR}`,
+`{{ var }}`, `%VAR%`, `%(name)s`, `YOUR_TOKEN_HERE`, `your-token-here`, `[REDACTED]`) and plain
+prose labels ("The token is stored in Vault", `password: documentation`) are ignored: a value made
+of letters only counts only in assignment or environment form (`password=...`, `DB_PASSWORD: ...`),
+and a Bearer or Basic token needs a digit or symbol, or a Basic value that decodes to
+`user:password`. The dash form `password-Xk9mP2vL8q` is not detected on writes,
 because it cannot be told apart from prose like `password-reset`. Point-in-time reads (`get_note(as_of=...)`) keep
 the same redaction, confinement, and sandbox guarantees as live reads. Operators can also
 audit existing admitted notes read-only with `datacron scan-secrets --format text|json|sarif`

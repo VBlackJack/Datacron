@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -28,7 +29,7 @@ from datacron.core.hashing import sha256_bytes
 from datacron.core.operation_log import OperationContext
 from datacron.core.paths import PathConfinementError
 from datacron.core.regex_safety import has_catastrophic_regex_shape
-from datacron.core.security import SecretRedactor, introduced_text
+from datacron.core.security import REDACTED, SecretRedactor
 from datacron.core.vault_writer import FilesystemVaultWriter, SecretWriteBlockedError
 
 _OP = OperationContext(op="overwrite", tool="write_note", actor="test", parameters={})
@@ -100,12 +101,6 @@ def test_retrieval_redaction_accepts_redacted_marker_with_trailing_punctuation(t
     redactor = SecretRedactor()
     assert redactor.contains_secret(tail) is False
     assert redactor.redact_text(tail) == tail
-
-
-def test_introduced_text_is_a_multiset_line_diff() -> None:
-    assert introduced_text(None, "a\nb\n") == "a\nb\n"
-    assert introduced_text("a\nb\n", "a\nb\nc\n") == "c\n"
-    assert introduced_text("a\n", "a\na\n") == "a\n"
 
 
 def _writer(vault: Path) -> FilesystemVaultWriter:
@@ -187,7 +182,7 @@ _PEM_BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"
 
 def test_pem_key_split_across_writes_is_blocked() -> None:
     first = f"# N\n\n{_PEM_BEGIN}\n{_PEM_BODY}\n"
-    assert _change("# N\n\n", first) is True
+    assert _change("# N\n\n", first) is False  # no END yet: not a complete key
     assert _change(first, first + _PEM_END + "\n") is True
 
 
@@ -208,7 +203,6 @@ def test_clean_append_after_complete_pem_block_is_allowed() -> None:
         "Authorization: Bearer abcdef0123456789abcdefXYZ",
         "Authorization: Basic dXNlcjpwYXNzd29yZDEyMw==",
         "DB_PASSWORD=CorrectHorseBatteryStaple",
-        "password: CorrectHorseBatteryStaple",
         "password:\nXk9mP2vL8q\n",
         "password:\n  Xk9#mP2$vL8q\n",
         "password: |\n  Xk9mP2vL8q\n",
@@ -244,3 +238,129 @@ def test_redacted_marker_punctuation_terminator_needs_whitespace_or_end() -> Non
     assert redactor.contains_secret("password is [REDACTED].") is False
     assert redactor.contains_secret("password: [REDACTED].realvalue") is True
     assert "realvalue" not in redactor.redact_text("password: [REDACTED].realvalue")
+
+
+_PEM_BREAKER = "-----END PUBLIC KEY-----"
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (
+            f"{_PEM_BEGIN}\n{_PEM_BODY}\n{_PEM_BREAKER}\n{_PEM_END}\n",
+            f"{_PEM_BEGIN}\n{_PEM_BODY}\n{_PEM_END}\n",
+        ),
+        ("password:\n# todo\nXk9mP2vL8qZ!\n", "password:\nXk9mP2vL8qZ!\n"),
+    ],
+)
+def test_assembling_a_secret_by_deletion_is_blocked(before: str, after: str) -> None:
+    assert _change(None, before) is False
+    assert _change(before, after) is True
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # F4: only a whole templating token is a placeholder.
+        ("pwd=%s3cr3tP4ss", True),
+        ("pwd=%d9Kx!mP2q", True),
+        ("pwd=%s", False),
+        ("pwd=%(password)s", False),
+        ("pwd=%PASSWORD_VAR%", False),
+        # F5: placeholders on Authorization lines are documentation.
+        ("Authorization: Bearer YOUR_ACCESS_TOKEN", False),
+        ('curl -H "Authorization: Bearer your-token-here"', False),
+        ("Authorization: Bearer abcdef0123456789abcdefXYZ", True),
+        ("Authorization: Basic dXNlcjpwYXNzd29yZDEyMw==", True),
+        ("password: YOUR_PASSWORD_HERE", False),
+        ("password: <your-password>", False),
+        ("password: ${DB_PASSWORD}", False),
+        ("password: {{ vault_password }}", False),
+        ("api_key = REPLACE_ME_WITH_KEY", False),
+        ("password: changeme-example-value", False),
+        # F6: letters-only values count after "=" or under an UPPER_SNAKE key only.
+        ("password: documentation", False),
+        ("Token: authentication", False),
+        ("Secret: confidential", False),
+        ("**Password:** Administrator", False),
+        ("DB_PASSWORD=CorrectHorseBatteryStaple", True),
+        ("DB_PASSWORD: CorrectHorseBatteryStaple", True),
+        ("password=correcthorsebatterystaple", True),
+        ("password: CorrectHorseBatteryStaple", False),
+        # Digits or symbols still count after any label.
+        ("password: Xk9mP2vL8q", True),
+        ("password: Admin#Secure!", True),
+    ],
+)
+def test_write_detector_verdict_table(text: str, expected: bool) -> None:
+    assert SecretRedactor().contains_write_secret(text) is expected
+
+
+def test_basic_credentials_need_a_user_password_shape_when_letters_only() -> None:
+    redactor = SecretRedactor()
+    assert redactor.contains_write_secret("Authorization: Basic YWRtaW46c2VjcmV0cGFzcw==") is True
+    assert redactor.contains_write_secret("Authorization: Basic configurationmanagement") is False
+    assert redactor.contains_write_secret("Authorization: Bearer abcdefghijklmnopqrst") is False
+
+
+def test_pre_existing_secrets_never_block_and_duplicates_do() -> None:
+    held = f"{_FAKE_KEY_LINE}\n"
+    assert _change(held, held + "A clean line.\n") is False
+    assert _change(held, "Intro.\n" + held) is False
+    assert _change(held, held + held) is True
+    assert _change(held, held + "password: Xk9mP2vL8q\n") is True
+
+
+def test_deep_yaml_block_scalar_secret_is_found_at_any_indent() -> None:
+    body = "\n".join(f"      # note {n}" for n in range(40))
+    template = f"password: |\n{body}\n"
+    assert _change(template, template + "      Xk9mP2vL8qZ!\n") is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Authorization: Bearer [REDACTED].Xk9mP2vL8qZabc",
+        "AccountKey=[REDACTED]." + "A1b2C3d4" * 6,
+        "password-[REDACTED].Xk9mP2vL8q",
+        'password: "[REDACTED]"Xk9mP2vL8q',
+    ],
+)
+def test_retrieval_redaction_consumes_a_tail_glued_to_a_marker(text: str) -> None:
+    redacted = SecretRedactor().redact_text(text)
+    assert "Xk9mP2vL8q" not in redacted
+    assert "A1b2C3d4" not in redacted
+    assert REDACTED in redacted
+    assert SecretRedactor().redact_text(redacted) == redacted
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[REDACTED]",
+        "password: [REDACTED].",
+        'password: "[REDACTED]",',
+        "(password: [REDACTED]) done",
+        "Authorization: Bearer [REDACTED].",
+        "password-[REDACTED])",
+    ],
+)
+def test_retrieval_redaction_is_idempotent_on_finished_markers(text: str) -> None:
+    assert SecretRedactor().redact_text(text) == text
+
+
+def test_guard_scales_linearly_on_long_lines_and_many_existing_secrets() -> None:
+    redactor = SecretRedactor()
+    long_line = "Bearer abc " * 5000
+    started = time.perf_counter()
+    assert redactor.contains_write_secret_change(None, long_line) is False
+    assert time.perf_counter() - started < 1.0
+    existing = "".join(f"key{n} = AKIA{n:016d}\n" for n in range(5000))
+    after = existing + "\n".join(f"line {n}" for n in range(15000)) + "\n"
+    started = time.perf_counter()
+    assert redactor.contains_write_secret_change(existing, after) is False
+    assert time.perf_counter() - started < 1.0
+    many = "Bearer Xk9mP2vL8qZ0 " * 3000
+    started = time.perf_counter()
+    assert redactor.contains_write_secret_change(many, many) is False
+    assert time.perf_counter() - started < 1.0

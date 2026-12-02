@@ -17,17 +17,18 @@
 
 from __future__ import annotations
 
+import base64
 import bisect
 import re
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
 from datacron.core.config import Settings
 from datacron.core.markdown_headings import split_markdown_lines
 
-__all__ = ["REDACTED", "SecretMatch", "SecretRedactor", "introduced_text"]
+__all__ = ["REDACTED", "SecretMatch", "SecretRedactor"]
 
 REDACTED: Final[str] = "[REDACTED]"
 _SNIPPET_MAX_CHARS: Final[int] = 160
@@ -50,16 +51,23 @@ _SECRET_KEY_NAME: Final[str] = (
     rf"(?<![A-Za-z0-9_-])[_-]*(?:[A-Za-z0-9]+[_-]+)*(?:{_SECRET_KEYWORDS})"
     r"(?:[_-]key)?(?![A-Za-z0-9])"
 )
+# A value glued to a "[REDACTED]" marker without whitespace ("[REDACTED].tail",
+# "\"[REDACTED]\"tail") is a leaked tail, not a finished redaction. Every retrieval
+# pattern that skips an already-redacted value consumes such a tail whole, so the
+# result is a lone marker. A marker followed by punctuation then whitespace or the
+# end stays untouched.
+_REDACTED_TAIL: Final[str] = r"[\"']?\[REDACTED\][,;.:)\]\"'!?]*+[^\s,;.:)\]\"'!?][^\s]*"
 _LABELLED_SECRET: Final[str] = (
     rf"(?i)(?P<prefix>(?<![A-Za-z0-9_-])[\"'*`]*{_SECRET_KEY_NAME}[\"'*`]*+[ \t]*+"
     r"(?::|=|\bis\b)[\"'*`]*+\s*+)"
-    r"(?P<secret>(?![\"']?\[REDACTED\][\"']?[,;.:)\]\"'!?]*+(?:\s|$))"
+    rf"(?P<secret>{_REDACTED_TAIL}|(?![\"']?\[REDACTED\][\"']?[,;.:)\]\"'!?]*+(?:\s|$))"
     r"(?:\"(?:\\.|[^\"\\\r\n])*\"|'(?:\\.|[^'\\\r\n])*'|"
     r"[|>][+-]?(?:\r?\n(?:[ \t]*\r?\n)*+[ \t]+\S[^\r\n]*)+|[^\s,;]+))"
 )
 _BEARER_SECRET: Final[str] = (
     r"(?i)(?P<prefix>\b(?:Bearer|Basic)\s+)"
-    r"(?P<secret>(?!\[REDACTED\][,;.:)\]\"'!?]*+(?:\s|$))[A-Za-z0-9._~+/-]{12,}={0,2})"
+    rf"(?P<secret>{_REDACTED_TAIL}|"
+    r"(?!\[REDACTED\][,;.:)\]\"'!?]*+(?:\s|$))[A-Za-z0-9._~+/-]{12,}={0,2})"
 )
 _KNOWN_TOKEN: Final[str] = (
     r"\b(?P<secret>(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
@@ -71,8 +79,8 @@ _KNOWN_TOKEN: Final[str] = (
 )
 _ENTERPRISE_CREDENTIAL: Final[str] = (
     r"(?P<prefix>(?:AccountKey[ \t]*=|https://hooks\.slack\.com/services/))"
-    r"(?P<secret>(?!\[REDACTED\][,;.:)\]\"'!?]*+(?:\s|$))"
-    r"[A-Za-z0-9+/]{32,}={0,2}|T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{12,})"
+    rf"(?P<secret>{_REDACTED_TAIL}|(?!\[REDACTED\][,;.:)\]\"'!?]*+(?:\s|$))"
+    r"(?:[A-Za-z0-9+/]{32,}={0,2}|T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{12,}))"
 )
 # The scheme starts where a run of scheme characters starts, for the same reason as
 # the key name above: a start at every word boundary rescanned "a-a-a-..." to its end
@@ -84,7 +92,8 @@ _URL_USERINFO_SECRET: Final[str] = (
 _SLUGGED_SECRET: Final[str] = (
     r"(?i)(?P<prefix>\b(?:password|passwd|pwd|token|api[_-]?key|access[_-]?key|"
     r"private[_-]?key|client[_-]?secret|fingerprint|thumbprint)-)"
-    r"(?P<secret>(?!\[REDACTED\][,;.:)\]\"'!?]*+(?:\s|$))[A-Za-z0-9][A-Za-z0-9._-]{3,})"
+    rf"(?P<secret>{_REDACTED_TAIL}|"
+    r"(?!\[REDACTED\][,;.:)\]\"'!?]*+(?:\s|$))[A-Za-z0-9][A-Za-z0-9._-]{3,})"
 )
 _PEM_PRIVATE_KEY: Final[str] = (
     r"(?s)(?P<secret>-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----"
@@ -109,56 +118,88 @@ _WRITE_SECRET_KEYWORDS: Final[str] = (
     r"private[_-]?key|client[_-]?secret|mdp|mot\s+de\s+passe"
 )
 _WRITE_KEY_NAME: Final[str] = (
-    rf"(?<![A-Za-z0-9_-])[_-]*(?:[A-Za-z0-9]+[_-]+)*(?P<kw>{_WRITE_SECRET_KEYWORDS})"
+    rf"(?<![A-Za-z0-9_-])[_-]*(?:[A-Za-z0-9]+[_-]+)*(?:{_WRITE_SECRET_KEYWORDS})"
     r"(?:[_-]key)?(?![A-Za-z0-9])"
 )
 # The value may sit on the next line ("password:" then the value), or be a YAML block
-# scalar ("password: |" then an indented value). The dash form "password-Xk9mP2vL8q" is
-# deliberately not a write-time signal: it is indistinguishable from "password-reset".
+# scalar ("password: |" then indented lines of any depth). The dash form
+# "password-Xk9mP2vL8q" is deliberately not a write-time signal: it is indistinguishable
+# from "password-reset".
 _WRITE_LABELLED_SECRET: Final[re.Pattern[str]] = re.compile(
-    rf"(?i)[\"'*`]*{_WRITE_KEY_NAME}[\"'*`]*+[ \t]*+(?::|=)[\"'*`]*+[ \t]*+"
+    rf"(?i)[\"'*`]*(?P<key>{_WRITE_KEY_NAME})[\"'*`]*+[ \t]*+(?P<sep>:|=)[\"'*`]*+[ \t]*+"
     r"(?P<nl>\r?\n[ \t]*+)?"
     r"(?P<value>\"(?:\\.|[^\"\\\r\n])*\"|'(?:\\.|[^'\\\r\n])*'|"
     r"[|>][+-]?(?:\r?\n(?:[ \t]*\r?\n)*+[ \t]+\S[^\r\n]*)+|[^\s,;]+)"
 )
-_WRITE_AUTHORIZATION_LINE: Final[re.Pattern[str]] = re.compile(r"(?i)\bAuthorization\b[^\r\n]*$")
+# One linear pass: the scheme, then a run of token characters. Underscore is a token
+# character here so that "YOUR_ACCESS_TOKEN" is judged whole rather than cut at "YOUR".
+_WRITE_BEARER_SECRET: Final[re.Pattern[str]] = re.compile(
+    r"(?i)\b(?P<scheme>Bearer|Basic)\s+(?P<secret>[A-Za-z0-9._~+/_-]{12,}={0,2})"
+)
 _WRITE_MIN_VALUE_CHARS: Final[int] = 8
 _WRITE_MIN_WORD_VALUE_CHARS: Final[int] = 12
 _WRITE_VALUE_TRIM: Final[str] = "\"'`*.,;)]!?"
-_WRITE_PLACEHOLDER_PREFIXES: Final[tuple[str, ...]] = (
-    "[",
-    "<",
-    "${",
-    "$(",
-    "{{",
-    "http://",
-    "https://",
+_WRITE_QUOTE_TRIM: Final[str] = "\"'`*"
+_WRITE_PLACEHOLDER_PREFIXES: Final[tuple[str, ...]] = ("[", "http://", "https://")
+# A value made only of uppercase letters (or only of lowercase letters and dashes) that
+# contains one of these words is documentation, never a credential.
+_WRITE_PLACEHOLDER_WORDS: Final[tuple[str, ...]] = (
+    "YOUR",
+    "REPLACE",
+    "EXAMPLE",
+    "CHANGE",
+    "PLACEHOLDER",
+    "XXX",
+    "TODO",
+    "HERE",
 )
-# "%VAR%", "%(name)s" and "%s" are templating placeholders; a value that merely starts
-# with "%" is a real secret.
+_WRITE_UPPER_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(r"[A-Z0-9_]+")
+_WRITE_LOWER_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(r"[a-z0-9_-]+")
+# "%VAR%", "%(name)s" and "%s" are templating placeholders (the whole value must match:
+# a value that merely starts with "%" is a real secret), as are "<...>", "${...}",
+# "$(...)" and "{{...}}".
 _WRITE_PERCENT_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(
     r"%(?:[A-Za-z_][A-Za-z0-9_]*%|\([A-Za-z_][A-Za-z0-9_]*\)[sdr]|[sdr])"
 )
+_WRITE_WRAPPED_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(
+    r"<\S*>|\$\{\S*\}|\$\(\S*\)|\{\{\S*\}\}"
+)
+# An UPPER_SNAKE key ("DB_PASSWORD") is an environment variable, where a value made of
+# letters only is a real secret; after a prose label ("Password: documentation") it is not.
+_WRITE_ENV_KEY: Final[re.Pattern[str]] = re.compile(r"[A-Z0-9]+(?:_[A-Z0-9]+)+")
 _WRITE_PATTERN_NAMES: Final[frozenset[str]] = frozenset(
     {"pem_private_key", "enterprise_credential", "known_token", "url_userinfo_secret"}
 )
-_PEM_BLOCK: Final[re.Pattern[str]] = re.compile(_PEM_PRIVATE_KEY)
-_WRITE_PEM_MARKER: Final[re.Pattern[str]] = re.compile(
-    r"-----(?:BEGIN|END) (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----"
-)
-_WRITE_WINDOW_MAX_EXTENSION: Final[int] = 20
+_BASIC_CREDENTIALS: Final[re.Pattern[bytes]] = re.compile(rb"[\x20-\x7e]+:[\x20-\x7e]+")
 _SENSITIVE_KEY: Final[re.Pattern[str]] = re.compile(rf"(?i){_SECRET_KEY_NAME}")
 
 
+def _is_placeholder(value: str) -> bool:
+    """Return whether ``value`` is documentation or a template, not a credential."""
+    if value.startswith(_WRITE_PLACEHOLDER_PREFIXES) or REDACTED in value:
+        return True
+    if (
+        _WRITE_PERCENT_PLACEHOLDER.fullmatch(value) is not None
+        or _WRITE_WRAPPED_PLACEHOLDER.fullmatch(value) is not None
+    ):
+        return True
+    if _WRITE_UPPER_PLACEHOLDER.fullmatch(value) is not None:
+        return any(word in value for word in _WRITE_PLACEHOLDER_WORDS)
+    if _WRITE_LOWER_PLACEHOLDER.fullmatch(value) is not None:
+        upper = value.upper()
+        return any(word in upper for word in _WRITE_PLACEHOLDER_WORDS)
+    return False
+
+
 def _looks_like_secret_value(raw: str, *, word_label: bool = False) -> bool:
-    """Judge one trimmed assignment value; ``word_label`` accepts long letters-only values."""
+    """Judge one assignment value; ``word_label`` accepts long letters-only values."""
     value = raw.strip(_WRITE_VALUE_TRIM)
     if value.startswith(REDACTED):
         remainder = value[len(REDACTED) :].strip(_WRITE_VALUE_TRIM + ":")
         return bool(remainder) and _looks_like_secret_value(remainder, word_label=word_label)
-    if len(value) < _WRITE_MIN_VALUE_CHARS or value.startswith(_WRITE_PLACEHOLDER_PREFIXES):
+    if len(value) < _WRITE_MIN_VALUE_CHARS:
         return False
-    if REDACTED in value or _WRITE_PERCENT_PLACEHOLDER.match(value) is not None:
+    if _is_placeholder(value) or _is_placeholder(raw.strip(_WRITE_QUOTE_TRIM)):
         return False
     if any(char.isdigit() for char in value) or any(
         not char.isalnum() and char not in "_-." for char in value
@@ -167,116 +208,43 @@ def _looks_like_secret_value(raw: str, *, word_label: bool = False) -> bool:
     return word_label and len(value) >= _WRITE_MIN_WORD_VALUE_CHARS and value.isalpha()
 
 
-def _block_scalar_has_secret(raw: str, *, word_label: bool) -> bool:
-    lines = [line.strip() for line in raw.splitlines()[1:]]
-    return any(
-        line
-        and not any(ch.isspace() for ch in line)
-        and _looks_like_secret_value(line, word_label=word_label)
-        for line in lines
-    )
-
-
-def _labelled_write_secret(found: re.Match[str]) -> bool:
+def _labelled_write_values(found: re.Match[str]) -> list[str]:
+    """Return the normalized secret values one labelled assignment holds."""
     value = found.group("value")
-    keyword = found.group("kw").lower()
-    word_label = keyword not in {"fingerprint", "thumbprint"}
+    key = found.group("key").strip("_-")
+    word_label = found.group("sep") == "=" or _WRITE_ENV_KEY.fullmatch(key) is not None
     if value.startswith(("|", ">")):
-        return _block_scalar_has_secret(value, word_label=word_label)
+        lines = [line.strip() for line in value.splitlines()[1:]]
+        return [
+            line.strip(_WRITE_VALUE_TRIM)
+            for line in lines
+            if line
+            and not any(ch.isspace() for ch in line)
+            and _looks_like_secret_value(line, word_label=word_label)
+        ]
     if found.group("nl") is not None and value.endswith(":"):
+        return []
+    if _looks_like_secret_value(value, word_label=word_label):
+        return [value.strip(_WRITE_VALUE_TRIM)]
+    return []
+
+
+def _basic_credentials(value: str) -> bool:
+    """Return whether ``value`` is base64 that decodes to a ``user:password`` pair."""
+    try:
+        decoded = base64.b64decode(value + "=" * (-len(value) % 4), validate=True)
+    except ValueError:
         return False
-    return _looks_like_secret_value(value, word_label=word_label)
+    return _BASIC_CREDENTIALS.fullmatch(decoded) is not None
 
 
-def _bearer_write_secret(text: str, found: re.Match[str]) -> bool:
+def _bearer_write_secret(found: re.Match[str]) -> bool:
     value = found.group("secret")
-    line_start = text.rfind("\n", 0, found.start()) + 1
-    in_authorization = _WRITE_AUTHORIZATION_LINE.search(text[line_start : found.end()]) is not None
-    return in_authorization or _looks_like_secret_value(value)
-
-
-def introduced_text(before: str | None, after: str) -> str:
-    """Return the lines of ``after`` that are not already present in ``before``.
-
-    Lines are compared as a multiset, so a duplicated line counts as introduced once more
-    than ``before`` held it. Without a ``before`` the whole ``after`` text is introduced.
-    """
-    if before is None:
-        return after
-    lines, indices = _introduced_indices(before, after)
-    return "".join(lines[index] for index in indices)
-
-
-def _introduced_indices(before: str, after: str) -> tuple[list[str], list[int]]:
-    remaining = Counter(before.splitlines(keepends=True))
-    after_lines = after.splitlines(keepends=True)
-    indices: list[int] = []
-    for index, line in enumerate(after_lines):
-        if remaining[line] > 0:
-            remaining[line] -= 1
-        else:
-            indices.append(index)
-    return after_lines, indices
-
-
-def _is_indented_or_blank(line: str) -> bool:
-    return not line.strip() or line[0] in " \t"
-
-
-def _window_bounds(lines: Sequence[str], index: int) -> tuple[int, int]:
-    """Return the line range around ``index`` that a multi-line credential could span."""
-    start = index
-    steps = 0
-    while start > 0 and steps < _WRITE_WINDOW_MAX_EXTENSION and _is_indented_or_blank(lines[start]):
-        start -= 1
-        steps += 1
-    start = max(start - 1, 0) if start == index else start
-    end = index
-    steps = 0
-    while (
-        end + 1 < len(lines)
-        and steps < _WRITE_WINDOW_MAX_EXTENSION
-        and _is_indented_or_blank(lines[end + 1])
-    ):
-        end += 1
-        steps += 1
-    return start, min(end + 1, len(lines) - 1)
-
-
-def _introduced_windows(
-    before: str, after: str
-) -> tuple[list[str], list[int], str, list[tuple[int, int]]]:
-    """Return ``after``'s lines, introduced indices, window text and introduced char spans.
-
-    Windows hold each introduced line with its neighbouring lines, because a multi-line
-    credential (a value after its label, an indented YAML block scalar) needs the
-    surrounding context that pre-existing text supplies.
-    """
-    lines, indices = _introduced_indices(before, after)
-    ranges: list[list[int]] = []
-    for index in indices:
-        start, end = _window_bounds(lines, index)
-        if ranges and start <= ranges[-1][1] + 1:
-            ranges[-1][1] = max(ranges[-1][1], end)
-        else:
-            ranges.append([start, end])
-    introduced = set(indices)
-    parts: list[str] = []
-    spans: list[tuple[int, int]] = []
-    offset = 0
-    for start, end in ranges:
-        for index in range(start, end + 1):
-            line = lines[index]
-            if index in introduced:
-                spans.append((offset, offset + len(line)))
-            parts.append(line)
-            offset += len(line)
-        if not parts[-1].endswith("\n"):
-            parts.append("\n")
-            offset += 1
-        parts.append("\n")
-        offset += 1
-    return lines, indices, "".join(parts), spans
+    if _looks_like_secret_value(value):
+        return True
+    if found.group("scheme").lower() != "basic" or _is_placeholder(value):
+        return False
+    return _basic_credentials(value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -359,21 +327,28 @@ class SecretRedactor:
                 return True
         return False
 
-    def _write_secret_spans(self, text: str) -> Iterator[tuple[int, int]]:
+    def _write_findings(self, text: str) -> Counter[str]:
+        """Count the normalized high-confidence secret values ``text`` holds.
+
+        One whole-text pass per detector, so multi-line credentials (PEM blocks, a value
+        on the line after its label, YAML block scalars of any depth) are seen whole.
+        """
+        found: Counter[str] = Counter()
         for name, pattern in self._named_patterns:
             if name in _WRITE_PATTERN_NAMES:
-                for found in pattern.finditer(text):
-                    yield found.span()
-            elif name == "bearer_secret":
-                for found in pattern.finditer(text):
-                    if _bearer_write_secret(text, found):
-                        yield found.span()
-        for found in _WRITE_LABELLED_SECRET.finditer(text):
-            if _labelled_write_secret(found):
-                yield found.span()
+                for hit in pattern.finditer(text):
+                    left, right = self._secret_span(pattern, hit)
+                    found[text[left:right]] += 1
+        for bearer in _WRITE_BEARER_SECRET.finditer(text):
+            if _bearer_write_secret(bearer):
+                found[bearer.group("secret")] += 1
+        for labelled in _WRITE_LABELLED_SECRET.finditer(text):
+            found.update(_labelled_write_values(labelled))
         for custom in self._custom_patterns:
-            for found in custom.finditer(text):
-                yield found.span()
+            for hit in custom.finditer(text):
+                left, right = self._secret_span(custom, hit)
+                found[text[left:right]] += 1
+        return found
 
     def contains_write_secret(self, text: str) -> bool:
         """Return whether ``text`` holds a high-confidence secret worth blocking a write for.
@@ -382,36 +357,23 @@ class SecretRedactor:
         reports credential formats, labelled assignments with a secret-looking value, bearer
         or basic credentials, and operator-configured custom patterns.
         """
-        return next(self._write_secret_spans(text), None) is not None
+        return bool(self._write_findings(text))
 
     def contains_write_secret_change(self, before: str | None, after: str) -> bool:
-        """Return whether turning ``before`` into ``after`` introduces a secret.
+        """Return whether turning ``before`` into ``after`` adds a secret to the note.
 
-        Only text the write introduces (with its neighbouring lines) can block it; secrets
-        already stored in the note do not. A PEM private key is the exception to line
-        locality: any introduced PEM marker, or any introduced line inside a BEGIN..END
-        private-key block of the result, blocks, so a key cannot be assembled across writes.
+        The findings of both texts are compared as multisets of normalized secret values:
+        the write is blocked when ``after`` holds a finding more often than ``before``.
+        Secrets already stored in the note therefore never block a later write, while any
+        way of assembling one (appending, filling a template, deleting a breaker) does.
         """
+        after_findings = self._write_findings(after)
+        if not after_findings:
+            return False
         if before is None:
-            return self.contains_write_secret(after)
-        lines, indices, window_text, spans = _introduced_windows(before, after)
-        for left, right in self._write_secret_spans(window_text):
-            if any(left < end and right > start for start, end in spans):
-                return True
-        if any(_WRITE_PEM_MARKER.search(lines[index]) for index in indices):
             return True
-        introduced = set(indices)
-        starts: list[int] = []
-        offset = 0
-        for line in lines:
-            starts.append(offset)
-            offset += len(line)
-        for block in _PEM_BLOCK.finditer(after):
-            first = bisect.bisect_right(starts, block.start()) - 1
-            last = bisect.bisect_right(starts, block.end() - 1) - 1
-            if any(index in introduced for index in range(first, last + 1)):
-                return True
-        return False
+        before_findings = self._write_findings(before)
+        return any(count > before_findings[value] for value, count in after_findings.items())
 
     def scan_text(self, text: str) -> list[SecretMatch]:
         """Return deduplicated, redacted secret findings ordered by line number."""
