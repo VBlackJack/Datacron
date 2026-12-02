@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -254,3 +255,51 @@ def test_support_bundle_scrubs_trailing_paths_in_doctor_details(
     dumped = json.dumps(bundle)
     assert "secret-extra-mount" not in dumped
     assert "secretcorp" not in dumped
+
+
+@pytest.mark.parametrize(
+    ("raw_path", "username"),
+    [
+        (r"C:\Users\jdoe\Vault\x.md", "jdoe"),
+        (r"c:\users\JDoe\Vault\x.md", "jdoe"),
+        ("/home/jdoe/Vault/x.md", "jdoe"),
+        ("/Users/jdoe/Vault/x.md", "jdoe"),
+    ],
+)
+def test_support_bundle_scrubs_repr_escaped_oserror_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    raw_path: str,
+    username: str,
+) -> None:
+    import dataclasses
+
+    import datacron.doctor as doctor_module
+
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+    fake_home = tmp_path / "Users" / "fakehome"
+    fake_home.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: fake_home))
+    leaked = str(PermissionError(13, "Permission denied", raw_path))
+    assert "jdoe" in leaked.casefold()
+    home_leak = str(PermissionError(13, "Permission denied", str(fake_home / "n.md")))
+    original = doctor_module.run_doctor_async
+
+    async def inject(*args: Any, **kwargs: Any) -> doctor_module.DoctorReport:
+        report = await original(*args, **kwargs)
+        extra = doctor_module.DoctorCheck(
+            name="injected", status="error", summary=leaked, remediation=home_leak
+        )
+        return dataclasses.replace(report, checks=(*report.checks, extra))
+
+    monkeypatch.setattr(doctor_module, "run_doctor_async", inject)
+
+    bundle = doctor_module.build_support_bundle(vault, settings=Settings(vault_root=vault))
+
+    dumped = json.dumps(bundle)
+    assert username not in dumped.casefold()
+    assert "fakehome" not in dumped
+    injected = next(c for c in bundle["doctor"]["checks"] if c["name"] == "injected")
+    assert "Vault" not in injected["summary"]
+    assert "x.md" not in dumped

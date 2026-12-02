@@ -96,6 +96,15 @@ _TRAILING_REL_PATH_RE: Final[re.Pattern[str]] = re.compile(
     r"(?:[/\\]|\.[A-Za-z0-9]{1,12}(?=[\s'\"`,;()\[\]{}.]|$))))+)"
 )
 
+_USER_DIR_FALLBACK_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:[A-Za-z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/)|/home/|/Users/)"
+    r"[^\\/'\"`\s<>,;:]+",
+    re.IGNORECASE,
+)
+_WINDOWS_DRIVE_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z]:[/\\]")
+_MIN_USERNAME_SCRUB_CHARS: Final[int] = 3
+_USER_TAG: Final[str] = "<user>"
+
 DoctorStatus = Literal["ok", "warn", "error"]
 _STATUS_ORDER: Final[dict[DoctorStatus, int]] = {"ok": 0, "warn": 1, "error": 2}
 
@@ -585,6 +594,7 @@ def _scrub_roots(text: str, replacements: Sequence[tuple[str, str]]) -> str:
             if fold
             else cleaned.replace(raw_root, tag)
         )
+    cleaned = _USER_DIR_FALLBACK_RE.sub("<home>", cleaned)
     cleaned = _QUOTED_SINGLE_TAIL_RE.sub(
         lambda match: f"{match.group(1)}/{_hash_path_value(match.group(2))}",
         cleaned,
@@ -599,13 +609,20 @@ def _scrub_roots(text: str, replacements: Sequence[tuple[str, str]]) -> str:
     )
 
 
+def _path_spellings(path: Path) -> list[str]:
+    """Return every textual form a path can take inside an exception message."""
+    plain = str(path)
+    # OSError messages embed the filename in repr form, with doubled backslashes.
+    return [plain, path.as_posix(), plain.replace("\\", "\\\\")]
+
+
 def _add_path_replacement(replacements: list[tuple[str, str]], path: Path, tag: str) -> None:
-    replacements.extend([(str(path), tag), (path.as_posix(), tag)])
+    replacements.extend((spelling, tag) for spelling in _path_spellings(path))
     try:
         resolved = path.expanduser().resolve()
     except OSError:
         return
-    replacements.extend([(str(resolved), tag), (resolved.as_posix(), tag)])
+    replacements.extend((spelling, tag) for spelling in _path_spellings(resolved))
 
 
 def _anonymize_value(
@@ -695,6 +712,9 @@ async def build_support_bundle_async(
     if active.ripgrep_path and active.ripgrep_path != "rg":
         hashed_rg = _hash_path_value(active.ripgrep_path)
         _add_path_replacement(replacements_list, Path(active.ripgrep_path), hashed_rg)
+    username = Path.home().name
+    if len(username) >= _MIN_USERNAME_SCRUB_CHARS:
+        replacements_list.append((username, _USER_TAG))
     replacements_list.sort(key=lambda pair: len(pair[0]), reverse=True)
 
     raw_bundle: dict[str, Any] = {

@@ -280,7 +280,7 @@ def _placement_tag(organization: OrganizationConfig, kind: str) -> str:
     if policy is None:
         raise EssentialRefusalError(_REFUSAL_NO_TAG_POLICY)
     namespace = policy.placement_namespace.casefold()
-    declared = {rule.tag for rule in organization.rules}
+    declared = {rule.tag.casefold(): rule.tag for rule in organization.rules}
     allowed = [
         candidate
         for candidate in ESSENTIAL_REMEMBER_KINDS
@@ -293,7 +293,7 @@ def _placement_tag(organization: OrganizationConfig, kind: str) -> str:
             f"no organization rule is declared for kind {kind!r} (tag {tag!r}); "
             f"kinds this vault allows: {', '.join(allowed) if allowed else 'none'}"
         )
-    return tag
+    return declared[tag]
 
 
 def _validate_remember(content: str, kind: str, source: str | None) -> tuple[str, str | None]:
