@@ -997,7 +997,7 @@ def test_placement_tag_matches_case_insensitively_and_keeps_rule_spelling() -> N
     # model_construct bypasses the lowercase-rule validator: the helper must still be
     # case-insensitive on both sides and return the declared spelling.
     organization = OrganizationConfig.model_construct(
-        rules=[OrganizationRule.model_construct(tag="Type/fact", folder="_memory/facts")],
+        rules=(OrganizationRule.model_construct(tag="Type/fact", folder="_memory/facts"),),
         tags=OrganizationTagPolicy.model_construct(placement_namespace="Type"),
     )
 
