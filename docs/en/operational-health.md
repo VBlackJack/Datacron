@@ -323,7 +323,7 @@ DATACRON_READ_ONLY=true
 
 The live MCP registry then omits `create_note_ai`, `append_journal`, `set_frontmatter`,
 `patch_note_preamble`, `patch_note_section`, `delete_note_section`, `rename_note_section`, `move_note_section`,
-`revert_note`, and `apply_organization_manifest`. Direct calls also fail with `ReadOnlyModeError`.
+`revert_note`, `apply_organization_manifest`, `remember`, and `runbook_capture`. Direct calls also fail with `ReadOnlyModeError`.
 
 The guarantee includes the `.datacron` sidecar: startup recovery is skipped, the
 prebuilt SQLite index opens with `mode=ro`, and search read-repair is disabled. The

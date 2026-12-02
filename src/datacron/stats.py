@@ -170,6 +170,7 @@ async def _scan_notes_stats(
     vault_root: Path,
     settings: Settings,
     *,
+    admission_policy: NoteAdmissionPolicy | None = None,
     org_cfg: OrganizationConfig | None,
     ref_day: date,
     runbook_prefix: str,
@@ -177,7 +178,12 @@ async def _scan_notes_stats(
 ) -> tuple[int, int, int, int, int, FreshnessBreakdown]:
     if not vault_root.is_dir():
         return 0, 0, 0, 0, 0, FreshnessBreakdown()
-    reader = build_configured_reader(vault_root, read_only=True, settings=settings)
+    reader = build_configured_reader(
+        vault_root,
+        read_only=True,
+        settings=settings,
+        admission_policy=admission_policy,
+    )
     note_entries = (
         prefetched_note_entries
         if prefetched_note_entries is not None
@@ -337,6 +343,7 @@ async def compute_vault_stats_async(
     ) = await _scan_notes_stats(
         resolved_vault,
         active,
+        admission_policy=admission_policy,
         org_cfg=org_cfg,
         ref_day=today or utc_today(),
         runbook_prefix=runbook_prefix,

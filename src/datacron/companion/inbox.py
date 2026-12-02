@@ -70,7 +70,11 @@ from datacron.core.operation_log import (
 from datacron.core.paths import PathConfinementError, sidecar_index_db
 from datacron.core.scope import NoteAdmissionError, admits_note_path
 from datacron.core.security import SecretRedactor
-from datacron.core.vault_writer import VaultLockBusyError, WriteConflictError
+from datacron.core.vault_writer import (
+    SecretWriteBlockedError,
+    VaultLockBusyError,
+    WriteConflictError,
+)
 from datacron.i18n import t
 from datacron.mcp.server import build_app
 from datacron.mcp.tools.payloads import VAULT_LOCK_BUSY_CODE
@@ -104,6 +108,7 @@ _WRITE_CONFLICT_ERROR_TYPE: Final[str] = WriteConflictError.__name__
 _REVERT_FAILURES: Final[dict[str, tuple[str, HTTPStatus]]] = {
     ReadOnlyModeError.__name__: ("inbox_writes_disabled", HTTPStatus.FORBIDDEN),
     DurabilityUnavailableError.__name__: ("inbox_writes_disabled", HTTPStatus.FORBIDDEN),
+    SecretWriteBlockedError.__name__: ("inbox_revert_secret_blocked", HTTPStatus.FORBIDDEN),
     _WRITE_CONFLICT_ERROR_TYPE: ("inbox_revert_conflict", HTTPStatus.CONFLICT),
     HistoryUnavailableError.__name__: ("inbox_history_unavailable", HTTPStatus.CONFLICT),
     OperationLogError.__name__: ("inbox_history_unavailable", HTTPStatus.CONFLICT),
@@ -289,29 +294,31 @@ async def list_companion_inbox(
         cutoff = datetime.now(tz=UTC) - timedelta(seconds=INBOX_SINCE_WINDOWS_SECONDS[since])
     needle = note_filter.casefold() if note_filter else None
 
-    matching: list[OperationRecord] = []
+    matching: list[tuple[OperationRecord, str, str]] = []
+    redact = SecretRedactor.retrieval_enabled(app.settings)
     for rec in reversed(await _admitted_records(app)):
         if unreviewed_only and rec.operation_id in state.reviewed:
             continue
         if tool_filter is not None and rec.tool != tool_filter:
             continue
-        if actor_filter is not None and rec.actor != actor_filter:
+        safe_actor = app.secret_redactor.redact_text(rec.actor) if redact else rec.actor
+        if actor_filter is not None and safe_actor != actor_filter:
             continue
-        if needle is not None and needle not in rec.rel_path.casefold():
+        safe_path = _redact_path(app, rec.rel_path)
+        if needle is not None and needle not in safe_path.casefold():
             continue
         if cutoff is not None:
             stamp = _parse_timestamp(rec.timestamp)
             if stamp is None or stamp < cutoff:
                 continue
-        matching.append(rec)
+        matching.append((rec, safe_path, safe_actor))
 
     page = matching[offset : offset + limit]
     writes_enabled = app.write_policy.effective_writes_enabled
-    present = await _present(app, (rec.before_hash for rec in page))
+    present = await _present(app, (rec.before_hash for rec, _safe_path, _safe_actor in page))
     rows: list[dict[str, Any]] = []
-    for rec in page:
+    for rec, safe_path, safe_actor in page:
         title, content_hash = await _current_note(app, rec.rel_path)
-        safe_path = _redact_path(app, rec.rel_path)
         can_revert = (
             writes_enabled
             and app.scope.allows_rel_path(rec.rel_path, "write")
@@ -328,7 +335,7 @@ async def list_companion_inbox(
                 "title": title if title is not None else _redact_path(app, Path(rec.rel_path).stem),
                 "op": rec.op,
                 "tool": rec.tool,
-                "actor": rec.actor,
+                "actor": safe_actor,
                 "reviewed": rec.operation_id in state.reviewed,
                 "can_revert": can_revert,
                 "content_hash": content_hash,
@@ -466,6 +473,8 @@ async def review_companion_inbox(
     raw_hash = payload.get("expected_state_hash")
     expected = raw_hash if isinstance(raw_hash, str) and raw_hash else None
     app, vault_root, settings = _open_required(profile_path, locale)
+    if settings.read_only:
+        raise _refuse(locale, "read_only_policy", HTTPStatus.FORBIDDEN)
     await _find_record(app, operation_id, locale)
 
     def journal_ids() -> list[str]:

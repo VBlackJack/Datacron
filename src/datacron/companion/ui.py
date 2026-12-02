@@ -29,6 +29,7 @@ _DEFAULT_HTML_LANG: Final[str] = "fr"
 
 _CSS_TEMPLATE: Final[str] = """
 :root {
+  color-scheme: dark;
   --bg: __background__;
   --surface: __surface__;
   --card: __card__;
@@ -104,7 +105,8 @@ body {
   border-left-color: var(--accent);
 }
 .nav-btn:focus-visible, button:focus-visible, input:focus-visible,
-select:focus-visible, textarea:focus-visible, .list-item:focus-visible {
+select:focus-visible, textarea:focus-visible, .list-item:focus-visible,
+.mono-box:focus-visible, .diff-box:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
@@ -130,6 +132,7 @@ select:focus-visible, textarea:focus-visible, .list-item:focus-visible {
 }
 .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+.grid-4 > *, .grid-2 > * { min-width: 0; }
 .stat-box {
   background: var(--highlight);
   border-radius: var(--control-radius);
@@ -148,6 +151,10 @@ input[type="text"], input[type="number"], select, textarea {
   padding: 8px 12px;
   font-family: var(--font-sans);
   font-size: 13px;
+}
+input::placeholder, textarea::placeholder {
+  color: var(--text-secondary);
+  opacity: 1;
 }
 textarea { font-family: var(--font-mono); min-height: 90px; resize: vertical; }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
@@ -378,7 +385,7 @@ _HTML_BODY: Final[str] = """
           <button class="btn" id="btn-cleanup-only"
             data-i18n="vaults.cleanup_only_button"></button>
         </div>
-        <div id="vaults-output" class="mono-box panel" aria-live="polite"></div>
+        <div id="vaults-output" tabindex="0" class="mono-box panel" aria-live="polite"></div>
       </div>
     </section>
 
@@ -388,14 +395,12 @@ _HTML_BODY: Final[str] = """
         <div class="grid-2">
           <div>
             <label for="inp-search-query" data-i18n="search.query_label"></label>
-            <input type="text" id="inp-search-query" aria-label="Search query"
-              data-i18n-aria="search.query_placeholder"
+            <input type="text" id="inp-search-query"
               data-i18n-placeholder="search.query_placeholder" />
           </div>
           <div>
             <label for="inp-search-folder" data-i18n="search.folder_label"></label>
-            <input type="text" id="inp-search-folder" aria-label="Folder filter"
-              data-i18n-aria="search.folder_placeholder"
+            <input type="text" id="inp-search-folder"
               data-i18n-placeholder="search.folder_placeholder" />
           </div>
         </div>
@@ -417,7 +422,7 @@ _HTML_BODY: Final[str] = """
         <div class="card" id="search-results-list" aria-live="polite"></div>
         <div class="card">
           <h2 data-i18n="search.preview_title"></h2>
-          <div id="search-preview-box" class="mono-box panel" aria-live="polite"></div>
+          <div id="search-preview-box" tabindex="0" class="mono-box panel" aria-live="polite"></div>
         </div>
       </div>
     </section>
@@ -429,7 +434,7 @@ _HTML_BODY: Final[str] = """
           <button class="btn btn-primary" id="btn-graph-analyze"
             data-i18n="graph.analyze_button"></button>
         </div>
-        <div id="graph-output" class="mono-box panel" aria-live="polite"></div>
+        <div id="graph-output" tabindex="0" class="mono-box panel" aria-live="polite"></div>
       </div>
       <div class="card">
         <h2 data-i18n="graph.compaction_title"></h2>
@@ -441,7 +446,7 @@ _HTML_BODY: Final[str] = """
           <button class="btn btn-primary" id="btn-compact-apply"
             data-i18n="graph.compaction_apply_btn"></button>
         </div>
-        <div id="compact-output" class="mono-box panel" aria-live="polite"></div>
+        <div id="compact-output" tabindex="0" class="mono-box panel" aria-live="polite"></div>
       </div>
     </section>
 
@@ -466,7 +471,7 @@ _HTML_BODY: Final[str] = """
           <button class="btn btn-primary" id="btn-mcp-configure"
             data-i18n="mcp.configure_button"></button>
         </div>
-        <div id="mcp-targets-box" class="mono-box panel" aria-live="polite"></div>
+        <div id="mcp-targets-box" tabindex="0" class="mono-box panel" aria-live="polite"></div>
       </div>
     </section>
 
@@ -481,7 +486,7 @@ _HTML_BODY: Final[str] = """
           <button class="btn" id="btn-audit-export-csv"
             data-i18n="history.export_csv"></button>
         </div>
-        <div id="history-output" class="mono-box panel" aria-live="polite"></div>
+        <div id="history-output" tabindex="0" class="mono-box panel" aria-live="polite"></div>
       </div>
     </section>
 
@@ -560,7 +565,7 @@ _HTML_BODY: Final[str] = """
             data-i18n="doctor.run_button"></button>
           <span id="doctor-overall-badge" class="badge" role="status"></span>
         </div>
-        <div id="doctor-output" class="mono-box panel" aria-live="polite"></div>
+        <div tabindex="0" id="doctor-output" class="mono-box panel" aria-live="polite"></div>
       </div>
       <div class="card">
         <div class="row">
@@ -568,7 +573,7 @@ _HTML_BODY: Final[str] = """
           <button class="btn" id="btn-stats-reload"
             data-i18n="doctor.stats_reload_button"></button>
         </div>
-        <div id="doctor-stats-output" class="mono-box panel" aria-live="polite"></div>
+        <div tabindex="0" id="doctor-stats-output" class="mono-box panel" aria-live="polite"></div>
       </div>
     </section>
 
@@ -578,7 +583,7 @@ _HTML_BODY: Final[str] = """
         <div class="row">
           <span class="badge" id="lbl-vault-cfg-status" role="status"></span>
         </div>
-        <div id="vault-cfg-errors" class="mono-box panel" hidden>
+        <div tabindex="0" id="vault-cfg-errors" class="mono-box panel" hidden>
           <h2 data-i18n="settings.errors_title"></h2>
           <ul id="vault-cfg-error-list"></ul>
         </div>
@@ -612,8 +617,8 @@ _HTML_BODY: Final[str] = """
     </section>
   </main>
 </div>
-<footer class="status-bar" role="status" aria-live="polite">
-  <span id="status-message"></span>
+<footer class="status-bar">
+  <span id="status-message" role="status" aria-live="polite"></span>
   <button class="btn" id="btn-global-refresh" data-i18n="app.refresh"></button>
 </footer>
 """
@@ -627,6 +632,10 @@ let BUSY = false;
 let GRAPH_CACHE = null;
 let HISTORY_CACHE = null;
 let STATS_CACHE = null;
+let SYNC_CACHE = null;
+let COMPACT_CACHE = null;
+let LAST_SEARCH_RES = null;
+let SELECTED_SEARCH_INDEX = 0;
 
 function i18nText(dotted) {
   const source = (APP_STATE && APP_STATE.i18n) || FALLBACK_I18N;
@@ -681,11 +690,13 @@ async function runAction(btn, fn) {
     return;
   }
   BUSY = true;
+  const activeEl = document.activeElement;
   const buttons = Array.from(document.querySelectorAll("button.btn"));
   buttons.forEach((b) => { b.disabled = true; });
   const origText = btn ? btn.textContent : null;
-  if (btn && origText) {
-    btn.textContent = origText + "...";
+  const pendingText = origText ? origText + "..." : null;
+  if (btn && pendingText !== null) {
+    btn.textContent = pendingText;
   }
   document.body.setAttribute("aria-busy", "true");
   try {
@@ -694,12 +705,21 @@ async function runAction(btn, fn) {
     setStatus(err && err.message ? err.message : String(err));
   } finally {
     buttons.forEach((b) => { b.disabled = false; });
-    if (btn && origText !== null) {
+    if (btn && origText !== null && btn.textContent === pendingText) {
       btn.textContent = origText;
     }
     document.body.removeAttribute("aria-busy");
     BUSY = false;
     refreshActionAvailability();
+    if (
+      activeEl &&
+      activeEl.isConnected &&
+      !activeEl.disabled &&
+      !activeEl.hidden &&
+      (document.activeElement === document.body || !document.activeElement)
+    ) {
+      activeEl.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -751,16 +771,61 @@ function activateTab(tabName, moveFocus) {
   }
 }
 
-function populateSelect(id, items, selectedVal) {
+function populateSelect(id, items, selectedVal, labelFn) {
   const sel = document.getElementById(id);
   sel.innerHTML = "";
   items.forEach((item) => {
     const opt = document.createElement("option");
     opt.value = String(item);
-    opt.textContent = String(item);
+    opt.textContent = labelFn ? labelFn(item) : String(item);
     if (String(item) === String(selectedVal)) opt.selected = true;
     sel.appendChild(opt);
   });
+}
+
+function translateChoice(prefix, value) {
+  const raw = String(value || "");
+  const norm = raw.replace(/-/g, "_");
+  return i18nText("choices." + prefix + "_" + norm) || raw;
+}
+
+function populateAllChoiceSelects(state, preserveSelection) {
+  const choices = (state && state.choices) || {};
+  const prof = state && state.profile_snapshot ? state.profile_snapshot.profile : {};
+  const readVal = (id, fallback) => {
+    if (!preserveSelection) return fallback;
+    const el = document.getElementById(id);
+    return (el && el.value) ? el.value : fallback;
+  };
+  populateSelect(
+    "sel-mcp-client",
+    choices.clients || [],
+    readVal("sel-mcp-client", "all"),
+    (val) => translateChoice("client", val)
+  );
+  populateSelect(
+    "sel-mcp-scope",
+    choices.scopes || [],
+    readVal("sel-mcp-scope", "both"),
+    (val) => translateChoice("scope", val)
+  );
+  populateSelect(
+    "sel-migrate-scope",
+    choices.scopes || [],
+    readVal("sel-migrate-scope", "both"),
+    (val) => translateChoice("scope", val)
+  );
+  populateSelect(
+    "sel-durability",
+    choices.durability_modes || [],
+    readVal("sel-durability", prof.durability || "best-effort"),
+    (val) => translateChoice("durability", val)
+  );
+  populateSelect(
+    "sel-timeout",
+    choices.timeouts || [],
+    readVal("sel-timeout", prof.cli_timeout_seconds)
+  );
 }
 
 function appendRows(container, title, rows) {
@@ -836,11 +901,16 @@ function renderMcpSetup(out) {
 }
 
 function renderSync(out) {
+  SYNC_CACHE = out;
   const box = document.getElementById("vaults-output");
   box.replaceChildren();
-  appendRows(box, null, [[i18nText("vaults.result_mode"), out.mode]]);
+  const modeLabel = i18nText("vaults.sync_mode_" + String(out.mode || "")) || out.mode;
+  appendRows(box, null, [[i18nText("vaults.result_mode"), modeLabel]]);
   appendRows(box, i18nText("vaults.result_stats"),
-    Object.entries(out.stats || {}).map(([key, value]) => [key, value]));
+    Object.entries(out.stats || {}).map(([key, value]) => [
+      i18nText("vaults.sync_stat_" + key) || key,
+      value
+    ]));
 }
 
 function renderMigration(mig, clientsRequested) {
@@ -962,8 +1032,10 @@ function renderStats(stats) {
       i18nText("doctor.stats_governance"),
       i18nText("doctor.stats_field_read_only") + "=" +
         i18nText(stats.read_only ? "app.bool_true" : "app.bool_false") + ", " +
-        i18nText("doctor.stats_field_durability") + "=" + stats.durability + ", " +
-        i18nText("doctor.stats_field_redaction") + "=" + stats.secret_redaction + ", " +
+        i18nText("doctor.stats_field_durability") + "=" +
+        translateChoice("durability", stats.durability) + ", " +
+        i18nText("doctor.stats_field_redaction") + "=" +
+        translateChoice("redaction", stats.secret_redaction) + ", " +
         i18nText("doctor.stats_field_policy") + "=" + policyLabel
     ]
   ]);
@@ -983,7 +1055,7 @@ async function downloadAuditExport(fmt) {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   setStatus(formatText(i18nText("history.export_done"), {
     count: res.count,
     format: String(res.format || fmt).toUpperCase()
@@ -1358,20 +1430,41 @@ function renderState(state) {
 
   renderVaultCfg(state.vault_config_snapshot);
 
-  populateSelect("sel-mcp-client", state.choices.clients, "all");
-  populateSelect("sel-mcp-scope", state.choices.scopes, "both");
-  populateSelect("sel-migrate-scope", state.choices.scopes, "both");
-  populateSelect("sel-durability", state.choices.durability_modes, prof.durability);
-  populateSelect("sel-timeout", state.choices.timeouts, prof.cli_timeout_seconds);
+  populateAllChoiceSelects(state, false);
   document.getElementById("chk-mcp-write").checked = Boolean(prof.enable_write);
   renderMcpTargets(state.mcp_targets);
-  renderInboxAll();
   const vaultKey = (prof.vault_path || "") + "|" + (prof.memory_vault_path || "");
   if (LAST_VAULT_KEY && vaultKey !== LAST_VAULT_KEY) {
     DOCTOR_LOADED = false;
     DOCTOR_CACHE = null;
+    STATS_CACHE = null;
+    GRAPH_CACHE = null;
+    HISTORY_CACHE = null;
+    SYNC_CACHE = null;
+    COMPACT_CACHE = null;
+    LAST_SEARCH_RES = null;
+    SELECTED_SEARCH_INDEX = 0;
+    INBOX.loaded = false;
+    INBOX.rows = [];
+    INBOX.total = 0;
+    INBOX.stateHash = null;
+    clearInboxDetail();
+    renderInboxList();
+    [
+      "doctor-stats-output",
+      "graph-output",
+      "history-output",
+      "vaults-output",
+      "compact-output",
+      "search-results-list",
+      "search-preview-box"
+    ].forEach((boxId) => {
+      const box = document.getElementById(boxId);
+      if (box) box.replaceChildren();
+    });
   }
   LAST_VAULT_KEY = vaultKey;
+  renderInboxAll();
   if (DOCTOR_LOADED && DOCTOR_CACHE) {
     renderDoctor(DOCTOR_CACHE);
   } else {
@@ -1423,8 +1516,18 @@ async function savePreferences(preferences) {
 }
 
 async function saveLanguage() {
-  const lang = document.getElementById("lang-select").value;
-  const res = await savePreferences({ ui_language: lang });
+  const selectEl = document.getElementById("lang-select");
+  const prevLang = APP_STATE && APP_STATE.profile_snapshot && APP_STATE.profile_snapshot.profile
+    ? APP_STATE.profile_snapshot.profile.ui_language
+    : null;
+  const lang = selectEl.value;
+  let res = null;
+  try {
+    res = await savePreferences({ ui_language: lang });
+  } catch (err) {
+    if (prevLang) selectEl.value = prevLang;
+    throw err;
+  }
   if (APP_STATE) {
     APP_STATE.i18n = res.i18n;
     APP_STATE.profile_snapshot = res.profile_snapshot;
@@ -1440,6 +1543,7 @@ async function saveLanguage() {
     if (rdy.vault_mode === "dual") badge.textContent = res.i18n.home.status_dual;
     else if (rdy.vault_ready) badge.textContent = res.i18n.home.status_single;
     else badge.textContent = res.i18n.home.status_unconfigured;
+    populateAllChoiceSelects(APP_STATE, true);
     renderMcpTargets(APP_STATE.mcp_targets);
     const cfgStatus = document.getElementById("lbl-vault-cfg-status");
     const vcfg = APP_STATE.vault_config_snapshot;
@@ -1453,7 +1557,10 @@ async function saveLanguage() {
     applyTranslations(res.i18n, lang);
   }
   renderInboxAll();
+  if (SYNC_CACHE) renderSync(SYNC_CACHE);
+  if (LAST_SEARCH_RES) renderSearchResults(LAST_SEARCH_RES);
   if (GRAPH_CACHE) renderGraph(GRAPH_CACHE);
+  if (COMPACT_CACHE) renderCompaction(COMPACT_CACHE);
   if (HISTORY_CACHE) renderHistory(HISTORY_CACHE);
   if (STATS_CACHE) renderStats(STATS_CACHE);
   if (DOCTOR_LOADED) await loadDoctor();
@@ -1496,15 +1603,28 @@ async function saveVaultConfig() {
   setStatus(i18nText("settings.saved"));
 }
 
+function translateSourceVault(rawSource) {
+  const src = String(rawSource || "docs");
+  if (src === "docs") return i18nText("search.source_docs") || src;
+  if (src === "memory") return i18nText("search.source_memory") || src;
+  if (src.startsWith("extra:")) {
+    return (i18nText("search.source_extra") || "extra") + ":" + src.slice(6);
+  }
+  return src;
+}
+
 function renderSearchPreview(item) {
   const box = document.getElementById("search-preview-box");
   box.replaceChildren();
   if (!item) return;
   appendRows(box, item.note_rel_path || "", [
-    ["chunk_id", item.chunk_id || "-"],
-    ["section", item.section_title || "-"],
-    ["source", item.source_vault || "docs"],
-    ["score", item.score !== undefined ? item.score : "-"]
+    [i18nText("search.preview_chunk_id") || "chunk_id", item.chunk_id || "-"],
+    [i18nText("search.preview_section") || "section", item.section_title || "-"],
+    [i18nText("search.preview_source") || "source", translateSourceVault(item.source_vault)],
+    [
+      i18nText("search.preview_score") || "score",
+      item.score !== undefined ? item.score : "-"
+    ]
   ]);
   const text = item.text || item.snippet || item.content || "";
   if (text) {
@@ -1514,30 +1634,31 @@ function renderSearchPreview(item) {
   }
 }
 
-async function executeSearch() {
-  const res = await apiCall("/api/search", "POST", {
-    query: document.getElementById("inp-search-query").value,
-    folder: document.getElementById("inp-search-folder").value,
-    mode: document.getElementById("sel-search-mode").value
-  });
+function renderSearchResults(res) {
+  LAST_SEARCH_RES = res;
   const listEl = document.getElementById("search-results-list");
   listEl.replaceChildren();
-  const items = res.results || [];
+  const items = (res && res.results) || [];
   if (!items.length) {
+    SELECTED_SEARCH_INDEX = 0;
     listEl.textContent = i18nText("search.empty_state");
     renderSearchPreview(null);
     return;
+  }
+  if (SELECTED_SEARCH_INDEX < 0 || SELECTED_SEARCH_INDEX >= items.length) {
+    SELECTED_SEARCH_INDEX = 0;
   }
   const buttons = [];
   items.forEach((item, index) => {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "list-item" + (index === 0 ? " selected" : "");
-    if (index === 0) btn.setAttribute("aria-current", "true");
-    const src = item.source_vault || "docs";
+    btn.className = "list-item" + (index === SELECTED_SEARCH_INDEX ? " selected" : "");
+    if (index === SELECTED_SEARCH_INDEX) btn.setAttribute("aria-current", "true");
+    const src = translateSourceVault(item.source_vault);
     const sec = item.section_title || "-";
     btn.textContent = `[${src}] ${item.note_rel_path} (${sec})`;
     btn.addEventListener("click", () => {
+      SELECTED_SEARCH_INDEX = index;
       buttons.forEach((b) => {
         b.classList.remove("selected");
         b.removeAttribute("aria-current");
@@ -1549,11 +1670,24 @@ async function executeSearch() {
     buttons.push(btn);
     listEl.appendChild(btn);
   });
-  renderSearchPreview(items[0]);
+  renderSearchPreview(items[SELECTED_SEARCH_INDEX]);
+}
+
+async function executeSearch() {
+  SELECTED_SEARCH_INDEX = 0;
+  const res = await apiCall("/api/search", "POST", {
+    query: document.getElementById("inp-search-query").value,
+    folder: document.getElementById("inp-search-folder").value,
+    mode: document.getElementById("sel-search-mode").value
+  });
+  renderSearchResults(res);
 }
 
 function clearSearch() {
+  LAST_SEARCH_RES = null;
+  SELECTED_SEARCH_INDEX = 0;
   document.getElementById("inp-search-query").value = "";
+  document.getElementById("inp-search-folder").value = "";
   document.getElementById("search-results-list").replaceChildren();
   renderSearchPreview(null);
 }
@@ -1588,19 +1722,33 @@ async function runCleanupOnly() {
   renderMigration(out.migration, false);
 }
 
+function formatCompactionValue(val) {
+  if (typeof val === "boolean") {
+    return i18nText(val ? "app.bool_true" : "app.bool_false");
+  }
+  return val;
+}
+
+function translateCompactionField(key) {
+  return i18nText("graph.compact_field_" + key) || key;
+}
+
 function renderCompaction(out) {
+  COMPACT_CACHE = out;
   const box = document.getElementById("compact-output");
   box.replaceChildren();
   const rows = Object.entries(out || {})
     .filter(([_k, v]) => !Array.isArray(v) && (v === null || typeof v !== "object"))
-    .map(([k, v]) => [k, v]);
+    .map(([k, v]) => [translateCompactionField(k), formatCompactionValue(v)]);
   if (rows.length) appendRows(box, i18nText("graph.compaction_title"), rows);
   Object.entries(out || {}).forEach(([k, v]) => {
     if (Array.isArray(v)) {
-      appendList(box, k, v.map((entry) =>
+      appendList(box, translateCompactionField(k), v.map((entry) =>
         typeof entry === "string"
           ? entry
-          : Object.entries(entry).map(([ek, ev]) => ek + "=" + ev).join(", ")
+          : Object.entries(entry)
+            .map(([ek, ev]) => translateCompactionField(ek) + "=" + formatCompactionValue(ev))
+            .join(", ")
       ));
     }
   });
@@ -1697,7 +1845,11 @@ window.addEventListener("DOMContentLoaded", () => {
   mcpBtn.addEventListener("click", () => runAction(mcpBtn, async () => {
     const client = document.getElementById("sel-mcp-client").value;
     const scope = document.getElementById("sel-mcp-scope").value;
-    if (!window.confirm(formatText(i18nText("mcp.configure_confirm"), { client, scope }))) return;
+    const confirmVars = {
+      client: translateChoice("client", client),
+      scope: translateChoice("scope", scope)
+    };
+    if (!window.confirm(formatText(i18nText("mcp.configure_confirm"), confirmVars))) return;
     renderMcpSetup(await apiCall("/api/mcp-setup", "POST", {
       client,
       install_scope: scope,

@@ -273,7 +273,16 @@ def test_secret_redactor_markdown_yaml_boundaries_pem_and_sarif_encoding(
         for r in qc_corrupt.to_sarif()["runs"][0]["results"]
     )
 
-    monkeypatch.setattr(Path, "read_bytes", lambda _self: (_ for _ in ()).throw(OSError("denied")))
+    from typing import Any
+
+    real_open: Any = Path.open
+
+    def _deny_md_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.suffix == ".md":
+            raise OSError("denied")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _deny_md_open)
     rep = scan_vault_secrets(vault)
     assert rep.scan_errors
     assert any(r["ruleId"] == "datacron/scan-error" for r in rep.to_sarif()["runs"][0]["results"])

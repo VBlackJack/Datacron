@@ -212,7 +212,7 @@ Datacron-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /VAULT="C:\Users\me\Notes" /IND
   `_journal`.
 - `/DISABLEWRITE` : retire la liste d'autorisation d'écriture de chaque entrée cliente.
 - `/MACHINEWIDEWRITE` : persiste aussi cette allowlist dans l'environnement utilisateur ; ignoré
-  sans `/ENABLEWRITE`.
+  sans `/ENABLEWRITE` ni `/PRESET=team-runbook` (et incompatible avec `/PRESET=enterprise-readonly`).
 
 Sans `/RESETCONFIG`, la configuration existante est conservée. Sans `/ENABLEWRITE`, `/DISABLEWRITE`
 ni `/PRESET=...`, l'installeur ne passe aucun flag d'écriture au setup et laisse inchangé un

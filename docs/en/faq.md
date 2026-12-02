@@ -203,7 +203,7 @@ Datacron-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /VAULT="C:\Users\me\Notes" /IND
 - `/ENABLEWRITE`: enable write tools with the `_memory`, `_drafts`, and `_journal` allowlist.
 - `/DISABLEWRITE`: remove the write allowlist from every client entry.
 - `/MACHINEWIDEWRITE`: also persist that allowlist in the user environment; ignored unless
-  `/ENABLEWRITE` is present.
+  `/ENABLEWRITE` or `/PRESET=team-runbook` is present (and cannot be combined with `/PRESET=enterprise-readonly`).
 
 Without `/RESETCONFIG`, existing configuration is kept. Without `/ENABLEWRITE`, `/DISABLEWRITE`,
 or `/PRESET=...`, the installer passes no write flag to setup and leaves an existing user write

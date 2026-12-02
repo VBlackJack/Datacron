@@ -83,7 +83,7 @@ from datacron.core.paths import (
     sidecar_vault_config,
 )
 from datacron.core.policy import SystemPolicyError
-from datacron.core.scope import SingleTenantVaultScope
+from datacron.core.scope import LinkedPathError, SingleTenantVaultScope
 from datacron.core.vault import (
     MIGRATED_ULID_SIDECAR_FILENAME,
     ULID_SIDECAR_FILENAME,
@@ -119,6 +119,7 @@ from datacron.setup_wizard import (
     INSTALL_SCOPE_BOTH,
     INSTALL_SCOPE_CHOICES,
     INSTALL_SCOPE_USER,
+    SETUP_PRESET_ENTERPRISE_READONLY,
     ResetExecutionError,
     ResetGuardError,
     SetupPlan,
@@ -186,70 +187,68 @@ class _OpsRepairIdAction(StrEnum):
 
 _SETUP_PROMPT_EXPLANATIONS: Final[dict[_SetupPrompt, tuple[str, ...]]] = {
     _SetupPrompt.VAULT: (
-        "Choose the dedicated Markdown folder Datacron will serve as this vault.",
-        "Default: the current directory, which is right when setup runs from the intended vault.",
-        "A different path serves notes and stores the Datacron sidecar there instead.",
+        "cli.setup.vault_explain_1",
+        "cli.setup.vault_explain_2",
+        "cli.setup.vault_explain_3",
     ),
     _SetupPrompt.MEMORY_VAULT: (
-        t("cli.setup.memory_vault_explain_1"),
-        t("cli.setup.memory_vault_explain_2"),
-        t("cli.setup.memory_vault_explain_3"),
+        "cli.setup.memory_vault_explain_1",
+        "cli.setup.memory_vault_explain_2",
+        "cli.setup.memory_vault_explain_3",
     ),
     _SetupPrompt.RUNBOOK_VAULT: (
-        t("cli.setup.runbook_vault_explain_1"),
-        t("cli.setup.runbook_vault_explain_2"),
+        "cli.setup.runbook_vault_explain_1",
+        "cli.setup.runbook_vault_explain_2",
     ),
     _SetupPrompt.RESET: (
-        "Reset removes this vault's Datacron configuration and generated index before setup.",
-        "Default: no, which protects the current configuration and index.",
-        "Choosing yes still preserves Markdown notes, identities, audit data, and logs.",
+        "cli.setup.reset_explain_1",
+        "cli.setup.reset_explain_2",
+        "cli.setup.reset_explain_3",
     ),
     _SetupPrompt.CLIENT: (
-        "Choose which MCP client configuration receives the Datacron server entry.",
-        "Default: all, which registers every supported client detected on this machine.",
-        "Choose one client to limit registration, or none to leave client configs unchanged.",
+        "cli.setup.client_explain_1",
+        "cli.setup.client_explain_2",
+        "cli.setup.client_explain_3",
     ),
     _SetupPrompt.SCOPE: (
-        "Choose where detected MCP clients receive their Datacron entry.",
-        "Default: both, so user-wide and project-local configurations are covered.",
-        "Choose user for all projects or project to confine registration to this vault.",
+        "cli.setup.scope_explain_1",
+        "cli.setup.scope_explain_2",
+        "cli.setup.scope_explain_3",
     ),
     _SetupPrompt.DURABILITY: (
-        "Durability controls whether writes require proof that directory metadata reached storage.",
-        "Default: best-effort, which works across common filesystems and logs degraded guarantees.",
-        "Choose strict to refuse writes when the filesystem cannot prove directory durability.",
+        "cli.setup.durability_explain_1",
+        "cli.setup.durability_explain_2",
+        "cli.setup.durability_explain_3",
     ),
     _SetupPrompt.WRITE: (
-        "By default, your AI assistants can read your notes but never change them.",
-        "Default: no, which leaves every note protected from AI changes.",
-        "Choose yes to let them create and update notes only in _memory, _drafts, and "
-        "_journal. You can enable this later by running setup again.",
+        "cli.setup.write_explain_1",
+        "cli.setup.write_explain_2",
+        "cli.setup.write_explain_3",
     ),
     _SetupPrompt.WRITE_PATHS: (
-        "Choose the only directories where Datacron write tools may change notes.",
-        "Default: {default_paths} under this vault, the standard confined work areas.",
-        "Changing the list moves or narrows the write boundary; other paths stay read-only.",
+        "cli.setup.write_paths_explain_1",
+        "cli.setup.write_paths_explain_2",
+        "cli.setup.write_paths_explain_3",
     ),
     _SetupPrompt.MACHINE_WIDE_WRITE: (
-        "This remembers the same note-writing permission for AI assistants installed later.",
-        "Default: no, which applies the permission only to assistants configured by this setup.",
-        "Choose yes to reuse the same 3-subfolder permission automatically for future "
-        "assistants; leave no to decide again later.",
+        "cli.setup.machine_wide_write_explain_1",
+        "cli.setup.machine_wide_write_explain_2",
+        "cli.setup.machine_wide_write_explain_3",
     ),
     _SetupPrompt.REPLACE_WRITE_ENV: (
-        "The existing user-wide write allowlist differs from this setup's directories.",
-        "Default: no, which preserves the existing user environment unchanged.",
-        "Choose yes to replace it with the allowlist selected for this vault.",
+        "cli.setup.replace_write_env_explain_1",
+        "cli.setup.replace_write_env_explain_2",
+        "cli.setup.replace_write_env_explain_3",
     ),
     _SetupPrompt.READ_ONLY: (
-        "Certified read-only mode blocks every MCP write operation.",
-        "Default: no, which keeps normal operation while writes still require a separate opt-in.",
-        "Choose yes to block writes even when write directories were allowlisted.",
+        "cli.setup.read_only_explain_1",
+        "cli.setup.read_only_explain_2",
+        "cli.setup.read_only_explain_3",
     ),
     _SetupPrompt.PROTOCOL: (
-        "The memory protocol adds Datacron workflow instructions to supported client files.",
-        "Default: no, which leaves all client instruction files unchanged.",
-        "Choose yes to add or update only Datacron's marked instruction blocks.",
+        "cli.setup.protocol_explain_1",
+        "cli.setup.protocol_explain_2",
+        "cli.setup.protocol_explain_3",
     ),
 }
 
@@ -305,9 +304,18 @@ def main(
     if ctx.invoked_subcommand not in {"reorganize", "library"}:
         try:
             configure_logging()
-        except ValidationError as exc:
-            if ctx.invoked_subcommand != "doctor" or not _is_system_policy_error(exc):
-                _error(t("cli.config.invalid", detail=configuration_error_detail(exc)))
+        except (ValidationError, SystemPolicyError) as exc:
+            if ctx.invoked_subcommand not in {
+                "doctor",
+                "policy",
+                "template",
+            } or not _is_system_policy_error(exc):
+                detail = (
+                    configuration_error_detail(exc)
+                    if isinstance(exc, ValidationError)
+                    else str(exc)
+                )
+                _error(t("cli.config.invalid", detail=detail))
 
 
 def _print(message: str) -> None:
@@ -317,8 +325,8 @@ def _print(message: str) -> None:
 
 def _explain(prompt: _SetupPrompt, **values: str) -> None:
     """Render centralized guidance immediately before one interactive setup prompt."""
-    for line in _SETUP_PROMPT_EXPLANATIONS[prompt]:
-        _print(f"  {line.format_map(values)}")
+    for key in _SETUP_PROMPT_EXPLANATIONS[prompt]:
+        _print(f"  {t(key, **values)}")
 
 
 def _explain_current(current: bool | None) -> None:
@@ -365,11 +373,7 @@ def _resolve_vault_root(
     cwd = Path.cwd().resolve()
     if sidecar_vault_config(cwd, settings=settings).exists():
         return cwd
-    _error(
-        "No vault root provided. Pass --vault or set DATACRON_VAULT_ROOT, "
-        "or run from a directory containing .datacron/VAULT.yaml.",
-        exit_code=error_exit_code,
-    )
+    _error(t("cli.error.no_vault_root"), exit_code=error_exit_code)
 
 
 def _is_within_any(path: Path, roots: list[Path]) -> bool:
@@ -383,6 +387,7 @@ def _settings_for_cli_vault(
     *,
     memory_root: Path | None = None,
     explicit_vault: bool = False,
+    default_empty_write_paths: bool = True,
 ) -> Settings:
     """Bind a CLI vault without widening configured non-empty scopes.
 
@@ -445,7 +450,7 @@ def _settings_for_cli_vault(
     write_paths = list(settings.write_paths)
     if foreign_vault:
         write_paths = [path for path in write_paths if _is_within_any(path, roots)]
-    if not write_paths:
+    if not write_paths and default_empty_write_paths:
         updates["write_paths"] = list(roots)
     elif write_paths != list(settings.write_paths):
         updates["write_paths"] = write_paths
@@ -475,11 +480,21 @@ def _fallback_policy_error_settings(
     roots = [resolved_vault]
     if resolved_mem is not None and resolved_mem != resolved_vault:
         roots.append(resolved_mem)
+    raw_write_paths = os.environ.get("DATACRON_WRITE_PATHS", "").strip()
+    parsed_writes = (
+        [
+            Path(part.strip()).expanduser().resolve()
+            for part in raw_write_paths.split(os.pathsep)
+            if part.strip()
+        ]
+        if raw_write_paths
+        else []
+    )
     return Settings.model_construct(
         vault_root=resolved_vault,
         memory_root=resolved_mem,
         read_paths=list(roots),
-        write_paths=list(roots),
+        write_paths=parsed_writes,
     )
 
 
@@ -490,6 +505,7 @@ def _bind_cli_vault(
     error_exit_code: int = 1,
     require_existing: bool = False,
     allow_policy_error: bool = False,
+    default_empty_write_paths: bool = True,
 ) -> tuple[Path, Settings]:
     """Resolve one command's vault and bind its settings, the same way for every command.
 
@@ -502,25 +518,23 @@ def _bind_cli_vault(
         if not (allow_policy_error and _is_system_policy_error(exc)):
             _error(str(exc), exit_code=error_exit_code)
         raw_env_vault = os.environ.get("DATACRON_VAULT_ROOT", "").strip()
+        env_vault = Path(raw_env_vault).expanduser().resolve() if raw_env_vault else None
         if vault is not None:
             vault_root = vault.expanduser().resolve()
-        elif raw_env_vault:
-            vault_root = Path(raw_env_vault).expanduser().resolve()
+        elif env_vault is not None:
+            vault_root = env_vault
         else:
             cwd = Path.cwd().resolve()
             if (cwd / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).exists():
                 vault_root = cwd
             else:
-                _error(
-                    "No vault root provided. Pass --vault or set DATACRON_VAULT_ROOT, "
-                    "or run from a directory containing .datacron/VAULT.yaml.",
-                    exit_code=error_exit_code,
-                )
+                _error(t("cli.error.no_vault_root"), exit_code=error_exit_code)
+        foreign_vault = env_vault is not None and env_vault != vault_root
         raw_env_mem = os.environ.get("DATACRON_MEMORY_ROOT", "").strip()
         eff_mem = (
             memory_vault
             if memory_vault is not None
-            else (Path(raw_env_mem) if raw_env_mem else None)
+            else (None if foreign_vault else (Path(raw_env_mem) if raw_env_mem else None))
         )
         return vault_root, _fallback_policy_error_settings(vault_root, memory_root=eff_mem)
     vault_root = _resolve_vault_root(vault, base_settings, error_exit_code=error_exit_code)
@@ -532,6 +546,7 @@ def _bind_cli_vault(
             vault_root,
             memory_root=memory_vault,
             explicit_vault=vault is not None,
+            default_empty_write_paths=default_empty_write_paths,
         )
     except SystemPolicyError as exc:
         if not allow_policy_error:
@@ -1970,8 +1985,10 @@ def _prefill_cli_preset_options(
         eff_preset,
         SetupPlan(
             vault_path=Path("."),
-            enable_write=bool(enable_write),
+            enable_write=enable_write,
+            write_paths=[] if write_path is None else [write_path],
             read_only=read_only,
+            runbook_vault_path=runbook_vault,
             durability=durability or DEFAULT_DURABILITY_MODE,
             tool_profile=None if tool_profile is None else tool_profile.strip().lower(),
         ),
@@ -2149,7 +2166,7 @@ def setup(
     preset: str | None = typer.Option(
         None,
         "--preset",
-        help="Optional enterprise preset (enterprise-readonly or team-runbook).",
+        help=t("cli.setup.preset_help"),
     ),
     from_template: Path | None = typer.Option(
         None,
@@ -2196,7 +2213,11 @@ def setup(
         assume_yes=assume_yes,
         single_vault=single_vault,
     )
-    resolved_runbook_vault = _prompt_runbook_vault(runbook_vault, assume_yes=assume_yes)
+    resolved_runbook_vault = (
+        None
+        if eff_preset == SETUP_PRESET_ENTERPRISE_READONLY and runbook_vault is None
+        else _prompt_runbook_vault(runbook_vault, assume_yes=assume_yes)
+    )
     if reset and not assume_yes:
         _explain(_SetupPrompt.RESET)
         if not typer.confirm(
@@ -2228,7 +2249,7 @@ def setup(
     resolved_machine_wide_write, replace_existing_write_env = _prompt_machine_wide_write(
         machine_wide_write,
         resolved_enable_write,
-        resolved_write_paths,
+        resolved_write_paths or default_write_paths(resolved_vault, resolved_memory_vault),
         assume_yes,
     )
     resolved_read_only, resolved_protocol = _prompt_read_only_and_protocol(
@@ -2272,8 +2293,17 @@ def setup(
 
     try:
         result = asyncio.run(run_setup(plan))
-    except (ResetGuardError, ResetExecutionError, ValueError, NotADirectoryError) as exc:
+    except (
+        ResetGuardError,
+        ResetExecutionError,
+        ValueError,
+        NotADirectoryError,
+        LinkedPathError,
+        SystemPolicyError,
+    ) as exc:
         _error(str(exc))
+    except OSError as exc:
+        _error(t("cli.setup.os_error", detail=exc))
     except ClaudeDesktopConfigError as exc:
         # Raised when datacron-mcp cannot be located for the claude-code snippet,
         # after the vault was already initialized; it used to end in a traceback.
@@ -2650,7 +2680,7 @@ def _prompt_write_paths(
 ) -> list[Path]:
     default_paths = default_write_paths(vault_root, memory_root)
     if assume_yes:
-        return default_paths
+        return []
     default_value = os.pathsep.join(str(path) for path in default_paths)
     _explain(
         _SetupPrompt.WRITE_PATHS,

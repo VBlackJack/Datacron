@@ -21,20 +21,29 @@ from pathlib import Path
 from typing import Any, Final
 from urllib.parse import quote
 
+import yaml
+from pydantic import ValidationError
+
 from datacron import __version__
-from datacron.core.config import Settings, get_settings
+from datacron.core.config import Settings, get_settings, load_vault_config
+from datacron.core.paths import sidecar_vault_config
+from datacron.core.scope import NoteAdmissionPolicy
 from datacron.core.security import SecretRedactor
-from datacron.core.vault import build_configured_reader
+from datacron.core.vault import SKIPPED_FOLDERS, build_configured_reader
 
 __all__ = [
+    "MAX_SECRET_SCAN_BYTES",
     "SARIF_SCHEMA_URL",
     "SecretFinding",
     "SecretScanReport",
+    "read_bounded_note_bytes",
     "sarif_uri",
+    "scan_note_bytes_for_secrets",
     "scan_vault_secrets",
     "scan_vault_secrets_async",
 ]
 
+MAX_SECRET_SCAN_BYTES: Final[int] = 10 * 1024 * 1024
 SARIF_SCHEMA_URL: Final[str] = "https://json.schemastore.org/sarif-2.1.0.json"
 SARIF_VERSION: Final[str] = "2.1.0"
 _SECRET_SARIF_RULE_PREFIX: Final[str] = "datacron/secret/"  # noqa: S105
@@ -163,10 +172,69 @@ class SecretScanReport:
         }
 
 
+def read_bounded_note_bytes(path: Path, max_bytes: int | None = None) -> bytes | None:
+    """Read up to ``max_bytes`` from ``path``, returning ``None`` when oversized."""
+    limit = MAX_SECRET_SCAN_BYTES if max_bytes is None else max_bytes
+    with path.open("rb") as fh:
+        raw_bytes = fh.read(limit + 1)
+    if len(raw_bytes) > limit:
+        return None
+    return raw_bytes
+
+
+def scan_note_bytes_for_secrets(
+    raw_bytes: bytes,
+    *,
+    emitted_rel: str,
+    redactor: SecretRedactor,
+) -> list[SecretFinding]:
+    """Scan an already-read Markdown buffer and return redacted findings."""
+    raw_text = raw_bytes.decode("utf-8", errors="replace")
+    return [
+        SecretFinding(
+            rel_path=emitted_rel,
+            line=match.line,
+            rule=match.rule,
+            snippet=match.snippet,
+        )
+        for match in redactor.scan_text(raw_text)
+    ]
+
+
+def _resolve_scan_admission_policy(
+    resolved_vault: Path,
+    settings: Settings,
+) -> tuple[NoteAdmissionPolicy, bool]:
+    cfg_path = sidecar_vault_config(resolved_vault, settings=settings)
+    if not cfg_path.is_file():
+        return (
+            NoteAdmissionPolicy(excluded_folders=SKIPPED_FOLDERS, excluded_files=frozenset()),
+            False,
+        )
+    try:
+        vault_cfg = load_vault_config(cfg_path)
+    except (OSError, TypeError, ValueError, ValidationError, yaml.YAMLError):
+        return (
+            NoteAdmissionPolicy(excluded_folders=SKIPPED_FOLDERS, excluded_files=frozenset()),
+            True,
+        )
+    return (
+        NoteAdmissionPolicy(
+            excluded_folders=SKIPPED_FOLDERS
+            | (frozenset(vault_cfg.excluded_folders) if vault_cfg is not None else frozenset()),
+            excluded_files=(
+                frozenset(vault_cfg.excluded_files) if vault_cfg is not None else frozenset()
+            ),
+        ),
+        False,
+    )
+
+
 async def scan_vault_secrets_async(
     vault_root: Path,
     *,
     settings: Settings | None = None,
+    admission_policy: NoteAdmissionPolicy | None = None,
 ) -> SecretScanReport:
     """Scan all admitted Markdown notes in ``vault_root`` strictly read-only."""
     resolved_vault = vault_root.expanduser().resolve()
@@ -180,32 +248,42 @@ async def scan_vault_secrets_async(
             findings=(),
         )
 
-    reader = build_configured_reader(resolved_vault, read_only=True, settings=active)
+    effective_policy = admission_policy
+    scan_errors: list[str] = []
+    if effective_policy is None:
+        effective_policy, cfg_failed = _resolve_scan_admission_policy(resolved_vault, active)
+        if cfg_failed:
+            scan_errors.append(".datacron/VAULT.yaml")
+
+    reader = build_configured_reader(
+        resolved_vault,
+        read_only=True,
+        settings=active,
+        admission_policy=effective_policy,
+    )
     note_entries = await reader.stat_notes()
     redactor = SecretRedactor.from_settings(active)
     redact_paths = SecretRedactor.retrieval_enabled(active)
     findings: list[SecretFinding] = []
-    scan_errors: list[str] = []
 
     for rel_path, (abs_path, _mtime_ns) in sorted(note_entries.items()):
         normalized_rel = rel_path.replace("\\", "/")
         emitted_rel = redactor.redact_text(normalized_rel) if redact_paths else normalized_rel
         try:
-            raw_bytes = await asyncio.to_thread(abs_path.read_bytes)
-            raw_text = raw_bytes.decode("utf-8", errors="replace")
+            raw_bytes = await asyncio.to_thread(read_bounded_note_bytes, abs_path)
         except OSError:
             scan_errors.append(emitted_rel)
             continue
-        found_matches = await asyncio.to_thread(redactor.scan_text, raw_text)
-        for match in found_matches:
-            findings.append(
-                SecretFinding(
-                    rel_path=emitted_rel,
-                    line=match.line,
-                    rule=match.rule,
-                    snippet=match.snippet,
-                )
-            )
+        if raw_bytes is None:
+            scan_errors.append(emitted_rel)
+            continue
+        found = await asyncio.to_thread(
+            scan_note_bytes_for_secrets,
+            raw_bytes,
+            emitted_rel=emitted_rel,
+            redactor=redactor,
+        )
+        findings.extend(found)
 
     return SecretScanReport(
         version=__version__,

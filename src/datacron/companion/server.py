@@ -28,6 +28,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import parse_qsl, urlparse
 
+from pydantic import ValidationError
+
 from datacron.companion.api import (
     companion_i18n_bundle,
     companion_locale,
@@ -88,6 +90,19 @@ MAX_REQUEST_BODY_BYTES: Final[int] = 262_144
 REQUEST_SOCKET_TIMEOUT_SECONDS: Final[float] = 30.0
 _SESSION_TOKEN_BYTES: Final[int] = 24
 _SCRIPT_NONCE_BYTES: Final[int] = 18
+
+
+def _is_system_policy_error(exc: BaseException) -> bool:
+    if isinstance(exc, SystemPolicyError):
+        return True
+    if isinstance(exc, ValidationError):
+        errors = exc.errors()
+        return bool(errors) and all(
+            isinstance((err.get("ctx") or {}).get("error"), SystemPolicyError) for err in errors
+        )
+    return False
+
+
 _LOGGER = get_logger(__name__)
 _APP_BROWSER_CANDIDATES: Final[tuple[str, ...]] = (
     "msedge",
@@ -295,6 +310,14 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
                 try:
                     state = asyncio.run(get_companion_state(self._companion_server.profile_path))
                     self._send_json(HTTPStatus.OK, state)
+                except (ReadOnlyModeError, PathConfinementError, SystemPolicyError) as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                except ValidationError as exc:
+                    if _is_system_policy_error(exc):
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                    else:
+                        _LOGGER.exception("Companion internal error on %s", parsed.path)
+                        self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, self._error("internal"))
                 except Exception:
                     _LOGGER.exception("Companion internal error on %s", parsed.path)
                     self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, self._error("internal"))
@@ -353,6 +376,11 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
             SystemPolicyError,
         ) as exc:
             self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+        except ValidationError as exc:
+            if _is_system_policy_error(exc):
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+            else:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except (ConfigCasConflictError, OperationLogError) as exc:
             self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
         except (ConfigValidationError, MigrationError, ValueError, FileNotFoundError) as exc:

@@ -192,7 +192,12 @@ def doctor(
     """Run read-only diagnostics on the vault, search index, and clients."""
     from datacron import cli as root_cli  # noqa: PLC0415
 
-    vault_root, settings = root_cli._bind_cli_vault(vault, memory_vault, allow_policy_error=True)
+    vault_root, settings = root_cli._bind_cli_vault(
+        vault,
+        memory_vault,
+        allow_policy_error=True,
+        default_empty_write_paths=False,
+    )
     started = root_cli._log_invocation("doctor", vault=str(vault_root))
     if support_bundle is not None:
         bundle = build_support_bundle(vault_root, settings=settings)

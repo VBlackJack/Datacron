@@ -150,10 +150,10 @@ define a named group called `secret` to preserve the surrounding match; otherwis
 the complete match is replaced.
 
 When `DATACRON_BLOCK_SECRET_WRITES=true` (or `block_secret_writes: true` in `policy.yaml`),
-ordinary journaled and non-journaled vault writes, `apply_organization_manifest`, and
-`runbook_capture` (including its `source` metadata) inspect target content before commit
-and fail closed with `SecretWriteBlockedError` if a secret pattern matches (`revert_note`
-remains allowed so operators can roll back prior history). Point-in-time reads (`get_note(as_of=...)`) keep
+ordinary journaled and non-journaled vault writes, `apply_organization_manifest`,
+`runbook_capture` (including its `source` metadata), and `revert_note` inspect target
+content before commit and fail closed with `SecretWriteBlockedError` if a secret pattern
+matches (including reverts targeting earlier revisions that contain an unredacted secret). Point-in-time reads (`get_note(as_of=...)`) keep
 the same redaction, confinement, and sandbox guarantees as live reads. Operators can also
 audit existing admitted notes read-only with `datacron scan-secrets --format text|json|sarif`
 (or export an anonymized support snapshot via `datacron doctor --support-bundle <file.json>`,
@@ -231,7 +231,7 @@ An absent resource also uses `-32602`, while an internal resource-read failure i
 ## Companion local HTTP boundary
 
 Datacron Companion binds exclusively to loopback `127.0.0.1` (`datacron companion`), serves a
-single HTML document protected by a per-process Content Security Policy nonce and session
+single HTML document protected by a per-response Content Security Policy nonce and session
 token header, validates `Host` and `Origin` on **both `GET` and `POST`** API routes, refuses
 saving the user profile home root (`Path.home()`) as a vault topology target, and maps
 `ReadOnlyModeError`, `PathConfinementError`, and `SystemPolicyError` to HTTP `403`.

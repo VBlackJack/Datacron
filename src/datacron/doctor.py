@@ -83,8 +83,17 @@ _PATH_HASH_KEYS: Final[frozenset[str]] = frozenset(
 _PATH_LIST_HASH_KEYS: Final[frozenset[str]] = frozenset({"write_paths", "allowed_write_roots"})
 _ACTOR_MAP_KEYS: Final[frozenset[str]] = frozenset({"operations_by_actor"})
 _HASH_PREFIX_CHARS: Final[int] = 12
+_QUOTED_SINGLE_TAIL_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?<=')(<(?:vault|memory|runbook_vault|home|extra_vault:[0-9a-f]+)>)([/\\][^'\r\n]+)"
+)
+_QUOTED_DOUBLE_TAIL_RE: Final[re.Pattern[str]] = re.compile(
+    r'(?<=")(<(?:vault|memory|runbook_vault|home|extra_vault:[0-9a-f]+)>)([/\\][^"\r\n]+)'
+)
 _TRAILING_REL_PATH_RE: Final[re.Pattern[str]] = re.compile(
-    r"(<(?:vault|memory|runbook_vault|extra_vault:[0-9a-f]+)>)([/\\][^\s'\"`,;()\[\]{}]+)"
+    r"(<(?:vault|memory|runbook_vault|home|extra_vault:[0-9a-f]+)>)([/\\]"
+    r"(?:[^\s'\"`,;()\[\]{}<>]"
+    r"| (?=(?:[^\s'\"`,;()\[\]{}<>]+ ){0,4}[^\s'\"`,;()\[\]{}<>]*"
+    r"(?:[/\\]|\.[A-Za-z0-9]{1,12}(?=[\s'\"`,;()\[\]{}.]|$))))+)"
 )
 
 DoctorStatus = Literal["ok", "warn", "error"]
@@ -576,6 +585,14 @@ def _scrub_roots(text: str, replacements: Sequence[tuple[str, str]]) -> str:
             if fold
             else cleaned.replace(raw_root, tag)
         )
+    cleaned = _QUOTED_SINGLE_TAIL_RE.sub(
+        lambda match: f"{match.group(1)}/{_hash_path_value(match.group(2))}",
+        cleaned,
+    )
+    cleaned = _QUOTED_DOUBLE_TAIL_RE.sub(
+        lambda match: f"{match.group(1)}/{_hash_path_value(match.group(2))}",
+        cleaned,
+    )
     return _TRAILING_REL_PATH_RE.sub(
         lambda match: f"{match.group(1)}/{_hash_path_value(match.group(2))}",
         cleaned,

@@ -352,8 +352,8 @@ DATACRON_READ_ONLY=true
 ```
 
 Le registre MCP vivant omet alors `create_note_ai`, `append_journal`, `set_frontmatter`,
-`patch_note_preamble`, `patch_note_section`, `delete_note_section`, `rename_note_section`, `move_note_section` et
-`revert_note`, ainsi que `apply_organization_manifest`. Les appels directs échouent aussi avec
+`patch_note_preamble`, `patch_note_section`, `delete_note_section`, `rename_note_section`, `move_note_section`,
+`revert_note`, `apply_organization_manifest`, `remember` et `runbook_capture`. Les appels directs échouent aussi avec
 `ReadOnlyModeError`.
 
 La garantie inclut le sidecar `.datacron` : la récupération au démarrage est sautée, l'index

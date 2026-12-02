@@ -16,7 +16,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import stat
 import sys
 from pathlib import Path
@@ -237,10 +236,14 @@ def test_reset_wraps_index_deletion_error_without_partial_mutation(
     note = vault / "source.md"
     note.write_bytes(b"# Source of truth\n")
 
-    def fail_rmtree(_path: Path) -> None:
-        raise PermissionError("locked")
+    real_unlink = Path.unlink
 
-    monkeypatch.setattr(shutil, "rmtree", fail_rmtree)
+    def fail_unlink(path: Path, *args: Any, **kwargs: Any) -> None:
+        if path == marker:
+            raise PermissionError("locked")
+        real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_unlink)
 
     with pytest.raises(ResetExecutionError) as caught:
         reset_user_state(vault)

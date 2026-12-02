@@ -360,8 +360,8 @@ def test_companion_ui_accessibility_and_keyboard_support() -> None:
     """AUD-20261017-08: Companion UI includes ARIA attributes, keyboard handlers, and runAction."""
     html = render_companion_html("tok-123")
     assert "border: 1px solid transparent;" in html
-    assert 'data-i18n-aria="search.query_placeholder"' in html
-    assert 'data-i18n-aria="search.folder_placeholder"' in html
+    assert 'for="inp-search-query" data-i18n="search.query_label"' in html
+    assert 'for="inp-search-folder" data-i18n="search.folder_label"' in html
     assert 'aria-current="page"' in html
     assert "async function runAction(" in html
     assert 'document.documentElement.lang = currentLang || "en"' in html

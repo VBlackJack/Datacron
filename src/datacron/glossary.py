@@ -29,7 +29,10 @@ import yaml
 
 from datacron.config_contract import read_vault_config_snapshot, write_vault_config_cas
 from datacron.core.config import Settings, enforce_system_policy, get_settings
+from datacron.core.frontmatter import assert_unique_yaml_mapping_keys
 from datacron.core.link_guards import inspect_unlinked_host_path
+from datacron.core.paths import is_within, sidecar_vault_config, strict_json_loads
+from datacron.core.policy import load_system_policy
 from datacron.core.query_expansion import normalize_term_map
 from datacron.i18n import t
 
@@ -211,16 +214,17 @@ def parse_glossary_file(path: Path, *, fmt: str | None = None) -> tuple[str, dic
         parsed = _parse_csv_glossary(raw_text)
     elif resolved_fmt == "yaml":
         try:
+            assert_unique_yaml_mapping_keys(raw_text)
             decoded = yaml.safe_load(raw_text)
-        except yaml.YAMLError as exc:
+        except (yaml.YAMLError, ValueError) as exc:
             raise GlossaryImportError(
                 t("glossary.invalid_yaml", path=resolved, detail=exc)
             ) from exc
         parsed = _parse_structured_glossary(decoded)
     else:
         try:
-            decoded = json.loads(raw_text)
-        except json.JSONDecodeError as exc:
+            decoded = strict_json_loads(raw_text)
+        except (json.JSONDecodeError, ValueError) as exc:
             raise GlossaryImportError(
                 t("glossary.invalid_json", path=resolved, detail=exc)
             ) from exc
@@ -271,24 +275,32 @@ def import_glossary(
     resolved_vault = vault_root.expanduser().resolve()
     active = enforce_system_policy(settings or get_settings())
     if not dry_run and active.read_only:
-        raise GlossaryImportError(
-            "Cannot import glossary into VAULT.yaml while read-only mode "
-            "or enterprise policy is active."
-        )
+        raise GlossaryImportError(t("glossary.read_only_blocked"))
+    if not dry_run:
+        _, active_policy = load_system_policy()
+        if active_policy is not None and active_policy.allowed_write_roots:
+            cfg_path = sidecar_vault_config(resolved_vault, settings=active)
+            if not any(is_within(cfg_path, root) for root in active_policy.allowed_write_roots):
+                raise GlossaryImportError(t("glossary.outside_allowed_write_roots"))
     resolved_fmt, incoming = parse_glossary_file(source_path, fmt=fmt)
 
     snapshot = read_vault_config_snapshot(resolved_vault, settings=active)
     if snapshot.present and not snapshot.valid:
-        raise GlossaryImportError("VAULT.yaml is invalid; repair it before importing a glossary.")
+        raise GlossaryImportError(t("glossary.vault_yaml_invalid"))
 
     existing_map_raw = snapshot.values.get("query_expansion")
     existing_map: Mapping[str, Sequence[str]] = (
         existing_map_raw if isinstance(existing_map_raw, Mapping) else {}
     )
     if replace:
+        normalized_existing = normalize_term_map(existing_map)
         final_map = normalize_term_map(incoming)
-        added = sum(1 for term in final_map if term not in existing_map)
-        updated = sum(1 for term in final_map if term in existing_map)
+        added = sum(1 for term in final_map if term not in normalized_existing)
+        updated = sum(
+            1
+            for term, eq in final_map.items()
+            if term in normalized_existing and normalized_existing[term] != eq
+        )
     else:
         final_map, added, updated = _merge_term_maps(existing_map, incoming)
 

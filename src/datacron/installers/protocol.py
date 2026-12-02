@@ -74,11 +74,19 @@ PROTOCOL_CLIENT_IDS: Final[tuple[str, ...]] = tuple(
     client_id for client_id in ALL_CLIENT_IDS if client_id not in _PROTOCOL_EXCLUDED_CLIENT_IDS
 )
 
-_CURSOR_MANUAL_INSTRUCTIONS: Final[str] = t("protocol.cursor_manual", block=PROTOCOL_BLOCK)
-_CLAUDE_DESKTOP_MANUAL_INSTALL: Final[str] = t(
-    "protocol.claude_desktop_install", instruction=SESSION_START_INSTRUCTION
-)
-_CLAUDE_DESKTOP_MANUAL_UNINSTALL: Final[str] = t("protocol.claude_desktop_uninstall")
+
+def _cursor_manual_instructions() -> str:
+    return t("protocol.cursor_manual", block=PROTOCOL_BLOCK)
+
+
+def _claude_desktop_manual_install() -> str:
+    return t("protocol.claude_desktop_install", instruction=SESSION_START_INSTRUCTION)
+
+
+def _claude_desktop_manual_uninstall() -> str:
+    return t("protocol.claude_desktop_uninstall")
+
+
 _CURSOR_RULE_FRONTMATTER: Final[str] = (
     "---\ndescription: Datacron memory protocol\nalwaysApply: true\n---"
 )
@@ -280,9 +288,9 @@ def _apply_to_clients(
                     changed=False,
                     skipped=True,
                     detail=(
-                        _CLAUDE_DESKTOP_MANUAL_INSTALL
+                        _claude_desktop_manual_install()
                         if operation == "install"
-                        else _CLAUDE_DESKTOP_MANUAL_UNINSTALL
+                        else _claude_desktop_manual_uninstall()
                     ),
                 )
             )
@@ -381,7 +389,7 @@ def _install_cursor_protocol(display_name: str) -> ProtocolInstallOutcome:
         changed=changed,
         skipped=True,
         detail=detail,
-        manual_instructions=_CURSOR_MANUAL_INSTRUCTIONS,
+        manual_instructions=_cursor_manual_instructions(),
     )
 
 

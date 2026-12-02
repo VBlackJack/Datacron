@@ -265,7 +265,8 @@ async def _demo_inbox_revert(
     )
 
 
-async def _execute_demo_steps(vault: Path, profile_path: Path) -> tuple[DemoStepResult, ...]:
+def _validate_demo_policy(sandbox_hint: Path) -> None:
+    vault = sandbox_hint / "vault"
     settings = enforce_system_policy(
         Settings(
             vault_root=vault,
@@ -281,6 +282,19 @@ async def _execute_demo_steps(vault: Path, profile_path: Path) -> tuple[DemoStep
         or (vault / "_memory") not in settings.write_paths
     ):
         raise ValueError(t("demo.err_policy_blocked"))
+
+
+async def _execute_demo_steps(vault: Path, profile_path: Path) -> tuple[DemoStepResult, ...]:
+    _validate_demo_policy(vault.parent)
+    settings = enforce_system_policy(
+        Settings(
+            vault_root=vault,
+            read_paths=[vault],
+            write_paths=[vault / "_memory"],
+            durability="best-effort",
+            log_dir=vault / ".datacron" / "logs",
+        )
+    )
     store = SQLiteFTS5Store()
     await store.open(sidecar_index_db(vault, settings=settings))
     stale_rel = "_memory/facts/2020-01-01-staging.md"
@@ -337,8 +351,9 @@ def run_demo(*, keep_dir: Path | None = None) -> DemoReport:
         sandbox = safe_keep.expanduser().resolve()
         if sandbox.exists() and (not sandbox.is_dir() or any(sandbox.iterdir())):
             raise ValueError(t("demo.err_keep_dir", sandbox=sandbox))
-        sandbox.mkdir(parents=True, exist_ok=True)
         with _isolated_demo_env():
+            _validate_demo_policy(sandbox)
+            sandbox.mkdir(parents=True, exist_ok=True)
             vault, profile_path = _configure_sandbox(sandbox)
             steps = asyncio.run(_execute_demo_steps(vault, profile_path))
         return DemoReport(sandbox_path=str(sandbox), cleaned_up=False, steps=steps)

@@ -43,7 +43,9 @@ from datacron.config_contract import (
 )
 from datacron.core.config import (
     MEMORY_SUBFOLDER_NAME,
+    SIDECAR_DIR_NAME,
     VALID_DURABILITY_MODES,
+    VAULT_CONFIG_FILENAME,
     Settings,
     VaultConfig,
     enforce_system_policy,
@@ -53,12 +55,13 @@ from datacron.core.config import (
 )
 from datacron.core.durability import ReadOnlyModeError
 from datacron.core.paths import (
+    PathConfinementError,
     effective_memory_root,
     is_within,
     sidecar_index_db,
     sidecar_vault_config,
 )
-from datacron.core.policy import load_system_policy
+from datacron.core.policy import SystemPolicyError, load_system_policy
 from datacron.core.scope import admits_note_path
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import build_configured_reader
@@ -262,6 +265,16 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "result_warnings",
             "result_mode",
             "result_stats",
+            "sync_mode_incremental",
+            "sync_mode_rebuild",
+            "sync_stat_checked_notes",
+            "sync_stat_indexed_notes_before",
+            "sync_stat_reindexed_notes",
+            "sync_stat_deleted_notes",
+            "sync_stat_skipped_notes",
+            "sync_stat_chunk_count",
+            "sync_stat_generation",
+            "sync_stat_db_path",
         ),
     ),
     (
@@ -279,6 +292,13 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "clear_button",
             "empty_state",
             "preview_title",
+            "preview_chunk_id",
+            "preview_section",
+            "preview_source",
+            "preview_score",
+            "source_docs",
+            "source_memory",
+            "source_extra",
         ),
     ),
     (
@@ -300,6 +320,39 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "compaction_preview_btn",
             "compaction_apply_btn",
             "compaction_apply_confirm",
+            "compact_field_dry_run",
+            "compact_field_older_than_days",
+            "compact_field_cutoff_date",
+            "compact_field_compacted_count",
+            "compact_field_digests_written",
+            "compact_field_candidate_journals",
+            "compact_field_digests_planned",
+            "compact_field_superseded_notes",
+            "compact_field_skipped_notes",
+            "compact_field_rel_path",
+            "compact_field_reason",
+            "compact_field_month",
+            "compact_field_source_count",
+            "compact_field_digest_rel_path",
+            "compact_field_compacted_notes",
+            "compact_field_note_count",
+            "compact_field_date",
+        ),
+    ),
+    (
+        "choices",
+        (
+            "client_all",
+            "client_none",
+            "scope_both",
+            "scope_user",
+            "scope_project",
+            "durability_best_effort",
+            "durability_strict",
+            "redaction_all",
+            "redaction_retrieval",
+            "redaction_log",
+            "redaction_off",
         ),
     ),
     (
@@ -653,13 +706,42 @@ async def save_companion_topology(
     values = payload.get("profile")
     if not isinstance(values, Mapping):
         raise ValueError(t("companion.errors.profile_mapping_missing", locale=locale))
+    _, active_policy = load_system_policy()
+    if (
+        active_policy is not None
+        and active_policy.require_strict_durability
+        and "durability" in values
+        and values.get("durability") != "strict"
+    ):
+        raise ConfigValidationError(t("companion.errors.strict_durability_required", locale=locale))
     home_root = Path.home().expanduser().resolve()
+    resolved_fields: dict[str, Path] = {}
     for field_name in ("vault_path", "memory_vault_path"):
         raw_root = values.get(field_name)
         if isinstance(raw_root, str) and raw_root.strip():
             candidate = Path(raw_root.strip()).expanduser().resolve()
             if candidate == home_root:
                 raise ValueError(t("cli.migrate_memory.error.unsafe_home_root", locale=locale))
+            resolved_fields[field_name] = candidate
+    allowed_roots = active_policy.allowed_write_roots if active_policy is not None else ()
+    if allowed_roots and "vault_path" in resolved_fields:
+        candidate_vault = resolved_fields["vault_path"]
+        candidate_sidecar = resolved_fields.get("memory_vault_path", candidate_vault)
+        vault_needs_create = not candidate_vault.exists()
+        sidecar_needs_create = not (
+            candidate_sidecar / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME
+        ).is_file()
+        vault_outside = vault_needs_create and not any(
+            is_within(candidate_vault, root) for root in allowed_roots
+        )
+        sidecar_outside = sidecar_needs_create and not any(
+            is_within(candidate_sidecar / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME, root)
+            for root in allowed_roots
+        )
+        if vault_outside or sidecar_outside:
+            raise SystemPolicyError(
+                t("companion.errors.outside_allowed_write_roots", locale=locale)
+            )
     snap = write_companion_profile_cas(
         values,
         path=profile_path,
@@ -667,10 +749,15 @@ async def save_companion_topology(
     )
     vault_root, settings = _build_runtime_settings(snap.profile)
     if vault_root is not None:
-        vault_root.mkdir(parents=True, exist_ok=True)
         sidecar_target = settings.memory_root if settings.memory_root is not None else vault_root
-        sidecar_target.mkdir(parents=True, exist_ok=True)
-        initialize_vault(sidecar_target)
+        if not allowed_roots or any(is_within(vault_root, root) for root in allowed_roots):
+            vault_root.mkdir(parents=True, exist_ok=True)
+        if not allowed_roots or any(
+            is_within(sidecar_target / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME, root)
+            for root in allowed_roots
+        ):
+            sidecar_target.mkdir(parents=True, exist_ok=True)
+            initialize_vault(sidecar_target)
     return await get_companion_state(profile_path)
 
 
@@ -1269,11 +1356,13 @@ async def run_companion_compaction(
     if not dry_run:
         _require_writable_companion(settings, locale)
         if not profile_snap.profile.enable_write:
-            raise ConfigValidationError(t("companion.errors.inbox_writes_disabled", locale=locale))
+            raise ReadOnlyModeError(t("companion.errors.compaction_writes_disabled", locale=locale))
         memory_root = effective_memory_root(resolved_root, settings=settings)
         memory_dir = (memory_root or resolved_root) / MEMORY_SUBFOLDER_NAME
         if not any(is_within(memory_dir, root) for root in settings.write_paths):
-            raise ConfigValidationError(t("companion.errors.read_only_policy", locale=locale))
+            raise PathConfinementError(
+                t("companion.errors.compaction_outside_write_paths", locale=locale)
+            )
     report = await compact_vault_memory(
         resolved_root,
         settings=settings,
@@ -1391,7 +1480,11 @@ async def get_companion_history(
                     app.secret_redactor.redact_text(rec.rel_path) if redact else rec.rel_path
                 ),
                 "note_id": rec.note_id,
-                "actor": rec.actor,
+                "actor": (
+                    app.secret_redactor.redact_text(rec.actor)
+                    if redact and rec.actor is not None
+                    else rec.actor
+                ),
                 "before_hash": rec.before_hash,
                 "after_hash": rec.after_hash,
             }

@@ -545,6 +545,10 @@ class FilesystemVaultReader:
             raise ValueError(f"Path {resolved} is outside the vault root {self._vault_root}.")
 
         raw_bytes = await asyncio.to_thread(read_bytes_with_windows_retry, resolved)
+        return await self.parse_note_bytes(resolved, raw_bytes)
+
+    async def parse_note_bytes(self, resolved: Path, raw_bytes: bytes) -> Note:
+        """Decode, parse, and normalize an already-read vault note buffer."""
         raw_text = raw_bytes.decode("utf-8", errors="strict")
         stat = await asyncio.to_thread(resolved.stat)
         metadata: dict[str, Any]

@@ -35,7 +35,7 @@
 param(
     # Python interpreter used to run PyInstaller.
     [Parameter(Mandatory = $false)]
-    [string]$Python = ".venv\Scripts\python.exe",
+    [string]$Python = "",
 
     # Output directory for the built executable.
     [Parameter(Mandatory = $false)]
@@ -60,6 +60,9 @@ $DistPath = if ([System.IO.Path]::IsPathRooted($OutputDir)) {
 $ExeName = "datacron"
 
 try {
+    if ([string]::IsNullOrWhiteSpace($Python)) {
+        $Python = Join-Path $RepoRoot ".venv\Scripts\python.exe"
+    }
     if (-not (Test-Path $Python)) {
         Write-Warning "Interpreter '$Python' not found; falling back to 'python' on PATH."
         $Python = "python"
@@ -70,8 +73,16 @@ try {
     }
 
     Write-Verbose "Verifying PyInstaller is available."
-    & $Python -c "import PyInstaller" 2>$null
-    if ($LASTEXITCODE -ne 0) {
+    $previousErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $Python -c "import PyInstaller" 2>$null
+        $probeExitCode = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorAction
+    }
+    if ($probeExitCode -ne 0) {
         throw "PyInstaller is not installed. Run: $Python -m pip install -e `".[build]`""
     }
 
@@ -116,6 +127,6 @@ try {
     }
 }
 catch {
-    Write-Error "Build failed: $_"
+    [Console]::Error.WriteLine("Build failed: $($_.Exception.Message)")
     exit 1
 }

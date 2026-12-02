@@ -156,10 +156,10 @@ expression personnalisée peut définir un groupe nommé `secret` pour préserve
 correspondance ; sinon la correspondance complète est remplacée.
 
 Lorsque `DATACRON_BLOCK_SECRET_WRITES=true` (ou `block_secret_writes: true` dans
-`policy.yaml`), les écritures courantes journalisées ou non, `apply_organization_manifest` et
-`runbook_capture` (y compris son paramètre `source`) inspectent le contenu cible avant commit et
-échouent de façon fermée avec `SecretWriteBlockedError` si un motif secret correspond (`revert_note`
-reste autorisé pour restaurer l'historique antérieur). Les lectures temporelles
+`policy.yaml`), les écritures courantes journalisées ou non, `apply_organization_manifest`,
+`runbook_capture` (y compris son paramètre `source`) et `revert_note` inspectent le contenu cible
+avant commit et échouent de façon fermée avec `SecretWriteBlockedError` si un motif secret
+correspond (y compris lorsqu'une restauration vise une version antérieure contenant un secret non expurgé). Les lectures temporelles
 (`get_note(as_of=...)`) conservent les mêmes garanties de rédaction, confinement et sandbox
 que les lectures courantes. Les opérateurs peuvent aussi auditer les notes admises en
 lecture seule avec `datacron scan-secrets --format text|json|sarif` (ou exporter un cliché
@@ -239,7 +239,7 @@ est assainie en `-32603` sans exposer le détail de l'exception.
 ## Frontière HTTP locale du Companion
 
 Datacron Companion écoute exclusivement sur l'interface locale `127.0.0.1` (`datacron companion`),
-sert une page HTML unique protégée par un nonce CSP par processus et un jeton de session en en-tête,
+sert une page HTML unique protégée par un nonce CSP par réponse et un jeton de session en en-tête,
 valide `Host` et `Origin` sur les routes API **`GET` comme `POST`**, refuse d'enregistrer la racine
 du profil utilisateur (`Path.home()`) comme cible de vault, et traduit `ReadOnlyModeError`,
 `PathConfinementError` et `SystemPolicyError` en statut HTTP `403`.

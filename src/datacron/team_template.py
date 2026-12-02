@@ -23,6 +23,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 
 from datacron.core.config import VaultConfig
+from datacron.core.error_text import describe_config_error
 from datacron.core.frontmatter import assert_unique_yaml_mapping_keys
 from datacron.core.link_guards import inspect_unlinked_host_path
 from datacron.i18n import t
@@ -84,8 +85,12 @@ class TeamTemplate(BaseModel):
             raise ValueError(t("team_template.conflict_ro_write"))
         if self.preset == "enterprise-readonly" and self.enable_write is True:
             raise ValueError(t("team_template.conflict_preset_write"))
+        if self.preset == "enterprise-readonly" and self.read_only is False:
+            raise ValueError(t("team_template.conflict_preset_ro_mutable"))
         if self.preset == "team-runbook" and self.read_only is True:
             raise ValueError(t("team_template.conflict_preset_ro"))
+        if self.preset == "team-runbook" and self.enable_write is False:
+            raise ValueError(t("team_template.conflict_preset_no_write"))
         return self
 
     def vault_config_values(self) -> dict[str, Any]:
@@ -131,7 +136,7 @@ def load_team_template(path: Path) -> TeamTemplate:
                     limit=_TEAM_TEMPLATE_MAX_BYTES,
                 )
             )
-        raw_text = raw_bytes.decode("utf-8")
+        raw_text = raw_bytes.decode("utf-8-sig")
         assert_unique_yaml_mapping_keys(raw_text)
         decoded = yaml.safe_load(raw_text)
     except TeamTemplateError:
@@ -148,5 +153,6 @@ def load_team_template(path: Path) -> TeamTemplate:
         if vault_overrides:
             VaultConfig.model_validate(vault_overrides)
     except (ValidationError, ValueError, TypeError) as exc:
-        raise TeamTemplateError(t("team_template.invalid", path=resolved, detail=exc)) from exc
+        detail = describe_config_error(exc) if isinstance(exc, ValidationError) else str(exc)
+        raise TeamTemplateError(t("team_template.invalid", path=resolved, detail=detail)) from exc
     return template
