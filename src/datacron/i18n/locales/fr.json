@@ -761,7 +761,9 @@
     "outside_allowed_write_roots": "Impossible d'importer le glossaire dans VAULT.yaml hors de allowed_write_roots de la stratégie d'entreprise."
   },
   "config_contract": {
-    "outside_allowed_write_roots": "Refus de modifier VAULT.yaml hors de allowed_write_roots de la stratégie d'entreprise."
+    "outside_allowed_write_roots": "Refus de modifier VAULT.yaml hors de allowed_write_roots de la stratégie d'entreprise.",
+    "vault_yaml_too_large": "VAULT.yaml dépasse la limite de {limit} octets que le serveur accepte de charger.",
+    "vault_yaml_write_too_large": "Écriture de VAULT.yaml refusée : le résultat ferait {size} octets, au-delà de la limite de {limit} octets que le serveur accepte de charger."
   },
   "team_template": {
     "version_int": "template_version doit être l'entier {expected}",

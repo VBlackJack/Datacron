@@ -761,7 +761,9 @@
     "outside_allowed_write_roots": "Cannot import glossary into VAULT.yaml outside enterprise policy allowed_write_roots."
   },
   "config_contract": {
-    "outside_allowed_write_roots": "Refusing to modify VAULT.yaml outside enterprise policy allowed_write_roots."
+    "outside_allowed_write_roots": "Refusing to modify VAULT.yaml outside enterprise policy allowed_write_roots.",
+    "vault_yaml_too_large": "VAULT.yaml exceeds the {limit}-byte limit the server loads.",
+    "vault_yaml_write_too_large": "Refusing to write VAULT.yaml: the result would be {size} bytes, above the {limit}-byte limit the server loads."
   },
   "team_template": {
     "version_int": "template_version must be integer {expected}",

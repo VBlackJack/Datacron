@@ -304,16 +304,17 @@ def import_glossary(
     else:
         final_map, added, updated = _merge_term_maps(existing_map, incoming)
 
-    content_hash = snapshot.content_hash
-    if not dry_run:
-        written = write_vault_config_cas(
-            resolved_vault,
-            {"query_expansion": final_map},
-            settings=active,
-            expected_hash=snapshot.content_hash if snapshot.present else None,
-            expect_absent=not snapshot.present,
-        )
-        content_hash = written.content_hash
+    # A dry run goes through the same writer, size cap included, without writing:
+    # it used to pass where the real import would have been refused.
+    written = write_vault_config_cas(
+        resolved_vault,
+        {"query_expansion": final_map},
+        settings=active,
+        expected_hash=snapshot.content_hash if snapshot.present else None,
+        expect_absent=not snapshot.present,
+        dry_run=dry_run,
+    )
+    content_hash = snapshot.content_hash if dry_run else written.content_hash
 
     return GlossaryImportResult(
         vault_root=str(resolved_vault),

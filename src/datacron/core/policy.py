@@ -196,7 +196,12 @@ class EnterprisePolicy(BaseModel):
             text = str(raw).strip() if raw is not None else ""
             if not text:
                 raise ValueError("allowed_write_roots entries must not be empty")
-            resolved = Path(text).expanduser().resolve()
+            candidate = Path(text).expanduser()
+            # A relative entry used to resolve against the working directory of whatever
+            # process loaded the policy, so the same file granted different roots.
+            if not candidate.is_absolute():
+                raise ValueError(f"allowed_write_roots entries must be absolute paths: {text}")
+            resolved = candidate.resolve()
             if resolved not in roots:
                 roots.append(resolved)
         return tuple(roots)
