@@ -20,7 +20,7 @@ import json
 import re
 import time
 from collections.abc import Mapping, Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -328,6 +328,37 @@ def _parse_note_dt(value: object, fallback_iso: str) -> datetime:
     return fallback if fallback.tzinfo is not None else fallback.replace(tzinfo=UTC)
 
 
+# A date-only ``created`` carries no timezone: the note may have been written
+# on that calendar day anywhere, so the earliest instant it can have existed is
+# the start of that day in the furthest-ahead timezone (UTC+14).
+_DATE_ONLY_EARLIEST_UTC_OFFSET = timedelta(hours=14)
+
+
+def _declared_creation_floor(declared: object) -> datetime | None:
+    """Earliest instant a frontmatter ``created`` value allows, or None when unusable."""
+    if isinstance(declared, datetime):
+        return declared if declared.tzinfo is not None else declared.replace(tzinfo=UTC)
+    day: date | None = None
+    if isinstance(declared, date):
+        day = declared
+    elif isinstance(declared, str) and declared.strip():
+        text = declared.strip()
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+        if (
+            len(text) == len("YYYY-MM-DD")
+            and parsed.hour == parsed.minute == parsed.second == parsed.microsecond == 0
+        ):
+            day = parsed.date()
+        else:
+            return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+    if day is None:
+        return None
+    return datetime(day.year, day.month, day.day, tzinfo=UTC) - _DATE_ONLY_EARLIEST_UTC_OFFSET
+
+
 def _before_state_at_record_path(rec: OperationRecord, *, fold_case: bool) -> bool:
     """Whether ``rec.before_hash`` is content that sat at ``rec.rel_path``.
 
@@ -607,8 +638,8 @@ async def _resolve_historical_note(
         raw_bytes, hist_rel, target_hash, hist_note_id or target_id, hist_ts
     )
     if pre_history:
-        declared = note.frontmatter.get("created")
-        if declared is not None and _parse_note_dt(declared, hist_ts) > cutoff:
+        earliest = _declared_creation_floor(note.frontmatter.get("created"))
+        if earliest is not None and earliest > cutoff:
             raise FileNotFoundError(f"Note {id_or_path!r} did not exist at {as_of_raw!r}")
     extra = {
         "as_of": as_of_raw.strip(),

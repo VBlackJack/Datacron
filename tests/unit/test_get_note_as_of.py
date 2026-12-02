@@ -537,3 +537,68 @@ async def test_get_note_as_of_ignores_non_ulid_frontmatter_id(
 
     assert "error" not in result
     assert result["id"] == "01J5B0F0000000000000000004"
+
+
+async def _read_created_as_of(
+    hist_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+    created_line: bytes,
+    as_of: str,
+) -> dict[str, object]:
+    rel = "notes/created-variant.md"
+    v1 = b"---\nid: 01J5B0F0000000000000000005\ntitle: Var\n" + created_line
+    v1 += b"---\n# Var\n\nOld.\n"
+    v2 = v1 + b"More.\n"
+    _store_history(hist_app, v1, v2)
+    rec = _history_op(
+        rel,
+        op_id="01J5B0F0000000000000000095",
+        stamp=datetime(2026, 6, 15, 12, 0, tzinfo=UTC),
+        note_id="01J5B0F0000000000000000005",
+        before=v1,
+        after=v2,
+    )
+    monkeypatch.setattr(
+        hist_app.vault_writer,
+        "list_operations",
+        lambda *_args, **_kwargs: _async_return([rec]),
+    )
+    return await _get_note_impl(hist_app, id_or_path=rel, fmt="full", as_of=as_of)
+
+
+@pytest.mark.parametrize(
+    "created_line",
+    [
+        b"created: 05/03/2026\n",
+        b'created: "{{date}}"\n',
+        b'created: ""\n',
+        b"created: 20260305\n",
+    ],
+)
+async def test_get_note_as_of_unparseable_created_stays_readable(
+    hist_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+    created_line: bytes,
+) -> None:
+    result = await _read_created_as_of(hist_app, monkeypatch, created_line, "2026-06-01")
+
+    assert "error" not in result
+    assert "Old." in str(result["content"])
+
+
+@pytest.mark.parametrize(
+    ("as_of", "readable"),
+    [
+        ("2026-03-04T09:59:00+00:00", False),
+        ("2026-03-04T10:01:00+00:00", True),
+    ],
+)
+async def test_get_note_as_of_date_only_created_uses_earliest_timezone(
+    hist_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+    as_of: str,
+    readable: bool,
+) -> None:
+    result = await _read_created_as_of(hist_app, monkeypatch, b"created: 2026-03-05\n", as_of)
+
+    assert ("error" not in result) is readable
