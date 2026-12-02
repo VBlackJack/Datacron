@@ -42,6 +42,7 @@ from rich.progress import Progress, TaskID, TextColumn
 
 from datacron import __version__
 from datacron.bootstrap import initialize_vault
+from datacron.cli_enterprise import register_enterprise_commands
 from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP
 from datacron.cli_library import app as library_app
 from datacron.core.config import (
@@ -74,7 +75,7 @@ from datacron.core.operation_log import (
     OperationLogError,
 )
 from datacron.core.paths import (
-    is_link_stat,
+    assert_unlinked_host_path,
     read_ulid_mappings,
     resolve_sidecar_root,
     sidecar_dir,
@@ -82,7 +83,6 @@ from datacron.core.paths import (
     sidecar_vault_config,
 )
 from datacron.core.policy import SystemPolicyError
-from datacron.core.regex_safety import validate_secret_redaction_patterns
 from datacron.core.scope import SingleTenantVaultScope
 from datacron.core.vault import (
     MIGRATED_ULID_SIDECAR_FILENAME,
@@ -277,38 +277,11 @@ ops_app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
-audit_app = typer.Typer(
-    name="audit",
-    help=t("cli.audit.help"),
-    no_args_is_help=True,
-    add_completion=False,
-)
-glossary_app = typer.Typer(
-    name="glossary",
-    help=t("cli.glossary.help"),
-    no_args_is_help=True,
-    add_completion=False,
-)
-policy_app = typer.Typer(
-    name="policy",
-    help=t("cli.policy.help"),
-    no_args_is_help=True,
-    add_completion=False,
-)
-template_app = typer.Typer(
-    name="template",
-    help=t("cli.template.help"),
-    no_args_is_help=True,
-    add_completion=False,
-)
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(protocol_app, name="protocol")
 app.add_typer(ops_app, name="ops")
-app.add_typer(audit_app, name="audit")
-app.add_typer(glossary_app, name="glossary")
-app.add_typer(policy_app, name="policy")
-app.add_typer(template_app, name="template")
 app.add_typer(library_app, name="library")
+register_enterprise_commands(app)
 
 
 def _version_callback(value: bool) -> None:
@@ -333,7 +306,8 @@ def main(
         try:
             configure_logging()
         except ValidationError as exc:
-            _error(t("cli.config.invalid", detail=configuration_error_detail(exc)))
+            if ctx.invoked_subcommand != "doctor" or not _is_system_policy_error(exc):
+                _error(t("cli.config.invalid", detail=configuration_error_detail(exc)))
 
 
 def _print(message: str) -> None:
@@ -478,12 +452,44 @@ def _settings_for_cli_vault(
     return enforce_system_policy(settings.model_copy(update=updates))
 
 
+def _is_system_policy_error(exc: BaseException) -> bool:
+    """Return whether ``exc`` is a direct or Pydantic-wrapped ``SystemPolicyError``."""
+    if isinstance(exc, SystemPolicyError):
+        return True
+    if isinstance(exc, ValidationError):
+        errors = exc.errors()
+        return bool(errors) and all(
+            isinstance((err.get("ctx") or {}).get("error"), SystemPolicyError) for err in errors
+        )
+    return False
+
+
+def _fallback_policy_error_settings(
+    vault_root: Path,
+    *,
+    memory_root: Path | None = None,
+) -> Settings:
+    """Build baseline Settings without policy enforcement for ``doctor`` diagnostics."""
+    resolved_vault = vault_root.expanduser().resolve()
+    resolved_mem = memory_root.expanduser().resolve() if memory_root is not None else None
+    roots = [resolved_vault]
+    if resolved_mem is not None and resolved_mem != resolved_vault:
+        roots.append(resolved_mem)
+    return Settings.model_construct(
+        vault_root=resolved_vault,
+        memory_root=resolved_mem,
+        read_paths=list(roots),
+        write_paths=list(roots),
+    )
+
+
 def _bind_cli_vault(
     vault: Path | None,
     memory_vault: Path | None,
     *,
     error_exit_code: int = 1,
     require_existing: bool = False,
+    allow_policy_error: bool = False,
 ) -> tuple[Path, Settings]:
     """Resolve one command's vault and bind its settings, the same way for every command.
 
@@ -493,16 +499,47 @@ def _bind_cli_vault(
     try:
         base_settings = get_settings()
     except (SystemPolicyError, ValidationError) as exc:
-        _error(str(exc), exit_code=error_exit_code)
+        if not (allow_policy_error and _is_system_policy_error(exc)):
+            _error(str(exc), exit_code=error_exit_code)
+        raw_env_vault = os.environ.get("DATACRON_VAULT_ROOT", "").strip()
+        if vault is not None:
+            vault_root = vault.expanduser().resolve()
+        elif raw_env_vault:
+            vault_root = Path(raw_env_vault).expanduser().resolve()
+        else:
+            cwd = Path.cwd().resolve()
+            if (cwd / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).exists():
+                vault_root = cwd
+            else:
+                _error(
+                    "No vault root provided. Pass --vault or set DATACRON_VAULT_ROOT, "
+                    "or run from a directory containing .datacron/VAULT.yaml.",
+                    exit_code=error_exit_code,
+                )
+        raw_env_mem = os.environ.get("DATACRON_MEMORY_ROOT", "").strip()
+        eff_mem = (
+            memory_vault
+            if memory_vault is not None
+            else (Path(raw_env_mem) if raw_env_mem else None)
+        )
+        return vault_root, _fallback_policy_error_settings(vault_root, memory_root=eff_mem)
     vault_root = _resolve_vault_root(vault, base_settings, error_exit_code=error_exit_code)
     if require_existing and not vault_root.is_dir():
         _error(t("cli.error.vault_not_found", path=vault_root), exit_code=_EXIT_USAGE_ERROR)
-    return vault_root, _settings_for_cli_vault(
-        base_settings,
-        vault_root,
-        memory_root=memory_vault,
-        explicit_vault=vault is not None,
-    )
+    try:
+        return vault_root, _settings_for_cli_vault(
+            base_settings,
+            vault_root,
+            memory_root=memory_vault,
+            explicit_vault=vault is not None,
+        )
+    except SystemPolicyError as exc:
+        if not allow_policy_error:
+            _error(str(exc), exit_code=error_exit_code)
+        return vault_root, _fallback_policy_error_settings(
+            vault_root,
+            memory_root=memory_vault if memory_vault is not None else base_settings.memory_root,
+        )
 
 
 def _load_vault_yaml(
@@ -637,610 +674,11 @@ def status(
 
 def _atomic_write_cli_output(output: Path, content: str) -> Path:
     """Write a CLI export artifact atomically, refusing symlinked path components."""
-    import tempfile  # noqa: PLC0415
-
-    raw_abs = Path(os.path.abspath(os.fspath(output.expanduser())))
-    temp_abs = Path(os.path.abspath(tempfile.gettempdir()))
-    try:
-        rel_to_temp = raw_abs.relative_to(temp_abs)
-        start = temp_abs
-        parts = rel_to_temp.parts
-    except ValueError:
-        start = Path(raw_abs.anchor) if raw_abs.anchor else Path("/")
-        parts = raw_abs.relative_to(start).parts
-    current = start
-    for part in parts:
-        current = current / part
-        if current.exists() and is_link_stat(os.lstat(current)):
-            raise ValueError(f"Refusing linked output path component: {current}")
+    raw_abs = assert_unlinked_host_path(output, allow_missing=True)
     resolved_out = raw_abs.parent.resolve() / raw_abs.name
     resolved_out.parent.mkdir(parents=True, exist_ok=True)
     atomic_durable_write(resolved_out, content.encode("utf-8"))
     return resolved_out
-
-
-@audit_app.command(name="export", help=t("cli.audit.export_help"))
-def audit_export(
-    vault: Path | None = typer.Option(
-        None,
-        "--vault",
-        "-v",
-        help=VAULT_ROOT_HELP,
-    ),
-    memory_vault: Path | None = typer.Option(
-        None,
-        "--memory-vault",
-        help=MEMORY_VAULT_HELP,
-    ),
-    output_format: str = typer.Option(
-        "json",
-        "--format",
-        "-f",
-        help="Output format (json or csv).",
-    ),
-    since: str | None = typer.Option(
-        None,
-        "--since",
-        help="Only include records at or after this ISO-8601 timestamp.",
-    ),
-    until: str | None = typer.Option(
-        None,
-        "--until",
-        help="Only include records at or before this ISO-8601 timestamp.",
-    ),
-    actor: str | None = typer.Option(
-        None,
-        "--actor",
-        help="Filter by exact actor identifier.",
-    ),
-    tool: str | None = typer.Option(
-        None,
-        "--tool",
-        help="Filter by exact tool name.",
-    ),
-    rel_path: str | None = typer.Option(
-        None,
-        "--rel-path",
-        help="Filter by exact vault-relative path.",
-    ),
-    op: str | None = typer.Option(
-        None,
-        "--op",
-        help="Filter by exact journal operation kind.",
-    ),
-    output: Path | None = typer.Option(
-        None,
-        "--output",
-        "-o",
-        help="Write the export to a file instead of stdout.",
-    ),
-) -> None:
-    """Export sanitized operation-journal records for compliance review."""
-    from datacron.audit_export import (  # noqa: PLC0415
-        audit_records_for_export,
-        export_audit_csv,
-        export_audit_json,
-        parse_audit_timestamp,
-    )
-
-    fmt = output_format.strip().lower()
-    if fmt not in {"json", "csv"}:
-        _error(f"Unknown export format {output_format!r}. Expected 'json' or 'csv'.")
-    try:
-        since_dt = parse_audit_timestamp(since) if since is not None else None
-        until_dt = parse_audit_timestamp(until) if until is not None else None
-    except ValueError as exc:
-        _error(str(exc))
-
-    vault_root, settings = _bind_cli_vault(vault, memory_vault)
-    started = _log_invocation("audit_export", vault=str(vault_root), format=fmt)
-    try:
-        records = audit_records_for_export(
-            vault_root,
-            settings=settings,
-            since=since_dt,
-            until=until_dt,
-            actor=actor,
-            tool=tool,
-            rel_path=rel_path,
-            op=op,
-        )
-    except (OSError, OperationLogError, ValueError) as exc:
-        _error(str(exc))
-    rendered = export_audit_csv(records) if fmt == "csv" else export_audit_json(vault_root, records)
-    if output is not None:
-        try:
-            resolved_out = _atomic_write_cli_output(output, rendered)
-        except (OSError, ValueError) as exc:
-            _error(str(exc))
-        _print(t("cli.audit.exported", count=len(records), output=resolved_out))
-    else:
-        _print(rendered.rstrip("\n") if fmt == "csv" else rendered)
-    _log_completion("audit_export", started)
-
-
-@app.command(help=t("cli.doctor.help"))
-def doctor(
-    vault: Path | None = typer.Option(
-        None,
-        "--vault",
-        "-v",
-        help=VAULT_ROOT_HELP,
-    ),
-    memory_vault: Path | None = typer.Option(
-        None,
-        "--memory-vault",
-        help=MEMORY_VAULT_HELP,
-    ),
-    as_json: bool = typer.Option(
-        False,
-        "--json",
-        help="Emit structured JSON output instead of text.",
-    ),
-    support_bundle: Path | None = typer.Option(
-        None,
-        "--support-bundle",
-        help="Write an anonymized support diagnostic JSON bundle to this path.",
-    ),
-) -> None:
-    """Run read-only diagnostics on the vault, search index, and clients."""
-    from datacron.core.policy import SystemPolicyError  # noqa: PLC0415
-    from datacron.doctor import build_support_bundle, run_doctor  # noqa: PLC0415
-
-    try:
-        vault_root, settings = _bind_cli_vault(vault, memory_vault)
-    except (SystemPolicyError, ValidationError) as exc:
-        _error(str(exc))
-    started = _log_invocation("doctor", vault=str(vault_root))
-    if support_bundle is not None:
-        bundle = build_support_bundle(vault_root, settings=settings)
-        try:
-            resolved_out = _atomic_write_cli_output(support_bundle, json.dumps(bundle, indent=2))
-        except (OSError, ValueError) as exc:
-            _error(str(exc))
-        if as_json:
-            _print(json.dumps(bundle, indent=2))
-        else:
-            _print(t("cli.doctor.support_bundle_written", output=resolved_out))
-        _log_completion("doctor", started)
-        if bundle["doctor"]["overall"] == "error":
-            raise typer.Exit(code=1)
-        return
-
-    report = run_doctor(vault_root, settings=settings)
-    if as_json:
-        _print(json.dumps(report.to_dict(), indent=2))
-    else:
-        _print(t("cli.doctor.header", version=report.version, vault_root=report.vault_root))
-        for check in report.checks:
-            _print(f"  [{check.status.upper()}] {check.name}: {check.summary}")
-            if check.remediation:
-                _print(t("cli.doctor.remediation", remediation=check.remediation))
-        _print(t("cli.doctor.overall", status=report.overall))
-    _log_completion("doctor", started)
-    if report.overall == "error":
-        raise typer.Exit(code=1)
-
-
-@app.command(help=t("cli.demo.help"))
-def demo(
-    as_json: bool = typer.Option(
-        False,
-        "--json",
-        help="Emit structured JSON output instead of text.",
-    ),
-    keep_dir: Path | None = typer.Option(
-        None,
-        "--keep-dir",
-        help=t("cli.demo.keep_dir_help"),
-    ),
-) -> None:
-    """Run a sandboxed 4-step walkthrough of Datacron's core guarantees."""
-    from datacron.config_contract import ConfigCasConflictError  # noqa: PLC0415
-    from datacron.demo import run_demo  # noqa: PLC0415
-
-    started = _log_invocation("demo", keep_dir=None if keep_dir is None else str(keep_dir))
-    try:
-        report = run_demo(keep_dir=keep_dir)
-    except (SystemPolicyError, ConfigCasConflictError, ValueError, OSError) as exc:
-        _error(str(exc))
-    if as_json:
-        _print(json.dumps(report.to_dict(), indent=2))
-    else:
-        _print(t("cli.demo.header", sandbox_path=report.sandbox_path))
-        for step in report.steps:
-            label = "OK" if step.ok else "FAIL"
-            _print(f"  [{label}] {step.step}: {step.title}")
-        _print(t("cli.demo.cleaned_up", cleaned_up=report.cleaned_up))
-    _log_completion("demo", started)
-    if not all(step.ok for step in report.steps):
-        raise typer.Exit(code=1)
-
-
-@app.command(help=t("cli.stats.help"))
-def stats(
-    vault: Path | None = typer.Option(
-        None,
-        "--vault",
-        "-v",
-        help=VAULT_ROOT_HELP,
-    ),
-    memory_vault: Path | None = typer.Option(
-        None,
-        "--memory-vault",
-        help=MEMORY_VAULT_HELP,
-    ),
-    as_json: bool = typer.Option(
-        False,
-        "--json",
-        help="Emit structured JSON output instead of text.",
-    ),
-) -> None:
-    """Compute local adoption, freshness, and audit activity metrics read-only."""
-    from datacron.stats import compute_vault_stats  # noqa: PLC0415
-
-    vault_root, settings = _bind_cli_vault(vault, memory_vault, require_existing=True)
-    started = _log_invocation("stats", vault=str(vault_root))
-    report = compute_vault_stats(vault_root, settings=settings)
-    if as_json:
-        _print(json.dumps(report.to_dict(), indent=2))
-    else:
-        _print(t("cli.stats.header", version=report.version, vault_root=report.vault_root))
-        _print(
-            t(
-                "cli.stats.notes_line",
-                total=report.total_notes,
-                docs=report.docs_notes,
-                memory=report.memory_notes,
-                runbooks=report.runbook_notes,
-            )
-        )
-        _print(
-            t(
-                "cli.stats.index_line",
-                present=report.index_present,
-                notes=report.indexed_notes,
-                chunks=report.chunk_count,
-            )
-        )
-        _print(
-            t(
-                "cli.stats.freshness_line",
-                fresh=report.freshness.fresh,
-                stale=report.freshness.stale,
-                unverified=report.freshness.unverified,
-                invalid=report.freshness.invalid,
-            )
-        )
-        _print(
-            t(
-                "cli.stats.audit_line",
-                ops=report.audit.total_operations,
-                notes=report.audit.unique_notes_modified,
-                verified=report.audit.chain_verified,
-            )
-        )
-    _log_completion("stats", started)
-
-
-@glossary_app.command(name="import", help=t("cli.glossary.import_help"))
-def glossary_import(
-    source: Path = typer.Argument(..., help="CSV, YAML, or JSON glossary file."),
-    vault: Path | None = typer.Option(
-        None,
-        "--vault",
-        "-v",
-        help=VAULT_ROOT_HELP,
-    ),
-    memory_vault: Path | None = typer.Option(
-        None,
-        "--memory-vault",
-        help=MEMORY_VAULT_HELP,
-    ),
-    output_format: str | None = typer.Option(
-        None,
-        "--format",
-        "-f",
-        help="Input file format override (csv, yaml, or json).",
-    ),
-    replace: bool = typer.Option(
-        False,
-        "--replace",
-        help="Replace existing query_expansion instead of merging.",
-    ),
-    dry_run: bool = typer.Option(
-        False,
-        "--dry-run",
-        help="Validate and report counts without modifying VAULT.yaml.",
-    ),
-    as_json: bool = typer.Option(
-        False,
-        "--json",
-        help="Emit structured JSON output instead of text.",
-    ),
-) -> None:
-    """Import internal acronyms and synonyms into VAULT.yaml query_expansion."""
-    from datacron.config_contract import (  # noqa: PLC0415
-        ConfigCasConflictError,
-        ConfigValidationError,
-    )
-    from datacron.glossary import GlossaryImportError, import_glossary  # noqa: PLC0415
-
-    vault_root, settings = _bind_cli_vault(vault, memory_vault, require_existing=True)
-    started = _log_invocation("glossary.import", vault=str(vault_root), dry_run=dry_run)
-    try:
-        result = import_glossary(
-            vault_root,
-            source,
-            fmt=output_format,
-            replace=replace,
-            dry_run=dry_run,
-            settings=settings,
-        )
-    except (GlossaryImportError, ConfigCasConflictError, ConfigValidationError, OSError) as exc:
-        _error(str(exc))
-
-    if as_json:
-        _print(json.dumps(result.to_dict(), indent=2))
-    else:
-        key = "cli.glossary.dry_run_summary" if result.dry_run else "cli.glossary.imported_summary"
-        _print(
-            t(
-                key,
-                imported=result.imported_terms,
-                added=result.added_terms,
-                updated=result.updated_terms,
-                total=result.total_terms,
-            )
-        )
-    _log_completion("glossary.import", started)
-
-
-@app.command(name="scan-secrets", help=t("cli.scan_secrets.help"))
-def scan_secrets(
-    vault: Path | None = typer.Option(
-        None,
-        "--vault",
-        "-v",
-        help=VAULT_ROOT_HELP,
-    ),
-    memory_vault: Path | None = typer.Option(
-        None,
-        "--memory-vault",
-        help=MEMORY_VAULT_HELP,
-    ),
-    output_format: str = typer.Option(
-        "text",
-        "--format",
-        "-f",
-        help="Output format (text, json, or sarif).",
-    ),
-) -> None:
-    """Scan admitted vault notes for exposed secrets without revealing raw values."""
-    from datacron.secret_scan import scan_vault_secrets  # noqa: PLC0415
-
-    fmt = output_format.strip().lower()
-    if fmt not in {"text", "json", "sarif"}:
-        _error(f"Unknown format {output_format!r}. Expected 'text', 'json', or 'sarif'.")
-
-    vault_root, settings = _bind_cli_vault(vault, memory_vault, require_existing=True)
-    started = _log_invocation("scan_secrets", vault=str(vault_root), format=fmt)
-    report = scan_vault_secrets(vault_root, settings=settings)
-    if fmt == "json":
-        _print(json.dumps(report.to_dict(), indent=2))
-    elif fmt == "sarif":
-        _print(json.dumps(report.to_sarif(), indent=2))
-    else:
-        _print(
-            t(
-                "cli.scan_secrets.summary",
-                findings=report.finding_count,
-                notes=report.scanned_notes,
-            )
-        )
-        for item in report.findings:
-            _print(f"  {item.rel_path}:{item.line} [{item.rule}] {item.snippet}")
-    _log_completion("scan_secrets", started)
-    if report.finding_count > 0:
-        raise typer.Exit(code=1)
-
-
-@app.command(help=t("cli.check.help"))
-def check(
-    vault: Path | None = typer.Option(
-        None,
-        "--vault",
-        "-v",
-        help=VAULT_ROOT_HELP,
-    ),
-    memory_vault: Path | None = typer.Option(
-        None,
-        "--memory-vault",
-        help=MEMORY_VAULT_HELP,
-    ),
-    output_format: str = typer.Option(
-        "text",
-        "--format",
-        "-f",
-        help="Output format (text, json, or sarif).",
-    ),
-    fail_on_secrets: bool = typer.Option(
-        True,
-        "--fail-on-secrets/--no-fail-on-secrets",
-        help="Fail when exposed secrets are detected.",
-    ),
-    fail_on_stale: bool = typer.Option(
-        False,
-        "--fail-on-stale",
-        help="Fail when stale or invalid-freshness notes are detected.",
-    ),
-    fail_on_broken_links: bool = typer.Option(
-        False,
-        "--fail-on-broken-links",
-        help="Fail when broken wikilinks are detected.",
-    ),
-    strict: bool = typer.Option(
-        False,
-        "--strict",
-        help="Enable all failure gates (secrets, stale notes, and broken links).",
-    ),
-) -> None:
-    """Run unified read-only CI quality checks (secrets, broken links, freshness)."""
-    from datacron.quality_check import run_quality_check  # noqa: PLC0415
-
-    fmt = output_format.strip().lower()
-    if fmt not in {"text", "json", "sarif"}:
-        _error(f"Unknown format {output_format!r}. Expected 'text', 'json', or 'sarif'.")
-
-    vault_root, settings = _bind_cli_vault(vault, memory_vault, require_existing=True)
-    started = _log_invocation("check", vault=str(vault_root), format=fmt, strict=strict)
-    report = run_quality_check(
-        vault_root,
-        settings=settings,
-        fail_on_secrets=fail_on_secrets or strict,
-        fail_on_stale=fail_on_stale or strict,
-        fail_on_broken_links=fail_on_broken_links or strict,
-    )
-    if fmt == "json":
-        _print(json.dumps(report.to_dict(), indent=2))
-    elif fmt == "sarif":
-        _print(json.dumps(report.to_sarif(), indent=2))
-    else:
-        _print(
-            t(
-                "cli.check.summary",
-                passed=report.passed,
-                secrets=report.secret_count,
-                broken=report.broken_link_count,
-                stale=report.stale_count,
-                invalid=report.invalid_freshness_count,
-            )
-        )
-        for item in report.findings:
-            _print(f"  [{item.level.upper()}] {item.rel_path}:{item.line} {item.message}")
-    _log_completion("check", started)
-    if not report.passed:
-        raise typer.Exit(code=1)
-
-
-@policy_app.command(name="validate", help=t("cli.policy.validate_help"))
-def policy_validate(
-    file_path: Path = typer.Argument(..., help="Path to an enterprise policy.yaml file."),
-    as_json: bool = typer.Option(
-        False,
-        "--json",
-        help="Emit structured JSON output instead of text.",
-    ),
-) -> None:
-    """Validate an enterprise policy.yaml file fail-closed before deployment."""
-    from datacron.core.policy import SystemPolicyError, load_system_policy  # noqa: PLC0415
-
-    started = _log_invocation("policy.validate", path=str(file_path))
-    try:
-        resolved_path, loaded = load_system_policy(file_path)
-        if loaded is None:
-            raise SystemPolicyError(f"System policy file not found: {file_path}")
-        if loaded.extra_secret_redaction_patterns:
-            validate_secret_redaction_patterns(list(loaded.extra_secret_redaction_patterns))
-    except (SystemPolicyError, ValueError, TypeError) as exc:
-        if as_json:
-            _print(json.dumps({"valid": False, "error": str(exc)}, indent=2))
-            raise typer.Exit(code=1) from None
-        _error(str(exc))
-
-    payload = {
-        "valid": True,
-        "policy_path": str(resolved_path),
-        "enforced": loaded.enforced_summary(),
-    }
-    if as_json:
-        _print(json.dumps(payload, indent=2))
-    else:
-        _print(t("cli.policy.valid", path=resolved_path))
-    _log_completion("policy.validate", started)
-
-
-@policy_app.command(name="show", help=t("cli.policy.show_help"))
-def policy_show(
-    as_json: bool = typer.Option(
-        False,
-        "--json",
-        help="Emit structured JSON output instead of text.",
-    ),
-) -> None:
-    """Show the currently active locked enterprise policy, if present."""
-    from datacron.core.policy import SystemPolicyError, load_system_policy  # noqa: PLC0415
-
-    started = _log_invocation("policy.show")
-    try:
-        policy_path, loaded = load_system_policy()
-    except SystemPolicyError as exc:
-        _error(str(exc))
-    payload = {
-        "active": loaded is not None,
-        "policy_path": str(policy_path),
-        "enforced": {} if loaded is None else loaded.enforced_summary(),
-    }
-    if as_json:
-        _print(json.dumps(payload, indent=2))
-    elif loaded is None:
-        _print(t("cli.policy.inactive", path=policy_path))
-    else:
-        _print(t("cli.policy.active", path=policy_path))
-        for key, value in loaded.enforced_summary().items():
-            _print(f"  {key}: {value}")
-    _log_completion("policy.show", started)
-
-
-@policy_app.command(name="schema", help=t("cli.policy.schema_help"))
-def policy_schema() -> None:
-    """Emit the JSON Schema for enterprise policy.yaml files."""
-    from datacron.core.policy import EnterprisePolicy  # noqa: PLC0415
-
-    _print(json.dumps(EnterprisePolicy.model_json_schema(), indent=2))
-
-
-@template_app.command(name="validate", help=t("cli.template.validate_help"))
-def template_validate(
-    file_path: Path = typer.Argument(..., help="Path to a YAML team setup template."),
-    as_json: bool = typer.Option(
-        False,
-        "--json",
-        help="Emit structured JSON output instead of text.",
-    ),
-) -> None:
-    """Validate a shareable team onboarding template before versioning it."""
-    from datacron.team_template import TeamTemplateError, load_team_template  # noqa: PLC0415
-
-    started = _log_invocation("template.validate", path=str(file_path))
-    try:
-        loaded = load_team_template(file_path)
-    except TeamTemplateError as exc:
-        if as_json:
-            _print(json.dumps({"valid": False, "error": str(exc)}, indent=2))
-            raise typer.Exit(code=1) from None
-        _error(str(exc))
-
-    payload = {
-        "valid": True,
-        "template_path": str(file_path.expanduser().resolve()),
-        "name": loaded.name,
-        "preset": loaded.preset,
-        "vault_config_keys": sorted(loaded.vault_config_values()),
-    }
-    if as_json:
-        _print(json.dumps(payload, indent=2))
-    else:
-        _print(t("cli.template.valid", path=payload["template_path"]))
-    _log_completion("template.validate", started)
-
-
-@template_app.command(name="schema", help=t("cli.template.schema_help"))
-def template_schema() -> None:
-    """Emit the JSON Schema for team setup template YAML files."""
-    from datacron.team_template import TeamTemplate  # noqa: PLC0415
-
-    _print(json.dumps(TeamTemplate.model_json_schema(), indent=2))
 
 
 def _maintenance_settings(vault_root: Path, settings: Settings) -> Settings:
@@ -2838,7 +2276,7 @@ def setup(
         enable_write=eff_enable_write,
         write_path=write_path,
         read_only=eff_read_only,
-        runbook_vault=runbook_vault,
+        runbook_vault=resolved_runbook_vault,
     )
 
     from datacron.installers.claude_desktop import ClaudeDesktopConfigError  # noqa: PLC0415
@@ -3877,7 +3315,10 @@ def compact_memory_cmd(
     """Consolidate historical _memory/journal/ notes into monthly archive digests."""
     from datacron.memory_compaction import compact_vault_memory  # noqa: PLC0415
 
-    vault_root, settings = _bind_cli_vault(vault_opt or vault_arg, memory_vault)
+    try:
+        vault_root, settings = _bind_cli_vault(vault_opt or vault_arg, memory_vault)
+    except (SystemPolicyError, ValidationError) as exc:
+        _error(str(exc))
     try:
         report = asyncio.run(
             compact_vault_memory(
@@ -3887,7 +3328,7 @@ def compact_memory_cmd(
                 dry_run=not apply,
             )
         )
-    except (FileNotFoundError, NotADirectoryError, ValueError) as exc:
+    except (FileNotFoundError, NotADirectoryError, PermissionError, ValueError) as exc:
         _error(str(exc))
 
     if as_json:

@@ -19,6 +19,7 @@ import asyncio
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final
+from urllib.parse import quote
 
 from datacron import __version__
 from datacron.core.config import Settings, get_settings
@@ -29,6 +30,7 @@ __all__ = [
     "SARIF_SCHEMA_URL",
     "SecretFinding",
     "SecretScanReport",
+    "sarif_uri",
     "scan_vault_secrets",
     "scan_vault_secrets_async",
 ]
@@ -36,6 +38,13 @@ __all__ = [
 SARIF_SCHEMA_URL: Final[str] = "https://json.schemastore.org/sarif-2.1.0.json"
 SARIF_VERSION: Final[str] = "2.1.0"
 _SECRET_SARIF_RULE_PREFIX: Final[str] = "datacron/secret/"  # noqa: S105
+_SCAN_ERROR_RULE_ID: Final[str] = "datacron/scan-error"
+
+
+def sarif_uri(rel_path: str) -> str:
+    """Normalize and RFC 3986 percent-encode a relative path for SARIF ``uri`` fields."""
+    normalized = rel_path.replace("\\", "/").lstrip("/")
+    return quote(normalized, safe="/:@!$&'()*+,;=-._~")
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +70,7 @@ class SecretScanReport:
     scanned_notes: int
     finding_count: int
     findings: tuple[SecretFinding, ...]
+    scan_errors: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the report into a JSON-compatible dictionary."""
@@ -70,6 +80,8 @@ class SecretScanReport:
             "scanned_notes": self.scanned_notes,
             "finding_count": self.finding_count,
             "findings": [item.to_dict() for item in self.findings],
+            "error_count": len(self.scan_errors),
+            "scan_errors": list(self.scan_errors),
         }
 
     def to_sarif(self) -> dict[str, Any]:
@@ -84,7 +96,16 @@ class SecretScanReport:
             }
             for rule_id in rule_ids
         ]
-        results = [
+        if self.scan_errors:
+            rules.append(
+                {
+                    "id": _SCAN_ERROR_RULE_ID,
+                    "name": "scan-error",
+                    "shortDescription": {"text": "Note could not be read during scan"},
+                    "defaultConfiguration": {"level": "error"},
+                }
+            )
+        results: list[dict[str, Any]] = [
             {
                 "ruleId": f"{_SECRET_SARIF_RULE_PREFIX}{item.rule}",
                 "level": "error",
@@ -95,7 +116,7 @@ class SecretScanReport:
                     {
                         "physicalLocation": {
                             "artifactLocation": {
-                                "uri": item.rel_path,
+                                "uri": sarif_uri(item.rel_path),
                                 "uriBaseId": "%SRCROOT%",
                             },
                             "region": {"startLine": item.line},
@@ -105,6 +126,25 @@ class SecretScanReport:
             }
             for item in self.findings
         ]
+        for err_path in self.scan_errors:
+            results.append(
+                {
+                    "ruleId": _SCAN_ERROR_RULE_ID,
+                    "level": "error",
+                    "message": {"text": f"Failed to read note for secret scanning: {err_path}"},
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {
+                                    "uri": sarif_uri(err_path),
+                                    "uriBaseId": "%SRCROOT%",
+                                },
+                                "region": {"startLine": 1},
+                            }
+                        }
+                    ],
+                }
+            )
         return {
             "$schema": SARIF_SCHEMA_URL,
             "version": SARIF_VERSION,
@@ -145,6 +185,7 @@ async def scan_vault_secrets_async(
     redactor = SecretRedactor.from_settings(active)
     redact_paths = SecretRedactor.retrieval_enabled(active)
     findings: list[SecretFinding] = []
+    scan_errors: list[str] = []
 
     for rel_path, (abs_path, _mtime_ns) in sorted(note_entries.items()):
         normalized_rel = rel_path.replace("\\", "/")
@@ -153,6 +194,7 @@ async def scan_vault_secrets_async(
             raw_bytes = await asyncio.to_thread(abs_path.read_bytes)
             raw_text = raw_bytes.decode("utf-8", errors="replace")
         except OSError:
+            scan_errors.append(emitted_rel)
             continue
         for match in redactor.scan_text(raw_text):
             findings.append(
@@ -170,6 +212,7 @@ async def scan_vault_secrets_async(
         scanned_notes=len(note_entries),
         finding_count=len(findings),
         findings=tuple(findings),
+        scan_errors=tuple(scan_errors),
     )
 
 

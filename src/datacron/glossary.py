@@ -97,11 +97,11 @@ def _split_equivalents(raw_value: object) -> list[str]:
     if isinstance(raw_value, (list, tuple)):
         items: list[str] = []
         for entry in raw_value:
-            items.extend(
-                _split_equivalents(entry)
-                if isinstance(entry, str)
-                else [str(entry).strip().lower()]
-            )
+            if not isinstance(entry, str):
+                raise GlossaryImportError(
+                    f"Glossary equivalents must contain strings; got {type(entry).__name__}"
+                )
+            items.extend(_split_equivalents(entry))
         return [item for item in items if item]
     raise GlossaryImportError(
         f"Glossary equivalents must be a string or list; got {type(raw_value).__name__}"
@@ -135,7 +135,11 @@ def _parse_structured_glossary(decoded: object) -> dict[str, list[str]]:
     entries: dict[str, list[str]] = {}
     if isinstance(decoded, Mapping):
         for raw_term, raw_eq in decoded.items():
-            term = str(raw_term).strip().lower()
+            if not isinstance(raw_term, str):
+                raise GlossaryImportError(
+                    f"Glossary term keys must be strings; got {type(raw_term).__name__}"
+                )
+            term = raw_term.strip().lower()
             if not term:
                 continue
             _record_glossary_entry(entries, term, _split_equivalents(raw_eq))
@@ -147,9 +151,10 @@ def _parse_structured_glossary(decoded: object) -> dict[str, list[str]]:
                     f"Glossary list entry #{idx + 1} must be an object with 'term' and "
                     "'equivalents'."
                 )
-            term = str(item.get("term", "")).strip().lower()
-            if not term:
-                raise GlossaryImportError(f"Glossary list entry #{idx + 1} is missing 'term'.")
+            raw_term = item.get("term")
+            if not isinstance(raw_term, str) or not raw_term.strip():
+                raise GlossaryImportError(f"Glossary list entry #{idx + 1} needs a string 'term'.")
+            term = raw_term.strip().lower()
             raw_eq = item.get("equivalents")
             if raw_eq is None:
                 raise GlossaryImportError(f"Glossary entry for {term!r} is missing 'equivalents'.")
@@ -185,7 +190,7 @@ def parse_glossary_file(path: Path, *, fmt: str | None = None) -> tuple[str, dic
         raise GlossaryImportError(f"Glossary file not found: {resolved}")
     resolved_fmt = _detect_format(resolved, fmt)
     try:
-        raw_text = resolved.read_bytes().decode("utf-8")
+        raw_text = resolved.read_bytes().decode("utf-8-sig")
     except (OSError, UnicodeDecodeError) as exc:
         raise GlossaryImportError(f"Cannot read glossary file {resolved}: {exc}") from exc
 

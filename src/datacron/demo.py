@@ -290,9 +290,11 @@ async def _execute_demo_steps(vault: Path, profile_path: Path) -> tuple[DemoStep
 
 @contextmanager
 def _isolated_demo_env() -> Iterator[None]:
-    """Hide caller DATACRON_* env vars so the sandbox stays self-contained."""
+    """Hide caller DATACRON_* env vars (except DATACRON_POLICY_FILE) inside the sandbox."""
     saved = {
-        key: os.environ.pop(key) for key in list(os.environ) if key.upper().startswith("DATACRON_")
+        key: os.environ.pop(key)
+        for key in list(os.environ)
+        if key.upper().startswith("DATACRON_") and key.upper() != "DATACRON_POLICY_FILE"
     }
     reset_settings_cache()
     try:
@@ -300,7 +302,7 @@ def _isolated_demo_env() -> Iterator[None]:
     finally:
         shutdown_logging()
         for key in list(os.environ):
-            if key.upper().startswith("DATACRON_"):
+            if key.upper().startswith("DATACRON_") and key.upper() != "DATACRON_POLICY_FILE":
                 os.environ.pop(key, None)
         os.environ.update(saved)
         reset_settings_cache()

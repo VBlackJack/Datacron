@@ -26,6 +26,7 @@ from pydantic import ValidationError
 
 from datacron import __version__
 from datacron.core.config import Settings, get_settings, load_vault_config
+from datacron.core.error_text import describe_config_error
 from datacron.core.frontmatter import FrontmatterError
 from datacron.core.paths import sidecar_vault_config
 from datacron.core.security import SecretRedactor
@@ -37,7 +38,7 @@ from datacron.organization.freshness import (
     declares_review_windows,
     utc_today,
 )
-from datacron.secret_scan import SARIF_SCHEMA_URL, scan_vault_secrets_async
+from datacron.secret_scan import SARIF_SCHEMA_URL, sarif_uri, scan_vault_secrets_async
 
 __all__ = [
     "QualityCheckReport",
@@ -51,12 +52,14 @@ _RULE_SECRET: Final[str] = "datacron/secret-detected"  # noqa: S105
 _RULE_BROKEN_LINK: Final[str] = "datacron/broken-wikilink"
 _RULE_STALE: Final[str] = "datacron/note-stale"
 _RULE_INVALID_FRESHNESS: Final[str] = "datacron/note-freshness-invalid"
+_RULE_SCAN_ERROR: Final[str] = "datacron/scan-error"
 
 _RULE_DESCRIPTIONS: Final[dict[str, tuple[str, str]]] = {
     _RULE_SECRET: ("Exposed Secret", "error"),
     _RULE_BROKEN_LINK: ("Broken Wikilink", "warning"),
     _RULE_STALE: ("Stale Note", "warning"),
     _RULE_INVALID_FRESHNESS: ("Invalid Verification Date", "error"),
+    _RULE_SCAN_ERROR: ("Scan Error", "error"),
 }
 
 
@@ -89,6 +92,7 @@ class QualityCheckReport:
     stale_count: int
     invalid_freshness_count: int
     findings: tuple[QualityFinding, ...]
+    scan_error_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the report into a JSON-compatible dictionary."""
@@ -102,6 +106,7 @@ class QualityCheckReport:
             "broken_link_count": self.broken_link_count,
             "stale_count": self.stale_count,
             "invalid_freshness_count": self.invalid_freshness_count,
+            "scan_error_count": self.scan_error_count,
             "findings": [item.to_dict() for item in self.findings],
         }
 
@@ -130,7 +135,7 @@ class QualityCheckReport:
                     {
                         "physicalLocation": {
                             "artifactLocation": {
-                                "uri": item.rel_path,
+                                "uri": sarif_uri(item.rel_path),
                                 "uriBaseId": "%SRCROOT%",
                             },
                             "region": {"startLine": item.line},
@@ -163,28 +168,66 @@ async def _collect_freshness_findings(
     settings: Settings,
     *,
     today: date,
-) -> tuple[int, int, list[QualityFinding]]:
+    redactor: SecretRedactor | None = None,
+) -> tuple[int, int, int, list[QualityFinding]]:
     cfg_path = sidecar_vault_config(vault_root, settings=settings)
     if not cfg_path.is_file():
-        return 0, 0, []
+        return 0, 0, 0, []
     try:
         vault_cfg = load_vault_config(cfg_path)
-    except (OSError, TypeError, ValueError, ValidationError, yaml.YAMLError):
-        return 0, 0, []
+    except (OSError, TypeError, ValueError, ValidationError, yaml.YAMLError) as exc:
+        detail = (
+            describe_config_error(exc)
+            if isinstance(exc, (ValueError, yaml.YAMLError))
+            else str(exc)
+        )
+        return (
+            0,
+            0,
+            1,
+            [
+                QualityFinding(
+                    rule_id=_RULE_SCAN_ERROR,
+                    level="error",
+                    rel_path=".datacron/VAULT.yaml",
+                    line=1,
+                    message=f"Failed to load VAULT.yaml: {detail}",
+                )
+            ],
+        )
     org_cfg = vault_cfg.organization if vault_cfg is not None else None
     if not declares_review_windows(org_cfg):
-        return 0, 0, []
+        return 0, 0, 0, []
 
     reader = build_configured_reader(vault_root, read_only=True, settings=settings)
     note_entries = await reader.stat_notes()
     stale_count = 0
     invalid_count = 0
+    error_count = 0
     findings: list[QualityFinding] = []
     for rel_path, (abs_path, _mtime_ns) in sorted(note_entries.items()):
         normalized_rel = rel_path.replace("\\", "/")
+        emitted_rel = (
+            redactor.redact_text(normalized_rel) if redactor is not None else normalized_rel
+        )
         try:
             note = await reader.read_note(abs_path)
-        except (OSError, UnicodeDecodeError, FrontmatterError, ValueError):
+        except (OSError, UnicodeDecodeError, FrontmatterError, ValueError) as exc:
+            error_count += 1
+            detail = (
+                describe_config_error(exc)
+                if isinstance(exc, (ValueError, yaml.YAMLError))
+                else str(exc)
+            )
+            findings.append(
+                QualityFinding(
+                    rule_id=_RULE_SCAN_ERROR,
+                    level="error",
+                    rel_path=emitted_rel,
+                    line=1,
+                    message=f"Failed to read or parse note: {detail}",
+                )
+            )
             continue
         verdict = assess_freshness(
             note.tags,
@@ -199,7 +242,7 @@ async def _collect_freshness_findings(
                 QualityFinding(
                     rule_id=_RULE_STALE,
                     level="warning",
-                    rel_path=normalized_rel,
+                    rel_path=emitted_rel,
                     line=1,
                     message=(
                         f"Note verification is stale (age={verdict.age_days}d, "
@@ -213,12 +256,12 @@ async def _collect_freshness_findings(
                 QualityFinding(
                     rule_id=_RULE_INVALID_FRESHNESS,
                     level="error",
-                    rel_path=normalized_rel,
+                    rel_path=emitted_rel,
                     line=1,
                     message="Invalid or future last_verified frontmatter date.",
                 )
             )
-    return stale_count, invalid_count, findings
+    return stale_count, invalid_count, error_count, findings
 
 
 async def run_quality_check_async(
@@ -255,16 +298,24 @@ async def run_quality_check_async(
             )
         )
 
+    for err_path in secret_report.scan_errors:
+        findings.append(
+            QualityFinding(
+                rule_id=_RULE_SCAN_ERROR,
+                level="error",
+                rel_path=err_path,
+                line=1,
+                message=f"Failed to read note for secret scanning: {err_path}",
+            )
+        )
+
     broken_link_count = 0
     if resolved_vault.is_dir():
         graph_report = await analyze_vault_graph(resolved_vault, settings=active)
         broken_link_count = graph_report.broken_link_count
         for broken in graph_report.broken_links:
-            source_out = (
-                redactor.redact_text(broken.source_rel_path)
-                if redactor is not None
-                else broken.source_rel_path
-            )
+            source_norm = broken.source_rel_path.replace("\\", "/")
+            source_out = redactor.redact_text(source_norm) if redactor is not None else source_norm
             alias_out = (
                 redactor.redact_text(broken.target_alias)
                 if redactor is not None
@@ -280,12 +331,19 @@ async def run_quality_check_async(
                 )
             )
 
-    stale_count, invalid_count, freshness_findings = await _collect_freshness_findings(
+    (
+        stale_count,
+        invalid_count,
+        freshness_error_count,
+        freshness_findings,
+    ) = await _collect_freshness_findings(
         resolved_vault,
         active,
         today=today or utc_today(),
+        redactor=redactor,
     )
     findings.extend(freshness_findings)
+    scan_error_count = len(secret_report.scan_errors) + freshness_error_count
 
     failed_gates: list[str] = []
     if fail_on_secrets and secret_report.finding_count > 0:
@@ -294,6 +352,8 @@ async def run_quality_check_async(
         failed_gates.append("broken_links")
     if fail_on_stale and (stale_count > 0 or invalid_count > 0):
         failed_gates.append("stale")
+    if scan_error_count > 0:
+        failed_gates.append("scan_errors")
 
     return QualityCheckReport(
         version=__version__,
@@ -306,6 +366,7 @@ async def run_quality_check_async(
         stale_count=stale_count,
         invalid_freshness_count=invalid_count,
         findings=tuple(findings),
+        scan_error_count=scan_error_count,
     )
 
 

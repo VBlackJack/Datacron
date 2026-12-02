@@ -564,10 +564,8 @@ async def _build_index(
     Mirrors the incremental path of ``datacron index``: unchanged notes are
     skipped, changed ones re-chunked, vanished ones deleted.
     """
-    index_settings = (
-        settings
-        if memory_root is None
-        else settings.model_copy(update={"memory_root": memory_root})
+    index_settings = settings.model_copy(
+        update={"vault_root": vault_root, "memory_root": memory_root}
     )
     config = (
         load_vault_config(
@@ -932,10 +930,8 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
     vault_root, memory_root, bootstrap, reset_result = _bootstrap_setup_vaults(plan)
     _require_loadable_vault_config(vault_root, memory_root=memory_root)
     if plan.vault_config_overrides:
-        override_settings = (
-            settings
-            if memory_root is None
-            else settings.model_copy(update={"vault_root": vault_root, "memory_root": memory_root})
+        override_settings = settings.model_copy(
+            update={"vault_root": vault_root, "memory_root": memory_root}
         )
         snap = read_vault_config_snapshot(vault_root, settings=override_settings)
         write_vault_config_cas(
