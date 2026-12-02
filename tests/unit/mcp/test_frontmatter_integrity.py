@@ -321,7 +321,14 @@ async def test_empty_and_block_scalar_values_are_replaced_whole(
     after = _read(app)
     assert after.startswith(f"---\nid: {_NOTE_ID}\ntitle: T\n{key}: ")
     assert "\nstatus: x\n" in after
-    assert after.endswith("---\n# T\n\n## Log\n\na\n") or "new entry" in after
+    _header, closing, body = after.partition("\n---\n")
+    assert closing, "the closing delimiter is gone"
+    if operation is _APPEND:
+        # The entry lands under its heading; the body that was there stays whole.
+        assert body.startswith("# T\n\n## Log\n\na\n")
+        assert body.count("new entry") == 1
+    else:
+        assert body == "# T\n\n## Log\n\na\n"
     metadata, _ = parse(after)
     assert metadata["status"] == "x"
     assert metadata["id"] == _NOTE_ID

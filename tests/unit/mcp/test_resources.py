@@ -97,8 +97,10 @@ class TestVaultMap:
     async def test_marks_important_notes(self, app: DatacronApp) -> None:
         rendered = await _build_vault_map(app)
         # `*` is appended to notes carrying `important: true`
-        important_line = next(line for line in rendered.splitlines() if "important-note.md" in line)
-        assert important_line.endswith("*") or "*" in important_line
+        note_lines = [line for line in rendered.splitlines() if line.startswith("- `")]
+        marked = [line for line in note_lines if " * " in line or line.endswith(" *")]
+        assert marked == ["- `important-note.md` - Important Note *  [priority]"]
+        assert len(note_lines) > len(marked)
 
     @pytest.mark.asyncio
     async def test_renders_titles(self, app: DatacronApp) -> None:
