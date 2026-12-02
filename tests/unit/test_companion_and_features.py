@@ -426,6 +426,35 @@ def test_companion_http_server_endpoints_and_csrf_protection(tmp_path: Path) -> 
         assert status_graph == int(HTTPStatus.OK)
         assert graph_data["total_notes"] >= 1
 
+        # Doctor diagnostics via Companion GET endpoint
+        status_no_tok_doc, _ = _http_json(f"{base_url}api/doctor", token=None)
+        assert status_no_tok_doc == int(HTTPStatus.FORBIDDEN)
+        status_doc, doc_data = _http_json(f"{base_url}api/doctor", token=token)
+        assert status_doc == int(HTTPStatus.OK)
+        doc_checks = {item["name"]: item for item in doc_data["checks"]}
+        assert doc_checks["vault_directory"]["status"] == "ok"
+        assert doc_checks["system_policy"]["status"] == "ok"
+
+        # Audit export via Companion GET endpoint (JSON and CSV)
+        status_no_tok_exp, _ = _http_json(f"{base_url}api/audit/export?format=json", token=None)
+        assert status_no_tok_exp == int(HTTPStatus.FORBIDDEN)
+        status_exp_json, exp_json = _http_json(
+            f"{base_url}api/audit/export?format=json", token=token
+        )
+        assert status_exp_json == int(HTTPStatus.OK)
+        assert exp_json["format"] == "json"
+        assert exp_json["chain_verified"] is True
+        json_envelope = json.loads(exp_json["content"])
+        assert json_envelope["chain_verified"] is True
+
+        status_exp_csv, exp_csv = _http_json(f"{base_url}api/audit/export?format=csv", token=token)
+        assert status_exp_csv == int(HTTPStatus.OK)
+        assert exp_csv["format"] == "csv"
+        assert exp_csv["content"].startswith("operation_id,")
+
+        status_exp_bad, _ = _http_json(f"{base_url}api/audit/export?format=xml", token=token)
+        assert status_exp_bad == int(HTTPStatus.BAD_REQUEST)
+
         # Save VAULT.yaml with CAS conflict test
         status_conflict, _ = _http_json(
             f"{base_url}api/vault-config",

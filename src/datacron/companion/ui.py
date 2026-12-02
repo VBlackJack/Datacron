@@ -236,6 +236,7 @@ _HTML_BODY: Final[str] = """
     <button class="nav-btn" data-tab="mcp" data-i18n="nav.mcp"></button>
     <button class="nav-btn" data-tab="history" data-i18n="nav.history"></button>
     <button class="nav-btn" data-tab="inbox" data-i18n="nav.inbox"></button>
+    <button class="nav-btn" data-tab="doctor" data-i18n="nav.doctor"></button>
     <button class="nav-btn" data-tab="settings" data-i18n="nav.settings"></button>
     <div class="rail-footer">
       <label for="lang-select" data-i18n="app.language_label"></label>
@@ -411,6 +412,10 @@ _HTML_BODY: Final[str] = """
         <div class="row">
           <button class="btn btn-primary" id="btn-history-reload"
             data-i18n="history.reload_button"></button>
+          <button class="btn" id="btn-audit-export-json"
+            data-i18n="history.export_json"></button>
+          <button class="btn" id="btn-audit-export-csv"
+            data-i18n="history.export_csv"></button>
         </div>
         <div id="history-output" class="mono-box panel"></div>
       </div>
@@ -468,6 +473,19 @@ _HTML_BODY: Final[str] = """
           </div>
           <p class="hint" id="inbox-revert-hint" hidden></p>
         </div>
+      </div>
+    </section>
+
+    <section id="tab-doctor" class="page">
+      <h1 class="headline" tabindex="-1" data-i18n="doctor.headline"></h1>
+      <div class="card">
+        <div class="row">
+          <button class="btn btn-primary" id="btn-doctor-run"
+            data-i18n="doctor.run_button"></button>
+          <span id="doctor-overall-badge" class="badge" role="status"></span>
+        </div>
+        <div id="doctor-output" class="mono-box panel" aria-live="polite"
+          data-i18n="doctor.empty_hint"></div>
       </div>
     </section>
 
@@ -752,6 +770,57 @@ function renderHistory(out) {
   }
   appendList(box, i18nText("history.headline"),
     ops.map((op) => op.timestamp + "  " + op.tool + "  " + op.rel_path));
+}
+
+let DOCTOR_LOADED = false;
+
+function doctorStatusLabel(status) {
+  if (status === "error") return i18nText("doctor.status_error") || "ERROR";
+  if (status === "warn") return i18nText("doctor.status_warn") || "WARN";
+  return i18nText("doctor.status_ok") || "OK";
+}
+
+function renderDoctor(report) {
+  DOCTOR_LOADED = true;
+  const badge = document.getElementById("doctor-overall-badge");
+  const overall = String(report.overall || "ok");
+  badge.textContent = i18nText("doctor.overall_label") + ": " + doctorStatusLabel(overall);
+  badge.className = "badge " + (overall === "error"
+    ? "badge-err" : (overall === "warn" ? "badge-warn" : "badge-ok"));
+  const box = document.getElementById("doctor-output");
+  box.replaceChildren();
+  const list = document.createElement("ul");
+  (report.checks || []).forEach((check) => {
+    const item = document.createElement("li");
+    let text = "[" + doctorStatusLabel(check.status) + "] " + check.name + ": " + check.summary;
+    if (check.remediation) {
+      text += " (" + i18nText("doctor.remediation_label") + ": " + check.remediation + ")";
+    }
+    item.textContent = text;
+    list.appendChild(item);
+  });
+  box.appendChild(list);
+}
+
+async function loadDoctor() {
+  renderDoctor(await apiCall("/api/doctor"));
+}
+
+async function downloadAuditExport(fmt) {
+  const res = await apiCall("/api/audit/export?format=" + encodeURIComponent(fmt));
+  const blob = new Blob([res.content || ""], { type: res.content_type || "text/plain" });
+  const link = document.createElement("a");
+  const url = URL.createObjectURL(blob);
+  link.href = url;
+  link.download = res.filename || ("datacron-audit-export." + fmt);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+  setStatus(formatText(i18nText("history.export_done"), {
+    count: res.count,
+    format: String(res.format || fmt).toUpperCase()
+  }));
 }
 
 // Memory inbox state: the rows loaded so far, the review-state hash the next mark must
@@ -1296,6 +1365,7 @@ window.addEventListener("DOMContentLoaded", () => {
       const tabName = btn.getAttribute("data-tab");
       activateTab(tabName, true);
       if (tabName === "inbox" && !INBOX.loaded) runAction(null, () => loadInbox(false));
+      if (tabName === "doctor" && !DOCTOR_LOADED) runAction(null, loadDoctor);
     });
   });
   document.querySelectorAll("[data-jump]").forEach((el) => {
@@ -1390,6 +1460,14 @@ window.addEventListener("DOMContentLoaded", () => {
   historyBtn.addEventListener("click", () => runAction(historyBtn, async () => {
     renderHistory(await apiCall("/api/history", "POST", {}));
   }));
+  const auditJsonBtn = document.getElementById("btn-audit-export-json");
+  auditJsonBtn.addEventListener("click", () => runAction(auditJsonBtn, () =>
+    downloadAuditExport("json")));
+  const auditCsvBtn = document.getElementById("btn-audit-export-csv");
+  auditCsvBtn.addEventListener("click", () => runAction(auditCsvBtn, () =>
+    downloadAuditExport("csv")));
+  const doctorRunBtn = document.getElementById("btn-doctor-run");
+  doctorRunBtn.addEventListener("click", () => runAction(doctorRunBtn, loadDoctor));
   const inboxReloadBtn = document.getElementById("btn-inbox-reload");
   const reloadInbox = () => runAction(inboxReloadBtn, () => loadInbox(false));
   inboxReloadBtn.addEventListener("click", reloadInbox);

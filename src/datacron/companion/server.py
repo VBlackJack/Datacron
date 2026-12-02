@@ -31,6 +31,8 @@ from urllib.parse import parse_qsl, urlparse
 from datacron.companion.api import (
     companion_i18n_bundle,
     companion_locale,
+    export_companion_audit,
+    get_companion_doctor,
     get_companion_history,
     get_companion_state,
     list_companion_notes,
@@ -54,6 +56,7 @@ from datacron.companion.inbox import (
 from datacron.companion.ui import render_companion_html
 from datacron.config_contract import ConfigCasConflictError, ConfigValidationError
 from datacron.core.logger import get_logger
+from datacron.core.operation_log import OperationLogError
 from datacron.i18n import t
 from datacron.migration import MigrationError
 
@@ -106,6 +109,8 @@ _POST_ROUTES: Final[dict[str, PostHandler]] = {
 }
 # Read-only routes served over GET: the handler receives the query string as a mapping.
 _GET_ROUTES: Final[dict[str, PostHandler]] = {
+    "/api/audit/export": export_companion_audit,
+    "/api/doctor": get_companion_doctor,
     "/api/inbox": list_companion_inbox,
     "/api/inbox/diff": get_companion_inbox_diff,
 }
@@ -329,7 +334,7 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, result)
         except InboxError as exc:
             self._send_json(HTTPStatus(exc.http_status), exc.payload())
-        except ConfigCasConflictError as exc:
+        except (ConfigCasConflictError, OperationLogError) as exc:
             self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
         except (ConfigValidationError, MigrationError, ValueError, FileNotFoundError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

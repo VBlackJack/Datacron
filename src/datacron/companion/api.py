@@ -21,6 +21,12 @@ from pathlib import Path
 from typing import Any, Final
 
 from datacron import __version__
+from datacron.audit_export import (
+    audit_records_for_export,
+    export_audit_csv,
+    export_audit_json,
+    parse_audit_timestamp,
+)
 from datacron.bootstrap import initialize_vault
 from datacron.config_contract import (
     ALLOWED_CLI_TIMEOUTS,
@@ -38,6 +44,7 @@ from datacron.core.config import (
     VALID_DURABILITY_MODES,
     Settings,
     VaultConfig,
+    enforce_system_policy,
     get_settings,
     load_vault_config,
     validate_extra_vault_prefix,
@@ -46,6 +53,7 @@ from datacron.core.paths import is_within, sidecar_index_db, sidecar_vault_confi
 from datacron.core.scope import admits_note_path
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import build_configured_reader
+from datacron.doctor import run_doctor_async
 from datacron.graph_health import analyze_vault_graph
 from datacron.i18n import DEFAULT_LOCALE, SUPPORTED_LOCALES, t
 from datacron.indexing.chunker import MarkdownChunker
@@ -79,6 +87,8 @@ from datacron.setup_wizard import (
 __all__ = [
     "companion_i18n_bundle",
     "companion_locale",
+    "export_companion_audit",
+    "get_companion_doctor",
     "get_companion_graph_health",
     "get_companion_history",
     "get_companion_state",
@@ -164,7 +174,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
     ),
     (
         "nav",
-        ("home", "vaults", "search", "graph", "mcp", "history", "inbox", "settings"),
+        ("home", "vaults", "search", "graph", "mcp", "history", "inbox", "doctor", "settings"),
     ),
     (
         "home",
@@ -272,7 +282,20 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
     ),
     (
         "history",
-        ("headline", "reload_button", "empty_log"),
+        ("headline", "reload_button", "empty_log", "export_json", "export_csv", "export_done"),
+    ),
+    (
+        "doctor",
+        (
+            "headline",
+            "run_button",
+            "overall_label",
+            "status_ok",
+            "status_warn",
+            "status_error",
+            "remediation_label",
+            "empty_hint",
+        ),
     ),
     (
         "inbox",
@@ -399,7 +422,7 @@ def _build_runtime_settings(profile: CompanionProfile) -> tuple[Path | None, Set
     env_settings = get_settings()
     vault_root, memory_root, _source = _resolve_runtime_roots(profile, env_settings)
     if vault_root is None:
-        return None, env_settings
+        return None, enforce_system_policy(env_settings)
     extra_map: dict[str, Path] = {}
     for raw_prefix, raw_path in profile.extra_read_vaults.items():
         if not str(raw_path).strip():
@@ -446,7 +469,7 @@ def _build_runtime_settings(profile: CompanionProfile) -> tuple[Path | None, Set
             "durability": profile.durability,
         }
     )
-    return vault_root, updated
+    return vault_root, enforce_system_policy(updated)
 
 
 def _require_vault(vault_root: Path | None, locale: str) -> Path:
@@ -1253,6 +1276,80 @@ async def get_companion_history(
             }
             for rec in recent
         ]
+    }
+
+
+def _audit_filter_text(payload: Mapping[str, Any], key: str) -> str | None:
+    raw = payload.get(key)
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    return text or None
+
+
+async def get_companion_doctor(
+    _payload: Mapping[str, Any] | None = None,
+    *,
+    profile_path: Path | None = None,
+) -> dict[str, Any]:
+    """Run strictly read-only vault and policy diagnostics for the Companion UI."""
+    locale = companion_locale(profile_path)
+    profile_snap = read_companion_profile(profile_path)
+    vault_root, settings = _build_runtime_settings(profile_snap.profile)
+    resolved_root = _require_vault(vault_root, locale)
+    report = await run_doctor_async(resolved_root, settings=settings)
+    payload_dict = report.to_dict()
+    if SecretRedactor.retrieval_enabled(settings):
+        redactor = SecretRedactor.from_settings(settings)
+        payload_dict = redactor.redact_value(payload_dict)
+    return payload_dict
+
+
+async def export_companion_audit(
+    payload: Mapping[str, Any] | None = None,
+    *,
+    profile_path: Path | None = None,
+) -> dict[str, Any]:
+    """Export sanitized operation-journal records as JSON or CSV for Companion download."""
+    params = payload or {}
+    locale = companion_locale(profile_path)
+    fmt = str(params.get("format", "json")).strip().lower()
+    if fmt not in {"json", "csv"}:
+        raise ValueError(t("companion.errors.audit_export_invalid_format", locale=locale))
+    profile_snap = read_companion_profile(profile_path)
+    vault_root, settings = _build_runtime_settings(profile_snap.profile)
+    resolved_root = _require_vault(vault_root, locale)
+
+    since_raw = _audit_filter_text(params, "since")
+    until_raw = _audit_filter_text(params, "until")
+    since_dt = parse_audit_timestamp(since_raw) if since_raw is not None else None
+    until_dt = parse_audit_timestamp(until_raw) if until_raw is not None else None
+
+    records = audit_records_for_export(
+        resolved_root,
+        settings=settings,
+        since=since_dt,
+        until=until_dt,
+        actor=_audit_filter_text(params, "actor"),
+        tool=_audit_filter_text(params, "tool"),
+        rel_path=_audit_filter_text(params, "rel_path"),
+        op=_audit_filter_text(params, "op"),
+    )
+    if fmt == "csv":
+        content = export_audit_csv(records)
+        content_type = "text/csv; charset=utf-8"
+        filename = "datacron-audit-export.csv"
+    else:
+        content = export_audit_json(resolved_root, records, chain_verified=True)
+        content_type = "application/json; charset=utf-8"
+        filename = "datacron-audit-export.json"
+    return {
+        "format": fmt,
+        "filename": filename,
+        "content_type": content_type,
+        "content": content,
+        "count": len(records),
+        "chain_verified": True,
     }
 
 

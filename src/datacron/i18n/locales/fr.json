@@ -188,6 +188,7 @@
       "mcp": "Clients MCP",
       "history": "Historique & Audit",
       "inbox": "Boîte de réception mémoire",
+      "doctor": "Diagnostics",
       "settings": "Réglages"
     },
     "home": {
@@ -282,7 +283,20 @@
     "history": {
       "headline": "Journal des opérations & Audit de fiabilité",
       "reload_button": "Recharger l'historique des opérations",
-      "empty_log": "Aucune opération d'écriture enregistrée dans ce vault pour le moment."
+      "empty_log": "Aucune opération d'écriture enregistrée dans ce vault pour le moment.",
+      "export_json": "Exporter l'audit (JSON)",
+      "export_csv": "Exporter l'audit (CSV)",
+      "export_done": "{count} enregistrement(s) d'audit exporté(s) au format {format}."
+    },
+    "doctor": {
+      "headline": "Diagnostics Vault & Politique système (Doctor)",
+      "run_button": "Lancer le diagnostic",
+      "overall_label": "État global",
+      "status_ok": "OK",
+      "status_warn": "ALERTE",
+      "status_error": "ERREUR",
+      "remediation_label": "Correctif",
+      "empty_hint": "Cliquez sur Lancer le diagnostic pour inspecter le vault, l'index de recherche, le confinement d'écriture et la politique système."
     },
     "inbox": {
       "headline": "Boîte de réception mémoire : relire ce qui a été écrit",
@@ -397,7 +411,8 @@
       "inbox_revert_creation": "Une création ne peut pas être annulée : il n'y a pas de texte antérieur à restaurer.",
       "inbox_history_unavailable": "Le texte antérieur de ce changement n'est plus conservé : il ne peut pas être restauré.",
       "inbox_note_missing": "La note n'existe plus à ce chemin.",
-      "inbox_revert_noop": "La note a déjà ce texte antérieur."
+      "inbox_revert_noop": "La note a déjà ce texte antérieur.",
+      "audit_export_invalid_format": "Le format d'export d'audit doit être 'json' ou 'csv'."
     }
   },
   "eval": {

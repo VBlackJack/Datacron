@@ -188,6 +188,7 @@
       "mcp": "MCP Clients",
       "history": "History & Audit",
       "inbox": "Memory Inbox",
+      "doctor": "Diagnostics",
       "settings": "Settings"
     },
     "home": {
@@ -282,7 +283,20 @@
     "history": {
       "headline": "Operation Log & Reliability Audit",
       "reload_button": "Reload Operation History",
-      "empty_log": "No recorded write operations in this vault yet."
+      "empty_log": "No recorded write operations in this vault yet.",
+      "export_json": "Export Audit (JSON)",
+      "export_csv": "Export Audit (CSV)",
+      "export_done": "Exported {count} audit record(s) as {format}."
+    },
+    "doctor": {
+      "headline": "Vault & Policy Diagnostics (Doctor)",
+      "run_button": "Run Diagnostics",
+      "overall_label": "Overall status",
+      "status_ok": "OK",
+      "status_warn": "WARN",
+      "status_error": "ERROR",
+      "remediation_label": "Fix",
+      "empty_hint": "Click Run Diagnostics to inspect the vault, search index, write boundaries, and system policy."
     },
     "inbox": {
       "headline": "Memory Inbox: review what was written",
@@ -397,7 +411,8 @@
       "inbox_revert_creation": "A creation cannot be reverted: there is no earlier text to restore.",
       "inbox_history_unavailable": "The earlier text of this change is no longer stored, so it cannot be restored.",
       "inbox_note_missing": "The note no longer exists at this path.",
-      "inbox_revert_noop": "The note already has that earlier text."
+      "inbox_revert_noop": "The note already has that earlier text.",
+      "audit_export_invalid_format": "Audit export format must be 'json' or 'csv'."
     }
   },
   "eval": {
