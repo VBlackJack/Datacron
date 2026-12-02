@@ -122,7 +122,7 @@ autre dans `70-troubleshooting`, et les deux répondent à
 | Clé | Sens |
 |---|---|
 | `stem` | Nom de fichier qu'utilise une création, sans `.md`. Il doit répondre à son propre `match`, et au motif d'aucun autre rôle, sinon la capture suivante ne retrouverait pas le fichier. |
-| `match` | Expression régulière appliquée au nom entier. Un motif à répétition imbriquée est refusé. |
+| `match` | Expression régulière appliquée au nom entier. Un motif à répétition imbriquée est refusé, et un motif qui dépasse le délai d'exécution ne trouve aucun rôle (un avertissement est journalisé). Un nom de plus de 255 caractères n'est jamais comparé. |
 | `title` | Le titre `# ` d'un fichier que ce rôle crée. Un rôle sans titre n'est jamais créé ; on n'écrit dedans que si son fichier existe. |
 
 ## Capturer un fait : `runbook_capture`

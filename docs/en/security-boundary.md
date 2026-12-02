@@ -149,6 +149,13 @@ JSON string list in `DATACRON_SECRET_REDACTION_PATTERNS` or through
 define a named group called `secret` to preserve the surrounding match; otherwise
 the complete match is replaced.
 
+A custom pattern is not trusted to be fast. The static shape check above is only a first
+filter: every custom pattern also runs under a hard runtime timeout (the `regex` module),
+and `re` syntax stays the validity rule, so regex-only syntax such as fuzzy matching
+`{e<=1}` or POSIX `[[:alpha:]]` is refused. If a pattern times out, Datacron fails closed:
+a read returns a withheld marker instead of the text, a write is refused, and a log line is
+withheld. Built-in patterns are linear-time and keep using `re`.
+
 When `DATACRON_BLOCK_SECRET_WRITES=true` (or `block_secret_writes: true` in `policy.yaml`),
 ordinary journaled and non-journaled vault writes, `apply_organization_manifest`,
 `runbook_capture` (including its `source` metadata), and `revert_note` inspect target content, and all pass through the same
@@ -233,9 +240,11 @@ ripgrep executable with explicit caller-provided pattern and glob arguments. Whe
 executable cannot be launched, `search_regex` starts no process at all: it compiles the
 caller-provided pattern with Python `re` and evaluates it against indexed chunk bodies in
 this process. That path refuses over-long patterns and known catastrophic shapes before
-reading the index, and bounds the scan with a deadline observed between worker batches,
-but it is a best-effort guard rather than a sandbox, and it is the reason ripgrep is the
-supported path. No MCP tool provides network access, arbitrary process execution, eval,
+reading the index (a first filter, not the protection), then runs each line under a hard
+timeout equal to the time left in the search deadline. On timeout the search ends with the
+"regex fallback exceeded its advisory timeout" error and the worker thread stops. It is
+still a best-effort path rather than a sandbox: ripgrep stays the preferred path and is
+linear-time. No MCP tool provides network access, arbitrary process execution, eval,
 or dynamic tool dispatch.
 
 The server boundary accesses no private SDK manager. It delegates to the public

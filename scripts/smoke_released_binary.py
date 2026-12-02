@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -41,7 +42,27 @@ from mcp.client.session import ClientSession
 from mcp.types import TextContent
 
 _CANARY: str = "ReleaseSmokeCanary"
+# A custom redaction pattern and a ripgrep path that cannot launch force the two
+# runtime paths that import the ``regex`` module, so a bundle that did not collect
+# it fails here instead of on the user's machine.
+_REDACTION_CANARY: str = "ReleaseSmokeSecret42"
+_REDACTION_PATTERN: str = r"ReleaseSmokeSecret[0-9]+"
 _TIMEOUT_SECONDS: int = 180
+
+
+def _isolated_env(root: Path) -> dict[str, str]:
+    """Environment for the server: temporary profile, no ripgrep, one custom pattern."""
+    profile = root / "profile"
+    profile.mkdir()
+    return {
+        "HOME": str(profile),
+        "USERPROFILE": str(profile),
+        "APPDATA": str(profile / "AppData"),
+        "LOCALAPPDATA": str(profile / "Local"),
+        "XDG_CONFIG_HOME": str(profile / "xdg"),
+        "DATACRON_RIPGREP_PATH": str(root / "no-such-ripgrep"),
+        "DATACRON_SECRET_REDACTION_PATTERNS": json.dumps([_REDACTION_PATTERN]),
+    }
 
 
 def _build_vault(root: Path) -> Path:
@@ -49,30 +70,42 @@ def _build_vault(root: Path) -> Path:
     vault = root / "vault"
     (vault / "notes").mkdir(parents=True)
     (vault / "notes" / "welcome.md").write_text(
-        "# Welcome\n\n## Canary\n\n" + _CANARY + " must come back from a search.\n",
+        "# Welcome\n\n## Canary\n\n"
+        + _CANARY
+        + " must come back from a search. "
+        + _REDACTION_CANARY
+        + "\n",
         encoding="utf-8",
     )
     return vault
 
 
-async def _round_trip(executable: Path, vault: Path) -> dict[str, Any]:
+async def _round_trip(executable: Path, vault: Path, env: dict[str, str]) -> dict[str, Any]:
     """Start the binary over stdio and call the three tools a client starts with."""
     params = StdioServerParameters(
-        command=str(executable), args=["mcp", "serve", "--vault", str(vault)]
+        command=str(executable), args=["mcp", "serve", "--vault", str(vault)], env=env
     )
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
         tools = await session.list_tools()
         health = await session.call_tool("get_health", {})
         search = await session.call_tool("search_text", {"query": _CANARY})
+        regex_search = await session.call_tool("search_regex", {"pattern": _CANARY})
         payloads = []
-        for response in (health, search):
+        for response in (health, search, regex_search):
             if response.is_error or not isinstance(response.content[0], TextContent):
                 raise RuntimeError("the released binary returned a tool error")
             payloads.append(json.loads(response.content[0].text))
         if not payloads[1]["returned"]:
             raise RuntimeError("the released binary could not retrieve the canary note")
+        if not payloads[2]["returned"]:
+            raise RuntimeError("the released binary regex fallback returned nothing")
+        if any(
+            _REDACTION_CANARY in response.content[0].text for response in (search, regex_search)
+        ):
+            raise RuntimeError("the released binary leaked a custom-pattern secret")
         return {
+            "regex_fallback_returned": payloads[2]["returned"],
             "tools": len(tools.tools),
             "server_version": payloads[0]["server_version"],
             "returned": payloads[1]["returned"],
@@ -90,8 +123,10 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as workspace:
         vault = _build_vault(Path(workspace))
+        env = _isolated_env(Path(workspace))
         indexed = subprocess.run(  # noqa: S603 - the executable is a resolved argument
             [str(executable), "index", "--vault", str(vault)],
+            env={**os.environ, **env},
             capture_output=True,
             text=True,
             check=False,
@@ -104,7 +139,7 @@ def main() -> int:
             return 1
         try:
             evidence = asyncio.run(
-                asyncio.wait_for(_round_trip(executable, vault), _TIMEOUT_SECONDS)
+                asyncio.wait_for(_round_trip(executable, vault, env), _TIMEOUT_SECONDS)
             )
         except (TimeoutError, RuntimeError, OSError) as exc:
             print(f"the released binary failed its MCP round trip: {exc}", file=sys.stderr)
