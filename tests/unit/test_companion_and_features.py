@@ -435,6 +435,14 @@ def test_companion_http_server_endpoints_and_csrf_protection(tmp_path: Path) -> 
         assert doc_checks["vault_directory"]["status"] == "ok"
         assert doc_checks["system_policy"]["status"] == "ok"
 
+        # Local stats telemetry via Companion GET endpoint
+        status_no_tok_stats, _ = _http_json(f"{base_url}api/stats", token=None)
+        assert status_no_tok_stats == int(HTTPStatus.FORBIDDEN)
+        status_stats, stats_data = _http_json(f"{base_url}api/stats", token=token)
+        assert status_stats == int(HTTPStatus.OK)
+        assert stats_data["total_notes"] >= 1
+        assert stats_data["dual_vault"] is True
+
         # Audit export via Companion GET endpoint (JSON and CSV)
         status_no_tok_exp, _ = _http_json(f"{base_url}api/audit/export?format=json", token=None)
         assert status_no_tok_exp == int(HTTPStatus.FORBIDDEN)

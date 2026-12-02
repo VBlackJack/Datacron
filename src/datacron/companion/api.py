@@ -83,6 +83,7 @@ from datacron.setup_wizard import (
     existing_client_settings,
     run_setup,
 )
+from datacron.stats import compute_vault_stats_async
 
 __all__ = [
     "companion_i18n_bundle",
@@ -92,6 +93,7 @@ __all__ = [
     "get_companion_graph_health",
     "get_companion_history",
     "get_companion_state",
+    "get_companion_stats",
     "list_companion_notes",
     "run_companion_compaction",
     "run_companion_graph_health",
@@ -295,6 +297,14 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "status_error",
             "remediation_label",
             "empty_hint",
+            "stats_title",
+            "stats_reload_button",
+            "stats_notes",
+            "stats_freshness",
+            "stats_audit",
+            "stats_governance",
+            "policy_active",
+            "policy_inactive",
         ),
     ),
     (
@@ -1298,6 +1308,24 @@ async def get_companion_doctor(
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
     resolved_root = _require_vault(vault_root, locale)
     report = await run_doctor_async(resolved_root, settings=settings)
+    payload_dict = report.to_dict()
+    if SecretRedactor.retrieval_enabled(settings):
+        redactor = SecretRedactor.from_settings(settings)
+        payload_dict = redactor.redact_value(payload_dict)
+    return payload_dict
+
+
+async def get_companion_stats(
+    _payload: Mapping[str, Any] | None = None,
+    *,
+    profile_path: Path | None = None,
+) -> dict[str, Any]:
+    """Return local read-only adoption, freshness, and governance telemetry for Companion."""
+    locale = companion_locale(profile_path)
+    profile_snap = read_companion_profile(profile_path)
+    vault_root, settings = _build_runtime_settings(profile_snap.profile)
+    resolved_root = _require_vault(vault_root, locale)
+    report = await compute_vault_stats_async(resolved_root, settings=settings)
     payload_dict = report.to_dict()
     if SecretRedactor.retrieval_enabled(settings):
         redactor = SecretRedactor.from_settings(settings)

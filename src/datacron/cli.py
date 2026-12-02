@@ -734,16 +734,35 @@ def doctor(
         "--json",
         help="Emit structured JSON output instead of text.",
     ),
+    support_bundle: Path | None = typer.Option(
+        None,
+        "--support-bundle",
+        help="Write an anonymized support diagnostic JSON bundle to this path.",
+    ),
 ) -> None:
     """Run read-only diagnostics on the vault, search index, and clients."""
     from datacron.core.policy import SystemPolicyError  # noqa: PLC0415
-    from datacron.doctor import run_doctor  # noqa: PLC0415
+    from datacron.doctor import build_support_bundle, run_doctor  # noqa: PLC0415
 
     try:
         vault_root, settings = _bind_cli_vault(vault, memory_vault)
     except (SystemPolicyError, ValidationError) as exc:
         _error(str(exc))
     started = _log_invocation("doctor", vault=str(vault_root))
+    if support_bundle is not None:
+        bundle = build_support_bundle(vault_root, settings=settings)
+        resolved_out = support_bundle.expanduser().resolve()
+        resolved_out.parent.mkdir(parents=True, exist_ok=True)
+        resolved_out.write_text(json.dumps(bundle, indent=2), encoding="utf-8")
+        if as_json:
+            _print(json.dumps(bundle, indent=2))
+        else:
+            _print(t("cli.doctor.support_bundle_written", output=resolved_out))
+        _log_completion("doctor", started)
+        if bundle["doctor"]["overall"] == "error":
+            raise typer.Exit(code=1)
+        return
+
     report = run_doctor(vault_root, settings=settings)
     if as_json:
         _print(json.dumps(report.to_dict(), indent=2))

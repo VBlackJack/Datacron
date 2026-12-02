@@ -16,10 +16,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import platform
 import shutil
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -37,19 +40,31 @@ from datacron.core.paths import (
 )
 from datacron.core.policy import SystemPolicyError, load_system_policy
 from datacron.core.runbook_scope import RunbookScopeError, runbook_vault_folder
+from datacron.core.security import SecretRedactor
 from datacron.core.vault import build_configured_reader
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.installers.protocol import PROTOCOL_ALL, ProtocolInstallError
 from datacron.installers.protocol_status import protocol_status
 from datacron.reliability import scan_vault_read_only
+from datacron.stats import compute_vault_stats_async
 
 __all__ = [
+    "SUPPORT_BUNDLE_SCHEMA",
     "DoctorCheck",
     "DoctorReport",
     "DoctorStatus",
+    "build_support_bundle",
+    "build_support_bundle_async",
     "run_doctor",
     "run_doctor_async",
 ]
+
+SUPPORT_BUNDLE_SCHEMA: Final[str] = "datacron-support-bundle-v1"
+_PATH_HASH_KEYS: Final[frozenset[str]] = frozenset(
+    {"vault_root", "memory_root", "config_path", "db_path", "policy_path", "ripgrep_path"}
+)
+_PATH_LIST_HASH_KEYS: Final[frozenset[str]] = frozenset({"write_paths", "allowed_write_roots"})
+_HASH_PREFIX_CHARS: Final[int] = 12
 
 DoctorStatus = Literal["ok", "warn", "error"]
 _STATUS_ORDER: Final[dict[DoctorStatus, int]] = {"ok": 0, "warn": 1, "error": 2}
@@ -445,3 +460,93 @@ def run_doctor(
 ) -> DoctorReport:
     """Synchronous wrapper around :func:`run_doctor_async`."""
     return asyncio.run(run_doctor_async(vault_root, settings=settings, clients=clients))
+
+
+def _hash_path_value(raw: str) -> str:
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:_HASH_PREFIX_CHARS]
+    return f"<path:{digest}>"
+
+
+def _scrub_roots(text: str, replacements: Sequence[tuple[str, str]]) -> str:
+    cleaned = text
+    for raw_root, tag in replacements:
+        if raw_root:
+            cleaned = cleaned.replace(raw_root, tag)
+    return cleaned
+
+
+def _anonymize_value(
+    value: Any,
+    *,
+    replacements: Sequence[tuple[str, str]],
+    key_name: str = "",
+) -> Any:
+    if isinstance(value, str):
+        if key_name in _PATH_HASH_KEYS and value:
+            return _hash_path_value(value)
+        return _scrub_roots(value, replacements)
+    if isinstance(value, list):
+        if key_name in _PATH_LIST_HASH_KEYS:
+            return [
+                _hash_path_value(item) if isinstance(item, str) and item else item for item in value
+            ]
+        return [_anonymize_value(item, replacements=replacements) for item in value]
+    if isinstance(value, dict):
+        return {
+            key: _anonymize_value(item, replacements=replacements, key_name=str(key))
+            for key, item in value.items()
+        }
+    return value
+
+
+async def build_support_bundle_async(
+    vault_root: Path,
+    *,
+    settings: Settings | None = None,
+    clients: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Assemble an anonymized, content-free JSON diagnostic bundle for support."""
+    resolved_vault = vault_root.expanduser().resolve()
+    active = settings or get_settings()
+    memory_root = effective_memory_root(resolved_vault, settings=active)
+
+    doctor_report = await run_doctor_async(resolved_vault, settings=active, clients=clients)
+    stats_report = await compute_vault_stats_async(resolved_vault, settings=active)
+
+    replacements_list: list[tuple[str, str]] = [
+        (str(resolved_vault), "<vault>"),
+        (resolved_vault.as_posix(), "<vault>"),
+        (str(Path.home().resolve()), "<home>"),
+        (Path.home().resolve().as_posix(), "<home>"),
+    ]
+    if memory_root is not None:
+        replacements_list.extend(
+            [(str(memory_root), "<memory>"), (memory_root.as_posix(), "<memory>")]
+        )
+    replacements_list.sort(key=lambda pair: len(pair[0]), reverse=True)
+
+    raw_bundle: dict[str, Any] = {
+        "schema": SUPPORT_BUNDLE_SCHEMA,
+        "generated_at": datetime.now(tz=UTC).isoformat(),
+        "version": __version__,
+        "platform": {
+            "system": platform.system(),
+            "release": platform.release(),
+            "python_version": platform.python_version(),
+        },
+        "doctor": doctor_report.to_dict(),
+        "stats": stats_report.to_dict(),
+    }
+    anonymized = _anonymize_value(raw_bundle, replacements=replacements_list)
+    redacted = SecretRedactor.from_settings(active).redact_value(anonymized)
+    return dict(redacted) if isinstance(redacted, dict) else raw_bundle
+
+
+def build_support_bundle(
+    vault_root: Path,
+    *,
+    settings: Settings | None = None,
+    clients: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Synchronous wrapper around :func:`build_support_bundle_async`."""
+    return asyncio.run(build_support_bundle_async(vault_root, settings=settings, clients=clients))

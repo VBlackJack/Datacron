@@ -157,7 +157,8 @@
       "help": "Exécute un diagnostic en lecture seule sur le vault, l'index, le confinement et les clients.",
       "header": "Datacron doctor {version} ({vault_root})",
       "overall": "État global : {status}",
-      "remediation": "  correctif : {remediation}"
+      "remediation": "  correctif : {remediation}",
+      "support_bundle_written": "Pack de diagnostic anonymisé écrit vers {output}."
     },
     "demo": {
       "help": "Exécute une démonstration autonome en 4 étapes dans un vault bac à sable isolé.",
@@ -334,7 +335,15 @@
       "status_warn": "ALERTE",
       "status_error": "ERREUR",
       "remediation_label": "Correctif",
-      "empty_hint": "Cliquez sur Lancer le diagnostic pour inspecter le vault, l'index de recherche, le confinement d'écriture et la politique système."
+      "empty_hint": "Cliquez sur Lancer le diagnostic pour inspecter le vault, l'index de recherche, le confinement d'écriture et la politique système.",
+      "stats_title": "Métriques locales d'adoption & gouvernance",
+      "stats_reload_button": "Actualiser les métriques",
+      "stats_notes": "Notes",
+      "stats_freshness": "Fraîcheur",
+      "stats_audit": "Chaîne d'audit",
+      "stats_governance": "Gouvernance & politique",
+      "policy_active": "active",
+      "policy_inactive": "inactive"
     },
     "inbox": {
       "headline": "Boîte de réception mémoire : relire ce qui a été écrit",

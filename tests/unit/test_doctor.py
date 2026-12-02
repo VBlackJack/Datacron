@@ -98,3 +98,34 @@ def test_doctor_exits_one_on_corrupt_config_or_missing_vault(tmp_path: Path) -> 
     assert payload["overall"] == "error"
     checks = {row["name"]: row for row in payload["checks"]}
     assert checks["vault_config"]["status"] == "error"
+
+
+def test_doctor_support_bundle_anonymizes_paths_and_excludes_note_content(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "sensitive-corp-vault"
+    initialize_vault(vault)
+    note_marker_text = "PRIVATE_NOTE_MARKER_CONTENT_12345"
+    (vault / "note.md").write_text(
+        f"---\nid: 01J00000000000000000000099\ntitle: Note\n---\n# Note\n\n{note_marker_text}\n",
+        encoding="utf-8",
+    )
+    bundle_file = tmp_path / "support-bundle.json"
+
+    runner = CliRunner()
+    res = runner.invoke(
+        app,
+        ["doctor", "--vault", str(vault), "--support-bundle", str(bundle_file)],
+    )
+    assert res.exit_code == 0, res.output
+    assert bundle_file.is_file()
+
+    raw_json = bundle_file.read_text(encoding="utf-8")
+    assert "sensitive-corp-vault" not in raw_json
+    assert note_marker_text not in raw_json
+
+    payload = json.loads(raw_json)
+    assert payload["schema"] == "datacron-support-bundle-v1"
+    assert payload["doctor"]["vault_root"].startswith("<path:")
+    assert payload["stats"]["vault_root"].startswith("<path:")
+    assert payload["stats"]["total_notes"] == 1

@@ -35,6 +35,7 @@ from datacron.companion.api import (
     get_companion_doctor,
     get_companion_history,
     get_companion_state,
+    get_companion_stats,
     list_companion_notes,
     run_companion_compaction,
     run_companion_graph_health,
@@ -113,6 +114,7 @@ _GET_ROUTES: Final[dict[str, PostHandler]] = {
     "/api/doctor": get_companion_doctor,
     "/api/inbox": list_companion_inbox,
     "/api/inbox/diff": get_companion_inbox_diff,
+    "/api/stats": get_companion_stats,
 }
 # Routes that initialize a vault, write its configuration or change its index. They run
 # one at a time: two rebuilds, or a sync during a migration, would race on the sidecar.

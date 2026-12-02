@@ -487,6 +487,14 @@ _HTML_BODY: Final[str] = """
         <div id="doctor-output" class="mono-box panel" aria-live="polite"
           data-i18n="doctor.empty_hint"></div>
       </div>
+      <div class="card">
+        <div class="row">
+          <h2 data-i18n="doctor.stats_title"></h2>
+          <button class="btn" id="btn-stats-reload"
+            data-i18n="doctor.stats_reload_button"></button>
+        </div>
+        <div id="doctor-stats-output" class="mono-box panel" aria-live="polite"></div>
+      </div>
     </section>
 
     <section id="tab-settings" class="page">
@@ -804,6 +812,42 @@ function renderDoctor(report) {
 
 async function loadDoctor() {
   renderDoctor(await apiCall("/api/doctor"));
+}
+
+function renderStats(stats) {
+  const box = document.getElementById("doctor-stats-output");
+  box.replaceChildren();
+  const fr = stats.freshness || {};
+  const audit = stats.audit || {};
+  const policyLabel = i18nText(
+    stats.system_policy_active ? "doctor.policy_active" : "doctor.policy_inactive"
+  );
+  appendRows(box, null, [
+    [
+      i18nText("doctor.stats_notes"),
+      stats.total_notes + " (docs=" + stats.docs_notes + ", memory=" + stats.memory_notes +
+        ", runbooks=" + stats.runbook_notes + ")"
+    ],
+    [
+      i18nText("doctor.stats_freshness"),
+      "fresh=" + (fr.fresh || 0) + ", stale=" + (fr.stale || 0) +
+        ", unverified=" + (fr.unverified || 0) + ", invalid=" + (fr.invalid || 0)
+    ],
+    [
+      i18nText("doctor.stats_audit"),
+      "ops=" + (audit.total_operations || 0) + ", notes=" + (audit.unique_notes_modified || 0) +
+        ", chain_verified=" + String(audit.chain_verified)
+    ],
+    [
+      i18nText("doctor.stats_governance"),
+      "read_only=" + String(stats.read_only) + ", durability=" + stats.durability +
+        ", redaction=" + stats.secret_redaction + ", policy=" + policyLabel
+    ]
+  ]);
+}
+
+async function loadStats() {
+  renderStats(await apiCall("/api/stats"));
 }
 
 async function downloadAuditExport(fmt) {
@@ -1365,7 +1409,9 @@ window.addEventListener("DOMContentLoaded", () => {
       const tabName = btn.getAttribute("data-tab");
       activateTab(tabName, true);
       if (tabName === "inbox" && !INBOX.loaded) runAction(null, () => loadInbox(false));
-      if (tabName === "doctor" && !DOCTOR_LOADED) runAction(null, loadDoctor);
+      if (tabName === "doctor" && !DOCTOR_LOADED) {
+        runAction(null, async () => { await loadDoctor(); await loadStats(); });
+      }
     });
   });
   document.querySelectorAll("[data-jump]").forEach((el) => {
@@ -1467,7 +1513,12 @@ window.addEventListener("DOMContentLoaded", () => {
   auditCsvBtn.addEventListener("click", () => runAction(auditCsvBtn, () =>
     downloadAuditExport("csv")));
   const doctorRunBtn = document.getElementById("btn-doctor-run");
-  doctorRunBtn.addEventListener("click", () => runAction(doctorRunBtn, loadDoctor));
+  doctorRunBtn.addEventListener("click", () => runAction(doctorRunBtn, async () => {
+    await loadDoctor();
+    await loadStats();
+  }));
+  const statsReloadBtn = document.getElementById("btn-stats-reload");
+  statsReloadBtn.addEventListener("click", () => runAction(statsReloadBtn, loadStats));
   const inboxReloadBtn = document.getElementById("btn-inbox-reload");
   const reloadInbox = () => runAction(inboxReloadBtn, () => loadInbox(false));
   inboxReloadBtn.addEventListener("click", reloadInbox);
