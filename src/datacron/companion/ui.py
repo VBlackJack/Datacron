@@ -153,15 +153,15 @@ textarea { font-family: var(--font-mono); min-height: 90px; resize: vertical; }
   min-height: var(--control-height);
   padding: 8px 16px;
   border-radius: var(--control-radius);
-  border: 1px solid transparent;
+  border: 1px solid var(--border);
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   background: var(--highlight);
   color: var(--text-primary);
 }
-.btn:hover { border-color: var(--border); }
-.btn-primary { background: var(--accent); color: var(--surface); }
+.btn:hover { border-color: var(--focus); }
+.btn-primary { background: var(--accent); color: var(--surface); border: 1px solid transparent; }
 .btn-primary:hover { background: var(--accent-hover); }
 .btn-primary:active { background: var(--accent-pressed); }
 .badge {
@@ -199,15 +199,16 @@ textarea { font-family: var(--font-mono); min-height: 90px; resize: vertical; }
 }
 .list-item {
   background: var(--highlight);
-  border: 1px solid transparent;
+  border: 1px solid var(--border);
   border-radius: var(--control-radius);
   padding: 10px 12px;
   margin-bottom: 8px;
   cursor: pointer;
 }
-.list-item:hover { border-color: var(--border); }
+.list-item:hover { border-color: var(--focus); }
 .headline:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .hint { font-size: 12px; color: var(--text-secondary); }
+.panel h2 { font-size: 14px; font-weight: 700; margin: 10px 0 6px 0; color: var(--text-primary); }
 .panel h3 { font-size: 13px; margin: 10px 0 6px 0; color: var(--text-primary); }
 .panel ul { list-style: none; display: flex; flex-direction: column; gap: 4px; }
 .panel li { overflow-wrap: anywhere; }
@@ -225,7 +226,7 @@ textarea { font-family: var(--font-mono); min-height: 90px; resize: vertical; }
 
 _HTML_BODY: Final[str] = """
 <div class="shell">
-  <nav class="nav-rail" aria-label="Primary">
+  <nav class="nav-rail" aria-label="Primary" data-i18n-aria="nav.primary_aria">
     <div class="brand-title" data-i18n="app.title"></div>
     <div class="brand-sub" data-i18n="app.subtitle"></div>
     <button class="nav-btn active" aria-current="page" data-tab="home"
@@ -352,7 +353,7 @@ _HTML_BODY: Final[str] = """
       <div class="grid-2">
         <div class="card" id="search-results-list"></div>
         <div class="card">
-          <h3 data-i18n="search.preview_title"></h3>
+          <h2 data-i18n="search.preview_title"></h2>
           <div id="search-preview-box" class="mono-box"></div>
         </div>
       </div>
@@ -484,8 +485,7 @@ _HTML_BODY: Final[str] = """
             data-i18n="doctor.run_button"></button>
           <span id="doctor-overall-badge" class="badge" role="status"></span>
         </div>
-        <div id="doctor-output" class="mono-box panel" aria-live="polite"
-          data-i18n="doctor.empty_hint"></div>
+        <div id="doctor-output" class="mono-box panel" aria-live="polite"></div>
       </div>
       <div class="card">
         <div class="row">
@@ -504,7 +504,7 @@ _HTML_BODY: Final[str] = """
           <span class="badge" id="lbl-vault-cfg-status" role="status"></span>
         </div>
         <div id="vault-cfg-errors" class="mono-box panel" hidden>
-          <h3 data-i18n="settings.errors_title"></h3>
+          <h2 data-i18n="settings.errors_title"></h2>
           <ul id="vault-cfg-error-list"></ul>
         </div>
         <label class="row" id="row-vault-cfg-reset" hidden>
@@ -667,7 +667,7 @@ function populateSelect(id, items, selectedVal) {
 
 function appendRows(container, title, rows) {
   if (title) {
-    const heading = document.createElement("h3");
+    const heading = document.createElement("h2");
     heading.textContent = title;
     container.appendChild(heading);
   }
@@ -681,7 +681,7 @@ function appendRows(container, title, rows) {
 }
 
 function appendList(container, title, lines) {
-  const heading = document.createElement("h3");
+  const heading = document.createElement("h2");
   heading.textContent = title;
   container.appendChild(heading);
   const list = document.createElement("ul");
@@ -754,7 +754,7 @@ function renderMigration(mig, clientsRequested) {
     [i18nText("vaults.result_resumed"), mig.resumed_files],
     [i18nText("vaults.result_indexed"), mig.indexed_notes]
   ]);
-  const sourceState = document.createElement("h3");
+  const sourceState = document.createElement("h2");
   sourceState.textContent = i18nText(mig.source_cleaned
     ? "vaults.result_source_cleaned" : "vaults.result_source_kept");
   box.appendChild(sourceState);
@@ -781,6 +781,8 @@ function renderHistory(out) {
 }
 
 let DOCTOR_LOADED = false;
+let DOCTOR_CACHE = null;
+let LAST_VAULT_KEY = "";
 
 function doctorStatusLabel(status) {
   if (status === "error") return i18nText("doctor.status_error") || "ERROR";
@@ -788,7 +790,18 @@ function doctorStatusLabel(status) {
   return i18nText("doctor.status_ok") || "OK";
 }
 
+function renderDoctorEmptyHint() {
+  const badge = document.getElementById("doctor-overall-badge");
+  if (badge) {
+    badge.textContent = "";
+    badge.className = "badge";
+  }
+  const box = document.getElementById("doctor-output");
+  if (box) box.textContent = i18nText("doctor.empty_hint");
+}
+
 function renderDoctor(report) {
+  DOCTOR_CACHE = report;
   DOCTOR_LOADED = true;
   const badge = document.getElementById("doctor-overall-badge");
   const overall = String(report.overall || "ok");
@@ -841,11 +854,13 @@ function renderStats(stats) {
       i18nText("doctor.stats_audit"),
       i18nText("doctor.stats_field_ops") + "=" + (audit.total_operations || 0) + ", " +
         i18nText("doctor.stats_field_notes") + "=" + (audit.unique_notes_modified || 0) + ", " +
-        i18nText("doctor.stats_field_chain_verified") + "=" + String(audit.chain_verified)
+        i18nText("doctor.stats_field_chain_verified") + "=" +
+        i18nText(audit.chain_verified ? "app.bool_true" : "app.bool_false")
     ],
     [
       i18nText("doctor.stats_governance"),
-      i18nText("doctor.stats_field_read_only") + "=" + String(stats.read_only) + ", " +
+      i18nText("doctor.stats_field_read_only") + "=" +
+        i18nText(stats.read_only ? "app.bool_true" : "app.bool_false") + ", " +
         i18nText("doctor.stats_field_durability") + "=" + stats.durability + ", " +
         i18nText("doctor.stats_field_redaction") + "=" + stats.secret_redaction + ", " +
         i18nText("doctor.stats_field_policy") + "=" + policyLabel
@@ -1212,7 +1227,9 @@ function renderState(state) {
   document.getElementById("stat-notes").textContent = String(rdy.index_stats.note_count);
   document.getElementById("stat-chunks").textContent = String(rdy.index_stats.chunk_count);
   document.getElementById("stat-gen").textContent = String(rdy.index_stats.generation);
-  document.getElementById("stat-mode").textContent = rdy.vault_mode;
+  document.getElementById("stat-mode").textContent = i18nText(
+    rdy.vault_mode === "dual" ? "home.mode_dual" : "home.mode_single"
+  );
 
   const badge = document.getElementById("home-status-badge");
   if (rdy.vault_mode === "dual") {
@@ -1253,6 +1270,17 @@ function renderState(state) {
   document.getElementById("chk-mcp-write").checked = Boolean(prof.enable_write);
   renderMcpTargets(state.mcp_targets);
   renderInboxAll();
+  const vaultKey = (prof.vault_path || "") + "|" + (prof.memory_vault_path || "");
+  if (LAST_VAULT_KEY && vaultKey !== LAST_VAULT_KEY) {
+    DOCTOR_LOADED = false;
+    DOCTOR_CACHE = null;
+  }
+  LAST_VAULT_KEY = vaultKey;
+  if (DOCTOR_LOADED && DOCTOR_CACHE) {
+    renderDoctor(DOCTOR_CACHE);
+  } else {
+    renderDoctorEmptyHint();
+  }
 }
 
 async function refreshState() {
@@ -1301,6 +1329,7 @@ async function savePreferences(preferences) {
 async function saveLanguage() {
   await savePreferences({ ui_language: document.getElementById("lang-select").value });
   await refreshState();
+  if (DOCTOR_LOADED) await loadDoctor();
 }
 
 async function saveVaultConfig() {
@@ -1406,7 +1435,7 @@ async function runCleanupOnly() {
     confirm_cleanup: true
   });
   await refreshState();
-  renderMigration(out.migration, true);
+  renderMigration(out.migration, false);
 }
 
 window.addEventListener("DOMContentLoaded", () => {

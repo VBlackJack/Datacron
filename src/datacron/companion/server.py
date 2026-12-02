@@ -56,8 +56,11 @@ from datacron.companion.inbox import (
 )
 from datacron.companion.ui import render_companion_html
 from datacron.config_contract import ConfigCasConflictError, ConfigValidationError
+from datacron.core.durability import ReadOnlyModeError
 from datacron.core.logger import get_logger
 from datacron.core.operation_log import OperationLogError
+from datacron.core.paths import PathConfinementError
+from datacron.core.policy import SystemPolicyError
 from datacron.i18n import t
 from datacron.migration import MigrationError
 
@@ -259,6 +262,15 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
             raise _RequestBodyError(t("companion.errors.body_not_object", locale=self._locale()))
         return decoded
 
+    def _authorize_api_get(self) -> bool:
+        if not self._check_origin():
+            self._send_json(HTTPStatus.FORBIDDEN, self._error("invalid_host_or_origin"))
+            return False
+        if not self._check_token():
+            self._send_json(HTTPStatus.FORBIDDEN, self._error("invalid_token"))
+            return False
+        return True
+
     def do_GET(self) -> None:
         if not self._check_host():
             self._send_json(HTTPStatus.FORBIDDEN, self._error("invalid_host"))
@@ -276,23 +288,19 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
             self._send_html(html, nonce)
             return
         if parsed.path == "/api/state":
-            if not self._check_token():
-                self._send_json(HTTPStatus.FORBIDDEN, self._error("invalid_token"))
-                return
-            try:
-                state = asyncio.run(get_companion_state(self._companion_server.profile_path))
-                self._send_json(HTTPStatus.OK, state)
-            except Exception:
-                _LOGGER.exception("Companion internal error on %s", parsed.path)
-                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, self._error("internal"))
+            if self._authorize_api_get():
+                try:
+                    state = asyncio.run(get_companion_state(self._companion_server.profile_path))
+                    self._send_json(HTTPStatus.OK, state)
+                except Exception:
+                    _LOGGER.exception("Companion internal error on %s", parsed.path)
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, self._error("internal"))
             return
         query_handler = _GET_ROUTES.get(parsed.path)
         if query_handler is not None:
-            if not self._check_token():
-                self._send_json(HTTPStatus.FORBIDDEN, self._error("invalid_token"))
-                return
-            query = dict(parse_qsl(parsed.query, keep_blank_values=True))
-            self._run_handler(parsed.path, query_handler, query)
+            if self._authorize_api_get():
+                query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+                self._run_handler(parsed.path, query_handler, query)
             return
         self._send_json(HTTPStatus.NOT_FOUND, self._error("not_found"))
 
@@ -336,6 +344,12 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, result)
         except InboxError as exc:
             self._send_json(HTTPStatus(exc.http_status), exc.payload())
+        except (
+            ReadOnlyModeError,
+            PathConfinementError,
+            SystemPolicyError,
+        ) as exc:
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
         except (ConfigCasConflictError, OperationLogError) as exc:
             self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
         except (ConfigValidationError, MigrationError, ValueError, FileNotFoundError) as exc:

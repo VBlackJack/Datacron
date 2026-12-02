@@ -23,7 +23,7 @@ from typing import Any, Final
 
 from datacron import __version__
 from datacron.audit_export import (
-    audit_records_for_export,
+    audit_records_with_chain_status,
     export_audit_csv,
     export_audit_json,
     parse_audit_timestamp,
@@ -42,6 +42,7 @@ from datacron.config_contract import (
     write_vault_config_cas,
 )
 from datacron.core.config import (
+    MEMORY_SUBFOLDER_NAME,
     VALID_DURABILITY_MODES,
     Settings,
     VaultConfig,
@@ -50,7 +51,12 @@ from datacron.core.config import (
     load_vault_config,
     validate_extra_vault_prefix,
 )
-from datacron.core.paths import is_within, sidecar_index_db, sidecar_vault_config
+from datacron.core.paths import (
+    effective_memory_root,
+    is_within,
+    sidecar_index_db,
+    sidecar_vault_config,
+)
 from datacron.core.policy import load_system_policy
 from datacron.core.scope import admits_note_path
 from datacron.core.security import SecretRedactor
@@ -174,11 +180,32 @@ def _parse_bounded_int(
 _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
     (
         "app",
-        ("title", "subtitle", "connected", "refresh", "save", "language_label", "busy"),
+        (
+            "title",
+            "subtitle",
+            "connected",
+            "refresh",
+            "save",
+            "language_label",
+            "busy",
+            "bool_true",
+            "bool_false",
+        ),
     ),
     (
         "nav",
-        ("home", "vaults", "search", "graph", "mcp", "history", "inbox", "doctor", "settings"),
+        (
+            "primary_aria",
+            "home",
+            "vaults",
+            "search",
+            "graph",
+            "mcp",
+            "history",
+            "inbox",
+            "doctor",
+            "settings",
+        ),
     ),
     (
         "home",
@@ -188,6 +215,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "status_unconfigured",
             "status_dual",
             "status_single",
+            "mode_dual",
+            "mode_single",
             "cta_configure",
             "cta_sync",
             "cta_search",
@@ -305,6 +334,20 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "stats_freshness",
             "stats_audit",
             "stats_governance",
+            "stats_field_docs",
+            "stats_field_memory",
+            "stats_field_runbooks",
+            "stats_field_fresh",
+            "stats_field_stale",
+            "stats_field_unverified",
+            "stats_field_invalid",
+            "stats_field_ops",
+            "stats_field_notes",
+            "stats_field_chain_verified",
+            "stats_field_read_only",
+            "stats_field_durability",
+            "stats_field_redaction",
+            "stats_field_policy",
             "policy_active",
             "policy_inactive",
         ),
@@ -605,6 +648,13 @@ async def save_companion_topology(
     values = payload.get("profile")
     if not isinstance(values, Mapping):
         raise ValueError(t("companion.errors.profile_mapping_missing", locale=locale))
+    home_root = Path.home().expanduser().resolve()
+    for field_name in ("vault_path", "memory_vault_path"):
+        raw_root = values.get(field_name)
+        if isinstance(raw_root, str) and raw_root.strip():
+            candidate = Path(raw_root.strip()).expanduser().resolve()
+            if candidate == home_root:
+                raise ValueError(t("cli.migrate_memory.error.unsafe_home_root", locale=locale))
     snap = write_companion_profile_cas(
         values,
         path=profile_path,
@@ -1202,6 +1252,14 @@ async def run_companion_compaction(
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
     resolved_root = _require_vault(vault_root, locale)
     dry_run = bool(payload.get("dry_run", True))
+    if not dry_run:
+        _require_writable_companion(settings, locale)
+        if not profile_snap.profile.enable_write:
+            raise ConfigValidationError(t("companion.errors.inbox_writes_disabled", locale=locale))
+        memory_root = effective_memory_root(resolved_root, settings=settings)
+        memory_dir = (memory_root or resolved_root) / MEMORY_SUBFOLDER_NAME
+        if not any(is_within(memory_dir, root) for root in settings.write_paths):
+            raise ConfigValidationError(t("companion.errors.read_only_policy", locale=locale))
     report = await compact_vault_memory(
         resolved_root,
         settings=settings,
@@ -1346,7 +1404,7 @@ async def get_companion_doctor(
     profile_snap = read_companion_profile(profile_path)
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
     resolved_root = _require_vault(vault_root, locale)
-    report = await run_doctor_async(resolved_root, settings=settings)
+    report = await run_doctor_async(resolved_root, settings=settings, locale=locale)
     payload_dict = report.to_dict()
     if SecretRedactor.retrieval_enabled(settings):
         redactor = SecretRedactor.from_settings(settings)
@@ -1390,10 +1448,10 @@ async def export_companion_audit(
     since_raw = _audit_filter_text(params, "since")
     until_raw = _audit_filter_text(params, "until")
     since_dt = parse_audit_timestamp(since_raw) if since_raw is not None else None
-    until_dt = parse_audit_timestamp(until_raw) if until_raw is not None else None
+    until_dt = parse_audit_timestamp(until_raw, end_of_day=True) if until_raw is not None else None
 
-    records = await asyncio.to_thread(
-        audit_records_for_export,
+    records, chain_verified = await asyncio.to_thread(
+        audit_records_with_chain_status,
         resolved_root,
         settings=settings,
         since=since_dt,
@@ -1408,7 +1466,7 @@ async def export_companion_audit(
         content_type = "text/csv; charset=utf-8"
         filename = "datacron-audit-export.csv"
     else:
-        content = export_audit_json(resolved_root, records, chain_verified=True)
+        content = export_audit_json(resolved_root, records, chain_verified=chain_verified)
         content_type = "application/json; charset=utf-8"
         filename = "datacron-audit-export.json"
     return {
@@ -1417,7 +1475,7 @@ async def export_companion_audit(
         "content_type": content_type,
         "content": content,
         "count": len(records),
-        "chain_verified": True,
+        "chain_verified": chain_verified,
     }
 
 
