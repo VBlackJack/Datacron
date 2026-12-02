@@ -33,6 +33,17 @@ from typing import Final
 import pytest
 
 _REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
+# Trust this checkout only, not every repository: a test run points HOME at a
+# temporary folder, so a global safe.directory entry is not read, and Git then
+# refuses a checkout owned by another account (a container, a shared drive).
+_GIT_SAFE_DIRECTORY: Final[str] = f"safe.directory={_REPO_ROOT.as_posix()}"
+_GIT_INHERITED_REPOSITORY_VARIABLES: Final[tuple[str, ...]] = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+)
 _DOCUMENTATION_ROOTS: Final[tuple[Path, ...]] = (
     _REPO_ROOT / "docs",
     _REPO_ROOT / "README.md",
@@ -83,7 +94,7 @@ def _markdown_files() -> Iterator[Path]:
     git = shutil.which("git")
     if git is not None:
         listing = subprocess.run(
-            [git, "-c", "safe.directory=*", "ls-files", "-z"],
+            [git, "-c", _GIT_SAFE_DIRECTORY, "ls-files", "-z"],
             cwd=_REPO_ROOT,
             capture_output=True,
             check=True,
@@ -261,7 +272,7 @@ def _tracked_source_files() -> list[Path]:
     git = shutil.which("git")
     assert git is not None, "the licence guard needs Git to list the tracked files"
     listing = subprocess.run(
-        [git, "-c", "safe.directory=*", "ls-files", "-z"],
+        [git, "-c", _GIT_SAFE_DIRECTORY, "ls-files", "-z"],
         cwd=_REPO_ROOT,
         capture_output=True,
         check=True,
@@ -312,6 +323,46 @@ def test_licence_guard_reaches_every_type_and_nested_directories() -> None:
         "src/datacron/core/config.py",
     ):
         assert nested in scanned, f"the licence guard does not reach {nested}"
+
+
+def test_git_listings_trust_this_checkout_when_another_account_owns_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scoped safe.directory value must be enough on its own.
+
+    ``GIT_TEST_ASSUME_DIFFERENT_OWNER`` makes Git treat the checkout as foreign, and the
+    empty global and system configuration stand in for the temporary HOME of a test run.
+    The bare listing is refused there, which proves the simulation bites; the guards'
+    listings must still see the files they police.
+    """
+    git = shutil.which("git")
+    assert git is not None, "the documentation guards need Git to list the tracked files"
+    empty_config = tmp_path / "gitconfig"
+    empty_config.write_text("", encoding="utf-8")
+    for inherited in _GIT_INHERITED_REPOSITORY_VARIABLES:
+        # Set under a Git hook: GIT_DIR alone bypasses the ownership check.
+        monkeypatch.delenv(inherited, raising=False)
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty_config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    # The refusal text is translated; the C locale keeps it comparable.
+    monkeypatch.setenv("LC_ALL", "C")
+    monkeypatch.setenv("LANGUAGE", "C")
+
+    bare = subprocess.run(
+        [git, "ls-files", "-z"],
+        cwd=_REPO_ROOT,
+        capture_output=True,
+        check=False,
+        timeout=_GIT_TIMEOUT_SECONDS,
+    )
+    assert bare.returncode != 0, "Git listed a checkout it should treat as foreign"
+    assert b"dubious ownership" in bare.stderr
+
+    sources = {path.relative_to(_REPO_ROOT).as_posix() for path in _tracked_source_files()}
+    assert "src/datacron/core/config.py" in sources
+    pages = {path.relative_to(_REPO_ROOT).as_posix() for path in _markdown_files()}
+    assert "README.md" in pages
 
 
 @pytest.mark.parametrize(

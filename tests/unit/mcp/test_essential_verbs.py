@@ -1007,19 +1007,51 @@ def test_placement_tag_matches_case_insensitively_and_keeps_rule_spelling() -> N
 async def test_remember_concurrent_replay_preserves_created_and_appended(
     app: DatacronApp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A retry that raced the first commit is answered by the writer, not the early lookup.
+
+    The early journal lookup in ``_remember_impl`` answers an ordinary retry before the
+    writer is reached. Two identical requests in flight both miss it; the second one then
+    reaches the writer, whose own request check raises ``ReplayedWriteError``, and the
+    receipt must still say what the first request did. Patching the lookup to miss is the
+    race; the writer that raises is the real one.
+    """
+    import datacron.mcp.tools.essential as essential_module
+
+    # The note name carries the date: a run across UTC midnight must not change it.
+    frozen_day = essential_module._today()
+    monkeypatch.setattr(essential_module, "_today", lambda: frozen_day)
     first = await _remember_impl(app, content="Concurrent remember.", request_id="rem-replay-1")
-    records = await app.vault_writer.list_operations()
-    record = next(item for item in records if item.operation_id == first["operation_id"])
+    assert first["created"] is True
+    note = app.vault_root / first["rel_path"]
+    note_bytes = note.read_bytes()
+    records_before = await app.vault_writer.list_operations()
+    real_create = _create_note_ai_impl
+    raised: list[ReplayedWriteError] = []
 
-    async def raise_replayed(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        raise ReplayedWriteError(record)
+    async def lookup_missed(_app: DatacronApp) -> None:
+        return None
 
-    monkeypatch.setattr("datacron.mcp.tools.essential._create_note_ai_impl", raise_replayed)
+    async def observing_create(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        try:
+            return await real_create(*args, **kwargs)
+        except ReplayedWriteError as exc:
+            raised.append(exc)
+            raise
+
+    monkeypatch.setattr(essential_module, "_journal_replay", lookup_missed)
+    monkeypatch.setattr(essential_module, "_create_note_ai_impl", observing_create)
     replay = await _remember_impl(app, content="Concurrent remember.", request_id="rem-replay-1")
 
+    assert len(raised) == 1, "the writer's own replay check was never reached"
+    assert raised[0].record.operation_id == first["operation_id"]
     assert replay["replayed"] is True
     assert replay["created"] is True
     assert replay["appended"] is False
+    assert replay["operation_id"] == first["operation_id"]
+    assert replay["rel_path"] == first["rel_path"]
+    assert replay["content_hash"] == first["content_hash"]
+    assert note.read_bytes() == note_bytes
+    assert len(await app.vault_writer.list_operations()) == len(records_before)
 
 
 async def test_what_changed_picks_newer_out_of_band_record_between_id_and_path(

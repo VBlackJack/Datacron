@@ -933,6 +933,45 @@ class TestInstallerRecoveryP3:
         assert "refusing to overwrite" in outcomes[0].detail
         assert path.read_text(encoding="utf-8") == "# My own rules\n"
 
+    @pytest.mark.parametrize(
+        "existing",
+        [b"", b"\n\n  \n"],
+        ids=["empty", "whitespace-only"],
+    )
+    def test_codex_agents_file_without_content_receives_the_block(
+        self, fake_home: Path, existing: bytes
+    ) -> None:
+        """Codex keeps its rules in a shared AGENTS.md; a blank one must not stall the install.
+
+        These cases were first written against Codex and later moved to the VS Code
+        owned file, which left the shared AGENTS.md path without them.
+        """
+        path = fake_home / ".codex" / "AGENTS.md"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(existing)
+
+        outcomes = protocol.install_memory_protocol("codex-cli")
+
+        assert outcomes[0].successful is True
+        text = path.read_text(encoding="utf-8")
+        assert text.startswith(existing.decode("utf-8"))
+        assert text.count(PROTOCOL_MARKER_BEGIN) == 1
+
+    def test_codex_agents_file_keeps_foreign_content_beside_the_block(
+        self, fake_home: Path
+    ) -> None:
+        """AGENTS.md is shared with the user's own rules: append, never refuse or replace."""
+        path = fake_home / ".codex" / "AGENTS.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("# My own rules\n", encoding="utf-8")
+
+        outcomes = protocol.install_memory_protocol("codex-cli")
+
+        assert outcomes[0].successful is True
+        text = path.read_text(encoding="utf-8")
+        assert text.startswith("# My own rules\n")
+        assert text.count(PROTOCOL_MARKER_BEGIN) == 1
+
     def test_client_detection_survives_a_platform_without_claude_desktop(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
