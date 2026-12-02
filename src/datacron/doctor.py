@@ -55,6 +55,7 @@ from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.installers.protocol import PROTOCOL_ALL, ProtocolInstallError
 from datacron.installers.protocol_status import protocol_status
 from datacron.reliability import scan_vault_read_only
+from datacron.setup_wizard import RegisteredClientEntry, registered_client_entries
 from datacron.stats import compute_vault_stats_async
 
 __all__ = [
@@ -69,6 +70,8 @@ __all__ = [
 ]
 
 SUPPORT_BUNDLE_SCHEMA: Final[str] = "datacron-support-bundle-v1"
+_WRITE_SOURCE_ENVIRONMENT: Final[str] = "environment"
+_WRITE_SOURCE_CLIENT_CONFIG: Final[str] = "client_config"
 _PATH_HASH_KEYS: Final[frozenset[str]] = frozenset(
     {
         "vault_root",
@@ -306,6 +309,7 @@ def _check_write_boundary(
     extra_vaults: dict[str, Path],
     *,
     locale: str = DEFAULT_LOCALE,
+    inspect_clients: bool = True,
 ) -> DoctorCheck:
     if settings.read_only:
         return DoctorCheck(
@@ -338,6 +342,12 @@ def _check_write_boundary(
                 details={"read_only": False, "write_paths": confined},
             )
     if not confined and runbook_folder is None:
+        registered = registered_client_entries(vault_root) if inspect_clients else None
+        client_check = _client_write_boundary(
+            registered or [], vault_root, memory_root, locale=locale
+        )
+        if client_check is not None:
+            return client_check
         return DoctorCheck(
             name="write_boundary",
             status="warn",
@@ -353,8 +363,72 @@ def _check_write_boundary(
             "read_only": False,
             "write_paths": confined,
             "runbook_folder": runbook_folder,
+            "source": _WRITE_SOURCE_ENVIRONMENT,
         },
     )
+
+
+def _client_write_boundary(
+    entries: Sequence[RegisteredClientEntry],
+    vault_root: Path,
+    memory_root: Path | None,
+    *,
+    locale: str,
+) -> DoctorCheck | None:
+    """Report the write boundary the registered MCP client entries give the server.
+
+    ``doctor`` runs in a shell whose DATACRON_WRITE_PATHS is usually empty, while the
+    server reads the client entry that ``datacron setup --enable-write`` wrote. One
+    entry with a confined path is enough; read-only is reported only when every entry
+    says so. ``None`` leaves the shell's verdict (writes blocked) standing.
+    """
+    writable: list[RegisteredClientEntry] = []
+    confined: list[str] = []
+    for entry in entries:
+        if entry.read_only:
+            continue
+        entry_paths = [
+            str(path.expanduser().resolve())
+            for path in entry.write_paths
+            if is_within(path, vault_root)
+            or (memory_root is not None and is_within(path, memory_root))
+        ]
+        if entry_paths:
+            writable.append(entry)
+            confined.extend(item for item in entry_paths if item not in confined)
+    if writable:
+        names = ", ".join(sorted({entry.display_name for entry in writable}))
+        return DoctorCheck(
+            name="write_boundary",
+            status="ok",
+            summary=t(
+                "doctor_check.write_client_summary",
+                locale=locale,
+                count=len(confined),
+                clients=names,
+            ),
+            details={
+                "read_only": False,
+                "write_paths": confined,
+                "runbook_folder": None,
+                "source": _WRITE_SOURCE_CLIENT_CONFIG,
+                "clients": sorted({entry.client_id for entry in writable}),
+            },
+        )
+    if entries and all(entry.read_only for entry in entries):
+        names = ", ".join(sorted({entry.display_name for entry in entries}))
+        return DoctorCheck(
+            name="write_boundary",
+            status="ok",
+            summary=t("doctor_check.write_client_readonly_summary", locale=locale, clients=names),
+            details={
+                "read_only": True,
+                "write_paths": [],
+                "source": _WRITE_SOURCE_CLIENT_CONFIG,
+                "clients": sorted({entry.client_id for entry in entries}),
+            },
+        )
+    return None
 
 
 def _check_durability_and_regex(settings: Settings, *, locale: str = DEFAULT_LOCALE) -> DoctorCheck:
@@ -540,8 +614,15 @@ async def run_doctor_async(
     )
     cfg_check, _cfg = _check_vault_config(resolved_vault, active, locale=active_locale)
     index_check = await _check_search_index(resolved_vault, active, locale=active_locale)
-    write_check = _check_write_boundary(
-        resolved_vault, active, memory_root, extra_vaults, locale=active_locale
+    # Reading the MCP client configs probes installed clients: keep it off the event loop.
+    write_check = await asyncio.to_thread(
+        _check_write_boundary,
+        resolved_vault,
+        active,
+        memory_root,
+        extra_vaults,
+        locale=active_locale,
+        inspect_clients=clients is None or len(clients) > 0,
     )
     runtime_check = _check_durability_and_regex(active, locale=active_locale)
     policy_check = _check_system_policy(locale=active_locale)
@@ -698,7 +779,11 @@ async def build_support_bundle_async(
     clients: Sequence[str] | None = None,
     locale: str | None = None,
 ) -> dict[str, Any]:
-    """Assemble an anonymized, content-free JSON diagnostic bundle for support."""
+    """Assemble a pseudonymized, content-free JSON diagnostic bundle for support.
+
+    Paths and actor ids become short unsalted SHA-256 digests: a support reader cannot
+    read them back, but can confirm a guessed value, so this is pseudonymization.
+    """
     resolved_vault = vault_root.expanduser().resolve()
     active = settings or get_settings()
     memory_root = effective_memory_root(resolved_vault, settings=active)

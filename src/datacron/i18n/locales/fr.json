@@ -216,7 +216,7 @@
       "header": "Datacron doctor {version} ({vault_root})",
       "overall": "État global : {status}",
       "remediation": "  correctif : {remediation}",
-      "support_bundle_written": "Pack de diagnostic anonymisé écrit vers {output}.",
+      "support_bundle_written": "Pack de diagnostic pseudonymisé écrit vers {output}.",
       "status_ok": "OK",
       "status_warn": "ALERTE",
       "status_error": "ERREUR"
@@ -303,7 +303,7 @@
       "opt_audit_rel_path": "Filtre par chemin relatif exact au vault.",
       "opt_audit_op": "Filtre par type exact d'opération du journal.",
       "opt_output": "Écrit l'export dans un fichier au lieu de la sortie standard.",
-      "opt_support_bundle": "Écrit un pack de diagnostic JSON anonymisé vers ce chemin.",
+      "opt_support_bundle": "Écrit un pack de diagnostic JSON pseudonymisé vers ce chemin (chemins et acteurs remplacés par de courtes empreintes non salées).",
       "opt_glossary_source": "Fichier glossaire CSV, YAML ou JSON.",
       "opt_glossary_format": "Force le format du fichier d'entrée (csv, yaml ou json).",
       "opt_glossary_replace": "Remplace query_expansion existant au lieu de fusionner.",
@@ -340,7 +340,7 @@
     "write_readonly_summary": "Le mode lecture seule certifié est actif.",
     "write_runbook_bad_summary": "La frontière d'écriture des runbooks est mal configurée : {detail}",
     "write_runbook_bad_fix": "Faites pointer DATACRON_RUNBOOK_VAULT à l'intérieur du vault hors préfixes masqués.",
-    "write_empty_summary": "Aucun répertoire confiné configuré dans DATACRON_WRITE_PATHS (écritures bloquées).",
+    "write_empty_summary": "Aucun répertoire confiné dans DATACRON_WRITE_PATHS de ce shell ni dans une entrée de client MCP enregistrée pour ce vault (écritures bloquées).",
     "write_empty_fix": "Lancez `datacron setup --enable-write` ou utilisez `--read-only`.",
     "write_ok_summary": "Frontière d'écriture confinée à {count} chemin(s).",
     "runtime_no_rg_summary": "Durabilité={durability} ; binaire ripgrep introuvable (repli Python actif).",
@@ -360,7 +360,9 @@
     "policy_error_summary": "Échec du chargement de la politique système verrouillée : {detail}",
     "policy_error_fix": "Réparez ou vérifiez le fichier policy.yaml entreprise et ses permissions.",
     "policy_inactive_summary": "Aucun fichier de politique système verrouillée actif.",
-    "policy_active_summary": "Politique système verrouillée active ({policy_path})."
+    "policy_active_summary": "Politique système verrouillée active ({policy_path}).",
+    "write_client_summary": "Frontière d'écriture confinée à {count} chemin(s) par l'entrée de client MCP de {clients} ; DATACRON_WRITE_PATHS de ce shell est vide.",
+    "write_client_readonly_summary": "Le mode lecture seule certifié est défini dans chaque entrée de client MCP enregistrée pour ce vault ({clients})."
   },
   "companion": {
     "app": {

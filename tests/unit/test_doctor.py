@@ -23,12 +23,14 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from datacron import setup_wizard
 from datacron.bootstrap import initialize_vault
 from datacron.cli import app
 from datacron.core.config import Settings
 from datacron.core.paths import sidecar_index_db, sidecar_vault_config
 from datacron.doctor import run_doctor
 from datacron.indexing.fts5_store import SQLiteFTS5Store
+from datacron.installers.mcp_clients import ClientTarget
 
 
 async def _touch_index(db_path: Path) -> None:
@@ -381,3 +383,99 @@ def test_support_bundle_distinctive_username_scrubbed_outside_paths(
         tmp_path, monkeypatch, username="jdoe", summary="owner jdoe denied"
     )
     assert _injected_summary(bundle) == "owner <user> denied"
+
+
+def _register_cursor_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env: dict[str, str]
+) -> None:
+    """Route client discovery to one temp Cursor config holding a Datacron entry."""
+    config = tmp_path / "client" / "mcp.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        json.dumps({"mcpServers": {"datacron": {"command": "x", "args": [], "env": env}}}),
+        encoding="utf-8",
+    )
+    target = ClientTarget("cursor", "Cursor", "user", config, "json-mcpservers")
+    monkeypatch.setattr(setup_wizard, "discover_targets", lambda **_: [target])
+
+
+def _write_boundary(vault: Path) -> dict[str, Any]:
+    settings = Settings(vault_root=vault, read_paths=[vault], write_paths=[])
+    checks = {row.name: row for row in run_doctor(vault, settings=settings).checks}
+    return checks["write_boundary"].to_dict()
+
+
+def test_doctor_write_boundary_reads_the_registered_client_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+    memory = vault.resolve() / "_memory"
+    _register_cursor_entry(
+        tmp_path,
+        monkeypatch,
+        {"DATACRON_VAULT_ROOT": str(vault.resolve()), "DATACRON_WRITE_PATHS": str(memory)},
+    )
+
+    check = _write_boundary(vault)
+
+    assert check["status"] == "ok"
+    assert check["details"]["source"] == "client_config"
+    assert check["details"]["write_paths"] == [str(memory)]
+    assert check["details"]["clients"] == ["cursor"]
+
+
+def test_doctor_write_boundary_reports_read_only_client_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+    _register_cursor_entry(
+        tmp_path,
+        monkeypatch,
+        {"DATACRON_VAULT_ROOT": str(vault.resolve()), "DATACRON_READ_ONLY": "true"},
+    )
+
+    check = _write_boundary(vault)
+
+    assert check["status"] == "ok"
+    assert check["details"]["read_only"] is True
+    assert check["details"]["source"] == "client_config"
+
+
+@pytest.mark.parametrize("foreign", ["other_vault", "outside_path"])
+def test_doctor_write_boundary_ignores_foreign_or_unconfined_client_entries(
+    foreign: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+    other = tmp_path / "other"
+    other.mkdir()
+    env = (
+        {"DATACRON_VAULT_ROOT": str(other.resolve()), "DATACRON_WRITE_PATHS": str(other)}
+        if foreign == "other_vault"
+        else {"DATACRON_VAULT_ROOT": str(vault.resolve()), "DATACRON_WRITE_PATHS": str(other)}
+    )
+    _register_cursor_entry(tmp_path, monkeypatch, env)
+
+    check = _write_boundary(vault)
+
+    assert check["status"] == "warn"
+    assert check["details"]["write_paths"] == []
+
+
+def test_doctor_write_boundary_skips_client_configs_when_no_client_is_inspected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+
+    def forbidden(**_kwargs: object) -> list[object]:
+        raise AssertionError("clients=() must not read client configs")
+
+    monkeypatch.setattr(setup_wizard, "discover_targets", forbidden)
+    settings = Settings(vault_root=vault, read_paths=[vault], write_paths=[])
+
+    checks = {row.name: row for row in run_doctor(vault, settings=settings, clients=()).checks}
+
+    assert checks["write_boundary"].status == "warn"

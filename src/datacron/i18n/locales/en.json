@@ -216,7 +216,7 @@
       "header": "Datacron doctor {version} ({vault_root})",
       "overall": "Overall status: {status}",
       "remediation": "  fix: {remediation}",
-      "support_bundle_written": "Anonymized support bundle written to {output}.",
+      "support_bundle_written": "Pseudonymized support bundle written to {output}.",
       "status_ok": "OK",
       "status_warn": "WARN",
       "status_error": "ERROR"
@@ -303,7 +303,7 @@
       "opt_audit_rel_path": "Filter by exact vault-relative path.",
       "opt_audit_op": "Filter by exact journal operation kind.",
       "opt_output": "Write the export to a file instead of stdout.",
-      "opt_support_bundle": "Write an anonymized support diagnostic JSON bundle to this path.",
+      "opt_support_bundle": "Write a pseudonymized support diagnostic JSON bundle to this path (paths and actors are replaced by short unsalted digests).",
       "opt_glossary_source": "CSV, YAML, or JSON glossary file.",
       "opt_glossary_format": "Input file format override (csv, yaml, or json).",
       "opt_glossary_replace": "Replace existing query_expansion instead of merging.",
@@ -340,7 +340,7 @@
     "write_readonly_summary": "Certified read-only mode is active.",
     "write_runbook_bad_summary": "Runbook write boundary is misconfigured: {detail}",
     "write_runbook_bad_fix": "Point DATACRON_RUNBOOK_VAULT inside the vault outside masked prefixes.",
-    "write_empty_summary": "No confined directory configured in DATACRON_WRITE_PATHS (writes blocked).",
+    "write_empty_summary": "No confined directory in this shell's DATACRON_WRITE_PATHS nor in an MCP client entry registered for this vault (writes blocked).",
     "write_empty_fix": "Run `datacron setup --enable-write` or use `--read-only`.",
     "write_ok_summary": "Write boundary confined to {count} path(s).",
     "runtime_no_rg_summary": "Durability={durability}; ripgrep binary not found (Python fallback active).",
@@ -360,7 +360,9 @@
     "policy_error_summary": "Locked system policy failed to load: {detail}",
     "policy_error_fix": "Repair or verify the enterprise policy.yaml file and permissions.",
     "policy_inactive_summary": "No locked system policy file active.",
-    "policy_active_summary": "Locked system policy active ({policy_path})."
+    "policy_active_summary": "Locked system policy active ({policy_path}).",
+    "write_client_summary": "Write boundary confined to {count} path(s) by the MCP client entry of {clients}; this shell's DATACRON_WRITE_PATHS is empty.",
+    "write_client_readonly_summary": "Certified read-only mode is set in every MCP client entry registered for this vault ({clients})."
   },
   "companion": {
     "app": {

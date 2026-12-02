@@ -110,6 +110,7 @@ __all__ = [
     "SETUP_PRESET_ENTERPRISE_READONLY",
     "SETUP_PRESET_TEAM_RUNBOOK",
     "MachineWriteEnvResult",
+    "RegisteredClientEntry",
     "ResetExecutionError",
     "ResetGuardError",
     "ResetResult",
@@ -122,6 +123,7 @@ __all__ = [
     "existing_client_settings",
     "existing_memory_vault",
     "get_user_write_env",
+    "registered_client_entries",
     "reset_user_state",
     "run_setup",
 ]
@@ -1219,6 +1221,50 @@ def existing_client_settings(
         return None
     write_paths, read_only = _env_settings(envs[0])
     return bool(write_paths), read_only
+
+
+@dataclass(frozen=True, slots=True)
+class RegisteredClientEntry:
+    """Write settings held by one MCP client entry registered for a vault."""
+
+    client_id: str
+    display_name: str
+    scope: str
+    write_paths: tuple[Path, ...]
+    read_only: bool
+
+
+def registered_client_entries(vault_root: Path) -> list[RegisteredClientEntry] | None:
+    """Return the Datacron entries every detected MCP client holds for ``vault_root``.
+
+    Read-only: nothing is created or rewritten. ``doctor`` uses it because the MCP
+    server takes its write boundary from the client entry, not from the shell that
+    runs the diagnostic. ``None`` means a client config could not be read.
+    """
+    entries: list[RegisteredClientEntry] = []
+    try:
+        targets = discover_targets(
+            scopes=_scopes_for(INSTALL_SCOPE_BOTH),
+            project_dir=vault_root,
+        )
+        for target in targets:
+            env = read_datacron_env(target)
+            if not env or not env_names_vault(env, vault_root):
+                continue
+            write_paths, read_only = _env_settings(env)
+            entries.append(
+                RegisteredClientEntry(
+                    client_id=target.client_id,
+                    display_name=target.display_name,
+                    scope=target.scope,
+                    write_paths=tuple(write_paths),
+                    read_only=read_only,
+                )
+            )
+    except (ClaudeDesktopConfigError, MCPClientError, OSError, ValueError) as exc:
+        _LOGGER.warning("doctor could not read registered client entries: %s", exc)
+        return None
+    return entries
 
 
 def existing_memory_vault(
