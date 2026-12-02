@@ -1,7 +1,7 @@
 ---
 title: Frontière de sécurité locale de Datacron
 verified: 2026-12-02
-tested_on: "Datacron MCP stdio / mcp 2.0.0 / Python 3.11"
+tested_on: "Datacron MCP stdio / mcp 2.3.x / Python 3.11"
 ---
 
 # Frontière de sécurité locale de Datacron

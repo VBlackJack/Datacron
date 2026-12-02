@@ -100,11 +100,12 @@ Options :
 - `/MEMORYVAULT="C:\Users\moi\Datacron-Memory"` : racine optionnelle du Vault Mémoire dédié pour le mode Dual-Vault.
   Sans lui, le Vault Mémoire enregistré par l'installation précédente n'est conservé que si
   `/VAULT=` désigne le même vault (changer de vault n'hérite pas d'un ancien chemin mémoire).
-- `/SINGLEVAULT` : ramène une installation Dual-Vault à un vault unique. Incompatible
-  avec `/MEMORYVAULT=`.
+- `/SINGLEVAULT` : ramène une installation Dual-Vault à un vault unique (en mode silencieux,
+  `/SINGLEVAULT` efface aussi un `RunbookVaultRoot` hérité s'il se trouvait dans le Vault
+  Mémoire retiré). Incompatible avec `/MEMORYVAULT=`.
 - `/RUNBOOKVAULT="C:\Users\moi\Notes\_runbooks"` : dossier optionnel des runbooks dans le vault
   (conservé en mise à jour silencieuse seulement si `/VAULT=` désigne le même vault ; le
-  vider supprime la valeur de registre HKCU `RunbookVaultPath`).
+  vider supprime la valeur de registre HKCU `RunbookVaultRoot`).
 - `/RESETCONFIG` : réinitialise la config et l'index (au lieu de garder).
 - `/INDEX` : indexe pendant l'installation. Sans ce commutateur, l'index n'est pas
   construit à ce moment-là.
@@ -116,7 +117,9 @@ Options :
   au setup : chaque entrée cliente conserve l'autorisation d'écriture qu'elle a déjà, et
   une variable utilisateur `DATACRON_WRITE_PATHS` existante reste inchangée.
 - `/MACHINEWIDEWRITE` : applique aussi la liste d'autorisation d'écriture à
-  l'environnement utilisateur. Ignoré sans `/ENABLEWRITE`.
+  l'environnement utilisateur. Pris en compte avec `/ENABLEWRITE` ou `/PRESET=team-runbook` ;
+  désactiver l'écriture via `/DISABLEWRITE` ou `/PRESET=enterprise-readonly` supprime une
+  entrée `DATACRON_WRITE_PATHS` créée par l'installeur.
 - `/PRESET=enterprise-readonly` ou `/PRESET=team-runbook` : applique le preset de déploiement
   correspondant pendant la configuration (également sélectionnable sur la page Profil de
   déploiement) et enregistre l'état d'écriture effectif dans l'installeur.
