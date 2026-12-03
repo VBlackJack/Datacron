@@ -28,6 +28,8 @@ from datacron.audit_export import (
     parse_audit_timestamp,
 )
 from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP
+from datacron.cli_locale import cli_locale
+from datacron.cli_locale import ct as t
 from datacron.cli_support import (
     EXIT_USAGE_ERROR,
     atomic_write_cli_output,
@@ -44,7 +46,6 @@ from datacron.core.regex_safety import validate_secret_redaction_patterns
 from datacron.demo import run_demo
 from datacron.doctor import build_support_bundle, run_doctor
 from datacron.glossary import GlossaryImportError, import_glossary
-from datacron.i18n import t
 from datacron.quality_check import run_quality_check
 from datacron.secret_scan import scan_vault_secrets
 from datacron.stats import compute_vault_stats
@@ -231,7 +232,7 @@ def doctor(
             raise typer.Exit(code=1)
         return
 
-    report = run_doctor(vault_root, settings=settings)
+    report = run_doctor(vault_root, settings=settings, locale=None if as_json else cli_locale())
     if as_json:
         echo_line(json.dumps(report.to_dict(), indent=2))
     else:

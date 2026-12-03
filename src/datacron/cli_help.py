@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from typing import Final
 
-from datacron.i18n import t
+from datacron.cli_locale import ct as t
 
 VAULT_ROOT_HELP: Final[str] = t("cli.help.vault_root")
 MEMORY_VAULT_HELP: Final[str] = t("cli.help.memory_vault")

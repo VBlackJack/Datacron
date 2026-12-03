@@ -314,6 +314,15 @@ Datacron ne fait pas de télémétrie et n'appelle aucun LLM cloud. En revanche,
 Datacron lui renvoie - Datacron ne lui envoie jamais le vault complet, seulement les
 fragments pertinents et bornés. Détails : [Frontière de sécurité](security-boundary.md).
 
+## Langue de la ligne de commande
+
+La ligne de commande affiche l'anglais par défaut. Définissez la variable d'environnement
+`DATACRON_LANG` à `fr` (`fr_FR` et `fr_FR.UTF-8` fonctionnent aussi) pour obtenir l'aide et
+les messages en français de commandes comme `datacron doctor` ou `datacron stats`. La sortie
+`--json`, les messages des outils MCP et le Companion ne sont pas concernés. Une valeur non
+reconnue retombe sur l'anglais avec un avertissement sur stderr. Une partie du texte de la
+CLI n'existe encore qu'en anglais : une session française peut donc mélanger les deux langues.
+
 ## Pour aller plus loin
 
 - [Guide d'installation et de configuration](setup.md)

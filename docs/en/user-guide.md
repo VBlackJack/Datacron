@@ -300,6 +300,14 @@ Claude Desktop) may itself forward to its provider the chunks that Datacron retu
 Datacron never sends it the whole vault, only the relevant, bounded fragments. Details:
 [Security boundary](security-boundary.md).
 
+## Command line language
+
+The command line prints English by default. Set the `DATACRON_LANG` environment variable to
+`fr` (`fr_FR` and `fr_FR.UTF-8` also work) to get French help and messages for commands such
+as `datacron doctor` or `datacron stats`. `--json` output, MCP tool messages and the Companion
+are not affected. An unrecognised value falls back to English with a warning on stderr. Some
+CLI text is still English only, so a French session can mix both languages.
+
 ## Going further
 
 - [Installation and configuration guide](setup.md)
