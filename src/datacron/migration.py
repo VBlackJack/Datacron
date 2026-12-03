@@ -47,7 +47,7 @@ from datacron.core.paths import PathConfinementError, is_link_stat, is_within, s
 from datacron.core.policy import load_system_policy
 from datacron.core.vault import ULID_SIDECAR_FILENAME
 from datacron.core.vault_writer import FilesystemVaultWriter, VaultLockBusyError
-from datacron.i18n import t
+from datacron.i18n import DEFAULT_LOCALE, t
 from datacron.indexing.rebuild import rebuild_index_atomic
 from datacron.setup_wizard import (
     CLIENT_NONE,
@@ -147,24 +147,30 @@ def _should_skip_sidecar_file(rel_path: Path) -> bool:
     return any(rel_path.name.endswith(suffix) for suffix in _EXCLUDED_SIDECAR_SUFFIXES)
 
 
-def _validate_migration_roots(vault_root: Path, memory_root: Path) -> tuple[Path, Path]:
+def _validate_migration_roots(
+    vault_root: Path,
+    memory_root: Path,
+    *,
+    locale: str = DEFAULT_LOCALE,
+) -> tuple[Path, Path]:
     resolved_vault = vault_root.expanduser().resolve()
     resolved_memory = memory_root.expanduser().resolve()
     home_root = Path.home().expanduser().resolve()
     if home_root in {resolved_vault, resolved_memory}:
-        raise MigrationError(t("cli.migrate_memory.error.unsafe_home_root"))
+        raise MigrationError(t("cli.migrate_memory.error.unsafe_home_root", locale=locale))
     if not resolved_vault.is_dir():
         raise NotADirectoryError(
-            t("cli.migrate_memory.error.vault_not_found", path=str(resolved_vault))
+            t("cli.migrate_memory.error.vault_not_found", locale=locale, path=str(resolved_vault))
         )
     if resolved_vault == resolved_memory:
-        raise MigrationError(t("cli.migrate_memory.same_root", path=resolved_vault))
+        raise MigrationError(t("cli.migrate_memory.same_root", locale=locale, path=resolved_vault))
     if resolved_memory.is_relative_to(resolved_vault) or resolved_vault.is_relative_to(
         resolved_memory
     ):
         raise MigrationError(
             t(
                 "cli.migrate_memory.overlapping_roots",
+                locale=locale,
                 vault=resolved_vault,
                 memory_vault=resolved_memory,
             )
@@ -172,7 +178,9 @@ def _validate_migration_roots(vault_root: Path, memory_root: Path) -> tuple[Path
     has_sidecar = (resolved_vault / SIDECAR_DIR_NAME / "VAULT.yaml").exists()
     has_memory = (resolved_vault / MEMORY_SUBFOLDER_NAME).exists()
     if not has_sidecar and not has_memory:
-        raise MigrationError(t("cli.migrate_memory.missing_source", vault=resolved_vault))
+        raise MigrationError(
+            t("cli.migrate_memory.missing_source", locale=locale, vault=resolved_vault)
+        )
     return resolved_vault, resolved_memory
 
 
@@ -182,13 +190,14 @@ def _collect_tree_pairs(
     prefix_name: str,
     *,
     skip_sidecar_excludes: bool,
+    locale: str = DEFAULT_LOCALE,
 ) -> list[tuple[Path, Path, str]]:
     try:
         dir_stat = os.lstat(src_dir)
     except FileNotFoundError:
         return []
     if is_link_stat(dir_stat):
-        raise SymlinkDetectedError(t("migration.error.symlink", path=src_dir))
+        raise SymlinkDetectedError(t("migration.error.symlink", locale=locale, path=src_dir))
     if not stat.S_ISDIR(dir_stat.st_mode):
         return []
 
@@ -199,12 +208,16 @@ def _collect_tree_pairs(
         for dirname in dirnames:
             dir_entry = root_path / dirname
             if is_link_stat(os.lstat(dir_entry)):
-                raise SymlinkDetectedError(t("migration.error.symlink", path=dir_entry))
+                raise SymlinkDetectedError(
+                    t("migration.error.symlink", locale=locale, path=dir_entry)
+                )
         for filename in sorted(filenames):
             file_entry = root_path / filename
             file_stat = os.lstat(file_entry)
             if is_link_stat(file_stat):
-                raise SymlinkDetectedError(t("migration.error.symlink", path=file_entry))
+                raise SymlinkDetectedError(
+                    t("migration.error.symlink", locale=locale, path=file_entry)
+                )
             if not stat.S_ISREG(file_stat.st_mode):
                 continue
             rel_in_dir = file_entry.relative_to(src_dir)
@@ -219,12 +232,15 @@ def _collect_tree_pairs(
 def _collect_migration_pairs(
     resolved_vault: Path,
     resolved_memory: Path,
+    *,
+    locale: str = DEFAULT_LOCALE,
 ) -> tuple[list[tuple[Path, Path, str]], list[tuple[Path, Path, str]]]:
     sidecar_pairs = _collect_tree_pairs(
         resolved_vault / SIDECAR_DIR_NAME,
         resolved_memory / SIDECAR_DIR_NAME,
         SIDECAR_DIR_NAME,
         skip_sidecar_excludes=True,
+        locale=locale,
     )
     # Every folder the memory vault holds moves with it: a _runbooks left in the
     # docs vault would be masked by the memory vault's, and so become invisible.
@@ -236,6 +252,7 @@ def _collect_migration_pairs(
             resolved_memory / subfolder,
             subfolder,
             skip_sidecar_excludes=False,
+            locale=locale,
         )
     ]
     return sidecar_pairs, memory_pairs
@@ -270,6 +287,8 @@ def _write_copy_manifest(resolved_memory: Path, files: dict[str, str]) -> None:
 def _copy_and_verify_pairs(
     pairs: list[tuple[Path, Path, str]],
     resolved_memory: Path,
+    *,
+    locale: str = DEFAULT_LOCALE,
 ) -> tuple[int, int]:
     """Copy every pair and verify it, resuming over a previous run's unchanged copy.
 
@@ -287,13 +306,17 @@ def _copy_and_verify_pairs(
         if not dst_file.exists():
             continue
         if not dst_file.is_file():
-            raise MigrationError(t("cli.migrate_memory.target_conflict", rel_path=rel_label))
+            raise MigrationError(
+                t("cli.migrate_memory.target_conflict", locale=locale, rel_path=rel_label)
+            )
         dest_digest = _sha256_file(dst_file)
         if dest_digest == source_digest:
             resumed += 1
             continue
         if previous.get(rel_label) != dest_digest:
-            raise MigrationError(t("cli.migrate_memory.target_conflict", rel_path=rel_label))
+            raise MigrationError(
+                t("cli.migrate_memory.target_conflict", locale=locale, rel_path=rel_label)
+            )
     if pairs:
         _write_copy_manifest(resolved_memory, planned)
     verified = 0
@@ -304,7 +327,9 @@ def _copy_and_verify_pairs(
         if not dst_file.is_file() or _sha256_file(dst_file) != expected_digest:
             atomic_durable_write(dst_file, raw_bytes)
         if _sha256_file(dst_file) != expected_digest:
-            raise MigrationError(t("cli.migrate_memory.hash_mismatch", rel_path=rel_label))
+            raise MigrationError(
+                t("cli.migrate_memory.hash_mismatch", locale=locale, rel_path=rel_label)
+            )
         verified += 1
     return verified, resumed
 
@@ -347,6 +372,8 @@ async def _refuse_pending_operations(
     writer: FilesystemVaultWriter,
     resolved_vault: Path,
     vault_cfg: VaultConfig,
+    *,
+    locale: str = DEFAULT_LOCALE,
 ) -> None:
     journal = OperationJournal(
         resolved_vault,
@@ -358,17 +385,32 @@ async def _refuse_pending_operations(
         pending_batches = await writer.has_pending_organization_batches()
     except UnexpectedRecoveryEntryError as exc:
         raise MigrationError(
-            t("migration.error.pending_operations", vault=resolved_vault, count=len(exc.entries))
+            t(
+                "migration.error.pending_operations",
+                locale=locale,
+                vault=resolved_vault,
+                count=len(exc.entries),
+            )
         ) from exc
     count = len(pending_paths) + len(stray) + (1 if pending_batches else 0)
     if count:
         raise MigrationError(
-            t("migration.error.pending_operations", vault=resolved_vault, count=count)
+            t(
+                "migration.error.pending_operations",
+                locale=locale,
+                vault=resolved_vault,
+                count=count,
+            )
         )
 
 
 @asynccontextmanager
-async def _source_write_lock(resolved_vault: Path, base: Settings) -> AsyncIterator[None]:
+async def _source_write_lock(
+    resolved_vault: Path,
+    base: Settings,
+    *,
+    locale: str = DEFAULT_LOCALE,
+) -> AsyncIterator[None]:
     """Hold the source vault's writer-wide mutation lock for the whole migration window.
 
     Every note transaction of a single-vault server takes this lock first, so no write
@@ -385,12 +427,14 @@ async def _source_write_lock(resolved_vault: Path, base: Settings) -> AsyncItera
             # this is the exact lock its own transactions take first.
             stack.enter_context(writer._advisory_lock(_MUTATION_LOCK_KEY))
         except VaultLockBusyError as exc:
-            raise MigrationError(t("migration.error.lock_busy", vault=resolved_vault)) from exc
-        await _refuse_pending_operations(writer, resolved_vault, vault_cfg)
+            raise MigrationError(
+                t("migration.error.lock_busy", locale=locale, vault=resolved_vault)
+            ) from exc
+        await _refuse_pending_operations(writer, resolved_vault, vault_cfg, locale=locale)
         yield
 
 
-def _quarantine_source(resolved_vault: Path) -> Path:
+def _quarantine_source(resolved_vault: Path, *, locale: str = DEFAULT_LOCALE) -> Path:
     """Move the source sidecar content and `_memory/` into one tombstone, or move nothing.
 
     Each move is a same-volume rename, so it either happens whole or not at all. The
@@ -426,6 +470,7 @@ def _quarantine_source(resolved_vault: Path) -> Path:
                 raise MigrationError(
                     t(
                         "migration.error.cleanup_rollback_incomplete",
+                        locale=locale,
                         path=original,
                         detail=exc,
                         stranded="; ".join(stranded),
@@ -434,7 +479,7 @@ def _quarantine_source(resolved_vault: Path) -> Path:
             with suppress(OSError):
                 tombstone.rmdir()
             raise MigrationError(
-                t("migration.error.cleanup_blocked", path=original, detail=exc)
+                t("migration.error.cleanup_blocked", locale=locale, path=original, detail=exc)
             ) from exc
         completed.append((original, target))
     return tombstone
@@ -500,7 +545,12 @@ def _remove_lock_leftovers(resolved_vault: Path) -> None:
         return
 
 
-def _clean_source(resolved_vault: Path, warnings: list[str]) -> bool:
+def _clean_source(
+    resolved_vault: Path,
+    warnings: list[str],
+    *,
+    locale: str = DEFAULT_LOCALE,
+) -> bool:
     """Quarantine then delete the source; return whether the source is fully gone.
 
     A refusal to move (the source is intact) or an incomplete deletion is reported as a
@@ -508,7 +558,7 @@ def _clean_source(resolved_vault: Path, warnings: list[str]) -> bool:
     and failing the whole call would hide that.
     """
     try:
-        tombstone = _quarantine_source(resolved_vault)
+        tombstone = _quarantine_source(resolved_vault, locale=locale)
     except MigrationError as exc:
         warnings.append(str(exc))
         return False
@@ -517,6 +567,7 @@ def _clean_source(resolved_vault: Path, warnings: list[str]) -> bool:
         warnings.append(
             t(
                 "migration.warning.tombstone_left",
+                locale=locale,
                 path=tombstone,
                 detail="; ".join(left[:_MAX_LISTED_PATHS]),
             )
@@ -525,7 +576,12 @@ def _clean_source(resolved_vault: Path, warnings: list[str]) -> bool:
     return True
 
 
-def _verify_cleanup_matches_destination(resolved_vault: Path, resolved_memory: Path) -> None:
+def _verify_cleanup_matches_destination(
+    resolved_vault: Path,
+    resolved_memory: Path,
+    *,
+    locale: str = DEFAULT_LOCALE,
+) -> None:
     """Refuse a cleanup-only run unless deleting the source loses nothing.
 
     Every source `_memory/` file must be byte-identical to its destination copy, or still
@@ -537,9 +593,11 @@ def _verify_cleanup_matches_destination(resolved_vault: Path, resolved_memory: P
     manifest = _read_copy_manifest(resolved_memory)
     if not manifest or not (resolved_memory / SIDECAR_DIR_NAME / "VAULT.yaml").is_file():
         raise MigrationError(
-            t("migration.error.cleanup_without_copy", memory_vault=resolved_memory)
+            t("migration.error.cleanup_without_copy", locale=locale, memory_vault=resolved_memory)
         )
-    sidecar_pairs, memory_pairs = _collect_migration_pairs(resolved_vault, resolved_memory)
+    sidecar_pairs, memory_pairs = _collect_migration_pairs(
+        resolved_vault, resolved_memory, locale=locale
+    )
     differing: list[str] = []
     for src_file, dst_file, rel_label in memory_pairs:
         source_digest = _sha256_file(src_file)
@@ -556,7 +614,12 @@ def _verify_cleanup_matches_destination(resolved_vault: Path, resolved_memory: P
     if differing:
         shown = ", ".join(differing[:_MAX_LISTED_PATHS])
         raise MigrationError(
-            t("migration.error.cleanup_source_differs", count=len(differing), paths=shown)
+            t(
+                "migration.error.cleanup_source_differs",
+                locale=locale,
+                count=len(differing),
+                paths=shown,
+            )
         )
 
 
@@ -564,16 +627,19 @@ async def _cleanup_source_only(
     resolved_vault: Path,
     resolved_memory: Path,
     base: Settings,
+    *,
+    locale: str = DEFAULT_LOCALE,
 ) -> MigrationResult:
     warnings: list[str] = []
-    async with _source_write_lock(resolved_vault, base):
-        _verify_cleanup_matches_destination(resolved_vault, resolved_memory)
-        tombstone = _quarantine_source(resolved_vault)
+    async with _source_write_lock(resolved_vault, base, locale=locale):
+        _verify_cleanup_matches_destination(resolved_vault, resolved_memory, locale=locale)
+        tombstone = _quarantine_source(resolved_vault, locale=locale)
         left = _delete_tree(tombstone)
         if left:
             warnings.append(
                 t(
                     "migration.warning.tombstone_left",
+                    locale=locale,
                     path=tombstone,
                     detail="; ".join(left[:_MAX_LISTED_PATHS]),
                 )
@@ -603,6 +669,7 @@ async def migrate_vault_to_dual(
     enable_write: bool = True,
     settings: Settings | None = None,
     cleanup_only: bool = False,
+    locale: str = DEFAULT_LOCALE,
 ) -> MigrationResult:
     """Copy `.datacron/` and `_memory/` to `memory_root`, verify SHA-256, reindex, then clean.
 
@@ -616,35 +683,44 @@ async def migrate_vault_to_dual(
     reindexed or reconfigured; the source is removed once every source `_memory/` file is
     proven to be in the memory vault. It works after the memory vault has been written
     to, when a full rerun would refuse the diverged sidecar.
+
+    ``locale`` selects the catalog language of the messages this call produces (errors,
+    warnings and the setup plan it builds); only the CLI sets it.
     """
-    resolved_vault, resolved_memory = _validate_migration_roots(vault_root, memory_root)
+    resolved_vault, resolved_memory = _validate_migration_roots(
+        vault_root, memory_root, locale=locale
+    )
     base = enforce_system_policy(settings or get_settings())
     if base.read_only:
-        raise MigrationError(t("migration.error.read_only_blocked"))
+        raise MigrationError(t("migration.error.read_only_blocked", locale=locale))
     _, active_policy = load_system_policy()
     if active_policy is not None and active_policy.allowed_write_roots:
         allowed_roots = active_policy.allowed_write_roots
         if not cleanup_only and not any(is_within(resolved_memory, root) for root in allowed_roots):
-            raise MigrationError(t("migration.error.target_outside_allowed_roots"))
+            raise MigrationError(t("migration.error.target_outside_allowed_roots", locale=locale))
         if (cleanup_only or not keep_source) and not any(
             is_within(resolved_vault, root) for root in allowed_roots
         ):
-            raise MigrationError(t("migration.error.source_outside_allowed_roots"))
+            raise MigrationError(t("migration.error.source_outside_allowed_roots", locale=locale))
     if cleanup_only:
-        return await _cleanup_source_only(resolved_vault, resolved_memory, base)
+        return await _cleanup_source_only(resolved_vault, resolved_memory, base, locale=locale)
     warnings: list[str] = []
     client_installs: list[InstallOutcome] = []
     client_errors: list[str] = []
     source_cleaned = False
 
-    async with _source_write_lock(resolved_vault, base):
-        sidecar_pairs, memory_pairs = _collect_migration_pairs(resolved_vault, resolved_memory)
+    async with _source_write_lock(resolved_vault, base, locale=locale):
+        sidecar_pairs, memory_pairs = _collect_migration_pairs(
+            resolved_vault, resolved_memory, locale=locale
+        )
 
         resolved_memory.mkdir(parents=True, exist_ok=True)
         (resolved_memory / MEMORY_SUBFOLDER_NAME).mkdir(parents=True, exist_ok=True)
 
         all_pairs = [*sidecar_pairs, *memory_pairs]
-        verified_files, resumed_files = _copy_and_verify_pairs(all_pairs, resolved_memory)
+        verified_files, resumed_files = _copy_and_verify_pairs(
+            all_pairs, resolved_memory, locale=locale
+        )
 
         initialize_vault(resolved_memory, force=False)
 
@@ -677,15 +753,16 @@ async def migrate_vault_to_dual(
                     write_paths=write_roots if enable_write else [],
                     client=client,
                     install_scope=install_scope,
+                    locale=locale,
                 )
             )
             client_installs = list(setup_res.client_installs)
             client_errors = list(setup_res.client_errors)
 
         if not keep_source and client_errors:
-            warnings.append(t("migration.warning.cleanup_skipped_client_errors"))
+            warnings.append(t("migration.warning.cleanup_skipped_client_errors", locale=locale))
         elif not keep_source:
-            source_cleaned = _clean_source(resolved_vault, warnings)
+            source_cleaned = _clean_source(resolved_vault, warnings, locale=locale)
 
     if source_cleaned:
         _remove_lock_leftovers(resolved_vault)

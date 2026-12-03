@@ -28,7 +28,7 @@ from datacron.core.memory_protocol import (
     SESSION_START_INSTRUCTION,
     WINDSURF_PROTOCOL_BLOCK,
 )
-from datacron.i18n import t
+from datacron.i18n import DEFAULT_LOCALE, t
 from datacron.installers.foreign_files import replace_foreign_file
 from datacron.installers.mcp_clients import (
     ALL_CLIENT_IDS,
@@ -48,6 +48,15 @@ from datacron.installers.mcp_clients import (
 )
 
 __all__ = [
+    "DETAIL_ALREADY_ABSENT",
+    "DETAIL_ALREADY_INSTALLED",
+    "DETAIL_FOREIGN_FILE_UNCHANGED",
+    "DETAIL_INSTALLED",
+    "DETAIL_MANUAL_SETUP_REQUIRED",
+    "DETAIL_NO_PROJECT_TARGET_PREFIX",
+    "DETAIL_NO_USER_TARGET",
+    "DETAIL_OBSOLETE_BLOCK_REMOVED",
+    "DETAIL_REMOVED",
     "PROTOCOL_ALL",
     "PROTOCOL_BLOCK",
     "PROTOCOL_CLIENT_IDS",
@@ -55,6 +64,9 @@ __all__ = [
     "PROTOCOL_MARKER_END",
     "WINDSURF_PROTOCOL_BLOCK",
     "ProtocolInstallOutcome",
+    "claude_desktop_manual_install",
+    "claude_desktop_manual_uninstall",
+    "cursor_manual_instructions",
     "install_memory_protocol",
     "protocol_block_for_client",
     "uninstall_memory_protocol",
@@ -75,16 +87,41 @@ PROTOCOL_CLIENT_IDS: Final[tuple[str, ...]] = tuple(
 )
 
 
-def _cursor_manual_instructions() -> str:
-    return t("protocol.cursor_manual", block=PROTOCOL_BLOCK)
+# Fixed ``ProtocolInstallOutcome.detail`` values. They stay English here: the outcome
+# is also read by the JSON ``protocol status`` output and by library callers. The CLI
+# recognises these exact values and renders them in its own locale.
+DETAIL_INSTALLED: Final[str] = "installed"
+DETAIL_ALREADY_INSTALLED: Final[str] = "already installed"
+DETAIL_REMOVED: Final[str] = "removed"
+DETAIL_ALREADY_ABSENT: Final[str] = "already absent"
+DETAIL_FOREIGN_FILE_UNCHANGED: Final[str] = (
+    "foreign file left unchanged; no Datacron protocol markers"
+)
+DETAIL_NO_USER_TARGET: Final[str] = "no validated user-scope instruction target; use project scope"
+DETAIL_NO_PROJECT_TARGET_PREFIX: Final[str] = "no project-scope protocol target for "
+DETAIL_OBSOLETE_BLOCK_REMOVED: Final[str] = (
+    "obsolete global-rule block removed; manual setup required"
+)
+DETAIL_MANUAL_SETUP_REQUIRED: Final[str] = "manual setup required; no user-global rules file"
 
 
-def _claude_desktop_manual_install() -> str:
-    return t("protocol.claude_desktop_install", instruction=SESSION_START_INSTRUCTION)
+def cursor_manual_instructions(locale: str = DEFAULT_LOCALE) -> str:
+    """Return the text that tells the operator to paste the block into Cursor settings."""
+    return t("protocol.cursor_manual", locale=locale, block=PROTOCOL_BLOCK)
 
 
-def _claude_desktop_manual_uninstall() -> str:
-    return t("protocol.claude_desktop_uninstall")
+def claude_desktop_manual_install(locale: str = DEFAULT_LOCALE) -> str:
+    """Return the Claude Desktop install note (no rules file exists for this client)."""
+    return t(
+        "protocol.claude_desktop_install",
+        locale=locale,
+        instruction=SESSION_START_INSTRUCTION,
+    )
+
+
+def claude_desktop_manual_uninstall(locale: str = DEFAULT_LOCALE) -> str:
+    """Return the Claude Desktop uninstall note (no rules file exists for this client)."""
+    return t("protocol.claude_desktop_uninstall", locale=locale)
 
 
 _CURSOR_RULE_FRONTMATTER: Final[str] = (
@@ -274,7 +311,7 @@ def _apply_to_clients(
                     successful=True,
                     changed=False,
                     skipped=True,
-                    detail="no validated user-scope instruction target; use project scope",
+                    detail=DETAIL_NO_USER_TARGET,
                 )
             )
             continue
@@ -288,9 +325,9 @@ def _apply_to_clients(
                     changed=False,
                     skipped=True,
                     detail=(
-                        _claude_desktop_manual_install()
+                        claude_desktop_manual_install()
                         if operation == "install"
-                        else _claude_desktop_manual_uninstall()
+                        else claude_desktop_manual_uninstall()
                     ),
                 )
             )
@@ -325,7 +362,7 @@ def _project_scope_skip(client_id: str, display_name: str) -> ProtocolInstallOut
         successful=True,
         changed=False,
         skipped=True,
-        detail=f"no project-scope protocol target for {client_id}",
+        detail=f"{DETAIL_NO_PROJECT_TARGET_PREFIX}{client_id}",
     )
 
 
@@ -376,11 +413,7 @@ def _install_cursor_protocol(display_name: str) -> ProtocolInstallOutcome:
             detail=str(exc),
         )
 
-    detail = (
-        "obsolete global-rule block removed; manual setup required"
-        if changed
-        else "manual setup required; no user-global rules file"
-    )
+    detail = DETAIL_OBSOLETE_BLOCK_REMOVED if changed else DETAIL_MANUAL_SETUP_REQUIRED
     return ProtocolInstallOutcome(
         client_id=CURSOR,
         display_name=display_name,
@@ -389,7 +422,7 @@ def _install_cursor_protocol(display_name: str) -> ProtocolInstallOutcome:
         changed=changed,
         skipped=True,
         detail=detail,
-        manual_instructions=_cursor_manual_instructions(),
+        manual_instructions=cursor_manual_instructions(),
     )
 
 
@@ -436,7 +469,7 @@ def _install_cursor_project_rule(
         successful=True,
         changed=changed,
         skipped=False,
-        detail="installed" if changed else "already installed",
+        detail=DETAIL_INSTALLED if changed else DETAIL_ALREADY_INSTALLED,
     )
 
 
@@ -455,7 +488,7 @@ def _uninstall_cursor_project_rule(
                 successful=True,
                 changed=False,
                 skipped=False,
-                detail="already absent",
+                detail=DETAIL_ALREADY_ABSENT,
             )
         text, _has_bom = _read_text(path)
         if _find_protocol_span(text) is None:
@@ -466,7 +499,7 @@ def _uninstall_cursor_project_rule(
                 successful=True,
                 changed=False,
                 skipped=True,
-                detail="foreign file left unchanged; no Datacron protocol markers",
+                detail=DETAIL_FOREIGN_FILE_UNCHANGED,
             )
         path.unlink()
     except (OSError, UnicodeError, ProtocolInstallError) as exc:
@@ -487,7 +520,7 @@ def _uninstall_cursor_project_rule(
         successful=True,
         changed=True,
         skipped=False,
-        detail="removed",
+        detail=DETAIL_REMOVED,
     )
 
 
@@ -520,9 +553,9 @@ def _apply_to_path(
             detail=str(exc),
         )
     if operation == "install":
-        detail = "installed" if changed else "already installed"
+        detail = DETAIL_INSTALLED if changed else DETAIL_ALREADY_INSTALLED
     else:
-        detail = "removed" if changed else "already absent"
+        detail = DETAIL_REMOVED if changed else DETAIL_ALREADY_ABSENT
     return ProtocolInstallOutcome(
         client_id=client_id,
         display_name=display_name,
@@ -598,11 +631,11 @@ def _apply_owned_rule_file(
             changed = has_bom or text != content
             if changed:
                 _atomic_write_text(path, content, has_bom=False)
-            detail = "installed" if changed else "already installed"
+            detail = DETAIL_INSTALLED if changed else DETAIL_ALREADY_INSTALLED
             skipped = False
         elif not path.exists():
             changed = False
-            detail = "already absent"
+            detail = DETAIL_ALREADY_ABSENT
             skipped = False
         else:
             text, _has_bom = _read_text(path)
@@ -614,11 +647,11 @@ def _apply_owned_rule_file(
                     successful=True,
                     changed=False,
                     skipped=True,
-                    detail="foreign file left unchanged; no Datacron protocol markers",
+                    detail=DETAIL_FOREIGN_FILE_UNCHANGED,
                 )
             path.unlink()
             changed = True
-            detail = "removed"
+            detail = DETAIL_REMOVED
             skipped = False
     except (OSError, UnicodeError, ProtocolInstallError) as exc:
         _LOGGER.warning("Protocol %s failed for %s: %s", operation, display_name, exc)

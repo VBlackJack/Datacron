@@ -44,7 +44,7 @@ from datacron.eval.metrics import (
     recall_at_k,
     reciprocal_rank,
 )
-from datacron.i18n import t
+from datacron.i18n import DEFAULT_LOCALE, t
 from datacron.mcp.server import DatacronApp
 from datacron.mcp.tools.search import search_text_impl
 
@@ -76,9 +76,11 @@ class LocalEvalHarness:
         console: Console | None = None,
         *,
         tool_search: ToolSearch | None = None,
+        locale: str = DEFAULT_LOCALE,
     ) -> None:
         self._console = console or Console()
         self._tool_search = tool_search
+        self._locale = locale
 
     async def run(
         self,
@@ -150,30 +152,35 @@ class LocalEvalHarness:
         results = report.results
         summary = report.summary
         if not results:
-            self._console.print(t("eval.harness.no_questions"))
+            self._console.print(t("eval.harness.no_questions", locale=self._locale))
             return
 
         if summary.empty_accuracy is not None:
             self._console.print(
-                t("eval.harness.empty_query_accuracy", accuracy=summary.empty_accuracy)
+                t(
+                    "eval.harness.empty_query_accuracy",
+                    locale=self._locale,
+                    accuracy=summary.empty_accuracy,
+                )
             )
         table = Table(
             title=t(
                 "eval.harness.table_title",
+                locale=self._locale,
                 pipeline=summary.pipeline.value,
                 transport=summary.transport.value,
             )
         )
-        table.add_column(t("eval.harness.col_id"), no_wrap=True)
-        table.add_column(t("eval.harness.col_notes"), justify="right")
+        table.add_column(t("eval.harness.col_id", locale=self._locale), no_wrap=True)
+        table.add_column(t("eval.harness.col_notes", locale=self._locale), justify="right")
         for k in summary.note_recall_at_k:
             table.add_column(f"R{k}", justify="right")
-        table.add_column(t("eval.harness.col_mrr"), justify="right")
-        table.add_column(t("eval.harness.col_ndcg10"), justify="right")
-        table.add_column(t("eval.harness.col_precision"), justify="right")
-        table.add_column(t("eval.harness.col_fresh"), justify="right")
-        table.add_column(t("eval.harness.col_ms"), justify="right")
-        table.add_column(t("eval.harness.col_tok"), justify="right")
+        table.add_column(t("eval.harness.col_mrr", locale=self._locale), justify="right")
+        table.add_column(t("eval.harness.col_ndcg10", locale=self._locale), justify="right")
+        table.add_column(t("eval.harness.col_precision", locale=self._locale), justify="right")
+        table.add_column(t("eval.harness.col_fresh", locale=self._locale), justify="right")
+        table.add_column(t("eval.harness.col_ms", locale=self._locale), justify="right")
+        table.add_column(t("eval.harness.col_tok", locale=self._locale), justify="right")
 
         for result in results:
             freshness = "FAIL" if result.forbidden_violation else "ok"
@@ -194,18 +201,29 @@ class LocalEvalHarness:
         self._console.print(table)
         recalls = "  ".join(f"R@{k}: {value:.2f}" for k, value in summary.note_recall_at_k.items())
         freshness = (
-            "n/a"
+            t("eval.harness.not_applicable", locale=self._locale)
             if summary.forbidden_violation_rate is None
             else f"{summary.forbidden_violation_rate:.2%}"
         )
         self._console.print(
-            f"{recalls}  MRR: {summary.mrr:.2f}  nDCG@10: {summary.ndcg_at_10:.2f}  "
-            f"Precision: {summary.citation_precision:.2f}"
+            t(
+                "eval.harness.summary_quality",
+                locale=self._locale,
+                recalls=recalls,
+                mrr=summary.mrr,
+                ndcg=summary.ndcg_at_10,
+                precision=summary.citation_precision,
+            )
         )
         self._console.print(
-            f"Forbidden@5: {freshness}  latency p50/p95: "
-            f"{summary.latency_p50_ms:.0f}/{summary.latency_p95_ms:.0f}ms  "
-            f"Payload tokens: {summary.total_tokens_returned}"
+            t(
+                "eval.harness.summary_cost",
+                locale=self._locale,
+                forbidden=freshness,
+                p50=summary.latency_p50_ms,
+                p95=summary.latency_p95_ms,
+                tokens=summary.total_tokens_returned,
+            )
         )
 
 

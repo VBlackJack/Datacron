@@ -203,7 +203,35 @@
       "stdio_intro": "Add this server to your Claude Code (stdio) MCP config:",
       "clients_registered": "MCP clients registered:",
       "restart_clients": "Restart all already-open MCP clients to inherit the user environment.",
-      "verify_hint": "Verify from your client with get_health, or run `datacron status`."
+      "verify_hint": "Verify from your client with get_health, or run `datacron status`.",
+      "unknown_install_scope": "Unknown install scope {scope}. Expected one of {choices}.",
+      "unknown_durability": "Unknown durability {durability}. Expected one of {choices}.",
+      "unknown_tool_profile": "Unknown tool profile {profile}. Expected one of {choices}.",
+      "plan_machine_wide_requires_write": "Machine-wide write configuration requires enable_write.",
+      "write_paths_with_opt_out": "Write paths cannot be combined with an explicit write opt-out.",
+      "runbook_vault_outside": "The runbook vault {runbook} must be a folder inside the vault {vault}, or {subfolder} in the memory vault.",
+      "reset_invalid_sidecar": "Invalid Datacron sidecar path for reset: '{path}'.",
+      "reset_invalid_config": "Invalid Datacron config path for reset: '{path}'.",
+      "reset_invalid_index": "Invalid Datacron index path for reset: '{path}'.",
+      "reset_target_linked": "Datacron reset refused: {label} path is a symlink or reparse point: '{path}'.",
+      "reset_target_not_directory": "Datacron reset refused: {label} path must be a directory: '{path}'.",
+      "reset_config_not_file": "Datacron reset refused: config path must be a file: '{path}'.",
+      "reset_label_vault": "vault",
+      "reset_label_sidecar": "sidecar",
+      "reset_label_config": "config",
+      "reset_label_index": "index",
+      "reset_failed": "Could not reset Datacron config and index. Close all AI clients using Datacron, then retry. Failed path: '{path}'.",
+      "single_writer_warning": "The vault appears to use a network or synchronized path. Keep exactly one active writer; concurrent multi-machine writes are unsupported.",
+      "user_env_not_updated": "User environment not updated: {detail}",
+      "not_a_directory": "{path} exists and is not a directory.",
+      "config_does_not_load": "{path} does not load: {detail}. Fix it, or rerun setup with --force to replace it.",
+      "claude_desktop_not_written": "Claude Desktop config not written: {detail}",
+      "client_autoinstall_skipped": "Client auto-install skipped: {detail}",
+      "no_clients_detected": "No MCP clients detected; nothing to auto-install.",
+      "client_not_detected": "MCP client {client} was not detected for scope {scope}; no config written.",
+      "settings_differ": "Clients hold different settings after the merge: {details}",
+      "settings_differ_item": "{label}: writing {paths}, read-only {read_only}",
+      "write_disabled": "disabled"
     },
     "status": {
       "memory_root": "  memory_root: {memory_root}",
@@ -399,7 +427,19 @@
       "bad_kind": "Unknown --kind '{value}'. Expected one of: {allowed}.",
       "bad_vault": "Vault root is not a readable directory: {vault_root}.",
       "bad_config": "Invalid organization configuration: {detail}",
-      "help": "Measure how far the vault has drifted from the organization it declares.\n\nRead-only by construction. Exit code 0 means no deviation, 1 means the\nreport is not empty, and 2 means the vault or its configuration could not\nbe read -- so a non-empty report is detectable in CI without being an error."
+      "help": "Measure how far the vault has drifted from the organization it declares.\n\nRead-only by construction. Exit code 0 means no deviation, 1 means the\nreport is not empty, and 2 means the vault or its configuration could not\nbe read -- so a non-empty report is detectable in CI without being an error.",
+      "report": {
+        "heading": "Organization report for {vault_root}",
+        "no_rules": "No organization rules declared in .datacron/VAULT.yaml -- nothing to measure.",
+        "clean": "No deviation found.",
+        "scanned": "scanned {scanned} notes, {governed} governed, {unmatched} out of scope",
+        "freshness_heading": "Freshness (older than {days} days): {count}",
+        "freshness_missing": "never verified",
+        "freshness_age": "{age} days",
+        "type_freshness_heading": "Freshness by type (review_after_days): {count}",
+        "type_freshness_stale": "{status}, {age} of {window} days",
+        "type_freshness_other": "{status}, window {window} days"
+      }
     },
     "policy": {
       "help": "Validate, inspect, or emit the JSON Schema for locked enterprise policy.yaml files.",
@@ -550,7 +590,16 @@
       "home_scope_warning": "  warning:    project scope resolved to your home directory; a project rule written there collides with the user-scope one. Pass --project <path> to the code project you mean.",
       "none_install": "No supported clients detected; protocol instructions were not installed.",
       "none_uninstall": "No supported client instruction files found; nothing to uninstall.",
-      "header": "Protocol client instructions:"
+      "header": "Protocol client instructions:",
+      "detail_installed": "installed",
+      "detail_already_installed": "already installed",
+      "detail_removed": "removed",
+      "detail_already_absent": "already absent",
+      "detail_foreign_file": "foreign file left unchanged; no Datacron protocol markers",
+      "detail_no_user_target": "no validated user-scope instruction target; use project scope",
+      "detail_no_project_target": "no project-scope protocol target for {client_id}",
+      "detail_obsolete_block_removed": "obsolete global-rule block removed; manual setup required",
+      "detail_manual_setup_required": "manual setup required; no user-global rules file"
     },
     "mcp": {
       "serve_help": "Run the MCPServer stdio server.\n\nReads MCP JSON-RPC messages from stdin and replies on stdout. The\nserver exposes the registered read, write, and operational tools plus\nthe three vault resources. Logs go to the configured FileLogger;\nstdout is reserved for the MCP framing protocol.",
@@ -970,7 +1019,10 @@
       "col_precision": "P",
       "col_fresh": "Fresh",
       "col_ms": "ms",
-      "col_tok": "Tok"
+      "col_tok": "Tok",
+      "not_applicable": "n/a",
+      "summary_quality": "{recalls}  MRR: {mrr:.2f}  nDCG@10: {ndcg:.2f}  Precision: {precision:.2f}",
+      "summary_cost": "Forbidden@5: {forbidden}  latency p50/p95: {p50:.0f}/{p95:.0f}ms  Payload tokens: {tokens}"
     }
   },
   "migration": {

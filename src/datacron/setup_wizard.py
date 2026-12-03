@@ -66,7 +66,7 @@ from datacron.core.paths import (
 from datacron.core.policy import EnterprisePolicy, load_system_policy
 from datacron.core.runbook_scope import RunbookScopeError, runbook_vault_folder
 from datacron.core.vault import build_configured_reader
-from datacron.i18n import t
+from datacron.i18n import DEFAULT_LOCALE, t
 from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.indexing.reconcile import reconcile
@@ -274,6 +274,8 @@ class SetupPlan:
             It must lie inside ``vault_path``.
         force: Overwrite an existing ``VAULT.yaml``.
         reset: Remove the generated config and index before setup.
+        locale: Catalog locale for the messages setup produces (errors and
+            warnings). Only the CLI sets it; other callers keep English.
     """
 
     vault_path: Path
@@ -293,6 +295,7 @@ class SetupPlan:
     force: bool = False
     reset: bool = False
     vault_config_overrides: dict[str, Any] = field(default_factory=dict)
+    locale: str = DEFAULT_LOCALE
 
 
 @dataclass(frozen=True)
@@ -349,23 +352,29 @@ def apply_setup_preset(
     plan: SetupPlan,
     *,
     explicit_fields: set[str] | None = None,
+    locale: str = DEFAULT_LOCALE,
 ) -> SetupPlan:
     """Apply enterprise configuration defaults to ``plan`` for ``preset``."""
     explicit = explicit_fields or set()
     cleaned = preset.strip().lower()
     if cleaned not in SETUP_PRESET_CHOICES:
         raise ValueError(
-            t("cli.setup.unknown_preset", preset=preset, choices=", ".join(SETUP_PRESET_CHOICES))
+            t(
+                "cli.setup.unknown_preset",
+                locale=locale,
+                preset=preset,
+                choices=", ".join(SETUP_PRESET_CHOICES),
+            )
         )
     if cleaned == SETUP_PRESET_ENTERPRISE_READONLY:
         if "enable_write" in explicit and plan.enable_write:
-            raise ValueError(t("cli.setup.preset_ro_no_write"))
+            raise ValueError(t("cli.setup.preset_ro_no_write", locale=locale))
         if "write_paths" in explicit and plan.write_paths:
-            raise ValueError(t("cli.setup.preset_ro_no_write_paths"))
+            raise ValueError(t("cli.setup.preset_ro_no_write_paths", locale=locale))
         if "runbook_vault_path" in explicit and plan.runbook_vault_path is not None:
-            raise ValueError(t("cli.setup.preset_ro_no_runbook"))
+            raise ValueError(t("cli.setup.preset_ro_no_runbook", locale=locale))
         if "read_only" in explicit and plan.read_only is False:
-            raise ValueError(t("cli.setup.preset_ro_no_mutable"))
+            raise ValueError(t("cli.setup.preset_ro_no_mutable", locale=locale))
         return replace(
             plan,
             read_only=True,
@@ -375,9 +384,9 @@ def apply_setup_preset(
             tool_profile=plan.tool_profile if "tool_profile" in explicit else "essential",
         )
     if "read_only" in explicit and plan.read_only:
-        raise ValueError(t("cli.setup.preset_team_no_ro"))
+        raise ValueError(t("cli.setup.preset_team_no_ro", locale=locale))
     if "enable_write" in explicit and plan.enable_write is False:
-        raise ValueError(t("cli.setup.preset_team_no_disable_write"))
+        raise ValueError(t("cli.setup.preset_team_no_disable_write", locale=locale))
     default_runbook = (
         plan.vault_path.expanduser().resolve() / RUNBOOKS_SUBFOLDER_NAME
         if plan.memory_vault_path is None
@@ -397,35 +406,60 @@ def apply_setup_preset(
 
 def _validate_plan(plan: SetupPlan) -> None:
     """Reject a plan with out-of-range enumerated values before any I/O."""
+    locale = plan.locale
     if plan.client not in CLIENT_CHOICES:
-        raise ValueError(f"Unknown client {plan.client!r}. Expected one of {list(CLIENT_CHOICES)}.")
+        raise ValueError(
+            t(
+                "cli.setup.unknown_client",
+                locale=locale,
+                client=repr(plan.client),
+                choices=list(CLIENT_CHOICES),
+            )
+        )
     if plan.install_scope not in INSTALL_SCOPE_CHOICES:
         raise ValueError(
-            f"Unknown install scope {plan.install_scope!r}. "
-            f"Expected one of {list(INSTALL_SCOPE_CHOICES)}."
+            t(
+                "cli.setup.unknown_install_scope",
+                locale=locale,
+                scope=repr(plan.install_scope),
+                choices=list(INSTALL_SCOPE_CHOICES),
+            )
         )
     if plan.durability not in VALID_DURABILITY_MODES:
         raise ValueError(
-            f"Unknown durability {plan.durability!r}. "
-            f"Expected one of {sorted(VALID_DURABILITY_MODES)}."
+            t(
+                "cli.setup.unknown_durability",
+                locale=locale,
+                durability=repr(plan.durability),
+                choices=sorted(VALID_DURABILITY_MODES),
+            )
         )
     if plan.tool_profile is not None and plan.tool_profile not in VALID_TOOL_PROFILES:
         raise ValueError(
-            f"Unknown tool profile {plan.tool_profile!r}. "
-            f"Expected one of {sorted(VALID_TOOL_PROFILES)}."
+            t(
+                "cli.setup.unknown_tool_profile",
+                locale=locale,
+                profile=repr(plan.tool_profile),
+                choices=sorted(VALID_TOOL_PROFILES),
+            )
         )
     if plan.machine_wide_write and not plan.enable_write:
-        raise ValueError("Machine-wide write configuration requires enable_write.")
+        raise ValueError(t("cli.setup.plan_machine_wide_requires_write", locale=locale))
     if plan.enable_write is False and plan.write_paths:
-        raise ValueError("Write paths cannot be combined with an explicit write opt-out.")
+        raise ValueError(t("cli.setup.write_paths_with_opt_out", locale=locale))
     if plan.single_vault and plan.memory_vault_path is not None:
-        raise ValueError(t("cli.setup.single_vault_conflict"))
+        raise ValueError(t("cli.setup.single_vault_conflict", locale=locale))
     if plan.runbook_vault_path is not None and not _runbook_vault_inside(plan):
         # Its files share the vault's paths, locks and operation journal; a folder
         # outside the vault would have neither.
         raise ValueError(
-            f"The runbook vault {plan.runbook_vault_path} must be a folder inside the "
-            f"vault {plan.vault_path}, or {RUNBOOKS_SUBFOLDER_NAME} in the memory vault."
+            t(
+                "cli.setup.runbook_vault_outside",
+                locale=locale,
+                runbook=plan.runbook_vault_path,
+                vault=plan.vault_path,
+                subfolder=RUNBOOKS_SUBFOLDER_NAME,
+            )
         )
 
 
@@ -486,6 +520,8 @@ def _guard_reset_paths(
     vault_root: Path,
     config_path: Path,
     index_dir: Path,
+    *,
+    locale: str = DEFAULT_LOCALE,
 ) -> tuple[Path, Path]:
     """Validate the two allowlisted reset targets without following links."""
     vault = Path(os.path.abspath(vault_root))
@@ -494,11 +530,11 @@ def _guard_reset_paths(
     index = Path(os.path.abspath(index_dir))
 
     if sidecar.name != SIDECAR_DIR_NAME or sidecar.parent != vault:
-        raise ResetGuardError(f"Invalid Datacron sidecar path for reset: '{sidecar}'.")
+        raise ResetGuardError(t("cli.setup.reset_invalid_sidecar", locale=locale, path=sidecar))
     if config.name != VAULT_CONFIG_FILENAME or config.parent != sidecar:
-        raise ResetGuardError(f"Invalid Datacron config path for reset: '{config}'.")
+        raise ResetGuardError(t("cli.setup.reset_invalid_config", locale=locale, path=config))
     if index.name != INDEX_DIR_NAME or index.parent != sidecar or index == index.parent:
-        raise ResetGuardError(f"Invalid Datacron index path for reset: '{index}'.")
+        raise ResetGuardError(t("cli.setup.reset_invalid_index", locale=locale, path=index))
 
     inspected_paths = (
         ("vault", vault),
@@ -509,33 +545,43 @@ def _guard_reset_paths(
     for label, path in inspected_paths:
         if _is_linked_path(path):
             raise ResetGuardError(
-                f"Datacron reset refused: {label} path is a symlink or reparse point: '{path}'."
+                t(
+                    "cli.setup.reset_target_linked",
+                    locale=locale,
+                    label=t(f"cli.setup.reset_label_{label}", locale=locale),
+                    path=path,
+                )
             )
 
     directory_paths = (("vault", vault), ("sidecar", sidecar), ("index", index))
     for label, path in directory_paths:
         if path.exists() and not path.is_dir():
             raise ResetGuardError(
-                f"Datacron reset refused: {label} path must be a directory: '{path}'."
+                t(
+                    "cli.setup.reset_target_not_directory",
+                    locale=locale,
+                    label=t(f"cli.setup.reset_label_{label}", locale=locale),
+                    path=path,
+                )
             )
     if config.exists() and not config.is_file():
-        raise ResetGuardError(f"Datacron reset refused: config path must be a file: '{config}'.")
+        raise ResetGuardError(t("cli.setup.reset_config_not_file", locale=locale, path=config))
 
     return config, index
 
 
-def _safe_rmtree_no_links(root: Path) -> None:
+def _safe_rmtree_no_links(root: Path, *, locale: str = DEFAULT_LOCALE) -> None:
     """Recursively remove ``root``, refusing any symlink or NTFS junction inside."""
     if _is_linked_path(root):
-        raise ResetGuardError(t("cli.setup.reset_link_refused", path=root))
+        raise ResetGuardError(t("cli.setup.reset_link_refused", locale=locale, path=root))
     with os.scandir(root) as it:
         entries = list(it)
     for entry in entries:
         entry_path = Path(entry.path)
         if _is_linked_path(entry_path):
-            raise ResetGuardError(t("cli.setup.reset_link_refused", path=entry_path))
+            raise ResetGuardError(t("cli.setup.reset_link_refused", locale=locale, path=entry_path))
         if entry.is_dir(follow_symlinks=False):
-            _safe_rmtree_no_links(entry_path)
+            _safe_rmtree_no_links(entry_path, locale=locale)
         else:
             entry_path.unlink()
     root.rmdir()
@@ -546,20 +592,20 @@ def reset_user_state(
     *,
     config_path: Path | None = None,
     index_dir: Path | None = None,
+    locale: str = DEFAULT_LOCALE,
 ) -> ResetResult:
     """Remove only the allowlisted Datacron config and generated index."""
     config_candidate = sidecar_vault_config(vault_root) if config_path is None else config_path
     index_candidate = sidecar_index_dir(vault_root) if index_dir is None else index_dir
-    config, index = _guard_reset_paths(vault_root, config_candidate, index_candidate)
+    config, index = _guard_reset_paths(vault_root, config_candidate, index_candidate, locale=locale)
 
     index_removed = False
     if index.exists():
         try:
-            _safe_rmtree_no_links(index)
+            _safe_rmtree_no_links(index, locale=locale)
         except OSError as exc:
             raise ResetExecutionError(
-                "Could not reset Datacron config and index. Close all AI clients using "
-                f"Datacron, then retry. Failed path: '{index}'."
+                t("cli.setup.reset_failed", locale=locale, path=index)
             ) from exc
         index_removed = True
 
@@ -569,8 +615,7 @@ def reset_user_state(
             config.unlink()
         except OSError as exc:
             raise ResetExecutionError(
-                "Could not reset Datacron config and index. Close all AI clients using "
-                f"Datacron, then retry. Failed path: '{config}'."
+                t("cli.setup.reset_failed", locale=locale, path=config)
             ) from exc
         config_removed = True
 
@@ -751,7 +796,7 @@ def configure_user_write_env(
     return MachineWriteEnvResult(requested, requested, previous, "manual-export", export)
 
 
-def _single_writer_warning(vault_root: Path) -> str | None:
+def _single_writer_warning(vault_root: Path, *, locale: str = DEFAULT_LOCALE) -> str | None:
     """Warn heuristically for network and well-known synchronized vault paths."""
     path_text = str(vault_root)
     is_unc = path_text.startswith("\\\\")
@@ -759,10 +804,7 @@ def _single_writer_warning(vault_root: Path) -> str | None:
     is_synced = any(part.startswith(known) for part in parts for known in _KNOWN_SYNC_PATH_PARTS)
     if not is_unc and not is_synced:
         return None
-    return (
-        "The vault appears to use a network or synchronized path. Keep exactly one active "
-        "writer; concurrent multi-machine writes are unsupported."
-    )
+    return t("cli.setup.single_writer_warning", locale=locale)
 
 
 def _prepare_write_setup(
@@ -784,7 +826,7 @@ def _prepare_write_setup(
         write_path.mkdir(parents=True, exist_ok=True)
     if plan.runbook_vault_path is not None:
         plan.runbook_vault_path.expanduser().resolve().mkdir(parents=True, exist_ok=True)
-    single_writer_warning = _single_writer_warning(memory_root or vault_root)
+    single_writer_warning = _single_writer_warning(memory_root or vault_root, locale=plan.locale)
     if single_writer_warning is not None:
         warnings.append(single_writer_warning)
     if not plan.machine_wide_write:
@@ -796,20 +838,31 @@ def _prepare_write_setup(
             replace_existing=plan.replace_existing_write_env,
         )
     except OSError as exc:
-        warnings.append(f"User environment not updated: {exc}")
+        warnings.append(t("cli.setup.user_env_not_updated", locale=plan.locale, detail=exc))
         _LOGGER.warning("cli.setup user environment update failed: %s", exc)
         return write_paths, None
     _LOGGER.info("cli.setup user environment action=%s", machine_write_env.action)
     return write_paths, machine_write_env
 
 
-def _ensure_docs_vault_dir(vault_path: Path) -> Path:
+def _ensure_docs_vault_dir(vault_path: Path, *, locale: str = DEFAULT_LOCALE) -> Path:
     """Resolve and create the docs vault directory without initializing a sidecar."""
     resolved = vault_path.expanduser().resolve()
     if resolved.exists() and not resolved.is_dir():
-        raise NotADirectoryError(f"{resolved} exists and is not a directory.")
+        raise NotADirectoryError(t("cli.setup.not_a_directory", locale=locale, path=resolved))
     resolved.mkdir(parents=True, exist_ok=True)
     return resolved
+
+
+def _reset_for_setup(vault_root: Path, locale: str) -> ResetResult:
+    """Reset ``vault_root``, naming the locale only when it is not English.
+
+    English callers (the MCP server, the Companion, tests with narrow doubles) keep
+    the exact call shape they always had.
+    """
+    if locale == DEFAULT_LOCALE:
+        return reset_user_state(vault_root)
+    return reset_user_state(vault_root, locale=locale)
 
 
 def _bootstrap_setup_vaults(
@@ -818,9 +871,9 @@ def _bootstrap_setup_vaults(
     """Initialize single or dual vaults and optional reset state for ``plan``."""
     reset_result: ResetResult | None = None
     if plan.memory_vault_path is not None:
-        vault_root = _ensure_docs_vault_dir(plan.vault_path)
+        vault_root = _ensure_docs_vault_dir(plan.vault_path, locale=plan.locale)
         if plan.reset:
-            reset_result = reset_user_state(plan.memory_vault_path)
+            reset_result = _reset_for_setup(plan.memory_vault_path, plan.locale)
         mem_bootstrap = initialize_vault(plan.memory_vault_path, force=plan.force)
         memory_root = mem_bootstrap.vault_path
         (memory_root / MEMORY_SUBFOLDER_NAME).mkdir(parents=True, exist_ok=True)
@@ -834,7 +887,7 @@ def _bootstrap_setup_vaults(
         return vault_root, memory_root, bootstrap, reset_result
 
     if plan.reset:
-        reset_result = reset_user_state(plan.vault_path)
+        reset_result = _reset_for_setup(plan.vault_path, plan.locale)
     bootstrap = initialize_vault(plan.vault_path, force=plan.force)
     return bootstrap.vault_path, None, bootstrap, reset_result
 
@@ -843,7 +896,7 @@ def _enforce_setup_write_roots(plan: SetupPlan, allowed_roots: tuple[Path, ...])
     if plan.runbook_vault_path is not None and not any(
         is_within(plan.runbook_vault_path.expanduser().resolve(), root) for root in allowed_roots
     ):
-        raise ValueError(t("cli.setup.runbook_outside_allowed_write_roots"))
+        raise ValueError(t("cli.setup.runbook_outside_allowed_write_roots", locale=plan.locale))
     resolved_vault = plan.vault_path.expanduser().resolve()
     resolved_memory = (
         None if plan.memory_vault_path is None else plan.memory_vault_path.expanduser().resolve()
@@ -858,7 +911,13 @@ def _enforce_setup_write_roots(plan: SetupPlan, allowed_roots: tuple[Path, ...])
         if resolved_candidates != default_roots:
             for resolved in resolved_candidates:
                 if not any(is_within(resolved, root) for root in allowed_roots):
-                    raise ValueError(t("cli.setup.write_path_outside_allowed_roots", path=resolved))
+                    raise ValueError(
+                        t(
+                            "cli.setup.write_path_outside_allowed_roots",
+                            locale=plan.locale,
+                            path=resolved,
+                        )
+                    )
             return plan
         allowed_selected = [
             path
@@ -866,7 +925,9 @@ def _enforce_setup_write_roots(plan: SetupPlan, allowed_roots: tuple[Path, ...])
             if any(is_within(path, root) for root in allowed_roots)
         ]
         if not allowed_selected:
-            raise ValueError(t("cli.setup.defaults_outside_allowed_write_roots"))
+            raise ValueError(
+                t("cli.setup.defaults_outside_allowed_write_roots", locale=plan.locale)
+            )
         return replace(plan, write_paths=allowed_selected)
     if not plan.enable_write:
         return plan
@@ -874,7 +935,7 @@ def _enforce_setup_write_roots(plan: SetupPlan, allowed_roots: tuple[Path, ...])
         path for path in default_roots if any(is_within(path, root) for root in allowed_roots)
     ]
     if not allowed_defaults:
-        raise ValueError(t("cli.setup.defaults_outside_allowed_write_roots"))
+        raise ValueError(t("cli.setup.defaults_outside_allowed_write_roots", locale=plan.locale))
     return replace(plan, write_paths=allowed_defaults)
 
 
@@ -891,7 +952,7 @@ def _enforce_read_only_setup(plan: SetupPlan, *, read_only_enforced: bool) -> Se
         or plan.runbook_vault_path is not None
         or plan.read_only is False
     ):
-        raise ValueError(t("cli.setup.policy_read_only_refused"))
+        raise ValueError(t("cli.setup.policy_read_only_refused", locale=plan.locale))
     return replace(
         plan,
         read_only=True,
@@ -908,7 +969,7 @@ def _apply_policy_ceilings(
 ) -> SetupPlan:
     updated = plan
     if policy.require_strict_durability and updated.durability != "strict":
-        warnings.append(t("cli.setup.policy_strict_durability_override"))
+        warnings.append(t("cli.setup.policy_strict_durability_override", locale=plan.locale))
         updated = replace(updated, durability="strict")
     if policy.allowed_tool_profiles:
         effective_profile = updated.tool_profile or "standard"
@@ -916,6 +977,7 @@ def _apply_policy_ceilings(
             warnings.append(
                 t(
                     "cli.setup.policy_tool_profile_restricted",
+                    locale=updated.locale,
                     allowed=", ".join(policy.allowed_tool_profiles),
                     selected=policy.allowed_tool_profiles[0],
                 )
@@ -976,7 +1038,7 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
         plan.client,
     )
     vault_root, memory_root, bootstrap, reset_result = _bootstrap_setup_vaults(plan)
-    _require_loadable_vault_config(vault_root, memory_root=memory_root)
+    _require_loadable_vault_config(vault_root, memory_root=memory_root, locale=plan.locale)
     if plan.vault_config_overrides:
         override_settings = settings.model_copy(
             update={"vault_root": vault_root, "memory_root": memory_root}
@@ -1020,7 +1082,9 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
             )
             written_envs.append(("Claude Desktop", datacron_env_in_config(client_config_path)))
         except ClaudeDesktopConfigError as exc:
-            client_errors.append(f"Claude Desktop config not written: {exc}")
+            client_errors.append(
+                t("cli.setup.claude_desktop_not_written", locale=plan.locale, detail=exc)
+            )
             _LOGGER.warning("cli.setup client config failed: %s", exc)
     elif plan.client == CLIENT_CLAUDE_CODE:
         stdio_config = claude_code_stdio_config(vault_root, extra_env)
@@ -1045,6 +1109,7 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
         requested_write_paths=write_paths,
         requested_read_only=plan.read_only is True,
         warnings=warnings,
+        locale=plan.locale,
     )
 
     indexed_notes: int | None = None
@@ -1086,6 +1151,7 @@ def _require_loadable_vault_config(
     vault_root: Path,
     *,
     memory_root: Path | None = None,
+    locale: str = DEFAULT_LOCALE,
 ) -> None:
     """Refuse to wire clients to a vault whose ``VAULT.yaml`` does not load.
 
@@ -1099,8 +1165,12 @@ def _require_loadable_vault_config(
         load_vault_config(config_path)
     except (ValueError, yaml.YAMLError) as exc:
         raise ValueError(
-            f"{config_path} does not load: {describe_config_error(exc)}. Fix it, or rerun "
-            "setup with --force to replace it."
+            t(
+                "cli.setup.config_does_not_load",
+                locale=locale,
+                path=config_path,
+                detail=describe_config_error(exc),
+            )
         ) from exc
 
 
@@ -1154,6 +1224,7 @@ def _effective_settings(
     requested_write_paths: list[Path],
     requested_read_only: bool,
     warnings: list[str],
+    locale: str = DEFAULT_LOCALE,
 ) -> tuple[list[Path], bool]:
     """Return the write allowlist and read-only mode the written configs hold.
 
@@ -1168,12 +1239,22 @@ def _effective_settings(
     first = settings[0][1]
     if any(values != first for _label, values in settings[1:]):
         details = "; ".join(
-            f"{label}: writing "
-            f"{os.pathsep.join(str(path) for path in paths) if paths else 'disabled'}, "
-            f"read-only {'yes' if read_only else 'no'}"
+            t(
+                "cli.setup.settings_differ_item",
+                locale=locale,
+                label=label,
+                paths=(
+                    os.pathsep.join(str(path) for path in paths)
+                    if paths
+                    else t("cli.setup.write_disabled", locale=locale)
+                ),
+                read_only=t(
+                    "cli.setup.answer_yes" if read_only else "cli.setup.answer_no", locale=locale
+                ),
+            )
             for label, (paths, read_only) in settings
         )
-        warnings.append(f"Clients hold different settings after the merge: {details}")
+        warnings.append(t("cli.setup.settings_differ", locale=locale, details=details))
     return first
 
 
@@ -1305,7 +1386,7 @@ def _inherit_memory_vault(plan: SetupPlan, warnings: list[str]) -> SetupPlan:
     inherited = existing_memory_vault(plan.vault_path, plan.client, plan.install_scope)
     if inherited is None:
         return plan
-    warnings.append(t("cli.setup.memory_vault_kept", path=str(inherited)))
+    warnings.append(t("cli.setup.memory_vault_kept", locale=plan.locale, path=str(inherited)))
     _LOGGER.info("cli.setup kept the memory vault of the existing entry: %s", inherited)
     # The caller derived its default allowlist before the memory vault was
     # known, so it names the docs vault's _memory. The defaults are derived
@@ -1362,7 +1443,9 @@ def _install_detected_clients(
     try:
         invocation = resolve_mcp_invocation()
     except ClaudeDesktopConfigError as exc:
-        client_errors.append(f"Client auto-install skipped: {exc}")
+        client_errors.append(
+            t("cli.setup.client_autoinstall_skipped", locale=plan.locale, detail=exc)
+        )
         _LOGGER.warning("cli.setup could not resolve MCP command: %s", exc)
         return []
 
@@ -1374,11 +1457,15 @@ def _install_detected_clients(
     )
     if not targets:
         if include is None:
-            warnings.append("No MCP clients detected; nothing to auto-install.")
+            warnings.append(t("cli.setup.no_clients_detected", locale=plan.locale))
         else:
             warnings.append(
-                f"MCP client {include[0]!r} was not detected for scope "
-                f"{plan.install_scope!r}; no config written."
+                t(
+                    "cli.setup.client_not_detected",
+                    locale=plan.locale,
+                    client=repr(include[0]),
+                    scope=repr(plan.install_scope),
+                )
             )
         return []
     return install_targets(

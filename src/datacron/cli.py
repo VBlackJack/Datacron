@@ -45,7 +45,7 @@ from datacron.bootstrap import initialize_vault
 from datacron.cli_enterprise import register_enterprise_commands
 from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP
 from datacron.cli_library import app as library_app
-from datacron.cli_locale import ENV_CLI_LANG, resolve_cli_locale
+from datacron.cli_locale import ENV_CLI_LANG, cli_locale, resolve_cli_locale
 from datacron.cli_locale import ct as t
 from datacron.core.config import (
     DEFAULT_DURABILITY_MODE,
@@ -103,9 +103,21 @@ from datacron.installers.mcp_clients import (
     unregister_targets,
 )
 from datacron.installers.protocol import (
+    DETAIL_ALREADY_ABSENT,
+    DETAIL_ALREADY_INSTALLED,
+    DETAIL_FOREIGN_FILE_UNCHANGED,
+    DETAIL_INSTALLED,
+    DETAIL_MANUAL_SETUP_REQUIRED,
+    DETAIL_NO_PROJECT_TARGET_PREFIX,
+    DETAIL_NO_USER_TARGET,
+    DETAIL_OBSOLETE_BLOCK_REMOVED,
+    DETAIL_REMOVED,
     PROTOCOL_ALL,
     PROTOCOL_CLIENT_IDS,
     ProtocolInstallOutcome,
+    claude_desktop_manual_install,
+    claude_desktop_manual_uninstall,
+    cursor_manual_instructions,
     install_memory_protocol,
     uninstall_memory_protocol,
 )
@@ -1274,11 +1286,6 @@ _REORGANIZE_JSON_HELP: Final[str] = t("cli.reorganize.json_help")
 _REORGANIZE_KIND_HELP: Final[str] = t("cli.reorganize.kind_help")
 _REORGANIZE_FRESHNESS_HELP: Final[str] = t("cli.reorganize.freshness_help")
 _REORGANIZE_FRESHNESS_BY_TYPE_HELP: Final[str] = t("cli.reorganize.freshness_by_type_help")
-_REORGANIZE_REQUIRES_DRY_RUN: Final[str] = t("cli.reorganize.requires_dry_run")
-_REORGANIZE_NO_CONFIG: Final[str] = t("cli.reorganize.no_config")
-_REORGANIZE_BAD_KIND: Final[str] = t("cli.reorganize.bad_kind")
-_REORGANIZE_BAD_VAULT: Final[str] = t("cli.reorganize.bad_vault")
-_REORGANIZE_BAD_CONFIG: Final[str] = t("cli.reorganize.bad_config")
 _EXIT_DEVIATIONS_FOUND: Final[int] = 1
 _EXIT_CONFIGURATION_ERROR: Final[int] = 2
 _PARAMETER_SOURCE_COMMAND_LINE: Final[str] = "COMMANDLINE"
@@ -1318,7 +1325,7 @@ def reorganize(
     from datacron.organization.report import render_json, render_text  # noqa: PLC0415
 
     if not dry_run:
-        typer.secho(_REORGANIZE_REQUIRES_DRY_RUN, fg=typer.colors.RED, err=True)
+        typer.secho(t("cli.reorganize.requires_dry_run"), fg=typer.colors.RED, err=True)
         raise typer.Exit(code=_EXIT_CONFIGURATION_ERROR)
 
     selected: DeviationKind | None = None
@@ -1328,7 +1335,7 @@ def reorganize(
         except ValueError:
             allowed = ", ".join(item.value for item in DeviationKind)
             typer.secho(
-                _REORGANIZE_BAD_KIND.format(value=kind, allowed=allowed),
+                t("cli.reorganize.bad_kind", value=kind, allowed=allowed),
                 fg=typer.colors.RED,
                 err=True,
             )
@@ -1342,12 +1349,12 @@ def reorganize(
         )
     except (OSError, RuntimeError, TypeError, ValueError) as exc:
         _error(
-            _REORGANIZE_BAD_CONFIG.format(detail=str(exc)),
+            t("cli.reorganize.bad_config", detail=str(exc)),
             exit_code=_EXIT_CONFIGURATION_ERROR,
         )
     if not vault_root.is_dir():
         _error(
-            _REORGANIZE_BAD_VAULT.format(vault_root=vault_root),
+            t("cli.reorganize.bad_vault", vault_root=vault_root),
             exit_code=_EXIT_CONFIGURATION_ERROR,
         )
 
@@ -1355,13 +1362,13 @@ def reorganize(
         config = _load_vault_yaml(vault_root, settings=settings)
     except (OSError, TypeError, ValueError, yaml.YAMLError) as exc:
         _error(
-            _REORGANIZE_BAD_CONFIG.format(detail=str(exc)),
+            t("cli.reorganize.bad_config", detail=str(exc)),
             exit_code=_EXIT_CONFIGURATION_ERROR,
         )
     if config is None:
         if freshness_days is None and not freshness_by_type:
             _error(
-                _REORGANIZE_NO_CONFIG.format(vault_root=vault_root),
+                t("cli.reorganize.no_config", vault_root=vault_root),
                 exit_code=_EXIT_CONFIGURATION_ERROR,
             )
         config = VaultConfig()
@@ -1376,7 +1383,7 @@ def reorganize(
         )
     except (OrganizationConfigurationError, OSError) as exc:
         _error(
-            _REORGANIZE_BAD_CONFIG.format(detail=str(exc)),
+            t("cli.reorganize.bad_config", detail=str(exc)),
             exit_code=_EXIT_CONFIGURATION_ERROR,
         )
     if selected is not None:
@@ -1385,7 +1392,7 @@ def reorganize(
             deviations=tuple(item for item in plan.deviations if item.kind is selected),
         )
 
-    _print(render_json(plan) if as_json else render_text(plan))
+    _print(render_json(plan) if as_json else render_text(plan, locale=cli_locale()))
     if plan.has_deviations:
         raise typer.Exit(code=_EXIT_DEVIATIONS_FOUND)
 
@@ -1664,6 +1671,7 @@ async def _run_eval(
             else:
                 _print(t("cli.eval.no_baseline", path=missing_path))
             return 1
+    harness_locale = DEFAULT_LOCALE if json_output else cli_locale()
     store = SQLiteFTS5Store(term_map=config.query_expansion, archive_tags=config.archive_tags)
     ripgrep = RipgrepWrapper()
     datacron_app = build_app(
@@ -1675,7 +1683,7 @@ async def _run_eval(
 
     if transport is EvalTransport.E2E:
         async with e2e_search_transport(vault_root, settings) as search:
-            report = await LocalEvalHarness(tool_search=search).run(
+            report = await LocalEvalHarness(tool_search=search, locale=harness_locale).run(
                 questions,
                 datacron_app,
                 pipeline=pipeline,
@@ -1685,7 +1693,7 @@ async def _run_eval(
     else:
         await store.open(db_path, read_only=not datacron_app.write_policy.writes_allowed)
         try:
-            report = await LocalEvalHarness().run(
+            report = await LocalEvalHarness(locale=harness_locale).run(
                 questions,
                 datacron_app,
                 pipeline=pipeline,
@@ -1821,7 +1829,9 @@ def _apply_cli_setup_preset(
     if runbook_vault is not None:
         explicit_fields.add("runbook_vault_path")
     try:
-        return apply_setup_preset(preset, plan, explicit_fields=explicit_fields)
+        return apply_setup_preset(
+            preset, plan, explicit_fields=explicit_fields, locale=cli_locale()
+        )
     except ValueError as exc:
         _error(str(exc))
 
@@ -2119,6 +2129,7 @@ def setup(
         force=force,
         reset=reset,
         vault_config_overrides={} if template is None else template.vault_config_values(),
+        locale=cli_locale(),
     )
     plan = _apply_cli_setup_preset(
         eff_preset,
@@ -2245,6 +2256,7 @@ def migrate_memory(
                 install_scope=scope,
                 enable_write=resolved_enable_write,
                 settings=settings,
+                locale=cli_locale(),
             )
         )
     except (MigrationError, NotADirectoryError, OSError, ValueError) as exc:
@@ -2314,6 +2326,7 @@ def _run_migration_cleanup_only(vault_root: Path, memory_root: Path, settings: S
             memory_root,
             cleanup_only=True,
             settings=settings,
+            locale=cli_locale(),
         )
     except TypeError:
         _error(t("cli.migrate_memory.cleanup_only_unsupported"))
@@ -2952,6 +2965,38 @@ def _install_setup_protocol(
     return outcomes
 
 
+_PROTOCOL_DETAIL_KEYS: Final[dict[str, str]] = {
+    DETAIL_INSTALLED: "cli.protocol.detail_installed",
+    DETAIL_ALREADY_INSTALLED: "cli.protocol.detail_already_installed",
+    DETAIL_REMOVED: "cli.protocol.detail_removed",
+    DETAIL_ALREADY_ABSENT: "cli.protocol.detail_already_absent",
+    DETAIL_FOREIGN_FILE_UNCHANGED: "cli.protocol.detail_foreign_file",
+    DETAIL_NO_USER_TARGET: "cli.protocol.detail_no_user_target",
+    DETAIL_OBSOLETE_BLOCK_REMOVED: "cli.protocol.detail_obsolete_block_removed",
+    DETAIL_MANUAL_SETUP_REQUIRED: "cli.protocol.detail_manual_setup_required",
+}
+
+
+def _protocol_detail_text(detail: str) -> str:
+    """Render a fixed installer detail in the CLI locale; pass any other text through.
+
+    The installer names its fixed details as English constants and builds the Claude
+    Desktop and Cursor manual notes from its own catalog. Anything else (an exception
+    message) is not ours to translate and is returned unchanged.
+    """
+    key = _PROTOCOL_DETAIL_KEYS.get(detail)
+    if key is not None:
+        return t(key)
+    if detail.startswith(DETAIL_NO_PROJECT_TARGET_PREFIX):
+        client_id = detail[len(DETAIL_NO_PROJECT_TARGET_PREFIX) :]
+        return t("cli.protocol.detail_no_project_target", client_id=client_id)
+    if detail == claude_desktop_manual_install():
+        return claude_desktop_manual_install(cli_locale())
+    if detail == claude_desktop_manual_uninstall():
+        return claude_desktop_manual_uninstall(cli_locale())
+    return detail
+
+
 def _render_protocol_outcomes(
     outcomes: list[ProtocolInstallOutcome],
     *,
@@ -2969,14 +3014,23 @@ def _render_protocol_outcomes(
     for outcome in outcomes:
         if outcome.skipped:
             target = f"{outcome.instruction_path} - " if outcome.instruction_path else ""
-            _print(f"  [skip] {outcome.display_name}: {target}{outcome.detail}")
+            _print(
+                f"  [skip] {outcome.display_name}: {target}{_protocol_detail_text(outcome.detail)}"
+            )
             if outcome.manual_instructions:
-                for line in outcome.manual_instructions.splitlines():
+                manual = (
+                    cursor_manual_instructions(cli_locale())
+                    if outcome.manual_instructions == cursor_manual_instructions()
+                    else outcome.manual_instructions
+                )
+                for line in manual.splitlines():
                     _print(f"         {line}" if line else "")
             continue
         mark = "ok " if outcome.successful else "err"
         path = outcome.instruction_path or t("cli.common.not_applicable")
-        message = f"  [{mark}] {outcome.display_name}: {path} - {outcome.detail}"
+        message = (
+            f"  [{mark}] {outcome.display_name}: {path} - {_protocol_detail_text(outcome.detail)}"
+        )
         if outcome.successful:
             _print(message)
         else:
