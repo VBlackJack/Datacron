@@ -24,7 +24,7 @@ from typer.testing import CliRunner
 from datacron.bootstrap import initialize_vault
 from datacron.cli import app
 from datacron.config_contract import read_vault_config_snapshot, write_vault_config_cas
-from datacron.glossary import GlossaryImportError, import_glossary
+from datacron.glossary import GlossaryImportError, import_glossary, parse_glossary_file
 
 
 def test_glossary_import_csv_merges_and_respects_dry_run(tmp_path: Path) -> None:
@@ -213,3 +213,42 @@ def test_glossary_import_dry_run_formats_and_read_only_refusal(tmp_path: Path) -
     oversized.write_bytes(b"term: [a]\n" * 600_000)
     with pytest.raises(GlossaryImportError, match="limit"):
         import_glossary(vault2, oversized, fmt="yaml")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Sigle,Signification\nSLO,service level objective\n", {"slo"}),
+        ("Term (EN),Expansion (FR)\nslo,service\n", {"slo"}),
+        ("# exported\nAcronym,Synonyms,Notes\nslo,service,x\n", {"slo"}),
+        ("Terme,Définition\nslo,service\n", {"slo"}),
+        ("Term,Description\nslo,service\n", {"slo"}),
+        ("Acronym,Full form\nslo,service\n", {"slo"}),
+        ("Sigle,Libellé\nslo,service\n", {"slo"}),
+        ("Acronyme,Nom complet\nslo,service\n", {"slo"}),
+        ("key,key performance indicator\nslo,service\n", {"key", "slo"}),
+        ("source,where the data comes from\nslo,service\n", {"source", "slo"}),
+        ("slo,service\nterm,synonyms\n", {"slo", "term"}),
+    ],
+)
+def test_csv_header_needs_a_term_and_an_equivalents_column(
+    raw: str, expected: set[str], tmp_path: Path
+) -> None:
+    source = tmp_path / "glossary.csv"
+    source.write_text(raw, encoding="utf-8")
+
+    _fmt, parsed = parse_glossary_file(source)
+
+    assert set(parsed) == expected
+
+
+def test_glossary_messages_carry_no_python_reprs(tmp_path: Path) -> None:
+    source = tmp_path / "glossary.csv"
+    source.write_text("slo,service\n", encoding="utf-8")
+
+    with pytest.raises(GlossaryImportError) as excinfo:
+        parse_glossary_file(source, fmt="xml")
+
+    message = str(excinfo.value)
+    assert "csv, json, yaml" in message
+    assert "[" not in message

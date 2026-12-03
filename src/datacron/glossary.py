@@ -46,9 +46,78 @@ __all__ = [
 
 GLOSSARY_FORMATS: Final[frozenset[str]] = frozenset({"csv", "yaml", "json"})
 _GLOSSARY_MAX_BYTES: Final[int] = 5 * 1024 * 1024
-_HEADER_WORDS: Final[frozenset[str]] = frozenset(
-    {"term", "acronym", "source", "key", "terme", "acronyme"}
+# A first CSV row is a header only when its first cell names the term column AND its
+# second cell names the equivalents column. One word set alone dropped a real first entry
+# such as "key,..." and kept headers such as "Sigle,Signification" as entries.
+_TERM_HEADER_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "term",
+        "terms",
+        "acronym",
+        "acronyms",
+        "abbreviation",
+        "source",
+        "key",
+        "word",
+        "terme",
+        "termes",
+        "acronyme",
+        "acronymes",
+        "sigle",
+        "sigles",
+        "abréviation",
+        "abréviations",
+        "abreviation",
+        "abreviations",
+        "mot",
+        "clé",
+        "cle",
+    }
 )
+_EQUIVALENT_HEADER_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "equivalent",
+        "equivalents",
+        "synonym",
+        "synonyms",
+        "expansion",
+        "expansions",
+        "meaning",
+        "meanings",
+        "definition",
+        "definitions",
+        "alias",
+        "aliases",
+        "target",
+        "value",
+        "values",
+        "description",
+        "descriptions",
+        "full",
+        "form",
+        "long",
+        "name",
+        "équivalent",
+        "équivalents",
+        "synonyme",
+        "synonymes",
+        "signification",
+        "significations",
+        "définition",
+        "définitions",
+        "développement",
+        "developpement",
+        "valeur",
+        "valeurs",
+        "cible",
+        "libellé",
+        "libelle",
+        "libellés",
+        "nom",
+        "complet",
+    }
+)
+_HEADER_TOKEN_RE: Final[re.Pattern[str]] = re.compile(r"[^\W\d_]+")
 _SYNONYM_SPLIT_RE: Final[re.Pattern[str]] = re.compile(r"[;|]")
 _MIN_CSV_COLUMNS: Final[int] = 2
 
@@ -82,9 +151,8 @@ def _detect_format(path: Path, fmt: str | None) -> str:
         if cleaned == "yml":
             cleaned = "yaml"
         if cleaned not in GLOSSARY_FORMATS:
-            raise GlossaryImportError(
-                t("glossary.unsupported_format", fmt=fmt, allowed=sorted(GLOSSARY_FORMATS))
-            )
+            allowed = ", ".join(sorted(GLOSSARY_FORMATS))
+            raise GlossaryImportError(t("glossary.unsupported_format", fmt=fmt, allowed=allowed))
         return cleaned
     suffix = path.suffix.lower()
     if suffix == ".csv":
@@ -111,16 +179,32 @@ def _split_equivalents(raw_value: object) -> list[str]:
     raise GlossaryImportError(t("glossary.equiv_type", type_name=type(raw_value).__name__))
 
 
+def _cell_names_column(cell: str, words: frozenset[str]) -> bool:
+    """Return whether a header cell such as "Term (EN)" names a column from ``words``."""
+    return any(token in words for token in _HEADER_TOKEN_RE.findall(cell.casefold()))
+
+
+def _is_csv_header(row: Sequence[str]) -> bool:
+    return (
+        len(row) >= _MIN_CSV_COLUMNS
+        and _cell_names_column(row[0], _TERM_HEADER_WORDS)
+        and _cell_names_column(row[1], _EQUIVALENT_HEADER_WORDS)
+    )
+
+
 def _parse_csv_glossary(raw_text: str) -> dict[str, list[str]]:
     entries: dict[str, list[str]] = {}
     reader = csv.reader(io.StringIO(raw_text))
+    first_data_row = True
     for index, row in enumerate(reader):
         if not row:
             continue
         first = row[0].strip()
         if not first or first.startswith("#"):
             continue
-        if not entries and first.casefold() in _HEADER_WORDS:
+        is_header = first_data_row and _is_csv_header(row)
+        first_data_row = False
+        if is_header:
             continue
         if len(row) < _MIN_CSV_COLUMNS:
             raise GlossaryImportError(t("glossary.csv_min_cols", row=index + 1))
@@ -304,16 +388,17 @@ def import_glossary(
     else:
         final_map, added, updated = _merge_term_maps(existing_map, incoming)
 
-    content_hash = snapshot.content_hash
-    if not dry_run:
-        written = write_vault_config_cas(
-            resolved_vault,
-            {"query_expansion": final_map},
-            settings=active,
-            expected_hash=snapshot.content_hash if snapshot.present else None,
-            expect_absent=not snapshot.present,
-        )
-        content_hash = written.content_hash
+    # A dry run goes through the same writer, size cap included, without writing:
+    # it used to pass where the real import would have been refused.
+    written = write_vault_config_cas(
+        resolved_vault,
+        {"query_expansion": final_map},
+        settings=active,
+        expected_hash=snapshot.content_hash if snapshot.present else None,
+        expect_absent=not snapshot.present,
+        dry_run=dry_run,
+    )
+    content_hash = snapshot.content_hash if dry_run else written.content_hash
 
     return GlossaryImportResult(
         vault_root=str(resolved_vault),

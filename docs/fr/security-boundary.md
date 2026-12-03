@@ -116,7 +116,7 @@ Champs pris en charge :
 - `require_strict_durability` : force `DATACRON_DURABILITY=strict`.
 - `block_secret_writes` : active la garde d'écriture sur les secrets même si `DATACRON_BLOCK_SECRET_WRITES` vaut false.
 - `allowed_tool_profiles` : restreint `DATACRON_TOOL_PROFILE` (par exemple `["essential"]`).
-- `allowed_write_roots` : impose que chaque entrée de `DATACRON_WRITE_PATHS` se trouve sous une racine approuvée.
+- `allowed_write_roots` : impose que chaque entrée de `DATACRON_WRITE_PATHS` se trouve sous une racine approuvée. Les entrées doivent être des chemins absolus : une entrée relative, ou relative à la racine sous Windows comme `\srv\x`, empêche le chargement de la politique.
 - `extra_secret_redaction_patterns` : ajoute des expressions régulières validées à `SecretRedactor`.
 
 Inspecter et valider les politiques hors ligne avec `datacron policy validate <fichier>`,
@@ -190,7 +190,7 @@ pas de la prose comme `password-reset`. Les lectures temporelles
 (`get_note(as_of=...)`) conservent les mêmes garanties de rédaction, confinement et sandbox
 que les lectures courantes. Les opérateurs peuvent aussi auditer les notes admises en
 lecture seule avec `datacron scan-secrets --format text|json|sarif` (ou exporter un cliché
-anonymisé via `datacron doctor --support-bundle <fichier.json>`, qui hache les chemins,
+pseudonymisé via `datacron doctor --support-bundle <fichier.json>`, qui hache les chemins,
 nettoie les racines locales et passe la sortie par `SecretRedactor`).
 
 Exemple :

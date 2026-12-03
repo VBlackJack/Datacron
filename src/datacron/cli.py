@@ -31,7 +31,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, NoReturn, TypeVar
+from typing import TYPE_CHECKING, Final, TypeVar
 
 import click
 import typer
@@ -40,7 +40,7 @@ from pydantic import ValidationError
 from rich.console import Console
 from rich.progress import Progress, TaskID, TextColumn
 
-from datacron import __version__
+from datacron import __version__, cli_support
 from datacron.bootstrap import initialize_vault
 from datacron.cli_enterprise import register_enterprise_commands
 from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP
@@ -48,10 +48,8 @@ from datacron.cli_library import app as library_app
 from datacron.core.config import (
     DEFAULT_DURABILITY_MODE,
     LOG_FILENAME_PATTERN,
-    SIDECAR_DIR_NAME,
     VALID_DURABILITY_MODES,
     VALID_TOOL_PROFILES,
-    VAULT_CONFIG_FILENAME,
     RootTopologyError,
     Settings,
     VaultConfig,
@@ -75,7 +73,6 @@ from datacron.core.operation_log import (
     OperationLogError,
 )
 from datacron.core.paths import (
-    assert_unlinked_host_path,
     read_ulid_mappings,
     resolve_sidecar_root,
     sidecar_dir,
@@ -142,6 +139,17 @@ _OptT = TypeVar("_OptT")
 __all__ = ["app", "mcp_entry"]
 
 _LOGGER = get_logger(__name__)
+# Former private helpers, now shared with the enterprise commands (datacron.cli_support).
+# Plain assignments keep them module attributes: tests and cli_library patch or import them.
+_EXIT_USAGE_ERROR = cli_support.EXIT_USAGE_ERROR
+_bind_cli_vault = cli_support.bind_cli_vault
+_print = cli_support.echo_line
+_error = cli_support.fail
+_is_system_policy_error = cli_support.is_system_policy_error
+_log_completion = cli_support.log_completion
+_log_invocation = cli_support.log_invocation
+_resolve_vault_root = cli_support.resolve_vault_root
+_settings_for_cli_vault = cli_support.settings_for_cli_vault
 
 # Index states reported by `datacron status`. Each names the remedy that applies to it and
 # only to it: a rebuild repairs damaged bytes, and nothing about a rebuild frees a lock.
@@ -318,11 +326,6 @@ def main(
                 _error(t("cli.config.invalid", detail=detail))
 
 
-def _print(message: str) -> None:
-    """Write to stdout via Typer (testable and stream-safe)."""
-    typer.echo(message)
-
-
 def _explain(prompt: _SetupPrompt, **values: str) -> None:
     """Render centralized guidance immediately before one interactive setup prompt."""
     for key in _SETUP_PROMPT_EXPLANATIONS[prompt]:
@@ -333,14 +336,12 @@ def _explain_current(current: bool | None) -> None:
     """Say which setting this vault already holds, when there is one."""
     if current is not None:
         _print(
-            f"  Current setting for this vault: {'yes' if current else 'no'}. "
-            "Press Enter to keep it."
+            "  "
+            + t(
+                "cli.setup.current_setting",
+                value=t("cli.setup.answer_yes") if current else t("cli.setup.answer_no"),
+            )
         )
-
-
-def _error(message: str, *, exit_code: int = 1) -> NoReturn:
-    typer.secho(message, fg=typer.colors.RED, err=True)
-    raise typer.Exit(code=exit_code)
 
 
 @contextmanager
@@ -358,203 +359,6 @@ def _index_progress() -> Iterator[Callable[[int, int], None]]:
             display.update(task_id, completed=completed, total=total, refresh=True)
 
         yield update
-
-
-def _resolve_vault_root(
-    explicit: Path | None,
-    settings: Settings,
-    *,
-    error_exit_code: int = 1,
-) -> Path:
-    if explicit is not None:
-        return explicit.expanduser().resolve()
-    if settings.vault_root is not None:
-        return settings.vault_root
-    cwd = Path.cwd().resolve()
-    if sidecar_vault_config(cwd, settings=settings).exists():
-        return cwd
-    _error(t("cli.error.no_vault_root"), exit_code=error_exit_code)
-
-
-def _is_within_any(path: Path, roots: list[Path]) -> bool:
-    resolved = path.expanduser().resolve()
-    return any(resolved == root or resolved.is_relative_to(root) for root in roots)
-
-
-def _settings_for_cli_vault(
-    settings: Settings,
-    vault_root: Path,
-    *,
-    memory_root: Path | None = None,
-    explicit_vault: bool = False,
-    default_empty_write_paths: bool = True,
-) -> Settings:
-    """Bind a CLI vault without widening configured non-empty scopes.
-
-    The environment memory root follows the server's rule (``effective_memory_root``):
-    it applies unless ``DATACRON_VAULT_ROOT`` names another vault. Bound to that other
-    vault, it used to point the command at the environment's memory vault: indexing a
-    test vault rewrote the real memory index. A distinct memory vault for another vault
-    needs ``--memory-vault``.
-
-    With ``DATACRON_VAULT_ROOT`` unset, an explicit ``--vault`` cannot be checked against
-    the environment. A vault that holds its own ``.datacron/VAULT.yaml`` is self-contained
-    and is refused rather than bound to the environment memory vault; any other explicit
-    vault is bound with a warning that names the memory vault in use.
-    """
-    resolved_vault = vault_root.expanduser().resolve()
-    env_vault = (
-        settings.vault_root.expanduser().resolve() if settings.vault_root is not None else None
-    )
-    foreign_vault = env_vault is not None and env_vault != resolved_vault
-    resolved_memory: Path | None
-    if memory_root is not None:
-        resolved_memory = memory_root.expanduser().resolve()
-    elif foreign_vault:
-        resolved_memory = None
-        if settings.memory_root is not None:
-            typer.secho(
-                t(
-                    "cli.warning.env_memory_root_ignored",
-                    memory_root=settings.memory_root,
-                    vault=resolved_vault,
-                ),
-                fg=typer.colors.YELLOW,
-                err=True,
-            )
-    else:
-        resolved_memory = settings.memory_root
-        if resolved_memory is not None and env_vault is None and explicit_vault:
-            env_memory = resolved_memory.expanduser().resolve()
-            own_config = resolved_vault / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME
-            if env_memory != resolved_vault and own_config.is_file():
-                _error(
-                    t(
-                        "cli.error.self_contained_vault_with_env_memory",
-                        vault=resolved_vault,
-                        memory_root=env_memory,
-                    ),
-                    exit_code=_EXIT_USAGE_ERROR,
-                )
-            typer.secho(
-                t("cli.warning.env_memory_root_used", memory_root=env_memory, vault=resolved_vault),
-                fg=typer.colors.YELLOW,
-                err=True,
-            )
-    updates: dict[str, object] = {"vault_root": vault_root, "memory_root": resolved_memory}
-    roots: list[Path] = [resolved_vault]
-    if resolved_memory is not None and resolved_memory != resolved_vault:
-        roots.append(resolved_memory)
-    if not settings.read_paths:
-        updates["read_paths"] = list(roots)
-    write_paths = list(settings.write_paths)
-    if foreign_vault:
-        write_paths = [path for path in write_paths if _is_within_any(path, roots)]
-    if not write_paths and default_empty_write_paths:
-        updates["write_paths"] = list(roots)
-    elif write_paths != list(settings.write_paths):
-        updates["write_paths"] = write_paths
-    return enforce_system_policy(settings.model_copy(update=updates))
-
-
-def _is_system_policy_error(exc: BaseException) -> bool:
-    """Return whether ``exc`` is a direct or Pydantic-wrapped ``SystemPolicyError``."""
-    if isinstance(exc, SystemPolicyError):
-        return True
-    if isinstance(exc, ValidationError):
-        errors = exc.errors()
-        return bool(errors) and all(
-            isinstance((err.get("ctx") or {}).get("error"), SystemPolicyError) for err in errors
-        )
-    return False
-
-
-def _fallback_policy_error_settings(
-    vault_root: Path,
-    *,
-    memory_root: Path | None = None,
-) -> Settings:
-    """Build baseline Settings without policy enforcement for ``doctor`` diagnostics."""
-    resolved_vault = vault_root.expanduser().resolve()
-    resolved_mem = memory_root.expanduser().resolve() if memory_root is not None else None
-    roots = [resolved_vault]
-    if resolved_mem is not None and resolved_mem != resolved_vault:
-        roots.append(resolved_mem)
-    raw_write_paths = os.environ.get("DATACRON_WRITE_PATHS", "").strip()
-    parsed_writes = (
-        [
-            Path(part.strip()).expanduser().resolve()
-            for part in raw_write_paths.split(os.pathsep)
-            if part.strip()
-        ]
-        if raw_write_paths
-        else []
-    )
-    return Settings.model_construct(
-        vault_root=resolved_vault,
-        memory_root=resolved_mem,
-        read_paths=list(roots),
-        write_paths=parsed_writes,
-    )
-
-
-def _bind_cli_vault(
-    vault: Path | None,
-    memory_vault: Path | None,
-    *,
-    error_exit_code: int = 1,
-    require_existing: bool = False,
-    allow_policy_error: bool = False,
-    default_empty_write_paths: bool = True,
-) -> tuple[Path, Settings]:
-    """Resolve one command's vault and bind its settings, the same way for every command.
-
-    ``require_existing`` refuses a vault directory that does not exist, for the commands
-    that would otherwise create a sidecar at a mistyped path.
-    """
-    try:
-        base_settings = get_settings()
-    except (SystemPolicyError, ValidationError) as exc:
-        if not (allow_policy_error and _is_system_policy_error(exc)):
-            _error(str(exc), exit_code=error_exit_code)
-        raw_env_vault = os.environ.get("DATACRON_VAULT_ROOT", "").strip()
-        env_vault = Path(raw_env_vault).expanduser().resolve() if raw_env_vault else None
-        if vault is not None:
-            vault_root = vault.expanduser().resolve()
-        elif env_vault is not None:
-            vault_root = env_vault
-        else:
-            cwd = Path.cwd().resolve()
-            if (cwd / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).exists():
-                vault_root = cwd
-            else:
-                _error(t("cli.error.no_vault_root"), exit_code=error_exit_code)
-        foreign_vault = env_vault is not None and env_vault != vault_root
-        raw_env_mem = os.environ.get("DATACRON_MEMORY_ROOT", "").strip()
-        eff_mem = (
-            memory_vault
-            if memory_vault is not None
-            else (None if foreign_vault else (Path(raw_env_mem) if raw_env_mem else None))
-        )
-        return vault_root, _fallback_policy_error_settings(vault_root, memory_root=eff_mem)
-    vault_root = _resolve_vault_root(vault, base_settings, error_exit_code=error_exit_code)
-    if require_existing and not vault_root.is_dir():
-        _error(t("cli.error.vault_not_found", path=vault_root), exit_code=_EXIT_USAGE_ERROR)
-    try:
-        return vault_root, _settings_for_cli_vault(
-            base_settings,
-            vault_root,
-            memory_root=memory_vault,
-            explicit_vault=vault is not None,
-            default_empty_write_paths=default_empty_write_paths,
-        )
-    except SystemPolicyError as exc:
-        if not allow_policy_error:
-            _error(str(exc), exit_code=error_exit_code)
-        return vault_root, _fallback_policy_error_settings(
-            vault_root,
-            memory_root=memory_vault if memory_vault is not None else base_settings.memory_root,
-        )
 
 
 def _load_vault_yaml(
@@ -582,17 +386,6 @@ def _load_vault_yaml_or_exit(
             f"{describe_config_error(exc)}",
             exit_code=_EXIT_CONFIGURATION_ERROR,
         )
-
-
-def _log_invocation(name: str, **details: object) -> float:
-    started = time.perf_counter()
-    _LOGGER.info("cli.%s started %s", name, details)
-    return started
-
-
-def _log_completion(name: str, started: float) -> None:
-    duration_ms = (time.perf_counter() - started) * 1000
-    _LOGGER.info("cli.%s completed in %.1fms", name, duration_ms)
 
 
 # ---------------------------------------------------------------------------
@@ -685,15 +478,6 @@ def status(
     _print(f"  regex:      {_regex_backend_label(settings)}")
     _print(f"  log file:   {log_dir / today_log}")
     _log_completion("status", started)
-
-
-def _atomic_write_cli_output(output: Path, content: str) -> Path:
-    """Write a CLI export artifact atomically, refusing symlinked path components."""
-    raw_abs = assert_unlinked_host_path(output, allow_missing=True)
-    resolved_out = raw_abs.parent.resolve() / raw_abs.name
-    resolved_out.parent.mkdir(parents=True, exist_ok=True)
-    atomic_durable_write(resolved_out, content.encode("utf-8"))
-    return resolved_out
 
 
 def _maintenance_settings(vault_root: Path, settings: Settings) -> Settings:
@@ -1458,7 +1242,6 @@ _REORGANIZE_BAD_VAULT: Final[str] = t("cli.reorganize.bad_vault")
 _REORGANIZE_BAD_CONFIG: Final[str] = t("cli.reorganize.bad_config")
 _EXIT_DEVIATIONS_FOUND: Final[int] = 1
 _EXIT_CONFIGURATION_ERROR: Final[int] = 2
-_EXIT_USAGE_ERROR: Final[int] = 2
 _PARAMETER_SOURCE_COMMAND_LINE: Final[str] = "COMMANDLINE"
 _EXIT_SCRUB_ANOMALIES: Final[int] = 2
 
@@ -2038,16 +1821,14 @@ def _prompt_read_only_and_protocol(
         _explain(_SetupPrompt.READ_ONLY)
         current_read_only = None if current is None else current[1]
         _explain_current(current_read_only)
-        answer = typer.confirm(
-            "Configure certified read-only mode?", default=bool(current_read_only)
-        )
+        answer = typer.confirm(t("cli.setup.read_only_prompt"), default=bool(current_read_only))
         resolved_read_only = _kept_or_answer(answer, current_read_only)
     if protocol_enabled or assume_yes:
         resolved_protocol = protocol_enabled
     else:
         _explain(_SetupPrompt.PROTOCOL)
         resolved_protocol = typer.confirm(
-            "Install the Datacron memory protocol in detected client instructions?",
+            t("cli.setup.protocol_prompt"),
             default=False,
         )
     return resolved_read_only, resolved_protocol
@@ -2186,7 +1967,10 @@ def setup(
     """
     started = _log_invocation("setup", assume_yes=assume_yes)
     template = _load_cli_team_template(from_template)
-    eff_preset = _coalesce_option(preset, None if template is None else template.preset)
+    raw_preset = _coalesce_option(preset, None if template is None else template.preset)
+    # Presets are matched case-insensitively downstream; the runbook prompt below compared
+    # the raw value, so "Enterprise-ReadOnly" asked for a runbook vault the preset refuses.
+    eff_preset = None if raw_preset is None else raw_preset.strip().lower()
     eff_durability = _coalesce_option(durability, None if template is None else template.durability)
     eff_tool_profile = _coalesce_option(
         tool_profile, None if template is None else template.tool_profile
@@ -2221,10 +2005,10 @@ def setup(
     if reset and not assume_yes:
         _explain(_SetupPrompt.RESET)
         if not typer.confirm(
-            "Reset Datacron configuration and generated index for this vault?",
+            t("cli.setup.reset_prompt"),
             default=False,
         ):
-            _print("Reset cancelled; nothing changed.")
+            _print(t("cli.setup.reset_cancelled"))
             _log_completion("setup", started)
             return
     resolved_client = _prompt_client(client, assume_yes)
@@ -3503,6 +3287,7 @@ def config_set_cmd(
     from datacron.config_contract import (  # noqa: PLC0415
         EXIT_VALIDATION_ERROR,
         ConfigContractError,
+        ConfigReadOnlyError,
         merge_companion_profile_values,
         read_companion_profile,
         write_companion_profile_cas,
@@ -3523,6 +3308,15 @@ def config_set_cmd(
         raise typer.Exit(code=EXIT_VALIDATION_ERROR) from exc
 
     if clean_target == "companion":
+        # Same rule as the Companion preferences API: under read-only mode or the
+        # policy force_read_only, only the UI language may change.
+        try:
+            companion_read_only = enforce_system_policy(get_settings()).read_only
+        except (SystemPolicyError, ValidationError) as exc:
+            _error(str(exc), exit_code=EXIT_VALIDATION_ERROR)
+        if companion_read_only and not (decoded and set(decoded) <= {"ui_language"}):
+            typer.echo(f"Error: {t('cli.config.companion_read_only_refused')}", err=True)
+            raise typer.Exit(code=ConfigReadOnlyError.exit_code)
         current_comp = read_companion_profile()
         # Without an explicit precondition, guard against an edit made between this
         # read and the write: the merge is based on the content just read.
@@ -3567,6 +3361,11 @@ def config_set_cmd(
     # differs. Merging the snapshot here used to send every default along, and on an
     # invalid file the snapshot carries nothing but defaults.
     try:
+        # Bound settings already carry the policy's force_read_only; `glossary import`
+        # refuses in the same case. VAULT.yaml's own read_only key is not consulted, so
+        # `config set` can still turn it off.
+        if settings.read_only:
+            raise ConfigReadOnlyError(t("cli.config.read_only_refused"))
         snap = write_vault_config_cas(
             vault_root,
             decoded,

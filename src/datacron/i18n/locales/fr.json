@@ -81,7 +81,7 @@
       "from_template_help": "Fichier modèle YAML d'équipe fournissant les conventions VAULT.yaml et défauts de configuration.",
       "policy_read_only_refused": "Le mode lecture seule ou la politique système refuse les options modifiant la configuration.",
       "policy_strict_durability_override": "La politique système impose la durabilité stricte ; passage forcé à 'strict'.",
-      "policy_tool_profile_restricted": "La politique système restreint le profil d'outils à {allowed} ; utilisation de {selected!r}.",
+      "policy_tool_profile_restricted": "La politique système restreint le profil d'outils à {allowed} ; utilisation de '{selected}'.",
       "preset_ro_no_write": "Le preset 'enterprise-readonly' ne peut pas être combiné avec un accès en écriture.",
       "preset_ro_no_write_paths": "Le preset 'enterprise-readonly' ne peut pas être combiné avec --write-path.",
       "preset_ro_no_runbook": "Le preset 'enterprise-readonly' ne peut pas être combiné avec --runbook-vault.",
@@ -89,7 +89,7 @@
       "preset_team_no_ro": "Le preset 'team-runbook' ne peut pas être combiné avec le mode lecture seule.",
       "preset_team_no_disable_write": "Le preset 'team-runbook' ne peut pas être combiné avec --no-write.",
       "os_error": "La configuration s'est arrêtée sur une erreur du système de fichiers : {detail}",
-      "unknown_preset": "Preset inconnu {preset!r}. Attendu parmi {choices}.",
+      "unknown_preset": "Preset inconnu '{preset}'. Attendu parmi : {choices}.",
       "reset_link_refused": "Réinitialisation Datacron refusée : une cible dans l'index est un lien symbolique ou point d'analyse : '{path}'.",
       "runbook_outside_allowed_write_roots": "Le chemin runbook_vault_path demandé est hors de allowed_write_roots de la stratégie d'entreprise.",
       "write_path_outside_allowed_roots": "Le chemin d'écriture {path} est hors de allowed_write_roots de la stratégie d'entreprise.",
@@ -127,7 +127,14 @@
       "read_only_explain_3": "Choisissez oui pour bloquer les écritures même si des répertoires d'écriture ont été autorisés.",
       "protocol_explain_1": "Le protocole mémoire ajoute les instructions Datacron aux fichiers des clients supportés.",
       "protocol_explain_2": "Défaut : non, ce qui laisse les instructions clients inchangées.",
-      "protocol_explain_3": "Choisissez oui pour ajouter ou mettre à jour uniquement les blocs balisés Datacron."
+      "protocol_explain_3": "Choisissez oui pour ajouter ou mettre à jour uniquement les blocs balisés Datacron.",
+      "current_setting": "Réglage actuel pour ce vault : {value}. Appuyez sur Entrée pour le conserver.",
+      "answer_yes": "oui",
+      "answer_no": "non",
+      "read_only_prompt": "Configurer le mode lecture seule certifié ?",
+      "protocol_prompt": "Installer le protocole mémoire Datacron dans les instructions des clients détectés ?",
+      "reset_prompt": "Réinitialiser la configuration Datacron et l'index généré pour ce vault ?",
+      "reset_cancelled": "Réinitialisation annulée ; rien n'a changé."
     },
     "status": {
       "memory_root": "  memory_root: {memory_root}",
@@ -181,7 +188,9 @@
     },
     "config": {
       "saved": "Configuration enregistrée ({config_path}, hash={content_hash}).",
-      "invalid": "Configuration Datacron invalide : {detail}"
+      "invalid": "Configuration Datacron invalide : {detail}",
+      "read_only_refused": "Écriture de VAULT.yaml refusée : le mode lecture seule est actif (DATACRON_READ_ONLY ou force_read_only de la politique système).",
+      "companion_read_only_refused": "Modification du profil Companion refusée : le mode lecture seule est actif (DATACRON_READ_ONLY ou force_read_only de la politique système) ; seul ui_language peut changer."
     },
     "companion": {
       "launching": "Datacron Companion à l'écoute sur {url}",
@@ -208,7 +217,7 @@
       "header": "Datacron doctor {version} ({vault_root})",
       "overall": "État global : {status}",
       "remediation": "  correctif : {remediation}",
-      "support_bundle_written": "Pack de diagnostic anonymisé écrit vers {output}.",
+      "support_bundle_written": "Pack de diagnostic pseudonymisé écrit vers {output}.",
       "status_ok": "OK",
       "status_warn": "ALERTE",
       "status_error": "ERREUR"
@@ -219,20 +228,13 @@
       "header": "Démonstration sandbox Datacron ({sandbox_path})",
       "cleaned_up": "Sandbox nettoyé : {cleaned_up}",
       "step_ok": "OK",
-      "step_fail": "ÉCHEC",
-      "step_confined_write": "Écriture confinée dans _memory/",
-      "step_grounded_recall": "Rappel sourcé avec fraîcheur et masquage des secrets",
-      "step_audit_tracking": "Mise à jour auditée et registre what_changed",
-      "step_inbox_revert": "Diff boîte de réception Companion et annulation atomique",
-      "err_policy_blocked": "Impossible d'exécuter `datacron demo` lorsque la politique système entreprise désactive l'écriture ou bloque les exemples de secrets.",
-      "err_keep_dir": "L'option --keep-dir de demo doit être vide ou ne pas encore exister : {sandbox}",
-      "err_create_failed": "L'étape demo a échoué lors de la création de la note exemple : {detail}",
-      "err_append_failed": "L'étape demo a échoué lors de l'ajout à la note exemple : {detail}"
+      "step_fail": "ÉCHEC"
     },
     "audit": {
       "help": "Exporte les enregistrements assainis du journal d'opérations pour revue de conformité.",
       "export_help": "Exporte le journal d'opérations en JSON ou CSV sans contenu des notes.",
-      "exported": "{count} enregistrement(s) d'audit exporté(s) vers {output}."
+      "exported": "{count} enregistrement(s) d'audit exporté(s) vers {output}.",
+      "omitted": "{count} entrée(s) correspondante(s) non exportée(s) : elles concernent des notes hors du périmètre d'admission actuel."
     },
     "stats": {
       "help": "Affiche les statistiques locales d'adoption, fraîcheur et journal en lecture seule.",
@@ -249,11 +251,11 @@
       "imported_summary": "Glossaire importé : {imported} terme(s) source, {added} ajoutés, {updated} mis à jour ({total} au total)."
     },
     "scan_secrets": {
-      "help": "Analyse les notes admises du vault en lecture seule pour détecter les secrets exposés.",
+      "help": "Analyse les notes admises du vault en lecture seule pour détecter les secrets exposés. Codes de sortie : 0 rien trouvé, 1 détections ou notes illisibles (ou la configuration Datacron est invalide), 2 option ou chemin de vault invalide.",
       "summary": "Analyse des secrets sur {notes} note(s) : {findings} alerte(s) potentielle(s)."
     },
     "check": {
-      "help": "Exécute la porte qualité CI unifiée (secrets, liens cassés, fraîcheur) avec export SARIF.",
+      "help": "Exécute la porte qualité CI unifiée (secrets, liens cassés, fraîcheur) avec export SARIF. Codes de sortie : 0 contrôles réussis, 1 un contrôle a échoué (ou la configuration Datacron est invalide), 2 option ou chemin de vault invalide.",
       "summary": "Contrôle qualité statut={passed} (secrets={secrets}, liens_cassés={broken}, obsolètes={stale}, fraîcheur_invalide={invalid}).",
       "level_error": "ERREUR",
       "level_warning": "AVERTISSEMENT"
@@ -266,7 +268,7 @@
       "freshness_by_type_help": "Liste aussi les notes gouvernées obsolètes, non vérifiées ou invalides selon le review_after_days de leur règle. Informatif : le code de retour est inchangé.",
       "requires_dry_run": "datacron reorganize prend actuellement uniquement en charge --dry-run. Passez --dry-run explicitement : aucun autre mode n'existe et ce drapeau ne doit jamais être implicite.",
       "no_config": "Aucun fichier .datacron/VAULT.yaml trouvé sous {vault_root}.",
-      "bad_kind": "--kind {value!r} inconnu. Valeurs attendues : {allowed}.",
+      "bad_kind": "--kind '{value}' inconnu. Valeurs attendues : {allowed}.",
       "bad_vault": "La racine du vault n'est pas un répertoire lisible : {vault_root}.",
       "bad_config": "Configuration d'organisation invalide : {detail}"
     },
@@ -288,14 +290,14 @@
     "enterprise": {
       "opt_json": "Émet une sortie JSON structurée au lieu de texte.",
       "opt_export_format": "Format de sortie (json ou csv).",
-      "opt_audit_since": "Inclut uniquement les entrées à partir de cet horodatage ISO-8601.",
-      "opt_audit_until": "Inclut uniquement les entrées jusqu'à cet horodatage ISO-8601.",
+      "opt_audit_since": "Inclut uniquement les entrées à partir de cet horodatage ISO-8601. Une date seule ou une heure sans décalage est lue en UTC (une date commence à 00:00 UTC).",
+      "opt_audit_until": "Inclut uniquement les entrées jusqu'à cet horodatage ISO-8601. Une date seule ou une heure sans décalage est lue en UTC (une date se termine à 23:59:59 UTC).",
       "opt_audit_actor": "Filtre par identifiant exact d'acteur.",
       "opt_audit_tool": "Filtre par nom exact d'outil.",
       "opt_audit_rel_path": "Filtre par chemin relatif exact au vault.",
       "opt_audit_op": "Filtre par type exact d'opération du journal.",
       "opt_output": "Écrit l'export dans un fichier au lieu de la sortie standard.",
-      "opt_support_bundle": "Écrit un pack de diagnostic JSON anonymisé vers ce chemin.",
+      "opt_support_bundle": "Écrit un pack de diagnostic JSON pseudonymisé vers ce chemin (chemins et acteurs remplacés par de courtes empreintes non salées).",
       "opt_glossary_source": "Fichier glossaire CSV, YAML ou JSON.",
       "opt_glossary_format": "Force le format du fichier d'entrée (csv, yaml ou json).",
       "opt_glossary_replace": "Remplace query_expansion existant au lieu de fusionner.",
@@ -307,8 +309,8 @@
       "opt_strict": "Active toutes les portes d'échec (secrets, notes obsolètes et liens cassés).",
       "arg_policy_file": "Chemin vers un fichier policy.yaml entreprise.",
       "arg_template_file": "Chemin vers un fichier gabarit YAML d'équipe.",
-      "err_unknown_export_format": "Format d'export inconnu {fmt!r}. Attendu : 'json' ou 'csv'.",
-      "err_unknown_report_format": "Format inconnu {fmt!r}. Attendu : 'text', 'json' ou 'sarif'.",
+      "err_unknown_export_format": "Format d'export inconnu '{fmt}'. Attendu : 'json' ou 'csv'.",
+      "err_unknown_report_format": "Format inconnu '{fmt}'. Attendu : 'text', 'json' ou 'sarif'.",
       "err_policy_not_found": "Fichier de politique système introuvable : {path}",
       "scan_error_item": "  [ERREUR] analyse : {error}"
     }
@@ -332,7 +334,7 @@
     "write_readonly_summary": "Le mode lecture seule certifié est actif.",
     "write_runbook_bad_summary": "La frontière d'écriture des runbooks est mal configurée : {detail}",
     "write_runbook_bad_fix": "Faites pointer DATACRON_RUNBOOK_VAULT à l'intérieur du vault hors préfixes masqués.",
-    "write_empty_summary": "Aucun répertoire confiné configuré dans DATACRON_WRITE_PATHS (écritures bloquées).",
+    "write_empty_summary": "Aucun répertoire confiné dans DATACRON_WRITE_PATHS de ce shell ni dans une entrée de client MCP enregistrée pour ce vault (écritures bloquées).",
     "write_empty_fix": "Lancez `datacron setup --enable-write` ou utilisez `--read-only`.",
     "write_ok_summary": "Frontière d'écriture confinée à {count} chemin(s).",
     "runtime_no_rg_summary": "Durabilité={durability} ; binaire ripgrep introuvable (repli Python actif).",
@@ -352,7 +354,9 @@
     "policy_error_summary": "Échec du chargement de la politique système verrouillée : {detail}",
     "policy_error_fix": "Réparez ou vérifiez le fichier policy.yaml entreprise et ses permissions.",
     "policy_inactive_summary": "Aucun fichier de politique système verrouillée actif.",
-    "policy_active_summary": "Politique système verrouillée active ({policy_path})."
+    "policy_active_summary": "Politique système verrouillée active ({policy_path}).",
+    "write_client_summary": "Frontière d'écriture confinée à {count} chemin(s) par l'entrée de client MCP de {clients} ; DATACRON_WRITE_PATHS de ce shell est vide.",
+    "write_client_readonly_summary": "Le mode lecture seule certifié est défini dans chaque entrée de client MCP enregistrée pour ce vault ({clients})."
   },
   "companion": {
     "app": {
@@ -360,7 +364,6 @@
       "subtitle": "Panneau de contrôle local des vaults, de la mémoire et du MCP",
       "connected": "Connecté à Datacron {version}",
       "refresh": "Actualiser (F5)",
-      "save": "Enregistrer (Ctrl+S)",
       "language_label": "Langue",
       "busy": "Une autre opération est en cours ; attendez qu'elle se termine.",
       "bool_true": "vrai",
@@ -380,7 +383,6 @@
     },
     "home": {
       "headline": "État de préparation et vue d'ensemble",
-      "status_ready": "Vault opérationnel",
       "status_unconfigured": "Vault non configuré",
       "status_dual": "Mode Dual-Vault actif (Docs + Mémoire)",
       "status_single": "Mode Single-Vault",
@@ -560,7 +562,15 @@
       "stats_field_redaction": "expurgation",
       "stats_field_policy": "politique",
       "policy_active": "active",
-      "policy_inactive": "inactive"
+      "policy_inactive": "inactive",
+      "check_vault_directory": "Dossier du vault",
+      "check_vault_config": "Configuration du vault",
+      "check_search_index": "Index de recherche",
+      "check_write_boundary": "Frontière d'écriture",
+      "check_durability_and_regex": "Durabilité et moteur regex",
+      "check_system_policy": "Politique système",
+      "check_client_protocols": "Protocoles mémoire des clients",
+      "check_health_scan": "Analyse de santé du vault"
     },
     "inbox": {
       "headline": "Boîte de réception mémoire : relire ce qui a été écrit",
@@ -629,7 +639,8 @@
       "reset_confirm": "Remplacer le VAULT.yaml invalide par les valeurs par défaut affichées ? Son identité de vault, ses dossiers et ses réglages d'organisation sont perdus.",
       "query_expansion_invalid": "L'expansion de requêtes doit être un objet JSON.",
       "saved": "Réglages enregistrés.",
-      "nothing_to_save": "Rien à enregistrer."
+      "nothing_to_save": "Rien à enregistrer.",
+      "partial_saved": "Enregistrement partiel : la configuration du vault est enregistrée, les préférences ne le sont pas ({error})."
     },
     "migration": {
       "profile_not_updated": "La migration a réussi mais le profil Companion n'a pas pu être mis à jour ; indiquez {vault} comme vault de documentation et {memory_vault} comme vault mémoire, puis enregistrez la topologie.",
@@ -734,15 +745,15 @@
     "not_regular": "Le chemin du glossaire doit être un fichier régulier : {path}",
     "exceeds_limit": "Le fichier glossaire {path} dépasse la limite de {limit} octets",
     "cannot_read": "Impossible de lire le fichier glossaire {path} : {detail}",
-    "unsupported_format": "Format de glossaire non supporté {fmt!r}. Attendu : {allowed}.",
-    "cannot_infer_format": "Impossible de déduire le format du glossaire depuis {name!r} ; passez --format csv|yaml|json.",
+    "unsupported_format": "Format de glossaire non supporté '{fmt}'. Attendu : {allowed}.",
+    "cannot_infer_format": "Impossible de déduire le format du glossaire depuis '{name}' ; passez --format csv|yaml|json.",
     "equiv_element_str": "Les équivalents du glossaire doivent contenir des chaînes ; reçu {type_name}",
     "equiv_type": "Les équivalents du glossaire doivent être une chaîne ou une liste ; reçu {type_name}",
     "csv_min_cols": "La ligne {row} du glossaire CSV exige au moins 2 colonnes (term, equivalents).",
     "key_type": "Les clés de termes du glossaire doivent être des chaînes ; reçu {type_name}",
     "list_item_object": "L'entrée #{index} de la liste du glossaire doit être un objet avec 'term' et 'equivalents'.",
     "list_item_term": "L'entrée #{index} de la liste du glossaire exige une chaîne 'term'.",
-    "missing_equivalents": "L'entrée du glossaire pour {term!r} manque 'equivalents'.",
+    "missing_equivalents": "L'entrée du glossaire pour '{term}' manque 'equivalents'.",
     "invalid_root": "Le contenu du glossaire doit être un objet ou une liste de {term, equivalents}.",
     "invalid_yaml": "Glossaire YAML invalide {path} : {detail}",
     "invalid_json": "Glossaire JSON invalide {path} : {detail}",
@@ -752,7 +763,9 @@
     "outside_allowed_write_roots": "Impossible d'importer le glossaire dans VAULT.yaml hors de allowed_write_roots de la stratégie d'entreprise."
   },
   "config_contract": {
-    "outside_allowed_write_roots": "Refus de modifier VAULT.yaml hors de allowed_write_roots de la stratégie d'entreprise."
+    "outside_allowed_write_roots": "Refus de modifier VAULT.yaml hors de allowed_write_roots de la stratégie d'entreprise.",
+    "vault_yaml_too_large": "VAULT.yaml dépasse la limite de {limit} octets que le serveur accepte de charger.",
+    "vault_yaml_write_too_large": "Écriture de VAULT.yaml refusée : le résultat ferait {size} octets, au-delà de la limite de {limit} octets que le serveur accepte de charger."
   },
   "team_template": {
     "version_int": "template_version doit être l'entier {expected}",
@@ -783,5 +796,8 @@
     "cursor_manual": "Les règles globales Cursor sont définies dans Settings > Rules (il n'existe pas de fichier global utilisateur). Collez ce bloc :\n\n{block}",
     "claude_desktop_install": "aucun fichier de règles et le chat ne présente pas les instructions serveur ; ajoutez cette ligne dans les préférences Claude : {instruction}",
     "claude_desktop_uninstall": "aucun fichier de règles à nettoyer ; retirez la ligne de démarrage de session des préférences Claude si vous l'aviez ajoutée"
+  },
+  "audit_export": {
+    "empty_filter": "Le filtre d'horodatage ne doit pas être vide."
   }
 }

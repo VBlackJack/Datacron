@@ -23,7 +23,7 @@ from typing import Any, Final
 
 from datacron import __version__
 from datacron.audit_export import (
-    audit_records_with_chain_status,
+    audit_export_result,
     export_audit_csv,
     export_audit_json,
     parse_audit_timestamp,
@@ -134,6 +134,9 @@ _PROFILE_WRITE_ATTEMPTS: Final[int] = 2
 _PREFERENCE_FIELDS: Final[frozenset[str]] = frozenset(
     {"ui_language", "cli_timeout_seconds", "durability"}
 )
+# Preferences that only change how the Companion talks to this user, never what a
+# server writes: allowed while read-only mode or the policy force_read_only is active.
+_READ_ONLY_SAFE_PREFERENCES: Final[frozenset[str]] = frozenset({"ui_language"})
 _GLOB_METACHARACTERS: Final[str] = "*?["
 _MEMORY_SOURCE_PROFILE: Final[str] = "profile"
 _MEMORY_SOURCE_ENVIRONMENT: Final[str] = "environment"
@@ -386,6 +389,14 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "status_error",
             "remediation_label",
             "empty_hint",
+            "check_vault_directory",
+            "check_vault_config",
+            "check_search_index",
+            "check_write_boundary",
+            "check_durability_and_regex",
+            "check_system_policy",
+            "check_client_protocols",
+            "check_health_scan",
             "stats_title",
             "stats_reload_button",
             "stats_notes",
@@ -482,6 +493,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "reset_confirm",
             "query_expansion_invalid",
             "saved",
+            "partial_saved",
             "nothing_to_save",
         ),
     ),
@@ -785,8 +797,14 @@ async def save_companion_preferences(
     persist a typed but unsaved vault path or create a vault at it.
     """
     locale = companion_locale(profile_path)
-    _require_writable_companion(enforce_system_policy(get_settings()), locale)
     preferences = payload.get("preferences")
+    language_only = (
+        isinstance(preferences, Mapping)
+        and bool(preferences)
+        and set(preferences) <= _READ_ONLY_SAFE_PREFERENCES
+    )
+    if not language_only:
+        _require_writable_companion(enforce_system_policy(get_settings()), locale)
     if not isinstance(preferences, Mapping):
         raise ValueError(t("companion.errors.preferences_mapping_missing", locale=locale))
     unknown = sorted(set(preferences) - _PREFERENCE_FIELDS)
@@ -1557,8 +1575,8 @@ async def export_companion_audit(
     since_dt = parse_audit_timestamp(since_raw) if since_raw is not None else None
     until_dt = parse_audit_timestamp(until_raw, end_of_day=True) if until_raw is not None else None
 
-    records, chain_verified = await asyncio.to_thread(
-        audit_records_with_chain_status,
+    result = await asyncio.to_thread(
+        audit_export_result,
         resolved_root,
         settings=settings,
         since=since_dt,
@@ -1568,12 +1586,18 @@ async def export_companion_audit(
         rel_path=_audit_filter_text(params, "rel_path"),
         op=_audit_filter_text(params, "op"),
     )
+    records = result.records
     if fmt == "csv":
         content = export_audit_csv(records)
         content_type = "text/csv; charset=utf-8"
         filename = "datacron-audit-export.csv"
     else:
-        content = export_audit_json(resolved_root, records, chain_verified=chain_verified)
+        content = export_audit_json(
+            resolved_root,
+            records,
+            chain_verified=result.chain_verified,
+            omitted_count=result.omitted_count,
+        )
         content_type = "application/json; charset=utf-8"
         filename = "datacron-audit-export.json"
     return {
@@ -1582,7 +1606,8 @@ async def export_companion_audit(
         "content_type": content_type,
         "content": content,
         "count": len(records),
-        "chain_verified": chain_verified,
+        "chain_verified": result.chain_verified,
+        "omitted_count": result.omitted_count,
     }
 
 

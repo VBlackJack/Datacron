@@ -33,6 +33,7 @@ from datacron.core.config import (
     validate_extra_vault_prefix,
 )
 from datacron.core.durability import atomic_durable_write
+from datacron.core.frontmatter import assert_unique_yaml_mapping_keys
 from datacron.core.paths import (
     is_link_stat,
     is_within,
@@ -57,10 +58,12 @@ __all__ = [
     "EXIT_OK",
     "EXIT_VALIDATION_ERROR",
     "HASH_ABSENT",
+    "VAULT_CONFIG_MAX_BYTES",
     "CompanionProfile",
     "CompanionProfileSnapshot",
     "ConfigCasConflictError",
     "ConfigContractError",
+    "ConfigReadOnlyError",
     "ConfigValidationError",
     "LinkedPathError",
     "SymlinkDetectedError",
@@ -75,6 +78,10 @@ __all__ = [
 
 CONFIG_CONTRACT_VERSION: Final[int] = 1
 HASH_ABSENT: Final[str] = "absent"
+# The server refuses a VAULT.yaml above this size at startup (core.config.load_vault_config);
+# writes are capped to the same limit so an import cannot produce a file it then refuses.
+VAULT_CONFIG_MAX_BYTES: Final[int] = 1024 * 1024
+_HASH_CHUNK_BYTES: Final[int] = 64 * 1024
 
 EXIT_OK: Final[int] = 0
 EXIT_INTERNAL_ERROR: Final[int] = 1
@@ -97,6 +104,12 @@ class ConfigContractError(ValueError):
 
 class ConfigValidationError(ConfigContractError):
     """Raised when configuration values fail schema validation."""
+
+    exit_code: int = EXIT_VALIDATION_ERROR
+
+
+class ConfigReadOnlyError(ConfigContractError):
+    """Raised when a configuration write is refused because read-only mode is active."""
 
     exit_code: int = EXIT_VALIDATION_ERROR
 
@@ -156,6 +169,23 @@ class CompanionProfileSnapshot:
 
 def _sha256_prefixed(raw: bytes) -> str:
     return f"sha256:{hashlib.sha256(raw).hexdigest()}"
+
+
+def _read_config_bytes(cfg_path: Path) -> tuple[bytes, str, bool]:
+    """Return at most the cap plus one byte, the whole-file hash, and whether it is oversize.
+
+    The hash covers every byte, so two oversize files sharing a capped prefix never
+    share a CAS hash.
+    """
+    digest = hashlib.sha256()
+    kept = bytearray()
+    with cfg_path.open("rb") as handle:
+        while chunk := handle.read(_HASH_CHUNK_BYTES):
+            digest.update(chunk)
+            room = VAULT_CONFIG_MAX_BYTES + 1 - len(kept)
+            if room > 0:
+                kept.extend(chunk[:room])
+    return bytes(kept), f"sha256:{digest.hexdigest()}", len(kept) > VAULT_CONFIG_MAX_BYTES
 
 
 def _verify_cas_precondition(
@@ -261,10 +291,22 @@ def read_vault_config_snapshot(
             values=_dump_vault_config_values(default_cfg),
             errors=[],
         )
-    raw_bytes = cfg_path.read_bytes()
-    content_hash = _sha256_prefixed(raw_bytes)
+    raw_bytes, content_hash, oversize = _read_config_bytes(cfg_path)
+    if oversize:
+        return VaultConfigSnapshot(
+            contract_version=CONFIG_CONTRACT_VERSION,
+            config_path=str(cfg_path),
+            present=True,
+            content_hash=content_hash,
+            valid=False,
+            values=_dump_vault_config_values(VaultConfig()),
+            errors=[t("config_contract.vault_yaml_too_large", limit=VAULT_CONFIG_MAX_BYTES)],
+        )
     try:
-        decoded = yaml.safe_load(raw_bytes.decode("utf-8"))
+        text = raw_bytes.decode("utf-8")
+        # Same refusals as the server loader: duplicate keys, aliases, non-string keys.
+        assert_unique_yaml_mapping_keys(text)
+        decoded = yaml.safe_load(text)
         payload = {} if decoded is None else decoded
         if not isinstance(payload, dict):
             return VaultConfigSnapshot(
@@ -440,6 +482,7 @@ def write_vault_config_cas(
     expected_hash: str | None = None,
     expect_absent: bool = False,
     allow_reset: bool = False,
+    dry_run: bool = False,
 ) -> VaultConfigSnapshot:
     """Validate and atomically write `.datacron/VAULT.yaml` under CAS protection.
 
@@ -448,13 +491,16 @@ def write_vault_config_cas(
     parse or validate is refused: its snapshot carries defaults, and writing them back
     would silently replace the vault identity and settings. ``allow_reset`` is the
     explicit opt-in that discards the stored content and starts again from defaults.
+    ``dry_run`` runs every check, size cap included, and returns the snapshot that would
+    be written without writing it; the policy write-root check applies to writes only.
     """
     resolved_root = vault_root.expanduser().resolve()
     active_settings = settings or get_settings()
     raw_cfg_path = sidecar_vault_config(resolved_root, settings=active_settings)
     _, active_policy = load_system_policy()
     if (
-        active_policy is not None
+        not dry_run
+        and active_policy is not None
         and active_policy.allowed_write_roots
         and not any(is_within(raw_cfg_path, root) for root in active_policy.allowed_write_roots)
     ):
@@ -506,14 +552,23 @@ def write_vault_config_cas(
     except (ValidationError, ValueError, TypeError) as exc:
         raise ConfigValidationError(str(exc)) from exc
 
-    cfg_path.parent.mkdir(parents=True, exist_ok=True)
     rendered = yaml.safe_dump(
         merged_raw,
         sort_keys=False,
         allow_unicode=True,
     )
     raw_bytes = rendered.encode("utf-8")
-    atomic_durable_write(cfg_path, raw_bytes)
+    if len(raw_bytes) > VAULT_CONFIG_MAX_BYTES:
+        raise ConfigValidationError(
+            t(
+                "config_contract.vault_yaml_write_too_large",
+                size=len(raw_bytes),
+                limit=VAULT_CONFIG_MAX_BYTES,
+            )
+        )
+    if not dry_run:
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_durable_write(cfg_path, raw_bytes)
     return VaultConfigSnapshot(
         contract_version=CONFIG_CONTRACT_VERSION,
         config_path=str(cfg_path),

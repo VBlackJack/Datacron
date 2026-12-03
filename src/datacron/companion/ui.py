@@ -883,7 +883,7 @@ function renderMcpTargets(targets) {
   const box = document.getElementById("mcp-targets-box");
   box.replaceChildren();
   appendList(box, i18nText("mcp.headline"), (targets || []).map((tgt) =>
-    tgt.display_name + " (" + tgt.scope + "): " +
+    tgt.display_name + " (" + translateChoice("scope", tgt.scope) + "): " +
     i18nText(tgt.already_configured ? "mcp.status_configured" : "mcp.status_not_configured") +
     " - " + tgt.config_path));
 }
@@ -892,7 +892,7 @@ function renderMcpSetup(out) {
   const box = document.getElementById("mcp-targets-box");
   box.replaceChildren();
   appendList(box, i18nText("mcp.headline"), (out.installed || []).map((item) =>
-    item.display_name + " (" + item.scope + "): " +
+    item.display_name + " (" + translateChoice("scope", item.scope) + "): " +
     i18nText(item.installed ? "mcp.status_installed" : "mcp.status_failed") +
     (item.detail ? " - " + item.detail : "")));
   if (out.errors && out.errors.length) {
@@ -983,7 +983,8 @@ function renderDoctor(report) {
   const list = document.createElement("ul");
   (report.checks || []).forEach((check) => {
     const item = document.createElement("li");
-    let text = "[" + doctorStatusLabel(check.status) + "] " + check.name + ": " + check.summary;
+    const checkName = i18nText("doctor.check_" + check.name) || check.name;
+    let text = "[" + doctorStatusLabel(check.status) + "] " + checkName + ": " + check.summary;
     if (check.remediation) {
       text += " (" + i18nText("doctor.remediation_label") + ": " + check.remediation + ")";
     }
@@ -1591,14 +1592,34 @@ async function saveVaultConfig() {
     return;
   }
   if (reset && !window.confirm(i18nText("settings.reset_confirm"))) return;
+  let vaultConfigSaved = false;
   if (Object.keys(edited).length) {
     await apiCall("/api/vault-config", "POST", {
       expected_hash: VAULT_CFG_BASE.hash,
       values: edited,
       reset
     });
+    vaultConfigSaved = true;
   }
-  if (Object.keys(preferences).length) await savePreferences(preferences);
+  if (Object.keys(preferences).length) {
+    // VAULT.yaml and the per-user profile are two files: they cannot change together.
+    // When the second write fails, say which half was kept instead of a bare error.
+    try {
+      await savePreferences(preferences);
+    } catch (err) {
+      if (!vaultConfigSaved) throw err;
+      const partial = formatText(i18nText("settings.partial_saved"), {
+        error: err && err.message ? err.message : String(err)
+      });
+      try {
+        await refreshState();
+      } catch (refreshErr) {
+        // The partial-save message matters more than a failed refresh.
+      }
+      setStatus(partial);
+      return;
+    }
+  }
   await refreshState();
   setStatus(i18nText("settings.saved"));
 }

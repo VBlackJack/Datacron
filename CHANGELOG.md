@@ -11,6 +11,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ### Added
 
+- `audit export` JSON envelope and the Companion export carry `omitted_count` (records withheld by the admission scope; `null` with `--rel-path`), and the CLI prints a note on stderr when it is not zero.
 - **Zero-convention vault support**: `remember` creates dated notes inside the first confined directory in `DATACRON_WRITE_PATHS` when `organization` rules are absent (instead of refusing), `datacron status` reports admitted `.md` counts read-only without `VAULT.yaml`, and `datacron reorganize --dry-run --freshness-days` runs without requiring `VAULT.yaml`.
 - **`datacron doctor` & `datacron demo` CLI commands**: `doctor` performs a read-only vault, index, boundary, regex, and protocol diagnostic (`--json` supported); `demo` runs a self-contained 4-step sandbox walkthrough (write, redacted stale recall, `what_changed`, and Companion Inbox atomic revert) with automatic cleanup.
 - **`get_note(as_of=...)` point-in-time reads**: inspects historical note versions retained in `.datacron/history/` as of a UTC date or timestamp while keeping redaction, sandboxing, and read confinement intact.
@@ -26,6 +27,13 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ### Changed
 
+- **Compatibility**: a `policy.yaml` entry in `allowed_write_roots` must be an absolute path. A relative entry, or a Windows root-relative one such as `/srv/x`, now makes the policy fail to load.
+- **Compatibility**: a `VAULT.yaml` with duplicate keys, aliases or non-string keys now reads as invalid in `setup`, `glossary import`, the Companion and `config set`, as the server already did at startup.
+- **Compatibility**: `check`, `scan-secrets` and `audit export` exit with `2` on a usage error (bad `--format`, vault path, `--since` or `--until`) instead of `1`. Exit codes are now `0` ok, `1` gate failed, `2` usage error.
+- **Compatibility**: `config set` refuses `VAULT.yaml` writes under read-only mode or `force_read_only`, and the Companion accepts only a `ui_language` change in that state.
+- `doctor` and the Companion doctor read the write boundary from the client entry the server runs with, so it can report ok even when the Companion profile has writes off.
+- The support bundle is described as pseudonymized, not anonymized: its path hashes are unsalted.
+- `audit export` reads a date-only `--since` or `--until` as UTC, and says so in its help.
 - **Security**: regexes not written by Datacron now run under a hard runtime timeout (`regex` module) in three places: the `search_regex` Python fallback (timeout is the time left in the search deadline, per line; the worker thread stops), custom secret redaction patterns (fail closed: a read returns a withheld marker, a write is refused, a log line is withheld), and runbook role `match` patterns (a timeout means no role plus a warning; stems are capped at 255 characters).
 - The static regex shape check stays as a first filter, `re` syntax remains the validity rule (regex-only syntax such as fuzzy `{e<=1}` or POSIX `[[:alpha:]]` is refused), and built-in patterns keep using `re`.
 - **Dependencies**: added `regex>=2024.9.11`.
