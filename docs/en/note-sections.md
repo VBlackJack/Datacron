@@ -28,8 +28,16 @@ section's redacted text. Keep the same heading path when requesting the next pag
 The section metadata identifies the source lines and selected occurrence;
 `content_hash` and `note_content_hash` still describe the complete original note.
 
+`heading_path` also accepts one string joined by `" / "`, the form used by search
+`header_path` and map `path`: `"Backlog / Active / Service / BL-0123"`. The string is
+compared with the joined trail and never split, so use the list form when a heading itself
+contains `" / "`.
+
 If the same complete path appears more than once, supply `heading_occurrence`, starting
-at one. A missing or ambiguous selector returns an error. Section selection requires
+at one. A path that matches nothing returns `heading_path_not_found`, and one that matches
+several returns `heading_path_ambiguous`; both carry `candidates` (each with `heading_path`,
+`heading_occurrence` and `selection_ready`) and `candidate_count`, so the next call can
+select one. A missing or ambiguous selector returns an error. Section selection requires
 a note path or note ID and `format: "full"`; it cannot be combined with a chunk ID.
 An unknown chunk ID also returns an error, instead of falling back to the whole note.
 Read the outline again and use a chunk ID actually returned by the server.

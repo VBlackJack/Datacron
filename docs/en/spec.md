@@ -246,14 +246,14 @@ read, advisory, and operational tools remain exposed.
 | Read | `prepare_follow_up` | Prepare sourced follow-up plans without writing. |
 | Read | `get_follow_up` | Latest structured follow-up revisions with snapshot-bound pagination. |
 | Read | `list_notes` | Paginated list, filterable by folder, tags, and top-level frontmatter |
-| Read | `get_note` | Read by ULID, chunk ID, or path, in `full`, `chunk`, `map`, or `metadata` format, with optional `as_of` point-in-time reads (ULID-isolated, deleted notes, inline `#tags`) |
+| Read | `get_note` | Read by ULID, chunk ID, or path, in `full`, `chunk`, `map`, or `metadata` format, with optional `as_of` point-in-time reads (ULID-isolated, deleted notes, inline `#tags`); `heading_path` is a list or one string joined by `" / "`, and a path that matches nothing or several ancestries returns `heading_path_not_found` or `heading_path_ambiguous` with `candidates` |
 | Read | `search_text` | FTS5 BM25 search weighting titles and heading trails, scoped by folder, tags, or frontmatter, attaching `freshness` verdicts when configured and temporal re-ranking |
 | Read | `search_regex` | Ripgrep regex search with a bounded indexed fallback, filterable by glob |
 | Read | `get_backlinks` | Chunks whose wikilinks target a ULID or resolved alias |
 | Advisory | `contradiction_scan` | Deterministic candidates and a proposed write call; never writes |
 | Operational | `get_health` | Freshness, integrity, checksum, durability, and invariant evidence |
 | Write | `create_note_ai` | Creates a memory note without overwrite and returns placement and state-note guidance |
-| Write | `append_journal` | Appends an entry under a heading in an existing note, after the heading's own content and before its first subsection |
+| Write | `append_journal` | Appends an entry under a heading of a note, after the heading's own content and before its first subsection; a missing heading is created as a level-2 section at the end of the note (`heading` is the text without `#`) |
 | Write | `set_frontmatter` | Changes allowed lifecycle fields, the monotone `last_id` counter, and `updated` |
 | Write | `patch_note_preamble` | Replaces or removes the preamble before the first recognized Markdown heading |
 | Write | `patch_note_section` | Replaces content under an existing heading while preserving its heading line; refuses a section that contains subsections |

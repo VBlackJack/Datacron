@@ -257,14 +257,14 @@ seuls les tools de lecture, advisory et opérationnels restent exposés.
 | Lecture | `prepare_follow_up` | Prépare les suivis sourcés sans écrire. |
 | Lecture | `get_follow_up` | Dernières révisions des suivis structurés avec pagination liée à un instantané. |
 | Lecture | `list_notes` | Liste paginée, filtrable par dossier, tags et frontmatter de premier niveau |
-| Lecture | `get_note` | Lecture par ULID, chunk ID ou chemin, en format `full`, `chunk`, `map` ou `metadata`, avec lecture temporelle `as_of` optionnelle (isolation ULID, notes supprimées, `#tags` en ligne) |
+| Lecture | `get_note` | Lecture par ULID, chunk ID ou chemin, en format `full`, `chunk`, `map` ou `metadata`, avec lecture temporelle `as_of` optionnelle (isolation ULID, notes supprimées, `#tags` en ligne) ; `heading_path` est une liste ou une chaîne jointe par `" / "`, et un chemin sans correspondance ou ambigu renvoie `heading_path_not_found` ou `heading_path_ambiguous` avec `candidates` |
 | Lecture | `search_text` | Recherche BM25 FTS5 pondérant titres et chemins d'en-têtes, restreignable par dossier, tags ou frontmatter, joignant les verdicts `freshness` si configurés et le ranking temporel |
 | Lecture | `search_regex` | Recherche regex via ripgrep, avec fallback indexé borné, filtrable par glob |
 | Lecture | `get_backlinks` | Chunks dont les wikilinks ciblent un ULID ou un alias résolu |
 | Advisory | `contradiction_scan` | Candidats déterministes et proposition de call d'écriture; n'écrit jamais |
 | Opérationnel | `get_health` | Fraîcheur, intégrité, checksum, durabilité et preuves d'invariants |
 | Écriture | `create_note_ai` | Crée une note mémoire sans overwrite et indique rangement et note d'état |
-| Écriture | `append_journal` | Ajoute une entrée sous un heading d'une note existante, après le contenu propre du heading et avant sa première sous-section |
+| Écriture | `append_journal` | Ajoute une entrée sous un heading d'une note, après le contenu propre du heading et avant sa première sous-section ; un heading absent est créé en section de niveau 2 à la fin de la note (`heading` est le texte sans `#`) |
 | Écriture | `set_frontmatter` | Modifie les champs de cycle de vie autorisés, le compteur monotone `last_id` et `updated` |
 | Écriture | `patch_note_preamble` | Remplace ou supprime le préambule avant le premier titre Markdown reconnu |
 | Écriture | `patch_note_section` | Remplace le contenu sous un heading existant en conservant la ligne du heading ; refuse une section qui contient des sous-sections |
