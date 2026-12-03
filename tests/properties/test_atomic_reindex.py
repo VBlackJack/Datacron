@@ -357,6 +357,19 @@ async def test_rebuild_validation_memory_does_not_follow_the_vault(tmp_path: Pat
     must follow the identities, which are two short strings per note, and not the
     content. Comparing the two forms against each other inside one process does not
     work: whichever runs first measures about three times higher, for identical code.
+
+    The warm-up enumeration is kept alive across the measured window on purpose.
+    CPython's pathlib interns every path component with ``sys.intern`` (3.11 to
+    3.13). On 3.11 and 3.13 those interned strings are mortal: when the warm-up's
+    Path objects were dropped, their components left the interpreter-wide interned
+    string table, and the measured pass interned them again. That table resizes once
+    its usable slots run out, at a point set by the whole process history, and the
+    new table (1,922,416 bytes at 2^17 slots locally, about 3.9 MB on the CI runner
+    that failed) was traced in whichever window triggered it. When it landed in the
+    second window the test failed (``peak went from 144867 to 4029799 bytes``,
+    Windows, Python 3.13.17) without anything following the vault. Holding the
+    warm-up means the measured pass only looks those strings up and inserts nothing,
+    so the table cannot resize inside the window.
     """
     note_count = 100
     peaks: list[int] = []
@@ -370,13 +383,14 @@ async def test_rebuild_validation_memory_does_not_follow_the_vault(tmp_path: Pat
                 encoding="utf-8",
             )
         reader = build_configured_reader(vault, read_only=True)
-        await reader.note_paths()
+        warm_paths = await reader.note_paths()
 
         tracemalloc.start()
         identities = await _live_note_identities(reader)
         peaks.append(tracemalloc.get_traced_memory()[1])
         tracemalloc.stop()
         assert len(identities) == note_count
+        assert len(warm_paths) == note_count
 
     # Twenty times the text, the same notes: the peak must barely move, because only
     # one note is alive at a time and what is kept is two short strings per note.
