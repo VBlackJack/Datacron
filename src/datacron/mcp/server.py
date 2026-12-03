@@ -47,7 +47,12 @@ from mcp import MCPError
 from mcp.server import MCPServer
 from mcp.server.lowlevel.helper_types import ReadResourceContents
 from mcp.server.mcpserver import Context
-from mcp.server.mcpserver.exceptions import ResourceError, ResourceNotFoundError, ToolError
+from mcp.server.mcpserver.exceptions import (
+    ResourceError,
+    ResourceNotFoundError,
+    ToolError,
+    UnexpectedToolError,
+)
 from mcp.types import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
@@ -57,7 +62,7 @@ from mcp.types import (
     TextContent,
     ToolAnnotations,
 )
-from pydantic import AnyUrl
+from pydantic import AnyUrl, ValidationError
 
 from datacron import __version__
 from datacron.core.config import (
@@ -114,6 +119,7 @@ from datacron.core.scope import (
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import SKIPPED_FOLDERS, build_configured_reader
 from datacron.core.vault_writer import OperationRecoveryError, VaultLockBusyError
+from datacron.mcp.guidance import ERROR_ACTIONS
 from datacron.mcp.identity import CallerIdentityProvider, StdioCallerIdentityProvider
 
 _ToolCallable = TypeVar("_ToolCallable", bound=Callable[..., Any])
@@ -128,6 +134,18 @@ __all__ = [
 _LOGGER = get_logger(__name__)
 
 SERVER_NAME: Final[str] = "datacron"
+# Argument-validation error contract (the stable code is part of the public payload).
+INVALID_ARGUMENTS_CODE: Final[str] = "invalid_arguments"
+INVALID_ARGUMENTS_TYPE: Final[str] = "InvalidArgumentsError"
+INVALID_ARGUMENTS_MESSAGE: Final[str] = (
+    "{tool}: arguments do not match the input schema; see fields, missing and unexpected."
+)
+INVALID_ARGUMENTS_MAX_ENTRIES: Final[int] = 10
+INVALID_ARGUMENTS_MAX_PROBLEMS: Final[int] = 5
+INVALID_ARGUMENTS_MAX_PROBLEM_CHARS: Final[int] = 200
+INVALID_ARGUMENTS_MAX_NAME_CHARS: Final[int] = 64
+INVALID_ARGUMENTS_MAX_SCHEMA_CHARS: Final[int] = 600
+_SCHEMA_POINTER: Final[dict[str, str]] = {"see": "inputSchema"}
 SERVER_INSTRUCTIONS: Final[str] = PROTOCOL_BLOCK
 # Instructions of the essential tool profile. They name only the tools that profile
 # registers, and stay under ESSENTIAL_INSTRUCTIONS_MAX_CHARS.
@@ -295,9 +313,90 @@ class DatacronMCPServer(MCPServer[DatacronApp]):
                     ],
                     is_error=True,
                 )
+            if not isinstance(exc, UnexpectedToolError) and isinstance(cause, ValidationError):
+                return await self._invalid_arguments_result(name, arguments, cause)
             if cause is None:
                 raise MCPError(INVALID_PARAMS, f"Unknown tool: {name}") from exc
             raise
+
+    async def _invalid_arguments_result(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        cause: ValidationError,
+    ) -> CallToolResult:
+        """Return an input-schema mismatch as the stable JSON error contract.
+
+        No received value is ever echoed: only parameter names, pydantic problem
+        messages and the parameter's own schema fragment.
+        """
+        properties: dict[str, Any] = {}
+        for tool in await self.list_tools():
+            if tool.name == name:
+                raw_properties = tool.input_schema.get("properties")
+                if isinstance(raw_properties, dict):
+                    properties = raw_properties
+                break
+        problems_by_name: dict[str, list[str]] = {}
+        missing: list[str] = []
+        for error in cause.errors(include_url=False, include_input=False, include_context=False):
+            loc = error["loc"]
+            if not loc:
+                continue
+            parameter = str(loc[0])
+            if error["type"] == "missing" and len(loc) == 1:
+                if parameter not in missing:
+                    missing.append(parameter)
+                continue
+            problems = problems_by_name.setdefault(parameter, [])
+            problem = error["msg"][:INVALID_ARGUMENTS_MAX_PROBLEM_CHARS]
+            if problem not in problems:
+                problems.append(problem)
+        fields = [
+            {
+                "name": parameter,
+                "problems": problems[:INVALID_ARGUMENTS_MAX_PROBLEMS],
+                "expected": _expected_schema(properties.get(parameter)),
+            }
+            for parameter, problems in problems_by_name.items()
+        ]
+        unexpected = sorted(
+            {_sanitize_argument_name(key) for key in arguments if key not in properties}
+        )
+        truncated = any(
+            len(items) > INVALID_ARGUMENTS_MAX_ENTRIES for items in (fields, missing, unexpected)
+        ) or any(
+            len(problems) > INVALID_ARGUMENTS_MAX_PROBLEMS for problems in problems_by_name.values()
+        )
+        error_body: dict[str, Any] = {
+            "code": INVALID_ARGUMENTS_CODE,
+            "type": INVALID_ARGUMENTS_TYPE,
+            "message": INVALID_ARGUMENTS_MESSAGE.format(tool=name),
+            "fields": fields[:INVALID_ARGUMENTS_MAX_ENTRIES],
+            "missing": missing[:INVALID_ARGUMENTS_MAX_ENTRIES],
+            "unexpected": unexpected[:INVALID_ARGUMENTS_MAX_ENTRIES],
+            "next_action": ERROR_ACTIONS[INVALID_ARGUMENTS_CODE],
+        }
+        if truncated:
+            error_body["truncated"] = True
+        _LOGGER.info(
+            "Tool %s refused arguments: fields=%s missing=%s unexpected=%s",
+            name,
+            [field["name"] for field in error_body["fields"]],
+            error_body["missing"],
+            error_body["unexpected"],
+        )
+        payload: Any = {"error": error_body}
+        if self.error_redactor is not None:
+            payload = self.error_redactor.redact_value(payload)
+        return CallToolResult(
+            content=[
+                TextContent(
+                    type="text", text=json.dumps(payload, ensure_ascii=True, sort_keys=True)
+                )
+            ],
+            is_error=True,
+        )
 
     async def read_resource(
         self,
@@ -313,6 +412,48 @@ class DatacronMCPServer(MCPServer[DatacronApp]):
             raise MCPError(INTERNAL_ERROR, "Resource read failed") from exc
         except Exception as exc:
             raise MCPError(INTERNAL_ERROR, "Resource read failed") from exc
+
+
+def _sanitize_argument_name(name: str) -> str:
+    """Keep an unknown argument name printable and short before reporting it."""
+    printable = "".join(char if char.isprintable() else "?" for char in name)
+    return printable[:INVALID_ARGUMENTS_MAX_NAME_CHARS]
+
+
+def _strip_schema_titles(node: Any, *, names_map: bool = False) -> Any:
+    """Drop the ``title`` schema keyword everywhere, keeping properties named ``title``."""
+    if isinstance(node, dict):
+        return {
+            key: _strip_schema_titles(value, names_map=key == "properties" and not names_map)
+            for key, value in node.items()
+            if names_map or key != "title"
+        }
+    if isinstance(node, list):
+        return [_strip_schema_titles(item) for item in node]
+    return node
+
+
+def _schema_has_ref(node: Any, *, names_map: bool = False) -> bool:
+    """Return whether a schema fragment uses the ``$ref`` keyword."""
+    if isinstance(node, dict):
+        return any(
+            (not names_map and key == "$ref")
+            or _schema_has_ref(value, names_map=key == "properties" and not names_map)
+            for key, value in node.items()
+        )
+    if isinstance(node, list):
+        return any(_schema_has_ref(item) for item in node)
+    return False
+
+
+def _expected_schema(fragment: Any) -> Any:
+    """Return the bounded schema fragment of a parameter, or a pointer to the input schema."""
+    if not isinstance(fragment, dict) or _schema_has_ref(fragment):
+        return dict(_SCHEMA_POINTER)
+    cleaned = _strip_schema_titles(fragment)
+    if len(json.dumps(cleaned, ensure_ascii=True)) > INVALID_ARGUMENTS_MAX_SCHEMA_CHARS:
+        return dict(_SCHEMA_POINTER)
+    return cleaned
 
 
 def _is_structured_tool_error(result: object) -> bool:

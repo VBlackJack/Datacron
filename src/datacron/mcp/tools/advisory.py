@@ -67,7 +67,7 @@ async def _contradiction_scan_impl(
     try:
         if mode == "confirm":
             if proposal_token is None or not proposal_token.strip():
-                raise ValueError("proposal_token is required in confirm mode")
+                raise ValueError("confirm mode requires proposal_token")
             payload = _within_budget(app, await confirm_proposal(app, proposal_token.strip()))
             _audit(
                 "contradiction_scan",
@@ -82,7 +82,7 @@ async def _contradiction_scan_impl(
         if detail not in {"summary", "full"}:
             raise ValueError("detail must be 'summary' or 'full'")
         if proposal_token is not None:
-            raise ValueError("proposal_token is only valid in confirm mode")
+            raise ValueError("proposal_token applies only to confirm mode")
 
         # Repair stats are intentionally not echoed in the payload: consecutive
         # scans on the same index must be byte-identical, and repair activity

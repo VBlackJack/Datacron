@@ -61,7 +61,7 @@ sont confinées, atomiques par fichier, historisées et auditées.
 | Outil | À quoi il sert |
 |---|---|
 | `create_note_ai` | Crée une nouvelle note typée, sans écraser de fichier existant, et indique son dossier et la note d'état à mettre à jour. |
-| `append_journal` | Ajoute une entrée sous un titre existant d'une note. |
+| `append_journal` | Ajoute une entrée sous un titre d'une note ; un titre absent est créé en fin de note. |
 | `set_frontmatter` | Met à jour les champs de cycle de vie sans toucher au corps Markdown. |
 | `patch_note_preamble` | Remplace ou supprime le préambule avant le premier titre Markdown, avec contrôle de version. |
 | `patch_note_section` | Remplace le contenu sous un titre existant, avec contrôle de version (CAS). |
