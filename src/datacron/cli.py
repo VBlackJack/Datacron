@@ -263,25 +263,25 @@ _SETUP_PROMPT_EXPLANATIONS: Final[dict[_SetupPrompt, tuple[str, ...]]] = {
 
 app = typer.Typer(
     name="datacron",
-    help="Datacron -- local-first MCP server for Markdown vaults.",
+    help=t("cli.app.help"),
     no_args_is_help=True,
     add_completion=False,
 )
 mcp_app = typer.Typer(
     name="mcp",
-    help="MCP server lifecycle commands.",
+    help=t("cli.mcp.help"),
     no_args_is_help=True,
     add_completion=False,
 )
 protocol_app = typer.Typer(
     name="protocol",
-    help="Install or remove Datacron memory instructions in supported clients.",
+    help=t("cli.protocol.help"),
     no_args_is_help=True,
     add_completion=False,
 )
 ops_app = typer.Typer(
     name="ops",
-    help="Inspect or explicitly repair blocked operation recovery.",
+    help=t("cli.ops.help"),
     no_args_is_help=True,
     add_completion=False,
 )
@@ -306,7 +306,7 @@ def main(
         "--version",
         callback=_version_callback,
         is_eager=True,
-        help="Show the version and exit.",
+        help=t("cli.app.version_help"),
     ),
 ) -> None:
     """Configure process logging except for the strictly read-only planner."""
@@ -401,19 +401,19 @@ def _load_vault_yaml_or_exit(
 # ---------------------------------------------------------------------------
 
 
-@app.command()
+@app.command(help=t("cli.init.help"))
 def init(
     vault_path: Path = typer.Argument(
         ...,
         exists=False,
         file_okay=False,
         resolve_path=True,
-        help="Path to the Markdown vault to initialize.",
+        help=t("cli.init.vault_help"),
     ),
     force: bool = typer.Option(
         False,
         "--force",
-        help="Overwrite an existing .datacron/VAULT.yaml.",
+        help=t("cli.help.force"),
     ),
 ) -> None:
     """Initialize the ``.datacron/`` sidecar in a Markdown vault."""
@@ -436,7 +436,7 @@ def init(
     _log_completion("init", started)
 
 
-@app.command()
+@app.command(help=t("cli.status.help"))
 def status(
     vault: Path | None = typer.Option(
         None,
@@ -505,7 +505,7 @@ def _ops_writer(vault_root: Path, settings: Settings) -> FilesystemVaultWriter:
     )
 
 
-@ops_app.command(name="inspect")
+@ops_app.command(name="inspect", help=t("cli.ops.inspect_help"))
 def ops_inspect(
     vault: Path | None = typer.Option(
         None,
@@ -559,19 +559,19 @@ def ops_inspect(
     _log_completion("ops.inspect", started)
 
 
-@ops_app.command(name="repair")
+@ops_app.command(name="repair", help=t("cli.ops.repair_help"))
 def ops_repair(
-    operation_id: str = typer.Option(..., "--operation-id", help="Blocked operation ID."),
-    action: _OpsRepairAction = typer.Option(..., "--action", help="Exact repair action."),
+    operation_id: str = typer.Option(..., "--operation-id", help=t("cli.ops.operation_id_help")),
+    action: _OpsRepairAction = typer.Option(..., "--action", help=t("cli.ops.action_help")),
     expected_disk_hash: str = typer.Option(
         ...,
         "--expected-disk-hash",
-        help="Exact disk SHA-256 copied from `datacron ops inspect`.",
+        help=t("cli.ops.expected_hash_help"),
     ),
     confirm: str | None = typer.Option(
         None,
         "--confirm",
-        help="Repeat the exact operation ID to authorize the repair.",
+        help=t("cli.ops.confirm_help"),
     ),
     vault: Path | None = typer.Option(
         None,
@@ -706,7 +706,7 @@ def _recommended_id_action(
     return f"none -- {'; '.join(refusals)}"
 
 
-@ops_app.command(name="inspect-id")
+@ops_app.command(name="inspect-id", help=t("cli.ops.inspect_id_help"))
 def ops_inspect_id(
     vault: Path | None = typer.Option(
         None,
@@ -756,19 +756,19 @@ def ops_inspect_id(
     _log_completion("ops.inspect-id", started)
 
 
-@ops_app.command(name="repair-id")
+@ops_app.command(name="repair-id", help=t("cli.ops.repair_id_help"))
 def ops_repair_id(
-    rel_path: str = typer.Option(..., "--rel-path", help="Vault-relative note path."),
-    action: _OpsRepairIdAction = typer.Option(..., "--action", help="Exact repair action."),
+    rel_path: str = typer.Option(..., "--rel-path", help=t("cli.ops.rel_path_help")),
+    action: _OpsRepairIdAction = typer.Option(..., "--action", help=t("cli.ops.action_help")),
     expected_hash: str = typer.Option(
         ...,
         "--expected-hash",
-        help="Exact note SHA-256 copied from `datacron ops inspect-id`.",
+        help=t("cli.ops.expected_note_hash_help"),
     ),
     confirm: str | None = typer.Option(
         None,
         "--confirm",
-        help="Repeat the exact note path to authorize the repair.",
+        help=t("cli.ops.confirm_path_help"),
     ),
     vault: Path | None = typer.Option(
         None,
@@ -1218,7 +1218,7 @@ async def _index_status_label(db_path: Path) -> str:
     return _INDEX_EMPTY
 
 
-@app.command()
+@app.command(help=t("cli.index.help"))
 def index(
     vault: Path | None = typer.Option(None, "--vault", "-v", help=VAULT_ROOT_HELP),
     memory_vault: Path | None = typer.Option(None, "--memory-vault", help=MEMORY_VAULT_HELP),
@@ -1228,7 +1228,7 @@ def index(
     asyncio.run(_run_index(vault_root, drop_first=False, settings=settings))
 
 
-@app.command()
+@app.command(help=t("cli.reindex.help"))
 def reindex(
     vault: Path | None = typer.Option(None, "--vault", "-v", help=VAULT_ROOT_HELP),
     memory_vault: Path | None = typer.Option(None, "--memory-vault", help=MEMORY_VAULT_HELP),
@@ -1254,7 +1254,7 @@ _PARAMETER_SOURCE_COMMAND_LINE: Final[str] = "COMMANDLINE"
 _EXIT_SCRUB_ANOMALIES: Final[int] = 2
 
 
-@app.command()
+@app.command(help=t("cli.reorganize.help"))
 def reorganize(
     vault: Path | None = typer.Option(None, "--vault", "-v", help=VAULT_ROOT_HELP),
     memory_vault: Path | None = typer.Option(None, "--memory-vault", help=MEMORY_VAULT_HELP),
@@ -1359,7 +1359,7 @@ def reorganize(
         raise typer.Exit(code=_EXIT_DEVIATIONS_FOUND)
 
 
-@app.command(name="scrub-init")
+@app.command(name="scrub-init", help=t("cli.scrub.init_help"))
 def scrub_init(
     vault: Path | None = typer.Option(None, "--vault", "-v", help=VAULT_ROOT_HELP),
     memory_vault: Path | None = typer.Option(None, "--memory-vault", help=MEMORY_VAULT_HELP),
@@ -1380,7 +1380,7 @@ def scrub_init(
     )
 
 
-@app.command()
+@app.command(help=t("cli.scrub.help"))
 def scrub(
     vault: Path | None = typer.Option(None, "--vault", "-v", help=VAULT_ROOT_HELP),
     memory_vault: Path | None = typer.Option(None, "--memory-vault", help=MEMORY_VAULT_HELP),
@@ -1498,42 +1498,42 @@ async def _run_index(
     )
 
 
-@app.command(name="eval")
+@app.command(name="eval", help=t("cli.eval.help"))
 def eval_(
     questions: Path = typer.Option(
         ...,
         "--questions",
         exists=True,
-        help="Path to an eval-questions YAML file.",
+        help=t("cli.eval.questions_help"),
     ),
     vault: Path | None = typer.Option(None, "--vault", "-v", help=VAULT_ROOT_HELP),
     memory_vault: Path | None = typer.Option(None, "--memory-vault", help=MEMORY_VAULT_HELP),
     pipeline: EvalPipeline = typer.Option(
         EvalPipeline.TOOL,
         "--pipeline",
-        help="Retrieval layer to evaluate: tool or store.",
+        help=t("cli.eval.pipeline_help"),
         case_sensitive=False,
     ),
     transport: EvalTransport = typer.Option(
         EvalTransport.IMPL,
         "--transport",
-        help="Tool invocation transport: impl or e2e.",
+        help=t("cli.eval.transport_help"),
         case_sensitive=False,
     ),
     save_baseline: bool = typer.Option(
         False,
         "--save-baseline",
-        help="Save aggregate metrics as this vault's local baseline.",
+        help=t("cli.eval.save_baseline_help"),
     ),
     compare: bool = typer.Option(
         False,
         "--compare",
-        help="Compare against the vault-local baseline and enforce regression gates.",
+        help=t("cli.eval.compare_help"),
     ),
     json_output: bool = typer.Option(
         False,
         "--json",
-        help="Emit a machine-readable JSON report instead of the Rich table.",
+        help=t("cli.eval.json_help"),
     ),
 ) -> None:
     """Evaluate retrieval quality against the real MCP search pipeline."""
@@ -1842,13 +1842,13 @@ def _prompt_read_only_and_protocol(
     return resolved_read_only, resolved_protocol
 
 
-@app.command()
+@app.command(help=t("cli.setup.help"))
 def setup(
     vault: Path | None = typer.Option(
         None,
         "--vault",
         "-v",
-        help="Vault root to set up. Prompted interactively if omitted.",
+        help=t("cli.setup.vault_help"),
     ),
     memory_vault: Path | None = typer.Option(
         None,
@@ -1868,89 +1868,73 @@ def setup(
     client: str | None = typer.Option(
         None,
         "--client",
-        help=f"MCP client to configure ({', '.join(CLIENT_CHOICES)}). 'all' auto-detects.",
+        help=t("cli.setup.client_help", choices=", ".join(CLIENT_CHOICES)),
     ),
     scope: str | None = typer.Option(
         None,
         "--scope",
-        help=f"For --client all, config scope ({', '.join(INSTALL_SCOPE_CHOICES)}).",
+        help=t("cli.help.scope_choices", choices=", ".join(INSTALL_SCOPE_CHOICES)),
     ),
     enable_write: bool | None = typer.Option(
         None,
         "--enable-write/--no-write",
-        help=(
-            "Enable the confined write tools on a subfolder, or remove an existing "
-            "write allowlist. Omitted, a rerun keeps what the client config holds."
-        ),
+        help=(t("cli.setup.write_help")),
     ),
     write_path: Path | None = typer.Option(
         None,
         "--write-path",
-        help="Write-allowlisted directory (implies --enable-write).",
+        help=t("cli.setup.write_path_help"),
     ),
     machine_wide_write: bool = typer.Option(
         False,
         "--machine-wide-write",
-        help="Apply the write allowlist to the user environment for future clients.",
+        help=t("cli.setup.machine_wide_help"),
     ),
     durability: str | None = typer.Option(
         None,
         "--durability",
-        help="Durability mode (best-effort or strict).",
+        help=t("cli.setup.durability_help"),
     ),
     runbook_vault: Path | None = typer.Option(
         None,
         "--runbook-vault",
-        help=(
-            "Folder of the vault that holds runbooks, one sub-folder per project; "
-            "runbook_capture creates and fills runbooks there and nowhere else. "
-            "Omitted, a rerun keeps what the client config holds."
-        ),
+        help=(t("cli.setup.runbook_vault_help")),
     ),
     tool_profile: str | None = typer.Option(
         None,
         "--tool-profile",
-        help=(
-            f"MCP tool profile ({', '.join(sorted(VALID_TOOL_PROFILES))}). "
-            "Omitted, a rerun keeps what the client config holds."
-        ),
+        help=(t("cli.setup.tool_profile_help", profiles=", ".join(sorted(VALID_TOOL_PROFILES)))),
     ),
     read_only: bool | None = typer.Option(
         None,
         "--read-only/--no-read-only",
-        help=(
-            "Configure the server for certified read-only mode, or remove it. "
-            "Omitted, a rerun keeps what the client config holds."
-        ),
+        help=(t("cli.setup.read_only_help")),
     ),
     build_index: bool = typer.Option(
         True,
         "--index/--no-index",
-        help="Build the search index during setup.",
+        help=t("cli.setup.index_help"),
     ),
     reset: bool = typer.Option(
         False,
         "--reset",
-        help=(
-            "Reset all VAULT.yaml settings and the generated index before setup; "
-            "notes, identities, and audit data are preserved."
-        ),
+        help=(t("cli.setup.reset_help")),
     ),
     force: bool = typer.Option(
         False,
         "--force",
-        help="Overwrite an existing .datacron/VAULT.yaml.",
+        help=t("cli.help.force"),
     ),
     assume_yes: bool = typer.Option(
         False,
         "--yes",
         "-y",
-        help="Accept defaults for every unspecified option; no prompts.",
+        help=t("cli.setup.yes_help"),
     ),
     protocol_enabled: bool = typer.Option(
         False,
         "--protocol",
-        help="Install the Datacron memory protocol into detected client instructions.",
+        help=t("cli.setup.protocol_help"),
     ),
     preset: str | None = typer.Option(
         None,
@@ -2136,7 +2120,7 @@ def migrate_memory(
     scope: str = typer.Option(
         INSTALL_SCOPE_USER,
         "--scope",
-        help=f"For --client all, config scope ({', '.join(INSTALL_SCOPE_CHOICES)}).",
+        help=t("cli.help.scope_choices", choices=", ".join(INSTALL_SCOPE_CHOICES)),
     ),
     enable_write: bool | None = typer.Option(
         None,
@@ -2642,17 +2626,17 @@ def _render_setup_result(result: SetupResult, *, failed: bool = False) -> None:
     _print("Verify from your client with get_health, or run `datacron status`.")
 
 
-@app.command()
+@app.command(help=t("cli.unregister.help"))
 def unregister(
     client: str | None = typer.Option(
         CLIENT_ALL,
         "--client",
-        help="Client identifier to clean, or all (default).",
+        help=t("cli.unregister.client_help"),
     ),
     scope: str | None = typer.Option(
         INSTALL_SCOPE_BOTH,
         "--scope",
-        help=f"Config scope ({', '.join(INSTALL_SCOPE_CHOICES)}); defaults to both.",
+        help=t("cli.unregister.scope_help", choices=", ".join(INSTALL_SCOPE_CHOICES)),
     ),
     vault: Path | None = typer.Option(
         None,
@@ -2664,7 +2648,7 @@ def unregister(
         False,
         "--yes",
         "-y",
-        help="Remove entries without confirmation.",
+        help=t("cli.unregister.yes_help"),
     ),
 ) -> None:
     """Remove Datacron's MCP entry from existing client configs."""
@@ -2742,11 +2726,13 @@ def unregister(
 # ---------------------------------------------------------------------------
 
 
-@protocol_app.command("status")
+@protocol_app.command("status", help=t("cli.protocol.status_help"))
 def protocol_status_command(
-    client: str = typer.Option(PROTOCOL_ALL, "--client", help="Client identifier or all."),
-    scope: str = typer.Option(SCOPE_USER, "--scope", help="user or project"),
-    project: Path | None = typer.Option(None, "--project", help="Project root."),
+    client: str = typer.Option(PROTOCOL_ALL, "--client", help=t("cli.protocol.status_client_help")),
+    scope: str = typer.Option(SCOPE_USER, "--scope", help=t("cli.protocol.status_scope_help")),
+    project: Path | None = typer.Option(
+        None, "--project", help=t("cli.protocol.status_project_help")
+    ),
 ) -> None:
     """Inspect protocol distribution as JSON without modifying client files."""
 
@@ -2761,22 +2747,22 @@ def protocol_status_command(
     typer.echo(json.dumps(result, indent=2))
 
 
-@protocol_app.command("install")
+@protocol_app.command("install", help=t("cli.protocol.install_help"))
 def protocol_install(
     client: str = typer.Option(
         PROTOCOL_ALL,
         "--client",
-        help=(f"Client identifier ({', '.join(PROTOCOL_CLIENT_IDS)}), or all detected clients."),
+        help=(t("cli.protocol.install_client_help", ids=", ".join(PROTOCOL_CLIENT_IDS))),
     ),
     scope: str = typer.Option(
         SCOPE_USER,
         "--scope",
-        help=f"Protocol target scope ({', '.join(INSTALL_SCOPE_CHOICES)}).",
+        help=t("cli.protocol.scope_help", choices=", ".join(INSTALL_SCOPE_CHOICES)),
     ),
     project: Path | None = typer.Option(
         None,
         "--project",
-        help="Code project root for project-scope protocol targets; defaults to cwd.",
+        help=t("cli.protocol.project_help"),
     ),
 ) -> None:
     """Install or refresh the marked Datacron memory protocol block."""
@@ -2800,22 +2786,22 @@ def protocol_install(
         raise typer.Exit(code=1)
 
 
-@protocol_app.command("uninstall")
+@protocol_app.command("uninstall", help=t("cli.protocol.uninstall_help"))
 def protocol_uninstall(
     client: str = typer.Option(
         PROTOCOL_ALL,
         "--client",
-        help=(f"Client identifier ({', '.join(PROTOCOL_CLIENT_IDS)}), or all relevant clients."),
+        help=(t("cli.protocol.uninstall_client_help", ids=", ".join(PROTOCOL_CLIENT_IDS))),
     ),
     scope: str = typer.Option(
         SCOPE_USER,
         "--scope",
-        help=f"Protocol target scope ({', '.join(INSTALL_SCOPE_CHOICES)}).",
+        help=t("cli.protocol.scope_help", choices=", ".join(INSTALL_SCOPE_CHOICES)),
     ),
     project: Path | None = typer.Option(
         None,
         "--project",
-        help="Code project root for project-scope protocol targets; defaults to cwd.",
+        help=t("cli.protocol.project_help"),
     ),
 ) -> None:
     """Remove only the marked Datacron memory protocol block."""
@@ -2928,7 +2914,7 @@ def _render_protocol_outcomes(
 # ---------------------------------------------------------------------------
 
 
-@mcp_app.command("serve")
+@mcp_app.command("serve", help=t("cli.mcp.serve_help"))
 def mcp_serve(
     vault: Path | None = typer.Option(None, "--vault", "-v", help=VAULT_ROOT_HELP),
 ) -> None:
@@ -2960,12 +2946,12 @@ def mcp_serve(
         _LOGGER.info("cli.mcp_serve received KeyboardInterrupt; exiting cleanly")
 
 
-@mcp_app.command("install")
+@mcp_app.command("install", help=t("cli.mcp.install_help"))
 def mcp_install(
     client: str = typer.Option(
         ...,
         "--client",
-        help="Client identifier (claude-desktop).",
+        help=t("cli.mcp.install_client_help"),
     ),
     vault: Path | None = typer.Option(
         None,
@@ -2976,7 +2962,7 @@ def mcp_install(
     config_path: Path | None = typer.Option(
         None,
         "--config-path",
-        help="Override the target config file (for testing or non-standard installs).",
+        help=t("cli.mcp.install_config_path_help"),
     ),
 ) -> None:
     """Write the Datacron MCP server entry into a target client's config."""
@@ -3006,7 +2992,7 @@ def mcp_install(
     )
 
 
-@app.command("graph-health")
+@app.command("graph-health", help=t("cli.graph_health.help"))
 def graph_health_cmd(
     vault_arg: Path | None = typer.Argument(
         None,
@@ -3028,12 +3014,12 @@ def graph_health_cmd(
         "--hub-limit",
         min=1,
         max=100,
-        help="Maximum number of top hub notes to report.",
+        help=t("cli.graph_health.top_help"),
     ),
     as_json: bool = typer.Option(
         False,
         "--json",
-        help="Emit machine-readable JSON output.",
+        help=t("cli.help.json_output"),
     ),
 ) -> None:
     """Analyze wikilink integrity, orphan notes, hub notes, and cross-vault links."""
@@ -3089,7 +3075,7 @@ def graph_health_cmd(
         )
 
 
-@app.command("compact-memory")
+@app.command("compact-memory", help=t("cli.compact_memory.help"))
 def compact_memory_cmd(
     vault_arg: Path | None = typer.Argument(
         None,
@@ -3110,17 +3096,17 @@ def compact_memory_cmd(
         30,
         "--older-than-days",
         min=0,
-        help="Consolidate journal notes older than this number of days.",
+        help=t("cli.compact_memory.older_than_help"),
     ),
     apply: bool = typer.Option(
         False,
         "--apply/--dry-run",
-        help="Write monthly digests and tag compacted source journals (default: --dry-run).",
+        help=t("cli.compact_memory.apply_help"),
     ),
     as_json: bool = typer.Option(
         False,
         "--json",
-        help="Emit machine-readable JSON output.",
+        help=t("cli.help.json_output"),
     ),
 ) -> None:
     """Consolidate historical _memory/journal/ notes into monthly archive digests."""
@@ -3176,13 +3162,13 @@ def compact_memory_cmd(
 
 config_app = typer.Typer(
     name="config",
-    help="Inspect or update .datacron/VAULT.yaml under Compare-And-Swap (CAS) protection.",
+    help=t("cli.config.help"),
     no_args_is_help=True,
 )
 app.add_typer(config_app, name="config")
 
 
-@config_app.command("get")
+@config_app.command("get", help=t("cli.config.get_help"))
 def config_get_cmd(
     vault_arg: Path | None = typer.Argument(
         None,
@@ -3197,7 +3183,7 @@ def config_get_cmd(
     target: str = typer.Option(
         "vault",
         "--target",
-        help="Configuration target ('vault' or 'companion').",
+        help=t("cli.help.config_target"),
     ),
     memory_vault: Path | None = typer.Option(
         None,
@@ -3207,7 +3193,7 @@ def config_get_cmd(
     as_json: bool = typer.Option(
         False,
         "--json/--text",
-        help="Emit machine-readable CAS configuration snapshot.",
+        help=t("cli.help.config_snapshot"),
     ),
 ) -> None:
     """Read `.datacron/VAULT.yaml` or Companion profile and its SHA-256 CAS hash."""
@@ -3243,12 +3229,12 @@ def config_get_cmd(
     _print(f"valid: {snap.valid}")
 
 
-@config_app.command("set")
+@config_app.command("set", help=t("cli.config.set_help"))
 def config_set_cmd(
     values_json: str = typer.Option(
         ...,
         "--values-json",
-        help="JSON object containing VAULT.yaml or Companion profile fields to write.",
+        help=t("cli.config.set_payload_help"),
     ),
     vault_arg: Path | None = typer.Argument(
         None,
@@ -3263,7 +3249,7 @@ def config_set_cmd(
     target: str = typer.Option(
         "vault",
         "--target",
-        help="Configuration target ('vault' or 'companion').",
+        help=t("cli.help.config_target"),
     ),
     memory_vault: Path | None = typer.Option(
         None,
@@ -3273,12 +3259,12 @@ def config_set_cmd(
     expected_hash: str | None = typer.Option(
         None,
         "--expected-hash",
-        help="Expected SHA-256 content_hash from `datacron config get`.",
+        help=t("cli.config.set_expected_hash_help"),
     ),
     expect_absent: bool = typer.Option(
         False,
         "--expect-absent",
-        help="Require target file not to exist before writing.",
+        help=t("cli.config.set_create_only_help"),
     ),
     reset_invalid: bool = typer.Option(
         False,
@@ -3288,7 +3274,7 @@ def config_set_cmd(
     as_json: bool = typer.Option(
         False,
         "--json/--text",
-        help="Emit machine-readable CAS configuration snapshot.",
+        help=t("cli.help.config_snapshot"),
     ),
 ) -> None:
     """Atomically write `.datacron/VAULT.yaml` or Companion profile with CAS verification."""
@@ -3398,7 +3384,7 @@ def config_set_cmd(
     )
 
 
-@app.command("companion")
+@app.command("companion", help=t("cli.companion.help"))
 def companion_cmd(
     vault: Path | None = typer.Option(
         None,
@@ -3416,12 +3402,12 @@ def companion_cmd(
         "--port",
         min=0,
         max=65535,
-        help="Localhost TCP port (0 selects an ephemeral free port).",
+        help=t("cli.companion.port_help"),
     ),
     no_browser: bool = typer.Option(
         False,
         "--no-browser",
-        help="Start the Companion server without opening a desktop window.",
+        help=t("cli.companion.no_window_help"),
     ),
 ) -> None:
     """Launch the Datacron Companion graphical control panel on 127.0.0.1."""

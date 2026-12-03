@@ -66,7 +66,12 @@
       "migrate_enable_write": "Activer ou retirer la liste d'écriture autorisée dans les clients reconfigurés. Omis, le réglage d'écriture actuel de l'entrée client est conservé.",
       "reset_invalid": "Autoriser l'écriture à remplacer un fichier invalide ou illisible par les valeurs par défaut et les valeurs fournies. Sans cette option, un fichier invalide est refusé, jamais réinitialisé.",
       "migrate_cleanup_only": "Ne rien copier : vérifier le _memory/ source par rapport au vault mémoire (ou au manifeste de copie) d'une migration précédente, puis supprimer les .datacron/ et _memory/ sources. Incompatible avec --keep-source/--cleanup-source, --client, --scope et --enable-write/--no-write.",
-      "single_vault": "Ramener une installation Dual-Vault en vault unique : l'entrée cliente perd DATACRON_MEMORY_ROOT au lieu de le conserver."
+      "single_vault": "Ramener une installation Dual-Vault en vault unique : l'entrée cliente perd DATACRON_MEMORY_ROOT au lieu de le conserver.",
+      "force": "Écrase un .datacron/VAULT.yaml existant.",
+      "scope_choices": "Avec --client all, portée de la configuration ({choices}).",
+      "json_output": "Émet une sortie JSON lisible par machine.",
+      "config_target": "Cible de configuration ('vault' ou 'companion').",
+      "config_snapshot": "Émet un instantané de configuration CAS lisible par machine."
     },
     "setup": {
       "memory_vault_explain_1": "Le mode Dual-Vault sépare votre vault de documentation du sidecar Datacron (.datacron/) et de la mémoire agent (_memory/).",
@@ -134,11 +139,26 @@
       "read_only_prompt": "Configurer le mode lecture seule certifié ?",
       "protocol_prompt": "Installer le protocole mémoire Datacron dans les instructions des clients détectés ?",
       "reset_prompt": "Réinitialiser la configuration Datacron et l'index généré pour ce vault ?",
-      "reset_cancelled": "Réinitialisation annulée ; rien n'a changé."
+      "reset_cancelled": "Réinitialisation annulée ; rien n'a changé.",
+      "help": "Configuration guidée de bout en bout : initialise le vault, branche un client MCP et construit l'index.\n\nFonctionne en mode interactif par défaut et demande l'emplacement du vault ainsi que chaque option non fournie en paramètre. Avec ``--reset``, l'index généré et tous les réglages personnalisés de ``VAULT.yaml`` sont supprimés, puis setup les recrée. L'index est reconstruit, sauf si ``--no-index`` laisse vide son répertoire recréé. Les identités de notes, les données d'audit, les journaux du sidecar et les fichiers Markdown restent inchangés. Passez ``--yes`` pour une exécution sans surveillance qui accepte les valeurs par défaut, ou fournissez des options pour scripter toute la configuration.",
+      "vault_help": "Racine du vault à configurer. Demandée interactivement si omise.",
+      "client_help": "Client MCP à configurer ({choices}). 'all' détecte automatiquement.",
+      "write_help": "Active les outils d'écriture confinés sur un sous-dossier, ou retire une liste d'autorisation d'écriture existante. Omis, une nouvelle exécution conserve ce que contient la configuration du client.",
+      "write_path_help": "Répertoire autorisé en écriture (implique --enable-write).",
+      "machine_wide_help": "Applique la liste d'autorisation d'écriture à l'environnement utilisateur pour les futurs clients.",
+      "durability_help": "Mode de durabilité (best-effort ou strict).",
+      "runbook_vault_help": "Dossier du vault contenant les runbooks, un sous-dossier par projet ; runbook_capture y crée et y remplit les runbooks, et nulle part ailleurs. Omis, une nouvelle exécution conserve ce que contient la configuration du client.",
+      "tool_profile_help": "Profil d'outils MCP ({profiles}). Omis, une nouvelle exécution conserve ce que contient la configuration du client.",
+      "read_only_help": "Configure le serveur en mode lecture seule certifié, ou le retire. Omis, une nouvelle exécution conserve ce que contient la configuration du client.",
+      "index_help": "Construit l'index de recherche pendant la configuration.",
+      "reset_help": "Réinitialise tous les réglages de VAULT.yaml et l'index généré avant la configuration ; les notes, les identités et les données d'audit sont conservées.",
+      "yes_help": "Accepte les valeurs par défaut pour chaque option non précisée ; aucune question posée.",
+      "protocol_help": "Installe le protocole mémoire Datacron dans les instructions des clients détectés."
     },
     "status": {
       "memory_root": "  memory_root: {memory_root}",
-      "extra_vaults": "  extra_vaults: {extra_vaults}"
+      "extra_vaults": "  extra_vaults: {extra_vaults}",
+      "help": "Affiche les métadonnées du vault, le nombre de notes et la fraîcheur de l'index."
     },
     "migrate_memory": {
       "help": "Migrer .datacron/ et _memory/ d'un vault unique vers un répertoire mémoire Dual-Vault dédié.",
@@ -173,29 +193,47 @@
       "recipe_help": "Recette éditoriale JSON optionnelle de notes de consolidation sourcées.",
       "source_help": "Chemin relatif au vault de la note à découper en notes de sections H2.",
       "missing_required_note_field": "Champ de note requis manquant : {field}",
-      "source_not_admitted": "La source n'est pas une note admise dans le périmètre sélectionné"
+      "source_not_admitted": "La source n'est pas une note admise dans le périmètre sélectionné",
+      "audit_help": "Affiche un rapport de lisibilité ciblé en JSON sans modifier le vault.\n\nLe code de sortie 0 signifie le succès ; 2 signifie que le vault, les options, la recette ou le bundle n'ont pas pu être lus ou sont invalides.",
+      "prepare_help": "Crée un aperçu externe, un instantané des sources, un diff et le manifeste d'application exact.\n\nLe code de sortie 0 signifie le succès ; 2 signifie que le vault, les options, la recette ou le bundle n'ont pas pu être lus ou sont invalides.",
+      "check_help": "Revérifie la fraîcheur des sources, l'intégrité de l'aperçu et l'admission exacte du manifeste.\n\nLe code de sortie 0 signifie le succès ; 2 signifie que le vault, les options, la recette ou le bundle n'ont pas pu être lus ou sont invalides.",
+      "split_help": "Affiche une recette de découpe H2 exacte ; conserve les notes d'origine et leurs ancres.\n\nLe code de sortie 0 signifie le succès ; 2 signifie que le vault, les options, la recette ou le bundle n'ont pas pu être lus ou sont invalides."
     },
     "graph_health": {
       "summary": "Santé du graphe : {total_notes} notes, {total_links} liens ({resolved_links} résolus, {broken_links} cassés, {orphan_notes} orphelines, {cross_vault_links} inter-vaults).",
       "broken_item": "  [cassé] {source_rel_path} -> [[{target_alias}]]",
       "orphan_item": "  [orpheline] {rel_path} ({title})",
-      "hub_item": "  [hub] {rel_path} (entrants={incoming_count}, sortants={outgoing_count})"
+      "hub_item": "  [hub] {rel_path} (entrants={incoming_count}, sortants={outgoing_count})",
+      "help": "Analyse l'intégrité des wikilinks, les notes orphelines, les notes pivots et les liens inter-vaults.",
+      "top_help": "Nombre maximal de notes pivots principales à signaler."
     },
     "compact_memory": {
       "dry_run_summary": "Aperçu de compaction mémoire (seuil < {cutoff_date}) : {candidate_count} notes de journal réparties sur {digest_count} digests mensuels ({superseded_count} notes remplacées détectées).",
       "applied_summary": "Compaction mémoire terminée : {compacted_count} notes de journal consolidées dans {digests_written} digests mensuels.",
-      "digest_item": "  [digest] {digest_rel_path} ({source_note_count} notes sources)"
+      "digest_item": "  [digest] {digest_rel_path} ({source_note_count} notes sources)",
+      "help": "Consolide les anciennes notes de _memory/journal/ en digests d'archive mensuels.",
+      "older_than_help": "Consolide les notes de journal plus anciennes que ce nombre de jours.",
+      "apply_help": "Écrit les digests mensuels et marque les journaux sources compactés (par défaut : --dry-run)."
     },
     "config": {
       "saved": "Configuration enregistrée ({config_path}, hash={content_hash}).",
       "invalid": "Configuration Datacron invalide : {detail}",
       "read_only_refused": "Écriture de VAULT.yaml refusée : le mode lecture seule est actif (DATACRON_READ_ONLY ou force_read_only de la politique système).",
-      "companion_read_only_refused": "Modification du profil Companion refusée : le mode lecture seule est actif (DATACRON_READ_ONLY ou force_read_only de la politique système) ; seul ui_language peut changer."
+      "companion_read_only_refused": "Modification du profil Companion refusée : le mode lecture seule est actif (DATACRON_READ_ONLY ou force_read_only de la politique système) ; seul ui_language peut changer.",
+      "get_help": "Lit `.datacron/VAULT.yaml` ou le profil Companion et son hash CAS SHA-256.",
+      "set_help": "Écrit atomiquement `.datacron/VAULT.yaml` ou le profil Companion avec vérification CAS.",
+      "help": "Inspecte ou met à jour .datacron/VAULT.yaml sous protection Compare-And-Swap (CAS).",
+      "set_payload_help": "Objet JSON contenant les champs de VAULT.yaml ou du profil Companion à écrire.",
+      "set_expected_hash_help": "content_hash SHA-256 attendu, issu de `datacron config get`.",
+      "set_create_only_help": "Exige que le fichier cible n'existe pas avant l'écriture."
     },
     "companion": {
       "launching": "Datacron Companion à l'écoute sur {url}",
       "press_ctrl_c": "Appuyez sur Ctrl+C pour arrêter le serveur Companion.",
-      "profile_not_saved": "Profil Companion non enregistré : {detail}"
+      "profile_not_saved": "Profil Companion non enregistré : {detail}",
+      "help": "Lance le panneau de contrôle graphique Datacron Companion sur 127.0.0.1.",
+      "port_help": "Port TCP localhost (0 choisit un port libre éphémère).",
+      "no_window_help": "Démarre le serveur Companion sans ouvrir de fenêtre de bureau."
     },
     "warning": {
       "env_memory_root_ignored": "DATACRON_MEMORY_ROOT ({memory_root}) appartient au vault désigné par DATACRON_VAULT_ROOT, pas à {vault} ; il est ignoré. Passer --memory-vault pour utiliser un vault mémoire dédié.",
@@ -207,10 +245,19 @@
       "self_contained_vault_with_env_memory": "{vault} a son propre .datacron/VAULT.yaml, mais DATACRON_MEMORY_ROOT ({memory_root}) le lierait à un autre vault mémoire, et DATACRON_VAULT_ROOT n'est pas défini. Passer --memory-vault, ou définir DATACRON_VAULT_ROOT sur le vault auquel appartient ce vault mémoire."
     },
     "eval": {
-      "failed": "Échec de l'évaluation : {detail}"
+      "failed": "Échec de l'évaluation : {detail}",
+      "help": "Évalue la qualité de la récupération face au vrai pipeline de recherche MCP.",
+      "questions_help": "Chemin d'un fichier YAML de questions d'évaluation.",
+      "pipeline_help": "Couche de récupération à évaluer : tool ou store.",
+      "transport_help": "Transport d'invocation des outils : impl ou e2e.",
+      "save_baseline_help": "Enregistre les métriques agrégées comme référence locale de ce vault.",
+      "compare_help": "Compare à la référence locale du vault et applique les seuils de régression.",
+      "json_help": "Émet un rapport JSON lisible par machine au lieu du tableau Rich."
     },
     "scrub": {
-      "failed": "Échec du contrôle d'intégrité : {detail}"
+      "failed": "Échec du contrôle d'intégrité : {detail}",
+      "init_help": "Crée explicitement les canaris d'intégrité configurés, sans jamais en écraser.",
+      "help": "Exécute une fenêtre de scrub d'intégrité configurée, reprenable, en alerte seule."
     },
     "doctor": {
       "help": "Exécute un diagnostic en lecture seule sur le vault, l'index, le confinement et les clients.",
@@ -270,7 +317,8 @@
       "no_config": "Aucun fichier .datacron/VAULT.yaml trouvé sous {vault_root}.",
       "bad_kind": "--kind '{value}' inconnu. Valeurs attendues : {allowed}.",
       "bad_vault": "La racine du vault n'est pas un répertoire lisible : {vault_root}.",
-      "bad_config": "Configuration d'organisation invalide : {detail}"
+      "bad_config": "Configuration d'organisation invalide : {detail}",
+      "help": "Mesure l'écart entre le vault et l'organisation qu'il déclare.\n\nLecture seule par construction. Le code de sortie 0 signifie aucun écart, 1 que le rapport n'est pas vide, et 2 que le vault ou sa configuration n'a pas pu être lu -- un rapport non vide est donc détectable en CI sans être une erreur."
     },
     "policy": {
       "help": "Valide, inspecte ou exporte le schéma JSON d'un fichier policy.yaml entreprise.",
@@ -313,6 +361,60 @@
       "err_unknown_report_format": "Format inconnu '{fmt}'. Attendu : 'text', 'json' ou 'sarif'.",
       "err_policy_not_found": "Fichier de politique système introuvable : {path}",
       "scan_error_item": "  [ERREUR] analyse : {error}"
+    },
+    "init": {
+      "help": "Initialise le sidecar ``.datacron/`` dans un vault Markdown.",
+      "vault_help": "Chemin du vault Markdown à initialiser."
+    },
+    "ops": {
+      "inspect_help": "Inspecte les manifestes d'opérations bloquées sans modifier l'état durable.",
+      "repair_help": "Répare une opération bloquée, sous confirmation de l'ID exact et du hash du disque.",
+      "inspect_id_help": "Inspecte les divergences d'identité des notes sans modifier l'état durable.",
+      "repair_id_help": "Répare l'identité divergente d'une note, sous confirmation du chemin et du hash exacts.",
+      "help": "Inspecte ou répare explicitement la reprise des opérations bloquées.",
+      "operation_id_help": "ID de l'opération bloquée.",
+      "action_help": "Action de réparation exacte.",
+      "expected_hash_help": "SHA-256 exact du disque, copié depuis `datacron ops inspect`.",
+      "confirm_help": "Répétez l'ID exact de l'opération pour autoriser la réparation.",
+      "rel_path_help": "Chemin de la note relatif au vault.",
+      "expected_note_hash_help": "SHA-256 exact de la note, copié depuis `datacron ops inspect-id`.",
+      "confirm_path_help": "Répétez le chemin exact de la note pour autoriser la réparation."
+    },
+    "index": {
+      "help": "Construit ou rafraîchit l'index FTS5 du vault."
+    },
+    "reindex": {
+      "help": "Construit, valide et publie atomiquement un index FTS5 de remplacement complet."
+    },
+    "unregister": {
+      "help": "Retire l'entrée MCP de Datacron des configurations client existantes.",
+      "client_help": "Identifiant du client à nettoyer, ou all (par défaut).",
+      "scope_help": "Portée de la configuration ({choices}) ; les deux par défaut.",
+      "yes_help": "Retire les entrées sans confirmation."
+    },
+    "protocol": {
+      "status_help": "Inspecte la distribution du protocole en JSON sans modifier les fichiers des clients.",
+      "install_help": "Installe ou rafraîchit le bloc balisé du protocole mémoire Datacron.",
+      "uninstall_help": "Retire uniquement le bloc balisé du protocole mémoire Datacron.",
+      "help": "Installe ou retire les instructions mémoire de Datacron dans les clients pris en charge.",
+      "status_client_help": "Identifiant du client, ou all.",
+      "status_scope_help": "Portée : user ou project",
+      "status_project_help": "Racine du projet.",
+      "install_client_help": "Identifiant du client ({ids}), ou tous les clients détectés.",
+      "scope_help": "Portée cible du protocole ({choices}).",
+      "project_help": "Racine du projet de code pour les cibles de protocole de portée project ; le répertoire courant par défaut.",
+      "uninstall_client_help": "Identifiant du client ({ids}), ou tous les clients concernés."
+    },
+    "mcp": {
+      "serve_help": "Exécute le serveur MCPServer en stdio.\n\nLit les messages JSON-RPC MCP sur stdin et répond sur stdout. Le serveur expose les outils de lecture, d'écriture et d'exploitation enregistrés, ainsi que les trois ressources du vault. Les journaux vont vers le FileLogger configuré ; stdout est réservé au protocole de trame MCP.",
+      "install_help": "Écrit l'entrée du serveur MCP Datacron dans la configuration d'un client cible.",
+      "help": "Commandes du cycle de vie du serveur MCP.",
+      "install_client_help": "Identifiant du client (claude-desktop).",
+      "install_config_path_help": "Remplace le fichier de configuration cible (pour les tests ou les installations non standard)."
+    },
+    "app": {
+      "help": "Datacron -- serveur MCP local-first pour vaults Markdown.",
+      "version_help": "Affiche la version et quitte."
     }
   },
   "doctor_check": {
