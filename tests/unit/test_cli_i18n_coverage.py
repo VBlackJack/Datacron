@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Final
 
 import pytest
+import typer.rich_utils
 from typer.testing import CliRunner
 
 from datacron.cli import app
@@ -310,6 +311,11 @@ def french(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> CliRunner:
     monkeypatch.setenv(ENV_CLI_LANG, "fr")
     monkeypatch.delenv("DATACRON_VAULT_ROOT", raising=False)
     monkeypatch.chdir(tmp_path)
+    # Typer reads GITHUB_ACTIONS, FORCE_COLOR and TERMINAL_WIDTH once, at import: on CI it
+    # forces a colored 80-column console that splits error boxes across lines. Pin a plain,
+    # wide console so each runtime message is matched whole, whatever the host sets.
+    monkeypatch.setattr(typer.rich_utils, "FORCE_TERMINAL", False)
+    monkeypatch.setattr(typer.rich_utils, "MAX_WIDTH", int(_WIDE_TERMINAL))
     reset_settings_cache()
     return CliRunner()
 
