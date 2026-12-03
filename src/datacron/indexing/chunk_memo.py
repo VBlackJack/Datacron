@@ -32,6 +32,20 @@ from datacron.core.protocols import ASTChunker
 _Key = tuple[ASTChunker, str, str, str, str]
 
 
+def _chunk_string_bytes(chunk: Chunk) -> int:
+    """Return the size of the strings the chunker builds per chunk.
+
+    ``note_id`` and ``note_rel_path`` are shared with the note, so they are not
+    counted. ``chunk_id`` and ``header_path`` repeat the heading trail, whose
+    length is driven by untrusted note content.
+    """
+    per_chunk = (chunk.content, chunk.chunk_id, chunk.header_path, chunk.content_hash)
+    total = sum(sys.getsizeof(value) for value in per_chunk)
+    if chunk.section_title is not None:
+        total += sys.getsizeof(chunk.section_title)
+    return total
+
+
 @final
 class ChunkMemo:
     """Memoize ``chunker.chunk(note)`` so hot large notes are parsed once.
@@ -52,8 +66,11 @@ class ChunkMemo:
     pydantic model, but ``wikilinks_out`` is a list: callers must not mutate it.
     Each call returns a fresh outer list.
 
-    The budget is an estimate in bytes (content strings plus a fixed per-chunk
-    overhead). Least recently used entries are evicted until both limits hold;
+    Entries keep plaintext chunk content (secrets included) in process memory
+    until evicted, even after the note changes.
+
+    The budget is an estimate in bytes (the strings built per chunk plus a fixed
+    per-chunk overhead). Least recently used entries are evicted until both limits hold;
     an entry larger than ``max_bytes`` alone is returned but never stored.
     """
 
@@ -83,7 +100,7 @@ class ChunkMemo:
                 self._entries.move_to_end(key)
                 return list(hit[0])
         computed = chunker.chunk(note)
-        cost = sum(sys.getsizeof(c.content) for c in computed) + (
+        cost = sum(_chunk_string_bytes(c) for c in computed) + (
             CHUNK_MEMO_PER_CHUNK_OVERHEAD_BYTES * len(computed)
         )
         if cost > self._max_bytes or self._max_entries < 1:

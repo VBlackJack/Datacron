@@ -69,8 +69,22 @@ def _note(
 
 
 def _cost(chunks: list[Chunk]) -> int:
+    return _content_cost(chunks) + _string_extra(chunks)
+
+
+def _content_cost(chunks: list[Chunk]) -> int:
     content_bytes = sum(sys.getsizeof(c.content) for c in chunks)
     return content_bytes + CHUNK_MEMO_PER_CHUNK_OVERHEAD_BYTES * len(chunks)
+
+
+def _string_extra(chunks: list[Chunk]) -> int:
+    total = 0
+    for c in chunks:
+        total += sys.getsizeof(c.chunk_id) + sys.getsizeof(c.header_path)
+        total += sys.getsizeof(c.content_hash)
+        if c.section_title is not None:
+            total += sys.getsizeof(c.section_title)
+    return total
 
 
 def test_same_note_is_chunked_once_and_lists_are_distinct() -> None:
@@ -139,6 +153,19 @@ def test_entry_over_budget_is_returned_but_not_stored() -> None:
     note = _note()
     memo = ChunkMemo(max_bytes=_cost(MarkdownChunker().chunk(note)) - 1)
     assert memo.chunks(chunker, note)
+    memo.chunks(chunker, note)
+    assert chunker.calls == 2
+
+
+def test_long_heading_trail_counts_toward_the_budget() -> None:
+    chunker = _CountingChunker()
+    heading = "H" * 2000
+    lines = [f"# {heading}", "", "body text", "", f"## {heading}x", "", "more text", ""]
+    note = _note(chr(10).join(lines))
+    chunks = MarkdownChunker().chunk(note)
+    assert _string_extra(chunks) > 2 * len(heading)
+    memo = ChunkMemo(max_bytes=_content_cost(chunks))
+    memo.chunks(chunker, note)
     memo.chunks(chunker, note)
     assert chunker.calls == 2
 
