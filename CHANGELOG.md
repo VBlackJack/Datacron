@@ -26,6 +26,10 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ### Changed
 
+- **Security**: regexes not written by Datacron now run under a hard runtime timeout (`regex` module) in three places: the `search_regex` Python fallback (timeout is the time left in the search deadline, per line; the worker thread stops), custom secret redaction patterns (fail closed: a read returns a withheld marker, a write is refused, a log line is withheld), and runbook role `match` patterns (a timeout means no role plus a warning; stems are capped at 255 characters).
+- The static regex shape check stays as a first filter, `re` syntax remains the validity rule (regex-only syntax such as fuzzy `{e<=1}` or POSIX `[[:alpha:]]` is refused), and built-in patterns keep using `re`.
+- **Dependencies**: added `regex>=2024.9.11`.
+- Release smoke test now exercises the `search_regex` fallback and a custom redaction pattern in the built binary, with no ripgrep and an isolated profile.
 - Retired remaining architectural import-purity debts in `test_import_purity.py` by extracting pure manifest models and helpers into `datacron.core.manifest_types` and publishing public `validate_expected_hash` and `search_text_impl` entry points.
 - Split enterprise, diagnostic, and CI commands (`doctor`, `demo`, `stats`, `audit export`, `glossary import`, `scan-secrets`, `check`, `policy`, `template`) out of `datacron.cli` into `datacron.cli_enterprise`.
 - Extended `query_expansion` with NFKD diacritic-insensitive matching and pre-compiled `CompiledTermExpansion` matchers.

@@ -429,7 +429,7 @@ datacron/                              # GitHub: VBlackJack/Datacron
 │   ├── config_contract.py             # Companion profile / VAULT.yaml CAS config contract
 │   ├── contradictions.py              # Live contradiction candidates and proposals
 │   ├── demo.py                        # Sandboxed 4-step `datacron demo` walkthrough
-│   ├── doctor.py                      # Read-only diagnostics and anonymized support bundle
+│   ├── doctor.py                      # Read-only diagnostics and pseudonymized support bundle
 │   ├── glossary.py                    # `VAULT.yaml` `query_expansion` importer (CSV/YAML/JSON)
 │   ├── graph_health.py                # Broken-wikilink and graph health analysis
 │   ├── memory_compaction.py           # Old memory note compaction under policy & CAS

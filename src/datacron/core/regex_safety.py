@@ -17,9 +17,16 @@ from __future__ import annotations
 
 import importlib
 import re
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final
+
+from datacron.core.regex_runtime import (
+    WARNINGS_SUPPRESSION_LOCK,
+    UntrustedRegexError,
+    compile_untrusted,
+)
 
 __all__ = [
     "DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH",
@@ -329,7 +336,10 @@ def has_catastrophic_regex_shape(pattern: str, flags: int = 0) -> bool:
     from the pattern itself.
     """
     try:
-        parsed = _RE_PARSER.parse(pattern, int(flags))
+        with WARNINGS_SUPPRESSION_LOCK, warnings.catch_warnings():
+            # The nested-set look-alike warning is not this check's to raise.
+            warnings.simplefilter("ignore", FutureWarning)
+            parsed = _RE_PARSER.parse(pattern, int(flags))
     except re.error:
         return False
     effective = int(flags) | parsed.state.flags
@@ -346,12 +356,15 @@ def validate_secret_redaction_patterns(patterns: Sequence[str]) -> list[str]:
     for pattern in cleaned:
         if len(pattern) > DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH:
             raise ValueError(f"secret redaction regex exceeds max length: {pattern!r}")
+        # The same gate the runtime uses, so a pattern the engine cannot run safely fails
+        # here with a clear error instead of crashing the redactor at startup. It runs
+        # before the shape check, which parses with ``re`` and would warn on "[[:alpha:]]".
+        try:
+            compile_untrusted(pattern)
+        except UntrustedRegexError as exc:
+            raise ValueError(f"invalid secret redaction regex: {pattern!r}: {exc}") from exc
         if has_catastrophic_regex_shape(pattern):
             raise ValueError(
                 f"secret redaction regex rejected as potentially catastrophic: {pattern!r}"
             )
-        try:
-            re.compile(pattern)
-        except re.error as exc:
-            raise ValueError(f"invalid secret redaction regex: {pattern!r}") from exc
     return cleaned

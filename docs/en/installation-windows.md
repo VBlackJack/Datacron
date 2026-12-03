@@ -31,7 +31,7 @@ see the [frequently asked questions](faq.md).
    - **Runbooks folder inside the vault (optional)**: leave empty for the default `_runbooks` folder beside `_memory`, or point to a dedicated project runbooks folder.
 4. Leave **Index now** checked to build the index immediately (recommended), or
    uncheck it to do it later.
-5. **Choose a deployment profile** (Preset page, optional): pick **Custom** to choose write permissions manually on the next page, **Enterprise Read-Only** for certified read-only mode with strict durability, or **Team Runbook** for strict durability with confined write access and shared runbooks. Selecting **Enterprise Read-Only** or **Team Runbook** skips the manual Write page and ignores any stale machine-wide write checkbox from a prior install.
+5. **Choose a deployment profile** (**Deployment profile** page, optional): pick **Custom** to choose write permissions manually on the next page, **Enterprise Read-Only** for certified read-only mode with strict durability and the [essential profile](essential-profile.md) in read-only form (4 tools: `recall`, `what_changed`, `get_note`, `get_health`), or **Team Runbook** for strict durability with confined write access, the standard 23 tools and shared runbooks. Selecting **Enterprise Read-Only** or **Team Runbook** skips the manual Write page and ignores any stale machine-wide write checkbox from a prior install.
 6. **Allow note writing** (optional, Custom profile): by default, your AI assistants can read your notes
    but never change them. On a first install both boxes are unchecked; on a reinstall the
    first box shows the choice the previous install recorded. Check **Let my AI assistants
@@ -117,7 +117,7 @@ Options:
   `/DISABLEWRITE` or `/PRESET=enterprise-readonly` removes an installer-created
   `DATACRON_WRITE_PATHS` entry.
 - `/PRESET=enterprise-readonly` or `/PRESET=team-runbook`: apply the corresponding deployment
-  preset during setup (also selectable interactively on the Deployment Profile page) and persist
+  preset during setup (also selectable interactively on the Deployment profile page) and persist
   the effective write choice in installer state. `/PRESET=enterprise-readonly` cannot be combined
   with `/ENABLEWRITE` or `/MACHINEWIDEWRITE`; `/PRESET=team-runbook` cannot be combined with
   `/DISABLEWRITE`.
@@ -136,6 +136,10 @@ are never touched.**
 - From Claude, ask for a `get_health`, or
 - launch **Datacron Status** from the Start menu (or `datacron status --vault
   "<vault>"`).
+
+The installer does not include ripgrep, so `search_regex` uses its slower built-in scan until
+ripgrep is installed. The `regex:` line of **Datacron Status** shows which one is in use; see
+[Do I need ripgrep?](faq.md#do-i-need-ripgrep) to add it.
 
 ## 8. Windsurf: the global rules limit
 

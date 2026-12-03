@@ -172,9 +172,9 @@ class TestListNotes:
         (node_modules / "ignored.md").write_text("# nope", encoding="utf-8")
 
         notes = await vault_reader.list_notes()
-        for note in notes:
-            assert ".obsidian" not in note.rel_path
-            assert "node_modules" not in note.rel_path
+        rel_paths = {note.rel_path for note in notes}
+        assert {"welcome.md", "subfolder/nested-thoughts.md"} <= rel_paths
+        assert not [path for path in rel_paths if ".obsidian" in path or "node_modules" in path]
 
     async def test_skips_configured_excluded_folders(self, tmp_vault: Path) -> None:
         attachments = tmp_vault / "_attachments"

@@ -45,7 +45,7 @@ from datacron.core.config import (
     Settings,
     get_settings,
 )
-from datacron.core.security import SecretRedactor
+from datacron.core.security import REDACTION_TIMEOUT_WITHHELD, SecretRedactor
 
 __all__ = ["configure_logging", "get_logger", "shutdown_logging"]
 
@@ -67,7 +67,17 @@ class _RedactingFormatter(logging.Formatter):
         rendered = super().format(record)
         if self._redactor is None:
             return rendered
-        return self._redactor.redact_text(rendered)
+        redacted = self._redactor.try_redact_text(rendered)
+        if redacted is not None:
+            return redacted
+        # A custom pattern timed out: keep the header, withhold the message and traceback.
+        withheld = logging.makeLogRecord(record.__dict__)
+        withheld.msg = REDACTION_TIMEOUT_WITHHELD
+        withheld.args = None
+        withheld.exc_info = None
+        withheld.exc_text = None
+        withheld.stack_info = None
+        return super().format(withheld)
 
 
 def _log_date() -> date:

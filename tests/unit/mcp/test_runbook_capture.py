@@ -701,21 +701,54 @@ async def test_runbook_capture_create_runbook_scaffolds_and_replays_cleanly(
 async def test_runbook_capture_concurrent_replay_preserves_action(
     app: DatacronApp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A retry that raced the first commit is answered by the writer, not the early lookup.
+
+    Two identical captures in flight both miss the early journal lookup and both read the
+    runbook before the first commit, so the second one still plans to add the entry and
+    reaches the writer, whose own request check raises ``ReplayedWriteError``. The receipt
+    must carry the action the first capture recorded. Patching the lookup to miss and the
+    read to return the pre-commit text is the race; the writer that raises is the real one.
+    """
+    import datacron.mcp.tools.runbook as runbook_module
+
+    await _capture(app, "fact", fields={"heading": "Nodes", "fact": "Node A joined cluster"})
+    writer = app.runbook_writer
+    assert writer is not None
+    seeded = await _capture(
+        app, "fact", fields={"heading": "Nodes", "fact": "Node A joined cluster"}, dry_run=True
+    )
+    runbook_file = app.vault_root / seeded["rel_path"]
+    before_first: str = runbook_file.read_bytes().decode("utf-8")
+
     first = await _capture(
         app,
         "fact",
         fields={"heading": "Nodes", "fact": "Node B joined cluster"},
         request_id="runbook-concurrent-replay-1",
     )
-    writer = app.runbook_writer
-    assert writer is not None
-    records = await writer.list_operations()
-    record = next(item for item in records if item.operation_id == first["operation_id"])
+    assert first["rel_path"] == seeded["rel_path"]
+    after_first = runbook_file.read_bytes()
+    records_before = await writer.list_operations()
+    real_mutate = writer.mutate_note_atomic
+    raised: list[ReplayedWriteError] = []
 
-    async def raise_replayed(*_args: Any, **_kwargs: Any) -> str:
-        raise ReplayedWriteError(record)
+    async def lookup_missed(_app: DatacronApp) -> None:
+        return None
 
-    monkeypatch.setattr(writer, "mutate_note_atomic", raise_replayed)
+    def stale_read(_path: Path) -> str:
+        return before_first
+
+    async def observing_mutate(*args: Any, **kwargs: Any) -> str:
+        try:
+            written: str = await real_mutate(*args, **kwargs)
+            return written
+        except ReplayedWriteError as exc:
+            raised.append(exc)
+            raise
+
+    monkeypatch.setattr(runbook_module, "_journal_replay", lookup_missed)
+    monkeypatch.setattr(runbook_module, "_read_exact", stale_read)
+    monkeypatch.setattr(writer, "mutate_note_atomic", observing_mutate)
 
     replay = await _capture(
         app,
@@ -724,8 +757,14 @@ async def test_runbook_capture_concurrent_replay_preserves_action(
         request_id="runbook-concurrent-replay-1",
     )
 
+    assert len(raised) == 1, "the writer's own replay check was never reached"
+    assert raised[0].record.operation_id == first["operation_id"]
     assert replay["replayed"] is True
     assert replay["action"] == first["action"]
+    assert replay["operation_id"] == first["operation_id"]
+    assert replay["rel_path"] == first["rel_path"]
+    assert runbook_file.read_bytes() == after_first
+    assert len(await writer.list_operations()) == len(records_before)
 
 
 def test_runbooks_by_path_rejects_invalid_slug_and_resolves_mixed_case_assignments() -> None:

@@ -53,6 +53,10 @@ itself with your AI clients automatically. Full guide:
 
 ### Python: from PyPI
 
+Install into a virtual environment or with `pipx install datacron`: on Windows, a plain
+`pip install` outside a virtual environment can put `datacron.exe` in a Scripts folder that is
+not on your `PATH`.
+
 ```bash
 python -m pip install datacron
 datacron setup
@@ -72,10 +76,12 @@ Or, to install only the application:
 python -m pip install -e .
 ```
 
-Runtime prerequisites:
+### Requirements
 
-- Python 3.11+
-- `ripgrep` available on the `PATH` for `search_regex`; without it that tool falls back to a slower scan of indexed chunk bodies
+These apply to every installation route:
+
+- Python 3.11+ (not needed with the Windows installer)
+- `ripgrep` available on the `PATH` for `search_regex` (recommended; the Windows installer does not include it); without it that tool falls back to a slower scan of indexed chunk bodies
 - a folder of Markdown notes
 - a supported stdio MCP client, such as Claude Desktop, Codex CLI, or Gemini CLI
 
@@ -86,6 +92,10 @@ Runtime prerequisites:
    Desktop chat does not present the server instructions: paste the session start line
    printed by setup into your Claude preferences (see [setup](https://github.com/VBlackJack/Datacron/blob/main/docs/en/setup.md)).
 3. Ask: "Find the notes for my project and summarize its status with sources."
+
+To see what Datacron does before you point it at real notes, run `datacron demo`: it creates a
+temporary sample vault, runs a confined write, a search with secret redaction, an audited update
+and a revert, then deletes the sample vault.
 
 For memory sessions, `session_context` returns bounded context and the shared protocol.
 `prepare_follow_up` prepares sourced updates; existing writers apply them according to
@@ -104,8 +114,13 @@ The easy path - one command detects your AI clients, initializes the vault, inde
 registers Datacron everywhere:
 
 ```bash
-datacron setup            # interactive; add --yes for all defaults
+datacron setup            # interactive: asks for the vault and each option
+datacron setup --yes --vault /path/to/vault --scope user   # unattended
 ```
+
+`--yes` accepts every default without prompting, so it needs to know the vault: pass `--vault`,
+set `DATACRON_VAULT_ROOT`, or run it from a folder that already holds `.datacron/VAULT.yaml`.
+`--scope user` keeps client configuration files out of the vault folder.
 
 See the [installation guide](https://github.com/VBlackJack/Datacron/blob/main/docs/en/setup.md) for options (`--client`, `--scope`, writing,
 durability). Or step by step:
@@ -306,7 +321,7 @@ machine-local absolute paths, so a synced vault carries them to every machine. P
 | Index | `datacron index` incremental, `datacron reindex` full, conditional repair on read |
 | Organization | Optional `organization` block in `VAULT.yaml`; `datacron reorganize --dry-run` measures the gap read-only, `apply_organization_manifest` applies |
 | Evaluation | `datacron eval` over the real MCP pipeline: recall@k, MRR, nDCG, freshness, latency, and payload tokens |
-| Guided setup | `datacron setup`: init + index + MCP registration in one command (`--memory-vault`, `--single-vault`, `--preset enterprise-readonly|team-runbook`, `--from-template`) |
+| Guided setup | `datacron setup`: init + index + MCP registration in one command (`--memory-vault`, `--single-vault`, `--preset enterprise-readonly` or `team-runbook`, `--from-template`) |
 | Graphical control panel | `datacron companion`: local graphical control panel (`127.0.0.1`, 9 tabs) for topology, search, graph diagnostics, compaction, MCP clients, audit export (JSON/CSV), memory inbox, Doctor with Stats & Governance (`GET /api/stats`), and CAS settings |
 | Enterprise & CI governance | Locked `policy.yaml` ceilings, `datacron doctor` (`--support-bundle`), `datacron stats`, `datacron scan-secrets`, `datacron check --format sarif`, `datacron audit export`, `datacron policy`/`template`, `datacron glossary import`, and `datacron demo` |
 | Clients | Auto-detect and register via `datacron setup --client all`: Claude Desktop, Claude Code, Cursor, Gemini CLI, Antigravity, LM Studio, Codex CLI, Windsurf, VS Code |
@@ -425,7 +440,7 @@ with a suitable question set to measure behavior on your own notes.
 - Content returned to clients is wrapped in `<vault_content>...</vault_content>`.
 - Results are bounded by count and by token budget.
 - Filesystem access is confined by `DATACRON_READ_PATHS` and `DATACRON_WRITE_PATHS`, with non-overridable OS-level ceilings via `policy.yaml` / `DATACRON_POLICY_FILE`.
-- Likely secrets are redacted at log and retrieval boundaries (`SecretRedactor`), and `DATACRON_BLOCK_SECRET_WRITES=true` (or `block_secret_writes: true` in `policy.yaml`) rejects, before commit, a write whose resulting note holds a high-confidence credential it did not already hold (manifest payloads are checked whole).
+- Likely secrets are redacted in logs and in the text returned to clients, and `DATACRON_BLOCK_SECRET_WRITES=true` (or `block_secret_writes: true` in `policy.yaml`) rejects, before commit, a write whose resulting note holds a high-confidence credential it did not already hold (manifest payloads are checked whole).
 - MCP operations are audited in the local logs and exportable via `datacron audit export --format json|csv` (`chain_verified` proof + spreadsheet formula neutralization).
 
 ## CLI commands
@@ -433,7 +448,7 @@ with a suitable question set to measure behavior on your own notes.
 ```bash
 datacron companion                  # launch the local graphical control panel (127.0.0.1)
 datacron setup                      # guided path: init + index + client config
-datacron setup --yes                # all defaults, no prompts
+datacron setup --yes --vault /path/to/vault  # all defaults, no prompts
 datacron setup --client all --scope both --vault /path/to/vault
 datacron setup --vault /path/to/docs --memory-vault /path/to/memory  # Dual-Vault setup
 datacron migrate-memory --vault /path/to/docs --memory-vault /path/to/memory

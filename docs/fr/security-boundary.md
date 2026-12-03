@@ -155,6 +155,16 @@ alternances quantifiées, rétro-références répétées et suites de quantific
 expression personnalisée peut définir un groupe nommé `secret` pour préserver le contexte de la
 correspondance ; sinon la correspondance complète est remplacée.
 
+Un motif personnalisé n'est pas supposé rapide. Le contrôle statique de forme ci-dessus n'est
+qu'un premier filtre : chaque motif personnalisé s'exécute aussi sous un délai d'exécution
+strict (module `regex`), et la syntaxe `re` reste la règle de validité, donc une syntaxe
+propre à `regex` comme la correspondance approximative `{e<=1}` ou le POSIX `[[:alpha:]]`
+est refusée. Si un motif dépasse le délai, Datacron échoue en mode fermé : une lecture
+renvoie un marqueur de retenue au lieu du texte, une écriture est refusée et une ligne de
+journal est retenue. Un texte dont l'analyse a dépassé le délai reste retenu ou refusé
+jusqu'à cinq minutes (durée de vie fixe), puis le motif est de nouveau exécuté sur lui. Les
+motifs intégrés sont en temps linéaire et continuent d'utiliser `re`.
+
 Lorsque `DATACRON_BLOCK_SECRET_WRITES=true` (ou `block_secret_writes: true` dans
 `policy.yaml`), les écritures courantes journalisées ou non, `apply_organization_manifest`,
 `runbook_capture` (y compris son paramètre `source`) et `revert_note` inspectent le contenu cible, et passent toutes par la même
@@ -241,11 +251,14 @@ bloquante sur la surface d'injection le compare au registre `MCPServer` vivant. 
 adossée à un processus est `search_regex`, qui démarre l'exécutable ripgrep configuré avec des
 arguments de motif et de glob fournis explicitement par l'appelant. Quand cet exécutable ne peut
 pas être lancé, `search_regex` ne démarre aucun processus : il compile le motif fourni par
-l'appelant avec le module `re` de Python et l'évalue contre les corps de chunks indexés dans ce
+l'appelant avec le module `re` de Python, qui décide de sa validité, et l'évalue avec le module
+`regex` (exécution seulement, sous l'échéance) contre les corps de chunks indexés dans ce
 processus. Ce chemin refuse les motifs trop longs et les formes catastrophiques connues avant
-toute lecture de l'index, et borne le balayage par une échéance observée entre les lots confiés
-au thread de travail, mais c'est une garde best-effort et non un bac à sable : c'est la raison
-pour laquelle ripgrep reste le chemin supporté. Aucun outil MCP ne fournit d'accès réseau,
+toute lecture de l'index (un premier filtre, pas la protection), puis exécute chaque ligne sous
+un délai strict égal au temps restant de l'échéance de recherche. En cas de dépassement, la
+recherche se termine par l'erreur "regex fallback exceeded its advisory timeout" et le thread
+de travail s'arrête. Cela reste un chemin au mieux et non un bac à sable : ripgrep reste le
+chemin préféré et s'exécute en temps linéaire. Aucun outil MCP ne fournit d'accès réseau,
 d'exécution de processus arbitraire, d'`eval` ni de dispatch dynamique d'outil.
 
 La frontière serveur n'accède à aucun gestionnaire privé du SDK. Elle délègue à l'API publique

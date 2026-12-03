@@ -31,7 +31,7 @@ consulte les [questions fréquentes](faq.md).
    - **Dossier des runbooks dans le vault (optionnel)** : laisse vide pour le dossier `_runbooks` par défaut à côté de `_memory`, ou indique un dossier dédié aux runbooks projet.
 4. Laisse cochée la case **Indexer maintenant** pour construire l'index tout de
    suite (recommandé), ou décoche-la pour le faire plus tard.
-5. **Choisir un profil de déploiement** (page Profil de déploiement, optionnel) : choisis **Configuration personnalisée** pour régler manuellement les droits d'écriture à l'étape suivante, **Enterprise Read-Only** pour la lecture seule certifiée et la durabilité stricte, ou **Team Runbook** pour la durabilité stricte avec écritures confinées et runbooks partagés. Choisir **Enterprise Read-Only** ou **Team Runbook** saute la page d'écriture manuelle et ignore une éventuelle case machine précédente.
+5. **Choisir un profil de déploiement** (page **Profil de déploiement**, optionnel) : choisis **Configuration personnalisée** pour régler manuellement les droits d'écriture à l'étape suivante, **Enterprise Read-Only** pour la lecture seule certifiée, la durabilité stricte et le [profil essentiel](essential-profile.md) en lecture seule (4 outils : `recall`, `what_changed`, `get_note`, `get_health`), ou **Team Runbook** pour la durabilité stricte avec écritures confinées, les 23 outils standard et des runbooks partagés. Choisir **Enterprise Read-Only** ou **Team Runbook** saute la page d'écriture manuelle et ignore une éventuelle case machine précédente.
 6. **Autoriser l'écriture de notes** (facultatif, profil personnalisé) : par défaut, tes assistants IA peuvent
    lire tes notes mais jamais les modifier. À la première installation, les deux cases
    sont décochées ; lors d'une réinstallation, la première case reprend le choix
@@ -140,6 +140,10 @@ depuis, puis supprime le programme.
 
 - Depuis Claude, demande un `get_health`, ou
 - lance **Datacron Status** au menu Démarrer (ou `datacron status --vault "<vault>"`).
+
+L'installeur n'inclut pas ripgrep : `search_regex` utilise donc son balayage intégré, plus lent,
+tant que ripgrep n'est pas installé. La ligne `regex:` de **Datacron Status** indique lequel est
+utilisé ; voir [Ai-je besoin de ripgrep ?](faq.md#ai-je-besoin-de-ripgrep-) pour l'ajouter.
 
 ## 8. Windsurf : la limite des règles globales
 

@@ -19,8 +19,10 @@ import asyncio
 import http.client
 import importlib.util
 import json
+import re
 import subprocess
 import threading
+from html.parser import HTMLParser
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -32,6 +34,7 @@ from typer.testing import CliRunner
 from datacron import secret_scan as scan_mod
 from datacron.bootstrap import initialize_vault
 from datacron.cli import app
+from datacron.companion import ui as companion_ui
 from datacron.companion.api import (
     companion_i18n_bundle,
     get_companion_history,
@@ -298,19 +301,152 @@ def test_f04_invalid_vault_yaml_handled_cleanly_in_diagnostics(tmp_path: Path) -
 # --- F-05, F-14, F-15, F-16, F-17, F-22: Companion UI / A11Y / i18n ---
 
 
+class _HtmlElement:
+    """One start tag of the rendered page, with the (tag, class) pairs that enclose it."""
+
+    def __init__(
+        self, tag: str, attrs: dict[str, str], ancestors: tuple[tuple[str, str], ...]
+    ) -> None:
+        self.tag = tag
+        self.attrs = attrs
+        self.ancestors = ancestors
+
+
+class _HtmlCollector(HTMLParser):
+    _VOID: frozenset[str] = frozenset(
+        {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source"}
+    )
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.elements: list[_HtmlElement] = []
+        self._open: list[tuple[str, str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = {name: value or "" for name, value in attrs}
+        self.elements.append(_HtmlElement(tag, values, tuple(self._open)))
+        if tag not in self._VOID:
+            self._open.append((tag, values.get("class", "")))
+
+    def handle_endtag(self, tag: str) -> None:
+        for index in range(len(self._open) - 1, -1, -1):
+            if self._open[index][0] == tag:
+                del self._open[index:]
+                return
+
+
+def _html_element_list(html: str) -> list[_HtmlElement]:
+    collector = _HtmlCollector()
+    collector.feed(html)
+    collector.close()
+    return collector.elements
+
+
+def _html_elements(html: str) -> dict[str, _HtmlElement]:
+    """Elements by id; a duplicated id is itself a defect, so it fails here."""
+    by_id: dict[str, _HtmlElement] = {}
+    for element in _html_element_list(html):
+        element_id = element.attrs.get("id")
+        if element_id is None:
+            continue
+        assert element_id not in by_id, f"duplicate id {element_id!r}"
+        by_id[element_id] = element
+    return by_id
+
+
+def _css_rules(css: str) -> dict[str, dict[str, str]]:
+    """Declarations of the innermost rule blocks, keyed by each single selector."""
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+    rules: dict[str, dict[str, str]] = {}
+    for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        for single in selector.split(","):
+            declarations = rules.setdefault(" ".join(single.split()), {})
+            for declaration in body.split(";"):
+                name, separator, value = declaration.partition(":")
+                if separator:
+                    declarations[name.strip()] = value.strip()
+    return rules
+
+
+def _js_balanced_block(source: str, opening: int) -> str:
+    """The text from the brace at ``opening`` to its match, skipping strings and comments."""
+    assert source[opening] == "{"
+    depth = 0
+    quote: str | None = None
+    index = opening
+    while index < len(source):
+        char = source[index]
+        if quote is not None:
+            if char == "\\":
+                index += 1
+            elif char == quote:
+                quote = None
+        elif source.startswith("//", index):
+            # An apostrophe in a comment must not open a string that runs past the block.
+            newline = source.find("\n", index)
+            index = len(source) if newline < 0 else newline
+            continue
+        elif source.startswith("/*", index):
+            index = source.index("*/", index + 2) + 2
+            continue
+        elif char in "\"'`":
+            quote = char
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return source[opening : index + 1]
+        index += 1
+    raise AssertionError("unbalanced braces in the companion script")
+
+
+def _js_function_body(source: str, name: str) -> str:
+    match = re.search(rf"(?:async\s+)?function\s+{name}\s*\([^)]*\)\s*\{{", source)
+    assert match is not None, f"function {name} is missing from the companion script"
+    body = _js_balanced_block(source, match.end() - 1)
+    # A body that ran past its own end would reach the next top-level declaration,
+    # and a guard moved into that function would then still be found here.
+    assert re.search(r"^(?:async\s+)?function\s", body, flags=re.MULTILINE) is None, name
+    return body
+
+
+def _js_block_after(source: str, header: str) -> str:
+    start = source.find(header)
+    assert start >= 0, f"{header!r} is missing"
+    return _js_balanced_block(source, source.index("{", start + len(header) - 1))
+
+
 def test_f05_f14_f15_f16_f17_f22_companion_ui_and_a11y_guarantees() -> None:
     html_en = render_companion_html("tok", i18n=companion_i18n_bundle("en"), lang="en")
     html_fr = render_companion_html("tok", i18n=companion_i18n_bundle("fr"), lang="fr")
 
+    elements_en = _html_elements(html_en)
+    elements_fr = _html_elements(html_fr)
+    css = companion_ui._render_css()
+    assert css in html_en
+    css_rules = _css_rules(css)
+
     # F-15: Dark color-scheme and accessible placeholder contrast rule.
-    assert "color-scheme: dark;" in html_en
-    assert "input::placeholder, textarea::placeholder" in html_en
+    assert css_rules[":root"]["color-scheme"] == "dark"
+    for placeholder in ("input::placeholder", "textarea::placeholder"):
+        assert css_rules[placeholder]["opacity"] == "1", placeholder
 
     # F-16: Live status on #status-message (not <footer>), focusable panels, min-width: 0.
-    assert '<footer class="status-bar">' in html_en
-    assert '<span id="status-message" role="status" aria-live="polite"></span>' in html_en
-    assert ".mono-box:focus-visible, .diff-box:focus-visible" in html_en
-    assert ".grid-4 > *, .grid-2 > * { min-width: 0; }" in html_en
+    for elements in (elements_en, elements_fr):
+        status = elements["status-message"]
+        assert status.tag == "span"
+        assert status.attrs.get("role") == "status"
+        assert status.attrs.get("aria-live") == "polite"
+        assert ("footer", "status-bar") in status.ancestors
+    footers = [element for element in _html_element_list(html_en) if element.tag == "footer"]
+    assert len(footers) == 1
+    assert "role" not in footers[0].attrs
+    assert "aria-live" not in footers[0].attrs
+    for focusable in (".mono-box:focus-visible", ".diff-box:focus-visible"):
+        assert css_rules[focusable]["outline"].startswith("2px solid"), focusable
+    for grid_child in (".grid-4 > *", ".grid-2 > *"):
+        assert css_rules[grid_child]["min-width"] == "0", grid_child
     for panel_id in (
         "vaults-output",
         "search-preview-box",
@@ -322,15 +458,19 @@ def test_f05_f14_f15_f16_f17_f22_companion_ui_and_a11y_guarantees() -> None:
         "doctor-stats-output",
         "vault-cfg-errors",
     ):
-        assert f'id="{panel_id}"' in html_en
-        assert 'tabindex="0"' in html_en.split(f'id="{panel_id}"', 1)[0][-30:] or (
-            f'id="{panel_id}" tabindex="0"' in html_en
-        )
+        for elements in (elements_en, elements_fr):
+            assert elements[panel_id].attrs.get("tabindex") == "0", panel_id
 
     # F-14: Label-in-Name for search inputs (via <label for>) and inbox buttons (EN & FR).
-    assert 'id="inp-search-query"' in html_en
-    assert 'data-i18n-aria="search.query_placeholder"' not in html_en
-    assert 'data-i18n-aria="search.folder_placeholder"' not in html_en
+    for html, elements in ((html_en, elements_en), (html_fr, elements_fr)):
+        element_list = _html_element_list(html)
+        labelled = {element.attrs.get("for") for element in element_list if element.tag == "label"}
+        for input_id in ("inp-search-query", "inp-search-folder"):
+            assert input_id in labelled, input_id
+            assert elements[input_id].tag == "input", input_id
+        aria_keys = {element.attrs.get("data-i18n-aria") for element in element_list}
+        assert "search.query_placeholder" not in aria_keys
+        assert "search.folder_placeholder" not in aria_keys
     for bundle in (companion_i18n_bundle("en"), companion_i18n_bundle("fr")):
         inbox = bundle["inbox"]
         assert inbox["mark_reviewed"] in inbox["mark_reviewed_aria"]
@@ -346,16 +486,26 @@ def test_f05_f14_f15_f16_f17_f22_companion_ui_and_a11y_guarantees() -> None:
     # Check FR UI renders translated aria attributes cleanly.
     assert companion_i18n_bundle("fr")["inbox"]["revert_button"] in html_fr
 
-    # F-05, F-16 focus restore & F-22 JS state guards.
-    assert 'const pendingText = origText ? origText + "..." : null;' in html_en
-    assert "btn.textContent === pendingText" in html_en
-    assert "activeEl.focus({ preventScroll: true })" in html_en
-    assert "STATS_CACHE = null;" in html_en
-    assert "GRAPH_CACHE = null;" in html_en
-    assert "HISTORY_CACHE = null;" in html_en
-    assert 'document.getElementById("inp-search-folder").value = "";' in html_en
-    assert "selectEl.value = prevLang" in html_en
-    assert "window.setTimeout(() => URL.revokeObjectURL(url), 1000);" in html_en
+    # F-05, F-16 focus restore & F-22 JS state guards. No JavaScript engine is available
+    # to the suite, so each guard is pinned inside the function that must hold it, in the
+    # script the page actually ships.
+    script = companion_ui._JS_APP
+    assert script in html_en
+    run_action = _js_function_body(script, "runAction")
+    assert 'const pendingText = origText ? origText + "..." : null;' in run_action
+    assert "btn.textContent === pendingText" in run_action
+    assert "activeEl.focus({ preventScroll: true })" in run_action
+    vault_switch = _js_block_after(
+        _js_function_body(script, "renderState"),
+        "if (LAST_VAULT_KEY && vaultKey !== LAST_VAULT_KEY)",
+    )
+    for cache in ("STATS_CACHE", "GRAPH_CACHE", "HISTORY_CACHE"):
+        assert f"{cache} = null;" in vault_switch, cache
+    clear_search = _js_function_body(script, "clearSearch")
+    assert 'document.getElementById("inp-search-folder").value = "";' in clear_search
+    assert "selectEl.value = prevLang" in _js_function_body(script, "saveLanguage")
+    download = _js_function_body(script, "downloadAuditExport")
+    assert "window.setTimeout(() => URL.revokeObjectURL(url), 1000);" in download
 
 
 # --- F-06: doctor reports warn when DATACRON_WRITE_PATHS is unset ---
@@ -365,11 +515,15 @@ def test_f06_doctor_warns_when_write_paths_unset(tmp_path: Path) -> None:
     vault = tmp_path / "vault"
     initialize_vault(vault)
     res = _RUNNER.invoke(app, ["doctor", "--vault", str(vault), "--json"])
-    assert res.exit_code in {0, 1}
     payload = json.loads(res.stdout)
     checks = {row["name"]: row for row in payload["checks"]}
     assert checks["write_boundary"]["status"] == "warn"
     assert checks["write_boundary"]["details"]["write_paths"] == []
+    # The exit code follows the overall verdict, and a warning alone never fails it:
+    # an "error" overall must come from a check that is itself in error.
+    errors = sorted(name for name, row in checks.items() if row["status"] == "error")
+    assert (payload["overall"] == "error") == bool(errors)
+    assert res.exit_code == (1 if errors else 0), (res.exit_code, errors)
 
 
 # --- F-07: broken policy.yaml does not block policy / template diagnostics ---
@@ -382,7 +536,9 @@ def test_f07_broken_policy_does_not_block_policy_or_template_commands(
     try:
         show_res = _RUNNER.invoke(app, ["policy", "show"])
         assert show_res.exit_code != 0
-        assert "Invalid system policy" in show_res.output or "policy_version" in show_res.output
+        assert "Invalid system policy" in show_res.output
+        assert "Unsupported policy_version 999" in show_res.output
+        assert "Traceback" not in show_res.output
 
         schema_res = _RUNNER.invoke(app, ["policy", "schema"])
         assert schema_res.exit_code == 0, schema_res.output

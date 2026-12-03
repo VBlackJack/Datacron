@@ -830,9 +830,25 @@ class TestGetBacklinks:
     @pytest.mark.asyncio
     async def test_excludes_target_self(self, indexed_app: DatacronApp) -> None:
         """A note must never appear as its own backlink even if it references itself."""
+        welcome = indexed_app.vault_root / "welcome.md"
+        welcome.write_text(
+            welcome.read_text(encoding="utf-8") + "\nSee also [[Welcome]] itself.\n",
+            encoding="utf-8",
+        )
+        note = await indexed_app.vault_reader.read_note(welcome)
+        chunks = indexed_app.chunker.chunk(note)
+        assert any("Welcome" in chunk.wikilinks_out for chunk in chunks), "no self-link"
+        await indexed_app.store.upsert_note(note, chunks)
+
         result = await _get_backlinks_impl(
             indexed_app, target="Welcome to the Demo Vault", limit=20
         )
+
+        assert "error" not in result
+        assert result["resolved_note_id"] is not None
+        source_paths = {row["source_note_rel_path"] for row in result["results"]}
+        assert "important-note.md" in source_paths
+        assert "welcome.md" not in source_paths
         for row in result["results"]:
             assert row["source_note_id"] != result["resolved_note_id"]
 
