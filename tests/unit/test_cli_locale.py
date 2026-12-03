@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -113,6 +114,60 @@ def test_stats_json_output_is_not_translated(
 
     assert result.exit_code == 0, result.stdout + result.stderr
     assert isinstance(json.loads(result.stdout), dict)
+
+
+def test_doctor_human_output_follows_the_variable(
+    tmp_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    monkeypatch.setenv("DATACRON_VAULT_ROOT", str(tmp_vault))
+    reset_settings_cache()
+
+    english = runner.invoke(app, ["doctor", "--vault", str(tmp_vault)])
+    assert "Overall status:" in english.stdout
+
+    monkeypatch.setenv(ENV_CLI_LANG, "fr")
+    french = runner.invoke(app, ["doctor", "--vault", str(tmp_vault)])
+    assert "État global :" in french.stdout
+    assert "Overall status:" not in french.stdout
+    overall = next(line for line in french.stdout.splitlines() if line.startswith("État global"))
+    assert overall.rsplit(" ", 1)[-1] in {"OK", "ALERTE", "ERREUR"}
+
+
+def _mask_tags(text: str) -> str:
+    """Per-bundle pseudonym tags differ by design; compare the surrounding English text."""
+    return re.sub(r"<[a-z_]+:[0-9a-f]+>", "<tag>", text)
+
+
+def test_doctor_json_and_support_bundle_stay_english(
+    tmp_vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    monkeypatch.setenv("DATACRON_VAULT_ROOT", str(tmp_vault))
+    monkeypatch.setenv(ENV_CLI_LANG, "fr")
+    reset_settings_cache()
+
+    as_json = runner.invoke(app, ["doctor", "--vault", str(tmp_vault), "--json"])
+    english_json = runner.invoke(app, ["doctor", "--vault", str(tmp_vault), "--json"])
+    assert json.loads(as_json.stdout)["overall"] in {"ok", "warn", "error"}
+    assert "État global" not in as_json.stdout
+    assert as_json.stdout == english_json.stdout
+
+    out = tmp_path / "bundle.json"
+    monkeypatch.delenv(ENV_CLI_LANG)
+    reference = runner.invoke(
+        app, ["doctor", "--vault", str(tmp_vault), "--support-bundle", str(out), "--json"]
+    )
+    reference_checks = [
+        _mask_tags(c["summary"]) for c in json.loads(reference.stdout)["doctor"]["checks"]
+    ]
+    monkeypatch.setenv(ENV_CLI_LANG, "fr")
+    french = runner.invoke(
+        app, ["doctor", "--vault", str(tmp_vault), "--support-bundle", str(out), "--json"]
+    )
+    bundle = json.loads(french.stdout)
+    assert bundle["schema"] == "datacron-support-bundle-v1"
+    assert [_mask_tags(c["summary"]) for c in bundle["doctor"]["checks"]] == reference_checks
 
 
 def test_unknown_value_warns_once_on_stderr_and_uses_english(

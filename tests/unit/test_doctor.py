@@ -575,11 +575,15 @@ def test_support_bundle_tags_are_stable_inside_one_bundle(
             )
         )
     original = doctor_module.run_doctor_async
+    outside_policy = str(tmp_path / "elsewhere" / "policy.yaml")
 
     async def inject(*args: Any, **kwargs: Any) -> doctor_module.DoctorReport:
         report = await original(*args, **kwargs)
         extra = doctor_module.DoctorCheck(
-            name="injected", status="error", summary=f"cannot open {report.vault_root}/a.md"
+            name="injected",
+            status="error",
+            summary=f"cannot open {report.vault_root}/a.md and {outside_policy}",
+            details={"policy_path": outside_policy},
         )
         return dataclasses.replace(report, checks=(*report.checks, extra))
 
@@ -589,11 +593,70 @@ def test_support_bundle_tags_are_stable_inside_one_bundle(
     doctor_tag = bundle["doctor"]["vault_root"]
     assert doctor_tag.startswith("<path:")
     assert bundle["stats"]["vault_root"] == doctor_tag
-    summary = next(c for c in bundle["doctor"]["checks"] if c["name"] == "injected")["summary"]
-    assert summary.startswith("cannot open ")
+    injected = next(c for c in bundle["doctor"]["checks"] if c["name"] == "injected")
+    assert injected["summary"].startswith("cannot open ")
+    policy_tag = injected["details"]["policy_path"]
+    assert policy_tag.startswith("<path:")
+    assert injected["summary"].endswith(f"and {policy_tag}")
     actors = bundle["stats"]["audit"]["operations_by_actor"]
     assert len(actors) == 1
-    assert next(iter(actors)).startswith("<actor:")
+    actor_tag = next(iter(actors))
+    assert actor_tag.startswith("<actor:")
+    assert "stable-actor" not in json.dumps(bundle)
+
+
+def test_support_bundle_actor_tag_is_shared_across_sections() -> None:
+    from datacron.doctor import _anonymize_value, _Pseudonymizer
+
+    pseudonymizer = _Pseudonymizer(bytes(range(32)))
+    anonymized = _anonymize_value(
+        {
+            "first": {"operations_by_actor": {"stable-actor": 1}},
+            "second": {"operations_by_actor": {"stable-actor": 2, "other": 3}},
+        },
+        replacements=[],
+        pseudonymizer=pseudonymizer,
+    )
+    first = set(anonymized["first"]["operations_by_actor"])
+    second = set(anonymized["second"]["operations_by_actor"])
+    assert first <= second
+    assert len(second) == 2
+
+
+def test_support_bundle_text_tail_tag_ignores_separator_spelling() -> None:
+    from datacron.doctor import _Pseudonymizer, _scrub_roots
+
+    pseudonymizer = _Pseudonymizer(bytes(range(32)))
+    replacements = [("/root/vault", "<vault>")]
+    posix = _scrub_roots("cannot open '<vault>/Sub/a.md'", replacements, pseudonymizer)
+    windows = _scrub_roots("cannot open '<vault>\\Sub\\a.md'", replacements, pseudonymizer)
+    assert posix.split("/", 1)[-1] == windows.split("/", 1)[-1]
+    assert "Sub" not in posix
+    assert "Sub" not in windows
+
+
+def test_support_bundle_pseudonymizes_the_vault_id(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+    config_check = next(
+        c
+        for c in run_doctor(vault, settings=Settings(vault_root=vault)).checks
+        if c.details.get("vault_id")
+    )
+    raw_id = str(config_check.details["vault_id"])
+
+    first = _salt_bundle(vault)
+    second = _salt_bundle(vault)
+
+    assert raw_id not in json.dumps(first)
+    assert raw_id not in json.dumps(second)
+
+    def tag(bundle: dict[str, Any]) -> str:
+        found = next(c for c in bundle["doctor"]["checks"] if "vault_id" in c["details"])
+        return str(found["details"]["vault_id"])
+
+    assert tag(first).startswith("<vault_id:")
+    assert tag(first) != tag(second)
 
 
 def test_support_bundle_never_exports_the_key(

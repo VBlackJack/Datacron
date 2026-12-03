@@ -87,6 +87,7 @@ _PATH_HASH_KEYS: Final[frozenset[str]] = frozenset(
 )
 _PATH_LIST_HASH_KEYS: Final[frozenset[str]] = frozenset({"write_paths", "allowed_write_roots"})
 _ACTOR_MAP_KEYS: Final[frozenset[str]] = frozenset({"operations_by_actor"})
+_VAULT_ID_KEYS: Final[frozenset[str]] = frozenset({"vault_id"})
 _HASH_PREFIX_CHARS: Final[int] = 12
 _QUOTED_SINGLE_TAIL_RE: Final[re.Pattern[str]] = re.compile(
     r"(?<=')(<(?:vault|memory|runbook_vault|home|extra_vault:[0-9a-f]+)>)([/\\][^'\r\n]+)"
@@ -686,7 +687,7 @@ _PSEUDONYM_KEY_BYTES: Final[int] = 32
 class _Pseudonymizer:
     """Keyed digests shared by every tag of ONE support bundle; the key is never exported."""
 
-    key: bytes
+    key: bytes = field(repr=False)
 
     def _digest(self, raw: str) -> str:
         mac = hmac.new(self.key, raw.encode("utf-8"), hashlib.sha256)
@@ -694,6 +695,17 @@ class _Pseudonymizer:
 
     def path(self, raw: str) -> str:
         return f"<path:{self._digest(raw)}>"
+
+    def tail(self, raw: str) -> str:
+        """Tag a relative path tail so separator and Windows case spellings agree."""
+        windows_style = sys.platform == "win32" or "\\" in raw
+        normalized = raw.replace("\\\\", "/").replace("\\", "/")
+        if windows_style:
+            normalized = normalized.casefold()
+        return self.path(normalized)
+
+    def vault_id(self, raw: str) -> str:
+        return f"<vault_id:{self._digest(raw)}>"
 
     def actor(self, raw: str) -> str:
         return f"<actor:{self._digest(raw)}>"
@@ -741,15 +753,15 @@ def _scrub_roots(
         cleaned = _scrub_username(cleaned, username)
     cleaned = _USER_DIR_FALLBACK_RE.sub("<home>", cleaned)
     cleaned = _QUOTED_SINGLE_TAIL_RE.sub(
-        lambda match: f"{match.group(1)}/{pseudonymizer.path(match.group(2))}",
+        lambda match: f"{match.group(1)}/{pseudonymizer.tail(match.group(2))}",
         cleaned,
     )
     cleaned = _QUOTED_DOUBLE_TAIL_RE.sub(
-        lambda match: f"{match.group(1)}/{pseudonymizer.path(match.group(2))}",
+        lambda match: f"{match.group(1)}/{pseudonymizer.tail(match.group(2))}",
         cleaned,
     )
     return _TRAILING_REL_PATH_RE.sub(
-        lambda match: f"{match.group(1)}/{pseudonymizer.path(match.group(2))}",
+        lambda match: f"{match.group(1)}/{pseudonymizer.tail(match.group(2))}",
         cleaned,
     )
 
@@ -779,9 +791,13 @@ def _anonymize_value(
     key_name: str = "",
 ) -> Any:
     if isinstance(value, str):
-        if key_name in _PATH_HASH_KEYS and value:
-            return pseudonymizer.path(value)
-        return _scrub_roots(value, replacements, pseudonymizer, username=username)
+        if value and key_name in _PATH_HASH_KEYS:
+            tagged = pseudonymizer.path(value)
+        elif value and key_name in _VAULT_ID_KEYS:
+            tagged = pseudonymizer.vault_id(value)
+        else:
+            tagged = _scrub_roots(value, replacements, pseudonymizer, username=username)
+        return tagged
     if isinstance(value, list):
         if key_name in _PATH_LIST_HASH_KEYS:
             return [

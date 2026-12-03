@@ -242,7 +242,7 @@ def doctor(
             echo_line(f"  [{status_label}] {item.name}: {item.summary}")
             if item.remediation:
                 echo_line(t("cli.doctor.remediation", remediation=item.remediation))
-        echo_line(t("cli.doctor.overall", status=report.overall))
+        echo_line(t("cli.doctor.overall", status=t(f"cli.doctor.status_{report.overall}")))
     log_completion("doctor", started)
     if report.overall == "error":
         raise typer.Exit(code=1)

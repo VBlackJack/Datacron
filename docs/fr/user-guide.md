@@ -316,7 +316,7 @@ fragments pertinents et bornés. Détails : [Frontière de sécurité](security-
 
 ## Langue de la ligne de commande
 
-La ligne de commande affiche l'anglais par défaut. Définissez la variable d'environnement
+La ligne de commande affiche l'anglais par défaut. Définis la variable d'environnement
 `DATACRON_LANG` à `fr` (`fr_FR` et `fr_FR.UTF-8` fonctionnent aussi) pour obtenir l'aide et
 les messages en français de commandes comme `datacron doctor` ou `datacron stats`. La sortie
 `--json`, les messages des outils MCP et le Companion ne sont pas concernés. Une valeur non

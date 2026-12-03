@@ -104,8 +104,9 @@ datacron audit export --vault C:\path\to\vault --format csv --output audit-trail
 
 The support bundle is pseudonymized rather than anonymous: its tags are pseudonymized with a
 random key generated for each bundle and never written to it. Tags are comparable only inside
-one bundle: a reader cannot confirm a guessed path, and two bundles from the same machine
-cannot be correlated. Review it before sharing it outside your organization.
+one bundle: a reader cannot confirm a guessed path, and path, actor and vault identifiers
+cannot be matched across two bundles. The Datacron version, platform, Python version and note
+counts stay in clear. Review it before sharing it outside your organization.
 
 Datacron Companion (`datacron companion`) shows the same diagnostics in its **Diagnostics** tab, with a **Local Adoption & Governance Metrics** panel, and offers **Export Audit (JSON)** and **Export Audit (CSV)** buttons in the **History & Audit** tab.
 

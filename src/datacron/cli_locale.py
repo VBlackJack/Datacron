@@ -17,7 +17,8 @@ The CLI language comes from the ``DATACRON_LANG`` environment variable and
 defaults to English. It is read raw from ``os.environ`` rather than through
 ``Settings`` because help text is built at import, before settings validation,
 and an unrelated invalid variable must not break ``--help``. Only the CLI
-modules use :func:`ct`; MCP messages and the Companion stay English.
+modules use :func:`ct`; MCP messages and the Companion are not affected (the
+Companion follows its own ``ui_language`` setting).
 """
 
 from __future__ import annotations
