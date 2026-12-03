@@ -210,8 +210,9 @@ A malformed request, unknown tool, or absent resource is a JSON-RPC error. Datac
 an unknown tool to `-32602` after the public `MCPServer.call_tool` lookup, without a private
 manager. An absent resource also returns `-32602`; an internal resource failure is sanitized to
 `-32603`. Validation errors for a known tool remain a tool result with the wire field
-`isError=true`. Only Datacron business exceptions transformed by the wrapper preserve the stable
-text payload `{"error": {"type": ..., "message": ...}}`. SDK/protocol errors remain distinct.
+`isError=true`. Datacron business exceptions and argument-validation errors carry the stable text payload
+`{"error": {"type": ..., "message": ...}}`; a validation error has code `invalid_arguments` and lists
+`fields`, `missing` and `unexpected` without echoing values. SDK/protocol errors remain distinct.
 
 Push elicitation through `ctx.elicit()` is used only on a legacy `2025-11-25` session with a
 back-channel. In modern `2026-07-28` mode, `contradiction_scan` returns its normal scan without

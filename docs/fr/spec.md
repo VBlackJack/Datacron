@@ -448,8 +448,9 @@ Un outil inconnu et une ressource absente renvoient l'erreur JSON-RPC `-32602`. 
 préserve ce contrat pour les outils par une traduction après le lookup public
 `MCPServer.call_tool`, sans gestionnaire privé. Une panne interne de ressource est assainie en
 `-32603`. Les erreurs de validation d'un outil connu restent un résultat d'outil avec le champ
-wire `isError=true`. Seules les exceptions métier Datacron transformées par le wrapper
-conservent le payload texte stable `{"error": {"type": ..., "message": ...}}`. Les erreurs
+wire `isError=true`. Les exceptions métier Datacron et les erreurs de validation d'arguments portent le payload texte
+stable `{"error": {"type": ..., "message": ...}}` ; une erreur de validation a le code
+`invalid_arguments` et liste `fields`, `missing` et `unexpected` sans reproduire les valeurs. Les erreurs
 SDK/protocole restent distinctes.
 
 L'elicitation push via `ctx.elicit()` exige une session legacy `2025-11-25` dotée d'un

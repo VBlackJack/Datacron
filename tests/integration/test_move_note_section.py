@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
 
 from datacron.core.config import Settings
@@ -202,8 +201,14 @@ async def test_public_rejects_coerced_selectors(tmp_path: Path, parameter: str, 
         "expected_hash": sha256_bytes(raw),
         parameter: value,
     }
-    with pytest.raises(ToolError, match="validation error"):
-        await create_server(app).call_tool("move_note_section", args)
+    result = await create_server(app).call_tool("move_note_section", args)
+    assert isinstance(result, CallToolResult)
+    assert result.is_error is True
+    content = result.content[0]
+    assert isinstance(content, TextContent)
+    error = json.loads(content.text)["error"]
+    assert error["code"] == "invalid_arguments"
+    assert [field["name"] for field in error["fields"]] == [parameter]
     assert path.read_bytes() == raw
 
 

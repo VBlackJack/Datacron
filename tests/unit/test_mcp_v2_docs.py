@@ -627,9 +627,11 @@ def test_mcp_v2_docs_architecture_closes_phase_zero_read_contract_questions(
                 relative_path,
                 "Les erreurs de validation d'un outil connu restent un résultat d'outil "
                 "avec le champ wire `isError=true`.",
-                "Seules les exceptions métier Datacron transformées par le wrapper "
-                "conservent le payload texte stable "
-                '`{"error": {"type": ..., "message": ...}}`.',
+                "Les exceptions métier Datacron et les erreurs de validation d'arguments "
+                "portent le payload texte stable "
+                '`{"error": {"type": ..., "message": ...}}` ; une erreur de validation a le '
+                "code `invalid_arguments` et liste `fields`, `missing` et `unexpected` sans "
+                "reproduire les valeurs.",
                 "Les erreurs SDK/protocole restent distinctes.",
             )
             for relative_path in (Path("docs/fr/architecture.md"), Path("docs/fr/spec.md"))
@@ -639,9 +641,11 @@ def test_mcp_v2_docs_architecture_closes_phase_zero_read_contract_questions(
                 relative_path,
                 "Validation errors for a known tool remain a tool result with the wire "
                 "field `isError=true`.",
-                "Only Datacron business exceptions transformed by the wrapper preserve "
-                "the stable text payload "
-                '`{"error": {"type": ..., "message": ...}}`.',
+                "Datacron business exceptions and argument-validation errors carry the "
+                "stable text payload "
+                '`{"error": {"type": ..., "message": ...}}`; a validation error has code '
+                "`invalid_arguments` and lists `fields`, `missing` and `unexpected` without "
+                "echoing values.",
                 "SDK/protocol errors remain distinct.",
             )
             for relative_path in (Path("docs/en/architecture.md"), Path("docs/en/spec.md"))
@@ -654,7 +658,7 @@ def test_mcp_v2_docs_distinguish_validation_business_and_protocol_errors(
     business_contract: str,
     protocol_contract: str,
 ) -> None:
-    """Limit stable Datacron payload claims to wrapped business exceptions."""
+    """Limit stable Datacron payload claims to business and argument-validation errors."""
     content = _collapse_whitespace(_read(relative_path))
 
     assert validation_contract in content

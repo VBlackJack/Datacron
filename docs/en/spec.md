@@ -428,9 +428,9 @@ Datacron enables none of the SDK's HTTP transports.
 An unknown tool and an absent resource return JSON-RPC error `-32602`. The server preserves
 that tool contract by translating after the public `MCPServer.call_tool` lookup, without a
 private manager. An internal resource failure is sanitized to `-32603`. Validation errors for a
-known tool remain a tool result with the wire field `isError=true`. Only Datacron business
-exceptions transformed by the wrapper preserve the stable text payload
-`{"error": {"type": ..., "message": ...}}`. SDK/protocol errors remain distinct.
+known tool remain a tool result with the wire field `isError=true`. Datacron business exceptions and argument-validation errors carry the stable text payload
+`{"error": {"type": ..., "message": ...}}`; a validation error has code `invalid_arguments` and lists
+`fields`, `missing` and `unexpected` without echoing values. SDK/protocol errors remain distinct.
 
 Push elicitation through `ctx.elicit()` requires a legacy `2025-11-25` session with a
 back-channel. On `2026-07-28`, `contradiction_scan` does not attempt that push: it returns its

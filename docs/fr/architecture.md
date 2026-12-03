@@ -211,9 +211,9 @@ Une requête malformée, un tool inconnu ou une ressource absente est une erreur
 Datacron traduit un tool inconnu en `-32602` après le lookup public `MCPServer.call_tool`, sans
 gestionnaire privé. Une ressource absente renvoie aussi `-32602` et une panne interne de
 resource est assainie en `-32603`. Les erreurs de validation d'un outil connu restent un
-résultat d'outil avec le champ wire `isError=true`. Seules les exceptions métier Datacron
-transformées par le wrapper conservent le payload texte stable
-`{"error": {"type": ..., "message": ...}}`. Les erreurs SDK/protocole restent distinctes.
+résultat d'outil avec le champ wire `isError=true`. Les exceptions métier Datacron et les erreurs de validation d'arguments portent le payload texte
+stable `{"error": {"type": ..., "message": ...}}` ; une erreur de validation a le code
+`invalid_arguments` et liste `fields`, `missing` et `unexpected` sans reproduire les valeurs. Les erreurs SDK/protocole restent distinctes.
 
 L'elicitation push via `ctx.elicit()` n'est utilisée que sur une session legacy
 `2025-11-25` qui possède un back-channel. En mode moderne `2026-07-28`,
