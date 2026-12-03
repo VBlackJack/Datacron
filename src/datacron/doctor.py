@@ -54,6 +54,7 @@ from datacron.core.security import SecretRedactor
 from datacron.core.vault import build_configured_reader
 from datacron.i18n import DEFAULT_LOCALE, t
 from datacron.indexing.fts5_store import SQLiteFTS5Store
+from datacron.indexing.ripgrep import RipgrepSource, effective_ripgrep_path
 from datacron.installers.protocol import PROTOCOL_ALL, ProtocolInstallError
 from datacron.installers.protocol_status import protocol_status
 from datacron.reliability import scan_vault_read_only
@@ -444,7 +445,8 @@ def _client_write_boundary(
 
 
 def _check_durability_and_regex(settings: Settings, *, locale: str = DEFAULT_LOCALE) -> DoctorCheck:
-    rg_bin = shutil.which(settings.ripgrep_path)
+    resolution = effective_ripgrep_path(settings)
+    rg_bin = shutil.which(resolution.path)
     if rg_bin is None:
         return DoctorCheck(
             name="durability_and_regex",
@@ -455,7 +457,11 @@ def _check_durability_and_regex(settings: Settings, *, locale: str = DEFAULT_LOC
                 durability=settings.durability,
             ),
             remediation=t("doctor_check.runtime_no_rg_fix", locale=locale),
-            details={"durability": settings.durability, "ripgrep_path": None},
+            details={
+                "durability": settings.durability,
+                "ripgrep_path": None,
+                "ripgrep_source": RipgrepSource.MISSING.value,
+            },
         )
     return DoctorCheck(
         name="durability_and_regex",
@@ -466,7 +472,11 @@ def _check_durability_and_regex(settings: Settings, *, locale: str = DEFAULT_LOC
             durability=settings.durability,
             rg_bin=rg_bin,
         ),
-        details={"durability": settings.durability, "ripgrep_path": rg_bin},
+        details={
+            "durability": settings.durability,
+            "ripgrep_path": rg_bin,
+            "ripgrep_source": resolution.source.value,
+        },
     )
 
 
