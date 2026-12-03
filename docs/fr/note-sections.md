@@ -38,7 +38,8 @@ Si le même chemin complet apparaît plusieurs fois, précisez `heading_occurren
 à partir de un. Un chemin sans correspondance renvoie `heading_path_not_found`, un chemin à
 plusieurs correspondances `heading_path_ambiguous` ; les deux portent `candidates` (chacun
 avec `heading_path`, `heading_occurrence` et `selection_ready`) et `candidate_count`, pour
-que l'appel suivant en choisisse un. Un sélecteur absent ou ambigu produit une erreur. La sélection exige
+que l'appel suivant en choisisse un : passez le `heading_path` d'un candidat (forme liste) avec son
+`heading_occurrence`. La sélection exige
 un chemin ou un identifiant de note et `format: "full"` ; elle ne se combine pas avec
 un identifiant de fragment. Un fragment inconnu produit également une erreur au lieu
 de renvoyer toute la note. Relisez le plan et utilisez un identifiant réellement

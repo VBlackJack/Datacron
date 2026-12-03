@@ -27,7 +27,11 @@ from typing import TYPE_CHECKING, Any, Final
 from pydantic_core import to_jsonable_python
 
 from datacron.core.case_folding import filesystem_folds_case
-from datacron.core.config import CANONICAL_ULID_PATTERN, TOKEN_ESTIMATE_CHARS_PER_TOKEN
+from datacron.core.config import (
+    CANONICAL_ULID_PATTERN,
+    CHUNK_CONTEXT_SEPARATOR,
+    TOKEN_ESTIMATE_CHARS_PER_TOKEN,
+)
 from datacron.core.frontmatter import (
     FrontmatterError,
     coerce_string_list,
@@ -99,7 +103,7 @@ _ALL_NOTE_PATHS: Final[int] = 2**31 - 1
 _MAX_HEADING_PATH_DEPTH: Final[int] = 6
 # Same separator as the search results' header_path and the map's path, so a trail
 # copied from either can be passed back to get_note as one string.
-HEADING_PATH_SEPARATOR: Final[str] = " / "
+HEADING_PATH_SEPARATOR: Final[str] = CHUNK_CONTEXT_SEPARATOR
 _MAX_HEADING_PATH_STRING_CHARS: Final[int] = 1024
 HEADING_PATH_CANDIDATE_LIMIT: Final[int] = 5
 _HEADING_PATH_FALLBACK_MAX_DEPTH: Final[int] = 2
@@ -900,6 +904,19 @@ def _heading_path_candidates(
     return rendered
 
 
+def _number_per_ancestry(
+    ancestries: list[list[MarkdownHeading]], indexes: Sequence[int]
+) -> list[tuple[int, int]]:
+    """Pair each heading index with its 1-based occurrence among identical list-form paths."""
+    seen: dict[tuple[str, ...], int] = {}
+    numbered: list[tuple[int, int]] = []
+    for index in indexes:
+        key = tuple(ancestor.text for ancestor in ancestries[index])
+        seen[key] = seen.get(key, 0) + 1
+        numbered.append((index, seen[key]))
+    return numbered
+
+
 def _heading_path_not_found(
     app: DatacronApp,
     note: Note,
@@ -915,12 +932,7 @@ def _heading_path_not_found(
         .strip()
         .casefold()
     )
-    seen: dict[tuple[str, ...], int] = {}
-    numbered: list[tuple[int, int]] = []
-    for index, ancestors in enumerate(ancestries):
-        key = tuple(ancestor.text for ancestor in ancestors)
-        seen[key] = seen.get(key, 0) + 1
-        numbered.append((index, seen[key]))
+    numbered = _number_per_ancestry(ancestries, range(len(ancestries)))
     chosen = [
         pair for pair in numbered if ancestries[pair[0]][-1].text.strip().casefold() == wanted
     ]
@@ -974,7 +986,7 @@ def _build_section_payload(
                 app,
                 note,
                 ancestries,
-                [(index, number) for number, (index, _) in enumerate(matches, 1)][
+                _number_per_ancestry(ancestries, [index for index, _ in matches])[
                     :HEADING_PATH_CANDIDATE_LIMIT
                 ],
             ),

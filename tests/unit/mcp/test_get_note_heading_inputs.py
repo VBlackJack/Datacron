@@ -94,6 +94,22 @@ async def test_a_string_matching_two_ancestries_needs_the_occurrence(tmp_path: P
     assert "second" in chosen["content"]
 
 
+async def test_ambiguous_candidates_work_as_is_in_list_form(tmp_path: Path) -> None:
+    _write(tmp_path, _NOTE, "# A / B\nfirst\n# A\n## B\nsecond\n")
+    app = _app(tmp_path)
+    refused = await _get(app, heading_path="A / B")
+    error = refused["error"]
+    assert error["code"] == "heading_path_ambiguous"
+    assert error["candidate_count"] == _TWICE
+    for item in error["candidates"]:
+        chosen = await _get(
+            app,
+            heading_path=item["heading_path"],
+            heading_occurrence=item["heading_occurrence"],
+        )
+        assert chosen["section"]["heading_path"] == item["heading_path"]
+
+
 async def test_a_path_missing_its_top_heading_lists_the_full_trail(tmp_path: Path) -> None:
     _write(tmp_path, _NOTE, "# Welcome\n## Part A\nbody\n")
     error = (await _get(_app(tmp_path), heading_path=["Part A"]))["error"]

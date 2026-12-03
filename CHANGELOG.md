@@ -29,7 +29,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 ### Changed
 
 - **Argument validation errors** now use the JSON error contract with code `invalid_arguments` (`fields`, `missing`, `unexpected`; no received value echoed) instead of raw pydantic text.
-- **`get_note` section reads**: `heading_path` accepts a `" / "`-joined string; a path that matches nothing or several ancestries returns `heading_path_not_found` or `heading_path_ambiguous` with redacted candidates; an invalid `as_of` names the accepted formats.
+- **`get_note` section reads**: `heading_path` accepts a `" / "`-joined string; a path that matches nothing or several ancestries returns `heading_path_not_found` or `heading_path_ambiguous` with redacted candidates (the error `type` of these refusals is now `HeadingPathError`, a `ValueError` subclass; it was `ValueError`); an invalid `as_of` names the accepted formats.
 - **Tool descriptions**: `append_journal` states that a missing heading is created; `search_text` and `search_regex` no longer say a writable server needs `datacron index` first.
 - **Compatibility**: a `policy.yaml` entry in `allowed_write_roots` must be an absolute path. A relative entry, or a Windows root-relative one such as `/srv/x`, now makes the policy fail to load.
 - **Compatibility**: a `VAULT.yaml` with duplicate keys, aliases or non-string keys now reads as invalid in `setup`, `glossary import`, the Companion and `config set`, as the server already did at startup.

@@ -365,6 +365,8 @@ class DatacronMCPServer(MCPServer[DatacronApp]):
         )
         truncated = any(
             len(items) > INVALID_ARGUMENTS_MAX_ENTRIES for items in (fields, missing, unexpected)
+        ) or any(
+            len(problems) > INVALID_ARGUMENTS_MAX_PROBLEMS for problems in problems_by_name.values()
         )
         error_body: dict[str, Any] = {
             "code": INVALID_ARGUMENTS_CODE,

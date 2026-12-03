@@ -37,7 +37,8 @@ If the same complete path appears more than once, supply `heading_occurrence`, s
 at one. A path that matches nothing returns `heading_path_not_found`, and one that matches
 several returns `heading_path_ambiguous`; both carry `candidates` (each with `heading_path`,
 `heading_occurrence` and `selection_ready`) and `candidate_count`, so the next call can
-select one. A missing or ambiguous selector returns an error. Section selection requires
+select one: pass a candidate's `heading_path` (list form) with its `heading_occurrence`.
+Section selection requires
 a note path or note ID and `format: "full"`; it cannot be combined with a chunk ID.
 An unknown chunk ID also returns an error, instead of falling back to the whole note.
 Read the outline again and use a chunk ID actually returned by the server.
