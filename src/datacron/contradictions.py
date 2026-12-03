@@ -314,7 +314,7 @@ async def confirm_proposal(
     )
     if proposal is None:
         raise ProposalTokenUnavailableError(
-            "Proposal token is stale or unknown. A reindex that changes chunk IDs or "
+            "Unknown or stale proposal token. A reindex that changes chunk IDs or "
             "a change to the candidate set can invalidate it even without a time limit. "
             "Rerun contradiction_scan(mode='scan') and review a new proposal. "
             "The cs2 token has no index generation, so the cause cannot be determined."
@@ -322,7 +322,7 @@ async def confirm_proposal(
 
     target_note = await _read_note(app, proposal.candidate.target.note_rel_path)
     if target_note.content_hash != proposal.candidate.expected_hash:
-        raise ValueError("proposal token is stale because the target note changed; rerun scan")
+        raise ValueError("stale proposal token (the target note changed); rerun scan")
 
     write_call = _write_call(target_note, proposal)
     verification_query = _verification_query(proposal.candidate.source.content)
