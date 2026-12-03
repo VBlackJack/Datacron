@@ -17,14 +17,20 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
+import io
+import os
 import re
 import runpy
 import subprocess
+import sys
+import zipfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
+import yaml
 
 _ROOT = Path(__file__).resolve().parents[2]
 _WINDOWS_DIR = _ROOT / "packaging" / "windows"
@@ -33,12 +39,14 @@ _LOCK = _WINDOWS_DIR / "ripgrep.lock"
 _NOTICES = _WINDOWS_DIR / "ripgrep-notices.txt"
 _INSTALLER_SCRIPT = _WINDOWS_DIR / "datacron-installer.iss"
 _RELEASE_WORKFLOW = _ROOT / ".github" / "workflows" / "release.yml"
+_FETCH_SCRIPT = _WINDOWS_DIR / "fetch_ripgrep.py"
 _RUNTIME_WORKFLOW = _ROOT / ".github" / "workflows" / "runtime-validation.yml"
 _CI_WORKFLOW = _ROOT / ".github" / "workflows" / "ci.yml"
 _SCRIPT_GLOBALS = runpy.run_path(str(_BUILD_SCRIPT), run_name="installer_ripgrep_test")
 _BUILD_ERROR = cast("type[RuntimeError]", _SCRIPT_GLOBALS["InstallerBuildError"])
 _VALIDATE_RIPGREP = cast("Callable[[Path, str, str], str]", _SCRIPT_GLOBALS["validate_ripgrep"])
 _READ_LOCK = cast("Callable[[Path], dict[str, str]]", _SCRIPT_GLOBALS["read_ripgrep_lock"])
+_FETCH_PINNED = cast("Callable[..., Path]", _SCRIPT_GLOBALS["fetch_pinned_ripgrep"])
 _RESERVED = cast("tuple[str, ...]", _SCRIPT_GLOBALS["_RESERVED_ISCC_DEFINES"])
 _BUILD_PARSER = cast("Callable[[], argparse.ArgumentParser]", _SCRIPT_GLOBALS["_build_parser"])
 _VALIDATE_ISCC_ARGUMENTS = cast(
@@ -217,23 +225,61 @@ def test_the_installer_places_ripgrep_outside_the_path_entry() -> None:
     assert "CloseApplicationsFilter=datacron.exe,rg.exe" in installer
 
 
+def _workflow_steps(text: str) -> list[str]:
+    return re.split(r"(?m)^      - name: ", text)[1:]
+
+
 def test_the_release_workflow_verifies_the_hash_before_building() -> None:
     workflow = _RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    fetch_call = (
+        "packaging/windows/fetch_ripgrep.py --dest "
+        '"$env:RUNNER_TEMP\\ripgrep-download" --github-env DATACRON_BUNDLED_RG_EXE'
+    )
+    fetch_steps = [step for step in _workflow_steps(workflow) if fetch_call in step]
 
-    assert "Get-FileHash" in workflow
-    assert "packaging\\windows\\ripgrep.lock" in workflow
+    assert len(fetch_steps) == 1
+    step = fetch_steps[0]
+    assert step.startswith("Fetch and verify the pinned ripgrep")
+    assert "if: runner.os == 'Windows'" in step
+    assert "continue-on-error" not in step
+    assert "shell: pwsh" in step
+    assert step.index(fetch_call) < step.index("$LASTEXITCODE -ne 0")
     assert '"--ripgrep-path=$env:DATACRON_BUNDLED_RG_EXE"' in workflow
     assert "DATACRON_RIPGREP_PATH=" not in workflow
-    assert "exe_sha256" in workflow
-    assert "rg.exe SHA-256 mismatch" in workflow
-    assert "$versionOutput = @(& $rg --version)" in workflow
-    assert "$versionLine -ne $expectedPrefix -and" in workflow
-    assert workflow.index("Get-FileHash") < workflow.index("Build Windows installer")
-    assert workflow.index("Get-FileHash") < workflow.index("Prepare optional Windows signing")
+    assert workflow.index(fetch_call) < workflow.index("Build Windows installer")
+    assert workflow.index(fetch_call) < workflow.index("Prepare optional Windows signing")
 
 
 def test_every_other_installer_build_declares_its_ripgrep_choice() -> None:
-    assert "--no-ripgrep" in _RUNTIME_WORKFLOW.read_text(encoding="utf-8")
+    text = _RUNTIME_WORKFLOW.read_text(encoding="utf-8")
+    assert "--no-ripgrep" in text
+    assert '"--ripgrep-path=$env:DATACRON_BUNDLED_RG_EXE"' in text
+
+
+def test_runtime_validation_installs_the_pinned_ripgrep_and_requires_its_scenarios() -> None:
+    text = _RUNTIME_WORKFLOW.read_text(encoding="utf-8")
+    workflow = yaml.load(text, Loader=yaml.BaseLoader)  # noqa: S506
+    steps = workflow["jobs"]["windows-install"]["steps"]
+    names = [step.get("name") for step in steps]
+
+    fetch = next(i for i, s in enumerate(steps) if "fetch_ripgrep.py" in s.get("run", ""))
+    assert "--github-env DATACRON_BUNDLED_RG_EXE" in steps[fetch]["run"]
+    assert fetch < names.index("Build installer")
+
+    verify = steps[names.index("Verify install and reinstall with runtime PATH restricted")]["run"]
+    for option in (
+        "--require-ripgrep-scenarios",
+        "--ripgrep-sha256",
+        "--ripgrep-notices-sha256",
+        "--no-ripgrep-installer",
+        "--no-ripgrep-sha256",
+    ):
+        assert option in verify
+
+    assert "DATACRON_RIPGREP_PATH=" not in text
+    paths = workflow["on"]["pull_request"]["paths"]
+    assert "packaging/**" in paths
+    assert "scripts/verify_windows_install.py" in paths
 
 
 def test_a_build_without_ripgrep_removes_a_stale_bundled_copy() -> None:
@@ -243,3 +289,356 @@ def test_a_build_without_ripgrep_removes_a_stale_bundled_copy() -> None:
 
     assert r'Name: "{app}\ripgrep\rg.exe"' in section
     assert r'Name: "{app}\ripgrep\THIRD-PARTY-NOTICES.txt"' in section
+
+
+def test_a_hash_mismatch_never_executes_the_binary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def must_not_run(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        raise AssertionError("an unverified binary must never be executed")
+
+    monkeypatch.setattr(subprocess, "run", must_not_run)
+
+    with pytest.raises(_BUILD_ERROR, match="hash mismatch"):
+        _VALIDATE_RIPGREP(_fake_rg(tmp_path), "15.2.0", "0" * 64)
+
+
+_FETCH_VERSION = "15.2.0"
+_FETCH_URL = "https://example.test/ripgrep.zip"
+_FETCH_EXE = b"fake-rg-binary"
+
+
+def _zip_bytes(members: dict[str, bytes] | Sequence[tuple[str, bytes]]) -> bytes:
+    items = members.items() if isinstance(members, dict) else members
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as bundle:
+        for name, content in items:
+            bundle.writestr(name, content)
+    return buffer.getvalue()
+
+
+def _write_lock(
+    tmp_path: Path,
+    archive: bytes,
+    *,
+    url: str = _FETCH_URL,
+    exe: bytes = _FETCH_EXE,
+    archive_sha256: str | None = None,
+    exe_sha256: str | None = None,
+) -> Path:
+    lock = tmp_path / "ripgrep.lock"
+    lock.write_text(
+        "\n".join(
+            [
+                f"version={_FETCH_VERSION}",
+                f"url={url}",
+                f"sha256={archive_sha256 or hashlib.sha256(archive).hexdigest()}",
+                f"exe_sha256={exe_sha256 or hashlib.sha256(exe).hexdigest()}",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    return lock
+
+
+def _opener(payload: bytes, calls: list[str] | None = None) -> Callable[..., Any]:
+    def opener(url: str, **_kwargs: object) -> io.BytesIO:
+        if calls is not None:
+            calls.append(url)
+        return io.BytesIO(payload)
+
+    return opener
+
+
+def _must_not_open_zip(*_args: object, **_kwargs: object) -> None:
+    raise AssertionError("the archive must not be opened before its hash matches")
+
+
+def _fetch(
+    tmp_path: Path,
+    archive: bytes,
+    *,
+    lock: Path | None = None,
+    destination: Path | None = None,
+) -> Path:
+    return _FETCH_PINNED(
+        destination if destination is not None else tmp_path / "area" / "download",
+        lock_path=lock if lock is not None else _write_lock(tmp_path, archive),
+        opener=_opener(archive),
+    )
+
+
+def test_fetch_pinned_ripgrep_writes_only_the_verified_binary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = _zip_bytes({"ripgrep-15.2.0/rg.exe": _FETCH_EXE, "ripgrep-15.2.0/doc/README": b"x"})
+    monkeypatch.setattr(subprocess, "run", _fake_run(f"ripgrep {_FETCH_VERSION}\n"))
+    destination = tmp_path / "area" / "download"
+
+    result = _fetch(tmp_path, archive, destination=destination)
+
+    assert result == (destination / "rg.exe").resolve()
+    assert result.is_absolute()
+    assert result.read_bytes() == _FETCH_EXE
+    assert [entry.name for entry in destination.iterdir()] == ["rg.exe"]
+
+
+def test_fetch_pinned_ripgrep_accepts_an_existing_empty_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = _zip_bytes({"rg.exe": _FETCH_EXE})
+    monkeypatch.setattr(subprocess, "run", _fake_run(f"ripgrep {_FETCH_VERSION}\n"))
+    destination = tmp_path / "empty"
+    destination.mkdir()
+
+    assert _fetch(tmp_path, archive, destination=destination).read_bytes() == _FETCH_EXE
+
+
+def test_fetch_pinned_ripgrep_refuses_an_archive_hash_mismatch_before_opening_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = _zip_bytes({"rg.exe": _FETCH_EXE})
+    lock = _write_lock(tmp_path, archive, archive_sha256="0" * 64)
+    monkeypatch.setattr(zipfile, "ZipFile", _must_not_open_zip)
+    destination = tmp_path / "area" / "download"
+
+    with pytest.raises(_BUILD_ERROR, match="archive SHA-256 mismatch"):
+        _fetch(tmp_path, archive, lock=lock, destination=destination)
+
+    assert list(destination.iterdir()) == []
+
+
+def test_fetch_pinned_ripgrep_refuses_an_exe_hash_mismatch_before_writing_or_executing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = _zip_bytes({"rg.exe": _FETCH_EXE})
+    lock = _write_lock(tmp_path, archive, exe_sha256="0" * 64)
+
+    def must_not_run(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        raise AssertionError("an unverified binary must never be executed")
+
+    monkeypatch.setattr(subprocess, "run", must_not_run)
+    destination = tmp_path / "area" / "download"
+
+    with pytest.raises(_BUILD_ERROR, match=r"rg\.exe SHA-256 mismatch"):
+        _fetch(tmp_path, archive, lock=lock, destination=destination)
+
+    assert list(destination.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        [("ripgrep/readme.txt", b"x")],
+        [("a/rg.exe", _FETCH_EXE), ("b/RG.EXE", _FETCH_EXE)],
+        [("ripgrep/rg.exe.sig", _FETCH_EXE)],
+    ],
+)
+def test_fetch_pinned_ripgrep_requires_exactly_one_rg_exe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, members: list[tuple[str, bytes]]
+) -> None:
+    archive = _zip_bytes(members)
+    monkeypatch.setattr(subprocess, "run", _fake_run(f"ripgrep {_FETCH_VERSION}\n"))
+    destination = tmp_path / "area" / "download"
+
+    with pytest.raises(_BUILD_ERROR, match=r"exactly one rg\.exe"):
+        _fetch(tmp_path, archive, destination=destination)
+
+    assert list(destination.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "member_name", ["../evil/rg.exe", "ripgrep-15\\rg.exe", "..\\evil\\rg.exe"]
+)
+def test_fetch_pinned_ripgrep_never_lets_the_member_name_form_the_output_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, member_name: str
+) -> None:
+    archive = _zip_bytes([(member_name, _FETCH_EXE)])
+    monkeypatch.setattr(subprocess, "run", _fake_run(f"ripgrep {_FETCH_VERSION}\n"))
+    destination = tmp_path / "area" / "download"
+
+    result = _fetch(tmp_path, archive, destination=destination)
+
+    assert result == (destination / "rg.exe").resolve()
+    assert [entry.name for entry in destination.iterdir()] == ["rg.exe"]
+    assert [entry.name for entry in (tmp_path / "area").iterdir()] == ["download"]
+    assert not (tmp_path / "evil").exists()
+
+
+def test_fetch_pinned_ripgrep_refuses_a_non_https_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = _zip_bytes({"rg.exe": _FETCH_EXE})
+    lock = _write_lock(tmp_path, archive, url="http://example.test/ripgrep.zip")
+    calls: list[str] = []
+
+    with pytest.raises(_BUILD_ERROR, match="https://"):
+        _FETCH_PINNED(
+            tmp_path / "area" / "download", lock_path=lock, opener=_opener(archive, calls)
+        )
+
+    assert calls == []
+    assert not (tmp_path / "area").exists()
+
+
+def test_fetch_pinned_ripgrep_enforces_the_size_cap_while_reading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = _zip_bytes({"rg.exe": _FETCH_EXE})
+    lock = _write_lock(tmp_path, archive)
+    monkeypatch.setitem(_FETCH_PINNED.__globals__, "_RIPGREP_DOWNLOAD_MAX_BYTES", len(archive) - 1)
+    monkeypatch.setattr(zipfile, "ZipFile", _must_not_open_zip)
+
+    with pytest.raises(_BUILD_ERROR, match="byte limit"):
+        _fetch(tmp_path, archive, lock=lock)
+
+
+def test_fetch_pinned_ripgrep_refuses_a_non_empty_destination(tmp_path: Path) -> None:
+    archive = _zip_bytes({"rg.exe": _FETCH_EXE})
+    destination = tmp_path / "busy"
+    destination.mkdir()
+    (destination / "keep.txt").write_text("keep", encoding="utf-8")
+    calls: list[str] = []
+
+    with pytest.raises(_BUILD_ERROR, match="empty or absent"):
+        _FETCH_PINNED(
+            destination,
+            lock_path=_write_lock(tmp_path, archive),
+            opener=_opener(archive, calls),
+        )
+
+    assert calls == []
+    assert [entry.name for entry in destination.iterdir()] == ["keep.txt"]
+
+
+class _IncompleteStream:
+    """A response whose body is cut short, as a dropped connection does."""
+
+    def __enter__(self) -> _IncompleteStream:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def read(self, _size: int = -1) -> bytes:
+        raise http.client.IncompleteRead(b"partial", 10)
+
+
+def test_fetch_pinned_ripgrep_turns_an_incomplete_read_into_a_build_error(
+    tmp_path: Path,
+) -> None:
+    archive = _zip_bytes({"rg.exe": _FETCH_EXE})
+
+    def opener(_url: str, **_kwargs: object) -> _IncompleteStream:
+        return _IncompleteStream()
+
+    with pytest.raises(_BUILD_ERROR, match="Could not download ripgrep"):
+        _FETCH_PINNED(
+            tmp_path / "download", lock_path=_write_lock(tmp_path, archive), opener=opener
+        )
+
+
+def test_fetch_pinned_ripgrep_removes_the_written_binary_when_validation_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = _zip_bytes({"rg.exe": _FETCH_EXE})
+    monkeypatch.setattr(subprocess, "run", _fake_run("ripgrep 1.0.0\n"))
+    destination = tmp_path / "download"
+
+    with pytest.raises(_BUILD_ERROR):
+        _fetch(tmp_path, archive, destination=destination)
+
+    assert not (destination / "rg.exe").exists()
+
+
+def _cli_environment() -> dict[str, str]:
+    removed = {"DATACRON_MEMORY_ROOT", "DATACRON_WRITE_PATHS", "GITHUB_ENV"}
+    return {name: value for name, value in os.environ.items() if name not in removed}
+
+
+def test_the_fetch_cli_refuses_to_export_the_runtime_override_variable(tmp_path: Path) -> None:
+    destination = tmp_path / "download"
+    environment = _cli_environment()
+    environment["GITHUB_ENV"] = str(tmp_path / "github_env")
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(_FETCH_SCRIPT),
+            "--dest",
+            str(destination),
+            "--github-env",
+            "DATACRON_RIPGREP_PATH",
+        ],
+        capture_output=True,
+        text=True,
+        env=environment,
+        check=False,
+    )
+
+    assert completed.returncode == 1
+    assert completed.stdout == ""
+    assert "[ripgrep] ERROR:" in completed.stderr
+    assert "DATACRON_RIPGREP_PATH" in completed.stderr
+    assert not destination.exists()
+    assert not (tmp_path / "github_env").exists()
+
+
+def test_the_fetch_cli_refuses_github_env_when_the_variable_is_unset(tmp_path: Path) -> None:
+    destination = tmp_path / "download"
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(_FETCH_SCRIPT),
+            "--dest",
+            str(destination),
+            "--github-env",
+            "DATACRON_BUNDLED_RG_EXE",
+        ],
+        capture_output=True,
+        text=True,
+        env=_cli_environment(),
+        check=False,
+    )
+
+    assert completed.returncode == 1
+    assert "[ripgrep] ERROR:" in completed.stderr
+    assert "GITHUB_ENV" in completed.stderr
+    assert not destination.exists()
+
+
+@pytest.mark.parametrize(
+    "name", ["bad-name", "lower", "1ABC", "PATH", "GITHUB_PATH", "RUNNER_TEMP"]
+)
+def test_the_fetch_cli_refuses_an_unsafe_github_env_name_before_any_download(
+    tmp_path: Path, name: str
+) -> None:
+    destination = tmp_path / "download"
+    environment = _cli_environment()
+    environment["GITHUB_ENV"] = str(tmp_path / "github_env")
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(_FETCH_SCRIPT),
+            "--dest",
+            str(destination),
+            "--github-env",
+            name,
+        ],
+        capture_output=True,
+        text=True,
+        env=environment,
+        check=False,
+    )
+
+    assert completed.returncode == 1
+    assert completed.stdout == ""
+    assert "[ripgrep] ERROR:" in completed.stderr
+    assert not destination.exists()
+    assert not (tmp_path / "github_env").exists()

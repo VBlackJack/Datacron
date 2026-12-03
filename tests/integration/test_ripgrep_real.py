@@ -165,6 +165,32 @@ async def test_real_rg_search_resolves_demo_vault_chunk(
     assert "**Datacron**" in results[0].snippet
 
 
+async def test_real_rg_answers_the_installer_probe_the_fallback_refuses(
+    tmp_path: Path, rg_path: str
+) -> None:
+    """The installer validation pattern must reach the fixture note through real ripgrep.
+
+    ``scripts/verify_windows_install.py`` treats a hit on this pattern as proof that
+    the installed build ran ripgrep, because the Python fallback refuses it.
+    """
+    (tmp_path / "welcome.md").write_text(
+        "# InstallationCanary\n\nPreserve these bytes.\n", encoding="utf-8"
+    )
+    reader = FilesystemVaultReader(tmp_path)
+    store = SQLiteFTS5Store()
+    await store.open(tmp_path / ".datacron/index/datacron.db")
+    try:
+        for note in await reader.list_notes():
+            await store.upsert_note(note, MarkdownChunker().chunk(note))
+        results = await RipgrepWrapper().search(
+            "(Installation|Canary)+", tmp_path, limit=5, store=store, rg_path=rg_path
+        )
+    finally:
+        await store.close()
+
+    assert {result.chunk.note_rel_path for result in results} == {"welcome.md"}
+
+
 @pytest.mark.parametrize(
     ("glob", "expected"),
     [
