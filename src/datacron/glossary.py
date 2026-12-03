@@ -34,7 +34,7 @@ from datacron.core.link_guards import inspect_unlinked_host_path
 from datacron.core.paths import is_within, sidecar_vault_config, strict_json_loads
 from datacron.core.policy import load_system_policy
 from datacron.core.query_expansion import normalize_term_map
-from datacron.i18n import t
+from datacron.i18n import DEFAULT_LOCALE, t
 
 __all__ = [
     "GLOSSARY_FORMATS",
@@ -145,14 +145,16 @@ class GlossaryImportResult:
         return asdict(self)
 
 
-def _detect_format(path: Path, fmt: str | None) -> str:
+def _detect_format(path: Path, fmt: str | None, locale: str) -> str:
     if fmt is not None:
         cleaned = fmt.strip().lower()
         if cleaned == "yml":
             cleaned = "yaml"
         if cleaned not in GLOSSARY_FORMATS:
             allowed = ", ".join(sorted(GLOSSARY_FORMATS))
-            raise GlossaryImportError(t("glossary.unsupported_format", fmt=fmt, allowed=allowed))
+            raise GlossaryImportError(
+                t("glossary.unsupported_format", locale=locale, fmt=fmt, allowed=allowed)
+            )
         return cleaned
     suffix = path.suffix.lower()
     if suffix == ".csv":
@@ -161,10 +163,10 @@ def _detect_format(path: Path, fmt: str | None) -> str:
         return "yaml"
     if suffix == ".json":
         return "json"
-    raise GlossaryImportError(t("glossary.cannot_infer_format", name=path.name))
+    raise GlossaryImportError(t("glossary.cannot_infer_format", locale=locale, name=path.name))
 
 
-def _split_equivalents(raw_value: object) -> list[str]:
+def _split_equivalents(raw_value: object, locale: str) -> list[str]:
     if isinstance(raw_value, str):
         return [part.strip().lower() for part in _SYNONYM_SPLIT_RE.split(raw_value) if part.strip()]
     if isinstance(raw_value, (list, tuple)):
@@ -172,11 +174,13 @@ def _split_equivalents(raw_value: object) -> list[str]:
         for entry in raw_value:
             if not isinstance(entry, str):
                 raise GlossaryImportError(
-                    t("glossary.equiv_element_str", type_name=type(entry).__name__)
+                    t("glossary.equiv_element_str", locale=locale, type_name=type(entry).__name__)
                 )
-            items.extend(_split_equivalents(entry))
+            items.extend(_split_equivalents(entry, locale))
         return [item for item in items if item]
-    raise GlossaryImportError(t("glossary.equiv_type", type_name=type(raw_value).__name__))
+    raise GlossaryImportError(
+        t("glossary.equiv_type", locale=locale, type_name=type(raw_value).__name__)
+    )
 
 
 def _cell_names_column(cell: str, words: frozenset[str]) -> bool:
@@ -192,7 +196,7 @@ def _is_csv_header(row: Sequence[str]) -> bool:
     )
 
 
-def _parse_csv_glossary(raw_text: str) -> dict[str, list[str]]:
+def _parse_csv_glossary(raw_text: str, locale: str) -> dict[str, list[str]]:
     entries: dict[str, list[str]] = {}
     reader = csv.reader(io.StringIO(raw_text))
     first_data_row = True
@@ -207,40 +211,48 @@ def _parse_csv_glossary(raw_text: str) -> dict[str, list[str]]:
         if is_header:
             continue
         if len(row) < _MIN_CSV_COLUMNS:
-            raise GlossaryImportError(t("glossary.csv_min_cols", row=index + 1))
+            raise GlossaryImportError(t("glossary.csv_min_cols", locale=locale, row=index + 1))
         term = first.lower()
         equivalents: list[str] = []
         for cell in row[1:]:
-            equivalents.extend(_split_equivalents(cell))
+            equivalents.extend(_split_equivalents(cell, locale))
         _record_glossary_entry(entries, term, equivalents)
     return entries
 
 
-def _parse_structured_glossary(decoded: object) -> dict[str, list[str]]:
+def _parse_structured_glossary(decoded: object, locale: str) -> dict[str, list[str]]:
     entries: dict[str, list[str]] = {}
     if isinstance(decoded, Mapping):
         for raw_term, raw_eq in decoded.items():
             if not isinstance(raw_term, str):
-                raise GlossaryImportError(t("glossary.key_type", type_name=type(raw_term).__name__))
+                raise GlossaryImportError(
+                    t("glossary.key_type", locale=locale, type_name=type(raw_term).__name__)
+                )
             term = raw_term.strip().lower()
             if not term:
                 continue
-            _record_glossary_entry(entries, term, _split_equivalents(raw_eq))
+            _record_glossary_entry(entries, term, _split_equivalents(raw_eq, locale))
         return entries
     if isinstance(decoded, list):
         for idx, item in enumerate(decoded):
             if not isinstance(item, Mapping):
-                raise GlossaryImportError(t("glossary.list_item_object", index=idx + 1))
+                raise GlossaryImportError(
+                    t("glossary.list_item_object", locale=locale, index=idx + 1)
+                )
             raw_term = item.get("term")
             if not isinstance(raw_term, str) or not raw_term.strip():
-                raise GlossaryImportError(t("glossary.list_item_term", index=idx + 1))
+                raise GlossaryImportError(
+                    t("glossary.list_item_term", locale=locale, index=idx + 1)
+                )
             term = raw_term.strip().lower()
             raw_eq = item.get("equivalents")
             if raw_eq is None:
-                raise GlossaryImportError(t("glossary.missing_equivalents", term=term))
-            _record_glossary_entry(entries, term, _split_equivalents(raw_eq))
+                raise GlossaryImportError(
+                    t("glossary.missing_equivalents", locale=locale, term=term)
+                )
+            _record_glossary_entry(entries, term, _split_equivalents(raw_eq, locale))
         return entries
-    raise GlossaryImportError(t("glossary.invalid_root"))
+    raise GlossaryImportError(t("glossary.invalid_root", locale=locale))
 
 
 def _record_glossary_entry(
@@ -261,18 +273,20 @@ def _record_glossary_entry(
         target.pop(term, None)
 
 
-def _read_bounded_glossary_text(path: Path) -> tuple[Path, str]:
+def _read_bounded_glossary_text(path: Path, locale: str) -> tuple[Path, str]:
     try:
         safe_path, leaf_stat = inspect_unlinked_host_path(path, allow_missing=False)
     except FileNotFoundError as exc:
-        raise GlossaryImportError(t("glossary.not_found", path=path)) from exc
+        raise GlossaryImportError(t("glossary.not_found", locale=locale, path=path)) from exc
     except (OSError, ValueError) as exc:
-        raise GlossaryImportError(t("glossary.refused", path=path, detail=exc)) from exc
+        raise GlossaryImportError(
+            t("glossary.refused", locale=locale, path=path, detail=exc)
+        ) from exc
     if leaf_stat is None or not stat.S_ISREG(leaf_stat.st_mode):
-        raise GlossaryImportError(t("glossary.not_regular", path=safe_path))
+        raise GlossaryImportError(t("glossary.not_regular", locale=locale, path=safe_path))
     if leaf_stat.st_size > _GLOSSARY_MAX_BYTES:
         raise GlossaryImportError(
-            t("glossary.exceeds_limit", path=safe_path, limit=_GLOSSARY_MAX_BYTES)
+            t("glossary.exceeds_limit", locale=locale, path=safe_path, limit=_GLOSSARY_MAX_BYTES)
         )
     resolved = safe_path.resolve()
     try:
@@ -280,42 +294,51 @@ def _read_bounded_glossary_text(path: Path) -> tuple[Path, str]:
             raw_bytes = fh.read(_GLOSSARY_MAX_BYTES + 1)
         if len(raw_bytes) > _GLOSSARY_MAX_BYTES:
             raise GlossaryImportError(
-                t("glossary.exceeds_limit", path=safe_path, limit=_GLOSSARY_MAX_BYTES)
+                t(
+                    "glossary.exceeds_limit",
+                    locale=locale,
+                    path=safe_path,
+                    limit=_GLOSSARY_MAX_BYTES,
+                )
             )
         return resolved, raw_bytes.decode("utf-8-sig")
     except GlossaryImportError:
         raise
     except (OSError, UnicodeDecodeError) as exc:
-        raise GlossaryImportError(t("glossary.cannot_read", path=resolved, detail=exc)) from exc
+        raise GlossaryImportError(
+            t("glossary.cannot_read", locale=locale, path=resolved, detail=exc)
+        ) from exc
 
 
-def parse_glossary_file(path: Path, *, fmt: str | None = None) -> tuple[str, dict[str, list[str]]]:
+def parse_glossary_file(
+    path: Path, *, fmt: str | None = None, locale: str = DEFAULT_LOCALE
+) -> tuple[str, dict[str, list[str]]]:
     """Parse a CSV, YAML, or JSON glossary file into ``term -> [equivalents]``."""
-    resolved, raw_text = _read_bounded_glossary_text(path)
-    resolved_fmt = _detect_format(resolved, fmt)
+    resolved, raw_text = _read_bounded_glossary_text(path, locale)
+    resolved_fmt = _detect_format(resolved, fmt, locale)
 
     if resolved_fmt == "csv":
-        parsed = _parse_csv_glossary(raw_text)
+        parsed = _parse_csv_glossary(raw_text, locale)
     elif resolved_fmt == "yaml":
         try:
             assert_unique_yaml_mapping_keys(raw_text)
             decoded = yaml.safe_load(raw_text)
         except (yaml.YAMLError, ValueError) as exc:
             raise GlossaryImportError(
-                t("glossary.invalid_yaml", path=resolved, detail=exc)
+                t("glossary.invalid_yaml", locale=locale, path=resolved, detail=exc)
             ) from exc
-        parsed = _parse_structured_glossary(decoded)
+        parsed = _parse_structured_glossary(decoded, locale)
     else:
         try:
             decoded = strict_json_loads(raw_text)
         except (json.JSONDecodeError, ValueError) as exc:
             raise GlossaryImportError(
-                t("glossary.invalid_json", path=resolved, detail=exc)
+                t("glossary.invalid_json", locale=locale, path=resolved, detail=exc)
             ) from exc
-        parsed = _parse_structured_glossary(decoded)
+        parsed = _parse_structured_glossary(decoded, locale)
 
     if not parsed:
-        raise GlossaryImportError(t("glossary.empty", path=resolved))
+        raise GlossaryImportError(t("glossary.empty", locale=locale, path=resolved))
     return resolved_fmt, parsed
 
 
@@ -354,23 +377,24 @@ def import_glossary(
     replace: bool = False,
     dry_run: bool = False,
     settings: Settings | None = None,
+    locale: str = DEFAULT_LOCALE,
 ) -> GlossaryImportResult:
     """Import internal acronyms/synonyms into ``VAULT.yaml`` ``query_expansion`` under CAS."""
     resolved_vault = vault_root.expanduser().resolve()
     active = enforce_system_policy(settings or get_settings())
     if not dry_run and active.read_only:
-        raise GlossaryImportError(t("glossary.read_only_blocked"))
+        raise GlossaryImportError(t("glossary.read_only_blocked", locale=locale))
     if not dry_run:
         _, active_policy = load_system_policy()
         if active_policy is not None and active_policy.allowed_write_roots:
             cfg_path = sidecar_vault_config(resolved_vault, settings=active)
             if not any(is_within(cfg_path, root) for root in active_policy.allowed_write_roots):
-                raise GlossaryImportError(t("glossary.outside_allowed_write_roots"))
-    resolved_fmt, incoming = parse_glossary_file(source_path, fmt=fmt)
+                raise GlossaryImportError(t("glossary.outside_allowed_write_roots", locale=locale))
+    resolved_fmt, incoming = parse_glossary_file(source_path, fmt=fmt, locale=locale)
 
     snapshot = read_vault_config_snapshot(resolved_vault, settings=active)
     if snapshot.present and not snapshot.valid:
-        raise GlossaryImportError(t("glossary.vault_yaml_invalid"))
+        raise GlossaryImportError(t("glossary.vault_yaml_invalid", locale=locale))
 
     existing_map_raw = snapshot.values.get("query_expansion")
     existing_map: Mapping[str, Sequence[str]] = (

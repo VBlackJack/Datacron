@@ -1883,7 +1883,7 @@ def _load_cli_team_template(from_template: Path | None) -> TeamTemplate | None:
     from datacron.team_template import TeamTemplateError, load_team_template  # noqa: PLC0415
 
     try:
-        return load_team_template(from_template)
+        return load_team_template(from_template, locale=cli_locale())
     except TeamTemplateError as exc:
         _error(str(exc))
 

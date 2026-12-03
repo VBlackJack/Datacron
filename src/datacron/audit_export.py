@@ -47,7 +47,7 @@ from datacron.core.paths import (
 from datacron.core.scope import NoteAdmissionPolicy, SingleTenantVaultScope, admits_note_path
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import SKIPPED_FOLDERS
-from datacron.i18n import t
+from datacron.i18n import DEFAULT_LOCALE, t
 
 __all__ = [
     "AUDIT_EXPORT_FIELDS",
@@ -96,7 +96,9 @@ class AuditExportResult:
     omitted_count: int | None
 
 
-def parse_audit_timestamp(raw: str, *, end_of_day: bool = False) -> datetime:
+def parse_audit_timestamp(
+    raw: str, *, end_of_day: bool = False, locale: str = DEFAULT_LOCALE
+) -> datetime:
     """Parse an ISO-8601 date or timestamp into UTC.
 
     A date alone and a timestamp without an offset are read as UTC: ``--since
@@ -104,7 +106,7 @@ def parse_audit_timestamp(raw: str, *, end_of_day: bool = False) -> datetime:
     """
     cleaned = raw.strip()
     if not cleaned:
-        raise ValueError(t("audit_export.empty_filter"))
+        raise ValueError(t("audit_export.empty_filter", locale=locale))
     if end_of_day and _DATE_ONLY_PATTERN.fullmatch(cleaned):
         day = date.fromisoformat(cleaned)
         return datetime(day.year, day.month, day.day, 23, 59, 59, 999999, tzinfo=UTC)
