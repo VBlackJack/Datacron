@@ -31,7 +31,12 @@ from datacron.core.models import Note, SearchResult
 from datacron.core.protocols import FTS5Store
 from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
-from datacron.indexing.ripgrep import RegexFallbackError, RipgrepError, RipgrepWrapper
+from datacron.indexing.ripgrep import (
+    RegexFallbackError,
+    RipgrepError,
+    RipgrepWrapper,
+    effective_ripgrep_path,
+)
 from datacron.mcp.health import build_health
 from datacron.mcp.server import DatacronApp, build_app
 from datacron.mcp.tools import (
@@ -671,7 +676,7 @@ class TestSearchRegex:
                 "pattern": "kafka",
                 "glob": "*.md",
                 "limit": 20,
-                "rg_path": "rg",
+                "rg_path": effective_ripgrep_path(stubbed_app.settings).path,
                 "fallback_max_pattern_length": 512,
                 "fallback_timeout_seconds": DEFAULT_REGEX_FALLBACK_TIMEOUT_SECONDS,
             }

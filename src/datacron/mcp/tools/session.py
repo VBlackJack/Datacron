@@ -36,7 +36,7 @@ from datacron.core.models import Note
 from datacron.core.paths import PathConfinementError
 from datacron.core.scope import NoteAdmissionError
 from datacron.core.temporal import rerank_temporal
-from datacron.indexing.ripgrep import ripgrep_available
+from datacron.indexing.ripgrep import effective_ripgrep_path, ripgrep_available
 from datacron.mcp.tools.payloads import (
     _LOGGER,
     _audit,
@@ -115,7 +115,7 @@ async def session_context(
         "capabilities": {
             "writes_enabled": app.write_policy.effective_writes_enabled,
             "reminders_scheduled": False,
-            "regex_search_ripgrep": ripgrep_available(app.settings.ripgrep_path),
+            "regex_search_ripgrep": ripgrep_available(effective_ripgrep_path(app.settings).path),
         },
         "evidence": "context_returned_not_behavior_verified",
         "sources": [],

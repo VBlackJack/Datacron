@@ -42,7 +42,7 @@ jobs:
         shell: pwsh
         run: |
           $candidateVersion = uv run --frozen --no-sync --extra build --extra dev python -c "from datacron import __version__; print(__version__)"
-          uv run --frozen --no-sync --extra build --extra dev python packaging/windows/build_installer.py "--app-version=$candidateVersion"
+          uv run --frozen --no-sync --extra build --extra dev python packaging/windows/build_installer.py "--app-version=$candidateVersion" --no-ripgrep
           if ($LASTEXITCODE -ne 0) { throw 'Installer build failed.' }
       - name: Build standalone sandbox validator
         run: >-
