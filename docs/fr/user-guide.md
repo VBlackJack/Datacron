@@ -318,14 +318,21 @@ fragments pertinents et bornés. Détails : [Frontière de sécurité](security-
 
 La ligne de commande affiche l'anglais par défaut. Définis la variable d'environnement
 `DATACRON_LANG` à `fr` (`fr_FR` et `fr_FR.UTF-8` fonctionnent aussi) pour obtenir l'aide et
-les messages en français de commandes comme `datacron doctor` ou `datacron stats`. Les aides de commande et d'option, les messages d'exécution, les questions et les erreurs sont traduits. Une valeur non reconnue retombe sur l'anglais avec un avertissement sur stderr.
+les messages en français de commandes comme `datacron doctor` ou `datacron stats`. Les aides de
+commande et d'option, les messages d'exécution, les questions et les erreurs sont traduits. Une
+valeur non reconnue retombe sur l'anglais avec un avertissement sur stderr.
 
-Quelques éléments restent en anglais volontairement, donc une session française peut en afficher un peu :
+Quelques éléments restent en anglais volontairement, donc une session française peut en afficher
+un peu :
 
-- les mots qu'affichent Click et Typer eux-mêmes (`Usage`, `Options`, `Commands`, `Show this message and exit`, erreurs d'usage) ;
+- les mots qu'affichent Click et Typer eux-mêmes (`Usage`, `Options`, `Commands`,
+  `Show this message and exit`, erreurs d'usage) ;
 - les sorties machine (`--json`, SARIF) et les autres formats structurés ;
-- les identifiants de champ que tu recopies dans les options (`operation_id`, `rel_path`, empreintes, `vault_id`...) ;
+- les identifiants de champ que tu recopies dans les options (`operation_id`, `rel_path`,
+  empreintes, `vault_id`...) ;
 - les détails d'erreur issus du code de bibliothèque partagé, que le serveur MCP renvoie aussi ;
+- la ligne du moteur regex de `datacron status`, dont la traduction est en attente dans un
+  changement séparé ;
 - les messages d'exécution de `datacron mcp serve`.
 
 Les messages MCP sont toujours en anglais. Le Companion a son propre réglage de langue.

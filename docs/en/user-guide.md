@@ -304,14 +304,20 @@ Datacron never sends it the whole vault, only the relevant, bounded fragments. D
 
 The command line prints English by default. Set the `DATACRON_LANG` environment variable to
 `fr` (`fr_FR` and `fr_FR.UTF-8` also work) to get French help and messages for commands such
-as `datacron doctor` or `datacron stats`. Every command and option help, runtime message, prompt and error is translated. An unrecognised value falls back to English with a warning on stderr.
+as `datacron doctor` or `datacron stats`. Every command and option help, runtime message,
+prompt and error is translated. An unrecognised value falls back to English with a warning on
+stderr.
 
 A few things stay English on purpose, so a French session can still show some English:
 
-- the words Click and Typer print themselves (`Usage`, `Options`, `Commands`, `Show this message and exit`, usage errors);
+- the words Click and Typer print themselves (`Usage`, `Options`, `Commands`,
+  `Show this message and exit`, usage errors);
 - machine output (`--json`, SARIF) and other structured formats;
-- field identifiers you copy back into options (`operation_id`, `rel_path`, hashes, `vault_id`...);
+- field identifiers you copy back into options (`operation_id`, `rel_path`, hashes,
+  `vault_id`...);
 - error details that come from shared library code, which the MCP server also returns;
+- the regex backend line of `datacron status`, whose translation is pending in a separate
+  change;
 - the runtime messages of `datacron mcp serve`.
 
 MCP messages are always English. The Companion has its own language setting.
