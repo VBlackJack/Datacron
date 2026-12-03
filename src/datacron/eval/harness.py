@@ -58,13 +58,13 @@ _FORBIDDEN_K: Final[int] = 5
 ToolSearch = Callable[[str, int], Awaitable[dict[str, Any]]]
 
 
-def load_eval_questions(path: Path) -> list[EvalQuestion]:
+def load_eval_questions(path: Path, *, locale: str = DEFAULT_LOCALE) -> list[EvalQuestion]:
     """Load and validate eval questions from a YAML list."""
     raw = yaml.safe_load(path.read_text(encoding=_ENCODING_UTF8))
     if raw is None:
         return []
     if not isinstance(raw, list):
-        raise ValueError("Eval questions YAML must be a list of question objects.")
+        raise ValueError(t("eval.harness.questions_not_list", locale=locale))
     return [EvalQuestion.model_validate(item) for item in raw]
 
 

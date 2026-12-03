@@ -905,7 +905,7 @@ def test_f20_f21_f24_f25_f27_p3_remediations(
     nested_link.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(
         "datacron.setup_wizard._is_linked_path",
-        lambda candidate: Path(candidate) == nested_link,
+        lambda candidate, **_kwargs: Path(candidate) == nested_link,
     )
     with pytest.raises(ResetGuardError, match="symlink or reparse point"):
         reset_user_state(vault)

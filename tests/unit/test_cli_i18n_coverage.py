@@ -48,6 +48,7 @@ _NESTED_COMMANDS: Final[tuple[str, ...]] = ("datacron ops repair", "datacron lib
 # instead of ``isinstance(click.Group)`` because Typer may vendor its own click.
 _HELP_TREE_CODE: Final[str] = """
 import json
+from pathlib import Path
 import typer.main
 from datacron.cli import app
 
@@ -76,7 +77,7 @@ rendered = {
     " ".join(args): runner.invoke(app, [*args, "--help"], prog_name="datacron").output
     for args in ((), ("ops",))
 }
-print(json.dumps({"tree": tree, "rendered": rendered}))
+print(json.dumps({"tree": tree, "rendered": rendered, "home": str(Path.home())}))
 """
 
 # (path, key) pairs whose French help may equal the English one. Empty: every help text
@@ -108,19 +109,27 @@ _ENGLISH_BY_DESIGN: Final[dict[str, str]] = {
 }
 
 
-def _subprocess_env(**extra: str) -> dict[str, str]:
+def _subprocess_env(home: Path, **extra: str) -> dict[str, str]:
     env = {key: value for key, value in os.environ.items() if not key.startswith("DATACRON_")}
+    for name in ("HOMEDRIVE", "HOMEPATH"):
+        env.pop(name, None)
+    env["HOME"] = str(home)
+    env["USERPROFILE"] = str(home)
+    env["APPDATA"] = str(home / "AppData" / "Roaming")
+    env["LOCALAPPDATA"] = str(home / "AppData" / "Local")
+    env["XDG_CONFIG_HOME"] = str(home / ".config")
+    env["DATACRON_LOG_DIR"] = str(home / "logs")
     env["PYTHONPATH"] = str(_SRC_DIR)
     env["PYTHONIOENCODING"] = "cp1252"
     env.update(extra)
     return env
 
 
-def _run_python(code: str, *args: str, **env: str) -> str:
+def _run_python(code: str, home: Path, *args: str, **env: str) -> str:
     result = subprocess.run(
         [sys.executable, "-c", code, *args],
         capture_output=True,
-        env=_subprocess_env(**env),
+        env=_subprocess_env(home, **env),
         timeout=_SUBPROCESS_TIMEOUT_SECONDS,
         check=False,
     )
@@ -142,14 +151,33 @@ def _collapse(text: str) -> str:
     return " ".join(text.replace("\u2502", " ").split())
 
 
-def _help_dump(**env: str) -> dict[str, Any]:
+def _help_dump(home: Path, **env: str) -> dict[str, Any]:
     wide = {"TERMINAL_WIDTH": _WIDE_TERMINAL, "COLUMNS": _WIDE_TERMINAL, "NO_COLOR": "1"}
-    return json.loads(_run_python(_HELP_TREE_CODE, **wide, **env))  # type: ignore[no-any-return]
+    return json.loads(_run_python(_HELP_TREE_CODE, home, **wide, **env))  # type: ignore[no-any-return]
 
 
 @pytest.fixture(scope="module")
-def help_dumps() -> tuple[dict[str, Any], dict[str, Any]]:
-    return _help_dump(), _help_dump(**{ENV_CLI_LANG: "fr"})
+def child_home(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Throwaway profile for the help-dump children.
+
+    The module-scoped dumps run before the function-scoped autouse isolation of
+    ``tests/conftest.py``, so the children must never see the real profile. The system
+    policy file is not redirectable (Windows reads ProgramData from the registry and
+    ``DATACRON_POLICY_FILE`` only overlays it); it is only read, never written.
+    """
+    return tmp_path_factory.mktemp("help-dump-home")
+
+
+@pytest.fixture(scope="module")
+def help_dumps(child_home: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    return _help_dump(child_home), _help_dump(child_home, **{ENV_CLI_LANG: "fr"})
+
+
+def test_help_dump_children_run_in_the_throwaway_profile(
+    help_dumps: tuple[dict[str, Any], dict[str, Any]], child_home: Path
+) -> None:
+    for dump in help_dumps:
+        assert Path(dump["home"]).resolve().is_relative_to(child_home.resolve()), dump["home"]
 
 
 def test_help_tree_is_translated_everywhere(
@@ -372,9 +400,10 @@ def test_runtime_glossary_template_and_reorganize(
         ["graph-health", "--json"],
         ["compact-memory", "--json"],
         ["check", "--format", "json"],
+        ["check", "--format", "sarif"],
         ["config", "get", "--json"],
     ],
-    ids=["graph-health", "compact-memory", "check", "config-get"],
+    ids=["graph-health", "compact-memory", "check", "check-sarif", "config-get"],
 )
 def test_json_output_stays_english(
     args: list[str], tmp_path: Path, tmp_vault: Path, monkeypatch: pytest.MonkeyPatch
@@ -383,6 +412,27 @@ def test_json_output_stays_english(
     monkeypatch.delenv(ENV_CLI_LANG, raising=False)
     assert runner.invoke(app, ["init", str(tmp_vault)]).exit_code == 0
     full = [*args, "--vault", str(tmp_vault)]
+    reference = runner.invoke(app, full)
+    assert reference.exit_code == 0, reference.output
+
+    monkeypatch.setenv(ENV_CLI_LANG, "fr")
+    reset_settings_cache()
+    selected = runner.invoke(app, full)
+
+    assert selected.exit_code == 0, selected.output
+    assert isinstance(json.loads(selected.stdout), dict)
+    assert selected.stdout == reference.stdout
+
+
+def test_glossary_import_json_stays_english(
+    tmp_path: Path, tmp_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    monkeypatch.delenv(ENV_CLI_LANG, raising=False)
+    assert runner.invoke(app, ["init", str(tmp_vault)]).exit_code == 0
+    source = tmp_path / "terms.json"
+    source.write_text('{"api": ["interface"]}', encoding="utf-8")
+    full = ["glossary", "import", str(source), "--dry-run", "--json", "--vault", str(tmp_vault)]
     reference = runner.invoke(app, full)
     assert reference.exit_code == 0, reference.output
 

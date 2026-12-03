@@ -487,7 +487,7 @@ def _scopes_for(install_scope: str) -> tuple[str, ...]:
     return (SCOPE_USER, SCOPE_PROJECT)
 
 
-def _is_linked_path(path: Path) -> bool:
+def _is_linked_path(path: Path, *, locale: str = DEFAULT_LOCALE) -> bool:
     """Return whether ``path`` is a symlink or Windows link reparse point.
 
     Inspection is deliberately fail-closed: only a missing path is considered
@@ -499,14 +499,18 @@ def _is_linked_path(path: Path) -> bool:
     except FileNotFoundError:
         return False
     except OSError as exc:
-        raise ResetGuardError(f"Cannot inspect reset target '{path}': {exc}") from exc
+        raise ResetGuardError(
+            t("cli.setup.reset_cannot_inspect", locale=locale, path=path, detail=exc)
+        ) from exc
 
     if stat.S_ISLNK(path_stat.st_mode):
         return True
     if sys.platform.casefold() == "win32":
         attributes = getattr(path_stat, "st_file_attributes", None)
         if attributes is None:
-            raise ResetGuardError(f"Cannot read file attributes for '{path}' on Windows.")
+            raise ResetGuardError(
+                t("cli.setup.reset_cannot_read_attributes", locale=locale, path=path)
+            )
         if not bool(attributes & _FILE_ATTRIBUTE_REPARSE_POINT):
             return False
         reparse_tag = getattr(path_stat, "st_reparse_tag", None)
@@ -543,7 +547,7 @@ def _guard_reset_paths(
         ("index", index),
     )
     for label, path in inspected_paths:
-        if _is_linked_path(path):
+        if _is_linked_path(path, locale=locale):
             raise ResetGuardError(
                 t(
                     "cli.setup.reset_target_linked",
@@ -572,13 +576,13 @@ def _guard_reset_paths(
 
 def _safe_rmtree_no_links(root: Path, *, locale: str = DEFAULT_LOCALE) -> None:
     """Recursively remove ``root``, refusing any symlink or NTFS junction inside."""
-    if _is_linked_path(root):
+    if _is_linked_path(root, locale=locale):
         raise ResetGuardError(t("cli.setup.reset_link_refused", locale=locale, path=root))
     with os.scandir(root) as it:
         entries = list(it)
     for entry in entries:
         entry_path = Path(entry.path)
-        if _is_linked_path(entry_path):
+        if _is_linked_path(entry_path, locale=locale):
             raise ResetGuardError(t("cli.setup.reset_link_refused", locale=locale, path=entry_path))
         if entry.is_dir(follow_symlinks=False):
             _safe_rmtree_no_links(entry_path, locale=locale)

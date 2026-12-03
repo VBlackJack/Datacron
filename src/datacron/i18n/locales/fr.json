@@ -96,6 +96,8 @@
       "os_error": "La configuration s'est arrêtée sur une erreur du système de fichiers : {detail}",
       "unknown_preset": "Preset inconnu '{preset}'. Attendu parmi : {choices}.",
       "reset_link_refused": "Réinitialisation Datacron refusée : une cible dans l'index est un lien symbolique ou point d'analyse : '{path}'.",
+      "reset_cannot_inspect": "Impossible d'inspecter la cible de réinitialisation '{path}' : {detail}",
+      "reset_cannot_read_attributes": "Impossible de lire les attributs du fichier '{path}' sous Windows.",
       "runbook_outside_allowed_write_roots": "Le chemin runbook_vault_path demandé est hors de allowed_write_roots de la stratégie d'entreprise.",
       "write_path_outside_allowed_roots": "Le chemin d'écriture {path} est hors de allowed_write_roots de la stratégie d'entreprise.",
       "defaults_outside_allowed_write_roots": "Les chemins d'écriture par défaut sont hors de allowed_write_roots de la stratégie d'entreprise.",
@@ -438,7 +440,8 @@
         "freshness_age": "{age} jour(s)",
         "type_freshness_heading": "Fraîcheur par type (review_after_days) : {count}",
         "type_freshness_stale": "{status}, {age} sur {window} jour(s)",
-        "type_freshness_other": "{status}, fenêtre de {window} jour(s)"
+        "type_freshness_other": "{status}, fenêtre de {window} jour(s)",
+        "skipped": "ignorées"
       }
     },
     "policy": {
@@ -1022,7 +1025,8 @@
       "col_tok": "Tok",
       "not_applicable": "n/d",
       "summary_quality": "{recalls}  MRR : {mrr:.2f}  nDCG@10 : {ndcg:.2f}  Précision : {precision:.2f}",
-      "summary_cost": "Interdits@5 : {forbidden}  latence p50/p95 : {p50:.0f}/{p95:.0f} ms  Jetons de charge utile : {tokens}"
+      "summary_cost": "Interdits@5 : {forbidden}  latence p50/p95 : {p50:.0f}/{p95:.0f} ms  Jetons de charge utile : {tokens}",
+      "questions_not_list": "Le YAML des questions d'évaluation doit être une liste d'objets question."
     }
   },
   "migration": {

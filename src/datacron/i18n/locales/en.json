@@ -96,6 +96,8 @@
       "os_error": "Setup stopped on a filesystem error: {detail}",
       "unknown_preset": "Unknown preset '{preset}'. Expected one of: {choices}.",
       "reset_link_refused": "Datacron reset refused: target inside index is a symlink or reparse point: '{path}'.",
+      "reset_cannot_inspect": "Cannot inspect reset target '{path}': {detail}",
+      "reset_cannot_read_attributes": "Cannot read file attributes for '{path}' on Windows.",
       "runbook_outside_allowed_write_roots": "Requested runbook_vault_path is outside enterprise policy allowed_write_roots.",
       "write_path_outside_allowed_roots": "Requested write path {path} falls outside enterprise policy allowed_write_roots.",
       "defaults_outside_allowed_write_roots": "Default write paths fall outside enterprise policy allowed_write_roots.",
@@ -438,7 +440,8 @@
         "freshness_age": "{age} days",
         "type_freshness_heading": "Freshness by type (review_after_days): {count}",
         "type_freshness_stale": "{status}, {age} of {window} days",
-        "type_freshness_other": "{status}, window {window} days"
+        "type_freshness_other": "{status}, window {window} days",
+        "skipped": "skipped"
       }
     },
     "policy": {
@@ -1022,7 +1025,8 @@
       "col_tok": "Tok",
       "not_applicable": "n/a",
       "summary_quality": "{recalls}  MRR: {mrr:.2f}  nDCG@10: {ndcg:.2f}  Precision: {precision:.2f}",
-      "summary_cost": "Forbidden@5: {forbidden}  latency p50/p95: {p50:.0f}/{p95:.0f}ms  Payload tokens: {tokens}"
+      "summary_cost": "Forbidden@5: {forbidden}  latency p50/p95: {p50:.0f}/{p95:.0f}ms  Payload tokens: {tokens}",
+      "questions_not_list": "Eval questions YAML must be a list of question objects."
     }
   },
   "migration": {

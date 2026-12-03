@@ -1656,7 +1656,9 @@ async def _run_eval(
         _print(_machine_text("cli.eval.no_index") if json_output else t("cli.eval.no_index"))
         return 1
 
-    questions = load_eval_questions(questions_path)
+    questions = load_eval_questions(
+        questions_path, locale=DEFAULT_LOCALE if json_output else cli_locale()
+    )
     config = _load_vault_yaml(vault_root, settings=settings) or VaultConfig()
     baseline = None
     if compare:

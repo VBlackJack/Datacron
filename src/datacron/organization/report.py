@@ -132,7 +132,8 @@ def render_text(plan: OrganizationPlan, *, locale: str = DEFAULT_LOCALE) -> str:
     for kind in DeviationKind:
         lines.append(f"  {kind.value:<{_KIND_COLUMN_WIDTH}} {counts[kind.value]}")
     if plan.skipped:
-        lines.append(f"  {'skipped':<{_KIND_COLUMN_WIDTH}} {len(plan.skipped)}")
+        skipped_label = t("cli.reorganize.report.skipped", locale=locale)
+        lines.append(f"  {skipped_label:<{_KIND_COLUMN_WIDTH}} {len(plan.skipped)}")
     lines.extend(_freshness_lines(plan, locale))
     lines.extend(_type_freshness_lines(plan, locale))
 

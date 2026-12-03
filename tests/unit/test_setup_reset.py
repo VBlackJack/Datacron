@@ -117,7 +117,7 @@ def test_guard_rejects_a_link_anywhere_before_deletion(
     monkeypatch.setattr(
         setup_wizard,
         "_is_linked_path",
-        lambda path: path == paths[linked_label],
+        lambda path, **_kwargs: path == paths[linked_label],
     )
 
     with pytest.raises(ResetGuardError, match="symlink or reparse point"):
