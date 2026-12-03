@@ -15,10 +15,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from typing import TYPE_CHECKING, Any, Final, Literal
 
+from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import TOKEN_ESTIMATE_CHARS_PER_TOKEN
 from datacron.core.memory_protocol import (
     CONTRACT_HASH,
@@ -160,7 +162,7 @@ async def session_context(
         result["identity"] = "clarification_required" if matched_people > 1 else "not_resolved"
         _fit_sources(app, result, maximum, loaded_notes)
         if subject and subject.strip():
-            _attach_runbook(app, subject, result, maximum)
+            await _attach_runbook(app, subject, result, maximum)
         result["truncated"] = bool(
             result["omitted"] or any(x["truncated"] for x in result["sources"])
         )
@@ -214,7 +216,9 @@ async def _attach_subject_state(
     return [item.rel_path for item in state.state_notes[:listed]]
 
 
-def _attach_runbook(app: DatacronApp, subject: str, result: dict[str, Any], maximum: int) -> None:
+async def _attach_runbook(
+    app: DatacronApp, subject: str, result: dict[str, Any], maximum: int
+) -> None:
     """Point at the subject's existing runbook, only with room left after the sources.
 
     It is attached after the sources are fitted and dropped when it does not fit,
@@ -226,7 +230,7 @@ def _attach_runbook(app: DatacronApp, subject: str, result: dict[str, Any], maxi
     if not runbook_capture_offered(app):
         return
     try:
-        location = locate_runbook(app, subject)
+        location = await asyncio.to_thread(locate_runbook, app, subject)
     except Exception:
         _LOGGER.debug("No runbook pointer for session_context", exc_info=True)
         return
@@ -343,7 +347,14 @@ def _full_source(app: DatacronApp, note: Note, limit: int | None = None) -> dict
 
 def _with_freshness(app: DatacronApp, note: Note, item: dict[str, Any]) -> dict[str, Any]:
     """Every source shape carries the verdict, so budget refitting never drops it."""
-    verdict = freshness_payload(note.tags, note.frontmatter, app.organization, today=utc_today())
+    verdict = freshness_payload(
+        note.tags,
+        note.frontmatter,
+        app.organization,
+        today=utc_today(),
+        rel_path=note.rel_path,
+        fold_case=filesystem_folds_case(app.vault_root),
+    )
     if verdict is not None:
         item["freshness"] = verdict
     return item

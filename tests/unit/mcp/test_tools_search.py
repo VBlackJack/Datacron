@@ -830,9 +830,25 @@ class TestGetBacklinks:
     @pytest.mark.asyncio
     async def test_excludes_target_self(self, indexed_app: DatacronApp) -> None:
         """A note must never appear as its own backlink even if it references itself."""
+        welcome = indexed_app.vault_root / "welcome.md"
+        welcome.write_text(
+            welcome.read_text(encoding="utf-8") + "\nSee also [[Welcome]] itself.\n",
+            encoding="utf-8",
+        )
+        note = await indexed_app.vault_reader.read_note(welcome)
+        chunks = indexed_app.chunker.chunk(note)
+        assert any("Welcome" in chunk.wikilinks_out for chunk in chunks), "no self-link"
+        await indexed_app.store.upsert_note(note, chunks)
+
         result = await _get_backlinks_impl(
             indexed_app, target="Welcome to the Demo Vault", limit=20
         )
+
+        assert "error" not in result
+        assert result["resolved_note_id"] is not None
+        source_paths = {row["source_note_rel_path"] for row in result["results"]}
+        assert "important-note.md" in source_paths
+        assert "welcome.md" not in source_paths
         for row in result["results"]:
             assert row["source_note_id"] != result["resolved_note_id"]
 
@@ -1254,3 +1270,51 @@ async def test_backlinks_resolve_path_style_and_suffixed_wikilinks(
 
     assert "error" not in result, result
     assert {row["source_note_rel_path"] for row in result["results"]} == set(sources)
+
+
+@pytest.mark.asyncio
+async def test_search_text_surfaces_freshness_only_when_review_windows_declared(
+    tmp_path: Path,
+) -> None:
+    note_rel = "_memory/facts/2026-01-01-stale.md"
+    note_id = "01J5S0C0000000000000000099"
+    note_text = (
+        f"---\nid: {note_id}\ntitle: Windowed fact\ntags:\n- memory/fact\n"
+        "last_verified: 2020-01-01\n---\n# Windowed fact\n\nSearchableWindowToken.\n"
+    )
+
+    windowed_vault = tmp_path / "windowed"
+    windowed_vault.mkdir()
+    (windowed_vault / ".datacron").mkdir()
+    (windowed_vault / ".datacron" / "VAULT.yaml").write_text(
+        "organization:\n  scope: _memory\n  rules:\n"
+        "    - tag: memory/fact\n      folder: _memory/facts\n      review_after_days: 30\n",
+        encoding="utf-8",
+    )
+    (windowed_vault / "_memory" / "facts").mkdir(parents=True)
+    (windowed_vault / note_rel).write_text(note_text, encoding="utf-8")
+
+    plain_vault = tmp_path / "plain"
+    plain_vault.mkdir()
+    (plain_vault / "_memory" / "facts").mkdir(parents=True)
+    (plain_vault / note_rel).write_text(note_text, encoding="utf-8")
+
+    for vault, expect_freshness in ((windowed_vault, True), (plain_vault, False)):
+        settings = Settings(read_paths=[vault], write_paths=[vault], vault_root=vault)
+        store = SQLiteFTS5Store()
+        await store.open(vault / ".datacron" / "index" / "datacron.db")
+        try:
+            app = build_app(
+                settings=settings, vault_root=vault, chunker=MarkdownChunker(), store=store
+            )
+            note = await app.vault_reader.read_note(vault / note_rel)
+            await store.upsert_note(note, app.chunker.chunk(note))
+            payload = await _search_text_impl(app, query="SearchableWindowToken", limit=10)
+            assert payload["returned"] == 1
+            row = payload["results"][0]
+            if expect_freshness:
+                assert row["freshness"]["status"] == "stale"
+            else:
+                assert "freshness" not in row
+        finally:
+            await store.close()

@@ -27,6 +27,7 @@ from unittest.mock import Mock
 import pytest
 
 from datacron.core import operation_log
+from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import DEFAULT_HISTORY_RETENTION_DAYS, Settings, VaultConfig
 from datacron.core.hashing import sha256_bytes
 from datacron.core.operation_log import (
@@ -319,10 +320,13 @@ def test_latest_record_for_path_uses_platform_path_identity(tmp_path: Path) -> N
     if os.name == "nt":
         assert separator_variant is not None
         assert separator_variant.operation_id == record.operation_id
+    else:
+        assert separator_variant is None
+
+    if filesystem_folds_case(tmp_path):
         assert case_variant is not None
         assert case_variant.operation_id == record.operation_id
     else:
-        assert separator_variant is None
         assert case_variant is None
 
 

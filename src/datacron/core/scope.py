@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from collections.abc import Awaitable, Callable, Iterable, Sequence
@@ -968,7 +969,7 @@ class ScopedVaultWriter:
 
     async def list_operations(self) -> list[OperationRecord]:
         records = await self._delegate.list_operations()
-        return self._readable_by_rel_path(records)
+        return await asyncio.to_thread(self._readable_by_rel_path, records)
 
     async def latest_record_for_request(self, key_hash: str) -> OperationRecord | None:
         record = await self._delegate.latest_record_for_request(key_hash)

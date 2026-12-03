@@ -122,7 +122,7 @@ autre dans `70-troubleshooting`, et les deux répondent à
 | Clé | Sens |
 |---|---|
 | `stem` | Nom de fichier qu'utilise une création, sans `.md`. Il doit répondre à son propre `match`, et au motif d'aucun autre rôle, sinon la capture suivante ne retrouverait pas le fichier. |
-| `match` | Expression régulière appliquée au nom entier. Un motif à répétition imbriquée est refusé. |
+| `match` | Expression régulière appliquée au nom entier. Un motif à répétition imbriquée est refusé, et un motif qui dépasse le délai d'exécution ne trouve aucun rôle (un avertissement est journalisé). Un nom de plus de 255 caractères n'est jamais comparé. |
 | `title` | Le titre `# ` d'un fichier que ce rôle crée. Un rôle sans titre n'est jamais créé ; on n'écrit dedans que si son fichier existe. |
 
 ## Capturer un fait : `runbook_capture`
@@ -203,12 +203,14 @@ Chaque étape refuse plutôt que de deviner, et le refus liste les candidats :
 - **Frontmatter** : un fichier qui n'en a pas n'en reçoit pas. Un fichier qui en a un
   reçoit `last_verified` seulement d'une capture `measured`, et `updated` seulement s'il
   a déjà cette clé. `origin` et `confidence` ne sont jamais écrits.
-- **Secrets** : un champ qui contient ce qui ressemble à un secret (le détecteur de
-  masquage et `DATACRON_SECRET_REDACTION_PATTERNS`) est refusé, sans être répété. Il est
-  refusé plutôt que masqué : une commande masquée est une commande fausse. Une empreinte
-  écrite `thumbprint=...` est refusée aussi ; l'écrire avec un placeholder.
-- **Structure** : une prose que Markdown lirait comme un titre est refusée, et chaque
-  écriture est vérifiée pour laisser lisibles tous les autres titres du fichier.
+- **Secrets** : tout champ (y compris `source` lorsque `block_secret_writes` est actif) qui
+  contient ce qui ressemble à un secret (le détecteur de masquage et
+  `DATACRON_SECRET_REDACTION_PATTERNS`) est refusé sans être répété. Il est refusé plutôt que
+  masqué : une commande masquée est une commande fausse. Une empreinte écrite `thumbprint=...`
+  est refusée aussi ; l'écrire avec un placeholder.
+- **Structure** : une prose que Markdown lirait comme un titre ou contenant un bloc de code
+  clôturé (` ``` ` / `~~~`) non refermé est refusée, et chaque écriture est vérifiée pour laisser
+  lisibles tous les autres titres du fichier.
 
 Le reçu donne `runbook`, `rel_path`, `role`, `heading`, `action` (`created`,
 `appended`, `updated`, `duplicate_skipped`), `language`, `runbook_created`, `scaffold`,
@@ -223,8 +225,9 @@ serveur portent ce réflexe, et aucun ne coûte un fichier de règles client :
   instructions sont le bloc du protocole mémoire suivi d'un paragraphe sur les runbooks,
   et rien d'autre. Sans l'outil, elles sont exactement le bloc du protocole. Le
   paragraphe ne fait pas partie du contrat mémoire : sa version et son hash ne changent
-  pas, et `datacron protocol install` ne l'écrit jamais dans les règles d'un client,
-  dont le budget (6000 caractères pour Windsurf) est déjà presque rempli par le bloc.
+  pas, et `datacron protocol install` ne l'écrit jamais dans les règles d'un client, où
+  Windsurf reçoit une variante compacte (~1 511 caractères) laissant plus de 4 400 caractères
+  disponibles dans son budget de 6 000 caractères.
 - **Description de l'outil.** La description de `runbook_capture` rappelle quand
   l'appeler, comment un projet obtient son runbook, les trois valeurs de provenance et
   le refus des suppositions et des secrets, pour les clients qui ignorent les
@@ -242,10 +245,13 @@ la défait.
 
 ## Frontière d'écriture
 
-Un fichier de runbook n'est inscriptible que si toutes ces conditions tiennent,
-jugées après résolution du chemin (un segment `..` est suivi d'abord) :
+Un fichier de runbook n'est inscriptible que si les contrôles lexicaux et résolus passent. Les
+chemins relatifs passent d'abord `assert_vault_rel_path` (refus des segments `..`, caractères de
+contrôle et préfixes UNC `//`), et le chemin cible comme `runbook_vault` passent
+`assert_unlinked_host_path` sur toute la chaîne des ancêtres avant `.resolve()`. Après résolution,
+toutes ces conditions doivent tenir :
 
-1. il est dans le vault runbooks, lui-même dans le vault servi ;
+1. il est dans le vault runbooks, lui-même dans le vault servi (et sous `allowed_write_roots` si une politique système `policy.yaml` les restreint) ;
 2. son premier dossier sous le vault runbooks est nommé selon `directory_naming` ;
 3. c'est un fichier Markdown ;
 4. il n'est sous aucun des `protected_paths` ;

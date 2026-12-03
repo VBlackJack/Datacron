@@ -27,6 +27,7 @@ from datacron.core.config import (
     MEMORY_SUBFOLDER_NAME,
     Settings,
     VaultConfig,
+    enforce_system_policy,
     get_settings,
     load_vault_config,
 )
@@ -469,7 +470,7 @@ async def compact_vault_memory(
     if older_than_days < 0:
         raise ValueError("older_than_days must be non-negative")
     resolved_root = vault_root.expanduser().resolve()
-    active_settings = settings or get_settings()
+    active_settings = enforce_system_policy(settings or get_settings())
     if not dry_run and active_settings.read_only:
         raise ReadOnlyVaultError("Memory compaction apply is not permitted in read-only mode.")
 

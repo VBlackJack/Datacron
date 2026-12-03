@@ -178,7 +178,7 @@ measurement never produces a batch and application never infers one. See
 |---|---|---|
 | `datacron://vault/map` | Folder/file tree with titles | ~2k tokens |
 | `datacron://vault/info` | Vault stats (count, last index, version) | ~200 tokens |
-| `datacron://policy/active` | Active policy (empty/permissive in MVP) | ~100 tokens |
+| `datacron://policy/active` | Effective write policy (`read-only`/`read-write`, write allowlist, tool profile, active ceilings) | ~100 tokens |
 
 ### 5.3 Technical guardrails (all tools)
 
@@ -303,10 +303,11 @@ Rejected: `mtime` as sole authority (exFAT 2 s granularity, sync tools preservin
 full O(n) re-read on every pass.
 
 ### ADR-014 - Static FR/EN query expansion before vectors
-Query-time expansion is configurable through `VAULT.yaml`. It adds registered synonyms
-before lexical retrieval. Its effectiveness depends on the vocabulary and query set;
-measure recall and precision with representative fixtures before enabling new mappings.
-Multi-word entries are unsuitable for the token-based expansion mechanism.
+Query-time expansion is configurable through `VAULT.yaml` (and `datacron glossary import`).
+It pre-compiles token sequences (`CompiledTermExpansion`) and expands single words,
+hyphenated expressions, and multi-word phrases with NFKD diacritic-insensitive matching before
+lexical FTS5 retrieval. Its effectiveness depends on the vocabulary and query set; measure
+recall and precision with representative fixtures before enabling new mappings.
 
 ### ADR-015 - Conservative temporal re-ranking
 Retrieval uses only explicit signals: `supersedes` strongly demotes replaced notes,
@@ -419,19 +420,36 @@ datacron/                              # GitHub: VBlackJack/Datacron
 ├── server.json                        # MCP Registry descriptor
 ├── src/datacron/
 │   ├── __init__.py                    # version, public API
+│   ├── audit_export.py                # Read-only operation journal export (JSON / CSV)
 │   ├── bootstrap.py                   # Vault bootstrap shared by init and setup
 │   ├── cli.py                         # Typer entry point (`datacron`)
+│   ├── cli_enterprise.py              # `doctor`, `demo`, `stats`, `audit`, `glossary`, CI/policy cmds
+│   ├── cli_help.py                    # Shared CLI option and path-confinement helpers
 │   ├── cli_library.py                 # `datacron library` offline navigation commands
+│   ├── config_contract.py             # Companion profile / VAULT.yaml CAS config contract
 │   ├── contradictions.py              # Live contradiction candidates and proposals
+│   ├── demo.py                        # Sandboxed 4-step `datacron demo` walkthrough
+│   ├── doctor.py                      # Read-only diagnostics and pseudonymized support bundle
+│   ├── glossary.py                    # `VAULT.yaml` `query_expansion` importer (CSV/YAML/JSON)
+│   ├── graph_health.py                # Broken-wikilink and graph health analysis
+│   ├── memory_compaction.py           # Old memory note compaction under policy & CAS
+│   ├── migration.py                   # Dual-Vault migration and source cleanup
+│   ├── quality_check.py               # Unified CI check (`secrets`, links, freshness, SARIF)
 │   ├── reliability.py                 # Read-only reliability scan
 │   ├── scrubber.py                    # Resumable integrity scrubber
+│   ├── secret_scan.py                 # Read-only secret scanner (`text`, `json`, `sarif`)
 │   ├── setup_wizard.py                # Guided `datacron setup`
-│   ├── core/                          # Config (zero hardcoding), paths, hashing,
-│   │                                  # frontmatter, durability, operation log,
+│   ├── stats.py                       # Local read-only adoption, freshness & journal metrics
+│   ├── team_template.py               # Shareable YAML team setup templates & schema
+│   ├── companion/                     # Loopback Companion HTTP server, API, Inbox, UI & theme
+│   ├── i18n/                          # Runtime EN/FR catalog and translation helpers
+│   ├── core/                          # Config, paths, link_guards, policy, regex_safety,
+│   │                                  # security, query_expansion, runbook_scope, hashing,
+│   │                                  # manifest_types, frontmatter, durability, operation_log,
 │   │                                  # vault reader/writer, scope, sections
 │   ├── mcp/
 │   │   ├── server.py                  # MCPServer entry (`datacron mcp serve`)
-│   │   ├── tools/                     # Read/write/ops/advisory tools, split by concern
+│   │   ├── tools/                     # Read/write/ops/advisory/runbook/essential tools
 │   │   ├── resources.py               # 3 resources
 │   │   ├── health.py                  # Operational health payload
 │   │   ├── security_manifest.py       # Closed tool-capability manifest
@@ -443,7 +461,7 @@ datacron/                              # GitHub: VBlackJack/Datacron
 │   │   ├── reconcile.py               # Incremental reconciliation
 │   │   ├── ripgrep.py                 # subprocess wrapper + indexed regex fallback
 │   │   └── wikilinks.py               # graph extraction
-│   ├── organization/                  # Rules, tags, planner, manifest, offline library
+│   ├── organization/                  # Rules, tags, planner, manifest, runbooks, library
 │   ├── eval/
 │   │   ├── harness.py                 # Retrieval eval framework
 │   │   ├── conversation_trace.py      # Conversation trace evaluation
@@ -467,6 +485,7 @@ datacron/                              # GitHub: VBlackJack/Datacron
 ├── scripts/
 │   ├── check_invariants.py            # ruff + mypy + invariant tests (CI gate)
 │   ├── ci_scope.py                    # Documentation-only CI matrix
+│   ├── clear_execstack.py             # Linux ELF PT_GNU_STACK clearing & verification
 │   ├── bump_version.py                # CalVer bump
 │   ├── release_preflight.py           # Release Git invariants, phase by phase
 │   ├── release.bat                    # Windows release driver
@@ -529,6 +548,10 @@ sequenceDiagram
 | Audit | No traceability | An audit line on every call; an append-only NDJSON journal for every committed write |
 | Accidental write | Datacron modifies an unintended file | `DATACRON_WRITE_PATHS` mandatory, strict confinement, writes OFF by default |
 | Content loss | Destructive overwrite | Content-addressed history + atomic temp/replace write |
+| Enterprise policy | Workstation settings relax security ceilings | Locked OS `policy.yaml` + `DATACRON_POLICY_FILE` strictest-ceiling merge enforced across `Settings.model_copy`, Companion, and CLI |
+| Link traversal | Host symlink / junction bypass | `datacron.core.link_guards` full-ancestor symlink/junction/reparse refusal before `.resolve()` |
+| Secret leakage & ReDoS | Exposed credentials or catastrophic regexes | `SecretRedactor`, `block_secret_writes`, AST-based (`re._parser`) regex guard in `datacron.core.regex_safety`, `scan-secrets` |
+| Companion HTTP | Cross-origin or unauthorized local requests | `127.0.0.1` loopback bind, `Host` + `Origin` checks on `GET` & `POST`, CSP nonce, session token, HTTP `403` mapping |
 | Cloud LLM privacy | Chunks go to Anthropic via Claude | Honestly documented in the README [Privacy and security](../../README.md#privacy-and-security) section |
 
 ---
@@ -588,4 +611,4 @@ after validation and review; preparing a library never applies that manifest its
 See [Offline library](human-library.md) for the workflow and safeguards, and
 [Reliability improvements](improvements.md) for replay and indexing contracts.
 
-*Updated on 2026-09-15 for the source implementation.*
+*Updated on 2026-12-02 for the source implementation.*

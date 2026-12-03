@@ -210,6 +210,11 @@ def _by_path(
         )
     if not create:
         raise RunbookRoutingError(f"runbook {path!r} does not exist yet. {_CREATE_HINT}")
+    if not RUNBOOK_SLUG_PATTERN.match(slug):
+        raise RunbookRoutingError(
+            f"subject {path!r} does not give a usable runbook name ({slug!r}); use "
+            f"lowercase letters, digits and hyphens ({RUNBOOK_SLUG_PATTERN.pattern})"
+        )
     return _location(runbooks, vault_folder, name, slug, exists=False)
 
 

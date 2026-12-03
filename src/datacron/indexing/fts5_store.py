@@ -49,7 +49,12 @@ from datacron.core.frontmatter import (
 from datacron.core.logger import get_logger
 from datacron.core.models import Chunk, ChunkType, IndexStats, Note, SearchResult, WikilinkSource
 from datacron.core.paths import read_ulid_mappings
-from datacron.core.query_expansion import expand_terms, normalize_term_map
+from datacron.core.query_expansion import (
+    CompiledTermExpansion,
+    compile_term_map,
+    expand_terms,
+    normalize_term_map,
+)
 from datacron.core.temporal import TemporalMeta
 from datacron.core.vault import (
     MIGRATED_ULID_SIDECAR_FILENAME,
@@ -955,6 +960,9 @@ class SQLiteFTS5Store:
         self._db_path: Path | None = None
         self._read_only = False
         self._term_map = normalize_term_map(term_map or {})
+        self._compiled_term_map: CompiledTermExpansion | None = (
+            compile_term_map(self._term_map) if self._term_map else None
+        )
         # The vault's archive tags decide TemporalMeta.archived; the caller passes the
         # ones its tag policy declares, so the index never carries a taxonomy of its own.
         self._archive_tags = frozenset(tag.casefold() for tag in archive_tags)
@@ -1258,18 +1266,20 @@ class SQLiteFTS5Store:
         if scope is not None and scope.note_ids_json == _EMPTY_JSON_LIST:
             return []
         weighted = await self._is_context_indexed(connection)
-        if self._term_map:
-            groups = expand_terms(terms, self._term_map)
+        if self._compiled_term_map is not None:
+            groups = expand_terms(terms, self._compiled_term_map)
             and_query = _join_fts5_groups(groups)
             fallback_terms = _flatten_fts5_groups(groups)
+            allow_or_fallback = len(groups) > 1
         else:
             and_query = _join_fts5_terms(terms, operator=" ")
             fallback_terms = terms
+            allow_or_fallback = len(terms) > 1
         and_rows = await _fetch_search_rows(
             connection, and_query, limit, weighted=weighted, scope=scope
         )
         ranked_rows = [(row, 0) for row in and_rows]
-        if len(ranked_rows) < limit and len(terms) > 1:
+        if len(ranked_rows) < limit and allow_or_fallback:
             or_query = _join_fts5_terms(fallback_terms, operator=" OR ")
             seen_chunk_ids = {str(row["chunk_id"]) for row in and_rows}
             for row in await _fetch_search_rows(
@@ -1323,17 +1333,19 @@ class SQLiteFTS5Store:
         )
         if scope is not None and scope.note_ids_json == _EMPTY_JSON_LIST:
             return {}
-        if self._term_map:
-            groups = expand_terms(terms, self._term_map)
+        if self._compiled_term_map is not None:
+            groups = expand_terms(terms, self._compiled_term_map)
             and_query = _join_fts5_groups(groups)
             fallback_terms = _flatten_fts5_groups(groups)
+            allow_or_fallback = len(groups) > 1
         else:
             and_query = _join_fts5_terms(terms, operator=" ")
             fallback_terms = terms
+            allow_or_fallback = len(terms) > 1
 
         counts = await _fetch_note_match_counts(connection, and_query, wanted, scope)
         missing = [note_id for note_id in wanted if note_id not in counts]
-        if missing and len(terms) > 1:
+        if missing and allow_or_fallback:
             or_query = _join_fts5_terms(fallback_terms, operator=" OR ")
             counts.update(await _fetch_note_match_counts(connection, or_query, missing, scope))
         return counts
@@ -1595,6 +1607,37 @@ class SQLiteFTS5Store:
                 rows = cast("list[sqlite3.Row]", await cursor.fetchall())
             titles.update({str(row["rel_path"]): str(row["title"]) for row in rows})
         return titles
+
+    async def note_freshness_metadata(
+        self, note_ids: Sequence[str]
+    ) -> dict[str, tuple[list[str], dict[str, object]]]:
+        """Return ``note_id -> (tags, frontmatter)`` for the given indexed notes."""
+        connection = self._require_connection()
+        metadata: dict[str, tuple[list[str], dict[str, object]]] = {}
+        unique = list(dict.fromkeys(note_ids))
+        for start in range(0, len(unique), _TITLE_LOOKUP_BATCH):
+            batch = unique[start : start + _TITLE_LOOKUP_BATCH]
+            placeholders = ",".join("?" for _ in batch)
+            query = (
+                "SELECT note_id, tags_json, frontmatter_json "
+                "FROM notes WHERE note_id IN (" + placeholders + ");"
+            )
+            async with connection.execute(query, batch) as cursor:
+                rows = cast("list[sqlite3.Row]", await cursor.fetchall())
+            for row in rows:
+                fm_raw = (
+                    json.loads(str(row["frontmatter_json"]))
+                    if row["frontmatter_json"] is not None
+                    else {}
+                )
+                fm = cast("dict[str, object]", fm_raw) if isinstance(fm_raw, dict) else {}
+                if row["tags_json"] is not None:
+                    tags_raw = json.loads(str(row["tags_json"]))
+                    tags = [str(item) for item in tags_raw] if isinstance(tags_raw, list) else []
+                else:
+                    tags = extract_tags(fm, "")
+                metadata[str(row["note_id"])] = (tags, fm)
+        return metadata
 
     async def list_temporal_metadata(self) -> dict[str, TemporalMeta]:
         """Return explicit retrieval lifecycle metadata keyed by note_id."""

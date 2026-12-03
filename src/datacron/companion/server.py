@@ -28,11 +28,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import parse_qsl, urlparse
 
+from pydantic import ValidationError
+
 from datacron.companion.api import (
     companion_i18n_bundle,
     companion_locale,
+    export_companion_audit,
+    get_companion_doctor,
     get_companion_history,
     get_companion_state,
+    get_companion_stats,
     list_companion_notes,
     run_companion_compaction,
     run_companion_graph_health,
@@ -53,7 +58,11 @@ from datacron.companion.inbox import (
 )
 from datacron.companion.ui import render_companion_html
 from datacron.config_contract import ConfigCasConflictError, ConfigValidationError
+from datacron.core.durability import ReadOnlyModeError
 from datacron.core.logger import get_logger
+from datacron.core.operation_log import OperationLogError
+from datacron.core.paths import PathConfinementError
+from datacron.core.policy import SystemPolicyError
 from datacron.i18n import t
 from datacron.migration import MigrationError
 
@@ -81,6 +90,19 @@ MAX_REQUEST_BODY_BYTES: Final[int] = 262_144
 REQUEST_SOCKET_TIMEOUT_SECONDS: Final[float] = 30.0
 _SESSION_TOKEN_BYTES: Final[int] = 24
 _SCRIPT_NONCE_BYTES: Final[int] = 18
+
+
+def _is_system_policy_error(exc: BaseException) -> bool:
+    if isinstance(exc, SystemPolicyError):
+        return True
+    if isinstance(exc, ValidationError):
+        errors = exc.errors()
+        return bool(errors) and all(
+            isinstance((err.get("ctx") or {}).get("error"), SystemPolicyError) for err in errors
+        )
+    return False
+
+
 _LOGGER = get_logger(__name__)
 _APP_BROWSER_CANDIDATES: Final[tuple[str, ...]] = (
     "msedge",
@@ -106,14 +128,18 @@ _POST_ROUTES: Final[dict[str, PostHandler]] = {
 }
 # Read-only routes served over GET: the handler receives the query string as a mapping.
 _GET_ROUTES: Final[dict[str, PostHandler]] = {
+    "/api/audit/export": export_companion_audit,
+    "/api/doctor": get_companion_doctor,
     "/api/inbox": list_companion_inbox,
     "/api/inbox/diff": get_companion_inbox_diff,
+    "/api/stats": get_companion_stats,
 }
 # Routes that initialize a vault, write its configuration or change its index. They run
 # one at a time: two rebuilds, or a sync during a migration, would race on the sidecar.
 _EXCLUSIVE_ROUTES: Final[frozenset[str]] = frozenset(
     {
         "/api/topology",
+        "/api/preferences",
         "/api/vault-config",
         "/api/sync",
         "/api/migrate",
@@ -128,7 +154,7 @@ def _html_csp(nonce: str) -> str:
     return (
         "default-src 'self'; "
         f"script-src 'nonce-{nonce}'; "
-        "style-src 'unsafe-inline'; "
+        f"style-src 'nonce-{nonce}'; "
         "img-src 'self' data:; "
         "object-src 'none'; "
         "base-uri 'none'; "
@@ -214,6 +240,7 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -225,6 +252,7 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", _html_csp(nonce))
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
@@ -252,6 +280,15 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
             raise _RequestBodyError(t("companion.errors.body_not_object", locale=self._locale()))
         return decoded
 
+    def _authorize_api_get(self) -> bool:
+        if not self._check_origin():
+            self._send_json(HTTPStatus.FORBIDDEN, self._error("invalid_host_or_origin"))
+            return False
+        if not self._check_token():
+            self._send_json(HTTPStatus.FORBIDDEN, self._error("invalid_token"))
+            return False
+        return True
+
     def do_GET(self) -> None:
         if not self._check_host():
             self._send_json(HTTPStatus.FORBIDDEN, self._error("invalid_host"))
@@ -269,23 +306,27 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
             self._send_html(html, nonce)
             return
         if parsed.path == "/api/state":
-            if not self._check_token():
-                self._send_json(HTTPStatus.FORBIDDEN, self._error("invalid_token"))
-                return
-            try:
-                state = asyncio.run(get_companion_state(self._companion_server.profile_path))
-                self._send_json(HTTPStatus.OK, state)
-            except Exception:
-                _LOGGER.exception("Companion internal error on %s", parsed.path)
-                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, self._error("internal"))
+            if self._authorize_api_get():
+                try:
+                    state = asyncio.run(get_companion_state(self._companion_server.profile_path))
+                    self._send_json(HTTPStatus.OK, state)
+                except (ReadOnlyModeError, PathConfinementError, SystemPolicyError) as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                except ValidationError as exc:
+                    if _is_system_policy_error(exc):
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                    else:
+                        _LOGGER.exception("Companion internal error on %s", parsed.path)
+                        self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, self._error("internal"))
+                except Exception:
+                    _LOGGER.exception("Companion internal error on %s", parsed.path)
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, self._error("internal"))
             return
         query_handler = _GET_ROUTES.get(parsed.path)
         if query_handler is not None:
-            if not self._check_token():
-                self._send_json(HTTPStatus.FORBIDDEN, self._error("invalid_token"))
-                return
-            query = dict(parse_qsl(parsed.query, keep_blank_values=True))
-            self._run_handler(parsed.path, query_handler, query)
+            if self._authorize_api_get():
+                query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+                self._run_handler(parsed.path, query_handler, query)
             return
         self._send_json(HTTPStatus.NOT_FOUND, self._error("not_found"))
 
@@ -329,7 +370,18 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, result)
         except InboxError as exc:
             self._send_json(HTTPStatus(exc.http_status), exc.payload())
-        except ConfigCasConflictError as exc:
+        except (
+            ReadOnlyModeError,
+            PathConfinementError,
+            SystemPolicyError,
+        ) as exc:
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+        except ValidationError as exc:
+            if _is_system_policy_error(exc):
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+            else:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except (ConfigCasConflictError, OperationLogError) as exc:
             self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
         except (ConfigValidationError, MigrationError, ValueError, FileNotFoundError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

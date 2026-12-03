@@ -23,8 +23,9 @@ section preferences may fall back to a bounded full-note excerpt under this pres
 
 ## Current state and history
 
-Search demotes explicit `archived: true`, `status: archived`, and legacy
-`memory/archive` or `meta/archive` frontmatter tags. Paths and modification times do
+Search demotes explicit `archived: true`, `status: archived`, archived tags
+(`archive/compacted`, `archive/journal-digest`, `memory/archive`, `meta/archive`, inline `#tags`,
+and `archive_tags:` declared in `VAULT.yaml`). Paths and modification times do
 not establish archival status. Existing invalidation and supersession signals retain
 priority. Historical results expose `lifecycle` as `archived`, `invalidated` or
 `superseded`; missing lifecycle is not a certificate of current truth.

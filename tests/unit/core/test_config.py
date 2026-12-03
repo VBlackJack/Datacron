@@ -389,3 +389,40 @@ class TestSingleton:
         second = get_settings()
         assert first is not second
         assert second.max_result_count == 5
+
+
+class TestConfigHardening:
+    def test_load_vault_config_rejects_duplicate_yaml_keys(self, tmp_path: Path) -> None:
+        import yaml
+
+        from datacron.core.config import load_vault_config
+
+        cfg_path = tmp_path / "VAULT.yaml"
+        cfg_path.write_text(
+            "excluded_folders:\n  - a\nexcluded_folders:\n  - b\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(yaml.YAMLError, match="duplicate mapping key"):
+            load_vault_config(cfg_path)
+
+    def test_load_vault_config_rejects_oversized_file(self, tmp_path: Path) -> None:
+        from datacron.core.config import load_vault_config
+
+        cfg_path = tmp_path / "VAULT.yaml"
+        cfg_path.write_bytes(b"# " + b"x" * (1024 * 1024 + 64))
+        with pytest.raises(ValueError, match="limit is"):
+            load_vault_config(cfg_path)
+
+    def test_runbook_role_rejects_overlong_regex(self) -> None:
+        from datacron.core.config import RunbookRole
+        from datacron.core.regex_safety import DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH
+
+        too_long = "a" * (DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH + 1)
+        with pytest.raises(ValidationError):
+            RunbookRole.model_validate({"section": "S", "match": [too_long]})
+
+    def test_scrub_validators_reject_rooted_relative_paths(self) -> None:
+        with pytest.raises(ValidationError):
+            Settings(scrub_canaries={"/rooted.md": "x"})
+        with pytest.raises(ValidationError):
+            Settings(scrub_canary_dir=Path("/rooted"))

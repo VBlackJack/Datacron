@@ -1,7 +1,7 @@
 ---
 title: Datacron local security boundary
-verified: 2026-09-20
-tested_on: "Datacron MCP stdio / mcp 2.0.0 / Python 3.11.15"
+verified: 2026-12-02
+tested_on: "Datacron MCP stdio / mcp 2.3.x / Python 3.11"
 ---
 
 # Datacron local security boundary
@@ -62,10 +62,14 @@ Writes are confined to the vault root and, in addition, must fall within an expl
 and not writable, and a path outside note admission is neither. Every note write passes
 the same admission as a read, on the path as given and on the path it resolves to, before
 the note is opened, and the refusal is the same whether the note exists or not. A write
-also refuses a path that crosses a symlink or a junction below the vault root, even one
-that stays inside the vault; other reparse points, such as OneDrive cloud placeholders,
-are not links and are written normally. A refused path is reported as the vault-relative path the client sent; the
-resolved host path is only logged locally.
+and every host-path guard in `datacron.core.link_guards` also refuse paths that traverse a
+symlink, junction, or link reparse point along the full ancestor chain (exempting only
+macOS system firmlinks `/var`, `/tmp`, and `/etc`); other reparse points, such as OneDrive
+cloud placeholders, are not links and are handled normally. Operation recovery repair
+(`repair_recovery`) likewise checks `assert_within_write_paths` and lexical path/link
+safety before `.resolve()` and rechecks them inside advisory locks. A refused path is
+reported as the vault-relative path the client sent; the resolved host path is only
+logged locally.
 
 Runbook files have a second, separate write root, the runbook vault
 (`DATACRON_RUNBOOK_VAULT`, else `_runbooks` beside `_memory`), always inside the served vault. Only the
@@ -86,6 +90,34 @@ The underlying reader and durable writer retain their own path-containment check
 `VaultScope` is the replacement seam for a future ACL or namespace policy; the
 current implementation is not a multi-tenant isolation mechanism.
 
+## Locked enterprise system policy (`policy.yaml`)
+
+Administrators can deploy a read-only OS-level policy file outside user control so local
+workstation settings cannot relax organizational security ceilings:
+
+- Linux: `/etc/datacron/policy.yaml`
+- macOS: `/Library/Application Support/Datacron/policy.yaml`
+- Windows: `%ProgramData%\Datacron\policy.yaml` resolved from the OS kernel (`GetSystemWindowsDirectoryW`) and HKLM `SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\ProgramData`, ignoring user-overridable `PROGRAMDATA` and `SYSTEMDRIVE` environment variables
+- Overlay / explicit override: `DATACRON_POLICY_FILE` (explicit file path; fails closed if missing or symlinked along any ancestor component via `datacron.core.link_guards`; merges taking the strictest security ceiling per field when an OS-level `policy.yaml` also exists)
+
+Any malformed file, unknown field, invalid or catastrophic regex pattern (checked via the
+shared AST-based `re._parser` guard in `datacron.core.regex_safety`), or symlinked path
+component fails closed at startup. Policy ceilings stay enforced across `Settings.model_copy`,
+Companion, `compact-memory`, `migrate-memory`, `setup`, `glossary import`, and
+`runbook_capture`. Supported enforcement fields:
+
+- `force_read_only`: enforces certified read-only mode (`DATACRON_READ_ONLY=true`) and refuses mutating registrations.
+- `forbid_disable_secret_redaction`: refuses `DATACRON_REDACT_SECRETS=off`.
+- `required_redact_secrets`: sets a non-overridable minimum (`log`, `retrieval`, or `all`).
+- `require_strict_durability`: forces `DATACRON_DURABILITY=strict`.
+- `block_secret_writes`: enables the write secret guard even if `DATACRON_BLOCK_SECRET_WRITES` is false.
+- `allowed_tool_profiles`: restricts `DATACRON_TOOL_PROFILE` (for instance `["essential"]`).
+- `allowed_write_roots`: enforces that every configured `DATACRON_WRITE_PATHS` entry lies within an approved parent root.
+- `extra_secret_redaction_patterns`: appends validated regular expressions to `SecretRedactor`.
+
+Inspect and validate policies offline with `datacron policy validate <file>`,
+`datacron policy show`, and `datacron policy schema`.
+
 ## Secret redaction
 
 Secrets should not be stored in a Markdown vault. Use a secret manager and enable
@@ -104,14 +136,52 @@ durable. Exact note history is not scrubbed because it is the reversible source
 material, not an output log.
 
 The default detector covers labelled passwords, tokens, keys and fingerprints
-(including compound and quoted keys such as `DB_PASSWORD=`, `"api_key":` or
-`secret_key:`, and the French labels `mot de passe` and `mdp`), Bearer and Basic
-credentials, passwords in URL userinfo, common token prefixes (GitHub, GitLab, Slack,
-Stripe, Google API keys, OpenAI-style keys, JWTs), AWS access keys, PEM and PGP private
-keys, and secret-bearing heading slugs. Additional regular expressions can be supplied as a
-JSON string list in `DATACRON_SECRET_REDACTION_PATTERNS`. A custom expression may
+(including compound, quoted, and Markdown bold/italic/backtick-wrapped labels such as
+`DB_PASSWORD=`, `"api_key":`, `**Password:**`, or YAML block scalars `|`/`>`, plus the
+French labels `mot de passe` and `mdp`), Bearer and Basic
+credentials, passwords in URL userinfo, common token prefixes (GitHub, GitLab,
+HashiCorp Vault `hvs.`/`hvb.`, npm `npm_`, PyPI `pypi-`, Slack tokens and webhooks,
+Stripe, Google API keys, OpenAI-style keys, Anthropic, JWTs), Azure Storage
+`AccountKey=` credentials, AWS access keys, linear-time PEM and PGP private keys, and
+secret-bearing heading slugs, while skipping already redacted `[REDACTED]` markers. Additional regular expressions can be supplied as a
+JSON string list in `DATACRON_SECRET_REDACTION_PATTERNS` or through
+`extra_secret_redaction_patterns` in `policy.yaml` (both validated through `datacron.core.regex_safety` to reject nested repetition, quantified alternation, repeated backreferences, and long runs of consecutive unbounded quantifiers). A custom expression may
 define a named group called `secret` to preserve the surrounding match; otherwise
 the complete match is replaced.
+
+A custom pattern is not trusted to be fast. The static shape check above is only a first
+filter: every custom pattern also runs under a hard runtime timeout (the `regex` module),
+and `re` syntax stays the validity rule, so regex-only syntax such as fuzzy matching
+`{e<=1}` or POSIX `[[:alpha:]]` is refused. If a pattern times out, Datacron fails closed:
+a read returns a withheld marker instead of the text, a write is refused, and a log line is
+withheld. A text whose scan timed out stays withheld or refused for up to five minutes
+(a fixed time-to-live), then the pattern runs on it again. Built-in patterns are linear-time
+and keep using `re`.
+
+When `DATACRON_BLOCK_SECRET_WRITES=true` (or `block_secret_writes: true` in `policy.yaml`),
+ordinary journaled and non-journaled vault writes, `apply_organization_manifest`,
+`runbook_capture` (including its `source` metadata), and `revert_note` inspect target content, and all pass through the same
+guard before commit. A write is refused with `SecretWriteBlockedError` when the resulting note
+contains a high-confidence credential that the note did not already contain. The guard compares
+the credentials found in the whole note before and after the write, so assembling a secret across
+several writes is refused, including by deletion (removing a line that broke a PEM block or
+separated a label from its value). A secret already stored in a note does not block later
+writes, and a revert that restores a revision containing a secret the current note lacks is
+refused. Organization manifest payloads are checked whole, since they carry no previous
+content. Detected kinds: known token formats, `Authorization`/Bearer/Basic credentials, passwords
+in URLs, `AccountKey=` and webhook credentials, PEM private keys, labelled assignments with a
+secret-looking value (`password: ...`, `DB_PASSWORD=...`, also a value on the next line or in a
+YAML block scalar at any depth), and custom patterns. Placeholders (`<token>`, `${VAR}`,
+`{{ var }}`, `%VAR%`, `%(name)s`, `YOUR_TOKEN_HERE`, `your-token-here`, `[REDACTED]`) and plain
+prose labels ("The token is stored in Vault", `password: documentation`) are ignored: a value made
+of letters only counts only in assignment or environment form (`password=...`, `DB_PASSWORD: ...`),
+and a Bearer or Basic token needs a digit or symbol, or a Basic value that decodes to
+`user:password`. The dash form `password-Xk9mP2vL8q` is not detected on writes,
+because it cannot be told apart from prose like `password-reset`. Point-in-time reads (`get_note(as_of=...)`) keep
+the same redaction, confinement, and sandbox guarantees as live reads. Operators can also
+audit existing admitted notes read-only with `datacron scan-secrets --format text|json|sarif`
+(or export an anonymized support snapshot via `datacron doctor --support-bundle <file.json>`,
+which hashes paths, scrubs local roots, and passes output through `SecretRedactor`).
 
 Example:
 
@@ -170,14 +240,25 @@ The blocking injection-surface property compares it with the live `MCPServer` re
 The only process-backed capability is `search_regex`, which starts the configured
 ripgrep executable with explicit caller-provided pattern and glob arguments. When that
 executable cannot be launched, `search_regex` starts no process at all: it compiles the
-caller-provided pattern with Python `re` and evaluates it against indexed chunk bodies in
+caller-provided pattern with Python `re`, which decides validity, and evaluates it with the
+`regex` module (execution only, under the deadline) against indexed chunk bodies in
 this process. That path refuses over-long patterns and known catastrophic shapes before
-reading the index, and bounds the scan with a deadline observed between worker batches,
-but it is a best-effort guard rather than a sandbox, and it is the reason ripgrep is the
-supported path. No MCP tool provides network access, arbitrary process execution, eval,
+reading the index (a first filter, not the protection), then runs each line under a hard
+timeout equal to the time left in the search deadline. On timeout the search ends with the
+"regex fallback exceeded its advisory timeout" error and the worker thread stops. It is
+still a best-effort path rather than a sandbox: ripgrep stays the preferred path and is
+linear-time. No MCP tool provides network access, arbitrary process execution, eval,
 or dynamic tool dispatch.
 
 The server boundary accesses no private SDK manager. It delegates to the public
 `MCPServer.call_tool` API, then translates an unknown tool name to JSON-RPC error `-32602`.
 An absent resource also uses `-32602`, while an internal resource-read failure is sanitized to
 `-32603` without exposing exception details.
+
+## Companion local HTTP boundary
+
+Datacron Companion binds exclusively to loopback `127.0.0.1` (`datacron companion`), serves a
+single HTML document protected by a per-response Content Security Policy nonce and session
+token header, validates `Host` and `Origin` on **both `GET` and `POST`** API routes, refuses
+saving the user profile home root (`Path.home()`) as a vault topology target, and maps
+`ReadOnlyModeError`, `PathConfinementError`, and `SystemPolicyError` to HTTP `403`.

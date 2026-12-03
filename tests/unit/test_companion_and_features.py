@@ -51,6 +51,7 @@ from datacron.config_contract import (
     write_vault_config_cas,
 )
 from datacron.core.config import Settings
+from datacron.core.durability import ReadOnlyModeError
 from datacron.graph_health import analyze_vault_graph
 from datacron.memory_compaction import compact_vault_memory
 
@@ -426,6 +427,43 @@ def test_companion_http_server_endpoints_and_csrf_protection(tmp_path: Path) -> 
         assert status_graph == int(HTTPStatus.OK)
         assert graph_data["total_notes"] >= 1
 
+        # Doctor diagnostics via Companion GET endpoint
+        status_no_tok_doc, _ = _http_json(f"{base_url}api/doctor", token=None)
+        assert status_no_tok_doc == int(HTTPStatus.FORBIDDEN)
+        status_doc, doc_data = _http_json(f"{base_url}api/doctor", token=token)
+        assert status_doc == int(HTTPStatus.OK)
+        doc_checks = {item["name"]: item for item in doc_data["checks"]}
+        assert doc_checks["vault_directory"]["status"] == "ok"
+        assert doc_checks["system_policy"]["status"] == "ok"
+
+        # Local stats telemetry via Companion GET endpoint
+        status_no_tok_stats, _ = _http_json(f"{base_url}api/stats", token=None)
+        assert status_no_tok_stats == int(HTTPStatus.FORBIDDEN)
+        status_stats, stats_data = _http_json(f"{base_url}api/stats", token=token)
+        assert status_stats == int(HTTPStatus.OK)
+        assert stats_data["total_notes"] >= 1
+        assert stats_data["dual_vault"] is True
+
+        # Audit export via Companion GET endpoint (JSON and CSV)
+        status_no_tok_exp, _ = _http_json(f"{base_url}api/audit/export?format=json", token=None)
+        assert status_no_tok_exp == int(HTTPStatus.FORBIDDEN)
+        status_exp_json, exp_json = _http_json(
+            f"{base_url}api/audit/export?format=json", token=token
+        )
+        assert status_exp_json == int(HTTPStatus.OK)
+        assert exp_json["format"] == "json"
+        assert exp_json["chain_verified"] is True
+        json_envelope = json.loads(exp_json["content"])
+        assert json_envelope["chain_verified"] is True
+
+        status_exp_csv, exp_csv = _http_json(f"{base_url}api/audit/export?format=csv", token=token)
+        assert status_exp_csv == int(HTTPStatus.OK)
+        assert exp_csv["format"] == "csv"
+        assert exp_csv["content"].startswith("operation_id,")
+
+        status_exp_bad, _ = _http_json(f"{base_url}api/audit/export?format=xml", token=token)
+        assert status_exp_bad == int(HTTPStatus.BAD_REQUEST)
+
         # Save VAULT.yaml with CAS conflict test
         status_conflict, _ = _http_json(
             f"{base_url}api/vault-config",
@@ -441,3 +479,188 @@ def test_companion_http_server_endpoints_and_csrf_protection(tmp_path: Path) -> 
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_companion_wcag_aa_i18n_stats_and_force_read_only_enforcement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datacron.bootstrap import initialize_vault
+    from datacron.companion.api import save_vault_config
+    from datacron.companion.theme import WCAG_AA_TEXT_RATIO, verify_theme_wcag_aa
+    from datacron.companion.ui import render_companion_html
+    from datacron.config_contract import write_companion_profile_cas
+    from datacron.core.config import reset_settings_cache
+    from datacron.core.policy import ENV_POLICY_FILE
+
+    ratios = verify_theme_wcag_aa()
+    assert ratios["badge_err_on_highlight"] >= WCAG_AA_TEXT_RATIO
+    assert ratios["badge_err_on_card"] >= WCAG_AA_TEXT_RATIO
+
+    html = render_companion_html("test-session-token")
+    assert 'i18nText("doctor.stats_field_docs")' in html
+    assert 'i18nText("doctor.stats_field_policy")' in html
+
+    vault = tmp_path / "ro-vault"
+    initialize_vault(vault)
+    profile_path = tmp_path / "companion.json"
+    write_companion_profile_cas(
+        {"vault_path": str(vault), "memory_vault_path": "", "enable_write": True},
+        path=profile_path,
+        expect_absent=True,
+    )
+    policy_file = tmp_path / "policy.yaml"
+    policy_file.write_text("policy_version: 1\nforce_read_only: true\n", encoding="utf-8")
+    monkeypatch.setenv(ENV_POLICY_FILE, str(policy_file))
+    reset_settings_cache()
+    try:
+        with pytest.raises(ReadOnlyModeError):
+            asyncio.run(
+                save_vault_config(
+                    {"values": {"archive_tags": ["old/tag"]}},
+                    profile_path=profile_path,
+                )
+            )
+    finally:
+        reset_settings_cache()
+
+
+def test_companion_ui_i18n_export_wcag_headings_and_home_root_refusal(
+    tmp_path: Path,
+) -> None:
+    import http.client
+    import re
+    import threading
+    from urllib.parse import urlparse
+
+    from datacron.bootstrap import initialize_vault
+    from datacron.companion.api import companion_i18n_bundle, save_companion_topology
+    from datacron.companion.server import create_companion_server
+    from datacron.companion.theme import WCAG_AA_NON_TEXT_RATIO, verify_theme_wcag_aa
+    from datacron.companion.ui import render_companion_html
+
+    ratios = verify_theme_wcag_aa()
+    assert ratios["border_on_card"] >= WCAG_AA_NON_TEXT_RATIO
+    assert ratios["border_on_surface"] >= WCAG_AA_NON_TEXT_RATIO
+    assert ratios["border_on_highlight"] >= WCAG_AA_NON_TEXT_RATIO
+
+    ui_source = Path("src/datacron/companion/ui.py").read_text(encoding="utf-8")
+    referenced = {
+        key
+        for key in (
+            set(re.findall(r'i18nText\("([^"]+)"\)', ui_source))
+            | set(re.findall(r'data-i18n(?:-placeholder|-aria)?="([^"]+)"', ui_source))
+        )
+        if re.fullmatch(r"[a-z_]+\.[a-z0-9_]+", key)
+    }
+    for locale in ("en", "fr"):
+        bundle = companion_i18n_bundle(locale)
+        for dotted in sorted(referenced):
+            section, key = dotted.split(".", 1)
+            assert section in bundle, f"Missing section {section!r} in {locale} bundle"
+            assert key in bundle[section], f"Missing key {dotted!r} in {locale} bundle"
+
+    html = render_companion_html("test-session-token")
+    assert 'id="doctor-output" class="mono-box panel" aria-live="polite"></div>' in html
+    assert '<h3 data-i18n="search.preview_title">' not in html
+    assert '<h3 data-i18n="settings.errors_title">' not in html
+    assert 'data-i18n-aria="nav.primary_aria"' in html
+    assert ".btn {\n  min-height:" in ui_source
+    assert "border: 1px solid var(--border);" in ui_source
+
+    profile_path = tmp_path / "companion.json"
+    with pytest.raises(ValueError, match=r"user profile|racine du profil"):
+        asyncio.run(
+            save_companion_topology(
+                {"profile": {"vault_path": str(Path.home())}},
+                profile_path=profile_path,
+            )
+        )
+
+    vault = tmp_path / "origin-vault"
+    initialize_vault(vault)
+    server, url, token = create_companion_server(profile_path=profile_path, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        parsed_url = urlparse(url)
+        conn = http.client.HTTPConnection(
+            parsed_url.hostname or "127.0.0.1", parsed_url.port or 80, timeout=5
+        )
+        conn.request(
+            "GET",
+            "/api/state",
+            headers={"X-Datacron-Token": token, "Origin": "https://evil.example"},
+        )
+        resp = conn.getresponse()
+        assert resp.status == int(HTTPStatus.FORBIDDEN)
+        conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_companion_preferences_readonly_and_strict_headers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import http.client
+    import threading
+    from urllib.parse import urlparse
+
+    from datacron.bootstrap import initialize_vault
+    from datacron.companion.api import save_companion_preferences
+    from datacron.companion.server import create_companion_server
+    from datacron.companion.theme import WCAG_AA_TEXT_RATIO, verify_theme_wcag_aa
+    from datacron.core.config import reset_settings_cache
+    from datacron.core.durability import ReadOnlyModeError
+    from datacron.core.policy import ENV_POLICY_FILE
+
+    ratios = verify_theme_wcag_aa()
+    assert ratios["btn_primary_text_on_accent"] >= WCAG_AA_TEXT_RATIO
+    assert ratios["diff_add_on_surface"] >= WCAG_AA_TEXT_RATIO
+
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+    profile_path = tmp_path / "companion.json"
+    policy_file = tmp_path / "policy.yaml"
+    policy_file.write_text("policy_version: 1\nforce_read_only: true\n", encoding="utf-8")
+    monkeypatch.setenv("DATACRON_VAULT_ROOT", str(vault))
+    monkeypatch.setenv("DATACRON_READ_PATHS", str(vault))
+    monkeypatch.setenv(ENV_POLICY_FILE, str(policy_file))
+    reset_settings_cache()
+    try:
+        with pytest.raises(ReadOnlyModeError):
+            asyncio.run(save_companion_preferences({"locale": "fr"}, profile_path=profile_path))
+
+        server, url, token = create_companion_server(profile_path=profile_path, port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            parsed_url = urlparse(url)
+            conn = http.client.HTTPConnection(
+                parsed_url.hostname or "127.0.0.1", parsed_url.port or 80, timeout=5
+            )
+            conn.request("GET", "/", headers={"X-Datacron-Token": token})
+            home = conn.getresponse()
+            home.read()
+            csp = home.getheader("Content-Security-Policy") or ""
+            assert "'unsafe-inline'" not in csp
+            assert "style-src 'nonce-" in csp
+            assert home.getheader("Referrer-Policy") == "no-referrer"
+
+            payload = json.dumps({"locale": "fr"}).encode("utf-8")
+            conn.request(
+                "POST",
+                "/api/preferences",
+                body=payload,
+                headers={"X-Datacron-Token": token, "Content-Type": "application/json"},
+            )
+            pref_resp = conn.getresponse()
+            assert pref_resp.status == int(HTTPStatus.FORBIDDEN)
+            conn.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+    finally:
+        reset_settings_cache()

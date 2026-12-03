@@ -153,12 +153,10 @@ index use the policy captured at server startup, so restart the server and recon
 after changing those settings before expecting all three views to agree. A defect inside an
 excluded folder is not reported, and `get_note` refuses such a path with `note_not_admitted`.
 
-Exclusion is a read/admission policy, not a write ACL. Ordinary single-note tools authorize
-paths independently through `DATACRON_WRITE_PATHS`; an excluded path that is also write-authorized
-can still be reached by a direct ordinary mutator call. `apply_organization_manifest` is stricter:
-every note source and target must also pass the live admission policy and stay inside the unchanged
-live `organization.scope`. Keep write paths disjoint from excluded content when exclusion must also
-mean non-writable for ordinary mutators.
+Exclusion governs both read and write note admission (`admits_note_path`). Both ordinary
+single-note mutators and `apply_organization_manifest` refuse paths inside `excluded_folders` or
+matching `excluded_files`, even when they fall under `DATACRON_WRITE_PATHS`, and `apply_organization_manifest`
+additionally keeps every note source and target inside the unchanged live `organization.scope`.
 
 `vault_checksum` is the deliberate exception. It stays exhaustive and carries its own
 `notes_count`, so the two numbers differ when at least one readable Markdown note is actually
@@ -302,6 +300,20 @@ without being a deviation.
 Full schema, naming templates, and report contract:
 [Vault organization](organization.md).
 
+## Fleet diagnostics, local stats, and CI quality gate
+
+Datacron exposes read-only operational diagnostics, sanitized compliance exports, and SARIF
+quality gates for workstation and repository pipelines:
+
+- **`datacron doctor`** (`--json`): checks that the vault is reachable, that `VAULT.yaml` is valid, the search index, the write boundaries, which regex backend is in use, the active `policy.yaml`, and the instructions installed in each client. An invalid `policy.yaml` is reported as an error instead of stopping the command.
+  - `--support-bundle <file.json>` writes the same report as a file to attach to a support request. Secrets are redacted; local roots and the user name become placeholders; other paths and actor names become short unsalted hashes (the same path always gives the same tag); no note content is included.
+- **`datacron stats`** (`--json`): local, read-only metrics: note counts per vault, freshness distribution, journaled operations, whether the audit chain verifies, and whether `VAULT.yaml` and the index are healthy. Nothing is sent anywhere.
+- **`datacron scan-secrets`** (`--format text|json|sarif`): lists the notes that hold likely secrets, without printing the secret values. Exit code `1` when a secret is found or a note cannot be read.
+- **`datacron check`** (`--format text|json|sarif`): one CI gate for secrets, broken wikilinks and stale notes. `--fail-on-secrets` is on by default; add `--fail-on-stale`, `--fail-on-broken-links`, or `--strict` for all three. Exit code `1` when a gate fails, a note cannot be read, or `VAULT.yaml` is invalid. SARIF output is accepted by code-scanning tools.
+- **`datacron audit export`** (`--format json|csv`, `--output <file>`): exports the operation journal for a compliance review, without note content and with secrets redacted. Filters: `--since`, `--until` (a date alone includes that whole day, UTC), `--actor`, `--tool`, `--rel-path`, `--op`. The JSON export says whether the journal chain verifies; the CSV export is safe to open in a spreadsheet (formula prefixes are neutralized).
+
+See the [Enterprise adoption guide](enterprise-adoption.md) for deployment workflows.
+
 ## Certified read-only mode
 
 Set:
@@ -312,7 +324,7 @@ DATACRON_READ_ONLY=true
 
 The live MCP registry then omits `create_note_ai`, `append_journal`, `set_frontmatter`,
 `patch_note_preamble`, `patch_note_section`, `delete_note_section`, `rename_note_section`, `move_note_section`,
-`revert_note`, and `apply_organization_manifest`. Direct calls also fail with `ReadOnlyModeError`.
+`revert_note`, `apply_organization_manifest`, `remember`, and `runbook_capture`. Direct calls also fail with `ReadOnlyModeError`.
 
 The guarantee includes the `.datacron` sidecar: startup recovery is skipped, the
 prebuilt SQLite index opens with `mode=ro`, and search read-repair is disabled. The
@@ -345,5 +357,6 @@ directory and calls `fsync`. The probe creates no file. Success proves only that
 the primitive is supported for the current filesystem, permissions, and startup
 moment. VaultWriter note writes attempt their own directory flush; when that attempt is unavailable
 or fails, they use a degraded target-file fsync fallback and log a warning. Maintenance paths that
-bypass VaultWriter do not inherit even that behavior; `ops repair-id` currently realigns
-`ulids.json` with a temporary-file replacement without an explicit file or directory flush.
+bypass VaultWriter use `atomic_durable_write` directly (`ops repair-id` realigns `ulids.json`
+with a temporary-file write, target-file flush, and best-effort directory flush rather than full
+VaultWriter durability policy checks).

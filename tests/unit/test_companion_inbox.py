@@ -35,11 +35,16 @@ import pytest
 
 from datacron.bootstrap import initialize_vault
 from datacron.companion import review_state as review_state_module
-from datacron.companion.api import companion_i18n_bundle
+from datacron.companion.api import (
+    _build_runtime_settings,
+    companion_i18n_bundle,
+    run_companion_search,
+)
 from datacron.companion.inbox import (
     InboxError,
     get_companion_inbox_diff,
     list_companion_inbox,
+    revert_companion_inbox,
     review_companion_inbox,
 )
 from datacron.companion.review_state import (
@@ -50,11 +55,16 @@ from datacron.companion.review_state import (
 )
 from datacron.companion.server import TOKEN_HEADER_NAME, create_companion_server
 from datacron.companion.ui import render_companion_html
-from datacron.config_contract import write_companion_profile_cas, write_vault_config_cas
+from datacron.config_contract import (
+    CompanionProfile,
+    write_companion_profile_cas,
+    write_vault_config_cas,
+)
 from datacron.core.config import (
     COMPANION_REVERT_ACTOR,
     INBOX_DIFF_CONTEXT_LINES,
     INBOX_DIFF_FROM_LABEL,
+    INBOX_DIFF_MAX_SOURCE_BYTES,
     INBOX_DIFF_TO_LABEL,
     MEMORY_SUBFOLDER_NAME,
     SIDECAR_DIR_NAME,
@@ -66,6 +76,7 @@ from datacron.core.markdown_headings import split_markdown_lines
 from datacron.core.operation_log import OperationContext, OperationJournal, OperationRecord
 from datacron.core.paths import sidecar_index_db
 from datacron.core.security import REDACTED
+from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.mcp.server import build_app
 from datacron.mcp.tools import (
     _append_journal_impl,
@@ -1033,9 +1044,9 @@ def test_inbox_view_is_rendered_with_labelled_focusable_controls() -> None:
         assert "aria-label=" not in control or "data-i18n-aria=" in control, control
     # Native controls are keyboard reachable; the scrollable diff region is focusable.
     assert re.search(r'id="inbox-diff"[^>]*tabindex="0"', section)
-    # Rows are built by the page script with button semantics and a tab stop.
-    assert 'item.setAttribute("role", "button")' in html
-    assert 'item.setAttribute("tabindex", "0")' in html
+    # Rows are built by the page script as native button elements.
+    assert 'const item = document.createElement("button")' in html
+    assert 'item.type = "button"' in html
     assert 'window.confirm(formatText(i18nText("inbox.revert_confirm")' in html
 
 
@@ -1065,3 +1076,123 @@ def test_inbox_diff_classes_use_theme_tokens_only() -> None:
     assert re.findall(r"#[0-9A-Fa-f]{6}\b", without_root) == []
     for css_class in ("diff-add", "diff-del", "diff-hunk"):
         assert re.search(rf"\.{css_class}\s*\{{[^}}]*var\(--", html)
+
+
+def test_runbook_operations_are_non_revertable_and_confinement_returns_forbidden(
+    tmp_path: Path,
+) -> None:
+    vault = _vault(tmp_path)
+    runbook_file = vault / "Ops" / "mail-runbook" / "50-troubleshooting.md"
+    runbook_file.parent.mkdir(parents=True, exist_ok=True)
+    before = b"# Runbook\n"
+    after = b"# Runbook\n\nUpdated.\n"
+    runbook_file.write_bytes(after)
+    before_hash = sha256_bytes(before)
+    after_hash = sha256_bytes(after)
+    history_dir = vault / SIDECAR_DIR_NAME / "history"
+    history_dir.mkdir(parents=True, exist_ok=True)
+    (history_dir / before_hash).write_bytes(before)
+    (history_dir / after_hash).write_bytes(after)
+    journal = OperationJournal(vault, retention_days=30, history_mode="full")
+    op_id = "01J00000000000000000000077"
+    journal.append_record(
+        OperationRecord(
+            operation_id=op_id,
+            timestamp="2026-10-17T10:00:00Z",
+            op="append",
+            tool="runbook_capture",
+            note_id=None,
+            rel_path="Ops/mail-runbook/50-troubleshooting.md",
+            before_hash=before_hash,
+            after_hash=after_hash,
+            actor="agent-a",
+            parameters={},
+            history_stored=True,
+        )
+    )
+    profile = _profile(tmp_path, vault, enable_write=True)
+    listing = asyncio.run(list_companion_inbox({"unreviewed": "false"}, profile_path=profile))
+    row = next(item for item in listing["operations"] if item["operation_id"] == op_id)
+    assert row["can_revert"] is False
+
+    with pytest.raises(InboxError) as exc_info:
+        asyncio.run(
+            revert_companion_inbox(
+                {"operation_id": op_id, "expected_hash": after_hash},
+                profile_path=profile,
+            )
+        )
+    assert exc_info.value.http_status == int(HTTPStatus.FORBIDDEN)
+    assert exc_info.value.extra.get("error_code") == "inbox_writes_disabled" or (
+        "write" in str(exc_info.value).lower()
+    )
+
+
+def test_companion_build_runtime_settings_preserves_confined_env_write_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = _vault(tmp_path)
+    custom_dir = vault / "custom_notes"
+    custom_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("DATACRON_VAULT_ROOT", str(vault))
+    monkeypatch.setenv("DATACRON_WRITE_PATHS", str(custom_dir))
+    reset_settings_cache()
+    _, settings = _build_runtime_settings(
+        CompanionProfile(vault_path=str(vault), enable_write=True)
+    )
+    assert custom_dir.resolve() in [p.resolve() for p in settings.write_paths]
+    reset_settings_cache()
+
+
+def test_companion_search_opens_store_read_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = _vault(tmp_path)
+    profile_path = _profile(tmp_path, vault, enable_write=False)
+    opened_flags: list[bool] = []
+    original_open = SQLiteFTS5Store.open
+
+    async def spy_open(self: SQLiteFTS5Store, db_path: Path, *, read_only: bool = False) -> None:
+        opened_flags.append(read_only)
+        await original_open(self, db_path, read_only=read_only)
+
+    # Seed empty index first so read-only search can open it
+    seed = SQLiteFTS5Store()
+    asyncio.run(original_open(seed, sidecar_index_db(vault), read_only=False))
+    asyncio.run(seed.close())
+
+    monkeypatch.setattr(SQLiteFTS5Store, "open", spy_open)
+    result = asyncio.run(
+        run_companion_search({"query": "anything", "folder": ""}, profile_path=profile_path)
+    )
+    assert result["results"] == []
+    assert opened_flags == [True]
+
+
+def test_inbox_create_diff_enforces_source_byte_cap(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    oversized = b"x" * (INBOX_DIFF_MAX_SOURCE_BYTES + 1)
+    after_hash = sha256_bytes(oversized)
+    history_dir = vault / SIDECAR_DIR_NAME / "history"
+    history_dir.mkdir(parents=True, exist_ok=True)
+    (history_dir / after_hash).write_bytes(oversized)
+    journal = OperationJournal(vault, retention_days=30, history_mode="full")
+    op_id = "01J00000000000000000000088"
+    journal.append_record(
+        OperationRecord(
+            operation_id=op_id,
+            timestamp="2026-10-17T10:00:00Z",
+            op="create",
+            tool="create_note_ai",
+            note_id=op_id,
+            rel_path="_memory/facts/huge.md",
+            before_hash=None,
+            after_hash=after_hash,
+            actor="agent-a",
+            parameters={},
+            history_stored=True,
+        )
+    )
+    profile = _profile(tmp_path, vault, enable_write=False)
+    diff = asyncio.run(get_companion_inbox_diff({"operation_id": op_id}, profile_path=profile))
+    assert diff["status"] == "too_large"

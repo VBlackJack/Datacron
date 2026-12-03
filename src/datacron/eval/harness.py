@@ -46,7 +46,7 @@ from datacron.eval.metrics import (
 )
 from datacron.i18n import t
 from datacron.mcp.server import DatacronApp
-from datacron.mcp.tools import _search_text_impl
+from datacron.mcp.tools.search import search_text_impl
 
 __all__ = ["DEFAULT_K_VALUES", "LocalEvalHarness", "load_eval_questions"]
 
@@ -143,7 +143,7 @@ class LocalEvalHarness:
             return _store_payload(query, search_results, limit)
         if self._tool_search is not None:
             return await self._tool_search(query, limit)
-        return await _search_text_impl(app, query=query, limit=limit, include_timings=True)
+        return await search_text_impl(app, query=query, limit=limit, include_timings=True)
 
     def _print_summary(self, report: EvalReport) -> None:
         """Render a compact Rich summary for an eval run."""

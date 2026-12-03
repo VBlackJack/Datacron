@@ -222,3 +222,101 @@ def test_optional_runbook_folder_is_exposed_and_wired() -> None:
         body.replace("\r\n", "\n")
     )
     assert "CommandLineValue('RUNBOOKVAULT')" in body
+
+
+def test_enterprise_presets_are_exposed_and_wired() -> None:
+    """The installer exposes enterprise presets in wizard and silent modes."""
+    body = _source()
+    assert "english.PresetEnterpriseReadOnly=" in body
+    assert "french.PresetEnterpriseReadOnly=" in body
+    assert "english.PresetTeamRunbook=" in body
+    assert "french.PresetTeamRunbook=" in body
+    assert "PresetNameEnterpriseReadOnly = 'enterprise-readonly'" in body
+    assert "PresetNameTeamRunbook = 'team-runbook'" in body
+    assert "CommandLineValue('PRESET')" in body
+    assert "PresetInvalidSilent" in body
+    assert "PresetWriteConflict" in body
+    assert "PresetRunbookWriteConflict" in body
+    assert "' --preset ' + SelectedPresetValue" in body
+    assert "RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '0')" in body
+    assert "RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '1')" in body
+
+
+def test_revoking_write_access_cleans_installer_env_receipt() -> None:
+    """Disabling writes or choosing enterprise-readonly removes installer-created env."""
+    body = _source()
+    setup_proc = body[body.index("procedure RunDatacronSetup") :]
+    assert setup_proc.count("RemoveWriteEnvAdded;") >= 2
+
+
+def test_silent_singlevault_drops_runbook_inside_removed_memory_vault() -> None:
+    """Switching silently to /SINGLEVAULT must not inherit a RunbookVaultRoot inside memory."""
+    body = _source()
+    fn = body[
+        body.index("function SelectedRunbookVaultPath") : body.index("function EffectiveVaultPath")
+    ]
+    assert "CommandLineSwitchPresent('SINGLEVAULT')" in fn
+    assert "PathIsInside(InheritedRunbook, PreviousMemoryVaultPath)" in fn
+
+
+def test_silent_team_runbook_preset_honors_machinewidewrite() -> None:
+    """Silent /PRESET=team-runbook /MACHINEWIDEWRITE must imply write tools enabled."""
+    body = _source()
+    fn = body[body.index("function WriteToolsChecked") : body.index("function WriteChoice")]
+    assert "NormalizePreset(CommandLineValue('PRESET')) = PresetNameTeamRunbook" in fn
+
+
+def test_enterprise_readonly_never_passes_or_records_a_runbook_folder() -> None:
+    """Setup refuses --runbook-vault with the read-only preset; the installer must not send it."""
+    body = _source().replace("\r\n", "\n")
+    fn = body[
+        body.index("function SelectedRunbookVaultPath") : body.index("function EffectiveVaultPath")
+    ]
+    assert "if SelectedPreset = PresetNameEnterpriseReadOnly then\n    Exit;" in fn
+    # The preset helper must precede its use (no forward declarations in this script).
+    assert body.index("function SelectedPreset: String;") < body.index(
+        "function SelectedRunbookVaultPath"
+    )
+    # An explicit /RUNBOOKVAULT= with the preset is refused before any file is copied.
+    prepare = body[
+        body.index("function PrepareToInstall") : body.index("function UserPathContains")
+    ]
+    guard = (
+        "(SelectedPresetValue = PresetNameEnterpriseReadOnly) and\n"
+        "     (NormalizePreset(CommandLineValue('PRESET')) = PresetNameEnterpriseReadOnly) and\n"
+        "     (CommandLineValue('RUNBOOKVAULT') <> '')"
+    )
+    assert guard in prepare
+    assert "PresetReadOnlyRunbookConflict" in prepare
+    assert "english.PresetReadOnlyRunbookConflict=" in body
+    assert "french.PresetReadOnlyRunbookConflict=" in body
+    # The wizard disables the field for that preset and does not prefill it.
+    assert "VaultPage.Edits[2].Enabled := RunbookEnabled;" in body
+    assert "VaultPage.Buttons[2].Enabled := RunbookEnabled;" in body
+    assert "then\n    InitialRunbookPath := ''\n  else" in body
+
+
+def test_readonly_preset_confirms_before_dropping_a_typed_runbook_folder() -> None:
+    """The runbook field precedes the preset page: leaving it with the preset must ask first."""
+    body = _source().replace("\r\n", "\n")
+    nxt = body[
+        body.index("function NextButtonClick") : body.index("procedure UpdateRunbookFieldState")
+    ]
+    assert "(not WizardSilent) and (CurPageID = PresetPage.ID) and" in nxt
+    assert "(PresetPage.SelectedValueIndex = 1) and" in nxt
+    assert "(Trim(VaultPage.Values[2]) <> '')" in nxt
+    assert "CustomMessage('PresetReadOnlyRunbookDrop')" in nxt
+    assert "MB_YESNO" in nxt
+    assert "= IDYES;" in nxt
+    # The confirmation is localized both ways.
+    assert "english.PresetReadOnlyRunbookDrop=" in body
+    assert "french.PresetReadOnlyRunbookDrop=" in body
+    # The command-line conflict applies only to a preset passed on the command line.
+    prepare = body[
+        body.index("function PrepareToInstall") : body.index("function UserPathContains")
+    ]
+    at = prepare.index("CustomMessage('PresetReadOnlyRunbookConflict')")
+    assert (
+        "NormalizePreset(CommandLineValue('PRESET')) = PresetNameEnterpriseReadOnly"
+        in prepare[at - 300 : at]
+    )

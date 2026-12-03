@@ -21,9 +21,9 @@ on:
         type: boolean
         default: true
   push:
-    branches: [main, "feature/**", "fix/**", "delivery/**"]
+    branches: [main, dev, "feature/**", "fix/**", "delivery/**"]
   pull_request:
-    branches: [main]
+    branches: [main, dev]
 
 # Read-only by default: no job here writes to the repository, and a push run
 # otherwise received the repository's default token scope.
@@ -90,14 +90,14 @@ jobs:
           uv sync --frozen --extra dev --python "${{ matrix.python-version }}"
 
       - name: Blocking invariant gate
-        run: uv run --python "${{ matrix.python-version }}" --frozen --extra dev python scripts/check_invariants.py
+        run: uv run --python "${{ matrix.python-version }}" --frozen --no-sync --extra dev python scripts/check_invariants.py
 
       - name: Require Windows symlink test capability
         if: runner.os == 'Windows'
-        run: uv run --frozen python scripts/check_symlink_support.py
+        run: uv run --python "${{ matrix.python-version }}" --frozen --no-sync --extra dev python scripts/check_symlink_support.py
 
       - name: Full regression suite with coverage
-        run: uv run --python "${{ matrix.python-version }}" --frozen --extra dev pytest --cov=datacron --cov-report=term-missing
+        run: uv run --python "${{ matrix.python-version }}" --frozen --no-sync --extra dev pytest --cov=datacron --cov-report=term-missing
 
   shellcheck:
     name: ShellCheck
@@ -169,7 +169,10 @@ jobs:
         run: >-
           .venv-floors/bin/python -m pytest -q
           tests/unit/test_cli.py tests/unit/test_human_library.py
-          tests/unit/core tests/unit/installers tests/unit/mcp/test_resources.py
+          tests/unit/test_enterprise_policy.py tests/unit/test_companion_and_features.py
+          tests/unit/test_doctor.py tests/unit/test_get_note_as_of.py
+          tests/unit/test_stats.py tests/unit/core tests/unit/installers
+          tests/unit/mcp/test_resources.py
 
   quality-gate:
     name: Quality gate

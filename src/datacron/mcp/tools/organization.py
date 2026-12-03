@@ -618,7 +618,7 @@ async def _apply_organization_manifest_impl(
             mode,
             confirmation_token,
         )
-        bundle = _load_expected_bundle(path, expected, app)
+        bundle = await asyncio.to_thread(_load_expected_bundle, path, expected, app)
         if cleaned_mode == "validate":
             batch_writer = cast("OrganizationBatchWriter", app.vault_writer)
             # Validate used to build a fresh preview without looking for a receipt.
@@ -639,7 +639,7 @@ async def _apply_organization_manifest_impl(
                     batch_id=committed.batch_id,
                 )
                 return payload
-            validation_preview = _build_preview(app, bundle)
+            validation_preview = await asyncio.to_thread(_build_preview, app, bundle)
             validation_operation = _organization_operation_context(
                 validation_preview,
                 actor=actor,
@@ -684,7 +684,7 @@ async def _apply_organization_manifest_impl(
                     )
                 result = existing
             else:
-                preview = _build_preview(app, bundle)
+                preview = await asyncio.to_thread(_build_preview, app, bundle)
                 _assert_preview_token(preview, token)
 
                 def precommit_validator() -> None:

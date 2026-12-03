@@ -22,9 +22,11 @@ the sandbox envelope and the audit trail of the tool it delegates to.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 import unicodedata
+from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
 
@@ -32,6 +34,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from mcp.types import ToolAnnotations
 
+from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import (
     CANONICAL_ULID_PATTERN,
     ESSENTIAL_RECALL_DEFAULT_LIMIT,
@@ -53,15 +56,21 @@ from datacron.core.config import (
     ESSENTIAL_WHAT_CHANGED_MAX_LIMIT,
     ESSENTIAL_WHAT_CHANGED_MAX_OUT_OF_BAND,
     ESSENTIAL_WHAT_CHANGED_SUMMARY_MAX_CHARS,
+    MEMORY_SUBFOLDER_NAME,
     OrganizationConfig,
     OrganizationRule,
 )
 from datacron.core.operation_log import OperationLogError, OperationRecord
-from datacron.core.paths import PathConfinementError
+from datacron.core.paths import (
+    PathConfinementError,
+    effective_memory_root,
+    is_memory_root_rel_path,
+    is_within,
+)
 from datacron.core.scope import NoteAdmissionError, admits_note_path
 from datacron.core.security import REDACTED
 from datacron.core.vault_writer import WriteConflictError
-from datacron.core.write_request import ACTIVE_WRITE_REQUEST, ReplayedWriteError
+from datacron.core.write_request import ReplayedWriteError
 from datacron.mcp.tools.ops import _admitted_records
 from datacron.mcp.tools.payloads import (
     _audit,
@@ -81,7 +90,11 @@ from datacron.mcp.tools.retrieval import protect_note_title
 from datacron.mcp.tools.search import _repair_index_on_read, _search_text_impl
 from datacron.mcp.tools.subject_state import load_subject_notes
 from datacron.mcp.tools.write import _append_journal_impl, _create_note_ai_impl
-from datacron.mcp.tools.write_requests import replayable_write
+from datacron.mcp.tools.write_requests import (
+    journal_replay,
+    latest_operation_id,
+    replayable_write,
+)
 from datacron.organization.freshness import (
     assess_freshness,
     declares_review_windows,
@@ -101,7 +114,10 @@ __all__ = [
     "_recall_impl",
     "_remember_impl",
     "_what_changed_impl",
+    "recall_impl",
     "register_essential_tools",
+    "remember_impl",
+    "what_changed_impl",
 ]
 
 _TOOL_REMEMBER: Final[str] = "remember"
@@ -121,10 +137,8 @@ _DURATION_UNITS: Final[dict[str, str]] = {"d": "days", "h": "hours"}
 _CAS_CONFLICT_ERROR: Final[str] = "WriteConflictError"
 # The writer's message for a stale expected_hash; a request_id conflict never carries it.
 _CAS_CONFLICT_MARKER: Final[str] = "hash mismatch"
-_REQUEST_FINGERPRINT_PARAMETER: Final[str] = "request_fingerprint"
 _OP_CREATE: Final[str] = "create"
 _OP_APPEND: Final[str] = "append"
-_REFUSAL_REQUEST_REUSED: Final[str] = "request_id was already used with different arguments"
 _FILE_EXISTS_ERROR: Final[str] = "FileExistsError"
 _NANOSECONDS_PER_SECOND: Final[int] = 1_000_000_000
 
@@ -138,11 +152,12 @@ _COVERAGE_STATEMENT: Final[str] = (
     "reconcile, or on a read-only server, is not visible here."
 )
 
-_REFUSAL_NO_ORGANIZATION: Final[str] = (
-    "remember needs the vault's organization rules to place a new note: declare "
-    "'organization' with a placement rule per kind and a tag policy in "
-    ".datacron/VAULT.yaml, or pass 'about' as the path or id of an existing note"
+_REFUSAL_NO_WRITABLE_PATH: Final[str] = (
+    "remember cannot create a new note without organization rules because no writable path "
+    "is configured inside the vault; configure DATACRON_WRITE_PATHS or pass 'about' as an "
+    "existing note path or id"
 )
+_ZERO_CONVENTION_COLLISION_LIMIT: Final[int] = 10
 _REFUSAL_NO_TAG_POLICY: Final[str] = (
     "remember needs organization.tags with a placement_namespace to name the "
     "placement tag of a new note; declare it in .datacron/VAULT.yaml"
@@ -264,8 +279,8 @@ def _placement_tag(organization: OrganizationConfig, kind: str) -> str:
     policy = organization.tags
     if policy is None:
         raise EssentialRefusalError(_REFUSAL_NO_TAG_POLICY)
-    namespace = policy.placement_namespace
-    declared = {rule.tag for rule in organization.rules}
+    namespace = policy.placement_namespace.casefold()
+    declared = {rule.tag.casefold(): rule.tag for rule in organization.rules}
     allowed = [
         candidate
         for candidate in ESSENTIAL_REMEMBER_KINDS
@@ -278,7 +293,7 @@ def _placement_tag(organization: OrganizationConfig, kind: str) -> str:
             f"no organization rule is declared for kind {kind!r} (tag {tag!r}); "
             f"kinds this vault allows: {', '.join(allowed) if allowed else 'none'}"
         )
-    return tag
+    return declared[tag]
 
 
 def _validate_remember(content: str, kind: str, source: str | None) -> tuple[str, str | None]:
@@ -333,6 +348,34 @@ class _Plan:
         self.tags = tags or []
 
 
+def _zero_convention_folder(app: DatacronApp) -> str | None:
+    """Return the first writable folder admitted inside vault_root or memory_root."""
+    if app.settings.read_only or not app.settings.write_paths:
+        return None
+    vault_root = app.vault_root.expanduser().resolve()
+    mem_root = effective_memory_root(vault_root, settings=app.settings)
+    for raw_path in app.settings.write_paths:
+        resolved = raw_path.expanduser().resolve()
+        if is_within(resolved, vault_root):
+            rel = resolved.relative_to(vault_root).as_posix()
+            folder = "" if rel == "." else rel
+        elif mem_root is not None and is_within(resolved, mem_root):
+            rel = resolved.relative_to(mem_root).as_posix()
+            folder = MEMORY_SUBFOLDER_NAME if rel == "." else rel
+        else:
+            continue
+        probe = f"{folder}/probe{_MARKDOWN_SUFFIX}" if folder else f"probe{_MARKDOWN_SUFFIX}"
+        if (
+            mem_root is not None
+            and not is_within(resolved, vault_root)
+            and not is_memory_root_rel_path(probe)
+        ):
+            continue
+        if app.scope.allows_rel_path(probe, "write") and admits_note_path(app.scope, probe):
+            return folder
+    return None
+
+
 async def _plan_remember(app: DatacronApp, about: str | None, kind: str) -> _Plan:
     reference = about.strip() if isinstance(about, str) else ""
     if reference:
@@ -341,7 +384,14 @@ async def _plan_remember(app: DatacronApp, about: str | None, kind: str) -> _Pla
             return _Plan(append_to=existing)
     organization = app.organization
     if organization is None or not organization.rules:
-        raise EssentialRefusalError(_REFUSAL_NO_ORGANIZATION)
+        if reference:
+            raise EssentialRefusalError(
+                f"about {reference!r} names no existing note and no organization subjects are "
+                "declared; repeat with an existing note path or id, or omit 'about'"
+            )
+        if _zero_convention_folder(app) is None:
+            raise EssentialRefusalError(_REFUSAL_NO_WRITABLE_PATH)
+        return _Plan(tags=[kind])
     if not reference:
         return _Plan(tags=[_placement_tag(organization, kind)])
     matches = matching_subject_tags(reference, organization)
@@ -376,13 +426,7 @@ async def _plan_remember(app: DatacronApp, about: str | None, kind: str) -> _Pla
 
 async def _latest_operation_id(app: DatacronApp, rel_path: str, content_hash: str) -> str | None:
     """Return the id of the record just committed for the note: the journal tail for its path."""
-    try:
-        record = await app.vault_writer.latest_record_for_path(rel_path)
-    except Exception:
-        return None
-    if record is not None and record.after_hash == content_hash:
-        return record.operation_id
-    return None
+    return await latest_operation_id(app.vault_writer, rel_path, content_hash)
 
 
 def _failed(result: dict[str, Any]) -> bool:
@@ -417,6 +461,45 @@ async def _append_with_retry(
     return result
 
 
+async def _create_zero_convention_remember(
+    app: DatacronApp,
+    *,
+    tags: list[str],
+    content: str,
+    kind: str,
+    source: str | None,
+    actor: str,
+) -> dict[str, Any]:
+    folder = _zero_convention_folder(app)
+    if folder is None:
+        raise EssentialRefusalError(_REFUSAL_NO_WRITABLE_PATH)
+    today = _today()
+    title = _derive_title(content, kind)
+    base_stem = f"{today}-{_slugify(title) or kind}"
+    body = _format_body(title, content, source)
+    for attempt in range(1, _ZERO_CONVENTION_COLLISION_LIMIT + 1):
+        suffix = "" if attempt == 1 else f"-{attempt}"
+        stem = f"{base_stem}{suffix}"
+        rel_path = f"{folder}/{stem}{_MARKDOWN_SUFFIX}" if folder else f"{stem}{_MARKDOWN_SUFFIX}"
+        result = await _create_note_ai_impl(
+            app,
+            rel_path=rel_path,
+            title=title,
+            body=body,
+            origin=ESSENTIAL_REMEMBER_ORIGIN,
+            confidence=ESSENTIAL_REMEMBER_CONFIDENCE,
+            tags=tags,
+            actor=actor,
+            request_id=None,
+        )
+        if not (_failed(result) and result["error"].get("type") == _FILE_EXISTS_ERROR):
+            return result
+    raise EssentialRefusalError(
+        f"a note already exists at {base_stem}{_MARKDOWN_SUFFIX}; repeat with 'about' pointing to "
+        "it, or word the memory differently"
+    )
+
+
 async def _create_for_remember(
     app: DatacronApp,
     *,
@@ -427,6 +510,10 @@ async def _create_for_remember(
     actor: str,
 ) -> dict[str, Any]:
     organization = app.organization
+    if organization is None or not organization.rules:
+        return await _create_zero_convention_remember(
+            app, tags=tags, content=content, kind=kind, source=source, actor=actor
+        )
     rule: OrganizationRule | None = resolve_rule(tags, organization)
     if rule is None:
         raise EssentialRefusalError(f"no organization rule governs the tags {tags}")
@@ -458,6 +545,13 @@ async def _create_for_remember(
     return result
 
 
+def _format_remember_replay(record: OperationRecord) -> dict[str, Any]:
+    return {
+        "created": record.op == _OP_CREATE,
+        "appended": record.op == _OP_APPEND,
+    }
+
+
 async def _journal_replay(app: DatacronApp) -> dict[str, Any] | None:
     """Answer a retried request from its journal record, before anything is resolved.
 
@@ -467,27 +561,10 @@ async def _journal_replay(app: DatacronApp) -> dict[str, Any] | None:
     intervening write, a UTC midnight or a changed resolution never writes twice. A
     request id reused with other arguments fails as the writer fails it.
     """
-    request = ACTIVE_WRITE_REQUEST.get()
-    if request is None:
-        return None
-    record = await app.vault_writer.latest_record_for_request(request.key_hash)
-    if record is None:
-        return None
-    if record.parameters.get(_REQUEST_FINGERPRINT_PARAMETER) != request.fingerprint:
-        raise WriteConflictError(_REFUSAL_REQUEST_REUSED)
-    request.record = record
-    return {
-        "rel_path": record.rel_path,
-        "operation_id": record.operation_id,
-        "content_hash": record.after_hash,
-        "indexed": False,
-        "created": record.op == _OP_CREATE,
-        "appended": record.op == _OP_APPEND,
-        "replayed": True,
-    }
+    return await journal_replay(app.vault_writer, _format_remember_replay)
 
 
-@replayable_write
+@replayable_write(format_replay=_format_remember_replay)
 async def _remember_impl(
     app: DatacronApp,
     *,
@@ -569,48 +646,71 @@ def _recall_scope_filters(
 
 
 async def _recall_freshness(
-    app: DatacronApp, rel_path: str, payload: dict[str, Any], today: date
-) -> dict[str, Any]:
+    app: DatacronApp,
+    target_id: str,
+    shown_rel_path: str,
+    payload: dict[str, Any],
+    today: date,
+) -> tuple[dict[str, Any], Any]:
     """Judge the returned note's verification against the window of its type.
 
     The read payload already carries tags and frontmatter. When its metadata was
-    dropped for size, the note is read again so a large frontmatter never turns
-    a governed note into an ungoverned one.
+    dropped for size (or its path was redacted), the note is read again so a
+    large frontmatter never turns a governed note into an ungoverned one.
     """
     tags = payload.get("tags")
     frontmatter = payload.get("frontmatter")
-    if payload.get("metadata_truncated") or not isinstance(frontmatter, dict):
+    rel_path = shown_rel_path
+    needs_disk = (
+        bool(payload.get("metadata_truncated"))
+        or not isinstance(frontmatter, dict)
+        or REDACTED in shown_rel_path
+    )
+    if needs_disk:
         try:
-            note = await _read_note_by_rel_path(app, rel_path)
+            note = (
+                await _resolve_note(app, target_id)
+                if CANONICAL_ULID_PATTERN.match(target_id)
+                else await _read_note_by_rel_path(app, shown_rel_path)
+            )
         except (ValueError, FileNotFoundError, NoteAdmissionError, PathConfinementError):
-            # The excerpt was read a moment ago; a note gone since is judged on
-            # no metadata rather than failing the whole recall.
+            note = None
+        if note is None:
             tags, frontmatter = None, None
         else:
-            tags, frontmatter = note.tags, note.frontmatter
-    return assess_freshness(
+            tags, frontmatter, rel_path = note.tags, note.frontmatter, note.rel_path
+    resolved_frontmatter = frontmatter if isinstance(frontmatter, dict) else {}
+    verdict = assess_freshness(
         tags if isinstance(tags, list) else [],
-        frontmatter if isinstance(frontmatter, dict) else {},
+        resolved_frontmatter,
         app.organization,
         today=today,
+        rel_path=None if REDACTED in rel_path else rel_path,
+        fold_case=filesystem_folds_case(app.vault_root),
     ).as_payload()
+    return verdict, resolved_frontmatter.get("last_verified")
 
 
 async def _recall_item(
     app: DatacronApp, hit: dict[str, Any], *, today: date
 ) -> dict[str, Any] | None:
-    rel_path = str(hit["note_rel_path"])
+    note_id = str(hit.get("note_id") or "")
+    shown_rel_path = str(hit["note_rel_path"])
+    target_id = note_id if CANONICAL_ULID_PATTERN.match(note_id) else shown_rel_path
+    read_more_id = (
+        note_id if REDACTED in shown_rel_path and target_id == note_id else shown_rel_path
+    )
     trail = _heading_trail(str(hit.get("header_path") or ""))
     payload: dict[str, Any] = {}
     read_more: dict[str, Any] = {
         "tool": "get_note",
-        "id_or_path": rel_path,
+        "id_or_path": read_more_id,
         "heading_path": trail or None,
     }
     if trail:
         payload = await _get_note_impl(
             app,
-            id_or_path=rel_path,
+            id_or_path=target_id,
             fmt="full",
             limit=ESSENTIAL_RECALL_EXCERPT_MAX_CHARS,
             heading_path=trail,
@@ -620,12 +720,12 @@ async def _recall_item(
         # No usable section: read the opening page of the note, capped like a section.
         payload = await _get_note_impl(
             app,
-            id_or_path=rel_path,
+            id_or_path=target_id,
             fmt="full",
             limit=ESSENTIAL_RECALL_EXCERPT_MAX_CHARS,
             with_freshness=False,
         )
-        read_more = {"tool": "get_note", "id_or_path": rel_path, "heading_path": None}
+        read_more = {"tool": "get_note", "id_or_path": read_more_id, "heading_path": None}
         trail = []
         if "error" in payload:
             return None
@@ -646,7 +746,12 @@ async def _recall_item(
     # Results are trimmed to a fixed response budget; a vault that declares no
     # review window keeps exactly the results it had before this field existed.
     if declares_review_windows(app.organization):
-        item["freshness"] = await _recall_freshness(app, rel_path, payload, today)
+        freshness, resolved_last_verified = await _recall_freshness(
+            app, target_id, shown_rel_path, payload, today
+        )
+        item["freshness"] = freshness
+        if payload.get("metadata_truncated") and resolved_last_verified is not None:
+            item["last_verified"] = _sanitize_retrieval_metadata(app, str(resolved_last_verified))
     return item
 
 
@@ -768,14 +873,14 @@ def _operation_entry(app: DatacronApp, record: OperationRecord, title: str) -> d
 
 def _latest_records(
     records: list[OperationRecord],
-) -> tuple[dict[str, OperationRecord], dict[str, OperationRecord]]:
-    """Index the latest record per note id and per path from one journal read."""
-    by_note_id: dict[str, OperationRecord] = {}
-    by_path: dict[str, OperationRecord] = {}
-    for record in records:
+) -> tuple[dict[str, tuple[int, OperationRecord]], dict[str, tuple[int, OperationRecord]]]:
+    """Index the latest record (with journal order) per note id and per path."""
+    by_note_id: dict[str, tuple[int, OperationRecord]] = {}
+    by_path: dict[str, tuple[int, OperationRecord]] = {}
+    for index, record in enumerate(records):
         if record.note_id is not None:
-            by_note_id[record.note_id] = record
-        by_path[record.rel_path] = record
+            by_note_id[record.note_id] = (index, record)
+        by_path[record.rel_path] = (index, record)
     return by_note_id, by_path
 
 
@@ -798,20 +903,16 @@ async def _out_of_band(
     by_note_id, by_path = _latest_records(records)
     since_ns = int(since.timestamp() * _NANOSECONDS_PER_SECOND)
     indexed = await app.store.list_indexed_notes_with_mtime()
-    flagged: list[tuple[int, str, str, str]] = []
-    for rel_path, (note_id, content_hash, mtime_ns) in indexed.items():
-        if mtime_ns is None or mtime_ns < since_ns:
-            continue
-        if not _in_scope(rel_path, folder, subject_paths) or not admits_note_path(
-            app.scope, rel_path
-        ):
-            continue
-        latest = by_note_id.get(note_id) or by_path.get(rel_path)
-        if latest is None:
-            flagged.append((mtime_ns, rel_path, content_hash, _REASON_NO_JOURNAL_RECORD))
-        elif latest.after_hash != content_hash:
-            flagged.append((mtime_ns, rel_path, content_hash, _REASON_HASH_DIFFERS))
-    flagged.sort(reverse=True)
+    flagged = await asyncio.to_thread(
+        _collect_out_of_band_flags,
+        app,
+        indexed,
+        by_note_id,
+        by_path,
+        since_ns,
+        folder,
+        subject_paths,
+    )
     return [
         {
             "rel_path": _redact_retrieval_text(app, rel_path),
@@ -824,6 +925,41 @@ async def _out_of_band(
         }
         for mtime_ns, rel_path, content_hash, reason in flagged
     ]
+
+
+def _collect_out_of_band_flags(
+    app: DatacronApp,
+    indexed: Mapping[str, tuple[str, str, int | None]],
+    by_note_id: Mapping[str, tuple[int, OperationRecord]],
+    by_path: Mapping[str, tuple[int, OperationRecord]],
+    since_ns: int,
+    folder: str | None,
+    subject_paths: set[str] | None,
+) -> list[tuple[int, str, str, str]]:
+    flagged: list[tuple[int, str, str, str]] = []
+    for rel_path, (note_id, content_hash, mtime_ns) in indexed.items():
+        if mtime_ns is None or mtime_ns < since_ns:
+            continue
+        if not _in_scope(rel_path, folder, subject_paths) or not admits_note_path(
+            app.scope, rel_path
+        ):
+            continue
+        by_id_hit = by_note_id.get(note_id)
+        by_path_hit = by_path.get(rel_path)
+        if by_id_hit is not None and by_path_hit is not None:
+            latest = by_id_hit[1] if by_id_hit[0] >= by_path_hit[0] else by_path_hit[1]
+        elif by_id_hit is not None:
+            latest = by_id_hit[1]
+        elif by_path_hit is not None:
+            latest = by_path_hit[1]
+        else:
+            latest = None
+        if latest is None:
+            flagged.append((mtime_ns, rel_path, content_hash, _REASON_NO_JOURNAL_RECORD))
+        elif latest.after_hash != content_hash:
+            flagged.append((mtime_ns, rel_path, content_hash, _REASON_HASH_DIFFERS))
+    flagged.sort(reverse=True)
+    return flagged
 
 
 async def _protected_titles(app: DatacronApp, rel_paths: list[str]) -> dict[str, str]:
@@ -858,13 +994,15 @@ async def _what_changed_impl(
     started = time.perf_counter()
     try:
         since_time = _parse_since(since)
-        folder, subject_paths = await _change_scope(app, scope)
     except EssentialRefusalError as exc:
         return _error_response(_TOOL_WHAT_CHANGED, exc, started)
     bounded = _bounded_count(limit, ESSENTIAL_WHAT_CHANGED_MAX_LIMIT)
     try:
         refreshed = await _refresh_index(app)
-        records = _admitted_records(app, await app.vault_writer.list_operations())
+        folder, subject_paths = await _change_scope(app, scope)
+        records = await asyncio.to_thread(
+            _admitted_records, app, await app.vault_writer.list_operations()
+        )
         window = [
             record
             for record in reversed(records)
@@ -877,6 +1015,8 @@ async def _what_changed_impl(
         titles = await _protected_titles(
             app, [record.rel_path for record in shown] + [item["_path"] for item in shown_oob]
         )
+    except EssentialRefusalError as exc:
+        return _error_response(_TOOL_WHAT_CHANGED, exc, started)
     except OperationLogError as exc:
         return _error_response(_TOOL_WHAT_CHANGED, exc, started)
     except Exception:
@@ -975,3 +1115,9 @@ def register_essential_tools(
         limit: int = ESSENTIAL_WHAT_CHANGED_DEFAULT_LIMIT,
     ) -> dict[str, Any]:
         return await _what_changed_impl(app, since=since, scope=scope, limit=limit)
+
+
+# Public names for callers outside the MCP package (e.g., CLI demo walkthrough).
+remember_impl = _remember_impl
+recall_impl = _recall_impl
+what_changed_impl = _what_changed_impl

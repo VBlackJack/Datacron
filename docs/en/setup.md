@@ -32,7 +32,7 @@ client, scope, writing, user-wide write environment, durability, read-only), the
 is deferred and never undoes client registration.
 Useful options:
 
-- `datacron setup --yes` - accept every default, no prompts (unattended install).
+- `datacron setup --yes --vault PATH` - accept every default, no prompts (unattended install). `--yes` needs to know the vault: pass `--vault`, set `DATACRON_VAULT_ROOT`, or run it from a folder that already holds `.datacron/VAULT.yaml`.
 - `datacron setup --scope both` - write config at **user** and **project** scope (default); use `user` or `project` to restrict.
 - `datacron setup --vault PATH --client claude-desktop` - target a single specific client.
 - `datacron setup --vault PATH --client antigravity` - register Antigravity in its user and
@@ -44,12 +44,21 @@ Useful options:
 - `datacron setup --vault DOCS_PATH --single-vault` - return a Dual-Vault install to Single-Vault: the client entries drop `DATACRON_MEMORY_ROOT`. Without it, a rerun on the same vault keeps the memory vault its client entry already names, and a rerun on another vault starts in Single-Vault.
 - `datacron setup --enable-write --machine-wide-write` - also opt in to the user environment allowlist for future clients.
 - `datacron setup --durability strict --read-only` - strict durability and certified read-only mode.
+- `datacron setup --preset enterprise-readonly` / `--preset team-runbook` - apply a preconfigured enterprise profile:
+  - `enterprise-readonly`: certified read-only mode, strict durability, and the [essential profile](essential-profile.md) in read-only form (4 tools: `recall`, `what_changed`, `get_note`, `get_health`). It refuses `--enable-write`, `--write-path`, `--runbook-vault` and `--no-read-only`.
+  - `team-runbook`: writing on the default folders (`_memory`, `_drafts`, `_journal`), strict durability, the standard 23-tool profile, and a `_runbooks` folder beside `_memory`. It refuses `--read-only` and `--no-write`. In Single-Vault mode that `_runbooks` folder is created inside the vault.
+  - `--durability` and `--tool-profile` (and `--runbook-vault` for `team-runbook`) override the preset values; a rerun with a preset applies its tool profile again.
+- `datacron setup --from-template PATH` - apply a versioned YAML team setup template validated with `datacron template validate`.
 - `datacron setup --tool-profile essential` - register the 5-tool [essential profile](essential-profile.md) (`standard` returns to the 23 tools). A rerun that omits the option keeps what each client config already holds.
 - `datacron setup --no-write` / `datacron setup --no-read-only` - remove an existing write allowlist or read-only mode from the client configs. A rerun that names neither form keeps what each client config already holds, and the summary prints the settings actually written, preserved ones included. Pointing setup at another vault drops preserved write paths that lie outside it. Interactively, the write and read-only prompts default to the setting this vault's existing client entry holds: Enter keeps it, only an explicit answer changes it.
 - `datacron setup --no-index` - skip building the index.
 - `datacron setup --client claude-code` - print a ready-to-paste stdio config snippet for Claude Code.
 - `datacron setup --client none` - configure the vault without writing or printing any client config.
 - `datacron setup --protocol` - also install the memory protocol in detected client instructions; without this flag the unattended default is no. The Windows installer performs this step automatically.
+
+To try Datacron on sample notes first, run `datacron demo`: it works in a temporary vault,
+shows a confined write, a search with secret redaction, an audited update and a revert, then
+deletes that vault. Your own notes and client configurations are not touched.
 
 The sections below describe the **same steps manually**, if you prefer full step-by-step
 control.
@@ -60,8 +69,8 @@ Before you start, make sure you have:
 
 | Requirement | Detail |
 |---|---|
-| Python 3.11+ | `python --version` must report 3.11 or newer. |
-| `ripgrep` | The `rg` binary must be on your `PATH`. Required for `search_regex`. |
+| Python 3.11+ (not needed with the Windows installer) | `python --version` must report 3.11 or newer. |
+| `ripgrep` (recommended) | The `rg` binary on your `PATH` makes `search_regex` fast. Without it, `search_regex` falls back to a slower scan of the indexed notes, with Python regular-expression syntax. The Windows installer does not include ripgrep. |
 | A Markdown vault | Any folder of `.md` files. It stays an ordinary folder. |
 | An MCP client | Claude Desktop (automatic installer) or any stdio MCP client. |
 
@@ -77,6 +86,26 @@ binary with the `DATACRON_RIPGREP_PATH` variable.
 
 ## 2. Installation
 
+Pick one route:
+
+### Windows installer
+
+`Datacron-Setup.exe` installs `datacron.exe` for your user account, with no Python and no
+terminal, and runs the guided setup for you. See [Windows installation](installation-windows.md);
+you can skip the rest of this section.
+
+### From PyPI
+
+Install into a virtual environment or with `pipx install datacron`: on Windows, a plain
+`pip install` outside a virtual environment can put `datacron.exe` in a Scripts folder that is
+not on your `PATH`.
+
+```bash
+python -m pip install datacron
+```
+
+### From source
+
 From a clone of the repository:
 
 ```bash
@@ -89,7 +118,7 @@ To install only the application, without the development tooling:
 python -m pip install -e .
 ```
 
-Installation exposes two commands:
+A Python installation (PyPI or source) exposes two commands:
 
 - `datacron` - the CLI (init, index, status, eval, MCP server management).
 - `datacron-mcp` - the direct stdio server entry point, used by the installer.
@@ -153,13 +182,14 @@ Datacron 2026.0714.00
   vault_id:   01J...
   created:    2026-07-14T...
   notes:      312
-  index:      built (312 notes, 1450 chunks)
+  index:      built (312 notes, 1450 chunks) (/path/to/vault/.datacron/index/datacron.db)
   regex:      ripgrep (rg)
   log file:   ~/.datacron/logs/datacron_20260714.log
 ```
 
 If `initialized: no` appears, run `datacron init` again. If `index: not built` or `empty`,
-run `datacron index` again.
+run `datacron index` again. When ripgrep is not found, the `regex:` line reads
+`indexed fallback - ripgrep not found (rg)` and says how to fix it.
 
 ## 6. Wire up an MCP client
 
@@ -195,7 +225,7 @@ DATACRON_VAULT_ROOT=/path/to/vault datacron-mcp
 ```
 
 Declare this command in the client's MCP configuration. The server reads JSON-RPC messages
-on stdin and replies on stdout; logs go to the FileLogger, never to stdout (reserved for the
+on stdin and replies on stdout; logs go to the log file, never to stdout (reserved for the
 protocol).
 
 Antigravity is detected only from its live `~/.gemini/antigravity` profile. Its user MCP
@@ -256,6 +286,9 @@ datacron protocol uninstall --client all
 | `DATACRON_EXTRA_READ_VAULTS` | empty | Optional read-only secondary vault mounts (`prefix=path` separated by the OS path separator or a JSON object). Each prefix becomes a top-level folder of the vault and wins over a docs folder of the same name, compared without case: that docs folder drops out of the walk, the index and search while the mount is configured (its files stay on disk), even when the mount path does not exist. The server logs a warning at startup for such a masked folder and for a mount path that is not an existing folder. A mount that contains, or sits inside, the vault root, the memory root or another mount is refused. |
 | `DATACRON_READ_PATHS` | empty | Read allowlist; the installer sets it to the vault (and memory vault when configured). |
 | `DATACRON_WRITE_PATHS` | empty | Write allowlist; **empty = writing disabled**. |
+| `DATACRON_READ_ONLY` | `false` | `true` starts the server in certified read-only mode: every writing tool is removed. See [Operational health](operational-health.md#certified-read-only-mode). |
+| `DATACRON_DURABILITY` | `best-effort` | `strict` refuses writes when the file system cannot guarantee a durable directory flush. See [Operational health](operational-health.md#durability-mode). |
+| `DATACRON_LOG_DIR` | `~/.datacron/logs` | Folder of the daily log files. |
 | `DATACRON_RUNBOOK_VAULT` | `_runbooks` beside `_memory` | Folder that holds runbooks, one sub-folder per project; asked by interactive setup, written by `datacron setup --runbook-vault`. Only the runbook capture writes there. See [Runbooks](runbooks.md#setting-up-the-runbook-vault). |
 | `DATACRON_MAX_RESULT_COUNT` | `20` | Maximum number of results returned. |
 | `DATACRON_MAX_RESULT_TOKENS` | `8000` | Token budget for search results. |
@@ -269,6 +302,8 @@ datacron protocol uninstall --client all
 | `DATACRON_REGEX_FALLBACK_MAX_PATTERN_LENGTH` | `512` | Longest pattern the indexed fallback accepts. |
 | `DATACRON_TOOL_DESCRIPTION_PROFILE` | `standard` | Tool description profile: `standard` or opt-in `compact`. |
 | `DATACRON_TOOL_PROFILE` | `standard` | Tool profile: `standard` (23 tools) or opt-in `essential` (5 tools, see the [essential profile](essential-profile.md)). An unknown value refuses to start. |
+| `DATACRON_POLICY_FILE` | unset | Explicit path to the locked enterprise `policy.yaml` file; merges taking the strictest security ceiling per field when an OS system policy also exists. See [Security boundary](security-boundary.md). |
+| `DATACRON_BLOCK_SECRET_WRITES` | `false` | Opt-in write secret guard rejecting single-note writes (journaled or not), `apply_organization_manifest` commits, and `runbook_capture` (`source` included) before commit when the resulting note holds a high-confidence credential it did not already hold; manifest payloads are checked whole. |
 
 Path lists use the OS separator: `:` on Unix, `;` on Windows.
 
@@ -357,11 +392,12 @@ For the next steps, move on to the [user guide](user-guide.md).
 
 ## 12. Datacron Companion, Dual-Vault migration & maintenance CLI
 
-- **Graphical Control Panel (`datacron companion`)**: launches a local control panel on `127.0.0.1` (session-token CSRF and `Host`/`Origin` validation) with 8 tabs (Dashboard, Vaults & Topology, Search & Preview, Graph & Compaction, MCP Clients, History & Audit, Memory Inbox, Settings) and live FR/EN switching. `--vault` and `--memory-vault` are saved into the Companion profile before it starts; `--vault` without `--memory-vault` is a single-vault choice and clears the stored memory vault. An invalid profile is refused rather than replaced:
+- **Graphical Control Panel (`datacron companion`)**: opens a local control panel in a browser window, served on `127.0.0.1` only. It has 9 tabs: Home, Vaults & Index, Search, Graph & Memory, MCP Clients, History & Audit (with JSON and CSV export), Memory Inbox, Diagnostics (with the Local Adoption & Governance Metrics panel), and Settings. The interface switches between English and French without a restart. Compaction respects the locked `policy.yaml` ceilings. How the panel protects its local HTTP server is described in the [security boundary](security-boundary.md). `--vault` and `--memory-vault` are saved into the Companion profile before it starts; `--vault` without `--memory-vault` is a single-vault choice and clears the stored memory vault. An invalid profile is refused rather than replaced:
   ```bash
   datacron companion --vault /path/to/vault
   ```
-- **Atomic Single-to-Dual Vault Migration (`datacron migrate-memory`)**: copies `.datacron/`, `_memory/` and `_runbooks/` (when present) from an existing single vault into a dedicated memory vault, verifies every copied file by SHA-256, rebuilds the FTS5 index across both roots, and reconfigures the detected MCP clients (`--client all --scope user` by default; `--client none` leaves them unchanged). The source copies are kept unless you pass `--cleanup-source`. `--enable-write` / `--no-write` set the write allowlist of the reconfigured clients; omitted, each client keeps its current write setting.
+- **Enterprise diagnostics, stats, and CI governance CLI**: run `datacron doctor` (`--json`, `--support-bundle <file.json>`), `datacron stats --json`, `datacron demo`, `datacron scan-secrets` (`--format text|json|sarif`), `datacron check` (`--format text|json|sarif`, `--strict`), `datacron policy validate|show|schema`, `datacron template validate|schema`, `datacron audit export --format json|csv`, and `datacron glossary import <file>`. See the [Enterprise adoption guide](enterprise-adoption.md).
+- **Atomic Single-to-Dual Vault Migration (`datacron migrate-memory`)**: copies `.datacron/`, `_memory/` and `_runbooks/` (when present) from an existing single vault into a dedicated memory vault under locked `policy.yaml` checks (`force_read_only`, `allowed_write_roots`), verifies every copied file by SHA-256, rebuilds the FTS5 index across both roots, and reconfigures the detected MCP clients (`--client all --scope user` by default; `--client none` leaves them unchanged). The source copies are kept unless you pass `--cleanup-source`. `--enable-write` / `--no-write` set the write allowlist of the reconfigured clients; omitted, each client keeps its current write setting.
 
   **Stop the running MCP clients and Datacron servers first**: a write made during the copy is not carried over. Afterwards, restart the clients, check that they read the memory vault, then remove `.datacron/` and `_memory/` from the documentation vault (or rerun with `--cleanup-source`). With `--client none`, run `datacron setup --memory-vault ...` to point the clients at the new location.
 
@@ -373,7 +409,7 @@ For the next steps, move on to the [user guide](user-guide.md).
   ```bash
   datacron graph-health --vault /path/to/vault --json
   ```
-- **Smart Memory Compaction (`datacron compact-memory`)**: consolidates `_memory/journal/` notes older than `--older-than-days` (default `30`) into monthly archive digests (`_memory/archive/journal-YYYY-MM.md`) while preserving wikilinks. With `--apply`, each compacted source journal gets the `archive/compacted` and `memory/archive` tags and a `compacted_into` field naming its digest; its `status` is not changed. The vault is given with `--vault` (or as a positional argument):
+- **Smart Memory Compaction (`datacron compact-memory`)**: enforces locked `policy.yaml` ceilings (`force_read_only`, `allowed_write_roots`) and consolidates `_memory/journal/` notes older than `--older-than-days` (default `30`) into monthly archive digests (`_memory/archive/journal-YYYY-MM.md`) while preserving wikilinks. With `--apply`, each compacted source journal gets the `archive/compacted` and `memory/archive` tags and a `compacted_into` field naming its digest; its `status` is not changed. The vault is given with `--vault` (or as a positional argument):
   ```bash
   datacron compact-memory --vault /path/to/vault --older-than-days 30 --dry-run
   datacron compact-memory --vault /path/to/vault --older-than-days 30 --apply
@@ -418,17 +454,19 @@ $version = & .venv\Scripts\python.exe -c "from datacron import __version__; prin
 & .venv\Scripts\python.exe packaging\windows\build_installer.py --app-version $version
 ```
 
-The wrapper runs `dist/datacron.exe --version` and requires an exact match with the requested
-installer version before starting Inno Setup. A missing or stale executable stops the build with
-an explicit error. Direct ISCC compilation is intentionally rejected by the `.iss` file so local
-and CI builds cannot bypass this check.
+The wrapper runs `dist/datacron.exe --version`, requires an exact match with the requested
+installer version, and forwards a reserved `/DPayloadPath` define to Inno Setup before
+starting compilation. On Linux, `scripts/build_installer.sh` clears and verifies the binary's
+executable stack flag (`PT_GNU_STACK`) via `scripts/clear_execstack.py`. A missing or stale
+executable stops the build with an explicit error. Direct ISCC compilation is intentionally
+rejected by the `.iss` file so local and CI builds cannot bypass this check.
 
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `No vault root provided` | No `--vault`, no `DATACRON_VAULT_ROOT`, no `.datacron/VAULT.yaml` in the current folder. | Pass `--vault` or set `DATACRON_VAULT_ROOT`. |
-| `search_regex` fails | `ripgrep` not found. | Install `rg` or set `DATACRON_RIPGREP_PATH`. |
+| `search_regex` is slow, or `datacron status` shows `indexed fallback` | The server does not find `ripgrep`. | Install `rg` and restart the client, or set `DATACRON_RIPGREP_PATH` to the absolute path of `rg`. |
 | `regex fallback exceeded its advisory timeout` | ripgrep is absent and the indexed fallback ran out of budget, which a query matching nothing on a large vault can do. | Install ripgrep, or narrow `glob`, or raise `DATACRON_REGEX_FALLBACK_TIMEOUT_SECONDS`. `datacron status` names the backend in use. |
 | Write tools return an error | `DATACRON_WRITE_PATHS` empty (normal default behavior). | Set the write allowlist (section 8). |
 | `index: not built` in `status` | Index never built. | `datacron index --vault ...`. |

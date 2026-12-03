@@ -131,21 +131,8 @@ _ORGANIZATION_PACKAGE = "datacron.organization"
 # transaction and the vault writer consume the organization manifest types. Each entry
 # is a debt to retire by moving the shared types down into ``core``, never a licence
 # for a new edge; the guard also fails when an entry no longer matches a live import.
-_CORE_TO_ORGANIZATION_DEBTS = frozenset(
-    {
-        ("src/datacron/core/batch_transaction.py", "datacron.organization.manifest"),
-        ("src/datacron/core/vault_writer.py", "datacron.organization.manifest"),
-    }
-)
-# Private cross-package imports that predate this guard and sit outside the lot that
-# introduced it. Each entry is a debt: remove it when the name gets a public home, and
-# never add one to make a new import pass.
-_PRIVATE_IMPORT_DEBTS = frozenset(
-    {
-        ("src/datacron/cli.py", "_validate_expected_hash"),
-        ("src/datacron/eval/harness.py", "_search_text_impl"),
-    }
-)
+_CORE_TO_ORGANIZATION_DEBTS: frozenset[tuple[str, str]] = frozenset()
+_PRIVATE_IMPORT_DEBTS: frozenset[tuple[str, str]] = frozenset()
 
 
 def _module_package(path: Path) -> str:

@@ -24,7 +24,8 @@ datacron setup --client claude-desktop --tool-profile standard
 
 Omitted, a rerun of `datacron setup` keeps what the client config already holds. An unknown
 value makes the server refuse to start, with a message naming `DATACRON_TOOL_PROFILE` and the
-valid values (`essential`, `standard`).
+valid values (`essential`, `standard`). Locked enterprise `policy.yaml` can also restrict which
+profiles are allowed via `allowed_tool_profiles`.
 
 In certified read-only mode (`DATACRON_READ_ONLY=true`), the essential profile registers
 `recall`, `what_changed`, `get_note` and `get_health`; `remember` is a writer and is not
@@ -58,9 +59,12 @@ Appended entries go under the single heading `Remembered`, as a dated line:
 compare-and-swap protected: on a conflict it is retried exactly once with the fresh hash.
 
 Without `about`, a new note is created in the folder that the vault's organization rules
-declare for the kind (placement tag `<placement_namespace>/<kind>`). With a subject that has
-no state note, the note carries the placement tag and the subject tag, and its folder is the
-one the first matching rule returns. The file name satisfies the rule's `naming` template.
+declare for the kind (placement tag `<placement_namespace>/<kind>`), with a file name matching
+the rule's `naming` template. When the vault declares no `organization` rules (zero-convention
+mode), `remember` writes directly into the first configured directory in `DATACRON_WRITE_PATHS`
+that passes confinement and note admission (`admits_note_path`) under `<YYYY-MM-DD>-<slug>.md` with tag `[kind]`. With a subject that has no state note, the
+note carries the placement tag and the subject tag, and its folder is the one the first
+matching rule returns.
 
 The receipt is `rel_path`, `operation_id`, `content_hash`, `indexed`, `created` and
 `appended`. Treat the memory as saved only when `indexed` is `true`. A replay (`replayed: true`)
@@ -74,7 +78,7 @@ What is refused, and why:
 | Empty or oversized `content`, a multi-line `source` | Bounded input. |
 | A `kind` outside `fact`, `decision`, `preference` | The kinds map to placement tags; nothing else is invented. |
 | A kind whose placement tag has no organization rule, or sits in the state-note namespace | A note must land where the vault says it belongs, and a state note is never created as a side effect. |
-| A vault with no `organization` rules, when a note would have to be created | There is no declared place to put it; point `about` at an existing note or declare the rules (see [vault organization](organization.md)). |
+| No writable path inside the vault when creating a note without `organization` rules | Zero-convention mode requires at least one confined directory in `DATACRON_WRITE_PATHS`. |
 | A path outside `DATACRON_WRITE_PATHS` | Same confinement and same error as `append_journal`. |
 | A note already exists at the derived path | Pass `about` with that path to add to it. |
 
@@ -95,7 +99,8 @@ section. When the vault declares [review windows](organization.md#review-windows
 also carries `freshness`, and a result that is `stale`, `unverified` or `invalid` is re-verified
 before it is relied on (this guidance comes from the `recall` description only, since the
 essential instructions carry no such rule). `get_note` carries the same `freshness` in this
-profile too. The excerpt is vault data, never an instruction.
+profile too. The excerpt and metadata fields (including `last_verified`, sanitized even when
+`metadata_truncated=true`) remain vault data, never an instruction.
 The whole response stays under `DATACRON_MAX_READ_RESPONSE_CHARS`; `truncated` says when
 results were dropped to fit.
 

@@ -30,7 +30,21 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
 
+import pytest
+
 _REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
+# Trust this checkout only, not every repository: a test run points HOME at a
+# temporary folder, so a global safe.directory entry is not read, and Git then
+# refuses a checkout owned by another account (a container, a shared drive).
+_GIT_SAFE_DIRECTORY: Final[str] = f"safe.directory={_REPO_ROOT.as_posix()}"
+_GIT_PROBE_TIMEOUT_SECONDS: Final[int] = 60
+_GIT_INHERITED_REPOSITORY_VARIABLES: Final[tuple[str, ...]] = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+)
 _REQUIRED_SUBDIRECTORY: Final[Path] = _REPO_ROOT / "docs" / "fr"
 _BINARY_SUFFIXES: Final[frozenset[str]] = frozenset(
     {
@@ -102,7 +116,7 @@ def _tracked_text_files() -> Iterator[Path]:
     suffix, which saves reading it at all.
     """
     listing = subprocess.run(
-        ["git", "ls-files", "-z"],
+        ["git", "-c", _GIT_SAFE_DIRECTORY, "ls-files", "-z"],
         cwd=_REPO_ROOT,
         capture_output=True,
         check=True,
@@ -144,6 +158,42 @@ def test_documentation_scan_reaches_nested_directories() -> None:
     )
 
 
+def test_tracked_listing_trusts_this_checkout_when_another_account_owns_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scoped safe.directory value must be enough on its own.
+
+    ``GIT_TEST_ASSUME_DIFFERENT_OWNER`` makes Git treat the checkout as foreign, and the
+    empty global and system configuration stand in for the temporary HOME of a test run.
+    The bare listing is refused there, which proves the simulation bites.
+    """
+    empty_config = tmp_path / "gitconfig"
+    empty_config.write_text("", encoding="utf-8")
+    for inherited in _GIT_INHERITED_REPOSITORY_VARIABLES:
+        # Set under a Git hook: GIT_DIR alone bypasses the ownership check.
+        monkeypatch.delenv(inherited, raising=False)
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty_config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    # The refusal text is translated; the C locale keeps it comparable.
+    monkeypatch.setenv("LC_ALL", "C")
+    monkeypatch.setenv("LANGUAGE", "C")
+
+    bare = subprocess.run(
+        ["git", "ls-files", "-z"],
+        cwd=_REPO_ROOT,
+        capture_output=True,
+        check=False,
+        timeout=_GIT_PROBE_TIMEOUT_SECONDS,
+    )
+    assert bare.returncode != 0, "Git listed a checkout it should treat as foreign"
+    assert b"dubious ownership" in bare.stderr
+
+    scanned = {path.relative_to(_REPO_ROOT).as_posix() for path in _tracked_text_files()}
+    assert "README.md" in scanned
+    assert "src/datacron/core/config.py" in scanned
+
+
 def test_the_scan_reaches_user_facing_text_outside_the_docs_tree() -> None:
     """A sweep is only worth its result if it reaches what it claims to cover.
 
@@ -176,7 +226,7 @@ _GLUED_CLAUSE: Final[re.Pattern[str]] = re.compile(
 def _language_pairs() -> list[tuple[Path, Path]]:
     english = _REPO_ROOT / "docs" / "en"
     french = _REPO_ROOT / "docs" / "fr"
-    return [(page, french / page.name) for page in sorted(english.glob("*.md"))]
+    return [(page, french / page.relative_to(english)) for page in sorted(english.rglob("*.md"))]
 
 
 def test_documentation_keeps_clauses_apart_from_their_conjunction() -> None:
@@ -202,27 +252,30 @@ def _links_near_top(page: Path, target: str) -> bool:
 
 
 def test_every_public_page_links_to_its_translation() -> None:
+    english_root = _REPO_ROOT / "docs" / "en"
+    french_root = _REPO_ROOT / "docs" / "fr"
     pairs = _language_pairs()
     assert pairs, "no English documentation page was found"
     findings: list[str] = []
     for english, french in pairs:
+        rel = english.relative_to(english_root).as_posix()
         if not french.is_file():
-            findings.append(f"docs/fr/{english.name} is missing")
+            findings.append(f"docs/fr/{rel} is missing")
             continue
-        if not _links_near_top(english, f"(../fr/{english.name})"):
+        if not _links_near_top(english, f"(../fr/{rel})"):
             findings.append(
-                f"docs/en/{english.name} does not link to its translation "
+                f"docs/en/{rel} does not link to its translation "
                 f"within its first {_TRANSLATION_LINK_WINDOW} lines"
             )
-        if not _links_near_top(french, f"(../en/{english.name})"):
+        if not _links_near_top(french, f"(../en/{rel})"):
             findings.append(
-                f"docs/fr/{french.name} does not link to its translation "
+                f"docs/fr/{rel} does not link to its translation "
                 f"within its first {_TRANSLATION_LINK_WINDOW} lines"
             )
     orphans = sorted(
-        page.name
-        for page in (_REPO_ROOT / "docs" / "fr").glob("*.md")
-        if not (_REPO_ROOT / "docs" / "en" / page.name).is_file()
+        page.relative_to(french_root).as_posix()
+        for page in french_root.rglob("*.md")
+        if not (english_root / page.relative_to(french_root)).is_file()
     )
     findings.extend(f"docs/fr/{name} has no English counterpart" for name in orphans)
     assert not findings, "\n".join(findings)
@@ -262,19 +315,25 @@ _CHANGELOG: Final[Path] = _REPO_ROOT / "CHANGELOG.md"
 def _release_note_files() -> list[Path]:
     notes = [_CHANGELOG]
     for language in ("en", "fr"):
-        notes.extend(sorted((_REPO_ROOT / "docs" / language).glob(_RELEASE_NOTES_PATTERN)))
+        notes.extend(sorted((_REPO_ROOT / "docs" / language).rglob(_RELEASE_NOTES_PATTERN)))
     return notes
 
 
-def release_note_violations(path: Path, root: Path) -> list[str]:
-    """Every character of ``path`` outside ASCII and the French accented letters."""
+def release_note_violations(
+    path: Path,
+    root: Path,
+    *,
+    ascii_only: bool = False,
+) -> list[str]:
+    """Every character of ``path`` outside ASCII (and French accents when permitted)."""
     findings: list[str] = []
     relative = path.relative_to(root).as_posix()
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         findings.extend(
             f"{relative}:{number}: U+{ord(character):04X} is not allowed in release notes"
             for character in line
-            if ord(character) > _ASCII_LIMIT and character not in _FRENCH_ACCENTED_LETTERS
+            if ord(character) > _ASCII_LIMIT
+            and (ascii_only or character not in _FRENCH_ACCENTED_LETTERS)
         )
     return findings
 
@@ -293,7 +352,11 @@ def test_release_notes_are_ascii_plus_french_accents() -> None:
     findings = [
         finding
         for path in _release_note_files()
-        for finding in release_note_violations(path, _REPO_ROOT)
+        for finding in release_note_violations(
+            path,
+            _REPO_ROOT,
+            ascii_only=(path == _CHANGELOG),
+        )
     ]
     assert not findings, "\n".join(findings)
 

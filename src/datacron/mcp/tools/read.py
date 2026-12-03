@@ -19,23 +19,43 @@ import asyncio
 import json
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from pydantic_core import to_jsonable_python
 
+from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import CANONICAL_ULID_PATTERN, TOKEN_ESTIMATE_CHARS_PER_TOKEN
-from datacron.core.frontmatter import matches_frontmatter_filter, normalize_tag_filter
-from datacron.core.hashing import FRESHNESS_CONTRACT_ID
+from datacron.core.frontmatter import (
+    FrontmatterError,
+    coerce_string_list,
+    extract_tags,
+    matches_frontmatter_filter,
+    normalize_tag_filter,
+    resolve_note_title,
+)
+from datacron.core.frontmatter import (
+    parse as parse_frontmatter,
+)
+from datacron.core.hashing import (
+    FRESHNESS_CONTRACT_ID,
+    NOTE_ID_LENGTH,
+    derive_note_id,
+    sha256_bytes,
+)
 from datacron.core.markdown_headings import MarkdownHeading, markdown_headings, split_markdown_lines
 from datacron.core.markdown_sections import heading_ancestry
 from datacron.core.models import Chunk, ChunkType, Note
+from datacron.core.operation_log import OperationLogError, OperationRecord
 from datacron.core.paths import (
     PathConfinementError,
+    assert_vault_rel_path,
     read_ulid_mappings,
     sidecar_dir,
 )
-from datacron.core.scope import NoteAdmissionError
+from datacron.core.scope import NoteAdmissionError, admits_note_path
 from datacron.core.vault import ULID_SIDECAR_FILENAME
 from datacron.indexing.chunker import content_line_offset
 from datacron.mcp.sandbox import (
@@ -80,6 +100,11 @@ _MAX_HEADING_PATH_DEPTH: Final[int] = 6
 # Unknown note IDs remembered between walks; a caller cycling through fresh IDs
 # empties the cache rather than growing it.
 MISSING_NOTE_ID_CACHE_SIZE: Final[int] = 1024
+_AS_OF_DATE_PATTERN: Final[re.Pattern[str]] = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_H1_TITLE_PATTERN: Final[re.Pattern[str]] = re.compile(r"^#\s+(.+)$", re.MULTILINE)
+_OPTIONAL_UNPADDED_GET_NOTE_KEYS: Final[frozenset[str]] = frozenset(
+    {"freshness", "as_of", "historical", "historical_timestamp", "historical_op_id"}
+)
 
 
 class StaleChunkError(ValueError):
@@ -265,6 +290,366 @@ async def _list_notes_from_index(
     return notes, total
 
 
+_BATCH_MEMBER_KIND_KEY: Final = "batch_member_kind"
+_SOURCE_REL_PATH_KEY: Final = "source_rel_path"
+_MOVE_MEMBER_KIND: Final = "move_replace_exact"
+
+
+def _parse_as_of(raw: str) -> datetime:
+    cleaned = raw.strip()
+    if not cleaned:
+        raise ValueError("as_of must not be empty")
+    if _AS_OF_DATE_PATTERN.fullmatch(cleaned):
+        day = date.fromisoformat(cleaned)
+        return datetime(day.year, day.month, day.day, 23, 59, 59, 999999, tzinfo=UTC)
+    parsed = datetime.fromisoformat(cleaned)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _normalize_rel_path_key(rel_path: str, *, fold_case: bool) -> str:
+    cleaned = rel_path.replace("\\", "/").strip("/")
+    return cleaned.casefold() if fold_case else cleaned
+
+
+def _parse_note_dt(value: object, fallback_iso: str) -> datetime:
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day, tzinfo=UTC)
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.strip())
+            return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+        except ValueError:
+            pass
+    fallback = datetime.fromisoformat(fallback_iso)
+    return fallback if fallback.tzinfo is not None else fallback.replace(tzinfo=UTC)
+
+
+# A date-only ``created`` carries no timezone: the note may have been written
+# on that calendar day anywhere, so the earliest instant it can have existed is
+# the start of that day in the furthest-ahead timezone (UTC+14).
+_DATE_ONLY_EARLIEST_UTC_OFFSET = timedelta(hours=14)
+
+
+def _declared_creation_floor(declared: object) -> datetime | None:
+    """Earliest instant a frontmatter ``created`` value allows, or None when unusable."""
+    if isinstance(declared, datetime):
+        return declared if declared.tzinfo is not None else declared.replace(tzinfo=UTC)
+    day: date | None = None
+    if isinstance(declared, date):
+        day = declared
+    elif isinstance(declared, str) and declared.strip():
+        text = declared.strip()
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+        if (
+            len(text) == len("YYYY-MM-DD")
+            and parsed.hour == parsed.minute == parsed.second == parsed.microsecond == 0
+        ):
+            day = parsed.date()
+        else:
+            return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+    if day is None:
+        return None
+    return datetime(day.year, day.month, day.day, tzinfo=UTC) - _DATE_ONLY_EARLIEST_UTC_OFFSET
+
+
+def _before_state_at_record_path(rec: OperationRecord, *, fold_case: bool) -> bool:
+    """Whether ``rec.before_hash`` is content that sat at ``rec.rel_path``.
+
+    A create has no before state. An organization move records the bytes of its
+    source (or the replaced bytes) against the destination path, so its before
+    state never existed at that path.
+    """
+    if rec.before_hash is None:
+        return False
+    if rec.parameters.get(_BATCH_MEMBER_KIND_KEY) == _MOVE_MEMBER_KIND:
+        return False
+    source = rec.parameters.get(_SOURCE_REL_PATH_KEY)
+    if isinstance(source, str) and source:
+        return _normalize_rel_path_key(source, fold_case=fold_case) == _normalize_rel_path_key(
+            rec.rel_path, fold_case=fold_case
+        )
+    return True
+
+
+def _select_historical_record(
+    matched: list[tuple[datetime, OperationRecord]],
+    cutoff: datetime,
+    *,
+    id_or_path: str,
+    as_of_raw: str,
+    is_ulid: bool,
+    fold_case: bool,
+) -> tuple[str, str, str, str, str | None, bool]:
+    before = [(ts, rec) for ts, rec in matched if ts <= cutoff]
+    if before:
+        _ts, rec = before[-1]
+        if not rec.after_hash:
+            raise FileNotFoundError(f"Note {id_or_path!r} had no content at {as_of_raw!r}")
+        return rec.after_hash, rec.timestamp, rec.operation_id, rec.rel_path, rec.note_id, False
+    if matched:
+        _ts, earliest = matched[0]
+        # By identity a move keeps the note's content; by path only a before state
+        # that sat at the requested path proves the note existed there.
+        if earliest.before_hash is not None and (
+            is_ulid or _before_state_at_record_path(earliest, fold_case=fold_case)
+        ):
+            return (
+                earliest.before_hash,
+                earliest.timestamp,
+                earliest.operation_id,
+                earliest.rel_path,
+                earliest.note_id,
+                True,
+            )
+    raise FileNotFoundError(f"No recorded history for {id_or_path!r} at or before {as_of_raw!r}")
+
+
+def _assert_latest_ulid_admitted(
+    app: DatacronApp,
+    raw_records: Sequence[OperationRecord],
+    note_id: str,
+    id_or_path: str,
+) -> None:
+    for rec in reversed(raw_records):
+        if rec.note_id == note_id:
+            if not (
+                app.scope.allows_rel_path(rec.rel_path, "read")
+                and admits_note_path(app.scope, rec.rel_path)
+            ):
+                raise NoteAdmissionError(f"Access denied for {id_or_path!r}")
+            return
+
+
+def _assert_identities_latest_admitted(
+    app: DatacronApp,
+    raw_records: Sequence[OperationRecord],
+    note_ids: Sequence[str | None],
+    id_or_path: str,
+) -> None:
+    for note_id in dict.fromkeys(note_ids):
+        if note_id:
+            _assert_latest_ulid_admitted(app, raw_records, note_id, id_or_path)
+
+
+def _resolve_historical_target(
+    app: DatacronApp,
+    id_or_path: str,
+    live_note: Note | None,
+    admitted: Sequence[OperationRecord],
+    *,
+    is_ulid: bool,
+    fold_case: bool,
+) -> tuple[str | None, str]:
+    target_id = live_note.id if live_note is not None else None
+    target_rel = live_note.rel_path if live_note is not None else None
+    if is_ulid:
+        target_id = id_or_path.strip()
+        if target_rel is None:
+            for rec in reversed(admitted):
+                if rec.note_id == target_id:
+                    target_rel = rec.rel_path
+                    break
+    elif target_rel is None:
+        key = _normalize_rel_path_key(id_or_path, fold_case=fold_case)
+        if not app.scope.allows_rel_path(key, "read") or not admits_note_path(app.scope, key):
+            raise NoteAdmissionError(f"Access denied for {id_or_path!r}")
+        for rec in reversed(admitted):
+            if _normalize_rel_path_key(rec.rel_path, fold_case=fold_case) == key:
+                target_id = rec.note_id
+                target_rel = rec.rel_path
+                break
+    if target_rel is None:
+        raise FileNotFoundError(f"No note or history found for {id_or_path!r}")
+    if not app.scope.allows_rel_path(target_rel, "read") or not admits_note_path(
+        app.scope, target_rel
+    ):
+        raise NoteAdmissionError(f"Access denied for {id_or_path!r}")
+    return target_id, target_rel
+
+
+def _admit_historical_records(
+    app: DatacronApp,
+    raw_records: Sequence[OperationRecord],
+) -> list[OperationRecord]:
+    admission_cache: dict[str, bool] = {}
+    admitted: list[OperationRecord] = []
+    for rec in raw_records:
+        allowed = admission_cache.get(rec.rel_path)
+        if allowed is None:
+            allowed = app.scope.allows_rel_path(rec.rel_path, "read") and admits_note_path(
+                app.scope, rec.rel_path
+            )
+            admission_cache[rec.rel_path] = allowed
+        if allowed:
+            admitted.append(rec)
+    return admitted
+
+
+def _collect_matching_operations(
+    admitted: Sequence[OperationRecord],
+    target_id: str | None,
+    target_rel: str,
+    *,
+    is_ulid: bool,
+    fold_case: bool,
+) -> list[tuple[datetime, OperationRecord]]:
+    target_key = _normalize_rel_path_key(target_rel, fold_case=fold_case)
+    matched: list[tuple[datetime, OperationRecord]] = []
+    for rec in admitted:
+        if is_ulid:
+            if target_id is None or rec.note_id != target_id:
+                continue
+        elif _normalize_rel_path_key(rec.rel_path, fold_case=fold_case) != target_key:
+            continue
+        stamp = datetime.fromisoformat(rec.timestamp)
+        stamp = stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=UTC)
+        matched.append((stamp.astimezone(UTC), rec))
+    matched.sort(key=lambda item: item[0])
+    return matched
+
+
+async def _load_historical_bytes(
+    app: DatacronApp,
+    target_hash: str,
+    target_rel: str,
+    live_note: Note | None,
+    *,
+    id_or_path: str,
+) -> bytes:
+    raw_bytes = await app.vault_writer.read_history_bytes(target_hash)
+    if raw_bytes is not None:
+        return raw_bytes
+    if live_note is not None and live_note.content_hash == target_hash:
+        return live_note.raw_content.encode("utf-8")
+    try:
+        live_path = app.scope.authorize_note_rel_path(target_rel)
+        current_bytes = await asyncio.to_thread(live_path.read_bytes)
+    except (OSError, NoteAdmissionError, PathConfinementError):
+        current_bytes = None
+    if current_bytes is not None and sha256_bytes(current_bytes) == target_hash:
+        return current_bytes
+    raise ValueError(
+        f"Historical snapshot {target_hash[:12]} for {id_or_path!r} is no longer retained"
+    )
+
+
+def _build_historical_note(
+    raw_bytes: bytes,
+    target_rel: str,
+    target_hash: str,
+    target_id: str | None,
+    hist_ts: str,
+) -> Note:
+    text = raw_bytes.decode("utf-8")
+    parse_source = text[1:] if text.startswith("\ufeff") else text
+    try:
+        metadata, body = parse_frontmatter(parse_source)
+    except FrontmatterError:
+        metadata = {}
+        body = parse_source
+    meta_id = metadata.get("id")
+    if isinstance(meta_id, str) and len(meta_id) == NOTE_ID_LENGTH:
+        note_id = meta_id
+    elif target_id is not None and len(target_id) == NOTE_ID_LENGTH:
+        note_id = target_id
+    else:
+        note_id = derive_note_id(target_rel)
+    return Note(
+        id=note_id,
+        path=Path(target_rel),
+        rel_path=target_rel,
+        title=resolve_note_title(metadata, body, Path(target_rel), h1_pattern=_H1_TITLE_PATTERN),
+        frontmatter=metadata,
+        content=body,
+        raw_content=text,
+        created=_parse_note_dt(metadata.get("created"), hist_ts),
+        updated=_parse_note_dt(metadata.get("updated"), hist_ts),
+        content_hash=target_hash,
+        tags=extract_tags(metadata, body),
+        aliases=coerce_string_list(metadata.get("aliases")),
+    )
+
+
+async def _resolve_historical_note(
+    app: DatacronApp,
+    id_or_path: str,
+    as_of_raw: str,
+) -> tuple[Note, dict[str, Any]]:
+    if _CHUNK_ID_SEPARATOR in id_or_path:
+        raise ValueError("as_of cannot be combined with chunk_id lookup")
+    is_ulid = bool(_ULID_PATTERN.match(id_or_path.strip()))
+    if not is_ulid:
+        assert_vault_rel_path(id_or_path)
+    cutoff = _parse_as_of(as_of_raw)
+    fold_case = filesystem_folds_case(app.vault_root)
+
+    admission_error: NoteAdmissionError | None = None
+    try:
+        live_note: Note | None = await _resolve_note(app, id_or_path)
+    except FileNotFoundError:
+        live_note = None
+    except NoteAdmissionError as exc:
+        live_note = None
+        admission_error = exc
+
+    if is_ulid and admission_error is not None:
+        raise admission_error
+
+    raw_records = await app.vault_writer.list_operations()
+    if is_ulid:
+        _assert_latest_ulid_admitted(app, raw_records, id_or_path.strip(), id_or_path)
+    admitted = await asyncio.to_thread(_admit_historical_records, app, raw_records)
+    try:
+        target_id, target_rel = _resolve_historical_target(
+            app, id_or_path, live_note, admitted, is_ulid=is_ulid, fold_case=fold_case
+        )
+    except FileNotFoundError:
+        if admission_error is not None:
+            raise admission_error from None
+        raise
+    matched = _collect_matching_operations(
+        admitted, target_id, target_rel, is_ulid=is_ulid, fold_case=fold_case
+    )
+    target_hash, hist_ts, hist_op_id, hist_rel, hist_note_id, pre_history = (
+        _select_historical_record(
+            matched,
+            cutoff,
+            id_or_path=id_or_path,
+            as_of_raw=as_of_raw,
+            is_ulid=is_ulid,
+            fold_case=fold_case,
+        )
+    )
+    if not is_ulid:
+        # A path lookup must not outrun the latest-location check the identity
+        # route applies: the note may have moved into an excluded or denied folder.
+        _assert_identities_latest_admitted(app, raw_records, [target_id, hist_note_id], id_or_path)
+    raw_bytes = await _load_historical_bytes(
+        app, target_hash, hist_rel, live_note, id_or_path=id_or_path
+    )
+    note = _build_historical_note(
+        raw_bytes, hist_rel, target_hash, hist_note_id or target_id, hist_ts
+    )
+    if pre_history:
+        earliest = _declared_creation_floor(note.frontmatter.get("created"))
+        if earliest is not None and earliest > cutoff:
+            raise FileNotFoundError(f"Note {id_or_path!r} did not exist at {as_of_raw!r}")
+    extra = {
+        "as_of": as_of_raw.strip(),
+        "historical": True,
+        "historical_timestamp": hist_ts,
+        "historical_op_id": hist_op_id,
+    }
+    return note, extra
+
+
 async def _get_note_impl(
     app: DatacronApp,
     *,
@@ -275,6 +660,7 @@ async def _get_note_impl(
     heading_path: list[str] | None = None,
     heading_occurrence: int | None = None,
     with_freshness: bool = True,
+    as_of: str | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     validation_error = _validate_get_note_request(fmt=fmt, offset=offset, limit=limit)
@@ -282,6 +668,8 @@ async def _get_note_impl(
         section_error = _validate_section_request(id_or_path, fmt, heading_path, heading_occurrence)
         if section_error is not None:
             validation_error = (section_error, {})
+    if validation_error is None and as_of is not None and fmt == "chunk":
+        validation_error = (ValueError("as_of cannot be combined with format='chunk'"), {})
     if validation_error is not None:
         exc, fields = validation_error
         return _error_response(
@@ -293,29 +681,40 @@ async def _get_note_impl(
             **fields,
         )
 
+    historical_fields: dict[str, Any] | None = None
     try:
-        chunk_payload = await _resolve_chunk_payload(app, id_or_path)
-        if chunk_payload is not None:
-            _require_response_budget(app, chunk_payload)
-            _audit(
-                "get_note",
-                started,
-                id_or_path=id_or_path,
-                fmt="chunk",
-                note_id=chunk_payload["note_id"],
-                note_rel_path=chunk_payload["rel_path"],
-                chunk_id=chunk_payload["chunk_id"],
-                truncated=False,
-            )
-            return chunk_payload
+        if as_of is not None:
+            note, historical_fields = await _resolve_historical_note(app, id_or_path, as_of)
+        else:
+            chunk_payload = await _resolve_chunk_payload(app, id_or_path)
+            if chunk_payload is not None:
+                _require_response_budget(app, chunk_payload)
+                _audit(
+                    "get_note",
+                    started,
+                    id_or_path=id_or_path,
+                    fmt="chunk",
+                    note_id=chunk_payload["note_id"],
+                    note_rel_path=chunk_payload["rel_path"],
+                    chunk_id=chunk_payload["chunk_id"],
+                    truncated=False,
+                )
+                return chunk_payload
 
-        if fmt == "chunk":
-            raise ValueError("format='chunk' requires an indexed chunk_id")
+            if fmt == "chunk":
+                raise ValueError("format='chunk' requires an indexed chunk_id")
 
-        note = await _resolve_note(app, id_or_path)
-        if note is None:
-            raise FileNotFoundError(f"No note found for {id_or_path!r}")
-    except (NoteAdmissionError, FileNotFoundError, ValueError, PathConfinementError) as exc:
+            resolved = await _resolve_note(app, id_or_path)
+            if resolved is None:
+                raise FileNotFoundError(f"No note found for {id_or_path!r}")
+            note = resolved
+    except (
+        NoteAdmissionError,
+        FileNotFoundError,
+        ValueError,
+        PathConfinementError,
+        OperationLogError,
+    ) as exc:
         return _error_response("get_note", exc, started, id_or_path=id_or_path, fmt=fmt)
     except Exception:
         return _internal_error_response("get_note", started, id_or_path=id_or_path, fmt=fmt)
@@ -332,13 +731,20 @@ async def _get_note_impl(
                 offset=offset,
                 limit=limit,
                 freshness=freshness,
+                extra=historical_fields,
             )
             if heading_path is not None
-            else _build_map_payload(app, note, offset=offset, limit=limit, freshness=freshness)
+            else _build_map_payload(
+                app, note, offset=offset, limit=limit, freshness=freshness, extra=historical_fields
+            )
             if fmt == "map"
-            else _build_metadata_payload(app, note, offset=offset, limit=limit, freshness=freshness)
+            else _build_metadata_payload(
+                app, note, offset=offset, limit=limit, freshness=freshness, extra=historical_fields
+            )
             if fmt == "metadata"
-            else _build_full_payload(app, note, offset=offset, limit=limit, freshness=freshness)
+            else _build_full_payload(
+                app, note, offset=offset, limit=limit, freshness=freshness, extra=historical_fields
+            )
         )
     except ValueError as exc:
         return _error_response("get_note", exc, started, id_or_path=id_or_path, fmt=fmt)
@@ -353,13 +759,22 @@ async def _get_note_impl(
         note_id=note.id,
         note_rel_path=note.rel_path,
         truncated=bool(payload.get("truncated", False)),
+        as_of=as_of.strip() if as_of is not None else None,
+        historical=historical_fields is not None,
     )
     return payload
 
 
 def _note_freshness(app: DatacronApp, note: Note) -> dict[str, Any] | None:
     """The review verdict ``get_note`` attaches, or ``None`` in a vault without windows."""
-    return freshness_payload(note.tags, note.frontmatter, app.organization, today=utc_today())
+    return freshness_payload(
+        note.tags,
+        note.frontmatter,
+        app.organization,
+        today=utc_today(),
+        rel_path=note.rel_path,
+        fold_case=filesystem_folds_case(app.vault_root),
+    )
 
 
 def _validate_section_request(
@@ -397,6 +812,7 @@ def _build_section_payload(
     offset: int,
     limit: int | None,
     freshness: dict[str, Any] | None = None,
+    extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     lines = split_markdown_lines(note.content)
     headings = markdown_headings(lines)
@@ -450,6 +866,7 @@ def _build_section_payload(
         retrieval_content=content,
         section=section,
         freshness=freshness,
+        extra=extra,
     )
 
 
@@ -536,7 +953,9 @@ def _retrieval_note_metadata(app: DatacronApp, note: Note) -> dict[str, Any]:
     return sanitize_payload_strings(metadata)
 
 
-_PADDED_GET_NOTE_KEYS = tuple(key for key in GetNoteOutput.__annotations__ if key != "freshness")
+_PADDED_GET_NOTE_KEYS = tuple(
+    key for key in GetNoteOutput.__annotations__ if key not in _OPTIONAL_UNPADDED_GET_NOTE_KEYS
+)
 
 
 def _serialized_chars(payload: dict[str, Any]) -> int:
@@ -660,6 +1079,7 @@ def _build_metadata_payload(
     offset: int,
     limit: int | None,
     freshness: dict[str, Any] | None = None,
+    extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     text = json.dumps(to_jsonable_python(_retrieval_note_metadata(app, note)), ensure_ascii=False)
     start = min(offset, len(text))
@@ -678,6 +1098,8 @@ def _build_metadata_payload(
     }
     if freshness is not None:
         payload["freshness"] = freshness
+    if extra:
+        payload.update(extra)
     return _fit_text_page(
         app, payload, text[start : start + applied], key="metadata_json", wrapped=False
     )
@@ -904,6 +1326,7 @@ def _build_full_payload(
     retrieval_content: str | None = None,
     section: dict[str, Any] | None = None,
     freshness: dict[str, Any] | None = None,
+    extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     max_tokens = app.settings.get_note_max_tokens
     max_chars = max_tokens * TOKEN_ESTIMATE_CHARS_PER_TOKEN
@@ -948,6 +1371,8 @@ def _build_full_payload(
         payload["section"] = section
     if freshness is not None:
         payload["freshness"] = freshness
+    if extra:
+        payload.update(extra)
     return _fit_text_page(
         app, payload, content, key="content", wrapped=True, source=retrieval_content
     )
@@ -1004,6 +1429,7 @@ def _build_map_payload(
     offset: int = 0,
     limit: int | None = None,
     freshness: dict[str, Any] | None = None,
+    extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     # One heading parse serves the map, the chunk protection and the title protection.
     selected_headings = markdown_headings(split_markdown_lines(note.content))
@@ -1062,4 +1488,10 @@ def _build_map_payload(
         payload["metadata_truncated"] = True
     if freshness is not None:
         payload["freshness"] = freshness
+    if extra:
+        payload.update(extra)
     return _fit_list_page(app, payload, "headings")
+
+
+# Public name for callers outside the MCP package.
+get_note_impl = _get_note_impl

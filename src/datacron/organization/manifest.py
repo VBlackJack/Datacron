@@ -21,46 +21,70 @@ writer lock before committing any bytes.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Annotated, Final, Literal, TypeAlias, final
+from typing import Final, Literal, final
 
-import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import ValidationError
 
 from datacron.core.case_folding import case_folding_for, fold_path_key
 from datacron.core.config import (
-    CANONICAL_ULID_PATTERN,
-    LEGACY_NOTE_ID_PATTERN,
-    MEMORY_SUBFOLDER_NAME,
+    MEMORY_ROOT_SUBFOLDERS,
     SIDECAR_DIR_NAME,
     OrganizationConfig,
     VaultConfig,
 )
-from datacron.core.error_text import describe_validation_error, describe_yaml_error
+from datacron.core.error_text import describe_validation_error
 from datacron.core.frontmatter import (
     FrontmatterError,
-    assert_finite_yaml_values,
-    assert_unique_yaml_mapping_keys,
     build_tiered_alias_index,
     coerce_string_list,
-    parse,
     resolve_note_title,
-    strict_frontmatter_block,
 )
 from datacron.core.hashing import NOTE_ID_LENGTH, derive_note_id
+from datacron.core.manifest_types import (
+    MARKDOWN_SUFFIX,
+    MAX_INVENTORY_NOTE_BYTES,
+    MAX_MANIFEST_BYTES,
+    MAX_OPERATION_COUNT,
+    MAX_PAYLOAD_BYTES,
+    MAX_TOTAL_PAYLOAD_BYTES,
+    ORGANIZATION_MANIFEST_SCHEMA,
+    CreateExactOperation,
+    ExistingNoteIdentity,
+    IdentitySidecarCaseCanonicalization,
+    MoveReplaceExactOperation,
+    NoteIdentity,
+    OrganizationBundle,
+    OrganizationManifest,
+    OrganizationManifestError,
+    OrganizationOperation,
+    OrganizationPayload,
+    OrganizationScopeNotePrecondition,
+    PayloadSuffix,
+    ReplaceExactOperation,
+    ResolvedOrganizationOperation,
+    ValidatedOrganizationBundle,
+    VaultConfigReplaceExact,
+    canonical_json_bytes,
+    canonicalize_identity_sidecar_case_collisions,
+    hash_identity_sidecar_case_canonicalizations,
+    normalize_vault_rel_path,
+    parse_organization_config_document,
+    parse_organization_note_strict,
+    sha256_bytes,
+    validate_organization_directory_rel_path,
+)
 from datacron.core.paths import (
-    ASCII_CONTROL_CHAR_BOUNDARY,
-    WINDOWS_RESERVED_NAMES,
     PathConfinementError,
     assert_within_paths,
-    is_memory_rel_path,
+    is_memory_root_folder,
+    is_memory_root_rel_path,
+    is_within,
     read_ulid_sidecar_strict,
     reject_duplicate_json_keys,
     reject_nonfinite_json_constant,
@@ -116,112 +140,10 @@ __all__ = [
     "validate_organization_bundle",
 ]
 
-ORGANIZATION_MANIFEST_SCHEMA: Final[str] = "organization-apply-v1"
-MAX_MANIFEST_BYTES: Final[int] = 1024 * 1024
-MAX_OPERATION_COUNT: Final[int] = 512
-MAX_PAYLOAD_BYTES: Final[int] = 2 * 1024 * 1024
-MAX_INVENTORY_NOTE_BYTES: Final[int] = 64 * 1024 * 1024
-"""Ceiling for a live note the identity inventory reads but no operation touches.
-
-``MAX_PAYLOAD_BYTES`` bounds what a bundle may carry, and it was also applied to
-every admitted note in the vault. One 2.5 MB journal or pasted log - entirely
-legal for ``datacron reorganize``, which reads notes with no limit at all - then
-failed every validate and every apply, including a bundle that only creates a
-note in an unrelated folder, and the error named an identity inventory rather
-than a size rule. This bound exists to stop a pathological file, not to govern
-what a vault may hold.
-"""
-MAX_TOTAL_PAYLOAD_BYTES: Final[int] = 16 * 1024 * 1024
-
 _MANIFEST_SUFFIX: Final[str] = ".json"
-_MARKDOWN_SUFFIX: Final[Literal[".md"]] = ".md"
 _YAML_SUFFIX: Final[Literal[".yaml"]] = ".yaml"
 _PAYLOAD_DIRECTORY_NAME: Final[str] = "payloads"
 _VAULT_CONFIG_REL_PATH: Final[str] = ".datacron/VAULT.yaml"
-_SHA256_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$")
-_ULID_PATTERN: Final[re.Pattern[str]] = CANONICAL_ULID_PATTERN
-_LEGACY_ID_PATTERN: Final[re.Pattern[str]] = LEGACY_NOTE_ID_PATTERN
-_WINDOWS_INVALID_PATH_CHARACTERS: Final[frozenset[str]] = frozenset('<>"|?*')
-_WINDOWS_RESERVED_NAMES: Final[frozenset[str]] = WINDOWS_RESERVED_NAMES
-_JSON_SEPARATORS: Final[tuple[str, str]] = (",", ":")
-_ORGANIZATION_PATH_SENTINEL: Final[str] = "__datacron_organization_path__.md"
-_IDENTITY_CASE_CANONICALIZATION_SCHEMA: Final[str] = "identity-sidecar-case-canonicalizations-v1"
-_CASE_COLLISION_PAIR_SIZE: Final[int] = 2
-
-PayloadSuffix = Literal[".md", ".yaml"]
-OperationKind = Literal["create_exact", "replace_exact", "move_replace_exact"]
-
-
-@final
-class OrganizationManifestError(ValueError):
-    """Raised when a bundle cannot be authenticated against the live vault."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-
-
-class _StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
-
-def _validate_sha256(value: str) -> str:
-    if _SHA256_PATTERN.fullmatch(value) is None:
-        raise ValueError("value must be a lowercase 64-character SHA-256 digest")
-    return value
-
-
-def _validate_aliases(value: tuple[str, ...]) -> tuple[str, ...]:
-    seen: set[str] = set()
-    for alias in value:
-        if not alias or alias != alias.strip():
-            raise ValueError("aliases must be non-empty and must not have surrounding whitespace")
-        if any(ord(character) < ASCII_CONTROL_CHAR_BOUNDARY for character in alias):
-            raise ValueError("aliases must not contain control characters")
-        normalized = alias.casefold()
-        if normalized in seen:
-            raise ValueError(f"duplicate alias under case-insensitive comparison: {alias!r}")
-        seen.add(normalized)
-    return value
-
-
-def _validate_note_rel_path(value: str) -> str:
-    if not value:
-        raise ValueError("vault-relative note path must not be empty")
-    if any(ord(character) < ASCII_CONTROL_CHAR_BOUNDARY for character in value):
-        raise ValueError("vault-relative note path must not contain control characters")
-    if "\\" in value:
-        raise ValueError("vault-relative note path must use POSIX separators")
-    if ":" in value:
-        raise ValueError("vault-relative note path must not contain an alternate data stream")
-    if any(character in _WINDOWS_INVALID_PATH_CHARACTERS for character in value):
-        raise ValueError("vault-relative note path contains a Windows-invalid character")
-    windows_path = PureWindowsPath(value)
-    posix_path = PurePosixPath(value)
-    if windows_path.drive or windows_path.is_absolute() or posix_path.is_absolute():
-        raise ValueError("vault-relative note path must not be absolute or UNC")
-    if not posix_path.parts or any(part in {"", ".", ".."} for part in posix_path.parts):
-        raise ValueError("vault-relative note path must not traverse directories")
-    if posix_path.as_posix() != value:
-        raise ValueError("vault-relative note path must be canonical POSIX")
-    for part in posix_path.parts:
-        if part.endswith((" ", ".")):
-            raise ValueError("vault-relative path components must not end with a dot or space")
-        if part.split(".", maxsplit=1)[0].casefold() in _WINDOWS_RESERVED_NAMES:
-            raise ValueError(f"vault-relative path contains reserved Windows name: {part!r}")
-    if not value.endswith(_MARKDOWN_SUFFIX):
-        raise ValueError("organization note paths must end with '.md'")
-    return value
-
-
-def normalize_vault_rel_path(rel_path: str) -> str:
-    """Return the deterministic collision key for one validated vault path."""
-    return PurePosixPath(_validate_note_rel_path(rel_path)).as_posix().casefold()
-
-
-def sha256_bytes(content: bytes) -> str:
-    """Return the lowercase SHA-256 digest of exact bytes."""
-    return hashlib.sha256(content).hexdigest()
 
 
 def _filesystem_path_key(value: str) -> str:
@@ -231,347 +153,6 @@ def _filesystem_path_key(value: str) -> str:
     testing ``os.name`` missed case-insensitive macOS volumes.
     """
     return fold_path_key(value)
-
-
-class ExistingNoteIdentity(_StrictModel):
-    """Identity preserved from an existing note, including bounded legacy IDs."""
-
-    id: str
-    aliases: tuple[str, ...] = ()
-
-    @field_validator("id")
-    @classmethod
-    def _validate_id(cls, value: str) -> str:
-        if _LEGACY_ID_PATTERN.fullmatch(value) is None:
-            raise ValueError("existing id must be 26 uppercase alphanumeric characters")
-        return value
-
-    @field_validator("aliases")
-    @classmethod
-    def _validate_identity_aliases(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        return _validate_aliases(value)
-
-
-@final
-class NoteIdentity(ExistingNoteIdentity):
-    """Canonical Crockford identity required for every newly created note."""
-
-    @field_validator("id")
-    @classmethod
-    def _validate_id(cls, value: str) -> str:
-        if _ULID_PATTERN.fullmatch(value) is None:
-            raise ValueError("id must be a canonical 26-character Crockford ULID")
-        return value
-
-
-@final
-class CreateExactOperation(_StrictModel):
-    """Create one absent Markdown target from authenticated payload bytes."""
-
-    kind: Literal["create_exact"]
-    target: str
-    payload_sha256: str
-    result: NoteIdentity
-
-    @field_validator("target")
-    @classmethod
-    def _validate_target(cls, value: str) -> str:
-        return _validate_note_rel_path(value)
-
-    @field_validator("payload_sha256")
-    @classmethod
-    def _validate_payload_sha256(cls, value: str) -> str:
-        return _validate_sha256(value)
-
-
-@final
-class ReplaceExactOperation(_StrictModel):
-    """Replace one existing Markdown target under byte and identity CAS."""
-
-    kind: Literal["replace_exact"]
-    target: str
-    expected_sha256: str
-    expected: ExistingNoteIdentity
-    payload_sha256: str
-    result: ExistingNoteIdentity
-
-    @field_validator("target")
-    @classmethod
-    def _validate_target(cls, value: str) -> str:
-        return _validate_note_rel_path(value)
-
-    @field_validator("expected_sha256", "payload_sha256")
-    @classmethod
-    def _validate_hashes(cls, value: str) -> str:
-        return _validate_sha256(value)
-
-    @model_validator(mode="after")
-    def _preserve_id(self) -> ReplaceExactOperation:
-        if self.expected.id != self.result.id:
-            raise ValueError("replace_exact must preserve the source note id")
-        return self
-
-
-@final
-class MoveReplaceExactOperation(_StrictModel):
-    """Delete one exact source and create one absent target from payload bytes."""
-
-    kind: Literal["move_replace_exact"]
-    source: str
-    target: str
-    expected_sha256: str
-    expected: ExistingNoteIdentity
-    payload_sha256: str
-    result: ExistingNoteIdentity
-
-    @field_validator("source", "target")
-    @classmethod
-    def _validate_paths(cls, value: str) -> str:
-        return _validate_note_rel_path(value)
-
-    @field_validator("expected_sha256", "payload_sha256")
-    @classmethod
-    def _validate_hashes(cls, value: str) -> str:
-        return _validate_sha256(value)
-
-    @model_validator(mode="after")
-    def _preserve_id_and_reject_case_only(self) -> MoveReplaceExactOperation:
-        if self.expected.id != self.result.id:
-            raise ValueError("move_replace_exact must preserve the source note id")
-        if normalize_vault_rel_path(self.source) == normalize_vault_rel_path(self.target):
-            raise ValueError("move_replace_exact must not be a case-only rename")
-        return self
-
-
-OrganizationOperation: TypeAlias = Annotated[
-    CreateExactOperation | ReplaceExactOperation | MoveReplaceExactOperation,
-    Field(discriminator="kind"),
-]
-
-
-@final
-class VaultConfigReplaceExact(_StrictModel):
-    """Replace the sole supported vault configuration file under byte CAS."""
-
-    kind: Literal["replace_exact"]
-    target: Literal[".datacron/VAULT.yaml"]
-    expected_sha256: str
-    payload_sha256: str
-
-    @field_validator("expected_sha256", "payload_sha256")
-    @classmethod
-    def _validate_hashes(cls, value: str) -> str:
-        return _validate_sha256(value)
-
-
-@final
-class OrganizationManifest(_StrictModel):
-    """Schema ``organization-apply-v1`` with bounded exact operations."""
-
-    schema_: Literal["organization-apply-v1"] = Field(
-        alias="schema",
-        serialization_alias="schema",
-    )
-    operations: tuple[OrganizationOperation, ...] = Field(max_length=MAX_OPERATION_COUNT)
-    config: VaultConfigReplaceExact | None = None
-
-    @model_validator(mode="after")
-    def _validate_graph(self) -> OrganizationManifest:
-        operation_count = len(self.operations) + int(self.config is not None)
-        if operation_count == 0:
-            raise ValueError("manifest must contain at least one operation")
-        if operation_count > MAX_OPERATION_COUNT:
-            raise ValueError(f"manifest exceeds the {MAX_OPERATION_COUNT} operation limit")
-
-        write_targets: dict[str, str] = {}
-        move_sources: dict[str, str] = {}
-        result_ids: dict[str, str] = {}
-        result_aliases: dict[str, str] = {}
-        for operation in self.operations:
-            normalized_target = normalize_vault_rel_path(operation.target)
-            previous_target = write_targets.get(normalized_target)
-            if previous_target is not None:
-                raise ValueError(
-                    f"duplicate write target under normcase: {previous_target!r}, "
-                    f"{operation.target!r}"
-                )
-            write_targets[normalized_target] = operation.target
-
-            if isinstance(operation, MoveReplaceExactOperation):
-                normalized_source = normalize_vault_rel_path(operation.source)
-                previous_source = move_sources.get(normalized_source)
-                if previous_source is not None:
-                    raise ValueError(
-                        f"duplicate move source under normcase: {previous_source!r}, "
-                        f"{operation.source!r}"
-                    )
-                move_sources[normalized_source] = operation.source
-
-            normalized_id = operation.result.id.casefold()
-            previous_id_path = result_ids.get(normalized_id)
-            if previous_id_path is not None:
-                raise ValueError(
-                    f"duplicate result note id for {previous_id_path!r} and {operation.target!r}"
-                )
-            result_ids[normalized_id] = operation.target
-            for alias in operation.result.aliases:
-                normalized_alias = alias.casefold()
-                previous_alias_path = result_aliases.get(normalized_alias)
-                if previous_alias_path is not None:
-                    raise ValueError(
-                        f"duplicate result alias {alias!r} for {previous_alias_path!r} "
-                        f"and {operation.target!r}"
-                    )
-                result_aliases[normalized_alias] = operation.target
-
-        overlap = sorted(set(write_targets).intersection(move_sources))
-        if overlap:
-            source = move_sources[overlap[0]]
-            target = write_targets[overlap[0]]
-            raise ValueError(
-                f"operation chains and cycles are forbidden; {source!r} is also target {target!r}"
-            )
-        return self
-
-
-@final
-@dataclass(frozen=True, slots=True)
-class OrganizationPayload:
-    """One authenticated UTF-8 payload from the external bundle."""
-
-    sha256: str
-    path: Path
-    raw_bytes: bytes
-    text: str
-    suffix: PayloadSuffix
-
-
-@final
-@dataclass(frozen=True, slots=True)
-class OrganizationBundle:
-    """Authenticated manifest and payload set, independent of live vault state."""
-
-    manifest_path: Path
-    bundle_root: Path
-    manifest_bytes: bytes
-    manifest_sha256: str
-    payload_set_sha256: str
-    manifest: OrganizationManifest
-    payloads: Mapping[tuple[str, PayloadSuffix], OrganizationPayload]
-    total_payload_bytes: int
-
-    def get_payload(self, sha256: str, suffix: PayloadSuffix) -> OrganizationPayload:
-        """Return one referenced payload or fail closed if the key is absent."""
-        try:
-            return self.payloads[(sha256, suffix)]
-        except KeyError as exc:
-            raise OrganizationManifestError(
-                "payload_missing",
-                f"authenticated payload is absent: {sha256}{suffix}",
-            ) from exc
-
-
-@final
-@dataclass(frozen=True, slots=True)
-class ResolvedOrganizationOperation:
-    """One exact operation bound to absolute paths and authenticated bytes."""
-
-    operation: OrganizationOperation
-    source_path: Path | None
-    target_path: Path
-    payload: OrganizationPayload
-
-    @property
-    def kind(self) -> OperationKind:
-        """Return the discriminated operation kind."""
-        return self.operation.kind
-
-    @property
-    def before_sha256(self) -> str | None:
-        """Return the live source hash required by CAS, if any."""
-        if isinstance(self.operation, CreateExactOperation):
-            return None
-        return self.operation.expected_sha256
-
-    @property
-    def after_sha256(self) -> str:
-        """Return the exact hash of bytes that the transaction must write."""
-        return self.payload.sha256
-
-    @property
-    def expected_identity(self) -> ExistingNoteIdentity | None:
-        """Return the required live identity, if the operation has a source."""
-        if isinstance(self.operation, CreateExactOperation):
-            return None
-        return self.operation.expected
-
-    @property
-    def result_identity(self) -> ExistingNoteIdentity:
-        """Return the identity authenticated in the result payload."""
-        return self.operation.result
-
-
-@final
-@dataclass(frozen=True, slots=True)
-class ValidatedOrganizationBundle:
-    """Bundle bound to one exact, non-mutated live vault state."""
-
-    manifest_path: Path
-    bundle_root: Path
-    manifest_bytes: bytes
-    manifest_sha256: str
-    payload_set_sha256: str
-    manifest: OrganizationManifest
-    payloads: Mapping[tuple[str, PayloadSuffix], OrganizationPayload]
-    total_payload_bytes: int
-    operations: tuple[ResolvedOrganizationOperation, ...]
-    config_path: Path | None
-    config_payload: OrganizationPayload | None
-    config_before_sha256: str
-    target_config: VaultConfig
-    projected_notes: tuple[OrganizationNoteSnapshot, ...]
-    identity_sidecar_path: Path
-    identity_sidecar_before_sha256: str | None
-    identity_sidecar_after_bytes: bytes | None
-    identity_sidecar_after_sha256: str | None
-    migrated_identity_sidecar_path: Path
-    migrated_identity_sidecar_before_sha256: str | None
-    scope_note_preconditions: tuple[OrganizationScopeNotePrecondition, ...]
-    scope_note_count: int
-    scope_digest: str
-    identity_sidecar_case_canonicalizations: tuple[IdentitySidecarCaseCanonicalization, ...] = ()
-
-    @property
-    def identity_sidecar_case_canonicalization_count(self) -> int:
-        """Return the number of proven obsolete mappings in the after-image."""
-        return len(self.identity_sidecar_case_canonicalizations)
-
-    @property
-    def identity_sidecar_case_canonicalization_sha256(self) -> str:
-        """Return the stable content-free digest shown and signed at preview."""
-        return hash_identity_sidecar_case_canonicalizations(
-            self.identity_sidecar_case_canonicalizations
-        )
-
-
-@final
-@dataclass(frozen=True, slots=True)
-class OrganizationScopeNotePrecondition:
-    """Content-free exact pre-state used to authenticate crash recovery."""
-
-    rel_path: str
-    sha256: str
-
-
-@final
-@dataclass(frozen=True, slots=True)
-class IdentitySidecarCaseCanonicalization:
-    """One mechanically proven obsolete case alias removed from ``ulids.json``."""
-
-    stale_path: str
-    stale_id: str
-    live_path: str
-    live_id: str
 
 
 @final
@@ -596,41 +177,6 @@ class _ProjectedIdentity:
     @property
     def size(self) -> int:
         return self.snapshot.size_bytes
-
-
-def _canonical_json_bytes(value: object) -> bytes:
-    return json.dumps(
-        value,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=_JSON_SEPARATORS,
-    ).encode("utf-8")
-
-
-def hash_identity_sidecar_case_canonicalizations(
-    canonicalizations: tuple[IdentitySidecarCaseCanonicalization, ...],
-) -> str:
-    """Hash a stable, content-free description of derived case cleanup."""
-    items = [
-        {
-            "live_id": item.live_id,
-            "live_path": item.live_path,
-            "stale_id": item.stale_id,
-            "stale_path": item.stale_path,
-        }
-        for item in sorted(
-            canonicalizations,
-            key=lambda item: (item.stale_path.casefold(), item.stale_path),
-        )
-    ]
-    return sha256_bytes(
-        _canonical_json_bytes(
-            {
-                "canonicalizations": items,
-                "schema": _IDENTITY_CASE_CANONICALIZATION_SCHEMA,
-            }
-        )
-    )
 
 
 def _read_bounded_bytes(path: Path, *, limit: int, label: str) -> bytes:
@@ -672,23 +218,6 @@ def _decode_utf8(content: bytes, *, label: str) -> str:
         ) from exc
 
 
-_assert_unique_yaml_mapping_keys = assert_unique_yaml_mapping_keys
-_assert_finite_yaml_values = assert_finite_yaml_values
-_strict_frontmatter_block = strict_frontmatter_block
-
-
-def parse_organization_note_strict(text: str) -> tuple[dict[str, object], str]:
-    """Parse one note after rejecting duplicate YAML frontmatter keys."""
-    block = _strict_frontmatter_block(text)
-    if block is not None:
-        try:
-            _assert_unique_yaml_mapping_keys(block)
-        except yaml.YAMLError as exc:
-            raise FrontmatterError(describe_yaml_error(exc)) from exc
-    metadata, body = parse(text)
-    return dict(metadata), body
-
-
 def _reject_external_ads_or_unc(path: Path) -> None:
     raw = os.fspath(path)
     if raw.startswith(("\\\\", "//")):
@@ -705,14 +234,6 @@ def _reject_external_ads_or_unc(path: Path) -> None:
             "bundle_path_invalid",
             f"Alternate data streams are forbidden in bundle path: {path}",
         )
-
-
-def _is_within(candidate: Path, root: Path) -> bool:
-    try:
-        candidate.relative_to(root)
-    except ValueError:
-        return False
-    return True
 
 
 def _resolve_plain_vault_root(vault_root: Path) -> Path:
@@ -750,75 +271,6 @@ def _validate_payload_identity(
         )
 
 
-def _validate_organization_directory_rel_path(value: str, *, label: str) -> str:
-    """Validate one organization directory with the note-path lexical policy."""
-    if value != value.strip():
-        raise ValueError(f"{label} must not have surrounding whitespace")
-    try:
-        _validate_note_rel_path(f"{value}/{_ORGANIZATION_PATH_SENTINEL}")
-    except ValueError as exc:
-        raise ValueError(f"{label} is not a canonical vault-relative path: {exc}") from exc
-    return value
-
-
-def _validate_raw_organization_paths(document: Mapping[str, object]) -> None:
-    """Reject dangerous organization paths before config models normalize them."""
-    organization = document.get("organization")
-    if not isinstance(organization, dict):
-        return
-    raw_scope = organization.get("scope")
-    if isinstance(raw_scope, str) and raw_scope:
-        _validate_organization_directory_rel_path(
-            raw_scope,
-            label="organization.scope",
-        )
-    raw_rules = organization.get("rules")
-    if not isinstance(raw_rules, list):
-        return
-    for index, raw_rule in enumerate(raw_rules):
-        if not isinstance(raw_rule, dict):
-            continue
-        raw_folder = raw_rule.get("folder")
-        if isinstance(raw_folder, str):
-            _validate_organization_directory_rel_path(
-                raw_folder,
-                label=f"organization.rules[{index}].folder",
-            )
-
-
-def parse_organization_config_document(
-    text: str,
-    *,
-    label: str,
-) -> tuple[dict[str, object], VaultConfig]:
-    try:
-        _assert_unique_yaml_mapping_keys(text)
-        parsed = yaml.safe_load(text)
-        _assert_finite_yaml_values(parsed)
-        if not isinstance(parsed, dict):
-            raise ValueError("vault configuration payload must be a YAML mapping")
-        if any(not isinstance(key, str) for key in parsed):
-            raise ValueError("vault configuration keys must be strings")
-        document = {key: value for key, value in parsed.items() if isinstance(key, str)}
-        _validate_raw_organization_paths(document)
-        return document, VaultConfig.model_validate(document)
-    except ValidationError as exc:
-        raise OrganizationManifestError(
-            "config_payload_invalid",
-            f"Invalid {label}: {describe_validation_error(exc)}",
-        ) from exc
-    except yaml.YAMLError as exc:
-        raise OrganizationManifestError(
-            "config_payload_invalid",
-            f"Invalid {label}: {describe_yaml_error(exc)}",
-        ) from exc
-    except ValueError as exc:
-        raise OrganizationManifestError(
-            "config_payload_invalid",
-            f"Invalid {label}: {exc}",
-        ) from exc
-
-
 def _validate_config_payload(payload: OrganizationPayload) -> None:
     parse_organization_config_document(
         payload.text,
@@ -830,7 +282,7 @@ def _referenced_payload_keys(
     manifest: OrganizationManifest,
 ) -> set[tuple[str, PayloadSuffix]]:
     keys: set[tuple[str, PayloadSuffix]] = {
-        (operation.payload_sha256, _MARKDOWN_SUFFIX) for operation in manifest.operations
+        (operation.payload_sha256, MARKDOWN_SUFFIX) for operation in manifest.operations
     }
     if manifest.config is not None:
         keys.add((manifest.config.payload_sha256, _YAML_SUFFIX))
@@ -861,9 +313,9 @@ def _resolve_external_manifest(manifest_path: Path, vault_root: Path) -> tuple[P
     resolved_vault = _resolve_plain_vault_root(vault_root)
     bundle_root = resolved_manifest.parent
     if (
-        _is_within(resolved_manifest, resolved_vault)
-        or _is_within(bundle_root, resolved_vault)
-        or _is_within(resolved_vault, bundle_root)
+        is_within(resolved_manifest, resolved_vault)
+        or is_within(bundle_root, resolved_vault)
+        or is_within(resolved_vault, bundle_root)
     ):
         raise OrganizationManifestError(
             "bundle_path_invalid",
@@ -1012,7 +464,7 @@ def load_organization_bundle(manifest_path: Path, *, vault_root: Path) -> Organi
 
     for operation in manifest.operations:
         _validate_payload_identity(
-            payloads[(operation.payload_sha256, _MARKDOWN_SUFFIX)],
+            payloads[(operation.payload_sha256, MARKDOWN_SUFFIX)],
             operation.result,
         )
     if manifest.config is not None:
@@ -1027,7 +479,7 @@ def load_organization_bundle(manifest_path: Path, *, vault_root: Path) -> Organi
         bundle_root=bundle_root,
         manifest_bytes=manifest_bytes,
         manifest_sha256=sha256_bytes(manifest_bytes),
-        payload_set_sha256=sha256_bytes(_canonical_json_bytes(payload_signature)),
+        payload_set_sha256=sha256_bytes(canonical_json_bytes(payload_signature)),
         manifest=manifest,
         payloads=MappingProxyType(payloads),
         total_payload_bytes=total_payload_bytes,
@@ -1060,7 +512,7 @@ def _root_for_rel_path(
     if (
         normalized.casefold() == SIDECAR_DIR_NAME.casefold()
         or normalized.casefold().startswith(f"{SIDECAR_DIR_NAME.casefold()}/")
-        or is_memory_rel_path(normalized)
+        or is_memory_root_rel_path(normalized)
     ):
         return effective_mem
     return vault_root
@@ -1278,17 +730,6 @@ def _read_expected_note(
         )
 
 
-def _read_expected_file(path: Path, *, expected_sha256: str, label: str) -> None:
-    if not path.is_file():
-        raise OrganizationManifestError("source_missing", f"{label} is not a file: {path}")
-    actual_sha256 = sha256_bytes(_read_bounded_bytes(path, limit=MAX_PAYLOAD_BYTES, label=label))
-    if actual_sha256 != expected_sha256:
-        raise OrganizationManifestError(
-            "source_hash_mismatch",
-            f"{label} hash mismatch; expected {expected_sha256}, got {actual_sha256}",
-        )
-
-
 def _read_live_config(
     path: Path,
 ) -> tuple[bytes, dict[str, object], VaultConfig]:
@@ -1313,7 +754,7 @@ def _active_organization_scope(config: VaultConfig, *, label: str) -> str:
         )
     scope = organization.scope
     try:
-        _validate_organization_directory_rel_path(
+        validate_organization_directory_rel_path(
             scope,
             label=f"{label} organization.scope",
         )
@@ -1443,20 +884,21 @@ def _initial_admitted_roots(
     roots: list[tuple[Path, Path]] = [(vault_root, vault_root)]
     if mem_root is None:
         return roots
-    mem_subdir = mem_root / MEMORY_SUBFOLDER_NAME
-    try:
-        unlinked_mem = assert_path_chain_without_links(
-            mem_subdir,
-            anchor=mem_root,
-            allow_missing=True,
-        )
-    except (FileNotFoundError, LinkedPathError, OSError) as exc:
-        raise OrganizationManifestError(
-            "vault_path_invalid",
-            f"Linked or unreadable memory directory: {exc}",
-        ) from exc
-    if unlinked_mem.is_dir():
-        roots.append((mem_root, unlinked_mem))
+    for subfolder in MEMORY_ROOT_SUBFOLDERS:
+        mem_subdir = mem_root / subfolder
+        try:
+            unlinked_mem = assert_path_chain_without_links(
+                mem_subdir,
+                anchor=mem_root,
+                allow_missing=True,
+            )
+        except (FileNotFoundError, LinkedPathError, OSError) as exc:
+            raise OrganizationManifestError(
+                "vault_path_invalid",
+                f"Linked or unreadable memory directory: {exc}",
+            ) from exc
+        if unlinked_mem.is_dir():
+            roots.append((mem_root, unlinked_mem))
     return roots
 
 
@@ -1480,7 +922,7 @@ def _collect_admitted_note_paths(vault_root: Path, scope: VaultScope) -> tuple[P
                 mem_root is not None
                 and anchor_root == vault_root
                 and directory == vault_root
-                and entry.name.casefold() == MEMORY_SUBFOLDER_NAME.casefold()
+                and is_memory_root_folder(entry.name)
             ):
                 continue
             try:
@@ -1495,7 +937,7 @@ def _collect_admitted_note_paths(vault_root: Path, scope: VaultScope) -> tuple[P
                     continue
                 pending.append((anchor_root, unlinked))
                 continue
-            if not unlinked.is_file() or unlinked.suffix.casefold() != _MARKDOWN_SUFFIX:
+            if not unlinked.is_file() or unlinked.suffix.casefold() != MARKDOWN_SUFFIX:
                 continue
             rel_path = unlinked.relative_to(anchor_root).as_posix()
             try:
@@ -1629,121 +1071,6 @@ def _identity_from_payload(
         snapshot=snapshot_note(operation.target, len(payload.raw_bytes), metadata, body),
         sha256=payload.sha256,
     )
-
-
-def canonicalize_identity_sidecar_case_collisions(
-    primary: Mapping[str, str],
-    migrated: Mapping[str, str],
-    *,
-    live_frontmatter_ids: Mapping[str, str | None],
-    live_aliases: Mapping[str, tuple[str, ...]],
-    operation_paths: tuple[str, ...],
-    operation_result_ids: tuple[str, ...],
-    operation_result_aliases: tuple[str, ...],
-) -> tuple[dict[str, str], tuple[IdentitySidecarCaseCanonicalization, ...]]:
-    """Derive only mechanically provable obsolete case aliases.
-
-    This helper is pure so crash recovery can re-derive and authenticate the
-    exact same primary-sidecar after-image. Any ambiguous topology fails
-    closed; callers must journal the returned mapping before publishing it.
-    """
-    if live_frontmatter_ids.keys() != live_aliases.keys():
-        raise OrganizationManifestError(
-            "identity_inventory_invalid",
-            "Live identity evidence paths differ between frontmatter ids and aliases",
-        )
-
-    primary_groups: dict[str, list[tuple[str, str]]] = {}
-    primary_id_counts: dict[str, int] = {}
-    for rel_path, note_id in primary.items():
-        primary_groups.setdefault(rel_path.casefold(), []).append((rel_path, note_id))
-        normalized_id = note_id.casefold()
-        primary_id_counts[normalized_id] = primary_id_counts.get(normalized_id, 0) + 1
-
-    live_groups: dict[str, list[str]] = {}
-    for rel_path in live_frontmatter_ids:
-        live_groups.setdefault(rel_path.casefold(), []).append(rel_path)
-    migrated_path_keys = {rel_path.casefold() for rel_path in migrated}
-    migrated_ids = {note_id.casefold() for note_id in migrated.values()}
-    frontmatter_ids = {
-        note_id.casefold() for note_id in live_frontmatter_ids.values() if isinstance(note_id, str)
-    }
-    aliases = {
-        alias.strip().casefold()
-        for values in live_aliases.values()
-        for alias in values
-        if alias.strip()
-    }
-    aliases.update(alias.strip().casefold() for alias in operation_result_aliases if alias.strip())
-    operation_path_keys = {rel_path.casefold() for rel_path in operation_paths}
-    result_ids = {note_id.casefold() for note_id in operation_result_ids}
-
-    updated = dict(primary)
-    repairs: list[IdentitySidecarCaseCanonicalization] = []
-    for path_key, entries in sorted(primary_groups.items()):
-        if len(entries) == 1:
-            continue
-        if len(entries) != _CASE_COLLISION_PAIR_SIZE:
-            raise OrganizationManifestError(
-                "identity_inventory_invalid",
-                f"ULID sidecar case collision does not contain exactly two keys: {path_key!r}",
-            )
-        if path_key in migrated_path_keys:
-            raise OrganizationManifestError(
-                "identity_inventory_invalid",
-                f"ULID sidecar case collision is also claimed by migrated mappings: {path_key!r}",
-            )
-        physical_paths = live_groups.get(path_key, [])
-        if len(physical_paths) != 1:
-            raise OrganizationManifestError(
-                "identity_inventory_invalid",
-                f"ULID sidecar case collision does not resolve to one admitted note: {path_key!r}",
-            )
-        live_path = physical_paths[0]
-        exact_entries = [entry for entry in entries if entry[0] == live_path]
-        if len(exact_entries) != 1:
-            raise OrganizationManifestError(
-                "identity_inventory_invalid",
-                f"ULID sidecar case collision has no unique exact-cased live key: {live_path!r}",
-            )
-        if live_frontmatter_ids[live_path] is not None:
-            raise OrganizationManifestError(
-                "identity_inventory_invalid",
-                f"ULID sidecar case collision note has a frontmatter id: {live_path!r}",
-            )
-        if path_key in operation_path_keys:
-            raise OrganizationManifestError(
-                "identity_inventory_invalid",
-                f"ULID sidecar case collision intersects a manifest operation: {live_path!r}",
-            )
-
-        live_entry = exact_entries[0]
-        stale_entry = next(entry for entry in entries if entry != live_entry)
-        stale_path, stale_id = stale_entry
-        normalized_stale_id = stale_id.casefold()
-        if (
-            primary_id_counts.get(normalized_stale_id) != 1
-            or normalized_stale_id in migrated_ids
-            or normalized_stale_id in frontmatter_ids
-            or normalized_stale_id in aliases
-            or stale_path.casefold() in aliases
-            or normalized_stale_id in result_ids
-        ):
-            raise OrganizationManifestError(
-                "identity_inventory_invalid",
-                f"Obsolete case-alias id is still claimed elsewhere: {stale_id!r}",
-            )
-        del updated[stale_path]
-        repairs.append(
-            IdentitySidecarCaseCanonicalization(
-                stale_path=stale_path,
-                stale_id=stale_id,
-                live_path=live_entry[0],
-                live_id=live_entry[1],
-            )
-        )
-
-    return updated, tuple(repairs)
 
 
 def _normalized_sidecar_mappings(
@@ -2085,7 +1412,7 @@ def _validate_organization_topology(
     organization = config.organization
     for rule in () if organization is None else organization.rules:
         try:
-            _validate_organization_directory_rel_path(
+            validate_organization_directory_rel_path(
                 rule.folder,
                 label=f"organization rule folder {rule.folder!r}",
             )
@@ -2270,7 +1597,7 @@ def _validate_organization_bundle(
 ) -> ValidatedOrganizationBundle:
     sidecar_root = _effective_scope_memory_root(scope) or resolved_vault
     for check_root in {resolved_vault, sidecar_root}:
-        if _is_within(bundle.bundle_root, check_root) or _is_within(
+        if is_within(bundle.bundle_root, check_root) or is_within(
             check_root,
             bundle.bundle_root,
         ):
@@ -2301,7 +1628,7 @@ def _validate_organization_bundle(
 
     for operation in bundle.manifest.operations:
         _assert_operation_organization_scope(operation, organization_scope)
-        payload = bundle.get_payload(operation.payload_sha256, _MARKDOWN_SUFFIX)
+        payload = bundle.get_payload(operation.payload_sha256, MARKDOWN_SUFFIX)
         target_path = _resolve_scoped_path(
             resolved_vault,
             operation.target,
@@ -2486,7 +1813,7 @@ def _validate_organization_bundle(
         ),
         scope_note_preconditions=scope_note_preconditions,
         scope_note_count=len(scope_notes),
-        scope_digest=sha256_bytes(_canonical_json_bytes(scope_document)),
+        scope_digest=sha256_bytes(canonical_json_bytes(scope_document)),
         identity_sidecar_case_canonicalizations=case_canonicalizations,
     )
 

@@ -44,7 +44,10 @@ from datacron.setup_wizard import (
     CLIENT_CLAUDE_CODE,
     CLIENT_CLAUDE_DESKTOP,
     CLIENT_NONE,
+    SETUP_PRESET_ENTERPRISE_READONLY,
+    SETUP_PRESET_TEAM_RUNBOOK,
     SetupPlan,
+    apply_setup_preset,
     claude_code_stdio_config,
     run_setup,
 )
@@ -1697,3 +1700,169 @@ def test_setup_plan_accepts_runbooks_in_the_memory_vault_and_nothing_else_there(
                 )
             )
         )
+
+
+def test_enterprise_setup_presets_apply_expected_policies_and_cli_flags(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    base = SetupPlan(vault_path=vault, client=CLIENT_NONE, build_index=False)
+
+    ro_plan = apply_setup_preset(SETUP_PRESET_ENTERPRISE_READONLY, base)
+    assert ro_plan.read_only is True
+    assert ro_plan.enable_write is False
+    assert ro_plan.durability == "strict"
+    assert ro_plan.tool_profile == "essential"
+
+    with pytest.raises(ValueError, match="enterprise-readonly"):
+        apply_setup_preset(
+            SETUP_PRESET_ENTERPRISE_READONLY,
+            SetupPlan(vault_path=vault, enable_write=True),
+            explicit_fields={"enable_write"},
+        )
+
+    team_plan = apply_setup_preset(SETUP_PRESET_TEAM_RUNBOOK, base)
+    assert team_plan.read_only is False
+    assert team_plan.enable_write is True
+    assert team_plan.durability == "strict"
+    assert team_plan.tool_profile == "standard"
+    assert team_plan.runbook_vault_path == vault.resolve() / "_runbooks"
+
+    cli_ro = _runner.invoke(
+        app,
+        [
+            "setup",
+            "--vault",
+            str(vault),
+            "--client",
+            "none",
+            "--no-index",
+            "--preset",
+            "enterprise-readonly",
+            "--yes",
+        ],
+    )
+    assert cli_ro.exit_code == 0, cli_ro.output
+    assert "read-only" in cli_ro.output.lower()
+
+    team_vault = tmp_path / "team"
+    team_vault.mkdir()
+    cli_team = _runner.invoke(
+        app,
+        [
+            "setup",
+            "--vault",
+            str(team_vault),
+            "--client",
+            "none",
+            "--no-index",
+            "--preset",
+            "team-runbook",
+            "--yes",
+        ],
+    )
+    assert cli_team.exit_code == 0, cli_team.output
+    assert (team_vault / "_runbooks").is_dir()
+
+
+def test_setup_from_team_template_and_cli_precedence(tmp_path: Path) -> None:
+    from datacron.config_contract import read_vault_config_snapshot
+    from datacron.team_template import TeamTemplateError, load_team_template
+
+    template_file = tmp_path / "team-template.yaml"
+    template_file.write_text(
+        "\n".join(
+            [
+                "template_version: 1",
+                "name: Core Operations",
+                "preset: team-runbook",
+                "excluded_folders:",
+                "  - .git",
+                "  - _scratch",
+                "archive_tags:",
+                "  - status/retired",
+                "query_expansion:",
+                "  slo:",
+                "    - service level objective",
+                "organization:",
+                "  scope: _memory",
+                "  tags:",
+                "    placement_namespace: kind",
+                "  rules:",
+                "    - tag: kind/runbook",
+                "      folder: _memory/runbooks",
+                "      review_after_days: 60",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = load_team_template(template_file)
+    assert loaded.preset == "team-runbook"
+
+    vault = tmp_path / "team-vault"
+    vault.mkdir()
+    res = _runner.invoke(
+        app,
+        [
+            "setup",
+            "--vault",
+            str(vault),
+            "--from-template",
+            str(template_file),
+            "--client",
+            "none",
+            "--no-index",
+            "--yes",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert (vault / "_runbooks").is_dir()
+    snap = read_vault_config_snapshot(vault)
+    assert "_scratch" in snap.values["excluded_folders"]
+    assert "status/retired" in snap.values["archive_tags"]
+    assert "service level objective" in snap.values["query_expansion"]["slo"]
+    assert snap.values["organization"]["rules"][0]["review_after_days"] == 60
+
+    # Explicit CLI --preset overrides the template preset.
+    ro_vault = tmp_path / "ro-vault"
+    ro_vault.mkdir()
+    res_override = _runner.invoke(
+        app,
+        [
+            "setup",
+            "--vault",
+            str(ro_vault),
+            "--from-template",
+            str(template_file),
+            "--preset",
+            "enterprise-readonly",
+            "--client",
+            "none",
+            "--no-index",
+            "--yes",
+        ],
+    )
+    assert res_override.exit_code == 0, res_override.output
+    assert "read-only" in res_override.output.lower()
+
+    bad_template = tmp_path / "bad-template.yaml"
+    bad_template.write_text("template_version: 2\nunknown_field: 1\n", encoding="utf-8")
+    with pytest.raises(TeamTemplateError):
+        load_team_template(bad_template)
+
+    bad_cli = _runner.invoke(
+        app,
+        [
+            "setup",
+            "--vault",
+            str(vault),
+            "--from-template",
+            str(bad_template),
+            "--client",
+            "none",
+            "--yes",
+        ],
+    )
+    assert bad_cli.exit_code != 0

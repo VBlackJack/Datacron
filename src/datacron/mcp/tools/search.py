@@ -21,12 +21,14 @@ from collections.abc import Awaitable, Callable, Sequence
 from pathlib import PurePath
 from typing import TYPE_CHECKING, Any, Final
 
+from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import (
     CANONICAL_ULID_PATTERN,
     GROUPED_OVERFETCH_GROWTH,
     GROUPED_OVERFETCH_MAX_CHUNKS,
     MAX_SEARCH_QUERY_CHARS,
     MAX_SEARCH_QUERY_TERMS,
+    MEMORY_ROOT_SUBFOLDERS,
     TEMPORAL_OVERFETCH_FACTOR,
 )
 from datacron.core.frontmatter import normalize_tag_filter
@@ -64,6 +66,7 @@ from datacron.mcp.tools.payloads import (
     _validate_frontmatter_filter,
 )
 from datacron.mcp.tools.retrieval import SearchIndexStaleError, bound_results, protect_results
+from datacron.organization.freshness import declares_review_windows, freshness_payload, utc_today
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -122,6 +125,7 @@ async def _search_text_impl(
             group_by_note=group_by_note,
             timings_ms=timings_ms,
         )
+        freshness_by_note = await _search_freshness_by_note(app, raw_results)
     except (DuplicateNoteIdentityError, SearchIndexStaleError) as exc:
         return _error_response("search_text", exc, started, query=query)
     except Exception:
@@ -130,7 +134,12 @@ async def _search_text_impl(
     stage_started = time.perf_counter()
     results, truncated_for_tokens = bound_results(
         [
-            _search_result_summary(app, result, note_matches=note_matches.get(result.chunk.note_id))
+            _search_result_summary(
+                app,
+                result,
+                note_matches=note_matches.get(result.chunk.note_id),
+                freshness=freshness_by_note.get(result.chunk.note_id),
+            )
             for result in raw_results
         ],
         max_tokens=app.settings.max_result_tokens,
@@ -221,11 +230,12 @@ def _authorized_search_folder(app: DatacronApp, folder: str | None) -> str | Non
 
 
 def _regex_extra_roots(app: DatacronApp) -> dict[str, Path]:
-    """Return any out-of-tree roots (`_memory` or `extra_read_vaults`) for regex search."""
+    """Return any out-of-tree roots (memory subfolders or `extra_read_vaults`) for regex search."""
     extra: dict[str, Path] = {}
     mem_root = effective_memory_root(app.vault_root, settings=app.settings)
     if mem_root is not None:
-        extra["_memory"] = mem_root / "_memory"
+        for subfolder in MEMORY_ROOT_SUBFOLDERS:
+            extra[subfolder] = mem_root / subfolder
     for prefix, ext_root in effective_extra_read_vaults(
         app.vault_root, settings=app.settings
     ).items():
@@ -537,11 +547,42 @@ async def _get_backlinks_impl(
     return payload
 
 
+async def _search_freshness_by_note(
+    app: DatacronApp,
+    raw_results: Sequence[SearchResult],
+) -> dict[str, dict[str, Any]]:
+    """Compute per-note freshness verdicts in one batch when review windows exist."""
+    if not raw_results or not declares_review_windows(app.organization):
+        return {}
+    today = utc_today()
+    fold_case = filesystem_folds_case(app.vault_root)
+    note_ids = list(dict.fromkeys(result.chunk.note_id for result in raw_results))
+    meta_by_id = await app.store.note_freshness_metadata(note_ids)
+    freshness_by_note: dict[str, dict[str, Any]] = {}
+    for result in raw_results:
+        note_id = result.chunk.note_id
+        if note_id in freshness_by_note:
+            continue
+        note_tags, note_fm = meta_by_id.get(note_id, ([], {}))
+        verdict = freshness_payload(
+            note_tags,
+            note_fm,
+            app.organization,
+            today=today,
+            rel_path=result.chunk.note_rel_path,
+            fold_case=fold_case,
+        )
+        if verdict is not None:
+            freshness_by_note[note_id] = verdict
+    return freshness_by_note
+
+
 def _search_result_summary(
     app: DatacronApp,
     result: SearchResult,
     *,
     note_matches: int | None = None,
+    freshness: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     chunk = result.chunk
     returned_rel_path = _redact_retrieval_text(app, chunk.note_rel_path)
@@ -580,6 +621,8 @@ def _search_result_summary(
         summary["note_matches"] = note_matches
     if result.lifecycle is not None:
         summary["lifecycle"] = result.lifecycle
+    if freshness is not None:
+        summary["freshness"] = freshness
     return summary
 
 

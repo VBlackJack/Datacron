@@ -51,6 +51,10 @@ s'enregistre automatiquement dans tes clients IA. Guide détaillé :
 
 ### Python : depuis PyPI
 
+Installe-le dans un environnement virtuel ou avec `pipx install datacron` : sous Windows, un
+`pip install` simple hors environnement virtuel peut placer `datacron.exe` dans un dossier
+Scripts absent de ton `PATH`.
+
 ```bash
 python -m pip install datacron
 datacron setup
@@ -70,10 +74,12 @@ Ou, pour installer seulement l'application :
 python -m pip install -e .
 ```
 
-Prérequis runtime :
+### Prérequis
 
-- Python 3.11+
-- `ripgrep` disponible dans le `PATH` pour `search_regex` ; sans lui, cet outil se rabat sur un balayage plus lent des corps de chunks indexés
+Ils valent pour toutes les voies d'installation :
+
+- Python 3.11+ (inutile avec l'installeur Windows)
+- `ripgrep` disponible dans le `PATH` pour `search_regex` (recommandé ; l'installeur Windows ne l'inclut pas) ; sans lui, cet outil se rabat sur un balayage plus lent des corps de chunks indexés
 - un dossier de notes Markdown
 - un client MCP stdio pris en charge, par exemple Claude Desktop, Codex CLI ou Gemini CLI
 
@@ -85,6 +91,10 @@ Prérequis runtime :
    démarrage de session affichée par l'installation dans tes préférences Claude (voir
    [setup](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/setup.md)).
 3. Demande : "Retrouve les notes de mon projet et résume son état avec les sources."
+
+Pour voir ce que fait Datacron avant de le brancher sur tes vraies notes, lance `datacron demo` :
+il crée un vault d'exemple temporaire, y fait une écriture confinée, une recherche avec
+expurgation des secrets, une mise à jour auditée et une annulation, puis supprime ce vault.
 
 Pour les sessions de mémoire, `session_context` fournit un contexte borné et le protocole
 commun. `prepare_follow_up` prépare les mises à jour sourcées ; les outils d'écriture les
@@ -103,8 +113,14 @@ Le plus simple - une commande détecte tes clients IA, initialise le vault, l'in
 enregistre Datacron partout :
 
 ```bash
-datacron setup            # interactif ; ajoute --yes pour tout par défaut
+datacron setup            # interactif : demande le vault et chaque option
+datacron setup --yes --vault /path/to/vault --scope user   # sans surveillance
 ```
+
+`--yes` accepte tous les défauts sans poser de question : il doit donc connaître le vault. Passe
+`--vault`, définis `DATACRON_VAULT_ROOT`, ou lance-le depuis un dossier qui contient déjà
+`.datacron/VAULT.yaml`. `--scope user` garde les fichiers de configuration des clients hors du
+dossier du vault.
 
 Voir le [guide d'installation](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/setup.md) pour les options (`--client`, `--scope`,
 écriture, durabilité). Ou étape par étape :
@@ -197,10 +213,13 @@ Variables d'environnement utiles :
 | `DATACRON_EXTRA_READ_VAULTS` | vide | montages secondaires optionnels en lecture seule (`prefix=chemin` séparés par le séparateur OS ou objet JSON) |
 | `DATACRON_READ_PATHS` | vide | allowlist de lecture ; le setup des clients la fixe au(x) vault(s) |
 | `DATACRON_WRITE_PATHS` | vide | allowlist d'écriture ; vide = write tools désactivés |
+| `DATACRON_POLICY_FILE` | non définie | complément explicite pour la politique verrouillée `policy.yaml` (fusionné au plafond le plus strict avec le chemin système de l'OS) |
+| `DATACRON_BLOCK_SECRET_WRITES` | `false` | garde d'écriture optionnelle qui refuse une écriture dont la note résultante contient un identifiant à haute confiance qu'elle ne contenait pas déjà (les charges de manifeste sont vérifiées en entier) |
 | `DATACRON_MAX_RESULT_COUNT` | `20` | nombre max de résultats retournés |
 | `DATACRON_MAX_RESULT_TOKENS` | `8000` | budget token des résultats de recherche |
 | `DATACRON_REPAIR_MIN_INTERVAL_SECONDS` | `30` | intervalle minimal entre les sweeps repair-on-read ; `0` = chaque lecture |
 | `DATACRON_GET_NOTE_MAX_TOKENS` | `25000` | budget de `get_note(format="full")` |
+| `DATACRON_MAX_READ_RESPONSE_CHARS` | `131072` (minimum `4096`) | plafond du JSON de `get_note` et `list_notes`, métadonnées et échappement compris |
 | `DATACRON_SESSION_CONTEXT_SECTIONS` | `{}` (aucune section) | objet JSON associant les notes aux chemins de titres des [extraits d'orientation](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/note-sections.md) |
 | `DATACRON_CHUNK_MAX_TOKENS` | `1024` | taille cible max des chunks |
 | `DATACRON_RIPGREP_PATH` | `rg` | binaire ripgrep |
@@ -271,11 +290,12 @@ composant authentifié invalide la confirmation avant mutation. `history_mode=fu
 la validation. Si Datacron dérive un nettoyage de collisions de casse du sidecar, contrôle aussi
 `identity_sidecar_case_canonicalization_count` et son SHA-256 content-free avant d'appliquer ; ces
 deux preuves sont liées au token et conservées dans le reçu durable.
-Une source existante de `replace_exact` ou `move_replace_exact` doit porter son `id` dans le
-frontmatter ; une identité disponible uniquement dans le sidecar n'est pas prise en charge par ce
-schéma v1. Si le batch a déjà atteint son commit durable mais que la réconciliation ou l'oracle
-planner échoue, la réponse le dit explicitement (`committed_index_incomplete` ou
-`committed_report_mismatch`) et le même appel peut être rejoué avec le même token.
+Une source existante de `replace_exact` sans `id` de frontmatter est acceptée lorsque le sidecar
+ULID associe son chemin exact à l'identité nommée par le manifeste et que la charge écrit cet `id`
+dans le frontmatter ; une source `move_replace_exact` doit porter son `id` dans le frontmatter. Si
+le batch a déjà atteint son commit durable mais que la réconciliation ou l'oracle planner échoue,
+la réponse le dit explicitement (`committed_index_incomplete` ou `committed_report_mismatch`) et le
+même appel peut être rejoué avec le même token.
 Un blocage de batch d'organisation est rapporté par `datacron ops inspect` avec une raison
 `pending_batch_` et les deux réparations limitées à une note indisponibles ; applique alors le
 rollback hors ligne complet du guide de santé opérationnelle, sans réparer ni isoler un seul membre.
@@ -295,15 +315,16 @@ vault synchronisé les emporte partout. Passer `--scope user` pour en garder le 
 | Surface | État actuel |
 |---|---|
 | Lecture vault | `list_notes`, `get_note`, resources `datacron://vault/map`, `vault/info`, `policy/active` |
-| Recherche | SQLite FTS5/BM25, query-expansion FR↔EN, re-rank temporel, `ripgrep` via `search_regex` |
+| Recherche | SQLite FTS5/BM25, expansion lexicale insensible aux diacritiques (mots, locutions multi-mots et traits d'union) via `query_expansion`, verdicts `freshness`, re-rank temporel, `ripgrep` via `search_regex` |
 | Graphe local | Wikilinks et backlinks via `get_backlinks` |
 | Écriture | 9 tools de note + 1 lot d'organisation, confinés et journalisés, désactivés par défaut sans `DATACRON_WRITE_PATHS` |
 | Transport MCP | SDK Python MCP v2 via `MCPServer`, stdio local uniquement ; protocole moderne `2026-07-28` et compatibilité legacy `2025-11-25`, sans listener HTTP |
 | Index | `datacron index` incrémental, `datacron reindex` complet, réparation conditionnelle à la lecture |
 | Organisation | Bloc `organization` facultatif dans `VAULT.yaml` ; `datacron reorganize --dry-run` mesure l'écart en lecture seule, `apply_organization_manifest` applique |
 | Évaluation | `datacron eval` sur le pipeline MCP réel : recall@k, MRR, nDCG, fraîcheur, latence et payload tokens |
-| Setup guidé | `datacron setup` : init + index + enregistrement MCP en une commande (Single-Vault ou Dual-Vault via `--memory-vault`) |
-| Panneau graphique | `datacron companion` : panneau de contrôle graphique local (`127.0.0.1`) pour la topologie, la recherche, le graphe, la compaction, les clients MCP, l'audit et les réglages CAS |
+| Setup guidé | `datacron setup` : init + index + enregistrement MCP en une commande (`--memory-vault`, `--single-vault`, `--preset enterprise-readonly` ou `team-runbook`, `--from-template`) |
+| Panneau graphique | `datacron companion` : panneau de contrôle graphique local (`127.0.0.1`, 9 vues) pour la topologie, la recherche, le graphe, la compaction, les clients MCP, l'export d'audit (JSON/CSV), la boîte de réception mémoire, Doctor avec Statistiques & Gouvernance (`GET /api/stats`) et les réglages CAS |
+| Gouvernance entreprise & CI | Plafonds `policy.yaml` verrouillés, `datacron doctor` (`--support-bundle`), `datacron stats`, `datacron scan-secrets`, `datacron check --format sarif`, `datacron audit export`, `datacron policy`/`template`, `datacron glossary import` et `datacron demo` |
 | Clients | Auto-détection et enregistrement via `datacron setup --client all` : Claude Desktop, Claude Code, Cursor, Gemini CLI, Antigravity, LM Studio, Codex CLI, Windsurf, VS Code |
 | Mémoire quotidienne | `session_context`, `prepare_follow_up`, `get_follow_up` : contexte borné, suivis sourcés et états structurés |
 | Graphe & Compaction | `datacron graph-health` (liens cassés, orphelins, hubs, liens inter-vaults) et `datacron compact-memory` (digests mensuels du journal) |
@@ -325,8 +346,8 @@ la place : `remember`, `recall`, `what_changed`, `get_note` et `get_health`. Voi
 | `prepare_follow_up` | Prépare les suivis sourcés sans écrire. |
 | `get_follow_up` | Dernières révisions des suivis structurés avec pagination liée à un instantané. |
 | `list_notes` | retourne une liste paginée, filtrable par dossier, tags et paires frontmatter clé/valeur, avec ULID, titre, tags, alias et dates |
-| `get_note` | lit une note ou un sous-arbre de titres exact, avec pagination, lecture de fragment ou plan de titres |
-| `search_text` | effectue une recherche BM25 sur l'index FTS5 avec snippets classés et notes obsolètes démotées par défaut |
+| `get_note` | lit une note, un sous-arbre de titres exact ou une version historique (`as_of`), avec pagination, lecture de fragment ou plan de titres |
+| `search_text` | effectue une recherche BM25 sur l'index FTS5 avec snippets classés, verdicts `freshness` quand des délais de révision existent, et notes obsolètes démotées par défaut |
 | `search_regex` | effectue une recherche regex via ripgrep et résout les lignes trouvées vers les chunks indexés |
 | `get_backlinks` | retourne les chunks dont les wikilinks ciblent un ULID ou un alias résolu |
 
@@ -373,7 +394,7 @@ Resources MCP :
 - FTS5/BM25 pour le score lexical de base
 - un poids plus fort sur le titre de la note et le chemin des titres que sur le corps du
   chunk : une note consacrée à un sujet passe devant une note qui ne fait que le citer
-- query-expansion FR↔EN configurée dans `VAULT.yaml`
+- expansion lexicale de mots, expressions multi-mots et traits d'union (`query_expansion`) configurée dans `VAULT.yaml` (ou importée via `datacron glossary import`)
 - re-rank temporel conservateur :
   - une note citée dans le `supersedes` d'une autre est fortement démotée
   - `confidence: low` et `confidence: needs_verification` appliquent une pénalité légère
@@ -419,15 +440,16 @@ le comportement sur tes propres notes, utilise `datacron eval` et un jeu de ques
   chunks que Datacron lui retourne. Datacron ne lui envoie pas le vault complet.
 - Le contenu retourné aux clients est enveloppé dans `<vault_content>...</vault_content>`.
 - Les résultats sont bornés par nombre et par budget token.
-- Les accès filesystem sont confinés par `DATACRON_READ_PATHS` et `DATACRON_WRITE_PATHS`.
-- Les opérations MCP sont auditées dans les logs locaux.
+- Les accès filesystem sont confinés par `DATACRON_READ_PATHS` et `DATACRON_WRITE_PATHS`, avec plafonds non contournables au niveau OS via `policy.yaml` / `DATACRON_POLICY_FILE`.
+- Les secrets probables sont expurgés dans les journaux et dans le texte renvoyé aux clients, et `DATACRON_BLOCK_SECRET_WRITES=true` (ou `block_secret_writes: true` dans `policy.yaml`) refuse, avant commit, une écriture dont la note résultante contient un identifiant à haute confiance qu'elle ne contenait pas déjà (les charges de manifeste sont vérifiées en entier).
+- Les opérations MCP sont auditées dans les logs locaux et exportables via `datacron audit export --format json|csv` (preuve `chain_verified` et neutralisation des formules).
 
 ## Commandes CLI
 
 ```bash
 datacron companion                  # lance le panneau de contrôle graphique local (127.0.0.1)
 datacron setup                      # parcours guidé : init + index + config client
-datacron setup --yes                # tout par défaut, sans question
+datacron setup --yes --vault /path/to/vault  # tout par défaut, sans question
 datacron setup --client all --scope both --vault /path/to/vault
 datacron setup --vault /path/to/docs --memory-vault /path/to/memory  # setup Dual-Vault
 datacron migrate-memory --vault /path/to/docs --memory-vault /path/to/memory
@@ -450,6 +472,21 @@ datacron reorganize --vault /path/to/vault --dry-run --json   # rapport machine 
 datacron eval --questions examples/eval-questions.example.yaml --vault /path/to/vault
 datacron eval --questions local/golden.yaml --vault /path/to/vault --save-baseline
 datacron eval --questions local/golden.yaml --vault /path/to/vault --compare --json
+datacron setup --vault /path/to/vault --preset enterprise-readonly --client all --yes
+datacron setup --vault /path/to/vault --from-template team-template.yaml --client all --yes
+datacron demo
+datacron doctor --vault /path/to/vault --json
+datacron doctor --vault /path/to/vault --support-bundle support-bundle.json
+datacron stats --vault /path/to/vault --json
+datacron scan-secrets --vault /path/to/vault --format sarif
+datacron check --vault /path/to/vault --format sarif --strict
+datacron policy validate policy.yaml --json
+datacron policy show
+datacron policy schema
+datacron template validate team-template.yaml --json
+datacron template schema
+datacron audit export --vault /path/to/vault --format csv --output audit.csv
+datacron glossary import glossary.csv --vault /path/to/vault
 datacron mcp serve --vault /path/to/vault
 datacron mcp install --client claude-desktop --vault /path/to/vault  # dédié Claude Desktop
 datacron unregister --client all --scope both --vault /path/to/vault
@@ -489,11 +526,12 @@ Références techniques :
 - [Frontière de sécurité](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/security-boundary.md)
 - [Scrubber d'intégrité](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/integrity-scrubber.md)
 - [Santé opérationnelle et durabilité](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/operational-health.md)
+- [Guide d'adoption en entreprise](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/enterprise-adoption.md)
 - [Contrat de fraîcheur](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/freshness-contract-v1.md)
 
 ## Développement
 
-La CI exécute les invariants et toute la suite de régression sur Linux/Python 3.12 pour les changements limités aux README, au CHANGELOG et aux pages Markdown de `docs/fr/` ou `docs/en/`. Tout autre changement conserve les six combinaisons Linux/Windows et Python 3.11-3.13. Les publications imposent la matrice complète ; un diff vide ou invérifiable aussi. ShellCheck, l'audit des dépendances et le contrôle obligatoire `Quality gate` restent actifs dans les deux parcours. La première poussée d'une nouvelle branche utilise également la matrice complète, faute de point de comparaison précédent.
+La CI exécute les invariants et toute la suite de régression sur Linux/Python 3.12 pour les changements limités aux README, au CHANGELOG et aux pages Markdown de `docs/fr/` ou `docs/en/`. Tout autre changement conserve les sept jambes de la matrice complète (Linux et Windows sur Python 3.11-3.13, plus macOS sur Python 3.12). Les publications imposent la matrice complète ; un diff vide ou invérifiable aussi. ShellCheck, l'audit des dépendances, la vérification du plancher des dépendances (`lowest-direct`) et le contrôle obligatoire `Quality gate` restent actifs dans les deux parcours. La première poussée d'une nouvelle branche utilise également la matrice complète, faute de point de comparaison précédent.
 
 ```bash
 python -m pip install -e ".[dev]"

@@ -28,9 +28,11 @@ consulte les [questions fréquentes](faq.md).
      Lors d'une réinstallation, le champ affiche le Vault Mémoire enregistré par
      l'installation précédente. Le vider est la façon de revenir à un vault unique ;
      sinon le setup conserve le Vault Mémoire que tes entrées clientes nomment déjà.
+   - **Dossier des runbooks dans le vault (optionnel)** : laisse vide pour le dossier `_runbooks` par défaut à côté de `_memory`, ou indique un dossier dédié aux runbooks projet.
 4. Laisse cochée la case **Indexer maintenant** pour construire l'index tout de
    suite (recommandé), ou décoche-la pour le faire plus tard.
-5. **Autoriser l'écriture de notes** (facultatif) : par défaut, tes assistants IA peuvent
+5. **Choisir un profil de déploiement** (page **Profil de déploiement**, optionnel) : choisis **Configuration personnalisée** pour régler manuellement les droits d'écriture à l'étape suivante, **Enterprise Read-Only** pour la lecture seule certifiée, la durabilité stricte et le [profil essentiel](essential-profile.md) en lecture seule (4 outils : `recall`, `what_changed`, `get_note`, `get_health`), ou **Team Runbook** pour la durabilité stricte avec écritures confinées, les 23 outils standard et des runbooks partagés. Choisir **Enterprise Read-Only** ou **Team Runbook** saute la page d'écriture manuelle et ignore une éventuelle case machine précédente.
+6. **Autoriser l'écriture de notes** (facultatif, profil personnalisé) : par défaut, tes assistants IA peuvent
    lire tes notes mais jamais les modifier. À la première installation, les deux cases
    sont décochées ; lors d'une réinstallation, la première case reprend le choix
    enregistré par l'installation précédente. Coche
@@ -43,7 +45,7 @@ consulte les [questions fréquentes](faq.md).
    que tu l'as trouvée conserve l'autorisation actuelle de tes clients ; décocher une case
    cochée la retire. Laisser la seconde case décochée ne modifie pas une autorisation déjà
    mémorisée.
-6. Termine. L'installeur ajoute `datacron.exe` à ton **PATH utilisateur**, crée les
+7. Termine. L'installeur ajoute `datacron.exe` à ton **PATH utilisateur**, crée les
    raccourcis du menu Démarrer, puis lance la configuration : il enregistre Datacron
    dans chaque client IA détecté, installe les instructions mémoire globales prises en charge
    et indexe le vault. Cursor affiche encore une étape manuelle dans **Settings > Rules** ;
@@ -96,9 +98,14 @@ Datacron-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /VAULT="C:\Users\moi\Notes"
 Options :
 
 - `/MEMORYVAULT="C:\Users\moi\Datacron-Memory"` : racine optionnelle du Vault Mémoire dédié pour le mode Dual-Vault.
-  Sans lui, le Vault Mémoire enregistré par l'installation précédente est conservé.
-- `/SINGLEVAULT` : ramène une installation Dual-Vault à un vault unique. Incompatible
-  avec `/MEMORYVAULT=`.
+  Sans lui, le Vault Mémoire enregistré par l'installation précédente n'est conservé que si
+  `/VAULT=` désigne le même vault (changer de vault n'hérite pas d'un ancien chemin mémoire).
+- `/SINGLEVAULT` : ramène une installation Dual-Vault à un vault unique (en mode silencieux,
+  `/SINGLEVAULT` efface aussi un `RunbookVaultRoot` hérité s'il se trouvait dans le Vault
+  Mémoire retiré). Incompatible avec `/MEMORYVAULT=`.
+- `/RUNBOOKVAULT="C:\Users\moi\Notes\_runbooks"` : dossier optionnel des runbooks dans le vault
+  (conservé en mise à jour silencieuse seulement si `/VAULT=` désigne le même vault ; le
+  vider supprime la valeur de registre HKCU `RunbookVaultRoot`).
 - `/RESETCONFIG` : réinitialise la config et l'index (au lieu de garder).
 - `/INDEX` : indexe pendant l'installation. Sans ce commutateur, l'index n'est pas
   construit à ce moment-là.
@@ -110,7 +117,14 @@ Options :
   au setup : chaque entrée cliente conserve l'autorisation d'écriture qu'elle a déjà, et
   une variable utilisateur `DATACRON_WRITE_PATHS` existante reste inchangée.
 - `/MACHINEWIDEWRITE` : applique aussi la liste d'autorisation d'écriture à
-  l'environnement utilisateur. Ignoré sans `/ENABLEWRITE`.
+  l'environnement utilisateur. Pris en compte avec `/ENABLEWRITE` ou `/PRESET=team-runbook` ;
+  désactiver l'écriture via `/DISABLEWRITE` ou `/PRESET=enterprise-readonly` supprime une
+  entrée `DATACRON_WRITE_PATHS` créée par l'installeur.
+- `/PRESET=enterprise-readonly` ou `/PRESET=team-runbook` : applique le preset de déploiement
+  correspondant pendant la configuration (également sélectionnable sur la page Profil de
+  déploiement) et enregistre l'état d'écriture effectif dans l'installeur.
+  `/PRESET=enterprise-readonly` est incompatible avec `/ENABLEWRITE` et `/MACHINEWIDEWRITE` ;
+  `/PRESET=team-runbook` est incompatible avec `/DISABLEWRITE`.
 
 ## 6. Désinstaller
 
@@ -127,12 +141,17 @@ depuis, puis supprime le programme.
 - Depuis Claude, demande un `get_health`, ou
 - lance **Datacron Status** au menu Démarrer (ou `datacron status --vault "<vault>"`).
 
+L'installeur n'inclut pas ripgrep : `search_regex` utilise donc son balayage intégré, plus lent,
+tant que ripgrep n'est pas installé. La ligne `regex:` de **Datacron Status** indique lequel est
+utilisé ; voir [Ai-je besoin de ripgrep ?](faq.md#ai-je-besoin-de-ripgrep-) pour l'ajouter.
+
 ## 8. Windsurf : la limite des règles globales
 
-Windsurf n'accepte pas plus de 6000 caractères dans son fichier de règles globales, et le bloc
-du protocole mémoire Datacron en occupe à lui seul environ 5800, ce qui laisse environ 200
-caractères pour tes propres règles. Si tu as déjà des règles globales dans Windsurf,
-l'installeur enregistre Datacron mais signale que les instructions mémoire n'ont pas pu être
-installées dans tous les clients : le fichier de règles de Windsurf reste intact, et les
-outils Datacron y fonctionnent toujours. La
+Windsurf n'accepte pas plus de 6000 caractères dans son fichier de règles globales. Datacron
+installe un bloc compact dédié à Windsurf d'environ 1520 caractères (laissant environ 4470
+caractères pour tes propres règles, contre environ 5800 caractères sur les autres clients). Si
+tes règles existantes plus ce bloc compact dépassent malgré tout 6000 caractères, l'installeur
+enregistre Datacron mais signale que les instructions mémoire n'ont pas pu être installées dans
+tous les clients : le fichier de règles de Windsurf reste intact, et les outils Datacron y
+fonctionnent toujours. La
 [FAQ explique ce qui se passe et comment libérer la place](faq.md#pourquoi-linstallation-du-protocole-mémoire-échoue-t-elle-pour-windsurf-).

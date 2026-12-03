@@ -67,6 +67,7 @@ from datacron.core.config import (
     RunbooksConfig,
     Settings,
     VaultConfig,
+    enforce_system_policy,
     extra_mount_warnings,
     get_settings,
     load_vault_config,
@@ -84,10 +85,12 @@ from datacron.core.paths import (
     assert_within_read_paths,
     effective_extra_read_vaults,
     effective_memory_root,
+    is_within,
     resolve_sidecar_root,
     sidecar_index_db,
     sidecar_vault_config,
 )
+from datacron.core.policy import load_system_policy
 from datacron.core.protocols import (
     ASTChunker,
     FTS5Store,
@@ -358,7 +361,7 @@ def build_app(
     test that supplies its own doubles never triggers the heavyweight
     aiosqlite/mistletoe imports.
     """
-    resolved_settings = settings or get_settings()
+    resolved_settings = enforce_system_policy(settings or get_settings())
     resolved_root = vault_root.expanduser().resolve()
     resolved_memory_root = effective_memory_root(resolved_root, settings=resolved_settings)
     # Settings validates its own roots, but the CLI, Companion and ``--vault`` bindings
@@ -512,8 +515,25 @@ def _build_runbook_writer(
     """
     if vault_config.runbooks is None or settings.read_only:
         return None
+    _, active_policy = load_system_policy()
+    if active_policy is not None:
+        if active_policy.force_read_only:
+            return None
+        if active_policy.allowed_write_roots and not any(
+            is_within(runbook_vault, root) for root in active_policy.allowed_write_roots
+        ):
+            _LOGGER.warning(
+                "runbook capture disabled: runbook vault %s is outside policy allowed_write_roots",
+                runbook_vault,
+            )
+            return None
     try:
-        runbook_vault_folder(vault_root, runbook_vault, memory_root=memory_root)
+        runbook_vault_folder(
+            vault_root,
+            runbook_vault,
+            memory_root=memory_root,
+            extra_read_vaults=effective_extra_read_vaults(vault_root, settings=settings),
+        )
     except RunbookScopeError as exc:
         # A misconfigured runbook vault must not stop the server: the capture is
         # simply not offered, and the reason is logged where an operator looks.

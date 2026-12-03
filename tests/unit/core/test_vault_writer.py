@@ -1111,3 +1111,60 @@ async def test_a_creation_refuses_an_expected_hash_by_name(tmp_path: Path) -> No
         )
 
     assert not (vault / "note.md").exists()
+
+
+async def test_revert_note_enforces_block_secret_writes(tmp_path: Path) -> None:
+    from datacron.core.vault_writer import SecretWriteBlockedError
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    permissive = FilesystemVaultWriter(
+        vault,
+        Settings(write_paths=[vault], block_secret_writes=False),
+    )
+    secret_bytes = b"# Secret\n\npassword: hunter2-secret-value\n"
+    await permissive.write_note_atomic(
+        "note.md",
+        secret_bytes.decode("utf-8"),
+        overwrite=False,
+        operation=OperationContext(
+            op="create",
+            tool="create_note_ai",
+            actor="setup-test",
+            parameters={},
+        ),
+    )
+    secret_hash = (vault / "note.md").read_bytes()
+    secret_digest = sha256_bytes(secret_hash)
+
+    writer = FilesystemVaultWriter(
+        vault,
+        Settings(write_paths=[vault], block_secret_writes=True),
+    )
+    await writer.write_note_atomic(
+        "note.md",
+        "# Clean\n\nSafe text.\n",
+        overwrite=True,
+        expected_hash=secret_digest,
+        operation=OperationContext(
+            op="overwrite",
+            tool="write_note",
+            actor="setup-test",
+            parameters={},
+        ),
+    )
+    current = (vault / "note.md").read_bytes()
+
+    with pytest.raises(SecretWriteBlockedError):
+        await writer.revert_note_atomic(
+            "note.md",
+            secret_digest,
+            expected_hash=sha256_bytes(current),
+            operation=OperationContext(
+                op="revert",
+                tool="revert_note",
+                actor="revert-test",
+                parameters={},
+            ),
+        )
+    assert (vault / "note.md").read_bytes() == current

@@ -33,9 +33,15 @@ from datacron.core.config import (
     validate_extra_vault_prefix,
 )
 from datacron.core.durability import atomic_durable_write
-from datacron.core.paths import is_link_stat, resolve_sidecar_root, sidecar_vault_config
+from datacron.core.paths import (
+    is_link_stat,
+    is_within,
+    resolve_sidecar_root,
+    sidecar_vault_config,
+)
+from datacron.core.policy import SystemPolicyError, load_system_policy
 from datacron.core.scope import LinkedPathError, assert_path_chain_without_links
-from datacron.i18n import SUPPORTED_LOCALES
+from datacron.i18n import SUPPORTED_LOCALES, t
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -446,6 +452,13 @@ def write_vault_config_cas(
     resolved_root = vault_root.expanduser().resolve()
     active_settings = settings or get_settings()
     raw_cfg_path = sidecar_vault_config(resolved_root, settings=active_settings)
+    _, active_policy = load_system_policy()
+    if (
+        active_policy is not None
+        and active_policy.allowed_write_roots
+        and not any(is_within(raw_cfg_path, root) for root in active_policy.allowed_write_roots)
+    ):
+        raise SystemPolicyError(t("config_contract.outside_allowed_write_roots"))
     _verify_config_path_without_links(resolved_root, raw_cfg_path, active_settings)
 
     requested = dict(values)

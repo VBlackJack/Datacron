@@ -44,7 +44,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 _DEMO_VAULT = Path(__file__).parents[1] / "fixtures" / "demo-vault"
-_GET_NOTE_OUTPUT_SCHEMA_SHA256 = "ee76078c617ba6d3e7131e888564b84baf157d6eaea395503786748c2eb0ceaf"
+_GET_NOTE_OUTPUT_SCHEMA_SHA256 = "ebab9790c4b47154e6251087dfa1d6295e2dcac087140818f2e5593f306b90e3"
 
 
 @pytest.fixture

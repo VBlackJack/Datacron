@@ -143,7 +143,7 @@ flowchart TB
 | Lecture | `session_context` | Contexte initial borné et protocole commun versionné. | MCP memory tools |
 | Lecture | `prepare_follow_up` | Prépare les suivis sourcés sans écrire. | MCP memory tools |
 | Lecture | `get_follow_up` | Dernières révisions des suivis structurés. | MCP memory tools |
-| Read | `get_write_progress` | Suivi des reçus et de l'index pour plusieurs notes, en lecture seule. | MCP memory tools |
+| Lecture | `get_write_progress` | Suivi des reçus et de l'index pour plusieurs notes, en lecture seule. | MCP memory tools |
 | Lecture | `list_notes` | Liste paginée, filtrable par dossier et tags, avec identité et métadonnées. | VaultReader filesystem |
 | Lecture | `get_note` | Note par ULID, chunk id ou chemin ; contenu paginé, chunk ou plan de headings. | VaultReader + index de chunks |
 | Lecture | `search_text` | Recherche BM25 avec snippets classés et démotion des notes supersédées. | SQLite FTS5 |
@@ -179,7 +179,7 @@ l'application n'en déduit jamais un. Voir
 |---|---|---|
 | `datacron://vault/map` | Arbre folder/files avec titles | ~2k tokens |
 | `datacron://vault/info` | Stats du vault (count, last index, version) | ~200 tokens |
-| `datacron://policy/active` | Politique en vigueur (vide/permissive en MVP) | ~100 tokens |
+| `datacron://policy/active` | Politique effective (`read-only`/`read-write`, allowlist, profil d'outils, plafonds actifs) | ~100 tokens |
 
 ### 5.3 Garde-fous techniques (tous les tools)
 
@@ -311,10 +311,11 @@ restaurations à `mtime` plus ancien.
 `mtime`) ; relecture complète O(n) à chaque passe.
 
 ### ADR-014 - Expansion statique FR/EN avant le vectoriel
-L'expansion lors de la recherche est configurable dans `VAULT.yaml`. Elle ajoute les
-synonymes déclarés avant la recherche lexicale. Son efficacité dépend du vocabulaire et
-des requêtes ; mesurer rappel et précision sur des exemples représentatifs avant d'ajouter
-des correspondances. Les entrées multi-mots ne conviennent pas à ce mécanisme par tokens.
+L'expansion lors de la recherche est configurable dans `VAULT.yaml` (et `datacron glossary import`).
+Elle précompile les séquences de tokens (`CompiledTermExpansion`) et étend les mots simples,
+expressions avec trait d'union et locutions multi-mots sans sensibilité aux diacritiques (NFKD)
+avant la recherche lexicale FTS5. Son efficacité dépend du vocabulaire et des requêtes ; mesurer
+rappel et précision sur des exemples représentatifs avant d'ajouter des correspondances.
 
 ### ADR-015 - Temporal re-ranking conservateur
 Le retrieval exploite seulement les signaux explicites : `supersedes` démote fortement les
@@ -433,19 +434,36 @@ datacron/                              # GitHub: VBlackJack/Datacron
 ├── server.json                        # Descripteur du MCP Registry
 ├── src/datacron/
 │   ├── __init__.py                    # version, API publique
+│   ├── audit_export.py                # Export du journal en lecture seule (JSON / CSV)
 │   ├── bootstrap.py                   # Bootstrap du vault partagé par init et setup
 │   ├── cli.py                         # Point d'entrée Typer (`datacron`)
+│   ├── cli_enterprise.py              # Commandes `doctor`, `demo`, `stats`, `audit`, `glossary`, CI/policy
+│   ├── cli_help.py                    # Helpers partagés d'options CLI et de confinement
 │   ├── cli_library.py                 # Commandes `datacron library` (navigation hors ligne)
+│   ├── config_contract.py             # Contrat CAS de config Companion / VAULT.yaml
 │   ├── contradictions.py              # Candidats et propositions de contradiction
+│   ├── demo.py                        # Démonstration autonome en 4 étapes (`datacron demo`)
+│   ├── doctor.py                      # Diagnostic en lecture seule et bundle de support pseudonymisé
+│   ├── glossary.py                    # Importateur `query_expansion` dans `VAULT.yaml` (CSV/YAML/JSON)
+│   ├── graph_health.py                # Analyse des wikilinks cassés et santé du graphe
+│   ├── memory_compaction.py           # Compaction des anciennes notes sous politique et CAS
+│   ├── migration.py                   # Migration Dual-Vault et nettoyage de la source
+│   ├── quality_check.py               # Contrôle qualité CI unifié (`secrets`, liens, fraîcheur, SARIF)
 │   ├── reliability.py                 # Scan de fiabilité en lecture seule
 │   ├── scrubber.py                    # Scrubber d'intégrité reprenable
+│   ├── secret_scan.py                 # Scanner de secrets en lecture seule (`text`, `json`, `sarif`)
 │   ├── setup_wizard.py                # `datacron setup` guidé
-│   ├── core/                          # Config (zero hardcoding), chemins, hachage,
-│   │                                  # frontmatter, durabilité, journal d'opérations,
+│   ├── stats.py                       # Métriques locales d'adoption, fraîcheur et journal
+│   ├── team_template.py               # Gabarits YAML d'équipe partageables et schéma
+│   ├── companion/                     # Serveur HTTP local Companion, API, Inbox, UI et thème
+│   ├── i18n/                          # Catalogue EN/FR et fonctions de traduction
+│   ├── core/                          # Config, chemins, link_guards, policy, regex_safety,
+│   │                                  # security, query_expansion, runbook_scope, hashing,
+│   │                                  # manifest_types, frontmatter, durabilité, operation_log,
 │   │                                  # lecteur/écrivain du vault, scope, sections
 │   ├── mcp/
 │   │   ├── server.py                  # Entrée MCPServer (`datacron mcp serve`)
-│   │   ├── tools/                     # Tools read/write/ops/advisory, par domaine
+│   │   ├── tools/                     # Outils read/write/ops/advisory/runbook/essential
 │   │   ├── resources.py               # 3 resources
 │   │   ├── health.py                  # Payload de santé opérationnelle
 │   │   ├── security_manifest.py       # Manifeste fermé des capacités des tools
@@ -457,7 +475,7 @@ datacron/                              # GitHub: VBlackJack/Datacron
 │   │   ├── reconcile.py               # Réconciliation incrémentale
 │   │   ├── ripgrep.py                 # Enveloppe subprocess + repli regex indexé
 │   │   └── wikilinks.py               # Extraction du graphe
-│   ├── organization/                  # Règles, tags, planificateur, manifeste, bibliothèque
+│   ├── organization/                  # Règles, tags, planificateur, manifeste, runbooks, bibliothèque
 │   ├── eval/
 │   │   ├── harness.py                 # Cadre d'eval retrieval
 │   │   ├── conversation_trace.py      # Évaluation de traces de conversation
@@ -481,6 +499,7 @@ datacron/                              # GitHub: VBlackJack/Datacron
 ├── scripts/
 │   ├── check_invariants.py            # ruff + mypy + tests d'invariants (garde de la CI)
 │   ├── ci_scope.py                    # Matrice CI réduite pour la documentation seule
+│   ├── clear_execstack.py             # Effacement/contrôle PT_GNU_STACK ELF Linux
 │   ├── bump_version.py                # Incrément CalVer
 │   ├── release_preflight.py           # Invariants Git de release, phase par phase
 │   ├── release.bat                    # Pilote de release Windows
@@ -543,6 +562,10 @@ sequenceDiagram
 | Audit | Pas de traçabilité | Une ligne d'audit sur chaque appel ; un journal NDJSON append-only pour chaque écriture validée |
 | Écriture accidentelle | Datacron modifie un fichier non prévu | `DATACRON_WRITE_PATHS` obligatoire, confinement strict, writes OFF par défaut |
 | Perte de contenu | Overwrite destructif | Historique adressé par contenu + écriture atomique temp/replace |
+| Politique entreprise | La config poste relâche les plafonds | `policy.yaml` OS verrouillé + fusion au plus strict avec `DATACRON_POLICY_FILE` dans `Settings.model_copy`, Companion et CLI |
+| Traversée de liens | Contournement via lien symbolique / jonction | Refus sur toute la chaîne des ancêtres par `datacron.core.link_guards` avant `.resolve()` |
+| Fuites et ReDoS | Identifiants exposés ou regex catastrophiques | `SecretRedactor`, `block_secret_writes`, garde regex AST (`re._parser`) dans `datacron.core.regex_safety`, `scan-secrets` |
+| HTTP Companion | Requêtes locales cross-origin ou non autorisées | Écoute `127.0.0.1` uniquement, contrôles `Host` + `Origin` sur `GET` et `POST`, nonce CSP, jeton de session, HTTP `403` |
 | Privacy LLM cloud | Chunks partent chez Anthropic via Claude | Documenté honnêtement dans la section [Vie privée et sécurité](../../README.fr.md#vie-privée-et-sécurité) du README |
 
 ---
@@ -603,4 +626,4 @@ existantes après validation et révision ; la préparation n'applique jamais le
 Voir [Bibliothèque hors ligne](human-library.md) pour les étapes et protections, et
 [Améliorations de fiabilité](improvements.md) pour les contrats de rejeu et d'indexation.
 
-*Mis à jour le 2026-09-15 pour l'implémentation source.*
+*Mis à jour le 2026-12-02 pour l'implémentation source.*

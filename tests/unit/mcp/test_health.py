@@ -16,6 +16,8 @@
 from __future__ import annotations
 
 import hashlib
+import sqlite3
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
@@ -23,6 +25,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 
 from datacron.core.config import Settings
+from datacron.core.frontmatter import parse as frontmatter_parse
 from datacron.core.hashing import sha256_bytes
 from datacron.core.operation_log import OperationRecord
 from datacron.core.paths import sidecar_index_db
@@ -43,6 +46,7 @@ from datacron.reliability import (
     WIKILINK_NONEXISTENT,
     ReliabilityScan,
     ReliabilityViolation,
+    scan_vault_read_only,
 )
 
 if TYPE_CHECKING:
@@ -327,3 +331,102 @@ async def test_get_health_reports_bounded_sanitized_recovery_blocks(
             }
         ],
     }
+
+
+def test_scan_vault_read_only_parses_admitted_notes_only_and_never_opens_history_blobs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scan stays fast by what it skips, so the skips are the oracle, not a clock.
+
+    Excluded notes are hashed for the byte checksum but never parsed; the history
+    folder never reaches ``sqlite3.connect`` and no sidecar Markdown reaches the walk. A
+    sidecar database outside the skipped folders is opened, which proves the spy is wired.
+    """
+    vault = tmp_path / "vault"
+    admitted = vault / "notes"
+    excluded = vault / "Private"
+    history = vault / ".datacron" / "history"
+    admitted.mkdir(parents=True)
+    excluded.mkdir(parents=True)
+    history.mkdir(parents=True)
+    (vault / ".datacron" / "VAULT.yaml").write_text(
+        "excluded_folders:\n  - Private\n", encoding="utf-8"
+    )
+    for index in range(300):
+        (admitted / f"note-{index:03d}.md").write_text(
+            f"---\ntitle: Note {index}\n---\n# Note {index}\n\nBody text {index}.\n",
+            encoding="utf-8",
+        )
+    for index in range(200):
+        (excluded / f"secret-{index:03d}.md").write_text(f"# Excluded {index}\n", encoding="utf-8")
+    for index in range(50):
+        (history / f"{index:064x}.db").write_bytes(b"blob")
+        (history / f"{index:064x}.md").write_text(f"# History {index}\n", encoding="utf-8")
+    opened_sidecar = vault / ".datacron" / "control.db"
+    opened_sidecar.write_bytes(b"blob")
+
+    import datacron.reliability as reliability_module
+
+    parse_calls = 0
+    connected: list[str] = []
+    real_connect = sqlite3.connect
+
+    def counting_parse(raw: str) -> tuple[dict[str, Any], str]:
+        nonlocal parse_calls
+        parse_calls += 1
+        return frontmatter_parse(raw)
+
+    def recording_connect(database: str, *args: Any, **kwargs: Any) -> Any:
+        connected.append(database)
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(reliability_module, "parse", counting_parse)
+    monkeypatch.setattr(sqlite3, "connect", recording_connect)
+
+    started = time.process_time()
+    scan = scan_vault_read_only(vault)
+    elapsed = time.process_time() - started
+
+    assert scan.notes_count == 300
+    assert parse_calls == 300
+    hashed = [rel_path for rel_path, _digest in scan.content_hashes]
+    assert sum(rel_path.startswith("Private/") for rel_path in hashed) == 200
+    assert not [rel_path for rel_path in hashed if rel_path.startswith(".datacron/")]
+    assert connected == [f"{opened_sidecar.resolve().as_uri()}?mode=ro"]
+    assert elapsed < 10.0, f"scan_vault_read_only took {elapsed:.3f}s of CPU time"
+
+
+def test_reliability_skips_symlink_dir_and_tolerates_non_utf8_sidecar_ulids(
+    tmp_path: Path,
+) -> None:
+    import os
+    import sys
+
+    vault = tmp_path / "vault"
+    outside = tmp_path / "outside"
+    (vault / "notes").mkdir(parents=True)
+    outside.mkdir()
+    (vault / "notes" / "ok.md").write_text("# OK\n", encoding="utf-8")
+    (outside / "leak.md").write_text("# Leak\n", encoding="utf-8")
+    sidecar = vault / ".datacron"
+    sidecar.mkdir(parents=True)
+    (sidecar / "ulids.json").write_bytes(b"\xff\xfe\xfd")
+
+    link = vault / "notes" / "linked_dir"
+    try:
+        os.symlink(outside, link, target_is_directory=True)
+    except OSError:
+        # Windows without the symlink privilege: a junction escapes the vault the
+        # same way and needs no privilege, so the escape is still exercised.
+        if sys.platform == "win32":
+            import _winapi
+
+            _winapi.CreateJunction(str(outside), str(link))
+        else:
+            raise
+    assert (link / "leak.md").is_file(), "the directory link was not created"
+
+    scan = scan_vault_read_only(vault)
+    assert scan.notes_count == 1
+    hashed = [rel_path for rel_path, _digest in scan.content_hashes]
+    assert hashed == ["notes/ok.md"]

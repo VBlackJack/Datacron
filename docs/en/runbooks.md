@@ -119,7 +119,7 @@ runbook files troubleshooting under `50-troubleshooting`, another under
 | Key | Meaning |
 |---|---|
 | `stem` | File stem a creation uses, without `.md`. It must match its own `match`, and no other role's pattern, or the next capture could not find the file again. |
-| `match` | Regular expression matched against the whole stem. A pattern with nested repetition is refused. |
+| `match` | Regular expression matched against the whole stem. A pattern with nested repetition is refused, and one that exceeds the runtime timeout finds no role (a warning is logged). Stems longer than 255 characters are never matched. |
 | `title` | The `# ` title of a file this role creates. A role without one is never created, only written into when its file exists. |
 
 ## Capturing a fact: `runbook_capture`
@@ -198,12 +198,14 @@ Each step refuses rather than guesses, and the refusal lists the candidates:
 - **Frontmatter**: a file without one keeps none. A file with one gets
   `last_verified` only from a `measured` capture, and `updated` only when it already
   has that key. `origin` and `confidence` are never written.
-- **Secrets**: a field that holds what looks like a secret (the redaction detector and
-  `DATACRON_SECRET_REDACTION_PATTERNS`) is refused, without echoing it. It is refused
-  rather than masked: a masked command is a wrong command. A thumbprint or fingerprint
-  written as `thumbprint=...` is refused too; write it with a placeholder.
-- **Structure**: prose that Markdown would read as a heading is refused, and every
-  write is checked to leave every other heading of the file readable.
+- **Secrets**: any field (including `source` when `block_secret_writes` is enabled) that holds
+  what looks like a secret (the redaction detector and `DATACRON_SECRET_REDACTION_PATTERNS`)
+  is refused without echoing it. It is refused rather than masked: a masked command is a wrong
+  command. A thumbprint or fingerprint written as `thumbprint=...` is refused too; write it
+  with a placeholder.
+- **Structure**: prose that Markdown would read as a heading or that leaves an unclosed
+  fenced code block (` ``` ` / `~~~`) is refused, and every write is checked to leave every
+  other heading of the file readable.
 
 The receipt gives `runbook`, `rel_path`, `role`, `heading`, `action` (`created`,
 `appended`, `updated`, `duplicate_skipped`), `language`, `runbook_created`,
@@ -218,8 +220,8 @@ signals carry that, and none of them costs a client rule file:
   are the memory protocol block followed by one runbook paragraph and nothing else.
   Without the tool they are exactly the protocol block. The paragraph is not part of
   the memory contract: its version and hash do not change, and `datacron protocol
-  install` never writes it into a client's rules, whose budget (6000 characters for
-  Windsurf) the block nearly fills already.
+  install` never writes it into a client's rules, where Windsurf gets a compact variant
+  (~1,511 characters) leaving over 4,400 characters within its 6,000-character budget.
 - **Tool description.** The description of `runbook_capture` repeats when to call it,
   how a project gets its runbook, the three provenance values and the refusal of
   guesses and secrets, for clients that ignore server instructions.
@@ -235,10 +237,12 @@ git working tree, `git diff` shows the capture and `git restore` undoes it.
 
 ## Write boundary
 
-A runbook file is writable only when all of these hold, judged after the path is
-resolved (a `..` segment is followed first):
+A runbook file is writable only when every lexical check and resolved check passes. Relative
+paths first pass `assert_vault_rel_path` (refusing `..` traversal, control characters, and
+UNC `//` prefixes), and both the target path and `runbook_vault` pass full-ancestor
+`assert_unlinked_host_path` before `.resolve()`. After resolution, all of these must hold:
 
-1. it lies inside the runbook vault, itself inside the served vault;
+1. it lies inside the runbook vault, itself inside the served vault (and within `policy.yaml` `allowed_write_roots` when locked system policy restricts write roots);
 2. its first folder under the runbook vault is named by `directory_naming`;
 3. it is a Markdown file;
 4. it is not under one of the `protected_paths`;

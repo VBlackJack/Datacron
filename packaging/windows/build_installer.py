@@ -31,8 +31,10 @@ _DEFAULT_PAYLOAD: Final[Path] = _REPO_ROOT / "dist" / "datacron.exe"
 _INSTALLER_SCRIPT: Final[Path] = Path(__file__).with_name("datacron-installer.iss")
 _INSTALLER_OUTPUT: Final[Path] = _REPO_ROOT / "dist-installer" / "Datacron-Setup.exe"
 _VERSION_PATTERN: Final[re.Pattern[str]] = re.compile(r"^\d{4}\.\d{4}\.\d{2}$")
+_PAYLOAD_VERSION_TIMEOUT_SECONDS: Final[int] = 30
 _RESERVED_ISCC_DEFINES: Final[tuple[str, ...]] = (
     "/dappversion",
+    "/dpayloadpath",
     "/dpayloadversionverified",
 )
 
@@ -81,9 +83,10 @@ def validate_payload(executable: Path, app_version: str) -> str:
             cwd=_REPO_ROOT,
             capture_output=True,
             text=True,
+            timeout=_PAYLOAD_VERSION_TIMEOUT_SECONDS,
             check=False,
         )
-    except OSError as exc:
+    except (OSError, subprocess.TimeoutExpired) as exc:
         raise InstallerBuildError(
             f"Could not execute installer payload '{executable}': {exc}. "
             "Rebuild dist/datacron.exe before compiling the installer."
@@ -121,7 +124,10 @@ def _resolve_iscc_path(candidate: Path) -> Path:
 def _validate_additional_iscc_arguments(arguments: Sequence[str]) -> None:
     for argument in arguments:
         folded = argument.casefold()
-        if any(folded.startswith(prefix) for prefix in _RESERVED_ISCC_DEFINES):
+        if folded.startswith("-d"):
+            folded = "/" + folded[1:]
+        define_key = folded.split("=", 1)[0]
+        if define_key in _RESERVED_ISCC_DEFINES:
             raise InstallerBuildError(
                 f"ISCC argument '{argument}' attempts to override a reserved version define."
             )
@@ -142,9 +148,11 @@ def build_installer(
         raise InstallerBuildError(f"Installer script is missing: {_INSTALLER_SCRIPT}")
 
     print(f"[installer] Validated payload: {validated_output}", flush=True)
+    resolved_payload = executable.expanduser().resolve()
     command = [
         str(compiler),
         f"/DAppVersion={app_version}",
+        f"/DPayloadPath={resolved_payload}",
         f"/DPayloadVersionVerified={app_version}",
         *additional_iscc_arguments,
         str(_INSTALLER_SCRIPT),

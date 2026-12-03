@@ -12,8 +12,9 @@ These answers describe the current Datacron behavior. For the complete workflows
 Interactive setup uses the vault path you select; its default is the current directory. Current
 releases explain that choice before prompting. Non-interactive `setup --yes` no longer adopts an
 arbitrary directory: it requires `--vault`, `DATACRON_VAULT_ROOT`, or an existing
-`.datacron/VAULT.yaml` in the current directory. The user profile root itself is always refused,
-even when passed explicitly. A dedicated subfolder inside the profile remains valid.
+`.datacron/VAULT.yaml` in the current directory. The root of your user profile folder itself is
+always refused in CLI setup and Datacron Companion, even when passed explicitly. A dedicated
+subfolder inside the profile remains valid.
 
 Remove only Datacron's MCP entries for the wrong target, then set up the correct folder:
 
@@ -38,8 +39,9 @@ index, not client registrations.
 By default, AI assistants can read your notes but never change them. To let them create and
 update notes, enable **Let my AI assistants write notes** in Datacron Setup. The default
 permission covers only three dedicated subfolders: `<vault>/_memory`, `<vault>/_drafts`, and
-`<vault>/_journal`. Everything else stays untouched. Certified `--read-only` mode blocks writing
-even when this permission is enabled.
+`<vault>/_journal`. Everything else stays untouched. Certified `--read-only` mode and locked
+enterprise `policy.yaml` ceilings (`force_read_only`, `allowed_write_roots`) block writing even
+when this permission is enabled.
 
 You can enable writing later by running setup again, then restarting the AI assistant so it
 reloads the configuration:
@@ -89,9 +91,10 @@ installations, but its `<YOUR_VAULT>` placeholders must be replaced in the MCP e
 ## Why did the memory protocol install fail for Windsurf?
 
 Windsurf keeps its global rules in `~/.codeium/windsurf/memories/global_rules.md` and accepts at
-most 6000 characters in that file. The Datacron protocol block alone takes about 5800 of them, so
-about 200 characters remain for your own rules. As soon as the file already holds more than
-that, the install is refused for Windsurf.
+most 6000 characters in that file. Datacron installs a compact Windsurf-specific block of about
+1,520 characters (leaving about 4,470 characters for your own rules, compared to the ~5,800-character
+block used on other clients). Only if your existing rules plus that compact block exceed 6000
+characters is the install refused for Windsurf.
 
 What happens:
 
@@ -102,17 +105,16 @@ What happens:
   Windsurf, with the size of the block, the size of your existing rules, and how many characters
   are over the limit. The other clients are installed normally.
 
-To free the space, move your own global rules out of `global_rules.md`, for example into a
-workspace rule under `.windsurf/rules/` of the project that needs them, until the file holds
-less than about 200 characters of your text. Then run the install again:
+To free the space, move excess global rules out of `global_rules.md`, for example into a
+workspace rule under `.windsurf/rules/` of the project that needs them, until enough budget
+remains for your rules plus the compact ~1,520-character block. Then run the install again:
 
 ```bash
 datacron protocol install --client windsurf
 ```
 
 If you prefer to keep your global rules where they are, leave the protocol out of Windsurf: the
-tools keep working, and the other clients still receive the protocol. A shorter
-Windsurf-specific protocol block is not available yet.
+tools keep working, and the other clients still receive the protocol.
 
 ## Why does the CLI say "Unknown client X" when the documentation lists it?
 
@@ -192,14 +194,20 @@ Datacron-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /VAULT="C:\Users\me\Notes" /IND
 ```
 
 - `/VAULT="PATH"`: select the vault; required for a silent install.
+- `/MEMORYVAULT="PATH"`: optional dedicated Memory Vault root for Dual-Vault mode.
+- `/SINGLEVAULT`: return a Dual-Vault install to Single-Vault (cannot be combined with `/MEMORYVAULT=`).
+- `/RUNBOOKVAULT="PATH"`: optional runbooks folder inside the vault.
 - `/INDEX`: build the index during installation. Without it, silent setup skips indexing.
 - `/RESETCONFIG`: delete the selected vault's Datacron config and generated index before setup.
+- `/PRESET=enterprise-readonly` or `/PRESET=team-runbook`: apply the corresponding deployment preset.
 - `/ENABLEWRITE`: enable write tools with the `_memory`, `_drafts`, and `_journal` allowlist.
+- `/DISABLEWRITE`: remove the write allowlist from every client entry.
 - `/MACHINEWIDEWRITE`: also persist that allowlist in the user environment; ignored unless
-  `/ENABLEWRITE` is present.
+  `/ENABLEWRITE` or `/PRESET=team-runbook` is present (and cannot be combined with `/PRESET=enterprise-readonly`).
 
-Without `/RESETCONFIG`, existing configuration is kept. Without `/ENABLEWRITE`, the installer
-passes no write flag to setup and leaves an existing user write environment unchanged.
+Without `/RESETCONFIG`, existing configuration is kept. Without `/ENABLEWRITE`, `/DISABLEWRITE`,
+or `/PRESET=...`, the installer passes no write flag to setup and leaves an existing user write
+environment unchanged.
 
 ## What does the Windows uninstaller remove, and what does it leave behind?
 
@@ -209,18 +217,47 @@ protocol blocks, the application directory and shortcuts, Datacron's user `PATH`
 installer's registry state. Other MCP servers in shared config files are preserved.
 
 It never deletes the vault, Markdown notes, or the `.datacron` sidecar, including the config,
-index, identities, history, operation journal, audit data, and logs. It also leaves an existing
-`DATACRON_WRITE_PATHS` user environment value unchanged. Project protocol blocks installed
+index, identities, history, operation journal, audit data, and logs. It removes `DATACRON_WRITE_PATHS`
+from the user environment only when this installer created it (`/MACHINEWIDEWRITE` or the second
+write box) and nobody changed it since; any pre-existing or user-modified `DATACRON_WRITE_PATHS`
+value is left unchanged. Project protocol blocks installed
 manually and project registrations for other vaults may remain; remove them with
 `datacron protocol uninstall` or `datacron unregister` before uninstalling the executable.
 
+## Do I need ripgrep?
+
+No, but it is recommended. `search_regex` uses ripgrep when the server finds it. Without
+ripgrep it falls back to a built-in scan, which:
+
+- is slower, and searches only the indexed notes: a note changed outside Datacron is seen once
+  the index has caught up with it;
+- uses Python regular-expression syntax instead of ripgrep's, so a few patterns behave
+  differently;
+- refuses patterns longer than 512 characters and stops when its time budget
+  (`DATACRON_REGEX_FALLBACK_TIMEOUT_SECONDS`) runs out, which a query that matches nothing can
+  reach on a large vault.
+
+The Windows installer does not include ripgrep. `datacron status` shows which backend is in use
+on its `regex:` line. To add ripgrep:
+
+1. Install it: `winget install BurntSushi.ripgrep.MSVC` on Windows, `apt install ripgrep` or
+   `brew install ripgrep` elsewhere.
+2. Restart your AI client: a client that is already running keeps its old `PATH`.
+3. Check what the server sees: `datacron status` checks the `PATH` of the terminal it runs
+   in, while the server started by your client reports its own view as
+   `capabilities.regex_search_ripgrep` in `session_context`. If that is still `false` after
+   the restart, set `DATACRON_RIPGREP_PATH` to the absolute path of `rg` (on Windows,
+   `(Get-Command rg).Source` prints it) in the environment of the server.
+
 ## Where are the logs, and how do I diagnose a problem?
 
-Setup creates `<vault>/.datacron/logs/`, and `datacron status --vault "VAULT_PATH"` reports the
-vault, note count, index state, index database, and the expected daily sidecar log path. Start
-diagnosis with that command and verify it points to the intended vault.
+Setup creates `<vault>/.datacron/logs/`, `datacron status --vault "VAULT_PATH"` reports the
+vault, note count, index state, index database, and expected daily sidecar log path, and
+`datacron doctor --vault "VAULT_PATH"` (or `--support-bundle support-bundle.json`, which works even
+when `policy.yaml` is invalid and scrubs paths and secrets automatically) checks system policy,
+index, and clients read-only. Start diagnosis with those commands and verify the intended vault.
 
-The active FileLogger location is controlled by `DATACRON_LOG_DIR`; its current default is
+The location of the runtime log files is controlled by `DATACRON_LOG_DIR`; its current default is
 `~/.datacron/logs`. If the sidecar log directory is empty, check that environment value and the
 default directory. Set `DATACRON_LOG_DIR` to `<vault>/.datacron/logs` in the server environment if
 you want runtime logs colocated with the vault. Daily files use the name

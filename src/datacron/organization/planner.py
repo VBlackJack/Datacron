@@ -28,7 +28,7 @@ import hashlib
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import date
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any, Final, final
@@ -53,7 +53,12 @@ from datacron.core.paths import (
 from datacron.core.scope import NoteAdmissionError, SingleTenantVaultScope
 from datacron.core.vault import SKIPPED_FOLDERS, NoteAdmissionPolicy
 from datacron.indexing.wikilinks import extract_wikilink_targets
-from datacron.organization.freshness import FreshnessStatus, assess_freshness
+from datacron.organization.freshness import (
+    FreshnessStatus,
+    assess_freshness,
+    assess_verification_date,
+    utc_today,
+)
 from datacron.organization.rules import matches_naming, resolve_rule
 from datacron.organization.subject_state import (
     LAST_VERIFIED_KEY,
@@ -722,35 +727,33 @@ def _evaluate_subject_folder(
     return found
 
 
-def _utc_today() -> date:
-    """The run date every freshness age is measured against."""
-    return datetime.now(UTC).date()
-
-
 def _freshness(
     state_notes: Iterable[tuple[OrganizationNoteSnapshot, str]],
     *,
     freshness_days: int,
     today: date,
 ) -> tuple[FreshnessEntry, ...]:
-    """List state notes whose ``last_verified`` is missing or older than the threshold."""
+    """List state notes whose ``last_verified`` is missing, invalid, or older than the threshold."""
     entries: list[FreshnessEntry] = []
     for note, tag in state_notes:
-        if note.last_verified is None:
-            entries.append(
-                FreshnessEntry(rel_path=note.rel_path, tag=tag, last_verified=None, age_days=None)
-            )
+        raw_value = (
+            note.last_verified_raw if note.last_verified_raw is not None else note.last_verified
+        )
+        status, day, age_days = assess_verification_date(
+            raw_value,
+            window=freshness_days,
+            today=today,
+        )
+        if status is FreshnessStatus.FRESH:
             continue
-        age_days = (today - date.fromisoformat(note.last_verified)).days
-        if age_days > freshness_days:
-            entries.append(
-                FreshnessEntry(
-                    rel_path=note.rel_path,
-                    tag=tag,
-                    last_verified=note.last_verified,
-                    age_days=age_days,
-                )
+        entries.append(
+            FreshnessEntry(
+                rel_path=note.rel_path,
+                tag=tag,
+                last_verified=day,
+                age_days=age_days,
             )
+        )
     return tuple(sorted(entries, key=lambda item: item.rel_path))
 
 
@@ -866,7 +869,7 @@ def _plan_snapshots(
                     organization,
                 )
             )
-    run_date = today if today is not None else _utc_today()
+    run_date = today if today is not None else utc_today()
     freshness: tuple[FreshnessEntry, ...] | None = None
     if freshness_days is not None:
         freshness = _freshness(

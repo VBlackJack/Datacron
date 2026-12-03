@@ -366,7 +366,7 @@ datacron reorganize --vault /path/to/vault --dry-run --freshness-by-type
 | `--dry-run` | **Required.** No other mode exists, and the flag must never become implicit. |
 | `--json` | Stable machine-readable report instead of text. |
 | `--kind` | Restrict the report to one kind: `WRONG_FOLDER`, `NAMING`, `OVER_SIZE`, `UNGOVERNED`, `UNKNOWN_TAG`, `TAG_CARDINALITY`, `NO_STATE_NOTE`, `UNLINKED` or `UNBALANCED_FENCE`. |
-| `--freshness-days N` | Also list the state notes whose `last_verified` is missing or older than `N` days (positive integer). Informative: the exit code is unchanged. |
+| `--freshness-days N` | Also list the state notes whose `last_verified` is missing, older than `N` days (positive integer), or invalid/future (works even without `VAULT.yaml` in zero-convention mode). Informative: the exit code is unchanged. |
 | `--freshness-by-type` | Also list the governed notes that are `stale`, `unverified` or `invalid` under the `review_after_days` of their own rule. Informative: the exit code is unchanged. |
 
 `--dry-run` must be passed explicitly. Omitted, the command refuses to run. An unknown

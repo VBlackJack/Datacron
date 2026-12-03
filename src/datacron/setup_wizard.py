@@ -27,18 +27,18 @@ import importlib
 import json
 import os
 import shlex
-import shutil
 import stat
 import sys
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Final, Literal, Protocol, cast
+from typing import Any, Final, Literal, Protocol, cast
 
 import yaml
 
 from datacron.bootstrap import BootstrapResult, initialize_vault
+from datacron.config_contract import read_vault_config_snapshot, write_vault_config_cas
 from datacron.core.config import (
     INDEX_DIR_NAME,
     MEMORY_SUBFOLDER_NAME,
@@ -49,6 +49,7 @@ from datacron.core.config import (
     VAULT_CONFIG_FILENAME,
     Settings,
     VaultConfig,
+    enforce_system_policy,
     get_settings,
     load_vault_config,
 )
@@ -57,10 +58,13 @@ from datacron.core.logger import get_logger
 from datacron.core.paths import (
     LINK_REPARSE_TAGS,
     is_link_stat,
+    is_within,
     sidecar_index_db,
     sidecar_index_dir,
     sidecar_vault_config,
 )
+from datacron.core.policy import EnterprisePolicy, load_system_policy
+from datacron.core.runbook_scope import RunbookScopeError, runbook_vault_folder
 from datacron.core.vault import build_configured_reader
 from datacron.i18n import t
 from datacron.indexing.chunker import MarkdownChunker
@@ -102,12 +106,16 @@ __all__ = [
     "CLIENT_NONE",
     "DEFAULT_WRITE_SUBFOLDERS",
     "INSTALL_SCOPE_CHOICES",
+    "SETUP_PRESET_CHOICES",
+    "SETUP_PRESET_ENTERPRISE_READONLY",
+    "SETUP_PRESET_TEAM_RUNBOOK",
     "MachineWriteEnvResult",
     "ResetExecutionError",
     "ResetGuardError",
     "ResetResult",
     "SetupPlan",
     "SetupResult",
+    "apply_setup_preset",
     "claude_code_stdio_config",
     "configure_user_write_env",
     "default_write_paths",
@@ -137,6 +145,13 @@ INSTALL_SCOPE_CHOICES: Final[tuple[str, ...]] = (
     INSTALL_SCOPE_BOTH,
     INSTALL_SCOPE_USER,
     INSTALL_SCOPE_PROJECT,
+)
+
+SETUP_PRESET_ENTERPRISE_READONLY: Final[str] = "enterprise-readonly"
+SETUP_PRESET_TEAM_RUNBOOK: Final[str] = "team-runbook"
+SETUP_PRESET_CHOICES: Final[tuple[str, ...]] = (
+    SETUP_PRESET_ENTERPRISE_READONLY,
+    SETUP_PRESET_TEAM_RUNBOOK,
 )
 
 # Default write-enabled subfolders. The vault root itself is deliberately never
@@ -275,6 +290,7 @@ class SetupPlan:
     runbook_vault_path: Path | None = None
     force: bool = False
     reset: bool = False
+    vault_config_overrides: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -326,6 +342,57 @@ class SetupResult:
     client_errors: list[str] = field(default_factory=list)
 
 
+def apply_setup_preset(
+    preset: str,
+    plan: SetupPlan,
+    *,
+    explicit_fields: set[str] | None = None,
+) -> SetupPlan:
+    """Apply enterprise configuration defaults to ``plan`` for ``preset``."""
+    explicit = explicit_fields or set()
+    cleaned = preset.strip().lower()
+    if cleaned not in SETUP_PRESET_CHOICES:
+        raise ValueError(
+            t("cli.setup.unknown_preset", preset=preset, choices=list(SETUP_PRESET_CHOICES))
+        )
+    if cleaned == SETUP_PRESET_ENTERPRISE_READONLY:
+        if "enable_write" in explicit and plan.enable_write:
+            raise ValueError(t("cli.setup.preset_ro_no_write"))
+        if "write_paths" in explicit and plan.write_paths:
+            raise ValueError(t("cli.setup.preset_ro_no_write_paths"))
+        if "runbook_vault_path" in explicit and plan.runbook_vault_path is not None:
+            raise ValueError(t("cli.setup.preset_ro_no_runbook"))
+        if "read_only" in explicit and plan.read_only is False:
+            raise ValueError(t("cli.setup.preset_ro_no_mutable"))
+        return replace(
+            plan,
+            read_only=True,
+            enable_write=False,
+            write_paths=[],
+            durability=plan.durability if "durability" in explicit else "strict",
+            tool_profile=plan.tool_profile if "tool_profile" in explicit else "essential",
+        )
+    if "read_only" in explicit and plan.read_only:
+        raise ValueError(t("cli.setup.preset_team_no_ro"))
+    if "enable_write" in explicit and plan.enable_write is False:
+        raise ValueError(t("cli.setup.preset_team_no_disable_write"))
+    default_runbook = (
+        plan.vault_path.expanduser().resolve() / RUNBOOKS_SUBFOLDER_NAME
+        if plan.memory_vault_path is None
+        else plan.memory_vault_path.expanduser().resolve() / RUNBOOKS_SUBFOLDER_NAME
+    )
+    return replace(
+        plan,
+        read_only=False,
+        enable_write=plan.enable_write if "enable_write" in explicit else True,
+        durability=plan.durability if "durability" in explicit else "strict",
+        tool_profile=plan.tool_profile if "tool_profile" in explicit else "standard",
+        runbook_vault_path=(
+            plan.runbook_vault_path if "runbook_vault_path" in explicit else default_runbook
+        ),
+    )
+
+
 def _validate_plan(plan: SetupPlan) -> None:
     """Reject a plan with out-of-range enumerated values before any I/O."""
     if plan.client not in CLIENT_CHOICES:
@@ -364,12 +431,15 @@ def _runbook_vault_inside(plan: SetupPlan) -> bool:
     """Return whether the plan's runbook folder lies where the server can serve it."""
     if plan.runbook_vault_path is None:
         return True
-    folder = plan.runbook_vault_path.expanduser().resolve()
-    if plan.memory_vault_path is not None:
-        memory = plan.memory_vault_path.expanduser().resolve()
-        if folder.is_relative_to(memory):
-            return folder.is_relative_to(memory / RUNBOOKS_SUBFOLDER_NAME)
-    return folder.is_relative_to(plan.vault_path.expanduser().resolve())
+    try:
+        runbook_vault_folder(
+            plan.vault_path,
+            plan.runbook_vault_path,
+            memory_root=plan.memory_vault_path,
+        )
+    except RunbookScopeError:
+        return False
+    return True
 
 
 def _scopes_for(install_scope: str) -> tuple[str, ...]:
@@ -452,6 +522,23 @@ def _guard_reset_paths(
     return config, index
 
 
+def _safe_rmtree_no_links(root: Path) -> None:
+    """Recursively remove ``root``, refusing any symlink or NTFS junction inside."""
+    if _is_linked_path(root):
+        raise ResetGuardError(t("cli.setup.reset_link_refused", path=root))
+    with os.scandir(root) as it:
+        entries = list(it)
+    for entry in entries:
+        entry_path = Path(entry.path)
+        if _is_linked_path(entry_path):
+            raise ResetGuardError(t("cli.setup.reset_link_refused", path=entry_path))
+        if entry.is_dir(follow_symlinks=False):
+            _safe_rmtree_no_links(entry_path)
+        else:
+            entry_path.unlink()
+    root.rmdir()
+
+
 def reset_user_state(
     vault_root: Path,
     *,
@@ -466,7 +553,7 @@ def reset_user_state(
     index_removed = False
     if index.exists():
         try:
-            shutil.rmtree(index)
+            _safe_rmtree_no_links(index)
         except OSError as exc:
             raise ResetExecutionError(
                 "Could not reset Datacron config and index. Close all AI clients using "
@@ -505,10 +592,8 @@ async def _build_index(
     Mirrors the incremental path of ``datacron index``: unchanged notes are
     skipped, changed ones re-chunked, vanished ones deleted.
     """
-    index_settings = (
-        settings
-        if memory_root is None
-        else settings.model_copy(update={"memory_root": memory_root})
+    index_settings = settings.model_copy(
+        update={"vault_root": vault_root, "memory_root": memory_root}
     )
     config = (
         load_vault_config(
@@ -695,6 +780,8 @@ def _prepare_write_setup(
     )
     for write_path in write_paths:
         write_path.mkdir(parents=True, exist_ok=True)
+    if plan.runbook_vault_path is not None:
+        plan.runbook_vault_path.expanduser().resolve().mkdir(parents=True, exist_ok=True)
     single_writer_warning = _single_writer_warning(memory_root or vault_root)
     if single_writer_warning is not None:
         warnings.append(single_writer_warning)
@@ -750,6 +837,107 @@ def _bootstrap_setup_vaults(
     return bootstrap.vault_path, None, bootstrap, reset_result
 
 
+def _enforce_setup_write_roots(plan: SetupPlan, allowed_roots: tuple[Path, ...]) -> SetupPlan:
+    if plan.runbook_vault_path is not None and not any(
+        is_within(plan.runbook_vault_path.expanduser().resolve(), root) for root in allowed_roots
+    ):
+        raise ValueError(t("cli.setup.runbook_outside_allowed_write_roots"))
+    resolved_vault = plan.vault_path.expanduser().resolve()
+    resolved_memory = (
+        None if plan.memory_vault_path is None else plan.memory_vault_path.expanduser().resolve()
+    )
+    default_roots = (
+        default_write_paths(resolved_vault)
+        if resolved_memory is None
+        else default_write_paths(resolved_vault, resolved_memory)
+    )
+    if plan.write_paths:
+        resolved_candidates = [candidate.expanduser().resolve() for candidate in plan.write_paths]
+        if resolved_candidates != default_roots:
+            for resolved in resolved_candidates:
+                if not any(is_within(resolved, root) for root in allowed_roots):
+                    raise ValueError(t("cli.setup.write_path_outside_allowed_roots", path=resolved))
+            return plan
+        allowed_selected = [
+            path
+            for path in resolved_candidates
+            if any(is_within(path, root) for root in allowed_roots)
+        ]
+        if not allowed_selected:
+            raise ValueError(t("cli.setup.defaults_outside_allowed_write_roots"))
+        return replace(plan, write_paths=allowed_selected)
+    if not plan.enable_write:
+        return plan
+    allowed_defaults = [
+        path for path in default_roots if any(is_within(path, root) for root in allowed_roots)
+    ]
+    if not allowed_defaults:
+        raise ValueError(t("cli.setup.defaults_outside_allowed_write_roots"))
+    return replace(plan, write_paths=allowed_defaults)
+
+
+def _enforce_read_only_setup(plan: SetupPlan, *, read_only_enforced: bool) -> SetupPlan:
+    if not read_only_enforced:
+        return plan
+    if (
+        plan.enable_write
+        or plan.write_paths
+        or plan.machine_wide_write
+        or plan.force
+        or plan.reset
+        or plan.vault_config_overrides
+        or plan.runbook_vault_path is not None
+        or plan.read_only is False
+    ):
+        raise ValueError(t("cli.setup.policy_read_only_refused"))
+    return replace(
+        plan,
+        read_only=True,
+        enable_write=False,
+        write_paths=[],
+        runbook_vault_path=None,
+    )
+
+
+def _apply_policy_ceilings(
+    plan: SetupPlan,
+    policy: EnterprisePolicy,
+    warnings: list[str],
+) -> SetupPlan:
+    updated = plan
+    if policy.require_strict_durability and updated.durability != "strict":
+        warnings.append(t("cli.setup.policy_strict_durability_override"))
+        updated = replace(updated, durability="strict")
+    if policy.allowed_tool_profiles:
+        effective_profile = updated.tool_profile or "standard"
+        if effective_profile not in policy.allowed_tool_profiles:
+            warnings.append(
+                t(
+                    "cli.setup.policy_tool_profile_restricted",
+                    allowed=list(policy.allowed_tool_profiles),
+                    selected=policy.allowed_tool_profiles[0],
+                )
+            )
+            updated = replace(updated, tool_profile=policy.allowed_tool_profiles[0])
+    if policy.allowed_write_roots:
+        updated = _enforce_setup_write_roots(updated, policy.allowed_write_roots)
+    return updated
+
+
+def _enforce_setup_policy(
+    plan: SetupPlan,
+    settings: Settings,
+    policy: EnterprisePolicy | None,
+    warnings: list[str],
+) -> SetupPlan:
+    """Enforce active read-only and enterprise policy ceilings on ``SetupPlan``."""
+    read_only_enforced = settings.read_only or (policy is not None and policy.force_read_only)
+    updated = _enforce_read_only_setup(plan, read_only_enforced=read_only_enforced)
+    if policy is None:
+        return updated
+    return _apply_policy_ceilings(updated, policy, warnings)
+
+
 async def run_setup(plan: SetupPlan) -> SetupResult:
     """Run the full setup sequence for ``plan`` and return a summary.
 
@@ -773,8 +961,11 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
     """
     _validate_plan(plan)
     warnings: list[str] = []
-    settings = get_settings()
+    settings = enforce_system_policy(get_settings())
+    _, active_policy = load_system_policy()
     plan = _inherit_memory_vault(plan, warnings)
+    _validate_plan(plan)
+    plan = _enforce_setup_policy(plan, settings, active_policy, warnings)
 
     _LOGGER.info(
         "cli.setup started (vault=%s, memory_vault=%s, client=%s)",
@@ -784,6 +975,18 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
     )
     vault_root, memory_root, bootstrap, reset_result = _bootstrap_setup_vaults(plan)
     _require_loadable_vault_config(vault_root, memory_root=memory_root)
+    if plan.vault_config_overrides:
+        override_settings = settings.model_copy(
+            update={"vault_root": vault_root, "memory_root": memory_root}
+        )
+        snap = read_vault_config_snapshot(vault_root, settings=override_settings)
+        write_vault_config_cas(
+            vault_root,
+            plan.vault_config_overrides,
+            settings=override_settings,
+            expected_hash=snap.content_hash if snap.present else None,
+            expect_absent=not snap.present,
+        )
 
     write_paths, machine_write_env = _prepare_write_setup(plan, vault_root, memory_root, warnings)
 
@@ -853,6 +1056,7 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
             )
             _LOGGER.info("cli.setup indexed %d notes for %s", indexed_notes, vault_root)
         except Exception as exc:
+            _LOGGER.warning("cli.setup indexing failed for %s: %s", vault_root, exc)
             index_error = f"{type(exc).__name__}: {exc}"
 
     _LOGGER.info("cli.setup completed for %s", vault_root)
@@ -1059,13 +1263,26 @@ def _inherit_memory_vault(plan: SetupPlan, warnings: list[str]) -> SetupPlan:
     # The caller derived its default allowlist before the memory vault was
     # known, so it names the docs vault's _memory. The defaults are derived
     # again for the layout setup now keeps; an explicit allowlist is left as is.
-    single_vault_defaults = default_write_paths(plan.vault_path.expanduser().resolve())
+    resolved_docs_vault = plan.vault_path.expanduser().resolve()
+    single_vault_defaults = default_write_paths(resolved_docs_vault)
     write_paths = (
         []
         if [path.expanduser().resolve() for path in plan.write_paths] == single_vault_defaults
         else plan.write_paths
     )
-    return replace(plan, memory_vault_path=inherited, write_paths=write_paths)
+    runbook_vault_path = plan.runbook_vault_path
+    if (
+        runbook_vault_path is not None
+        and runbook_vault_path.expanduser().resolve()
+        == resolved_docs_vault / RUNBOOKS_SUBFOLDER_NAME
+    ):
+        runbook_vault_path = inherited / RUNBOOKS_SUBFOLDER_NAME
+    return replace(
+        plan,
+        memory_vault_path=inherited,
+        write_paths=write_paths,
+        runbook_vault_path=runbook_vault_path,
+    )
 
 
 def _removed_env_keys(plan: SetupPlan) -> tuple[str, ...]:

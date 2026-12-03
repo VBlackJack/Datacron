@@ -32,9 +32,10 @@ a Markdown vault from Claude, without sending the whole vault into the context.
 
 | Document | For what |
 |---|---|
-| [Security boundary](security-boundary.md) | Read/write confinement, guarantees, local threat model. |
+| [Security boundary](security-boundary.md) | Read/write confinement, locked `policy.yaml` ceilings, `block_secret_writes`, guarantees, local threat model. |
 | [Integrity scrubber](integrity-scrubber.md) | Silent-corruption detection, canaries, scrub passes. |
-| [Operational health and durability](operational-health.md) | Certified read-only mode, durability policy, `get_health`. |
+| [Operational health and durability](operational-health.md) | Certified read-only mode, durability policy, `get_health`, `doctor`, `stats`, `scan-secrets`, `check`. |
+| [Enterprise adoption guide](enterprise-adoption.md) | Organization deployment profiles (`enterprise-readonly`, `team-runbook`), `policy`/`template`, `doctor --support-bundle`, `stats`, `scan-secrets`, `check`, `audit export`, and governance templates. |
 
 ## Work day to day
 

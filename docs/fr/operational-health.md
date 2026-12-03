@@ -170,13 +170,11 @@ réglages, redémarre le serveur et réconcilie l'index avant d'attendre l'accor
 défaut situé dans un dossier exclu n'est pas signalé, et `get_note` refuse un tel chemin avec
 `note_not_admitted`.
 
-L'exclusion est une politique de lecture/admission, pas une ACL d'écriture. Les outils
-ordinaires limités à une note autorisent leurs chemins séparément via `DATACRON_WRITE_PATHS` ; un
-chemin exclu qui est aussi autorisé en écriture reste donc atteignable par un appel direct à un
-mutateur ordinaire. `apply_organization_manifest` est plus strict : chaque source et cible note doit
-aussi passer la politique live d'admission et rester dans le `organization.scope` live inchangé.
-Garde les chemins d'écriture disjoints du contenu exclu si l'exclusion doit aussi signifier non
-inscriptible pour les mutateurs ordinaires.
+L'exclusion gouverne à la fois l'admission en lecture et en écriture (`admits_note_path`). Les
+mutateurs ordinaires sur une note comme `apply_organization_manifest` refusent les chemins situés
+dans `excluded_folders` ou couverts par `excluded_files`, même s'ils relèvent de
+`DATACRON_WRITE_PATHS`, et `apply_organization_manifest` impose en plus de rester dans le
+`organization.scope` live inchangé.
 
 `vault_checksum` est l'exception délibérée. Il reste exhaustif et porte son propre `notes_count`,
 donc les deux nombres diffèrent quand au moins une note Markdown lisible est réellement exclue.
@@ -332,6 +330,20 @@ comptée dans `unmatched` sans être un écart.
 Schéma complet, gabarits de nom et contrat de rapport :
 [Organisation du vault](organization.md).
 
+## Diagnostics de parc, statistiques locales et porte qualité CI
+
+Datacron fournit des diagnostics opérationnels en lecture seule, des exports d'audit
+assainis et des contrôles qualité au format SARIF pour les postes et pipelines CI :
+
+- **`datacron doctor`** (`--json`) : vérifie que le vault est accessible, que `VAULT.yaml` est valide, l'index de recherche, les frontières d'écriture, le moteur regex utilisé, la politique `policy.yaml` active et les instructions installées dans chaque client. Un `policy.yaml` invalide est signalé comme une erreur au lieu d'arrêter la commande.
+  - `--support-bundle <fichier.json>` écrit le même rapport dans un fichier à joindre à une demande de support. Les secrets sont expurgés ; les racines locales et le nom d'utilisateur deviennent des marqueurs ; les autres chemins et noms d'acteurs deviennent des hashs courts non salés (un même chemin donne toujours le même marqueur) ; aucun contenu de note n'est inclus.
+- **`datacron stats`** (`--json`) : mesures locales en lecture seule : nombre de notes par vault, répartition de fraîcheur, opérations journalisées, vérification de la chaîne d'audit, état de `VAULT.yaml` et de l'index. Rien n'est envoyé.
+- **`datacron scan-secrets`** (`--format text|json|sarif`) : liste les notes qui contiennent des secrets probables, sans afficher leurs valeurs. Code de sortie `1` quand un secret est trouvé ou qu'une note est illisible.
+- **`datacron check`** (`--format text|json|sarif`) : une seule porte CI pour les secrets, les wikilinks cassés et les notes périmées. `--fail-on-secrets` est actif par défaut ; ajoute `--fail-on-stale`, `--fail-on-broken-links`, ou `--strict` pour les trois. Code de sortie `1` quand une porte échoue, qu'une note est illisible ou que `VAULT.yaml` est invalide. La sortie SARIF est acceptée par les outils d'analyse de code.
+- **`datacron audit export`** (`--format json|csv`, `--output <fichier>`) : exporte le journal des opérations pour une revue de conformité, sans contenu de note et avec les secrets expurgés. Filtres : `--since`, `--until` (une date seule inclut toute la journée, en UTC), `--actor`, `--tool`, `--rel-path`, `--op`. L'export JSON indique si la chaîne du journal se vérifie ; l'export CSV s'ouvre sans risque dans un tableur (les préfixes de formules sont neutralisés).
+
+Voir le [Guide d'adoption en entreprise](enterprise-adoption.md) pour les parcours de déploiement.
+
 ## Mode lecture seule certifié
 
 Définis :
@@ -341,8 +353,8 @@ DATACRON_READ_ONLY=true
 ```
 
 Le registre MCP vivant omet alors `create_note_ai`, `append_journal`, `set_frontmatter`,
-`patch_note_preamble`, `patch_note_section`, `delete_note_section`, `rename_note_section`, `move_note_section` et
-`revert_note`, ainsi que `apply_organization_manifest`. Les appels directs échouent aussi avec
+`patch_note_preamble`, `patch_note_section`, `delete_note_section`, `rename_note_section`, `move_note_section`,
+`revert_note`, `apply_organization_manifest`, `remember` et `runbook_capture`. Les appels directs échouent aussi avec
 `ReadOnlyModeError`.
 
 La garantie inclut le sidecar `.datacron` : la récupération au démarrage est sautée, l'index
@@ -377,6 +389,6 @@ aucun fichier. Le succès prouve seulement que la primitive est supportée pour 
 permissions et le moment de démarrage courants. Les écritures de notes par VaultWriter tentent leur
 propre flush de répertoire ; si cette tentative est indisponible ou échoue, elles utilisent un
 fallback dégradé de fsync du fichier cible et journalisent un avertissement. Les chemins de
-maintenance qui contournent VaultWriter n'héritent même pas de ce comportement ; `ops repair-id`
-réaligne actuellement `ulids.json` par remplacement d'un fichier temporaire sans flush explicite
-du fichier ni du répertoire.
+maintenance qui contournent VaultWriter appellent `atomic_durable_write` directement (`ops repair-id`
+réaligne `ulids.json` par fichier temporaire, flush du fichier cible et flush de répertoire au
+mieux, sans passer par les contrôles de politique de durabilité de VaultWriter).

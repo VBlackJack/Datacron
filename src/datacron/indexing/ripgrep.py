@@ -31,6 +31,7 @@ import json
 import os
 import re
 import shutil
+import time
 from asyncio.subprocess import PIPE, Process
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
@@ -40,20 +41,24 @@ from typing import Any, Final, final
 
 from datacron.core.config import (
     DEFAULT_MAX_RESULT_COUNT,
-    DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH,
     DEFAULT_REGEX_FALLBACK_TIMEOUT_SECONDS,
     DEFAULT_REGEX_MAX_FRAME_BYTES,
     DEFAULT_RIPGREP_PATH,
+    MEMORY_ROOT_SUBFOLDERS,
     REGEX_FALLBACK_SCAN_BATCH_CHUNKS,
     REGEX_STREAM_READ_BYTES,
     Settings,
-    has_catastrophic_regex_shape,
 )
 from datacron.core.logger import get_logger
 from datacron.core.markdown_headings import split_markdown_lines
 from datacron.core.models import Chunk, SearchResult
 from datacron.core.paths import effective_extra_read_vaults, effective_memory_root
 from datacron.core.protocols import FTS5Store
+from datacron.core.regex_runtime import UntrustedPattern, UntrustedRegexError, compile_untrusted
+from datacron.core.regex_safety import (
+    DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH,
+    has_catastrophic_regex_shape,
+)
 
 __all__ = [
     "RegexFallbackError",
@@ -82,6 +87,7 @@ _DOT_FOLDER_EXCLUSION_GLOB: Final[str] = "!.*/"
 # ends in the fallback's own timeout error, which names the remedies.
 _MIN_FALLBACK_BUDGET_SECONDS: Final[float] = 0.001
 _STDERR_TRUNCATION_MARKER: Final[str] = "\n... (ripgrep diagnostics truncated)"
+_FALLBACK_PATTERN_IDENTITY: Final[str] = "search_regex fallback pattern"
 _RISKY_REPETITION_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"\([^)]*(?:\||[+*])[^)]*\)(?:[+*]|\{)"
 )
@@ -161,7 +167,8 @@ def _build_roots_to_search(
         derived_extra: dict[str, Path] = {}
         mem_root = effective_memory_root(vault_root, settings=settings)
         if mem_root is not None:
-            derived_extra["_memory"] = mem_root / "_memory"
+            for subfolder in MEMORY_ROOT_SUBFOLDERS:
+                derived_extra[subfolder] = mem_root / subfolder
         for prefix, ext_root in effective_extra_read_vaults(vault_root, settings=settings).items():
             derived_extra[prefix] = ext_root
         if derived_extra:
@@ -440,7 +447,8 @@ async def _terminate_ripgrep(proc: Process) -> None:
     the child is already dead and cannot produce more.
     """
     if proc.returncode is None:
-        proc.kill()
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
     if proc.stdout is not None:
         with contextlib.suppress(Exception):
             await proc.stdout.read()
@@ -648,7 +656,11 @@ def _build_command(rg_path: str, pattern: str, glob: str | None) -> list[str]:
         "--hidden",
     ]
     if glob:
-        command.extend(["--glob", glob])
+        normalized_glob = glob
+        while normalized_glob.startswith("./"):
+            normalized_glob = normalized_glob[2:]
+        if normalized_glob:
+            command.extend(["--glob", normalized_glob])
     command.extend(["--glob", _DOT_FOLDER_EXCLUSION_GLOB, "--", pattern, "."])
     return command
 
@@ -668,10 +680,11 @@ async def _fallback_indexed_regex_search(
     The pattern is refused or compiled before the index is touched, so a rejected
     pattern costs no I/O. The scan then streams the index in bounded batches and
     stops at the first ``limit`` admitted matches, so the deadline is only reached
-    by a query that matches nothing. The deadline is observed between batches: it
-    cannot preempt ``re`` while it holds the GIL inside one batch, which is what
-    bounds a batch rather than the whole scan. Installing ripgrep avoids this
-    fallback entirely.
+    by a query that matches nothing. Each batch runs in a worker thread on the
+    ``regex`` engine under a per-call timeout equal to the time left before the
+    deadline, so a runaway match ends at the deadline instead of outliving it, and
+    the event loop stays free meanwhile. Installing ripgrep avoids this fallback
+    entirely.
 
     Filter order is deliberate and load-bearing. ``glob`` is lexical and free, the
     regex is the selective step, and ``admit`` is a filesystem call costing
@@ -684,6 +697,10 @@ async def _fallback_indexed_regex_search(
             f"{max_pattern_length} characters -- install ripgrep"
         )
     compiled = _compile_guarded_pattern(pattern)
+    # One absolute deadline for the whole scan: each worker thread spends only what is
+    # left of it, so a match that outlives the budget ends in its own thread instead of
+    # running on after the await below was cancelled.
+    deadline = time.monotonic() + timeout_seconds
     results: list[SearchResult] = []
     admissions: dict[str, bool] = {}
     scanned = 0
@@ -697,13 +714,14 @@ async def _fallback_indexed_regex_search(
                 batch.append(chunk)
                 if len(batch) < REGEX_FALLBACK_SCAN_BATCH_CHUNKS:
                     continue
-                if await _drain_batch(batch, compiled, limit, results, admissions, admit):
+                if await _drain_batch(batch, compiled, deadline, limit, results, admissions, admit):
                     return results
                 batch = []
             if batch:
-                await _drain_batch(batch, compiled, limit, results, admissions, admit)
+                await _drain_batch(batch, compiled, deadline, limit, results, admissions, admit)
             return results
     except TimeoutError:
+        # Also reached by RegexTimeoutError, a TimeoutError raised in a worker thread.
         raise RegexFallbackError(
             "regex fallback exceeded its advisory timeout after scanning "
             f"{scanned} indexed chunks; narrow the glob, lower the limit, raise "
@@ -713,7 +731,8 @@ async def _fallback_indexed_regex_search(
 
 async def _drain_batch(
     batch: list[Chunk],
-    compiled: re.Pattern[str],
+    compiled: UntrustedPattern,
+    deadline: float,
     limit: int,
     results: list[SearchResult],
     admissions: dict[str, bool],
@@ -723,7 +742,7 @@ async def _drain_batch(
 
     Returns whether ``limit`` results have been collected, which ends the scan.
     """
-    matches = await asyncio.to_thread(_scan_indexed_chunks, batch, compiled)
+    matches = await asyncio.to_thread(_scan_indexed_chunks, batch, compiled, deadline)
     for chunk, snippet in matches:
         if admit is not None and not _is_admitted(chunk.note_rel_path, admissions, admit):
             continue
@@ -753,7 +772,7 @@ def _is_admitted(
     return admitted
 
 
-def _compile_guarded_pattern(pattern: str) -> re.Pattern[str]:
+def _compile_guarded_pattern(pattern: str) -> UntrustedPattern:
     """Refuse known catastrophic regex shapes, then compile, before any I/O.
 
     The guard is deliberately conservative and is not a complete ReDoS sandbox.
@@ -767,32 +786,37 @@ def _compile_guarded_pattern(pattern: str) -> re.Pattern[str]:
             "-- install ripgrep"
         )
     try:
-        return re.compile(pattern)
-    except re.error as exc:
+        return compile_untrusted(pattern, identity=_FALLBACK_PATTERN_IDENTITY)
+    except UntrustedRegexError as exc:
         raise RegexFallbackError(f"invalid regex: {exc}") from exc
 
 
 def _scan_indexed_chunks(
     chunks: list[Chunk],
-    compiled: re.Pattern[str],
+    compiled: UntrustedPattern,
+    deadline: float,
 ) -> list[tuple[Chunk, str]]:
     """Return every chunk in one batch whose body matches, with its snippet.
 
     Ranking and admission are the caller's, so this stays a pure CPU step safe to
-    hand to a worker thread.
+    hand to a worker thread. ``deadline`` is an absolute ``time.monotonic()`` value;
+    every line is matched with what remains of it, and ``RegexTimeoutError`` ends the
+    batch as soon as it is spent.
     """
     matches: list[tuple[Chunk, str]] = []
     for chunk in chunks:
-        snippet = _first_matching_line_snippet(chunk.content, compiled)
+        snippet = _first_matching_line_snippet(chunk.content, compiled, deadline)
         if snippet is not None:
             matches.append((chunk, snippet))
     return matches
 
 
-def _first_matching_line_snippet(content: str, pattern: re.Pattern[str]) -> str | None:
+def _first_matching_line_snippet(
+    content: str, pattern: UntrustedPattern, deadline: float
+) -> str | None:
     lines = [line.rstrip("\r\n") for line in split_markdown_lines(content)] or [content]
     for line in lines:
-        match = pattern.search(line)
+        match = pattern.search(line, timeout=deadline - time.monotonic())
         if match is not None:
             return _highlight_text_span(line, match.start(), match.end())
     return None

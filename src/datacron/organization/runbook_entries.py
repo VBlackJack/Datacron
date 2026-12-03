@@ -195,12 +195,35 @@ def _refuse_secrets(fields: Mapping[str, str], redactor: SecretRedactor) -> None
             )
 
 
+_FENCE_LINE: Final[re.Pattern[str]] = re.compile(r"^\s{0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
+
+
 def _prose(name: str, text: str) -> str:
+    open_fence: tuple[str, int] | None = None
     for line in split_markdown_lines(text):
+        stripped = line.rstrip("\r\n")
+        fence_match = _FENCE_LINE.match(stripped)
+        if fence_match is not None:
+            marker = fence_match.group("fence")
+            marker_char, marker_len = marker[0], len(marker)
+            info = fence_match.group("info")
+            if open_fence is None:
+                if marker_char == "`" and "`" in info:
+                    pass
+                else:
+                    open_fence = (marker_char, marker_len)
+                    continue
+            elif marker_char == open_fence[0] and marker_len >= open_fence[1] and not info.strip():
+                open_fence = None
+                continue
+        if open_fence is not None:
+            continue
         if _HEADING_LINE.match(line):
             raise RunbookEntryError(
                 f"field {name!r} holds a line Markdown reads as a heading: {line.strip()!r}"
             )
+    if open_fence is not None:
+        raise RunbookEntryError(f"field {name!r} has an unclosed fenced code block")
     return text
 
 

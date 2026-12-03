@@ -386,7 +386,7 @@ datacron reorganize --vault G:\mon-vault --dry-run --freshness-by-type
 | `--dry-run` | **Obligatoire.** Aucun autre mode n'existe, et le drapeau ne doit jamais devenir implicite. |
 | `--json` | Rapport machine stable au lieu du texte. |
 | `--kind` | Restreint le rapport à une nature : `WRONG_FOLDER`, `NAMING`, `OVER_SIZE`, `UNGOVERNED`, `UNKNOWN_TAG`, `TAG_CARDINALITY`, `NO_STATE_NOTE`, `UNLINKED` ou `UNBALANCED_FENCE`. |
-| `--freshness-days N` | Liste en plus les notes d'état dont `last_verified` manque ou date de plus de `N` jours (entier positif). Informatif : le code de sortie ne change pas. |
+| `--freshness-days N` | Liste en plus les notes d'état dont `last_verified` manque, date de plus de `N` jours (entier positif) ou est invalide/futur (fonctionne aussi sans `VAULT.yaml`). Informatif : le code de sortie ne change pas. |
 | `--freshness-by-type` | Liste en plus les notes gouvernées `stale`, `unverified` ou `invalid` au regard du `review_after_days` de leur propre règle. Informatif : le code de sortie ne change pas. |
 
 `--dry-run` est exigé explicitement. Omis, la commande refuse de s'exécuter. Une valeur de

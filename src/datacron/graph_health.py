@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -27,6 +28,7 @@ from datacron.core.paths import (
     effective_memory_root,
     is_memory_rel_path,
 )
+from datacron.core.scope import NoteAdmissionPolicy
 from datacron.core.vault import build_configured_reader
 from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.wikilinks import (
@@ -265,6 +267,8 @@ async def analyze_graph_health(
     hub_limit: int = DEFAULT_HUB_LIMIT,
     settings: Settings | None = None,
     reader: VaultReader | None = None,
+    admission_policy: NoteAdmissionPolicy | None = None,
+    notes: Sequence[Note] | None = None,
 ) -> GraphHealthReport:
     """Compute broken links, orphan notes, hub notes, and cross-vault links."""
     resolved_root: Path | None = None
@@ -276,6 +280,7 @@ async def analyze_graph_health(
             resolved_root,
             read_only=True,
             settings=active_settings,
+            admission_policy=admission_policy,
         )
         active_chunker = chunker or MarkdownChunker(max_tokens=active_settings.chunk_max_tokens)
     else:
@@ -288,9 +293,9 @@ async def analyze_graph_health(
         settings=active_settings,
     )
 
-    notes = await active_reader.list_notes()
-    notes_by_id = {note.id: note for note in notes}
-    notes_by_folded_id = {note.id.casefold(): note.id for note in notes}
+    note_list = list(notes) if notes is not None else await active_reader.list_notes()
+    notes_by_id = {note.id: note for note in note_list}
+    notes_by_folded_id = {note.id.casefold(): note.id for note in note_list}
     alias_cache: dict[str, str | None] = {}
 
     incoming_counts: Counter[str] = Counter()
@@ -301,7 +306,7 @@ async def analyze_graph_health(
     total_links = 0
     resolved_links = 0
 
-    for note in notes:
+    for note in note_list:
         src_vault = _vault_for_note(
             note,
             has_dedicated_memory=has_dedicated_memory,
@@ -358,7 +363,7 @@ async def analyze_graph_health(
                 extra_prefixes=extra_prefixes,
             ),
         )
-        for note in notes
+        for note in note_list
         if incoming_counts.get(note.id, 0) == 0
         and total_outgoing_counts.get(note.id, 0) == 0
         and not _is_exempt_from_orphan_check(note.rel_path)
@@ -373,7 +378,7 @@ async def analyze_graph_health(
     )
 
     return GraphHealthReport(
-        total_notes=len(notes),
+        total_notes=len(note_list),
         total_links=total_links,
         resolved_links=resolved_links,
         broken_link_count=len(broken_links),
@@ -391,10 +396,14 @@ async def analyze_vault_graph(
     *,
     settings: Settings | None = None,
     hub_limit: int = DEFAULT_HUB_LIMIT,
+    admission_policy: NoteAdmissionPolicy | None = None,
+    notes: Sequence[Note] | None = None,
 ) -> GraphHealthReport:
     """High-level helper that builds a configured reader and analyzes its graph."""
     return await analyze_graph_health(
         vault_root,
         settings=settings,
         hub_limit=hub_limit,
+        admission_policy=admission_policy,
+        notes=notes,
     )

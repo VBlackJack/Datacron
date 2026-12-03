@@ -254,7 +254,10 @@ def _enforce_tag_policy(app: DatacronApp, rel_path: str, tags: list[str], body: 
     # confinement refuses it afterwards.
     root = os.path.normcase(os.path.normpath(str(app.vault_root)))
     candidate = rel_path if os.path.isabs(rel_path) else os.path.join(root, rel_path)
-    relative = os.path.relpath(os.path.normcase(os.path.normpath(candidate)), root)
+    try:
+        relative = os.path.relpath(os.path.normcase(os.path.normpath(candidate)), root)
+    except ValueError:
+        return
     if relative.startswith("..") or not path_within_scope(
         relative, organization.scope, fold_case=filesystem_folds_case(app.vault_root)
     ):
@@ -1306,5 +1309,7 @@ async def _revert_note_impl(
     )
 
 
-# Public name for callers outside the MCP package (the Companion memory inbox).
+# Public names for callers outside the MCP package.
+append_journal_impl = _append_journal_impl
+create_note_ai_impl = _create_note_ai_impl
 revert_note_impl = _revert_note_impl

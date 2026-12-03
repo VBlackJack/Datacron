@@ -26,7 +26,9 @@ from datacron.core.memory_protocol import (
     PROTOCOL_MARKER_BEGIN,
     PROTOCOL_MARKER_END,
     SESSION_START_INSTRUCTION,
+    WINDSURF_PROTOCOL_BLOCK,
 )
+from datacron.i18n import t
 from datacron.installers.foreign_files import replace_foreign_file
 from datacron.installers.mcp_clients import (
     ALL_CLIENT_IDS,
@@ -51,10 +53,18 @@ __all__ = [
     "PROTOCOL_CLIENT_IDS",
     "PROTOCOL_MARKER_BEGIN",
     "PROTOCOL_MARKER_END",
+    "WINDSURF_PROTOCOL_BLOCK",
     "ProtocolInstallOutcome",
     "install_memory_protocol",
+    "protocol_block_for_client",
     "uninstall_memory_protocol",
 ]
+
+
+def protocol_block_for_client(client_id: str) -> str:
+    """Return the protocol block variant tailored for ``client_id``."""
+    return WINDSURF_PROTOCOL_BLOCK if client_id == WINDSURF else PROTOCOL_BLOCK
+
 
 _LOGGER = get_logger(__name__)
 
@@ -64,22 +74,19 @@ PROTOCOL_CLIENT_IDS: Final[tuple[str, ...]] = tuple(
     client_id for client_id in ALL_CLIENT_IDS if client_id not in _PROTOCOL_EXCLUDED_CLIENT_IDS
 )
 
-_CURSOR_MANUAL_INSTRUCTIONS: Final[str] = "\n".join(
-    (
-        "Cursor global rules are set in Settings > Rules "
-        "(there is no user-global rules file). Paste this block there:",
-        "",
-        PROTOCOL_BLOCK,
-    )
-)
-_CLAUDE_DESKTOP_MANUAL_INSTALL: Final[str] = (
-    "no rules file and the chat does not present server instructions; "
-    f"add this line to the Claude preferences: {SESSION_START_INSTRUCTION}"
-)
-_CLAUDE_DESKTOP_MANUAL_UNINSTALL: Final[str] = (
-    "no rules file to clean; remove the session start line from the Claude preferences "
-    "if you added it"
-)
+
+def _cursor_manual_instructions() -> str:
+    return t("protocol.cursor_manual", block=PROTOCOL_BLOCK)
+
+
+def _claude_desktop_manual_install() -> str:
+    return t("protocol.claude_desktop_install", instruction=SESSION_START_INSTRUCTION)
+
+
+def _claude_desktop_manual_uninstall() -> str:
+    return t("protocol.claude_desktop_uninstall")
+
+
 _CURSOR_RULE_FRONTMATTER: Final[str] = (
     "---\ndescription: Datacron memory protocol\nalwaysApply: true\n---"
 )
@@ -281,9 +288,9 @@ def _apply_to_clients(
                     changed=False,
                     skipped=True,
                     detail=(
-                        _CLAUDE_DESKTOP_MANUAL_INSTALL
+                        _claude_desktop_manual_install()
                         if operation == "install"
-                        else _CLAUDE_DESKTOP_MANUAL_UNINSTALL
+                        else _claude_desktop_manual_uninstall()
                     ),
                 )
             )
@@ -382,7 +389,7 @@ def _install_cursor_protocol(display_name: str) -> ProtocolInstallOutcome:
         changed=changed,
         skipped=True,
         detail=detail,
-        manual_instructions=_CURSOR_MANUAL_INSTRUCTIONS,
+        manual_instructions=_cursor_manual_instructions(),
     )
 
 
@@ -495,6 +502,7 @@ def _apply_to_path(
         changed = (
             _install_block(
                 path,
+                block=protocol_block_for_client(client_id),
                 max_chars=(_WINDSURF_GLOBAL_RULE_MAX_CHARS if client_id == WINDSURF else None),
             )
             if operation == "install"
@@ -634,10 +642,12 @@ def _apply_owned_rule_file(
     )
 
 
-def _install_block(path: Path, *, max_chars: int | None = None) -> bool:
+def _install_block(
+    path: Path, *, block: str = PROTOCOL_BLOCK, max_chars: int | None = None
+) -> bool:
     text, has_bom = _read_text(path)
     newline = _detect_newline(text)
-    rendered = PROTOCOL_BLOCK.replace("\n", newline)
+    rendered = block.replace("\n", newline)
     span = _find_protocol_span(text)
     if span is None:
         updated = f"{text}{newline if text else ''}{rendered}{newline}"

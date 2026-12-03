@@ -23,6 +23,7 @@ that has none, never writes ``origin`` or ``confidence``, and never runs git.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import time
@@ -44,19 +45,26 @@ from datacron.core.config import (
     TOOL_PROFILE_ESSENTIAL,
     RunbookTemplate,
 )
-from datacron.core.durability import DurabilityUnavailableError, ReadOnlyModeError
+from datacron.core.durability import (
+    DurabilityUnavailableError,
+    ReadOnlyModeError,
+    read_bytes_with_windows_retry,
+)
 from datacron.core.frontmatter import (
     FrontmatterError,
     has_ambiguous_leading_delimiter_block,
     parse_preserving_bom_and_body_eols,
 )
+from datacron.core.hashing import sha256_bytes
+from datacron.core.logger import get_logger
 from datacron.core.markdown_headings import markdown_headings, split_markdown_lines
-from datacron.core.markdown_sections import append_entry_to_heading
+from datacron.core.markdown_sections import SectionStructureError, append_entry_to_heading
 from datacron.core.markdown_tables import section_own_text, upsert_table_row
-from datacron.core.operation_log import OperationContext
+from datacron.core.operation_log import OperationContext, OperationRecord
 from datacron.core.paths import (
     PathConfinementError,
     assert_within_paths,
+    effective_extra_read_vaults,
     effective_memory_root,
     resolve_vault_rel_target,
 )
@@ -68,8 +76,16 @@ from datacron.core.runbook_scope import (
 from datacron.core.vault_writer import WriteConflictError
 from datacron.core.write_request import ACTIVE_WRITE_REQUEST, ReplayedWriteError
 from datacron.mcp.tools.payloads import _audit, _error_response, _internal_error_response
-from datacron.mcp.tools.write import _execute_write_tool, _reconcile_committed_write
-from datacron.mcp.tools.write_requests import replayable_write
+from datacron.mcp.tools.write import (
+    CommittedIndexError,
+    _execute_write_tool,
+    _reconcile_committed_write,
+)
+from datacron.mcp.tools.write_requests import (
+    journal_replay,
+    latest_operation_id,
+    replayable_write,
+)
 from datacron.mcp.tools.write_validation import _serialize_preserving_frontmatter
 from datacron.organization.runbook_entries import (
     RUNBOOK_EVIDENCE,
@@ -89,8 +105,10 @@ from datacron.organization.runbooks import (
     resolve_role_file,
     resolve_runbook,
 )
+from datacron.organization.subject_state import frontmatter_day
 
 if TYPE_CHECKING:
+    from datacron.core.protocols import VaultWriter
     from datacron.mcp.server import DatacronApp
 
 __all__ = [
@@ -121,8 +139,9 @@ _PHASE_FIELD: Final[str] = "phase"
 _COMMAND_KIND: Final[str] = "command"
 _LAST_VERIFIED: Final[str] = "last_verified"
 _UPDATED: Final[str] = "updated"
-_REQUEST_FINGERPRINT_PARAMETER: Final[str] = "request_fingerprint"
-_REFUSAL_REQUEST_REUSED: Final[str] = "request_id was already used with different arguments"
+_CAS_CONFLICT_MARKER: Final[str] = "hash mismatch"
+_RUNBOOK_CAS_RETRIES: Final[int] = 1
+_LOGGER = get_logger(__name__)
 _REFUSAL_NOT_CONFIGURED: Final[str] = (
     "runbook capture is not configured: declare 'runbooks' in .datacron/VAULT.yaml and "
     "set DATACRON_RUNBOOK_VAULT to a folder inside the served vault"
@@ -237,7 +256,12 @@ def _runbook_vault(app: DatacronApp) -> tuple[Path, str]:
     vault = app.runbook_vault
     if vault is None:
         raise RunbookRoutingError(_REFUSAL_NOT_CONFIGURED)
-    return vault, runbook_vault_folder(app.vault_root, vault, memory_root=_memory_root(app))
+    return vault, runbook_vault_folder(
+        app.vault_root,
+        vault,
+        memory_root=_memory_root(app),
+        extra_read_vaults=effective_extra_read_vaults(app.vault_root, settings=app.settings),
+    )
 
 
 def _child_folders(app: DatacronApp) -> list[str]:
@@ -245,12 +269,13 @@ def _child_folders(app: DatacronApp) -> list[str]:
     vault, _folder = _runbook_vault(app)
     if not _readable_directory(app, vault):
         return []
-    return sorted(
-        entry.name
-        for entry in os.scandir(vault)
-        if entry.is_dir(follow_symlinks=False)
-        and entry.name.casefold() not in RUNBOOK_EXCLUDED_DIRECTORIES
-    )
+    with os.scandir(vault) as entries:
+        return sorted(
+            entry.name
+            for entry in entries
+            if entry.is_dir(follow_symlinks=False)
+            and entry.name.casefold() not in RUNBOOK_EXCLUDED_DIRECTORIES
+        )
 
 
 def locate_runbook(app: DatacronApp, subject: str, *, create: bool = False) -> RunbookLocation:
@@ -275,16 +300,25 @@ def _file_stems(app: DatacronApp, location: RunbookLocation) -> list[str]:
     if not location.exists or not _readable_directory(app, folder):
         return []
     suffix = RUNBOOK_MARKDOWN_SUFFIX
-    return sorted(
-        entry.name[: -len(suffix)]
-        for entry in os.scandir(folder)
-        if entry.is_file(follow_symlinks=False) and entry.name.casefold().endswith(suffix)
-    )
+    with os.scandir(folder) as entries:
+        return sorted(
+            entry.name[: -len(suffix)]
+            for entry in entries
+            if entry.is_file(follow_symlinks=False) and entry.name.casefold().endswith(suffix)
+        )
 
 
 def _without_provenance(text: str) -> str:
     """Drop every provenance mark, so the same fact seen on another day still matches."""
     return " ".join(_PROVENANCE.sub(" ", text).split())
+
+
+def _strip_provenance_lines(text: str) -> str:
+    """Drop provenance markers while keeping fenced multi-line blocks intact."""
+    cleaned = _PROVENANCE.sub("", text)
+    if "```" in cleaned or "~~~" in cleaned:
+        return "\n".join(line.rstrip() for line in split_markdown_lines(cleaned)).strip()
+    return " ".join(cleaned.split())
 
 
 def _already_present(entry_body: str, section: str) -> bool:
@@ -324,7 +358,7 @@ def _apply_body(
         return body, ACTION_SKIPPED
     if entry.owns_heading and section is not None:
         update = render_update(
-            _without_provenance(entry.body),
+            _strip_provenance_lines(entry.body),
             evidence=evidence,
             observed_on=observed_on,
             template=template,
@@ -363,7 +397,10 @@ def _apply(
         return (_BOM if has_bom else "") + new_body, action
     changed = dict(metadata)
     if evidence == RUNBOOK_EVIDENCE_MEASURED:
-        changed[_LAST_VERIFIED] = observed_on.isoformat()
+        existing_verified = frontmatter_day(metadata.get(_LAST_VERIFIED))
+        observed_iso = observed_on.isoformat()
+        if existing_verified is None or observed_iso >= existing_verified:
+            changed[_LAST_VERIFIED] = observed_iso
     if _UPDATED in metadata:
         changed[_UPDATED] = datetime.now(tz=UTC).isoformat()
     return _serialize_preserving_frontmatter(raw, changed, new_body, has_bom=has_bom), action
@@ -421,35 +458,21 @@ def _scaffold(location: RunbookLocation, target_role: str) -> list[tuple[str, st
     return files
 
 
+def _format_runbook_replay(record: OperationRecord) -> dict[str, Any]:
+    return {"action": str(record.parameters.get("action", ""))}
+
+
 async def _journal_replay(app: DatacronApp) -> dict[str, Any] | None:
     """Answer a retried request from its journal record before anything is resolved."""
-    request = ACTIVE_WRITE_REQUEST.get()
-    if request is None:
+    if app.runbook_writer is None:
         return None
-    record = await app.vault_writer.latest_record_for_request(request.key_hash)
-    if record is None:
-        return None
-    if record.parameters.get(_REQUEST_FINGERPRINT_PARAMETER) != request.fingerprint:
-        raise WriteConflictError(_REFUSAL_REQUEST_REUSED)
-    request.record = record
-    return {
-        "rel_path": record.rel_path,
-        "operation_id": record.operation_id,
-        "content_hash": record.after_hash,
-        "indexed": False,
-        "action": str(record.parameters.get("action", "")),
-        "replayed": True,
-    }
+    return await journal_replay(app.runbook_writer, _format_runbook_replay)
 
 
 async def _latest_operation_id(app: DatacronApp, rel_path: str, content_hash: str) -> str | None:
-    try:
-        record = await app.vault_writer.latest_record_for_path(rel_path)
-    except Exception:
+    if app.runbook_writer is None:
         return None
-    if record is not None and record.after_hash == content_hash:
-        return record.operation_id
-    return None
+    return await latest_operation_id(app.runbook_writer, rel_path, content_hash)
 
 
 def _plan(
@@ -469,7 +492,7 @@ def _plan(
     return location, resolve_role_file(location, role, _file_stems(app, location))
 
 
-@replayable_write
+@replayable_write(format_replay=_format_runbook_replay)
 async def _runbook_capture_impl(
     app: DatacronApp,
     *,
@@ -493,12 +516,21 @@ async def _runbook_capture_impl(
         if not isinstance(fields, Mapping):
             raise RunbookEntryError("fields must be an object of strings")
         cleaned_source = _source(source)
+        if (
+            app.settings.block_secret_writes
+            and app.secret_redactor.redact_text(cleaned_source) != cleaned_source
+        ):
+            raise RunbookEntryError(
+                "field 'source' holds what looks like a secret; nothing was written. "
+                "Capture the step without the value, or with a placeholder"
+            )
         observed = _observed(observed_on)
         if not dry_run:
             replayed = await _journal_replay(app)
             if replayed is not None:
                 return replayed
-        location, target_file = _plan(
+        location, target_file = await asyncio.to_thread(
+            _plan,
             app,
             subject=subject,
             kind=kind,
@@ -514,6 +546,9 @@ async def _runbook_capture_impl(
                 runbook_vault=app.runbook_vault,
                 runbooks=runbooks,
                 memory_root=_memory_root(app),
+                extra_read_vaults=effective_extra_read_vaults(
+                    app.vault_root, settings=app.settings
+                ),
             )
         entry = render_entry(
             kind,
@@ -524,7 +559,7 @@ async def _runbook_capture_impl(
             redactor=app.secret_redactor,
         )
         current = (
-            _read_exact(_physical(app, target_file.rel_path))
+            await asyncio.to_thread(_read_exact, _physical(app, target_file.rel_path))
             if target_file.exists
             else _new_file(location.template, target_file.role)
         )
@@ -554,7 +589,15 @@ async def _runbook_capture_impl(
             return plan
     except ReplayedWriteError:
         raise
-    except (RunbookRoutingError, RunbookEntryError, RunbookScopeError, WriteConflictError) as exc:
+    except (
+        RunbookRoutingError,
+        RunbookEntryError,
+        RunbookScopeError,
+        WriteConflictError,
+        FrontmatterError,
+        SectionStructureError,
+        ValueError,
+    ) as exc:
         return _error_response(RUNBOOK_TOOL_NAME, exc, started)
     except Exception:
         return _internal_error_response(RUNBOOK_TOOL_NAME, started)
@@ -575,10 +618,49 @@ async def _runbook_capture_impl(
     )
 
 
-async def _write(
+async def _write_scaffold_files(
     app: DatacronApp,
     *,
     writer: Any,
+    scaffold: list[tuple[str, str]],
+    target_role: str,
+    actor: str,
+) -> list[str]:
+    """Create sibling scaffold files with ACTIVE_WRITE_REQUEST cleared."""
+    scaffolded: list[str] = []
+    request_token = ACTIVE_WRITE_REQUEST.set(None)
+    try:
+        for scaffold_path, scaffold_content in scaffold:
+            try:
+                written = await writer.write_note_atomic(
+                    scaffold_path,
+                    scaffold_content,
+                    overwrite=False,
+                    operation=OperationContext(
+                        op=_OP_CREATE,
+                        tool=RUNBOOK_TOOL_NAME,
+                        actor=actor,
+                        parameters={"action": ACTION_SCAFFOLDED, "role": target_role},
+                    ),
+                )
+            except (FileExistsError, PathConfinementError):
+                continue
+            scaffolded.append(scaffold_path)
+            try:
+                await _reconcile_committed_write(app, written, scaffold_path)
+            except CommittedIndexError as exc:
+                _LOGGER.warning(
+                    "runbook scaffold indexing incomplete for %s: %s", scaffold_path, exc
+                )
+    finally:
+        ACTIVE_WRITE_REQUEST.reset(request_token)
+    return scaffolded
+
+
+async def _write(
+    app: DatacronApp,
+    *,
+    writer: VaultWriter,
     plan: dict[str, Any],
     entry: RunbookEntry,
     target_file: RunbookFile,
@@ -601,26 +683,46 @@ async def _write(
         "entry_chars": len(entry.body),
     }
 
+    locked_outcome: list[str] = []
+
     def mutation(raw: str) -> str:
         rendered, outcome = _apply(
             raw, entry, evidence=evidence, observed_on=observed, template=template, app=app
         )
         if outcome == ACTION_SKIPPED:
             raise _NothingToWriteError
+        locked_outcome.clear()
+        locked_outcome.append(outcome)
+        parameters["action"] = outcome
         return rendered
+
+    async def _mutate_with_cas() -> str:
+        physical = _physical(app, rel_path)
+        for attempt in range(_RUNBOOK_CAS_RETRIES + 1):
+            current_bytes = await asyncio.to_thread(read_bytes_with_windows_retry, physical)
+            expected_hash = sha256_bytes(current_bytes)
+            try:
+                return await writer.mutate_note_atomic(
+                    rel_path,
+                    mutation,
+                    expected_hash=expected_hash,
+                    operation=OperationContext(
+                        op=_OP_APPEND, tool=RUNBOOK_TOOL_NAME, actor=actor, parameters=parameters
+                    ),
+                )
+            except WriteConflictError as exc:
+                if _CAS_CONFLICT_MARKER not in str(exc) or attempt == _RUNBOOK_CAS_RETRIES:
+                    raise
+        raise AssertionError("unreachable")  # pragma: no cover
 
     async def action() -> dict[str, Any]:
         app.write_policy.ensure_writable()
         try:
             if target_file.exists:
                 parameters["action"] = plan["action"]
-                content_hash = await writer.mutate_note_atomic(
-                    rel_path,
-                    mutation,
-                    operation=OperationContext(
-                        op=_OP_APPEND, tool=RUNBOOK_TOOL_NAME, actor=actor, parameters=parameters
-                    ),
-                )
+                content_hash = await _mutate_with_cas()
+                if locked_outcome:
+                    plan["action"] = locked_outcome[-1]
             else:
                 parameters["action"] = ACTION_CREATED
                 content, _outcome = _apply(
@@ -656,26 +758,15 @@ async def _write(
         )
         # The captured fact is committed first, so a failure below loses no fact. A
         # scaffold file left unwritten is reported; the next capture on its role
-        # creates it from its title like any missing file.
-        scaffolded: list[str] = []
-        for scaffold_path, scaffold_content in scaffold:
-            try:
-                written = await writer.write_note_atomic(
-                    scaffold_path,
-                    scaffold_content,
-                    overwrite=False,
-                    operation=OperationContext(
-                        op=_OP_CREATE,
-                        tool=RUNBOOK_TOOL_NAME,
-                        actor=actor,
-                        parameters={"action": ACTION_SCAFFOLDED, "role": target_file.role},
-                    ),
-                )
-                await _reconcile_committed_write(app, written, scaffold_path)
-            except (FileExistsError, PathConfinementError):
-                continue
-            scaffolded.append(scaffold_path)
-        plan["scaffold"] = scaffolded
+        # creates it from its title like any missing file. Clear ACTIVE_WRITE_REQUEST
+        # so sibling scaffold writes do not collide with the primary request_id.
+        plan["scaffold"] = await _write_scaffold_files(
+            app,
+            writer=writer,
+            scaffold=scaffold,
+            target_role=target_file.role,
+            actor=actor,
+        )
         _audit(RUNBOOK_TOOL_NAME, started, rel_path=rel_path, action=plan["action"])
         return plan
 

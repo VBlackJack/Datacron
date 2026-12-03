@@ -25,6 +25,7 @@ tools never consult this module, and the runbook capture never consults
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Final, final
@@ -37,6 +38,10 @@ from datacron.core.config import (
     RunbooksConfig,
 )
 from datacron.core.paths import (
+    ASCII_CONTROL_CHAR_BOUNDARY,
+    PathConfinementError,
+    assert_unlinked_host_path,
+    assert_vault_rel_path,
     canonical_memory_root_rel_path,
     is_memory_root_folder,
     is_memory_root_rel_path,
@@ -84,7 +89,11 @@ def default_runbook_vault(vault_root: Path, memory_root: Path | None) -> Path:
 
 
 def runbook_vault_folder(
-    vault_root: Path, runbook_vault: Path, *, memory_root: Path | None = None
+    vault_root: Path,
+    runbook_vault: Path,
+    *,
+    memory_root: Path | None = None,
+    extra_read_vaults: Mapping[str, Path] | None = None,
 ) -> str:
     """Return the runbook vault as a vault-relative folder, or refuse it.
 
@@ -92,7 +101,8 @@ def runbook_vault_folder(
     vault's paths, locks and operation journal, and a recovery after a crash
     resolves them where they were written. In the memory vault only
     ``_runbooks`` (or a folder under it) is served; in the docs vault any folder
-    is, the vault root itself included, except the ones the memory vault masks.
+    is, the vault root itself included, except the ones the memory vault or an
+    extra read mount masks.
     """
     root = vault_root.expanduser().resolve()
     folder = runbook_vault.expanduser().resolve()
@@ -102,19 +112,20 @@ def runbook_vault_folder(
         if not parts or parts[0].casefold() != RUNBOOKS_SUBFOLDER_NAME.casefold():
             raise RunbookScopeError(
                 f"DATACRON_RUNBOOK_VAULT in the memory vault must be {RUNBOOKS_SUBFOLDER_NAME} "
-                f"or a folder under it; {runbook_vault} is not"
+                "or a folder under it"
             )
         return PurePosixPath(RUNBOOKS_SUBFOLDER_NAME, *parts[1:]).as_posix()
     if not is_within(folder, root):
-        raise RunbookScopeError(
-            "DATACRON_RUNBOOK_VAULT must be a folder inside the served vault; "
-            f"{runbook_vault} is not"
-        )
+        raise RunbookScopeError("DATACRON_RUNBOOK_VAULT must be a folder inside the served vault")
     parts = folder.relative_to(root).parts
     if memory is not None and parts and is_memory_root_folder(parts[0]):
-        raise RunbookScopeError(
-            f"DATACRON_RUNBOOK_VAULT {runbook_vault} is masked by the memory vault {memory}"
-        )
+        raise RunbookScopeError("DATACRON_RUNBOOK_VAULT is masked by the memory vault")
+    if extra_read_vaults and parts:
+        extra_prefixes = {prefix.casefold() for prefix in extra_read_vaults}
+        if parts[0].casefold() in extra_prefixes:
+            raise RunbookScopeError(
+                f"DATACRON_RUNBOOK_VAULT is masked by extra read vault {parts[0]!r}"
+            )
     # The vault root itself is the empty folder, not ".", so paths join without a dot.
     return PurePosixPath(*parts).as_posix() if parts else ""
 
@@ -126,6 +137,41 @@ def _physical(rel_path: str, *, vault_root: Path, memory_root: Path | None) -> P
     return vault_root / rel_path
 
 
+def _resolve_runbook_lexical_target(
+    path: Path | str,
+    given: str,
+    *,
+    vault_root: Path,
+    runbook_vault: Path,
+    memory_root: Path | None,
+) -> Path:
+    if any(ord(character) < ASCII_CONTROL_CHAR_BOUNDARY for character in given) or (
+        given.replace("\\", "/").startswith("//")
+    ):
+        raise RunbookScopeError(f"runbook write refused: {given!r}")
+    candidate = Path(path)
+    if not candidate.is_absolute():
+        try:
+            assert_vault_rel_path(given)
+        except PathConfinementError as exc:
+            raise RunbookScopeError(
+                f"runbook write refused: {given!r} is outside DATACRON_RUNBOOK_VAULT ({exc})"
+            ) from exc
+        resolved_vault = vault_root.expanduser().resolve()
+        resolved_memory = memory_root.expanduser().resolve() if memory_root is not None else None
+        lexical = _physical(given, vault_root=resolved_vault, memory_root=resolved_memory)
+    else:
+        lexical = candidate
+    try:
+        assert_unlinked_host_path(lexical, allow_missing=True)
+        assert_unlinked_host_path(runbook_vault, allow_missing=True)
+    except (OSError, ValueError) as exc:
+        raise RunbookScopeError(
+            f"runbook write refused: {given!r} traverses a symlink or unreadable path"
+        ) from exc
+    return lexical
+
+
 def admit_runbook_write(
     path: Path | str,
     *,
@@ -133,6 +179,7 @@ def admit_runbook_write(
     runbook_vault: Path | None,
     runbooks: RunbooksConfig,
     memory_root: Path | None = None,
+    extra_read_vaults: Mapping[str, Path] | None = None,
 ) -> RunbookTarget:
     """Return the runbook target of ``path`` or raise :class:`RunbookScopeError`.
 
@@ -146,11 +193,20 @@ def admit_runbook_write(
         raise RunbookScopeError(
             f"runbook write refused: {given!r}; DATACRON_RUNBOOK_VAULT is unset"
         )
-    folder = runbook_vault_folder(vault_root, runbook_vault, memory_root=memory_root)
-    candidate = Path(path)
-    if not candidate.is_absolute():
-        candidate = _physical(str(path), vault_root=vault_root, memory_root=memory_root)
-    resolved = candidate.expanduser().resolve()
+    folder = runbook_vault_folder(
+        vault_root,
+        runbook_vault,
+        memory_root=memory_root,
+        extra_read_vaults=extra_read_vaults,
+    )
+    lexical = _resolve_runbook_lexical_target(
+        path,
+        given,
+        vault_root=vault_root,
+        runbook_vault=runbook_vault,
+        memory_root=memory_root,
+    )
+    resolved = lexical.expanduser().resolve()
     base = runbook_vault.expanduser().resolve()
     if not is_within(resolved, base) or resolved == base:
         raise RunbookScopeError(
@@ -158,6 +214,12 @@ def admit_runbook_write(
         )
     parts = resolved.relative_to(base).parts
     relative = PurePosixPath(*parts).as_posix()
+    try:
+        assert_vault_rel_path(relative)
+    except PathConfinementError as exc:
+        raise RunbookScopeError(
+            f"runbook write refused: {relative!r} is outside DATACRON_RUNBOOK_VAULT ({exc})"
+        ) from exc
     if not parts[-1].casefold().endswith(RUNBOOK_MARKDOWN_SUFFIX):
         raise RunbookScopeError(f"runbook write refused: {relative!r} is not a Markdown file")
     if runbooks.protects(parts):

@@ -23,7 +23,7 @@ import sqlite3
 import sys
 import time
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, NoReturn, final
@@ -41,6 +41,7 @@ from datacron.core.batch_transaction import (
     BatchRecoveryOutcome,
     OrganizationBatchTransaction,
 )
+from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import (
     CANONICAL_ULID_PATTERN,
     MEMORY_ROOT_SUBFOLDERS,
@@ -60,6 +61,7 @@ from datacron.core.durability import (
 )
 from datacron.core.hashing import sha256_bytes
 from datacron.core.logger import get_logger
+from datacron.core.manifest_types import ValidatedOrganizationBundle
 from datacron.core.operation_log import (
     HistoryUnavailableError,
     OperationContext,
@@ -76,6 +78,7 @@ from datacron.core.paths import (
     is_memory_root_folder,
     is_memory_root_rel_path,
     read_ulid_mappings,
+    resolve_sidecar_root,
     resolve_vault_rel_target,
     sidecar_dir,
     sidecar_index_db,
@@ -91,7 +94,6 @@ from datacron.core.scope import assert_path_chain_without_links
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import ULID_SIDECAR_FILENAME
 from datacron.core.write_request import ACTIVE_WRITE_REQUEST, ReplayedWriteError
-from datacron.organization.manifest import ValidatedOrganizationBundle
 
 __all__ = [
     "FAULT_POINTS",
@@ -100,6 +102,7 @@ __all__ = [
     "FilesystemVaultWriter",
     "OperationRecoveryError",
     "RecoveryRepairResult",
+    "SecretWriteBlockedError",
     "UlidCollisionError",
     "UlidVerificationError",
     "WriteConflictError",
@@ -155,6 +158,10 @@ class UlidVerificationError(ValueError):
 
 class OperationRecoveryError(OperationLogError):
     """Raised when a pending operation cannot be reconciled by exact hash."""
+
+
+class SecretWriteBlockedError(ValueError):
+    """Raised when ``block_secret_writes`` rejects content matching a secret rule."""
 
 
 @dataclass(frozen=True)
@@ -501,6 +508,13 @@ class FilesystemVaultWriter:
         fault_injector: BatchFaultInjector | None,
     ) -> BatchApplyResult:
         self._write_policy.ensure_writable()
+        if self._settings.block_secret_writes:
+            for resolved in bundle.operations:
+                candidate_text = resolved.payload.raw_bytes.decode("utf-8", errors="replace")
+                if self._secret_redactor.contains_write_secret(candidate_text):
+                    raise SecretWriteBlockedError(
+                        self._secret_block_message("organization manifest payload")
+                    )
         with self._advisory_lock("mutation"):
             self._batch_transaction.validate_journal_roots()
             recovery = self._recover_operations_sync(purge_history=False)
@@ -880,6 +894,27 @@ class FilesystemVaultWriter:
                 "re-read and retry with exact expected_hash"
             )
 
+    def _guard_secret_write(self, after_bytes: bytes, before_bytes: bytes | None = None) -> None:
+        if not self._settings.block_secret_writes:
+            return
+        if self._secret_redactor.contains_write_secret_change(
+            before_bytes.decode("utf-8", errors="replace") if before_bytes is not None else None,
+            after_bytes.decode("utf-8", errors="replace"),
+        ):
+            raise SecretWriteBlockedError(self._secret_block_message("content"))
+
+    def _secret_block_message(self, subject: str) -> str:
+        identity = self._secret_redactor.pop_write_timeout_identity()
+        if identity is not None:
+            return (
+                f"Write refused: redaction timeout, custom secret redaction pattern {identity} "
+                f"could not scan the {subject} in time while block_secret_writes is enabled."
+            )
+        return (
+            f"Write refused: {subject} matches a secret redaction rule "
+            "while block_secret_writes is enabled."
+        )
+
     def _write_without_operation_sync(
         self,
         target: Path,
@@ -887,6 +922,7 @@ class FilesystemVaultWriter:
         after_bytes: bytes,
     ) -> str:
         """Write unlogged content, then apply retention without deleting its backup."""
+        self._guard_secret_write(after_bytes, before_bytes)
         preserved: set[str] = set()
         if before_bytes is not None:
             preserved.add(self._operation_journal.store_history(before_bytes))
@@ -903,6 +939,7 @@ class FilesystemVaultWriter:
         note_id: str | None,
         operation: OperationContext,
     ) -> str:
+        self._guard_secret_write(after_bytes, before_bytes)
         before_hash = sha256_bytes(before_bytes) if before_bytes is not None else None
         after_hash = sha256_bytes(after_bytes)
         resolved_note_id = self._resolve_operation_note_id(
@@ -1228,12 +1265,20 @@ class FilesystemVaultWriter:
         if not pending_path.is_file():
             raise FileNotFoundError(f"pending operation not found: {cleaned_operation_id}")
         initial = self._operation_journal.read_pending(pending_path)
-        candidate = self._resolve_record_candidate(initial.rel_path)
+        candidate = assert_within_write_paths(
+            self._resolve_record_candidate(initial.rel_path),
+            self._settings,
+        )
         safe_rel_path = self._safe_relative_path(candidate)
         with (
             self._advisory_lock(f"note:{self._lock_key(candidate)}"),
             self._advisory_lock("oplog"),
         ):
+            candidate = assert_within_write_paths(
+                self._resolve_record_candidate(initial.rel_path),
+                self._settings,
+            )
+            safe_rel_path = self._safe_relative_path(candidate)
             original, current_bytes, current_hash, blocked = self._load_repair_state(
                 pending_path,
                 initial,
@@ -1552,14 +1597,7 @@ class FilesystemVaultWriter:
             match = _FRONTMATTER_ID_PATTERN.search(frontmatter_block)
             if match is not None:
                 return match.group(1)
-        sidecar_path = (
-            sidecar_dir(
-                self._vault_root,
-                memory_root=self._memory_root,
-                settings=self._settings,
-            )
-            / ULID_SIDECAR_FILENAME
-        )
+        sidecar_path = self._validated_ulid_sidecar_path()
         if not sidecar_path.is_file():
             return None
         try:
@@ -1568,6 +1606,8 @@ class FilesystemVaultWriter:
                 require_string_pairs=True,
                 invalid_object_is_empty=True,
             )
+        except PathConfinementError:
+            raise
         except (OSError, UnicodeDecodeError, ValueError):
             return None
         return payload.get(rel_path.as_posix())
@@ -1609,32 +1649,25 @@ class FilesystemVaultWriter:
             return self._memory_root
         return self._vault_root
 
-    def _resolve_record_candidate(self, rel_path: str) -> Path:
-        return (
-            resolve_vault_rel_target(
-                self._vault_root,
-                rel_path,
-                memory_root=self._memory_root,
-                settings=self._settings,
-            )
-            .expanduser()
-            .resolve()
-        )
-
-    def _resolve_target(self, rel_path: str) -> tuple[Path, Path]:
+    def _lexical_record_target(self, rel_path: str) -> Path:
         assert_vault_rel_path(rel_path)
-        # The link check reads the lexical spelling, before anything resolves it
-        # or creates a folder along it. It used to run on the resolved target,
-        # after mkdir: resolution had already followed any symlink or junction on
-        # the way, so the check could only ever see the place it led to, and the
-        # missing folders had been created there first.
         lexical = resolve_vault_rel_target(
             self._vault_root,
             rel_path,
             memory_root=self._memory_root,
             settings=self._settings,
         ).expanduser()
-        assert_path_chain_without_links(lexical, allow_missing=True)
+        assert_path_chain_without_links(
+            lexical,
+            anchor=self._anchor_for_rel_path(rel_path),
+            allow_missing=True,
+        )
+        return lexical
+
+    def _resolve_record_candidate(self, rel_path: str) -> Path:
+        return self._lexical_record_target(rel_path).resolve()
+
+    def _resolve_target(self, rel_path: str) -> tuple[Path, Path]:
         candidate = self._resolve_record_candidate(rel_path)
         target = assert_within_write_paths(candidate, self._settings)
         return target, self._safe_relative_path(target)
@@ -1699,9 +1732,9 @@ class FilesystemVaultWriter:
         ):
             yield
 
-    @staticmethod
-    def _lock_key(target: Path) -> str:
-        return os.path.normcase(str(target))
+    def _lock_key(self, target: Path) -> str:
+        raw = str(target)
+        return raw.casefold() if filesystem_folds_case(self._vault_root) else raw
 
     def _ulid_exists(self, note_id: str) -> bool:
         """Return whether an authoritative identity source contains ``note_id``.
@@ -1747,8 +1780,8 @@ class FilesystemVaultWriter:
         if not db_path.is_file():
             return False
         try:
-            with sqlite3.connect(
-                db_path, timeout=self._settings.vault_lock_timeout_seconds
+            with closing(
+                sqlite3.connect(db_path, timeout=self._settings.vault_lock_timeout_seconds)
             ) as connection:
                 row = connection.execute(
                     "SELECT 1 FROM ulid_paths WHERE note_id = ? LIMIT 1",
@@ -1760,7 +1793,12 @@ class FilesystemVaultWriter:
             ) from exc
         return row is not None
 
-    def _ulid_exists_in_sidecar(self, note_id: str) -> bool:
+    def _validated_ulid_sidecar_path(self) -> Path:
+        root = resolve_sidecar_root(
+            self._vault_root,
+            memory_root=self._memory_root,
+            settings=self._settings,
+        )
         sidecar_path = (
             sidecar_dir(
                 self._vault_root,
@@ -1769,6 +1807,16 @@ class FilesystemVaultWriter:
             )
             / ULID_SIDECAR_FILENAME
         )
+        assert_path_chain_without_links(sidecar_path, anchor=root, allow_missing=True)
+        return sidecar_path
+
+    def _ulid_exists_in_sidecar(self, note_id: str) -> bool:
+        try:
+            sidecar_path = self._validated_ulid_sidecar_path()
+        except PathConfinementError as exc:
+            raise UlidVerificationError(
+                f"could not verify ULID uniqueness in sidecar: {exc}"
+            ) from exc
         if not sidecar_path.is_file():
             return False
         try:

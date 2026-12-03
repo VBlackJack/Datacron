@@ -45,18 +45,24 @@ __all__ = [
     "format_update_block",
 ]
 
+
+def _normalize_text(value: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", value)
+    ascii_text = "".join(char for char in decomposed if not unicodedata.combining(char))
+    return ascii_text.casefold()
+
+
 CONTRADICTION_SCHEMA_VERSION: Final[int] = 2
 _PROPOSAL_PREFIX: Final[str] = "cs2"
 _TOKEN_PATTERN: Final[re.Pattern[str]] = re.compile(
     rf"^{_PROPOSAL_PREFIX}:(\d{{4}}-\d{{2}}-\d{{2}}):([0-9a-f]{{64}})$"
 )
 _ISO_DATE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+_PROVENANCE_LABELS: Final[list[str]] = sorted(
+    {_normalize_text(item) for item in core_config.DEFAULT_CONTRADICTION_PROVENANCE_LABELS.values()}
+)
 _UPDATE_BLOCK_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"^>\s*(?:"
-    + "|".join(
-        re.escape(label) for label in core_config.DEFAULT_CONTRADICTION_PROVENANCE_LABELS.values()
-    )
-    + r")\s+"
+    r"^>\s*(?:" + "|".join(re.escape(label) for label in _PROVENANCE_LABELS) + r")\s+"
     r"(?P<date>\d{4}-\d{2}-\d{2})\s*:",
     flags=re.IGNORECASE | re.MULTILINE,
 )
@@ -1020,12 +1026,6 @@ def _terms(value: str) -> set[str]:
     }
 
 
-def _normalize_text(value: str) -> str:
-    decomposed = unicodedata.normalize("NFKD", value)
-    ascii_text = "".join(char for char in decomposed if not unicodedata.combining(char))
-    return ascii_text.casefold()
-
-
 def _contains_any(value: str, markers: tuple[str, ...]) -> bool:
     return any(marker in value for marker in markers)
 
@@ -1057,7 +1057,7 @@ def _block_dates(value: str) -> list[date]:
     sibling helper above already knew this; this one did not.
     """
     parsed: list[date] = []
-    for match in _UPDATE_BLOCK_PATTERN.finditer(value):
+    for match in _UPDATE_BLOCK_PATTERN.finditer(_normalize_text(value)):
         try:
             parsed.append(date.fromisoformat(match.group("date")))
         except ValueError:
@@ -1067,7 +1067,9 @@ def _block_dates(value: str) -> list[date]:
 
 def _without_update_blocks(value: str) -> str:
     return "\n".join(
-        line for line in value.splitlines() if _UPDATE_BLOCK_PATTERN.match(line) is None
+        line
+        for line in value.splitlines()
+        if _UPDATE_BLOCK_PATTERN.match(_normalize_text(line)) is None
     )
 
 

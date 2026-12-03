@@ -200,6 +200,10 @@ class GetNoteOutput(TypedDict, total=False):
     source_mount: str | None
     writable: bool | None
     freshness: FreshnessOutput
+    as_of: str
+    historical: bool
+    historical_timestamp: str
+    historical_op_id: str
 
 
 class SearchResultOutput(TypedDict):
@@ -221,6 +225,7 @@ class SearchResultOutput(TypedDict):
     source_vault: NotRequired[VaultSourceKind]
     source_mount: NotRequired[str]
     writable: NotRequired[bool]
+    freshness: NotRequired[FreshnessOutput]
 
 
 class SearchFiltersOutput(TypedDict, total=False):

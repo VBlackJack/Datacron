@@ -23,6 +23,7 @@ at the moment it writes or reads a subject.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Final
 
@@ -75,11 +76,13 @@ async def load_subject_notes(app: DatacronApp, subject_tag: str) -> list[Subject
         One content-free record per note the read scope admits.
     """
     rows = await app.store.list_tagged_notes(subject_tag)
-    return [
-        SubjectNote.from_metadata(rel_path, tags, metadata)
-        for rel_path, tags, metadata in rows
-        if app.scope.allows_note_rel_path(rel_path)
-    ]
+    return await asyncio.to_thread(
+        lambda: [
+            SubjectNote.from_metadata(rel_path, tags, metadata)
+            for rel_path, tags, metadata in rows
+            if app.scope.allows_note_rel_path(rel_path)
+        ]
+    )
 
 
 def subject_state_payload(

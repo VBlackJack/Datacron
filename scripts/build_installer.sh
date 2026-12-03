@@ -56,7 +56,11 @@ while [[ $# -gt 0 ]]; do
 done
 
 readonly WORK_PATH="${REPO_ROOT}/build/pyinstaller"
-readonly DIST_PATH="${REPO_ROOT}/${OUTPUT_DIR}"
+if [[ "${OUTPUT_DIR}" = /* ]]; then
+  readonly DIST_PATH="${OUTPUT_DIR}"
+else
+  readonly DIST_PATH="${REPO_ROOT}/${OUTPUT_DIR}"
+fi
 
 command -v "${PYTHON}" >/dev/null 2>&1 || fail "Python interpreter not found: ${PYTHON}"
 [[ -f "${ENTRY}" ]] || fail "Entry script not found: ${ENTRY}"
@@ -66,6 +70,16 @@ command -v "${PYTHON}" >/dev/null 2>&1 || fail "Python interpreter not found: ${
 if [[ "${CLEAN}" -eq 1 ]]; then
   log "Removing prior artifacts: ${WORK_PATH} ${DIST_PATH}"
   rm -rf -- "${WORK_PATH}" "${DIST_PATH}"
+fi
+
+if [[ "$(uname -s)" == "Linux" ]] && [[ -f "${REPO_ROOT}/scripts/clear_execstack.py" ]]; then
+  log "Clearing executable-stack requests from Python runtime shared libraries."
+  BASE_PREFIX="$("${PYTHON}" -c 'import sys; print(sys.base_prefix)')"
+  "${PYTHON}" "${REPO_ROOT}/scripts/clear_execstack.py" clear "${BASE_PREFIX}"
+  ENV_PREFIX="$("${PYTHON}" -c 'import sys; print(sys.prefix)')"
+  if [[ -n "${ENV_PREFIX}" ]] && [[ "${ENV_PREFIX}" != "${BASE_PREFIX}" ]]; then
+    "${PYTHON}" "${REPO_ROOT}/scripts/clear_execstack.py" clear "${ENV_PREFIX}"
+  fi
 fi
 
 log "Running PyInstaller."
@@ -82,6 +96,10 @@ log "Running PyInstaller."
   --workpath "${WORK_PATH}" \
   --specpath "${WORK_PATH}" \
   "${ENTRY}"
+
+if [[ "$(uname -s)" == "Linux" ]] && [[ -f "${REPO_ROOT}/scripts/clear_execstack.py" ]]; then
+  "${PYTHON}" "${REPO_ROOT}/scripts/clear_execstack.py" check-toc "${WORK_PATH}/${EXE_NAME}/PKG-00.toc"
+fi
 
 readonly EXE_PATH="${DIST_PATH}/${EXE_NAME}"
 [[ -f "${EXE_PATH}" ]] || fail "Build reported success but ${EXE_PATH} is missing."

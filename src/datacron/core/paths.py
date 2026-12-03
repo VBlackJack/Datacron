@@ -22,12 +22,10 @@ configured roots is rejected before it reaches the filesystem.
 from __future__ import annotations
 
 import json
-import os
-import stat
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Final, Literal
+from typing import Final, Literal, NoReturn
 
 from datacron.core.config import (
     INDEX_DB_FILENAME,
@@ -39,6 +37,16 @@ from datacron.core.config import (
     Settings,
     get_settings,
 )
+from datacron.core.link_guards import (
+    FILE_ATTRIBUTE_REPARSE_POINT,
+    IO_REPARSE_TAG_MOUNT_POINT,
+    IO_REPARSE_TAG_SYMLINK,
+    LINK_REPARSE_TAGS,
+    assert_unlinked_host_path,
+    inspect_unlinked_host_path,
+    is_link_stat,
+    is_within,
+)
 
 __all__ = [
     "ASCII_CONTROL_CHAR_BOUNDARY",
@@ -48,6 +56,7 @@ __all__ = [
     "LINK_REPARSE_TAGS",
     "WINDOWS_RESERVED_NAMES",
     "PathConfinementError",
+    "assert_unlinked_host_path",
     "assert_vault_rel_path",
     "assert_within_paths",
     "assert_within_read_paths",
@@ -57,6 +66,7 @@ __all__ = [
     "canonical_memory_root_rel_path",
     "effective_extra_read_vaults",
     "effective_memory_root",
+    "inspect_unlinked_host_path",
     "is_link_stat",
     "is_memory_rel_path",
     "is_memory_root_folder",
@@ -73,6 +83,7 @@ __all__ = [
     "sidecar_index_db",
     "sidecar_index_dir",
     "sidecar_vault_config",
+    "strict_json_loads",
     "strip_extended_length_prefix",
 ]
 
@@ -87,14 +98,6 @@ class PathConfinementError(PermissionError):
 _EXTENDED_LENGTH_PREFIX: Final = "\\\\?\\"
 _EXTENDED_LENGTH_UNC_PREFIX: Final = "\\\\?\\UNC\\"
 ASCII_CONTROL_CHAR_BOUNDARY: Final[int] = 32
-FILE_ATTRIBUTE_REPARSE_POINT: Final[int] = 0x0400
-# The documented Win32 tag values. The stat module defines them on every platform,
-# but its type stubs only on Windows, and the check below runs everywhere.
-IO_REPARSE_TAG_SYMLINK: Final[int] = 0xA000000C
-IO_REPARSE_TAG_MOUNT_POINT: Final[int] = 0xA0000003
-LINK_REPARSE_TAGS: Final[frozenset[int]] = frozenset(
-    {IO_REPARSE_TAG_SYMLINK, IO_REPARSE_TAG_MOUNT_POINT}
-)
 WINDOWS_RESERVED_NAMES: Final[frozenset[str]] = frozenset(
     {
         "aux",
@@ -110,26 +113,6 @@ WINDOWS_RESERVED_NAMES: Final[frozenset[str]] = frozenset(
         *(f"lpt{number}" for number in "¹²³"),
     }
 )
-
-
-def is_link_stat(component_stat: os.stat_result) -> bool:
-    """Return whether one ``lstat`` result is a symlink, a junction or a mount point.
-
-    Only those redirect a path elsewhere. Any reparse point is not: OneDrive
-    Files-On-Demand marks every cloud placeholder with the reparse attribute and a
-    cloud tag, so refusing the attribute alone refused every write to such a vault.
-    When ``st_reparse_tag`` is absent on a mocked stat object, fall back to
-    refusing ``FILE_ATTRIBUTE_REPARSE_POINT`` fail-closed.
-    """
-    if stat.S_ISLNK(component_stat.st_mode):
-        return True
-    attributes = getattr(component_stat, "st_file_attributes", 0)
-    if not attributes & FILE_ATTRIBUTE_REPARSE_POINT:
-        return False
-    reparse_tag = getattr(component_stat, "st_reparse_tag", None)
-    if reparse_tag is None:
-        return True
-    return reparse_tag in LINK_REPARSE_TAGS
 
 
 def assert_vault_rel_path(rel_path: str) -> str:
@@ -244,9 +227,36 @@ def reject_duplicate_json_keys(pairs: list[tuple[str, object]]) -> dict[str, obj
     return result
 
 
-def reject_nonfinite_json_constant(value: str) -> object:
+def reject_nonfinite_json_constant(value: str) -> NoReturn:
     """Reject Python's non-standard NaN and infinity JSON extensions."""
     raise ValueError(f"non-finite JSON constant is forbidden: {value}")
+
+
+def strict_json_loads(
+    raw: str,
+    *,
+    duplicate_message: str = "duplicate JSON object key: {key!r}",
+    constant_message: str = "non-finite JSON constant is forbidden: {value}",
+    error_factory: Callable[[str], Exception] = ValueError,
+) -> object:
+    """Parse JSON while rejecting duplicate object keys and non-finite constants."""
+
+    def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise error_factory(duplicate_message.format(key=key))
+            result[key] = value
+        return result
+
+    def _reject_constant(value: str) -> NoReturn:
+        raise error_factory(constant_message.format(value=value))
+
+    return json.loads(
+        raw,
+        object_pairs_hook=_unique_object,
+        parse_constant=_reject_constant,
+    )
 
 
 def read_ulid_sidecar_strict(path: Path, *, max_bytes: int) -> tuple[bytes, dict[str, str]]:
@@ -293,19 +303,6 @@ def read_ulid_sidecar_strict(path: Path, *, max_bytes: int) -> tuple[bytes, dict
 
 def _resolve(path: Path) -> Path:
     return Path(path).expanduser().resolve()
-
-
-def is_within(path: Path, root: Path) -> bool:
-    """Return ``True`` if ``path`` is the same as or a descendant of ``root``.
-
-    Both arguments are resolved (symlinks followed). No I/O check is performed
-    on existence - this is a pure path-relationship test.
-    """
-    try:
-        _resolve(path).relative_to(_resolve(root))
-    except ValueError:
-        return False
-    return True
 
 
 def assert_within_resolved_roots(

@@ -21,13 +21,15 @@ via :func:`reset_settings_cache`.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
+import stat
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Final, final
+from typing import Annotated, Any, Final, Self, final
 
 import yaml
 from pydantic import (
@@ -41,6 +43,8 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from datacron.core.frontmatter import assert_unique_yaml_mapping_keys
+from datacron.core.link_guards import inspect_unlinked_host_path, is_within
 from datacron.core.memory_protocol import (
     SESSION_DEFAULT_PATHS,
     SESSION_DEFAULT_SECTIONS,
@@ -50,7 +54,19 @@ from datacron.core.memory_protocol import (
     SESSION_MAX_SECTIONS,
     SESSION_NOTE_CHARS,
 )
+from datacron.core.policy import EnterprisePolicy, load_system_policy
 from datacron.core.query_expansion import default_query_expansion, normalize_term_map
+from datacron.core.regex_runtime import (
+    RegexTimeoutError,
+    UntrustedPattern,
+    UntrustedRegexError,
+    compile_untrusted,
+)
+from datacron.core.regex_safety import (
+    DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH,
+    has_catastrophic_regex_shape,
+    validate_secret_redaction_patterns,
+)
 from datacron.i18n import t
 
 # Pydantic's prefix on a ValueError raised by a validator; dropped from CLI messages.
@@ -120,7 +136,6 @@ CHUNK_CONTEXT_SEPARATOR: Final[str] = " / "
 SUPERSEDED_DEMOTION_FACTOR: Final[float] = 0.1
 CONFIDENCE_PENALTY: Final[dict[str, float]] = {"low": 0.7, "needs_verification": 0.5}
 DEFAULT_RIPGREP_PATH: Final[str] = "rg"
-DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH: Final[int] = 512
 # Budget for one complete indexed fallback scan. The scan streams the index and
 # stops at the first `limit` matches, so this ceiling is only reached by a query
 # that matches nothing: measured at 1.7s over 94589 chunks, warm cache. The
@@ -299,6 +314,14 @@ RUNBOOK_CAPTURE_KINDS: Final[tuple[str, ...]] = (
     "open_question",
 )
 RUNBOOK_MARKDOWN_SUFFIX: Final[str] = ".md"
+# A role pattern runs against file stems, so a stem longer than a filename component
+# cannot be a real file and is never offered to the pattern.
+RUNBOOK_ROLE_MAX_STEM_LENGTH: Final[int] = 255
+RUNBOOK_ROLE_MATCH_TIMEOUT_SECONDS: Final[float] = 0.25
+RUNBOOK_ROLE_PATTERN_CACHE_SIZE: Final[int] = 256
+
+# Plain stdlib logger: ``datacron.core.logger`` imports this module, so it cannot be used here.
+_LOGGER = logging.getLogger(__name__)
 RUNBOOK_NAMING_SLUG: Final[str] = "slug"
 RUNBOOK_NAMING_SERVICE: Final[str] = "service"
 DEFAULT_RUNBOOK_DIRECTORY_NAMING: Final[str] = "{slug}-runbook"
@@ -895,11 +918,17 @@ class RunbookRole(BaseModel):
         if not isinstance(value, str) or not value.strip():
             raise ValueError("runbook role match must be a non-empty regular expression")
         pattern = value.strip()
+        if len(pattern) > DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH:
+            raise ValueError(
+                "runbook role match exceeds maximum pattern length of "
+                f"{DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH} characters"
+            )
         if has_catastrophic_regex_shape(pattern):
             raise ValueError(f"runbook role match has a catastrophic regex shape: {pattern!r}")
         try:
             re.compile(pattern)
-        except re.error as exc:
+            _runbook_role_pattern(pattern)
+        except (re.error, UntrustedRegexError) as exc:
             raise ValueError(f"runbook role match is not a valid regex: {pattern!r}") from exc
         return pattern
 
@@ -912,15 +941,47 @@ class RunbookRole(BaseModel):
 
     @model_validator(mode="after")
     def _stem_satisfies_match(self) -> RunbookRole:
-        if re.fullmatch(self.match, self.stem) is None:
+        try:
+            own_stem_matches = self._fullmatch(self.stem)
+        except RegexTimeoutError as exc:
+            raise ValueError(
+                f"runbook role pattern {self.match!r} exceeded its "
+                f"{RUNBOOK_ROLE_MATCH_TIMEOUT_SECONDS:g}s time limit on its own stem"
+            ) from exc
+        if not own_stem_matches:
             raise ValueError(
                 f"runbook role stem {self.stem!r} does not match its own pattern {self.match!r}"
             )
         return self
 
     def matches(self, stem: str) -> bool:
-        """Return whether an existing file stem plays this role."""
-        return re.fullmatch(self.match, stem) is not None
+        """Return whether an existing file stem plays this role.
+
+        A stem over the filename length cap never matches. A pattern that exceeds its
+        time limit is treated as not matching, and the event is logged by role stem.
+        """
+        try:
+            return self._fullmatch(stem)
+        except RegexTimeoutError as exc:
+            _LOGGER.warning(
+                "runbook role %r pattern %r exceeded its %gs time limit; treated as no match",
+                self.stem,
+                self.match,
+                exc.timeout,
+            )
+            return False
+
+    def _fullmatch(self, stem: str) -> bool:
+        if len(stem) > RUNBOOK_ROLE_MAX_STEM_LENGTH:
+            return False
+        compiled = _runbook_role_pattern(self.match)
+        return compiled.fullmatch(stem, timeout=RUNBOOK_ROLE_MATCH_TIMEOUT_SECONDS) is not None
+
+
+@lru_cache(maxsize=RUNBOOK_ROLE_PATTERN_CACHE_SIZE)
+def _runbook_role_pattern(pattern: str) -> UntrustedPattern:
+    """Compile a role pattern once; the cache is keyed by the pattern text."""
+    return compile_untrusted(pattern, identity="runbook role pattern")
 
 
 @final
@@ -1166,7 +1227,11 @@ class RunbooksConfig(BaseModel):
 
     def template_for(self, slug: str) -> RunbookTemplate:
         """Return the template of the runbook ``slug``: its assignment, else the default."""
-        name = self.assignments.get(slug) or self.default_template or next(iter(self.templates))
+        name = (
+            self.assignments.get(slug.casefold())
+            or self.default_template
+            or next(iter(self.templates))
+        )
         return self.templates[name]
 
     def directory_name(self, slug: str) -> str:
@@ -1315,66 +1380,31 @@ class VaultConfig(BaseModel):
         return normalize_term_map(raw_map)
 
 
+_VAULT_CONFIG_MAX_BYTES: Final[int] = 1024 * 1024
+
+
 def load_vault_config(path: Path) -> VaultConfig | None:
     """Load ``.datacron/VAULT.yaml`` from ``path`` if it exists."""
-    if not path.exists():
+    try:
+        safe_path, leaf_stat = inspect_unlinked_host_path(path, allow_missing=False)
+    except FileNotFoundError:
         return None
-    with path.open(encoding="utf-8") as fh:
-        data = yaml.safe_load(fh)
+    if leaf_stat is None or not stat.S_ISREG(leaf_stat.st_mode):
+        raise ValueError(f"{path} must be a regular file.")
+    if leaf_stat.st_size > _VAULT_CONFIG_MAX_BYTES:
+        raise ValueError(
+            f"{path} is {leaf_stat.st_size} bytes; limit is {_VAULT_CONFIG_MAX_BYTES}."
+        )
+    with safe_path.open("rb") as fh:
+        raw_bytes = fh.read(_VAULT_CONFIG_MAX_BYTES + 1)
+    if len(raw_bytes) > _VAULT_CONFIG_MAX_BYTES:
+        raise ValueError(f"{path} exceeds the {_VAULT_CONFIG_MAX_BYTES}-byte limit.")
+    raw_text = raw_bytes.decode("utf-8")
+    assert_unique_yaml_mapping_keys(raw_text)
+    data = yaml.safe_load(raw_text)
     if not isinstance(data, dict):
         raise ValueError(f"{path} must be a YAML mapping; found {type(data).__name__}.")
     return VaultConfig.model_validate(data)
-
-
-_BRACE_QUANTIFIER_RE: Final[re.Pattern[str]] = re.compile(r"^\{\d+(?:,\d*)?\}")
-_BACKREF_QUANTIFIER_RE: Final[re.Pattern[str]] = re.compile(r"\\[1-9]\d*(?:[+*]|\{\d)")
-
-
-def has_catastrophic_regex_shape(pattern: str) -> bool:
-    """Return True if ``pattern`` has nested repetition or quantified alternation."""
-    if _BACKREF_QUANTIFIER_RE.search(pattern):
-        return True
-    stack: list[bool] = []
-    in_char_class = False
-    index = 0
-    length = len(pattern)
-    while index < length:
-        char = pattern[index]
-        if char == "\\":
-            index += 2
-            continue
-        if in_char_class:
-            if char == "]":
-                in_char_class = False
-            index += 1
-            continue
-        if char == "[":
-            in_char_class = True
-            index += 1
-            continue
-        if char == "(":
-            stack.append(False)
-            index += 1
-            continue
-        if char == ")":
-            has_inner = stack.pop() if stack else False
-            next_slice = pattern[index + 1 :]
-            is_quantified = next_slice.startswith(("+", "*")) or bool(
-                _BRACE_QUANTIFIER_RE.match(next_slice)
-            )
-            if has_inner and is_quantified:
-                return True
-            if (has_inner or is_quantified) and stack:
-                stack[-1] = True
-            index += 1
-            continue
-        if stack and (
-            char in {"+", "*", "|"}
-            or (char == "{" and bool(_BRACE_QUANTIFIER_RE.match(pattern[index:])))
-        ):
-            stack[-1] = True
-        index += 1
-    return False
 
 
 def _split_path_list(value: str | list[str | Path] | None) -> list[Path]:
@@ -1688,6 +1718,7 @@ class Settings(BaseSettings):
     )
     redact_secrets: str = DEFAULT_REDACT_SECRETS
     secret_redaction_patterns: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    block_secret_writes: bool = False
     read_only: bool = False
     durability: str = DEFAULT_DURABILITY_MODE
     tool_description_profile: str = DEFAULT_TOOL_DESCRIPTION_PROFILE
@@ -1776,6 +1807,25 @@ class Settings(BaseSettings):
             object.__setattr__(self, "read_paths", merged)
         return self
 
+    @model_validator(mode="after")
+    def _apply_system_policy(self) -> Settings:
+        updates = _system_policy_updates(self)
+        for key, value in updates.items():
+            object.__setattr__(self, key, value)
+        return self
+
+    def model_copy(
+        self,
+        *,
+        update: Mapping[str, Any] | None = None,
+        deep: bool = False,
+    ) -> Self:
+        """Copy settings while re-enforcing any active locked enterprise system policy."""
+        copied = super().model_copy(update=update, deep=deep)
+        for key, value in _system_policy_updates(copied).items():
+            object.__setattr__(copied, key, value)
+        return copied
+
     @field_validator("redact_secrets", mode="before")
     @classmethod
     def _normalize_redact_secrets(cls, value: object) -> str:
@@ -1801,19 +1851,7 @@ class Settings(BaseSettings):
             value = decoded
         if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
             raise TypeError("secret_redaction_patterns must be a list of regex strings")
-        patterns = [item for item in value if item]
-        for pattern in patterns:
-            if len(pattern) > DEFAULT_REGEX_FALLBACK_MAX_PATTERN_LENGTH:
-                raise ValueError(f"secret redaction regex exceeds max length: {pattern!r}")
-            if has_catastrophic_regex_shape(pattern):
-                raise ValueError(
-                    f"secret redaction regex rejected as potentially catastrophic: {pattern!r}"
-                )
-            try:
-                re.compile(pattern)
-            except re.error as exc:
-                raise ValueError(f"invalid secret redaction regex: {pattern!r}") from exc
-        return patterns
+        return validate_secret_redaction_patterns(value)
 
     @field_validator("durability", mode="before")
     @classmethod
@@ -1842,13 +1880,19 @@ class Settings(BaseSettings):
             raise ValueError(f"DATACRON_TOOL_PROFILE must be one of {sorted(VALID_TOOL_PROFILES)}")
         return normalized
 
+    @staticmethod
+    def _validate_scrub_relative_path(raw: str, *, message: str) -> Path:
+        path = Path(raw)
+        if path.is_absolute() or path.drive or path.root or ".." in path.parts or path == Path("."):
+            raise ValueError(message)
+        return path
+
     @field_validator("scrub_checkpoint_path", "scrub_canary_dir", mode="before")
     @classmethod
     def _normalize_scrub_relative_path(cls, value: object) -> Path:
-        path = Path(str(value))
-        if path.is_absolute() or path.drive or ".." in path.parts or path == Path("."):
-            raise ValueError("scrubber paths must be non-empty vault-relative paths")
-        return path
+        return cls._validate_scrub_relative_path(
+            str(value), message="scrubber paths must be non-empty vault-relative paths"
+        )
 
     @field_validator("scrub_canaries", mode="before")
     @classmethod
@@ -1866,11 +1910,114 @@ class Settings(BaseSettings):
         for raw_name, raw_content in value.items():
             if not isinstance(raw_name, str) or not isinstance(raw_content, str):
                 raise TypeError("scrub_canaries keys and values must be strings")
-            name = Path(raw_name)
-            if name.is_absolute() or name.drive or ".." in name.parts or name == Path("."):
-                raise ValueError("scrub canary names must be safe relative paths")
+            name = cls._validate_scrub_relative_path(
+                raw_name, message="scrub canary names must be safe relative paths"
+            )
             canaries[name.as_posix()] = raw_content
         return canaries
+
+
+def _combine_redaction_floor(current: str, required: str | None) -> str:
+    if required is None or current == "all":
+        return current
+    if required == "all" or current == "off":
+        return required
+    if current == required:
+        return current
+    return "all"
+
+
+def _policy_write_updates(
+    settings: Settings,
+    policy: EnterprisePolicy,
+) -> dict[str, object]:
+    updates: dict[str, object] = {}
+    if policy.force_read_only:
+        if not settings.read_only:
+            updates["read_only"] = True
+        if settings.write_paths:
+            updates["write_paths"] = []
+        if settings.runbook_vault is not None:
+            updates["runbook_vault"] = None
+        return updates
+    if not policy.allowed_write_roots:
+        return updates
+    allowed_roots = policy.allowed_write_roots
+    filtered_writes = [
+        path
+        for path in settings.write_paths
+        if any(is_within(path, root) for root in allowed_roots)
+    ]
+    if filtered_writes != settings.write_paths:
+        updates["write_paths"] = filtered_writes
+    if settings.runbook_vault is not None and not any(
+        is_within(settings.runbook_vault, root) for root in allowed_roots
+    ):
+        updates["runbook_vault"] = None
+    return updates
+
+
+def _policy_security_updates(
+    settings: Settings,
+    policy: EnterprisePolicy,
+) -> dict[str, object]:
+    updates: dict[str, object] = {}
+    effective_redact = settings.redact_secrets
+    if policy.forbid_disable_secret_redaction and effective_redact == "off":
+        effective_redact = "all"
+    effective_redact = _combine_redaction_floor(
+        effective_redact,
+        policy.required_redact_secrets,
+    )
+    if effective_redact != settings.redact_secrets:
+        updates["redact_secrets"] = effective_redact
+
+    if policy.require_strict_durability and settings.durability != "strict":
+        updates["durability"] = "strict"
+    if policy.block_secret_writes and not settings.block_secret_writes:
+        updates["block_secret_writes"] = True
+
+    if policy.allowed_tool_profiles and settings.tool_profile not in policy.allowed_tool_profiles:
+        updates["tool_profile"] = policy.allowed_tool_profiles[0]
+
+    if policy.extra_secret_redaction_patterns:
+        validated = validate_secret_redaction_patterns(list(policy.extra_secret_redaction_patterns))
+        merged_patterns = list(settings.secret_redaction_patterns)
+        for pattern in validated:
+            if pattern not in merged_patterns:
+                merged_patterns.append(pattern)
+        if merged_patterns != settings.secret_redaction_patterns:
+            updates["secret_redaction_patterns"] = merged_patterns
+    return updates
+
+
+def _system_policy_updates(
+    settings: Settings,
+    policy: EnterprisePolicy | None = None,
+) -> dict[str, object]:
+    resolved_policy = policy
+    if resolved_policy is None:
+        _path, resolved_policy = load_system_policy()
+    if resolved_policy is None:
+        return {}
+    updates = _policy_write_updates(settings, resolved_policy)
+    updates.update(_policy_security_updates(settings, resolved_policy))
+    return updates
+
+
+def enforce_system_policy(
+    settings: Settings,
+    policy: EnterprisePolicy | None = None,
+) -> Settings:
+    """Return ``settings`` with any active locked enterprise policy ceilings enforced."""
+    updates = _system_policy_updates(settings, policy=policy)
+    if not updates:
+        return settings
+    copied = settings.model_copy()
+    if policy is not None:
+        for key, value in _system_policy_updates(copied, policy=policy).items():
+            object.__setattr__(copied, key, value)
+    return copied
 
 
 @lru_cache(maxsize=1)

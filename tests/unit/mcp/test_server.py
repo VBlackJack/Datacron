@@ -48,6 +48,7 @@ from datacron.core.scope import SingleTenantVaultScope
 from datacron.core.vault import FilesystemVaultReader, JsonIdStore
 from datacron.core.vault_writer import FilesystemVaultWriter, VaultLockBusyError
 from datacron.indexing.reconcile import ReconcileStats, reconcile
+from datacron.mcp import server as server_module
 from datacron.mcp.security_manifest import STANDARD_MUTATING_TOOL_NAMES
 from datacron.mcp.server import (
     SERVER_INSTRUCTIONS,
@@ -1466,17 +1467,30 @@ class TestStartupRecovery:
         vault.mkdir()
         settings = Settings(read_paths=[vault], write_paths=[vault], vault_root=vault)
         app = build_app(settings=settings, vault_root=vault)
+        attempts = 0
+        warnings: list[str] = []
 
         async def _busy_recover() -> int:
+            nonlocal attempts
+            attempts += 1
             raise VaultLockBusyError(
                 "vault lock 'oplog' busy -- another datacron writer is holding it"
             )
 
+        def _record_warning(message: str, *args: object, **_kwargs: object) -> None:
+            warnings.append(message % args)
+
         monkeypatch.setattr(app.vault_writer, "recover_operations", _busy_recover)
+        monkeypatch.setattr(server_module._LOGGER, "warning", _record_warning)
 
         # Returns normally: the lifespan can now answer initialize and register
         # tools even while another writer still holds the oplog lock.
         await _startup_recover_operations(app)
+
+        assert attempts == 1, "startup never attempted recovery"
+        assert len(warnings) == 1
+        assert "recovery deferred" in warnings[0]
+        assert "another datacron writer is holding it" in warnings[0]
 
     @pytest.mark.asyncio
     async def test_unrelated_recovery_error_still_propagates(

@@ -83,7 +83,7 @@ def _candidate(
     ("classification", "label"),
     [
         (CandidateClass.CONTRADICTION, "CORRECTION"),
-        (CandidateClass.REFINEMENT, "MISE A JOUR"),
+        (CandidateClass.REFINEMENT, "MISE À JOUR"),
         (CandidateClass.OPEN_QUESTION, "QUESTION OUVERTE"),
     ],
 )
@@ -182,11 +182,11 @@ def test_short_statement_and_empty_fallback_keep_exact_punctuation() -> None:
     )
 
     assert short == (
-        "> MISE A JOUR 2026-07-17 : The current direction is active. "
+        "> MISE À JOUR 2026-07-17 : The current direction is active. "
         "Voir _memory/projects/source.md."
     )
     assert empty == (
-        "> MISE A JOUR 2026-07-17 : Review the newer source section. "
+        "> MISE À JOUR 2026-07-17 : Review the newer source section. "
         "Voir _memory/projects/source.md."
     )
 

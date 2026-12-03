@@ -31,7 +31,10 @@ from datacron.core.config import (
     ESSENTIAL_REMEMBER_MAX_CONTENT_CHARS,
     Settings,
 )
+from datacron.core.hashing import sha256_bytes
+from datacron.core.operation_log import OperationJournal, OperationRecord
 from datacron.core.security import REDACTED
+from datacron.core.write_request import ReplayedWriteError
 from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.indexing.reconcile import reconcile
@@ -283,13 +286,51 @@ async def test_remember_refuses_a_placement_tag_in_the_state_note_namespace(
     assert not (app.vault_root / "_memory" / "facts").exists()
 
 
-async def test_remember_refuses_a_vault_without_organization_rules(open_app: AppFactory) -> None:
+async def test_remember_creates_note_in_zero_convention_vault_within_write_paths(
+    open_app: AppFactory, tmp_vault: Path
+) -> None:
+    notes_dir = tmp_vault / "inbox"
+    notes_dir.mkdir(parents=True, exist_ok=True)
+    app = await open_app(None, write_paths=[notes_dir])
+
+    first = await _remember_impl(
+        app, content="Always run backups before upgrades.", kind="decision"
+    )
+    second = await _remember_impl(
+        app, content="Always run backups before upgrades.", kind="decision"
+    )
+
+    assert "error" not in first
+    assert first["created"] is True
+    assert first["rel_path"].startswith("inbox/")
+    assert "decision" in _read(app, first["rel_path"])
+    assert "error" not in second
+    assert second["rel_path"].endswith("-2.md")
+
+
+async def test_remember_without_organization_refuses_when_no_writable_path(
+    open_app: AppFactory, tmp_path: Path
+) -> None:
+    readonly_app = await open_app(None, read_only=True)
+    outside_app = await open_app(None, write_paths=[tmp_path / "unrelated"])
+
+    res_ro = await _remember_impl(readonly_app, content="Blocked read-only.")
+    res_out = await _remember_impl(outside_app, content="Blocked outside vault.")
+
+    assert "error" in res_ro
+    assert "error" in res_out
+    assert "no writable path" in res_out["error"]["message"]
+
+
+async def test_remember_without_organization_refuses_unknown_about_target(
+    open_app: AppFactory,
+) -> None:
     app = await open_app(None)
 
-    result = await _remember_impl(app, content="Where would this go?")
+    result = await _remember_impl(app, content="Orphan.", about="unknown-subject")
 
     assert "error" in result
-    assert "organization" in result["error"]["message"]
+    assert "no existing note" in result["error"]["message"]
 
 
 @pytest.mark.parametrize("content", ["", "   \n  "])
@@ -879,3 +920,178 @@ async def test_remember_does_not_retry_a_request_id_conflict(
 
     assert result["error"]["type"] == "WriteConflictError"
     assert len(calls) == 1
+
+
+async def test_what_changed_sees_new_out_of_band_subject_note_after_refresh(
+    app: DatacronApp,
+) -> None:
+    note_path = app.vault_root / "_memory" / "subjects" / "heimdall" / "new-oob.md"
+    note_path.parent.mkdir(parents=True, exist_ok=True)
+    note_path.write_text(
+        "---\nid: 01J5W0B0000000000000000001\ntitle: New OOB\ntags:\n- project/heimdall\n---\n"
+        "# New OOB\n\nAdded outside tool.\n",
+        encoding="utf-8",
+    )
+
+    changed = await _what_changed_impl(app, scope="heimdall", since="7d")
+
+    assert "error" not in changed
+    assert any(
+        item["rel_path"] == "_memory/subjects/heimdall/new-oob.md"
+        for item in changed["out_of_band"]
+    )
+
+
+async def test_recall_with_redacted_path_uses_ulid_and_syncs_last_verified_on_truncation(
+    open_app: AppFactory,
+) -> None:
+    app = await open_app(
+        {
+            "scope": "_memory",
+            "rules": [{"tag": "memory/fact", "folder": "_memory/facts", "review_after_days": 30}],
+        }
+    )
+    created = await _create_note_ai_impl(
+        app,
+        rel_path="_memory/facts/sk-test1234567890abcdefghijklmnop.md",
+        title="Secret path note",
+        body="RecallTargetBody " + ("filler " * 400),
+        origin="human",
+        confidence="high",
+        tags=["memory/fact"],
+        last_verified="2020-01-01",
+    )
+    recalled = await _recall_impl(app, question="RecallTargetBody", limit=5)
+
+    assert "error" not in recalled
+    item = recalled["results"][0]
+    assert item["read_more"]["id_or_path"] == created["created"]["id"]
+    assert item["freshness"]["status"] == "stale"
+    assert item["last_verified"] == "2020-01-01"
+
+
+async def test_remember_supports_mixed_case_placement_namespace(open_app: AppFactory) -> None:
+    app = await open_app(
+        {
+            "scope": "_memory",
+            "rules": [{"tag": "type/fact", "folder": "_memory/facts"}],
+            "tags": {"placement_namespace": "Type"},
+        }
+    )
+
+    receipt = await _remember_impl(app, content="Case folded namespace fact.")
+
+    assert "error" not in receipt
+    assert receipt["created"] is True
+    assert receipt["rel_path"].startswith("_memory/facts/")
+
+
+def test_placement_tag_matches_case_insensitively_and_keeps_rule_spelling() -> None:
+    from datacron.core.config import (
+        OrganizationConfig,
+        OrganizationRule,
+        OrganizationTagPolicy,
+    )
+    from datacron.mcp.tools.essential import _placement_tag
+
+    # model_construct bypasses the lowercase-rule validator: the helper must still be
+    # case-insensitive on both sides and return the declared spelling.
+    organization = OrganizationConfig.model_construct(
+        rules=(OrganizationRule.model_construct(tag="Type/fact", folder="_memory/facts"),),
+        tags=OrganizationTagPolicy.model_construct(placement_namespace="Type"),
+    )
+
+    assert _placement_tag(organization, "fact") == "Type/fact"
+
+
+async def test_remember_concurrent_replay_preserves_created_and_appended(
+    app: DatacronApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retry that raced the first commit is answered by the writer, not the early lookup.
+
+    The early journal lookup in ``_remember_impl`` answers an ordinary retry before the
+    writer is reached. Two identical requests in flight both miss it; the second one then
+    reaches the writer, whose own request check raises ``ReplayedWriteError``, and the
+    receipt must still say what the first request did. Patching the lookup to miss is the
+    race; the writer that raises is the real one.
+    """
+    import datacron.mcp.tools.essential as essential_module
+
+    # The note name carries the date: a run across UTC midnight must not change it.
+    frozen_day = essential_module._today()
+    monkeypatch.setattr(essential_module, "_today", lambda: frozen_day)
+    first = await _remember_impl(app, content="Concurrent remember.", request_id="rem-replay-1")
+    assert first["created"] is True
+    note = app.vault_root / first["rel_path"]
+    note_bytes = note.read_bytes()
+    records_before = await app.vault_writer.list_operations()
+    real_create = _create_note_ai_impl
+    raised: list[ReplayedWriteError] = []
+
+    async def lookup_missed(_app: DatacronApp) -> None:
+        return None
+
+    async def observing_create(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        try:
+            return await real_create(*args, **kwargs)
+        except ReplayedWriteError as exc:
+            raised.append(exc)
+            raise
+
+    monkeypatch.setattr(essential_module, "_journal_replay", lookup_missed)
+    monkeypatch.setattr(essential_module, "_create_note_ai_impl", observing_create)
+    replay = await _remember_impl(app, content="Concurrent remember.", request_id="rem-replay-1")
+
+    assert len(raised) == 1, "the writer's own replay check was never reached"
+    assert raised[0].record.operation_id == first["operation_id"]
+    assert replay["replayed"] is True
+    assert replay["created"] is True
+    assert replay["appended"] is False
+    assert replay["operation_id"] == first["operation_id"]
+    assert replay["rel_path"] == first["rel_path"]
+    assert replay["content_hash"] == first["content_hash"]
+    assert note.read_bytes() == note_bytes
+    assert len(await app.vault_writer.list_operations()) == len(records_before)
+
+
+async def test_what_changed_picks_newer_out_of_band_record_between_id_and_path(
+    app: DatacronApp,
+) -> None:
+    created = await _create_note_ai_impl(
+        app,
+        rel_path="_memory/facts/2026-10-10-move.md",
+        title="Move target",
+        body="Original",
+        origin="human",
+        confidence="high",
+        tags=["memory/fact"],
+    )
+    note_id = created["created"]["id"]
+    new_path = app.vault_root / "_memory" / "facts" / "2026-10-10-moved.md"
+    raw = (app.vault_root / "_memory" / "facts" / "2026-10-10-move.md").read_text(encoding="utf-8")
+    (app.vault_root / "_memory" / "facts" / "2026-10-10-move.md").unlink()
+    new_path.write_text(raw + "\nEdited externally.\n", encoding="utf-8")
+    # Newer by-path record matching disk hash must win over older by-note-id record
+    journal_rec = OperationRecord(
+        operation_id="01J99999999999999999999999",
+        timestamp=(datetime.now(UTC) + timedelta(seconds=5)).isoformat(),
+        op="write",
+        tool="create_note_ai",
+        note_id=None,
+        rel_path="_memory/facts/2026-10-10-moved.md",
+        before_hash=None,
+        after_hash=sha256_bytes(new_path.read_bytes()),
+        actor="human",
+        parameters={},
+        history_stored=False,
+    )
+    OperationJournal(app.vault_root, retention_days=30, history_mode="full").append_record(
+        journal_rec
+    )
+
+    changed = await _what_changed_impl(app, since="7d")
+    assert "error" not in changed
+    assert not any(
+        item["rel_path"] == "_memory/facts/2026-10-10-moved.md" for item in changed["out_of_band"]
+    )
+    assert note_id

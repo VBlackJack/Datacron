@@ -122,9 +122,14 @@ async def test_prepare_is_read_only_and_links_open_offline(
     generated = [n for n in preview_notes if n.frontmatter.get("library_generated")]
     assert generated
     index = build_link_index(preview_notes)
-    for note in generated:
-        for target, wiki in links_and_tasks(note.content)[0]:
-            assert resolve_link(note.rel_path, target, wiki, index)[0] == "note"
+    generated_links = [
+        (note.rel_path, target, wiki)
+        for note in generated
+        for target, wiki in links_and_tasks(note.content)[0]
+    ]
+    assert generated_links, "the generated notes carry no link to check"
+    for rel_path, target, wiki in generated_links:
+        assert resolve_link(rel_path, target, wiki, index)[0] == "note", (rel_path, target)
     home_text = (output / "preview/notes/accueil.md").read_text(encoding="utf-8")
     assert TEXT[options.language]["tasks"] in home_text
 

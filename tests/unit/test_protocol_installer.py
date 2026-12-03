@@ -25,7 +25,7 @@ from typer.testing import CliRunner
 import datacron.cli as cli_module
 from datacron import setup_wizard
 from datacron.cli import app
-from datacron.core.memory_protocol import SESSION_START_INSTRUCTION
+from datacron.core.memory_protocol import SESSION_START_INSTRUCTION, WINDSURF_PROTOCOL_BLOCK
 from datacron.installers import mcp_clients, protocol
 from datacron.installers.claude_desktop import ClaudeDesktopConfigError, MCPServerInvocation
 from datacron.installers.protocol import (
@@ -41,6 +41,7 @@ from datacron.installers.protocol import (
     install_memory_protocol,
     uninstall_memory_protocol,
 )
+from datacron.installers.protocol_status import protocol_status
 
 _RUNNER = CliRunner()
 _CURSOR_RULE_RELATIVE_PATH = Path(".cursor") / "rules" / "datacron.mdc"
@@ -811,26 +812,13 @@ def test_protocol_block_has_single_marked_source() -> None:
 
 
 def test_the_protocol_block_leaves_a_client_room_for_its_own_rules() -> None:
-    """A block that fills the budget makes the install fail for every real user.
-
-    Windsurf's global rules file holds 6000 characters and the rendered block takes
-    most of that, so anyone with substantial existing rules cannot install. This
-    pins the shape of the problem rather than the current number: the block must
-    leave a named reserve, and when it does not, that is a product decision about
-    what the protocol says, not a test to loosen.
-    """
-    rendered = PROTOCOL_BLOCK.replace("\n", "\r\n")
+    """Windsurf uses WINDSURF_PROTOCOL_BLOCK, leaving ample reserve for user rules."""
+    rendered = WINDSURF_PROTOCOL_BLOCK.replace("\n", "\r\n")
     reserve = _WINDSURF_GLOBAL_RULE_MAX_CHARS - len(rendered)
-    assert reserve >= 0, "the block alone exceeds the smallest client budget"
-    if reserve < _USER_RULES_RESERVE_CHARS:
-        pytest.xfail(
-            f"the block leaves {reserve} characters of the {_WINDSURF_GLOBAL_RULE_MAX_CHARS} "
-            f"budget, under the {_USER_RULES_RESERVE_CHARS} a user needs for their own "
-            "rules; a shorter Windsurf variant is the open product decision, and until "
-            "it is taken the limit and its workaround are documented in docs/en/faq.md "
-            "(Why did the memory protocol install fail for Windsurf?) and in "
-            "docs/en/installation-windows.md section 8"
-        )
+    assert reserve >= _USER_RULES_RESERVE_CHARS, (
+        f"Windsurf block leaves only {reserve} characters of the "
+        f"{_WINDSURF_GLOBAL_RULE_MAX_CHARS} budget"
+    )
 
 
 def test_the_windsurf_reserve_keeps_the_room_gained_by_contract_1_3_0() -> None:
@@ -913,27 +901,66 @@ class TestInstallerRecoveryP3:
         repository all leave zero bytes, and the install was then permanently
         stuck on a message about content the file does not have.
         """
-        path = fake_home / ".codex" / "AGENTS.md"
+        path = fake_home / _VSCODE_RULE_RELATIVE_PATH
         path.parent.mkdir(parents=True)
         path.write_bytes(b"")
 
-        outcomes = protocol.install_memory_protocol("codex-cli")
+        outcomes = protocol.install_memory_protocol("vscode")
 
         assert outcomes[0].successful is True
         assert PROTOCOL_MARKER_BEGIN in path.read_text(encoding="utf-8")
 
     def test_a_file_holding_only_whitespace_is_also_written(self, fake_home: Path) -> None:
         """Blank lines are not content either, and read the same to a person."""
-        path = fake_home / ".codex" / "AGENTS.md"
+        path = fake_home / _VSCODE_RULE_RELATIVE_PATH
         path.parent.mkdir(parents=True)
         path.write_text("\n\n  \n", encoding="utf-8")
+
+        outcomes = protocol.install_memory_protocol("vscode")
+
+        assert outcomes[0].successful is True
+        assert PROTOCOL_MARKER_BEGIN in path.read_text(encoding="utf-8")
+
+    def test_real_foreign_content_is_still_refused(self, fake_home: Path) -> None:
+        """Owned rule files must still refuse to overwrite foreign content."""
+        path = fake_home / _VSCODE_RULE_RELATIVE_PATH
+        path.parent.mkdir(parents=True)
+        path.write_text("# My own rules\n", encoding="utf-8")
+
+        outcomes = protocol.install_memory_protocol("vscode")
+
+        assert outcomes[0].successful is False
+        assert "refusing to overwrite" in outcomes[0].detail
+        assert path.read_text(encoding="utf-8") == "# My own rules\n"
+
+    @pytest.mark.parametrize(
+        "existing",
+        [b"", b"\n\n  \n"],
+        ids=["empty", "whitespace-only"],
+    )
+    def test_codex_agents_file_without_content_receives_the_block(
+        self, fake_home: Path, existing: bytes
+    ) -> None:
+        """Codex keeps its rules in a shared AGENTS.md; a blank one must not stall the install.
+
+        These cases were first written against Codex and later moved to the VS Code
+        owned file, which left the shared AGENTS.md path without them.
+        """
+        path = fake_home / ".codex" / "AGENTS.md"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(existing)
 
         outcomes = protocol.install_memory_protocol("codex-cli")
 
         assert outcomes[0].successful is True
+        text = path.read_text(encoding="utf-8")
+        assert text.startswith(existing.decode("utf-8"))
+        assert text.count(PROTOCOL_MARKER_BEGIN) == 1
 
-    def test_real_foreign_content_is_still_refused(self, fake_home: Path) -> None:
-        """The guard must keep doing the job it was written for."""
+    def test_codex_agents_file_keeps_foreign_content_beside_the_block(
+        self, fake_home: Path
+    ) -> None:
+        """AGENTS.md is shared with the user's own rules: append, never refuse or replace."""
         path = fake_home / ".codex" / "AGENTS.md"
         path.parent.mkdir(parents=True)
         path.write_text("# My own rules\n", encoding="utf-8")
@@ -941,7 +968,9 @@ class TestInstallerRecoveryP3:
         outcomes = protocol.install_memory_protocol("codex-cli")
 
         assert outcomes[0].successful is True
-        assert "# My own rules" in path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8")
+        assert text.startswith("# My own rules\n")
+        assert text.count(PROTOCOL_MARKER_BEGIN) == 1
 
     def test_client_detection_survives_a_platform_without_claude_desktop(
         self, monkeypatch: pytest.MonkeyPatch
@@ -970,3 +999,26 @@ class TestInstallerRecoveryP3:
 
 def _raise_unsupported_platform(*_args: object, **_kwargs: object) -> Path:
     raise ClaudeDesktopConfigError("unsupported platform: freebsd14")
+
+
+def test_windsurf_compact_block_leaves_1500_char_user_reserve_and_installs_cleanly(
+    fake_home: Path,
+) -> None:
+    rendered = WINDSURF_PROTOCOL_BLOCK.replace("\n", "\r\n")
+    assert _WINDSURF_GLOBAL_RULE_MAX_CHARS - len(rendered) >= _USER_RULES_RESERVE_CHARS
+
+    rules_path = fake_home / ".codeium" / "windsurf" / "memories" / "global_rules.md"
+    rules_path.parent.mkdir(parents=True, exist_ok=True)
+    user_rules = "# User Global Rules\n" + ("Keep rule text concise.\n" * 58)
+    assert len(user_rules) >= 1300
+    rules_path.write_text(user_rules, encoding="utf-8")
+
+    outcomes = install_memory_protocol("windsurf")
+    assert outcomes[0].successful is True
+    assert outcomes[0].changed is True
+    assert len(rules_path.read_text(encoding="utf-8")) <= _WINDSURF_GLOBAL_RULE_MAX_CHARS
+
+    statuses = protocol_status("windsurf")
+    clients = statuses["clients"]
+    assert len(clients) == 1
+    assert clients[0]["distribution"] == "current"

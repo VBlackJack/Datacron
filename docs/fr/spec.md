@@ -63,6 +63,7 @@ l'utilise.
 | `.datacron/oplog/batches/` | Payloads préparés et reçus `pending`/`committed` des batches d'organisation récupérables |
 | `.datacron/locks/` | Verrous consultatifs locaux créés lors des écritures |
 | `.datacron/scrubber/` | Checkpoint et canaries du contrôle d'intégrité |
+| `.datacron/companion/review-state.json` | Marques de relecture de la boîte de réception Companion (max 10 000, CAS) |
 | `.datacron/logs/` | Répertoire vault-local créé par l'initialisation mais non choisi par défaut pour les logs runtime |
 
 Par défaut, les logs runtime sont écrits sous `~/.datacron/logs`; `DATACRON_LOG_DIR` peut
@@ -70,7 +71,7 @@ sélectionner un autre emplacement.
 
 `VAULT.yaml` accepte notamment `datacron_version`, `vault_id`, `created`, `encoding`,
 `line_endings`, `history_retention_days`, `history_mode`, `folders`, `excluded_folders`,
-`excluded_files`, `query_expansion` et `organization`. `line_endings` vaut `lf` ou `crlf`; `history_mode` vaut
+`excluded_files`, `archive_tags`, `query_expansion`, `organization` et `runbooks`. `line_endings` vaut `lf` ou `crlf`; `history_mode` vaut
 `full` ou `redacted`. `datacron_version` est une estampille de provenance du build qui a écrit
 le fichier, pas un gate de compatibilité de format.
 
@@ -200,7 +201,9 @@ sortent des racines autorisées sont refusés.
 Chaque écriture validée ajoute un objet JSON ASCII par ligne à
 `.datacron/oplog/operations.jsonl`. Les enregistrements de format 2 contiennent `prev_hash`, le
 SHA-256 de la ligne JSON canonique précédente, ou `null` pour la première ligne. La lecture par
-`audit_query` vérifie la chaîne complète. Un journal legacy est migré durablement vers le format
+`audit_query` vérifie la chaîne complète. Les lecteurs purs comme `datacron audit export` et
+`datacron stats` lisent aussi un journal hérité de format 1 sans le réécrire et rapportent
+fidèlement `chain_verified: false`. Un journal legacy est migré durablement vers le format
 2 avant son prochain append.
 Le chemin d'écriture ne vérifie que la partie de la chaîne qu'il lit : il établit la référence
 d'une note à partir du plus récent enregistrement la nommant, et vérifie la chaîne depuis la
@@ -244,7 +247,7 @@ les hashes bornés de chaque membre ; il ne conserve aucun payload de note.
 
 ## 9. Surface des tools MCP
 
-En mode standard et avec les écritures effectivement activées, le serveur enregistre exactement le manifeste fermé décrit ci-dessous. En
+En mode standard et avec les écritures effectivement activées, le serveur enregistre exactement le manifeste fermé décrit ci-dessous (`DATACRON_TOOL_PROFILE=essential` enregistre 5 verbes à la place, et lorsque `runbooks` est déclaré dans un vault runbooks valide, `runbook_capture` est aussi proposé). En
 mode certifié read-only (`DATACRON_READ_ONLY=true`), tous les tools mutateurs sont retirés et
 seuls les tools de lecture, advisory et opérationnels restent exposés.
 
@@ -254,8 +257,8 @@ seuls les tools de lecture, advisory et opérationnels restent exposés.
 | Lecture | `prepare_follow_up` | Prépare les suivis sourcés sans écrire. |
 | Lecture | `get_follow_up` | Dernières révisions des suivis structurés avec pagination liée à un instantané. |
 | Lecture | `list_notes` | Liste paginée, filtrable par dossier, tags et frontmatter de premier niveau |
-| Lecture | `get_note` | Lecture par ULID, chunk ID ou chemin, en format `full`, `chunk`, `map` ou `metadata` |
-| Lecture | `search_text` | Recherche BM25 FTS5 pondérant titres et chemins d'en-têtes, restreignable par dossier, tags ou frontmatter, avec ranking temporel optionnellement historique |
+| Lecture | `get_note` | Lecture par ULID, chunk ID ou chemin, en format `full`, `chunk`, `map` ou `metadata`, avec lecture temporelle `as_of` optionnelle (isolation ULID, notes supprimées, `#tags` en ligne) |
+| Lecture | `search_text` | Recherche BM25 FTS5 pondérant titres et chemins d'en-têtes, restreignable par dossier, tags ou frontmatter, joignant les verdicts `freshness` si configurés et le ranking temporel |
 | Lecture | `search_regex` | Recherche regex via ripgrep, avec fallback indexé borné, filtrable par glob |
 | Lecture | `get_backlinks` | Chunks dont les wikilinks ciblent un ULID ou un alias résolu |
 | Advisory | `contradiction_scan` | Candidats déterministes et proposition de call d'écriture; n'écrit jamais |
@@ -291,6 +294,7 @@ Les write tools sont opt-in au niveau des effets:
   effectivement activées et que le périmètre n'est pas le scope de vault mono-locataire, donc
   la même condition le retire aussi en durabilité `strict` sans flush de répertoire;
 - chaque cible doit être dans le vault et sous au moins une racine de l'allowlist;
+- si `DATACRON_BLOCK_SECRET_WRITES=true` ou `policy.yaml` `block_secret_writes: true`, une écriture dont la note résultante contient un identifiant à haute confiance que la note ne contenait pas déjà est refusée avec `SecretWriteBlockedError`, `revert_note` compris ; les secrets déjà présents dans la note ne bloquent pas les écritures suivantes, et un secret ne peut pas être assemblé en plusieurs écritures, suppressions comprises ;
 - le mode de durabilité doit autoriser l'écriture.
 
 Deux exceptions de chemin sont internes à `apply_organization_manifest`. Chaque source et cible
@@ -493,7 +497,7 @@ dans [freshness-contract-v1.md](freshness-contract-v1.md).
   même vérifié, donc une note indexée par une écriture ciblée depuis le sweep est comptée.
   Une note supprimée hors Datacron entre deux sweeps reste dans `total` jusqu'au suivant,
   la même fenêtre pendant laquelle une recherche renvoie encore des résultats pour elle.
-  Ce parcours tranche l'admission avec une seule résolution par chemin: il tient a la fois
+  Ce parcours tranche l'admission avec une seule résolution par chemin: il tient à la fois
   le chemin d'un fichier et son écriture relative au vault, et dès que les deux
   concordent, résoudre la seconde ne pourrait que redonner la première. Un couple dont
   les deux faces divergent est résolu des deux côtés et doit se rejoindre.

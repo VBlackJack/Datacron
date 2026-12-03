@@ -15,12 +15,19 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final
 
 from datacron import __version__
+from datacron.audit_export import (
+    audit_records_with_chain_status,
+    export_audit_csv,
+    export_audit_json,
+    parse_audit_timestamp,
+)
 from datacron.bootstrap import initialize_vault
 from datacron.config_contract import (
     ALLOWED_CLI_TIMEOUTS,
@@ -35,17 +42,30 @@ from datacron.config_contract import (
     write_vault_config_cas,
 )
 from datacron.core.config import (
+    MEMORY_SUBFOLDER_NAME,
+    SIDECAR_DIR_NAME,
     VALID_DURABILITY_MODES,
+    VAULT_CONFIG_FILENAME,
     Settings,
     VaultConfig,
+    enforce_system_policy,
     get_settings,
     load_vault_config,
     validate_extra_vault_prefix,
 )
-from datacron.core.paths import sidecar_index_db, sidecar_vault_config
+from datacron.core.durability import ReadOnlyModeError
+from datacron.core.paths import (
+    PathConfinementError,
+    effective_memory_root,
+    is_within,
+    sidecar_index_db,
+    sidecar_vault_config,
+)
+from datacron.core.policy import SystemPolicyError, load_system_policy
 from datacron.core.scope import admits_note_path
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import build_configured_reader
+from datacron.doctor import run_doctor_async
 from datacron.graph_health import analyze_vault_graph
 from datacron.i18n import DEFAULT_LOCALE, SUPPORTED_LOCALES, t
 from datacron.indexing.chunker import MarkdownChunker
@@ -75,13 +95,17 @@ from datacron.setup_wizard import (
     existing_client_settings,
     run_setup,
 )
+from datacron.stats import compute_vault_stats_async
 
 __all__ = [
     "companion_i18n_bundle",
     "companion_locale",
+    "export_companion_audit",
+    "get_companion_doctor",
     "get_companion_graph_health",
     "get_companion_history",
     "get_companion_state",
+    "get_companion_stats",
     "list_companion_notes",
     "run_companion_compaction",
     "run_companion_graph_health",
@@ -160,20 +184,42 @@ def _parse_bounded_int(
 _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
     (
         "app",
-        ("title", "subtitle", "connected", "refresh", "save", "language_label", "busy"),
+        (
+            "title",
+            "subtitle",
+            "connected",
+            "refresh",
+            "language_label",
+            "busy",
+            "bool_true",
+            "bool_false",
+        ),
     ),
     (
         "nav",
-        ("home", "vaults", "search", "graph", "mcp", "history", "inbox", "settings"),
+        (
+            "primary_aria",
+            "home",
+            "vaults",
+            "search",
+            "graph",
+            "mcp",
+            "history",
+            "inbox",
+            "doctor",
+            "settings",
+        ),
     ),
     (
         "home",
         (
             "headline",
-            "status_ready",
             "status_unconfigured",
             "status_dual",
             "status_single",
+            "mode_dual",
+            "mode_single",
+            "mode_unconfigured",
             "cta_configure",
             "cta_sync",
             "cta_search",
@@ -199,10 +245,12 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "save_topology",
             "sync_now",
             "rebuild_now",
+            "rebuild_confirm",
             "migrate_title",
             "migrate_desc",
             "migrate_keep_source",
             "migrate_reconfigure_clients",
+            "install_scope_label",
             "migrate_button",
             "migrate_cleanup_confirm",
             "migrate_clients_reminder",
@@ -217,13 +265,25 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "result_warnings",
             "result_mode",
             "result_stats",
+            "sync_mode_incremental",
+            "sync_mode_rebuild",
+            "sync_stat_checked_notes",
+            "sync_stat_indexed_notes_before",
+            "sync_stat_reindexed_notes",
+            "sync_stat_deleted_notes",
+            "sync_stat_skipped_notes",
+            "sync_stat_chunk_count",
+            "sync_stat_generation",
+            "sync_stat_db_path",
         ),
     ),
     (
         "search",
         (
             "headline",
+            "query_label",
             "query_placeholder",
+            "folder_label",
             "folder_placeholder",
             "mode_label",
             "mode_fts",
@@ -232,6 +292,13 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "clear_button",
             "empty_state",
             "preview_title",
+            "preview_chunk_id",
+            "preview_section",
+            "preview_source",
+            "preview_score",
+            "source_docs",
+            "source_memory",
+            "source_extra",
         ),
     ),
     (
@@ -253,6 +320,39 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "compaction_preview_btn",
             "compaction_apply_btn",
             "compaction_apply_confirm",
+            "compact_field_dry_run",
+            "compact_field_older_than_days",
+            "compact_field_cutoff_date",
+            "compact_field_compacted_count",
+            "compact_field_digests_written",
+            "compact_field_candidate_journals",
+            "compact_field_digests_planned",
+            "compact_field_superseded_notes",
+            "compact_field_skipped_notes",
+            "compact_field_rel_path",
+            "compact_field_reason",
+            "compact_field_month",
+            "compact_field_source_count",
+            "compact_field_digest_rel_path",
+            "compact_field_compacted_notes",
+            "compact_field_note_count",
+            "compact_field_date",
+        ),
+    ),
+    (
+        "choices",
+        (
+            "client_all",
+            "client_none",
+            "scope_both",
+            "scope_user",
+            "scope_project",
+            "durability_best_effort",
+            "durability_strict",
+            "redaction_all",
+            "redaction_retrieval",
+            "redaction_log",
+            "redaction_off",
         ),
     ),
     (
@@ -263,6 +363,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "scope_label",
             "enable_write_label",
             "configure_button",
+            "configure_confirm",
             "status_configured",
             "status_not_configured",
             "status_installed",
@@ -272,7 +373,42 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
     ),
     (
         "history",
-        ("headline", "reload_button", "empty_log"),
+        ("headline", "reload_button", "empty_log", "export_json", "export_csv", "export_done"),
+    ),
+    (
+        "doctor",
+        (
+            "headline",
+            "run_button",
+            "overall_label",
+            "status_ok",
+            "status_warn",
+            "status_error",
+            "remediation_label",
+            "empty_hint",
+            "stats_title",
+            "stats_reload_button",
+            "stats_notes",
+            "stats_freshness",
+            "stats_audit",
+            "stats_governance",
+            "stats_field_docs",
+            "stats_field_memory",
+            "stats_field_runbooks",
+            "stats_field_fresh",
+            "stats_field_stale",
+            "stats_field_unverified",
+            "stats_field_invalid",
+            "stats_field_ops",
+            "stats_field_notes",
+            "stats_field_chain_verified",
+            "stats_field_read_only",
+            "stats_field_durability",
+            "stats_field_redaction",
+            "stats_field_policy",
+            "policy_active",
+            "policy_inactive",
+        ),
     ),
     (
         "inbox",
@@ -399,7 +535,7 @@ def _build_runtime_settings(profile: CompanionProfile) -> tuple[Path | None, Set
     env_settings = get_settings()
     vault_root, memory_root, _source = _resolve_runtime_roots(profile, env_settings)
     if vault_root is None:
-        return None, env_settings
+        return None, enforce_system_policy(env_settings)
     extra_map: dict[str, Path] = {}
     for raw_prefix, raw_path in profile.extra_read_vaults.items():
         if not str(raw_path).strip():
@@ -415,9 +551,27 @@ def _build_runtime_settings(profile: CompanionProfile) -> tuple[Path | None, Set
     for extra_root in extra_map.values():
         if extra_root not in read_paths:
             read_paths.append(extra_root)
-    write_paths = (
-        default_write_paths(vault_root, memory_root=memory_root) if profile.enable_write else []
-    )
+    if profile.enable_write:
+        env_vault = (
+            env_settings.vault_root.expanduser().resolve() if env_settings.vault_root else None
+        )
+        confined_env_writes = (
+            [
+                path
+                for path in (item.expanduser().resolve() for item in env_settings.write_paths)
+                if is_within(path, vault_root)
+                or (memory_root is not None and is_within(path, memory_root))
+            ]
+            if env_vault in (None, vault_root)
+            else []
+        )
+        write_paths = (
+            confined_env_writes
+            if confined_env_writes
+            else default_write_paths(vault_root, memory_root=memory_root)
+        )
+    else:
+        write_paths = []
     updated = env_settings.model_copy(
         update={
             "vault_root": vault_root,
@@ -428,7 +582,7 @@ def _build_runtime_settings(profile: CompanionProfile) -> tuple[Path | None, Set
             "durability": profile.durability,
         }
     )
-    return vault_root, updated
+    return vault_root, enforce_system_policy(updated)
 
 
 def _require_vault(vault_root: Path | None, locale: str) -> Path:
@@ -533,6 +687,12 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
     }
 
 
+def _require_writable_companion(settings: Settings, locale: str) -> None:
+    """Refuse mutating Companion operations while read-only mode or policy is active."""
+    if settings.read_only:
+        raise ReadOnlyModeError(t("companion.errors.read_only_policy", locale=locale))
+
+
 async def save_companion_topology(
     payload: Mapping[str, Any],
     *,
@@ -540,11 +700,48 @@ async def save_companion_topology(
 ) -> dict[str, Any]:
     """Validate and save Companion topology & preferences under CAS protection."""
     locale = companion_locale(profile_path)
+    _require_writable_companion(enforce_system_policy(get_settings()), locale)
     expected_hash = payload.get("expected_hash")
     exp_str = str(expected_hash) if isinstance(expected_hash, str) and expected_hash else None
     values = payload.get("profile")
     if not isinstance(values, Mapping):
         raise ValueError(t("companion.errors.profile_mapping_missing", locale=locale))
+    _, active_policy = load_system_policy()
+    if (
+        active_policy is not None
+        and active_policy.require_strict_durability
+        and "durability" in values
+        and values.get("durability") != "strict"
+    ):
+        raise ConfigValidationError(t("companion.errors.strict_durability_required", locale=locale))
+    home_root = Path.home().expanduser().resolve()
+    resolved_fields: dict[str, Path] = {}
+    for field_name in ("vault_path", "memory_vault_path"):
+        raw_root = values.get(field_name)
+        if isinstance(raw_root, str) and raw_root.strip():
+            candidate = Path(raw_root.strip()).expanduser().resolve()
+            if candidate == home_root:
+                raise ValueError(t("cli.migrate_memory.error.unsafe_home_root", locale=locale))
+            resolved_fields[field_name] = candidate
+    allowed_roots = active_policy.allowed_write_roots if active_policy is not None else ()
+    if allowed_roots and "vault_path" in resolved_fields:
+        candidate_vault = resolved_fields["vault_path"]
+        candidate_sidecar = resolved_fields.get("memory_vault_path", candidate_vault)
+        vault_needs_create = not candidate_vault.exists()
+        sidecar_needs_create = not (
+            candidate_sidecar / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME
+        ).is_file()
+        vault_outside = vault_needs_create and not any(
+            is_within(candidate_vault, root) for root in allowed_roots
+        )
+        sidecar_outside = sidecar_needs_create and not any(
+            is_within(candidate_sidecar / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME, root)
+            for root in allowed_roots
+        )
+        if vault_outside or sidecar_outside:
+            raise SystemPolicyError(
+                t("companion.errors.outside_allowed_write_roots", locale=locale)
+            )
     snap = write_companion_profile_cas(
         values,
         path=profile_path,
@@ -552,10 +749,15 @@ async def save_companion_topology(
     )
     vault_root, settings = _build_runtime_settings(snap.profile)
     if vault_root is not None:
-        vault_root.mkdir(parents=True, exist_ok=True)
         sidecar_target = settings.memory_root if settings.memory_root is not None else vault_root
-        sidecar_target.mkdir(parents=True, exist_ok=True)
-        initialize_vault(sidecar_target)
+        if not allowed_roots or any(is_within(vault_root, root) for root in allowed_roots):
+            vault_root.mkdir(parents=True, exist_ok=True)
+        if not allowed_roots or any(
+            is_within(sidecar_target / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME, root)
+            for root in allowed_roots
+        ):
+            sidecar_target.mkdir(parents=True, exist_ok=True)
+            initialize_vault(sidecar_target)
     return await get_companion_state(profile_path)
 
 
@@ -583,6 +785,7 @@ async def save_companion_preferences(
     persist a typed but unsaved vault path or create a vault at it.
     """
     locale = companion_locale(profile_path)
+    _require_writable_companion(enforce_system_policy(get_settings()), locale)
     preferences = payload.get("preferences")
     if not isinstance(preferences, Mapping):
         raise ValueError(t("companion.errors.preferences_mapping_missing", locale=locale))
@@ -591,6 +794,14 @@ async def save_companion_preferences(
         raise ValueError(
             t("companion.errors.unknown_preference", locale=locale, keys=", ".join(unknown))
         )
+    _, active_policy = load_system_policy()
+    if (
+        active_policy is not None
+        and active_policy.require_strict_durability
+        and "durability" in preferences
+        and preferences["durability"] != "strict"
+    ):
+        raise ConfigValidationError(t("companion.errors.strict_durability_required", locale=locale))
     snapshot = read_companion_profile(profile_path)
     expected_hash = payload.get("expected_hash")
     exp_str = (
@@ -643,6 +854,7 @@ async def save_vault_config(
     profile_snap = read_companion_profile(profile_path)
     locale = companion_locale(profile_path)
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
+    _require_writable_companion(settings, locale)
     resolved_root = _require_vault(vault_root, locale)
     expected_hash = payload.get("expected_hash")
     exp_str = str(expected_hash) if isinstance(expected_hash, str) and expected_hash else None
@@ -683,6 +895,7 @@ async def run_companion_sync(
     profile_snap = read_companion_profile(profile_path)
     locale = companion_locale(profile_path)
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
+    _require_writable_companion(settings, locale)
     resolved_root = _require_vault(vault_root, locale)
     sidecar_target = settings.memory_root if settings.memory_root is not None else resolved_root
     initialize_vault(sidecar_target)
@@ -915,6 +1128,7 @@ async def run_companion_migration(
     """
     profile_snap = read_companion_profile(profile_path)
     locale = companion_locale(profile_path)
+    _require_writable_companion(enforce_system_policy(get_settings()), locale)
     vault_str = str(payload.get("vault_path") or profile_snap.profile.vault_path).strip()
     mem_str = str(
         payload.get("memory_vault_path") or profile_snap.profile.memory_vault_path
@@ -1075,11 +1289,12 @@ async def run_companion_search(
     folder_raw = str(payload.get("folder") or "").strip()
     folder = folder_raw if folder_raw else None
     mode = str(payload.get("mode") or "fts").strip().lower()
-    app = build_app(settings=settings, vault_root=resolved_root)
-    db_path = sidecar_index_db(resolved_root, settings=settings)
+    search_settings = settings.model_copy(update={"read_only": True, "write_paths": []})
+    app = build_app(settings=search_settings, vault_root=resolved_root)
+    db_path = sidecar_index_db(resolved_root, settings=search_settings)
     if not db_path.is_file():
         raise ValueError(t("companion.errors.index_missing", locale=locale))
-    await app.store.open(db_path)
+    await app.store.open(db_path, read_only=True)
     try:
         if mode == "regex":
             return await search_regex_impl(
@@ -1138,6 +1353,16 @@ async def run_companion_compaction(
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
     resolved_root = _require_vault(vault_root, locale)
     dry_run = bool(payload.get("dry_run", True))
+    if not dry_run:
+        _require_writable_companion(settings, locale)
+        if not profile_snap.profile.enable_write:
+            raise ReadOnlyModeError(t("companion.errors.compaction_writes_disabled", locale=locale))
+        memory_root = effective_memory_root(resolved_root, settings=settings)
+        memory_dir = (memory_root or resolved_root) / MEMORY_SUBFOLDER_NAME
+        if not any(is_within(memory_dir, root) for root in settings.write_paths):
+            raise PathConfinementError(
+                t("companion.errors.compaction_outside_write_paths", locale=locale)
+            )
     report = await compact_vault_memory(
         resolved_root,
         settings=settings,
@@ -1158,13 +1383,38 @@ async def run_companion_mcp_setup(
 ) -> dict[str, Any]:
     """Configure MCP client registrations using SetupPlan and run_setup."""
     profile_snap = read_companion_profile(profile_path)
+    locale = companion_locale(profile_path)
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
-    resolved_root = _require_vault(vault_root, companion_locale(profile_path))
+    resolved_root = _require_vault(vault_root, locale)
     client = str(payload.get("client", "all")).strip()
     scope = str(payload.get("install_scope", "both")).strip()
-    enable_write = bool(payload.get("enable_write", profile_snap.profile.enable_write))
+    requested_write = bool(payload.get("enable_write", profile_snap.profile.enable_write))
+    if settings.read_only and requested_write:
+        raise ReadOnlyModeError(t("companion.errors.read_only_policy", locale=locale))
+    _, active_policy = load_system_policy()
+    enable_write = False if settings.read_only else requested_write
     write_roots = (
         default_write_paths(resolved_root, memory_root=settings.memory_root) if enable_write else []
+    )
+    if active_policy is not None and active_policy.allowed_write_roots and write_roots:
+        write_roots = [
+            path
+            for path in write_roots
+            if any(is_within(path, root) for root in active_policy.allowed_write_roots)
+        ]
+    durability = (
+        "strict"
+        if (active_policy is not None and active_policy.require_strict_durability)
+        else profile_snap.profile.durability
+    )
+    tool_profile = (
+        active_policy.allowed_tool_profiles[0]
+        if (
+            active_policy is not None
+            and active_policy.allowed_tool_profiles
+            and settings.tool_profile not in active_policy.allowed_tool_profiles
+        )
+        else settings.tool_profile
     )
     res = await run_setup(
         SetupPlan(
@@ -1175,7 +1425,9 @@ async def run_companion_mcp_setup(
             write_paths=write_roots,
             client=client,
             install_scope=scope,
-            durability=profile_snap.profile.durability,
+            durability=durability,
+            tool_profile=tool_profile,
+            read_only=True if settings.read_only else None,
         )
     )
     return {
@@ -1228,12 +1480,109 @@ async def get_companion_history(
                     app.secret_redactor.redact_text(rec.rel_path) if redact else rec.rel_path
                 ),
                 "note_id": rec.note_id,
-                "actor": rec.actor,
+                "actor": (
+                    app.secret_redactor.redact_text(rec.actor)
+                    if redact and rec.actor is not None
+                    else rec.actor
+                ),
                 "before_hash": rec.before_hash,
                 "after_hash": rec.after_hash,
             }
             for rec in recent
         ]
+    }
+
+
+def _audit_filter_text(payload: Mapping[str, Any], key: str) -> str | None:
+    raw = payload.get(key)
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    return text or None
+
+
+async def get_companion_doctor(
+    _payload: Mapping[str, Any] | None = None,
+    *,
+    profile_path: Path | None = None,
+) -> dict[str, Any]:
+    """Run strictly read-only vault and policy diagnostics for the Companion UI."""
+    locale = companion_locale(profile_path)
+    profile_snap = read_companion_profile(profile_path)
+    vault_root, settings = _build_runtime_settings(profile_snap.profile)
+    resolved_root = _require_vault(vault_root, locale)
+    report = await run_doctor_async(resolved_root, settings=settings, locale=locale)
+    payload_dict = report.to_dict()
+    if SecretRedactor.retrieval_enabled(settings):
+        redactor = SecretRedactor.from_settings(settings)
+        payload_dict = redactor.redact_value(payload_dict)
+    return payload_dict
+
+
+async def get_companion_stats(
+    _payload: Mapping[str, Any] | None = None,
+    *,
+    profile_path: Path | None = None,
+) -> dict[str, Any]:
+    """Return local read-only adoption, freshness, and governance telemetry for Companion."""
+    locale = companion_locale(profile_path)
+    profile_snap = read_companion_profile(profile_path)
+    vault_root, settings = _build_runtime_settings(profile_snap.profile)
+    resolved_root = _require_vault(vault_root, locale)
+    report = await compute_vault_stats_async(resolved_root, settings=settings)
+    payload_dict = report.to_dict()
+    if SecretRedactor.retrieval_enabled(settings):
+        redactor = SecretRedactor.from_settings(settings)
+        payload_dict = redactor.redact_value(payload_dict)
+    return payload_dict
+
+
+async def export_companion_audit(
+    payload: Mapping[str, Any] | None = None,
+    *,
+    profile_path: Path | None = None,
+) -> dict[str, Any]:
+    """Export sanitized operation-journal records as JSON or CSV for Companion download."""
+    params = payload or {}
+    locale = companion_locale(profile_path)
+    fmt = str(params.get("format", "json")).strip().lower()
+    if fmt not in {"json", "csv"}:
+        raise ValueError(t("companion.errors.audit_export_invalid_format", locale=locale))
+    profile_snap = read_companion_profile(profile_path)
+    vault_root, settings = _build_runtime_settings(profile_snap.profile)
+    resolved_root = _require_vault(vault_root, locale)
+
+    since_raw = _audit_filter_text(params, "since")
+    until_raw = _audit_filter_text(params, "until")
+    since_dt = parse_audit_timestamp(since_raw) if since_raw is not None else None
+    until_dt = parse_audit_timestamp(until_raw, end_of_day=True) if until_raw is not None else None
+
+    records, chain_verified = await asyncio.to_thread(
+        audit_records_with_chain_status,
+        resolved_root,
+        settings=settings,
+        since=since_dt,
+        until=until_dt,
+        actor=_audit_filter_text(params, "actor"),
+        tool=_audit_filter_text(params, "tool"),
+        rel_path=_audit_filter_text(params, "rel_path"),
+        op=_audit_filter_text(params, "op"),
+    )
+    if fmt == "csv":
+        content = export_audit_csv(records)
+        content_type = "text/csv; charset=utf-8"
+        filename = "datacron-audit-export.csv"
+    else:
+        content = export_audit_json(resolved_root, records, chain_verified=chain_verified)
+        content_type = "application/json; charset=utf-8"
+        filename = "datacron-audit-export.json"
+    return {
+        "format": fmt,
+        "filename": filename,
+        "content_type": content_type,
+        "content": content,
+        "count": len(records),
+        "chain_verified": chain_verified,
     }
 
 
