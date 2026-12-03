@@ -102,10 +102,6 @@ _TWO_WORDS: Final[re.Pattern[str]] = re.compile(r"[^\W\d_]+\s+[^\W\d_]+")
 # English by design (plan D3): the constant must appear in the source, the reason says why.
 _ENGLISH_BY_DESIGN: Final[dict[str, str]] = {
     "Vault not found: ": "datacron mcp serve runtime echo, MCP side stays English",
-    "indexed fallback - ripgrep not found (": (
-        "_regex_backend_label, owned by PR #182 (plan F7); translate it there, then drop both"
-    ),
-    "); install it or set DATACRON_RIPGREP_PATH to an absolute path": "same label, second half",
 }
 
 

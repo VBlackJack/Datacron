@@ -24,6 +24,16 @@
 #ifndef PayloadPath
   #define PayloadPath "..\..\dist\datacron.exe"
 #endif
+; Optional bundled ripgrep: build_installer.py defines both symbols together
+; after validating rg.exe --version and SHA-256 against packaging/windows/ripgrep.lock.
+#ifdef RipgrepPath
+  #ifndef RipgrepVersionVerified
+    #error Compile through build_installer.py to validate rg.exe first
+  #endif
+  #ifndef RipgrepNoticesPath
+    #define RipgrepNoticesPath "ripgrep-notices.txt"
+  #endif
+#endif
 
 ; Direct ISCC compilation is intentionally blocked above. The shared local and
 ; CI wrapper validates dist/datacron.exe --version before supplying the proof.
@@ -50,7 +60,11 @@ SolidCompression=yes
 WizardStyle=modern
 SetupLogging=yes
 CloseApplications=force
+#ifdef RipgrepPath
+CloseApplicationsFilter=datacron.exe,rg.exe
+#else
 CloseApplicationsFilter=datacron.exe
+#endif
 RestartApplications=no
 #ifdef InstallerSignTool
 SignTool={#InstallerSignTool}
@@ -147,8 +161,21 @@ french.PresetRunbookWriteConflict=/PRESET=team-runbook ne peut pas etre combine 
 french.PresetReadOnlyRunbookDrop=Le dossier des runbooks saisi sera ignore avec le preset Enterprise Read-Only, qui n'utilise pas de runbooks. Continuer avec ce preset ?
 french.PresetReadOnlyRunbookConflict=/PRESET=enterprise-readonly ne peut pas etre combine avec /RUNBOOKVAULT=. Le preset Enterprise Read-Only n'utilise pas de dossier de runbooks.
 
+#ifndef RipgrepPath
+[InstallDelete]
+; A build without the bundled ripgrep must not leave one behind from an earlier install.
+Type: files; Name: "{app}\ripgrep\rg.exe"
+Type: files; Name: "{app}\ripgrep\THIRD-PARTY-NOTICES.txt"
+Type: dirifempty; Name: "{app}\ripgrep"
+#endif
+
 [Files]
 Source: "{#PayloadPath}"; DestDir: "{app}"; DestName: "datacron.exe"; Flags: ignoreversion
+#ifdef RipgrepPath
+; rg.exe lives in its own folder: AddAppToUserPath appends {app} to the user PATH.
+Source: "{#RipgrepPath}"; DestDir: "{app}\ripgrep"; DestName: "rg.exe"; Flags: ignoreversion
+Source: "{#RipgrepNoticesPath}"; DestDir: "{app}\ripgrep"; DestName: "THIRD-PARTY-NOTICES.txt"; Flags: ignoreversion
+#endif
 
 [Icons]
 Name: "{group}\Datacron Companion"; Filename: "{app}\datacron.exe"; Parameters: "{code:CompanionShortcutParameters}"

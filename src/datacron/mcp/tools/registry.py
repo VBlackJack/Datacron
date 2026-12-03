@@ -122,9 +122,11 @@ _SEARCH_TEXT_DESCRIPTIONS: Final[dict[str, str]] = {
         "over the FTS5 index; note titles and heading trails carry extra weight. "
         "Returns ranked sandbox-wrapped snippets with **term** highlighting. Narrow "
         "the scope with `folder`, `tags`, or `frontmatter` (same semantics as "
-        "list_notes); group_by_note=true keeps the best chunk per note. Requires "
-        "`datacron index` to have been run first. By default, explicitly superseded "
-        "notes are demoted; set include_superseded=true to inspect historical notes."
+        "list_notes); group_by_note=true keeps the best chunk per note. A writable "
+        "server refreshes changed notes automatically (at most once per repair "
+        "interval); a read-only server needs `datacron index`. By default, explicitly "
+        "superseded notes are demoted; set include_superseded=true to inspect "
+        "historical notes."
     ),
     "compact": (
         "Use this tool first for every technical, procedural, project, product, decision, "
@@ -134,9 +136,10 @@ _SEARCH_TEXT_DESCRIPTIONS: Final[dict[str, str]] = {
         "search over the FTS5 index; note titles and heading trails carry extra weight. "
         "Returns ranked sandbox-wrapped snippets with **term** highlighting. Narrow the "
         "scope with `folder`, `tags`, or `frontmatter` (same semantics as list_notes); "
-        "group_by_note=true keeps the best chunk per note. Requires `datacron index` to "
-        "have been run first. By default, explicitly superseded notes are demoted; set "
-        "include_superseded=true to inspect historical notes."
+        "group_by_note=true keeps the best chunk per note. A writable server refreshes "
+        "changed notes automatically (at most once per repair interval); a read-only "
+        "server needs `datacron index`. By default, explicitly superseded notes are "
+        "demoted; set include_superseded=true to inspect historical notes."
     ),
 }
 
@@ -286,8 +289,10 @@ def register_tools(server: MCPServer[Any], app: Any) -> None:
             "Read next_offset until null with an unchanged content_hash. Large inline "
             "metadata is omitted with metadata_truncated=true. All successful read "
             "envelopes obey DATACRON_MAX_READ_RESPONSE_CHARS. heading_path selects exact "
-            "rendered heading ancestry "
-            "including its subtree; repeated paths require a 1-based heading_occurrence. "
+            "rendered heading ancestry including its subtree: the full trail from the "
+            'note\'s top heading, as a list or as one string joined by " / " (as in '
+            "search header_path or map path); use the list form when a heading itself "
+            'contains " / ". Repeated paths require a 1-based heading_occurrence. '
             "Section reads require full format and a note input, include source line spans "
             "and the original note hash, and paginate relative to the redacted section. "
             "Every format carries the same freshness as recall when the vault declares "
@@ -302,7 +307,7 @@ def register_tools(server: MCPServer[Any], app: Any) -> None:
         format: GetNoteFormat = "full",
         offset: int = 0,
         limit: int | None = None,
-        heading_path: list[str] | None = None,
+        heading_path: list[str] | str | None = None,
         heading_occurrence: StrictInt | None = None,
         as_of: str | None = None,
     ) -> GetNoteOutput:
@@ -355,9 +360,11 @@ def register_tools(server: MCPServer[Any], app: Any) -> None:
         description=(
             "Regex search via ripgrep. Returns ranked sandbox-wrapped match lines "
             "with **term** highlighting, resolved to indexed chunks. Restrict file "
-            "scope with `glob` (e.g. '*.md'). Requires `datacron index` for chunk "
-            "resolution. Searches note bodies only: a match inside frontmatter is "
-            "not returned. The pattern uses ripgrep syntax. Without `rg` on PATH it "
+            "scope with `glob` (e.g. '*.md'). Chunk resolution needs an index: a "
+            "writable server refreshes changed notes automatically (at most once per "
+            "repair interval); a read-only server needs `datacron index`. Searches "
+            "note bodies only: a match inside frontmatter is not returned. The pattern "
+            "uses ripgrep syntax. Without `rg` on PATH it "
             "falls back to scanning indexed chunk bodies with Python regex syntax, "
             "which is slower and sees only indexed content."
         ),
@@ -495,8 +502,10 @@ def register_tools(server: MCPServer[Any], app: Any) -> None:
         description=(
             "Use this when new information extends a topic that already has a note, "
             "instead of creating a duplicate. Append a Markdown entry under a heading "
-            "in an existing memory note; the entry goes after the heading's own content, "
-            "before its first subsection. This is a write operation: it is confined to "
+            "in an existing memory note; heading is the heading text without '#'. The "
+            "entry goes after the heading's own content, before its first subsection. "
+            "When the note has no such heading, a level-2 section with that title is "
+            "created at the end of the note. This is a write operation: it is confined to "
             "DATACRON_WRITE_PATHS, stores content-addressed history, writes atomically, "
             "and relies on the MCP client's tool approval for human-in-the-loop review."
         ),

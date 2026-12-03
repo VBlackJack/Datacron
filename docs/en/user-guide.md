@@ -60,7 +60,7 @@ atomic per file, versioned, and audited.
 | Tool | What it does |
 |---|---|
 | `create_note_ai` | Creates a new typed note without overwriting any existing file, and says where it belongs and which state note to update. |
-| `append_journal` | Adds an entry under an existing heading of a note. |
+| `append_journal` | Adds an entry under a heading of a note; a missing heading is created at the end of the note. |
 | `set_frontmatter` | Updates lifecycle fields without touching the Markdown body. |
 | `patch_note_preamble` | Replaces or removes the preamble before the first Markdown heading, with version control. |
 | `patch_note_section` | Replaces the content under an existing heading, with compare-and-set (CAS). |
@@ -316,8 +316,6 @@ A few things stay English on purpose, so a French session can still show some En
 - field identifiers you copy back into options (`operation_id`, `rel_path`, hashes,
   `vault_id`...);
 - error details that come from shared library code, which the MCP server also returns;
-- the regex backend line of `datacron status`, whose translation is pending in a separate
-  change;
 - the runtime messages of `datacron mcp serve`.
 
 MCP messages are always English. The Companion has its own language setting.

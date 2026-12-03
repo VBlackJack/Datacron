@@ -248,8 +248,9 @@ ripgrep, il se rabat sur un balayage intégré, qui :
   (`DATACRON_REGEX_FALLBACK_TIMEOUT_SECONDS`) est épuisé, ce qu'une requête sans aucune
   correspondance peut atteindre sur un vault volumineux.
 
-L'installeur Windows n'inclut pas ripgrep. `datacron status` indique le backend utilisé sur sa
-ligne `regex:`. Pour ajouter ripgrep :
+L'installeur Windows inclut ripgrep : les étapes ci-dessous ne servent donc qu'avec une
+installation PyPI (ou si la copie de l'installeur a été retirée). `datacron status` indique le
+backend utilisé sur sa ligne `regex:`. Pour ajouter ripgrep :
 
 1. Installe-le : `winget install BurntSushi.ripgrep.MSVC` sous Windows, `apt install ripgrep`
    ou `brew install ripgrep` ailleurs.

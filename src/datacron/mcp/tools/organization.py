@@ -147,7 +147,7 @@ def _validate_request(
             raise ValueError("confirmation_token must be null in validate mode")
         return path, expected, cleaned_mode, None
     if confirmation_token is None:
-        raise OrganizationConfirmationError("confirmation_token is required in apply mode")
+        raise OrganizationConfirmationError("apply mode requires confirmation_token")
     token = _require_sha256(confirmation_token, "confirmation_token")
     return path, expected, cleaned_mode, token
 

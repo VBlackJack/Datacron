@@ -237,8 +237,9 @@ ripgrep it falls back to a built-in scan, which:
   (`DATACRON_REGEX_FALLBACK_TIMEOUT_SECONDS`) runs out, which a query that matches nothing can
   reach on a large vault.
 
-The Windows installer does not include ripgrep. `datacron status` shows which backend is in use
-on its `regex:` line. To add ripgrep:
+The Windows installer includes ripgrep, so you only need the steps below with a PyPI install
+(or if the installer's copy was removed). `datacron status` shows which backend is in use on
+its `regex:` line. To add ripgrep:
 
 1. Install it: `winget install BurntSushi.ripgrep.MSVC` on Windows, `apt install ripgrep` or
    `brew install ripgrep` elsewhere.

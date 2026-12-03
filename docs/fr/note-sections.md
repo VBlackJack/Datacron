@@ -29,8 +29,17 @@ expurgé de la section. Conservez le même chemin de titres pour lire la page su
 Les métadonnées de section indiquent les lignes sources et l'occurrence sélectionnée ;
 `content_hash` et `note_content_hash` décrivent toujours la note originale complète.
 
+`heading_path` accepte aussi une seule chaîne jointe par `" / "`, la forme utilisée par
+`header_path` en recherche et `path` dans la carte : `"Backlog / Actifs / Service / BL-0123"`.
+La chaîne est comparée au chemin joint et jamais découpée : utilisez la forme liste quand un
+titre contient lui-même `" / "`.
+
 Si le même chemin complet apparaît plusieurs fois, précisez `heading_occurrence`,
-à partir de un. Un sélecteur absent ou ambigu produit une erreur. La sélection exige
+à partir de un. Un chemin sans correspondance renvoie `heading_path_not_found`, un chemin à
+plusieurs correspondances `heading_path_ambiguous` ; les deux portent `candidates` (chacun
+avec `heading_path`, `heading_occurrence` et `selection_ready`) et `candidate_count`, pour
+que l'appel suivant en choisisse un : passez le `heading_path` d'un candidat (forme liste) avec son
+`heading_occurrence`. La sélection exige
 un chemin ou un identifiant de note et `format: "full"` ; elle ne se combine pas avec
 un identifiant de fragment. Un fragment inconnu produit également une erreur au lieu
 de renvoyer toute la note. Relisez le plan et utilisez un identifiant réellement
