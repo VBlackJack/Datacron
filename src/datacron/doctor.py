@@ -697,10 +697,13 @@ class _Pseudonymizer:
         return f"<path:{self._digest(raw)}>"
 
     def tail(self, raw: str) -> str:
-        """Tag a relative path tail so separator and Windows case spellings agree."""
-        windows_style = sys.platform == "win32" or "\\" in raw
+        """Tag a relative path tail so separator and Windows case spellings agree.
+
+        Case folding follows the platform, not the spelling: deciding it from a
+        backslash gave two tags to one tail written both ways on POSIX.
+        """
         normalized = raw.replace("\\\\", "/").replace("\\", "/")
-        if windows_style:
+        if sys.platform == "win32":
             normalized = normalized.casefold()
         return self.path(normalized)
 
