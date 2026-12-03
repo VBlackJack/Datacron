@@ -89,9 +89,17 @@ class _ChunkProtector:
 
 
 def _chunk_protector(
-    app: DatacronApp, note: Note, headings: list[MarkdownHeading] | None
+    app: DatacronApp,
+    note: Note,
+    headings: list[MarkdownHeading] | None,
+    *,
+    redactor: SourceFragmentRedactor | None = None,
 ) -> _ChunkProtector | None:
-    """Return the note's protector, or None when no chunk of it needs protection."""
+    """Return the note's protector, or None when no chunk of it needs protection.
+
+    ``redactor`` is an already-bound fragment redactor over ``note.raw_content``;
+    a caller that holds one shares it so each pattern scans the note once.
+    """
     if not app.secret_redactor.retrieval_enabled(app.settings):
         return None
     if app.secret_redactor.redact_text(note.raw_content) == note.raw_content:
@@ -99,7 +107,8 @@ def _chunk_protector(
     if headings is None:
         headings = markdown_headings(split_markdown_lines(note.content))
     offset = content_line_offset(note)
-    redactor = app.secret_redactor.fragment_redactor(note.raw_content)
+    if redactor is None:
+        redactor = app.secret_redactor.fragment_redactor(note.raw_content)
     unsafe = {
         item.start
         for item in headings
@@ -207,8 +216,8 @@ async def protect_results(app: DatacronApp, results: list[SearchResult]) -> list
             live_chunks[path] = {
                 item.chunk_id: item for item in app.chunk_memo.chunks(app.chunker, parents[path])
             }
-            protectors[path] = _chunk_protector(app, parents[path], None)
             redactors[path] = app.secret_redactor.fragment_redactor(parents[path].raw_content)
+            protectors[path] = _chunk_protector(app, parents[path], None, redactor=redactors[path])
         # Compare the actual returned chunk, not a later index metadata snapshot:
         # another request may have reindexed between search and this read. A
         # read-only index may still serve independently unchanged live chunks.
