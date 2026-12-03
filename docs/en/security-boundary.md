@@ -112,7 +112,7 @@ Companion, `compact-memory`, `migrate-memory`, `setup`, `glossary import`, and
 - `require_strict_durability`: forces `DATACRON_DURABILITY=strict`.
 - `block_secret_writes`: enables the write secret guard even if `DATACRON_BLOCK_SECRET_WRITES` is false.
 - `allowed_tool_profiles`: restricts `DATACRON_TOOL_PROFILE` (for instance `["essential"]`).
-- `allowed_write_roots`: enforces that every configured `DATACRON_WRITE_PATHS` entry lies within an approved parent root.
+- `allowed_write_roots`: enforces that every configured `DATACRON_WRITE_PATHS` entry lies within an approved parent root. Entries must be absolute paths: a relative entry, or a Windows root-relative one such as `\srv\x`, makes the policy fail to load.
 - `extra_secret_redaction_patterns`: appends validated regular expressions to `SecretRedactor`.
 
 Inspect and validate policies offline with `datacron policy validate <file>`,
@@ -180,7 +180,7 @@ and a Bearer or Basic token needs a digit or symbol, or a Basic value that decod
 because it cannot be told apart from prose like `password-reset`. Point-in-time reads (`get_note(as_of=...)`) keep
 the same redaction, confinement, and sandbox guarantees as live reads. Operators can also
 audit existing admitted notes read-only with `datacron scan-secrets --format text|json|sarif`
-(or export an anonymized support snapshot via `datacron doctor --support-bundle <file.json>`,
+(or export a pseudonymized support snapshot via `datacron doctor --support-bundle <file.json>`,
 which hashes paths, scrubs local roots, and passes output through `SecretRedactor`).
 
 Example:
