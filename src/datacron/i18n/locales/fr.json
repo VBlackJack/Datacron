@@ -297,7 +297,7 @@
       "opt_audit_rel_path": "Filtre par chemin relatif exact au vault.",
       "opt_audit_op": "Filtre par type exact d'opération du journal.",
       "opt_output": "Écrit l'export dans un fichier au lieu de la sortie standard.",
-      "opt_support_bundle": "Écrit un pack de diagnostic JSON pseudonymisé vers ce chemin (chemins et acteurs remplacés par de courtes empreintes non salées).",
+      "opt_support_bundle": "Écrit un pack de diagnostic JSON pseudonymisé vers ce chemin (chemins et acteurs remplacés par de courtes empreintes calculées avec une clé aléatoire propre à chaque pack, comparables uniquement à l'intérieur d'un même pack).",
       "opt_glossary_source": "Fichier glossaire CSV, YAML ou JSON.",
       "opt_glossary_format": "Force le format du fichier d'entrée (csv, yaml ou json).",
       "opt_glossary_replace": "Remplace query_expansion existant au lieu de fusionner.",

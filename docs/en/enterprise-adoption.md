@@ -102,9 +102,10 @@ datacron stats --vault C:\path\to\vault --json
 datacron audit export --vault C:\path\to\vault --format csv --output audit-trail.csv
 ```
 
-The support bundle is pseudonymized rather than anonymous: its hashes are not salted, so the
-same path always gives the same tag and a guessable path can be recognized. Review it before
-sharing it outside your organization.
+The support bundle is pseudonymized rather than anonymous: its tags are pseudonymized with a
+random key generated for each bundle and never written to it. Tags are comparable only inside
+one bundle: a reader cannot confirm a guessed path, and two bundles from the same machine
+cannot be correlated. Review it before sharing it outside your organization.
 
 Datacron Companion (`datacron companion`) shows the same diagnostics in its **Diagnostics** tab, with a **Local Adoption & Governance Metrics** panel, and offers **Export Audit (JSON)** and **Export Audit (CSV)** buttons in the **History & Audit** tab.
 

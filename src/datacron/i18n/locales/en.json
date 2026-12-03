@@ -297,7 +297,7 @@
       "opt_audit_rel_path": "Filter by exact vault-relative path.",
       "opt_audit_op": "Filter by exact journal operation kind.",
       "opt_output": "Write the export to a file instead of stdout.",
-      "opt_support_bundle": "Write a pseudonymized support diagnostic JSON bundle to this path (paths and actors are replaced by short unsalted digests).",
+      "opt_support_bundle": "Write a pseudonymized support diagnostic JSON bundle to this path (paths and actors are replaced by short digests keyed with a random per-bundle key, comparable only inside one bundle).",
       "opt_glossary_source": "CSV, YAML, or JSON glossary file.",
       "opt_glossary_format": "Input file format override (csv, yaml, or json).",
       "opt_glossary_replace": "Replace existing query_expansion instead of merging.",

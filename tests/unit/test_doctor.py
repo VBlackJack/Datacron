@@ -369,9 +369,11 @@ def test_support_bundle_username_dev_keeps_longer_words(
 
 
 def test_support_bundle_hex_username_keeps_inserted_digest_tags() -> None:
-    from datacron.doctor import _scrub_roots
+    from datacron.doctor import _new_pseudonymizer, _scrub_roots
 
-    scrubbed = _scrub_roots("see <path:cafe1234abcd> and <home> at cafe", [], username="cafe")
+    scrubbed = _scrub_roots(
+        "see <path:cafe1234abcd> and <home> at cafe", [], _new_pseudonymizer(), username="cafe"
+    )
     assert "<path:cafe1234abcd>" in scrubbed
     assert "<home>" in scrubbed
     assert scrubbed.endswith("at <user>")
@@ -524,3 +526,97 @@ def test_doctor_write_boundary_survives_an_unresolvable_home(
     check = _write_boundary(vault)
 
     assert check["status"] == "warn"
+
+
+def _salt_bundle(vault: Path) -> dict[str, Any]:
+    from datacron.doctor import build_support_bundle
+
+    return build_support_bundle(vault, settings=Settings(vault_root=vault), clients=())
+
+
+def test_support_bundle_tags_differ_between_two_bundles(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+
+    first = _salt_bundle(vault)
+    second = _salt_bundle(vault)
+
+    first_tag = first["doctor"]["vault_root"]
+    second_tag = second["doctor"]["vault_root"]
+    assert first_tag.startswith("<path:")
+    assert second_tag.startswith("<path:")
+    assert first_tag != second_tag
+
+
+def test_support_bundle_tags_are_stable_inside_one_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import dataclasses
+
+    import datacron.doctor as doctor_module
+    from datacron.core.operation_log import OperationJournal, OperationRecord
+
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+    for index in range(2):
+        OperationJournal(vault, retention_days=30, history_mode="full").append_record(
+            OperationRecord(
+                operation_id=f"01J5OP0000000000000000008{index}",
+                timestamp="2026-10-10T09:00:00+00:00",
+                op="create",
+                tool="remember",
+                note_id=f"01J5S00000000000000000008{index}",
+                rel_path="_memory/facts/n.md",
+                before_hash=None,
+                after_hash="a" * 64,
+                actor="stable-actor",
+                parameters={},
+                history_stored=False,
+            )
+        )
+    original = doctor_module.run_doctor_async
+
+    async def inject(*args: Any, **kwargs: Any) -> doctor_module.DoctorReport:
+        report = await original(*args, **kwargs)
+        extra = doctor_module.DoctorCheck(
+            name="injected", status="error", summary=f"cannot open {report.vault_root}/a.md"
+        )
+        return dataclasses.replace(report, checks=(*report.checks, extra))
+
+    monkeypatch.setattr(doctor_module, "run_doctor_async", inject)
+    bundle = _salt_bundle(vault)
+
+    doctor_tag = bundle["doctor"]["vault_root"]
+    assert doctor_tag.startswith("<path:")
+    assert bundle["stats"]["vault_root"] == doctor_tag
+    summary = next(c for c in bundle["doctor"]["checks"] if c["name"] == "injected")["summary"]
+    assert summary.startswith("cannot open ")
+    actors = bundle["stats"]["audit"]["operations_by_actor"]
+    assert len(actors) == 1
+    assert next(iter(actors)).startswith("<actor:")
+
+
+def test_support_bundle_never_exports_the_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import base64
+
+    import datacron.doctor as doctor_module
+
+    key = bytes(range(32))
+    monkeypatch.setattr(
+        doctor_module, "_new_pseudonymizer", lambda: doctor_module._Pseudonymizer(key)
+    )
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+
+    bundle = _salt_bundle(vault)
+
+    dumped = json.dumps(bundle)
+    assert key.hex() not in dumped
+    assert base64.b64encode(key).decode("ascii") not in dumped
+    assert base64.urlsafe_b64encode(key).decode("ascii") not in dumped
+    assert bundle["pseudonymization"] == "hmac-sha256-per-bundle"
+    assert bundle["doctor"]["vault_root"] == doctor_module._Pseudonymizer(key).path(
+        str(vault.resolve())
+    )
