@@ -28,6 +28,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ### Changed
 
+- `search_text`, `search_regex` and backlink lookups no longer re-parse every hit's parent note on each call: chunker output is kept in a bounded memo (32 MiB estimated, 128 entries), only the returned chunks are protected, and secret redaction scans each source once per call instead of once per fragment. On a 5,000-note vault, repeated queries are 2.2-2.7x faster and a sequence of distinct queries 3.3x faster, with lower peak memory.
 - **Compatibility**: a `policy.yaml` entry in `allowed_write_roots` must be an absolute path. A relative entry, or a Windows root-relative one such as `/srv/x`, now makes the policy fail to load.
 - **Compatibility**: a `VAULT.yaml` with duplicate keys, aliases or non-string keys now reads as invalid in `setup`, `glossary import`, the Companion and `config set`, as the server already did at startup.
 - **Compatibility**: `check`, `scan-secrets` and `audit export` exit with `2` on a usage error (bad `--format`, vault path, `--since` or `--until`) instead of `1`. Exit codes are now `0` ok, `1` gate failed, `2` usage error.
