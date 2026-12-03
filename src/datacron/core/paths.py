@@ -72,6 +72,7 @@ __all__ = [
     "is_memory_root_folder",
     "is_memory_root_rel_path",
     "is_within",
+    "normalize_rel_path_key",
     "note_source_vault",
     "read_ulid_mappings",
     "read_ulid_sidecar_strict",
@@ -113,6 +114,17 @@ WINDOWS_RESERVED_NAMES: Final[frozenset[str]] = frozenset(
         *(f"lpt{number}" for number in "¹²³"),
     }
 )
+
+
+def normalize_rel_path_key(rel_path: str, *, fold_case: bool) -> str:
+    """Return the comparison key for a vault-relative path.
+
+    Separators are unified and the outer slashes dropped; the case is folded
+    only on a case-insensitive filesystem, where two spellings name one file.
+    This is a pure string function: it never touches the filesystem.
+    """
+    cleaned = rel_path.replace("\\", "/").strip("/")
+    return cleaned.casefold() if fold_case else cleaned
 
 
 def assert_vault_rel_path(rel_path: str) -> str:

@@ -27,7 +27,12 @@ from datacron.core.markdown_headings import MarkdownHeading, markdown_headings, 
 from datacron.core.markdown_sections import heading_ancestry
 from datacron.core.models import Chunk, Note, SearchResult
 from datacron.core.scope import NoteAdmissionError
-from datacron.core.security import REDACTED, SourceFragmentRedactor
+from datacron.core.security import (
+    REDACTED,
+    REDACTION_TIMEOUT_WITHHELD,
+    SecretRedactor,
+    SourceFragmentRedactor,
+)
 from datacron.indexing.chunker import content_line_offset
 from datacron.mcp.sandbox import VAULT_CONTENT_CLOSE
 
@@ -102,7 +107,7 @@ def _chunk_protector(
     """
     if not app.secret_redactor.retrieval_enabled(app.settings):
         return None
-    if app.secret_redactor.redact_text(note.raw_content) == note.raw_content:
+    if app.redaction_memo.is_clean(app.secret_redactor, note.raw_content):
         return None
     if headings is None:
         headings = markdown_headings(split_markdown_lines(note.content))
@@ -141,25 +146,48 @@ def protect_note_title(
 ) -> str:
     """Protect a title derived from a heading inside a context-sensitive secret.
 
-    ``headings`` lets a caller that already parsed the note share that parse.
+    ``headings`` lets a caller that already parsed the note share that parse. When given,
+    it must be the full heading parse of ``note.content`` (the title memo key does not
+    include it).
     """
-    if not app.secret_redactor.retrieval_enabled(app.settings):
+    secret_redactor = app.secret_redactor
+    if not secret_redactor.retrieval_enabled(app.settings):
         return note.title
-    if app.secret_redactor.redact_text(note.raw_content) == note.raw_content:
-        # No heading of a clean note can hide a context-sensitive secret; the title
-        # itself may still come from a filename, so it keeps its own redaction.
-        return app.secret_redactor.redact_text(note.title)
-    if headings is None:
-        headings = markdown_headings(split_markdown_lines(note.content))
-    offset = content_line_offset(note)
-    redactor = app.secret_redactor.fragment_redactor(note.raw_content)
-    for item in headings:
-        if (
-            item.text == note.title
-            and redactor.redact(item.text, offset + item.start + 1, offset + item.end) != item.text
-        ):
-            return REDACTED
-    return app.secret_redactor.redact_text(note.title)
+
+    def compute() -> tuple[str, bool]:
+        verdict = app.redaction_memo.clean_verdict(secret_redactor, note.raw_content)
+        if verdict:
+            # No heading of a clean note can hide a context-sensitive secret; the title
+            # itself may still come from a filename, so it keeps its own redaction.
+            return _redact_title(secret_redactor, note.title, complete=True)
+        complete = verdict is not None
+        parsed = headings
+        if parsed is None:
+            parsed = markdown_headings(split_markdown_lines(note.content))
+        offset = content_line_offset(note)
+        redactor = secret_redactor.fragment_redactor(note.raw_content)
+        for item in parsed:
+            if (
+                item.text == note.title
+                and redactor.redact(item.text, offset + item.start + 1, offset + item.end)
+                != item.text
+            ):
+                return REDACTED, complete and not redactor.timed_out
+        return _redact_title(
+            secret_redactor, note.title, complete=complete and not redactor.timed_out
+        )
+
+    return app.redaction_memo.protected_title(
+        secret_redactor, note.raw_content, note.content, note.title, compute
+    )
+
+
+def _redact_title(redactor: SecretRedactor, title: str, *, complete: bool) -> tuple[str, bool]:
+    """Redact ``title``; the pair's flag is False when any timeout shaped the result."""
+    redacted = redactor.try_redact_text(title)
+    if redacted is None:
+        return REDACTION_TIMEOUT_WITHHELD, False
+    return redacted, complete
 
 
 class SearchIndexStaleError(ValueError):

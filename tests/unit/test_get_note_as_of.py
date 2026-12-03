@@ -26,6 +26,7 @@ from datacron.core.config import Settings
 from datacron.core.hashing import sha256_bytes
 from datacron.core.operation_log import OperationJournal, OperationRecord
 from datacron.core.paths import sidecar_index_db
+from datacron.core.scope import ScopedVaultWriter
 from datacron.core.security import REDACTED
 from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
@@ -320,11 +321,7 @@ async def test_get_note_as_of_blocks_excluded_ulid_and_leading_slash(
         parameters={},
         history_stored=False,
     )
-    monkeypatch.setattr(
-        hist_app.vault_writer,
-        "list_operations",
-        lambda *_args, **_kwargs: _async_return([*ops, moved_record]),
-    )
+    journal = _patch_journal_source(hist_app, monkeypatch, [*ops, moved_record])
 
     ulid_res = await _get_note_impl(
         hist_app, id_or_path=note_id, fmt="full", as_of=ops[0].timestamp
@@ -335,10 +332,32 @@ async def test_get_note_as_of_blocks_excluded_ulid_and_leading_slash(
         hist_app, id_or_path=f"/{rel}", fmt="full", as_of=ops[0].timestamp
     )
     assert "error" in slash_res
+    assert journal.calls >= 1
 
 
-async def _async_return(value: list[OperationRecord]) -> list[OperationRecord]:
-    return value
+class _JournalSource:
+    """Stand-in journal source that counts how often it is consulted."""
+
+    def __init__(self, records: list[OperationRecord]) -> None:
+        self.records = records
+        self.calls = 0
+
+    async def list_operations(self) -> list[OperationRecord]:
+        self.calls += 1
+        return list(self.records)
+
+
+def _patch_journal_source(
+    app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+    records: list[OperationRecord],
+) -> _JournalSource:
+    """Feed ``records`` in below the scope so they pass the real readability check."""
+    writer = app.vault_writer
+    assert isinstance(writer, ScopedVaultWriter)
+    source = _JournalSource(records)
+    monkeypatch.setattr(writer._delegate, "list_operations", source.list_operations)
+    return source
 
 
 def test_build_historical_note_falls_back_on_corrupt_frontmatter() -> None:
@@ -421,11 +440,7 @@ async def test_get_note_as_of_by_path_refuses_note_moved_into_excluded_folder(
         parameters={},
         history_stored=False,
     )
-    monkeypatch.setattr(
-        hist_app.vault_writer,
-        "list_operations",
-        lambda *_args, **_kwargs: _async_return([*ops, moved]),
-    )
+    journal = _patch_journal_source(hist_app, monkeypatch, [*ops, moved])
 
     by_path = await _get_note_impl(hist_app, id_or_path=rel, fmt="full", as_of=ops[0].timestamp)
     by_id = await _get_note_impl(hist_app, id_or_path=note_id, fmt="full", as_of=ops[0].timestamp)
@@ -434,6 +449,7 @@ async def test_get_note_as_of_by_path_refuses_note_moved_into_excluded_folder(
     assert "error" in by_path
     assert "Access denied" in by_path["error"]["message"]
     assert "Original plan." not in json.dumps(by_path)
+    assert journal.calls >= 1
 
 
 async def test_get_note_as_of_batch_move_by_destination_path_is_not_found_before_move(
@@ -458,11 +474,7 @@ async def test_get_note_as_of_batch_move_by_destination_path_is_not_found_before
             "target_before_hash": None,
         },
     )
-    monkeypatch.setattr(
-        hist_app.vault_writer,
-        "list_operations",
-        lambda *_args, **_kwargs: _async_return([move]),
-    )
+    journal = _patch_journal_source(hist_app, monkeypatch, [move])
 
     before_move = await _get_note_impl(
         hist_app, id_or_path=dest, fmt="full", as_of=(t_move - timedelta(days=1)).isoformat()
@@ -474,6 +486,7 @@ async def test_get_note_as_of_batch_move_by_destination_path_is_not_found_before
     assert "error" in before_move
     assert "Body." not in json.dumps(before_move)
     assert "error" not in after_move
+    assert journal.calls >= 1
 
 
 async def test_get_note_as_of_before_creation_outside_datacron_is_not_found(
@@ -496,11 +509,7 @@ async def test_get_note_as_of_before_creation_outside_datacron_is_not_found(
         before=v1,
         after=v2,
     )
-    monkeypatch.setattr(
-        hist_app.vault_writer,
-        "list_operations",
-        lambda *_args, **_kwargs: _async_return([rec]),
-    )
+    journal = _patch_journal_source(hist_app, monkeypatch, [rec])
 
     too_early = await _get_note_impl(hist_app, id_or_path=rel, fmt="full", as_of="2026-06-01")
     existed = await _get_note_impl(hist_app, id_or_path=rel, fmt="full", as_of="2026-06-12")
@@ -508,6 +517,7 @@ async def test_get_note_as_of_before_creation_outside_datacron_is_not_found(
     assert "error" in too_early
     assert "error" not in existed
     assert "Old." in existed["content"]
+    assert journal.calls >= 1
 
 
 async def test_get_note_as_of_ignores_non_ulid_frontmatter_id(
@@ -527,16 +537,13 @@ async def test_get_note_as_of_ignores_non_ulid_frontmatter_id(
         after=body,
         op="create",
     )
-    monkeypatch.setattr(
-        hist_app.vault_writer,
-        "list_operations",
-        lambda *_args, **_kwargs: _async_return([rec]),
-    )
+    journal = _patch_journal_source(hist_app, monkeypatch, [rec])
 
     result = await _get_note_impl(hist_app, id_or_path=rel, fmt="full", as_of="2026-06-16")
 
     assert "error" not in result
     assert result["id"] == "01J5B0F0000000000000000004"
+    assert journal.calls >= 1
 
 
 async def _read_created_as_of(
@@ -558,12 +565,10 @@ async def _read_created_as_of(
         before=v1,
         after=v2,
     )
-    monkeypatch.setattr(
-        hist_app.vault_writer,
-        "list_operations",
-        lambda *_args, **_kwargs: _async_return([rec]),
-    )
-    return await _get_note_impl(hist_app, id_or_path=rel, fmt="full", as_of=as_of)
+    journal = _patch_journal_source(hist_app, monkeypatch, [rec])
+    result = await _get_note_impl(hist_app, id_or_path=rel, fmt="full", as_of=as_of)
+    assert journal.calls >= 1
+    return result
 
 
 @pytest.mark.parametrize(

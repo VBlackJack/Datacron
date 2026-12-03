@@ -103,6 +103,7 @@ from datacron.core.protocols import (
     VaultReader,
     VaultWriter,
 )
+from datacron.core.redaction_memo import RedactionMemo
 from datacron.core.runbook_scope import (
     RunbookScopeError,
     default_runbook_vault,
@@ -241,6 +242,9 @@ class DatacronApp:
     runbook_vault: Path | None = None
     # Bounded memo of chunker output for the retrieval path; per app, never compared.
     chunk_memo: ChunkMemo = field(default_factory=ChunkMemo, compare=False, hash=False, repr=False)
+    redaction_memo: RedactionMemo = field(
+        default_factory=RedactionMemo, compare=False, hash=False, repr=False
+    )
 
 
 @final

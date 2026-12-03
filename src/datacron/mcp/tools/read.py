@@ -56,10 +56,11 @@ from datacron.core.operation_log import OperationLogError, OperationRecord
 from datacron.core.paths import (
     PathConfinementError,
     assert_vault_rel_path,
+    normalize_rel_path_key,
     read_ulid_mappings,
     sidecar_dir,
 )
-from datacron.core.scope import NoteAdmissionError, admits_note_path
+from datacron.core.scope import NoteAdmissionError, ScopedVaultWriter, admits_note_path
 from datacron.core.vault import ULID_SIDECAR_FILENAME
 from datacron.indexing.chunker import content_line_offset
 from datacron.mcp.sandbox import (
@@ -350,11 +351,6 @@ def _parse_as_of(raw: str) -> datetime:
     return parsed.astimezone(UTC)
 
 
-def _normalize_rel_path_key(rel_path: str, *, fold_case: bool) -> str:
-    cleaned = rel_path.replace("\\", "/").strip("/")
-    return cleaned.casefold() if fold_case else cleaned
-
-
 def _parse_note_dt(value: object, fallback_iso: str) -> datetime:
     if isinstance(value, datetime):
         return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
@@ -414,7 +410,7 @@ def _before_state_at_record_path(rec: OperationRecord, *, fold_case: bool) -> bo
         return False
     source = rec.parameters.get(_SOURCE_REL_PATH_KEY)
     if isinstance(source, str) and source:
-        return _normalize_rel_path_key(source, fold_case=fold_case) == _normalize_rel_path_key(
+        return normalize_rel_path_key(source, fold_case=fold_case) == normalize_rel_path_key(
             rec.rel_path, fold_case=fold_case
         )
     return True
@@ -499,11 +495,11 @@ def _resolve_historical_target(
                     target_rel = rec.rel_path
                     break
     elif target_rel is None:
-        key = _normalize_rel_path_key(id_or_path, fold_case=fold_case)
+        key = normalize_rel_path_key(id_or_path, fold_case=fold_case)
         if not app.scope.allows_rel_path(key, "read") or not admits_note_path(app.scope, key):
             raise NoteAdmissionError(f"Access denied for {id_or_path!r}")
         for rec in reversed(admitted):
-            if _normalize_rel_path_key(rec.rel_path, fold_case=fold_case) == key:
+            if normalize_rel_path_key(rec.rel_path, fold_case=fold_case) == key:
                 target_id = rec.note_id
                 target_rel = rec.rel_path
                 break
@@ -542,13 +538,13 @@ def _collect_matching_operations(
     is_ulid: bool,
     fold_case: bool,
 ) -> list[tuple[datetime, OperationRecord]]:
-    target_key = _normalize_rel_path_key(target_rel, fold_case=fold_case)
+    target_key = normalize_rel_path_key(target_rel, fold_case=fold_case)
     matched: list[tuple[datetime, OperationRecord]] = []
     for rec in admitted:
         if is_ulid:
             if target_id is None or rec.note_id != target_id:
                 continue
-        elif _normalize_rel_path_key(rec.rel_path, fold_case=fold_case) != target_key:
+        elif normalize_rel_path_key(rec.rel_path, fold_case=fold_case) != target_key:
             continue
         stamp = datetime.fromisoformat(rec.timestamp)
         stamp = stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=UTC)
@@ -619,6 +615,43 @@ def _build_historical_note(
     )
 
 
+async def _list_historical_candidates(
+    app: DatacronApp,
+    id_or_path: str,
+    live_note: Note | None,
+    *,
+    is_ulid: bool,
+    fold_case: bool,
+) -> list[OperationRecord]:
+    """List the journal records an as_of lookup can need, in journal order.
+
+    Every helper after this one re-applies its own note-id or path-key filter,
+    so a superset of the target's records gives the same outcome as the whole
+    journal while the scope layer decides readability only for that superset.
+    An injected writer that is not scope-mediated is read in full.
+    """
+    writer = app.vault_writer
+    if not isinstance(writer, ScopedVaultWriter):
+        return await writer.list_operations()
+    if is_ulid:
+        return await writer.list_operations_for(
+            rel_path_key=None,
+            fold_case=fold_case,
+            note_ids=frozenset({id_or_path.strip()}),
+        )
+    if live_note is not None:
+        return await writer.list_operations_for(
+            rel_path_key=normalize_rel_path_key(live_note.rel_path, fold_case=fold_case),
+            fold_case=fold_case,
+            note_ids=frozenset({live_note.id}),
+        )
+    return await writer.list_operations_for(
+        rel_path_key=normalize_rel_path_key(id_or_path, fold_case=fold_case),
+        fold_case=fold_case,
+        note_ids=frozenset(),
+    )
+
+
 async def _resolve_historical_note(
     app: DatacronApp,
     id_or_path: str,
@@ -647,7 +680,13 @@ async def _resolve_historical_note(
     if is_ulid and admission_error is not None:
         raise admission_error
 
-    raw_records = await app.vault_writer.list_operations()
+    raw_records = await _list_historical_candidates(
+        app,
+        id_or_path,
+        live_note,
+        is_ulid=is_ulid,
+        fold_case=fold_case,
+    )
     if is_ulid:
         _assert_latest_ulid_admitted(app, raw_records, id_or_path.strip(), id_or_path)
     admitted = await asyncio.to_thread(_admit_historical_records, app, raw_records)
@@ -1496,7 +1535,11 @@ def _build_full_payload(
     max_tokens = app.settings.get_note_max_tokens
     max_chars = max_tokens * TOKEN_ESTIMATE_CHARS_PER_TOKEN
     if retrieval_content is None:
-        retrieval_content = _redact_retrieval_text(app, note.content)
+        retrieval_content = (
+            app.redaction_memo.redact(app.secret_redactor, note.content)
+            if app.secret_redactor.retrieval_enabled(app.settings)
+            else note.content
+        )
     total_chars = len(retrieval_content)
     start = min(offset, total_chars)
     requested_limit = limit if limit is not None else max_chars
@@ -1507,10 +1550,6 @@ def _build_full_payload(
     next_offset = end if end < total_chars else None
 
     returned_rel_path = _redact_retrieval_text(app, note.rel_path)
-    preceding, following = boundary_context(retrieval_content, start, end)
-    wrapped = wrap_vault_content(
-        returned_rel_path, content, preceding=preceding, following=following
-    )
     payload = {
         "id": note.id,
         "rel_path": returned_rel_path,
@@ -1521,7 +1560,8 @@ def _build_full_payload(
         "note_content_hash": note.content_hash,
         "content_hash_contract": FRESHNESS_CONTRACT_ID,
         "format": "full",
-        "content": wrapped,
+        # Placeholder that keeps the key order; _fit_text_page fills in the wrapped page.
+        "content": "",
         "estimated_tokens": _estimate_tokens(retrieval_content),
         "returned_estimated_tokens": _estimate_tokens(content),
         "offset": start,

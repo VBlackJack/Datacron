@@ -56,6 +56,7 @@ from datacron.core.paths import (
     is_link_stat,
     is_memory_root_folder,
     is_memory_root_rel_path,
+    normalize_rel_path_key,
     sidecar_vault_config,
 )
 from datacron.core.protocols import VaultReader, VaultWriter
@@ -970,6 +971,60 @@ class ScopedVaultWriter:
     async def list_operations(self) -> list[OperationRecord]:
         records = await self._delegate.list_operations()
         return await asyncio.to_thread(self._readable_by_rel_path, records)
+
+    async def list_operations_for(
+        self,
+        *,
+        rel_path_key: str | None,
+        fold_case: bool,
+        note_ids: frozenset[str],
+    ) -> list[OperationRecord]:
+        """Return the readable records one note lookup can need, in journal order.
+
+        ``list_operations`` decides readability once per distinct path of the
+        whole journal, and each decision resolves the candidate and every
+        allowed root. The cost therefore grows with the journal even when the
+        caller wants one note. Here the journal is read once and narrowed to a
+        superset first: the records whose normalized path equals
+        ``rel_path_key``, plus every record whose note id is in ``note_ids`` or
+        is the note id of one of those path matches (a note keeps its identity
+        across a move). Readability is then decided only for that subset, with
+        the same decision as ``list_operations``, so confinement is still
+        enforced inside the scope layer and no unreadable record leaves it.
+        Callers re-apply their own exact filters to the result.
+        """
+        records = await self._delegate.list_operations()
+        return await asyncio.to_thread(
+            self._readable_candidates,
+            records,
+            rel_path_key,
+            fold_case,
+            note_ids,
+        )
+
+    def _readable_candidates(
+        self,
+        records: Sequence[OperationRecord],
+        rel_path_key: str | None,
+        fold_case: bool,
+        note_ids: frozenset[str],
+    ) -> list[OperationRecord]:
+        wanted_ids = set(note_ids)
+        on_path: list[bool] = []
+        for rec in records:
+            matches = (
+                rel_path_key is not None
+                and normalize_rel_path_key(rec.rel_path, fold_case=fold_case) == rel_path_key
+            )
+            on_path.append(matches)
+            if matches and rec.note_id:
+                wanted_ids.add(rec.note_id)
+        candidates = [
+            rec
+            for rec, matches in zip(records, on_path, strict=True)
+            if matches or (rec.note_id is not None and rec.note_id in wanted_ids)
+        ]
+        return self._readable_by_rel_path(candidates)
 
     async def latest_record_for_request(self, key_hash: str) -> OperationRecord | None:
         record = await self._delegate.latest_record_for_request(key_hash)
