@@ -246,7 +246,7 @@ variable, opt-in) so every MCP client inherits it; default: `_memory`, `_drafts`
 Available write tools:
 
 - `create_note_ai`: creates a typed Markdown note, without overwrite.
-- `append_journal`: adds an entry under a heading of an existing note.
+- `append_journal`: adds an entry under a heading of a note; a missing heading is created as a level-2 section at the end of the note.
 - `set_frontmatter`: updates lifecycle fields, the `rejected` options list, and the monotone `last_id` counter without modifying the Markdown body.
 - `patch_note_preamble`: replaces or removes the Markdown preamble before the first recognized Markdown heading (ATX or Setext), with mandatory CAS control.
 - `patch_note_section`: replaces the content under an existing heading with CAS control.
@@ -355,7 +355,7 @@ short list, `DATACRON_TOOL_PROFILE=essential` registers 5 tools instead: `rememb
 | Tool | Description |
 |---|---|
 | `create_note_ai` | creates a new typed `_memory` note, confined to allowed paths, without overwrite and with a durable journal |
-| `append_journal` | adds a Markdown entry under a heading, with confinement, exact history, and atomic write |
+| `append_journal` | adds a Markdown entry under a heading (created at the end of the note if missing), with confinement, exact history, and atomic write |
 | `set_frontmatter` | updates allowed lifecycle fields, `rejected`, the monotone `last_id` counter, and `updated`, preserving the Markdown body |
 | `patch_note_preamble` | replaces or removes the preamble before the first recognized Markdown heading (ATX or Setext), with mandatory CAS and suffix preservation |
 | `patch_note_section` | replaces the content of an existing heading with CAS, exact history, and preservation of other sections |

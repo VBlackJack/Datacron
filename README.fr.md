@@ -247,7 +247,7 @@ défaut : `_memory`, `_drafts`, `_journal`. Voir le [guide d'installation](https
 Tools d'écriture disponibles :
 
 - `create_note_ai` : crée une note Markdown typée, sans overwrite.
-- `append_journal` : ajoute une entrée sous un heading d'une note existante.
+- `append_journal` : ajoute une entrée sous un heading d'une note ; un heading absent est créé en section de niveau 2 à la fin de la note.
 - `set_frontmatter` : met à jour les champs de cycle de vie, la liste `rejected` et le compteur monotone `last_id` sans modifier le corps Markdown.
 - `patch_note_preamble` : remplace ou supprime le préambule Markdown avant le premier titre Markdown reconnu (ATX ou Setext), avec contrôle CAS obligatoire.
 - `patch_note_section` : remplace le contenu sous un heading existant avec contrôle CAS.
@@ -356,7 +356,7 @@ la place : `remember`, `recall`, `what_changed`, `get_note` et `get_health`. Voi
 | Tool | Description |
 |---|---|
 | `create_note_ai` | crée une nouvelle note `_memory` typée, confinée aux chemins autorisés, sans overwrite et avec journal durable |
-| `append_journal` | ajoute une entrée Markdown sous un heading, avec confinement, historique exact et écriture atomique |
+| `append_journal` | ajoute une entrée Markdown sous un heading (créé en fin de note s'il manque), avec confinement, historique exact et écriture atomique |
 | `set_frontmatter` | modifie les champs de cycle de vie autorisés, `rejected`, le compteur monotone `last_id` et `updated`, en préservant le corps Markdown |
 | `patch_note_preamble` | remplace ou supprime le préambule avant le premier titre Markdown reconnu (ATX ou Setext), avec CAS obligatoire et préservation du suffixe |
 | `patch_note_section` | remplace le contenu d'un heading existant avec CAS, historique exact et préservation des autres sections |
