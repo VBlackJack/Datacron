@@ -698,6 +698,14 @@ class SourceFragmentRedactor:
             self._patterns
         )
         self._digest: bytes | None = None
+        self._final_pass_timed_out = False
+
+    @property
+    def timed_out(self) -> bool:
+        """Return whether a pattern scan or a final redaction pass ended in a timeout."""
+        return self._final_pass_timed_out or any(
+            isinstance(spans, RegexTimeoutError) for spans in self._spans
+        )
 
     def _slice_length(self, index: slice) -> int:
         """Return ``sum(map(len, lines[index]))`` for a step-less slice, in O(1)."""
@@ -745,4 +753,8 @@ class SourceFragmentRedactor:
         except RegexTimeoutError as error:
             self._owner._note_timeout(error)
             return REDACTION_TIMEOUT_WITHHELD
-        return self._owner.redact_text(protected)
+        redacted = self._owner.try_redact_text(protected)
+        if redacted is None:
+            self._final_pass_timed_out = True
+            return REDACTION_TIMEOUT_WITHHELD
+        return redacted

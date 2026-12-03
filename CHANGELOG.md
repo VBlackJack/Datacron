@@ -50,6 +50,8 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - Split enterprise, diagnostic, and CI commands (`doctor`, `demo`, `stats`, `audit export`, `glossary import`, `scan-secrets`, `check`, `policy`, `template`) out of `datacron.cli` into `datacron.cli_enterprise`.
 - Extended `query_expansion` with NFKD diacritic-insensitive matching and pre-compiled `CompiledTermExpansion` matchers.
 - `DATACRON_LANG=fr` now covers the whole command line: every command and option help, runtime messages, prompts and errors, plus the setup, migration, reorganize, protocol, eval, demo, glossary, template, check and audit output. Machine-readable output (`--json`, SARIF), MCP messages and Click/Typer framework text stay English.
+- `get_note` on a large note redacts the body and checks the raw note once per note version instead of on every page: a bounded memo keeps the redacted output (no plaintext) and the clean verdicts, and a redaction timeout is never memoized. The discarded first sandbox wrap of a full page is no longer computed.
+- `get_note` with `as_of` decides read scope and note admission only for the journal records of the requested note, instead of for every path in the journal, so path resolutions no longer grow with journal size. One behavior change: an unrelated journal record whose admission fails no longer fails every `as_of` read.
 
 ### Fixed
 

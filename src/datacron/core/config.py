@@ -83,6 +83,12 @@ DEFAULT_MAX_RESULT_COUNT: Final[int] = 20
 DEFAULT_HISTORY_LIMIT: Final[int] = 100
 RETRIEVAL_CHUNK_MEMO_MAX_BYTES: Final[int] = 32 * 1024 * 1024
 RETRIEVAL_CHUNK_MEMO_MAX_ENTRIES: Final[int] = 128
+# Texts shorter than this are redacted directly: hashing them would cost more than it saves.
+RETRIEVAL_REDACTION_MEMO_MIN_CHARS: Final[int] = 64 * 1024
+# Upper bound on the redacted outputs the retrieval redaction memo keeps in memory.
+RETRIEVAL_REDACTION_MEMO_MAX_BYTES: Final[int] = 32 * 1024 * 1024
+# Upper bound on the number of entries the retrieval redaction memo keeps.
+RETRIEVAL_REDACTION_MEMO_MAX_ENTRIES: Final[int] = 32
 # Measured: tracemalloc over 6001 MarkdownChunker chunks, ~1687 bytes each beyond content.
 CHUNK_MEMO_PER_CHUNK_OVERHEAD_BYTES: Final[int] = 1700
 DEFAULT_REPAIR_MIN_INTERVAL_SECONDS: Final[float] = 30.0

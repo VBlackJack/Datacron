@@ -43,6 +43,7 @@ from datacron.core.recovery import (
     RecoveryRepairAction,
     RecoveryRepairResult,
 )
+from datacron.core.scope import ScopedVaultWriter
 from datacron.core.vault import ULID_SIDECAR_FILENAME
 from datacron.core.vault_writer import FilesystemVaultWriter
 from datacron.indexing.chunker import MarkdownChunker
@@ -5224,7 +5225,7 @@ class TestRecoveryRequiredMapping:
         caller `str(exc)` -- errno, host path and user name included. The published
         security boundary says that cannot happen, so it must not.
         """
-        from datacron.mcp.tools import _audit_query_impl, _get_note_history_impl
+        from datacron.mcp.tools import _audit_query_impl, _get_note_history_impl, _get_note_impl
 
         host_path = "C:\\Users\\somebody\\vault\\.datacron\\operations.jsonl"
 
@@ -5232,13 +5233,19 @@ class TestRecoveryRequiredMapping:
             raise OSError(13, "Permission denied", host_path)
 
         monkeypatch.setattr(writable_app.vault_writer, "list_operations", raise_unexpected)
+        scoped_writer = writable_app.vault_writer
+        assert isinstance(scoped_writer, ScopedVaultWriter)
+        monkeypatch.setattr(scoped_writer._delegate, "list_operations", raise_unexpected)
 
         history = await _get_note_history_impl(writable_app, note="anything", limit=10)
         audit = await _audit_query_impl(
             writable_app, start=None, end=None, tool=None, note=None, limit=10
         )
+        as_of = await _get_note_impl(
+            writable_app, id_or_path="notes/anything.md", fmt="full", as_of="2026-06-01"
+        )
 
-        for result in (history, audit):
+        for result in (history, audit, as_of):
             assert result["error"]["message"] == "internal error"
             assert result["error"]["code"] == "internal_error"
             rendered = json.dumps(result)
