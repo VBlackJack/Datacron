@@ -46,7 +46,7 @@ from datacron.core.hashing import (
     sha256_bytes,
 )
 from datacron.core.markdown_headings import MarkdownHeading, markdown_headings, split_markdown_lines
-from datacron.core.markdown_sections import heading_ancestry
+from datacron.core.markdown_sections import HEADING_SUGGESTION_MAX_CHARS, heading_ancestry
 from datacron.core.models import Chunk, ChunkType, Note
 from datacron.core.operation_log import OperationLogError, OperationRecord
 from datacron.core.paths import (
@@ -97,6 +97,24 @@ _CHUNK_ID_SEPARATOR: Final[str] = "::"
 # its maximum row count.
 _ALL_NOTE_PATHS: Final[int] = 2**31 - 1
 _MAX_HEADING_PATH_DEPTH: Final[int] = 6
+# Same separator as the search results' header_path and the map's path, so a trail
+# copied from either can be passed back to get_note as one string.
+HEADING_PATH_SEPARATOR: Final[str] = " / "
+_MAX_HEADING_PATH_STRING_CHARS: Final[int] = 1024
+HEADING_PATH_CANDIDATE_LIMIT: Final[int] = 5
+_HEADING_PATH_FALLBACK_MAX_DEPTH: Final[int] = 2
+HEADING_PATH_NOT_FOUND_CODE: Final[str] = "heading_path_not_found"
+HEADING_PATH_AMBIGUOUS_CODE: Final[str] = "heading_path_ambiguous"
+_HEADING_PATH_NOT_FOUND_MESSAGE: Final[str] = (
+    "No heading ancestry of this note equals the requested heading_path"
+)
+_HEADING_PATH_AMBIGUOUS_MESSAGE: Final[str] = (
+    "The requested heading_path is ambiguous: several heading ancestries of this note equal it"
+)
+_AS_OF_FORMAT_MESSAGE: Final[str] = (
+    "as_of must be an ISO 8601 date or timestamp, for example 2026-12-01 or "
+    "2026-12-01T09:00:00Z; a time without an offset is read as UTC"
+)
 # Unknown note IDs remembered between walks; a caller cycling through fresh IDs
 # empties the cache rather than growing it.
 MISSING_NOTE_ID_CACHE_SIZE: Final[int] = 1024
@@ -105,6 +123,26 @@ _H1_TITLE_PATTERN: Final[re.Pattern[str]] = re.compile(r"^#\s+(.+)$", re.MULTILI
 _OPTIONAL_UNPADDED_GET_NOTE_KEYS: Final[frozenset[str]] = frozenset(
     {"freshness", "as_of", "historical", "historical_timestamp", "historical_op_id"}
 )
+
+
+class HeadingPathError(ValueError):
+    """A get_note heading_path that selects no section or several, with candidates.
+
+    ``code`` feeds the shared error payload (stable code and next_action); the
+    candidates are attached to the payload by the tool, never put in the message.
+    """
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        candidates: list[dict[str, Any]],
+        candidate_count: int,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.candidates = candidates
+        self.candidate_count = candidate_count
 
 
 class StaleChunkError(ValueError):
@@ -587,7 +625,10 @@ async def _resolve_historical_note(
     is_ulid = bool(_ULID_PATTERN.match(id_or_path.strip()))
     if not is_ulid:
         assert_vault_rel_path(id_or_path)
-    cutoff = _parse_as_of(as_of_raw)
+    try:
+        cutoff = _parse_as_of(as_of_raw)
+    except ValueError as exc:
+        raise ValueError(_AS_OF_FORMAT_MESSAGE) from exc
     fold_case = filesystem_folds_case(app.vault_root)
 
     admission_error: NoteAdmissionError | None = None
@@ -657,7 +698,7 @@ async def _get_note_impl(
     fmt: str,
     offset: int = 0,
     limit: int | None = None,
-    heading_path: list[str] | None = None,
+    heading_path: list[str] | str | None = None,
     heading_occurrence: int | None = None,
     with_freshness: bool = True,
     as_of: str | None = None,
@@ -747,7 +788,7 @@ async def _get_note_impl(
             )
         )
     except ValueError as exc:
-        return _error_response("get_note", exc, started, id_or_path=id_or_path, fmt=fmt)
+        return _section_error_response(exc, started, id_or_path=id_or_path, fmt=fmt)
 
     _audit(
         "get_note",
@@ -777,10 +818,39 @@ def _note_freshness(app: DatacronApp, note: Note) -> dict[str, Any] | None:
     )
 
 
+def _section_error_response(
+    exc: ValueError, started: float, *, id_or_path: str, fmt: str
+) -> dict[str, Any]:
+    """The get_note error payload, with heading candidates when the path was refused."""
+    payload = _error_response("get_note", exc, started, id_or_path=id_or_path, fmt=fmt)
+    if isinstance(exc, HeadingPathError):
+        payload["error"]["candidates"] = exc.candidates
+        payload["error"]["candidate_count"] = exc.candidate_count
+    return payload
+
+
+def _heading_path_shape_error(heading_path: list[str] | str) -> ValueError | None:
+    if isinstance(heading_path, str):
+        if heading_path.strip() and len(heading_path.strip()) <= _MAX_HEADING_PATH_STRING_CHARS:
+            return None
+        return ValueError(
+            "heading_path as a string must be a nonempty heading trail of at most "
+            f"{_MAX_HEADING_PATH_STRING_CHARS} characters"
+        )
+    if (
+        not isinstance(heading_path, list)
+        or not heading_path
+        or len(heading_path) > _MAX_HEADING_PATH_DEPTH
+        or any(not isinstance(part, str) or not part.strip() for part in heading_path)
+    ):
+        return ValueError("heading_path must contain 1 to 6 nonempty heading strings")
+    return None
+
+
 def _validate_section_request(
     id_or_path: str,
     fmt: str,
-    heading_path: list[str] | None,
+    heading_path: list[str] | str | None,
     heading_occurrence: int | None,
 ) -> ValueError | None:
     if heading_path is None:
@@ -789,13 +859,9 @@ def _validate_section_request(
         return None
     if fmt != "full" or _CHUNK_ID_SEPARATOR in id_or_path:
         return ValueError("heading_path requires a note input with format='full'")
-    if (
-        not isinstance(heading_path, list)
-        or not heading_path
-        or len(heading_path) > _MAX_HEADING_PATH_DEPTH
-        or any(not isinstance(part, str) or not part.strip() for part in heading_path)
-    ):
-        return ValueError("heading_path must contain 1 to 6 nonempty heading strings")
+    shape_error = _heading_path_shape_error(heading_path)
+    if shape_error is not None:
+        return shape_error
     if heading_occurrence is not None and (
         type(heading_occurrence) is not int or heading_occurrence < 1
     ):
@@ -803,10 +869,79 @@ def _validate_section_request(
     return None
 
 
+def _heading_path_candidates(
+    app: DatacronApp,
+    note: Note,
+    ancestries: list[list[MarkdownHeading]],
+    selected: list[tuple[int, int]],
+) -> list[dict[str, Any]]:
+    """Render ``(ancestry index, occurrence)`` pairs like ``section.heading_path``."""
+    line_offset = content_line_offset(note)
+    redacting = app.secret_redactor.retrieval_enabled(app.settings)
+    rendered: list[dict[str, Any]] = []
+    for index, occurrence in selected:
+        texts: list[str] = []
+        ready = True
+        for ancestor in ancestries[index]:
+            text = ancestor.text
+            if redacting:
+                text = app.secret_redactor.redact_fragment(
+                    text,
+                    note.raw_content,
+                    line_offset + ancestor.start + 1,
+                    line_offset + ancestor.end,
+                )
+            safe = _sanitize_retrieval_metadata(app, text)[:HEADING_SUGGESTION_MAX_CHARS]
+            ready = ready and safe == ancestor.text
+            texts.append(safe)
+        rendered.append(
+            {"heading_path": texts, "heading_occurrence": occurrence, "selection_ready": ready}
+        )
+    return rendered
+
+
+def _heading_path_not_found(
+    app: DatacronApp,
+    note: Note,
+    ancestries: list[list[MarkdownHeading]],
+    heading_path: list[str] | str,
+) -> HeadingPathError:
+    wanted = (
+        (
+            heading_path[-1]
+            if isinstance(heading_path, list)
+            else heading_path.rsplit(HEADING_PATH_SEPARATOR, 1)[-1]
+        )
+        .strip()
+        .casefold()
+    )
+    seen: dict[tuple[str, ...], int] = {}
+    numbered: list[tuple[int, int]] = []
+    for index, ancestors in enumerate(ancestries):
+        key = tuple(ancestor.text for ancestor in ancestors)
+        seen[key] = seen.get(key, 0) + 1
+        numbered.append((index, seen[key]))
+    chosen = [
+        pair for pair in numbered if ancestries[pair[0]][-1].text.strip().casefold() == wanted
+    ]
+    if not chosen:
+        chosen = [
+            pair
+            for pair in numbered
+            if len(ancestries[pair[0]]) <= _HEADING_PATH_FALLBACK_MAX_DEPTH
+        ]
+    return HeadingPathError(
+        HEADING_PATH_NOT_FOUND_CODE,
+        _HEADING_PATH_NOT_FOUND_MESSAGE,
+        _heading_path_candidates(app, note, ancestries, chosen[:HEADING_PATH_CANDIDATE_LIMIT]),
+        len(chosen),
+    )
+
+
 def _build_section_payload(
     app: DatacronApp,
     note: Note,
-    heading_path: list[str],
+    heading_path: list[str] | str,
     heading_occurrence: int | None,
     *,
     offset: int,
@@ -816,15 +951,35 @@ def _build_section_payload(
 ) -> dict[str, Any]:
     lines = split_markdown_lines(note.content)
     headings = markdown_headings(lines)
+    ancestries = heading_ancestry(headings)
+    # A string is compared to the joined trail, never split, so a heading that itself
+    # contains the separator still matches.
+    wanted_text = heading_path.strip() if isinstance(heading_path, str) else None
     matches: list[tuple[int, list[MarkdownHeading]]] = [
         (index, ancestors)
-        for index, ancestors in enumerate(heading_ancestry(headings))
-        if [ancestor.text for ancestor in ancestors] == heading_path
+        for index, ancestors in enumerate(ancestries)
+        if (
+            HEADING_PATH_SEPARATOR.join(ancestor.text for ancestor in ancestors) == wanted_text
+            if wanted_text is not None
+            else [ancestor.text for ancestor in ancestors] == heading_path
+        )
     ]
     if not matches:
-        raise ValueError("heading_path does not match any heading ancestry")
+        raise _heading_path_not_found(app, note, ancestries, heading_path)
     if len(matches) > 1 and heading_occurrence is None:
-        raise ValueError("heading_path is ambiguous; supply heading_occurrence")
+        raise HeadingPathError(
+            HEADING_PATH_AMBIGUOUS_CODE,
+            _HEADING_PATH_AMBIGUOUS_MESSAGE,
+            _heading_path_candidates(
+                app,
+                note,
+                ancestries,
+                [(index, number) for number, (index, _) in enumerate(matches, 1)][
+                    :HEADING_PATH_CANDIDATE_LIMIT
+                ],
+            ),
+            len(matches),
+        )
     occurrence = heading_occurrence if heading_occurrence is not None else 1
     if occurrence > len(matches):
         raise ValueError("heading_occurrence exceeds the number of matching headings")
@@ -837,7 +992,7 @@ def _build_section_payload(
     content = "".join(lines[selected.start : end])
     line_offset = content_line_offset(note)
     line_start, line_end = line_offset + selected.start + 1, line_offset + end
-    returned_path = list(heading_path)
+    returned_path = [ancestor.text for ancestor in selected_ancestors]
     if app.secret_redactor.retrieval_enabled(app.settings):
         content = app.secret_redactor.redact_fragment(
             content, note.raw_content, line_start, line_end

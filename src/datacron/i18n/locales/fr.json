@@ -36,6 +36,8 @@
       "search_query_too_large": "Raccourcir la requête aux quelques mots distinctifs essentiels ; utiliser search_regex pour un passage exact.",
       "WriteConflictError": "Lire la cible actuelle et le reçu de la requête d'origine ; ne repréparer que le travail non validé.",
       "invalid_arguments": "Rien n'a été exécuté. Corriger les arguments listés dans fields, missing et unexpected pour respecter l'inputSchema de l'outil, puis rappeler.",
+      "heading_path_not_found": "Rien n'a été lu. heading_path doit être le chemin complet depuis le titre de plus haut niveau de la note, par exemple Titre / Section. Passer l'un des candidats listés (heading_path avec son heading_occurrence), ou inspecter les titres avec get_note format=map.",
+      "heading_path_ambiguous": "Rien n'a été lu. Plusieurs sections partagent ce chemin : passer heading_occurrence (à partir de 1) avec le même heading_path, en choisissant le numéro parmi les candidats listés.",
       "recovery_required": "Arrêter les processus d'écriture et inspecter la récupération. Préserver le journal d'opérations et les fichiers en attente.",
       "manifest_already_committed_state_diverged": "Ce manifeste est déjà appliqué et le vault a changé depuis ; rien n'est corrompu et aucune récupération n'est requise. Ne pas le rejouer : planifier un nouveau manifeste à partir de l'état actuel du vault.",
       "context_budget_too_small": "Réessayer avec required_tokens ou lire _memory/INIT.md. Ne réutiliser une empreinte de contrat connue que si ses instructions restent en contexte.",
