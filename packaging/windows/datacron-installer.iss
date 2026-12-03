@@ -25,7 +25,7 @@
   #define PayloadPath "..\..\dist\datacron.exe"
 #endif
 ; Optional bundled ripgrep: build_installer.py defines both symbols together
-; after validating rg.exe --version against packaging/windows/ripgrep.lock.
+; after validating rg.exe --version and SHA-256 against packaging/windows/ripgrep.lock.
 #ifdef RipgrepPath
   #ifndef RipgrepVersionVerified
     #error Compile through build_installer.py to validate rg.exe first
@@ -160,6 +160,14 @@ french.PresetWriteConflict=/PRESET=enterprise-readonly ne peut pas etre combine 
 french.PresetRunbookWriteConflict=/PRESET=team-runbook ne peut pas etre combine avec /DISABLEWRITE.
 french.PresetReadOnlyRunbookDrop=Le dossier des runbooks saisi sera ignore avec le preset Enterprise Read-Only, qui n'utilise pas de runbooks. Continuer avec ce preset ?
 french.PresetReadOnlyRunbookConflict=/PRESET=enterprise-readonly ne peut pas etre combine avec /RUNBOOKVAULT=. Le preset Enterprise Read-Only n'utilise pas de dossier de runbooks.
+
+#ifndef RipgrepPath
+[InstallDelete]
+; A build without the bundled ripgrep must not leave one behind from an earlier install.
+Type: files; Name: "{app}\ripgrep\rg.exe"
+Type: files; Name: "{app}\ripgrep\THIRD-PARTY-NOTICES.txt"
+Type: dirifempty; Name: "{app}\ripgrep"
+#endif
 
 [Files]
 Source: "{#PayloadPath}"; DestDir: "{app}"; DestName: "datacron.exe"; Flags: ignoreversion

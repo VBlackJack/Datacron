@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 import runpy
 import subprocess
@@ -36,7 +37,7 @@ _RUNTIME_WORKFLOW = _ROOT / ".github" / "workflows" / "runtime-validation.yml"
 _CI_WORKFLOW = _ROOT / ".github" / "workflows" / "ci.yml"
 _SCRIPT_GLOBALS = runpy.run_path(str(_BUILD_SCRIPT), run_name="installer_ripgrep_test")
 _BUILD_ERROR = cast("type[RuntimeError]", _SCRIPT_GLOBALS["InstallerBuildError"])
-_VALIDATE_RIPGREP = cast("Callable[[Path, str], str]", _SCRIPT_GLOBALS["validate_ripgrep"])
+_VALIDATE_RIPGREP = cast("Callable[[Path, str, str], str]", _SCRIPT_GLOBALS["validate_ripgrep"])
 _READ_LOCK = cast("Callable[[Path], dict[str, str]]", _SCRIPT_GLOBALS["read_ripgrep_lock"])
 _RESERVED = cast("tuple[str, ...]", _SCRIPT_GLOBALS["_RESERVED_ISCC_DEFINES"])
 _BUILD_PARSER = cast("Callable[[], argparse.ArgumentParser]", _SCRIPT_GLOBALS["_build_parser"])
@@ -62,6 +63,7 @@ def test_the_lock_names_a_verifiable_archive() -> None:
     lock = _lock()
 
     assert re.fullmatch(r"[0-9a-f]{64}", lock["sha256"])
+    assert re.fullmatch(r"[0-9a-f]{64}", lock["exe_sha256"])
     assert lock["url"].startswith("https://github.com/BurntSushi/ripgrep/releases/download/")
     assert f"/{lock['version']}/" in lock["url"]
     assert lock["url"].endswith("-x86_64-pc-windows-msvc.zip")
@@ -77,8 +79,22 @@ def test_the_notices_carry_the_licences_of_the_binary() -> None:
     text = _NOTICES.read_text(encoding="utf-8")
 
     assert "PCRE2" in text
+    assert "University of Cambridge" in text
+    assert "Philip Hazel" in text
+    assert "Zoltan Herczeg" in text
+    assert "Redistribution and use in source and binary forms" in text
     assert "Permission is hereby granted" in text
     assert "This is free and unencumbered software" in text
+
+
+def test_the_notices_have_no_mojibake() -> None:
+    text = _NOTICES.read_bytes().decode("utf-8")
+
+    assert "\u00c2\u00a9" not in text
+    assert "\u00e2\u20ac" not in text
+
+
+_FAKE_SHA = hashlib.sha256(b"placeholder").hexdigest()
 
 
 def _fake_rg(tmp_path: Path) -> Path:
@@ -104,7 +120,7 @@ def test_ripgrep_version_accepts_the_locked_version(
         subprocess, "run", _fake_run("ripgrep 15.2.0 (rev abc)\n\nfeatures:+pcre2\n")
     )
 
-    assert _VALIDATE_RIPGREP(_fake_rg(tmp_path), "15.2.0") == "ripgrep 15.2.0 (rev abc)"
+    assert _VALIDATE_RIPGREP(_fake_rg(tmp_path), "15.2.0", _FAKE_SHA) == "ripgrep 15.2.0 (rev abc)"
 
 
 @pytest.mark.parametrize("stdout", ["ripgrep 15.1.0\n", "ripgrep 15.2.01\n", "", "rg 15.2.0\n"])
@@ -114,7 +130,24 @@ def test_ripgrep_version_rejects_another_version(
     monkeypatch.setattr(subprocess, "run", _fake_run(stdout))
 
     with pytest.raises(_BUILD_ERROR, match="version mismatch"):
-        _VALIDATE_RIPGREP(_fake_rg(tmp_path), "15.2.0")
+        _VALIDATE_RIPGREP(_fake_rg(tmp_path), "15.2.0", _FAKE_SHA)
+
+
+def test_ripgrep_with_the_right_version_but_another_hash_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(subprocess, "run", _fake_run("ripgrep 15.2.0 (rev abc)\n"))
+
+    with pytest.raises(_BUILD_ERROR, match="hash mismatch"):
+        _VALIDATE_RIPGREP(_fake_rg(tmp_path), "15.2.0", "0" * 64)
+
+
+def test_the_hash_comparison_ignores_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(subprocess, "run", _fake_run("ripgrep 15.2.0\n"))
+
+    result = _VALIDATE_RIPGREP(_fake_rg(tmp_path), "15.2.0", _FAKE_SHA.upper())
+
+    assert result == "ripgrep 15.2.0"
 
 
 def test_ripgrep_version_rejects_a_failing_or_missing_executable(
@@ -122,10 +155,10 @@ def test_ripgrep_version_rejects_a_failing_or_missing_executable(
 ) -> None:
     monkeypatch.setattr(subprocess, "run", _fake_run("", returncode=3))
     with pytest.raises(_BUILD_ERROR, match="exit code 3"):
-        _VALIDATE_RIPGREP(_fake_rg(tmp_path), "15.2.0")
+        _VALIDATE_RIPGREP(_fake_rg(tmp_path), "15.2.0", _FAKE_SHA)
 
     with pytest.raises(_BUILD_ERROR, match="missing"):
-        _VALIDATE_RIPGREP(tmp_path / "absent.exe", "15.2.0")
+        _VALIDATE_RIPGREP(tmp_path / "absent.exe", "15.2.0", _FAKE_SHA)
 
 
 def test_the_cli_requires_exactly_one_ripgrep_choice(
@@ -189,10 +222,24 @@ def test_the_release_workflow_verifies_the_hash_before_building() -> None:
 
     assert "Get-FileHash" in workflow
     assert "packaging\\windows\\ripgrep.lock" in workflow
-    assert '"--ripgrep-path=$env:DATACRON_RIPGREP_PATH"' in workflow
+    assert '"--ripgrep-path=$env:DATACRON_BUNDLED_RG_EXE"' in workflow
+    assert "DATACRON_RIPGREP_PATH=" not in workflow
+    assert "exe_sha256" in workflow
+    assert "rg.exe SHA-256 mismatch" in workflow
+    assert "$versionOutput = @(& $rg --version)" in workflow
+    assert "$versionLine -ne $expectedPrefix -and" in workflow
     assert workflow.index("Get-FileHash") < workflow.index("Build Windows installer")
     assert workflow.index("Get-FileHash") < workflow.index("Prepare optional Windows signing")
 
 
 def test_every_other_installer_build_declares_its_ripgrep_choice() -> None:
     assert "--no-ripgrep" in _RUNTIME_WORKFLOW.read_text(encoding="utf-8")
+
+
+def test_a_build_without_ripgrep_removes_a_stale_bundled_copy() -> None:
+    installer = _INSTALLER_SCRIPT.read_text(encoding="utf-8")
+    section = installer[installer.index("#ifndef RipgrepPath\n[InstallDelete]") :]
+    section = section[: section.index("#endif")]
+
+    assert r'Name: "{app}\ripgrep\rg.exe"' in section
+    assert r'Name: "{app}\ripgrep\THIRD-PARTY-NOTICES.txt"' in section

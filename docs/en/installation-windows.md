@@ -63,8 +63,9 @@ folder):
 - `ripgrep\THIRD-PARTY-NOTICES.txt`, the licence notices of ripgrep and of the libraries
   linked into it (including PCRE2).
 
-The ripgrep version is pinned and its checksum is verified when the installer is built.
-Uninstalling removes all of these files.
+The ripgrep version is pinned. When the installer is built, the SHA-256 of the downloaded
+archive and of the extracted `rg.exe` are both checked against `ripgrep.lock`, and `rg.exe`
+must report the pinned version. Uninstalling removes all of these files.
 
 ## 2. About the vault
 

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -119,7 +120,7 @@ def validate_payload(executable: Path, app_version: str) -> str:
 
 
 def read_ripgrep_lock(lock_path: Path = _RIPGREP_LOCK) -> dict[str, str]:
-    """Return the pinned ripgrep ``version``, ``url`` and ``sha256`` entries."""
+    """Return the pinned ripgrep ``version``, ``url``, ``sha256`` and ``exe_sha256`` entries."""
     if not lock_path.is_file():
         raise InstallerBuildError(f"ripgrep lock file is missing: {lock_path}")
     entries: dict[str, str] = {}
@@ -131,7 +132,7 @@ def read_ripgrep_lock(lock_path: Path = _RIPGREP_LOCK) -> dict[str, str]:
         if not separator:
             raise InstallerBuildError(f"Malformed ripgrep lock line: '{line}'.")
         entries[key.strip()] = value.strip()
-    for required in ("version", "url", "sha256"):
+    for required in ("version", "url", "sha256", "exe_sha256"):
         if not entries.get(required):
             raise InstallerBuildError(f"ripgrep lock is missing '{required}'.")
     if not _RIPGREP_VERSION_PATTERN.fullmatch(entries["version"]):
@@ -139,8 +140,8 @@ def read_ripgrep_lock(lock_path: Path = _RIPGREP_LOCK) -> dict[str, str]:
     return entries
 
 
-def validate_ripgrep(executable: Path, expected_version: str) -> str:
-    """Return the first ``--version`` line after an exact pinned-version match."""
+def validate_ripgrep(executable: Path, expected_version: str, expected_sha256: str) -> str:
+    """Return the first ``--version`` line after exact version and SHA-256 matches."""
     if not executable.is_file():
         raise InstallerBuildError(f"ripgrep executable is missing: {executable}.")
     try:
@@ -166,6 +167,12 @@ def validate_ripgrep(executable: Path, expected_version: str) -> str:
         raise InstallerBuildError(
             f"ripgrep version mismatch: expected '{expected_prefix}', "
             f"got '{first_line or '<empty>'}'."
+        )
+    actual_sha256 = hashlib.sha256(executable.read_bytes()).hexdigest()
+    if actual_sha256 != expected_sha256.lower():
+        raise InstallerBuildError(
+            f"ripgrep executable hash mismatch: expected {expected_sha256.lower()}, "
+            f"got {actual_sha256}."
         )
     return first_line
 
@@ -204,11 +211,15 @@ def build_installer(
     ripgrep_defines: list[str] = []
     if ripgrep is not None:
         lock = read_ripgrep_lock()
-        print(f"[installer] Validated ripgrep: {validate_ripgrep(ripgrep, lock['version'])}")
+        resolved_ripgrep = ripgrep.expanduser().resolve()
+        print(
+            "[installer] Validated ripgrep: "
+            f"{validate_ripgrep(resolved_ripgrep, lock['version'], lock['exe_sha256'])}"
+        )
         if not _RIPGREP_NOTICES.is_file():
             raise InstallerBuildError(f"ripgrep notices are missing: {_RIPGREP_NOTICES}")
         ripgrep_defines = [
-            f"/DRipgrepPath={ripgrep.expanduser().resolve()}",
+            f"/DRipgrepPath={resolved_ripgrep}",
             f"/DRipgrepVersionVerified={lock['version']}",
             f"/DRipgrepNoticesPath={_RIPGREP_NOTICES}",
         ]
@@ -267,7 +278,10 @@ def _build_parser() -> argparse.ArgumentParser:
     ripgrep_group.add_argument(
         "--ripgrep-path",
         type=Path,
-        help="rg.exe to package; its --version must match packaging/windows/ripgrep.lock.",
+        help=(
+            "rg.exe to package; its --version and SHA-256 must match "
+            "packaging/windows/ripgrep.lock."
+        ),
     )
     ripgrep_group.add_argument(
         "--no-ripgrep",
@@ -291,9 +305,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"[installer] Validated payload: {validated_output}")
             if arguments.ripgrep_path is not None:
                 lock = read_ripgrep_lock()
+                resolved_ripgrep = arguments.ripgrep_path.expanduser().resolve()
                 print(
                     "[installer] Validated ripgrep: "
-                    f"{validate_ripgrep(arguments.ripgrep_path, lock['version'])}"
+                    f"{validate_ripgrep(resolved_ripgrep, lock['version'], lock['exe_sha256'])}"
                 )
             return 0
         output = build_installer(

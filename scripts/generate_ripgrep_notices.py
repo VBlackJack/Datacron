@@ -21,7 +21,7 @@ packaging/windows/ripgrep.lock:
 * ``cargo about generate`` over the ripgrep dependency tree (Windows MSVC target,
   ``pcre2`` feature, as in the upstream release binary);
 * ripgrep's own COPYING, LICENSE-MIT and UNLICENSE files;
-* the PCRE2 and sljit licence headers found in the vendored ``pcre2-sys`` sources
+* the PCRE2 and sljit licence comments found in the vendored ``pcre2-sys`` sources
   (the upstream Windows binary links PCRE2 statically; ``rg --version`` shows
   ``+pcre2``).
 
@@ -61,6 +61,7 @@ _RIPGREP_REPOSITORY: Final[str] = "https://github.com/BurntSushi/ripgrep"
 _OWN_LICENCE_FILES: Final[tuple[str, ...]] = ("COPYING", "LICENSE-MIT", "UNLICENSE")
 _RIPGREP_FEATURES: Final[str] = "pcre2"
 _RULE: Final[str] = "=" * 80
+_LICENCE_MARKER: Final[str] = "Redistribution and use in source and binary forms"
 _PCRE2_HEADER_SOURCE: Final[str] = "upstream/src/pcre2_compile.c"
 _SLJIT_HEADER_SOURCE: Final[str] = "upstream/deps/sljit/sljit_src/sljitLir.c"
 
@@ -84,7 +85,12 @@ def _read_lock() -> dict[str, str]:
 def _run(command: Sequence[str], *, cwd: Path | None = None) -> str:
     try:
         completed = subprocess.run(  # noqa: S603
-            list(command), cwd=cwd, capture_output=True, text=True, check=False
+            list(command),
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
         )
     except OSError as exc:
         raise NoticesError(f"Could not run '{command[0]}': {exc}") from exc
@@ -112,13 +118,18 @@ def _clone(version: str, destination: Path) -> None:
     )
 
 
-def _leading_comment(path: Path) -> str:
-    """Return the first C block comment of ``path`` verbatim, delimiters included."""
+def _licence_comment(path: Path) -> str:
+    """Return the first C block comment of ``path`` that holds licence conditions.
+
+    The comment is copied verbatim, delimiters included. PCRE2 opens its files with a
+    decorative banner comment; the licence is the next block comment, so the first
+    comment is not always the right one.
+    """
     text = path.read_text(encoding="utf-8", errors="replace")
-    match = re.match(r"\s*(/\*.*?\*/)", text, re.DOTALL)
-    if match is None:
-        raise NoticesError(f"No leading licence comment in {path}.")
-    return match.group(1)
+    for match in re.finditer(r"/\*.*?\*/", text, re.DOTALL):
+        if _LICENCE_MARKER in match.group(0):
+            return match.group(0)
+    raise NoticesError(f"No licence comment with '{_LICENCE_MARKER}' in {path}.")
 
 
 def _pcre2_sys_directory(source: Path, cargo: str) -> Path:
@@ -179,13 +190,13 @@ def generate(cargo_about: str, source: Path, version: str) -> str:
     parts.append(
         _section(
             "PCRE2 (statically linked, 10.x, from the vendored pcre2-sys sources)",
-            _leading_comment(pcre2_sys / _PCRE2_HEADER_SOURCE),
+            _licence_comment(pcre2_sys / _PCRE2_HEADER_SOURCE),
         )
     )
     parts.append(
         _section(
             "sljit (JIT compiler vendored with PCRE2)",
-            _leading_comment(pcre2_sys / _SLJIT_HEADER_SOURCE),
+            _licence_comment(pcre2_sys / _SLJIT_HEADER_SOURCE),
         )
     )
     parts.append(_section("Rust crates linked into rg.exe", crates))

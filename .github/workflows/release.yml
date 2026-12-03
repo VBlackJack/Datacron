@@ -146,11 +146,11 @@ jobs:
           # therefore before any signing step can vouch for the installer.
           $lock = @{}
           Get-Content packaging\windows\ripgrep.lock | ForEach-Object {
-            if ($_ -match '^\s*([a-z0-9]+)\s*=\s*(.+?)\s*$') {
+            if ($_ -match '^\s*([a-z0-9_]+)\s*=\s*(.+?)\s*$') {
               $lock[$Matches[1]] = $Matches[2]
             }
           }
-          foreach ($key in 'version', 'url', 'sha256') {
+          foreach ($key in 'version', 'url', 'sha256', 'exe_sha256') {
             if (-not $lock.ContainsKey($key)) {
               throw "ripgrep.lock is missing '$key'."
             }
@@ -170,12 +170,21 @@ jobs:
           if (-not $rg) {
             throw "rg.exe was not found in the ripgrep archive."
           }
-          $versionLine = (& $rg --version | Select-Object -First 1)
-          if ($LASTEXITCODE -ne 0 -or $versionLine -ne "ripgrep $($lock['version'])" -and
-              -not $versionLine.StartsWith("ripgrep $($lock['version']) ")) {
-            throw "rg.exe reports '$versionLine', expected ripgrep $($lock['version'])."
+          $exeActual = (Get-FileHash -Algorithm SHA256 -LiteralPath $rg).Hash
+          if ($exeActual -ne $lock['exe_sha256'].ToUpperInvariant()) {
+            throw "rg.exe SHA-256 mismatch: expected $($lock['exe_sha256']), got $exeActual."
           }
-          "DATACRON_RIPGREP_PATH=$rg" | Out-File `
+          $versionOutput = @(& $rg --version)
+          $versionExit = $LASTEXITCODE
+          $versionLine = $versionOutput | Select-Object -First 1
+          $expectedPrefix = "ripgrep $($lock['version'])"
+          if ($versionExit -ne 0 -or (
+              $versionLine -ne $expectedPrefix -and
+              -not "$versionLine".StartsWith("$expectedPrefix "))) {
+            throw "rg.exe reports '$versionLine', expected $expectedPrefix."
+          }
+          # Not the runtime variable name: DATACRON_RIPGREP_PATH would leak into later steps.
+          "DATACRON_BUNDLED_RG_EXE=$rg" | Out-File `
             -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Prepare optional Windows signing
@@ -260,7 +269,7 @@ jobs:
           $arguments = @(
             "--app-version=$env:DATACRON_INSTALLER_VERSION",
             "--iscc=$iscc",
-            "--ripgrep-path=$env:DATACRON_RIPGREP_PATH"
+            "--ripgrep-path=$env:DATACRON_BUNDLED_RG_EXE"
           )
           if ($env:DATACRON_SIGNING_AVAILABLE -eq "true") {
             if (-not (Test-Path -LiteralPath $env:DATACRON_CERT_PATH)) {

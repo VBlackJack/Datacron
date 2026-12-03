@@ -66,8 +66,9 @@ autre dossier) :
 - `ripgrep\THIRD-PARTY-NOTICES.txt`, les notices de licence de ripgrep et des bibliothèques
   qui y sont liées (dont PCRE2).
 
-La version de ripgrep est épinglée et sa somme de contrôle est vérifiée à la construction de
-l'installeur. La désinstallation retire tous ces fichiers.
+La version de ripgrep est épinglée. À la construction de l'installeur, le SHA-256 de l'archive
+téléchargée et celui de `rg.exe` extrait sont tous deux comparés à `ripgrep.lock`, et `rg.exe`
+doit annoncer la version épinglée. La désinstallation retire tous ces fichiers.
 
 ## 2. Le choix du vault
 
