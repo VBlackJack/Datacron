@@ -855,13 +855,7 @@ def _ensure_docs_vault_dir(vault_path: Path, *, locale: str = DEFAULT_LOCALE) ->
 
 
 def _reset_for_setup(vault_root: Path, locale: str) -> ResetResult:
-    """Reset ``vault_root``, naming the locale only when it is not English.
-
-    English callers (the MCP server, the Companion, tests with narrow doubles) keep
-    the exact call shape they always had.
-    """
-    if locale == DEFAULT_LOCALE:
-        return reset_user_state(vault_root)
+    """Reset ``vault_root``, reporting reset failures in ``locale``."""
     return reset_user_state(vault_root, locale=locale)
 
 

@@ -172,7 +172,7 @@ def test_run_setup_registers_before_index_and_defers_index_failure(
     calls: list[str] = []
     real_initialize = initialize_vault
 
-    def fake_reset(vault_root: Path) -> setup_wizard.ResetResult:
+    def fake_reset(vault_root: Path, *, locale: str = "en") -> setup_wizard.ResetResult:
         calls.append("reset")
         return setup_wizard.ResetResult(config_removed=False, index_removed=False)
 

@@ -337,7 +337,7 @@ def test_setup_reset_reports_safety_errors(
     monkeypatch: pytest.MonkeyPatch,
     error_type: type[RuntimeError],
 ) -> None:
-    def fail_reset(_vault: Path) -> ResetResult:
+    def fail_reset(_vault: Path, *, locale: str = "en") -> ResetResult:
         raise error_type("safe reset failure")
 
     monkeypatch.setattr(setup_wizard, "reset_user_state", fail_reset)
