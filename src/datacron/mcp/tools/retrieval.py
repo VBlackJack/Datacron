@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_left
 from typing import TYPE_CHECKING, Any, Final
 
 from datacron.core.config import TOKEN_ESTIMATE_CHARS_PER_TOKEN, ULID_LENGTH
@@ -26,7 +27,7 @@ from datacron.core.markdown_headings import MarkdownHeading, markdown_headings, 
 from datacron.core.markdown_sections import heading_ancestry
 from datacron.core.models import Chunk, Note, SearchResult
 from datacron.core.scope import NoteAdmissionError
-from datacron.core.security import REDACTED
+from datacron.core.security import REDACTED, SourceFragmentRedactor
 from datacron.indexing.chunker import content_line_offset
 from datacron.mcp.sandbox import VAULT_CONTENT_CLOSE
 
@@ -47,6 +48,75 @@ def opaque_chunk_id(chunk: Chunk) -> str:
     return f"{chunk.note_id}::@redacted-{hash_text(chunk.chunk_id)}::0000"
 
 
+class _ChunkProtector:
+    """Per-note state for protecting the heading ancestry of any of its chunks.
+
+    Built once per note by :func:`_chunk_protector`; :meth:`protect` then costs
+    one bisection per chunk, so a caller that returns a few chunks of a large
+    note does not pay for the others.
+
+    ``markdown_headings`` yields headings in document order, taken from the
+    top-level blocks of one parse, so their start lines strictly increase. That
+    is what lets the last heading starting before a chunk be found by bisection
+    and match the first-heading-at-or-after scan it replaces.
+    """
+
+    def __init__(
+        self,
+        headings: list[MarkdownHeading],
+        offset: int,
+        unsafe: set[int],
+    ) -> None:
+        self._starts = [item.start for item in headings]
+        self._offset = offset
+        trails = heading_ancestry(headings)
+        # Whether any heading of the trail ending at each heading is unsafe.
+        self._ancestor_unsafe = [any(item.start in unsafe for item in trail) for trail in trails]
+
+    def protect(self, chunk: Chunk) -> Chunk:
+        """Return ``chunk``, or a copy with an opaque identity and redacted metadata."""
+        # The chunk's ancestry is the trail of the last heading that starts before it.
+        last = bisect_left(self._starts, chunk.line_start - self._offset) - 1
+        if last < 0 or not self._ancestor_unsafe[last]:
+            return chunk
+        return chunk.model_copy(
+            update={
+                "chunk_id": opaque_chunk_id(chunk),
+                "header_path": REDACTED,
+                "section_title": REDACTED if chunk.section_title is not None else None,
+            }
+        )
+
+
+def _chunk_protector(
+    app: DatacronApp,
+    note: Note,
+    headings: list[MarkdownHeading] | None,
+    *,
+    redactor: SourceFragmentRedactor | None = None,
+) -> _ChunkProtector | None:
+    """Return the note's protector, or None when no chunk of it needs protection.
+
+    ``redactor`` is an already-bound fragment redactor over ``note.raw_content``;
+    a caller that holds one shares it so each pattern scans the note once.
+    """
+    if not app.secret_redactor.retrieval_enabled(app.settings):
+        return None
+    if app.secret_redactor.redact_text(note.raw_content) == note.raw_content:
+        return None
+    if headings is None:
+        headings = markdown_headings(split_markdown_lines(note.content))
+    offset = content_line_offset(note)
+    if redactor is None:
+        redactor = app.secret_redactor.fragment_redactor(note.raw_content)
+    unsafe = {
+        item.start
+        for item in headings
+        if redactor.redact(item.text, offset + item.start + 1, offset + item.end) != item.text
+    }
+    return _ChunkProtector(headings, offset, unsafe)
+
+
 def protect_chunk_metadata(
     app: DatacronApp,
     note: Note,
@@ -60,41 +130,10 @@ def protect_chunk_metadata(
     against the indexed parent without disclosing the original heading slug.
     ``headings`` lets a caller that already parsed the note share that parse.
     """
-    if not app.secret_redactor.retrieval_enabled(app.settings):
+    protector = _chunk_protector(app, note, headings)
+    if protector is None:
         return chunks
-    if app.secret_redactor.redact_text(note.raw_content) == note.raw_content:
-        return chunks
-    if headings is None:
-        headings = markdown_headings(split_markdown_lines(note.content))
-    offset = content_line_offset(note)
-    unsafe = {
-        item.start
-        for item in headings
-        if app.secret_redactor.redact_fragment(
-            item.text, note.raw_content, offset + item.start + 1, offset + item.end
-        )
-        != item.text
-    }
-    trails = heading_ancestry(headings)
-    protected: list[Chunk] = []
-    for chunk in chunks:
-        safe_chunk = chunk
-        # The chunk's ancestry is the trail of the last heading that starts before it.
-        ancestors: list[MarkdownHeading] = []
-        for index, item in enumerate(headings):
-            if item.start >= chunk.line_start - offset:
-                break
-            ancestors = trails[index]
-        if any(item.start in unsafe for item in ancestors):
-            safe_chunk = chunk.model_copy(
-                update={
-                    "chunk_id": opaque_chunk_id(chunk),
-                    "header_path": REDACTED,
-                    "section_title": REDACTED if chunk.section_title is not None else None,
-                }
-            )
-        protected.append(safe_chunk)
-    return protected
+    return [protector.protect(chunk) for chunk in chunks]
 
 
 def protect_note_title(
@@ -113,13 +152,11 @@ def protect_note_title(
     if headings is None:
         headings = markdown_headings(split_markdown_lines(note.content))
     offset = content_line_offset(note)
+    redactor = app.secret_redactor.fragment_redactor(note.raw_content)
     for item in headings:
         if (
             item.text == note.title
-            and app.secret_redactor.redact_fragment(
-                item.text, note.raw_content, offset + item.start + 1, offset + item.end
-            )
-            != item.text
+            and redactor.redact(item.text, offset + item.start + 1, offset + item.end) != item.text
         ):
             return REDACTED
     return app.secret_redactor.redact_text(note.title)
@@ -134,6 +171,11 @@ class SearchIndexStaleError(ValueError):
 async def protect_results(app: DatacronApp, results: list[SearchResult]) -> list[SearchResult]:
     """Load each admitted parent once; never redact stale chunks against new bytes.
 
+    Per parent, the chunk list comes from the retrieval memo (keyed by the note's
+    bytes, so an edited note is chunked again), the fragment redactor scans the
+    note once per pattern for all its hits, and the per-note protection state is
+    built once and applied to the returned chunks only, not to every chunk.
+
     A hit whose chunk no longer matches its note on disk is dropped, not served and
     not allowed to fail the others: one note edited outside Datacron inside the
     repair throttle window used to turn every search that ranked it into an internal
@@ -144,7 +186,8 @@ async def protect_results(app: DatacronApp, results: list[SearchResult]) -> list
         return results
     parents: dict[str, Note] = {}
     live_chunks: dict[str, dict[str, Chunk]] = {}
-    safe_chunks: dict[str, dict[str, Chunk]] = {}
+    protectors: dict[str, _ChunkProtector | None] = {}
+    redactors: dict[str, SourceFragmentRedactor] = {}
     unusable: set[str] = set()
     stale_hits = 0
     protected = []
@@ -170,16 +213,11 @@ async def protect_results(app: DatacronApp, results: list[SearchResult]) -> list
                 app.repair_state.stale_note_paths.add(path)
                 stale_hits += 1
                 continue
-            live_chunks[path] = {item.chunk_id: item for item in app.chunker.chunk(parents[path])}
-            originals = list(live_chunks[path].values())
-            safe_chunks[path] = dict(
-                zip(
-                    live_chunks[path],
-                    protect_chunk_metadata(app, parents[path], originals),
-                    strict=True,
-                )
-            )
-        note = parents[path]
+            live_chunks[path] = {
+                item.chunk_id: item for item in app.chunk_memo.chunks(app.chunker, parents[path])
+            }
+            redactors[path] = app.secret_redactor.fragment_redactor(parents[path].raw_content)
+            protectors[path] = _chunk_protector(app, parents[path], None, redactor=redactors[path])
         # Compare the actual returned chunk, not a later index metadata snapshot:
         # another request may have reindexed between search and this read. A
         # read-only index may still serve independently unchanged live chunks.
@@ -187,10 +225,11 @@ async def protect_results(app: DatacronApp, results: list[SearchResult]) -> list
             app.repair_state.stale_note_paths.add(path)
             stale_hits += 1
             continue
-        safe = app.secret_redactor.redact_fragment(
-            chunk.content, note.raw_content, chunk.line_start, chunk.line_end
+        safe = redactors[path].redact(chunk.content, chunk.line_start, chunk.line_end)
+        protector = protectors[path]
+        safe_result = result.model_copy(
+            update={"chunk": chunk if protector is None else protector.protect(chunk)}
         )
-        safe_result = result.model_copy(update={"chunk": safe_chunks[path][chunk.chunk_id]})
         if safe != chunk.content or safe_result.chunk != chunk:
             safe_result = safe_result.model_copy(
                 update={
