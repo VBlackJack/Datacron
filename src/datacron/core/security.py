@@ -28,7 +28,7 @@ from collections import Counter, OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, Final, TypeVar
+from typing import Any, Final, TypeVar, final
 
 import regex
 
@@ -381,13 +381,17 @@ class SecretRedactor:
             self._state.reporting = False
 
     def _finditer(
-        self, pattern: re.Pattern[str] | UntrustedPattern, text: str
+        self,
+        pattern: re.Pattern[str] | UntrustedPattern,
+        text: str,
+        digest: bytes | None = None,
     ) -> list[re.Match[str]] | list[regex.Match[str]]:
         if isinstance(pattern, UntrustedPattern):
             return self._run_custom(
                 pattern,
                 text,
                 partial(pattern.finditer, text, timeout=CUSTOM_REDACTION_TIMEOUT_SECONDS),
+                digest,
             )
         return list(pattern.finditer(text))
 
@@ -453,28 +457,11 @@ class SecretRedactor:
         conceal that fragment rather than guessing an unsafe partial span. Source
         bytes and chunk hashes remain unchanged.
         """
-        lines = split_markdown_lines(source)
-        start = sum(map(len, lines[: line_start - 1]))
-        end = start + sum(map(len, lines[line_start - 1 : line_end]))
-        protected = value
-        try:
-            all_patterns: tuple[re.Pattern[str] | UntrustedPattern, ...] = (
-                *self._patterns,
-                *self._custom_patterns,
-            )
-            for pattern in all_patterns:
-                for match in self._finditer(pattern, source):
-                    left, right = self._secret_span(match)
-                    if left < 0 or right < 0 or left >= end or right <= start:
-                        continue
-                    secret = source[left:right]
-                    if not secret or secret not in value:
-                        return REDACTED
-                    protected = protected.replace(secret, REDACTED)
-        except RegexTimeoutError as error:
-            self._note_timeout(error)
-            return REDACTION_TIMEOUT_WITHHELD
-        return self.redact_text(protected)
+        return self.fragment_redactor(source).redact(value, line_start, line_end)
+
+    def fragment_redactor(self, source: str) -> SourceFragmentRedactor:
+        """Bind ``source`` so many fragments of it are redacted with one scan per pattern."""
+        return SourceFragmentRedactor(self, source)
 
     def contains_secret(self, text: str) -> bool:
         """Return whether ``text`` matches any built-in or custom secret rule."""
@@ -681,3 +668,81 @@ class SecretRedactor:
     def retrieval_enabled(settings: Settings) -> bool:
         """Return whether MCP retrieval payloads must apply redaction."""
         return settings.redact_secrets in {"retrieval", "all"}
+
+
+@final
+class SourceFragmentRedactor:
+    """Redact many fragments of one parent note, scanning the note once per pattern.
+
+    Meant for a single call site: build it, redact the fragments of that one source,
+    drop it. It is not thread-safe and must not be shared across threads or cached
+    across calls. Results equal :meth:`SecretRedactor.redact_fragment` whenever pattern
+    outcomes are deterministic. Custom-pattern timeouts are not, so within this
+    object's lifetime the first outcome for the source is reused, and a timeout still
+    withholds the fragment (fail closed). Patterns are scanned lazily, in the usual
+    order, so an early whole-fragment redaction never runs the later patterns.
+    """
+
+    def __init__(self, owner: SecretRedactor, source: str) -> None:
+        self._owner = owner
+        self._source = source
+        self._patterns: tuple[re.Pattern[str] | UntrustedPattern, ...] = (
+            *owner._patterns,
+            *owner._custom_patterns,
+        )
+        offsets = [0]
+        for line in split_markdown_lines(source):
+            offsets.append(offsets[-1] + len(line))
+        self._offsets = offsets
+        self._spans: list[list[tuple[int, int]] | RegexTimeoutError | None] = [None] * len(
+            self._patterns
+        )
+        self._digest: bytes | None = None
+
+    def _slice_length(self, index: slice) -> int:
+        """Return ``sum(map(len, lines[index]))`` for a step-less slice, in O(1)."""
+        first, last, _step = index.indices(len(self._offsets) - 1)
+        return self._offsets[max(last, first)] - self._offsets[first]
+
+    def _pattern_spans(self, position: int) -> list[tuple[int, int]]:
+        cached = self._spans[position]
+        if isinstance(cached, RegexTimeoutError):
+            raise cached
+        if cached is not None:
+            return cached
+        pattern = self._patterns[position]
+        digest: bytes | None = None
+        if isinstance(pattern, UntrustedPattern):
+            if self._digest is None:
+                self._digest = SecretRedactor._text_digest(self._source)
+            digest = self._digest
+        try:
+            spans = [
+                SecretRedactor._secret_span(match)
+                for match in self._owner._finditer(pattern, self._source, digest)
+            ]
+        except RegexTimeoutError as error:
+            self._spans[position] = error
+            raise
+        self._spans[position] = spans
+        return spans
+
+    def redact(self, value: str, line_start: int, line_end: int) -> str:
+        """Redact ``value``, a fragment spanning ``line_start``..``line_end`` of the source."""
+        start = self._slice_length(slice(None, line_start - 1))
+        end = start + self._slice_length(slice(line_start - 1, line_end))
+        source = self._source
+        protected = value
+        try:
+            for position in range(len(self._patterns)):
+                for left, right in self._pattern_spans(position):
+                    if left < 0 or right < 0 or left >= end or right <= start:
+                        continue
+                    secret = source[left:right]
+                    if not secret or secret not in value:
+                        return REDACTED
+                    protected = protected.replace(secret, REDACTED)
+        except RegexTimeoutError as error:
+            self._owner._note_timeout(error)
+            return REDACTION_TIMEOUT_WITHHELD
+        return self._owner.redact_text(protected)

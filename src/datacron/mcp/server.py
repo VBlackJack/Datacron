@@ -119,6 +119,7 @@ from datacron.core.scope import (
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import SKIPPED_FOLDERS, build_configured_reader
 from datacron.core.vault_writer import OperationRecoveryError, VaultLockBusyError
+from datacron.indexing.chunk_memo import ChunkMemo
 from datacron.mcp.guidance import ERROR_ACTIONS
 from datacron.mcp.identity import CallerIdentityProvider, StdioCallerIdentityProvider
 
@@ -238,6 +239,8 @@ class DatacronApp:
     runbook_writer: VaultWriter | None = None
     # The resolved runbook vault: DATACRON_RUNBOOK_VAULT, else _runbooks beside _memory.
     runbook_vault: Path | None = None
+    # Bounded memo of chunker output for the retrieval path; per app, never compared.
+    chunk_memo: ChunkMemo = field(default_factory=ChunkMemo, compare=False, hash=False, repr=False)
 
 
 @final

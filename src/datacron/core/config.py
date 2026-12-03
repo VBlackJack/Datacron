@@ -81,6 +81,10 @@ DEFAULT_LOG_DIR: Final[Path] = Path.home() / ".datacron" / "logs"
 DEFAULT_MAX_RESULT_TOKENS: Final[int] = 8000
 DEFAULT_MAX_RESULT_COUNT: Final[int] = 20
 DEFAULT_HISTORY_LIMIT: Final[int] = 100
+RETRIEVAL_CHUNK_MEMO_MAX_BYTES: Final[int] = 32 * 1024 * 1024
+RETRIEVAL_CHUNK_MEMO_MAX_ENTRIES: Final[int] = 128
+# Measured: tracemalloc over 6001 MarkdownChunker chunks, ~1687 bytes each beyond content.
+CHUNK_MEMO_PER_CHUNK_OVERHEAD_BYTES: Final[int] = 1700
 DEFAULT_REPAIR_MIN_INTERVAL_SECONDS: Final[float] = 30.0
 DEFAULT_OPERATION_HISTORY_PURGE_MIN_INTERVAL_SECONDS: Final[float] = 30.0
 DEFAULT_EVAL_REGRESSION_TOLERANCE: Final[float] = 0.02
