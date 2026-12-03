@@ -452,8 +452,14 @@ wrapper as CI:
 ```powershell
 ./scripts/build_installer.ps1
 $version = & .venv\Scripts\python.exe -c "from datacron import __version__; print(__version__)"
-& .venv\Scripts\python.exe packaging\windows\build_installer.py --app-version $version
+& .venv\Scripts\python.exe packaging\windows\build_installer.py --app-version $version --no-ripgrep
 ```
+
+`--no-ripgrep` builds a local installer without ripgrep. A release build passes
+`--ripgrep-path <rg.exe>` instead: the wrapper requires `rg.exe --version` to match the
+version pinned in `packaging/windows/ripgrep.lock`, and exactly one of the two options is
+required. `scripts/generate_ripgrep_notices.py` regenerates `ripgrep-notices.txt` when the pin
+changes.
 
 The wrapper runs `dist/datacron.exe --version`, requires an exact match with the requested
 installer version, and forwards a reserved `/DPayloadPath` define to Inno Setup before

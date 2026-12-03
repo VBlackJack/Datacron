@@ -54,6 +54,18 @@ see the [frequently asked questions](faq.md).
 After installing, restart Claude Desktop (or your client) so it loads the Datacron
 server.
 
+**What gets installed** (in `%LOCALAPPDATA%\Programs\Datacron` unless you picked another
+folder):
+
+- `datacron.exe`, the program itself (its folder is added to your user PATH);
+- `ripgrep\rg.exe`, the upstream [ripgrep](https://github.com/BurntSushi/ripgrep) search tool
+  that `search_regex` uses, kept in its own subfolder so it is not added to your PATH;
+- `ripgrep\THIRD-PARTY-NOTICES.txt`, the licence notices of ripgrep and of the libraries
+  linked into it (including PCRE2).
+
+The ripgrep version is pinned and its checksum is verified when the installer is built.
+Uninstalling removes all of these files.
+
 ## 2. About the vault
 
 The vault is **your notes folder**: the source of truth. In Single-Vault mode the installer
@@ -137,9 +149,9 @@ are never touched.**
 - launch **Datacron Status** from the Start menu (or `datacron status --vault
   "<vault>"`).
 
-The installer does not include ripgrep, so `search_regex` uses its slower built-in scan until
-ripgrep is installed. The `regex:` line of **Datacron Status** shows which one is in use; see
-[Do I need ripgrep?](faq.md#do-i-need-ripgrep) to add it.
+The installer includes ripgrep (see **What gets installed** above), so you do not need to
+install it yourself. The `regex:` line of **Datacron Status** shows which search backend is
+in use; see [Do I need ripgrep?](faq.md#do-i-need-ripgrep) if it reports the built-in scan.
 
 ## 8. Windsurf: the global rules limit
 
