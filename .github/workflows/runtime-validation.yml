@@ -12,8 +12,30 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 name: Runtime validation
+# Besides manual dispatch, this runs on pull requests that touch the installer, the
+# validator or the ripgrep code paths. It is deliberately not a required check: a
+# path-filtered required check would leave every other pull request pending.
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/runtime-validation.yml'
+      - 'packaging/**'
+      - 'scripts/verify_windows_install.py'
+      - 'src/datacron/indexing/ripgrep.py'
+      - 'src/datacron/mcp/tools/search.py'
+      - 'src/datacron/doctor.py'
+      - 'src/datacron/cli.py'
+      - 'src/datacron/setup_wizard.py'
+      - 'src/datacron/installers/**'
+      - 'src/datacron/mcp/server.py'
+      - 'src/datacron/cli_enterprise.py'
+      - 'pyproject.toml'
+      - 'uv.lock'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -30,6 +52,11 @@ jobs:
           python -m pip install uv==0.11.3
           uv sync --frozen --extra build --extra dev
           choco install innosetup --version 6.7.1 --no-progress -y
+      - name: Fetch and verify the pinned ripgrep
+        shell: pwsh
+        run: |
+          uv run --frozen --no-sync --extra build --extra dev python packaging/windows/fetch_ripgrep.py --dest "$env:RUNNER_TEMP\ripgrep-download" --github-env DATACRON_BUNDLED_RG_EXE
+          if ($LASTEXITCODE -ne 0) { throw "Fetching the pinned ripgrep failed with exit code $LASTEXITCODE." }
       - name: Require symlink capability
         run: uv run --frozen --no-sync --extra build --extra dev python scripts/check_symlink_support.py
       - name: Build standalone candidate
@@ -42,8 +69,12 @@ jobs:
         shell: pwsh
         run: |
           $candidateVersion = uv run --frozen --no-sync --extra build --extra dev python -c "from datacron import __version__; print(__version__)"
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($candidateVersion)) { throw "Could not read the candidate version (exit code $LASTEXITCODE)." }
           uv run --frozen --no-sync --extra build --extra dev python packaging/windows/build_installer.py "--app-version=$candidateVersion" --no-ripgrep
-          if ($LASTEXITCODE -ne 0) { throw 'Installer build failed.' }
+          if ($LASTEXITCODE -ne 0) { throw "Installer build without ripgrep failed with exit code $LASTEXITCODE." }
+          Move-Item -LiteralPath dist-installer/Datacron-Setup.exe -Destination dist-installer/Datacron-Setup-no-ripgrep.exe
+          uv run --frozen --no-sync --extra build --extra dev python packaging/windows/build_installer.py "--app-version=$candidateVersion" "--ripgrep-path=$env:DATACRON_BUNDLED_RG_EXE"
+          if ($LASTEXITCODE -ne 0) { throw "Installer build with ripgrep failed with exit code $LASTEXITCODE." }
       - name: Build standalone sandbox validator
         run: >-
           uv run --frozen --no-sync --extra build --extra dev python -m PyInstaller --noconfirm --onefile
@@ -55,18 +86,25 @@ jobs:
           path: |
             dist/datacron-validation.exe
             dist-installer/Datacron-Setup.exe
+          retention-days: 7
       - name: Verify install and reinstall with runtime PATH restricted
         shell: pwsh
         env:
           DATACRON_DISPOSABLE_MACHINE: '1'
         run: |
           $candidateHash = (Get-FileHash -LiteralPath dist-installer/Datacron-Setup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          uv run --frozen --no-sync --extra build --extra dev python scripts/verify_windows_install.py --allow-install --installer dist-installer/Datacron-Setup.exe --sha256 $candidateHash --report install-evidence.json
+          $noRipgrepHash = (Get-FileHash -LiteralPath dist-installer/Datacron-Setup-no-ripgrep.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $lockExe = (Select-String -LiteralPath packaging\windows\ripgrep.lock -Pattern '^exe_sha256=([0-9a-f]{64})\s*$').Matches[0].Groups[1].Value
+          if ([string]::IsNullOrEmpty($lockExe)) { throw 'No exe_sha256 found in packaging\windows\ripgrep.lock.' }
+          $noticesHash = (Get-FileHash -LiteralPath packaging\windows\ripgrep-notices.txt -Algorithm SHA256).Hash.ToLowerInvariant()
+          uv run --frozen --no-sync --extra build --extra dev python scripts/verify_windows_install.py --allow-install --installer dist-installer/Datacron-Setup.exe --sha256 $candidateHash --ripgrep-sha256 $lockExe --ripgrep-notices-sha256 $noticesHash --no-ripgrep-installer dist-installer/Datacron-Setup-no-ripgrep.exe --no-ripgrep-sha256 $noRipgrepHash --require-ripgrep-scenarios --report install-evidence.json
           if ($LASTEXITCODE -ne 0) { throw 'Installer verification failed.' }
       - name: Measure concurrent sessions
+        if: github.event_name != 'pull_request'
         run: uv run --frozen --no-sync --extra build --extra dev python scripts/benchmark_sessions.py --sizes 100 1000 5000 --clients 3 --repeats 10 > session-evidence.json
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           name: runtime-evidence
           path: '*-evidence.json'
+          retention-days: 7

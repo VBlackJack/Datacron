@@ -1,6 +1,7 @@
 # Pinned upstream ripgrep shipped with the Windows installer.
-# Read by packaging/windows/build_installer.py, scripts/generate_ripgrep_notices.py
-# and the Windows job of .github/workflows/release.yml (simple key=value lines).
+# Read through packaging/windows/build_installer.py (and its fetch_ripgrep.py CLI) by
+# .github/workflows/release.yml and runtime-validation.yml, and by scripts/generate_ripgrep_notices.py
+# (simple key=value lines).
 # The version MUST equal the ripgrep pin of the CI workflow (.github/workflows/ci.yml)
 # so the tests exercise the binary that ships.
 version=15.2.0

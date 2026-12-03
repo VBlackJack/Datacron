@@ -18,14 +18,18 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
+import io
 import os
 import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Sequence
-from pathlib import Path
-from typing import Final
+import urllib.request
+import zipfile
+from collections.abc import Callable, Sequence
+from pathlib import Path, PurePosixPath
+from typing import Any, Final
 
 _REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 _DEFAULT_PAYLOAD: Final[Path] = _REPO_ROOT / "dist" / "datacron.exe"
@@ -36,6 +40,11 @@ _PAYLOAD_VERSION_TIMEOUT_SECONDS: Final[int] = 30
 _RIPGREP_LOCK: Final[Path] = Path(__file__).with_name("ripgrep.lock")
 _RIPGREP_NOTICES: Final[Path] = Path(__file__).with_name("ripgrep-notices.txt")
 _RIPGREP_VERSION_PATTERN: Final[re.Pattern[str]] = re.compile(r"^\d+\.\d+\.\d+$")
+_RIPGREP_DOWNLOAD_TIMEOUT_SECONDS: Final[int] = 60
+_RIPGREP_DOWNLOAD_MAX_BYTES: Final[int] = 64 * 1024 * 1024
+_RIPGREP_READ_CHUNK_BYTES: Final[int] = 1024 * 1024
+_RIPGREP_EXE_NAME: Final[str] = "rg.exe"
+_RIPGREP_REQUIRED_URL_PREFIX: Final[str] = "https://"
 _RESERVED_ISCC_DEFINES: Final[tuple[str, ...]] = (
     "/dappversion",
     "/dpayloadpath",
@@ -141,9 +150,21 @@ def read_ripgrep_lock(lock_path: Path = _RIPGREP_LOCK) -> dict[str, str]:
 
 
 def validate_ripgrep(executable: Path, expected_version: str, expected_sha256: str) -> str:
-    """Return the first ``--version`` line after exact version and SHA-256 matches."""
+    """Return the first ``--version`` line after exact SHA-256 and version matches.
+
+    The SHA-256 is compared first and ``--version`` runs only once it matches:
+    unverified bytes are never executed. Residual gap: ISCC re-reads the file
+    after this validation, so a swap between the check and the compilation is
+    not detected; that is acceptable on an ephemeral CI runner.
+    """
     if not executable.is_file():
         raise InstallerBuildError(f"ripgrep executable is missing: {executable}.")
+    actual_sha256 = hashlib.sha256(executable.read_bytes()).hexdigest()
+    if actual_sha256 != expected_sha256.lower():
+        raise InstallerBuildError(
+            f"ripgrep executable hash mismatch: expected {expected_sha256.lower()}, "
+            f"got {actual_sha256}."
+        )
     try:
         completed = subprocess.run(  # noqa: S603
             [str(executable), "--version"],
@@ -168,13 +189,101 @@ def validate_ripgrep(executable: Path, expected_version: str, expected_sha256: s
             f"ripgrep version mismatch: expected '{expected_prefix}', "
             f"got '{first_line or '<empty>'}'."
         )
-    actual_sha256 = hashlib.sha256(executable.read_bytes()).hexdigest()
-    if actual_sha256 != expected_sha256.lower():
-        raise InstallerBuildError(
-            f"ripgrep executable hash mismatch: expected {expected_sha256.lower()}, "
-            f"got {actual_sha256}."
-        )
     return first_line
+
+
+def _read_capped(stream: Any, limit: int, label: str) -> bytes:
+    """Read ``stream`` in chunks and refuse as soon as more than ``limit`` bytes arrive."""
+    buffer = bytearray()
+    while True:
+        chunk = stream.read(_RIPGREP_READ_CHUNK_BYTES)
+        if not chunk:
+            return bytes(buffer)
+        buffer.extend(chunk)
+        if len(buffer) > limit:
+            raise InstallerBuildError(f"{label} exceeds the {limit} byte limit.")
+
+
+def _require_sha256(data: bytes, expected: str, label: str) -> None:
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != expected.lower():
+        raise InstallerBuildError(
+            f"{label} SHA-256 mismatch: expected {expected.lower()}, got {actual}."
+        )
+
+
+def fetch_pinned_ripgrep(
+    destination: Path,
+    *,
+    lock_path: Path = _RIPGREP_LOCK,
+    opener: Callable[..., Any] = urllib.request.urlopen,
+) -> Path:
+    """Download the pinned ripgrep archive and return the verified ``rg.exe`` path.
+
+    Fail-closed: the archive is held in memory and its SHA-256 is compared to the
+    lock before the zip is opened; ``rg.exe`` is read in memory and hashed before
+    anything is written; only ``destination / rg.exe`` is ever written (the member
+    name never forms the output path); the binary is executed last, by
+    ``validate_ripgrep``. The host is not pinned (GitHub redirects release assets
+    to another host): the hashes are the control.
+
+    Args:
+        destination: Directory that receives ``rg.exe``; absent or empty.
+        lock_path: Lock file with ``version``, ``url``, ``sha256`` and ``exe_sha256``.
+        opener: Callable with the ``urllib.request.urlopen`` signature, injectable for tests.
+
+    Returns:
+        The absolute path of the verified ``rg.exe``.
+
+    Raises:
+        InstallerBuildError: On any verification or I/O failure.
+    """
+    lock = read_ripgrep_lock(lock_path)
+    url = lock["url"]
+    if not url.startswith(_RIPGREP_REQUIRED_URL_PREFIX):
+        raise InstallerBuildError(f"ripgrep lock url must start with https://: '{url}'.")
+    if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
+        raise InstallerBuildError(f"ripgrep destination must be empty or absent: {destination}.")
+    destination.mkdir(parents=True, exist_ok=True)
+
+    try:
+        # https is enforced above and the SHA-256 checks below are the control.
+        with opener(url, timeout=_RIPGREP_DOWNLOAD_TIMEOUT_SECONDS) as response:
+            archive = _read_capped(response, _RIPGREP_DOWNLOAD_MAX_BYTES, "ripgrep archive")
+    except (OSError, http.client.HTTPException) as exc:
+        raise InstallerBuildError(f"Could not download ripgrep from '{url}': {exc}.") from exc
+    _require_sha256(archive, lock["sha256"], "ripgrep archive")
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
+            members = [
+                info
+                for info in bundle.infolist()
+                if not info.is_dir()
+                and PurePosixPath(info.filename.replace("\\", "/")).name.casefold()
+                == _RIPGREP_EXE_NAME
+            ]
+            if len(members) != 1:
+                raise InstallerBuildError(
+                    f"ripgrep archive must hold exactly one {_RIPGREP_EXE_NAME}, "
+                    f"found {len(members)}."
+                )
+            with bundle.open(members[0]) as member:
+                executable_bytes = _read_capped(
+                    member, _RIPGREP_DOWNLOAD_MAX_BYTES, _RIPGREP_EXE_NAME
+                )
+    except zipfile.BadZipFile as exc:
+        raise InstallerBuildError(f"ripgrep archive is not a valid zip: {exc}.") from exc
+    _require_sha256(executable_bytes, lock["exe_sha256"], _RIPGREP_EXE_NAME)
+
+    target = (destination / _RIPGREP_EXE_NAME).resolve()
+    target.write_bytes(executable_bytes)
+    try:
+        validate_ripgrep(target, lock["version"], lock["exe_sha256"])
+    except Exception:
+        target.unlink(missing_ok=True)
+        raise
+    return target
 
 
 def _resolve_iscc_path(candidate: Path) -> Path:

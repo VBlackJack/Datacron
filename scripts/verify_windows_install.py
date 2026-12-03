@@ -26,15 +26,26 @@ this script only drives silent installs; it is listed in the report as owed. It
 was run by hand in Windows Sandbox on 2026-09-21, together with the double quote
 the command line cannot carry, and both results are recorded in
 ``docs/en/daily-workflows.md``.
+
+Two more scenarios cover the installer that bundles ripgrep, and they need
+inputs the others do not: the expected digests of the bundled files, and a
+second installer built without ripgrep. Without those inputs they are listed in
+the report as not covered rather than run, so a bundle prepared for Windows
+Sandbox with only a local installer keeps working unchanged. A pipeline that
+means to test the bundle passes ``--require-ripgrep-scenarios`` so a forgotten
+input is a failure and not a silent gap.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
 import hashlib
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -64,6 +75,54 @@ _POWERSHELL: Final[str] = str(
 )
 _WINDOWS_ONLY: Final[str] = "Installer validation requires Windows"
 _UNINSTALL_SETTLE_SECONDS: Final[int] = 60
+_POLL_INTERVAL_SECONDS: Final[float] = 0.5
+_RIPGREP_DIR: Final[str] = "ripgrep"
+_RIPGREP_EXE: Final[str] = "rg.exe"
+_RIPGREP_NOTICES: Final[str] = "THIRD-PARTY-NOTICES.txt"
+# Every file the installer may leave directly in {app}: the payload, Inno's
+# uninstaller pair (Inno 6 embeds its messages, so there is no unins000.msg),
+# and the two bundled ripgrep files in their own folder. {app} is on the user
+# PATH, so a stray rg.exe, rg.cmd or rg.bat anywhere in it would make ripgrep
+# resolvable by name, which is the one thing the separate folder exists to
+# prevent. The [Files] section and the [Code] section write nothing else there:
+# logs go beside the folder (/LOG), and the vault and its index live in the
+# vault.
+_EXPECTED_APP_FILES: Final[frozenset[str]] = frozenset(
+    {
+        "datacron.exe",
+        "unins000.exe",
+        "unins000.dat",
+        f"{_RIPGREP_DIR}\\{_RIPGREP_EXE}".casefold(),
+        f"{_RIPGREP_DIR}\\{_RIPGREP_NOTICES}".casefold(),
+    }
+)
+# The fixture note holds InstallationCanary. Ripgrep accepts this pattern and
+# finds the note; the Python fallback refuses it before any I/O because it
+# matches _RISKY_REPETITION_PATTERN in src/datacron/indexing/ripgrep.py (a group
+# holding an alternation, then a repetition). A hit therefore proves ripgrep ran,
+# and the refusal is the control that proves the probe tells the two apart.
+_REGEX_PROBE_PATTERN: Final[str] = "(Installation|Canary)+"
+_REGEX_PROBE_NOTE: Final[str] = "welcome.md"
+_FALLBACK_REFUSAL: Final[str] = "potentially catastrophic pattern"
+_DOCTOR_RUNTIME_CHECK: Final[str] = "durability_and_regex"
+_SOURCE_BUNDLED: Final[str] = "bundled"
+_SOURCE_MISSING: Final[str] = "missing"
+_SOURCE_PATH: Final[str] = "path"
+_PROFILE_VARIABLES: Final[tuple[str, ...]] = (
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "XDG_CONFIG_HOME",
+)
+_OUTPUT_EXCERPT_CHARS: Final[int] = 400
+_SHA256_PATTERN: Final[re.Pattern[str]] = re.compile(r"[0-9a-fA-F]{64}")
+_SCENARIO_BUNDLED_RIPGREP: Final[str] = "bundled_ripgrep_used"
+_SCENARIO_NO_RIPGREP_OVERLAY: Final[str] = "no_ripgrep_overlay_removes_bundled_copy"
+_OPTION_RIPGREP_SHA256: Final[str] = "--ripgrep-sha256"
+_OPTION_RIPGREP_NOTICES_SHA256: Final[str] = "--ripgrep-notices-sha256"
+_OPTION_NO_RIPGREP_INSTALLER: Final[str] = "--no-ripgrep-installer"
+_OPTION_NO_RIPGREP_SHA256: Final[str] = "--no-ripgrep-sha256"
 _MANUAL_STEP: Final[str] = (
     "/RESETCONFIG followed by choosing Keep my current configuration on the reinstall "
     "page: a wizard interaction, not covered by this script. Run by hand in Windows "
@@ -76,7 +135,15 @@ else:
 
 
 class ScenarioError(RuntimeError):
-    """Raised when a scenario reaches a conclusion the installer must not allow."""
+    """Raised when a scenario reaches a conclusion the installer must not allow.
+
+    ``evidence`` carries what the scenario had gathered when it failed, so the
+    report keeps it instead of only the error text.
+    """
+
+    def __init__(self, message: str, *, evidence: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.evidence = evidence
 
 
 def installation_guard(allow_install: bool) -> None:
@@ -173,6 +240,10 @@ class Context:
     root: Path
     env: dict[str, str]
     timeout: int
+    ripgrep_sha256: str | None = None
+    ripgrep_notices_sha256: str | None = None
+    no_ripgrep_installer: Path | None = None
+    no_ripgrep_sha256: str | None = None
 
 
 def _install(
@@ -216,9 +287,20 @@ def _uninstall(context: Context, destination: Path) -> int:
     removed. Waiting on it alone made every scenario hand the next one a
     recorded vault, and reported the leftover as the installer's doing.
     """
+    return _uninstall_settled(context, destination)[0]
+
+
+def _uninstall_settled(context: Context, destination: Path) -> tuple[int, bool]:
+    """Uninstall as ``_uninstall`` does, and also say whether the wait succeeded.
+
+    A scenario that checks what the uninstaller removed must tell a leftover
+    from a wait that simply ran out: the first is the installer's doing, the
+    second is a slow machine. ``False`` is also returned when there was no
+    uninstaller to run.
+    """
     uninstaller = destination / "unins000.exe"
     if not uninstaller.is_file():
-        return -1
+        return -1, False
     completed = subprocess.run(  # noqa: S603 - the uninstaller this test just installed
         [str(uninstaller), *_SILENT],
         capture_output=True,
@@ -228,8 +310,8 @@ def _uninstall(context: Context, destination: Path) -> int:
         env=context.env,
         creationflags=_CREATION_FLAGS,
     )
-    _wait_until_removed(destination, min(context.timeout, _UNINSTALL_SETTLE_SECONDS))
-    return completed.returncode
+    settled = _wait_until_removed(destination, min(context.timeout, _UNINSTALL_SETTLE_SECONDS))
+    return completed.returncode, settled
 
 
 def _wait_until_removed(destination: Path, seconds: int) -> bool:
@@ -241,7 +323,7 @@ def _wait_until_removed(destination: Path, seconds: int) -> bool:
             return True
         if time.monotonic() >= deadline:
             return False
-        time.sleep(0.5)
+        time.sleep(_POLL_INTERVAL_SECONDS)
 
 
 def _footprint(destination: Path) -> dict[str, Any]:
@@ -612,6 +694,413 @@ def scenario_install_reinstall_and_serve(context: Context) -> dict[str, Any]:
     return evidence
 
 
+def _same_location(first: Path, second: Path) -> bool:
+    """Tell whether two paths name the same file or folder.
+
+    ``samefile`` is the authority when both exist, because a runner can hand the
+    installer a temporary directory in its 8.3 short form while the registry and
+    the binary report the long one. When one of them does not exist there is
+    nothing to open, so the resolved, case-folded spellings are compared.
+    """
+    try:
+        if first.exists() and second.exists():
+            return os.path.samefile(first, second)
+    except OSError:
+        pass
+    return os.path.normcase(str(first.resolve())) == os.path.normcase(str(second.resolve()))
+
+
+def _is_same_or_inside(candidate: Path, root: Path) -> bool:
+    """Tell whether ``candidate`` is ``root`` itself or anything below it."""
+    if _same_location(candidate, root):
+        return True
+    resolved_candidate = os.path.normcase(str(candidate.resolve()))
+    resolved_root = os.path.normcase(str(root.resolve()))
+    try:
+        return os.path.commonpath([resolved_candidate, resolved_root]) == resolved_root
+    except ValueError:
+        return False
+
+
+def _assert_digest(path: Path, expected: str, label: str) -> str:
+    """Return the digest of ``path`` after checking it exists and matches."""
+    if not path.is_file():
+        raise ScenarioError(f"{label} is missing: {path}")
+    actual = digest(path)
+    if actual != expected.lower():
+        raise ScenarioError(f"{label} has SHA-256 {actual}, expected {expected.lower()}")
+    return actual
+
+
+def _installed_file_set(destination: Path) -> set[str]:
+    """List every file under ``destination`` as a case-folded backslash path."""
+    found: set[str] = set()
+    for directory, _folders, names in os.walk(destination):
+        for name in names:
+            relative = Path(directory, name).relative_to(destination)
+            found.add(str(relative).replace("/", "\\").casefold())
+    return found
+
+
+def _user_path_entries() -> list[str]:
+    """Return the HKCU Path entries with environment references expanded."""
+    raw = _registry_value(_ENVIRONMENT_KEY, "Path") or ""
+    entries: list[str] = []
+    for part in raw.split(";"):
+        cleaned = part.strip().strip('"')
+        if cleaned:
+            entries.append(os.path.expandvars(cleaned))
+    return entries
+
+
+def _check_user_path(destination: Path) -> dict[str, Any]:
+    """Check what the installer put on the user PATH and what that exposes.
+
+    The application folder must be there, since that is how ``datacron`` is found
+    by name. The bundled ripgrep folder must not be, nor anything inside it, and
+    a lookup of ``rg`` over exactly these entries must not land inside the
+    application folder. The lookup is made with the expanded entries only: the
+    machine PATH of the runner is not what the installer changed.
+    """
+    entries = _user_path_entries()
+    ripgrep_folder = destination / _RIPGREP_DIR
+    referring = [entry for entry in entries if _same_location(Path(entry), destination)]
+    if not referring:
+        raise ScenarioError(f"no user PATH entry refers to the application folder: {entries}")
+    exposed = [entry for entry in entries if _is_same_or_inside(Path(entry), ripgrep_folder)]
+    if exposed:
+        raise ScenarioError(f"the user PATH exposes the bundled ripgrep folder: {exposed}")
+    found = shutil.which("rg", path=os.pathsep.join(entries))
+    if found is not None and _is_same_or_inside(Path(found), destination):
+        raise ScenarioError(f"rg resolves by name from the user PATH to {found}")
+    return {"entries_referring_to_app": len(referring), "rg_found_on_user_path": found}
+
+
+def _isolated_profile_environment(context: Context) -> dict[str, str]:
+    """Return a probe environment whose profile folders are empty and fresh.
+
+    A ripgrep configuration file, a stray rg on a profile path or a leftover
+    setting must not be able to decide what a probe reports. TEMP and TMP are
+    kept: the frozen executable unpacks itself there.
+    """
+    environment = dict(context.env)
+    base = context.root / "probe-profile"
+    for variable in _PROFILE_VARIABLES:
+        folder = base / variable.lower()
+        folder.mkdir(parents=True, exist_ok=True)
+        environment[variable] = str(folder)
+    return environment
+
+
+def _excerpt(text: str) -> str:
+    return text[:_OUTPUT_EXCERPT_CHARS]
+
+
+def _doctor_runtime_details(
+    context: Context, executable: Path, vault: Path, environment: dict[str, str]
+) -> tuple[int, dict[str, Any]]:
+    """Run ``datacron doctor --json`` and return its exit code and runtime check details.
+
+    ``doctor`` exits 1 when any check is an error, which an empty vault can
+    cause for reasons unrelated to ripgrep, so the exit code is recorded and the
+    JSON is read whatever it was. The working directory is the scenario root:
+    Windows looks in it for a bare ``rg`` before it looks at PATH.
+    """
+    completed = subprocess.run(  # noqa: S603 - the binary this test just installed
+        [str(executable), "doctor", "--vault", str(vault), "--json"],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=context.timeout,
+        env=environment,
+        cwd=context.root,
+        creationflags=_CREATION_FLAGS,
+    )
+    try:
+        report = json.loads(completed.stdout)
+    except json.JSONDecodeError as exc:
+        raise ScenarioError(
+            f"doctor printed no JSON (exit code {completed.returncode}): "
+            f"stdout={_excerpt(completed.stdout)!r} stderr={_excerpt(completed.stderr)!r}"
+        ) from exc
+    checks = report.get("checks") if isinstance(report, dict) else None
+    if not isinstance(checks, list):
+        raise ScenarioError(
+            f"doctor JSON has no check list (exit code {completed.returncode}): "
+            f"{_excerpt(completed.stdout)!r}"
+        )
+    for check in checks:
+        if isinstance(check, dict) and check.get("name") == _DOCTOR_RUNTIME_CHECK:
+            details = check.get("details")
+            if not isinstance(details, dict):
+                raise ScenarioError(
+                    f"the {_DOCTOR_RUNTIME_CHECK} check carries no details: {check}"
+                )
+            return completed.returncode, details
+    names = [check.get("name") for check in checks if isinstance(check, dict)]
+    raise ScenarioError(
+        f"doctor reported no {_DOCTOR_RUNTIME_CHECK} check (exit code {completed.returncode}): "
+        f"{names}"
+    )
+
+
+async def regex_probe(
+    executable: Path, vault: Path, env: dict[str, str], cwd: Path, seconds: int
+) -> dict[str, Any]:
+    """Call ``search_regex`` with the probe pattern through a fresh MCP session."""
+    params = StdioServerParameters(
+        command=str(executable),
+        args=["mcp", "serve", "--vault", str(vault)],
+        env=env,
+        cwd=cwd,
+    )
+    async with asyncio.timeout(seconds):
+        async with Client(stdio_client(params), mode="auto") as session:
+            response = await session.call_tool("search_regex", {"pattern": _REGEX_PROBE_PATTERN})
+    if not response.content or not isinstance(response.content[0], TextContent):
+        raise RuntimeError("search_regex returned no text content")
+    try:
+        payload = json.loads(response.content[0].text)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"search_regex returned non-JSON text: {_excerpt(response.content[0].text)!r}"
+        ) from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError("search_regex returned a payload that is not an object")
+    return payload
+
+
+def _run_regex_probe(
+    executable: Path, vault: Path, env: dict[str, str], cwd: Path, seconds: int
+) -> dict[str, Any]:
+    """Run ``regex_probe`` and fold any client-side failure into ``RuntimeError``.
+
+    The MCP client raises its own exception type and task-group exception
+    groups, neither of which is a ``RuntimeError``; left alone they would escape
+    ``main`` and lose the whole report.
+    """
+    try:
+        return asyncio.run(regex_probe(executable, vault, env, cwd, seconds))
+    except (RuntimeError, OSError):
+        raise
+    except Exception as exc:
+        raise RuntimeError(f"search_regex probe failed: {exc!r}") from exc
+
+
+def _probe_summary(payload: dict[str, Any]) -> dict[str, Any]:
+    """Reduce a ``search_regex`` payload to what the evidence needs."""
+    results = payload.get("results")
+    paths = (
+        [item.get("note_rel_path") for item in results if isinstance(item, dict)]
+        if isinstance(results, list)
+        else []
+    )
+    error = payload.get("error")
+    return {
+        "error_message": error.get("message") if isinstance(error, dict) else None,
+        "returned": len(paths),
+        "note_rel_paths": paths,
+    }
+
+
+def _wait_until_absent(path: Path, seconds: int) -> bool:
+    """Poll until ``path`` no longer exists; return whether it went away in time."""
+    deadline = time.monotonic() + seconds
+    while path.exists():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_POLL_INTERVAL_SECONDS)
+    return True
+
+
+def _write_canary_vault(context: Context, name: str) -> tuple[Path, Path]:
+    """Create the fixture vault used by the install-and-serve scenarios."""
+    vault = context.root / name
+    vault.mkdir()
+    fixture = vault / _REGEX_PROBE_NOTE
+    fixture.write_text("# InstallationCanary\n\nPreserve these bytes.\n", encoding="utf-8")
+    return vault, fixture
+
+
+def _require(value: str | Path | None, option: str) -> str:
+    """Return a scenario input that ``main`` guarantees, or refuse loudly."""
+    if value is None:
+        raise ScenarioError(f"scenario input {option} was not provided")
+    return str(value)
+
+
+def scenario_bundled_ripgrep_used(context: Context) -> dict[str, Any]:
+    """The installer that bundles ripgrep must install it, use it and remove it.
+
+    ``installer`` here is the ripgrep build. Five things can each be wrong while
+    a default install still passes: the bundled bytes are not the pinned ones,
+    the copy sits in the application folder that is on the user PATH, the
+    binary does not pick it up, a search silently runs on the slower Python
+    fallback, or the uninstaller leaves the folder behind. The search is the
+    deciding one, and the probe pattern is chosen so that only ripgrep can
+    answer it.
+    """
+    expected_exe = _require(context.ripgrep_sha256, _OPTION_RIPGREP_SHA256)
+    expected_notices = _require(context.ripgrep_notices_sha256, _OPTION_RIPGREP_NOTICES_SHA256)
+    vault, _fixture = _write_canary_vault(context, "ripgrep-vault")
+    destination = context.root / "app-ripgrep"
+    installed = _install(
+        context, destination=destination, vault_argument=f'/VAULT="{vault}"', extra=("/INDEX",)
+    )
+    if installed.returncode != 0:
+        raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
+
+    ripgrep_folder = destination / _RIPGREP_DIR
+    executable = destination / "datacron.exe"
+    evidence: dict[str, Any] = {}
+    try:
+        try:
+            evidence["rg_sha256"] = _assert_digest(
+                ripgrep_folder / _RIPGREP_EXE, expected_exe, "the bundled rg.exe"
+            )
+            evidence["notices_sha256"] = _assert_digest(
+                ripgrep_folder / _RIPGREP_NOTICES, expected_notices, "the bundled notices file"
+            )
+            files = _installed_file_set(destination)
+            evidence["app_files"] = sorted(files)
+            extras = sorted(files - _EXPECTED_APP_FILES)
+            missing = sorted(_EXPECTED_APP_FILES - files)
+            if extras or missing:
+                raise ScenarioError(
+                    f"the application folder holds unexpected files {extras}, missing {missing}"
+                )
+            evidence["user_path"] = _check_user_path(destination)
+
+            environment = _isolated_profile_environment(context)
+            exit_code, details = _doctor_runtime_details(context, executable, vault, environment)
+            source = details.get("ripgrep_source")
+            reported_path = details.get("ripgrep_path")
+            evidence["doctor"] = {
+                "exit_code": exit_code,
+                "ripgrep_source": source,
+                "ripgrep_path": reported_path,
+            }
+            if source != _SOURCE_BUNDLED:
+                raise ScenarioError(f"doctor reports the ripgrep source {source!r}, not 'bundled'")
+            if not isinstance(reported_path, str) or not _same_location(
+                Path(reported_path), ripgrep_folder / _RIPGREP_EXE
+            ):
+                raise ScenarioError(f"doctor reports the ripgrep path {reported_path!r}")
+
+            payload = _run_regex_probe(
+                executable, vault, environment, context.root, context.timeout
+            )
+            summary = _probe_summary(payload)
+            evidence["regex_probe"] = summary
+            if "error" in payload:
+                raise ScenarioError(
+                    f"the ripgrep-only probe was refused: {summary['error_message']!r}"
+                )
+            if _REGEX_PROBE_NOTE not in summary["note_rel_paths"]:
+                raise ScenarioError(f"the probe did not find {_REGEX_PROBE_NOTE}: {summary}")
+        finally:
+            code, settled = _uninstall_settled(context, destination)
+            evidence["uninstall_exit_code"] = code
+            evidence["uninstall_settled"] = settled
+        if not _wait_until_absent(ripgrep_folder, min(context.timeout, _UNINSTALL_SETTLE_SECONDS)):
+            remaining = sorted(_installed_file_set(destination)) if destination.exists() else []
+            cause = (
+                "the uninstaller left it behind"
+                if settled
+                else "the wait for the uninstall itself timed out, so this may only be slow"
+            )
+            raise ScenarioError(f"{ripgrep_folder} still exists ({cause}); remaining: {remaining}")
+    except (ScenarioError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        raise ScenarioError(str(exc), evidence=evidence) from exc
+    evidence["ripgrep_folder_removed"] = True
+    return evidence
+
+
+def scenario_no_ripgrep_overlay_removes_bundled_copy(context: Context) -> dict[str, Any]:
+    """Installing a build without ripgrep over one with it must remove the copy.
+
+    The ripgrep build goes in first, then the build without it over the same
+    folder, vault and index. The [InstallDelete] section of the second is what
+    removes the first one's files, and nothing else tests that it does. The
+    final probe is the negative control for the whole pair of scenarios: with no
+    ripgrep reachable, the same pattern must be refused, which shows that the
+    positive result above could only have come from ripgrep.
+    """
+    overlay = context.no_ripgrep_installer
+    if overlay is None:
+        raise ScenarioError(f"scenario input {_OPTION_NO_RIPGREP_INSTALLER} was not provided")
+    _require(context.no_ripgrep_sha256, _OPTION_NO_RIPGREP_SHA256)
+    vault, _fixture = _write_canary_vault(context, "overlay-vault")
+    destination = context.root / "app-overlay"
+    vault_argument = f'/VAULT="{vault}"'
+    first = _install(
+        context, destination=destination, vault_argument=vault_argument, extra=("/INDEX",)
+    )
+    if first.returncode != 0:
+        raise ScenarioError(f"the ripgrep installation failed with exit code {first.returncode}")
+
+    ripgrep_folder = destination / _RIPGREP_DIR
+    executable = destination / "datacron.exe"
+    evidence: dict[str, Any] = {}
+    try:
+        try:
+            if not (ripgrep_folder / _RIPGREP_EXE).is_file():
+                raise ScenarioError("the installer under test did not bundle ripgrep to begin with")
+            evidence["bundled_before_overlay"] = True
+            second = _install(
+                dataclasses.replace(context, installer=overlay),
+                destination=destination,
+                vault_argument=vault_argument,
+                extra=("/INDEX",),
+            )
+            evidence["overlay_exit_code"] = second.returncode
+            if second.returncode != 0:
+                raise ScenarioError(
+                    f"the overlay installation failed with exit code {second.returncode}"
+                )
+            if ripgrep_folder.exists():
+                raise ScenarioError(
+                    f"the overlay left {ripgrep_folder}: {sorted(_installed_file_set(destination))}"
+                )
+            evidence["ripgrep_folder_removed_by_overlay"] = True
+
+            environment = _isolated_profile_environment(context)
+            exit_code, details = _doctor_runtime_details(context, executable, vault, environment)
+            source = details.get("ripgrep_source")
+            evidence["doctor"] = {
+                "exit_code": exit_code,
+                "ripgrep_source": source,
+                "ripgrep_path": details.get("ripgrep_path"),
+            }
+            if source == _SOURCE_PATH:
+                raise ScenarioError(
+                    "inconclusive: doctor found a ripgrep on PATH (System32 holds an rg.exe on "
+                    "this machine), so the absence of the bundled copy cannot be measured here"
+                )
+            if source != _SOURCE_MISSING:
+                raise ScenarioError(f"doctor reports the ripgrep source {source!r}, not 'missing'")
+
+            payload = _run_regex_probe(
+                executable, vault, environment, context.root, context.timeout
+            )
+            summary = _probe_summary(payload)
+            evidence["regex_probe"] = summary
+            message = summary["error_message"]
+            if not isinstance(message, str) or _FALLBACK_REFUSAL not in message:
+                raise ScenarioError(
+                    "the probe was not refused by the fallback, so it does not "
+                    f"discriminate: {summary}"
+                )
+        finally:
+            code, settled = _uninstall_settled(context, destination)
+            evidence["uninstall_exit_code"] = code
+            evidence["uninstall_settled"] = settled
+    except (ScenarioError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        raise ScenarioError(str(exc), evidence=evidence) from exc
+    return evidence
+
+
 _SCENARIOS: Final[tuple[tuple[str, Callable[[Context], dict[str, Any]]], ...]] = (
     ("install_reinstall_and_serve", scenario_install_reinstall_and_serve),
     ("ampersand_vault_path", scenario_ampersand_vault),
@@ -620,6 +1109,24 @@ _SCENARIOS: Final[tuple[tuple[str, Callable[[Context], dict[str, Any]]], ...]] =
     ("user_path_entry_preserved", scenario_user_path_entry_is_preserved),
     ("superseded_unregistration_warns", scenario_superseded_unregistration_warns),
     ("silent_without_vault_refused", scenario_silent_without_vault),
+)
+
+# Scenarios that need inputs a plain run does not have. Each names the options it
+# cannot run without; a run that lacks them lists the scenario as not covered, or
+# fails when the caller said the scenarios were required.
+_OPTIONAL_SCENARIOS: Final[
+    tuple[tuple[str, Callable[[Context], dict[str, Any]], tuple[str, ...]], ...]
+] = (
+    (
+        _SCENARIO_BUNDLED_RIPGREP,
+        scenario_bundled_ripgrep_used,
+        (_OPTION_RIPGREP_SHA256, _OPTION_RIPGREP_NOTICES_SHA256),
+    ),
+    (
+        _SCENARIO_NO_RIPGREP_OVERLAY,
+        scenario_no_ripgrep_overlay_removes_bundled_copy,
+        (_OPTION_NO_RIPGREP_INSTALLER, _OPTION_NO_RIPGREP_SHA256),
+    ),
 )
 
 
@@ -634,8 +1141,8 @@ def _clean_environment() -> dict[str, str]:
     return env
 
 
-def main() -> int:
-    """Install only on an opted-in disposable machine; retain evidence for each scenario."""
+def _build_parser() -> argparse.ArgumentParser:
+    """Declare the command line; kept apart from ``main`` so tests can parse it."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--installer", required=True, type=Path)
     parser.add_argument("--sha256", required=True)
@@ -648,42 +1155,138 @@ def main() -> int:
         default=[],
         help="Run only the named scenario; repeat for several.",
     )
-    arguments = parser.parse_args()
+    parser.add_argument(
+        _OPTION_RIPGREP_SHA256,
+        help="Expected SHA-256 of {app}\\ripgrep\\rg.exe in the installer under test.",
+    )
+    parser.add_argument(
+        _OPTION_RIPGREP_NOTICES_SHA256,
+        help="Expected SHA-256 of {app}\\ripgrep\\THIRD-PARTY-NOTICES.txt.",
+    )
+    parser.add_argument(
+        _OPTION_NO_RIPGREP_INSTALLER,
+        type=Path,
+        help="An installer built without ripgrep, reinstalled over the ripgrep build.",
+    )
+    parser.add_argument(
+        _OPTION_NO_RIPGREP_SHA256,
+        help="Expected SHA-256 of the installer named by --no-ripgrep-installer.",
+    )
+    parser.add_argument(
+        "--require-ripgrep-scenarios",
+        action="store_true",
+        help="Fail, instead of listing as not covered, a ripgrep scenario lacking its inputs.",
+    )
+    return parser
+
+
+def _option_value(arguments: argparse.Namespace, option: str) -> object:
+    return getattr(arguments, option.lstrip("-").replace("-", "_"))
+
+
+def _missing_options(arguments: argparse.Namespace, required: tuple[str, ...]) -> list[str]:
+    return [option for option in required if _option_value(arguments, option) is None]
+
+
+def _validate_arguments(parser: argparse.ArgumentParser, arguments: argparse.Namespace) -> None:
+    """Refuse inconsistent options before anything is installed."""
     if arguments.timeout < 1:
         parser.error("timeout must be positive")
+    if (arguments.no_ripgrep_installer is None) != (arguments.no_ripgrep_sha256 is None):
+        parser.error(f"{_OPTION_NO_RIPGREP_INSTALLER} and {_OPTION_NO_RIPGREP_SHA256} go together")
+    for option in (
+        _OPTION_RIPGREP_SHA256,
+        _OPTION_RIPGREP_NOTICES_SHA256,
+        _OPTION_NO_RIPGREP_SHA256,
+    ):
+        value = _option_value(arguments, option)
+        if value is not None and not _SHA256_PATTERN.fullmatch(str(value)):
+            parser.error(f"{option} must be 64 hexadecimal characters")
+    for name, _run, required in _OPTIONAL_SCENARIOS:
+        missing = _missing_options(arguments, required)
+        if name in arguments.only and missing:
+            parser.error(f"--only {name} needs {', '.join(missing)}")
+
+
+def _select_scenarios(
+    arguments: argparse.Namespace,
+) -> tuple[list[tuple[str, Callable[[Context], dict[str, Any]]]], dict[str, list[str]]]:
+    """Return the scenarios to run and, for those without inputs, the missing options."""
+    wanted = set(arguments.only)
+    selected = [(name, run) for name, run in _SCENARIOS if not wanted or name in wanted]
+    unavailable: dict[str, list[str]] = {}
+    for name, run, required in _OPTIONAL_SCENARIOS:
+        if wanted and name not in wanted:
+            continue
+        missing = _missing_options(arguments, required)
+        if missing:
+            unavailable[name] = missing
+        else:
+            selected.append((name, run))
+    return selected, unavailable
+
+
+def main() -> int:
+    """Install only on an opted-in disposable machine; retain evidence for each scenario."""
+    parser = _build_parser()
+    arguments = parser.parse_args()
+    _validate_arguments(parser, arguments)
     installation_guard(arguments.allow_install)
     installer = arguments.installer.resolve(strict=True)
     if digest(installer) != arguments.sha256.lower():
         raise RuntimeError("Installer SHA256 mismatch")
+    no_ripgrep_installer: Path | None = None
+    if arguments.no_ripgrep_installer is not None:
+        no_ripgrep_installer = arguments.no_ripgrep_installer.resolve(strict=True)
+        if digest(no_ripgrep_installer) != arguments.no_ripgrep_sha256.lower():
+            raise RuntimeError("No-ripgrep installer SHA256 mismatch")
 
-    selected = [
-        (name, run) for name, run in _SCENARIOS if not arguments.only or name in set(arguments.only)
-    ]
-    if not selected:
+    selected, unavailable = _select_scenarios(arguments)
+    if not selected and not unavailable:
         parser.error("no scenario matches --only")
 
     results: dict[str, Any] = {}
     failures: list[str] = []
     inconclusive: list[str] = []
+    not_covered: list[str] = [_MANUAL_STEP]
+    for name, missing in unavailable.items():
+        reason = f"{name}: not run, missing {', '.join(missing)}"
+        if arguments.require_ripgrep_scenarios:
+            results[name] = {"passed": False, "error": f"ScenarioError: {reason}"}
+            failures.append(name)
+        else:
+            not_covered.append(reason)
     environment = _clean_environment()
     for name, run in selected:
-        with tempfile.TemporaryDirectory(prefix=f"datacron-{name}-") as directory:
+        with tempfile.TemporaryDirectory(
+            prefix=f"datacron-{name}-", ignore_cleanup_errors=True
+        ) as directory:
             context = Context(
                 installer=installer,
                 root=Path(directory),
                 env=environment,
                 timeout=arguments.timeout,
+                ripgrep_sha256=arguments.ripgrep_sha256,
+                ripgrep_notices_sha256=arguments.ripgrep_notices_sha256,
+                no_ripgrep_installer=no_ripgrep_installer,
+                no_ripgrep_sha256=arguments.no_ripgrep_sha256,
             )
             leftover = _forget_installer_state()
             try:
                 results[name] = {"passed": True, "evidence": run(context)}
             except (ScenarioError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
                 results[name] = {"passed": False, "error": f"{type(exc).__name__}: {exc}"}
+                if isinstance(exc, ScenarioError) and exc.evidence is not None:
+                    results[name]["evidence"] = exc.evidence
                 failures.append(name)
             if any(value is not None and value is not False for value in leftover.values()):
                 results[name]["state_left_by_an_earlier_scenario"] = leftover
             evidence = results[name].get("evidence")
-            if isinstance(evidence, dict) and evidence.get("inconclusive"):
+            if (
+                results[name]["passed"]
+                and isinstance(evidence, dict)
+                and evidence.get("inconclusive")
+            ):
                 inconclusive.append(name)
 
     report = {
@@ -692,7 +1295,7 @@ def main() -> int:
         "scenarios": results,
         "failed": failures,
         "inconclusive": inconclusive,
-        "not_covered": [_MANUAL_STEP],
+        "not_covered": not_covered,
         "scope": "disposable_windows_silent_install_not_interactive_gui",
     }
     arguments.report.parent.mkdir(parents=True, exist_ok=True)

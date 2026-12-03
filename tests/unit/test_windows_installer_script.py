@@ -33,6 +33,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Final
 
+import pytest
+
 _REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 _INSTALLER: Final[Path] = _REPO_ROOT / "packaging" / "windows" / "datacron-installer.iss"
 _VALIDATOR: Final[Path] = _REPO_ROOT / "scripts" / "verify_windows_install.py"
@@ -320,3 +322,111 @@ def test_readonly_preset_confirms_before_dropping_a_typed_runbook_folder() -> No
         "NormalizePreset(CommandLineValue('PRESET')) = PresetNameEnterpriseReadOnly"
         in prepare[at - 300 : at]
     )
+
+
+_BASE_ARGUMENTS: Final[list[str]] = [
+    "--installer",
+    "setup.exe",
+    "--sha256",
+    "0" * 64,
+    "--report",
+    "report.json",
+]
+_SHA_A: Final[str] = "a" * 64
+_SHA_B: Final[str] = "b" * 64
+
+
+def _validate(extra: list[str]) -> None:
+    """Parse and validate options the way ``main`` does, without installing."""
+    module = _validator_module()
+    parser = module._build_parser()
+    module._validate_arguments(parser, parser.parse_args([*_BASE_ARGUMENTS, *extra]))
+
+
+def test_the_validator_knows_both_ripgrep_scenarios_without_changing_the_seven() -> None:
+    """The ripgrep scenarios are optional: the original seven and their order stay."""
+    module = _validator_module()
+    assert len(module._SCENARIOS) == 7
+    optional = {name: required for name, _run, required in module._OPTIONAL_SCENARIOS}
+
+    assert set(optional) == {
+        "bundled_ripgrep_used",
+        "no_ripgrep_overlay_removes_bundled_copy",
+    }
+    assert not set(optional) & {name for name, _run in module._SCENARIOS}
+    assert optional["bundled_ripgrep_used"] == ("--ripgrep-sha256", "--ripgrep-notices-sha256")
+    assert optional["no_ripgrep_overlay_removes_bundled_copy"] == (
+        "--no-ripgrep-installer",
+        "--no-ripgrep-sha256",
+    )
+
+
+def test_a_no_ripgrep_installer_must_come_with_its_digest() -> None:
+    with pytest.raises(SystemExit):
+        _validate(["--no-ripgrep-installer", "other.exe"])
+    with pytest.raises(SystemExit):
+        _validate(["--no-ripgrep-sha256", _SHA_B])
+    _validate(["--no-ripgrep-installer", "other.exe", "--no-ripgrep-sha256", _SHA_B])
+
+
+def test_naming_a_ripgrep_scenario_without_its_inputs_is_a_parser_error() -> None:
+    with pytest.raises(SystemExit):
+        _validate(["--only", "bundled_ripgrep_used", "--ripgrep-sha256", _SHA_A])
+    with pytest.raises(SystemExit):
+        _validate(["--only", "bundled_ripgrep_used"])
+    with pytest.raises(SystemExit):
+        _validate(["--only", "no_ripgrep_overlay_removes_bundled_copy"])
+    _validate(
+        [
+            "--only",
+            "bundled_ripgrep_used",
+            "--ripgrep-sha256",
+            _SHA_A,
+            "--ripgrep-notices-sha256",
+            _SHA_B,
+        ]
+    )
+
+
+def test_a_digest_option_must_be_a_sha256() -> None:
+    with pytest.raises(SystemExit):
+        _validate(["--ripgrep-sha256", "not-a-digest"])
+
+
+def test_missing_inputs_leave_the_ripgrep_scenarios_out_of_the_run() -> None:
+    """Without inputs the scenarios are reported, not run, so the sandbox bundle still works."""
+    module = _validator_module()
+    parser = module._build_parser()
+    selected, unavailable = module._select_scenarios(parser.parse_args(_BASE_ARGUMENTS))
+
+    assert [name for name, _run in selected] == [name for name, _run in module._SCENARIOS]
+    assert set(unavailable) == {
+        "bundled_ripgrep_used",
+        "no_ripgrep_overlay_removes_bundled_copy",
+    }
+
+
+def test_the_regex_probe_is_the_pattern_only_ripgrep_accepts() -> None:
+    assert _validator_module()._REGEX_PROBE_PATTERN == "(Installation|Canary)+"
+
+
+def test_a_scenario_error_keeps_the_evidence_gathered_before_it_failed() -> None:
+    module = _validator_module()
+    gathered = {"uninstall_exit_code": 0}
+
+    assert module.ScenarioError("plain").evidence is None
+    assert module.ScenarioError("kept", evidence=gathered).evidence == gathered
+
+
+def test_the_regex_probe_folds_a_client_failure_into_a_runtime_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = _validator_module()
+
+    async def failing_probe(*_args: object) -> dict[str, object]:
+        raise ExceptionGroup("client", [ValueError("boom")])
+
+    monkeypatch.setattr(module, "regex_probe", failing_probe)
+
+    with pytest.raises(RuntimeError, match="search_regex probe failed"):
+        module._run_regex_probe(tmp_path, tmp_path, {}, tmp_path, 5)
