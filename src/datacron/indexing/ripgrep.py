@@ -31,10 +31,12 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
 from asyncio.subprocess import PIPE, Process
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Final, final
@@ -70,6 +72,12 @@ __all__ = [
 
 _LOGGER = get_logger(__name__)
 _RIPGREP_PATH_ENV: Final[str] = "DATACRON_RIPGREP_PATH"
+# The Windows installer ships upstream ripgrep in a subfolder beside the executable
+# (a subfolder, because the installer appends the install directory itself to PATH).
+_BUNDLED_RIPGREP_DIR: Final[str] = "ripgrep"
+_BUNDLED_RIPGREP_EXE: Final[str] = "rg.exe"
+_BUNDLED_RIPGREP_PLATFORM: Final[str] = "win32"
+_PATH_RIPGREP_NAME: Final[str] = "rg"
 _NO_MATCH_RETURN_CODE: Final[int] = 1
 # Diagnostic text, not a payload: enough to name a bad pattern or a
 # permission problem, and far short of one line per file in the vault.
@@ -596,6 +604,48 @@ async def _read_frames(stdout: asyncio.StreamReader, maximum: int) -> AsyncItera
                 pending.clear()
     if pending:
         yield bytes(pending)
+
+
+class RipgrepSource(StrEnum):
+    """Where the effective ripgrep binary came from."""
+
+    BUNDLED = "bundled"
+    CONFIGURED = "configured"
+    PATH = "path"
+    MISSING = "missing"
+
+
+@dataclass(frozen=True, slots=True)
+class RipgrepResolution:
+    """The ripgrep command to launch and the rule that selected it.
+
+    ``path`` is always usable as a command name: the absolute path of a binary that was
+    found, or the configured value when nothing was found, so messages keep naming it.
+    """
+
+    path: str
+    source: RipgrepSource
+
+
+def effective_ripgrep_path(settings: Settings) -> RipgrepResolution:
+    """Pick the ripgrep binary every caller (search, status, doctor, tools) must agree on.
+
+    An explicit setting or ``DATACRON_RIPGREP_PATH`` always wins. Otherwise a frozen
+    Windows build uses the copy the installer put beside the executable, then PATH.
+    The configured value is stripped: blank or whitespace counts as unset, and an
+    explicit ``rg`` equals the default, so both stay on the automatic lookup.
+    """
+    configured = settings.ripgrep_path.strip() or DEFAULT_RIPGREP_PATH
+    if configured != DEFAULT_RIPGREP_PATH:
+        return RipgrepResolution(configured, RipgrepSource.CONFIGURED)
+    if sys.platform == _BUNDLED_RIPGREP_PLATFORM and getattr(sys, "frozen", False):
+        bundled = Path(sys.executable).with_name(_BUNDLED_RIPGREP_DIR) / _BUNDLED_RIPGREP_EXE
+        if bundled.is_file():
+            return RipgrepResolution(str(bundled), RipgrepSource.BUNDLED)
+    on_path = shutil.which(_PATH_RIPGREP_NAME)
+    if on_path is not None:
+        return RipgrepResolution(on_path, RipgrepSource.PATH)
+    return RipgrepResolution(configured, RipgrepSource.MISSING)
 
 
 def ripgrep_available(rg_path: str | None = None) -> bool:

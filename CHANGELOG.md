@@ -11,6 +11,8 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ### Added
 
+- **Windows installer ships ripgrep**: `rg.exe` 15.2.0 (pinned by SHA-256 in `packaging/windows/ripgrep.lock`) is installed in `{app}\ripgrep\` with its licence notices, so `search_regex` uses ripgrep instead of the slower Python fallback. Release builds must pass `--ripgrep-path`; local builds pass `--no-ripgrep`.
+- The frozen Windows executable finds a ripgrep shipped beside it before looking on `PATH`; an explicit `DATACRON_RIPGREP_PATH` still wins. `datacron status` and `doctor` report where ripgrep came from (bundled, configured, PATH or missing).
 - `DATACRON_LANG=fr` switches the command line to French where a translation exists (default English; `fr`, `fr-FR` and `fr_FR.UTF-8` are accepted, an unknown value falls back to English with a warning). MCP messages, `--json` output and the support bundle stay English.
 - `audit export` JSON envelope and the Companion export carry `omitted_count` (records withheld by the admission scope; `null` with `--rel-path`), and the CLI prints a note on stderr when it is not zero.
 - **Zero-convention vault support**: `remember` creates dated notes inside the first confined directory in `DATACRON_WRITE_PATHS` when `organization` rules are absent (instead of refusing), `datacron status` reports admitted `.md` counts read-only without `VAULT.yaml`, and `datacron reorganize --dry-run --freshness-days` runs without requiring `VAULT.yaml`.

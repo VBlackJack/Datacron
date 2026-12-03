@@ -141,7 +141,9 @@
     },
     "status": {
       "memory_root": "  memory_root: {memory_root}",
-      "extra_vaults": "  extra_vaults: {extra_vaults}"
+      "extra_vaults": "  extra_vaults: {extra_vaults}",
+      "regex_ripgrep": "ripgrep ({path}, {source})",
+      "regex_fallback": "indexed fallback - ripgrep not found ({path}); install it or set DATACRON_RIPGREP_PATH to an absolute path"
     },
     "migrate_memory": {
       "help": "Migrate .datacron/ and _memory/ from a single vault into a dedicated Dual-Vault memory directory.",

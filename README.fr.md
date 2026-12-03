@@ -79,7 +79,7 @@ python -m pip install -e .
 Ils valent pour toutes les voies d'installation :
 
 - Python 3.11+ (inutile avec l'installeur Windows)
-- `ripgrep` disponible dans le `PATH` pour `search_regex` (recommandé ; l'installeur Windows ne l'inclut pas) ; sans lui, cet outil se rabat sur un balayage plus lent des corps de chunks indexés
+- `ripgrep` disponible dans le `PATH` pour `search_regex` (recommandé ; l'installeur Windows l'inclut déjà, pas l'installation PyPI) ; sans lui, cet outil se rabat sur un balayage plus lent des corps de chunks indexés
 - un dossier de notes Markdown
 - un client MCP stdio pris en charge, par exemple Claude Desktop, Codex CLI ou Gemini CLI
 
