@@ -632,9 +632,12 @@ def effective_ripgrep_path(settings: Settings) -> RipgrepResolution:
 
     An explicit setting or ``DATACRON_RIPGREP_PATH`` always wins. Otherwise a frozen
     Windows build uses the copy the installer put beside the executable, then PATH.
+    The configured value is stripped: blank or whitespace counts as unset, and an
+    explicit ``rg`` equals the default, so both stay on the automatic lookup.
     """
-    if settings.ripgrep_path != DEFAULT_RIPGREP_PATH:
-        return RipgrepResolution(settings.ripgrep_path, RipgrepSource.CONFIGURED)
+    configured = settings.ripgrep_path.strip() or DEFAULT_RIPGREP_PATH
+    if configured != DEFAULT_RIPGREP_PATH:
+        return RipgrepResolution(configured, RipgrepSource.CONFIGURED)
     if sys.platform == _BUNDLED_RIPGREP_PLATFORM and getattr(sys, "frozen", False):
         bundled = Path(sys.executable).with_name(_BUNDLED_RIPGREP_DIR) / _BUNDLED_RIPGREP_EXE
         if bundled.is_file():
@@ -642,7 +645,7 @@ def effective_ripgrep_path(settings: Settings) -> RipgrepResolution:
     on_path = shutil.which(_PATH_RIPGREP_NAME)
     if on_path is not None:
         return RipgrepResolution(on_path, RipgrepSource.PATH)
-    return RipgrepResolution(settings.ripgrep_path, RipgrepSource.MISSING)
+    return RipgrepResolution(configured, RipgrepSource.MISSING)
 
 
 def ripgrep_available(rg_path: str | None = None) -> bool:

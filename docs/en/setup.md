@@ -297,7 +297,7 @@ datacron protocol uninstall --client all
 | `DATACRON_MAX_READ_RESPONSE_CHARS` | `131072` (minimum `4096`) | Serialized JSON ceiling for `get_note` and `list_notes`, including metadata and escaping. |
 | `DATACRON_SESSION_CONTEXT_SECTIONS` | `{}` (no section selected) | JSON mapping of note paths to heading paths for [orientation excerpts](note-sections.md); `{}` keeps opening-page reads. |
 | `DATACRON_CHUNK_MAX_TOKENS` | `1024` | Target maximum chunk size. |
-| `DATACRON_RIPGREP_PATH` | `rg` | ripgrep binary. An absolute path is the reliable form: an MCP client does not pass its own PATH to the server it starts. |
+| `DATACRON_RIPGREP_PATH` | `rg` | ripgrep binary. Lookup order: an explicit value other than `rg`, then the copy bundled by the Windows installer, then PATH. A blank value and an explicit `rg` both mean automatic lookup. An absolute path is the reliable form: an MCP client does not pass its own PATH to the server it starts. |
 | `DATACRON_REGEX_FALLBACK_TIMEOUT_SECONDS` | `10.0` | Budget for one complete indexed fallback scan, used only when ripgrep is absent. |
 | `DATACRON_REGEX_FALLBACK_MAX_PATTERN_LENGTH` | `512` | Longest pattern the indexed fallback accepts. |
 | `DATACRON_TOOL_DESCRIPTION_PROFILE` | `standard` | Tool description profile: `standard` or opt-in `compact`. |
@@ -457,7 +457,8 @@ $version = & .venv\Scripts\python.exe -c "from datacron import __version__; prin
 
 `--no-ripgrep` builds a local installer without ripgrep. A release build passes
 `--ripgrep-path <rg.exe>` instead: the wrapper requires `rg.exe --version` to match the
-version pinned in `packaging/windows/ripgrep.lock`, and exactly one of the two options is
+version pinned in `packaging/windows/ripgrep.lock` and the SHA-256 of `rg.exe` to match its
+`exe_sha256` entry, and exactly one of the two options is
 required. `scripts/generate_ripgrep_notices.py` regenerates `ripgrep-notices.txt` when the pin
 changes.
 

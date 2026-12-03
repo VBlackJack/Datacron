@@ -121,3 +121,50 @@ def test_status_label_reports_source(tmp_path: Path, monkeypatch: pytest.MonkeyP
     result = runner.invoke(app, ["status", "--vault", str(vault)])
     assert result.exit_code == 0, result.stdout
     assert f"ripgrep ({_PATH_RG}, path)" in result.stdout
+
+
+@pytest.mark.parametrize("blank", ["", " ", " \t "])
+def test_blank_configured_value_counts_as_auto(blank: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shutil, "which", lambda _name: _PATH_RG)
+    resolution = effective_ripgrep_path(Settings(ripgrep_path=blank))
+    assert (resolution.path, resolution.source) == (_PATH_RG, RipgrepSource.PATH)
+
+
+def test_blank_configured_value_does_not_shadow_bundled(frozen_install: Path) -> None:
+    resolution = effective_ripgrep_path(Settings(ripgrep_path="   "))
+    assert resolution.source is RipgrepSource.BUNDLED
+    assert resolution.path == str(frozen_install)
+
+
+def test_blank_configured_value_missing_names_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    resolution = effective_ripgrep_path(Settings(ripgrep_path="  "))
+    assert (resolution.path, resolution.source) == ("rg", RipgrepSource.MISSING)
+
+
+def test_explicit_default_name_stays_auto(frozen_install: Path) -> None:
+    resolution = effective_ripgrep_path(Settings(ripgrep_path="rg"))
+    assert resolution.source is RipgrepSource.BUNDLED
+
+
+def test_configured_value_is_stripped(frozen_install: Path) -> None:
+    resolution = effective_ripgrep_path(Settings(ripgrep_path="  D:/mine/rg.exe "))
+    assert (resolution.path, resolution.source) == ("D:/mine/rg.exe", RipgrepSource.CONFIGURED)
+
+
+def test_doctor_reports_configured_source_when_binary_is_not_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+    settings = Settings(
+        vault_root=vault, read_paths=[vault], write_paths=[vault], ripgrep_path="D:/gone/rg.exe"
+    )
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    report = run_doctor(vault, settings=settings, clients=())
+    checks = {row["name"]: row for row in report.to_dict()["checks"]}
+    details = checks["durability_and_regex"]["details"]
+    assert details["ripgrep_source"] == "configured"
+    assert details["ripgrep_path"] is None

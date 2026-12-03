@@ -305,7 +305,7 @@ datacron protocol uninstall --client all
 | `DATACRON_MAX_READ_RESPONSE_CHARS` | `131072` (minimum `4096`) | Plafond du JSON de `get_note` et `list_notes`, métadonnées et échappement compris. |
 | `DATACRON_SESSION_CONTEXT_SECTIONS` | `{}` (aucune section) | objet JSON associant les notes aux chemins de titres des [extraits d'orientation](note-sections.md) ; `{}` conserve la lecture de la première page. |
 | `DATACRON_CHUNK_MAX_TOKENS` | `1024` | Taille cible max des chunks. |
-| `DATACRON_RIPGREP_PATH` | `rg` | Binaire ripgrep. Un chemin absolu est la forme fiable : un client MCP ne transmet pas son propre PATH au serveur qu'il démarre. |
+| `DATACRON_RIPGREP_PATH` | `rg` | Binaire ripgrep. Ordre de recherche : une valeur explicite autre que `rg`, puis la copie livrée par l'installeur Windows, puis le PATH. Une valeur vide et un `rg` explicite signifient tous deux la recherche automatique. Un chemin absolu est la forme fiable : un client MCP ne transmet pas son propre PATH au serveur qu'il démarre. |
 | `DATACRON_REGEX_FALLBACK_TIMEOUT_SECONDS` | `10.0` | Budget d'un balayage complet du repli indexé, utilisé seulement quand ripgrep est absent. |
 | `DATACRON_REGEX_FALLBACK_MAX_PATTERN_LENGTH` | `512` | Longueur maximale de motif acceptée par le repli indexé. |
 | `DATACRON_TOOL_DESCRIPTION_PROFILE` | `standard` | Profil de description : `standard` ou `compact` en opt-in. |
@@ -469,7 +469,8 @@ $version = & .venv\Scripts\python.exe -c "from datacron import __version__; prin
 
 `--no-ripgrep` construit un installeur local sans ripgrep. Une construction de release passe
 plutôt `--ripgrep-path <rg.exe>` : le wrapper exige que `rg.exe --version` corresponde à la
-version épinglée dans `packaging/windows/ripgrep.lock`, et exactement une des deux options est
+version épinglée dans `packaging/windows/ripgrep.lock` et que le SHA-256 de `rg.exe`
+corresponde à son entrée `exe_sha256`, et exactement une des deux options est
 requise. `scripts/generate_ripgrep_notices.py` régénère `ripgrep-notices.txt` quand l'épinglage
 change.
 
@@ -486,7 +487,7 @@ ne puissent pas contourner ce contrôle.
 | Symptôme | Cause probable | Correctif |
 |---|---|---|
 | `No vault root provided` | Ni `--vault`, ni `DATACRON_VAULT_ROOT`, ni `.datacron/VAULT.yaml` dans le dossier courant. | Passe `--vault` ou définis `DATACRON_VAULT_ROOT`. |
-| `search_regex` est lent, ou `datacron status` affiche `indexed fallback` | Le serveur ne trouve pas `ripgrep`. | Installe `rg` et redémarre le client, ou définis `DATACRON_RIPGREP_PATH` avec le chemin absolu de `rg`. |
+| `search_regex` est lent, ou `datacron status` affiche `repli sur l'index` (`indexed fallback` en anglais) | Le serveur ne trouve pas `ripgrep`. | Installe `rg` et redémarre le client, ou définis `DATACRON_RIPGREP_PATH` avec le chemin absolu de `rg`. |
 | `regex fallback exceeded its advisory timeout` | ripgrep est absent et le repli indexé a épuisé son budget, ce qu'une requête sans aucune correspondance peut faire sur un vault volumineux. | Installe ripgrep, ou restreins `glob`, ou augmente `DATACRON_REGEX_FALLBACK_TIMEOUT_SECONDS`. `datacron status` nomme le backend utilisé. |
 | Les write tools renvoient une erreur | `DATACRON_WRITE_PATHS` vide (comportement normal par défaut). | Définis l'allowlist d'écriture (section 8). |
 | `index: not built` dans `status` | Index jamais construit. | `datacron index --vault ...`. |

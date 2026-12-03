@@ -54,7 +54,7 @@ from datacron.core.security import SecretRedactor
 from datacron.core.vault import build_configured_reader
 from datacron.i18n import DEFAULT_LOCALE, t
 from datacron.indexing.fts5_store import SQLiteFTS5Store
-from datacron.indexing.ripgrep import RipgrepSource, effective_ripgrep_path
+from datacron.indexing.ripgrep import effective_ripgrep_path
 from datacron.installers.protocol import PROTOCOL_ALL, ProtocolInstallError
 from datacron.installers.protocol_status import protocol_status
 from datacron.reliability import scan_vault_read_only
@@ -460,7 +460,7 @@ def _check_durability_and_regex(settings: Settings, *, locale: str = DEFAULT_LOC
             details={
                 "durability": settings.durability,
                 "ripgrep_path": None,
-                "ripgrep_source": RipgrepSource.MISSING.value,
+                "ripgrep_source": resolution.source.value,
             },
         )
     return DoctorCheck(
