@@ -502,7 +502,7 @@ datacron/                              # GitHub: VBlackJack/Datacron
 │   └── verify_windows_install.py      # Installed-executable verification
 ├── .github/workflows/
 │   ├── ci.yml                         # ruff + mypy + pytest + shellcheck + pip-audit
-│   ├── runtime-validation.yml         # Manual Windows runtime validation
+│   ├── runtime-validation.yml         # Windows install validation (manual, and on installer PRs)
 │   ├── release.yml                    # Standalone executables and Windows installer
 │   └── publish-pypi.yml               # PyPI and MCP Registry publication
 └── .gitignore

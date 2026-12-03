@@ -117,10 +117,12 @@ Any tool error, missing search hit or absent indexing confirmation fails the run
 
 Windows CI requires actual file/directory symlink capability before the full suite,
 so privilege-based skips cannot silently stand in for that security evidence.
-The manual `Runtime validation` workflow builds a candidate installer, installs and
+The `Runtime validation` workflow runs on demand and on pull requests into `main` that
+touch the installer, the validator or the ripgrep code paths. It builds the candidate
+installer twice (once with the pinned ripgrep, once with `--no-ripgrep`), installs and
 reinstalls it on a disposable hosted Windows VM with Python removed from runtime
 PATH, preserves fixture/configuration hashes and checks a fresh installed MCP
-connection. It also records concurrent-session benchmarks as artifacts.
+connection. Manual runs also record concurrent-session benchmarks as artifacts.
 
 `scripts/verify_windows_install.py` refuses normal machines unless explicitly opted
 in with both `--allow-install` and `DATACRON_DISPOSABLE_MACHINE=1`, and refuses an
@@ -137,6 +139,19 @@ by hand, a superseded vault whose unregistration fails, and a silent install wit
 no `/VAULT=`. Run a subset with `--only <scenario>`, repeated. The report lists
 what it did not cover: choosing "Keep my current configuration" after passing
 `/RESETCONFIG` is a wizard interaction and still needs a person.
+
+Two more scenarios exist for the bundled ripgrep. They run only when their inputs are
+given (`--ripgrep-sha256` and `--ripgrep-notices-sha256`, or `--no-ripgrep-installer`
+and `--no-ripgrep-sha256`), and the workflow passes `--require-ripgrep-scenarios` so a
+missing input fails the run instead of skipping them.
+
+- `bundled_ripgrep_used`: the installed `rg.exe` and its licence notices match the
+  pinned hashes, `rg` is not reachable through the user PATH, `datacron doctor`
+  reports the source as `bundled`, and a regex the Python fallback refuses is answered
+  by `search_regex`, which proves ripgrep ran. Uninstalling removes the folder.
+- `no_ripgrep_overlay_removes_bundled_copy`: the `--no-ripgrep` build installed over a
+  ripgrep one removes the stale `rg.exe` and notices, and the same regex is refused
+  again because only the fallback is left.
 
 Both wizard-only checks were run by hand in Windows Sandbox on 2026-09-21, against
 the installer built from `ec25335`.

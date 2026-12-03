@@ -141,51 +141,13 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          # The upstream archive is checked against the SHA-256 recorded in
-          # packaging/windows/ripgrep.lock before anything is extracted, and
-          # therefore before any signing step can vouch for the installer.
-          $lock = @{}
-          Get-Content packaging\windows\ripgrep.lock | ForEach-Object {
-            if ($_ -match '^\s*([a-z0-9_]+)\s*=\s*(.+?)\s*$') {
-              $lock[$Matches[1]] = $Matches[2]
-            }
-          }
-          foreach ($key in 'version', 'url', 'sha256', 'exe_sha256') {
-            if (-not $lock.ContainsKey($key)) {
-              throw "ripgrep.lock is missing '$key'."
-            }
-          }
-          $downloadDir = Join-Path $env:RUNNER_TEMP "ripgrep-download"
-          New-Item -ItemType Directory -Force -Path $downloadDir | Out-Null
-          $archive = Join-Path $downloadDir "ripgrep.zip"
-          Invoke-WebRequest -Uri $lock['url'] -OutFile $archive
-          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash
-          if ($actual -ne $lock['sha256'].ToUpperInvariant()) {
-            throw "ripgrep archive SHA-256 mismatch: expected $($lock['sha256']), got $actual."
-          }
-          $extractDir = Join-Path $downloadDir "extracted"
-          Expand-Archive -LiteralPath $archive -DestinationPath $extractDir
-          $rg = Get-ChildItem -Path $extractDir -Recurse -Filter rg.exe |
-            Select-Object -First 1 -ExpandProperty FullName
-          if (-not $rg) {
-            throw "rg.exe was not found in the ripgrep archive."
-          }
-          $exeActual = (Get-FileHash -Algorithm SHA256 -LiteralPath $rg).Hash
-          if ($exeActual -ne $lock['exe_sha256'].ToUpperInvariant()) {
-            throw "rg.exe SHA-256 mismatch: expected $($lock['exe_sha256']), got $exeActual."
-          }
-          $versionOutput = @(& $rg --version)
-          $versionExit = $LASTEXITCODE
-          $versionLine = $versionOutput | Select-Object -First 1
-          $expectedPrefix = "ripgrep $($lock['version'])"
-          if ($versionExit -ne 0 -or (
-              $versionLine -ne $expectedPrefix -and
-              -not "$versionLine".StartsWith("$expectedPrefix "))) {
-            throw "rg.exe reports '$versionLine', expected $expectedPrefix."
-          }
-          # Not the runtime variable name: DATACRON_RIPGREP_PATH would leak into later steps.
-          "DATACRON_BUNDLED_RG_EXE=$rg" | Out-File `
-            -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          # The archive and rg.exe SHA-256 hashes are checked against
+          # packaging/windows/ripgrep.lock before anything is extracted or
+          # executed, and therefore before any signing step can vouch for the
+          # installer. The exported name is not the runtime variable name:
+          # DATACRON_RIPGREP_PATH would leak into later steps.
+          uv run --frozen --extra build python packaging/windows/fetch_ripgrep.py --dest "$env:RUNNER_TEMP\ripgrep-download" --github-env DATACRON_BUNDLED_RG_EXE
+          if ($LASTEXITCODE -ne 0) { throw "Fetching the pinned ripgrep failed with exit code $LASTEXITCODE." }
 
       - name: Prepare optional Windows signing
         if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/')

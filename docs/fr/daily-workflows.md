@@ -121,10 +121,13 @@ Avec peu de mesures, le p95 correspond souvent au maximum. Une erreur d'outil, u
 résultat attendu absent ou une indexation non confirmée fait échouer la campagne.
 
 La CI Windows exige de vrais liens symboliques de fichier et dossier avant la suite
-complète. Le workflow manuel `Runtime validation` construit un candidat, l'installe
-et le réinstalle sur une VM Windows hébergée jetable avec Python retiré du PATH
-d'exécution, vérifie les hashes de configuration et de fixture, puis une connexion
-MCP fraîche. Les benchmarks concurrents sont également conservés comme artefacts.
+complète. Le workflow `Runtime validation` se lance à la demande et sur les pull requests vers
+`main` qui touchent l'installeur, le validateur ou les chemins de code de ripgrep. Il
+construit le candidat deux fois (avec le ripgrep épinglé, puis avec `--no-ripgrep`),
+l'installe et le réinstalle sur une VM Windows hébergée jetable avec Python retiré du
+PATH d'exécution, vérifie les hashes de configuration et de fixture, puis une connexion
+MCP fraîche. Les lancements manuels conservent aussi les benchmarks concurrents comme
+artefacts.
 
 `scripts/verify_windows_install.py` exige simultanément `--allow-install` et
 `DATACRON_DISPOSABLE_MACHINE=1` et refuse une installation ou une clé de registre
@@ -142,6 +145,21 @@ la désinscription échoue, et une installation silencieuse sans `/VAULT=`. Pour
 sous-ensemble, répéter `--only <scenario>`. Le rapport indique ce qu'il n'a pas
 couvert : choisir "Garder ma configuration actuelle" après avoir passé `/RESETCONFIG`
 est une interaction avec l'assistant et demande encore une personne.
+
+Deux scénarios de plus existent pour le ripgrep embarqué. Ils ne s'exécutent que si
+leurs entrées sont données (`--ripgrep-sha256` et `--ripgrep-notices-sha256`, ou
+`--no-ripgrep-installer` et `--no-ripgrep-sha256`), et le workflow passe
+`--require-ripgrep-scenarios` : une entrée manquante fait échouer le lancement au lieu
+de sauter les scénarios.
+
+- `bundled_ripgrep_used` : le `rg.exe` installé et ses notices de licence
+  correspondent aux hashes épinglés, `rg` n'est pas joignable par le PATH utilisateur,
+  `datacron doctor` indique la source `bundled`, et une regex que le repli Python refuse
+  reçoit une réponse de `search_regex`, ce qui prouve que ripgrep a tourné. La
+  désinstallation supprime le dossier.
+- `no_ripgrep_overlay_removes_bundled_copy` : l'installeur `--no-ripgrep` posé par-dessus
+  une installation avec ripgrep supprime le `rg.exe` et les notices périmés, et la même
+  regex est de nouveau refusée puisqu'il ne reste que le repli.
 
 Les deux vérifications qui passent par l'assistant ont été exécutées à la main dans
 Windows Sandbox le 2026-09-21, sur l'installeur construit depuis `ec25335`.
