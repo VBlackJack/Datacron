@@ -839,13 +839,11 @@ def _build_section_payload(
     line_start, line_end = line_offset + selected.start + 1, line_offset + end
     returned_path = list(heading_path)
     if app.secret_redactor.retrieval_enabled(app.settings):
-        content = app.secret_redactor.redact_fragment(
-            content, note.raw_content, line_start, line_end
-        )
+        redactor = app.secret_redactor.fragment_redactor(note.raw_content)
+        content = redactor.redact(content, line_start, line_end)
         returned_path = [
-            app.secret_redactor.redact_fragment(
+            redactor.redact(
                 ancestor.text,
-                note.raw_content,
                 line_offset + ancestor.start + 1,
                 line_offset + ancestor.end,
             )
@@ -1433,7 +1431,9 @@ def _build_map_payload(
 ) -> dict[str, Any]:
     # One heading parse serves the map, the chunk protection and the title protection.
     selected_headings = markdown_headings(split_markdown_lines(note.content))
-    chunks = protect_chunk_metadata(app, note, app.chunker.chunk(note), headings=selected_headings)
+    chunks = protect_chunk_metadata(
+        app, note, app.chunk_memo.chunks(app.chunker, note), headings=selected_headings
+    )
     headings: list[dict[str, Any]] = []
     line_offset = content_line_offset(note)
     for chunk in chunks:

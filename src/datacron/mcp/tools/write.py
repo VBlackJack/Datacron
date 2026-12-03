@@ -201,11 +201,16 @@ def _redacted_heading_candidates(
 ) -> list[dict[str, Any]]:
     """Render heading selectors for an error payload, redacted like retrieval output."""
     rendered: list[dict[str, Any]] = []
+    redactor = (
+        app.secret_redactor.fragment_redactor(source_context)
+        if app.secret_redactor.retrieval_enabled(app.settings)
+        else None
+    )
     for index, candidate in enumerate(candidates):
         text = candidate["heading"]
-        if app.secret_redactor.retrieval_enabled(app.settings):
+        if redactor is not None:
             start, end = spans[index]
-            text = app.secret_redactor.redact_fragment(text, source_context, start, end)
+            text = redactor.redact(text, start, end)
         safe_heading = _sanitize_retrieval_metadata(app, text)
         bounded_heading = safe_heading[:HEADING_SUGGESTION_MAX_CHARS]
         rendered.append(
