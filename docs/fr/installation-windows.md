@@ -56,6 +56,20 @@ consulte les [questions fréquentes](faq.md).
 Après l'installation, redémarre Claude Desktop (ou ton client) pour qu'il charge le
 serveur Datacron.
 
+**Ce qui est installé** (dans `%LOCALAPPDATA%\Programs\Datacron`, sauf si tu as choisi un
+autre dossier) :
+
+- `datacron.exe`, le programme lui-même (son dossier est ajouté à ton PATH utilisateur) ;
+- `ripgrep\rg.exe`, l'outil de recherche [ripgrep](https://github.com/BurntSushi/ripgrep)
+  officiel que `search_regex` utilise, rangé dans son propre sous-dossier pour ne pas être
+  ajouté à ton PATH ;
+- `ripgrep\THIRD-PARTY-NOTICES.txt`, les notices de licence de ripgrep et des bibliothèques
+  qui y sont liées (dont PCRE2).
+
+La version de ripgrep est épinglée. À la construction de l'installeur, le SHA-256 de l'archive
+téléchargée et celui de `rg.exe` extrait sont tous deux comparés à `ripgrep.lock`, et `rg.exe`
+doit annoncer la version épinglée. La désinstallation retire tous ces fichiers.
+
 ## 2. Le choix du vault
 
 Le vault est **ton dossier de notes** : la source de vérité. En mode Single-Vault,
@@ -141,9 +155,10 @@ depuis, puis supprime le programme.
 - Depuis Claude, demande un `get_health`, ou
 - lance **Datacron Status** au menu Démarrer (ou `datacron status --vault "<vault>"`).
 
-L'installeur n'inclut pas ripgrep : `search_regex` utilise donc son balayage intégré, plus lent,
-tant que ripgrep n'est pas installé. La ligne `regex:` de **Datacron Status** indique lequel est
-utilisé ; voir [Ai-je besoin de ripgrep ?](faq.md#ai-je-besoin-de-ripgrep-) pour l'ajouter.
+L'installeur inclut ripgrep (voir **Ce qui est installé** plus haut) : tu n'as donc pas à
+l'installer toi-même. La ligne `regex:` de **Datacron Status** indique le backend de recherche
+utilisé ; voir [Ai-je besoin de ripgrep ?](faq.md#ai-je-besoin-de-ripgrep-) si elle signale le
+balayage intégré.
 
 ## 8. Windsurf : la limite des règles globales
 

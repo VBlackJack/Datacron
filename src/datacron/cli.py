@@ -1171,14 +1171,19 @@ def _regex_backend_label(settings: Settings) -> str:
     A missing binary is otherwise invisible until a query fails, and the failure
     names a timeout rather than the absent prerequisite that caused it.
     """
-    from datacron.indexing.ripgrep import ripgrep_available  # noqa: PLC0415
-
-    if ripgrep_available(settings.ripgrep_path):
-        return f"ripgrep ({settings.ripgrep_path})"
-    return (
-        f"indexed fallback - ripgrep not found ({settings.ripgrep_path}); "
-        "install it or set DATACRON_RIPGREP_PATH to an absolute path"
+    from datacron.indexing.ripgrep import (  # noqa: PLC0415
+        effective_ripgrep_path,
+        ripgrep_available,
     )
+
+    resolution = effective_ripgrep_path(settings)
+    if ripgrep_available(resolution.path):
+        return t(
+            "cli.status.regex_ripgrep",
+            path=resolution.path,
+            source=resolution.source.value,
+        )
+    return t("cli.status.regex_fallback", path=resolution.path)
 
 
 async def _index_status_label(db_path: Path) -> str:

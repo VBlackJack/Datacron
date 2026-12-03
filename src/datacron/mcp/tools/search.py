@@ -48,6 +48,7 @@ from datacron.indexing.ripgrep import (
     RegexGlobError,
     RipgrepError,
     RipgrepOutputError,
+    effective_ripgrep_path,
     matches_vault_glob,
 )
 from datacron.mcp.sandbox import (
@@ -403,7 +404,7 @@ async def _search_regex_impl(
             glob=glob,
             limit=bounded_limit,
             store=app.store,
-            rg_path=app.settings.ripgrep_path,
+            rg_path=effective_ripgrep_path(app.settings).path,
             fallback_max_pattern_length=app.settings.regex_fallback_max_pattern_length,
             fallback_timeout_seconds=app.settings.regex_fallback_timeout_seconds,
             admit=app.scope.allows_note_rel_path,
