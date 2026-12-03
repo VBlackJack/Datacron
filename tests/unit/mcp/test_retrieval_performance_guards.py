@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
@@ -54,8 +54,8 @@ _SEARCH_LIMIT: Final[int] = 20
 _MAX_SCANS_PER_PATTERN: Final[int] = 2
 _NOTE_IDS: Final[tuple[str, str]] = ("01HQXR7K9YZ8M2N3PQRSTV4WX5", "01HQXR7K9YZ8M2N3PQRSTV4WX6")
 _NOTE_PATHS: Final[tuple[str, str]] = ("alpha.md", "beta.md")
-_SECRET_LINE: Final[str] = "password: hunter2-secret-value"
-_SECRET_HEADING: Final[str] = "token ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+_DETECTED_LINE: Final[str] = "password: hunter2-secret-value"
+_DETECTED_HEADING: Final[str] = "token ghp_abcdefghijklmnopqrstuvwxyz0123456789"
 _TIMESTAMP: Final[datetime] = datetime(2026, 1, 1, tzinfo=UTC)
 _MAX_SECTIONS: Final[int] = 8
 _MAX_LEVEL: Final[int] = 4
@@ -80,7 +80,7 @@ def _body(prefix: str, *, secret: bool) -> str:
     for index in range(_SECTION_COUNT):
         lines = [f"## Section {prefix} {index}", "", f"{_QUERY} entry {prefix} {index}"]
         if secret and index == 0:
-            lines.append(_SECRET_LINE)
+            lines.append(_DETECTED_LINE)
         sections.append("\n".join(lines) + "\n")
     return f"# {prefix} title\n\n" + "\n".join(sections)
 
@@ -152,7 +152,11 @@ async def test_edited_parent_is_chunked_again(
     assert chunker.calls == Counter(dict.fromkeys(_NOTE_PATHS, 1))
 
     assert app.settings.vault_root is not None
-    _write_note(Path(app.settings.vault_root), 1, _body("beta", secret=False) + f"\n## Extra\n\n{_QUERY} extra\n")
+    _write_note(
+        Path(app.settings.vault_root),
+        1,
+        _body("beta", secret=False) + f"\n## Extra\n\n{_QUERY} extra\n",
+    )
     await _repair_index_on_read(app)
     chunker.calls.clear()
 
@@ -338,15 +342,15 @@ def _documents(draw: st.DrawFn) -> str:
         for index in range(draw(st.integers(min_value=0, max_value=_MAX_BODY_LINES)))
     )
     if draw(st.booleans()):
-        parts.append(f"{_SECRET_LINE}\n")
+        parts.append(f"{_DETECTED_LINE}\n")
     for index, (level, secret_heading, body_lines, secret_body) in enumerate(
         draw(st.lists(_section, max_size=_MAX_SECTIONS))
     ):
-        text = _SECRET_HEADING if secret_heading else f"Heading {index}"
+        text = _DETECTED_HEADING if secret_heading else f"Heading {index}"
         parts.append(f"{'#' * level} {text}\n")
         parts.extend(f"body {index} line {line}\n" for line in range(body_lines))
         if secret_body:
-            parts.append(f"{_SECRET_LINE}\n")
+            parts.append(f"{_DETECTED_LINE}\n")
     return "".join(parts)
 
 
@@ -357,6 +361,8 @@ def test_protect_chunk_metadata_matches_the_previous_implementation(
 ) -> None:
     note = _make_note(tmp_path, raw)
     chunks = MarkdownChunker().chunk(note)
+    starts = [item.start for item in markdown_headings(split_markdown_lines(note.content))]
+    assert starts == sorted(set(starts))
 
     assert protect_chunk_metadata(bare_app, note, chunks) == _old_protect_chunk_metadata(
         bare_app, note, chunks
@@ -365,7 +371,7 @@ def test_protect_chunk_metadata_matches_the_previous_implementation(
 
 def test_generated_protection_is_not_vacuous(bare_app: DatacronApp, tmp_path: Path) -> None:
     raw = (
-        f"preamble\n\n# Top\n\nplain\n\n## {_SECRET_HEADING}\n\nsecret child\n\n"
+        f"preamble\n\n# Top\n\nplain\n\n## {_DETECTED_HEADING}\n\nsecret child\n\n"
         "### Nested\n\ndeep text\n\n## Safe\n\nsafe text\n"
     )
     note = _make_note(tmp_path, raw)
@@ -379,12 +385,12 @@ def test_generated_protection_is_not_vacuous(bare_app: DatacronApp, tmp_path: Pa
 
 
 @pytest.fixture
-def nested_vault(tmp_path: Path) -> Iterator[Path]:
+def nested_vault(tmp_path: Path) -> Path:
     root = tmp_path / "nested"
     root.mkdir()
     raw = (
-        f"preamble {_QUERY}\n\n# Top\n\nplain {_QUERY}\n\n## {_SECRET_HEADING}\n\n"
-        f"secret child {_QUERY}\n{_SECRET_LINE}\n\n### Nested\n\ndeep {_QUERY}\n\n"
+        f"preamble {_QUERY}\n\n# Top\n\nplain {_QUERY}\n\n## {_DETECTED_HEADING}\n\n"
+        f"secret child {_QUERY}\n{_DETECTED_LINE}\n\n### Nested\n\ndeep {_QUERY}\n\n"
         f"## Safe\n\nsafe {_QUERY}\n"
     )
     metadata = {
@@ -394,7 +400,7 @@ def nested_vault(tmp_path: Path) -> Iterator[Path]:
         "updated": "2026-01-01T00:00:00+00:00",
     }
     (root / "nested.md").write_text(serialize(metadata, raw), encoding="utf-8")
-    yield root
+    return root
 
 
 async def test_protect_results_matches_the_previous_implementation(nested_vault: Path) -> None:

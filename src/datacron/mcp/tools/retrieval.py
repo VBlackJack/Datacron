@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_left
 from typing import TYPE_CHECKING, Any, Final
 
 from datacron.core.config import TOKEN_ESTIMATE_CHARS_PER_TOKEN, ULID_LENGTH
@@ -51,8 +52,13 @@ class _ChunkProtector:
     """Per-note state for protecting the heading ancestry of any of its chunks.
 
     Built once per note by :func:`_chunk_protector`; :meth:`protect` then costs
-    one ancestry lookup per chunk, so a caller that returns a few chunks of a
-    large note does not pay for the others.
+    one bisection per chunk, so a caller that returns a few chunks of a large
+    note does not pay for the others.
+
+    ``markdown_headings`` yields headings in document order, taken from the
+    top-level blocks of one parse, so their start lines strictly increase. That
+    is what lets the last heading starting before a chunk be found by bisection
+    and match the first-heading-at-or-after scan it replaces.
     """
 
     def __init__(
@@ -61,20 +67,17 @@ class _ChunkProtector:
         offset: int,
         unsafe: set[int],
     ) -> None:
-        self._headings = headings
+        self._starts = [item.start for item in headings]
         self._offset = offset
-        self._unsafe = unsafe
-        self._trails = heading_ancestry(headings)
+        trails = heading_ancestry(headings)
+        # Whether any heading of the trail ending at each heading is unsafe.
+        self._ancestor_unsafe = [any(item.start in unsafe for item in trail) for trail in trails]
 
     def protect(self, chunk: Chunk) -> Chunk:
         """Return ``chunk``, or a copy with an opaque identity and redacted metadata."""
         # The chunk's ancestry is the trail of the last heading that starts before it.
-        ancestors: list[MarkdownHeading] = []
-        for index, item in enumerate(self._headings):
-            if item.start >= chunk.line_start - self._offset:
-                break
-            ancestors = self._trails[index]
-        if not any(item.start in self._unsafe for item in ancestors):
+        last = bisect_left(self._starts, chunk.line_start - self._offset) - 1
+        if last < 0 or not self._ancestor_unsafe[last]:
             return chunk
         return chunk.model_copy(
             update={
