@@ -137,6 +137,47 @@ jobs:
         shell: pwsh
         run: choco install innosetup --version 6.7.1 --no-progress -y
 
+      - name: Fetch and verify the pinned ripgrep
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # The upstream archive is checked against the SHA-256 recorded in
+          # packaging/windows/ripgrep.lock before anything is extracted, and
+          # therefore before any signing step can vouch for the installer.
+          $lock = @{}
+          Get-Content packaging\windows\ripgrep.lock | ForEach-Object {
+            if ($_ -match '^\s*([a-z0-9]+)\s*=\s*(.+?)\s*$') {
+              $lock[$Matches[1]] = $Matches[2]
+            }
+          }
+          foreach ($key in 'version', 'url', 'sha256') {
+            if (-not $lock.ContainsKey($key)) {
+              throw "ripgrep.lock is missing '$key'."
+            }
+          }
+          $downloadDir = Join-Path $env:RUNNER_TEMP "ripgrep-download"
+          New-Item -ItemType Directory -Force -Path $downloadDir | Out-Null
+          $archive = Join-Path $downloadDir "ripgrep.zip"
+          Invoke-WebRequest -Uri $lock['url'] -OutFile $archive
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash
+          if ($actual -ne $lock['sha256'].ToUpperInvariant()) {
+            throw "ripgrep archive SHA-256 mismatch: expected $($lock['sha256']), got $actual."
+          }
+          $extractDir = Join-Path $downloadDir "extracted"
+          Expand-Archive -LiteralPath $archive -DestinationPath $extractDir
+          $rg = Get-ChildItem -Path $extractDir -Recurse -Filter rg.exe |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $rg) {
+            throw "rg.exe was not found in the ripgrep archive."
+          }
+          $versionLine = (& $rg --version | Select-Object -First 1)
+          if ($LASTEXITCODE -ne 0 -or $versionLine -ne "ripgrep $($lock['version'])" -and
+              -not $versionLine.StartsWith("ripgrep $($lock['version']) ")) {
+            throw "rg.exe reports '$versionLine', expected ripgrep $($lock['version'])."
+          }
+          "DATACRON_RIPGREP_PATH=$rg" | Out-File `
+            -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: Prepare optional Windows signing
         if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/')
         shell: pwsh
@@ -218,7 +259,8 @@ jobs:
 
           $arguments = @(
             "--app-version=$env:DATACRON_INSTALLER_VERSION",
-            "--iscc=$iscc"
+            "--iscc=$iscc",
+            "--ripgrep-path=$env:DATACRON_RIPGREP_PATH"
           )
           if ($env:DATACRON_SIGNING_AVAILABLE -eq "true") {
             if (-not (Test-Path -LiteralPath $env:DATACRON_CERT_PATH)) {

@@ -1,0 +1,19 @@
+# cargo-about configuration used by scripts/generate_ripgrep_notices.py.
+# It lists the licences accepted for the dependency tree of the upstream
+# ripgrep binary that the Windows installer ships (x86_64-pc-windows-msvc,
+# built with the pcre2 feature).
+accepted = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+targets = ["x86_64-pc-windows-msvc"]
+ignore-dev-dependencies = true
+ignore-build-dependencies = false
+workarounds = []
