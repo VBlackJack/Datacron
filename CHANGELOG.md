@@ -48,6 +48,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - Retired remaining architectural import-purity debts in `test_import_purity.py` by extracting pure manifest models and helpers into `datacron.core.manifest_types` and publishing public `validate_expected_hash` and `search_text_impl` entry points.
 - Split enterprise, diagnostic, and CI commands (`doctor`, `demo`, `stats`, `audit export`, `glossary import`, `scan-secrets`, `check`, `policy`, `template`) out of `datacron.cli` into `datacron.cli_enterprise`.
 - Extended `query_expansion` with NFKD diacritic-insensitive matching and pre-compiled `CompiledTermExpansion` matchers.
+- `DATACRON_LANG=fr` now covers the whole command line: every command and option help, runtime messages, prompts and errors, plus the setup, migration, reorganize, protocol, eval, demo, glossary, template, check and audit output. Machine-readable output (`--json`, SARIF), MCP messages and Click/Typer framework text stay English.
 
 ### Fixed
 

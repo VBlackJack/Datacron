@@ -117,7 +117,7 @@ def test_guard_rejects_a_link_anywhere_before_deletion(
     monkeypatch.setattr(
         setup_wizard,
         "_is_linked_path",
-        lambda path: path == paths[linked_label],
+        lambda path, **_kwargs: path == paths[linked_label],
     )
 
     with pytest.raises(ResetGuardError, match="symlink or reparse point"):
@@ -337,7 +337,7 @@ def test_setup_reset_reports_safety_errors(
     monkeypatch: pytest.MonkeyPatch,
     error_type: type[RuntimeError],
 ) -> None:
-    def fail_reset(_vault: Path) -> ResetResult:
+    def fail_reset(_vault: Path, *, locale: str = "en") -> ResetResult:
         raise error_type("safe reset failure")
 
     monkeypatch.setattr(setup_wizard, "reset_user_state", fail_reset)

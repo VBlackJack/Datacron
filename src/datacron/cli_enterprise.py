@@ -46,6 +46,7 @@ from datacron.core.regex_safety import validate_secret_redaction_patterns
 from datacron.demo import run_demo
 from datacron.doctor import build_support_bundle, run_doctor
 from datacron.glossary import GlossaryImportError, import_glossary
+from datacron.i18n import DEFAULT_LOCALE
 from datacron.quality_check import run_quality_check
 from datacron.secret_scan import scan_vault_secrets
 from datacron.stats import compute_vault_stats
@@ -158,8 +159,12 @@ def audit_export(
             exit_code=EXIT_USAGE_ERROR,
         )
     try:
-        since_dt = parse_audit_timestamp(since) if since is not None else None
-        until_dt = parse_audit_timestamp(until, end_of_day=True) if until is not None else None
+        since_dt = parse_audit_timestamp(since, locale=cli_locale()) if since is not None else None
+        until_dt = (
+            parse_audit_timestamp(until, end_of_day=True, locale=cli_locale())
+            if until is not None
+            else None
+        )
     except ValueError as exc:
         fail(str(exc), exit_code=EXIT_USAGE_ERROR)
 
@@ -255,7 +260,7 @@ def demo(
     """Run a sandboxed 4-step walkthrough of Datacron's core guarantees."""
     started = log_invocation("demo", keep_dir=None if keep_dir is None else str(keep_dir))
     try:
-        report = run_demo(keep_dir=keep_dir)
+        report = run_demo(keep_dir=keep_dir, locale=DEFAULT_LOCALE if as_json else cli_locale())
     except (SystemPolicyError, ConfigCasConflictError, ValueError, OSError) as exc:
         fail(str(exc))
     if as_json:
@@ -342,6 +347,7 @@ def glossary_import(
             replace=replace,
             dry_run=dry_run,
             settings=settings,
+            locale=DEFAULT_LOCALE if as_json else cli_locale(),
         )
     except (GlossaryImportError, ConfigCasConflictError, ConfigValidationError, OSError) as exc:
         fail(str(exc))
@@ -428,6 +434,7 @@ def check(
         fail_on_secrets=fail_on_secrets or strict,
         fail_on_stale=fail_on_stale or strict,
         fail_on_broken_links=fail_on_broken_links or strict,
+        locale=cli_locale() if fmt == "text" else DEFAULT_LOCALE,
     )
     if fmt == "json":
         echo_line(json.dumps(report.to_dict(), indent=2))
@@ -523,7 +530,7 @@ def template_validate(
     """Validate a shareable team onboarding template before versioning it."""
     started = log_invocation("template.validate", path=str(file_path))
     try:
-        loaded = load_team_template(file_path)
+        loaded = load_team_template(file_path, locale=DEFAULT_LOCALE if as_json else cli_locale())
     except TeamTemplateError as exc:
         if as_json:
             echo_line(json.dumps({"valid": False, "error": str(exc)}, indent=2))

@@ -45,7 +45,7 @@ from datacron.bootstrap import initialize_vault
 from datacron.cli_enterprise import register_enterprise_commands
 from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP
 from datacron.cli_library import app as library_app
-from datacron.cli_locale import ENV_CLI_LANG, resolve_cli_locale
+from datacron.cli_locale import ENV_CLI_LANG, cli_locale, resolve_cli_locale
 from datacron.cli_locale import ct as t
 from datacron.core.config import (
     DEFAULT_DURABILITY_MODE,
@@ -93,6 +93,8 @@ from datacron.core.vault_writer import (
     VaultLockBusyError,
     WriteConflictError,
 )
+from datacron.i18n import DEFAULT_LOCALE
+from datacron.i18n import t as catalog_t
 from datacron.installers.mcp_clients import (
     ALL_CLIENT_IDS,
     SCOPE_PROJECT,
@@ -101,9 +103,21 @@ from datacron.installers.mcp_clients import (
     unregister_targets,
 )
 from datacron.installers.protocol import (
+    DETAIL_ALREADY_ABSENT,
+    DETAIL_ALREADY_INSTALLED,
+    DETAIL_FOREIGN_FILE_UNCHANGED,
+    DETAIL_INSTALLED,
+    DETAIL_MANUAL_SETUP_REQUIRED,
+    DETAIL_NO_PROJECT_TARGET_PREFIX,
+    DETAIL_NO_USER_TARGET,
+    DETAIL_OBSOLETE_BLOCK_REMOVED,
+    DETAIL_REMOVED,
     PROTOCOL_ALL,
     PROTOCOL_CLIENT_IDS,
     ProtocolInstallOutcome,
+    claude_desktop_manual_install,
+    claude_desktop_manual_uninstall,
+    cursor_manual_instructions,
     install_memory_protocol,
     uninstall_memory_protocol,
 )
@@ -152,14 +166,10 @@ _log_invocation = cli_support.log_invocation
 _resolve_vault_root = cli_support.resolve_vault_root
 _settings_for_cli_vault = cli_support.settings_for_cli_vault
 
-# Index states reported by `datacron status`. Each names the remedy that applies to it and
-# only to it: a rebuild repairs damaged bytes, and nothing about a rebuild frees a lock.
-_INDEX_NOT_BUILT: Final[str] = "not built"
-_INDEX_EMPTY: Final[str] = "empty -- run `datacron index`"
-_INDEX_CORRUPT: Final[str] = "unreadable -- run `datacron reindex`"
-_INDEX_UNAVAILABLE: Final[str] = (
-    "cannot be opened -- another process may hold it, or the file is not readable"
-)
+# Index states reported by `datacron status` live in the catalog (`cli.status.index_*`) and are
+# looked up when reported, because the CLI language is read on every call. Each names the remedy
+# that applies to it and only to it: a rebuild repairs damaged bytes, and nothing about a rebuild
+# frees a lock.
 
 
 class _SetupPrompt(StrEnum):
@@ -263,25 +273,25 @@ _SETUP_PROMPT_EXPLANATIONS: Final[dict[_SetupPrompt, tuple[str, ...]]] = {
 
 app = typer.Typer(
     name="datacron",
-    help="Datacron -- local-first MCP server for Markdown vaults.",
+    help=t("cli.app.help"),
     no_args_is_help=True,
     add_completion=False,
 )
 mcp_app = typer.Typer(
     name="mcp",
-    help="MCP server lifecycle commands.",
+    help=t("cli.mcp.help"),
     no_args_is_help=True,
     add_completion=False,
 )
 protocol_app = typer.Typer(
     name="protocol",
-    help="Install or remove Datacron memory instructions in supported clients.",
+    help=t("cli.protocol.help"),
     no_args_is_help=True,
     add_completion=False,
 )
 ops_app = typer.Typer(
     name="ops",
-    help="Inspect or explicitly repair blocked operation recovery.",
+    help=t("cli.ops.help"),
     no_args_is_help=True,
     add_completion=False,
 )
@@ -306,15 +316,14 @@ def main(
         "--version",
         callback=_version_callback,
         is_eager=True,
-        help="Show the version and exit.",
+        help=t("cli.app.version_help"),
     ),
 ) -> None:
     """Configure process logging except for the strictly read-only planner."""
     raw_lang = os.environ.get(ENV_CLI_LANG)
     if not resolve_cli_locale(raw_lang)[1]:
         typer.echo(
-            f"Warning: unrecognised {ENV_CLI_LANG} value {raw_lang!r}; "
-            "using English. Supported values: en, fr.",
+            t("cli.app.lang_unrecognised", env_var=ENV_CLI_LANG, value=repr(raw_lang)),
             err=True,
         )
     if ctx.invoked_subcommand not in {"reorganize", "library"}:
@@ -332,6 +341,29 @@ def main(
                     else str(exc)
                 )
                 _error(t("cli.config.invalid", detail=detail))
+
+
+def _unknown_client_text(client: str) -> str:
+    return t("cli.setup.unknown_client", client=repr(client), choices=list(CLIENT_CHOICES))
+
+
+def _unknown_scope_text(scope: str) -> str:
+    return t("cli.setup.unknown_scope", scope=repr(scope), choices=list(INSTALL_SCOPE_CHOICES))
+
+
+def _machine_text(key: str, **values: object) -> str:
+    """Return catalog text in the default locale, for output a program may parse."""
+    return catalog_t(key, locale=DEFAULT_LOCALE, **values)
+
+
+def _yes_no(value: bool) -> str:
+    """Display a boolean as the localized yes or no."""
+    return t("cli.setup.answer_yes") if value else t("cli.setup.answer_no")
+
+
+def _availability(value: bool) -> str:
+    """Display whether a repair action is available, in the CLI language."""
+    return t("cli.common.available") if value else t("cli.common.unavailable")
 
 
 def _explain(prompt: _SetupPrompt, **values: str) -> None:
@@ -357,7 +389,8 @@ def _index_progress() -> Iterator[Callable[[int, int], None]]:
     """Render a plain note counter without a decorative progress bar."""
     console = Console()
     with Progress(
-        TextColumn("indexed {task.completed:.0f}/{task.total:.0f} notes"),
+        # Fetched without arguments on purpose: the braces are Rich template fields.
+        TextColumn(t("cli.index.progress")),
         console=console,
         auto_refresh=False,
     ) as display:
@@ -390,8 +423,11 @@ def _load_vault_yaml_or_exit(
         return _load_vault_yaml(vault_root, settings=settings)
     except (ValueError, yaml.YAMLError) as exc:
         _error(
-            f"{sidecar_vault_config(vault_root, settings=settings)} does not load: "
-            f"{describe_config_error(exc)}",
+            t(
+                "cli.config.not_loadable",
+                path=sidecar_vault_config(vault_root, settings=settings),
+                detail=describe_config_error(exc),
+            ),
             exit_code=_EXIT_CONFIGURATION_ERROR,
         )
 
@@ -401,19 +437,19 @@ def _load_vault_yaml_or_exit(
 # ---------------------------------------------------------------------------
 
 
-@app.command()
+@app.command(help=t("cli.init.help"))
 def init(
     vault_path: Path = typer.Argument(
         ...,
         exists=False,
         file_okay=False,
         resolve_path=True,
-        help="Path to the Markdown vault to initialize.",
+        help=t("cli.init.vault_help"),
     ),
     force: bool = typer.Option(
         False,
         "--force",
-        help="Overwrite an existing .datacron/VAULT.yaml.",
+        help=t("cli.help.force"),
     ),
 ) -> None:
     """Initialize the ``.datacron/`` sidecar in a Markdown vault."""
@@ -425,18 +461,18 @@ def init(
         _error(str(exc))
 
     if not result.created:
-        _print(f"VAULT.yaml already present at {result.config_path}; use --force to overwrite.")
+        _print(t("cli.init.already_present", config_path=result.config_path))
         _log_completion("init", started)
         return
 
-    _print(f"Initialized Datacron vault at {result.vault_path}")
-    _print(f"  sidecar:    {result.sidecar_path}")
-    _print(f"  config:     {result.config_path}")
-    _print(f"  vault_id:   {result.vault_id}")
+    _print(t("cli.init.initialized", vault_path=result.vault_path))
+    _print(t("cli.init.sidecar_line", path=result.sidecar_path))
+    _print(t("cli.init.config_line", path=result.config_path))
+    _print(t("cli.init.vault_id_line", vault_id=result.vault_id))
     _log_completion("init", started)
 
 
-@app.command()
+@app.command(help=t("cli.status.help"))
 def status(
     vault: Path | None = typer.Option(
         None,
@@ -477,14 +513,17 @@ def status(
             f"{prefix}={path}" for prefix, path in sorted(settings.extra_read_vaults.items())
         )
         _print(t("cli.status.extra_vaults", extra_vaults=extra_str))
-    _print(f"  initialized: {'yes' if initialized else 'no (run `datacron init`)'}")
+    initialized_state = (
+        t("cli.setup.answer_yes") if initialized else t("cli.status.not_initialized")
+    )
+    _print(t("cli.status.initialized_line", state=initialized_state))
     if config is not None:
-        _print(f"  vault_id:   {config.vault_id or '<unknown>'}")
-        _print(f"  created:    {config.created or '<unknown>'}")
+        _print(f"  vault_id:   {config.vault_id or t('cli.common.unknown')}")
+        _print(t("cli.status.created_line", created=config.created or t("cli.common.unknown")))
     _print(f"  notes:      {note_count}")
     _print(f"  index:      {index_status} ({db_path})")
     _print(f"  regex:      {_regex_backend_label(settings)}")
-    _print(f"  log file:   {log_dir / today_log}")
+    _print(t("cli.status.log_line", path=log_dir / today_log))
     _log_completion("status", started)
 
 
@@ -505,7 +544,7 @@ def _ops_writer(vault_root: Path, settings: Settings) -> FilesystemVaultWriter:
     )
 
 
-@ops_app.command(name="inspect")
+@ops_app.command(name="inspect", help=t("cli.ops.inspect_help"))
 def ops_inspect(
     vault: Path | None = typer.Option(
         None,
@@ -526,52 +565,51 @@ def ops_inspect(
         writer = _ops_writer(vault_root, settings)
         blocked = asyncio.run(writer.inspect_recovery())
     except (OSError, OperationLogError, ValueError, VaultLockBusyError) as exc:
-        _error(f"Recovery inspection failed: {exc}")
+        _error(t("cli.ops.inspect_failed", detail=exc))
     unexpected = writer.recovery_unexpected_entries
     if unexpected:
-        noun = "entry" if len(unexpected) == 1 else "entries"
-        _print(
-            f"Recovery inspection: {len(unexpected)} unexpected {noun} block every write. "
-            "With no Datacron writer running, inspect each one and move it out of the "
-            ".datacron directory:"
+        unexpected_key = (
+            "cli.ops.unexpected_one" if len(unexpected) == 1 else "cli.ops.unexpected_many"
         )
+        _print(t(unexpected_key, count=len(unexpected)))
         for entry in unexpected:
-            _print(f"  entry: {entry}")
+            _print(t("cli.ops.entry_line", entry=entry))
     if not blocked:
-        _print("Recovery inspection: no blocked operations.")
-        _print("No changes made.")
+        _print(t("cli.ops.no_blocked"))
+        _print(t("cli.ops.no_changes"))
         _log_completion("ops.inspect", started)
         return
-    noun = "operation" if len(blocked) == 1 else "operations"
-    _print(f"Recovery inspection: {len(blocked)} blocked {noun}")
+    blocked_key = "cli.ops.blocked_one" if len(blocked) == 1 else "cli.ops.blocked_many"
+    _print(t(blocked_key, count=len(blocked)))
+    absent = t("cli.common.absent")
     for item in blocked:
         _print(f"  operation_id: {item.operation_id}")
         _print(f"  rel_path: {item.rel_path}")
-        _print(f"  reason: {item.reason}")
-        _print(f"  expected_before_hash: {item.expected_before_hash or '<absent>'}")
+        _print(t("cli.ops.reason_line", reason=item.reason))
+        _print(f"  expected_before_hash: {item.expected_before_hash or absent}")
         _print(f"  expected_after_hash: {item.expected_after_hash}")
-        _print(f"  disk_hash: {item.disk_hash or '<absent>'}")
-        restore_status = "available" if item.restore_before_available else "unavailable"
-        adopt_status = "available" if item.adopt_disk_available else "unavailable"
+        _print(f"  disk_hash: {item.disk_hash or absent}")
+        restore_status = _availability(item.restore_before_available)
+        adopt_status = _availability(item.adopt_disk_available)
         _print(f"  restore-before: {restore_status}")
         _print(f"  adopt-disk: {adopt_status}")
-    _print("No changes made.")
+    _print(t("cli.ops.no_changes"))
     _log_completion("ops.inspect", started)
 
 
-@ops_app.command(name="repair")
+@ops_app.command(name="repair", help=t("cli.ops.repair_help"))
 def ops_repair(
-    operation_id: str = typer.Option(..., "--operation-id", help="Blocked operation ID."),
-    action: _OpsRepairAction = typer.Option(..., "--action", help="Exact repair action."),
+    operation_id: str = typer.Option(..., "--operation-id", help=t("cli.ops.operation_id_help")),
+    action: _OpsRepairAction = typer.Option(..., "--action", help=t("cli.ops.action_help")),
     expected_disk_hash: str = typer.Option(
         ...,
         "--expected-disk-hash",
-        help="Exact disk SHA-256 copied from `datacron ops inspect`.",
+        help=t("cli.ops.expected_hash_help"),
     ),
     confirm: str | None = typer.Option(
         None,
         "--confirm",
-        help="Repeat the exact operation ID to authorize the repair.",
+        help=t("cli.ops.confirm_help"),
     ),
     vault: Path | None = typer.Option(
         None,
@@ -587,7 +625,7 @@ def ops_repair(
 ) -> None:
     """Repair one blocked operation under exact ID and disk-hash confirmation."""
     if confirm != operation_id:
-        _error(f"Repair not confirmed. Pass --confirm {operation_id}")
+        _error(t("cli.ops.repair_not_confirmed", value=operation_id))
     vault_root, settings = _bind_cli_vault(vault, memory_vault)
     started = _log_invocation(
         "ops.repair",
@@ -613,11 +651,11 @@ def ops_repair(
         VaultLockBusyError,
         WriteConflictError,
     ) as exc:
-        _error(f"Recovery repair refused: {exc}")
+        _error(t("cli.ops.repair_refused", detail=exc))
     if repaired.action == "restore-before":
-        _print("Repair complete: restored exact before bytes.")
+        _print(t("cli.ops.repair_restored"))
     else:
-        _print("Repair complete: adopted current disk bytes.")
+        _print(t("cli.ops.repair_adopted"))
     _print(f"  operation_id: {repaired.operation_id}")
     _print(f"  repair_operation_id: {repaired.repair_operation_id}")
     _print(f"  rel_path: {repaired.rel_path}")
@@ -674,7 +712,7 @@ def _recommended_id_action(
     from datacron.mcp.tools.write_validation import is_canonical_ulid  # noqa: PLC0415
 
     if violation.classification != "mismatch":
-        return "none -- duplicate IDs are reported, never repaired automatically"
+        return t("cli.ops.reco_duplicate")
     sources = dict(violation.details)
     canonical = sources.get("sqlite") or sources.get("sidecar")
     frontmatter_id = sources.get("frontmatter")
@@ -684,13 +722,15 @@ def _recommended_id_action(
     if frontmatter_id and is_canonical_ulid(frontmatter_id):
         candidates.append(("adopt-frontmatter", frontmatter_id))
     if not candidates:
-        return "none -- no source carries a canonical ULID"
+        return t("cli.ops.reco_no_ulid")
 
     refusals: list[str] = []
     for action, note_id in candidates:
         claimants = _id_claimants(scan, violation.rel_path, note_id)
         if claimants:
-            refusals.append(f"{note_id} is already carried by {', '.join(claimants)}")
+            refusals.append(
+                t("cli.ops.id_already_carried", note_id=note_id, claimants=", ".join(claimants))
+            )
             continue
         try:
             _assert_migrated_sidecar_agrees(
@@ -703,10 +743,10 @@ def _recommended_id_action(
             refusals.append(str(exc))
             continue
         return action
-    return f"none -- {'; '.join(refusals)}"
+    return t("cli.ops.reco_refused", reasons="; ".join(refusals))
 
 
-@ops_app.command(name="inspect-id")
+@ops_app.command(name="inspect-id", help=t("cli.ops.inspect_id_help"))
 def ops_inspect_id(
     vault: Path | None = typer.Option(
         None,
@@ -732,43 +772,50 @@ def ops_inspect_id(
             extra_read_vaults=settings.extra_read_vaults,
         )
     except OSError as exc:
-        _error(f"Identity inspection failed: {exc}")
+        _error(t("cli.ops.inspect_id_failed", detail=exc))
     if not scan.id_violations:
-        _print("Identity inspection: no ID divergences.")
-        _print("No changes made.")
+        _print(t("cli.ops.no_id_divergences"))
+        _print(t("cli.ops.no_changes"))
         _log_completion("ops.inspect-id", started)
         return
     content_hashes = dict(scan.content_hashes)
-    noun = "divergence" if len(scan.id_violations) == 1 else "divergences"
-    _print(f"Identity inspection: {len(scan.id_violations)} ID {noun}")
+    divergences_key = (
+        "cli.ops.id_divergences_one"
+        if len(scan.id_violations) == 1
+        else "cli.ops.id_divergences_many"
+    )
+    _print(t(divergences_key, count=len(scan.id_violations)))
+    absent = t("cli.common.absent")
     for item in scan.id_violations:
         sources = dict(item.details)
         _print(f"  rel_path: {item.rel_path}")
         for source in _ID_SOURCES:
-            _print(f"  {source}: {sources.get(source, '<absent>')}")
+            _print(f"  {source}: {sources.get(source, absent)}")
         _print(f"  classification: {item.classification}")
-        _print(f"  content_hash: {content_hashes.get(item.rel_path, '<absent>')}")
+        _print(f"  content_hash: {content_hashes.get(item.rel_path, absent)}")
         _print(
-            f"  recommended action: "
-            f"{_recommended_id_action(vault_root, scan, item, settings=settings)}"
+            t(
+                "cli.ops.recommended_action_line",
+                action=_recommended_id_action(vault_root, scan, item, settings=settings),
+            )
         )
-    _print("No changes made.")
+    _print(t("cli.ops.no_changes"))
     _log_completion("ops.inspect-id", started)
 
 
-@ops_app.command(name="repair-id")
+@ops_app.command(name="repair-id", help=t("cli.ops.repair_id_help"))
 def ops_repair_id(
-    rel_path: str = typer.Option(..., "--rel-path", help="Vault-relative note path."),
-    action: _OpsRepairIdAction = typer.Option(..., "--action", help="Exact repair action."),
+    rel_path: str = typer.Option(..., "--rel-path", help=t("cli.ops.rel_path_help")),
+    action: _OpsRepairIdAction = typer.Option(..., "--action", help=t("cli.ops.action_help")),
     expected_hash: str = typer.Option(
         ...,
         "--expected-hash",
-        help="Exact note SHA-256 copied from `datacron ops inspect-id`.",
+        help=t("cli.ops.expected_note_hash_help"),
     ),
     confirm: str | None = typer.Option(
         None,
         "--confirm",
-        help="Repeat the exact note path to authorize the repair.",
+        help=t("cli.ops.confirm_path_help"),
     ),
     vault: Path | None = typer.Option(
         None,
@@ -784,7 +831,7 @@ def ops_repair_id(
 ) -> None:
     """Repair one divergent note identity under exact path and hash confirmation."""
     if confirm != rel_path:
-        _error(f"Repair not confirmed. Pass --confirm {rel_path}")
+        _error(t("cli.ops.repair_not_confirmed", value=rel_path))
     vault_root, settings = _bind_cli_vault(vault, memory_vault)
     started = _log_invocation(
         "ops.repair-id",
@@ -799,7 +846,7 @@ def ops_repair_id(
     except _PartialIdRepairError as exc:
         # Reached only after durable state has already changed. Calling this a
         # refusal would send the operator away believing the vault is untouched.
-        _error(f"Identity repair applied in part: {exc}")
+        _error(t("cli.ops.id_repair_partial", detail=exc))
     except (
         FrontmatterError,
         HistoryUnavailableError,
@@ -810,24 +857,26 @@ def ops_repair_id(
         WriteConflictError,
         sqlite3.Error,
     ) as exc:
-        _error(f"Identity repair refused: {exc}")
-    _print(f"Identity repair complete: adopted the {outcome.action.removeprefix('adopt-')} ID.")
+        _error(t("cli.ops.id_repair_refused", detail=exc))
+    absent = t("cli.common.absent")
+    _print(t("cli.ops.id_repair_complete", source=outcome.action.removeprefix("adopt-")))
     _print(f"  rel_path: {outcome.rel_path}")
     _print(f"  note_id: {outcome.note_id}")
     for source, value in outcome.previous:
-        _print(f"  previous {source}: {value}")
+        _print(t("cli.ops.previous_line", source=source, value=value))
     _print(f"  content_hash: {outcome.content_hash}")
-    _print(f"  note rewritten: {'yes' if outcome.note_rewritten else 'no'}")
-    _print(f"  sidecar realigned: {'yes' if outcome.sidecar_realigned else 'no'}")
+    _print(t("cli.ops.note_rewritten_line", state=_yes_no(outcome.note_rewritten)))
+    _print(t("cli.ops.sidecar_realigned_line", state=_yes_no(outcome.sidecar_realigned)))
     _print(
-        f"  indexed id: {outcome.index_before or '<absent>'} -> {outcome.index_after or '<absent>'}"
+        t(
+            "cli.ops.indexed_id_line",
+            before=outcome.index_before or absent,
+            after=outcome.index_after or absent,
+        )
     )
     _print(f"  id_mismatches: {outcome.mismatches_before} -> {outcome.mismatches_after}")
     if outcome.mismatches_after >= outcome.mismatches_before:
-        _error(
-            "Identity repair did not clear the divergence; "
-            "re-run `datacron ops inspect-id` before any further write."
-        )
+        _error(t("cli.ops.id_repair_not_cleared"))
     _log_completion("ops.repair-id", started)
 
 
@@ -839,12 +888,9 @@ def _resolve_id_violation(
     for violation in scan.id_violations:
         if violation.rel_path == rel_path:
             if violation.classification != "mismatch":
-                raise ValueError(
-                    f"{rel_path} carries a duplicate ID, not a mismatch; "
-                    "duplicates are reported, never repaired automatically"
-                )
+                raise ValueError(t("cli.ops.id_duplicate_not_mismatch", rel_path=rel_path))
             return violation, dict(violation.details)
-    raise ValueError(f"no ID divergence recorded for {rel_path}; nothing to repair")
+    raise ValueError(t("cli.ops.id_no_divergence", rel_path=rel_path))
 
 
 def _canonical_id_for_action(
@@ -855,11 +901,11 @@ def _canonical_id_for_action(
     if action is _OpsRepairIdAction.ADOPT_FRONTMATTER:
         target = sources.get("frontmatter")
         if target is None:
-            raise ValueError("the note carries no frontmatter ID to adopt")
+            raise ValueError(t("cli.ops.id_no_frontmatter"))
         return "frontmatter", target
     target = sources.get("sqlite") or sources.get("sidecar")
     if target is None:
-        raise ValueError("no canonical index or sidecar ID is available to adopt")
+        raise ValueError(t("cli.ops.id_no_canonical"))
     return "canonical", target
 
 
@@ -878,8 +924,7 @@ def _assert_id_is_unclaimed(
     claimants = _id_claimants(scan, rel_path, note_id)
     if claimants:
         raise ValueError(
-            f"{note_id} is already carried by {', '.join(claimants)}; adopting it here "
-            "would evict that note from the index. Resolve the duplicate first."
+            t("cli.ops.id_would_evict", note_id=note_id, claimants=", ".join(claimants))
         )
 
 
@@ -908,12 +953,16 @@ def _assert_migrated_sidecar_agrees(
             invalid_object_is_empty=True,
         )
     except (OSError, json.JSONDecodeError) as exc:
-        raise ValueError(f"cannot read migrated ID sidecar {migrated}: {exc}") from exc
+        raise ValueError(t("cli.ops.id_sidecar_unreadable", path=migrated, detail=exc)) from exc
     recorded = payload.get(rel_path)
     if recorded is not None and recorded != note_id:
         raise ValueError(
-            f"migrated sidecar {migrated} still maps {rel_path} to {recorded}; "
-            "resolve or remove that entry before repairing the identity"
+            t(
+                "cli.ops.id_sidecar_disagrees",
+                path=migrated,
+                rel_path=rel_path,
+                recorded=recorded,
+            )
         )
 
 
@@ -1009,8 +1058,7 @@ async def _apply_id_source_realignments(
             _realign_sidecar_entry(vault_root, rel_path, note_id, settings=settings)
         except OSError as exc:
             raise _PartialIdRepairError(
-                f"the note now carries {note_id}, but the sidecar could not be "
-                f"updated: {exc}. Re-run this command to finish the repair."
+                t("cli.ops.id_partial_sidecar", note_id=note_id, detail=exc)
             ) from exc
 
     try:
@@ -1022,9 +1070,7 @@ async def _apply_id_source_realignments(
         )
     except (OSError, sqlite3.Error) as exc:
         raise _PartialIdRepairError(
-            f"the note repair and any required sidecar realignment completed for {note_id}, "
-            f"but the index could not be realigned: {exc}. Re-run this command once the index "
-            "is free, or run `datacron reindex` with MCP servers stopped."
+            t("cli.ops.id_partial_index", note_id=note_id, detail=exc)
         ) from exc
     return sidecar_realigned, index_before, index_after
 
@@ -1046,7 +1092,7 @@ async def _repair_note_id(
 
     cleaned_hash = validate_expected_hash(expected_hash)
     if cleaned_hash is None:
-        raise ValueError("--expected-hash is required")
+        raise ValueError(t("cli.ops.expected_hash_required"))
     rel_path = rel_path.strip().replace("\\", "/")
     scan = scan_vault_read_only(
         vault_root,
@@ -1057,16 +1103,18 @@ async def _repair_note_id(
     _violation, sources = _resolve_id_violation(scan, rel_path)
     label, note_id = _canonical_id_for_action(action, sources)
     if not is_canonical_ulid(note_id):
-        raise ValueError(
-            f"{label} ID {note_id} is not a canonical 26-character Crockford ULID; "
-            "adopting it would propagate a malformed identity"
+        label_text = t(
+            "cli.ops.id_label_frontmatter"
+            if label == "frontmatter"
+            else "cli.ops.id_label_canonical"
         )
+        raise ValueError(t("cli.ops.id_not_canonical", label=label_text, note_id=note_id))
     _assert_id_is_unclaimed(scan, rel_path, note_id)
     _assert_migrated_sidecar_agrees(vault_root, rel_path, note_id, settings=settings)
 
     content_hash = dict(scan.content_hashes).get(rel_path)
     if content_hash != cleaned_hash:
-        raise WriteConflictError("note changed since inspection (hash mismatch); re-read and retry")
+        raise WriteConflictError(t("cli.ops.note_changed"))
 
     writer = _ops_writer(vault_root, settings)
     note_rewritten = sources.get("frontmatter") != note_id
@@ -1115,10 +1163,7 @@ async def _repair_note_id(
             VaultLockBusyError,
             sqlite3.Error,
         ) as exc:
-            raise _PartialIdRepairError(
-                "the note rewrite completed, but sidecar and index realignment stopped: "
-                f"{exc}. Re-run `datacron ops inspect-id` before any further repair."
-            ) from exc
+            raise _PartialIdRepairError(t("cli.ops.id_partial_realign", detail=exc)) from exc
     else:
         with writer.lock_note_identity(rel_path, expected_hash=cleaned_hash):
             locked_scan = scan_vault_read_only(
@@ -1129,9 +1174,7 @@ async def _repair_note_id(
             _locked_violation, locked_sources = _resolve_id_violation(locked_scan, rel_path)
             locked_label, locked_note_id = _canonical_id_for_action(action, locked_sources)
             if locked_sources != sources or locked_label != label or locked_note_id != note_id:
-                raise WriteConflictError(
-                    "identity sources changed since inspection; re-read and retry"
-                )
+                raise WriteConflictError(t("cli.ops.id_sources_changed"))
             _assert_id_is_unclaimed(locked_scan, rel_path, note_id)
             _assert_migrated_sidecar_agrees(vault_root, rel_path, note_id, settings=settings)
             sources = locked_sources
@@ -1195,7 +1238,7 @@ async def _index_status_label(db_path: Path) -> str:
     with. Reporting state must not change it.
     """
     if not db_path.exists():
-        return _INDEX_NOT_BUILT
+        return t("cli.status.index_not_built")
 
     from datacron.indexing.fts5_store import SQLiteFTS5Store  # noqa: PLC0415
 
@@ -1208,22 +1251,22 @@ async def _index_status_label(db_path: Path) -> str:
         # and a busy or unauthorized file is not a corrupt one. Sending the operator to
         # `datacron reindex` for a lock points at the one remedy that cannot help.
         _LOGGER.warning("Cannot open the index at %s: %s", db_path, exc)
-        return _INDEX_UNAVAILABLE
+        return t("cli.status.index_unavailable")
     except sqlite3.DatabaseError as exc:
         _LOGGER.warning("Index at %s is not readable as SQLite: %s", db_path, exc)
-        return _INDEX_CORRUPT
+        return t("cli.status.index_corrupt")
     except OSError as exc:
         _LOGGER.warning("Cannot open the index at %s: %s", db_path, exc)
-        return _INDEX_UNAVAILABLE
+        return t("cli.status.index_unavailable")
     finally:
         await store.close()
 
     if stats.note_count > 0:
-        return f"built ({stats.note_count} notes, {stats.chunk_count} chunks)"
-    return _INDEX_EMPTY
+        return t("cli.status.index_built", notes=stats.note_count, chunks=stats.chunk_count)
+    return t("cli.status.index_empty")
 
 
-@app.command()
+@app.command(help=t("cli.index.help"))
 def index(
     vault: Path | None = typer.Option(None, "--vault", "-v", help=VAULT_ROOT_HELP),
     memory_vault: Path | None = typer.Option(None, "--memory-vault", help=MEMORY_VAULT_HELP),
@@ -1233,7 +1276,7 @@ def index(
     asyncio.run(_run_index(vault_root, drop_first=False, settings=settings))
 
 
-@app.command()
+@app.command(help=t("cli.reindex.help"))
 def reindex(
     vault: Path | None = typer.Option(None, "--vault", "-v", help=VAULT_ROOT_HELP),
     memory_vault: Path | None = typer.Option(None, "--memory-vault", help=MEMORY_VAULT_HELP),
@@ -1248,18 +1291,13 @@ _REORGANIZE_JSON_HELP: Final[str] = t("cli.reorganize.json_help")
 _REORGANIZE_KIND_HELP: Final[str] = t("cli.reorganize.kind_help")
 _REORGANIZE_FRESHNESS_HELP: Final[str] = t("cli.reorganize.freshness_help")
 _REORGANIZE_FRESHNESS_BY_TYPE_HELP: Final[str] = t("cli.reorganize.freshness_by_type_help")
-_REORGANIZE_REQUIRES_DRY_RUN: Final[str] = t("cli.reorganize.requires_dry_run")
-_REORGANIZE_NO_CONFIG: Final[str] = t("cli.reorganize.no_config")
-_REORGANIZE_BAD_KIND: Final[str] = t("cli.reorganize.bad_kind")
-_REORGANIZE_BAD_VAULT: Final[str] = t("cli.reorganize.bad_vault")
-_REORGANIZE_BAD_CONFIG: Final[str] = t("cli.reorganize.bad_config")
 _EXIT_DEVIATIONS_FOUND: Final[int] = 1
 _EXIT_CONFIGURATION_ERROR: Final[int] = 2
 _PARAMETER_SOURCE_COMMAND_LINE: Final[str] = "COMMANDLINE"
 _EXIT_SCRUB_ANOMALIES: Final[int] = 2
 
 
-@app.command()
+@app.command(help=t("cli.reorganize.help"))
 def reorganize(
     vault: Path | None = typer.Option(None, "--vault", "-v", help=VAULT_ROOT_HELP),
     memory_vault: Path | None = typer.Option(None, "--memory-vault", help=MEMORY_VAULT_HELP),
@@ -1292,7 +1330,7 @@ def reorganize(
     from datacron.organization.report import render_json, render_text  # noqa: PLC0415
 
     if not dry_run:
-        typer.secho(_REORGANIZE_REQUIRES_DRY_RUN, fg=typer.colors.RED, err=True)
+        typer.secho(t("cli.reorganize.requires_dry_run"), fg=typer.colors.RED, err=True)
         raise typer.Exit(code=_EXIT_CONFIGURATION_ERROR)
 
     selected: DeviationKind | None = None
@@ -1302,7 +1340,7 @@ def reorganize(
         except ValueError:
             allowed = ", ".join(item.value for item in DeviationKind)
             typer.secho(
-                _REORGANIZE_BAD_KIND.format(value=kind, allowed=allowed),
+                t("cli.reorganize.bad_kind", value=kind, allowed=allowed),
                 fg=typer.colors.RED,
                 err=True,
             )
@@ -1316,12 +1354,12 @@ def reorganize(
         )
     except (OSError, RuntimeError, TypeError, ValueError) as exc:
         _error(
-            _REORGANIZE_BAD_CONFIG.format(detail=str(exc)),
+            t("cli.reorganize.bad_config", detail=str(exc)),
             exit_code=_EXIT_CONFIGURATION_ERROR,
         )
     if not vault_root.is_dir():
         _error(
-            _REORGANIZE_BAD_VAULT.format(vault_root=vault_root),
+            t("cli.reorganize.bad_vault", vault_root=vault_root),
             exit_code=_EXIT_CONFIGURATION_ERROR,
         )
 
@@ -1329,13 +1367,13 @@ def reorganize(
         config = _load_vault_yaml(vault_root, settings=settings)
     except (OSError, TypeError, ValueError, yaml.YAMLError) as exc:
         _error(
-            _REORGANIZE_BAD_CONFIG.format(detail=str(exc)),
+            t("cli.reorganize.bad_config", detail=str(exc)),
             exit_code=_EXIT_CONFIGURATION_ERROR,
         )
     if config is None:
         if freshness_days is None and not freshness_by_type:
             _error(
-                _REORGANIZE_NO_CONFIG.format(vault_root=vault_root),
+                t("cli.reorganize.no_config", vault_root=vault_root),
                 exit_code=_EXIT_CONFIGURATION_ERROR,
             )
         config = VaultConfig()
@@ -1350,7 +1388,7 @@ def reorganize(
         )
     except (OrganizationConfigurationError, OSError) as exc:
         _error(
-            _REORGANIZE_BAD_CONFIG.format(detail=str(exc)),
+            t("cli.reorganize.bad_config", detail=str(exc)),
             exit_code=_EXIT_CONFIGURATION_ERROR,
         )
     if selected is not None:
@@ -1359,12 +1397,12 @@ def reorganize(
             deviations=tuple(item for item in plan.deviations if item.kind is selected),
         )
 
-    _print(render_json(plan) if as_json else render_text(plan))
+    _print(render_json(plan) if as_json else render_text(plan, locale=cli_locale()))
     if plan.has_deviations:
         raise typer.Exit(code=_EXIT_DEVIATIONS_FOUND)
 
 
-@app.command(name="scrub-init")
+@app.command(name="scrub-init", help=t("cli.scrub.init_help"))
 def scrub_init(
     vault: Path | None = typer.Option(None, "--vault", "-v", help=VAULT_ROOT_HELP),
     memory_vault: Path | None = typer.Option(None, "--memory-vault", help=MEMORY_VAULT_HELP),
@@ -1380,12 +1418,16 @@ def scrub_init(
     except CanaryInitializationError as exc:
         _error(str(exc))
     _print(
-        f"Integrity canaries ready at {vault_root}: "
-        f"{result['created']} created, {result['existing']} unchanged"
+        t(
+            "cli.scrub.init_ready",
+            vault_root=vault_root,
+            created=result["created"],
+            existing=result["existing"],
+        )
     )
 
 
-@app.command()
+@app.command(help=t("cli.scrub.help"))
 def scrub(
     vault: Path | None = typer.Option(None, "--vault", "-v", help=VAULT_ROOT_HELP),
     memory_vault: Path | None = typer.Option(None, "--memory-vault", help=MEMORY_VAULT_HELP),
@@ -1396,10 +1438,21 @@ def scrub(
         state = asyncio.run(_run_scrub(vault_root, settings))
     except (OSError, ValueError) as exc:
         _error(t("cli.scrub.failed", detail=str(exc)))
-    status = "critical" if state.anomalies else ("complete" if state.completed else "running")
+    if state.anomalies:
+        status = t("cli.scrub.state_critical")
+    elif state.completed:
+        status = t("cli.scrub.state_complete")
+    else:
+        status = t("cli.scrub.state_running")
     _print(
-        f"Integrity scrub {status}: {state.checked_notes}/{state.total_notes} notes, "
-        f"{len(state.anomalies)} anomalies, pass {state.pass_id}"
+        t(
+            "cli.scrub.summary",
+            status=status,
+            checked=state.checked_notes,
+            total=state.total_notes,
+            anomalies=len(state.anomalies),
+            pass_id=state.pass_id,
+        )
     )
     if state.anomalies:
         raise typer.Exit(code=_EXIT_SCRUB_ANOMALIES)
@@ -1455,8 +1508,13 @@ async def _run_index(
             )
         duration_ms = (time.perf_counter() - started) * 1000.0
         _print(
-            f"Reindexed {rebuilt['reindexed_notes']} notes "
-            f"into generation {rebuilt['generation']} at {db_path} ({duration_ms:.0f} ms)"
+            t(
+                "cli.reindex.done",
+                reindexed=rebuilt["reindexed_notes"],
+                generation=rebuilt["generation"],
+                db_path=db_path,
+                duration_ms=duration_ms,
+            )
         )
         _LOGGER.info(
             "cli.reindex completed (vault=%s notes=%d chunks=%d generation=%d duration_ms=%.1f)",
@@ -1487,9 +1545,14 @@ async def _run_index(
 
     duration_ms = (time.perf_counter() - started) * 1000.0
     _print(
-        f"Indexed {stats['reindexed_notes']} notes "
-        f"({stats['skipped_notes']} unchanged, {stats['deleted_notes']} removed) "
-        f"into {db_path} ({duration_ms:.0f} ms)"
+        t(
+            "cli.index.done",
+            reindexed=stats["reindexed_notes"],
+            skipped=stats["skipped_notes"],
+            deleted=stats["deleted_notes"],
+            db_path=db_path,
+            duration_ms=duration_ms,
+        )
     )
     _LOGGER.info(
         "cli.index completed (vault=%s reindexed=%d skipped=%d deleted=%d "
@@ -1503,49 +1566,49 @@ async def _run_index(
     )
 
 
-@app.command(name="eval")
+@app.command(name="eval", help=t("cli.eval.help"))
 def eval_(
     questions: Path = typer.Option(
         ...,
         "--questions",
         exists=True,
-        help="Path to an eval-questions YAML file.",
+        help=t("cli.eval.questions_help"),
     ),
     vault: Path | None = typer.Option(None, "--vault", "-v", help=VAULT_ROOT_HELP),
     memory_vault: Path | None = typer.Option(None, "--memory-vault", help=MEMORY_VAULT_HELP),
     pipeline: EvalPipeline = typer.Option(
         EvalPipeline.TOOL,
         "--pipeline",
-        help="Retrieval layer to evaluate: tool or store.",
+        help=t("cli.eval.pipeline_help"),
         case_sensitive=False,
     ),
     transport: EvalTransport = typer.Option(
         EvalTransport.IMPL,
         "--transport",
-        help="Tool invocation transport: impl or e2e.",
+        help=t("cli.eval.transport_help"),
         case_sensitive=False,
     ),
     save_baseline: bool = typer.Option(
         False,
         "--save-baseline",
-        help="Save aggregate metrics as this vault's local baseline.",
+        help=t("cli.eval.save_baseline_help"),
     ),
     compare: bool = typer.Option(
         False,
         "--compare",
-        help="Compare against the vault-local baseline and enforce regression gates.",
+        help=t("cli.eval.compare_help"),
     ),
     json_output: bool = typer.Option(
         False,
         "--json",
-        help="Emit a machine-readable JSON report instead of the Rich table.",
+        help=t("cli.eval.json_help"),
     ),
 ) -> None:
     """Evaluate retrieval quality against the real MCP search pipeline."""
     if pipeline is EvalPipeline.STORE and transport is EvalTransport.E2E:
-        raise typer.BadParameter("--transport e2e requires --pipeline tool")
+        raise typer.BadParameter(t("cli.eval.e2e_requires_tool"))
     if save_baseline and compare:
-        raise typer.BadParameter("--save-baseline and --compare are mutually exclusive")
+        raise typer.BadParameter(t("cli.eval.baseline_exclusive"))
     vault_root, settings = _bind_cli_vault(vault, memory_vault)
     try:
         exit_code = asyncio.run(
@@ -1595,19 +1658,27 @@ async def _run_eval(
 
     db_path = sidecar_index_db(vault_root, settings=settings)
     if not db_path.exists():
-        _print("No index found. Run `datacron index` first.")
+        _print(_machine_text("cli.eval.no_index") if json_output else t("cli.eval.no_index"))
         return 1
 
-    questions = load_eval_questions(questions_path)
+    questions = load_eval_questions(
+        questions_path, locale=DEFAULT_LOCALE if json_output else cli_locale()
+    )
     config = _load_vault_yaml(vault_root, settings=settings) or VaultConfig()
     baseline = None
     if compare:
         try:
             baseline = load_baseline(vault_root)
         except FileNotFoundError:
-            message = f"No eval baseline found at {baseline_path(vault_root)}."
-            _print(json.dumps({"error": message}) if json_output else message)
+            missing_path = baseline_path(vault_root)
+            if json_output:
+                _print(
+                    json.dumps({"error": _machine_text("cli.eval.no_baseline", path=missing_path)})
+                )
+            else:
+                _print(t("cli.eval.no_baseline", path=missing_path))
             return 1
+    harness_locale = DEFAULT_LOCALE if json_output else cli_locale()
     store = SQLiteFTS5Store(term_map=config.query_expansion, archive_tags=config.archive_tags)
     ripgrep = RipgrepWrapper()
     datacron_app = build_app(
@@ -1619,7 +1690,7 @@ async def _run_eval(
 
     if transport is EvalTransport.E2E:
         async with e2e_search_transport(vault_root, settings) as search:
-            report = await LocalEvalHarness(tool_search=search).run(
+            report = await LocalEvalHarness(tool_search=search, locale=harness_locale).run(
                 questions,
                 datacron_app,
                 pipeline=pipeline,
@@ -1629,7 +1700,7 @@ async def _run_eval(
     else:
         await store.open(db_path, read_only=not datacron_app.write_policy.writes_allowed)
         try:
-            report = await LocalEvalHarness().run(
+            report = await LocalEvalHarness(locale=harness_locale).run(
                 questions,
                 datacron_app,
                 pipeline=pipeline,
@@ -1678,11 +1749,15 @@ def _finalize_eval_report(
         # with a question the search layer could not answer is not a clean
         # evaluation, and saving it as a baseline would gate every later run
         # against a partial one.
+        say = _machine_text if json_output else t
         for failure in report.failures:
-            _print(f"Eval question failed: {failure}")
+            _print(say("cli.eval.question_failed", failure=failure))
         _print(
-            f"{len(report.failures)} question(s) failed; "
-            f"{len(report.results)} measured. Refusing to report success."
+            say(
+                "cli.eval.questions_failed",
+                failed=len(report.failures),
+                measured=len(report.results),
+            )
         )
         return 1
     if report.summary.question_count == 0:
@@ -1692,8 +1767,7 @@ def _finalize_eval_report(
         # exited zero, so a question file that failed to load looked like a clean
         # evaluation.
         _print(
-            "No questions were evaluated; refusing to report success or save a baseline. "
-            "Check the question set path and its contents."
+            _machine_text("cli.eval.no_questions") if json_output else t("cli.eval.no_questions")
         )
         return 1
     saved_path = None
@@ -1712,26 +1786,28 @@ def _finalize_eval_report(
         if comparison is not None:
             _print_baseline_comparison(comparison)
         if saved_path is not None:
-            _print(f"Baseline saved to {saved_path}")
+            _print(t("cli.eval.baseline_saved", path=saved_path))
     return 1 if comparison is not None and not comparison.passed else 0
 
 
 def _print_baseline_comparison(comparison: BaselineComparison) -> None:
     """Print baseline deltas without importing eval models at CLI startup."""
-    _print("Baseline deltas (current - baseline):")
+    _print(t("cli.eval.deltas_header"))
     for metric, delta in comparison.deltas.items():
         _print(f"  {metric}: {delta:+.4f}")
     if not comparison.config_hash_matches:
-        _print("Warning: baseline and current retrieval config hashes differ.")
+        _print(t("cli.eval.warn_config_hash"))
     if not comparison.mode_matches:
-        _print("Warning: baseline and current pipeline/transport modes differ.")
+        _print(t("cli.eval.warn_modes"))
     if comparison.passed:
-        _print(f"Regression check: PASS (tolerance {comparison.tolerance:.3f})")
+        _print(t("cli.eval.regression_pass", tolerance=comparison.tolerance))
     else:
         _print(
-            "Regression check: FAIL - "
-            f"{', '.join(comparison.regressions)} exceeded tolerance "
-            f"{comparison.tolerance:.3f}"
+            t(
+                "cli.eval.regression_fail",
+                regressions=", ".join(comparison.regressions),
+                tolerance=comparison.tolerance,
+            )
         )
 
 
@@ -1760,7 +1836,9 @@ def _apply_cli_setup_preset(
     if runbook_vault is not None:
         explicit_fields.add("runbook_vault_path")
     try:
-        return apply_setup_preset(preset, plan, explicit_fields=explicit_fields)
+        return apply_setup_preset(
+            preset, plan, explicit_fields=explicit_fields, locale=cli_locale()
+        )
     except ValueError as exc:
         _error(str(exc))
 
@@ -1812,7 +1890,7 @@ def _load_cli_team_template(from_template: Path | None) -> TeamTemplate | None:
     from datacron.team_template import TeamTemplateError, load_team_template  # noqa: PLC0415
 
     try:
-        return load_team_template(from_template)
+        return load_team_template(from_template, locale=cli_locale())
     except TeamTemplateError as exc:
         _error(str(exc))
 
@@ -1847,13 +1925,13 @@ def _prompt_read_only_and_protocol(
     return resolved_read_only, resolved_protocol
 
 
-@app.command()
+@app.command(help=t("cli.setup.help"))
 def setup(
     vault: Path | None = typer.Option(
         None,
         "--vault",
         "-v",
-        help="Vault root to set up. Prompted interactively if omitted.",
+        help=t("cli.setup.vault_help"),
     ),
     memory_vault: Path | None = typer.Option(
         None,
@@ -1873,89 +1951,73 @@ def setup(
     client: str | None = typer.Option(
         None,
         "--client",
-        help=f"MCP client to configure ({', '.join(CLIENT_CHOICES)}). 'all' auto-detects.",
+        help=t("cli.setup.client_help", choices=", ".join(CLIENT_CHOICES)),
     ),
     scope: str | None = typer.Option(
         None,
         "--scope",
-        help=f"For --client all, config scope ({', '.join(INSTALL_SCOPE_CHOICES)}).",
+        help=t("cli.help.scope_choices", choices=", ".join(INSTALL_SCOPE_CHOICES)),
     ),
     enable_write: bool | None = typer.Option(
         None,
         "--enable-write/--no-write",
-        help=(
-            "Enable the confined write tools on a subfolder, or remove an existing "
-            "write allowlist. Omitted, a rerun keeps what the client config holds."
-        ),
+        help=(t("cli.setup.write_help")),
     ),
     write_path: Path | None = typer.Option(
         None,
         "--write-path",
-        help="Write-allowlisted directory (implies --enable-write).",
+        help=t("cli.setup.write_path_help"),
     ),
     machine_wide_write: bool = typer.Option(
         False,
         "--machine-wide-write",
-        help="Apply the write allowlist to the user environment for future clients.",
+        help=t("cli.setup.machine_wide_help"),
     ),
     durability: str | None = typer.Option(
         None,
         "--durability",
-        help="Durability mode (best-effort or strict).",
+        help=t("cli.setup.durability_help"),
     ),
     runbook_vault: Path | None = typer.Option(
         None,
         "--runbook-vault",
-        help=(
-            "Folder of the vault that holds runbooks, one sub-folder per project; "
-            "runbook_capture creates and fills runbooks there and nowhere else. "
-            "Omitted, a rerun keeps what the client config holds."
-        ),
+        help=(t("cli.setup.runbook_vault_help")),
     ),
     tool_profile: str | None = typer.Option(
         None,
         "--tool-profile",
-        help=(
-            f"MCP tool profile ({', '.join(sorted(VALID_TOOL_PROFILES))}). "
-            "Omitted, a rerun keeps what the client config holds."
-        ),
+        help=(t("cli.setup.tool_profile_help", profiles=", ".join(sorted(VALID_TOOL_PROFILES)))),
     ),
     read_only: bool | None = typer.Option(
         None,
         "--read-only/--no-read-only",
-        help=(
-            "Configure the server for certified read-only mode, or remove it. "
-            "Omitted, a rerun keeps what the client config holds."
-        ),
+        help=(t("cli.setup.read_only_help")),
     ),
     build_index: bool = typer.Option(
         True,
         "--index/--no-index",
-        help="Build the search index during setup.",
+        help=t("cli.setup.index_help"),
     ),
     reset: bool = typer.Option(
         False,
         "--reset",
-        help=(
-            "Reset all VAULT.yaml settings and the generated index before setup; "
-            "notes, identities, and audit data are preserved."
-        ),
+        help=(t("cli.setup.reset_help")),
     ),
     force: bool = typer.Option(
         False,
         "--force",
-        help="Overwrite an existing .datacron/VAULT.yaml.",
+        help=t("cli.help.force"),
     ),
     assume_yes: bool = typer.Option(
         False,
         "--yes",
         "-y",
-        help="Accept defaults for every unspecified option; no prompts.",
+        help=t("cli.setup.yes_help"),
     ),
     protocol_enabled: bool = typer.Option(
         False,
         "--protocol",
-        help="Install the Datacron memory protocol into detected client instructions.",
+        help=t("cli.setup.protocol_help"),
     ),
     preset: str | None = typer.Option(
         None,
@@ -2074,6 +2136,7 @@ def setup(
         force=force,
         reset=reset,
         vault_config_overrides={} if template is None else template.vault_config_values(),
+        locale=cli_locale(),
     )
     plan = _apply_cli_setup_preset(
         eff_preset,
@@ -2104,7 +2167,7 @@ def setup(
     except ClaudeDesktopConfigError as exc:
         # Raised when datacron-mcp cannot be located for the claude-code snippet,
         # after the vault was already initialized; it used to end in a traceback.
-        _error(f"Could not resolve the datacron-mcp command: {exc}")
+        _error(t("cli.setup.mcp_command_unresolved", detail=exc))
 
     clients_failed = bool(result.client_errors) or any(
         not outcome.installed for outcome in result.client_installs
@@ -2141,7 +2204,7 @@ def migrate_memory(
     scope: str = typer.Option(
         INSTALL_SCOPE_USER,
         "--scope",
-        help=f"For --client all, config scope ({', '.join(INSTALL_SCOPE_CHOICES)}).",
+        help=t("cli.help.scope_choices", choices=", ".join(INSTALL_SCOPE_CHOICES)),
     ),
     enable_write: bool | None = typer.Option(
         None,
@@ -2174,9 +2237,9 @@ def migrate_memory(
         _run_migration_cleanup_only(vault_root, target_memory, settings)
         return
     if client not in CLIENT_CHOICES:
-        _error(f"Unknown client {client!r}. Expected one of {list(CLIENT_CHOICES)}.")
+        _error(_unknown_client_text(client))
     if scope not in INSTALL_SCOPE_CHOICES:
-        _error(f"Unknown scope {scope!r}. Expected one of {list(INSTALL_SCOPE_CHOICES)}.")
+        _error(_unknown_scope_text(scope))
     # Omitted, the write choice keeps what the client entry for this vault holds: the
     # migration rewrites that entry, and a default of "enable" granted write access to
     # a client that never had it.
@@ -2200,6 +2263,7 @@ def migrate_memory(
                 install_scope=scope,
                 enable_write=resolved_enable_write,
                 settings=settings,
+                locale=cli_locale(),
             )
         )
     except (MigrationError, NotADirectoryError, OSError, ValueError) as exc:
@@ -2238,7 +2302,7 @@ def migrate_memory(
     _log_completion("migrate_memory", started)
     if outcome.client_errors:
         for err_msg in outcome.client_errors:
-            typer.secho(f"  error: {err_msg}", fg=typer.colors.RED, err=True)
+            typer.secho(t("cli.common.error_line", detail=err_msg), fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1)
 
 
@@ -2269,6 +2333,7 @@ def _run_migration_cleanup_only(vault_root: Path, memory_root: Path, settings: S
             memory_root,
             cleanup_only=True,
             settings=settings,
+            locale=cli_locale(),
         )
     except TypeError:
         _error(t("cli.migrate_memory.cleanup_only_unsupported"))
@@ -2299,10 +2364,7 @@ def _guard_vault_target(vault_root: Path) -> Path:
     the path was passed explicitly.
     """
     if vault_root == Path.home().resolve():
-        _error(
-            f"Refusing to use the user profile root as a vault ({vault_root}). "
-            "Create a dedicated directory and pass it with --vault."
-        )
+        _error(t("cli.setup.profile_root_refused", vault_root=vault_root))
     return vault_root
 
 
@@ -2369,26 +2431,22 @@ def _prompt_vault(vault: Path | None, assume_yes: bool) -> Path:
         cwd = Path.cwd().resolve()
         if sidecar_vault_config(cwd).exists():
             return _guard_vault_target(cwd)
-        _error(
-            "Non-interactive setup (--yes) needs an explicit vault. Pass --vault, "
-            "set DATACRON_VAULT_ROOT, or run from a directory that already "
-            "contains .datacron/VAULT.yaml."
-        )
+        _error(t("cli.setup.vault_required_non_interactive"))
     _explain(_SetupPrompt.VAULT)
-    answer = typer.prompt("Vault path", default=str(Path.cwd()))
+    answer = typer.prompt(t("cli.setup.vault_prompt"), default=str(Path.cwd()))
     return _guard_vault_target(Path(answer).expanduser().resolve())
 
 
 def _prompt_client(client: str | None, assume_yes: bool) -> str:
     if client is not None:
         if client not in CLIENT_CHOICES:
-            _error(f"Unknown client {client!r}. Expected one of {list(CLIENT_CHOICES)}.")
+            _error(_unknown_client_text(client))
         return client
     if assume_yes:
         return CLIENT_ALL
     _explain(_SetupPrompt.CLIENT)
     answer: str = typer.prompt(
-        "MCP client",
+        t("cli.setup.client_prompt"),
         default=CLIENT_ALL,
         type=click.Choice(list(CLIENT_CHOICES)),
     )
@@ -2398,13 +2456,13 @@ def _prompt_client(client: str | None, assume_yes: bool) -> str:
 def _prompt_scope(scope: str | None, client: str, assume_yes: bool) -> str:
     if scope is not None:
         if scope not in INSTALL_SCOPE_CHOICES:
-            _error(f"Unknown scope {scope!r}. Expected one of {list(INSTALL_SCOPE_CHOICES)}.")
+            _error(_unknown_scope_text(scope))
         return scope
     if client != CLIENT_ALL or assume_yes:
         return INSTALL_SCOPE_BOTH
     _explain(_SetupPrompt.SCOPE)
     answer: str = typer.prompt(
-        "Install scope",
+        t("cli.setup.scope_prompt"),
         default=INSTALL_SCOPE_BOTH,
         type=click.Choice(list(INSTALL_SCOPE_CHOICES)),
     )
@@ -2418,7 +2476,7 @@ def _prompt_durability(durability: str | None, assume_yes: bool) -> str:
         return DEFAULT_DURABILITY_MODE
     _explain(_SetupPrompt.DURABILITY)
     answer: str = typer.prompt(
-        "Durability mode",
+        t("cli.setup.durability_prompt"),
         default=DEFAULT_DURABILITY_MODE,
         type=click.Choice(sorted(VALID_DURABILITY_MODES)),
     )
@@ -2442,7 +2500,7 @@ def _prompt_write(
     """
     if write_path is not None:
         if enable_write is False:
-            _error("--write-path cannot be combined with --no-write.")
+            _error(t("cli.setup.write_path_no_write"))
         return True, [write_path.expanduser().resolve()]
     if enable_write is not None:
         if not enable_write:
@@ -2453,7 +2511,7 @@ def _prompt_write(
     _explain(_SetupPrompt.WRITE)
     _explain_current(current_write)
     answer = typer.confirm(
-        "Let my AI assistants write notes (in 3 dedicated subfolders only)?",
+        t("cli.setup.write_prompt"),
         default=bool(current_write),
     )
     decision = _kept_or_answer(answer, current_write)
@@ -2484,12 +2542,12 @@ def _prompt_write_paths(
         default_paths=", ".join(DEFAULT_WRITE_SUBFOLDERS),
     )
     answer = typer.prompt(
-        f"Write-allowlisted directories (separate with {os.pathsep!r})",
+        t("cli.setup.write_paths_prompt", separator=repr(os.pathsep)),
         default=default_value,
     )
     paths = [part.strip() for part in answer.split(os.pathsep) if part.strip()]
     if not paths:
-        _error("At least one write-allowlisted directory is required.")
+        _error(t("cli.setup.write_paths_required"))
     return [Path(path).expanduser().resolve() for path in paths]
 
 
@@ -2502,14 +2560,14 @@ def _prompt_machine_wide_write(
     """Collect the explicit user-environment opt-in and replacement choice."""
     if not enable_write:
         if requested:
-            _error("--machine-wide-write requires --enable-write or --write-path.")
+            _error(t("cli.setup.machine_wide_requires_write"))
         return False, False
     if not requested:
         if assume_yes:
             return False, False
         _explain(_SetupPrompt.MACHINE_WIDE_WRITE)
         requested = typer.confirm(
-            "Remember this permission for AI assistants installed later?",
+            t("cli.setup.machine_wide_prompt"),
             default=False,
         )
     if not requested:
@@ -2519,14 +2577,14 @@ def _prompt_machine_wide_write(
     requested_value = os.pathsep.join(str(path) for path in write_paths)
     replace = False
     if current is not None:
-        _print(f"Current user write allowlist: {current}")
+        _print(t("cli.setup.current_user_allowlist", value=current))
         if current != requested_value:
             if assume_yes:
-                _print("Existing user write allowlist differs; keeping it unchanged.")
+                _print(t("cli.setup.user_allowlist_differs"))
             else:
                 _explain(_SetupPrompt.REPLACE_WRITE_ENV)
                 replace = typer.confirm(
-                    "Replace the existing user write allowlist?",
+                    t("cli.setup.replace_allowlist_prompt"),
                     default=False,
                 )
     return True, replace
@@ -2537,18 +2595,22 @@ def _render_machine_write_env(result: SetupResult) -> None:
     env_result = result.machine_write_env
     if env_result is None:
         return
+    value = env_result.effective_value
     if env_result.action == "preserved":
-        _print(f"  user env:   kept existing -> {env_result.effective_value}")
+        _print(t("cli.setup.user_env_kept", value=value))
         if env_result.export_command is not None:
-            _print("  user env:   add this line to your shell profile:")
+            _print(t("cli.setup.user_env_add_line"))
             _print(env_result.export_command)
     elif env_result.action == "unchanged":
-        _print(f"  user env:   already set -> {env_result.effective_value}")
+        _print(t("cli.setup.user_env_already_set", value=value))
     elif env_result.action == "manual-export":
-        _print("  user env:   add this line to your shell profile:")
+        _print(t("cli.setup.user_env_add_line"))
         _print(env_result.export_command or "")
+    elif env_result.action == "created":
+        _print(t("cli.setup.user_env_created", value=value))
     else:
-        _print(f"  user env:   {env_result.action} -> {env_result.effective_value}")
+        # The remaining action of the closed set: "replaced".
+        _print(t("cli.setup.user_env_replaced", value=value))
 
 
 def _unapplied_suffix(result: SetupResult) -> str:
@@ -2565,75 +2627,83 @@ def _unapplied_suffix(result: SetupResult) -> str:
         or result.stdio_config is not None
         or any(outcome.installed for outcome in result.client_installs)
     )
-    return "" if applied else "  (requested; no client config was written)"
+    return "" if applied else t("cli.setup.unapplied_suffix")
 
 
 def _render_tool_profile(result: SetupResult, suffix: str) -> None:
     """Report the tool profile and runbook vault the written configs hold, preserved ones too."""
     if result.tool_profile is not None:
-        _print(f"  tools:      {result.tool_profile}{suffix}")
+        _print(t("cli.setup.summary_tools", profile=result.tool_profile, suffix=suffix))
     if result.runbook_vault_path is not None:
-        _print(f"  runbooks:   {result.runbook_vault_path}{suffix}")
+        _print(t("cli.setup.summary_runbooks", path=result.runbook_vault_path, suffix=suffix))
 
 
 def _render_unapplied_action(result: SetupResult, suffix: str) -> None:
     """Say what to do when the run had nowhere to put the settings it chose."""
     if not suffix or not (result.write_paths or result.read_only):
         return
-    _print(
-        "  action:     set DATACRON_WRITE_PATHS, DATACRON_READ_ONLY and "
-        "DATACRON_DURABILITY yourself, or rerun with a client"
-    )
+    _print(t("cli.setup.summary_unapplied_action"))
 
 
 def _render_setup_problems(result: SetupResult) -> None:
     """Print client configurations that failed, then non-fatal warnings."""
     for client_error in result.client_errors:
-        typer.secho(f"  error: {client_error}", fg=typer.colors.RED, err=True)
+        typer.secho(t("cli.common.error_line", detail=client_error), fg=typer.colors.RED, err=True)
     for warning in result.warnings:
-        typer.secho(f"  warning: {warning}", fg=typer.colors.YELLOW, err=True)
+        typer.secho(t("cli.common.warning_line", detail=warning), fg=typer.colors.YELLOW, err=True)
 
 
 def _render_setup_result(result: SetupResult, *, failed: bool = False) -> None:
     _print("")
-    _print("Datacron setup finished with errors." if failed else "Datacron setup complete.")
-    _print(f"  vault:      {result.bootstrap.vault_path}")
+    _print(t("cli.setup.finished_errors") if failed else t("cli.setup.finished"))
+    _print(t("cli.setup.summary_vault", path=result.bootstrap.vault_path))
     if result.memory_vault_path is not None:
-        _print(f"  memory:     {result.memory_vault_path}")
+        _print(t("cli.setup.summary_memory", path=result.memory_vault_path))
     if result.reset_result is not None:
-        config_status = "removed" if result.reset_result.config_removed else "not present"
-        index_status = "removed" if result.reset_result.index_removed else "not present"
-        _print(f"  reset:      config {config_status} / index {index_status}")
+        config_status = (
+            t("cli.setup.reset_config_removed")
+            if result.reset_result.config_removed
+            else t("cli.setup.reset_config_absent")
+        )
+        index_status = (
+            t("cli.setup.reset_index_removed")
+            if result.reset_result.index_removed
+            else t("cli.setup.reset_index_absent")
+        )
+        _print(t("cli.setup.summary_reset", config=config_status, index=index_status))
     if result.indexed_notes is not None:
-        _print(f"  indexed:    {result.indexed_notes} notes")
+        _print(t("cli.setup.summary_indexed", count=result.indexed_notes))
     elif result.index_error is not None:
-        _print(f"  index:      deferred - {result.index_error}")
-        _print("  action:     run `datacron index` when indexing is available")
+        _print(t("cli.setup.summary_index_deferred", error=result.index_error))
+        _print(t("cli.setup.summary_index_action"))
     else:
-        _print("  index:      skipped (--no-index)")
+        _print(t("cli.setup.summary_index_skipped"))
     suffix = _unapplied_suffix(result)
     if result.write_paths:
         _print(
-            f"  writing:    enabled -> "
-            f"{os.pathsep.join(str(path) for path in result.write_paths)}{suffix}"
+            t(
+                "cli.setup.summary_writing_enabled",
+                paths=os.pathsep.join(str(path) for path in result.write_paths),
+                suffix=suffix,
+            )
         )
     else:
-        _print("  writing:    disabled")
+        _print(t("cli.setup.summary_writing_disabled"))
     _render_machine_write_env(result)
-    _print(f"  durability: {result.durability}{suffix}")
+    _print(t("cli.setup.summary_durability", value=result.durability, suffix=suffix))
     _render_tool_profile(result, suffix)
-    _print(f"  read-only:  {'yes' if result.read_only else 'no'}{suffix}")
+    _print(t("cli.setup.summary_read_only", state=_yes_no(bool(result.read_only)), suffix=suffix))
     _render_unapplied_action(result, suffix)
     if result.client_config_path is not None:
-        _print(f"  client:     {result.client_config_path}")
-        _print("Restart Claude Desktop for the change to take effect.")
+        _print(t("cli.setup.summary_client", path=result.client_config_path))
+        _print(t("cli.setup.restart_desktop"))
     if result.stdio_config is not None:
         _print("")
-        _print("Add this server to your Claude Code (stdio) MCP config:")
+        _print(t("cli.setup.stdio_intro"))
         _print(result.stdio_config)
     if result.client_installs:
         _print("")
-        _print("MCP clients registered:")
+        _print(t("cli.setup.clients_registered"))
         for outcome in result.client_installs:
             mark = "ok " if outcome.installed else "err"
             detail = "" if outcome.installed else f" - {outcome.detail}"
@@ -2643,21 +2713,21 @@ def _render_setup_result(result: SetupResult, *, failed: bool = False) -> None:
             )
     _render_setup_problems(result)
     if result.machine_write_env is not None:
-        _print("Restart all already-open MCP clients to inherit the user environment.")
-    _print("Verify from your client with get_health, or run `datacron status`.")
+        _print(t("cli.setup.restart_clients"))
+    _print(t("cli.setup.verify_hint"))
 
 
-@app.command()
+@app.command(help=t("cli.unregister.help"))
 def unregister(
     client: str | None = typer.Option(
         CLIENT_ALL,
         "--client",
-        help="Client identifier to clean, or all (default).",
+        help=t("cli.unregister.client_help"),
     ),
     scope: str | None = typer.Option(
         INSTALL_SCOPE_BOTH,
         "--scope",
-        help=f"Config scope ({', '.join(INSTALL_SCOPE_CHOICES)}); defaults to both.",
+        help=t("cli.unregister.scope_help", choices=", ".join(INSTALL_SCOPE_CHOICES)),
     ),
     vault: Path | None = typer.Option(
         None,
@@ -2669,7 +2739,7 @@ def unregister(
         False,
         "--yes",
         "-y",
-        help="Remove entries without confirmation.",
+        help=t("cli.unregister.yes_help"),
     ),
 ) -> None:
     """Remove Datacron's MCP entry from existing client configs."""
@@ -2684,10 +2754,14 @@ def unregister(
 
     if resolved_client != CLIENT_ALL and resolved_client not in ALL_CLIENT_IDS:
         _error(
-            f"Unknown client {resolved_client!r}. Expected 'all' or one of {list(ALL_CLIENT_IDS)}."
+            t(
+                "cli.unregister.unknown_client",
+                client=repr(resolved_client),
+                choices=list(ALL_CLIENT_IDS),
+            )
         )
     if resolved_scope not in INSTALL_SCOPE_CHOICES:
-        _error(f"Unknown scope {resolved_scope!r}. Expected one of {list(INSTALL_SCOPE_CHOICES)}.")
+        _error(_unknown_scope_text(resolved_scope))
 
     scopes = _scopes_for(resolved_scope)
     project_dir: Path | None = None
@@ -2701,26 +2775,26 @@ def unregister(
         include=include,
     )
     if not targets:
-        _print("No client config found; nothing to unregister.")
+        _print(t("cli.unregister.nothing"))
         _log_completion("unregister", started)
         return
 
     if not assume_yes and not typer.confirm(
-        f"Remove Datacron from {len(targets)} client config(s)?",
+        t("cli.unregister.confirm", count=len(targets)),
         default=True,
     ):
-        _print("Aborted; nothing changed.")
+        _print(t("cli.unregister.aborted"))
         _log_completion("unregister", started)
         return
 
     outcomes = unregister_targets(targets)
-    _print("MCP client configs:")
+    _print(t("cli.unregister.header"))
     for outcome in outcomes:
         mark = "ok " if outcome.successful else "err"
         state = (
-            "removed"
+            t("cli.unregister.state_removed")
             if outcome.changed
-            else "already unregistered"
+            else t("cli.unregister.state_already")
             if outcome.successful
             else outcome.detail
         )
@@ -2747,11 +2821,13 @@ def unregister(
 # ---------------------------------------------------------------------------
 
 
-@protocol_app.command("status")
+@protocol_app.command("status", help=t("cli.protocol.status_help"))
 def protocol_status_command(
-    client: str = typer.Option(PROTOCOL_ALL, "--client", help="Client identifier or all."),
-    scope: str = typer.Option(SCOPE_USER, "--scope", help="user or project"),
-    project: Path | None = typer.Option(None, "--project", help="Project root."),
+    client: str = typer.Option(PROTOCOL_ALL, "--client", help=t("cli.protocol.status_client_help")),
+    scope: str = typer.Option(SCOPE_USER, "--scope", help=t("cli.protocol.status_scope_help")),
+    project: Path | None = typer.Option(
+        None, "--project", help=t("cli.protocol.status_project_help")
+    ),
 ) -> None:
     """Inspect protocol distribution as JSON without modifying client files."""
 
@@ -2766,22 +2842,22 @@ def protocol_status_command(
     typer.echo(json.dumps(result, indent=2))
 
 
-@protocol_app.command("install")
+@protocol_app.command("install", help=t("cli.protocol.install_help"))
 def protocol_install(
     client: str = typer.Option(
         PROTOCOL_ALL,
         "--client",
-        help=(f"Client identifier ({', '.join(PROTOCOL_CLIENT_IDS)}), or all detected clients."),
+        help=(t("cli.protocol.install_client_help", ids=", ".join(PROTOCOL_CLIENT_IDS))),
     ),
     scope: str = typer.Option(
         SCOPE_USER,
         "--scope",
-        help=f"Protocol target scope ({', '.join(INSTALL_SCOPE_CHOICES)}).",
+        help=t("cli.protocol.scope_help", choices=", ".join(INSTALL_SCOPE_CHOICES)),
     ),
     project: Path | None = typer.Option(
         None,
         "--project",
-        help="Code project root for project-scope protocol targets; defaults to cwd.",
+        help=t("cli.protocol.project_help"),
     ),
 ) -> None:
     """Install or refresh the marked Datacron memory protocol block."""
@@ -2805,22 +2881,22 @@ def protocol_install(
         raise typer.Exit(code=1)
 
 
-@protocol_app.command("uninstall")
+@protocol_app.command("uninstall", help=t("cli.protocol.uninstall_help"))
 def protocol_uninstall(
     client: str = typer.Option(
         PROTOCOL_ALL,
         "--client",
-        help=(f"Client identifier ({', '.join(PROTOCOL_CLIENT_IDS)}), or all relevant clients."),
+        help=(t("cli.protocol.uninstall_client_help", ids=", ".join(PROTOCOL_CLIENT_IDS))),
     ),
     scope: str = typer.Option(
         SCOPE_USER,
         "--scope",
-        help=f"Protocol target scope ({', '.join(INSTALL_SCOPE_CHOICES)}).",
+        help=t("cli.protocol.scope_help", choices=", ".join(INSTALL_SCOPE_CHOICES)),
     ),
     project: Path | None = typer.Option(
         None,
         "--project",
-        help="Code project root for project-scope protocol targets; defaults to cwd.",
+        help=t("cli.protocol.project_help"),
     ),
 ) -> None:
     """Remove only the marked Datacron memory protocol block."""
@@ -2851,7 +2927,11 @@ def _resolve_protocol_scopes(
     """Validate a CLI scope selector and resolve its optional code-project root."""
     if scope not in INSTALL_SCOPE_CHOICES:
         raise ValueError(
-            f"Unknown protocol scope {scope!r}. Expected one of {list(INSTALL_SCOPE_CHOICES)}."
+            t(
+                "cli.protocol.unknown_scope",
+                scope=repr(scope),
+                choices=list(INSTALL_SCOPE_CHOICES),
+            )
         )
     scopes = _scopes_for(scope)
     project_dir = None
@@ -2863,11 +2943,7 @@ def _resolve_protocol_scopes(
             # project rule to the exact path a user-scope rule uses. Cursor then
             # has one file playing both parts, and the next user-scope install
             # treats it as a leftover to strip.
-            _print(
-                "  warning:    project scope resolved to your home directory; "
-                "a project rule written there collides with the user-scope one. "
-                "Pass --project <path> to the code project you mean."
-            )
+            _print(t("cli.protocol.home_scope_warning"))
     return scopes, project_dir
 
 
@@ -2896,6 +2972,38 @@ def _install_setup_protocol(
     return outcomes
 
 
+_PROTOCOL_DETAIL_KEYS: Final[dict[str, str]] = {
+    DETAIL_INSTALLED: "cli.protocol.detail_installed",
+    DETAIL_ALREADY_INSTALLED: "cli.protocol.detail_already_installed",
+    DETAIL_REMOVED: "cli.protocol.detail_removed",
+    DETAIL_ALREADY_ABSENT: "cli.protocol.detail_already_absent",
+    DETAIL_FOREIGN_FILE_UNCHANGED: "cli.protocol.detail_foreign_file",
+    DETAIL_NO_USER_TARGET: "cli.protocol.detail_no_user_target",
+    DETAIL_OBSOLETE_BLOCK_REMOVED: "cli.protocol.detail_obsolete_block_removed",
+    DETAIL_MANUAL_SETUP_REQUIRED: "cli.protocol.detail_manual_setup_required",
+}
+
+
+def _protocol_detail_text(detail: str) -> str:
+    """Render a fixed installer detail in the CLI locale; pass any other text through.
+
+    The installer names its fixed details as English constants and builds the Claude
+    Desktop and Cursor manual notes from its own catalog. Anything else (an exception
+    message) is not ours to translate and is returned unchanged.
+    """
+    key = _PROTOCOL_DETAIL_KEYS.get(detail)
+    if key is not None:
+        return t(key)
+    if detail.startswith(DETAIL_NO_PROJECT_TARGET_PREFIX):
+        client_id = detail[len(DETAIL_NO_PROJECT_TARGET_PREFIX) :]
+        return t("cli.protocol.detail_no_project_target", client_id=client_id)
+    if detail == claude_desktop_manual_install():
+        return claude_desktop_manual_install(cli_locale())
+    if detail == claude_desktop_manual_uninstall():
+        return claude_desktop_manual_uninstall(cli_locale())
+    return detail
+
+
 def _render_protocol_outcomes(
     outcomes: list[ProtocolInstallOutcome],
     *,
@@ -2904,23 +3012,32 @@ def _render_protocol_outcomes(
     """Render protocol instruction outcomes and return whether any failed."""
     if not outcomes:
         if operation == "install":
-            _print("No supported clients detected; protocol instructions were not installed.")
+            _print(t("cli.protocol.none_install"))
         else:
-            _print("No supported client instruction files found; nothing to uninstall.")
+            _print(t("cli.protocol.none_uninstall"))
         return False
 
-    _print("Protocol client instructions:")
+    _print(t("cli.protocol.header"))
     for outcome in outcomes:
         if outcome.skipped:
             target = f"{outcome.instruction_path} - " if outcome.instruction_path else ""
-            _print(f"  [skip] {outcome.display_name}: {target}{outcome.detail}")
+            _print(
+                f"  [skip] {outcome.display_name}: {target}{_protocol_detail_text(outcome.detail)}"
+            )
             if outcome.manual_instructions:
-                for line in outcome.manual_instructions.splitlines():
+                manual = (
+                    cursor_manual_instructions(cli_locale())
+                    if outcome.manual_instructions == cursor_manual_instructions()
+                    else outcome.manual_instructions
+                )
+                for line in manual.splitlines():
                     _print(f"         {line}" if line else "")
             continue
         mark = "ok " if outcome.successful else "err"
-        path = outcome.instruction_path or "n/a"
-        message = f"  [{mark}] {outcome.display_name}: {path} - {outcome.detail}"
+        path = outcome.instruction_path or t("cli.common.not_applicable")
+        message = (
+            f"  [{mark}] {outcome.display_name}: {path} - {_protocol_detail_text(outcome.detail)}"
+        )
         if outcome.successful:
             _print(message)
         else:
@@ -2933,7 +3050,7 @@ def _render_protocol_outcomes(
 # ---------------------------------------------------------------------------
 
 
-@mcp_app.command("serve")
+@mcp_app.command("serve", help=t("cli.mcp.serve_help"))
 def mcp_serve(
     vault: Path | None = typer.Option(None, "--vault", "-v", help=VAULT_ROOT_HELP),
 ) -> None:
@@ -2965,12 +3082,12 @@ def mcp_serve(
         _LOGGER.info("cli.mcp_serve received KeyboardInterrupt; exiting cleanly")
 
 
-@mcp_app.command("install")
+@mcp_app.command("install", help=t("cli.mcp.install_help"))
 def mcp_install(
     client: str = typer.Option(
         ...,
         "--client",
-        help="Client identifier (claude-desktop).",
+        help=t("cli.mcp.install_client_help"),
     ),
     vault: Path | None = typer.Option(
         None,
@@ -2981,7 +3098,7 @@ def mcp_install(
     config_path: Path | None = typer.Option(
         None,
         "--config-path",
-        help="Override the target config file (for testing or non-standard installs).",
+        help=t("cli.mcp.install_config_path_help"),
     ),
 ) -> None:
     """Write the Datacron MCP server entry into a target client's config."""
@@ -2989,7 +3106,7 @@ def mcp_install(
     vault_root = _resolve_vault_root(vault, settings)
 
     if client != "claude-desktop":
-        _error(f"Unknown client: {client!r}. Supported: claude-desktop.")
+        _error(t("cli.mcp.unknown_client", client=repr(client)))
 
     from datacron.installers.claude_desktop import (  # noqa: PLC0415
         ClaudeDesktopConfigError,
@@ -2999,10 +3116,10 @@ def mcp_install(
     try:
         target = install_claude_desktop_config(vault_root, config_path=config_path)
     except ClaudeDesktopConfigError as exc:
-        _error(f"Could not write Claude Desktop config: {exc}")
+        _error(t("cli.mcp.install_failed", detail=exc))
 
-    _print(f"Wrote Datacron MCP entry to {target}")
-    _print("Restart Claude Desktop for the change to take effect.")
+    _print(t("cli.mcp.wrote_entry", target=target))
+    _print(t("cli.setup.restart_desktop"))
     _LOGGER.info(
         "cli.mcp_install completed (client=%s vault=%s config=%s)",
         client,
@@ -3011,7 +3128,7 @@ def mcp_install(
     )
 
 
-@app.command("graph-health")
+@app.command("graph-health", help=t("cli.graph_health.help"))
 def graph_health_cmd(
     vault_arg: Path | None = typer.Argument(
         None,
@@ -3033,12 +3150,12 @@ def graph_health_cmd(
         "--hub-limit",
         min=1,
         max=100,
-        help="Maximum number of top hub notes to report.",
+        help=t("cli.graph_health.top_help"),
     ),
     as_json: bool = typer.Option(
         False,
         "--json",
-        help="Emit machine-readable JSON output.",
+        help=t("cli.help.json_output"),
     ),
 ) -> None:
     """Analyze wikilink integrity, orphan notes, hub notes, and cross-vault links."""
@@ -3094,7 +3211,7 @@ def graph_health_cmd(
         )
 
 
-@app.command("compact-memory")
+@app.command("compact-memory", help=t("cli.compact_memory.help"))
 def compact_memory_cmd(
     vault_arg: Path | None = typer.Argument(
         None,
@@ -3115,17 +3232,17 @@ def compact_memory_cmd(
         30,
         "--older-than-days",
         min=0,
-        help="Consolidate journal notes older than this number of days.",
+        help=t("cli.compact_memory.older_than_help"),
     ),
     apply: bool = typer.Option(
         False,
         "--apply/--dry-run",
-        help="Write monthly digests and tag compacted source journals (default: --dry-run).",
+        help=t("cli.compact_memory.apply_help"),
     ),
     as_json: bool = typer.Option(
         False,
         "--json",
-        help="Emit machine-readable JSON output.",
+        help=t("cli.help.json_output"),
     ),
 ) -> None:
     """Consolidate historical _memory/journal/ notes into monthly archive digests."""
@@ -3181,13 +3298,13 @@ def compact_memory_cmd(
 
 config_app = typer.Typer(
     name="config",
-    help="Inspect or update .datacron/VAULT.yaml under Compare-And-Swap (CAS) protection.",
+    help=t("cli.config.help"),
     no_args_is_help=True,
 )
 app.add_typer(config_app, name="config")
 
 
-@config_app.command("get")
+@config_app.command("get", help=t("cli.config.get_help"))
 def config_get_cmd(
     vault_arg: Path | None = typer.Argument(
         None,
@@ -3202,7 +3319,7 @@ def config_get_cmd(
     target: str = typer.Option(
         "vault",
         "--target",
-        help="Configuration target ('vault' or 'companion').",
+        help=t("cli.help.config_target"),
     ),
     memory_vault: Path | None = typer.Option(
         None,
@@ -3212,7 +3329,7 @@ def config_get_cmd(
     as_json: bool = typer.Option(
         False,
         "--json/--text",
-        help="Emit machine-readable CAS configuration snapshot.",
+        help=t("cli.help.config_snapshot"),
     ),
 ) -> None:
     """Read `.datacron/VAULT.yaml` or Companion profile and its SHA-256 CAS hash."""
@@ -3224,7 +3341,8 @@ def config_get_cmd(
 
     clean_target = target.strip().lower()
     if clean_target not in {"vault", "companion"}:
-        typer.echo(f"Error: Unknown --target {target!r}", err=True)
+        say = _machine_text if as_json else t
+        typer.echo(say("cli.config.unknown_target", target=repr(target)), err=True)
         raise typer.Exit(code=EXIT_VALIDATION_ERROR)
     if clean_target == "companion":
         comp_snap = read_companion_profile()
@@ -3248,12 +3366,12 @@ def config_get_cmd(
     _print(f"valid: {snap.valid}")
 
 
-@config_app.command("set")
+@config_app.command("set", help=t("cli.config.set_help"))
 def config_set_cmd(
     values_json: str = typer.Option(
         ...,
         "--values-json",
-        help="JSON object containing VAULT.yaml or Companion profile fields to write.",
+        help=t("cli.config.set_payload_help"),
     ),
     vault_arg: Path | None = typer.Argument(
         None,
@@ -3268,7 +3386,7 @@ def config_set_cmd(
     target: str = typer.Option(
         "vault",
         "--target",
-        help="Configuration target ('vault' or 'companion').",
+        help=t("cli.help.config_target"),
     ),
     memory_vault: Path | None = typer.Option(
         None,
@@ -3278,12 +3396,12 @@ def config_set_cmd(
     expected_hash: str | None = typer.Option(
         None,
         "--expected-hash",
-        help="Expected SHA-256 content_hash from `datacron config get`.",
+        help=t("cli.config.set_expected_hash_help"),
     ),
     expect_absent: bool = typer.Option(
         False,
         "--expect-absent",
-        help="Require target file not to exist before writing.",
+        help=t("cli.config.set_create_only_help"),
     ),
     reset_invalid: bool = typer.Option(
         False,
@@ -3293,7 +3411,7 @@ def config_set_cmd(
     as_json: bool = typer.Option(
         False,
         "--json/--text",
-        help="Emit machine-readable CAS configuration snapshot.",
+        help=t("cli.help.config_snapshot"),
     ),
 ) -> None:
     """Atomically write `.datacron/VAULT.yaml` or Companion profile with CAS verification."""
@@ -3307,17 +3425,19 @@ def config_set_cmd(
         write_vault_config_cas,
     )
 
+    # Under --json a program reads the result, so the texts stay in the default language.
+    say = _machine_text if as_json else t
     clean_target = target.strip().lower()
     if clean_target not in {"vault", "companion"}:
-        typer.echo(f"Error: Unknown --target {target!r}", err=True)
+        typer.echo(say("cli.config.unknown_target", target=repr(target)), err=True)
         raise typer.Exit(code=EXIT_VALIDATION_ERROR)
 
     try:
         decoded = json.loads(values_json)
         if not isinstance(decoded, dict):
-            raise ValueError("--values-json must decode to a JSON object")
+            raise ValueError(say("cli.config.values_json_object"))
     except (json.JSONDecodeError, ValueError) as exc:
-        typer.echo(f"Error: {exc}", err=True)
+        typer.echo(say("cli.config.error_line", detail=exc), err=True)
         raise typer.Exit(code=EXIT_VALIDATION_ERROR) from exc
 
     if clean_target == "companion":
@@ -3328,7 +3448,13 @@ def config_set_cmd(
         except (SystemPolicyError, ValidationError) as exc:
             _error(str(exc), exit_code=EXIT_VALIDATION_ERROR)
         if companion_read_only and not (decoded and set(decoded) <= {"ui_language"}):
-            typer.echo(f"Error: {t('cli.config.companion_read_only_refused')}", err=True)
+            typer.echo(
+                say(
+                    "cli.config.error_line",
+                    detail=say("cli.config.companion_read_only_refused"),
+                ),
+                err=True,
+            )
             raise typer.Exit(code=ConfigReadOnlyError.exit_code)
         current_comp = read_companion_profile()
         # Without an explicit precondition, guard against an edit made between this
@@ -3350,7 +3476,7 @@ def config_set_cmd(
                 expect_absent=expect_absent,
             )
         except ConfigContractError as exc:
-            typer.echo(f"Error: {exc}", err=True)
+            typer.echo(say("cli.config.error_line", detail=exc), err=True)
             raise typer.Exit(code=exc.exit_code) from exc
         if as_json:
             _print(json.dumps(comp_snap.to_dict(), indent=2, sort_keys=True))
@@ -3378,7 +3504,7 @@ def config_set_cmd(
         # refuses in the same case. VAULT.yaml's own read_only key is not consulted, so
         # `config set` can still turn it off.
         if settings.read_only:
-            raise ConfigReadOnlyError(t("cli.config.read_only_refused"))
+            raise ConfigReadOnlyError(say("cli.config.read_only_refused"))
         snap = write_vault_config_cas(
             vault_root,
             decoded,
@@ -3388,7 +3514,7 @@ def config_set_cmd(
             allow_reset=reset_invalid,
         )
     except ConfigContractError as exc:
-        typer.echo(f"Error: {exc}", err=True)
+        typer.echo(say("cli.config.error_line", detail=exc), err=True)
         raise typer.Exit(code=exc.exit_code) from exc
 
     if as_json:
@@ -3403,7 +3529,7 @@ def config_set_cmd(
     )
 
 
-@app.command("companion")
+@app.command("companion", help=t("cli.companion.help"))
 def companion_cmd(
     vault: Path | None = typer.Option(
         None,
@@ -3421,12 +3547,12 @@ def companion_cmd(
         "--port",
         min=0,
         max=65535,
-        help="Localhost TCP port (0 selects an ephemeral free port).",
+        help=t("cli.companion.port_help"),
     ),
     no_browser: bool = typer.Option(
         False,
         "--no-browser",
-        help="Start the Companion server without opening a desktop window.",
+        help=t("cli.companion.no_window_help"),
     ),
 ) -> None:
     """Launch the Datacron Companion graphical control panel on 127.0.0.1."""

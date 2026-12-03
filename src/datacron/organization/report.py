@@ -14,7 +14,8 @@
 """Rendering of an organization plan.
 
 Every operator-facing string in this feature lives here and nowhere else. The
-JSON form is the contract other tools read; the text form is for the eye.
+JSON form is the contract other tools read; the text form is for the eye and is
+rendered in the catalog locale the caller passes (English by default).
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from __future__ import annotations
 import json
 from typing import Final
 
+from datacron.i18n import DEFAULT_LOCALE, t
 from datacron.organization.planner import (
     DeviationKind,
     OrganizationPlan,
@@ -33,17 +35,6 @@ __all__ = [
     "render_text",
 ]
 
-_SUMMARY_HEADING: Final[str] = "Organization report"
-_NO_RULES_MESSAGE: Final[str] = (
-    "No organization rules declared in .datacron/VAULT.yaml -- nothing to measure."
-)
-_CLEAN_MESSAGE: Final[str] = "No deviation found."
-_FRESHNESS_HEADING: Final[str] = "Freshness (older than {days} days): {count}"
-_FRESHNESS_MISSING: Final[str] = "never verified"
-_FRESHNESS_AGE: Final[str] = "{age} days"
-_TYPE_FRESHNESS_HEADING: Final[str] = "Freshness by type (review_after_days): {count}"
-_TYPE_FRESHNESS_STALE: Final[str] = "{status}, {age} of {window} days"
-_TYPE_FRESHNESS_OTHER: Final[str] = "{status}, window {window} days"
 _KIND_COLUMN_WIDTH: Final[int] = max(len(kind.value) for kind in DeviationKind)
 
 
@@ -61,57 +52,93 @@ def render_json(plan: OrganizationPlan) -> str:
     )
 
 
-def _freshness_lines(plan: OrganizationPlan) -> list[str]:
+def _freshness_lines(plan: OrganizationPlan, locale: str) -> list[str]:
     """Render the informative freshness block, when the plan carries one."""
     if plan.freshness is None or plan.freshness_days is None:
         return []
-    lines = [_FRESHNESS_HEADING.format(days=plan.freshness_days, count=len(plan.freshness))]
+    lines = [
+        t(
+            "cli.reorganize.report.freshness_heading",
+            locale=locale,
+            days=plan.freshness_days,
+            count=len(plan.freshness),
+        )
+    ]
     for item in plan.freshness:
         age = (
-            _FRESHNESS_MISSING
+            t("cli.reorganize.report.freshness_missing", locale=locale)
             if item.age_days is None
-            else _FRESHNESS_AGE.format(age=item.age_days)
+            else t("cli.reorganize.report.freshness_age", locale=locale, age=item.age_days)
         )
         lines.append(f"  {item.rel_path} ({item.tag}, {age})")
     return lines
 
 
-def _type_freshness_lines(plan: OrganizationPlan) -> list[str]:
+def _type_freshness_lines(plan: OrganizationPlan, locale: str) -> list[str]:
     """Render the by-type freshness block, when the plan carries one."""
     if plan.type_freshness is None:
         return []
-    lines = [_TYPE_FRESHNESS_HEADING.format(count=len(plan.type_freshness))]
+    lines = [
+        t(
+            "cli.reorganize.report.type_freshness_heading",
+            locale=locale,
+            count=len(plan.type_freshness),
+        )
+    ]
     for item in plan.type_freshness:
         detail = (
-            _TYPE_FRESHNESS_OTHER.format(status=item.status, window=item.review_after_days)
+            t(
+                "cli.reorganize.report.type_freshness_other",
+                locale=locale,
+                status=item.status,
+                window=item.review_after_days,
+            )
             if item.age_days is None
-            else _TYPE_FRESHNESS_STALE.format(
-                status=item.status, age=item.age_days, window=item.review_after_days
+            else t(
+                "cli.reorganize.report.type_freshness_stale",
+                locale=locale,
+                status=item.status,
+                age=item.age_days,
+                window=item.review_after_days,
             )
         )
         lines.append(f"  {item.rel_path} ({item.tag}, {detail})")
     return lines
 
 
-def render_text(plan: OrganizationPlan) -> str:
-    """Render a plan as a compact operator-facing report."""
+def render_text(plan: OrganizationPlan, *, locale: str = DEFAULT_LOCALE) -> str:
+    """Render a plan as a compact operator-facing report in ``locale``."""
     if plan.scope is None:
-        return "\n".join([_NO_RULES_MESSAGE, *_freshness_lines(plan), *_type_freshness_lines(plan)])
+        return "\n".join(
+            [
+                t("cli.reorganize.report.no_rules", locale=locale),
+                *_freshness_lines(plan, locale),
+                *_type_freshness_lines(plan, locale),
+            ]
+        )
 
     lines: list[str] = [
-        f"{_SUMMARY_HEADING} for {plan.vault_root}",
-        f"  scanned {plan.scanned} notes, {plan.governed} governed, {plan.unmatched} out of scope",
+        t("cli.reorganize.report.heading", locale=locale, vault_root=plan.vault_root),
+        "  "
+        + t(
+            "cli.reorganize.report.scanned",
+            locale=locale,
+            scanned=plan.scanned,
+            governed=plan.governed,
+            unmatched=plan.unmatched,
+        ),
     ]
     counts = plan.counts_by_kind()
     for kind in DeviationKind:
         lines.append(f"  {kind.value:<{_KIND_COLUMN_WIDTH}} {counts[kind.value]}")
     if plan.skipped:
-        lines.append(f"  {'skipped':<{_KIND_COLUMN_WIDTH}} {len(plan.skipped)}")
-    lines.extend(_freshness_lines(plan))
-    lines.extend(_type_freshness_lines(plan))
+        skipped_label = t("cli.reorganize.report.skipped", locale=locale)
+        lines.append(f"  {skipped_label:<{_KIND_COLUMN_WIDTH}} {len(plan.skipped)}")
+    lines.extend(_freshness_lines(plan, locale))
+    lines.extend(_type_freshness_lines(plan, locale))
 
     if not plan.deviations:
-        lines.append(_CLEAN_MESSAGE)
+        lines.append(t("cli.reorganize.report.clean", locale=locale))
         return "\n".join(lines)
 
     lines.append("")

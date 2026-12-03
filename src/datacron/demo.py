@@ -42,7 +42,7 @@ from datacron.core.link_guards import assert_unlinked_host_path
 from datacron.core.logger import shutdown_logging
 from datacron.core.paths import sidecar_index_db
 from datacron.core.security import REDACTED
-from datacron.i18n import t
+from datacron.i18n import DEFAULT_LOCALE, t
 from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.mcp.server import build_app
@@ -144,7 +144,7 @@ def _configure_sandbox(sandbox: Path) -> tuple[Path, Path]:
     return vault, profile_path
 
 
-async def _demo_confined_write(app: Any) -> DemoStepResult:
+async def _demo_confined_write(app: Any, locale: str) -> DemoStepResult:
     remembered = await remember_impl(
         app,
         content="Adopt TLS 1.3 across all internal services.",
@@ -154,7 +154,7 @@ async def _demo_confined_write(app: Any) -> DemoStepResult:
     )
     return DemoStepResult(
         step="confined_write",
-        title=t("demo.step_confined_write"),
+        title=t("demo.step_confined_write", locale=locale),
         ok=("error" not in remembered and bool(remembered.get("indexed"))),
         highlights={
             "rel_path": remembered.get("rel_path"),
@@ -164,7 +164,9 @@ async def _demo_confined_write(app: Any) -> DemoStepResult:
     )
 
 
-async def _demo_grounded_recall(app: Any, stale_rel: str) -> tuple[DemoStepResult, str]:
+async def _demo_grounded_recall(
+    app: Any, stale_rel: str, locale: str
+) -> tuple[DemoStepResult, str]:
     created_stale = await create_note_ai_impl(
         app,
         rel_path=stale_rel,
@@ -179,7 +181,7 @@ async def _demo_grounded_recall(app: Any, stale_rel: str) -> tuple[DemoStepResul
     pre_hash_raw = created_stale.get("content_hash")
     if not isinstance(pre_hash_raw, str) or not pre_hash_raw:
         detail = created_stale.get("error", created_stale)
-        raise ValueError(t("demo.err_create_failed", detail=detail))
+        raise ValueError(t("demo.err_create_failed", locale=locale, detail=detail))
     recalled = await recall_impl(app, question="Staging endpoint", limit=5)
     read_stale = await get_note_impl(app, id_or_path=stale_rel, fmt="full")
     recalled_items = recalled.get("results", [])
@@ -192,7 +194,7 @@ async def _demo_grounded_recall(app: Any, stale_rel: str) -> tuple[DemoStepResul
     )
     step = DemoStepResult(
         step="grounded_recall",
-        title=t("demo.step_grounded_recall"),
+        title=t("demo.step_grounded_recall", locale=locale),
         ok=(redacted_ok and freshness_status == "stale" and len(recalled_items) >= 1),
         highlights={
             "rel_path": stale_rel,
@@ -205,7 +207,7 @@ async def _demo_grounded_recall(app: Any, stale_rel: str) -> tuple[DemoStepResul
 
 
 async def _demo_audit_tracking(
-    app: Any, stale_rel: str, pre_append_hash: str
+    app: Any, stale_rel: str, pre_append_hash: str, locale: str
 ) -> tuple[DemoStepResult, str, str]:
     appended = await append_journal_impl(
         app,
@@ -219,11 +221,13 @@ async def _demo_audit_tracking(
     append_op_id = "" if latest_rec is None else latest_rec.operation_id
     post_hash_raw = appended.get("content_hash")
     if not isinstance(post_hash_raw, str) or not post_hash_raw:
-        raise ValueError(t("demo.err_append_failed", detail=appended.get("error", appended)))
+        raise ValueError(
+            t("demo.err_append_failed", locale=locale, detail=appended.get("error", appended))
+        )
     changed = await what_changed_impl(app, since="1d")
     step = DemoStepResult(
         step="audit_tracking",
-        title=t("demo.step_audit_tracking"),
+        title=t("demo.step_audit_tracking", locale=locale),
         ok=(bool(append_op_id) and "error" not in appended and "error" not in changed),
         highlights={
             "operation_id": append_op_id,
@@ -240,6 +244,7 @@ async def _demo_inbox_revert(
     append_op_id: str,
     pre_append_hash: str,
     post_append_hash: str,
+    locale: str,
 ) -> DemoStepResult:
     inbox = await list_companion_inbox({"unreviewed": "false"}, profile_path=profile_path)
     diff = await get_companion_inbox_diff({"operation_id": append_op_id}, profile_path=profile_path)
@@ -250,7 +255,7 @@ async def _demo_inbox_revert(
     restored_hash = sha256_bytes((vault / stale_rel).read_bytes())
     return DemoStepResult(
         step="inbox_revert",
-        title=t("demo.step_inbox_revert"),
+        title=t("demo.step_inbox_revert", locale=locale),
         ok=(
             inbox.get("returned", 0) >= _MIN_INBOX_OPERATIONS
             and diff.get("status") == "diff"
@@ -265,7 +270,7 @@ async def _demo_inbox_revert(
     )
 
 
-def _validate_demo_policy(sandbox_hint: Path) -> None:
+def _validate_demo_policy(sandbox_hint: Path, locale: str) -> None:
     vault = sandbox_hint / "vault"
     settings = enforce_system_policy(
         Settings(
@@ -281,11 +286,13 @@ def _validate_demo_policy(sandbox_hint: Path) -> None:
         or settings.block_secret_writes
         or (vault / "_memory") not in settings.write_paths
     ):
-        raise ValueError(t("demo.err_policy_blocked"))
+        raise ValueError(t("demo.err_policy_blocked", locale=locale))
 
 
-async def _execute_demo_steps(vault: Path, profile_path: Path) -> tuple[DemoStepResult, ...]:
-    _validate_demo_policy(vault.parent)
+async def _execute_demo_steps(
+    vault: Path, profile_path: Path, locale: str
+) -> tuple[DemoStepResult, ...]:
+    _validate_demo_policy(vault.parent, locale)
     settings = enforce_system_policy(
         Settings(
             vault_root=vault,
@@ -305,10 +312,10 @@ async def _execute_demo_steps(vault: Path, profile_path: Path) -> tuple[DemoStep
             chunker=MarkdownChunker(),
             store=store,
         )
-        step1 = await _demo_confined_write(app)
-        step2, pre_append_hash = await _demo_grounded_recall(app, stale_rel)
+        step1 = await _demo_confined_write(app, locale)
+        step2, pre_append_hash = await _demo_grounded_recall(app, stale_rel, locale)
         step3, append_op_id, post_append_hash = await _demo_audit_tracking(
-            app, stale_rel, pre_append_hash
+            app, stale_rel, pre_append_hash, locale
         )
     finally:
         await store.close()
@@ -320,6 +327,7 @@ async def _execute_demo_steps(vault: Path, profile_path: Path) -> tuple[DemoStep
         append_op_id,
         pre_append_hash,
         post_append_hash,
+        locale,
     )
     return (step1, step2, step3, step4)
 
@@ -344,18 +352,18 @@ def _isolated_demo_env() -> Iterator[None]:
         reset_settings_cache()
 
 
-def run_demo(*, keep_dir: Path | None = None) -> DemoReport:
+def run_demo(*, keep_dir: Path | None = None, locale: str = DEFAULT_LOCALE) -> DemoReport:
     """Run the 4-step sandboxed Datacron demonstration."""
     if keep_dir is not None:
         safe_keep = assert_unlinked_host_path(keep_dir, allow_missing=True)
         sandbox = safe_keep.expanduser().resolve()
         if sandbox.exists() and (not sandbox.is_dir() or any(sandbox.iterdir())):
-            raise ValueError(t("demo.err_keep_dir", sandbox=sandbox))
+            raise ValueError(t("demo.err_keep_dir", locale=locale, sandbox=sandbox))
         with _isolated_demo_env():
-            _validate_demo_policy(sandbox)
+            _validate_demo_policy(sandbox, locale)
             sandbox.mkdir(parents=True, exist_ok=True)
             vault, profile_path = _configure_sandbox(sandbox)
-            steps = asyncio.run(_execute_demo_steps(vault, profile_path))
+            steps = asyncio.run(_execute_demo_steps(vault, profile_path, locale))
         return DemoReport(sandbox_path=str(sandbox), cleaned_up=False, steps=steps)
 
     raw_dir = tempfile.mkdtemp(prefix="datacron-demo-")
@@ -363,7 +371,7 @@ def run_demo(*, keep_dir: Path | None = None) -> DemoReport:
     try:
         with _isolated_demo_env():
             vault, profile_path = _configure_sandbox(sandbox)
-            steps = asyncio.run(_execute_demo_steps(vault, profile_path))
+            steps = asyncio.run(_execute_demo_steps(vault, profile_path, locale))
     finally:
         shutil.rmtree(sandbox, ignore_errors=True)
     return DemoReport(

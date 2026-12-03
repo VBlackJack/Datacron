@@ -43,7 +43,7 @@ from datacron.core.scope import NoteAdmissionPolicy
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import SKIPPED_FOLDERS, build_configured_reader
 from datacron.graph_health import analyze_vault_graph
-from datacron.i18n import t
+from datacron.i18n import DEFAULT_LOCALE, t
 from datacron.organization.freshness import (
     FreshnessStatus,
     assess_freshness,
@@ -193,6 +193,7 @@ def _load_quality_vault_config(
     settings: Settings,
     *,
     redactor: SecretRedactor | None,
+    locale: str,
 ) -> tuple[VaultConfig | None, NoteAdmissionPolicy, list[QualityFinding]]:
     cfg_path = sidecar_vault_config(vault_root, settings=settings)
     if not cfg_path.is_file():
@@ -214,7 +215,7 @@ def _load_quality_vault_config(
                     level="error",
                     rel_path=".datacron/VAULT.yaml",
                     line=1,
-                    message=t("quality_check.vault_yaml_failed", detail=detail),
+                    message=t("quality_check.vault_yaml_failed", locale=locale, detail=detail),
                 )
             ],
         )
@@ -228,7 +229,7 @@ def _load_quality_vault_config(
     return vault_cfg, policy, []
 
 
-def _collect_secret_findings_list(secret_hits: Sequence[Any]) -> list[QualityFinding]:
+def _collect_secret_findings_list(secret_hits: Sequence[Any], locale: str) -> list[QualityFinding]:
     return [
         QualityFinding(
             rule_id=_RULE_SECRET,
@@ -237,6 +238,7 @@ def _collect_secret_findings_list(secret_hits: Sequence[Any]) -> list[QualityFin
             line=secret_hit.line,
             message=t(
                 "quality_check.secret_detected",
+                locale=locale,
                 rule=secret_hit.rule,
                 snippet=secret_hit.snippet,
             ),
@@ -252,6 +254,7 @@ async def _collect_broken_link_findings(
     redactor: SecretRedactor | None,
     admission_policy: NoteAdmissionPolicy,
     notes: Sequence[Note],
+    locale: str,
 ) -> tuple[int, list[QualityFinding]]:
     if not resolved_vault.is_dir():
         return 0, []
@@ -276,7 +279,7 @@ async def _collect_broken_link_findings(
                 level="warning",
                 rel_path=source_out,
                 line=1,
-                message=t("quality_check.broken_wikilink", alias=alias_out),
+                message=t("quality_check.broken_wikilink", locale=locale, alias=alias_out),
             )
         )
     return graph_report.broken_link_count, findings
@@ -290,6 +293,7 @@ def _freshness_finding(
     org_cfg: OrganizationConfig | None,
     ref_day: date,
     fold_case: bool,
+    locale: str,
 ) -> tuple[int, int, QualityFinding | None]:
     verdict = assess_freshness(
         note.tags,
@@ -310,6 +314,7 @@ def _freshness_finding(
                 line=1,
                 message=t(
                     "quality_check.stale_note",
+                    locale=locale,
                     age=verdict.age_days,
                     window=verdict.review_after_days,
                     rule=verdict.rule_tag,
@@ -325,7 +330,7 @@ def _freshness_finding(
                 level="error",
                 rel_path=emitted_rel,
                 line=1,
-                message=t("quality_check.invalid_freshness"),
+                message=t("quality_check.invalid_freshness", locale=locale),
             ),
         )
     return 0, 0, None
@@ -340,6 +345,7 @@ async def _scan_vault_notes_once(
     secret_redactor: SecretRedactor,
     redactor: SecretRedactor | None,
     ref_day: date,
+    locale: str,
 ) -> tuple[list[Note], int, int, int, int, list[QualityFinding]]:
     if not resolved_vault.is_dir():
         return [], 0, 0, 0, 0, []
@@ -377,7 +383,9 @@ async def _scan_vault_notes_once(
                     level="error",
                     rel_path=emitted_rel,
                     line=1,
-                    message=t("quality_check.secret_scan_read_failed", rel_path=emitted_rel),
+                    message=t(
+                        "quality_check.secret_scan_read_failed", locale=locale, rel_path=emitted_rel
+                    ),
                 )
             )
             continue
@@ -389,7 +397,7 @@ async def _scan_vault_notes_once(
             redactor=secret_redactor,
         )
         secret_count += len(secret_hits)
-        findings.extend(_collect_secret_findings_list(secret_hits))
+        findings.extend(_collect_secret_findings_list(secret_hits, locale))
 
         try:
             note = await reader.parse_note_bytes(abs_path, raw_bytes)
@@ -404,6 +412,7 @@ async def _scan_vault_notes_once(
                         line=1,
                         message=t(
                             "quality_check.note_read_failed",
+                            locale=locale,
                             detail=_safe_error_detail(exc, redactor=redactor),
                         ),
                     )
@@ -421,6 +430,7 @@ async def _scan_vault_notes_once(
                 org_cfg=org_cfg,
                 ref_day=ref_day,
                 fold_case=fold_case,
+                locale=locale,
             )
             stale_count += stale_delta
             invalid_count += invalid_delta
@@ -438,6 +448,7 @@ async def run_quality_check_async(
     fail_on_stale: bool = False,
     fail_on_broken_links: bool = False,
     today: date | None = None,
+    locale: str = DEFAULT_LOCALE,
 ) -> QualityCheckReport:
     """Run unified read-only CI checks across secrets, wikilinks, and freshness."""
     resolved_vault = vault_root.expanduser().resolve()
@@ -446,7 +457,7 @@ async def run_quality_check_async(
     redactor = secret_redactor if SecretRedactor.retrieval_enabled(active) else None
 
     vault_cfg, admission_policy, cfg_findings = _load_quality_vault_config(
-        resolved_vault, active, redactor=redactor
+        resolved_vault, active, redactor=redactor, locale=locale
     )
     org_cfg = vault_cfg.organization if vault_cfg is not None else None
     (
@@ -464,6 +475,7 @@ async def run_quality_check_async(
         secret_redactor=secret_redactor,
         redactor=redactor,
         ref_day=today or utc_today(),
+        locale=locale,
     )
 
     findings: list[QualityFinding] = [*cfg_findings, *note_findings]
@@ -475,6 +487,7 @@ async def run_quality_check_async(
         redactor=redactor,
         admission_policy=admission_policy,
         notes=parsed_notes,
+        locale=locale,
     )
     findings.extend(link_findings)
 
@@ -511,6 +524,7 @@ def run_quality_check(
     fail_on_stale: bool = False,
     fail_on_broken_links: bool = False,
     today: date | None = None,
+    locale: str = DEFAULT_LOCALE,
 ) -> QualityCheckReport:
     """Synchronous wrapper around :func:`run_quality_check_async`."""
     return asyncio.run(
@@ -521,5 +535,6 @@ def run_quality_check(
             fail_on_stale=fail_on_stale,
             fail_on_broken_links=fail_on_broken_links,
             today=today,
+            locale=locale,
         )
     )

@@ -80,7 +80,7 @@ def _vault_root(
     return _bind_cli_vault(vault, memory_vault, error_exit_code=_EXIT_INPUT_ERROR)
 
 
-@app.command()
+@app.command(help=t("cli.library.audit_help"))
 def audit(
     options: OptionsArgument,
     vault: VaultArgument = None,
@@ -101,7 +101,7 @@ def audit(
         raise typer.Exit(_EXIT_INPUT_ERROR) from exc
 
 
-@app.command()
+@app.command(help=t("cli.library.prepare_help"))
 def prepare(
     options: OptionsArgument,
     output: OutputArgument,
@@ -130,7 +130,7 @@ def prepare(
         raise typer.Exit(_EXIT_INPUT_ERROR) from exc
 
 
-@app.command()
+@app.command(help=t("cli.library.check_help"))
 def check(
     output: OutputArgument,
     vault: VaultArgument = None,
@@ -150,7 +150,7 @@ def check(
         raise typer.Exit(_EXIT_INPUT_ERROR) from exc
 
 
-@app.command()
+@app.command(help=t("cli.library.split_help"))
 def split(
     options: OptionsArgument,
     source: SourceArgument,

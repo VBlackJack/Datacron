@@ -26,7 +26,7 @@ from datacron.core.config import VaultConfig
 from datacron.core.error_text import describe_config_error
 from datacron.core.frontmatter import assert_unique_yaml_mapping_keys
 from datacron.core.link_guards import inspect_unlinked_host_path
-from datacron.i18n import t
+from datacron.i18n import DEFAULT_LOCALE, t
 
 __all__ = [
     "TEAM_TEMPLATE_VERSION",
@@ -106,20 +106,23 @@ class TeamTemplate(BaseModel):
         return {key: value for key, value in candidates.items() if value is not None}
 
 
-def load_team_template(path: Path) -> TeamTemplate:
+def load_team_template(path: Path, *, locale: str = DEFAULT_LOCALE) -> TeamTemplate:
     """Load and strictly validate a YAML team setup template file."""
     try:
         safe_path, leaf_stat = inspect_unlinked_host_path(path, allow_missing=False)
     except FileNotFoundError as exc:
-        raise TeamTemplateError(t("team_template.not_found", path=path)) from exc
+        raise TeamTemplateError(t("team_template.not_found", locale=locale, path=path)) from exc
     except (OSError, ValueError) as exc:
-        raise TeamTemplateError(t("team_template.refused", path=path, detail=exc)) from exc
+        raise TeamTemplateError(
+            t("team_template.refused", locale=locale, path=path, detail=exc)
+        ) from exc
     if leaf_stat is None or not stat.S_ISREG(leaf_stat.st_mode):
-        raise TeamTemplateError(t("team_template.not_regular", path=safe_path))
+        raise TeamTemplateError(t("team_template.not_regular", locale=locale, path=safe_path))
     if leaf_stat.st_size > _TEAM_TEMPLATE_MAX_BYTES:
         raise TeamTemplateError(
             t(
                 "team_template.exceeds_limit",
+                locale=locale,
                 path=safe_path,
                 limit=_TEAM_TEMPLATE_MAX_BYTES,
             )
@@ -132,6 +135,7 @@ def load_team_template(path: Path) -> TeamTemplate:
             raise TeamTemplateError(
                 t(
                     "team_template.exceeds_limit",
+                    locale=locale,
                     path=safe_path,
                     limit=_TEAM_TEMPLATE_MAX_BYTES,
                 )
@@ -142,10 +146,12 @@ def load_team_template(path: Path) -> TeamTemplate:
     except TeamTemplateError:
         raise
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
-        raise TeamTemplateError(t("team_template.read_failed", path=resolved, detail=exc)) from exc
+        raise TeamTemplateError(
+            t("team_template.read_failed", locale=locale, path=resolved, detail=exc)
+        ) from exc
 
     if not isinstance(decoded, dict):
-        raise TeamTemplateError(t("team_template.must_be_mapping", path=resolved))
+        raise TeamTemplateError(t("team_template.must_be_mapping", locale=locale, path=resolved))
 
     try:
         template = TeamTemplate.model_validate(decoded)
@@ -154,5 +160,7 @@ def load_team_template(path: Path) -> TeamTemplate:
             VaultConfig.model_validate(vault_overrides)
     except (ValidationError, ValueError, TypeError) as exc:
         detail = describe_config_error(exc) if isinstance(exc, ValidationError) else str(exc)
-        raise TeamTemplateError(t("team_template.invalid", path=resolved, detail=detail)) from exc
+        raise TeamTemplateError(
+            t("team_template.invalid", locale=locale, path=resolved, detail=detail)
+        ) from exc
     return template
