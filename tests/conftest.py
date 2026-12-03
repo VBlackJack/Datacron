@@ -32,6 +32,7 @@ from pydantic.fields import FieldInfo
 from ulid import ULID
 
 from datacron import doctor as doctor_mod
+from datacron.cli_locale import ENV_CLI_LANG
 from datacron.core import policy as policy_mod
 from datacron.core.config import Settings, reset_settings_cache
 from datacron.core.hashing import hash_text
@@ -42,6 +43,10 @@ from datacron.core.vault import FilesystemVaultReader
 
 NoteFactory = Callable[..., Note]
 ChunkFactory = Callable[..., Chunk]
+
+# The CLI help is built when cli.py is imported at collection, so the language variable
+# must be gone before any test module imports it.
+os.environ.pop(ENV_CLI_LANG, None)
 
 _DEMO_VAULT_DIR: Final[Path] = Path(__file__).parent / "fixtures" / "demo-vault"
 FROZEN_TIMESTAMP: Final[datetime] = datetime(2026, 5, 17, 12, 0, 0, tzinfo=UTC)
@@ -65,7 +70,7 @@ def _settings_env_var(name: str, field: FieldInfo) -> str:
 _ENV_VARS: Final[tuple[str, ...]] = tuple(
     sorted(
         {_settings_env_var(name, field) for name, field in Settings.model_fields.items()}
-        | {ENV_POLICY_FILE}
+        | {ENV_POLICY_FILE, ENV_CLI_LANG}
     )
 )
 # Client installers locate their config files from the user profile (Path.home(),

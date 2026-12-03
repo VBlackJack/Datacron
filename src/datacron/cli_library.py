@@ -23,9 +23,9 @@ from typing import Annotated, Final
 import typer
 
 from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP
+from datacron.cli_locale import ct as t
 from datacron.core.config import Settings
 from datacron.core.frontmatter import FrontmatterError
-from datacron.i18n import t
 from datacron.organization.library import audit_library, read_library
 from datacron.organization.library_models import EditorialRecipe, LibraryOptions
 from datacron.organization.library_workbench import check_library, prepare_library, propose_split

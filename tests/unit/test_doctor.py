@@ -369,9 +369,11 @@ def test_support_bundle_username_dev_keeps_longer_words(
 
 
 def test_support_bundle_hex_username_keeps_inserted_digest_tags() -> None:
-    from datacron.doctor import _scrub_roots
+    from datacron.doctor import _new_pseudonymizer, _scrub_roots
 
-    scrubbed = _scrub_roots("see <path:cafe1234abcd> and <home> at cafe", [], username="cafe")
+    scrubbed = _scrub_roots(
+        "see <path:cafe1234abcd> and <home> at cafe", [], _new_pseudonymizer(), username="cafe"
+    )
     assert "<path:cafe1234abcd>" in scrubbed
     assert "<home>" in scrubbed
     assert scrubbed.endswith("at <user>")
@@ -524,3 +526,160 @@ def test_doctor_write_boundary_survives_an_unresolvable_home(
     check = _write_boundary(vault)
 
     assert check["status"] == "warn"
+
+
+def _salt_bundle(vault: Path) -> dict[str, Any]:
+    from datacron.doctor import build_support_bundle
+
+    return build_support_bundle(vault, settings=Settings(vault_root=vault), clients=())
+
+
+def test_support_bundle_tags_differ_between_two_bundles(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+
+    first = _salt_bundle(vault)
+    second = _salt_bundle(vault)
+
+    first_tag = first["doctor"]["vault_root"]
+    second_tag = second["doctor"]["vault_root"]
+    assert first_tag.startswith("<path:")
+    assert second_tag.startswith("<path:")
+    assert first_tag != second_tag
+
+
+def test_support_bundle_tags_are_stable_inside_one_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import dataclasses
+
+    import datacron.doctor as doctor_module
+    from datacron.core.operation_log import OperationJournal, OperationRecord
+
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+    for index in range(2):
+        OperationJournal(vault, retention_days=30, history_mode="full").append_record(
+            OperationRecord(
+                operation_id=f"01J5OP0000000000000000008{index}",
+                timestamp="2026-10-10T09:00:00+00:00",
+                op="create",
+                tool="remember",
+                note_id=f"01J5S00000000000000000008{index}",
+                rel_path="_memory/facts/n.md",
+                before_hash=None,
+                after_hash="a" * 64,
+                actor="stable-actor",
+                parameters={},
+                history_stored=False,
+            )
+        )
+    original = doctor_module.run_doctor_async
+    outside_policy = str(tmp_path / "elsewhere" / "policy.yaml")
+
+    async def inject(*args: Any, **kwargs: Any) -> doctor_module.DoctorReport:
+        report = await original(*args, **kwargs)
+        extra = doctor_module.DoctorCheck(
+            name="injected",
+            status="error",
+            summary=f"cannot open {report.vault_root}/a.md and {outside_policy}",
+            details={"policy_path": outside_policy},
+        )
+        return dataclasses.replace(report, checks=(*report.checks, extra))
+
+    monkeypatch.setattr(doctor_module, "run_doctor_async", inject)
+    bundle = _salt_bundle(vault)
+
+    doctor_tag = bundle["doctor"]["vault_root"]
+    assert doctor_tag.startswith("<path:")
+    assert bundle["stats"]["vault_root"] == doctor_tag
+    injected = next(c for c in bundle["doctor"]["checks"] if c["name"] == "injected")
+    assert injected["summary"].startswith("cannot open ")
+    policy_tag = injected["details"]["policy_path"]
+    assert policy_tag.startswith("<path:")
+    assert injected["summary"].endswith(f"and {policy_tag}")
+    actors = bundle["stats"]["audit"]["operations_by_actor"]
+    assert len(actors) == 1
+    actor_tag = next(iter(actors))
+    assert actor_tag.startswith("<actor:")
+    assert "stable-actor" not in json.dumps(bundle)
+
+
+def test_support_bundle_actor_tag_is_shared_across_sections() -> None:
+    from datacron.doctor import _anonymize_value, _Pseudonymizer
+
+    pseudonymizer = _Pseudonymizer(bytes(range(32)))
+    anonymized = _anonymize_value(
+        {
+            "first": {"operations_by_actor": {"stable-actor": 1}},
+            "second": {"operations_by_actor": {"stable-actor": 2, "other": 3}},
+        },
+        replacements=[],
+        pseudonymizer=pseudonymizer,
+    )
+    first = set(anonymized["first"]["operations_by_actor"])
+    second = set(anonymized["second"]["operations_by_actor"])
+    assert first <= second
+    assert len(second) == 2
+
+
+def test_support_bundle_text_tail_tag_ignores_separator_spelling() -> None:
+    from datacron.doctor import _Pseudonymizer, _scrub_roots
+
+    pseudonymizer = _Pseudonymizer(bytes(range(32)))
+    replacements = [("/root/vault", "<vault>")]
+    posix = _scrub_roots("cannot open '<vault>/Sub/a.md'", replacements, pseudonymizer)
+    windows = _scrub_roots("cannot open '<vault>\\Sub\\a.md'", replacements, pseudonymizer)
+    assert posix.split("/", 1)[-1] == windows.split("/", 1)[-1]
+    assert "Sub" not in posix
+    assert "Sub" not in windows
+
+
+def test_support_bundle_pseudonymizes_the_vault_id(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+    config_check = next(
+        c
+        for c in run_doctor(vault, settings=Settings(vault_root=vault)).checks
+        if c.details.get("vault_id")
+    )
+    raw_id = str(config_check.details["vault_id"])
+
+    first = _salt_bundle(vault)
+    second = _salt_bundle(vault)
+
+    assert raw_id not in json.dumps(first)
+    assert raw_id not in json.dumps(second)
+
+    def tag(bundle: dict[str, Any]) -> str:
+        found = next(c for c in bundle["doctor"]["checks"] if "vault_id" in c["details"])
+        return str(found["details"]["vault_id"])
+
+    assert tag(first).startswith("<vault_id:")
+    assert tag(first) != tag(second)
+
+
+def test_support_bundle_never_exports_the_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import base64
+
+    import datacron.doctor as doctor_module
+
+    key = bytes(range(32))
+    monkeypatch.setattr(
+        doctor_module, "_new_pseudonymizer", lambda: doctor_module._Pseudonymizer(key)
+    )
+    vault = tmp_path / "vault"
+    initialize_vault(vault)
+
+    bundle = _salt_bundle(vault)
+
+    dumped = json.dumps(bundle)
+    assert key.hex() not in dumped
+    assert base64.b64encode(key).decode("ascii") not in dumped
+    assert base64.urlsafe_b64encode(key).decode("ascii") not in dumped
+    assert bundle["pseudonymization"] == "hmac-sha256-per-bundle"
+    assert bundle["doctor"]["vault_root"] == doctor_module._Pseudonymizer(key).path(
+        str(vault.resolve())
+    )

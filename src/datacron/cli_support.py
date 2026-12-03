@@ -28,6 +28,7 @@ from typing import Final, NoReturn
 import typer
 from pydantic import ValidationError
 
+from datacron.cli_locale import ct as t
 from datacron.core.config import (
     SIDECAR_DIR_NAME,
     VAULT_CONFIG_FILENAME,
@@ -39,7 +40,6 @@ from datacron.core.durability import atomic_durable_write
 from datacron.core.logger import get_logger
 from datacron.core.paths import assert_unlinked_host_path, sidecar_vault_config
 from datacron.core.policy import SystemPolicyError
-from datacron.i18n import t
 
 __all__ = [
     "EXIT_FAILURE",

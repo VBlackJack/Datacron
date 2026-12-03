@@ -45,6 +45,8 @@ from datacron.bootstrap import initialize_vault
 from datacron.cli_enterprise import register_enterprise_commands
 from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP
 from datacron.cli_library import app as library_app
+from datacron.cli_locale import ENV_CLI_LANG, resolve_cli_locale
+from datacron.cli_locale import ct as t
 from datacron.core.config import (
     DEFAULT_DURABILITY_MODE,
     LOG_FILENAME_PATTERN,
@@ -91,7 +93,6 @@ from datacron.core.vault_writer import (
     VaultLockBusyError,
     WriteConflictError,
 )
-from datacron.i18n import t
 from datacron.installers.mcp_clients import (
     ALL_CLIENT_IDS,
     SCOPE_PROJECT,
@@ -309,6 +310,13 @@ def main(
     ),
 ) -> None:
     """Configure process logging except for the strictly read-only planner."""
+    raw_lang = os.environ.get(ENV_CLI_LANG)
+    if not resolve_cli_locale(raw_lang)[1]:
+        typer.echo(
+            f"Warning: unrecognised {ENV_CLI_LANG} value {raw_lang!r}; "
+            "using English. Supported values: en, fr.",
+            err=True,
+        )
     if ctx.invoked_subcommand not in {"reorganize", "library"}:
         try:
             configure_logging()

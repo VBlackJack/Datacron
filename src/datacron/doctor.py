@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import platform
 import re
+import secrets
 import shutil
 import sqlite3
 import sys
@@ -85,6 +87,7 @@ _PATH_HASH_KEYS: Final[frozenset[str]] = frozenset(
 )
 _PATH_LIST_HASH_KEYS: Final[frozenset[str]] = frozenset({"write_paths", "allowed_write_roots"})
 _ACTOR_MAP_KEYS: Final[frozenset[str]] = frozenset({"operations_by_actor"})
+_VAULT_ID_KEYS: Final[frozenset[str]] = frozenset({"vault_id"})
 _HASH_PREFIX_CHARS: Final[int] = 12
 _QUOTED_SINGLE_TAIL_RE: Final[re.Pattern[str]] = re.compile(
     r"(?<=')(<(?:vault|memory|runbook_vault|home|extra_vault:[0-9a-f]+)>)([/\\][^'\r\n]+)"
@@ -676,14 +679,47 @@ def run_doctor(
     )
 
 
-def _hash_path_value(raw: str) -> str:
-    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:_HASH_PREFIX_CHARS]
-    return f"<path:{digest}>"
+_PSEUDONYMIZATION_SCHEME: Final[str] = "hmac-sha256-per-bundle"
+_PSEUDONYM_KEY_BYTES: Final[int] = 32
 
 
-def _hash_actor_value(raw: str) -> str:
-    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:_HASH_PREFIX_CHARS]
-    return f"<actor:{digest}>"
+@dataclass(frozen=True)
+class _Pseudonymizer:
+    """Keyed digests shared by every tag of ONE support bundle; the key is never exported."""
+
+    key: bytes = field(repr=False)
+
+    def _digest(self, raw: str) -> str:
+        mac = hmac.new(self.key, raw.encode("utf-8"), hashlib.sha256)
+        return mac.hexdigest()[:_HASH_PREFIX_CHARS]
+
+    def path(self, raw: str) -> str:
+        return f"<path:{self._digest(raw)}>"
+
+    def tail(self, raw: str) -> str:
+        """Tag a relative path tail so separator and Windows case spellings agree.
+
+        Case folding follows the platform, not the spelling: deciding it from a
+        backslash gave two tags to one tail written both ways on POSIX.
+        """
+        normalized = raw.replace("\\\\", "/").replace("\\", "/")
+        if sys.platform == "win32":
+            normalized = normalized.casefold()
+        return self.path(normalized)
+
+    def vault_id(self, raw: str) -> str:
+        return f"<vault_id:{self._digest(raw)}>"
+
+    def actor(self, raw: str) -> str:
+        return f"<actor:{self._digest(raw)}>"
+
+    def extra_vault(self, prefix: str) -> str:
+        return f"<extra_vault:{self._digest(prefix)}>"
+
+
+def _new_pseudonymizer() -> _Pseudonymizer:
+    """Create the per-bundle pseudonymizer with a fresh random key."""
+    return _Pseudonymizer(secrets.token_bytes(_PSEUDONYM_KEY_BYTES))
 
 
 def _replace_case_insensitive(text: str, needle: str, tag: str) -> str:
@@ -702,6 +738,7 @@ def _scrub_username(text: str, username: str) -> str:
 def _scrub_roots(
     text: str,
     replacements: Sequence[tuple[str, str]],
+    pseudonymizer: _Pseudonymizer,
     *,
     username: str | None = None,
 ) -> str:
@@ -719,15 +756,15 @@ def _scrub_roots(
         cleaned = _scrub_username(cleaned, username)
     cleaned = _USER_DIR_FALLBACK_RE.sub("<home>", cleaned)
     cleaned = _QUOTED_SINGLE_TAIL_RE.sub(
-        lambda match: f"{match.group(1)}/{_hash_path_value(match.group(2))}",
+        lambda match: f"{match.group(1)}/{pseudonymizer.tail(match.group(2))}",
         cleaned,
     )
     cleaned = _QUOTED_DOUBLE_TAIL_RE.sub(
-        lambda match: f"{match.group(1)}/{_hash_path_value(match.group(2))}",
+        lambda match: f"{match.group(1)}/{pseudonymizer.tail(match.group(2))}",
         cleaned,
     )
     return _TRAILING_REL_PATH_RE.sub(
-        lambda match: f"{match.group(1)}/{_hash_path_value(match.group(2))}",
+        lambda match: f"{match.group(1)}/{pseudonymizer.tail(match.group(2))}",
         cleaned,
     )
 
@@ -752,28 +789,41 @@ def _anonymize_value(
     value: Any,
     *,
     replacements: Sequence[tuple[str, str]],
+    pseudonymizer: _Pseudonymizer,
     username: str | None = None,
     key_name: str = "",
 ) -> Any:
     if isinstance(value, str):
-        if key_name in _PATH_HASH_KEYS and value:
-            return _hash_path_value(value)
-        return _scrub_roots(value, replacements, username=username)
+        if value and key_name in _PATH_HASH_KEYS:
+            tagged = pseudonymizer.path(value)
+        elif value and key_name in _VAULT_ID_KEYS:
+            tagged = pseudonymizer.vault_id(value)
+        else:
+            tagged = _scrub_roots(value, replacements, pseudonymizer, username=username)
+        return tagged
     if isinstance(value, list):
         if key_name in _PATH_LIST_HASH_KEYS:
             return [
-                _hash_path_value(item) if isinstance(item, str) and item else item for item in value
+                pseudonymizer.path(item) if isinstance(item, str) and item else item
+                for item in value
             ]
         return [
-            _anonymize_value(item, replacements=replacements, username=username) for item in value
+            _anonymize_value(
+                item, replacements=replacements, pseudonymizer=pseudonymizer, username=username
+            )
+            for item in value
         ]
     if isinstance(value, dict):
         return {
-            (_hash_actor_value(str(key)) if key_name in _ACTOR_MAP_KEYS else key): (
+            (pseudonymizer.actor(str(key)) if key_name in _ACTOR_MAP_KEYS else key): (
                 item
                 if key_name in _ACTOR_MAP_KEYS
                 else _anonymize_value(
-                    item, replacements=replacements, username=username, key_name=str(key)
+                    item,
+                    replacements=replacements,
+                    pseudonymizer=pseudonymizer,
+                    username=username,
+                    key_name=str(key),
                 )
             )
             for key, item in value.items()
@@ -790,9 +840,11 @@ async def build_support_bundle_async(
 ) -> dict[str, Any]:
     """Assemble a pseudonymized, content-free JSON diagnostic bundle for support.
 
-    Paths and actor ids become short unsalted SHA-256 digests: a support reader cannot
-    read them back, but can confirm a guessed value, so this is pseudonymization.
+    Paths and actor ids become short HMAC-SHA256 digests keyed with a random per-bundle
+    key that is never exported: a support reader cannot read them back nor confirm a
+    guessed value, and tags are comparable only inside one bundle.
     """
+    pseudonymizer = _new_pseudonymizer()
     resolved_vault = vault_root.expanduser().resolve()
     active = settings or get_settings()
     memory_root = effective_memory_root(resolved_vault, settings=active)
@@ -828,21 +880,20 @@ async def build_support_bundle_async(
     if active.runbook_vault is not None:
         _add_path_replacement(replacements_list, active.runbook_vault, "<runbook_vault>")
     for prefix, extra_root in extra_vaults.items():
-        prefix_digest = hashlib.sha256(prefix.encode("utf-8")).hexdigest()[:_HASH_PREFIX_CHARS]
-        _add_path_replacement(replacements_list, extra_root, f"<extra_vault:{prefix_digest}>")
+        _add_path_replacement(replacements_list, extra_root, pseudonymizer.extra_vault(prefix))
     for check in doctor_report.checks:
         for detail_key in ("policy_path", "ripgrep_path"):
             raw_val = check.details.get(detail_key)
             if isinstance(raw_val, str) and raw_val:
-                _add_path_replacement(replacements_list, Path(raw_val), _hash_path_value(raw_val))
+                _add_path_replacement(replacements_list, Path(raw_val), pseudonymizer.path(raw_val))
     for candidate_path in (
         resolve_system_policy_path()[0],
         default_system_policy_path(),
     ):
-        hashed = _hash_path_value(str(candidate_path))
+        hashed = pseudonymizer.path(str(candidate_path))
         _add_path_replacement(replacements_list, candidate_path, hashed)
     if active.ripgrep_path and active.ripgrep_path != "rg":
-        hashed_rg = _hash_path_value(active.ripgrep_path)
+        hashed_rg = pseudonymizer.path(active.ripgrep_path)
         _add_path_replacement(replacements_list, Path(active.ripgrep_path), hashed_rg)
     username = Path.home().name
     scrub_username: str | None = (
@@ -866,11 +917,16 @@ async def build_support_bundle_async(
         "stats": stats_report.to_dict(),
     }
     anonymized = _anonymize_value(
-        raw_bundle, replacements=replacements_list, username=scrub_username
+        raw_bundle,
+        replacements=replacements_list,
+        pseudonymizer=pseudonymizer,
+        username=scrub_username,
     )
     anonymized_dict = anonymized if isinstance(anonymized, dict) else {}
     redacted = SecretRedactor.from_settings(active).redact_value(anonymized_dict)
-    return dict(redacted) if isinstance(redacted, dict) else anonymized_dict
+    result = dict(redacted) if isinstance(redacted, dict) else anonymized_dict
+    result["pseudonymization"] = _PSEUDONYMIZATION_SCHEME
+    return result
 
 
 def build_support_bundle(

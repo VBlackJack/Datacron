@@ -61,7 +61,7 @@ from datacron.core.paths import PathConfinementError, sidecar_index_dir, sidecar
 from datacron.core.policy import ENV_POLICY_FILE, SystemPolicyError
 from datacron.core.vault_writer import FilesystemVaultWriter
 from datacron.demo import run_demo
-from datacron.doctor import _scrub_roots, build_support_bundle
+from datacron.doctor import _new_pseudonymizer, _scrub_roots, build_support_bundle
 from datacron.glossary import GlossaryImportError, import_glossary
 from datacron.i18n import get_section
 from datacron.mcp.security_manifest import MUTATING_TOOL_NAMES
@@ -566,7 +566,7 @@ def test_f08_scrub_roots_hashes_home_and_whitespace_tails() -> None:
         "<home>/My Secret Dir/sub folder/creds.md while checking "
         "<vault>/Team Files/report.md failed."
     )
-    scrubbed = _scrub_roots(sample, [("C:\\Users\\alice", "<home>")])
+    scrubbed = _scrub_roots(sample, [("C:\\Users\\alice", "<home>")], _new_pseudonymizer())
     assert "My Docs" not in scrubbed
     assert "My Notes" not in scrubbed
     assert "My Secret Dir" not in scrubbed
