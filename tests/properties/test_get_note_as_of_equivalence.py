@@ -40,7 +40,11 @@ from datacron.core.frontmatter import serialize
 from datacron.core.hashing import sha256_bytes
 from datacron.core.models import Note
 from datacron.core.operation_log import OperationRecord
-from datacron.core.paths import PathConfinementError, assert_vault_rel_path
+from datacron.core.paths import (
+    PathConfinementError,
+    assert_vault_rel_path,
+    normalize_rel_path_key,
+)
 from datacron.core.scope import (
     AccessMode,
     NoteAdmissionError,
@@ -77,7 +81,7 @@ _LIVE_CHOICES: Final = (None, "notes/a.md", "notes/b.md")
 _NOTE_IDS: Final = tuple(f"01J7000000000000000000000{index}" for index in range(4))
 _LIVE_NOTE_ID: Final = _NOTE_IDS[1]
 _KINDS: Final = ("create", "patch", "delete", "move", "move_replace_exact")
-_SOURCE_CHOICES: Final = (None, "same", "other")
+_SOURCE_CHOICES: Final = (None, "same", "other", *(f"path:{i}" for i in range(len(_PATHS))))
 _OTHER_SOURCE: Final = "notes/old-location.md"
 _BLOB_COUNT: Final = 3
 _VAULT_COUNTER = itertools.count()
@@ -127,6 +131,8 @@ def _to_record(spec: _RecordSpec, index: int) -> OperationRecord:
             parameters["source_rel_path"] = rel
         elif spec.source == "other":
             parameters["source_rel_path"] = _OTHER_SOURCE
+        elif spec.source is not None and spec.source.startswith("path:"):
+            parameters["source_rel_path"] = _PATHS[int(spec.source.removeprefix("path:"))]
     before = None if spec.kind == "create" else sha256_bytes(_BLOBS[spec.before])
     after = "" if spec.kind == "delete" else sha256_bytes(_BLOBS[spec.after])
     return OperationRecord(
@@ -153,7 +159,7 @@ class _DenyPrefixScope:
 
     @staticmethod
     def _denied(rel_path: str) -> bool:
-        return rel_path.replace("\\", "/").strip("/").startswith(_DENIED_PREFIX)
+        return rel_path.replace("\\", "/").strip("/").casefold().startswith(_DENIED_PREFIX)
 
     def _check(self, resolved: Path) -> Path:
         rel = resolved.relative_to(self._vault).as_posix()
@@ -188,13 +194,75 @@ class _JournalSource:
         return list(self._records)
 
 
+def _reference_admitted(app: DatacronApp, rel_path: str) -> bool:
+    """Whether the scope serves ``rel_path`` as a note location (written independently).
+
+    The built scope is a conjunction whose own note-location check also answers
+    for notes that are gone; a bare protocol scope answers for live notes only.
+    """
+    if not app.scope.allows_rel_path(rel_path, "read"):
+        return False
+    admits = getattr(app.scope, "admits_note_path", None)
+    if callable(admits):
+        return bool(admits(rel_path))
+    return app.scope.allows_note_rel_path(rel_path)
+
+
+def _reference_last_location_denied(
+    app: DatacronApp, journal: Sequence[OperationRecord], note_id: str
+) -> bool:
+    """Whether the LAST record of ``note_id`` in the unfiltered journal is not admitted."""
+    last = [rec for rec in journal if rec.note_id == note_id]
+    return bool(last) and not _reference_admitted(app, last[-1].rel_path)
+
+
+def _reference_moved_out_of_scope(
+    app: DatacronApp,
+    journal: Sequence[OperationRecord],
+    op_id: str,
+    fold_case: bool,
+) -> bool:
+    """Whether an identity-less record's content was taken somewhere not admitted by a move."""
+    position = next((i for i, rec in enumerate(journal) if rec.operation_id == op_id), None)
+    if position is None or journal[position].note_id is not None:
+        return False
+    key = normalize_rel_path_key(journal[position].rel_path, fold_case=fold_case)
+    while True:
+        hop = next(
+            (
+                i
+                for i in range(position + 1, len(journal))
+                if _moves_from(journal[i], key, fold_case)
+            ),
+            None,
+        )
+        if hop is None:
+            return False
+        move = journal[hop]
+        if not _reference_admitted(app, move.rel_path):
+            return True
+        if move.note_id is not None and _reference_last_location_denied(app, journal, move.note_id):
+            return True
+        position = hop
+        key = normalize_rel_path_key(move.rel_path, fold_case=fold_case)
+
+
+def _moves_from(rec: OperationRecord, key: str, fold_case: bool) -> bool:
+    source = rec.parameters.get("source_rel_path")
+    return isinstance(source, str) and normalize_rel_path_key(source, fold_case=fold_case) == key
+
+
 async def _reference_resolve_historical_note(
     app: DatacronApp,
     id_or_path: str,
     as_of_raw: str,
     fold_case: bool,
+    journal: Sequence[OperationRecord],
 ) -> tuple[Note, dict[str, Any]]:
-    """The implementation before the narrowing: whole journal, admit everything."""
+    """The implementation before the narrowing: whole journal, admit everything.
+
+    The latest-location check is computed here from the unfiltered ``journal``.
+    """
     if read_tools._CHUNK_ID_SEPARATOR in id_or_path:
         raise ValueError("as_of cannot be combined with chunk_id lookup")
     is_ulid = bool(read_tools._ULID_PATTERN.match(id_or_path.strip()))
@@ -218,8 +286,6 @@ async def _reference_resolve_historical_note(
         raise admission_error
 
     raw_records = await app.vault_writer.list_operations()
-    if is_ulid:
-        read_tools._assert_latest_ulid_admitted(app, raw_records, id_or_path.strip(), id_or_path)
     admitted = await asyncio.to_thread(read_tools._admit_historical_records, app, raw_records)
     try:
         target_id, target_rel = read_tools._resolve_historical_target(
@@ -229,6 +295,8 @@ async def _reference_resolve_historical_note(
         if admission_error is not None:
             raise admission_error from None
         raise
+    if target_id and _reference_last_location_denied(app, journal, target_id):
+        raise NoteAdmissionError(f"Access denied for {id_or_path!r}")
     matched = read_tools._collect_matching_operations(
         admitted, target_id, target_rel, is_ulid=is_ulid, fold_case=fold_case
     )
@@ -242,10 +310,12 @@ async def _reference_resolve_historical_note(
             fold_case=fold_case,
         )
     )
-    if not is_ulid:
-        read_tools._assert_identities_latest_admitted(
-            app, raw_records, [target_id, hist_note_id], id_or_path
-        )
+    if any(
+        _reference_last_location_denied(app, journal, note_id)
+        for note_id in {target_id, hist_note_id}
+        if note_id
+    ) or _reference_moved_out_of_scope(app, journal, hist_op_id, fold_case):
+        raise NoteAdmissionError(f"Access denied for {id_or_path!r}")
     raw_bytes = await read_tools._load_historical_bytes(
         app, target_hash, hist_rel, live_note, id_or_path=id_or_path
     )
@@ -342,6 +412,64 @@ async def _build(tmp_root: Path, live: str | None) -> tuple[DatacronApp, SQLiteF
     as_of_minute=5,
     fold_case=False,
 )
+@example(
+    # The note was written at notes/a.md and later has a record in the denied folder:
+    # its history must not be served by path or by identity.
+    specs=[
+        _RecordSpec(
+            path=0,
+            note=0,
+            kind="create",
+            source=None,
+            minute=0,
+            before=0,
+            after=1,
+            stored=True,
+        ),
+        _RecordSpec(
+            path=3,
+            note=0,
+            kind="move",
+            source="other",
+            minute=5,
+            before=1,
+            after=1,
+            stored=True,
+        ),
+    ],
+    live=None,
+    request="notes/a.md",
+    as_of_minute=2,
+    fold_case=False,
+)
+@example(
+    specs=[
+        _RecordSpec(
+            path=0,
+            note=0,
+            kind="create",
+            source=None,
+            minute=0,
+            before=0,
+            after=1,
+            stored=True,
+        ),
+        _RecordSpec(
+            path=3,
+            note=0,
+            kind="move",
+            source="other",
+            minute=5,
+            before=1,
+            after=1,
+            stored=True,
+        ),
+    ],
+    live=None,
+    request=_NOTE_IDS[0],
+    as_of_minute=2,
+    fold_case=False,
+)
 async def test_prop_as_of_narrowed_read_matches_full_journal_reference(
     tmp_path: Path,
     specs: list[_RecordSpec],
@@ -363,7 +491,7 @@ async def test_prop_as_of_narrowed_read_matches_full_journal_reference(
             patch.object(read_tools, "filesystem_folds_case", return_value=fold_case),
         ):
             expected = await _outcome(
-                _reference_resolve_historical_note(app, request, as_of, fold_case)
+                _reference_resolve_historical_note(app, request, as_of, fold_case, source._records)
             )
             actual = await _outcome(read_tools._resolve_historical_note(app, request, as_of))
     finally:

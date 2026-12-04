@@ -65,6 +65,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 ### Security
 
 - Upgraded `opentelemetry-api` from `1.45.1` to `1.45.3` in `uv.lock` to resolve an upstream advisory.
+- **`get_note(as_of=...)` history of a moved note**: when a note moved into a folder the injected read scope denies, its pre-move history was still served by its old path or ULID, because the move's only record sits at the unreadable destination and was dropped before the latest-location check. The journal is now read once and the scope layer reports, by identifier only, which notes last sat outside the scope, following chains of moves for records without an identity. A read of a note whose last location is outside the scope is refused with the usual `Access denied` text whatever the cutoff; a reused path or a record without an identity is refused only for the states that later left the scope. The destination is never named.
 
 ## [2026.1103.00] - 2026-11-03
 
