@@ -214,10 +214,16 @@ as in worktrees and submodules, and only reads files:
 - The write is **refused** when the file it would edit holds an unresolved conflict marker:
   a line that is seven `<` or seven `>`, alone or followed by a space. A longer run such as
   `<<<<<<<<` is not one, lines inside a fenced code block are ignored, and a Markdown heading
-  underline of `=======` alone is not a conflict.
+  underline of `=======` alone is not a conflict. A fence still open at the end of the file
+  counts as no fence, so a stray opener never hides a real conflict. Accepted gap: a real
+  conflict whose markers all sit inside one closed fence is not detected; a merge, rebase,
+  cherry-pick or revert in progress is still caught by the git state check above.
 - The search for the repository stops at the served vault root: Datacron never reads outside the
   vault. A vault nested inside a larger repository therefore gets no git safety from that outer
   repository; only a `.git` inside the vault counts.
+- Every write re-checks all domain roots: a domain root removed while the server runs
+  refuses writes in every domain until it is restored or the configuration is fixed (it fails
+  closed).
 - When a repository is found and the write succeeds, the receipt carries `git_worktree: true`
   and a short `git_note`: the change is written but not committed, so commit it (one commit
   per change). Without a repository the receipt carries neither key.

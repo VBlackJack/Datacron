@@ -223,10 +223,17 @@ fait que lire des fichiers :
 - L'écriture est **refusée** quand le fichier à modifier contient un marqueur de conflit non
   résolu : une ligne faite de sept `<` ou de sept `>`, seuls ou suivis d'une espace. Une suite plus
   longue comme `<<<<<<<<` n'en est pas un, les lignes dans un bloc de code délimité sont ignorées,
-  et un soulignement de titre Markdown `=======` seul n'est pas un conflit.
+  et un soulignement de titre Markdown `=======` seul n'est pas un conflit. Un bloc de code
+  resté ouvert en fin de fichier compte pour aucun bloc : une ouverture isolée ne masque donc
+  jamais un vrai conflit. Limite acceptée : un vrai conflit dont tous les marqueurs sont dans un
+  seul bloc refermé n'est pas détecté ; une fusion, un rebase, un cherry-pick ou un revert en
+  cours reste attrapé par le contrôle d'état git ci-dessus.
 - La recherche du dépôt s'arrête à la racine du vault servi : Datacron ne lit jamais hors du
   vault. Un vault imbriqué dans un dépôt plus grand ne bénéficie donc d'aucune protection git de
   ce dépôt extérieur ; seul un `.git` situé dans le vault compte.
+- Chaque écriture revérifie toutes les racines de domaine : une racine supprimée pendant que
+  le serveur tourne fait refuser les écritures dans tous les domaines, jusqu'à son retour ou à
+  la correction de la configuration (échec fermé).
 - Quand un dépôt est trouvé et que l'écriture réussit, le reçu porte `git_worktree: true` et une
   courte `git_note` : le changement est écrit mais pas validé, il faut donc le valider (un commit
   par changement). Sans dépôt, le reçu ne porte aucune de ces deux clés.
