@@ -27,9 +27,8 @@ from pathlib import Path
 from typing import Final
 
 from datacron.core.link_guards import is_within
-from datacron.core.markdown_headings import split_markdown_lines
+from datacron.core.markdown_headings import open_fence_after, split_markdown_lines
 from datacron.core.runbook_scope import RunbookScopeError
-from datacron.indexing.wikilinks import open_fence_after
 
 __all__ = [
     "GIT_CONFLICT_CLOSER",
@@ -123,17 +122,25 @@ def has_conflict_markers(text: str) -> bool:
     ``<<<<<<<x`` is not, and neither is a lone ``=======``: a Markdown heading
     underline looks the same. Lines inside a fenced code block are ignored, so a
     runbook that quotes a conflict in a fence stays writable.
+
+    A fence still open at the end of the file is no fence: the file is scanned
+    again without skipping anything, so a stray opener never hides a real conflict.
     """
+    lines = [raw_line.rstrip("\r\n") for raw_line in split_markdown_lines(text)]
     fence: tuple[str, int] | None = None
-    for raw_line in split_markdown_lines(text):
-        line = raw_line.rstrip("\r\n")
+    for line in lines:
         before = fence
         fence = open_fence_after(line, before)
         if before is not None or fence is not None:
             continue
         if _is_marker(line, GIT_CONFLICT_OPENER) or _is_marker(line, GIT_CONFLICT_CLOSER):
             return True
-    return False
+    if fence is None:
+        return False
+    return any(
+        _is_marker(line, GIT_CONFLICT_OPENER) or _is_marker(line, GIT_CONFLICT_CLOSER)
+        for line in lines
+    )
 
 
 def assert_no_conflict_markers(text: str, *, rel_path: str) -> None:

@@ -171,8 +171,18 @@ def test_a_conflict_after_a_closed_fence_is_still_detected() -> None:
     assert has_conflict_markers(text)
 
 
-def test_an_unclosed_fence_hides_the_rest_of_the_file() -> None:
-    assert not has_conflict_markers("```\n<<<<<<< HEAD\n")
+def test_an_unclosed_fence_above_a_real_conflict_does_not_hide_it() -> None:
+    assert has_conflict_markers("```\n\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n")
+
+
+def test_an_unclosed_list_item_fence_above_a_real_conflict_does_not_hide_it() -> None:
+    text = "- ```bash\n  echo hi\n\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n"
+
+    assert has_conflict_markers(text)
+
+
+def test_an_unclosed_fence_without_a_conflict_is_clean() -> None:
+    assert not has_conflict_markers("```\nplain code\n")
 
 
 @pytest.mark.parametrize(

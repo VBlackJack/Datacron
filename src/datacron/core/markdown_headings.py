@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final, TypeAlias
 
 from mistletoe import block_token
 
@@ -33,6 +33,16 @@ _LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
 """One physical line with its terminator, or the unterminated last line."""
 _LINE_TERMINATORS = ("\n", "\r")
 _FENCE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})")
+
+OpenFence: TypeAlias = tuple[str, int]
+"""A fence open at a given point: its marker character and its length."""
+
+# A fence may open after a list marker ("- ```bash"): the closing line inside the
+# item is then indented, and reading only indentation made that closer look like an
+# opener, so the rest of the chunk was treated as code and its links were dropped.
+_FENCE_OPEN_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"^(?:[ \t]{0,3}|[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)(?P<fence>`{3,}|~{3,})"
+)
 
 
 def split_markdown_lines(text: str) -> list[str]:
@@ -282,3 +292,67 @@ def _physical_headings(lines: list[str]) -> list[MarkdownHeading]:
 def heading_before(lines: list[str], content_start: int) -> MarkdownHeading:
     """Resolve a previously selected content boundary back to its heading."""
     return next(item for item in markdown_headings(lines) if item.end == content_start)
+
+
+def open_fence_after(text: str, open_fence: OpenFence | None = None) -> OpenFence | None:
+    """Return the fence still open at the end of ``text``, as ``(marker, length)``.
+
+    ``open_fence`` is the fence already open where ``text`` starts, so a caller can
+    carry the state across consecutive pieces instead of rescanning from the top.
+
+    The chunker cuts a long block into segments and links are extracted per
+    segment. A segment that starts inside a fence then begins with that fence's
+    closing line, which reads as an opener, and everything after it was taken for
+    code: its links vanished from the backlinks. The chunker asks this for the
+    text before each segment and passes the answer to the extractor.
+    """
+    _ranges, still_open = fence_ranges(text, None, open_fence)
+    return None if still_open is None else (still_open[0], still_open[1])
+
+
+def fence_ranges(
+    content: str,
+    frontmatter: tuple[int, int] | None,
+    open_fence: OpenFence | None,
+) -> tuple[list[tuple[int, int]], tuple[str, int, int] | None]:
+    ranges: list[tuple[int, int]] = []
+    position = 0
+    opening: tuple[str, int, int] | None = (
+        None if open_fence is None else (open_fence[0], open_fence[1], 0)
+    )
+    for line in split_markdown_lines(content):
+        start = position
+        end = position + len(line)
+        position = end
+        if frontmatter is not None and frontmatter[0] <= start < frontmatter[1]:
+            continue
+        if opening is None:
+            fence = fence_opener(line)
+            if fence is not None:
+                opening = (fence[0], fence[1], start)
+            continue
+        marker, minimum, range_start = opening
+        stripped = line.lstrip(" \t")
+        marker_run = len(stripped) - len(stripped.lstrip(marker))
+        if marker_run >= minimum and not stripped[marker_run:].strip():
+            ranges.append((range_start, end))
+            opening = None
+    if opening is not None:
+        ranges.append((opening[2], len(content)))
+    return ranges, opening
+
+
+def fence_opener(line: str) -> OpenFence | None:
+    """Return the fence ``line`` opens, as ``(marker, length)``, or ``None``.
+
+    A backtick fence's info string may not contain a backtick (CommonMark), so
+    "- ```git log``` shows the history" is inline code in a list item, not an
+    opener. Reading it as one excluded every link after it from the backlinks.
+    """
+    match = _FENCE_OPEN_PATTERN.match(line)
+    if match is None:
+        return None
+    fence = match.group("fence")
+    if fence[0] == "`" and "`" in line[match.end() :]:
+        return None
+    return fence[0], len(fence)

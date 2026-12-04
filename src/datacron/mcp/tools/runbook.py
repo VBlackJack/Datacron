@@ -40,7 +40,6 @@ from mcp.types import ToolAnnotations
 
 from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import (
-    RUNBOOK_DEFAULT_DOMAIN,
     RUNBOOK_EXCLUDED_DIRECTORIES,
     RUNBOOK_MARKDOWN_SUFFIX,
     RUNBOOK_NAMING_SLUG,
@@ -498,10 +497,10 @@ def _scaffold(location: RunbookLocation, target_role: str) -> list[tuple[str, st
 
 def _format_runbook_replay(record: OperationRecord) -> dict[str, Any]:
     """Return the replay receipt: the action, the domain and the git flags a fresh receipt has."""
-    receipt: dict[str, Any] = {
-        "action": str(record.parameters.get("action", "")),
-        "domain": str(record.parameters.get(_DOMAIN_PARAMETER, RUNBOOK_DEFAULT_DOMAIN)),
-    }
+    receipt: dict[str, Any] = {"action": str(record.parameters.get("action", ""))}
+    domain = record.parameters.get(_DOMAIN_PARAMETER)
+    if domain is not None:
+        receipt["domain"] = str(domain)
     if record.parameters.get(_GIT_PARAMETER) is True:
         receipt.update(git_worktree=True, git_note=GIT_UNCOMMITTED_NOTE)
     return receipt

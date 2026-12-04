@@ -24,6 +24,7 @@ import pytest
 import yaml
 
 from datacron.core.config import Settings, reset_settings_cache
+from datacron.core.operation_log import OperationRecord
 from datacron.core.paths import PathConfinementError
 from datacron.core.policy import ENV_POLICY_FILE
 from datacron.doctor import run_doctor_async
@@ -32,6 +33,7 @@ from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.mcp.server import DatacronApp, build_app, create_server
 from datacron.mcp.tools.runbook import (
     GIT_UNCOMMITTED_NOTE,
+    _format_runbook_replay,
     _runbook_capture_impl,
     runbook_capture_offered,
 )
@@ -734,3 +736,23 @@ async def test_doctor_validates_domains_against_the_default_vault_when_none_is_s
 
     assert check.status == "error"
     assert "not an existing folder" in check.summary
+
+
+def test_an_older_journal_record_without_a_domain_leaves_it_out_of_the_receipt() -> None:
+    record = OperationRecord(
+        operation_id="op-1",
+        timestamp="2026-10-20T00:00:00Z",
+        op="create",
+        tool="runbook_capture",
+        note_id=None,
+        rel_path="projects/datacron/50-troubleshooting.md",
+        before_hash=None,
+        after_hash="a" * 64,
+        actor="test",
+        parameters={"action": "created"},
+        history_stored=False,
+    )
+
+    receipt = _format_runbook_replay(record)
+
+    assert receipt == {"action": "created"}

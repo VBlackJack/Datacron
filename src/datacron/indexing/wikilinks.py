@@ -17,9 +17,14 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from typing import Final, TypeAlias, final
+from typing import Final, final
 
-from datacron.core.markdown_headings import split_markdown_lines
+from datacron.core.markdown_headings import (
+    OpenFence,
+    fence_ranges,
+    open_fence_after,
+    split_markdown_lines,
+)
 from datacron.core.models import Chunk, ChunkType, Wikilink
 
 __all__ = [
@@ -29,9 +34,6 @@ __all__ = [
     "extract_wikilink_targets",
     "open_fence_after",
 ]
-
-OpenFence: TypeAlias = tuple[str, int]
-"""A fence open at a given point: its marker character and its length."""
 
 _WIKILINK_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?<!\\)\[\["
@@ -51,12 +53,6 @@ _ANCHOR_ONLY_PATTERN: Final[re.Pattern[str]] = re.compile(
     re.MULTILINE,
 )
 _WHITESPACE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\s+")
-# A fence may open after a list marker ("- ```bash"): the closing line inside the
-# item is then indented, and reading only indentation made that closer look like an
-# opener, so the rest of the chunk was treated as code and its links were dropped.
-_FENCE_OPEN_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"^(?:[ \t]{0,3}|[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)(?P<fence>`{3,}|~{3,})"
-)
 _INLINE_CODE_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?P<ticks>`+)[^\n]*?(?P=ticks)")
 _BASH_OPERATOR_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?:^|\s)(?:-[A-Za-z]|==|!=|=~|<=|>=|<|>|-nt|-ot|-ef|-n|-z)(?:\s|$)"
@@ -147,7 +143,7 @@ def _excluded_code_ranges(
     content: str, open_fence: OpenFence | None = None
 ) -> list[tuple[int, int]]:
     frontmatter = _frontmatter_range(content)
-    fences, _still_open = _fence_ranges(content, frontmatter, open_fence)
+    fences, _still_open = fence_ranges(content, frontmatter, open_fence)
     structural = [*([] if frontmatter is None else [frontmatter]), *fences]
     inline = [
         match.span()
@@ -168,70 +164,6 @@ def _frontmatter_range(content: str) -> tuple[int, int] | None:
         if line.strip() == "---":
             return offset, position
     return None
-
-
-def open_fence_after(text: str, open_fence: OpenFence | None = None) -> OpenFence | None:
-    """Return the fence still open at the end of ``text``, as ``(marker, length)``.
-
-    ``open_fence`` is the fence already open where ``text`` starts, so a caller can
-    carry the state across consecutive pieces instead of rescanning from the top.
-
-    The chunker cuts a long block into segments and links are extracted per
-    segment. A segment that starts inside a fence then begins with that fence's
-    closing line, which reads as an opener, and everything after it was taken for
-    code: its links vanished from the backlinks. The chunker asks this for the
-    text before each segment and passes the answer to the extractor.
-    """
-    _ranges, still_open = _fence_ranges(text, None, open_fence)
-    return None if still_open is None else (still_open[0], still_open[1])
-
-
-def _fence_ranges(
-    content: str,
-    frontmatter: tuple[int, int] | None,
-    open_fence: OpenFence | None,
-) -> tuple[list[tuple[int, int]], tuple[str, int, int] | None]:
-    ranges: list[tuple[int, int]] = []
-    position = 0
-    opening: tuple[str, int, int] | None = (
-        None if open_fence is None else (open_fence[0], open_fence[1], 0)
-    )
-    for line in split_markdown_lines(content):
-        start = position
-        end = position + len(line)
-        position = end
-        if frontmatter is not None and frontmatter[0] <= start < frontmatter[1]:
-            continue
-        if opening is None:
-            fence = _fence_opener(line)
-            if fence is not None:
-                opening = (fence[0], fence[1], start)
-            continue
-        marker, minimum, range_start = opening
-        stripped = line.lstrip(" \t")
-        marker_run = len(stripped) - len(stripped.lstrip(marker))
-        if marker_run >= minimum and not stripped[marker_run:].strip():
-            ranges.append((range_start, end))
-            opening = None
-    if opening is not None:
-        ranges.append((opening[2], len(content)))
-    return ranges, opening
-
-
-def _fence_opener(line: str) -> OpenFence | None:
-    """Return the fence ``line`` opens, as ``(marker, length)``, or ``None``.
-
-    A backtick fence's info string may not contain a backtick (CommonMark), so
-    "- ```git log``` shows the history" is inline code in a list item, not an
-    opener. Reading it as one excluded every link after it from the backlinks.
-    """
-    match = _FENCE_OPEN_PATTERN.match(line)
-    if match is None:
-        return None
-    fence = match.group("fence")
-    if fence[0] == "`" and "`" in line[match.end() :]:
-        return None
-    return fence[0], len(fence)
 
 
 def _inside(position: int, ranges: list[tuple[int, int]]) -> bool:
