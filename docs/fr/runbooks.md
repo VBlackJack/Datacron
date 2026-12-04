@@ -158,6 +158,11 @@ runbooks:
 | `members` | Appartenance par liste : une liste non vide de noms de dossier simples, uniques sans tenir compte de la casse. |
 | `default_template`, `assignments`, `protected_paths` | Par domaine. `protected_paths` est relatif à la racine du domaine. Chaque gabarit référencé doit exister dans les `runbooks.templates` partagés. |
 
+Un membre qui n'est pas un slug de runbook (majuscules, tirets bas, points, etc.) n'est
+atteignable que par son chemin de dossier (`projects/My_Project`), jamais depuis un sujet
+simple, et ne peut pas avoir d'entrée dans `assignments`, car les clés d'affectation sont des
+slugs ; il utilise le `default_template` du domaine.
+
 Un domaine déclare **exactement une** des clés `directory_naming` et `members` : il n'existe pas
 de mode "tous les sous-dossiers", donc un dossier voisin comme `projects/skills-rework` n'est
 jamais un runbook, jamais inscriptible et jamais trouvé par une capture. Quand `domains` est
@@ -216,8 +221,12 @@ fait que lire des fichiers :
   `rebase-merge`, `rebase-apply`, `CHERRY_PICK_HEAD` ou `REVERT_HEAD` : une opération est en
   cours. `dry_run` refuse aussi.
 - L'écriture est **refusée** quand le fichier à modifier contient un marqueur de conflit non
-  résolu (une ligne commençant par `<<<<<<< ` ou `>>>>>>> `). Un soulignement de titre Markdown
-  `=======` seul n'est pas un conflit.
+  résolu : une ligne faite de sept `<` ou de sept `>`, seuls ou suivis d'une espace. Une suite plus
+  longue comme `<<<<<<<<` n'en est pas un, les lignes dans un bloc de code délimité sont ignorées,
+  et un soulignement de titre Markdown `=======` seul n'est pas un conflit.
+- La recherche du dépôt s'arrête à la racine du vault servi : Datacron ne lit jamais hors du
+  vault. Un vault imbriqué dans un dépôt plus grand ne bénéficie donc d'aucune protection git de
+  ce dépôt extérieur ; seul un `.git` situé dans le vault compte.
 - Quand un dépôt est trouvé et que l'écriture réussit, le reçu porte `git_worktree: true` et une
   courte `git_note` : le changement est écrit mais pas validé, il faut donc le valider (un commit
   par changement). Sans dépôt, le reçu ne porte aucune de ces deux clés.

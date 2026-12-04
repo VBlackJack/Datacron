@@ -154,6 +154,11 @@ runbooks:
 | `members` | Membership by list: a non-empty list of single folder names, unique without case. |
 | `default_template`, `assignments`, `protected_paths` | Per domain. `protected_paths` is relative to the domain root. Every referenced template must exist in the shared `runbooks.templates`. |
 
+A member that is not a runbook slug (uppercase letters, underscores, dots, and so on) is
+reachable only by its folder path (`projects/My_Project`), never from a plain subject, and
+cannot have an `assignments` entry, since assignment keys are slugs; it uses the domain's
+`default_template`.
+
 A domain declares **exactly one** of `directory_naming` and `members`: there is no
 "every child folder" mode, so a sibling folder such as `projects/skills-rework` is never a
 runbook, never writable and never found by a capture. When `domains` is present, the
@@ -206,9 +211,13 @@ as in worktrees and submodules, and only reads files:
 - The write is **refused** while the git directory holds `index.lock`, `MERGE_HEAD`,
   `rebase-merge`, `rebase-apply`, `CHERRY_PICK_HEAD` or `REVERT_HEAD`: an operation is in
   progress. `dry_run` refuses too.
-- The write is **refused** when the file it would edit holds an unresolved conflict marker
-  (a line starting with `<<<<<<< ` or `>>>>>>> `). A Markdown heading underline of `=======`
-  alone is not a conflict.
+- The write is **refused** when the file it would edit holds an unresolved conflict marker:
+  a line that is seven `<` or seven `>`, alone or followed by a space. A longer run such as
+  `<<<<<<<<` is not one, lines inside a fenced code block are ignored, and a Markdown heading
+  underline of `=======` alone is not a conflict.
+- The search for the repository stops at the served vault root: Datacron never reads outside the
+  vault. A vault nested inside a larger repository therefore gets no git safety from that outer
+  repository; only a `.git` inside the vault counts.
 - When a repository is found and the write succeeds, the receipt carries `git_worktree: true`
   and a short `git_note`: the change is written but not committed, so commit it (one commit
   per change). Without a repository the receipt carries neither key.
