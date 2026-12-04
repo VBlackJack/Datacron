@@ -88,6 +88,7 @@ from datacron.migration import migrate_vault_to_dual
 from datacron.setup_wizard import default_write_paths
 
 NOTE_REL = "_memory/facts/inbox-note.md"
+OTHER_NOTE_BYTES = b"# Other note" + bytes([10, 10]) + b"Written outside Datacron." + bytes([10])
 NOTE_BODY = "# Inbox note\n\n## Journal\n\nfirst line\n"
 PEM_BLOCK = (
     "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n"
@@ -1196,3 +1197,45 @@ def test_inbox_create_diff_enforces_source_byte_cap(tmp_path: Path) -> None:
     profile = _profile(tmp_path, vault, enable_write=False)
     diff = asyncio.run(get_companion_inbox_diff({"operation_id": op_id}, profile_path=profile))
     assert diff["status"] == "too_large"
+
+
+def test_can_revert_is_false_for_versions_of_a_note_that_left_the_path(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    asyncio.run(_seed_four(vault))
+    profile = _profile(tmp_path, vault)
+    before = _list(profile)["operations"]
+    assert any(row["can_revert"] for row in before)
+
+    async def _move_out_and_replace() -> None:
+        settings = _settings(vault)
+        app = build_app(settings=settings, vault_root=vault)
+        await app.store.open(sidecar_index_db(vault, settings=settings))
+        try:
+            raw = (vault / NOTE_REL).read_bytes()
+            digest = sha256_bytes(raw)
+            writer: Any = app.vault_writer
+            writer._delegate._operation_journal.append_record(
+                OperationRecord(
+                    operation_id="01M8VHH00000000000000MOVEQ",
+                    timestamp=(datetime.now(UTC) + timedelta(seconds=2)).isoformat(),
+                    op="apply_organization_manifest",
+                    tool="apply_organization_manifest",
+                    note_id=None,
+                    rel_path="moved/elsewhere.md",
+                    before_hash=digest,
+                    after_hash=digest,
+                    actor="test",
+                    parameters={"source_rel_path": NOTE_REL},
+                    history_stored=False,
+                )
+            )
+        finally:
+            await app.store.close()
+        (vault / NOTE_REL).write_bytes(OTHER_NOTE_BYTES)
+
+    asyncio.run(_move_out_and_replace())
+
+    rows = _list(profile)["operations"]
+    own = [row for row in rows if row["rel_path"] == NOTE_REL]
+    assert own
+    assert not any(row["can_revert"] for row in own)

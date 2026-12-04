@@ -541,6 +541,9 @@ class _CountingVaultWriter:
     async def present_history_hashes(self, hashes: Iterable[str | None]) -> set[str]:
         return await self._delegate.present_history_hashes(hashes)
 
+    async def revert_lineage_for(self, rel_path: str) -> frozenset[str]:
+        return await self._delegate.revert_lineage_for(rel_path)
+
     async def read_history_bytes(self, content_hash: str) -> bytes | None:
         return await self._delegate.read_history_bytes(content_hash)
 

@@ -317,13 +317,17 @@ async def list_companion_inbox(
     writes_enabled = app.write_policy.effective_writes_enabled
     present = await _present(app, (rec.before_hash for rec, _safe_path, _safe_actor in page))
     rows: list[dict[str, Any]] = []
+    lineages: dict[str, frozenset[str]] = {}
     for rec, safe_path, safe_actor in page:
         title, content_hash = await _current_note(app, rec.rel_path)
+        if writes_enabled and rec.rel_path not in lineages:
+            lineages[rec.rel_path] = await _lineage(app, rec.rel_path)
         can_revert = (
             writes_enabled
             and app.scope.allows_rel_path(rec.rel_path, "write")
             and rec.before_hash is not None
             and rec.before_hash in present
+            and rec.before_hash in lineages.get(rec.rel_path, frozenset())
             and content_hash is not None
             and content_hash != rec.before_hash
         )
@@ -362,6 +366,14 @@ async def _history(app: DatacronApp, content_hash: str) -> bytes | None:
         return await app.vault_writer.read_history_bytes(content_hash)
     except OperationLogError:
         return None
+
+
+async def _lineage(app: DatacronApp, rel_path: str) -> frozenset[str]:
+    """Return the versions a revert of the note now at ``rel_path`` would accept."""
+    try:
+        return await app.vault_writer.revert_lineage_for(rel_path)
+    except (OSError, ValueError, PathConfinementError):
+        return frozenset()
 
 
 async def _present(app: DatacronApp, hashes: Iterable[str | None]) -> set[str]:

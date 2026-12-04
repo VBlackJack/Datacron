@@ -1172,6 +1172,14 @@ class ScopedVaultWriter:
         # caller only learns about a hash from a record this scope already returned.
         return await self._delegate.present_history_hashes(hashes)
 
+    async def revert_lineage_for(self, rel_path: str) -> frozenset[str]:
+        # Only hashes are returned, and only for a note path this scope can read. The
+        # delegate reads the whole journal on purpose: the record that moved a
+        # previous occupant out of the path may sit in a folder this scope cannot read.
+        if not self._scope.allows_note_rel_path(rel_path):
+            return frozenset()
+        return await self._delegate.revert_lineage_for(rel_path)
+
     async def read_history_bytes(self, content_hash: str) -> bytes | None:
         # Keyed by content hash like presence: the caller learns the hash from a
         # record this scope already returned.

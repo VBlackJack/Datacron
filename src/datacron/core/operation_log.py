@@ -1103,6 +1103,11 @@ def _add_record_hashes(record: OperationRecord, retained: set[str]) -> None:
     retained.add(record.after_hash)
 
 
+def relative_path_identity(rel_path: str, *, fold_case: bool | None = None) -> str:
+    """Return the journal's comparison key for a vault-relative path."""
+    return _relative_path_identity(rel_path, fold_case=fold_case)
+
+
 def _relative_path_identity(rel_path: str, *, fold_case: bool | None = None) -> str:
     if fold_case is None:
         return os.path.normcase(rel_path)
