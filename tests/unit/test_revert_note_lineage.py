@@ -145,8 +145,20 @@ async def _create_with_history(
     return created["created"]["id"], v1
 
 
-def _journal_move(app: DatacronApp, note_id: str, source: str, dest: str) -> None:
-    """Move the file on disk and journal it the way a manifest move does (record at dest)."""
+def _journal_move(
+    app: DatacronApp,
+    note_id: str,
+    source: str,
+    dest: str,
+    *,
+    journal_source: str | None = None,
+) -> None:
+    """Move the file on disk and journal it the way a manifest move does (record at dest).
+
+    ``journal_source`` lets the record spell the source differently from the
+    path on disk, so a case-variant spelling can be journaled on a
+    case-sensitive filesystem too.
+    """
     writer = app.vault_writer
     assert isinstance(writer, ScopedVaultWriter)
     delegate: Any = writer._delegate
@@ -169,7 +181,7 @@ def _journal_move(app: DatacronApp, note_id: str, source: str, dest: str) -> Non
             actor="test",
             parameters={
                 "batch_member_kind": "move_replace_exact",
-                "source_rel_path": source,
+                "source_rel_path": journal_source or source,
                 "target_before_hash": None,
             },
             history_stored=False,
@@ -252,7 +264,7 @@ async def test_case_variant_move_source_is_a_departure(
     monkeypatch.setattr(vault_writer_module, "filesystem_folds_case", lambda _root: True)
     rel = "notes/x.md"
     a_id, a_v1 = await _create_with_history(excl_app, rel, "A", _MARKER_A)
-    _journal_move(excl_app, a_id, "Notes/X.md", "Private/x.md")
+    _journal_move(excl_app, a_id, rel, "Private/x.md", journal_source="Notes/X.md")
     foreign = b"# B\n\nWritten straight to disk.\n"
     (excl_app.vault_root / rel).write_bytes(foreign)
 
