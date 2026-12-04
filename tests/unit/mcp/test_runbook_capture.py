@@ -296,19 +296,25 @@ async def test_a_variable_row_wider_than_its_table_is_refused_and_the_file_is_un
     )
     _write(app.vault_root, _VARIABLES, narrow)
 
-    receipt = await _capture(
-        app,
-        "server",
-        fields={
-            "placeholder": "<UPSTREAM>",
-            "meaning": "Primary mail server",
-            "value": "srv-a02",
-            "heading": "Servers",
-        },
-    )
+    fields = {
+        "placeholder": "<UPSTREAM>",
+        "meaning": "Primary mail server",
+        "value": "srv-a02",
+        "heading": "Servers",
+    }
+    before = (app.vault_root / _VARIABLES).read_bytes()
+
+    receipt = await _capture(app, "server", fields=fields)
 
     assert "2-column table" in receipt["error"]["message"], receipt
+    assert receipt["error"]["type"] == "TableShapeError"
+    assert receipt["error"].get("code") == "table_shape_mismatch"
     assert _read(app, _VARIABLES) == narrow
+
+    planned = await _capture(app, "server", fields=fields, dry_run=True)
+
+    assert planned["error"]["type"] == "TableShapeError", planned
+    assert (app.vault_root / _VARIABLES).read_bytes() == before
 
 
 async def test_a_new_file_is_created_with_its_title_and_no_frontmatter(app: DatacronApp) -> None:

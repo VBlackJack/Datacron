@@ -193,6 +193,18 @@ def test_a_table_shape_error_is_a_value_error() -> None:
     assert issubclass(TableShapeError, ValueError)
 
 
+def test_a_row_already_present_in_a_narrower_table_is_refused_not_unchanged() -> None:
+    row = ("`<UPSTREAM>`", "Primary", "`srv-a02`")
+    legacy = _NARROW.replace("| `<UPSTREAM>` | Primary |", "| `<UPSTREAM>` | Primary | `srv-a02` |")
+
+    with pytest.raises(TableShapeError, match=_SHAPE_MESSAGE):
+        upsert_table_row(legacy, "Servers", row, _HEADER)
+
+
+def test_a_table_shape_error_carries_a_stable_code() -> None:
+    assert TableShapeError.code == "table_shape_mismatch"
+
+
 def test_a_row_of_the_table_width_still_works() -> None:
     rendered, action = upsert_table_row(_NARROW, "Servers", ("`<NEW>`", "Other"), _NARROW_HEADER)
 

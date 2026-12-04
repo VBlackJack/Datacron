@@ -53,6 +53,8 @@ _MIN_TABLE_LINES: Final[int] = 2
 class TableShapeError(ValueError):
     """A row does not have as many cells as the table it would join."""
 
+    code: Final[str] = "table_shape_mismatch"
+
 
 def render_table_row(cells: Sequence[str]) -> str:
     """Render cells as one pipe table line, without its line end."""
@@ -104,7 +106,7 @@ def _check_width(lines: list[str], first: int, heading: str, row: Sequence[str])
     width = len(_cells(lines[first - _MIN_TABLE_LINES]))
     if width != len(row):
         raise TableShapeError(
-            f"section '{heading}' holds a {width}-column table; the captured row has "
+            f"section {heading!r} holds a {width}-column table; the captured row has "
             f"{len(row)} cells: align the table or capture under another heading"
         )
 
@@ -126,7 +128,10 @@ def upsert_table_row(
 
     A missing section is created with a table of ``header``; a section without a
     table receives one at the end of its own content; a table without the row
-    receives it after its last row. The first table holding the key wins.
+    receives it after its last row. The first table holding the key wins, and a
+    new row only ever goes into the first table of the section.
+
+    Raises TableShapeError when the target table's header width differs from ``row``.
     """
     if not row or len(row) != len(header):
         raise ValueError("a table row needs as many cells as its header, and at least one")
