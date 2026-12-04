@@ -311,7 +311,8 @@ Chaque étape refuse plutôt que de deviner, et le refus liste les candidats :
 - **Un symptôme connu avec un contenu nouveau** reçoit un paragraphe daté `Update`
   dans sa section ; l'entrée existante reste telle quelle.
 - **Une ligne de tableau** de même placeholder est remplacée sur place ; les octets
-  précédents restent dans l'historique de la note.
+  précédents restent dans l'historique de la note. Une ligne dont le nombre de
+  cellules diffère de celui du tableau sous son titre est refusée et rien n'est écrit.
 - **Tout le reste** est ajouté. Un encadré d'observation porte sa date : le même fait
   observé plus tard donne un nouvel encadré, jamais une modification de l'ancien.
 - **Frontmatter** : un fichier qui n'en a pas n'en reçoit pas. Un fichier qui en a un

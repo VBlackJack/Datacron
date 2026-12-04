@@ -287,6 +287,30 @@ async def test_a_variable_row_is_replaced_in_place(app: DatacronApp) -> None:
     assert "srv-a01" not in text
 
 
+async def test_a_variable_row_wider_than_its_table_is_refused_and_the_file_is_untouched(
+    app: DatacronApp,
+) -> None:
+    narrow = (
+        "# Variables\n\n## Servers\n\n| Placeholder | Meaning |\n|---|---|\n"
+        "| `<UPSTREAM>` | Primary |\n"
+    )
+    _write(app.vault_root, _VARIABLES, narrow)
+
+    receipt = await _capture(
+        app,
+        "server",
+        fields={
+            "placeholder": "<UPSTREAM>",
+            "meaning": "Primary mail server",
+            "value": "srv-a02",
+            "heading": "Servers",
+        },
+    )
+
+    assert "2-column table" in receipt["error"]["message"], receipt
+    assert _read(app, _VARIABLES) == narrow
+
+
 async def test_a_new_file_is_created_with_its_title_and_no_frontmatter(app: DatacronApp) -> None:
     receipt = await _capture(
         app,

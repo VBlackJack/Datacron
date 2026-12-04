@@ -32,7 +32,13 @@ from datacron.core.markdown_sections import (
     verify_spliced_headings,
 )
 
-__all__ = ["TableUpsert", "render_table_row", "section_own_text", "upsert_table_row"]
+__all__ = [
+    "TableShapeError",
+    "TableUpsert",
+    "render_table_row",
+    "section_own_text",
+    "upsert_table_row",
+]
 
 TableUpsert = Literal["created", "appended", "replaced", "unchanged"]
 
@@ -42,6 +48,10 @@ _WHITESPACE: Final[re.Pattern[str]] = re.compile(r"\s+")
 _TABLE_PREFIX: Final[str] = "|"
 _DEFAULT_EOL: Final[str] = "\n"
 _MIN_TABLE_LINES: Final[int] = 2
+
+
+class TableShapeError(ValueError):
+    """A row does not have as many cells as the table it would join."""
 
 
 def render_table_row(cells: Sequence[str]) -> str:
@@ -89,6 +99,16 @@ def _tables(lines: list[str], start: int, end: int) -> list[tuple[int, int]]:
     return found
 
 
+def _check_width(lines: list[str], first: int, heading: str, row: Sequence[str]) -> None:
+    """Refuse a row whose cell count differs from the header of the table at ``first``."""
+    width = len(_cells(lines[first - _MIN_TABLE_LINES]))
+    if width != len(row):
+        raise TableShapeError(
+            f"section '{heading}' holds a {width}-column table; the captured row has "
+            f"{len(row)} cells: align the table or capture under another heading"
+        )
+
+
 def section_own_text(body: str, heading: str) -> str | None:
     """Return the own content of ``heading``, or ``None`` when the note has no such section."""
     lines = split_markdown_lines(body)
@@ -128,11 +148,13 @@ def upsert_table_row(
             cells = _cells(lines[index])
             if not cells or _key(cells[0]) != wanted:
                 continue
+            _check_width(lines, first, heading, row)
             replacement = rendered_row + _eol(lines[index])
             if replacement == lines[index]:
                 return body, "unchanged"
             return _splice(lines, index, index + 1, replacement), "replaced"
-    _first, last = tables[0]
+    first, last = tables[0]
+    _check_width(lines, first, heading, row)
     previous = lines[last - 1]
     if previous.endswith(("\n", "\r")):
         inserted = rendered_row + _eol(previous)

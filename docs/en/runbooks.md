@@ -299,7 +299,8 @@ Each step refuses rather than guesses, and the refusal lists the candidates:
 - **A known symptom with new content** gets a dated `Update` paragraph in its
   section; the existing entry is kept as it was.
 - **A table row** with the same placeholder is replaced in place; the previous
-  bytes stay in the note history.
+  bytes stay in the note history. A row whose cell count differs from the table
+  under its heading is refused and nothing is written.
 - **Everything else** is appended. An observation box carries its date, so the same
   fact observed again later is a new box, never an edit of the old one.
 - **Frontmatter**: a file without one keeps none. A file with one gets
