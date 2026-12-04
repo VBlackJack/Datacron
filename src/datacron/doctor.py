@@ -34,7 +34,13 @@ import yaml
 from pydantic import ValidationError
 
 from datacron import __version__
-from datacron.core.config import Settings, VaultConfig, get_settings, load_vault_config
+from datacron.core.config import (
+    RunbooksConfig,
+    Settings,
+    VaultConfig,
+    get_settings,
+    load_vault_config,
+)
 from datacron.core.error_text import describe_config_error
 from datacron.core.paths import (
     effective_extra_read_vaults,
@@ -49,7 +55,11 @@ from datacron.core.policy import (
     load_system_policy,
     resolve_system_policy_path,
 )
-from datacron.core.runbook_scope import RunbookScopeError, runbook_vault_folder
+from datacron.core.runbook_scope import (
+    RunbookScopeError,
+    resolve_runbook_domains,
+    runbook_vault_folder,
+)
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import build_configured_reader
 from datacron.i18n import DEFAULT_LOCALE, t
@@ -314,6 +324,7 @@ def _check_write_boundary(
     *,
     locale: str = DEFAULT_LOCALE,
     inspect_clients: bool = True,
+    runbooks: RunbooksConfig | None = None,
 ) -> DoctorCheck:
     if settings.read_only:
         return DoctorCheck(
@@ -345,6 +356,25 @@ def _check_write_boundary(
                 remediation=t("doctor_check.write_runbook_bad_fix", locale=locale),
                 details={"read_only": False, "write_paths": confined},
             )
+        if runbooks is not None and runbooks.domains is not None:
+            try:
+                resolve_runbook_domains(
+                    vault_root,
+                    settings.runbook_vault,
+                    runbooks,
+                    memory_root=memory_root,
+                    extra_read_vaults=extra_vaults,
+                )
+            except RunbookScopeError as exc:
+                return DoctorCheck(
+                    name="write_boundary",
+                    status="error",
+                    summary=t(
+                        "doctor_check.write_runbook_bad_summary", locale=locale, detail=str(exc)
+                    ),
+                    remediation=t("doctor_check.write_runbook_domains_bad_fix", locale=locale),
+                    details={"read_only": False, "write_paths": confined},
+                )
     if not confined and runbook_folder is None:
         registered = registered_client_entries(vault_root) if inspect_clients else None
         client_check = _client_write_boundary(
@@ -634,7 +664,7 @@ async def run_doctor_async(
         locale=active_locale,
         prefetched_note_entries=prefetched_note_entries,
     )
-    cfg_check, _cfg = _check_vault_config(resolved_vault, active, locale=active_locale)
+    cfg_check, loaded_config = _check_vault_config(resolved_vault, active, locale=active_locale)
     index_check = await _check_search_index(resolved_vault, active, locale=active_locale)
     # Reading the MCP client configs probes installed clients: keep it off the event loop.
     write_check = await asyncio.to_thread(
@@ -645,6 +675,7 @@ async def run_doctor_async(
         extra_vaults,
         locale=active_locale,
         inspect_clients=clients is None or len(clients) > 0,
+        runbooks=loaded_config.runbooks if loaded_config is not None else None,
     )
     runtime_check = _check_durability_and_regex(active, locale=active_locale)
     policy_check = _check_system_policy(locale=active_locale)

@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import wraps
@@ -105,9 +105,10 @@ from datacron.core.protocols import (
 )
 from datacron.core.redaction_memo import RedactionMemo
 from datacron.core.runbook_scope import (
+    RunbookDomainRuntime,
     RunbookScopeError,
     default_runbook_vault,
-    runbook_vault_folder,
+    resolve_runbook_domains,
 )
 from datacron.core.scope import (
     ConjunctiveVaultScope,
@@ -240,6 +241,12 @@ class DatacronApp:
     runbook_writer: VaultWriter | None = None
     # The resolved runbook vault: DATACRON_RUNBOOK_VAULT, else _runbooks beside _memory.
     runbook_vault: Path | None = None
+    # One validated domain per name with the one writer confined to its root.
+    # ``runbook_writer`` is the first of these writers: they share the vault's
+    # locks and operation journal, so any of them finds a retried request.
+    runbook_domains: Mapping[str, RunbookDomainRuntime] = field(
+        default_factory=dict, compare=False, hash=False
+    )
     # Bounded memo of chunker output for the retrieval path; per app, never compared.
     chunk_memo: ChunkMemo = field(default_factory=ChunkMemo, compare=False, hash=False, repr=False)
     redaction_memo: RedactionMemo = field(
@@ -593,7 +600,7 @@ def build_app(
     runbook_vault = resolved_settings.runbook_vault or default_runbook_vault(
         resolved_root, resolved_memory_root
     )
-    runbook_writer = _build_runbook_writer(
+    runbook_domains = _build_runbook_writers(
         resolved_root,
         resolved_settings,
         vault_config,
@@ -627,9 +634,10 @@ def build_app(
         settings=resolved_settings,
         vault_root=resolved_root,
         organization=vault_config.organization,
-        runbooks=vault_config.runbooks if runbook_writer is not None else None,
-        runbook_writer=runbook_writer,
-        runbook_vault=runbook_vault if runbook_writer is not None else None,
+        runbooks=vault_config.runbooks if runbook_domains else None,
+        runbook_writer=next(iter(runbook_domains.values())).writer if runbook_domains else None,
+        runbook_vault=runbook_vault if runbook_domains else None,
+        runbook_domains=runbook_domains,
         vault_reader=resolved_reader,
         chunker=chunker,
         store=store,
@@ -645,7 +653,7 @@ def build_app(
     )
 
 
-def _build_runbook_writer(
+def _build_runbook_writers(
     vault_root: Path,
     settings: Settings,
     vault_config: VaultConfig,
@@ -655,53 +663,65 @@ def _build_runbook_writer(
     admission_policy: NoteAdmissionPolicy,
     scope: VaultScope | None,
     write_policy: WritePolicy,
-) -> VaultWriter | None:
-    """Return a writer whose only write root is the runbook vault, or ``None``.
+) -> dict[str, RunbookDomainRuntime]:
+    """Return one writer per runbook domain, each confined to its own root, or none.
 
-    It is the ordinary writer and scope, built over a copy of the settings whose
-    write paths are the runbook vault alone: the same lock files, operation
+    Each is the ordinary writer and scope, built over a copy of the settings whose
+    write paths are that domain root alone: the same lock files, operation
     journal, link refusal and note admission, and a write boundary that never
-    includes ``DATACRON_WRITE_PATHS``. The runbook vault is ``DATACRON_RUNBOOK_VAULT``,
-    else ``_runbooks`` beside ``_memory``. No runbooks block, a runbook vault
-    outside the served vault, or a read-only server means no writer.
+    includes ``DATACRON_WRITE_PATHS`` nor another domain. The runbook vault is
+    ``DATACRON_RUNBOOK_VAULT``, else ``_runbooks`` beside ``_memory``. No runbooks
+    block, a read-only server, or any misconfigured domain (outside the served
+    vault, masked, excluded, linked, missing, overlapping another) means no writer
+    at all: the capture is not offered and the reason is logged. A domain outside
+    the policy's ``allowed_write_roots`` is dropped alone and the others stay.
     """
     if vault_config.runbooks is None or settings.read_only:
-        return None
+        return {}
     _, active_policy = load_system_policy()
-    if active_policy is not None:
-        if active_policy.force_read_only:
-            return None
-        if active_policy.allowed_write_roots and not any(
-            is_within(runbook_vault, root) for root in active_policy.allowed_write_roots
-        ):
-            _LOGGER.warning(
-                "runbook capture disabled: runbook vault %s is outside policy allowed_write_roots",
-                runbook_vault,
-            )
-            return None
+    if active_policy is not None and active_policy.force_read_only:
+        return {}
+    extra_read_vaults = effective_extra_read_vaults(vault_root, settings=settings)
     try:
-        runbook_vault_folder(
+        roots = resolve_runbook_domains(
             vault_root,
             runbook_vault,
+            vault_config.runbooks,
             memory_root=memory_root,
-            extra_read_vaults=effective_extra_read_vaults(vault_root, settings=settings),
+            extra_read_vaults=extra_read_vaults,
         )
     except RunbookScopeError as exc:
         # A misconfigured runbook vault must not stop the server: the capture is
         # simply not offered, and the reason is logged where an operator looks.
         _LOGGER.warning("runbook capture disabled: %s", exc)
-        return None
+        return {}
     from datacron.core.vault_writer import FilesystemVaultWriter  # noqa: PLC0415
 
-    runbook_settings = settings.model_copy(update={"write_paths": [runbook_vault]})
-    canonical = SingleTenantVaultScope(vault_root, runbook_settings, admission_policy)
-    runbook_scope: VaultScope = (
-        canonical if scope is None else ConjunctiveVaultScope(canonical, scope)
-    )
-    delegate = FilesystemVaultWriter(
-        vault_root, runbook_settings, vault_config, write_policy=write_policy
-    )
-    return ScopedVaultWriter(delegate, runbook_scope, write_policy)
+    runtimes: dict[str, RunbookDomainRuntime] = {}
+    for name, root in roots.items():
+        if (
+            active_policy is not None
+            and active_policy.allowed_write_roots
+            and not any(
+                is_within(root.path, allowed) for allowed in active_policy.allowed_write_roots
+            )
+        ):
+            _LOGGER.warning(
+                "runbook domain %s disabled: its root is outside policy allowed_write_roots", name
+            )
+            continue
+        domain_settings = settings.model_copy(update={"write_paths": [root.path]})
+        canonical = SingleTenantVaultScope(vault_root, domain_settings, admission_policy)
+        domain_scope: VaultScope = (
+            canonical if scope is None else ConjunctiveVaultScope(canonical, scope)
+        )
+        delegate = FilesystemVaultWriter(
+            vault_root, domain_settings, vault_config, write_policy=write_policy
+        )
+        runtimes[name] = RunbookDomainRuntime(
+            root=root, writer=ScopedVaultWriter(delegate, domain_scope, write_policy)
+        )
+    return runtimes
 
 
 async def _startup_recover_operations(app: DatacronApp) -> None:

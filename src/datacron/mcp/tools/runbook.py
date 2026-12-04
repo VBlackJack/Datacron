@@ -15,10 +15,11 @@
 
 The capture is composed from parts that already exist or are pure: routing
 (``organization.runbooks``), rendering (``organization.runbook_entries``), the
-write boundary (``core.runbook_scope``) and a writer confined to
-``DATACRON_RUNBOOK_VAULT`` that shares the ordinary writer's locks,
+write boundary (``core.runbook_scope``) and, per runbook domain, a writer
+confined to that domain's root that shares the ordinary writer's locks,
 operation journal and recovery. It never adds a frontmatter block to a file
-that has none, never writes ``origin`` or ``confidence``, and never runs git.
+that has none, never writes ``origin`` or ``confidence``, and never runs git: it
+only reads files to refuse a write while git is busy (``core.runbook_git``).
 """
 
 from __future__ import annotations
@@ -66,12 +67,19 @@ from datacron.core.paths import (
     assert_within_paths,
     effective_extra_read_vaults,
     effective_memory_root,
+    is_within,
     resolve_vault_rel_target,
 )
+from datacron.core.runbook_git import (
+    assert_git_idle,
+    assert_no_conflict_markers,
+    find_git_dir,
+)
 from datacron.core.runbook_scope import (
+    RunbookDomainRoot,
+    RunbookDomainRuntime,
     RunbookScopeError,
     admit_runbook_write,
-    runbook_vault_folder,
 )
 from datacron.core.vault_writer import WriteConflictError
 from datacron.core.write_request import ACTIVE_WRITE_REQUEST, ReplayedWriteError
@@ -98,12 +106,13 @@ from datacron.organization.runbook_entries import (
     render_update,
 )
 from datacron.organization.runbooks import (
+    DomainScope,
     RunbookFile,
     RunbookLocation,
     RunbookRoutingError,
+    resolve_across_domains,
     resolve_role,
     resolve_role_file,
-    resolve_runbook,
 )
 from datacron.organization.subject_state import frontmatter_day
 
@@ -142,6 +151,10 @@ _UPDATED: Final[str] = "updated"
 _CAS_CONFLICT_MARKER: Final[str] = "hash mismatch"
 _RUNBOOK_CAS_RETRIES: Final[int] = 1
 _LOGGER = get_logger(__name__)
+GIT_UNCOMMITTED_NOTE: Final[str] = (
+    "The change is written in a git working tree and is not committed: commit it "
+    "(one commit per change)."
+)
 _REFUSAL_NOT_CONFIGURED: Final[str] = (
     "runbook capture is not configured: declare 'runbooks' in .datacron/VAULT.yaml and "
     "set DATACRON_RUNBOOK_VAULT to a folder inside the served vault"
@@ -164,11 +177,16 @@ RUNBOOK_CAPTURE_DESCRIPTION: Final[str] = (
     "guess, a plausible step or a value you did not see. 'subject' is the project the "
     "conversation is about (its name, a registered subject or a runbook folder path). A "
     "project without a runbook gets one only with create_runbook=true: it is created in "
-    "the runbook vault from the vault's template, named after the project. The kind "
-    "routes the entry to its file and section, and a refusal lists the candidates instead "
-    "of guessing. A known entry is updated or skipped, never added twice. A field that "
-    "looks like a secret is refused. Writes are confined to DATACRON_RUNBOOK_VAULT, "
-    "journaled and never committed to git. dry_run returns the plan without writing."
+    "the runbook vault from the vault's template, named after the project. The vault may "
+    "keep separate runbook domains that never mix: 'domain' names one to search or to "
+    "create in. Without it every domain is searched, and a runbook found in several is "
+    "refused with the candidates; with several domains, create_runbook=true needs "
+    "'domain' (never guessed). The kind routes the entry to its file and section, and a "
+    "refusal lists the candidates instead of guessing. A known entry is updated or "
+    "skipped, never added twice. A field that looks like a secret is refused. Writes are "
+    "confined to the domain's folder, journaled, refused while git is busy or the file "
+    "holds a conflict, and never committed to git: commit the change yourself. dry_run "
+    "returns the plan without writing."
 )
 
 
@@ -184,8 +202,10 @@ RUNBOOK_SERVER_INSTRUCTIONS: Final[str] = (
     "project that has no runbook yet gets one with create_runbook=true. Say how it is "
     "known: measured (a command actually run and its real output), said (a dated meeting "
     "or a named person), or unverified. Never capture a guess, a plausible step, a secret "
-    "or a value you did not see. A known entry is updated, not added again. A refusal "
-    "lists the candidates: pick one, never guess a section."
+    "or a value you did not see. A known entry is updated, not added again. The runbook "
+    "vault may hold separate domains (work, personal) that never mix: pass 'domain' to "
+    "search one, and always to start a runbook when there are several. A refusal "
+    "lists the candidates: pick one, never guess a section or a domain."
 )
 
 
@@ -251,25 +271,11 @@ def _physical(app: DatacronApp, rel_path: str) -> Path:
     return resolve_vault_rel_target(app.vault_root, rel_path, settings=app.settings)
 
 
-def _runbook_vault(app: DatacronApp) -> tuple[Path, str]:
-    """Return the runbook vault and its vault-relative folder, or refuse."""
-    vault = app.runbook_vault
-    if vault is None:
-        raise RunbookRoutingError(_REFUSAL_NOT_CONFIGURED)
-    return vault, runbook_vault_folder(
-        app.vault_root,
-        vault,
-        memory_root=_memory_root(app),
-        extra_read_vaults=effective_extra_read_vaults(app.vault_root, settings=app.settings),
-    )
-
-
-def _child_folders(app: DatacronApp) -> list[str]:
-    """Return the folder names directly inside the runbook vault."""
-    vault, _folder = _runbook_vault(app)
-    if not _readable_directory(app, vault):
+def _child_folders(app: DatacronApp, root: RunbookDomainRoot) -> list[str]:
+    """Return the folder names directly inside a domain root."""
+    if not _readable_directory(app, root.path):
         return []
-    with os.scandir(vault) as entries:
+    with os.scandir(root.path) as entries:
         return sorted(
             entry.name
             for entry in entries
@@ -278,21 +284,47 @@ def _child_folders(app: DatacronApp) -> list[str]:
         )
 
 
-def locate_runbook(app: DatacronApp, subject: str, *, create: bool = False) -> RunbookLocation:
-    """Resolve ``subject`` to a runbook of the runbook vault, or refuse."""
-    runbooks = app.runbooks
-    if runbooks is None:
+def _domain_scopes(app: DatacronApp) -> dict[str, DomainScope]:
+    """Return every enabled domain as the routing sees it, or refuse when there is none."""
+    if app.runbooks is None or not app.runbook_domains:
         raise RunbookRoutingError(_REFUSAL_NOT_CONFIGURED)
-    vault, folder = _runbook_vault(app)
-    return resolve_runbook(
-        subject,
-        runbooks,
-        app.organization,
-        vault_folder=folder,
-        children=_child_folders(app),
-        fold_case=filesystem_folds_case(vault),
-        create=create,
+    return {
+        name: DomainScope(
+            spec=runtime.root.spec,
+            vault_folder=runtime.root.folder,
+            children=_child_folders(app, runtime.root),
+            fold_case=filesystem_folds_case(runtime.root.path),
+        )
+        for name, runtime in app.runbook_domains.items()
+    }
+
+
+def _domain_runtime(app: DatacronApp, name: str) -> RunbookDomainRuntime:
+    runtime = app.runbook_domains.get(name)
+    if runtime is None:
+        raise RunbookRoutingError(_REFUSAL_NOT_CONFIGURED)
+    return runtime
+
+
+def locate_runbook(
+    app: DatacronApp, subject: str, *, create: bool = False, domain: str | None = None
+) -> RunbookLocation:
+    """Resolve ``subject`` to a runbook of one runbook domain, or refuse."""
+    return resolve_across_domains(
+        subject, _domain_scopes(app), app.organization, domain=domain, create=create
     )
+
+
+def _git_guard(app: DatacronApp, rel_path: str) -> bool:
+    """Refuse a write while git is busy around ``rel_path``; return whether a repo encloses it."""
+    physical = _physical(app, rel_path)
+    memory = _memory_root(app)
+    stop = memory if memory is not None and is_within(physical, memory) else app.vault_root
+    git_dir = find_git_dir(physical.parent, stop)
+    if git_dir is None:
+        return False
+    assert_git_idle(git_dir)
+    return True
 
 
 def _file_stems(app: DatacronApp, location: RunbookLocation) -> list[str]:
@@ -483,8 +515,9 @@ def _plan(
     target_role: str | None,
     fields: Mapping[str, object],
     create: bool,
+    domain: str | None,
 ) -> tuple[RunbookLocation, RunbookFile]:
-    location = locate_runbook(app, subject, create=create)
+    location = locate_runbook(app, subject, create=create, domain=domain)
     explicit = target_role
     if explicit is None and kind == _COMMAND_KIND and isinstance(fields.get(_PHASE_FIELD), str):
         explicit = str(fields[_PHASE_FIELD])
@@ -507,11 +540,12 @@ async def _runbook_capture_impl(
     dry_run: bool = False,
     actor: str = "direct-call",
     request_id: str | None = None,
+    domain: str | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     try:
-        runbooks, writer = app.runbooks, app.runbook_writer
-        if runbooks is None or writer is None:
+        runbooks = app.runbooks
+        if runbooks is None or not app.runbook_domains:
             raise RunbookRoutingError(_REFUSAL_NOT_CONFIGURED)
         if not isinstance(fields, Mapping):
             raise RunbookEntryError("fields must be an object of strings")
@@ -537,7 +571,10 @@ async def _runbook_capture_impl(
             target_role=target_role,
             fields=fields,
             create=create_runbook,
+            domain=domain,
         )
+        runtime = _domain_runtime(app, location.domain)
+        writer = runtime.writer
         scaffold = [] if location.exists else _scaffold(location, target_file.role)
         for rel_path, _content in [(target_file.rel_path, ""), *scaffold]:
             admit_runbook_write(
@@ -549,7 +586,9 @@ async def _runbook_capture_impl(
                 extra_read_vaults=effective_extra_read_vaults(
                     app.vault_root, settings=app.settings
                 ),
+                domain=location.domain,
             )
+        await asyncio.to_thread(_git_guard, app, target_file.rel_path)
         entry = render_entry(
             kind,
             fields,
@@ -563,6 +602,7 @@ async def _runbook_capture_impl(
             if target_file.exists
             else _new_file(location.template, target_file.role)
         )
+        assert_no_conflict_markers(current, rel_path=target_file.rel_path)
         _preview, action = _apply(
             current,
             entry,
@@ -574,6 +614,7 @@ async def _runbook_capture_impl(
         if not target_file.exists and action != ACTION_SKIPPED:
             action = ACTION_CREATED
         plan: dict[str, Any] = {
+            "domain": location.domain,
             "runbook": location.directory,
             "rel_path": target_file.rel_path,
             "role": target_file.role,
@@ -686,6 +727,7 @@ async def _write(
     locked_outcome: list[str] = []
 
     def mutation(raw: str) -> str:
+        assert_no_conflict_markers(raw, rel_path=rel_path)
         rendered, outcome = _apply(
             raw, entry, evidence=evidence, observed_on=observed, template=template, app=app
         )
@@ -717,6 +759,7 @@ async def _write(
 
     async def action() -> dict[str, Any]:
         app.write_policy.ensure_writable()
+        in_git = await asyncio.to_thread(_git_guard, app, rel_path)
         try:
             if target_file.exists:
                 parameters["action"] = plan["action"]
@@ -756,6 +799,8 @@ async def _write(
             operation_id=await _latest_operation_id(app, rel_path, content_hash),
             indexed=True,
         )
+        if in_git:
+            plan.update(git_worktree=True, git_note=GIT_UNCOMMITTED_NOTE)
         # The captured fact is committed first, so a failure below loses no fact. A
         # scaffold file left unwritten is reported; the next capture on its role
         # creates it from its title like any missing file. Clear ACTIVE_WRITE_REQUEST
@@ -812,6 +857,7 @@ def register_runbook_tools(
         create_runbook: bool = False,
         dry_run: bool = False,
         request_id: str | None = None,
+        domain: str | None = None,
     ) -> dict[str, Any]:
         return await _runbook_capture_impl(
             app,
@@ -826,4 +872,5 @@ def register_runbook_tools(
             dry_run=dry_run,
             actor=app.identity_provider.identify(ctx).actor,
             request_id=request_id,
+            domain=domain,
         )
