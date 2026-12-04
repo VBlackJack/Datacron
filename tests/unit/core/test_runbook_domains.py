@@ -522,6 +522,8 @@ def test_a_root_spelled_differently_from_its_folder_is_matched_by_the_resolved_f
     (vault / "Spelled" / "datacron").mkdir(parents=True)
     if not (vault / "spelled").exists():
         pytest.skip("this volume is case sensitive")
+    if (vault / "spelled").resolve().name != "Spelled":
+        pytest.skip("path resolution does not canonicalise case on this host")
     monkeypatch.setattr(runbook_scope, "filesystem_folds_case", lambda _root: False)
     config = RunbooksConfig.model_validate(
         _block(domains={"d": {"root": "spelled", "members": ["datacron"]}})
