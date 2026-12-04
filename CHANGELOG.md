@@ -9,6 +9,10 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Runbook table width**: a capture whose row width differs from the existing table under its heading is now refused instead of writing a row with the wrong cell count.
+
 ## [2026.1204.01] - 2026-12-04
 
 ### Added
