@@ -9,6 +9,8 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+## [2026.1204.01] - 2026-12-04
+
 ### Added
 
 - **Runbook domains**: `runbooks.domains` splits the runbook vault into separate domains that never mix (for example work runbooks named `<name>-runbook` under one root and personal projects listed by name under another). Each domain has its own `root`, exactly one membership rule (`directory_naming` or an explicit `members` list, never "every child folder"), and optional `default_template`, `assignments` and `protected_paths`; templates stay shared. `DATACRON_RUNBOOK_VAULT` remains the outer ceiling. Without `domains` one implicit `default` domain keeps the previous behaviour.
