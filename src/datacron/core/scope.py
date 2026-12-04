@@ -20,6 +20,7 @@ import logging
 import os
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import (
     TYPE_CHECKING,
@@ -78,8 +79,10 @@ if TYPE_CHECKING:
 __all__ = [
     "IO_REPARSE_TAG_MOUNT_POINT",
     "IO_REPARSE_TAG_SYMLINK",
+    "MOVE_SOURCE_PARAMETER",
     "AccessMode",
     "ConjunctiveVaultScope",
+    "HistoryCandidates",
     "LinkedPathError",
     "NoteAdmissionError",
     "NoteAdmissionPolicy",
@@ -91,8 +94,11 @@ __all__ = [
     "admits_note_path",
     "assert_path_chain_without_links",
     "authorize_note_write",
+    "history_candidates",
 ]
 
+# Journal parameter that an organization move records for the path it came from.
+MOVE_SOURCE_PARAMETER: Final = "source_rel_path"
 AccessMode = Literal["read", "write"]
 NoteMutation = Callable[[str], str]
 NotePathLookup = Callable[[str], Awaitable[str | None]]
@@ -810,6 +816,144 @@ class ScopedVaultReader:
         return self._scope.admits_walked_note(rel_path, path)
 
 
+@dataclass(frozen=True, slots=True)
+class HistoryCandidates:
+    """The journal records one as_of lookup can need, plus which identities moved away.
+
+    ``records`` holds only readable records, in journal order. The two sealed
+    sets carry identifiers only, never a path or a hidden record: they say that
+    a wanted note, or a record without identity, ended up somewhere this scope
+    does not admit, so an older readable state must not be served.
+    """
+
+    records: tuple[OperationRecord, ...]
+    sealed_ids: frozenset[str]
+    sealed_op_ids: frozenset[str]
+
+
+def _sealed_identityless_ops(
+    records: Sequence[OperationRecord],
+    kept: Sequence[tuple[int, OperationRecord]],
+    *,
+    fold_case: bool,
+    admitted: Callable[[str], bool],
+    id_sealed: Callable[[str], bool],
+) -> frozenset[str]:
+    """Return the ids of kept records without identity whose content a move took out of scope.
+
+    A record without identity is followed through every later move that names
+    its current path as source: the first such move after the current position
+    is taken, then the walk continues from that move's destination. The record
+    is sealed as soon as one hop lands somewhere not admitted, or on an identity
+    already sealed. Positions only increase, so the walk ends within one pass
+    over the journal.
+    """
+    if all(rec.note_id is not None for _, rec in kept):
+        return frozenset()
+    moves_by_source: dict[str, list[int]] = {}
+    for index, rec in enumerate(records):
+        source = rec.parameters.get(MOVE_SOURCE_PARAMETER)
+        if isinstance(source, str) and source:
+            key = normalize_rel_path_key(source, fold_case=fold_case)
+            moves_by_source.setdefault(key, []).append(index)
+    sealed: set[str] = set()
+    for index, rec in kept:
+        if rec.note_id is not None:
+            continue
+        position = index
+        key = normalize_rel_path_key(rec.rel_path, fold_case=fold_case)
+        while True:
+            hop = next((m for m in moves_by_source.get(key, ()) if m > position), None)
+            if hop is None:
+                break
+            move = records[hop]
+            if not admitted(move.rel_path) or (
+                move.note_id is not None and id_sealed(move.note_id)
+            ):
+                sealed.add(rec.operation_id)
+                break
+            position = hop
+            key = normalize_rel_path_key(move.rel_path, fold_case=fold_case)
+    return frozenset(sealed)
+
+
+def history_candidates(
+    records: Sequence[OperationRecord],
+    scope: VaultScope,
+    *,
+    rel_path_key: str | None,
+    fold_case: bool,
+    note_ids: frozenset[str],
+    readable: Callable[[str], bool],
+) -> HistoryCandidates:
+    """Narrow ``records`` to one lookup's candidates and seal identities that left the scope.
+
+    The candidates are the records whose normalized path equals ``rel_path_key``
+    plus every record whose note id is wanted (``note_ids`` or the id of a path
+    match), in journal order. ``readable`` decides which candidates may leave.
+
+    A note id is sealed when its LAST record in the whole, unfiltered journal is
+    not admitted by ``scope``: a move writes one record at its destination, so
+    once the destination is unreadable the move is invisible to a filtered view.
+    A returned record without a note id is sealed when the chain of later moves
+    that start at its path ends, at any hop, somewhere not admitted.
+    """
+    wanted_ids = set(note_ids)
+    last_rel: dict[str, str] = {}
+    on_path: list[bool] = []
+    for rec in records:
+        matches = (
+            rel_path_key is not None
+            and normalize_rel_path_key(rec.rel_path, fold_case=fold_case) == rel_path_key
+        )
+        on_path.append(matches)
+        if matches and rec.note_id:
+            wanted_ids.add(rec.note_id)
+        if rec.note_id:
+            last_rel[rec.note_id] = rec.rel_path
+
+    admitted_cache: dict[str, bool] = {}
+
+    def admitted(rel_path: str) -> bool:
+        decision = admitted_cache.get(rel_path)
+        if decision is None:
+            decision = scope.allows_rel_path(rel_path, "read") and admits_note_path(scope, rel_path)
+            admitted_cache[rel_path] = decision
+        return decision
+
+    def id_sealed(note_id: str) -> bool:
+        latest = last_rel.get(note_id)
+        return latest is not None and not admitted(latest)
+
+    readable_cache: dict[str, bool] = {}
+    kept: list[tuple[int, OperationRecord]] = []
+    for index, (rec, matches) in enumerate(zip(records, on_path, strict=True)):
+        if not (matches or (rec.note_id is not None and rec.note_id in wanted_ids)):
+            continue
+        decision = readable_cache.get(rec.rel_path)
+        if decision is None:
+            decision = readable(rec.rel_path)
+            readable_cache[rec.rel_path] = decision
+        if decision:
+            kept.append((index, rec))
+
+    sealed_ids = frozenset(i for i in wanted_ids if id_sealed(i))
+
+    sealed_op_ids = _sealed_identityless_ops(
+        records,
+        kept,
+        fold_case=fold_case,
+        admitted=admitted,
+        id_sealed=id_sealed,
+    )
+
+    return HistoryCandidates(
+        records=tuple(rec for _, rec in kept),
+        sealed_ids=sealed_ids,
+        sealed_op_ids=sealed_op_ids,
+    )
+
+
 @final
 class ScopedVaultWriter:
     """Mediate every note writer operation and audit read through one scope."""
@@ -823,6 +967,10 @@ class ScopedVaultWriter:
         self._delegate = delegate
         self._scope = scope
         self._write_policy = write_policy
+
+    def _allows_read(self, rel_path: str) -> bool:
+        """Return the single read-confinement decision every history view shares."""
+        return self._scope.allows_rel_path(rel_path, "read")
 
     def _readable_by_rel_path(self, items: Sequence[_HasRelPathT]) -> list[_HasRelPathT]:
         """Keep the items this read scope confines, deciding each path once.
@@ -849,7 +997,7 @@ class ScopedVaultWriter:
         for item in items:
             decision = admitted.get(item.rel_path)
             if decision is None:
-                decision = self._scope.allows_rel_path(item.rel_path, "read")
+                decision = self._allows_read(item.rel_path)
                 admitted[item.rel_path] = decision
             if decision:
                 kept.append(item)
@@ -972,14 +1120,14 @@ class ScopedVaultWriter:
         records = await self._delegate.list_operations()
         return await asyncio.to_thread(self._readable_by_rel_path, records)
 
-    async def list_operations_for(
+    async def history_candidates_for(
         self,
         *,
         rel_path_key: str | None,
         fold_case: bool,
         note_ids: frozenset[str],
-    ) -> list[OperationRecord]:
-        """Return the readable records one note lookup can need, in journal order.
+    ) -> HistoryCandidates:
+        """Return the readable records one note lookup can need, plus sealed identities.
 
         ``list_operations`` decides readability once per distinct path of the
         whole journal, and each decision resolves the candidate and every
@@ -991,40 +1139,21 @@ class ScopedVaultWriter:
         across a move). Readability is then decided only for that subset, with
         the same decision as ``list_operations``, so confinement is still
         enforced inside the scope layer and no unreadable record leaves it.
-        Callers re-apply their own exact filters to the result.
-        """
-        records = await self._delegate.list_operations()
-        return await asyncio.to_thread(
-            self._readable_candidates,
-            records,
-            rel_path_key,
-            fold_case,
-            note_ids,
-        )
 
-    def _readable_candidates(
-        self,
-        records: Sequence[OperationRecord],
-        rel_path_key: str | None,
-        fold_case: bool,
-        note_ids: frozenset[str],
-    ) -> list[OperationRecord]:
-        wanted_ids = set(note_ids)
-        on_path: list[bool] = []
-        for rec in records:
-            matches = (
-                rel_path_key is not None
-                and normalize_rel_path_key(rec.rel_path, fold_case=fold_case) == rel_path_key
-            )
-            on_path.append(matches)
-            if matches and rec.note_id:
-                wanted_ids.add(rec.note_id)
-        candidates = [
-            rec
-            for rec, matches in zip(records, on_path, strict=True)
-            if matches or (rec.note_id is not None and rec.note_id in wanted_ids)
-        ]
-        return self._readable_by_rel_path(candidates)
+        The same single read also tells which wanted identities last sat
+        somewhere this scope does not admit, as identifiers only (see
+        ``history_candidates``). Callers re-apply their own exact filters.
+        """
+        raw = await self._delegate.list_operations()
+        return await asyncio.to_thread(
+            history_candidates,
+            raw,
+            self._scope,
+            rel_path_key=rel_path_key,
+            fold_case=fold_case,
+            note_ids=note_ids,
+            readable=self._allows_read,
+        )
 
     async def latest_record_for_request(self, key_hash: str) -> OperationRecord | None:
         record = await self._delegate.latest_record_for_request(key_hash)

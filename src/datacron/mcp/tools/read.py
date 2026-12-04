@@ -60,7 +60,14 @@ from datacron.core.paths import (
     read_ulid_mappings,
     sidecar_dir,
 )
-from datacron.core.scope import NoteAdmissionError, ScopedVaultWriter, admits_note_path
+from datacron.core.scope import (
+    MOVE_SOURCE_PARAMETER,
+    HistoryCandidates,
+    NoteAdmissionError,
+    ScopedVaultWriter,
+    admits_note_path,
+    history_candidates,
+)
 from datacron.core.vault import ULID_SIDECAR_FILENAME
 from datacron.indexing.chunker import content_line_offset
 from datacron.mcp.sandbox import (
@@ -334,7 +341,6 @@ async def _list_notes_from_index(
 
 
 _BATCH_MEMBER_KIND_KEY: Final = "batch_member_kind"
-_SOURCE_REL_PATH_KEY: Final = "source_rel_path"
 _MOVE_MEMBER_KIND: Final = "move_replace_exact"
 
 
@@ -408,7 +414,7 @@ def _before_state_at_record_path(rec: OperationRecord, *, fold_case: bool) -> bo
         return False
     if rec.parameters.get(_BATCH_MEMBER_KIND_KEY) == _MOVE_MEMBER_KIND:
         return False
-    source = rec.parameters.get(_SOURCE_REL_PATH_KEY)
+    source = rec.parameters.get(MOVE_SOURCE_PARAMETER)
     if isinstance(source, str) and source:
         return normalize_rel_path_key(source, fold_case=fold_case) == normalize_rel_path_key(
             rec.rel_path, fold_case=fold_case
@@ -447,33 +453,6 @@ def _select_historical_record(
                 True,
             )
     raise FileNotFoundError(f"No recorded history for {id_or_path!r} at or before {as_of_raw!r}")
-
-
-def _assert_latest_ulid_admitted(
-    app: DatacronApp,
-    raw_records: Sequence[OperationRecord],
-    note_id: str,
-    id_or_path: str,
-) -> None:
-    for rec in reversed(raw_records):
-        if rec.note_id == note_id:
-            if not (
-                app.scope.allows_rel_path(rec.rel_path, "read")
-                and admits_note_path(app.scope, rec.rel_path)
-            ):
-                raise NoteAdmissionError(f"Access denied for {id_or_path!r}")
-            return
-
-
-def _assert_identities_latest_admitted(
-    app: DatacronApp,
-    raw_records: Sequence[OperationRecord],
-    note_ids: Sequence[str | None],
-    id_or_path: str,
-) -> None:
-    for note_id in dict.fromkeys(note_ids):
-        if note_id:
-            _assert_latest_ulid_admitted(app, raw_records, note_id, id_or_path)
 
 
 def _resolve_historical_target(
@@ -622,33 +601,38 @@ async def _list_historical_candidates(
     *,
     is_ulid: bool,
     fold_case: bool,
-) -> list[OperationRecord]:
+) -> HistoryCandidates:
     """List the journal records an as_of lookup can need, in journal order.
 
     Every helper after this one re-applies its own note-id or path-key filter,
     so a superset of the target's records gives the same outcome as the whole
     journal while the scope layer decides readability only for that superset.
-    An injected writer that is not scope-mediated is read in full.
+    The journal is read exactly once: the result also names the identities whose
+    last location this scope does not admit (see ``history_candidates``). An
+    injected writer that is not scope-mediated is read in full.
     """
-    writer = app.vault_writer
-    if not isinstance(writer, ScopedVaultWriter):
-        return await writer.list_operations()
     if is_ulid:
-        return await writer.list_operations_for(
-            rel_path_key=None,
-            fold_case=fold_case,
-            note_ids=frozenset({id_or_path.strip()}),
+        rel_path_key = None
+        note_ids = frozenset({id_or_path.strip()})
+    elif live_note is not None:
+        rel_path_key = normalize_rel_path_key(live_note.rel_path, fold_case=fold_case)
+        note_ids = frozenset({live_note.id})
+    else:
+        rel_path_key = normalize_rel_path_key(id_or_path, fold_case=fold_case)
+        note_ids = frozenset()
+    writer = app.vault_writer
+    if isinstance(writer, ScopedVaultWriter):
+        return await writer.history_candidates_for(
+            rel_path_key=rel_path_key, fold_case=fold_case, note_ids=note_ids
         )
-    if live_note is not None:
-        return await writer.list_operations_for(
-            rel_path_key=normalize_rel_path_key(live_note.rel_path, fold_case=fold_case),
-            fold_case=fold_case,
-            note_ids=frozenset({live_note.id}),
-        )
-    return await writer.list_operations_for(
-        rel_path_key=normalize_rel_path_key(id_or_path, fold_case=fold_case),
+    return await asyncio.to_thread(
+        history_candidates,
+        await writer.list_operations(),
+        app.scope,
+        rel_path_key=rel_path_key,
         fold_case=fold_case,
-        note_ids=frozenset(),
+        note_ids=note_ids,
+        readable=lambda _rel_path: True,
     )
 
 
@@ -680,16 +664,14 @@ async def _resolve_historical_note(
     if is_ulid and admission_error is not None:
         raise admission_error
 
-    raw_records = await _list_historical_candidates(
+    candidates = await _list_historical_candidates(
         app,
         id_or_path,
         live_note,
         is_ulid=is_ulid,
         fold_case=fold_case,
     )
-    if is_ulid:
-        _assert_latest_ulid_admitted(app, raw_records, id_or_path.strip(), id_or_path)
-    admitted = await asyncio.to_thread(_admit_historical_records, app, raw_records)
+    admitted = await asyncio.to_thread(_admit_historical_records, app, candidates.records)
     try:
         target_id, target_rel = _resolve_historical_target(
             app, id_or_path, live_note, admitted, is_ulid=is_ulid, fold_case=fold_case
@@ -698,6 +680,10 @@ async def _resolve_historical_note(
         if admission_error is not None:
             raise admission_error from None
         raise
+    # A sealed identity is refused whatever the cutoff, so the answer does not
+    # reveal when the note was first recorded.
+    if target_id is not None and target_id in candidates.sealed_ids:
+        raise NoteAdmissionError(f"Access denied for {id_or_path!r}")
     matched = _collect_matching_operations(
         admitted, target_id, target_rel, is_ulid=is_ulid, fold_case=fold_case
     )
@@ -711,10 +697,12 @@ async def _resolve_historical_note(
             fold_case=fold_case,
         )
     )
-    if not is_ulid:
-        # A path lookup must not outrun the latest-location check the identity
-        # route applies: the note may have moved into an excluded or denied folder.
-        _assert_identities_latest_admitted(app, raw_records, [target_id, hist_note_id], id_or_path)
+    # A note that moved somewhere this scope does not admit leaves a record only
+    # at its destination, which the readable view drops: the sealed sets say so
+    # by identifier. Same text as every other denial, never the destination.
+    selected_ids = {i for i in (target_id, hist_note_id) if i}
+    if selected_ids & candidates.sealed_ids or hist_op_id in candidates.sealed_op_ids:
+        raise NoteAdmissionError(f"Access denied for {id_or_path!r}")
     raw_bytes = await _load_historical_bytes(
         app, target_hash, hist_rel, live_note, id_or_path=id_or_path
     )

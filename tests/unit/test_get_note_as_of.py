@@ -17,16 +17,22 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any, Final
 
 import pytest
 
 from datacron.core.config import Settings
 from datacron.core.hashing import sha256_bytes
 from datacron.core.operation_log import OperationJournal, OperationRecord
-from datacron.core.paths import sidecar_index_db
-from datacron.core.scope import ScopedVaultWriter
+from datacron.core.paths import PathConfinementError, sidecar_index_db
+from datacron.core.scope import (
+    AccessMode,
+    ScopedVaultWriter,
+    SingleTenantVaultScope,
+)
 from datacron.core.security import REDACTED
 from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
@@ -607,3 +613,434 @@ async def test_get_note_as_of_date_only_created_uses_earliest_timezone(
     result = await _read_created_as_of(hist_app, monkeypatch, b"created: 2026-03-05\n", as_of)
 
     assert ("error" not in result) is readable
+
+
+_DENIED_PREFIX: Final = "denied/"
+_T0: Final = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+_NOTE_A: Final = "01J5B0F0000000000000000011"
+_NOTE_B: Final = "01J5B0F0000000000000000012"
+_NOTE_C: Final = "01J5B0F0000000000000000013"
+_NEVER_SEEN: Final = "01J5B0F00000000000000000ZZ"
+_BODY_A: Final = b"---\nid: 01J5B0F0000000000000000011\ntitle: A\n---\n# A\n\nSealed body A.\n"
+_BODY_B: Final = b"---\nid: 01J5B0F0000000000000000012\ntitle: B\n---\n# B\n\nServed body B.\n"
+_BODY_Y: Final = b"---\ntitle: Y\n---\n# Y\n\nSealed body Y.\n"
+
+
+class _DenyPrefixScope:
+    """Restriction scope that refuses every path under one folder, for read and write."""
+
+    def __init__(self, vault: Path, config: Settings) -> None:
+        self._vault = vault.resolve()
+        self._delegate = SingleTenantVaultScope(vault, config)
+
+    @staticmethod
+    def _denied(rel_path: str) -> bool:
+        return rel_path.replace("\\", "/").strip("/").casefold().startswith(_DENIED_PREFIX)
+
+    def _check(self, resolved: Path) -> Path:
+        rel = resolved.relative_to(self._vault).as_posix()
+        if self._denied(rel):
+            raise PathConfinementError(f"Path {rel} is outside the active vault scope")
+        return resolved
+
+    def authorize_path(self, path: Path, access: AccessMode) -> Path:
+        return self._check(self._delegate.authorize_path(path, access))
+
+    def authorize_rel_path(self, rel_path: str, access: AccessMode) -> Path:
+        return self._check(self._delegate.authorize_rel_path(rel_path, access))
+
+    def allows_rel_path(self, rel_path: str, access: AccessMode) -> bool:
+        return not self._denied(rel_path) and self._delegate.allows_rel_path(rel_path, access)
+
+    def authorize_note_rel_path(self, rel_path: str) -> Path:
+        return self._check(self._delegate.authorize_note_rel_path(rel_path))
+
+    def allows_note_rel_path(self, rel_path: str) -> bool:
+        return not self._denied(rel_path) and self._delegate.allows_note_rel_path(rel_path)
+
+    def admits_walked_note(self, rel_path: str, path: Path) -> bool:
+        return not self._denied(rel_path) and self._delegate.admits_walked_note(rel_path, path)
+
+
+@pytest.fixture
+async def deny_app(tmp_vault: Path) -> AsyncIterator[DatacronApp]:
+    settings = Settings(
+        vault_root=tmp_vault,
+        read_paths=[tmp_vault],
+        write_paths=[tmp_vault],
+        durability="best-effort",
+    )
+    store = SQLiteFTS5Store()
+    await store.open(sidecar_index_db(tmp_vault, settings=settings))
+    try:
+        yield build_app(
+            settings=settings,
+            vault_root=tmp_vault,
+            chunker=MarkdownChunker(),
+            store=store,
+            scope=_DenyPrefixScope(tmp_vault, settings),
+        )
+    finally:
+        await store.close()
+
+
+def _at(minutes: int) -> datetime:
+    return _T0 + timedelta(minutes=minutes)
+
+
+def _move_params(source: str) -> dict[str, str | None]:
+    return {
+        "batch_member_kind": "move_replace_exact",
+        "source_rel_path": source,
+        "target_before_hash": None,
+    }
+
+
+def _create_op(op_id: str, rel: str, note_id: str, body: bytes, minute: int) -> OperationRecord:
+    return _history_op(
+        rel,
+        op_id=op_id,
+        stamp=_at(minute),
+        note_id=note_id,
+        before=None,
+        after=body,
+        op="create",
+    )
+
+
+def _move_op(
+    op_id: str, source: str, dest: str, note_id: str, body: bytes, minute: int
+) -> OperationRecord:
+    return _history_op(
+        dest,
+        op_id=op_id,
+        stamp=_at(minute),
+        note_id=note_id,
+        before=body,
+        after=body,
+        op="apply_organization_manifest",
+        parameters=_move_params(source),
+    )
+
+
+def _refused(result: dict[str, Any], secret: str) -> dict[str, Any]:
+    assert "error" in result, json.dumps(result)[:400]
+    assert "Access denied" in result["error"]["message"]
+    assert secret not in json.dumps(result)
+    error = result["error"]
+    assert isinstance(error, dict)
+    return error
+
+
+async def _as_of(app: DatacronApp, target: str, minute: int) -> dict[str, Any]:
+    return await _get_note_impl(app, id_or_path=target, fmt="full", as_of=_at(minute).isoformat())
+
+
+async def _setup_move_into_denied(
+    app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    keep_on_disk: bool,
+) -> tuple[str, str, list[OperationRecord], _JournalSource]:
+    rel = "notes/plan.md"
+    created = await _create_note_ai_impl(
+        app,
+        rel_path=rel,
+        title="Plan",
+        body="# Plan\n\nOriginal plan.\n",
+        origin="human",
+        confidence="high",
+        tags=["memory/fact"],
+    )
+    note_id = created["created"]["id"]
+    ops = [r for r in await app.vault_writer.list_operations() if r.note_id == note_id]
+    raw = (app.vault_root / rel).read_bytes()
+    _store_history(app, raw)
+    if keep_on_disk:
+        dest = app.vault_root / "denied" / "plan.md"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(raw)
+    (app.vault_root / rel).unlink()
+    await app.store.delete_note(note_id)
+    moved = OperationRecord(
+        operation_id="01M8VHH00000000000000MOVEP",
+        timestamp=(datetime.now(UTC) + timedelta(seconds=5)).isoformat(),
+        op="apply_organization_manifest",
+        tool="apply_organization_manifest",
+        note_id=note_id,
+        rel_path="denied/plan.md",
+        before_hash=ops[0].after_hash,
+        after_hash=ops[0].after_hash,
+        actor="test",
+        parameters={},
+        history_stored=False,
+    )
+    journal = _patch_journal_source(app, monkeypatch, [*ops, moved])
+    return rel, note_id, ops, journal
+
+
+@pytest.mark.parametrize("keep_on_disk", [False, True], ids=["gone_from_disk", "live_in_denied"])
+async def test_get_note_as_of_refuses_note_moved_into_scope_denied_folder(
+    deny_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+    keep_on_disk: bool,
+) -> None:
+    rel, note_id, ops, journal = await _setup_move_into_denied(
+        deny_app, monkeypatch, keep_on_disk=keep_on_disk
+    )
+    cutoff = ops[0].timestamp
+
+    by_path = await _get_note_impl(deny_app, id_or_path=rel, fmt="full", as_of=cutoff)
+    assert journal.calls == 1
+    journal.calls = 0
+    by_id = await _get_note_impl(deny_app, id_or_path=note_id, fmt="full", as_of=cutoff)
+
+    _refused(by_path, "Original plan.")
+    _refused(by_id, "Original plan.")
+    assert by_path["error"]["message"] == f"Access denied for {rel!r}"
+    assert by_id["error"]["message"] == f"Access denied for {note_id!r}"
+
+
+async def test_get_note_as_of_reads_journal_once_per_call_for_sealed_note(
+    deny_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _store_history(deny_app, _BODY_A)
+    journal = _patch_journal_source(
+        deny_app,
+        monkeypatch,
+        [
+            _create_op("01J5B0F0000000000000000101", "notes/a.md", _NOTE_A, _BODY_A, 0),
+            _move_op(
+                "01J5B0F0000000000000000102", "notes/a.md", "denied/a.md", _NOTE_A, _BODY_A, 5
+            ),
+        ],
+    )
+    for target in ("notes/a.md", _NOTE_A):
+        journal.calls = 0
+        result = await _as_of(deny_app, target, 1)
+        _refused(result, "Sealed body A.")
+        assert journal.calls == 1
+
+
+async def test_get_note_as_of_refuses_realistic_batch_move_into_denied_folder(
+    deny_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _store_history(deny_app, _BODY_A)
+    journal = _patch_journal_source(
+        deny_app,
+        monkeypatch,
+        [
+            _create_op("01J5B0F0000000000000000111", "notes/a.md", _NOTE_A, _BODY_A, 0),
+            _move_op(
+                "01J5B0F0000000000000000112", "notes/a.md", "denied/deep/a.md", _NOTE_A, _BODY_A, 5
+            ),
+        ],
+    )
+    by_path = await _as_of(deny_app, "notes/a.md", 2)
+    by_id = await _as_of(deny_app, _NOTE_A, 2)
+    _refused(by_path, "Sealed body A.")
+    _refused(by_id, "Sealed body A.")
+    assert "denied/" not in json.dumps(by_path)
+    assert "denied/" not in json.dumps(by_id)
+    assert journal.calls >= 1
+
+
+async def test_get_note_as_of_serves_old_state_after_move_back_to_readable_path(
+    deny_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _store_history(deny_app, _BODY_A)
+    _patch_journal_source(
+        deny_app,
+        monkeypatch,
+        [
+            _create_op("01J5B0F0000000000000000121", "notes/a.md", _NOTE_A, _BODY_A, 0),
+            _move_op(
+                "01J5B0F0000000000000000122", "notes/a.md", "denied/a.md", _NOTE_A, _BODY_A, 5
+            ),
+            _move_op(
+                "01J5B0F0000000000000000123", "denied/a.md", "notes/back.md", _NOTE_A, _BODY_A, 9
+            ),
+        ],
+    )
+    by_path = await _as_of(deny_app, "notes/a.md", 2)
+    by_id = await _as_of(deny_app, _NOTE_A, 2)
+    assert "error" not in by_path, json.dumps(by_path)[:400]
+    assert "Sealed body A." in by_path["content"]
+    assert "error" not in by_id, json.dumps(by_id)[:400]
+    assert "Sealed body A." in by_id["content"]
+
+
+async def test_get_note_as_of_path_reuse_after_move_into_denied_folder(
+    deny_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _store_history(deny_app, _BODY_A, _BODY_B)
+    _patch_journal_source(
+        deny_app,
+        monkeypatch,
+        [
+            _create_op("01J5B0F0000000000000000131", "notes/x.md", _NOTE_A, _BODY_A, 0),
+            _move_op(
+                "01J5B0F0000000000000000132", "notes/x.md", "denied/x.md", _NOTE_A, _BODY_A, 5
+            ),
+            _create_op("01J5B0F0000000000000000133", "notes/x.md", _NOTE_B, _BODY_B, 10),
+        ],
+    )
+    after_reuse = await _as_of(deny_app, "notes/x.md", 12)
+    assert "error" not in after_reuse, json.dumps(after_reuse)[:400]
+    assert "Served body B." in after_reuse["content"]
+    assert "Sealed body A." not in after_reuse["content"]
+
+    before_move = await _as_of(deny_app, "notes/x.md", 2)
+    _refused(before_move, "Sealed body A.")
+    assert "Served body B." not in json.dumps(before_move)
+
+
+@pytest.mark.parametrize(
+    "move_has_identity", [True, False], ids=["move_with_id", "move_without_id"]
+)
+async def test_get_note_as_of_follows_move_of_identityless_records(
+    deny_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+    move_has_identity: bool,
+) -> None:
+    _store_history(deny_app, _BODY_Y)
+    anonymous = _history_op(
+        "notes/y.md",
+        op_id="01J5B0F0000000000000000141",
+        stamp=_at(0),
+        note_id=_NOTE_C,
+        before=None,
+        after=_BODY_Y,
+        op="create",
+    )
+    anonymous = replace(anonymous, note_id=None)
+    move = _move_op("01J5B0F0000000000000000142", "notes/y.md", "denied/y.md", _NOTE_C, _BODY_Y, 5)
+    if not move_has_identity:
+        move = replace(move, note_id=None)
+    _patch_journal_source(deny_app, monkeypatch, [anonymous, move])
+
+    by_path = await _as_of(deny_app, "notes/y.md", 2)
+
+    _refused(by_path, "Sealed body Y.")
+
+
+async def test_get_note_as_of_sealed_ulid_matches_unknown_ulid_not_found(
+    deny_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _store_history(deny_app, _BODY_A)
+    _patch_journal_source(
+        deny_app,
+        monkeypatch,
+        [_create_op("01J5B0F0000000000000000151", "denied/a.md", _NOTE_A, _BODY_A, 0)],
+    )
+    sealed = await _as_of(deny_app, _NOTE_A, 2)
+    unknown = await _as_of(deny_app, _NEVER_SEEN, 2)
+
+    assert "error" in sealed
+    assert "error" in unknown
+    assert sealed["error"]["type"] == unknown["error"]["type"]
+    assert sealed["error"]["message"].replace(_NOTE_A, "<id>") == unknown["error"][
+        "message"
+    ].replace(_NEVER_SEEN, "<id>")
+    assert "Sealed body A." not in json.dumps(sealed)
+
+
+async def test_get_note_as_of_denial_shape_matches_excluded_folder_refusal(
+    hist_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _store_history(hist_app, _BODY_A)
+    _patch_journal_source(
+        hist_app,
+        monkeypatch,
+        [
+            _create_op("01J5B0F0000000000000000161", "notes/a.md", _NOTE_A, _BODY_A, 0),
+            _move_op(
+                "01J5B0F0000000000000000162", "notes/a.md", "Private/a.md", _NOTE_A, _BODY_A, 5
+            ),
+        ],
+    )
+    for target in ("notes/a.md", _NOTE_A):
+        error = _refused(await _as_of(hist_app, target, 2), "Sealed body A.")
+        assert error["message"] == f"Access denied for {target!r}"
+
+
+def _anonymous_create(op_id: str, rel: str, body: bytes, minute: int) -> OperationRecord:
+    return replace(_create_op(op_id, rel, _NOTE_C, body, minute), note_id=None)
+
+
+@pytest.mark.parametrize("ends_denied", [True, False], ids=["ends_denied", "ends_readable"])
+async def test_get_note_as_of_follows_two_hop_identityless_move_chain(
+    deny_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+    ends_denied: bool,
+) -> None:
+    _store_history(deny_app, _BODY_Y)
+    final = "denied/p.md" if ends_denied else "notes/r.md"
+    first = replace(
+        _move_op("01J5B0F0000000000000000171", "notes/p.md", "notes/q.md", _NOTE_C, _BODY_Y, 5),
+        note_id=None,
+    )
+    second = replace(
+        _move_op("01J5B0F0000000000000000172", "notes/q.md", final, _NOTE_C, _BODY_Y, 9),
+        note_id=None,
+    )
+    journal = _patch_journal_source(
+        deny_app,
+        monkeypatch,
+        [_anonymous_create("01J5B0F0000000000000000170", "notes/p.md", _BODY_Y, 0), first, second],
+    )
+    result = await _as_of(deny_app, "notes/p.md", 2)
+    assert journal.calls == 1
+    if ends_denied:
+        _refused(result, "Sealed body Y.")
+    else:
+        assert "error" not in result, json.dumps(result)[:400]
+        assert "Sealed body Y." in result["content"]
+
+
+async def test_get_note_as_of_follows_identityless_record_through_sealed_identity(
+    deny_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _store_history(deny_app, _BODY_Y)
+    _patch_journal_source(
+        deny_app,
+        monkeypatch,
+        [
+            _anonymous_create("01J5B0F0000000000000000180", "notes/y.md", _BODY_Y, 0),
+            _move_op("01J5B0F0000000000000000181", "notes/y.md", "notes/z.md", _NOTE_C, _BODY_Y, 5),
+            _move_op(
+                "01J5B0F0000000000000000182", "notes/z.md", "denied/z.md", _NOTE_C, _BODY_Y, 9
+            ),
+        ],
+    )
+    _refused(await _as_of(deny_app, "notes/y.md", 2), "Sealed body Y.")
+
+
+@pytest.mark.parametrize("target", ["notes/a.md", _NOTE_A], ids=["by_path", "by_ulid"])
+async def test_get_note_as_of_sealed_note_is_denied_before_its_first_record(
+    deny_app: DatacronApp,
+    monkeypatch: pytest.MonkeyPatch,
+    target: str,
+) -> None:
+    _store_history(deny_app, _BODY_A)
+    _patch_journal_source(
+        deny_app,
+        monkeypatch,
+        [
+            _create_op("01J5B0F0000000000000000191", "notes/a.md", _NOTE_A, _BODY_A, 10),
+            _move_op(
+                "01J5B0F0000000000000000192", "notes/a.md", "denied/a.md", _NOTE_A, _BODY_A, 15
+            ),
+        ],
+    )
+    for minute in (-30, 12, 20):
+        result = await _as_of(deny_app, target, minute)
+        _refused(result, "Sealed body A.")
+        assert "No recorded history" not in json.dumps(result)
