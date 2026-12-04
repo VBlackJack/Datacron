@@ -40,6 +40,7 @@ from mcp.types import ToolAnnotations
 
 from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import (
+    RUNBOOK_DEFAULT_DOMAIN,
     RUNBOOK_EXCLUDED_DIRECTORIES,
     RUNBOOK_MARKDOWN_SUFFIX,
     RUNBOOK_NAMING_SLUG,
@@ -151,6 +152,9 @@ _UPDATED: Final[str] = "updated"
 _CAS_CONFLICT_MARKER: Final[str] = "hash mismatch"
 _RUNBOOK_CAS_RETRIES: Final[int] = 1
 _LOGGER = get_logger(__name__)
+# Operation-journal parameters a replayed receipt is rebuilt from.
+_DOMAIN_PARAMETER: Final[str] = "domain"
+_GIT_PARAMETER: Final[str] = "git_worktree"
 GIT_UNCOMMITTED_NOTE: Final[str] = (
     "The change is written in a git working tree and is not committed: commit it "
     "(one commit per change)."
@@ -181,7 +185,8 @@ RUNBOOK_CAPTURE_DESCRIPTION: Final[str] = (
     "keep separate runbook domains that never mix: 'domain' names one to search or to "
     "create in. Without it every domain is searched, and a runbook found in several is "
     "refused with the candidates; with several domains, create_runbook=true needs "
-    "'domain' (never guessed). The kind routes the entry to its file and section, and a "
+    "'domain' (never guessed) unless the subject already names exactly one existing "
+    "runbook. The kind routes the entry to its file and section, and a "
     "refusal lists the candidates instead of guessing. A known entry is updated or "
     "skipped, never added twice. A field that looks like a secret is refused. Writes are "
     "confined to the domain's folder, journaled, refused while git is busy or the file "
@@ -204,7 +209,8 @@ RUNBOOK_SERVER_INSTRUCTIONS: Final[str] = (
     "or a named person), or unverified. Never capture a guess, a plausible step, a secret "
     "or a value you did not see. A known entry is updated, not added again. The runbook "
     "vault may hold separate domains (work, personal) that never mix: pass 'domain' to "
-    "search one, and always to start a runbook when there are several. A refusal "
+    "search one, and to start a runbook when there are several (an existing one is "
+    "simply used). A refusal "
     "lists the candidates: pick one, never guess a section or a domain."
 )
 
@@ -491,20 +497,31 @@ def _scaffold(location: RunbookLocation, target_role: str) -> list[tuple[str, st
 
 
 def _format_runbook_replay(record: OperationRecord) -> dict[str, Any]:
-    return {"action": str(record.parameters.get("action", ""))}
+    """Return the replay receipt: the action, the domain and the git flags a fresh receipt has."""
+    receipt: dict[str, Any] = {
+        "action": str(record.parameters.get("action", "")),
+        "domain": str(record.parameters.get(_DOMAIN_PARAMETER, RUNBOOK_DEFAULT_DOMAIN)),
+    }
+    if record.parameters.get(_GIT_PARAMETER) is True:
+        receipt.update(git_worktree=True, git_note=GIT_UNCOMMITTED_NOTE)
+    return receipt
 
 
-async def _journal_replay(app: DatacronApp) -> dict[str, Any] | None:
-    """Answer a retried request from its journal record before anything is resolved."""
-    if app.runbook_writer is None:
+async def _journal_replay(app: DatacronApp, domain: str | None = None) -> dict[str, Any] | None:
+    """Answer a retried request from its journal record before anything is resolved.
+
+    The retry names its domain when it had one, so that domain's writer reads the
+    journal; without one the first writer does, since they all share the journal.
+    """
+    runtime = app.runbook_domains.get(domain) if domain is not None else None
+    writer = runtime.writer if runtime is not None else app.runbook_writer
+    if writer is None:
         return None
-    return await journal_replay(app.runbook_writer, _format_runbook_replay)
+    return await journal_replay(writer, _format_runbook_replay)
 
 
-async def _latest_operation_id(app: DatacronApp, rel_path: str, content_hash: str) -> str | None:
-    if app.runbook_writer is None:
-        return None
-    return await latest_operation_id(app.runbook_writer, rel_path, content_hash)
+async def _latest_operation_id(writer: VaultWriter, rel_path: str, content_hash: str) -> str | None:
+    return await latest_operation_id(writer, rel_path, content_hash)
 
 
 def _plan(
@@ -560,7 +577,9 @@ async def _runbook_capture_impl(
             )
         observed = _observed(observed_on)
         if not dry_run:
-            replayed = await _journal_replay(app)
+            replayed = await (
+                _journal_replay(app) if domain is None else _journal_replay(app, domain)
+            )
             if replayed is not None:
                 return replayed
         location, target_file = await asyncio.to_thread(
@@ -722,6 +741,7 @@ async def _write(
         "observed_on": observed.isoformat(),
         "source": source,
         "entry_chars": len(entry.body),
+        _DOMAIN_PARAMETER: str(plan["domain"]),
     }
 
     locked_outcome: list[str] = []
@@ -760,6 +780,8 @@ async def _write(
     async def action() -> dict[str, Any]:
         app.write_policy.ensure_writable()
         in_git = await asyncio.to_thread(_git_guard, app, rel_path)
+        if in_git:
+            parameters[_GIT_PARAMETER] = True
         try:
             if target_file.exists:
                 parameters["action"] = plan["action"]
@@ -796,7 +818,7 @@ async def _write(
             dry_run=False,
             written=True,
             content_hash=content_hash,
-            operation_id=await _latest_operation_id(app, rel_path, content_hash),
+            operation_id=await _latest_operation_id(writer, rel_path, content_hash),
             indexed=True,
         )
         if in_git:

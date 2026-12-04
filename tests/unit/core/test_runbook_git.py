@@ -152,3 +152,45 @@ def test_conflict_markers_are_detected(text: str) -> None:
 def test_a_setext_underline_and_look_alikes_are_not_conflicts(text: str) -> None:
     assert not has_conflict_markers(text)
     assert_no_conflict_markers(text, rel_path="p/x.md")
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~", "````"])
+def test_conflict_markers_inside_a_fenced_code_block_are_ignored(fence: str) -> None:
+    text = (
+        f"# Runbook\n\nExample of a conflict:\n\n{fence}\n<<<<<<< HEAD\nours\n=======\n"
+        f"theirs\n>>>>>>> branch\n{fence}\n\nAfter the fence.\n"
+    )
+
+    assert not has_conflict_markers(text)
+    assert_no_conflict_markers(text, rel_path="p/x.md")
+
+
+def test_a_conflict_after_a_closed_fence_is_still_detected() -> None:
+    text = "```\n<<<<<<< HEAD\n```\n\n<<<<<<< HEAD\nours\n"
+
+    assert has_conflict_markers(text)
+
+
+def test_an_unclosed_fence_hides_the_rest_of_the_file() -> None:
+    assert not has_conflict_markers("```\n<<<<<<< HEAD\n")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<<<<<<<<\nSetext\n=======\n",
+        "<<<<<<<x\nSetext\n=======\n",
+        ">>>>>>>>\nSetext\n=======\n",
+        ">>>>>>>x\n",
+        "Title\n=======\n\n<<<<<<<<<< long run\n",
+    ],
+)
+def test_a_longer_or_glued_run_is_not_a_marker_even_before_a_setext_underline(text: str) -> None:
+    assert not has_conflict_markers(text)
+
+
+@pytest.mark.parametrize(
+    "opener", ["<<<<<<<", "<<<<<<< ", "<<<<<<< HEAD", ">>>>>>>", ">>>>>>> topic"]
+)
+def test_an_opener_or_closer_is_seven_signs_then_a_space_or_the_end(opener: str) -> None:
+    assert has_conflict_markers(f"Title\n=======\n{opener}\n")

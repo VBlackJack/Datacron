@@ -57,6 +57,7 @@ from datacron.core.policy import (
 )
 from datacron.core.runbook_scope import (
     RunbookScopeError,
+    default_runbook_vault,
     resolve_runbook_domains,
     runbook_vault_folder,
 )
@@ -356,25 +357,26 @@ def _check_write_boundary(
                 remediation=t("doctor_check.write_runbook_bad_fix", locale=locale),
                 details={"read_only": False, "write_paths": confined},
             )
-        if runbooks is not None and runbooks.domains is not None:
-            try:
-                resolve_runbook_domains(
-                    vault_root,
-                    settings.runbook_vault,
-                    runbooks,
-                    memory_root=memory_root,
-                    extra_read_vaults=extra_vaults,
-                )
-            except RunbookScopeError as exc:
-                return DoctorCheck(
-                    name="write_boundary",
-                    status="error",
-                    summary=t(
-                        "doctor_check.write_runbook_bad_summary", locale=locale, detail=str(exc)
-                    ),
-                    remediation=t("doctor_check.write_runbook_domains_bad_fix", locale=locale),
-                    details={"read_only": False, "write_paths": confined},
-                )
+    if runbooks is not None and runbooks.domains is not None:
+        # Without DATACRON_RUNBOOK_VAULT the server uses _runbooks beside _memory, so the
+        # domains are validated against that vault. The locked policy is not applied here.
+        domain_vault = settings.runbook_vault or default_runbook_vault(vault_root, memory_root)
+        try:
+            resolve_runbook_domains(
+                vault_root,
+                domain_vault,
+                runbooks,
+                memory_root=memory_root,
+                extra_read_vaults=extra_vaults,
+            )
+        except RunbookScopeError as exc:
+            return DoctorCheck(
+                name="write_boundary",
+                status="error",
+                summary=t("doctor_check.write_runbook_bad_summary", locale=locale, detail=str(exc)),
+                remediation=t("doctor_check.write_runbook_domains_bad_fix", locale=locale),
+                details={"read_only": False, "write_paths": confined},
+            )
     if not confined and runbook_folder is None:
         registered = registered_client_entries(vault_root) if inspect_clients else None
         client_check = _client_write_boundary(

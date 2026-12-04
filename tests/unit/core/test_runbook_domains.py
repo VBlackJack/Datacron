@@ -513,3 +513,23 @@ def test_without_domains_the_old_boundary_is_unchanged(vault: Path) -> None:
             runbook_vault=vault / "projects",
             runbooks=config,
         )
+
+
+def test_a_root_spelled_differently_from_its_folder_is_matched_by_the_resolved_folder(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The boundary compares the validated, resolved root, not the configured spelling."""
+    (vault / "Spelled" / "datacron").mkdir(parents=True)
+    if not (vault / "spelled").exists():
+        pytest.skip("this volume is case sensitive")
+    monkeypatch.setattr(runbook_scope, "filesystem_folds_case", lambda _root: False)
+    config = RunbooksConfig.model_validate(
+        _block(domains={"d": {"root": "spelled", "members": ["datacron"]}})
+    )
+
+    target = admit_runbook_write(
+        "Spelled/datacron/README.md", vault_root=vault, runbook_vault=vault, runbooks=config
+    )
+
+    assert target.domain == "d"
+    assert target.directory == "Spelled/datacron"

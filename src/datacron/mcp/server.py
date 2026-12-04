@@ -600,16 +600,33 @@ def build_app(
     runbook_vault = resolved_settings.runbook_vault or default_runbook_vault(
         resolved_root, resolved_memory_root
     )
-    runbook_domains = _build_runbook_writers(
-        resolved_root,
-        resolved_settings,
-        vault_config,
-        runbook_vault=runbook_vault,
-        memory_root=resolved_memory_root,
-        admission_policy=admission_policy,
-        scope=scope,
-        write_policy=write_policy,
-    )
+    # A configured runbook vault that the locked policy dropped must not silently
+    # become ``_runbooks`` when domains are declared: their roots are relative to
+    # the vault that was configured, so there is nothing to fall back to.
+    vault_dropped_by_policy = (
+        settings or get_settings()
+    ).runbook_vault is not None and resolved_settings.runbook_vault is None
+    runbook_domains: dict[str, RunbookDomainRuntime] = {}
+    if (
+        vault_dropped_by_policy
+        and vault_config.runbooks is not None
+        and vault_config.runbooks.domains is not None
+    ):
+        _LOGGER.warning(
+            "runbook capture disabled: the configured runbook vault is outside policy "
+            "allowed_write_roots and runbook domains have no default vault"
+        )
+    else:
+        runbook_domains = _build_runbook_writers(
+            resolved_root,
+            resolved_settings,
+            vault_config,
+            runbook_vault=runbook_vault,
+            memory_root=resolved_memory_root,
+            admission_policy=admission_policy,
+            scope=scope,
+            write_policy=write_policy,
+        )
     if ripgrep is None:
         from datacron.indexing.ripgrep import (  # noqa: PLC0415
             RipgrepWrapper as _RipgrepWrapper,

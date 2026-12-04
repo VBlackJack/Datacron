@@ -29,6 +29,7 @@ from typing import Final
 from datacron.core.link_guards import is_within
 from datacron.core.markdown_headings import split_markdown_lines
 from datacron.core.runbook_scope import RunbookScopeError
+from datacron.indexing.wikilinks import open_fence_after
 
 __all__ = [
     "GIT_CONFLICT_CLOSER",
@@ -53,7 +54,6 @@ GIT_IN_PROGRESS_MARKERS: Final[tuple[str, ...]] = (
     "REVERT_HEAD",
 )
 GIT_CONFLICT_OPENER: Final[str] = "<<<<<<<"
-GIT_CONFLICT_SEPARATOR: Final[str] = "======="
 GIT_CONFLICT_CLOSER: Final[str] = ">>>>>>>"
 # A ``.git`` pointer file is one short line; a larger one is not a git pointer.
 _GIT_FILE_MAX_BYTES: Final[int] = 4096
@@ -110,24 +110,28 @@ def assert_git_idle(git_dir: Path) -> None:
             )
 
 
-def has_conflict_markers(text: str) -> bool:
-    """Return whether ``text`` holds a git conflict marker line.
+def _is_marker(line: str, marker: str) -> bool:
+    """Return whether ``line`` is ``marker`` alone or followed by a space (a label follows)."""
+    return line == marker or line.startswith(f"{marker} ")
 
-    An opener or a closer at the start of a line is a conflict; a line that is
-    exactly the separator counts only after an opener, because a Markdown
-    heading underline looks the same.
+
+def has_conflict_markers(text: str) -> bool:
+    """Return whether ``text`` holds a git conflict marker line outside a code fence.
+
+    An opener (seven ``<``) or a closer (seven ``>``) at the start of a line, alone
+    or followed by a space, is a conflict. A longer run such as ``<<<<<<<<`` or
+    ``<<<<<<<x`` is not, and neither is a lone ``=======``: a Markdown heading
+    underline looks the same. Lines inside a fenced code block are ignored, so a
+    runbook that quotes a conflict in a fence stays writable.
     """
-    opened = False
+    fence: tuple[str, int] | None = None
     for raw_line in split_markdown_lines(text):
         line = raw_line.rstrip("\r\n")
-        if line.startswith((f"{GIT_CONFLICT_OPENER} ", f"{GIT_CONFLICT_CLOSER} ")) or line in {
-            GIT_CONFLICT_OPENER,
-            GIT_CONFLICT_CLOSER,
-        }:
-            return True
-        if line.startswith(GIT_CONFLICT_OPENER):
-            opened = True
-        elif opened and line == GIT_CONFLICT_SEPARATOR:
+        before = fence
+        fence = open_fence_after(line, before)
+        if before is not None or fence is not None:
+            continue
+        if _is_marker(line, GIT_CONFLICT_OPENER) or _is_marker(line, GIT_CONFLICT_CLOSER):
             return True
     return False
 

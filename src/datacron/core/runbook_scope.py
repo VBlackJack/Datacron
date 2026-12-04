@@ -310,6 +310,7 @@ def _resolve_runbook_lexical_target(
 
 def _locate_domain(
     specs: Mapping[str, RunbookDomainSpec],
+    root_parts: Mapping[str, tuple[str, ...]],
     parts: tuple[str, ...],
     *,
     wanted: str | None,
@@ -325,7 +326,7 @@ def _locate_domain(
                 f"runbook write refused: unknown runbook domain {wanted!r}; "
                 f"domains: {', '.join(sorted(specs))}"
             )
-        root = _path_key_parts(spec.root_parts, fold_case=fold_case)
+        root = _path_key_parts(root_parts[spec.name], fold_case=fold_case)
         if not _is_prefix(root, folded):
             raise RunbookScopeError(
                 f"runbook write refused: {given!r} is outside the runbook domain {wanted!r}"
@@ -334,12 +335,12 @@ def _locate_domain(
     inside = [
         spec
         for spec in specs.values()
-        if _is_prefix(_path_key_parts(spec.root_parts, fold_case=fold_case), folded)
+        if _is_prefix(_path_key_parts(root_parts[spec.name], fold_case=fold_case), folded)
     ]
     if not inside:
         raise RunbookScopeError(f"runbook write refused: {given!r} is outside every runbook domain")
     # Roots are disjoint, so at most one matches; the longest is the safe pick if not.
-    return max(inside, key=lambda spec: len(spec.root_parts))
+    return max(inside, key=lambda spec: len(root_parts[spec.name]))
 
 
 def _path_key_parts(parts: Sequence[str], *, fold_case: bool) -> tuple[str, ...]:
@@ -397,10 +398,25 @@ def admit_runbook_write(
             f"runbook write refused: {relative!r} is outside DATACRON_RUNBOOK_VAULT ({exc})"
         ) from exc
     fold_case = filesystem_folds_case(base)
-    spec = _locate_domain(
-        runbooks.domain_specs(), parts, wanted=domain, fold_case=fold_case, given=given
+    # The roots are the validated, resolved ones, so a root spelled differently in the
+    # configuration from its folder on disk is still found.
+    roots = resolve_runbook_domains(
+        vault_root,
+        runbook_vault,
+        runbooks,
+        memory_root=memory_root,
+        extra_read_vaults=extra_read_vaults,
     )
-    inner = parts[len(spec.root_parts) :]
+    root_parts = {name: root.path.relative_to(base).parts for name, root in roots.items()}
+    spec = _locate_domain(
+        runbooks.domain_specs(),
+        root_parts,
+        parts,
+        wanted=domain,
+        fold_case=fold_case,
+        given=given,
+    )
+    inner = parts[len(root_parts[spec.name]) :]
     if not parts[-1].casefold().endswith(RUNBOOK_MARKDOWN_SUFFIX):
         raise RunbookScopeError(f"runbook write refused: {relative!r} is not a Markdown file")
     if spec.protects(inner):
@@ -426,7 +442,7 @@ def admit_runbook_write(
         )
     return RunbookTarget(
         directory=PurePosixPath(
-            *(part for part in (folder, *spec.root_parts, inner[0]) if part)
+            *(part for part in (folder, *root_parts[spec.name], inner[0]) if part)
         ).as_posix(),
         slug=slug,
         relative=PurePosixPath(*inner[1:]).as_posix(),

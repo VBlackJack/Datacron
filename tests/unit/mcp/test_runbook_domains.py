@@ -604,3 +604,133 @@ async def test_doctor_is_quiet_about_valid_domains(tmp_path: Path) -> None:
     check = await _write_boundary(vault)
 
     assert check.status == "ok"
+
+
+# --- policy boundary: allowed root inside the runbook vault -------------------
+
+
+def _policy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, roots: list[Path]) -> None:
+    policy = tmp_path / "policy.yaml"
+    listing = "".join(f"  - {root}\n" for root in roots)
+    policy.write_text(f"policy_version: 1\nallowed_write_roots:\n{listing}", encoding="utf-8")
+    monkeypatch.setenv(ENV_POLICY_FILE, str(policy))
+    reset_settings_cache()
+
+
+async def test_without_domains_an_allowed_root_inside_the_vault_turns_the_capture_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    _put(vault, "Ops/mail-runbook/50-troubleshooting.md", _TROUBLESHOOTING)
+    (vault / "Ops" / "sub").mkdir()
+    (vault / "_memory").mkdir()
+    _policy(tmp_path, monkeypatch, [vault / "Ops" / "sub"])
+    try:
+        async for governed in _open(
+            vault, implicit=True, runbook_vault=vault / "Ops", layout=False
+        ):
+            assert governed.runbook_writer is None
+            assert governed.runbook_domains == {}
+            assert not runbook_capture_offered(governed)
+    finally:
+        reset_settings_cache()
+
+
+async def test_a_domain_containing_an_allowed_root_is_dropped_and_the_others_stay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    _layout(vault)
+    _policy(tmp_path, monkeypatch, [vault / "projects", vault / "CPDC" / "mail-runbook"])
+    try:
+        async for governed in _open(vault, layout=False):
+            assert set(governed.runbook_domains) == {"personal"}
+            assert runbook_capture_offered(governed)
+    finally:
+        reset_settings_cache()
+
+
+async def test_a_configured_vault_dropped_by_policy_does_not_fall_back_with_domains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    _layout(vault)
+    # The default vault _runbooks holds the domain roots, so a fallback would find them.
+    _put(vault, "_runbooks/CPDC/mail-runbook/50-troubleshooting.md", _TROUBLESHOOTING)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    _policy(tmp_path, monkeypatch, [elsewhere])
+    try:
+        async for governed in _open(vault, layout=False):
+            assert governed.runbook_domains == {}
+            assert not runbook_capture_offered(governed)
+    finally:
+        reset_settings_cache()
+
+
+# --- replay, fences, doctor ---------------------------------------------------
+
+
+async def test_a_replayed_receipt_carries_the_domain_and_the_git_flags(app: DatacronApp) -> None:
+    (app.vault_root / "projects" / ".git").mkdir()
+
+    first = await _capture(app, "datacron", request_id="dom-replay-1")
+    second = await _capture(app, "datacron", request_id="dom-replay-1")
+
+    assert first["written"] is True, first
+    assert second["replayed"] is True
+    assert second["domain"] == "personal"
+    assert second["git_worktree"] is True
+    assert second["git_note"] == GIT_UNCOMMITTED_NOTE
+    assert second["operation_id"] == first["operation_id"]
+
+
+async def test_a_replayed_receipt_outside_git_has_the_domain_and_no_git_flag(
+    app: DatacronApp,
+) -> None:
+    first = await _capture(app, "mail", request_id="dom-replay-2")
+    second = await _capture(app, "mail", request_id="dom-replay-2")
+
+    assert second["replayed"] is True
+    assert second["domain"] == "work"
+    assert "git_worktree" not in second
+    assert second["operation_id"] == first["operation_id"]
+
+
+async def test_a_replay_naming_its_domain_is_read_through_that_domain_writer(
+    app: DatacronApp,
+) -> None:
+    first = await _capture(app, "datacron", request_id="dom-replay-3", domain="personal")
+    second = await _capture(app, "datacron", request_id="dom-replay-3", domain="personal")
+
+    assert second["replayed"] is True
+    assert second["domain"] == first["domain"] == "personal"
+
+
+async def test_a_runbook_quoting_a_conflict_in_a_fence_is_writable(app: DatacronApp) -> None:
+    quoted = "# Troubleshooting\n\n```\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n```\n"
+    _put(app.vault_root, "projects/datacron/50-troubleshooting.md", quoted)
+
+    receipt = await _capture(app, "datacron")
+
+    assert receipt["written"] is True, receipt
+    assert "Queue stalls" in _read(app, "projects/datacron/50-troubleshooting.md")
+
+
+async def test_doctor_validates_domains_against_the_default_vault_when_none_is_set(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "_memory").mkdir()
+    _write_config(vault, {"ghost": {"root": "nowhere", "members": ["a"]}})
+    settings = Settings(read_paths=[vault], write_paths=[vault / "_memory"], vault_root=vault)
+
+    report = await run_doctor_async(vault, settings=settings, clients=())
+    check = next(item for item in report.checks if item.name == "write_boundary")
+
+    assert check.status == "error"
+    assert "not an existing folder" in check.summary
