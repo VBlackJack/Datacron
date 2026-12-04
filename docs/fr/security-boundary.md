@@ -76,9 +76,14 @@ Les fichiers de runbook ont une seconde racine d'écriture, distincte, le vault 
 (`DATACRON_RUNBOOK_VAULT`, sinon `_runbooks` à côté de `_memory`), toujours dans le vault servi. Seule la
 capture de runbook y écrit, et elle ne lit jamais `DATACRON_WRITE_PATHS` ; les outils
 d'écriture génériques ne traitent jamais le vault runbooks comme un chemin d'écriture. Une
-écriture de runbook doit aussi tomber dans un dossier nommé comme un runbook, et elle est
-toujours refusée sous les `runbooks.protected_paths` et sous `.git`, `confluence-source` ou
-`confluence-updates`. Voir [Runbooks](runbooks.md#frontière-décriture).
+écriture de runbook doit aussi tomber dans un dossier qui appartient à un domaine de runbooks
+(nommé comme un runbook, ou listé comme membre), et elle est toujours refusée sous les
+`runbooks.protected_paths` et sous `.git`, `confluence-source` ou `confluence-updates`. Les
+domaines subdivisent le vault runbooks, sont deux à deux disjoints, ont chacun leur propre
+écrivain confiné à leur racine, et un domaine mal configuré désactive toute la capture. La
+capture ne lance jamais git ; elle ne fait que lire des fichiers pour refuser une écriture
+pendant que git est occupé ou qu'un fichier contient un conflit. Voir
+[Runbooks](runbooks.md#frontière-décriture) et [Domaines](runbooks.md#domaines).
 
 Des adaptateurs de lecture et d'écriture à périmètre médient les opérations filesystem, tandis
 que les résultats d'index, la résolution de chunk, les backlinks, les ressources, les

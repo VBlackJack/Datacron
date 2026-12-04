@@ -9,6 +9,18 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+### Added
+
+- **Runbook domains**: `runbooks.domains` splits the runbook vault into separate domains that never mix (for example work runbooks named `<name>-runbook` under one root and personal projects listed by name under another). Each domain has its own `root`, exactly one membership rule (`directory_naming` or an explicit `members` list, never "every child folder"), and optional `default_template`, `assignments` and `protected_paths`; templates stay shared. `DATACRON_RUNBOOK_VAULT` remains the outer ceiling. Without `domains` one implicit `default` domain keeps the previous behaviour.
+- **One writer per domain**: each domain gets a writer confined to its root, and the write boundary admits a path only inside one domain root whose first folder is a member of that domain, so a non-member sibling folder is never writable. A domain root that is missing, linked, masked, excluded or overlapping another disables the capture and is reported by `datacron doctor`; under a locked policy a domain outside `allowed_write_roots` is dropped alone.
+- **`runbook_capture` `domain` argument and receipt field**: `domain` searches one domain, without it every domain is searched and a match in several is refused with `domain:folder` candidates. With several domains `create_runbook=true` requires `domain`, and a `members` domain only creates a listed name whose folder does not exist yet. Receipts gain `domain`.
+- **Git safety for runbook writes**: the capture refuses to write while the enclosing git repository holds `index.lock`, `MERGE_HEAD`, `rebase-merge`, `rebase-apply`, `CHERRY_PICK_HEAD` or `REVERT_HEAD`, or when the target file holds a conflict marker. It finds the repository by reading `.git` (directory or `gitdir:` file) and never runs git. A successful write inside a repository returns `git_worktree: true` and a note that the change is not committed.
+
+### Fixed
+
+- **Runbook vault in an excluded directory**: a `DATACRON_RUNBOOK_VAULT` that is, or lies inside, `.git`, `confluence-source` or `confluence-updates` was accepted because only paths below the vault were checked; it is now refused and the capture is not offered.
+- The locked policy no longer disables the runbook vault when an allowed write root lies inside it; the policy is then applied to each runbook domain root.
+
 ## [2026.1204.00] - 2026-12-04
 
 ### Added
