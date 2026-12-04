@@ -494,6 +494,10 @@ class VaultWriter(Protocol):
         """Return which of these restore points still have their bytes on disk."""
         ...
 
+    async def revert_lineage_for(self, rel_path: str) -> frozenset[str]:
+        """Return the content hashes a revert of the note now at ``rel_path`` accepts."""
+        ...
+
     async def read_history_bytes(self, content_hash: str) -> bytes | None:
         """Return the verified bytes stored under ``content_hash``, or ``None`` if absent."""
         ...

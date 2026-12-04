@@ -90,6 +90,7 @@ from datacron.core.recovery import (
     RecoveryRepairAction,
     RecoveryRepairResult,
 )
+from datacron.core.revert_lineage import revert_lineage_hashes
 from datacron.core.scope import assert_path_chain_without_links
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import ULID_SIDECAR_FILENAME
@@ -784,10 +785,8 @@ class FilesystemVaultWriter:
             if current_bytes is None:
                 raise FileNotFoundError(f"note not found at {safe_rel_path.as_posix()}")
             with self._advisory_lock("oplog"):
-                belongs_to_note = any(
-                    record.rel_path == safe_rel_path.as_posix()
-                    and to_hash in {record.before_hash, record.after_hash}
-                    for record in self._operation_journal.read_records()
+                belongs_to_note = to_hash in self._lineage_hashes_locked(
+                    safe_rel_path, current_bytes
                 )
                 if not belongs_to_note:
                     raise HistoryUnavailableError(
@@ -804,6 +803,45 @@ class FilesystemVaultWriter:
                     None,
                     operation,
                 )
+
+    def _lineage_hashes_locked(self, safe_rel_path: Path, current_bytes: bytes) -> frozenset[str]:
+        """Return the versions a revert may restore onto the note now at the path.
+
+        The caller holds the ``oplog`` lock. The whole journal is read, readable or
+        not, because a record that moved a note out of this path can sit anywhere.
+        """
+        return revert_lineage_hashes(
+            self._operation_journal.read_records(),
+            safe_rel_path.as_posix(),
+            current_bytes,
+            fold_case=filesystem_folds_case(self._vault_root),
+            resolve_note_id=lambda data, _path: self._resolve_operation_note_id(
+                explicit=None,
+                before_bytes=None,
+                after_bytes=data,
+                rel_path=safe_rel_path,
+            ),
+        )
+
+    async def revert_lineage_for(self, rel_path: str) -> frozenset[str]:
+        """Return the content hashes a revert of the note at ``rel_path`` would accept."""
+        return await asyncio.to_thread(self._revert_lineage_for_sync, rel_path)
+
+    def _revert_lineage_for_sync(self, rel_path: str) -> frozenset[str]:
+        # Read confinement only (the vault root), not write confinement: this is a
+        # read-side answer for get_note_history and the inbox, which must keep working
+        # on a read-only deployment. The revert itself still resolves its target
+        # through the write-confined path.
+        target = self._resolve_record_candidate(rel_path)
+        safe_rel_path = self._safe_relative_path(target)
+        try:
+            current_bytes = target.read_bytes() if target.is_file() else None
+        except OSError:
+            return frozenset()
+        if current_bytes is None:
+            return frozenset()
+        with self._advisory_lock("oplog"):
+            return self._lineage_hashes_locked(safe_rel_path, current_bytes)
 
     def _check_request_replay(
         self,

@@ -117,9 +117,20 @@ async def _get_note_history_impl(
         )
     except Exception:
         return _internal_error_response("get_note_history", started, note=cleaned_note)
+    lineage: frozenset[str] | None = None
+    if any(record.rel_path == cleaned_note for record in matching):
+        # Queried by path: a restore point only counts for the note now at that path.
+        # Rows stay listed, only the flag narrows, so the answer matches what a
+        # revert would accept.
+        try:
+            lineage = await app.vault_writer.revert_lineage_for(cleaned_note)
+        except Exception:
+            return _internal_error_response("get_note_history", started, note=cleaned_note)
     payload = {
         "note": cleaned_note,
-        "operations": [_restore_point_payload(app, record, present) for record in returned],
+        "operations": [
+            _restore_point_payload(app, record, present, lineage) for record in returned
+        ],
         "total": len(matching),
         "returned": len(returned),
         "limit_applied": bounded_limit,
@@ -250,6 +261,7 @@ def _restore_point_payload(
     app: DatacronApp,
     record: OperationRecord,
     present_hashes: set[str],
+    lineage: frozenset[str] | None = None,
 ) -> dict[str, object]:
     """Add to one history record whether it is still a restore point.
 
@@ -261,7 +273,9 @@ def _restore_point_payload(
     than the rare one.
     """
     payload = _operation_payload(app, record)
-    payload["restore_available"] = record.before_hash in present_hashes
+    payload["restore_available"] = record.before_hash in present_hashes and (
+        lineage is None or record.before_hash in lineage
+    )
     return payload
 
 

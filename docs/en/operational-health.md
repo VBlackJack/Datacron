@@ -183,6 +183,14 @@ the first heading, and `datacron ops repair` resolves blocked operations rather 
 recorded operation; it cannot choose or canonicalize an identity. A divergent note therefore had
 no sanctioned targeted repair. Two `ops` commands close that gap.
 
+`revert_note` accepts only versions recorded for the note currently at the path since it arrived
+there (created, or moved in), including its own journaled id repairs. A version recorded for an
+earlier note at the same path is refused as if the hash were unknown, and `get_note_history`
+reports `restore_available: false` for it when queried by path. A note whose `id` was removed
+outside Datacron cannot be reverted until the id is restored. A note that left a path and another
+created at the same path entirely outside Datacron cannot be told apart when the earlier note has
+no `id` (the later one may have one).
+
 ### `datacron ops inspect-id`
 
 ```text

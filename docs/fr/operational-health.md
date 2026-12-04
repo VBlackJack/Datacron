@@ -205,6 +205,15 @@ seulement en inversant une opération enregistrée ; il ne peut ni choisir ni ca
 identité. Une note divergente n'avait donc aucune réparation ciblée sanctionnée. Deux commandes
 `ops` comblent ce trou.
 
+`revert_note` n'accepte que les versions enregistrées pour la note actuellement située au chemin
+depuis son arrivée (création ou déplacement vers ce chemin), y compris ses propres réparations
+d'`id` journalisées. Une version enregistrée pour une note antérieure au même chemin est refusée
+comme si le hash était inconnu, et `get_note_history` renvoie `restore_available: false` pour
+elle quand l'interrogation se fait par chemin. Une note dont l'`id` a été retiré hors de Datacron
+ne peut pas être restaurée tant que l'id n'est pas rétabli. Une note qui a quitté un chemin et une
+autre créée au même chemin entièrement hors de Datacron ne peuvent pas être distinguées quand
+la note antérieure n'a pas d'`id` (la seconde peut en avoir un).
+
 ### `datacron ops inspect-id`
 
 ```text
