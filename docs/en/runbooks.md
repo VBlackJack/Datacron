@@ -93,6 +93,7 @@ runbooks:
 | Key | Meaning |
 |---|---|
 | `directory_naming` | Name of a runbook folder in the runbook vault. It holds `{slug}` exactly once plus a literal part, so not every folder there is a runbook. Default `{slug}-runbook`. |
+| `domains` | Optional: separate domains inside the runbook vault, each with its own root and membership rule (see [Domains](#domains)). When set, the four keys that describe one domain move inside each domain. |
 | `templates` | One or more templates (below). |
 | `default_template` | The template of a runbook with no assignment. Required when several templates are declared. |
 | `assignments` | Optional map from a runbook slug to the template it uses, for runbooks that do not follow the default. |
@@ -122,6 +123,111 @@ runbook files troubleshooting under `50-troubleshooting`, another under
 | `match` | Regular expression matched against the whole stem. A pattern with nested repetition is refused, and one that exceeds the runtime timeout finds no role (a warning is logged). Stems longer than 255 characters are never matched. |
 | `title` | The `# ` title of a file this role creates. A role without one is never created, only written into when its file exists. |
 
+## Domains
+
+Some owners keep runbooks of different kinds that must never mix: work runbooks in one
+folder, personal projects in another. `runbooks.domains` splits the runbook vault into
+separate **domains**. `DATACRON_RUNBOOK_VAULT` stays the outer ceiling: domains subdivide
+it and can never extend it. Without `domains` the block behaves exactly as before, as one
+implicit domain named `default` whose root is the runbook vault itself.
+
+```yaml
+runbooks:
+  templates:
+    infra: {...}          # shared by every domain
+  domains:
+    work:                 # <vault>/CPDC/<name>-runbook/
+      root: CPDC
+      directory_naming: "{slug}-runbook"
+    personal:             # <vault>/projects/<name>/, no suffix, explicit list
+      root: projects
+      members: [datacron, heimdall]
+      default_template: infra
+      assignments: {heimdall: infra}
+      protected_paths: [heimdall/private]   # relative to the domain root
+```
+
+| Key of a domain | Meaning |
+|---|---|
+| `root` | Required. Folder of the domain, relative to the runbook vault: a plain relative path, no traversal, no absolute path. |
+| `directory_naming` | Membership by name: `{slug}` exactly once plus a literal part, as in the top-level key. |
+| `members` | Membership by list: a non-empty list of single folder names, unique without case. |
+| `default_template`, `assignments`, `protected_paths` | Per domain. `protected_paths` is relative to the domain root. Every referenced template must exist in the shared `runbooks.templates`. |
+
+A member that is not a runbook slug (uppercase letters, underscores, dots, and so on) is
+reachable only by its folder path (`projects/My_Project`), never from a plain subject, and
+cannot have an `assignments` entry, since assignment keys are slugs; it uses the domain's
+`default_template`.
+
+A domain declares **exactly one** of `directory_naming` and `members`: there is no
+"every child folder" mode, so a sibling folder such as `projects/skills-rework` is never a
+runbook, never writable and never found by a capture. When `domains` is present, the
+top-level `directory_naming`, `default_template`, `assignments` and `protected_paths` must
+not be set; mixing them is refused at startup.
+
+### Domain roots are validated, and fail closed
+
+Each root must exist, lie inside the runbook vault and the served vault, pass the memory
+vault and extra read vault masks, hold no symbolic link or junction on its path, and be
+neither inside nor equal to `.git`, `confluence-source` or `confluence-updates` anywhere on
+its vault-relative path. All roots must be pairwise disjoint (none equal to, inside or
+containing another), compared after resolution and without case on a filesystem that
+folds case. The same excluded-directory rule now also applies to the runbook vault itself,
+which was not checked before.
+
+Any violation disables the whole capture: `runbook_capture` is not offered, the reason is
+logged as a warning, and `datacron doctor` reports it under `write_boundary`. A server
+never starts a half-configured set of domains. The only partial case is the locked system
+policy: a domain whose root is outside `allowed_write_roots` is dropped alone, with a
+warning, and the other domains stay available.
+
+### One writer per domain
+
+Each domain has its own writer, confined to the domain root, with the ordinary locks,
+journal and note admission. A routing mistake therefore cannot write into another domain:
+the path would be refused by the writer of the domain the capture was routed to.
+
+### Routing across domains
+
+`runbook_capture` takes an optional `domain`.
+
+- **Given**: only that domain is searched. An unknown domain is refused, listing the domains.
+- **Not given**: every domain is searched. One match is used. Matches in several domains are
+  refused, listing `domain:folder` candidates; repeat with `domain`.
+- **Creating** (`create_runbook=true`) when the vault has more than one domain requires
+  `domain`: it is never defaulted or inferred, and a refusal lists the domains. A subject
+  that already names exactly one existing runbook is simply used, since nothing is created.
+- In a `members` domain, a runbook is created only for a name listed in `members` whose
+  folder does not exist yet. Any other name is refused with a message saying to add it to
+  the domain's `members` in `.datacron/VAULT.yaml` first.
+
+### Git working trees
+
+Runbook folders are often git working trees committed by hand. The capture never runs git.
+Before a write it looks for the nearest enclosing repository, walking up from the runbook
+folder to the served vault root for a `.git` directory, or a `.git` file `gitdir: <path>`
+as in worktrees and submodules, and only reads files:
+
+- The write is **refused** while the git directory holds `index.lock`, `MERGE_HEAD`,
+  `rebase-merge`, `rebase-apply`, `CHERRY_PICK_HEAD` or `REVERT_HEAD`: an operation is in
+  progress. `dry_run` refuses too.
+- The write is **refused** when the file it would edit holds an unresolved conflict marker:
+  a line that is seven `<` or seven `>`, alone or followed by a space. A longer run such as
+  `<<<<<<<<` is not one, lines inside a fenced code block are ignored, and a Markdown heading
+  underline of `=======` alone is not a conflict. A fence still open at the end of the file
+  counts as no fence, so a stray opener never hides a real conflict. Accepted gap: a real
+  conflict whose markers all sit inside one closed fence is not detected; a merge, rebase,
+  cherry-pick or revert in progress is still caught by the git state check above.
+- The search for the repository stops at the served vault root: Datacron never reads outside the
+  vault. A vault nested inside a larger repository therefore gets no git safety from that outer
+  repository; only a `.git` inside the vault counts.
+- Every write re-checks all domain roots: a domain root removed while the server runs
+  refuses writes in every domain until it is restored or the configuration is fixed (it fails
+  closed).
+- When a repository is found and the write succeeds, the receipt carries `git_worktree: true`
+  and a short `git_note`: the change is written but not committed, so commit it (one commit
+  per change). Without a repository the receipt carries neither key.
+
 ## Capturing a fact: `runbook_capture`
 
 The tool is registered only when the vault declares `runbooks`, the runbook vault
@@ -138,6 +244,7 @@ lies inside the served vault, the server is not read-only, and the tool profile 
 | `observed_on` | Date of the event, `YYYY-MM-DD`, not in the future. Default: today (UTC). |
 | `target_role` | A role that overrides the routing. |
 | `create_runbook` | `true` creates the runbook when the project has none yet (below). Default `false`. |
+| `domain` | The runbook domain to search or to create in (see [Domains](#domains)). Required to create when the vault has several domains. |
 | `dry_run` | `true` returns the plan and writes nothing. |
 | `request_id` | Makes a retry safe: an identical retry replays the first receipt. |
 
@@ -207,9 +314,10 @@ Each step refuses rather than guesses, and the refusal lists the candidates:
   fenced code block (` ``` ` / `~~~`) is refused, and every write is checked to leave every
   other heading of the file readable.
 
-The receipt gives `runbook`, `rel_path`, `role`, `heading`, `action` (`created`,
+The receipt gives `domain`, `runbook`, `rel_path`, `role`, `heading`, `action` (`created`,
 `appended`, `updated`, `duplicate_skipped`), `language`, `runbook_created`,
-`scaffold`, `written`, and for a write `content_hash`, `operation_id` and `indexed`.
+`scaffold`, `written`, and for a write `content_hash`, `operation_id` and `indexed`. In a git
+working tree a written receipt also carries `git_worktree` and `git_note`.
 
 ### How the habit reaches the model
 
@@ -242,8 +350,8 @@ paths first pass `assert_vault_rel_path` (refusing `..` traversal, control chara
 UNC `//` prefixes), and both the target path and `runbook_vault` pass full-ancestor
 `assert_unlinked_host_path` before `.resolve()`. After resolution, all of these must hold:
 
-1. it lies inside the runbook vault, itself inside the served vault (and within `policy.yaml` `allowed_write_roots` when locked system policy restricts write roots);
-2. its first folder under the runbook vault is named by `directory_naming`;
+1. it lies inside the runbook vault, itself inside the served vault (and within `policy.yaml` `allowed_write_roots` when locked system policy restricts write roots), and inside the root of one [domain](#domains);
+2. its first folder under that domain root belongs to the domain: named by its `directory_naming`, or listed in its `members` (the whole runbook vault is the one domain when none is declared);
 3. it is a Markdown file;
 4. it is not under one of the `protected_paths`;
 5. no folder on its path is `.git`, `confluence-source` or `confluence-updates`.
@@ -256,4 +364,5 @@ admission and its refusal of a path that crosses a symbolic link or a junction. 
 generic write tools never treat the runbook vault as a write path.
 
 Datacron never runs git in a runbook: it writes files, and reviewing the diff and
-committing stay manual.
+committing stay manual. It only reads files to refuse a write while git is busy or the
+file holds a conflict (see [Git working trees](#git-working-trees)).

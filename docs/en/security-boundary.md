@@ -75,8 +75,13 @@ Runbook files have a second, separate write root, the runbook vault
 (`DATACRON_RUNBOOK_VAULT`, else `_runbooks` beside `_memory`), always inside the served vault. Only the
 runbook capture writes there, and it never reads `DATACRON_WRITE_PATHS`; the generic write
 tools never treat the runbook vault as a write path. A runbook write must also fall inside a
-folder named like a runbook, and is always refused under `runbooks.protected_paths` and under
-`.git`, `confluence-source` or `confluence-updates`. See [Runbooks](runbooks.md#write-boundary).
+folder that belongs to one runbook domain (named like a runbook, or listed as a member), and is
+always refused under `runbooks.protected_paths` and under `.git`, `confluence-source` or
+`confluence-updates`. Domains subdivide the runbook vault, are pairwise disjoint, each have
+their own writer confined to their root, and a misconfigured domain disables the whole capture.
+The capture never runs git; it only reads files to refuse a write while git is busy or a file
+holds a conflict. See [Runbooks](runbooks.md#write-boundary) and
+[Domains](runbooks.md#domains).
 
 Scoped reader and writer adapters mediate filesystem operations, while index results,
 chunk resolution, backlinks, resources, audit metadata, and the fixed ripgrep search root

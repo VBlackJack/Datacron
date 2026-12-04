@@ -653,6 +653,7 @@
     "write_readonly_summary": "Le mode lecture seule certifié est actif.",
     "write_runbook_bad_summary": "La frontière d'écriture des runbooks est mal configurée : {detail}",
     "write_runbook_bad_fix": "Faites pointer DATACRON_RUNBOOK_VAULT à l'intérieur du vault hors préfixes masqués.",
+    "write_runbook_domains_bad_fix": "Corrigez runbooks.domains dans .datacron/VAULT.yaml : chaque racine doit être un dossier existant dans le vault des runbooks, sans lien, non exclu, et aucune racine ne doit en contenir une autre.",
     "write_empty_summary": "Aucun répertoire confiné dans DATACRON_WRITE_PATHS de ce shell ni dans une entrée de client MCP enregistrée pour ce vault (écritures bloquées).",
     "write_empty_fix": "Lancez `datacron setup --enable-write` ou utilisez `--read-only`.",
     "write_ok_summary": "Frontière d'écriture confinée à {count} chemin(s).",

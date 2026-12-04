@@ -26,6 +26,7 @@ import os
 import re
 import stat
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
@@ -335,6 +336,17 @@ _LOGGER = logging.getLogger(__name__)
 RUNBOOK_NAMING_SLUG: Final[str] = "slug"
 RUNBOOK_NAMING_SERVICE: Final[str] = "service"
 DEFAULT_RUNBOOK_DIRECTORY_NAMING: Final[str] = "{slug}-runbook"
+# Name of the one implicit domain a vault without ``runbooks.domains`` has: its root is
+# the runbook vault itself and its rules are the top-level fields of the block.
+RUNBOOK_DEFAULT_DOMAIN: Final[str] = "default"
+# Top-level fields that describe one domain; set together with ``domains`` they are
+# ambiguous, so the mix is refused.
+_RUNBOOK_DOMAIN_FIELDS: Final[tuple[str, ...]] = (
+    "directory_naming",
+    "default_template",
+    "assignments",
+    "protected_paths",
+)
 RUNBOOK_SLUG_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _RUNBOOK_NAME_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9_]*$")
 _RUNBOOK_LANGUAGE_PATTERN: Final[re.Pattern[str]] = re.compile(
@@ -1130,15 +1142,246 @@ class RunbookTemplate(BaseModel):
         return self
 
 
+def _normalize_directory_naming_value(value: object, *, what: str) -> str:
+    """Return a ``{slug}`` naming with a mandatory literal part, or refuse it."""
+    if not isinstance(value, str):
+        raise ValueError(f"{what} must be a string")
+    naming = value.strip()
+    literal = _validate_single_token_naming(naming, RUNBOOK_NAMING_SLUG, what=what)
+    # Without a literal part every child folder of the root would be a runbook,
+    # including folders that were never meant to be one.
+    if not literal:
+        raise ValueError(
+            f"{what} needs a literal part besides '{{slug}}', "
+            f"such as {DEFAULT_RUNBOOK_DIRECTORY_NAMING!r}"
+        )
+    return naming
+
+
+def _normalize_assignments_value(value: object, *, what: str) -> dict[str, str]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"{what} assignments must map a runbook slug to a template")
+    assignments: dict[str, str] = {}
+    for slug, template in value.items():
+        if not isinstance(slug, str) or not RUNBOOK_SLUG_PATTERN.match(slug.strip()):
+            raise ValueError(
+                f"{what} assignments key must be a runbook slug "
+                f"({RUNBOOK_SLUG_PATTERN.pattern}); got {slug!r}"
+            )
+        assignments[slug.strip()] = _normalize_runbook_name(
+            template, what=f"{what} assignment of {slug!r}"
+        )
+    return assignments
+
+
+def _normalize_protected_paths_value(value: object, *, what: str) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"{what} protected_paths must be a list of relative paths")
+    return tuple(_normalize_vault_folder(item, what=f"{what} protected path") for item in value)
+
+
+def _check_template_references(
+    templates: Mapping[str, RunbookTemplate],
+    *,
+    default_template: str | None,
+    assignments: Mapping[str, str],
+    what: str,
+    default_required: bool,
+) -> None:
+    if default_template is None and default_required and len(templates) > 1:
+        raise ValueError(f"{what} default_template is required when several templates are declared")
+    if default_template is not None and default_template not in templates:
+        raise ValueError(
+            f"{what} default_template names the undeclared template {default_template!r}"
+        )
+    for slug, template in assignments.items():
+        if template not in templates:
+            raise ValueError(
+                f"{what} assignment of {slug!r} names the undeclared template {template!r}"
+            )
+
+
+def _slug_of_name(naming: str, name: str, *, fold_case: bool) -> str | None:
+    prefix, _, suffix = naming.partition(f"{{{RUNBOOK_NAMING_SLUG}}}")
+    start, end = len(prefix), len(name) - len(suffix)
+    if end <= start:
+        return None
+    head, tail = name[:start], name[end:]
+    if fold_case:
+        head, tail, prefix, suffix = (
+            head.casefold(),
+            tail.casefold(),
+            prefix.casefold(),
+            suffix.casefold(),
+        )
+    if head != prefix or tail != suffix:
+        return None
+    return name[start:end]
+
+
+def _is_protected(protected_paths: Sequence[str], parts: Sequence[str]) -> bool:
+    folded = [part.casefold() for part in parts]
+    for protected in protected_paths:
+        prefix = [segment.casefold() for segment in protected.split("/")]
+        if folded[: len(prefix)] == prefix:
+            return True
+    return False
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class RunbookDomainSpec:
+    """The rules of one runbook domain, as the routing and the write boundary read them.
+
+    ``root`` is relative to the runbook vault and empty for the implicit domain, whose
+    root is the runbook vault itself. Exactly one of ``directory_naming`` and
+    ``members`` is set: a folder directly under the root is a runbook of the domain
+    when the former names it or the latter lists it.
+    """
+
+    name: str
+    root: str
+    directory_naming: str | None
+    members: tuple[str, ...] | None
+    default_template: str | None
+    assignments: Mapping[str, str]
+    protected_paths: tuple[str, ...]
+    templates: Mapping[str, RunbookTemplate]
+
+    @property
+    def root_parts(self) -> tuple[str, ...]:
+        """Return the root as path components, empty for the runbook vault itself."""
+        return tuple(part for part in self.root.split("/") if part)
+
+    def template_for(self, slug: str) -> RunbookTemplate:
+        """Return the template of the runbook ``slug``: its assignment, else the default."""
+        name = (
+            self.assignments.get(slug.casefold())
+            or self.default_template
+            or next(iter(self.templates))
+        )
+        return self.templates[name]
+
+    def directory_name(self, slug: str) -> str:
+        """Return the folder name of the runbook ``slug``."""
+        if self.directory_naming is None:
+            return slug
+        return self.directory_naming.replace(f"{{{RUNBOOK_NAMING_SLUG}}}", slug)
+
+    def directory_slug(self, name: str, *, fold_case: bool = False) -> str | None:
+        """Return the slug of a folder that belongs to the domain, or ``None``.
+
+        A naming domain extracts the slug from the folder name; a members domain
+        returns the member as the domain spells it.
+        """
+        if self.members is not None:
+            wanted = name.casefold() if fold_case else name
+            for member in self.members:
+                if (member.casefold() if fold_case else member) == wanted:
+                    return member
+            return None
+        return _slug_of_name(self.directory_naming or "", name, fold_case=fold_case)
+
+    def protects(self, parts: Sequence[str]) -> bool:
+        """Return whether ``parts``, relative to the domain root, lie in a protected path."""
+        return _is_protected(self.protected_paths, parts)
+
+
+@final
+class RunbookDomain(BaseModel):
+    """One runbook domain: a folder of the runbook vault with its own membership rule.
+
+    Domains subdivide the runbook vault and never extend it. A folder directly under
+    ``root`` is a runbook of the domain only when ``directory_naming`` names it or
+    ``members`` lists it; there is deliberately no "every child folder" mode.
+    Templates stay in the shared ``runbooks.templates``.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    root: str
+    directory_naming: str | None = None
+    members: tuple[str, ...] | None = None
+    default_template: str | None = None
+    assignments: dict[str, str] = Field(default_factory=dict)
+    # Paths, relative to the domain root, the runbook writer always refuses.
+    protected_paths: tuple[str, ...] = ()
+
+    @field_validator("root", mode="before")
+    @classmethod
+    def _normalize_root(cls, value: object) -> str:
+        return _normalize_vault_folder(value, what="runbook domain root")
+
+    @field_validator("directory_naming", mode="before")
+    @classmethod
+    def _normalize_directory_naming(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        return _normalize_directory_naming_value(value, what="runbook domain directory_naming")
+
+    @field_validator("members", mode="before")
+    @classmethod
+    def _normalize_members(cls, value: object) -> tuple[str, ...] | None:
+        if value is None:
+            return None
+        if not isinstance(value, (list, tuple)) or not value:
+            raise ValueError("runbook domain members must be a non-empty list of folder names")
+        members: list[str] = []
+        seen: set[str] = set()
+        for item in value:
+            member = _normalize_runbook_component(item, what="runbook domain member")
+            if member.casefold() in seen:
+                raise ValueError(f"runbook domain member {member!r} is listed twice")
+            seen.add(member.casefold())
+            members.append(member)
+        return tuple(members)
+
+    @field_validator("default_template", mode="before")
+    @classmethod
+    def _normalize_default_template(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        return _normalize_runbook_name(value, what="runbook domain default_template")
+
+    @field_validator("assignments", mode="before")
+    @classmethod
+    def _normalize_assignments(cls, value: object) -> dict[str, str]:
+        return _normalize_assignments_value(value, what="runbook domain")
+
+    @field_validator("protected_paths", mode="before")
+    @classmethod
+    def _normalize_protected_paths(cls, value: object) -> tuple[str, ...]:
+        return _normalize_protected_paths_value(value, what="runbook domain")
+
+    @model_validator(mode="after")
+    def _check_membership(self) -> RunbookDomain:
+        if (self.directory_naming is None) == (self.members is None):
+            raise ValueError(
+                "a runbook domain declares exactly one of directory_naming and members"
+            )
+        return self
+
+
 @final
 class RunbooksConfig(BaseModel):
     """How runbooks look in the vault folder named by ``DATACRON_RUNBOOK_VAULT``.
 
-    Each child folder of that runbook vault named by ``directory_naming`` is one
-    runbook; ``runbook_capture`` creates a new one there for a project named in
-    conversation. The template of a runbook is ``assignments[slug]`` when the
-    vault assigns one, else ``default_template``. Declaring this block does not make
-    anything writable: without ``DATACRON_RUNBOOK_VAULT`` no runbook is.
+    Without ``domains``, each child folder of that runbook vault named by
+    ``directory_naming`` is one runbook (one implicit domain rooted at the runbook
+    vault). With ``domains``, the runbook vault is subdivided into separate domains
+    that never mix, each with its own membership rule; the top-level
+    ``directory_naming``, ``default_template``, ``assignments`` and
+    ``protected_paths`` then must not be set. ``runbook_capture`` creates a new
+    runbook for a project named in conversation. The template of a runbook is
+    ``assignments[slug]`` when the vault assigns one, else ``default_template``.
+    Declaring this block does not make anything writable: without
+    ``DATACRON_RUNBOOK_VAULT`` no runbook is.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -1150,24 +1393,27 @@ class RunbooksConfig(BaseModel):
     # Paths, relative to the runbook vault, the runbook writer always refuses.
     # Empty by default: the names are the vault's.
     protected_paths: tuple[str, ...] = ()
+    domains: dict[str, RunbookDomain] | None = None
 
     @field_validator("directory_naming", mode="before")
     @classmethod
     def _normalize_directory_naming(cls, value: object) -> str:
-        if not isinstance(value, str):
-            raise ValueError("runbooks directory_naming must be a string")
-        naming = value.strip()
-        literal = _validate_single_token_naming(
-            naming, RUNBOOK_NAMING_SLUG, what="runbooks directory_naming"
-        )
-        # Without a literal part every child folder of the runbook vault would be
-        # a runbook, including folders that were never meant to be one.
-        if not literal:
-            raise ValueError(
-                "runbooks directory_naming needs a literal part besides '{slug}', "
-                f"such as {DEFAULT_RUNBOOK_DIRECTORY_NAMING!r}"
-            )
-        return naming
+        return _normalize_directory_naming_value(value, what="runbooks directory_naming")
+
+    @field_validator("domains", mode="before")
+    @classmethod
+    def _normalize_domain_names(cls, value: object) -> object:
+        if value is None:
+            return None
+        if not isinstance(value, dict) or not value:
+            raise ValueError("runbooks domains must be a non-empty mapping")
+        names: dict[str, object] = {}
+        for key, item in value.items():
+            name = _normalize_runbook_name(key, what="runbook domain name")
+            if name in names:
+                raise ValueError(f"runbook domain {name!r} is declared twice")
+            names[name] = item
+        return names
 
     @field_validator("templates", mode="before")
     @classmethod
@@ -1189,91 +1435,86 @@ class RunbooksConfig(BaseModel):
     @field_validator("assignments", mode="before")
     @classmethod
     def _normalize_assignments(cls, value: object) -> dict[str, str]:
-        if value is None:
-            return {}
-        if not isinstance(value, dict):
-            raise ValueError("runbooks assignments must map a runbook slug to a template")
-        assignments: dict[str, str] = {}
-        for slug, template in value.items():
-            if not isinstance(slug, str) or not RUNBOOK_SLUG_PATTERN.match(slug.strip()):
-                raise ValueError(
-                    f"runbooks assignments key must be a runbook slug "
-                    f"({RUNBOOK_SLUG_PATTERN.pattern}); got {slug!r}"
-                )
-            assignments[slug.strip()] = _normalize_runbook_name(
-                template, what=f"runbooks assignment of {slug!r}"
-            )
-        return assignments
+        return _normalize_assignments_value(value, what="runbooks")
 
     @field_validator("protected_paths", mode="before")
     @classmethod
     def _normalize_protected_paths(cls, value: object) -> tuple[str, ...]:
-        if value is None:
-            return ()
-        if isinstance(value, str):
-            value = [value]
-        if not isinstance(value, (list, tuple)):
-            raise ValueError("runbooks protected_paths must be a list of relative paths")
-        return tuple(
-            _normalize_vault_folder(item, what="runbooks protected path") for item in value
-        )
+        return _normalize_protected_paths_value(value, what="runbooks")
 
     @model_validator(mode="after")
     def _check_templates(self) -> RunbooksConfig:
-        if self.default_template is None and len(self.templates) > 1:
-            raise ValueError(
-                "runbooks default_template is required when several templates are declared"
+        if self.domains is None:
+            _check_template_references(
+                self.templates,
+                default_template=self.default_template,
+                assignments=self.assignments,
+                what="runbooks",
+                default_required=True,
             )
-        if self.default_template is not None and self.default_template not in self.templates:
+            return self
+        mixed = [name for name in _RUNBOOK_DOMAIN_FIELDS if name in self.model_fields_set]
+        if mixed:
             raise ValueError(
-                f"runbooks default_template names the undeclared template {self.default_template!r}"
+                f"runbooks declares domains, so {', '.join(mixed)} must be set inside "
+                "each domain and not at the top level"
             )
-        for slug, template in self.assignments.items():
-            if template not in self.templates:
-                raise ValueError(
-                    f"runbooks assignment of {slug!r} names the undeclared template {template!r}"
-                )
+        for name, domain in self.domains.items():
+            _check_template_references(
+                self.templates,
+                default_template=domain.default_template,
+                assignments=domain.assignments,
+                what=f"runbook domain {name!r}",
+                default_required=True,
+            )
         return self
+
+    def domain_specs(self) -> dict[str, RunbookDomainSpec]:
+        """Return the domains of the block: the declared ones, else the one implicit domain."""
+        if self.domains is None:
+            return {RUNBOOK_DEFAULT_DOMAIN: self.implicit_domain()}
+        return {
+            name: RunbookDomainSpec(
+                name=name,
+                root=domain.root,
+                directory_naming=domain.directory_naming,
+                members=domain.members,
+                default_template=domain.default_template,
+                assignments=domain.assignments,
+                protected_paths=domain.protected_paths,
+                templates=self.templates,
+            )
+            for name, domain in self.domains.items()
+        }
+
+    def implicit_domain(self) -> RunbookDomainSpec:
+        """Return the domain of a block without ``domains``: the runbook vault itself."""
+        return RunbookDomainSpec(
+            name=RUNBOOK_DEFAULT_DOMAIN,
+            root="",
+            directory_naming=self.directory_naming,
+            members=None,
+            default_template=self.default_template,
+            assignments=self.assignments,
+            protected_paths=self.protected_paths,
+            templates=self.templates,
+        )
 
     def template_for(self, slug: str) -> RunbookTemplate:
         """Return the template of the runbook ``slug``: its assignment, else the default."""
-        name = (
-            self.assignments.get(slug.casefold())
-            or self.default_template
-            or next(iter(self.templates))
-        )
-        return self.templates[name]
+        return self.implicit_domain().template_for(slug)
 
     def directory_name(self, slug: str) -> str:
         """Return the folder name of the runbook ``slug``."""
-        return self.directory_naming.replace(f"{{{RUNBOOK_NAMING_SLUG}}}", slug)
+        return self.implicit_domain().directory_name(slug)
 
     def directory_slug(self, name: str, *, fold_case: bool = False) -> str | None:
         """Return the slug of a folder named like a runbook, or ``None``."""
-        prefix, _, suffix = self.directory_naming.partition(f"{{{RUNBOOK_NAMING_SLUG}}}")
-        start, end = len(prefix), len(name) - len(suffix)
-        if end <= start:
-            return None
-        head, tail = name[:start], name[end:]
-        if fold_case:
-            head, tail, prefix, suffix = (
-                head.casefold(),
-                tail.casefold(),
-                prefix.casefold(),
-                suffix.casefold(),
-            )
-        if head != prefix or tail != suffix:
-            return None
-        return name[start:end]
+        return self.implicit_domain().directory_slug(name, fold_case=fold_case)
 
     def protects(self, parts: Sequence[str]) -> bool:
         """Return whether ``parts``, relative to the runbook vault, lie in a protected path."""
-        folded = [part.casefold() for part in parts]
-        for protected in self.protected_paths:
-            prefix = [segment.casefold() for segment in protected.split("/")]
-            if folded[: len(prefix)] == prefix:
-                return True
-        return False
+        return self.implicit_domain().protects(parts)
 
 
 class VaultConfig(BaseModel):
@@ -1960,8 +2201,12 @@ def _policy_write_updates(
     ]
     if filtered_writes != settings.write_paths:
         updates["write_paths"] = filtered_writes
+    # The runbook vault survives when it lies inside an allowed root, or when an
+    # allowed root lies inside it: the server then applies the policy to each runbook
+    # domain root, so a domain inside the policy stays writable and the others drop.
     if settings.runbook_vault is not None and not any(
-        is_within(settings.runbook_vault, root) for root in allowed_roots
+        is_within(settings.runbook_vault, root) or is_within(root, settings.runbook_vault)
+        for root in allowed_roots
     ):
         updates["runbook_vault"] = None
     return updates
