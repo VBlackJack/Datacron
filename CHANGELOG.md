@@ -9,6 +9,8 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+## [2026.1204.00] - 2026-12-04
+
 ### Added
 
 - The `Runtime validation` workflow now builds the Windows installer with the pinned ripgrep and checks end to end, on a disposable runner, that the installed `datacron.exe` uses its bundled `rg.exe` (`doctor` reports source bundled, a regex only ripgrep accepts is answered), that `rg.exe` is not reachable through the user PATH, that the licence notices are installed and that uninstalling removes them; a `--no-ripgrep` build installed over it removes the stale copy. It runs on pull requests that touch the installer. The pinned ripgrep download is shared by release and runtime validation (`packaging/windows/fetch_ripgrep.py`) and both hashes are checked before anything is extracted or executed; `build_installer.py` now checks the `rg.exe` hash before running it.
@@ -25,7 +27,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - **Freshness verdict on `search_text` and compact Windsurf protocol**: `search_text` now returns `freshness` when review windows are declared, `reorganize --freshness-days` flags invalid/future dates consistently, and `WINDSURF_PROTOCOL_BLOCK` preserves a 1500+ character reserve inside Windsurf's 6000-character global rules budget.
 - **Enterprise adoption guide (EN/FR)**: added `docs/en/enterprise-adoption.md` and `docs/fr/enterprise-adoption.md`.
 - **Phrase-level and hyphenated `query_expansion`**: extended `expand_terms` in retrieval with token-sequence phrase lookup so multi-word and hyphenated domain expressions expand cleanly in `search_text` and `recall`.
-- **Enterprise secret scanner & opt-in write secret guard**: added HashiCorp Vault, npm, PyPI, Slack webhook, and Azure Storage key patterns to `SecretRedactor`, added read-only `datacron scan-secrets` (`text`/`json`/`sarif`), and added opt-in `block_secret_writes` (`DATACRON_BLOCK_SECRET_WRITES` / `policy.yaml`).
+- **Enterprise secret scanner & opt-in write secret guard**: added HashiCorp Vault, npm, PyPI, Slack webhook, and Azure Storage key patterns to `SecretRedactor`, added read-only `datacron scan-secrets` (`text`/`json`/`sarif`), and added opt-in `block_secret_writes` (`DATACRON_BLOCK_SECRET_WRITES` / `policy.yaml`), which refuses a write only when the resulting note holds a high-confidence credential it did not already hold (manifest payloads are checked whole).
 - **Policy/template governance CLI & unified CI quality gate**: added `datacron policy validate|show|schema`, `datacron template validate|schema`, and `datacron check` (`--format text|json|sarif`, `--fail-on-secrets`, `--fail-on-stale`, `--fail-on-broken-links`, `--strict`).
 - **Companion Stats & Governance view & anonymized support bundle**: added `GET /api/stats` (`Stats & Governance` card inside Doctor tab) and `datacron doctor --support-bundle <file.json>` with hashed path fields, scrubbed vault/memory/home roots, and `SecretRedactor` scrubbing.
 
@@ -36,6 +38,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - **Tool descriptions**: `append_journal` states that a missing heading is created; `search_text` and `search_regex` no longer say a writable server needs `datacron index` first.
 - `search_text`, `search_regex` and backlink lookups no longer re-parse every hit's parent note on each call: chunker output is kept in a bounded memo (32 MiB estimated, 128 entries), only the returned chunks are protected, and secret redaction scans each source once per call instead of once per fragment. On a 5,000-note vault, repeated queries are 2.2-2.7x faster and a sequence of distinct queries 3.3x faster, with lower peak memory.
 - **Compatibility**: a `policy.yaml` entry in `allowed_write_roots` must be an absolute path. A relative entry, or a Windows root-relative one such as `/srv/x`, now makes the policy fail to load.
+- **Compatibility**: `VAULT.yaml` writes (`config set`, the Companion, `glossary import`) refuse a rendered file above 1 MiB, the size the server loads; `glossary import --dry-run` runs the same checks without writing.
 - **Compatibility**: a `VAULT.yaml` with duplicate keys, aliases or non-string keys now reads as invalid in `setup`, `glossary import`, the Companion and `config set`, as the server already did at startup.
 - **Compatibility**: `check`, `scan-secrets` and `audit export` exit with `2` on a usage error (bad `--format`, vault path, `--since` or `--until`) instead of `1`. Exit codes are now `0` ok, `1` gate failed, `2` usage error.
 - **Compatibility**: `config set` refuses `VAULT.yaml` writes under read-only mode or `force_read_only`, and the Companion accepts only a `ui_language` change in that state.
