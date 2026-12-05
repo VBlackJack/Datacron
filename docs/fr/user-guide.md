@@ -126,7 +126,7 @@ seulement après validation. Voir [Organisation du vault](organization.md).
 
 L'onglet **Boîte de réception mémoire** du Companion liste les écritures enregistrées dans le
 journal d'opérations, de la plus récente à la plus ancienne, pour que tu puisses relire ce que
-ton assistant a stocké et l'annuler quand c'est faux.
+ton assistant a stocké et restaurer l'état antérieur quand c'est faux.
 
 - **Ce qu'elle liste** : une ligne par écriture journalisée (création, ajout, remplacement de
   section, annulation, etc.) avec son heure, son outil, son acteur, sa note et son état de
@@ -140,7 +140,7 @@ ton assistant a stocké et l'annuler quand c'est faux.
   lignes n'apparaît donc que sous forme de marqueur, et si seul un contenu expurgé a changé, la
   vue le dit. Une création affiche le contenu créé. Quand le texte exact n'est plus conservé (la
   rétention de l'historique l'a purgé, ou le vault garde un historique expurgé), la ligne reste
-  dans la liste avec sa marque de relecture, n'affiche aucun diff et ne peut pas être annulée.
+  dans la liste avec sa marque de relecture, n'affiche aucun diff et ne peut pas être restaurée.
 - **Marquer comme relu** : une bascule sur chaque changement. La marque est stockée dans
   `.datacron/companion/review-state.json`, à côté du journal d'opérations : dans le sidecar du
   vault mémoire en mode Dual-Vault, dans le sidecar du vault lui-même en mode Single-Vault. Elle
@@ -149,13 +149,13 @@ ton assistant a stocké et l'annuler quand c'est faux.
   l'état est refusée puis rechargée, les marques d'opérations que le journal ne contient plus sont
   supprimées, et le fichier garde au plus 10 000 marques. Le marquage fonctionne quand les
   écritures sont désactivées, car il ne modifie aucune note.
-- **Annuler** : après une confirmation, restaure les octets exacts que la note avait avant le
-  changement, par le même chemin que l'outil `revert_note`. L'annulation est elle-même
+- **Restaurer l'état antérieur** : après une confirmation, restaure les octets exacts que la note avait avant le
+  changement, par le même chemin que l'outil `revert_note`. La restauration est elle-même
   journalisée (acteur `companion:local-operator`), apparaît dans la boîte de réception, peut être
-  annulée à son tour et rafraîchit l'index de recherche. Envoyer deux fois la même demande ne
+  restaurée à son tour et rafraîchit l'index de recherche. Envoyer deux fois la même demande ne
   l'applique qu'une fois.
 
-Le bouton Annuler est masqué, et la demande refusée, quand les écritures sont désactivées (le
+Le bouton Restaurer l'état antérieur est masqué, et la demande refusée, quand les écritures sont désactivées (le
 profil Companion les coupe, `DATACRON_READ_ONLY` est défini, une politique `policy.yaml` impose
 `force_read_only` ou restreint `allowed_write_roots`, ou la durabilité stricte ne peut pas
 être assurée) ; quand le changement vise un runbook non réversible ou une création (pas de texte

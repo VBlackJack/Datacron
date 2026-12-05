@@ -1964,7 +1964,7 @@ def _fill_fallback_labels(body: str, bundle: Mapping[str, Mapping[str, str]]) ->
 
     def _replace(match: re.Match[str]) -> str:
         text = _lookup(bundle, match.group("key"))
-        return f"{match.group('open')}{html.escape(text)}{match.group('close')}"
+        return f"{match.group('open')}{html.escape(text, quote=False)}{match.group('close')}"
 
     def _replace_aria(match: re.Match[str]) -> str:
         text = _lookup(bundle, match.group("key"))
