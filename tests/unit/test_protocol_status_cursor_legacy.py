@@ -11,10 +11,15 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Cursor user-scope status must agree with what the installer refuses to migrate."""
+"""Cursor user-scope status must agree with the installer's legacy-file pre-check.
+
+A legacy file that passes the pre-check but cannot be rewritten (a symlink, for example)
+is not covered: status only mirrors the pre-check.
+"""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -27,12 +32,16 @@ from datacron.installers.protocol_status import protocol_status
 
 _BEGIN = "<!-- datacron:protocol:begin -->"
 _END = "<!-- datacron:protocol:end -->"
-_LEGACY_PATHS = (Path(".cursor") / "rules" / "datacron.mdc", Path(".cursorrules"))
+_MDC = Path(".cursor") / "rules" / "datacron.mdc"
+_RULES = Path(".cursorrules")
+_LEGACY_PATHS = (_MDC, _RULES)
+_BOM = b"\xef\xbb\xbf"
 _DEFECTS = {
     "unterminated": f"{_BEGIN}\nbody\n",
     "duplicated": f"{_BEGIN}\na\n{_END}\n{_BEGIN}\nb\n{_END}\n",
     "end_before_begin": f"{_END}\nbody\n{_BEGIN}\n",
 }
+_DIR = object()
 
 
 @pytest.fixture
@@ -75,32 +84,44 @@ def test_broken_markers_are_invalid_with_path(home: Path, relative: Path, defect
 
 
 def test_non_utf8_cursorrules_is_invalid(home: Path) -> None:
-    target = _write(home, Path(".cursorrules"), b"caf\xe9\n")
+    target = _write(home, _RULES, b"caf\xe9\n")
     row = _row()
     assert row["distribution"] == "invalid"
     assert row["path"] == str(target)
 
 
-def test_status_matches_installer_outcome(home: Path) -> None:
-    cases: list[tuple[Path, bytes]] = [
-        (Path(".cursorrules"), b"caf\xe9\n"),
-        (Path(".cursorrules"), _valid_block()),
-        (Path(".cursor") / "rules" / "datacron.mdc", _valid_block()),
-        (Path(".cursorrules"), b"user rules only\n"),
-        *((relative, _DEFECTS[d].encode()) for relative in _LEGACY_PATHS for d in _DEFECTS),
-    ]
-    for relative, data in cases:
-        target = _write(home, relative, data)
-        invalid = _row()["distribution"] == "invalid"
-        outcome = install_memory_protocol(CURSOR)[0]
-        assert invalid == (not outcome.successful), (relative, data)
-        if target.exists():
-            target.unlink()
-        # The migration may have removed a valid block; leave the home empty.
-        for relative_path in _LEGACY_PATHS:
-            leftover = home / relative_path
-            if leftover.exists():
-                leftover.unlink()
+_PARITY_CASES: dict[str, dict[Path, Any]] = {
+    "non_utf8": {_RULES: b"caf\xe9\n"},
+    "valid_rules": {_RULES: _valid_block()},
+    "valid_mdc": {_MDC: _valid_block()},
+    "user_content_only": {_RULES: b"user rules only\n"},
+    "bom_valid": {_RULES: _BOM + _valid_block()},
+    "bom_broken": {_RULES: _BOM + _DEFECTS["unterminated"].encode()},
+    "directory_at_legacy_path": {_RULES: _DIR},
+    "valid_mdc_and_broken_rules": {
+        _MDC: _valid_block(),
+        _RULES: _DEFECTS["duplicated"].encode(),
+    },
+    **{
+        f"{relative.name}_{defect}": {relative: _DEFECTS[defect].encode()}
+        for relative in _LEGACY_PATHS
+        for defect in _DEFECTS
+    },
+}
+
+
+@pytest.mark.parametrize("case", sorted(_PARITY_CASES))
+def test_status_agrees_with_installer_precheck(home: Path, case: str) -> None:
+    for relative, data in _PARITY_CASES[case].items():
+        if data is _DIR:
+            (home / relative).mkdir(parents=True)
+        else:
+            _write(home, relative, data)
+    row = _row()
+    outcome = install_memory_protocol(CURSOR)[0]
+    assert (row["distribution"] == "invalid") == (not outcome.successful), case
+    if not outcome.successful:
+        assert row["path"] == str(outcome.instruction_path)
 
 
 @pytest.mark.parametrize("relative", _LEGACY_PATHS, ids=lambda p: p.name)
@@ -118,28 +139,33 @@ def test_absent_files_stay_manual(home: Path) -> None:
 
 
 def test_project_rule_at_home_stays_manual(home: Path) -> None:
-    _write(home, Path(".cursor") / "rules" / "datacron.mdc", b"---\nalwaysApply: true\n---\n")
+    written = install_memory_protocol(CURSOR, scope=SCOPE_PROJECT, project_dir=home)[0]
+    assert written.successful
+    assert (home / _MDC).is_file()
     row = _row()
     assert row["distribution"] == "manual"
     assert "path" not in row
 
 
 def test_other_clients_and_project_scope_ignore_home_file(home: Path, tmp_path: Path) -> None:
-    _write(home, Path(".cursorrules"), _DEFECTS["unterminated"].encode())
+    _write(home, _RULES, _DEFECTS["unterminated"].encode())
     assert _row(CLAUDE_DESKTOP)["distribution"] == "manual"
     project = tmp_path / "project"
     project.mkdir()
     row = _row(CURSOR, scope=SCOPE_PROJECT, project_dir=project)
-    assert row["distribution"] != "invalid"
+    assert row["distribution"] == "missing"
     assert row["path"].startswith(str(project))
 
 
 def test_doctor_warns_on_malformed_legacy_cursor_file(home: Path) -> None:
-    _write(home, Path(".cursorrules"), _DEFECTS["duplicated"].encode())
+    _write(home, _RULES, _DEFECTS["duplicated"].encode())
     check = _check_client_protocols([CURSOR])
     assert check.status == "warn"
     assert check.details["invalid"] == [CURSOR]
     assert CURSOR not in check.details["manual"]
+    parsed = json.loads(json.dumps(check.details))
+    values = [check.summary, *(str(item) for group in parsed.values() for item in group)]
+    assert all(str(home) not in value for value in values)
 
 
 def test_status_creates_no_file(home: Path) -> None:
