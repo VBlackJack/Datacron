@@ -38,7 +38,7 @@ The response contains:
   content-free evidence in `detail=full` mode, plus `unexpected_entries`, the vault-relative
   paths of files in a recovery directory that recovery cannot classify (see below). It reflects
   the latest recovery scan by any writer of this server, runbook domain writers included: they
-  share one operation journal;
+  share one operation journal. A repair rescans the journal, so the operations and entries it did not resolve stay reported;
 - `scrubber`: last completed scrub, current pass and index generation, coverage,
   checked bytes, canary state, and path/type anomaly evidence;
 - `invariants`: I1 through I15 from packaged `reliability_evidence.json`.

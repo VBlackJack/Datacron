@@ -1370,7 +1370,7 @@ class FilesystemVaultWriter:
                 repair.after_hash,
                 repair.actor,
             )
-        self._recovery_state.outcome = RecoveryOutcome()
+        self._refresh_recovery_outcome_after_repair(cleaned_operation_id)
         return RecoveryRepairResult(
             operation_id=cleaned_operation_id,
             repair_operation_id=repair.operation_id,
@@ -1378,6 +1378,37 @@ class FilesystemVaultWriter:
             action=action,
             before_hash=current_hash,
             after_hash=repair.after_hash,
+        )
+
+    def _refresh_recovery_outcome_after_repair(self, repaired_operation_id: str) -> None:
+        """Rescan the journal after a committed repair, which may have left other blockers.
+
+        Resetting to clean wiped every other blocked operation and unexpected entry
+        still on disk, so health reported clean while the next write was refused. A
+        plain filter is wrong as well: a ``restore-before`` repair rewrites a note's
+        bytes and can reclassify another pending manifest on that path, and the cached
+        outcome may predate this writer. Runs under the mutation lock, after the note
+        and oplog locks are released, and takes only the oplog lock itself. A failed
+        rescan never fails the committed repair: it only drops the repaired operation.
+        """
+        previous = self._recovery_state.outcome
+        try:
+            self._inspect_recovery_sync()
+        except (OperationLogError, OSError, ValueError, VaultLockBusyError) as exc:
+            _LOGGER.warning("Recovery rescan failed after a committed repair: %s", exc)
+            self._recovery_state.outcome = RecoveryOutcome(
+                recovered=previous.recovered,
+                blocked=tuple(
+                    item for item in previous.blocked if item.operation_id != repaired_operation_id
+                ),
+                unexpected_entries=previous.unexpected_entries,
+            )
+            return
+        scanned = self._recovery_state.outcome
+        self._recovery_state.outcome = RecoveryOutcome(
+            recovered=previous.recovered,
+            blocked=scanned.blocked,
+            unexpected_entries=scanned.unexpected_entries,
         )
 
     @staticmethod

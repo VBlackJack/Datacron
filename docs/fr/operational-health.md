@@ -41,7 +41,8 @@ La réponse contient :
   les chemins relatifs au vault des fichiers d'un répertoire de reprise que la reprise ne sait pas
   classer (voir plus bas). Il reflète le dernier balayage de reprise de n'importe quel écrivain
   de ce serveur, y compris les écrivains de domaine de runbook : ils partagent un même journal
-  d'opérations ;
+  d'opérations. Une réparation relit le journal : les opérations et entrées qu'elle n'a pas
+  résolues restent donc signalées ;
 - `scrubber` : dernier scrub terminé, passe et génération d'index courantes, couverture, octets
   vérifiés, état des sentinelles et preuves d'anomalies chemin/type ;
 - `invariants` : I1 à I15 depuis le `reliability_evidence.json` packagé.

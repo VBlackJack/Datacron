@@ -22,6 +22,7 @@ import sqlite3
 import sys
 import time
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -33,6 +34,7 @@ from datacron.core.operation_log import OperationContext, OperationLogError, Ope
 from datacron.core.paths import PathConfinementError, sidecar_dir, sidecar_index_db
 from datacron.core.vault_writer import (
     FilesystemVaultWriter,
+    RecoveryRepairResult,
     RecoveryState,
     UlidCollisionError,
     VaultLockBusyError,
@@ -1218,3 +1220,166 @@ async def test_writers_without_a_shared_recovery_state_stay_independent(tmp_path
 
     assert [item.operation_id for item in second.recovery_blocked] == ["operation-independent"]
     assert first.recovery_blocked == ()
+
+
+def _two_blocked_notes(vault: Path) -> FilesystemVaultWriter:
+    vault.mkdir()
+    for name in ("one.md", "two.md"):
+        (vault / name).write_bytes(b"external\n")
+    writer = _writer(vault)
+    for operation_id, rel_path in (("operation-a", "one.md"), ("operation-b", "two.md")):
+        writer._operation_journal.write_pending(
+            _pending_record(
+                operation_id=operation_id,
+                rel_path=rel_path,
+                before=b"before\n",
+                after=b"after\n",
+            )
+        )
+    return writer
+
+
+async def _adopt_disk(
+    writer: FilesystemVaultWriter,
+    operation_id: str,
+    rel_path: str,
+) -> RecoveryRepairResult:
+    disk_hash = sha256_bytes((writer._vault_root / rel_path).read_bytes())
+    return await writer.repair_recovery(
+        operation_id,
+        "adopt-disk",
+        expected_disk_hash=disk_hash,
+        actor="repair-test",
+    )
+
+
+async def test_repair_keeps_other_blocked_operations_reported(tmp_path: Path) -> None:
+    writer = _two_blocked_notes(tmp_path / "vault")
+    await writer.recover_operations()
+    assert {item.operation_id for item in writer.recovery_blocked} == {"operation-a", "operation-b"}
+
+    await _adopt_disk(writer, "operation-a", "one.md")
+
+    assert [item.operation_id for item in writer.recovery_blocked] == ["operation-b"]
+    with pytest.raises(RecoveryRequiredError, match="operation-b"):
+        await writer.write_note_atomic("fresh.md", "x\n", overwrite=False)
+
+
+async def test_repair_keeps_unexpected_entries_reported(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "note.md").write_bytes(b"external\n")
+    writer = _writer(vault)
+    writer._operation_journal.write_pending(
+        _pending_record(
+            operation_id="operation-a",
+            rel_path="note.md",
+            before=b"before\n",
+            after=b"after\n",
+        )
+    )
+    pending_dir = vault / ".datacron" / "oplog" / "pending"
+    (pending_dir / "stray.bin").write_bytes(b"\x00stray\n")
+    await writer.inspect_recovery()
+    assert writer.recovery_unexpected_entries
+
+    await _adopt_disk(writer, "operation-a", "note.md")
+
+    assert writer.recovery_blocked == ()
+    assert any("stray.bin" in entry for entry in writer.recovery_unexpected_entries)
+
+
+async def test_repair_reclassifies_another_operation_on_the_same_note(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "note.md").write_bytes(b"external\n")
+    writer = _writer(vault)
+    writer._operation_journal.store_history(b"shared\n")
+    for operation_id, after in (("operation-a", b"after-a\n"), ("operation-b", b"after-b\n")):
+        writer._operation_journal.write_pending(
+            _pending_record(
+                operation_id=operation_id,
+                rel_path="note.md",
+                before=b"shared\n",
+                after=after,
+            )
+        )
+    await writer.recover_operations()
+    assert {item.operation_id for item in writer.recovery_blocked} == {"operation-a", "operation-b"}
+
+    await writer.repair_recovery(
+        "operation-a",
+        "restore-before",
+        expected_disk_hash=sha256_bytes(b"external\n"),
+        actor="repair-test",
+    )
+
+    assert (vault / "note.md").read_bytes() == b"shared\n"
+    assert writer.recovery_blocked == ()
+
+
+async def test_repair_of_last_blocked_operation_reports_clean(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "note.md").write_bytes(b"external\n")
+    writer = _writer(vault)
+    writer._operation_journal.write_pending(
+        _pending_record(
+            operation_id="operation-a",
+            rel_path="note.md",
+            before=b"before\n",
+            after=b"after\n",
+        )
+    )
+    await writer.recover_operations()
+
+    await _adopt_disk(writer, "operation-a", "note.md")
+
+    assert writer.recovery_blocked == ()
+    assert writer.recovery_unexpected_entries == ()
+    await writer.write_note_atomic("fresh.md", "x\n", overwrite=False)
+
+
+async def test_repair_survives_a_failed_rescan(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writer = _two_blocked_notes(tmp_path / "vault")
+    await writer.recover_operations()
+
+    def _failing_scan() -> NoReturn:
+        raise OperationLogError("rescan failed")
+
+    monkeypatch.setattr(writer, "_inspect_recovery_sync", _failing_scan)
+
+    result = await _adopt_disk(writer, "operation-a", "one.md")
+
+    assert result.operation_id == "operation-a"
+    records = writer._operation_journal.read_records()
+    assert [record.operation_id for record in records] == [result.repair_operation_id]
+    assert [item.operation_id for item in writer.recovery_blocked] == ["operation-b"]
+
+
+async def test_repair_updates_writers_sharing_the_recovery_state(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    for name in ("one.md", "two.md"):
+        (vault / name).write_bytes(b"external\n")
+    state = RecoveryState()
+    first = FilesystemVaultWriter(vault, Settings(write_paths=[vault]), recovery_state=state)
+    second = FilesystemVaultWriter(vault, Settings(write_paths=[vault]), recovery_state=state)
+    for operation_id, rel_path in (("operation-a", "one.md"), ("operation-b", "two.md")):
+        first._operation_journal.write_pending(
+            _pending_record(
+                operation_id=operation_id,
+                rel_path=rel_path,
+                before=b"before\n",
+                after=b"after\n",
+            )
+        )
+    await second.recover_operations()
+    assert len(second.recovery_blocked) == 2
+
+    await _adopt_disk(first, "operation-a", "one.md")
+
+    assert [item.operation_id for item in second.recovery_blocked] == ["operation-b"]

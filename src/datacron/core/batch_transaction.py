@@ -1636,7 +1636,8 @@ class OrganizationBatchTransaction:
           pass, so a caller that needs the cache gone by a known point asks for
           ``exclusive`` and gets a loud failure instead of silently joining a
           pass that someone else will close later. :meth:`apply` does, because
-          ``inspect_recovery`` takes no lock and can classify the same batch
+          ``inspect_recovery`` holds only the oplog lock, not mutation, and can
+          classify the same batch
           from another thread; without it, arrival order would decide who owns
           the window and the cache could outlive the writes.
         * **A pass runs under the mutation lock, over a window that mutates no
@@ -1644,9 +1645,10 @@ class OrganizationBatchTransaction:
           per writer, not once per apply, so two threads inside one pass would
           share it and the first to leave would clear it under the second. Every
           caller holds the ``mutation`` advisory lock today, except
-          ``inspect_recovery``, which is CLI-only and single-shot; exposing
-          inspection as an MCP tool would make that race live and must take the
-          lock first. :meth:`apply` opens its pass over the window that ends
+          ``inspect_recovery``, which holds only the oplog lock, not mutation, is
+          CLI-only and single-shot; exposing inspection as an MCP tool would make
+          that race live and must take the mutation lock first. :meth:`apply` opens
+          its pass over the window that ends
           before :meth:`_roll_forward_bytes` writes: staging, history and the
           pending receipt all land under ``.datacron``, which every inventory
           walk skips.
