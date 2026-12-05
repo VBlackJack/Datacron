@@ -527,32 +527,66 @@ def _check_client_protocols(
             summary=t("doctor_check.protocols_error_summary", locale=locale, detail=str(exc)),
             remediation=t("doctor_check.protocols_error_fix", locale=locale),
         )
-    outdated = [row["client"] for row in rows if row.get("distribution") == "outdated"]
-    current = [row["client"] for row in rows if row.get("distribution") == "current"]
-    if outdated:
+
+    def _clients_in(state: str) -> list[str]:
+        return [row["client"] for row in rows if row.get("distribution") == state]
+
+    invalid = _clients_in("invalid")
+    outdated = _clients_in("outdated")
+    current = _clients_in("current")
+    manual = _clients_in("manual")
+    details = {"current": current, "outdated": outdated, "invalid": invalid, "manual": manual}
+    if invalid or outdated:
+        summaries: list[str] = []
+        fixes: list[str] = []
+        if invalid:
+            summaries.append(
+                t(
+                    "doctor_check.protocols_invalid_summary",
+                    locale=locale,
+                    clients=", ".join(invalid),
+                )
+            )
+            fixes.append(t("doctor_check.protocols_invalid_fix", locale=locale))
+        if outdated:
+            summaries.append(
+                t(
+                    "doctor_check.protocols_outdated_summary",
+                    locale=locale,
+                    clients=", ".join(outdated),
+                )
+            )
+            fixes.append(t("doctor_check.protocols_outdated_fix", locale=locale))
         return DoctorCheck(
             name="client_protocols",
             status="warn",
-            summary=t(
-                "doctor_check.protocols_outdated_summary",
-                locale=locale,
-                clients=", ".join(outdated),
-            ),
-            remediation=t("doctor_check.protocols_outdated_fix", locale=locale),
-            details={"current": current, "outdated": outdated},
+            summary=" ".join(summaries),
+            remediation=" ".join(fixes),
+            details=details,
         )
     if not current:
+        if manual:
+            return DoctorCheck(
+                name="client_protocols",
+                status="ok",
+                summary=t(
+                    "doctor_check.protocols_none_manual_summary",
+                    locale=locale,
+                    clients=", ".join(manual),
+                ),
+                details=details,
+            )
         return DoctorCheck(
             name="client_protocols",
             status="ok",
             summary=t("doctor_check.protocols_none_summary", locale=locale),
-            details={"current": [], "outdated": []},
+            details=details,
         )
     return DoctorCheck(
         name="client_protocols",
         status="ok",
         summary=t("doctor_check.protocols_ok_summary", locale=locale, count=len(current)),
-        details={"current": current, "outdated": []},
+        details=details,
     )
 
 
