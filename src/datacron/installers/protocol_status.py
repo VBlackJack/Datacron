@@ -39,6 +39,7 @@ from datacron.installers.protocol import (
     PROTOCOL_CLIENT_IDS,
     ProtocolInstallError,
     _antigravity_project_instruction_path,
+    _cursor_instruction_paths,
     _cursor_project_rule_path,
     _find_protocol_span,
     _install_path,
@@ -76,6 +77,8 @@ def protocol_status(
         }
         if path is not None:
             row.update(_inspect(path, expected_block=protocol_block_for_client(client_id)))
+        if client_id == CURSOR and scope == SCOPE_USER:
+            row.update(_legacy_cursor_invalid())
         rows.append(row)
     return {
         "contract_id": CONTRACT_ID,
@@ -83,6 +86,15 @@ def protocol_status(
         "expected_hash": CONTRACT_HASH,
         "clients": rows,
     }
+
+
+def _legacy_cursor_invalid() -> dict[str, Any]:
+    """Report an obsolete Cursor home file the installer would refuse to migrate."""
+    for path in _cursor_instruction_paths():
+        inspected = _inspect(path)
+        if inspected["distribution"] == "invalid":
+            return inspected
+    return {}
 
 
 def _target(client: str, scope: str, project: Path | None) -> Path | None:

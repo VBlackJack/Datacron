@@ -151,8 +151,11 @@ Activation et comportement restent non vérifiés par cette commande.
 
 `datacron protocol install --client codex-cli --scope user` actualise le bloc géré en
 préservant les autres consignes. Redémarrer serveur et client pour recharger les schémas.
-Cursor global demande une installation manuelle. Claude Desktop est aussi en `manual` : sans
-fichier de règles, et son chat ne présentant pas les instructions du serveur MCP au modèle,
+Cursor global demande une installation manuelle. En portée utilisateur, Cursor est en
+`invalid`, avec son `path`, quand `~/.cursorrules` ou `~/.cursor/rules/datacron.mdc`, écrits
+par d'anciennes versions, ne se lisent pas en UTF-8 ou portent des marqueurs de protocole
+cassés : l'installateur refuse de les migrer avant correction manuelle. Claude Desktop est
+aussi en `manual` : sans fichier de règles, et son chat ne présentant pas les instructions du serveur MCP au modèle,
 le contrat ne l'atteint que par les préférences Claude de l'utilisateur. Y coller la première
 phrase du contrat, affichée par `datacron protocol install --client claude-desktop` : "Begin
 memory-dependent work with session_context; if unavailable, read _memory/INIT.md with
