@@ -908,12 +908,25 @@ function renderGraph(out) {
       c.target_vault + ":" + c.target_rel_path));
 }
 
+const MCP_REGISTRATION_LABELS = {
+  registered_this_vault: () => i18nText("mcp.status_registered_this_vault"),
+  registered_other_vault: () => i18nText("mcp.status_registered_other_vault"),
+  not_registered: () => i18nText("mcp.status_not_registered"),
+  no_config_file: () => i18nText("mcp.status_no_config_file"),
+  unreadable: () => i18nText("mcp.status_unreadable")
+};
+
+function mcpRegistrationLabel(state) {
+  const label = MCP_REGISTRATION_LABELS[state];
+  return label ? label() : i18nText("mcp.status_unreadable");
+}
+
 function renderMcpTargets(targets) {
   const box = document.getElementById("mcp-targets-box");
   box.replaceChildren();
   appendList(box, null, (targets || []).map((tgt) =>
     tgt.display_name + " (" + translateChoice("scope", tgt.scope) + "): " +
-    i18nText(tgt.already_configured ? "mcp.status_configured" : "mcp.status_not_configured") +
+    mcpRegistrationLabel(tgt.registration) +
     " - " + tgt.config_path));
 }
 
@@ -1012,7 +1025,9 @@ function renderDoctor(report) {
   DOCTOR_LOADED = true;
   const badge = document.getElementById("doctor-overall-badge");
   const overall = String(report.overall || "ok");
-  badge.textContent = i18nText("doctor.overall_label") + ": " + doctorStatusLabel(overall);
+  badge.textContent = formatText(i18nText("doctor.overall_label"), {
+    status: doctorStatusLabel(overall)
+  });
   badge.className = "badge " + (overall === "error"
     ? "badge-err" : (overall === "warn" ? "badge-warn" : "badge-ok"));
   const box = document.getElementById("doctor-output");
@@ -1044,6 +1059,13 @@ function renderStats(stats) {
   const policyLabel = i18nText(
     stats.system_policy_active ? "doctor.policy_active" : "doctor.policy_inactive"
   );
+  const reviewNeeded = (fr.stale || 0) + (fr.unverified || 0) + (fr.invalid || 0);
+  if (reviewNeeded > 0) {
+    const warning = document.createElement("p");
+    warning.className = "badge badge-warn";
+    warning.textContent = pluralText("doctor.stats_review_needed", reviewNeeded, {});
+    box.appendChild(warning);
+  }
   appendRows(box, null, [
     [
       i18nText("doctor.stats_notes"),
@@ -1094,10 +1116,16 @@ async function downloadAuditExport(fmt) {
   link.click();
   document.body.removeChild(link);
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  setStatus(formatText(i18nText("history.export_done"), {
-    count: res.count,
+  const exportMessages = [pluralText("history.export_done", res.count, {
     format: String(res.format || fmt).toUpperCase()
-  }));
+  })];
+  if (res.chain_verified === false) {
+    exportMessages.push(i18nText("history.export_chain_broken"));
+  }
+  if (res.omitted_count > 0) {
+    exportMessages.push(pluralText("history.export_omitted", res.omitted_count, {}));
+  }
+  setStatus(exportMessages.join(" "));
 }
 
 // Memory inbox state: the rows loaded so far, the review-state hash the next mark must
@@ -1748,10 +1776,74 @@ function renderSearchPreview(item) {
   }
 }
 
+const SEARCH_ERROR_DETAIL_MAX_CHARS = 300;
+const SEARCH_ERROR_KEYS_BY_CODE = {
+  search_query_too_large: () => i18nText("search.error_query_too_large"),
+  search_index_stale: () => i18nText("search.error_index_stale"),
+  vault_lock_busy: () => i18nText("search.error_lock_busy"),
+  regex_glob_invalid: () => i18nText("search.error_glob_invalid"),
+  regex_glob_no_files: () => i18nText("search.error_glob_no_files"),
+  duplicate_note_identity: () => i18nText("search.error_duplicate_identity"),
+  regex_frame_too_large: () => i18nText("search.error_frame_too_large"),
+  internal_error: () => i18nText("search.error_internal")
+};
+const SEARCH_ERROR_KEYS_BY_TYPE = {
+  ValueError: () => i18nText("search.error_invalid_pattern"),
+  FileNotFoundError: () => i18nText("search.error_folder"),
+  PathConfinementError: () => i18nText("search.error_folder")
+};
+
+// Normalizes the search error payload (an object, or a plain string) into the
+// localized headline, the optional reference and the sanitized technical detail.
+function searchErrorParts(error) {
+  const info = (error && typeof error === "object") ? error : { message: String(error) };
+  const byCode = SEARCH_ERROR_KEYS_BY_CODE[info.code];
+  const byType = SEARCH_ERROR_KEYS_BY_TYPE[info.type];
+  const pick = byCode || byType;
+  const headline = pick ? pick() : i18nText("search.error_generic");
+  const detail = String(info.message || "")
+    .replace(/[\\x00-\\x1f\\x7f]+/g, " ")
+    .trim()
+    .slice(0, SEARCH_ERROR_DETAIL_MAX_CHARS);
+  const reference = info.correlation_id ? String(info.correlation_id) : "";
+  return { headline: headline, detail: detail, reference: reference };
+}
+
+function renderSearchError(listEl, error) {
+  const parts = searchErrorParts(error);
+  const title = document.createElement("h3");
+  title.textContent = i18nText("search.error_title");
+  const headline = document.createElement("p");
+  headline.textContent = parts.headline;
+  listEl.appendChild(title);
+  listEl.appendChild(headline);
+  if (parts.reference) {
+    const ref = document.createElement("p");
+    ref.textContent = formatText(i18nText("search.error_reference"), {
+      reference: parts.reference
+    });
+    listEl.appendChild(ref);
+  }
+  if (parts.detail) {
+    const detail = document.createElement("p");
+    detail.className = "mono-box";
+    detail.textContent = formatText(i18nText("search.error_details"), {
+      detail: parts.detail
+    });
+    listEl.appendChild(detail);
+  }
+}
+
 function renderSearchResults(res) {
   LAST_SEARCH_RES = res;
   const listEl = document.getElementById("search-results-list");
   listEl.replaceChildren();
+  if (res && res.error) {
+    SELECTED_SEARCH_INDEX = 0;
+    renderSearchError(listEl, res.error);
+    renderSearchPreview(null);
+    return;
+  }
   const items = (res && res.results) || [];
   if (!items.length) {
     SELECTED_SEARCH_INDEX = 0;
@@ -1795,6 +1887,10 @@ async function executeSearch() {
     mode: document.getElementById("sel-search-mode").value
   });
   renderSearchResults(res);
+  if (res && res.error) {
+    setStatus(searchErrorParts(res.error).headline);
+    return;
+  }
   setStatus(pluralText("search.results_found", ((res && res.results) || []).length, {}));
 }
 
