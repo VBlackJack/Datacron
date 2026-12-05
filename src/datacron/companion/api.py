@@ -62,7 +62,7 @@ from datacron.core.paths import (
     sidecar_index_db,
     sidecar_vault_config,
 )
-from datacron.core.policy import SystemPolicyError, load_system_policy
+from datacron.core.policy import EnterprisePolicy, SystemPolicyError, load_system_policy
 from datacron.core.scope import admits_note_path
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import build_configured_reader
@@ -146,6 +146,9 @@ _GLOB_METACHARACTERS: Final[str] = "*?["
 _MEMORY_SOURCE_PROFILE: Final[str] = "profile"
 _MEMORY_SOURCE_ENVIRONMENT: Final[str] = "environment"
 _MEMORY_SOURCE_NONE: Final[str] = "none"
+_READ_ONLY_SOURCE_NONE: Final[str] = "none"
+_READ_ONLY_SOURCE_SETTINGS: Final[str] = "settings"
+_READ_ONLY_SOURCE_POLICY: Final[str] = "policy"
 
 
 def companion_locale(profile_path: Path | None = None) -> str:
@@ -204,6 +207,12 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "refreshed",
             "bool_true",
             "bool_false",
+            "banner_read_only_settings",
+            "banner_read_only_policy",
+            "banner_policy_active",
+            "disabled_read_only",
+            "disabled_write_off",
+            "locked_by_policy",
         ),
     ),
     (
@@ -762,6 +771,8 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
     profile_snap = read_companion_profile(profile_override)
     profile = profile_snap.profile
     env_settings = get_settings()
+    # One policy snapshot feeds read_only, its source and the policy view, so the three agree.
+    _, active_policy = load_system_policy()
     vault_root, settings = _build_runtime_settings(profile)
     _vault, _memory, memory_source = _resolve_runtime_roots(profile, env_settings)
     # The editable fields show what the profile stores, never a value inherited from
@@ -793,6 +804,12 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
     vault_ready = vault_root is not None and vault_root.is_dir()
     return {
         "version": __version__,
+        "read_only": bool(
+            settings.read_only or (active_policy is not None and active_policy.force_read_only)
+        ),
+        "read_only_source": _read_only_source(env_settings, active_policy),
+        "profile_write_enabled": bool(profile.enable_write),
+        "policy": _policy_view(active_policy),
         "profile_snapshot": {
             **profile_snap.to_dict(),
             "profile": asdict(effective_profile),
@@ -813,6 +830,34 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
             "timeouts": list(ALLOWED_CLI_TIMEOUTS),
         },
         "i18n": companion_i18n_bundle(effective_profile.ui_language),
+    }
+
+
+def _read_only_source(env_settings: Settings, policy: EnterprisePolicy | None) -> str:
+    """Name what made the Companion read-only: the policy, the settings, or nothing."""
+    if policy is not None and policy.force_read_only:
+        return _READ_ONLY_SOURCE_POLICY
+    if env_settings.read_only:
+        return _READ_ONLY_SOURCE_SETTINGS
+    return _READ_ONLY_SOURCE_NONE
+
+
+def _policy_view(policy: EnterprisePolicy | None) -> dict[str, Any]:
+    """Describe the active system policy for the page, with no environment or secret."""
+    if policy is None:
+        return {
+            "active": False,
+            "force_read_only": False,
+            "require_strict_durability": False,
+            "allowed_tool_profiles": [],
+            "allowed_write_roots": [],
+        }
+    return {
+        "active": True,
+        "force_read_only": bool(policy.force_read_only),
+        "require_strict_durability": bool(policy.require_strict_durability),
+        "allowed_tool_profiles": list(policy.allowed_tool_profiles),
+        "allowed_write_roots": [str(root) for root in policy.allowed_write_roots],
     }
 
 
