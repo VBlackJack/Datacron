@@ -30,7 +30,7 @@ import re
 import time
 from collections.abc import Mapping
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -150,6 +150,10 @@ _LAST_VERIFIED: Final[str] = "last_verified"
 _UPDATED: Final[str] = "updated"
 _CAS_CONFLICT_MARKER: Final[str] = "hash mismatch"
 _RUNBOOK_CAS_RETRIES: Final[int] = 1
+# How far past today (UTC) observed_on may lie. An observation is something that
+# already happened; one day absorbs the gap between the server's UTC date and a
+# caller whose local date is already tomorrow.
+RUNBOOK_OBSERVED_ON_FUTURE_MARGIN: Final[timedelta] = timedelta(days=1)
 _LOGGER = get_logger(__name__)
 # Operation-journal parameters a replayed receipt is rebuilt from.
 _DOMAIN_PARAMETER: Final[str] = "domain"
@@ -239,7 +243,7 @@ def _observed(value: str | None) -> date:
         parsed = date.fromisoformat(value.strip())
     except ValueError as exc:
         raise RunbookEntryError(f"observed_on must be a YYYY-MM-DD date; got {value!r}") from exc
-    if parsed > _today():
+    if parsed > _today() + RUNBOOK_OBSERVED_ON_FUTURE_MARGIN:
         raise RunbookEntryError(f"observed_on must not be in the future; got {value!r}")
     return parsed
 
@@ -320,12 +324,23 @@ def locate_runbook(
     )
 
 
-def _git_guard(app: DatacronApp, rel_path: str) -> bool:
-    """Refuse a write while git is busy around ``rel_path``; return whether a repo encloses it."""
+def _enclosing_git_dir(app: DatacronApp, rel_path: str) -> Path | None:
+    """Return the git directory enclosing ``rel_path``, or None when no repo does."""
     physical = _physical(app, rel_path)
     memory = _memory_root(app)
     stop = memory if memory is not None and is_within(physical, memory) else app.vault_root
-    git_dir = find_git_dir(physical.parent, stop)
+    return find_git_dir(physical.parent, stop)
+
+
+def _assert_idle_when_in_git(git_dir: Path | None) -> None:
+    """Refuse while git is busy in ``git_dir``; do nothing when no repository encloses the file."""
+    if git_dir is not None:
+        assert_git_idle(git_dir)
+
+
+def _git_guard(app: DatacronApp, rel_path: str) -> bool:
+    """Refuse a write while git is busy around ``rel_path``; return whether a repo encloses it."""
+    git_dir = _enclosing_git_dir(app, rel_path)
     if git_dir is None:
         return False
     assert_git_idle(git_dir)
@@ -744,8 +759,10 @@ async def _write(
     }
 
     locked_outcome: list[str] = []
+    git_dir: Path | None = None
 
     def mutation(raw: str) -> str:
+        _assert_idle_when_in_git(git_dir)
         assert_no_conflict_markers(raw, rel_path=rel_path)
         rendered, outcome = _apply(
             raw, entry, evidence=evidence, observed_on=observed, template=template, app=app
@@ -778,8 +795,10 @@ async def _write(
 
     async def action() -> dict[str, Any]:
         app.write_policy.ensure_writable()
-        in_git = await asyncio.to_thread(_git_guard, app, rel_path)
-        if in_git:
+        nonlocal git_dir
+        git_dir = await asyncio.to_thread(_enclosing_git_dir, app, rel_path)
+        _assert_idle_when_in_git(git_dir)
+        if git_dir is not None:
             parameters[_GIT_PARAMETER] = True
         try:
             if target_file.exists:
@@ -820,7 +839,7 @@ async def _write(
             operation_id=await _latest_operation_id(writer, rel_path, content_hash),
             indexed=True,
         )
-        if in_git:
+        if git_dir is not None:
             plan.update(git_worktree=True, git_note=GIT_UNCOMMITTED_NOTE)
         # The captured fact is committed first, so a failure below loses no fact. A
         # scaffold file left unwritten is reported; the next capture on its role
