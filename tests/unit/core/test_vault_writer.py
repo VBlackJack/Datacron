@@ -1360,6 +1360,26 @@ async def test_repair_survives_a_failed_rescan(
     assert [item.operation_id for item in writer.recovery_blocked] == ["operation-b"]
 
 
+async def test_repair_survives_a_lock_busy_rescan(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writer = _two_blocked_notes(tmp_path / "vault")
+    await writer.recover_operations()
+
+    def _failing_scan() -> NoReturn:
+        raise VaultLockBusyError("rescan busy")
+
+    monkeypatch.setattr(writer, "_inspect_recovery_sync", _failing_scan)
+
+    result = await _adopt_disk(writer, "operation-a", "one.md")
+
+    assert result.operation_id == "operation-a"
+    records = writer._operation_journal.read_records()
+    assert [record.operation_id for record in records] == [result.repair_operation_id]
+    assert [item.operation_id for item in writer.recovery_blocked] == ["operation-b"]
+
+
 async def test_repair_updates_writers_sharing_the_recovery_state(tmp_path: Path) -> None:
     vault = tmp_path / "vault"
     vault.mkdir()

@@ -1383,14 +1383,17 @@ class FilesystemVaultWriter:
     def _refresh_recovery_outcome_after_repair(self, repaired_operation_id: str) -> None:
         """Rescan the journal after a committed repair, which may have left other blockers.
 
-        Resetting to clean wiped every other blocked operation and unexpected entry
-        still on disk, so health reported clean while the next write was refused. A
-        plain filter is wrong as well: a ``restore-before`` repair rewrites a note's
-        bytes and can reclassify another pending manifest on that path, and the cached
-        outcome may predate this writer. Runs under the mutation lock, after the note
-        and oplog locks are released, and takes only the oplog lock itself. A failed
-        rescan never fails the committed repair: it only drops the repaired operation.
+        Defensive: resetting to clean would wipe every other blocked operation and
+        unexpected entry still on disk. Today only in-process callers (tests,
+        ScopedVaultWriter, any future MCP-exposed repair) read the refreshed state;
+        the CLI discards it. A plain filter is wrong as well: a ``restore-before``
+        repair rewrites a note's bytes and can reclassify another pending manifest on
+        that path, and the cached outcome may predate this writer. Runs under the
+        mutation lock, after the note and oplog locks are released, and takes only the
+        oplog lock itself. A failed rescan never fails the committed repair: it only
+        drops the repaired operation.
         """
+        # Concurrent writers sharing the state are excluded by the held mutation lock.
         previous = self._recovery_state.outcome
         try:
             self._inspect_recovery_sync()
