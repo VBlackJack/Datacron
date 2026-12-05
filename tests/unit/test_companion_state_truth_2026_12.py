@@ -28,6 +28,7 @@ from datacron.companion import api
 from datacron.companion.api import _COMPANION_I18N_SECTIONS, companion_i18n_bundle
 from datacron.companion.ui import render_companion_html
 from datacron.doctor import _check_client_protocols
+from datacron.installers.env_merge import env_names_vault
 from datacron.installers.mcp_clients import ClientTarget
 
 _LOCALES_DIR: Final[Path] = Path(datacron.__file__).parent / "i18n" / "locales"
@@ -160,7 +161,7 @@ def test_failure_outside_the_reader_is_confined_to_its_target(
     second = _target(tmp_path, "second.json")
     _write_json(first, {"env": {"DATACRON_VAULT_ROOT": str(vault)}})
     _write_json(second, {"env": {"DATACRON_VAULT_ROOT": str(vault)}})
-    real = api.env_names_vault
+    real = env_names_vault
     calls: list[int] = []
 
     def flaky(env: Any, root: Path) -> bool:
