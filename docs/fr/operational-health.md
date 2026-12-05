@@ -41,7 +41,10 @@ La réponse contient :
   les chemins relatifs au vault des fichiers d'un répertoire de reprise que la reprise ne sait pas
   classer (voir plus bas). Il reflète le dernier balayage de reprise de n'importe quel écrivain
   de ce serveur, y compris les écrivains de domaine de runbook : ils partagent un même journal
-  d'opérations ;
+  d'opérations. `datacron ops repair` s'exécute dans son propre processus : il relit le journal,
+  de sorte que les opérations et entrées qu'il n'a pas résolues restent signalées pour lui, et la
+  vue `recovery` du serveur se met à jour au prochain balayage de reprise du serveur (sa prochaine
+  écriture, ou un redémarrage) ;
 - `scrubber` : dernier scrub terminé, passe et génération d'index courantes, couverture, octets
   vérifiés, état des sentinelles et preuves d'anomalies chemin/type ;
 - `invariants` : I1 à I15 depuis le `reliability_evidence.json` packagé.
