@@ -54,6 +54,7 @@ from datacron.core.config import (
     validate_extra_vault_prefix,
 )
 from datacron.core.durability import ReadOnlyModeError
+from datacron.core.logger import get_logger
 from datacron.core.paths import (
     PathConfinementError,
     effective_memory_root,
@@ -72,11 +73,15 @@ from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.indexing.rebuild import rebuild_index_atomic
 from datacron.indexing.reconcile import reconcile
+from datacron.installers.env_merge import ENV_MEMORY_ROOT, ENV_VAULT_ROOT, env_names_vault
 from datacron.installers.mcp_clients import (
     SCOPE_PROJECT,
     SCOPE_USER,
+    ClientTarget,
     InstallOutcome,
+    MCPClientError,
     discover_targets,
+    read_datacron_env,
 )
 from datacron.mcp.server import build_app
 from datacron.mcp.tools.read import list_notes_impl
@@ -183,6 +188,8 @@ def _parse_bounded_int(
         )
     return parsed
 
+
+_LOGGER = get_logger("datacron.companion")
 
 _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
     (
@@ -302,6 +309,20 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "run_button",
             "clear_button",
             "empty_state",
+            "error_title",
+            "error_query_too_large",
+            "error_index_stale",
+            "error_lock_busy",
+            "error_invalid_pattern",
+            "error_glob_invalid",
+            "error_glob_no_files",
+            "error_folder",
+            "error_duplicate_identity",
+            "error_frame_too_large",
+            "error_internal",
+            "error_generic",
+            "error_reference",
+            "error_details",
             "results_found_one",
             "results_found_other",
             "preview_title",
@@ -384,8 +405,13 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "enable_write_label",
             "configure_button",
             "configure_confirm",
-            "status_configured",
-            "status_not_configured",
+            "status_registered_this_vault",
+            "status_registered_other_vault",
+            "status_not_registered",
+            "status_no_config_file",
+            "status_unreadable",
+            "status_vault_unspecified",
+            "status_unknown",
             "status_installed",
             "status_failed",
             "targets_label",
@@ -402,7 +428,11 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "empty_log",
             "export_json",
             "export_csv",
-            "export_done",
+            "export_done_one",
+            "export_done_other",
+            "export_chain_broken",
+            "export_omitted_one",
+            "export_omitted_other",
             "output_label",
             "reloaded_one",
             "reloaded_other",
@@ -443,6 +473,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "stats_field_stale",
             "stats_field_unverified",
             "stats_field_invalid",
+            "stats_review_needed_one",
+            "stats_review_needed_other",
             "stats_field_ops",
             "stats_field_notes",
             "stats_field_chain_verified",
@@ -655,7 +687,59 @@ async def _read_index_stats(vault_root: Path | None, settings: Settings) -> dict
         await store.close()
 
 
-def _discover_mcp_targets(vault_root: Path | None) -> list[dict[str, Any]]:
+REGISTRATION_THIS_VAULT: Final[str] = "registered_this_vault"
+REGISTRATION_OTHER_VAULT: Final[str] = "registered_other_vault"
+REGISTRATION_NONE: Final[str] = "not_registered"
+REGISTRATION_NO_FILE: Final[str] = "no_config_file"
+REGISTRATION_UNREADABLE: Final[str] = "unreadable"
+REGISTRATION_UNSPECIFIED: Final[str] = "registered_vault_unspecified"
+
+
+def _entry_registration(
+    env: Mapping[str, object], vault_root: Path | None, memory_root: Path | None
+) -> str:
+    """Classify the environment of a Datacron entry against the Companion's vaults."""
+    entry_vault = env.get(ENV_VAULT_ROOT)
+    if vault_root is None or not isinstance(entry_vault, str) or not entry_vault.strip():
+        # The server then resolves its vault from its arguments or from the
+        # environment of the client process: the entry alone cannot say.
+        return REGISTRATION_UNSPECIFIED
+    memory_matches = memory_root is None or env_names_vault(
+        {ENV_VAULT_ROOT: env.get(ENV_MEMORY_ROOT)}, memory_root
+    )
+    if env_names_vault(env, vault_root) and memory_matches:
+        return REGISTRATION_THIS_VAULT
+    return REGISTRATION_OTHER_VAULT
+
+
+def _mcp_registration_state(
+    target: ClientTarget, vault_root: Path | None, memory_root: Path | None = None
+) -> str:
+    """Say what a client config really registers, never just that the file exists.
+
+    The environment of the entry is read here and never leaves this function: only
+    the resulting state goes to the UI. Whatever goes wrong with one client is
+    confined to its own row, so one bad file never breaks the whole state.
+    """
+    try:
+        if not target.config_path.is_file():
+            return REGISTRATION_NO_FILE
+        env = read_datacron_env(target)
+        if env is None:
+            return REGISTRATION_NONE
+        return _entry_registration(env, vault_root, memory_root)
+    except (MCPClientError, OSError, ValueError, RuntimeError, RecursionError) as exc:
+        _LOGGER.warning(
+            "MCP registration state unavailable client=%s error=%s",
+            target.client_id,
+            type(exc).__name__,
+        )
+        return REGISTRATION_UNREADABLE
+
+
+def _discover_mcp_targets(
+    vault_root: Path | None, memory_root: Path | None = None
+) -> list[dict[str, Any]]:
     scopes = (SCOPE_USER, SCOPE_PROJECT) if vault_root is not None else (SCOPE_USER,)
     targets = discover_targets(
         scopes=scopes,
@@ -667,7 +751,7 @@ def _discover_mcp_targets(vault_root: Path | None) -> list[dict[str, Any]]:
             "display_name": target.display_name,
             "scope": target.scope,
             "config_path": str(target.config_path),
-            "already_configured": target.config_path.is_file(),
+            "registration": _mcp_registration_state(target, vault_root, memory_root),
         }
         for target in targets
     ]
@@ -721,7 +805,7 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
             "memory_root": str(settings.memory_root) if is_dual else None,
             "memory_source": memory_source if is_dual else _MEMORY_SOURCE_NONE,
         },
-        "mcp_targets": _discover_mcp_targets(vault_root),
+        "mcp_targets": _discover_mcp_targets(vault_root, settings.memory_root if is_dual else None),
         "choices": {
             "clients": list(CLIENT_CHOICES),
             "scopes": list(INSTALL_SCOPE_CHOICES),

@@ -541,6 +541,13 @@ def _check_client_protocols(
             remediation=t("doctor_check.protocols_outdated_fix", locale=locale),
             details={"current": current, "outdated": outdated},
         )
+    if not current:
+        return DoctorCheck(
+            name="client_protocols",
+            status="ok",
+            summary=t("doctor_check.protocols_none_summary", locale=locale),
+            details={"current": [], "outdated": []},
+        )
     return DoctorCheck(
         name="client_protocols",
         status="ok",
