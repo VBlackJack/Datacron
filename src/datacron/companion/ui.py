@@ -929,18 +929,20 @@ function renderMcpSetup(out) {
   }
 }
 
+function syncModeLabel(mode) {
+  return i18nText(mode === "rebuild" ? "vaults.sync_mode_rebuild" : "vaults.sync_mode_incremental");
+}
+
 function announceSync(out) {
   const reindexed = Number((out.stats || {}).reindexed_notes || 0);
-  const modeLabel = i18nText("vaults.sync_mode_" + String(out.mode || "")) || out.mode;
-  setStatus(pluralText("vaults.sync_done", reindexed, { mode: modeLabel }));
+  setStatus(pluralText("vaults.sync_done", reindexed, { mode: syncModeLabel(out.mode) }));
 }
 
 function renderSync(out) {
   SYNC_CACHE = out;
   const box = document.getElementById("vaults-output");
   box.replaceChildren();
-  const modeLabel = i18nText("vaults.sync_mode_" + String(out.mode || "")) || out.mode;
-  appendRows(box, null, [[i18nText("vaults.result_mode"), modeLabel]]);
+  appendRows(box, null, [[i18nText("vaults.result_mode"), syncModeLabel(out.mode)]]);
   appendRows(box, i18nText("vaults.result_stats"),
     Object.entries(out.stats || {}).map(([key, value]) => [
       i18nText("vaults.sync_stat_" + key) || key,
@@ -1340,7 +1342,7 @@ async function toggleInboxReview() {
     INBOX.total = Math.max(0, INBOX.total - 1);
     clearInboxDetail();
     renderInboxList();
-    const nextRow = INBOX.rows[removedIndex];
+    const nextRow = INBOX.rows[removedIndex] || INBOX.rows[removedIndex - 1];
     focusInboxRow(nextRow ? nextRow.operation_id : null);
     return;
   }
@@ -1379,7 +1381,9 @@ async function revertInboxRow() {
   else if (!res.indexed) key = "inbox.revert_index_incomplete";
   await loadInbox(false);
   if (INBOX.selected) await openInboxRow(INBOX.selected);
-  focusAfterAction(document.getElementById("btn-inbox-review"));
+  focusAfterAction(inboxSelectedRow()
+    ? document.getElementById("btn-inbox-review")
+    : document.getElementById("inbox-list"));
   setStatus(i18nText(key));
 }
 
@@ -1581,6 +1585,19 @@ async function saveTopology() {
     profile: collectProfileDraft()
   });
   renderState(st);
+  setStatus(i18nText("vaults.topology_saved"));
+}
+
+async function refreshAndAnnounce() {
+  await refreshState();
+  setStatus(i18nText("app.refreshed"));
+}
+
+function announceMigration(mig) {
+  setStatus(pluralText("vaults.migration_done", Number(mig.verified_files || 0), {
+    source: i18nText(mig.source_cleaned
+      ? "vaults.result_source_cleaned" : "vaults.result_source_kept")
+  }));
 }
 
 async function savePreferences(preferences) {
@@ -1806,6 +1823,7 @@ async function runMigration() {
   });
   await refreshState();
   renderMigration(out.migration, reconfigure);
+  announceMigration(out.migration);
 }
 
 async function runCleanupOnly() {
@@ -1818,6 +1836,10 @@ async function runCleanupOnly() {
   });
   await refreshState();
   renderMigration(out.migration, false);
+  setStatus(formatText(i18nText("vaults.cleanup_done"), {
+    source: i18nText(out.migration.source_cleaned
+      ? "vaults.result_source_cleaned" : "vaults.result_source_kept")
+  }));
 }
 
 function formatCompactionValue(val) {
@@ -1880,7 +1902,7 @@ window.addEventListener("DOMContentLoaded", () => {
     announceSync(out);
   }));
   const globalRefreshBtn = document.getElementById("btn-global-refresh");
-  globalRefreshBtn.addEventListener("click", () => runAction(globalRefreshBtn, refreshState));
+  globalRefreshBtn.addEventListener("click", () => runAction(globalRefreshBtn, refreshAndAnnounce));
   document.getElementById("lang-select").addEventListener("change", () =>
     runAction(null, saveLanguage)
   );
@@ -1933,8 +1955,8 @@ window.addEventListener("DOMContentLoaded", () => {
       dry_run: true
     });
     renderCompaction(out);
-    setStatus(pluralText("graph.compaction_preview_done", (out.candidate_journals || []).length,
-      {}));
+    setStatus(pluralText("graph.compaction_preview_done", Math.max(0,
+      (out.candidate_journals || []).length - (out.skipped_notes || []).length), {}));
   }));
   const compactApplyBtn = document.getElementById("btn-compact-apply");
   compactApplyBtn.addEventListener("click", () => runAction(compactApplyBtn, async () => {
@@ -1956,11 +1978,16 @@ window.addEventListener("DOMContentLoaded", () => {
       scope: translateChoice("scope", scope)
     };
     if (!window.confirm(formatText(i18nText("mcp.configure_confirm"), confirmVars))) return;
-    renderMcpSetup(await apiCall("/api/mcp-setup", "POST", {
+    const out = await apiCall("/api/mcp-setup", "POST", {
       client,
       install_scope: scope,
       enable_write: document.getElementById("chk-mcp-write").checked
-    }));
+    });
+    renderMcpSetup(out);
+    const results = out.installed || [];
+    const installedCount = results.filter((item) => item.installed).length;
+    setStatus(pluralText("mcp.configure_done", installedCount,
+      { failed: results.length - installedCount }));
   }));
   const historyBtn = document.getElementById("btn-history-reload");
   historyBtn.addEventListener("click", () => runAction(historyBtn, async () => {
@@ -1978,12 +2005,16 @@ window.addEventListener("DOMContentLoaded", () => {
   doctorRunBtn.addEventListener("click", () => runAction(doctorRunBtn, async () => {
     await loadDoctor();
     await loadStats();
+    // doctor-output stays a live region (a test pins it), so the result may be spoken twice.
     setStatus(formatText(i18nText("doctor.announce_done"), {
       status: doctorStatusLabel(String(DOCTOR_CACHE.overall || "ok"))
     }));
   }));
   const statsReloadBtn = document.getElementById("btn-stats-reload");
-  statsReloadBtn.addEventListener("click", () => runAction(statsReloadBtn, loadStats));
+  statsReloadBtn.addEventListener("click", () => runAction(statsReloadBtn, async () => {
+    await loadStats();
+    setStatus(i18nText("doctor.stats_reloaded"));
+  }));
   const inboxReloadBtn = document.getElementById("btn-inbox-reload");
   const reloadInbox = () => runAction(inboxReloadBtn, () => loadInbox(false));
   inboxReloadBtn.addEventListener("click", reloadInbox);
@@ -2009,7 +2040,7 @@ window.addEventListener("DOMContentLoaded", () => {
   document.getElementById("chk-vault-cfg-reset").addEventListener("change",
     updateVaultCfgSaveState);
   window.addEventListener("keydown", (ev) => {
-    if (ev.key === "F5") { ev.preventDefault(); runAction(globalRefreshBtn, refreshState); }
+    if (ev.key === "F5") { ev.preventDefault(); runAction(globalRefreshBtn, refreshAndAnnounce); }
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
       ev.preventDefault();
       const activePage = document.querySelector(".page.active");

@@ -31,6 +31,7 @@ _PANEL_PATTERN: Final[re.Pattern[str]] = re.compile(r"<div\b[^>]*\btabindex=\"0\
 _LIVE_PANEL_ALLOWED: Final[str] = "doctor-output"
 _MIN_PANEL_COUNT: Final[int] = 9
 _SPAN_COUNT_PER_ROW: Final[int] = 3
+_MIN_PLURAL_PREFIXES: Final[int] = 8
 _FILTER_INPUT_IDS: Final[tuple[str, ...]] = (
     "inp-inbox-note",
     "inp-inbox-tool",
@@ -55,6 +56,14 @@ _NEW_KEYS: Final[tuple[str, ...]] = (
     "history.reloaded_other",
     "doctor.output_label",
     "doctor.announce_done",
+    "doctor.stats_reloaded",
+    "app.refreshed",
+    "vaults.topology_saved",
+    "vaults.migration_done_one",
+    "vaults.migration_done_other",
+    "vaults.cleanup_done",
+    "mcp.configure_done_one",
+    "mcp.configure_done_other",
 )
 
 
@@ -88,7 +97,8 @@ def test_pending_focus_slot_is_consumed_after_buttons_are_re_enabled(html: str) 
     assert "pendingFocus.focus({ preventScroll: true })" in finally_block
     assert "activeEl.focus({ preventScroll: true })" in finally_block
     revert = _function_body(html, "revertInboxRow")
-    assert 'focusAfterAction(document.getElementById("btn-inbox-review"))' in revert
+    assert "focusAfterAction(inboxSelectedRow()" in revert
+    assert 'document.getElementById("btn-inbox-review")' in revert
 
 
 def test_review_and_load_more_move_focus_to_a_row_or_the_list(html: str) -> None:
@@ -217,3 +227,29 @@ def test_announcements_come_from_handlers_not_from_render_functions(html: str) -
         'i18nText("doctor.announce_done")',
     ):
         assert call in html, call
+
+
+def test_every_plural_announcement_has_one_and_other_keys_everywhere(html: str) -> None:
+    prefixes = set(re.findall(r'pluralText\("([a-z_]+\.[a-z0-9_]+)"', html))
+    assert len(prefixes) >= _MIN_PLURAL_PREFIXES
+    whitelist = {f"{section}.{key}" for section, keys in _COMPANION_I18N_SECTIONS for key in keys}
+    for lang in ("en", "fr"):
+        catalogue = json.loads((_LOCALES_DIR / f"{lang}.json").read_text(encoding="utf-8"))
+        for prefix in prefixes:
+            section, name = prefix.split(".")
+            for suffix in ("_one", "_other"):
+                assert catalogue["companion"][section][name + suffix], (lang, prefix, suffix)
+                assert prefix + suffix in whitelist, prefix + suffix
+
+
+def test_status_is_set_after_a_refresh_or_a_topology_save(html: str) -> None:
+    assert 'setStatus(i18nText("app.refreshed"))' in _function_body(html, "refreshAndAnnounce")
+    assert 'setStatus(i18nText("vaults.topology_saved"))' in _function_body(html, "saveTopology")
+    assert "runAction(globalRefreshBtn, refreshState)" not in html
+
+
+def test_sync_mode_label_uses_literal_keys(html: str) -> None:
+    body = _function_body(html, "syncModeLabel")
+    assert '"vaults.sync_mode_rebuild"' in body
+    assert '"vaults.sync_mode_incremental"' in body
+    assert '"vaults.sync_mode_" +' not in html
