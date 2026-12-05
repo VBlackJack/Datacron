@@ -1964,7 +1964,7 @@ def _fill_fallback_labels(body: str, bundle: Mapping[str, Mapping[str, str]]) ->
 
     def _replace(match: re.Match[str]) -> str:
         text = _lookup(bundle, match.group("key"))
-        return f"{match.group('open')}{html.escape(text)}{match.group('close')}"
+        return f"{match.group('open')}{html.escape(text, quote=False)}{match.group('close')}"
 
     def _replace_aria(match: re.Match[str]) -> str:
         text = _lookup(bundle, match.group("key"))
@@ -1981,9 +1981,9 @@ def _fill_fallback_labels(body: str, bundle: Mapping[str, Mapping[str, str]]) ->
             return f'placeholder="{html.escape(text)}" data-i18n-placeholder="{key}"'
         return match.group(0)
 
-    rendered = _I18N_TEXT_PATTERN.sub(_replace, body)
-    rendered = _I18N_ARIA_PATTERN.sub(_replace_aria, rendered)
-    return _I18N_PLACEHOLDER_PATTERN.sub(_replace_placeholder, rendered)
+    rendered = _I18N_ARIA_PATTERN.sub(_replace_aria, body)
+    rendered = _I18N_PLACEHOLDER_PATTERN.sub(_replace_placeholder, rendered)
+    return _I18N_TEXT_PATTERN.sub(_replace, rendered)
 
 
 def _script_json(value: object) -> str:

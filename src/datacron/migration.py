@@ -435,7 +435,7 @@ async def _source_write_lock(
 
 
 def _quarantine_source(resolved_vault: Path, *, locale: str = DEFAULT_LOCALE) -> Path:
-    """Move the source sidecar content and `_memory/` into one tombstone, or move nothing.
+    """Move the source sidecar, `_memory/` and `_runbooks/` into one tombstone, or move nothing.
 
     Each move is a same-volume rename, so it either happens whole or not at all. The
     index directory goes first: an index database held open by a running server makes
@@ -671,7 +671,7 @@ async def migrate_vault_to_dual(
     cleanup_only: bool = False,
     locale: str = DEFAULT_LOCALE,
 ) -> MigrationResult:
-    """Copy `.datacron/` and `_memory/` to `memory_root`, verify SHA-256, reindex, then clean.
+    """Copy `.datacron/`, `_memory/` and `_runbooks/` to `memory_root`, verify, reindex, then clean.
 
     The whole copy, verification, reindex, client reconfiguration and cleanup run under
     the source vault's write lock. Cleanup moves the source entries into a tombstone

@@ -58,7 +58,7 @@ d'indexation est différé et n'annule jamais l'enregistrement des clients. Opti
 
 Pour essayer Datacron sur des notes d'exemple d'abord, lance `datacron demo` : il travaille dans
 un vault temporaire, montre une écriture confinée, une recherche avec expurgation des secrets, une
-mise à jour auditée et une annulation, puis supprime ce vault. Tes notes et les configurations de
+mise à jour auditée et une restauration, puis supprime ce vault. Tes notes et les configurations de
 tes clients ne sont pas touchées.
 
 Les sections ci-dessous décrivent les **mêmes étapes manuellement**, si tu préfères tout
@@ -412,9 +412,9 @@ Pour la suite, passe au [guide utilisateur](user-guide.md).
 - **CLI de diagnostics de parc, statistiques et gouvernance CI** : exécuter `datacron doctor` (`--json`, `--support-bundle <fichier.json>`), `datacron stats --json`, `datacron demo`, `datacron scan-secrets` (`--format text|json|sarif`), `datacron check` (`--format text|json|sarif`, `--strict`), `datacron policy validate|show|schema`, `datacron template validate|schema`, `datacron audit export --format json|csv` et `datacron glossary import <fichier>`. Voir le [Guide d'adoption en entreprise](enterprise-adoption.md).
 - **Migration atomique Single-Vault vers Dual-Vault (`datacron migrate-memory`)** : copie `.datacron/`, `_memory/` et `_runbooks/` (s'il existe) depuis un vault unique existant vers un vault mémoire dédié sous contrôle de `policy.yaml` (`force_read_only`, `allowed_write_roots`), vérifie chaque fichier copié par SHA-256, reconstruit l'index FTS5 sur les deux racines et reconfigure les clients MCP détectés (`--client all --scope user` par défaut ; `--client none` les laisse inchangés). Les copies sources sont conservées, sauf si vous passez `--cleanup-source`. `--enable-write` / `--no-write` fixent la liste d'écriture autorisée des clients reconfigurés ; omis, chaque client garde son réglage d'écriture actuel.
 
-  **Arrêtez d'abord les clients MCP et les serveurs Datacron en cours d'exécution** : une écriture faite pendant la copie n'est pas reportée. Ensuite, redémarrez les clients, vérifiez qu'ils lisent le vault mémoire, puis supprimez `.datacron/` et `_memory/` du vault de documentation (ou relancez avec `--cleanup-source`). Avec `--client none`, lancez `datacron setup --memory-vault ...` pour diriger les clients vers le nouvel emplacement.
+  **Arrêtez d'abord les clients MCP et les serveurs Datacron en cours d'exécution** : une écriture faite pendant la copie n'est pas reportée. Ensuite, redémarrez les clients, vérifiez qu'ils lisent le vault mémoire, puis supprimez `.datacron/`, `_memory/` et `_runbooks/` du vault de documentation (ou relancez avec `--cleanup-source`). Avec `--client none`, lancez `datacron setup --memory-vault ...` pour diriger les clients vers le nouvel emplacement.
 
-  Pour supprimer plus tard la source conservée sans recopier, lancez `datacron migrate-memory --vault ... --memory-vault ... --cleanup-only` : il vérifie le `_memory/` source par rapport au vault mémoire (ou au manifeste de copie), puis supprime les `.datacron/`, `_memory/` et `_runbooks/` sources. Il ne modifie aucun client et ne se combine ni avec `--cleanup-source`, ni avec `--client`, `--scope` ou les options d'écriture.
+  Pour supprimer plus tard la source conservée sans recopier, lancez `datacron migrate-memory --vault ... --memory-vault ... --cleanup-only` : il vérifie les `_memory/` et `_runbooks/` sources par rapport au vault mémoire (ou au manifeste de copie), puis supprime les `.datacron/`, `_memory/` et `_runbooks/` sources. Il ne modifie aucun client et ne se combine ni avec `--cleanup-source`, ni avec `--client`, `--scope` ou les options d'écriture.
   ```bash
   datacron migrate-memory --vault /chemin/vers/docs --memory-vault /chemin/vers/memoire
   ```
