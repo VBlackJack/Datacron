@@ -532,6 +532,47 @@ async def test_refusals_say_what_to_send_instead(
     assert fragment in receipt["error"]["message"], receipt
 
 
+async def test_observed_on_accepts_the_day_after_the_utc_date(
+    app: DatacronApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("datacron.mcp.tools.runbook._today", lambda: date(2026, 10, 20))
+
+    receipt = await _capture(
+        app, "error_fix", fields={"symptom": "s", "fix": "f"}, observed_on="2026-10-21"
+    )
+
+    assert "error" not in receipt, receipt
+    assert receipt["written"] is True, receipt
+    assert "2026-10-21" in _read(app, _TROUBLESHOOTING)
+
+
+async def test_observed_on_two_days_ahead_is_refused(
+    app: DatacronApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("datacron.mcp.tools.runbook._today", lambda: date(2026, 10, 20))
+    before = (app.vault_root / _TROUBLESHOOTING).read_bytes()
+
+    receipt = await _capture(
+        app, "error_fix", fields={"symptom": "s", "fix": "f"}, observed_on="2026-10-22"
+    )
+
+    assert "must not be in the future" in receipt["error"]["message"], receipt
+    assert (app.vault_root / _TROUBLESHOOTING).read_bytes() == before
+
+
+async def test_observed_on_defaults_to_the_utc_date(
+    app: DatacronApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("datacron.mcp.tools.runbook._today", lambda: date(2026, 10, 20))
+
+    receipt = await _capture(
+        app, "error_fix", fields={"symptom": "s", "fix": "f"}, observed_on=None
+    )
+
+    assert receipt["written"] is True, receipt
+    assert "2026-10-20" in _read(app, _TROUBLESHOOTING)
+
+
 # --- session_context ------------------------------------------------------------
 
 

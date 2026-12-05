@@ -219,7 +219,10 @@ fait que lire des fichiers :
 
 - L'écriture est **refusée** tant que le dossier git contient `index.lock`, `MERGE_HEAD`,
   `rebase-merge`, `rebase-apply`, `CHERRY_PICK_HEAD` ou `REVERT_HEAD` : une opération est en
-  cours. `dry_run` refuse aussi.
+  cours. `dry_run` refuse aussi. L'état est vérifié avant l'écriture, puis une seconde fois sous
+  le verrou d'écriture juste avant la modification d'un fichier existant. Une opération git qui
+  démarre après cette vérification, ou pendant la création d'un nouveau fichier, n'est pas
+  détectée : git ne prend aucun verrou de Datacron.
 - L'écriture est **refusée** quand le fichier à modifier contient un marqueur de conflit non
   résolu : une ligne faite de sept `<` ou de sept `>`, seuls ou suivis d'une espace. Une suite plus
   longue comme `<<<<<<<<` n'en est pas un, les lignes dans un bloc de code délimité sont ignorées,
@@ -252,7 +255,7 @@ change pas.
 | `evidence` | `measured` (une commande réellement passée, sa sortie réelle), `said` (une réunion datée ou une personne nommée) ou `unverified`. |
 | `source` | Une ligne qui dit d'où vient le fait. Elle est gardée dans le journal d'opérations, pas dans le runbook. |
 | `fields` | Les champs du type, ci-dessous. Un champ inconnu est refusé. |
-| `observed_on` | Date de l'événement, `AAAA-MM-JJ`, jamais dans le futur. Par défaut : aujourd'hui (UTC). |
+| `observed_on` | Date de l'événement, `AAAA-MM-JJ`, au plus un jour après aujourd'hui (UTC), ce qui absorbe un appelant dont la date locale est déjà demain. Par défaut : aujourd'hui (UTC). |
 | `target_role` | Un rôle qui remplace le routage. |
 | `create_runbook` | `true` crée le runbook quand le projet n'en a pas encore (ci-dessous). Par défaut `false`. |
 | `domain` | Le domaine de runbooks où chercher ou créer (voir [Domaines](#domaines)). Obligatoire pour créer quand le vault a plusieurs domaines. |
