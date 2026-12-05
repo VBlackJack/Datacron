@@ -33,6 +33,7 @@ from datacron.core.operation_log import OperationContext, OperationLogError, Ope
 from datacron.core.paths import PathConfinementError, sidecar_dir, sidecar_index_db
 from datacron.core.vault_writer import (
     FilesystemVaultWriter,
+    RecoveryState,
     UlidCollisionError,
     VaultLockBusyError,
     WriteConflictError,
@@ -1168,3 +1169,52 @@ async def test_revert_note_enforces_block_secret_writes(tmp_path: Path) -> None:
             ),
         )
     assert (vault / "note.md").read_bytes() == current
+
+
+async def test_writers_sharing_a_recovery_state_report_the_latest_scan(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    target = vault / "note.md"
+    target.write_bytes(b"external\n")
+    state = RecoveryState()
+    first = FilesystemVaultWriter(vault, Settings(write_paths=[vault]), recovery_state=state)
+    second = FilesystemVaultWriter(vault, Settings(write_paths=[vault]), recovery_state=state)
+    assert first.recovery_state is second.recovery_state
+    record = _pending_record(
+        operation_id="operation-shared",
+        rel_path="note.md",
+        before=b"before\n",
+        after=b"after\n",
+    )
+    first._operation_journal.write_pending(record)
+
+    await second.recover_operations()
+
+    assert [item.operation_id for item in first.recovery_blocked] == ["operation-shared"]
+
+    target.write_bytes(b"before\n")
+    await first.recover_operations()
+
+    assert second.recovery_blocked == ()
+
+
+async def test_writers_without_a_shared_recovery_state_stay_independent(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "note.md").write_bytes(b"external\n")
+    first = _writer(vault)
+    second = _writer(vault)
+    assert first.recovery_state is not second.recovery_state
+    first._operation_journal.write_pending(
+        _pending_record(
+            operation_id="operation-independent",
+            rel_path="note.md",
+            before=b"before\n",
+            after=b"after\n",
+        )
+    )
+
+    await second.recover_operations()
+
+    assert [item.operation_id for item in second.recovery_blocked] == ["operation-independent"]
+    assert first.recovery_blocked == ()

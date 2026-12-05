@@ -103,6 +103,7 @@ __all__ = [
     "FilesystemVaultWriter",
     "OperationRecoveryError",
     "RecoveryRepairResult",
+    "RecoveryState",
     "SecretWriteBlockedError",
     "UlidCollisionError",
     "UlidVerificationError",
@@ -174,6 +175,16 @@ class RecoveryOutcome:
     unexpected_entries: tuple[str, ...] = ()
 
 
+@final
+class RecoveryState:
+    """The latest recovery scan, shared by every writer over one operation journal."""
+
+    __slots__ = ("outcome",)
+
+    def __init__(self) -> None:
+        self.outcome: RecoveryOutcome = RecoveryOutcome()
+
+
 class VaultLockBusyError(RuntimeError):
     """Raised when an advisory lock stays held past the configured timeout.
 
@@ -194,6 +205,7 @@ class FilesystemVaultWriter:
         *,
         operation_fault_injector: FaultInjector | None = None,
         write_policy: WritePolicy | None = None,
+        recovery_state: RecoveryState | None = None,
     ) -> None:
         self._vault_root = vault_root.expanduser().resolve()
         self._settings = settings
@@ -218,7 +230,12 @@ class FilesystemVaultWriter:
             write_paths=settings.write_paths,
             memory_root=self._memory_root,
         )
-        self._recovery_outcome = RecoveryOutcome()
+        self._recovery_state = RecoveryState() if recovery_state is None else recovery_state
+
+    @property
+    def recovery_state(self) -> RecoveryState:
+        """Return the recovery scan state this writer reads and updates."""
+        return self._recovery_state
 
     def _probe_write_roots_durability(self) -> DurabilityStatus:
         """Probe every root this writer puts notes under; report the weakest one.
@@ -254,12 +271,12 @@ class FilesystemVaultWriter:
     @property
     def recovery_blocked(self) -> tuple[BlockedOperation, ...]:
         """Return the blocked operations observed by the latest complete scan."""
-        return self._recovery_outcome.blocked
+        return self._recovery_state.outcome.blocked
 
     @property
     def recovery_unexpected_entries(self) -> tuple[str, ...]:
         """Return the recovery-directory entries the latest scan could not classify."""
-        return self._recovery_outcome.unexpected_entries
+        return self._recovery_state.outcome.unexpected_entries
 
     async def write_note_atomic(
         self,
@@ -422,7 +439,7 @@ class FilesystemVaultWriter:
         try:
             return self._batch_transaction.has_pending_batches()
         except UnexpectedRecoveryEntryError as exc:
-            self._recovery_outcome = RecoveryOutcome(unexpected_entries=exc.entries)
+            self._recovery_state.outcome = RecoveryOutcome(unexpected_entries=exc.entries)
             raise
 
     async def recover_operations(self) -> int:
@@ -1087,7 +1104,7 @@ class FilesystemVaultWriter:
                 recover_organization_batches=recover_organization_batches,
             )
         except UnexpectedRecoveryEntryError as exc:
-            self._recovery_outcome = RecoveryOutcome(unexpected_entries=exc.entries)
+            self._recovery_state.outcome = RecoveryOutcome(unexpected_entries=exc.entries)
             raise
 
     def _recover_operations_scan_sync(
@@ -1101,7 +1118,7 @@ class FilesystemVaultWriter:
         )
         if batch_outcome.blocked:
             outcome = RecoveryOutcome(blocked=batch_outcome.blocked)
-            self._recovery_outcome = outcome
+            self._recovery_state.outcome = outcome
             return outcome
         recovered = batch_outcome.recovered
         blocked: list[BlockedOperation] = []
@@ -1178,7 +1195,7 @@ class FilesystemVaultWriter:
                     continue
                 self._operation_journal.remove_pending(record.operation_id)
         outcome = RecoveryOutcome(recovered=recovered, blocked=tuple(blocked))
-        self._recovery_outcome = outcome
+        self._recovery_state.outcome = outcome
         if purge_history and not blocked:
             with self._advisory_lock("oplog"):
                 self._operation_journal.purge_history()
@@ -1281,7 +1298,7 @@ class FilesystemVaultWriter:
                         log_error=False,
                     )
                 )
-        self._recovery_outcome = RecoveryOutcome(
+        self._recovery_state.outcome = RecoveryOutcome(
             blocked=tuple(blocked),
             unexpected_entries=tuple(sorted(unexpected)),
         )
@@ -1353,7 +1370,7 @@ class FilesystemVaultWriter:
                 repair.after_hash,
                 repair.actor,
             )
-        self._recovery_outcome = RecoveryOutcome()
+        self._recovery_state.outcome = RecoveryOutcome()
         return RecoveryRepairResult(
             operation_id=cleaned_operation_id,
             repair_operation_id=repair.operation_id,

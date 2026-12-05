@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import sqlite3
 import time
@@ -23,6 +24,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+import yaml
 
 from datacron.core.config import Settings
 from datacron.core.frontmatter import parse as frontmatter_parse
@@ -41,6 +43,7 @@ from datacron.mcp.sandbox import sanitize_metadata_value
 from datacron.mcp.server import _startup_recover_operations, build_app
 from datacron.mcp.tool_contract import GetHealthOutput
 from datacron.mcp.tools import ops
+from datacron.mcp.tools.runbook import _runbook_capture_impl
 from datacron.reliability import (
     WIKILINK_EXISTING_UNDER_OTHER_TITLE_OR_ALIAS,
     WIKILINK_NONEXISTENT,
@@ -430,3 +433,99 @@ def test_reliability_skips_symlink_dir_and_tolerates_non_utf8_sidecar_ulids(
     assert scan.notes_count == 1
     hashed = [rel_path for rel_path, _digest in scan.content_hashes]
     assert hashed == ["notes/ok.md"]
+
+
+_RUNBOOK_TEMPLATE: dict[str, Any] = {
+    "language": "en",
+    "readme": "README",
+    "observation_label": "On site",
+    "roles": {
+        "troubleshooting": {
+            "stem": "50-troubleshooting",
+            "match": r"^\d{2}-troubleshooting$",
+            "title": "Troubleshooting",
+        },
+    },
+    "labels": {
+        "symptom": "Symptom",
+        "cause": "Cause",
+        "fix": "Fix",
+        "not_captured": "Not captured",
+        "update": "Update",
+        "placeholder": "Placeholder",
+        "meaning": "Meaning",
+        "value": "On site",
+        "skeleton": "Not captured yet.",
+        "readme_title": "{slug} runbook",
+        "documents": "Documents",
+    },
+    "routing": {"error_fix": "troubleshooting"},
+}
+
+
+async def test_get_health_reports_a_block_found_by_a_runbook_domain_writer(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    rel_path = "projects/datacron/50-troubleshooting.md"
+    (vault / rel_path).parent.mkdir(parents=True)
+    (vault / rel_path).write_bytes(b"# Troubleshooting\n\nState: written.\n")
+    (vault / "_memory").mkdir()
+    config = vault / ".datacron" / "VAULT.yaml"
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "runbooks": {
+                    "templates": {"infra": copy.deepcopy(_RUNBOOK_TEMPLATE)},
+                    "domains": {"personal": {"root": "projects", "members": ["datacron"]}},
+                }
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    settings = Settings(
+        read_paths=[vault],
+        write_paths=[vault / "_memory"],
+        runbook_vault=vault,
+        vault_root=vault,
+    )
+    app = build_app(settings=settings, vault_root=vault)
+    main_writer = cast("FilesystemVaultWriter", vars(app.vault_writer)["_delegate"])
+    await app.store.open(sidecar_index_db(vault))
+    try:
+        await _startup_recover_operations(app)
+        assert main_writer.recovery_blocked == ()
+        main_writer._operation_journal.write_pending(
+            OperationRecord(
+                operation_id="runbook-blocked-operation",
+                timestamp="2026-08-10T00:00:01+00:00",
+                op="patch_section",
+                tool="runbook_capture",
+                note_id=None,
+                rel_path=rel_path,
+                before_hash=sha256_bytes(b"before\n"),
+                after_hash=sha256_bytes(b"after\n"),
+                actor="health-test",
+                parameters={},
+                history_stored=True,
+            )
+        )
+
+        receipt = await _runbook_capture_impl(
+            app,
+            subject="datacron",
+            kind="error_fix",
+            evidence="measured",
+            source="incident 2026-10-20",
+            fields={"symptom": "Queue stalls", "cause": "Relay stopped", "fix": "Start it"},
+            observed_on="2026-10-20",
+        )
+        health = await build_health(app, detail="full", limit=1)
+    finally:
+        await app.store.close()
+
+    assert receipt["error"]["code"] == "recovery_required"
+    assert health["recovery"]["required"] is True
+    assert health["recovery"]["blocked_operations"] == 1

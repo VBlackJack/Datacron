@@ -36,7 +36,9 @@ The response contains:
   concrete I/O operation will allow a write;
 - `recovery`: whether blocked operations require explicit repair, their count, and bounded
   content-free evidence in `detail=full` mode, plus `unexpected_entries`, the vault-relative
-  paths of files in a recovery directory that recovery cannot classify (see below);
+  paths of files in a recovery directory that recovery cannot classify (see below). It reflects
+  the latest recovery scan by any writer of this server, runbook domain writers included: they
+  share one operation journal;
 - `scrubber`: last completed scrub, current pass and index generation, coverage,
   checked bytes, canary state, and path/type anomaly evidence;
 - `invariants`: I1 through I15 from packaged `reliability_evidence.json`.

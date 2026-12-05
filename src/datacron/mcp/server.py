@@ -120,7 +120,12 @@ from datacron.core.scope import (
 )
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import SKIPPED_FOLDERS, build_configured_reader
-from datacron.core.vault_writer import OperationRecoveryError, VaultLockBusyError
+from datacron.core.vault_writer import (
+    FilesystemVaultWriter,
+    OperationRecoveryError,
+    RecoveryState,
+    VaultLockBusyError,
+)
 from datacron.indexing.chunk_memo import ChunkMemo
 from datacron.mcp.guidance import ERROR_ACTIONS
 from datacron.mcp.identity import CallerIdentityProvider, StdioCallerIdentityProvider
@@ -588,14 +593,17 @@ def build_app(
         )
     resolved_reader.bind_note_path_lookup(store.get_note_rel_path)
     if vault_writer is None:
-        from datacron.core.vault_writer import FilesystemVaultWriter  # noqa: PLC0415
-
         vault_writer = FilesystemVaultWriter(
             resolved_root,
             resolved_settings,
             vault_config,
             write_policy=write_policy,
         )
+    # The writer is still unwrapped here; an injected non-filesystem writer keeps
+    # separate recovery state for the domain writers.
+    shared_recovery_state = (
+        vault_writer.recovery_state if isinstance(vault_writer, FilesystemVaultWriter) else None
+    )
     resolved_writer = ScopedVaultWriter(vault_writer, resolved_scope, write_policy)
     runbook_vault = resolved_settings.runbook_vault or default_runbook_vault(
         resolved_root, resolved_memory_root
@@ -626,6 +634,7 @@ def build_app(
             admission_policy=admission_policy,
             scope=scope,
             write_policy=write_policy,
+            recovery_state=shared_recovery_state,
         )
     if ripgrep is None:
         from datacron.indexing.ripgrep import (  # noqa: PLC0415
@@ -680,6 +689,7 @@ def _build_runbook_writers(
     admission_policy: NoteAdmissionPolicy,
     scope: VaultScope | None,
     write_policy: WritePolicy,
+    recovery_state: RecoveryState | None = None,
 ) -> dict[str, RunbookDomainRuntime]:
     """Return one writer per runbook domain, each confined to its own root, or none.
 
@@ -692,6 +702,8 @@ def _build_runbook_writers(
     vault, masked, excluded, linked, missing, overlapping another) means no writer
     at all: the capture is not offered and the reason is logged. A domain outside
     the policy's ``allowed_write_roots`` is dropped alone and the others stay.
+    Domain writers share the main writer's operation journal and, through
+    ``recovery_state``, its latest recovery scan.
     """
     if vault_config.runbooks is None or settings.read_only:
         return {}
@@ -712,8 +724,6 @@ def _build_runbook_writers(
         # simply not offered, and the reason is logged where an operator looks.
         _LOGGER.warning("runbook capture disabled: %s", exc)
         return {}
-    from datacron.core.vault_writer import FilesystemVaultWriter  # noqa: PLC0415
-
     runtimes: dict[str, RunbookDomainRuntime] = {}
     for name, root in roots.items():
         if (
@@ -733,7 +743,11 @@ def _build_runbook_writers(
             canonical if scope is None else ConjunctiveVaultScope(canonical, scope)
         )
         delegate = FilesystemVaultWriter(
-            vault_root, domain_settings, vault_config, write_policy=write_policy
+            vault_root,
+            domain_settings,
+            vault_config,
+            write_policy=write_policy,
+            recovery_state=recovery_state,
         )
         runtimes[name] = RunbookDomainRuntime(
             root=root, writer=ScopedVaultWriter(delegate, domain_scope, write_policy)
