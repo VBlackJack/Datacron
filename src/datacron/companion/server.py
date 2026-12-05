@@ -88,6 +88,11 @@ MAX_REQUEST_BODY_BYTES: Final[int] = 262_144
 # Bounds every socket read and write, so a client that announces a body and never
 # sends it cannot hold a handler thread forever.
 REQUEST_SOCKET_TIMEOUT_SECONDS: Final[float] = 30.0
+# Cross-origin isolation headers sent on every response (defense in depth).
+_ISOLATION_HEADERS: Final[tuple[tuple[str, str], ...]] = (
+    ("Cross-Origin-Opener-Policy", "same-origin"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
+)
 _SESSION_TOKEN_BYTES: Final[int] = 24
 _SCRIPT_NONCE_BYTES: Final[int] = 18
 
@@ -241,6 +246,8 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
+        for name, value in _ISOLATION_HEADERS:
+            self.send_header(name, value)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -253,6 +260,8 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
+        for name, value in _ISOLATION_HEADERS:
+            self.send_header(name, value)
         self.send_header("Content-Security-Policy", _html_csp(nonce))
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()

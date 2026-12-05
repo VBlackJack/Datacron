@@ -278,3 +278,14 @@ sert une page HTML unique protégée par un nonce CSP par réponse et un jeton d
 valide `Host` et `Origin` sur les routes API **`GET` comme `POST`**, refuse d'enregistrer la racine
 du profil utilisateur (`Path.home()`) comme cible de vault, et traduit `ReadOnlyModeError`,
 `PathConfinementError` et `SystemPolicyError` en statut HTTP `403`.
+
+Chaque réponse porte aussi `Content-Security-Policy` (`frame-ancestors 'none'`),
+`Cross-Origin-Opener-Policy: same-origin` et `Cross-Origin-Resource-Policy: same-origin`.
+
+Le jeton de session protège contre les pages web : CSRF, DNS rebinding, lectures inter-origines et
+inclusion dans un cadre. Il n'authentifie pas les processus locaux. Tout ce qui peut se connecter à
+`127.0.0.1`, y compris la session d'un autre compte sur un hôte partagé (Remote Desktop Session
+Host, Linux multi-utilisateur), peut charger la page, lire le jeton et agir avec les droits du
+vault, du profil et de l'enregistrement MCP de l'utilisateur du Companion. Lancer le Companion
+uniquement là où tous les comptes locaux sont de confiance, et l'arrêter (Ctrl+C) après usage. Les
+processus du même utilisateur sont hors périmètre : ils peuvent déjà lire le vault.
