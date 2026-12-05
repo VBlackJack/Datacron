@@ -12,6 +12,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 ### Fixed
 
 - **Migration texts name `_runbooks/`**: the Companion migration description and both deletion confirmations, the `migrate-memory` CLI help and messages, and the setup guide (EN and FR) now list `_runbooks/` next to `.datacron/` and `_memory/` wherever they say what is copied, verified or removed.
+- **Companion keeps keyboard focus and quiets its live regions**: the Inbox keeps keyboard focus across list redraws, after marking a change reviewed, after a revert and after loading more; the output panels are no longer live regions except the diagnostics panel (every action announces a one-line summary in the status bar instead, and a stale error no longer lingers after a successful refresh or save), every focusable panel is a named region, and inbox rows expose separate title, state and detail elements.
 - **French revert action no longer collides with Cancel**: the French inbox revert button and its messages now use restore wording (restaurer, restauration) instead of annuler, so the action no longer collides with the confirmation dialog's Cancel button.
 
 ## [2026.1205.00] - 2026-12-05

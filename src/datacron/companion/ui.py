@@ -238,6 +238,7 @@ textarea { font-family: var(--font-mono); min-height: 90px; resize: vertical; }
   background: var(--surface);
   outline: 1px solid var(--accent);
 }
+.list-line { display: block; }
 .list-meta { font-size: 11px; color: var(--text-secondary); }
 .check-row {
   min-height: 36px;
@@ -385,7 +386,8 @@ _HTML_BODY: Final[str] = """
           <button class="btn" id="btn-cleanup-only"
             data-i18n="vaults.cleanup_only_button"></button>
         </div>
-        <div id="vaults-output" tabindex="0" class="mono-box panel" aria-live="polite"></div>
+        <div tabindex="0" role="region" aria-label="" data-i18n-aria="vaults.output_label"
+          id="vaults-output" class="mono-box panel"></div>
       </div>
     </section>
 
@@ -419,10 +421,11 @@ _HTML_BODY: Final[str] = """
         </div>
       </div>
       <div class="grid-2">
-        <div class="card" id="search-results-list" aria-live="polite"></div>
+        <div class="card" id="search-results-list"></div>
         <div class="card">
-          <h2 data-i18n="search.preview_title"></h2>
-          <div id="search-preview-box" tabindex="0" class="mono-box panel" aria-live="polite"></div>
+          <h2 id="search-preview-title" data-i18n="search.preview_title"></h2>
+          <div id="search-preview-box" tabindex="0" role="region"
+            aria-labelledby="search-preview-title" class="mono-box panel"></div>
         </div>
       </div>
     </section>
@@ -434,10 +437,11 @@ _HTML_BODY: Final[str] = """
           <button class="btn btn-primary" id="btn-graph-analyze"
             data-i18n="graph.analyze_button"></button>
         </div>
-        <div id="graph-output" tabindex="0" class="mono-box panel" aria-live="polite"></div>
+        <div tabindex="0" role="region" aria-label="" data-i18n-aria="graph.output_label"
+          id="graph-output" class="mono-box panel"></div>
       </div>
       <div class="card">
-        <h2 data-i18n="graph.compaction_title"></h2>
+        <h2 id="compact-title" data-i18n="graph.compaction_title"></h2>
         <label for="inp-compact-days" data-i18n="graph.compaction_days_label"></label>
         <input type="number" id="inp-compact-days" value="30" min="0" class="input-narrow" />
         <div class="row">
@@ -446,7 +450,8 @@ _HTML_BODY: Final[str] = """
           <button class="btn btn-primary" id="btn-compact-apply"
             data-i18n="graph.compaction_apply_btn"></button>
         </div>
-        <div id="compact-output" tabindex="0" class="mono-box panel" aria-live="polite"></div>
+        <div id="compact-output" tabindex="0" role="region" aria-labelledby="compact-title"
+          class="mono-box panel"></div>
       </div>
     </section>
 
@@ -471,7 +476,8 @@ _HTML_BODY: Final[str] = """
           <button class="btn btn-primary" id="btn-mcp-configure"
             data-i18n="mcp.configure_button"></button>
         </div>
-        <div id="mcp-targets-box" tabindex="0" class="mono-box panel" aria-live="polite"></div>
+        <div tabindex="0" role="region" aria-label="" data-i18n-aria="mcp.targets_label"
+          id="mcp-targets-box" class="mono-box panel"></div>
       </div>
     </section>
 
@@ -486,7 +492,8 @@ _HTML_BODY: Final[str] = """
           <button class="btn" id="btn-audit-export-csv"
             data-i18n="history.export_csv"></button>
         </div>
-        <div id="history-output" tabindex="0" class="mono-box panel" aria-live="polite"></div>
+        <div tabindex="0" role="region" aria-label="" data-i18n-aria="history.output_label"
+          id="history-output" class="mono-box panel"></div>
       </div>
     </section>
 
@@ -503,17 +510,17 @@ _HTML_BODY: Final[str] = """
           <div>
             <label for="inp-inbox-note" data-i18n="inbox.filter_note"></label>
             <input type="text" id="inp-inbox-note" aria-label="Note path filter"
-              data-i18n-aria="inbox.filter_note" data-i18n-placeholder="inbox.filter_note" />
+              data-i18n-aria="inbox.filter_note" />
           </div>
           <div>
             <label for="inp-inbox-tool" data-i18n="inbox.filter_tool"></label>
             <input type="text" id="inp-inbox-tool" aria-label="Tool filter"
-              data-i18n-aria="inbox.filter_tool" data-i18n-placeholder="inbox.filter_tool" />
+              data-i18n-aria="inbox.filter_tool" />
           </div>
           <div>
             <label for="inp-inbox-actor" data-i18n="inbox.filter_actor"></label>
             <input type="text" id="inp-inbox-actor" aria-label="Actor filter"
-              data-i18n-aria="inbox.filter_actor" data-i18n-placeholder="inbox.filter_actor" />
+              data-i18n-aria="inbox.filter_actor" />
           </div>
           <div>
             <label for="sel-inbox-since" data-i18n="inbox.filter_since"></label>
@@ -535,7 +542,7 @@ _HTML_BODY: Final[str] = """
       </div>
       <div class="grid-2">
         <div class="card">
-          <div id="inbox-list" role="group" aria-label="Journaled changes"
+          <div id="inbox-list" tabindex="-1" role="group" aria-label="Journaled changes"
             data-i18n-aria="inbox.list_label"></div>
           <button class="btn" id="btn-inbox-more" aria-label="Load more"
             data-i18n-aria="inbox.load_more" data-i18n="inbox.load_more" hidden></button>
@@ -565,15 +572,17 @@ _HTML_BODY: Final[str] = """
             data-i18n="doctor.run_button"></button>
           <span id="doctor-overall-badge" class="badge" role="status"></span>
         </div>
-        <div tabindex="0" id="doctor-output" class="mono-box panel" aria-live="polite"></div>
+        <div tabindex="0" role="region" aria-label="" data-i18n-aria="doctor.output_label"
+          id="doctor-output" class="mono-box panel" aria-live="polite"></div>
       </div>
       <div class="card">
         <div class="row">
-          <h2 data-i18n="doctor.stats_title"></h2>
+          <h2 id="doctor-stats-title" data-i18n="doctor.stats_title"></h2>
           <button class="btn" id="btn-stats-reload"
             data-i18n="doctor.stats_reload_button"></button>
         </div>
-        <div tabindex="0" id="doctor-stats-output" class="mono-box panel" aria-live="polite"></div>
+        <div tabindex="0" role="region" aria-labelledby="doctor-stats-title"
+          id="doctor-stats-output" class="mono-box panel"></div>
       </div>
     </section>
 
@@ -583,8 +592,9 @@ _HTML_BODY: Final[str] = """
         <div class="row">
           <span class="badge" id="lbl-vault-cfg-status" role="status"></span>
         </div>
-        <div tabindex="0" id="vault-cfg-errors" class="mono-box panel" hidden>
-          <h2 data-i18n="settings.errors_title"></h2>
+        <div tabindex="0" role="region" aria-labelledby="vault-cfg-errors-title"
+          id="vault-cfg-errors" class="mono-box panel" hidden>
+          <h2 id="vault-cfg-errors-title" data-i18n="settings.errors_title"></h2>
           <ul id="vault-cfg-error-list"></ul>
         </div>
         <label class="row check-row" id="row-vault-cfg-reset" hidden>
@@ -629,6 +639,8 @@ let APP_STATE = null;
 // the fields edited since, and fails with a conflict if the file changed meanwhile.
 let VAULT_CFG_BASE = null;
 let BUSY = false;
+let PENDING_FOCUS = null;
+let CONNECTED_ANNOUNCED = false;
 let GRAPH_CACHE = null;
 let HISTORY_CACHE = null;
 let STATS_CACHE = null;
@@ -684,12 +696,23 @@ function refreshActionAvailability() {
   updateVaultCfgSaveState();
 }
 
+// A .btn is disabled while an action runs, so focus aimed at one is deferred to runAction's
+// finally block, after the buttons are enabled again.
+function focusAfterAction(el) {
+  PENDING_FOCUS = el;
+}
+
+function isFocusable(el) {
+  return Boolean(el && el.isConnected && !el.disabled && !el.hidden);
+}
+
 async function runAction(btn, fn) {
   if (BUSY) {
     setStatus(i18nText("app.busy"));
     return;
   }
   BUSY = true;
+  PENDING_FOCUS = null;
   const activeEl = document.activeElement;
   const buttons = Array.from(document.querySelectorAll("button.btn"));
   buttons.forEach((b) => { b.disabled = true; });
@@ -711,7 +734,11 @@ async function runAction(btn, fn) {
     document.body.removeAttribute("aria-busy");
     BUSY = false;
     refreshActionAvailability();
-    if (
+    const pendingFocus = PENDING_FOCUS;
+    PENDING_FOCUS = null;
+    if (isFocusable(pendingFocus)) {
+      pendingFocus.focus({ preventScroll: true });
+    } else if (
       activeEl &&
       activeEl.isConnected &&
       !activeEl.disabled &&
@@ -844,9 +871,11 @@ function appendRows(container, title, rows) {
 }
 
 function appendList(container, title, lines) {
-  const heading = document.createElement("h2");
-  heading.textContent = title;
-  container.appendChild(heading);
+  if (title) {
+    const heading = document.createElement("h2");
+    heading.textContent = title;
+    container.appendChild(heading);
+  }
   const list = document.createElement("ul");
   const shown = lines.length ? lines : [i18nText("graph.none_found")];
   shown.forEach((line) => {
@@ -882,7 +911,7 @@ function renderGraph(out) {
 function renderMcpTargets(targets) {
   const box = document.getElementById("mcp-targets-box");
   box.replaceChildren();
-  appendList(box, i18nText("mcp.headline"), (targets || []).map((tgt) =>
+  appendList(box, null, (targets || []).map((tgt) =>
     tgt.display_name + " (" + translateChoice("scope", tgt.scope) + "): " +
     i18nText(tgt.already_configured ? "mcp.status_configured" : "mcp.status_not_configured") +
     " - " + tgt.config_path));
@@ -891,7 +920,7 @@ function renderMcpTargets(targets) {
 function renderMcpSetup(out) {
   const box = document.getElementById("mcp-targets-box");
   box.replaceChildren();
-  appendList(box, i18nText("mcp.headline"), (out.installed || []).map((item) =>
+  appendList(box, null, (out.installed || []).map((item) =>
     item.display_name + " (" + translateChoice("scope", item.scope) + "): " +
     i18nText(item.installed ? "mcp.status_installed" : "mcp.status_failed") +
     (item.detail ? " - " + item.detail : "")));
@@ -900,12 +929,20 @@ function renderMcpSetup(out) {
   }
 }
 
+function syncModeLabel(mode) {
+  return i18nText(mode === "rebuild" ? "vaults.sync_mode_rebuild" : "vaults.sync_mode_incremental");
+}
+
+function announceSync(out) {
+  const reindexed = Number((out.stats || {}).reindexed_notes || 0);
+  setStatus(pluralText("vaults.sync_done", reindexed, { mode: syncModeLabel(out.mode) }));
+}
+
 function renderSync(out) {
   SYNC_CACHE = out;
   const box = document.getElementById("vaults-output");
   box.replaceChildren();
-  const modeLabel = i18nText("vaults.sync_mode_" + String(out.mode || "")) || out.mode;
-  appendRows(box, null, [[i18nText("vaults.result_mode"), modeLabel]]);
+  appendRows(box, null, [[i18nText("vaults.result_mode"), syncModeLabel(out.mode)]]);
   appendRows(box, i18nText("vaults.result_stats"),
     Object.entries(out.stats || {}).map(([key, value]) => [
       i18nText("vaults.sync_stat_" + key) || key,
@@ -946,7 +983,7 @@ function renderHistory(out) {
     box.textContent = i18nText("history.empty_log");
     return;
   }
-  appendList(box, i18nText("history.headline"),
+  appendList(box, null,
     ops.map((op) => op.timestamp + "  " + op.tool + "  " + op.rel_path));
 }
 
@@ -1065,6 +1102,7 @@ async function downloadAuditExport(fmt) {
 
 // Memory inbox state: the rows loaded so far, the review-state hash the next mark must
 // present, and the row whose diff is open.
+const INBOX_ROW_ID_PREFIX = "inbox-row-";
 const INBOX = {
   rows: [], total: 0, stateHash: null, writesEnabled: false, selected: null, loaded: false,
   diff: null
@@ -1088,26 +1126,50 @@ function inboxSelectedRow() {
   return INBOX.rows.find((row) => row.operation_id === INBOX.selected) || null;
 }
 
+function inboxRowElement(operationId) {
+  const rows = Array.from(document.querySelectorAll("#inbox-list [data-operation-id]"));
+  return rows.find((el) => el.getAttribute("data-operation-id") === operationId) || null;
+}
+
+// Focus the row of a change, or the list itself when that row is gone.
+function focusInboxRow(operationId) {
+  const target = (operationId && inboxRowElement(operationId)) ||
+    document.getElementById("inbox-list");
+  target.focus({ preventScroll: true });
+}
+
 function renderInboxList() {
   const list = document.getElementById("inbox-list");
+  const active = document.activeElement;
+  const focusedId = active && active !== list && list.contains(active)
+    ? active.getAttribute("data-operation-id") : null;
   list.replaceChildren();
   if (!INBOX.rows.length) {
     list.textContent = i18nText("inbox.empty");
   }
-  INBOX.rows.forEach((row) => {
+  INBOX.rows.forEach((row, index) => {
     const item = document.createElement("button");
     item.type = "button";
+    item.setAttribute("data-operation-id", row.operation_id);
     item.className = "list-item" + (row.operation_id === INBOX.selected ? " selected" : "");
     if (row.operation_id === INBOX.selected) item.setAttribute("aria-current", "true");
-    const title = document.createElement("div");
+    const idBase = INBOX_ROW_ID_PREFIX + index;
+    const title = document.createElement("span");
+    title.id = idBase + "-title";
+    title.className = "list-line";
     title.textContent = row.title || row.rel_path;
-    const meta = document.createElement("div");
-    meta.className = "list-meta";
-    meta.textContent = [
-      row.timestamp, row.op, row.tool, row.actor, row.rel_path,
-      i18nText(row.reviewed ? "inbox.row_reviewed" : "inbox.row_unreviewed")
-    ].join("  |  ");
+    const state = document.createElement("span");
+    state.id = idBase + "-state";
+    state.className = "list-line list-meta";
+    state.textContent = i18nText(row.reviewed ? "inbox.row_reviewed" : "inbox.row_unreviewed");
+    const meta = document.createElement("span");
+    meta.id = idBase + "-meta";
+    meta.className = "list-line list-meta";
+    meta.textContent = [row.timestamp, row.op, row.tool, row.actor, row.rel_path].join("  |  ");
+    item.setAttribute("aria-labelledby", title.id + " " + state.id);
+    item.setAttribute("aria-describedby", meta.id);
     item.appendChild(title);
+    item.appendChild(state);
     item.appendChild(meta);
     item.addEventListener("click", () => runAction(null, () => openInboxRow(row.operation_id)));
     list.appendChild(item);
@@ -1116,6 +1178,8 @@ function renderInboxList() {
     i18nText("inbox.summary"), { returned: INBOX.rows.length, total: INBOX.total });
   document.getElementById("btn-inbox-more").hidden = INBOX.rows.length >= INBOX.total;
   document.getElementById("inbox-writes-hint").hidden = INBOX.writesEnabled;
+  if (focusedId) focusInboxRow(focusedId);
+  else if (active === list) list.focus({ preventScroll: true });
 }
 
 function renderInboxDiff(result) {
@@ -1163,10 +1227,14 @@ function renderInboxDiff(result) {
   if (result.truncated) note.textContent += " " + i18nText("inbox.diff_truncated");
 }
 
-function inboxPlural(keyPrefix, count) {
+function pluralText(keyPrefix, count, extraParams) {
   const rule = new Intl.PluralRules(document.documentElement.lang || "en").select(count);
   const suffix = rule === "one" ? "_one" : "_other";
-  return formatText(i18nText(keyPrefix + suffix), { count: count });
+  return formatText(i18nText(keyPrefix + suffix), Object.assign({ count: count }, extraParams));
+}
+
+function inboxPlural(keyPrefix, count) {
+  return pluralText(keyPrefix, count, {});
 }
 
 function clearInboxDetail() {
@@ -1231,6 +1299,7 @@ async function openInboxRow(operationId) {
 async function loadInbox(append) {
   const offset = append ? INBOX.rows.length : 0;
   const res = await apiCall("/api/inbox?" + inboxFilterParams(offset).toString());
+  const firstAppended = append && res.operations.length ? res.operations[0].operation_id : null;
   INBOX.rows = append ? INBOX.rows.concat(res.operations) : res.operations;
   INBOX.total = res.total;
   INBOX.stateHash = res.state_hash;
@@ -1238,6 +1307,7 @@ async function loadInbox(append) {
   INBOX.loaded = true;
   if (!inboxSelectedRow()) clearInboxDetail();
   renderInboxList();
+  if (firstAppended && INBOX.rows.length >= INBOX.total) focusInboxRow(firstAppended);
 }
 
 async function postInboxReview(row) {
@@ -1267,12 +1337,16 @@ async function toggleInboxReview() {
   row.reviewed = res.reviewed;
   setStatus(i18nText(res.reviewed ? "inbox.marked_reviewed" : "inbox.marked_unreviewed"));
   if (res.reviewed && document.getElementById("chk-inbox-unreviewed").checked) {
+    const removedIndex = INBOX.rows.findIndex((item) => item.operation_id === row.operation_id);
     INBOX.rows = INBOX.rows.filter((item) => item.operation_id !== row.operation_id);
     INBOX.total = Math.max(0, INBOX.total - 1);
     clearInboxDetail();
-  } else {
-    renderInboxActions(INBOX.diff ? INBOX.diff.status : "");
+    renderInboxList();
+    const nextRow = INBOX.rows[removedIndex] || INBOX.rows[removedIndex - 1];
+    focusInboxRow(nextRow ? nextRow.operation_id : null);
+    return;
   }
+  renderInboxActions(INBOX.diff ? INBOX.diff.status : "");
   renderInboxList();
 }
 
@@ -1307,6 +1381,9 @@ async function revertInboxRow() {
   else if (!res.indexed) key = "inbox.revert_index_incomplete";
   await loadInbox(false);
   if (INBOX.selected) await openInboxRow(INBOX.selected);
+  focusAfterAction(inboxSelectedRow()
+    ? document.getElementById("btn-inbox-review")
+    : document.getElementById("inbox-list"));
   setStatus(i18nText(key));
 }
 
@@ -1389,7 +1466,10 @@ function renderState(state) {
   const rdy = state.readiness;
 
   document.getElementById("lang-select").value = prof.ui_language;
-  setStatus(state.i18n.app.connected);
+  if (!CONNECTED_ANNOUNCED) {
+    CONNECTED_ANNOUNCED = true;
+    setStatus(state.i18n.app.connected);
+  }
   document.getElementById("stat-notes").textContent = String(rdy.index_stats.note_count);
   document.getElementById("stat-chunks").textContent = String(rdy.index_stats.chunk_count);
   document.getElementById("stat-gen").textContent = String(rdy.index_stats.generation);
@@ -1505,6 +1585,19 @@ async function saveTopology() {
     profile: collectProfileDraft()
   });
   renderState(st);
+  setStatus(i18nText("vaults.topology_saved"));
+}
+
+async function refreshAndAnnounce() {
+  await refreshState();
+  setStatus(i18nText("app.refreshed"));
+}
+
+function announceMigration(mig) {
+  setStatus(pluralText("vaults.migration_done", Number(mig.verified_files || 0), {
+    source: i18nText(mig.source_cleaned
+      ? "vaults.result_source_cleaned" : "vaults.result_source_kept")
+  }));
 }
 
 async function savePreferences(preferences) {
@@ -1702,6 +1795,7 @@ async function executeSearch() {
     mode: document.getElementById("sel-search-mode").value
   });
   renderSearchResults(res);
+  setStatus(pluralText("search.results_found", ((res && res.results) || []).length, {}));
 }
 
 function clearSearch() {
@@ -1729,6 +1823,7 @@ async function runMigration() {
   });
   await refreshState();
   renderMigration(out.migration, reconfigure);
+  announceMigration(out.migration);
 }
 
 async function runCleanupOnly() {
@@ -1741,6 +1836,10 @@ async function runCleanupOnly() {
   });
   await refreshState();
   renderMigration(out.migration, false);
+  setStatus(formatText(i18nText("vaults.cleanup_done"), {
+    source: i18nText(out.migration.source_cleaned
+      ? "vaults.result_source_cleaned" : "vaults.result_source_kept")
+  }));
 }
 
 function formatCompactionValue(val) {
@@ -1761,7 +1860,7 @@ function renderCompaction(out) {
   const rows = Object.entries(out || {})
     .filter(([_k, v]) => !Array.isArray(v) && (v === null || typeof v !== "object"))
     .map(([k, v]) => [translateCompactionField(k), formatCompactionValue(v)]);
-  if (rows.length) appendRows(box, i18nText("graph.compaction_title"), rows);
+  if (rows.length) appendRows(box, null, rows);
   Object.entries(out || {}).forEach(([k, v]) => {
     if (Array.isArray(v)) {
       appendList(box, translateCompactionField(k), v.map((entry) =>
@@ -1800,9 +1899,10 @@ window.addEventListener("DOMContentLoaded", () => {
     const out = await apiCall("/api/sync", "POST", { rebuild: false });
     await refreshState();
     renderSync(out);
+    announceSync(out);
   }));
   const globalRefreshBtn = document.getElementById("btn-global-refresh");
-  globalRefreshBtn.addEventListener("click", () => runAction(globalRefreshBtn, refreshState));
+  globalRefreshBtn.addEventListener("click", () => runAction(globalRefreshBtn, refreshAndAnnounce));
   document.getElementById("lang-select").addEventListener("change", () =>
     runAction(null, saveLanguage)
   );
@@ -1813,6 +1913,7 @@ window.addEventListener("DOMContentLoaded", () => {
     const out = await apiCall("/api/sync", "POST", { rebuild: false });
     await refreshState();
     renderSync(out);
+    announceSync(out);
   }));
   const syncRebuildBtn = document.getElementById("btn-sync-rebuild");
   syncRebuildBtn.addEventListener("click", () => runAction(syncRebuildBtn, async () => {
@@ -1820,6 +1921,7 @@ window.addEventListener("DOMContentLoaded", () => {
     const out = await apiCall("/api/sync", "POST", { rebuild: true });
     await refreshState();
     renderSync(out);
+    announceSync(out);
   }));
   const migrateBtn = document.getElementById("btn-migrate-dual");
   migrateBtn.addEventListener("click", () => runAction(migrateBtn, runMigration));
@@ -1842,7 +1944,9 @@ window.addEventListener("DOMContentLoaded", () => {
   });
   const graphBtn = document.getElementById("btn-graph-analyze");
   graphBtn.addEventListener("click", () => runAction(graphBtn, async () => {
-    renderGraph(await apiCall("/api/graph-health", "POST", {}));
+    const out = await apiCall("/api/graph-health", "POST", {});
+    renderGraph(out);
+    setStatus(pluralText("graph.analysis_done", out.broken_link_count, { notes: out.total_notes }));
   }));
   const compactPrevBtn = document.getElementById("btn-compact-preview");
   compactPrevBtn.addEventListener("click", () => runAction(compactPrevBtn, async () => {
@@ -1851,6 +1955,8 @@ window.addEventListener("DOMContentLoaded", () => {
       dry_run: true
     });
     renderCompaction(out);
+    setStatus(pluralText("graph.compaction_preview_done", Math.max(0,
+      (out.candidate_journals || []).length - (out.skipped_notes || []).length), {}));
   }));
   const compactApplyBtn = document.getElementById("btn-compact-apply");
   compactApplyBtn.addEventListener("click", () => runAction(compactApplyBtn, async () => {
@@ -1859,8 +1965,9 @@ window.addEventListener("DOMContentLoaded", () => {
       older_than_days: parseInt(document.getElementById("inp-compact-days").value || "30", 10),
       dry_run: false
     });
-    renderCompaction(out);
     await refreshState();
+    renderCompaction(out);
+    setStatus(pluralText("graph.compaction_apply_done", out.compacted_count || 0, {}));
   }));
   const mcpBtn = document.getElementById("btn-mcp-configure");
   mcpBtn.addEventListener("click", () => runAction(mcpBtn, async () => {
@@ -1871,15 +1978,22 @@ window.addEventListener("DOMContentLoaded", () => {
       scope: translateChoice("scope", scope)
     };
     if (!window.confirm(formatText(i18nText("mcp.configure_confirm"), confirmVars))) return;
-    renderMcpSetup(await apiCall("/api/mcp-setup", "POST", {
+    const out = await apiCall("/api/mcp-setup", "POST", {
       client,
       install_scope: scope,
       enable_write: document.getElementById("chk-mcp-write").checked
-    }));
+    });
+    renderMcpSetup(out);
+    const results = out.installed || [];
+    const installedCount = results.filter((item) => item.installed).length;
+    setStatus(pluralText("mcp.configure_done", installedCount,
+      { failed: results.length - installedCount }));
   }));
   const historyBtn = document.getElementById("btn-history-reload");
   historyBtn.addEventListener("click", () => runAction(historyBtn, async () => {
-    renderHistory(await apiCall("/api/history", "POST", {}));
+    const out = await apiCall("/api/history", "POST", {});
+    renderHistory(out);
+    setStatus(pluralText("history.reloaded", (out.operations || []).length, {}));
   }));
   const auditJsonBtn = document.getElementById("btn-audit-export-json");
   auditJsonBtn.addEventListener("click", () => runAction(auditJsonBtn, () =>
@@ -1891,9 +2005,16 @@ window.addEventListener("DOMContentLoaded", () => {
   doctorRunBtn.addEventListener("click", () => runAction(doctorRunBtn, async () => {
     await loadDoctor();
     await loadStats();
+    // doctor-output stays a live region (a test pins it), so the result may be spoken twice.
+    setStatus(formatText(i18nText("doctor.announce_done"), {
+      status: doctorStatusLabel(String(DOCTOR_CACHE.overall || "ok"))
+    }));
   }));
   const statsReloadBtn = document.getElementById("btn-stats-reload");
-  statsReloadBtn.addEventListener("click", () => runAction(statsReloadBtn, loadStats));
+  statsReloadBtn.addEventListener("click", () => runAction(statsReloadBtn, async () => {
+    await loadStats();
+    setStatus(i18nText("doctor.stats_reloaded"));
+  }));
   const inboxReloadBtn = document.getElementById("btn-inbox-reload");
   const reloadInbox = () => runAction(inboxReloadBtn, () => loadInbox(false));
   inboxReloadBtn.addEventListener("click", reloadInbox);
@@ -1919,7 +2040,7 @@ window.addEventListener("DOMContentLoaded", () => {
   document.getElementById("chk-vault-cfg-reset").addEventListener("change",
     updateVaultCfgSaveState);
   window.addEventListener("keydown", (ev) => {
-    if (ev.key === "F5") { ev.preventDefault(); runAction(globalRefreshBtn, refreshState); }
+    if (ev.key === "F5") { ev.preventDefault(); runAction(globalRefreshBtn, refreshAndAnnounce); }
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
       ev.preventDefault();
       const activePage = document.querySelector(".page.active");
