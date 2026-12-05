@@ -1734,15 +1734,23 @@ function collectProfileDraft() {
       extraMap[t.slice(0, idx).trim()] = t.slice(idx + 1).trim();
     }
   });
-  return {
+  const draft = {
     vault_path: document.getElementById("inp-vault").value.trim(),
     memory_vault_path: document.getElementById("inp-mem-vault").value.trim(),
     extra_read_vaults: extraMap,
     ui_language: document.getElementById("lang-select").value,
     cli_timeout_seconds: parseInt(document.getElementById("sel-timeout").value || "30", 10),
-    enable_write: document.getElementById("chk-mcp-write").checked,
-    durability: document.getElementById("sel-durability").value || "best-effort"
+    enable_write: document.getElementById("chk-mcp-write").checked
   };
+  // Under a strict policy the select shows the forced value, not the user's choice: keep a stored
+  // strict, and otherwise leave the key out so the stored (default) mode survives the policy.
+  const stored = APP_STATE && APP_STATE.profile_snapshot.profile.durability;
+  if (!serverGates().strictDurability) {
+    draft.durability = document.getElementById("sel-durability").value || "best-effort";
+  } else if (stored === "strict") {
+    draft.durability = "strict";
+  }
+  return draft;
 }
 
 async function saveTopology() {

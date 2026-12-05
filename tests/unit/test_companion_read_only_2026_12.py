@@ -499,12 +499,14 @@ function state(durability) {
 }
 (async () => {
   const out = {};
-  APP_STATE = state("best-effort");
+  APP_STATE = state(process.argv[4] || "best-effort");
   elements["sel-durability"].value = gates.strictDurability ? "strict" : "best-effort";
   await saveVaultConfig();
   out.noEditCalls = calls.length;
   out.noEditStatus = statuses.slice();
-  out.draftDurability = collectProfileDraft().durability;
+  const draft = collectProfileDraft();
+  out.draftHasDurability = Object.prototype.hasOwnProperty.call(draft, "durability");
+  out.draftDurability = draft.durability;
   if (!gates.strictDurability) {
     elements["sel-durability"].value = "strict";
     await saveVaultConfig();
@@ -522,8 +524,10 @@ def _extract_function(html: str, signature: str) -> str:
     return html[start:end]
 
 
-def _run_save_harness(html: str, tmp_path: Path, policy: str) -> dict[str, Any]:
-    script = tmp_path / f"save_{policy}.js"
+def _run_save_harness(
+    html: str, tmp_path: Path, policy: str, stored: str = "best-effort"
+) -> dict[str, Any]:
+    script = tmp_path / f"save_{policy}_{stored}.js"
     body = (
         _NODE_SAVE_HARNESS
         + _extract_function(html, "function collectProfileDraft()")
@@ -533,7 +537,7 @@ def _run_save_harness(html: str, tmp_path: Path, policy: str) -> dict[str, Any]:
     )
     script.write_text(body, "utf-8")
     done = subprocess.run(
-        [str(shutil.which("node")), str(script), "x", policy],
+        [str(shutil.which("node")), str(script), "x", policy, stored],
         capture_output=True,
         text=True,
         timeout=60,
@@ -550,8 +554,21 @@ def test_policy_forced_durability_is_not_saved_as_an_edit(html: str, tmp_path: P
 
     assert out["noEditCalls"] == 0
     assert out["noEditStatus"] == ["NOTHING"]
-    # The server accepts only strict under this policy, so the topology draft carries it.
-    assert out["draftDurability"] == "strict"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_topology_draft_keeps_the_stored_mode_under_a_strict_policy(
+    html: str, tmp_path: Path
+) -> None:
+    omitted = _run_save_harness(html, tmp_path, "strict", "best-effort")
+    kept = _run_save_harness(html, tmp_path, "strict", "strict")
+    free = _run_save_harness(html, tmp_path, "none", "best-effort")
+
+    assert omitted["draftHasDurability"] is False
+    assert kept["draftHasDurability"] is True
+    assert kept["draftDurability"] == "strict"
+    assert free["draftHasDurability"] is True
+    assert free["draftDurability"] == "best-effort"
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
