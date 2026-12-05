@@ -689,7 +689,13 @@
       "busy": "Another operation is running; wait for it to finish.",
       "refreshed": "Status refreshed.",
       "bool_true": "true",
-      "bool_false": "false"
+      "bool_false": "false",
+      "banner_read_only_settings": "Read-only mode is on in the settings. Actions that change the vault, the index or the settings are unavailable.",
+      "banner_read_only_policy": "Read-only mode is enforced by a system policy. Actions that change the vault, the index or the settings are unavailable.",
+      "banner_policy_active": "A system policy is active: some options are locked by your administrator.",
+      "disabled_read_only": "Unavailable: read-only mode is on. See the notice at the top of the page.",
+      "disabled_write_off": "Unavailable: writing is turned off in your profile.",
+      "locked_by_policy": "{label} (locked by policy)"
     },
     "nav": {
       "primary_aria": "Primary navigation",

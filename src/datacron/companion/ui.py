@@ -119,6 +119,17 @@ select:focus-visible, textarea:focus-visible, .list-item:focus-visible,
   flex-direction: column;
   gap: 18px;
 }
+.banner {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--warning);
+  border-radius: var(--control-radius);
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text-primary);
+}
 .page { display: none; flex-direction: column; gap: 18px; }
 .page.active { display: flex; }
 .headline { font-size: 22px; font-weight: 700; color: var(--text-primary); }
@@ -305,6 +316,11 @@ _HTML_BODY: Final[str] = """
   </nav>
 
   <main class="main-area">
+    <div id="policy-banner" class="banner" role="note" hidden>
+      <p id="banner-read-only-settings" data-i18n="app.banner_read_only_settings" hidden></p>
+      <p id="banner-read-only-policy" data-i18n="app.banner_read_only_policy" hidden></p>
+      <p id="banner-policy-active" data-i18n="app.banner_policy_active" hidden></p>
+    </div>
     <section id="tab-home" class="page active">
       <h1 class="headline" tabindex="-1" data-i18n="home.headline"></h1>
       <div class="card">
@@ -692,7 +708,101 @@ async function apiCall(path, method = "GET", body = null) {
   return data;
 }
 
+// Controls the server refuses while read-only mode (settings or policy) is active, each one
+// matching a _require_writable_companion gate in api.py. MCP Configure, language, compaction
+// Preview, inbox review, search, graph, history, doctor and stats stay available.
+const READ_ONLY_LOCKED_IDS = [
+  "btn-save-topology",
+  "btn-save-vault-cfg",
+  "btn-sync-inc",
+  "btn-sync-rebuild",
+  "home-cta-sync",
+  "btn-migrate-dual",
+  "btn-cleanup-only",
+  "btn-compact-apply"
+];
+const POLICY_BANNER_ID = "policy-banner";
+
+function serverGates() {
+  const st = APP_STATE || {};
+  const policy = st.policy || {};
+  return {
+    readOnly: Boolean(st.read_only),
+    readOnlySource: st.read_only_source || "none",
+    policyActive: Boolean(policy.active),
+    strictDurability: Boolean(policy.require_strict_durability),
+    profileWrite: st.profile_write_enabled !== false
+  };
+}
+
+function lockReasonKey(id, gates) {
+  if (!READ_ONLY_LOCKED_IDS.includes(id)) return "";
+  if (gates.readOnly) return "app.disabled_read_only";
+  if (id === "btn-compact-apply" && !gates.profileWrite) return "app.disabled_write_off";
+  return "";
+}
+
+function applyControlLock(id, gates) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const reasonKey = lockReasonKey(id, gates);
+  if (reasonKey) {
+    el.dataset.locked = "1";
+    el.title = i18nText(reasonKey);
+    el.setAttribute("aria-describedby", POLICY_BANNER_ID);
+    if (!BUSY) el.disabled = true;
+  } else if (el.dataset.locked) {
+    delete el.dataset.locked;
+    el.removeAttribute("title");
+    el.removeAttribute("aria-describedby");
+    if (!BUSY && id !== "btn-save-vault-cfg") el.disabled = false;
+  }
+}
+
+function applyBanner(gates) {
+  const banner = document.getElementById(POLICY_BANNER_ID);
+  if (!banner) return;
+  const bySettings = gates.readOnly && gates.readOnlySource !== "policy";
+  const byPolicy = gates.readOnly && gates.readOnlySource === "policy";
+  document.getElementById("banner-read-only-settings").hidden = !bySettings;
+  document.getElementById("banner-read-only-policy").hidden = !byPolicy;
+  document.getElementById("banner-policy-active").hidden = !gates.policyActive;
+  banner.hidden = !(gates.readOnly || gates.policyActive);
+}
+
+function applyWriteCheckbox(gates) {
+  const chk = document.getElementById("chk-mcp-write");
+  if (!chk) return;
+  if (gates.readOnly) chk.checked = false;
+  chk.disabled = gates.readOnly;
+}
+
+function applyDurabilityLocks(gates) {
+  const sel = document.getElementById("sel-durability");
+  if (!sel) return;
+  const template = i18nText("app.locked_by_policy");
+  Array.from(sel.options).forEach((opt) => {
+    const locked = gates.strictDurability && opt.value !== "strict";
+    const label = translateChoice("durability", opt.value);
+    opt.disabled = locked;
+    opt.textContent = locked ? formatText(template, { label }) : label;
+  });
+  const chosen = sel.options[sel.selectedIndex];
+  if (gates.strictDurability && chosen && chosen.disabled) sel.value = "strict";
+}
+
+// The one place that turns the server gates into disabled controls. runAction re-enables every
+// button when it finishes, so it is called again from refreshActionAvailability and renderState.
+function applyServerGates() {
+  const gates = serverGates();
+  applyBanner(gates);
+  READ_ONLY_LOCKED_IDS.forEach((id) => applyControlLock(id, gates));
+  applyWriteCheckbox(gates);
+  applyDurabilityLocks(gates);
+}
+
 function refreshActionAvailability() {
+  applyServerGates();
   updateVaultCfgSaveState();
 }
 
@@ -1441,7 +1551,10 @@ function vaultCfgResetRequested() {
 function updateVaultCfgSaveState() {
   const btn = document.getElementById("btn-save-vault-cfg");
   if (!btn || BUSY) return;
-  btn.disabled = Boolean(VAULT_CFG_BASE && !VAULT_CFG_BASE.valid && !vaultCfgResetRequested());
+  const invalidConfig = Boolean(
+    VAULT_CFG_BASE && !VAULT_CFG_BASE.valid && !vaultCfgResetRequested()
+  );
+  btn.disabled = invalidConfig || Boolean(btn.dataset.locked);
 }
 
 function renderVaultCfg(vcfg) {
@@ -1574,6 +1687,7 @@ function renderState(state) {
     });
   }
   LAST_VAULT_KEY = vaultKey;
+  refreshActionAvailability();
   renderInboxAll();
   if (DOCTOR_LOADED && DOCTOR_CACHE) {
     renderDoctor(DOCTOR_CACHE);

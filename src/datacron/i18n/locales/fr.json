@@ -689,7 +689,13 @@
       "busy": "Une autre opération est en cours ; attendez qu'elle se termine.",
       "refreshed": "État actualisé.",
       "bool_true": "vrai",
-      "bool_false": "faux"
+      "bool_false": "faux",
+      "banner_read_only_settings": "Le mode lecture seule est activé dans les réglages. Les actions qui modifient le coffre, l'index ou les réglages sont indisponibles.",
+      "banner_read_only_policy": "Le mode lecture seule est imposé par une politique système. Les actions qui modifient le coffre, l'index ou les réglages sont indisponibles.",
+      "banner_policy_active": "Une politique système est active : certaines options sont verrouillées par votre administrateur.",
+      "disabled_read_only": "Indisponible : le mode lecture seule est activé. Voir l'avis en haut de la page.",
+      "disabled_write_off": "Indisponible : l'écriture est désactivée dans votre profil.",
+      "locked_by_policy": "{label} (verrouillé par la politique)"
     },
     "nav": {
       "primary_aria": "Navigation principale",
