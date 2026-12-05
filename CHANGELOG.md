@@ -9,6 +9,19 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+## [2026.1205.01] - 2026-12-05
+
+### Added
+
+- **Companion shows read-only mode and the system policy before the click**: a banner explains when read-only mode is on (from the settings or forced by a system policy) and when a policy is active, and every control the server would refuse is disabled with an explanation instead of failing with a 403 after the click: topology and vault settings save, sync, rebuild and the Home sync button, migration, cleanup, compaction Apply (also when writing is off in the profile) and inbox Mark reviewed. The lock is re-applied after every action and redraw, and Ctrl+S respects it. The MCP write checkbox is unchecked and disabled under read-only and returns to the profile value afterwards. `/api/state` gains `read_only`, `read_only_source`, `profile_write_enabled` and a `policy` view (`active`, `force_read_only`, `require_strict_durability`, `allowed_tool_profiles`, `allowed_write_roots`).
+- **Durability options locked by policy**: when the policy requires strict durability, the other options are disabled and labelled as locked by policy; the forced value is never saved as a user edit, so the stored mode comes back once the policy is lifted.
+
+### Changed
+
+- **One Dual-Vault migration confirmation**: the migration now always asks for confirmation, including when the source is kept, in one message that says what happens to the source, which MCP clients are reconfigured (named only when the typed vault is the saved one) and that MCP clients should be stopped first.
+- **Destructive actions look destructive**: "Remove the migrated source" and "Apply compaction" use a new danger style (theme tokens `danger`, `danger_hover`, `danger_pressed`, with text contrast checks); Revert becomes a secondary action and compaction Preview the primary one.
+- **Compaction Apply requires a matching preview**: Apply stays disabled until a successful preview with the same saved vaults and the same number of days; any Apply attempt, a failed preview, a new days value or a changed saved vault requires a new preview.
+
 ### Fixed
 
 - **Migration texts name `_runbooks/`**: the Companion migration description and both deletion confirmations, the `migrate-memory` CLI help and messages, and the setup guide (EN and FR) now list `_runbooks/` next to `.datacron/` and `_memory/` wherever they say what is copied, verified or removed.
