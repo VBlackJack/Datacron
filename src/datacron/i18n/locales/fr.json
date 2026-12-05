@@ -693,7 +693,7 @@
       "banner_read_only_settings": "Le mode lecture seule est activé dans les réglages. Les actions qui modifient le coffre, l'index ou les réglages sont indisponibles.",
       "banner_read_only_policy": "Le mode lecture seule est imposé par une politique système. Les actions qui modifient le coffre, l'index ou les réglages sont indisponibles.",
       "banner_policy_active": "Une politique système est active : certaines options sont verrouillées par votre administrateur.",
-      "disabled_read_only": "Indisponible : le mode lecture seule est activé. Voir l'avis en haut de la page.",
+      "disabled_read_only": "Indisponible : le mode lecture seule est activé. Consultez l'avis en haut de la page.",
       "disabled_write_off": "Indisponible : l'écriture est désactivée dans votre profil.",
       "locked_by_policy": "{label} (verrouillé par la politique)"
     },
@@ -967,7 +967,7 @@
       "empty": "Aucun changement à relire.",
       "summary": "{returned} changements affichés sur {total}.",
       "load_more": "Charger plus de changements",
-      "writes_disabled_hint": "Les écritures sont désactivées pour ce vault : les changements peuvent être relus, mais l'état antérieur ne peut pas être restauré.",
+      "writes_disabled_hint": "Les écritures sont désactivées pour ce vault : l'état antérieur ne peut pas être restauré.",
       "row_reviewed": "Relu",
       "row_unreviewed": "À relire",
       "diff_title": "Changement",

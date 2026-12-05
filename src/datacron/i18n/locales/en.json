@@ -967,7 +967,7 @@
       "empty": "No changes to review.",
       "summary": "{returned} of {total} changes shown.",
       "load_more": "Load more changes",
-      "writes_disabled_hint": "Writes are disabled for this vault: changes can be reviewed but not reverted.",
+      "writes_disabled_hint": "Writes are disabled for this vault: changes cannot be reverted.",
       "row_reviewed": "Reviewed",
       "row_unreviewed": "To review",
       "diff_title": "Change",

@@ -709,8 +709,8 @@ async function apiCall(path, method = "GET", body = null) {
 }
 
 // Controls the server refuses while read-only mode (settings or policy) is active, each one
-// matching a _require_writable_companion gate in api.py. MCP Configure, language, compaction
-// Preview, inbox review, search, graph, history, doctor and stats stay available.
+// matching a read-only gate in api.py or inbox.py. MCP Configure, language, compaction
+// Preview, search, graph, history, doctor and stats stay available.
 const READ_ONLY_LOCKED_IDS = [
   "btn-save-topology",
   "btn-save-vault-cfg",
@@ -719,9 +719,11 @@ const READ_ONLY_LOCKED_IDS = [
   "home-cta-sync",
   "btn-migrate-dual",
   "btn-cleanup-only",
-  "btn-compact-apply"
+  "btn-compact-apply",
+  "btn-inbox-review"
 ];
 const POLICY_BANNER_ID = "policy-banner";
+const READ_ONLY_REASON_KEY = "app.disabled_read_only";
 
 function serverGates() {
   const st = APP_STATE || {};
@@ -737,9 +739,25 @@ function serverGates() {
 
 function lockReasonKey(id, gates) {
   if (!READ_ONLY_LOCKED_IDS.includes(id)) return "";
-  if (gates.readOnly) return "app.disabled_read_only";
+  if (gates.readOnly) return READ_ONLY_REASON_KEY;
   if (id === "btn-compact-apply" && !gates.profileWrite) return "app.disabled_write_off";
   return "";
+}
+
+// Explains a locked control: the title always, the banner reference only when the banner
+// itself states the reason (it is hidden for the write-off reason).
+function setLockExplanation(el, reasonKey) {
+  el.title = i18nText(reasonKey);
+  if (reasonKey === READ_ONLY_REASON_KEY) {
+    el.setAttribute("aria-describedby", POLICY_BANNER_ID);
+  } else {
+    el.removeAttribute("aria-describedby");
+  }
+}
+
+function clearLockExplanation(el) {
+  el.removeAttribute("title");
+  el.removeAttribute("aria-describedby");
 }
 
 function applyControlLock(id, gates) {
@@ -748,13 +766,11 @@ function applyControlLock(id, gates) {
   const reasonKey = lockReasonKey(id, gates);
   if (reasonKey) {
     el.dataset.locked = "1";
-    el.title = i18nText(reasonKey);
-    el.setAttribute("aria-describedby", POLICY_BANNER_ID);
+    setLockExplanation(el, reasonKey);
     if (!BUSY) el.disabled = true;
   } else if (el.dataset.locked) {
     delete el.dataset.locked;
-    el.removeAttribute("title");
-    el.removeAttribute("aria-describedby");
+    clearLockExplanation(el);
     if (!BUSY && id !== "btn-save-vault-cfg") el.disabled = false;
   }
 }
@@ -773,7 +789,14 @@ function applyBanner(gates) {
 function applyWriteCheckbox(gates) {
   const chk = document.getElementById("chk-mcp-write");
   if (!chk) return;
-  if (gates.readOnly) chk.checked = false;
+  if (gates.readOnly) {
+    chk.checked = false;
+    chk.dataset.locked = "1";
+    setLockExplanation(chk, READ_ONLY_REASON_KEY);
+  } else if (chk.dataset.locked) {
+    delete chk.dataset.locked;
+    clearLockExplanation(chk);
+  }
   chk.disabled = gates.readOnly;
 }
 
@@ -1781,6 +1804,7 @@ async function saveLanguage() {
     else if (rdy.vault_ready) badge.textContent = res.i18n.home.status_single;
     else badge.textContent = res.i18n.home.status_unconfigured;
     populateAllChoiceSelects(APP_STATE, true);
+    applyDurabilityLocks(serverGates());
     renderMcpTargets(APP_STATE.mcp_targets);
     const cfgStatus = document.getElementById("lbl-vault-cfg-status");
     const vcfg = APP_STATE.vault_config_snapshot;
@@ -1821,7 +1845,9 @@ async function saveVaultConfig() {
   const preferences = {};
   const durability = document.getElementById("sel-durability").value;
   const timeout = parseInt(document.getElementById("sel-timeout").value || "0", 10);
-  if (durability && durability !== prof.durability) preferences.durability = durability;
+  // A select the policy forced to strict is not an edit: only a value the user chose is sent.
+  const durabilityBaseline = serverGates().strictDurability ? "strict" : prof.durability;
+  if (durability && durability !== durabilityBaseline) preferences.durability = durability;
   if (timeout && timeout !== prof.cli_timeout_seconds) preferences.cli_timeout_seconds = timeout;
   if (!Object.keys(edited).length && !Object.keys(preferences).length) {
     setStatus(i18nText("settings.nothing_to_save"));
@@ -2255,7 +2281,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
       ev.preventDefault();
       const activePage = document.querySelector(".page.active");
-      if (activePage && activePage.id === "tab-vaults") {
+      if (activePage && activePage.id === "tab-vaults" && !saveTopoBtn.disabled) {
         runAction(saveTopoBtn, saveTopology);
       } else if (activePage && activePage.id === "tab-settings" && !saveVaultCfgBtn.disabled) {
         runAction(saveVaultCfgBtn, saveVaultConfig);

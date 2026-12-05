@@ -771,6 +771,8 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
     profile_snap = read_companion_profile(profile_override)
     profile = profile_snap.profile
     env_settings = get_settings()
+    # One policy snapshot feeds read_only, its source and the policy view, so the three agree.
+    _, active_policy = load_system_policy()
     vault_root, settings = _build_runtime_settings(profile)
     _vault, _memory, memory_source = _resolve_runtime_roots(profile, env_settings)
     # The editable fields show what the profile stores, never a value inherited from
@@ -800,10 +802,11 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
     index_stats = await _read_index_stats(vault_root, settings)
     is_dual = vault_root is not None and settings.memory_root is not None
     vault_ready = vault_root is not None and vault_root.is_dir()
-    _, active_policy = load_system_policy()
     return {
         "version": __version__,
-        "read_only": bool(settings.read_only),
+        "read_only": bool(
+            settings.read_only or (active_policy is not None and active_policy.force_read_only)
+        ),
         "read_only_source": _read_only_source(env_settings, active_policy),
         "profile_write_enabled": bool(profile.enable_write),
         "policy": _policy_view(active_policy),

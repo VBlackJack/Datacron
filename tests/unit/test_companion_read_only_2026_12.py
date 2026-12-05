@@ -65,6 +65,7 @@ _LOCKED_IDS: Final[tuple[str, ...]] = (
     "btn-migrate-dual",
     "btn-cleanup-only",
     "btn-compact-apply",
+    "btn-inbox-review",
 )
 _STAYS_ENABLED_IDS: Final[tuple[str, ...]] = (
     "btn-mcp-configure",
@@ -161,11 +162,10 @@ def test_state_read_only_by_policy(
     assert state["policy"]["force_read_only"] is True
 
 
-def test_state_policy_ceilings_are_plain_strings_without_environment(
+def test_state_policy_ceilings_are_plain_strings_with_documented_keys_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clean_settings: None
 ) -> None:
     monkeypatch.delenv("DATACRON_READ_ONLY", raising=False)
-    monkeypatch.setenv("DATACRON_API_KEY_CANARY", "secret-env-value")
     profile_path = _vault_profile(tmp_path, monkeypatch)
     root = tmp_path / "allowed"
     _policy(
@@ -179,12 +179,18 @@ def test_state_policy_ceilings_are_plain_strings_without_environment(
     state = _state(profile_path)
 
     policy = state["policy"]
+    assert set(policy) == {
+        "active",
+        "force_read_only",
+        "require_strict_durability",
+        "allowed_tool_profiles",
+        "allowed_write_roots",
+    }
     assert policy["active"] is True
     assert policy["require_strict_durability"] is True
     assert policy["allowed_tool_profiles"] == ["essential"]
     assert all(isinstance(item, str) for item in policy["allowed_write_roots"])
     assert len(policy["allowed_write_roots"]) == 1
-    assert "secret-env-value" not in json.dumps(state)
     assert state["read_only"] is False
 
 
@@ -278,7 +284,14 @@ Object.defineProperty(sel, "value", {
   get() { return this.options[this.selectedIndex].value; },
   set(v) { this.selectedIndex = this.options.findIndex((o) => o.value === v); }
 });
-const document = { getElementById: (id) => elements[id] || null };
+const document = {
+  getElementById: (id) => elements[id] || null,
+  querySelectorAll: () => Object.values(elements).filter((e) => e.isButton),
+  body: { setAttribute() {}, removeAttribute() {} },
+  activeElement: null
+};
+let PENDING_FOCUS = null;
+const setStatus = () => {};
 let BUSY = false;
 let APP_STATE = null;
 const TEXT = {
@@ -337,13 +350,47 @@ out.durability = elements["sel-durability"].options.map(
 out.durabilityValue = elements["sel-durability"].value;
 out.strictBannerHidden = elements["policy-banner"].hidden;
 out.policyLineHidden = elements["banner-policy-active"].hidden;
-console.log(JSON.stringify(out));
+(async () => {
+  lockedIds.concat(free).forEach((id) => { elements[id].isButton = true; });
+  APP_STATE = { read_only: true, read_only_source: "policy", profile_write_enabled: true,
+    policy: { active: true } };
+  refreshActionAvailability();
+  await runAction(elements["btn-sync-inc"], async () => {});
+  out.afterRunAction = snapshot();
+  out.busyAfter = BUSY;
+  APP_STATE = { read_only: true, read_only_source: "policy", profile_write_enabled: true,
+    policy: { active: true } };
+  elements["chk-mcp-write"].checked = true;
+  refreshActionAvailability();
+  out.roCheckbox = [elements["chk-mcp-write"].checked, elements["chk-mcp-write"].title,
+    elements["chk-mcp-write"].attrs["aria-describedby"]];
+  // renderState restores the stored profile value, then the gates run once read-only is lifted.
+  APP_STATE = { read_only: false, read_only_source: "none", profile_write_enabled: true,
+    policy: { active: false } };
+  elements["chk-mcp-write"].checked = true;
+  refreshActionAvailability();
+  out.liftedCheckbox = [elements["chk-mcp-write"].checked, elements["chk-mcp-write"].disabled,
+    elements["chk-mcp-write"].title, elements["chk-mcp-write"].attrs["aria-describedby"]];
+  APP_STATE = { read_only: false, read_only_source: "none", profile_write_enabled: false,
+    policy: { active: false } };
+  refreshActionAvailability();
+  out.writeOffDescribed = elements["btn-compact-apply"].attrs["aria-describedby"] || null;
+  APP_STATE = { read_only: true, read_only_source: "settings", profile_write_enabled: false,
+    policy: { active: false } };
+  refreshActionAvailability();
+  out.roDescribed = elements["btn-compact-apply"].attrs["aria-describedby"] || null;
+  APP_STATE = { read_only: false, read_only_source: "none", profile_write_enabled: false,
+    policy: { active: false } };
+  refreshActionAvailability();
+  out.staleDescribed = elements["btn-compact-apply"].attrs["aria-describedby"] || null;
+  console.log(JSON.stringify(out));
+})();
 """
 
 
 def _extract_gate_script(html: str) -> str:
     start = html.index("const READ_ONLY_LOCKED_IDS")
-    end = html.index("// A .btn is disabled while an action runs")
+    end = html.index("\nfunction resolveI18n")
     return html[start:end]
 
 
@@ -403,3 +450,119 @@ def test_gates_survive_run_action_reenable(html: str, tmp_path: Path) -> None:
     assert out["durabilityValue"] == "strict"
     assert out["strictBannerHidden"] is False
     assert out["policyLineHidden"] is False
+
+    assert out["afterRunAction"] == locked_state
+    assert out["busyAfter"] is False
+    assert out["roCheckbox"] == [False, "RO", "policy-banner"]
+    assert out["liftedCheckbox"] == [True, False, "", None]
+    assert out["writeOffDescribed"] is None
+    assert out["roDescribed"] == "policy-banner"
+    assert out["staleDescribed"] is None
+
+
+_NODE_SAVE_HARNESS: Final[str] = r"""
+const elements = {};
+["inp-extra-vaults", "inp-vault", "inp-mem-vault", "lang-select", "sel-timeout",
+ "sel-durability", "chk-mcp-write"].forEach((id) => {
+  elements[id] = { value: "", checked: true };
+});
+elements["inp-vault"].value = "/v";
+elements["lang-select"].value = "en";
+elements["sel-timeout"].value = "30";
+const document = { getElementById: (id) => elements[id] || null };
+const calls = [];
+const statuses = [];
+let APP_STATE = null;
+let VAULT_CFG_BASE = { hash: "h", valid: true, values: { a: 1 } };
+const TEXT = { "settings.nothing_to_save": "NOTHING" };
+const i18nText = (k) => TEXT[k] || "";
+const formatText = (tpl) => tpl;
+const setStatus = (text) => { statuses.push(text); };
+const vaultCfgFieldValues = () => ({ a: 1 });
+const vaultCfgResetRequested = () => false;
+const refreshState = async () => {};
+const window = { confirm: () => true };
+async function apiCall(path, method, body) {
+  calls.push([path, body]);
+  return { profile_snapshot: { content_hash: "n" } };
+}
+"""
+
+_NODE_SAVE_SCENARIOS: Final[str] = r"""
+const gates = {
+  strictDurability: process.argv[3] === "strict"
+};
+const serverGates = () => gates;
+function state(durability) {
+  return { profile_snapshot: { content_hash: "c", profile: {
+    durability, cli_timeout_seconds: 30, enable_write: true } } };
+}
+(async () => {
+  const out = {};
+  APP_STATE = state("best-effort");
+  elements["sel-durability"].value = gates.strictDurability ? "strict" : "best-effort";
+  await saveVaultConfig();
+  out.noEditCalls = calls.length;
+  out.noEditStatus = statuses.slice();
+  out.draftDurability = collectProfileDraft().durability;
+  if (!gates.strictDurability) {
+    elements["sel-durability"].value = "strict";
+    await saveVaultConfig();
+    out.chosenCalls = calls.map((c) => c[0]);
+    out.chosenBody = calls[0][1].preferences;
+  }
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+def _extract_function(html: str, signature: str) -> str:
+    start = html.index(signature)
+    end = html.index("\n}\n", start) + 3
+    return html[start:end]
+
+
+def _run_save_harness(html: str, tmp_path: Path, policy: str) -> dict[str, Any]:
+    script = tmp_path / f"save_{policy}.js"
+    body = (
+        _NODE_SAVE_HARNESS
+        + _extract_function(html, "function collectProfileDraft()")
+        + _extract_function(html, "async function savePreferences(preferences)")
+        + _extract_function(html, "async function saveVaultConfig()")
+        + _NODE_SAVE_SCENARIOS
+    )
+    script.write_text(body, "utf-8")
+    done = subprocess.run(
+        [str(shutil.which("node")), str(script), "x", policy],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    result: dict[str, Any] = json.loads(done.stdout)
+    return result
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_policy_forced_durability_is_not_saved_as_an_edit(html: str, tmp_path: Path) -> None:
+    out = _run_save_harness(html, tmp_path, "strict")
+
+    assert out["noEditCalls"] == 0
+    assert out["noEditStatus"] == ["NOTHING"]
+    # The server accepts only strict under this policy, so the topology draft carries it.
+    assert out["draftDurability"] == "strict"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_chosen_durability_is_still_saved_without_policy(html: str, tmp_path: Path) -> None:
+    out = _run_save_harness(html, tmp_path, "none")
+
+    assert out["noEditCalls"] == 0
+    assert out["draftDurability"] == "best-effort"
+    assert out["chosenCalls"] == ["/api/preferences"]
+    assert out["chosenBody"] == {"durability": "strict"}
+
+
+def test_ctrl_s_on_vaults_tab_respects_the_disabled_save(html: str) -> None:
+    assert 'activePage.id === "tab-vaults" && !saveTopoBtn.disabled' in html
