@@ -161,11 +161,12 @@ get_note." Le résultat de `session_context` porte le texte complet du contrat d
 des deux clients ne peut être certifié par inspection locale. Le repli get_note reste
 utilisable avec l'ancien serveur.
 
-`datacron doctor` lit les mêmes états et avertit sur `outdated` et `invalid`. L'installeur ne
+`datacron doctor` lit les mêmes états pour le périmètre utilisateur seulement (les règles de
+projet ne sont pas inspectées) et avertit sur `outdated` et `invalid`. L'installeur ne
 répare pas un fichier `invalid` (par exemple des marqueurs `datacron:protocol:begin` dupliqués
 ou dans le désordre, ou des octets qui ne sont pas de l'UTF-8 valide) : le corriger à la main
-comme l'indique la remédiation, puis lancer l'installeur. Les clients `manual` et `unverified`
-sont signalés mais n'avertissent jamais.
+comme l'indique la remédiation, puis lancer l'installeur. Les clients `manual` sont listés dans
+les détails, et les clients `missing` et `unverified` sont ignorés : aucun n'avertit.
 
 ## Mise à jour vers 2026.0905.01
 

@@ -162,11 +162,12 @@ existing installer and
 restart the server/client so cached tool catalogs and instructions are reloaded. The previous
 server can still fall back to `get_note` until it is upgraded.
 
-`datacron doctor` reads the same states and warns on `outdated` and `invalid`. The installer
+`datacron doctor` reads the same states for user scope only (project-scope rules are not
+inspected) and warns on `outdated` and `invalid`. The installer
 will not repair an `invalid` file (for example duplicated or out-of-order
 `datacron:protocol:begin` markers, or bytes that are not valid UTF-8): fix it by hand as the
-remediation says, then run the installer. `manual` and `unverified` clients are reported but
-never warn.
+remediation says, then run the installer. `manual` clients are listed in the details, and
+`missing` and `unverified` clients are ignored: none of them warn.
 
 ## Upgrade to 2026.0905.01
 

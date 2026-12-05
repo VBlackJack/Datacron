@@ -126,7 +126,8 @@ def test_real_status_flags_unreadable_file(
     assert check.status == "warn"
     assert check.details["invalid"] == ["codex-cli"]
     assert str(tmp_path) not in check.summary
-    assert str(tmp_path) not in json.dumps(check.details)
+    for value in check.details.values():
+        assert all(tmp_path.name not in item for item in value)
 
 
 def test_no_rows_keeps_none_summary(monkeypatch: pytest.MonkeyPatch, locale: str) -> None:
@@ -134,3 +135,28 @@ def test_no_rows_keeps_none_summary(monkeypatch: pytest.MonkeyPatch, locale: str
     check = _check_client_protocols(None, locale=locale)
     assert check.status == "ok"
     assert check.summary == _catalog(locale)["protocols_none_summary"]
+
+
+def test_outdated_alone_keeps_existing_wording(
+    monkeypatch: pytest.MonkeyPatch, locale: str
+) -> None:
+    monkeypatch.setattr("datacron.doctor.protocol_status", _rows(**{"claude-code": "outdated"}))
+    cat = _catalog(locale)
+    check = _check_client_protocols(None, locale=locale)
+    assert check.status == "warn"
+    assert check.summary == cat["protocols_outdated_summary"].format(clients="claude-code")
+    assert check.remediation == cat["protocols_outdated_fix"]
+
+
+def test_outdated_with_manual_warns_without_naming_manual(
+    monkeypatch: pytest.MonkeyPatch, locale: str
+) -> None:
+    monkeypatch.setattr(
+        "datacron.doctor.protocol_status",
+        _rows(**{"claude-code": "outdated", "cursor": "manual"}),
+    )
+    check = _check_client_protocols(None, locale=locale)
+    assert check.status == "warn"
+    assert "cursor" not in check.summary
+    assert check.details["manual"] == ["cursor"]
+    assert check.details["outdated"] == ["claude-code"]
