@@ -9,9 +9,11 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+## [2026.1205.00] - 2026-12-05
+
 ### Fixed
 
-- **Runbook table width**: a capture whose row width differs from the existing table under its heading is now refused instead of writing a row with the wrong cell count.
+- **Runbook table width**: a capture whose row width differs from the existing table under its heading is now refused instead of writing a row with the wrong cell count. The refusal applies to a replaced row and to an appended one, dry runs included, and carries the stable error code `table_shape_mismatch`; nothing is written. A row already left with the wrong width by an earlier capture is refused too instead of being reported unchanged.
 
 ## [2026.1204.01] - 2026-12-04
 
