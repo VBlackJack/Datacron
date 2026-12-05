@@ -210,7 +210,9 @@ as in worktrees and submodules, and only reads files:
 
 - The write is **refused** while the git directory holds `index.lock`, `MERGE_HEAD`,
   `rebase-merge`, `rebase-apply`, `CHERRY_PICK_HEAD` or `REVERT_HEAD`: an operation is in
-  progress. `dry_run` refuses too.
+  progress. `dry_run` refuses too. The state is checked before the write and again under the
+  writer lock just before an existing file is edited. A git operation that starts after that
+  check, or while a new file is being created, is not detected: git takes no Datacron lock.
 - The write is **refused** when the file it would edit holds an unresolved conflict marker:
   a line that is seven `<` or seven `>`, alone or followed by a space. A longer run such as
   `<<<<<<<<` is not one, lines inside a fenced code block are ignored, and a Markdown heading
@@ -241,7 +243,7 @@ lies inside the served vault, the server is not read-only, and the tool profile 
 | `evidence` | `measured` (a command actually run, its real output), `said` (a dated meeting or a named person) or `unverified`. |
 | `source` | One line saying where the fact comes from. It is kept in the operation journal, not in the runbook. |
 | `fields` | The fields of the kind, below. An unknown field is refused. |
-| `observed_on` | Date of the event, `YYYY-MM-DD`, not in the future. Default: today (UTC). |
+| `observed_on` | Date of the event, `YYYY-MM-DD`, at most one day after today (UTC), which absorbs a caller whose local date is already tomorrow. Default: today (UTC). |
 | `target_role` | A role that overrides the routing. |
 | `create_runbook` | `true` creates the runbook when the project has none yet (below). Default `false`. |
 | `domain` | The runbook domain to search or to create in (see [Domains](#domains)). Required to create when the vault has several domains. |

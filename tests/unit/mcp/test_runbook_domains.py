@@ -498,6 +498,32 @@ async def test_a_busy_git_repository_refuses_the_write(
     assert "git repository is busy" in _message(dry), dry
 
 
+async def test_a_git_operation_starting_after_the_first_check_still_refuses_the_write(
+    app: DatacronApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git_dir = app.vault_root / "projects" / ".git"
+    git_dir.mkdir()
+    rel_path = "projects/datacron/50-troubleshooting.md"
+    before = (app.vault_root / rel_path).read_bytes()
+    writer = app.runbook_domains["personal"].writer
+    original_mutate = writer.mutate_note_atomic
+
+    async def busy_mutate(*args: Any, **kwargs: Any) -> str:
+        (git_dir / "index.lock").write_text("x", encoding="utf-8")
+        result: str = await original_mutate(*args, **kwargs)
+        return result
+
+    monkeypatch.setattr(writer, "mutate_note_atomic", busy_mutate)
+
+    receipt = await _capture(app, "datacron")
+
+    assert "git repository is busy" in _message(receipt), receipt
+    assert receipt.get("written") is not True
+    assert "committed" not in receipt["error"]
+    assert (app.vault_root / rel_path).read_bytes() == before
+    assert await writer.latest_record_for_path(rel_path) is None
+
+
 async def test_a_conflicted_file_refuses_the_write(app: DatacronApp) -> None:
     conflicted = "# Troubleshooting\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\n"
     _put(app.vault_root, "projects/datacron/50-troubleshooting.md", conflicted)
