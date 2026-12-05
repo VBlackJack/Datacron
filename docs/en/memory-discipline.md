@@ -150,7 +150,10 @@ datacron protocol install --client codex-cli --scope user
 
 Status is read-only JSON: `current`, `outdated`, `missing`, `invalid`, `manual` or `unverified`.
 Expected version/hash and detected block evidence are separate from `activation` and `behavior`,
-which remain `unverified`. Cursor global rules need manual installation. Claude Desktop is
+which remain `unverified`. Cursor global rules need manual installation. At user scope Cursor reports `invalid`, with its
+`path`, when `~/.cursorrules` or `~/.cursor/rules/datacron.mdc`, files earlier releases wrote,
+cannot be read as UTF-8 or carry broken protocol markers: the installer refuses to migrate them
+until they are fixed by hand. Claude Desktop is
 `manual` too: it has no rules file, and its chat does not present the MCP server instructions
 to the model, so the contract reaches it only through the user's Claude preferences. Paste
 there the first sentence of the contract, printed by `datacron protocol install --client
