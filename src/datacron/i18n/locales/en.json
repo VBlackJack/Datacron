@@ -695,7 +695,7 @@
       "banner_policy_active": "A system policy is active: some options are locked by your administrator.",
       "disabled_read_only": "Unavailable: read-only mode is on. See the notice at the top of the page.",
       "disabled_write_off": "Unavailable: writing is turned off in your profile.",
-      "disabled_preview_required": "Unavailable: run a preview first with the same vault and the same number of days.",
+      "disabled_preview_required": "Unavailable: run a preview first with the same vaults and the same number of days.",
       "locked_by_policy": "{label} (locked by policy)"
     },
     "nav": {

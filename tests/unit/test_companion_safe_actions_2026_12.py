@@ -184,7 +184,10 @@ function make(id) {
     id, dataset: {}, disabled: false, hidden: false, title: "", checked: true, value: "",
     defaultValue: "", attrs: {}, options: [], selectedIndex: 0,
     setAttribute(k, v) { this.attrs[k] = v; },
-    removeAttribute(k) { delete this.attrs[k]; if (k === "title") this.title = ""; }
+    removeAttribute(k) { delete this.attrs[k]; if (k === "title") this.title = ""; },
+    listeners: {},
+    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
+    dispatch(type) { (this.listeners[type] || []).forEach((fn) => fn()); }
   };
   elements[id] = el;
   return el;
@@ -225,37 +228,87 @@ _NODE_SCENARIOS: Final[str] = r"""
 const out = {};
 const apply = elements["btn-compact-apply"];
 const preview = elements["btn-compact-preview"];
-elements["inp-compact-days"].defaultValue = "7";
-elements["inp-compact-days"].value = "7";
-elements["inp-vault"].value = "C:\\Vault\\";
-elements["inp-mem-vault"].value = "C:\\Memory";
+const days = elements["inp-compact-days"];
+days.defaultValue = "7";
+days.value = "7";
 Object.values(elements).forEach((el) => { el.isButton = el.id.startsWith("btn-"); });
-const writable = () => ({ read_only: false, read_only_source: "none", profile_write_enabled: true,
-  policy: { active: false } });
+const calls = [];
+let failNext = false;
+let confirmAnswer = true;
+const window = { confirm: () => confirmAnswer };
+async function apiCall(path, method, body) {
+  calls.push({ dry_run: body.dry_run, days: body.older_than_days, key: COMPACT_PREVIEW });
+  if (failNext) throw new Error("boom");
+  return { candidate_journals: [], skipped_notes: [], compacted_count: 0 };
+}
+const refreshState = async () => {};
+const renderCompaction = () => {};
+const pluralText = () => "";
+const writable = () => ({
+  read_only: false, read_only_source: "none", profile_write_enabled: true,
+  policy: { active: false },
+  profile_snapshot: { profile: { vault_path: "C:\\Vault\\" } },
+  readiness: { memory_root: "C:\\Memory" }
+});
 const state = () => [apply.disabled, apply.title, apply.attrs["aria-describedby"] || null];
+async function doPreview(fail) {
+  failNext = fail;
+  await runAction(preview, runCompactionPreview);
+  failNext = false;
+}
+async function doApply(fail) {
+  failNext = fail;
+  await runAction(apply, runCompactionApply);
+  failNext = false;
+}
 (async () => {
+  out.driveRoot = [normalizeVaultPath("C:\\"), normalizeVaultPath("C:")];
+  out.trailing = normalizeVaultPath("C:\\Vault\\\\");
   APP_STATE = writable();
+  wireCompactionInputs();
   refreshActionAvailability();
   out.initial = state();
-  await runAction(preview, async () => { COMPACT_PREVIEW = compactionFormKey(); });
+  await doApply(false);
+  out.applyWithoutPreviewCalls = calls.length;
+  await doPreview(false);
   out.afterPreview = state();
   out.busyAfter = BUSY;
-  elements["inp-compact-days"].value = "9";
-  refreshActionAvailability();
+  out.previewCall = calls[0];
+  days.value = "9";
+  days.dispatch("input");
   out.daysChanged = state();
-  elements["inp-compact-days"].value = "";
-  refreshActionAvailability();
+  days.value = "";
+  days.dispatch("input");
   out.daysBackToDefault = state();
-  elements["inp-compact-days"].value = "7";
-  elements["inp-vault"].value = "C:/Other";
+  days.value = "7";
+  APP_STATE.profile_snapshot.profile.vault_path = "C:/Other";
   refreshActionAvailability();
   out.vaultChanged = state();
-  elements["inp-vault"].value = "c:/vault";
+  APP_STATE.profile_snapshot.profile.vault_path = "c:/vault";
   refreshActionAvailability();
   out.vaultSpelledDifferently = state();
-  await runAction(apply, async () => { forgetCompactionPreview(); });
-  out.afterApply = state();
-  await runAction(preview, async () => { COMPACT_PREVIEW = compactionFormKey(); });
+  APP_STATE.readiness.memory_root = "C:/Elsewhere";
+  refreshActionAvailability();
+  out.memoryChanged = state();
+  APP_STATE.readiness.memory_root = "C:\\Memory";
+  await doPreview(true);
+  out.rejectedPreviewKey = COMPACT_PREVIEW;
+  out.rejectedPreviewState = state();
+  await doPreview(false);
+  confirmAnswer = false;
+  const before = calls.length;
+  await doApply(false);
+  out.cancelledApply = [calls.length - before, COMPACT_PREVIEW !== null, state()[0]];
+  confirmAnswer = true;
+  await doApply(false);
+  out.appliedKey = COMPACT_PREVIEW;
+  out.appliedState = state();
+  out.applyCall = calls[calls.length - 1];
+  await doPreview(false);
+  await doApply(true);
+  out.rejectedApplyKey = COMPACT_PREVIEW;
+  out.rejectedApplyState = state();
+  await doPreview(false);
   APP_STATE = { ...writable(), read_only: true, read_only_source: "settings" };
   refreshActionAvailability();
   out.readOnlyWins = state();
@@ -310,25 +363,44 @@ _IDS: Final[list[str]] = [
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
-def test_apply_stays_locked_without_a_matching_preview_through_run_action(
-    html: str, tmp_path: Path
-) -> None:
+def test_real_preview_and_apply_handlers_drive_the_lock(html: str, tmp_path: Path) -> None:
     script = tmp_path / "preview_gate.js"
     script.write_text(_NODE_HARNESS + _gate_script(html) + _NODE_SCENARIOS, "utf-8")
 
     out = _run_node(script, json.dumps(_IDS))
 
-    assert out["initial"] == [True, "PREVIEW", None]
+    locked = [True, "PREVIEW", None]
+    assert out["driveRoot"] == ["c:/", "c:"]
+    assert out["trailing"] == "c:/vault"
+    assert out["initial"] == locked
+    assert out["applyWithoutPreviewCalls"] == 0
     assert out["afterPreview"] == [False, "", None]
     assert out["busyAfter"] is False
-    assert out["daysChanged"] == [True, "PREVIEW", None]
+    assert out["previewCall"] == {"dry_run": True, "days": 7, "key": None}
+    assert out["daysChanged"] == locked
     assert out["daysBackToDefault"] == [False, "", None]
-    assert out["vaultChanged"] == [True, "PREVIEW", None]
+    assert out["vaultChanged"] == locked
     assert out["vaultSpelledDifferently"] == [False, "", None]
-    assert out["afterApply"] == [True, "PREVIEW", None]
+    assert out["memoryChanged"] == locked
+    assert out["rejectedPreviewKey"] is None
+    assert out["rejectedPreviewState"] == locked
+    assert out["cancelledApply"] == [0, True, False]
+    assert out["appliedKey"] is None
+    assert out["appliedState"] == locked
+    assert out["applyCall"] == {"dry_run": False, "days": 7, "key": None}
+    assert out["rejectedApplyKey"] is None
+    assert out["rejectedApplyState"] == locked
     assert out["readOnlyWins"] == [True, "RO", "policy-banner"]
     assert out["writeOffWins"] == [True, "WOFF", None]
     assert out["readOnlyNoPreview"] == [True, "RO", "policy-banner"]
+
+
+def test_saved_vault_change_forgets_the_preview(html: str) -> None:
+    block = html[html.index("function renderState(state)") :]
+    start = block.index("LAST_VAULT_KEY && vaultKey")
+    block = block[start : block.index("LAST_VAULT_KEY = vaultKey")]
+    assert "forgetCompactionPreview();" in block
+    assert "wireCompactionInputs();" in html
 
 
 _NODE_CONFIRM: Final[str] = r"""

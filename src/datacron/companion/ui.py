@@ -732,14 +732,18 @@ const POLICY_BANNER_ID = "policy-banner";
 const READ_ONLY_REASON_KEY = "app.disabled_read_only";
 const PREVIEW_REQUIRED_REASON_KEY = "app.disabled_preview_required";
 const BACKSLASH = "\\\\";
-// The vault and days a compaction preview ran with; Apply stays locked until the form matches.
+// The saved vaults and the days a compaction preview ran with; Apply stays locked until they
+// match again.
 let COMPACT_PREVIEW = null;
+const DRIVE_ROOT_PATTERN = /^[a-z]:[/]$/i;
 
 // Paths typed in the form are compared without separator, trailing slash or drive-letter case
 // differences.
 function normalizeVaultPath(raw) {
   let path = String(raw || "").trim().split(BACKSLASH).join("/");
-  while (path.length > 1 && path.endsWith("/")) path = path.slice(0, -1);
+  while (path.length > 1 && path.endsWith("/") && !DRIVE_ROOT_PATTERN.test(path)) {
+    path = path.slice(0, -1);
+  }
   return /^[a-z]:/i.test(path) ? path.toLowerCase() : path;
 }
 
@@ -749,12 +753,15 @@ function compactionDays() {
   return parseInt(input.value || input.defaultValue, 10);
 }
 
+// The server compacts the saved profile, so the key holds the saved vault and memory vault;
+// only the days come from the form.
 function compactionFormKey() {
-  const vault = document.getElementById("inp-vault");
-  const memory = document.getElementById("inp-mem-vault");
+  const st = APP_STATE || {};
+  const profile = (st.profile_snapshot && st.profile_snapshot.profile) || {};
+  const memoryRoot = (st.readiness && st.readiness.memory_root) || "";
   return [
-    normalizeVaultPath(vault ? vault.value : ""),
-    normalizeVaultPath(memory ? memory.value : ""),
+    normalizeVaultPath(profile.vault_path),
+    normalizeVaultPath(memoryRoot),
     String(compactionDays())
   ].join("|");
 }
@@ -763,10 +770,44 @@ function forgetCompactionPreview() {
   COMPACT_PREVIEW = null;
 }
 
-// Without the days field there is no form to compare, so nothing is locked.
+// Fails open on purpose: a page without the compaction form has no Apply button to gate.
 function compactionPreviewMissing() {
   if (!document.getElementById("inp-compact-days")) return false;
   return COMPACT_PREVIEW !== compactionFormKey();
+}
+
+// A new preview starts from nothing, so a failed one never keeps the key of an earlier one.
+async function runCompactionPreview() {
+  forgetCompactionPreview();
+  const previewKey = compactionFormKey();
+  const out = await apiCall("/api/compact-memory", "POST", {
+    older_than_days: compactionDays(),
+    dry_run: true
+  });
+  renderCompaction(out);
+  COMPACT_PREVIEW = previewKey;
+  setStatus(pluralText("graph.compaction_preview_done", Math.max(0,
+    (out.candidate_journals || []).length - (out.skipped_notes || []).length), {}));
+}
+
+// Any confirmed Apply attempt consumes the preview, whether the request succeeds or fails.
+async function runCompactionApply() {
+  if (compactionPreviewMissing()) return;
+  if (!window.confirm(i18nText("graph.compaction_apply_confirm"))) return;
+  forgetCompactionPreview();
+  const out = await apiCall("/api/compact-memory", "POST", {
+    older_than_days: compactionDays(),
+    dry_run: false
+  });
+  await refreshState();
+  renderCompaction(out);
+  setStatus(pluralText("graph.compaction_apply_done", out.compacted_count || 0, {}));
+}
+
+function wireCompactionInputs() {
+  ["inp-vault", "inp-mem-vault", "inp-compact-days"].forEach((inputId) => {
+    document.getElementById(inputId).addEventListener("input", refreshActionAvailability);
+  });
 }
 
 function serverGates() {
@@ -2270,32 +2311,10 @@ window.addEventListener("DOMContentLoaded", () => {
     setStatus(pluralText("graph.analysis_done", out.broken_link_count, { notes: out.total_notes }));
   }));
   const compactPrevBtn = document.getElementById("btn-compact-preview");
-  compactPrevBtn.addEventListener("click", () => runAction(compactPrevBtn, async () => {
-    const previewKey = compactionFormKey();
-    const out = await apiCall("/api/compact-memory", "POST", {
-      older_than_days: compactionDays(),
-      dry_run: true
-    });
-    renderCompaction(out);
-    COMPACT_PREVIEW = previewKey;
-    setStatus(pluralText("graph.compaction_preview_done", Math.max(0,
-      (out.candidate_journals || []).length - (out.skipped_notes || []).length), {}));
-  }));
-  ["inp-vault", "inp-mem-vault", "inp-compact-days"].forEach((inputId) => {
-    document.getElementById(inputId).addEventListener("input", refreshActionAvailability);
-  });
+  compactPrevBtn.addEventListener("click", () => runAction(compactPrevBtn, runCompactionPreview));
+  wireCompactionInputs();
   const compactApplyBtn = document.getElementById("btn-compact-apply");
-  compactApplyBtn.addEventListener("click", () => runAction(compactApplyBtn, async () => {
-    if (!window.confirm(i18nText("graph.compaction_apply_confirm"))) return;
-    const out = await apiCall("/api/compact-memory", "POST", {
-      older_than_days: compactionDays(),
-      dry_run: false
-    });
-    forgetCompactionPreview();
-    await refreshState();
-    renderCompaction(out);
-    setStatus(pluralText("graph.compaction_apply_done", out.compacted_count || 0, {}));
-  }));
+  compactApplyBtn.addEventListener("click", () => runAction(compactApplyBtn, runCompactionApply));
   const mcpBtn = document.getElementById("btn-mcp-configure");
   mcpBtn.addEventListener("click", () => runAction(mcpBtn, async () => {
     const client = document.getElementById("sel-mcp-client").value;
