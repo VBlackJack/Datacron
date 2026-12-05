@@ -279,13 +279,17 @@ valide `Host` et `Origin` sur les routes API **`GET` comme `POST`**, refuse d'en
 du profil utilisateur (`Path.home()`) comme cible de vault, et traduit `ReadOnlyModeError`,
 `PathConfinementError` et `SystemPolicyError` en statut HTTP `403`.
 
-Chaque réponse porte aussi `Content-Security-Policy` (`frame-ancestors 'none'`),
-`Cross-Origin-Opener-Policy: same-origin` et `Cross-Origin-Resource-Policy: same-origin`.
+La page HTML porte `Content-Security-Policy` (`frame-ancestors 'none'`),
+`Cross-Origin-Opener-Policy: same-origin` et `Cross-Origin-Resource-Policy: same-origin`. Les
+réponses JSON de l'API portent `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin` et
+`Cross-Origin-Resource-Policy: same-origin`. Les réponses d'erreur intégrées du serveur HTTP
+(méthodes non prises en charge, requêtes malformées) ne portent qu'un texte fixe.
 
 Le jeton de session protège contre les pages web : CSRF, DNS rebinding, lectures inter-origines et
 inclusion dans un cadre. Il n'authentifie pas les processus locaux. Tout ce qui peut se connecter à
 `127.0.0.1`, y compris la session d'un autre compte sur un hôte partagé (Remote Desktop Session
 Host, Linux multi-utilisateur), peut charger la page, lire le jeton et agir avec les droits du
-vault, du profil et de l'enregistrement MCP de l'utilisateur du Companion. Lancer le Companion
+vault, du profil et de l'enregistrement MCP de l'utilisateur du Companion, y compris repointer le
+Companion vers n'importe quel dossier que cet utilisateur peut lire, puis le lire via l'API. Lancer le Companion
 uniquement là où tous les comptes locaux sont de confiance, et l'arrêter (Ctrl+C) après usage. Les
 processus du même utilisateur sont hors périmètre : ils peuvent déjà lire le vault.

@@ -268,13 +268,17 @@ token header, validates `Host` and `Origin` on **both `GET` and `POST`** API rou
 saving the user profile home root (`Path.home()`) as a vault topology target, and maps
 `ReadOnlyModeError`, `PathConfinementError`, and `SystemPolicyError` to HTTP `403`.
 
-Every response also carries `Content-Security-Policy` (`frame-ancestors 'none'`),
-`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Resource-Policy: same-origin`.
+The HTML page carries `Content-Security-Policy` (`frame-ancestors 'none'`),
+`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Resource-Policy: same-origin`. JSON
+API responses carry `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Resource-Policy: same-origin`. Built-in error responses from the HTTP server
+(unsupported methods, malformed requests) carry only fixed text.
 
 The session token protects against web pages: CSRF, DNS rebinding, cross-origin reads and
 framing. It does not authenticate local processes. Anything that can connect to `127.0.0.1`,
 including another account's session on a shared host (Remote Desktop Session Host, multi-user
 Linux), can load the page, read the token and act with the Companion user's vault, profile and
-MCP registration rights. Run Companion only where every local account is trusted, and stop it
+MCP registration rights, including repointing Companion at any folder that user can read and
+then reading it through the API. Run Companion only where every local account is trusted, and stop it
 (Ctrl+C) after use. Processes of the same user are out of scope because they can already read
 the vault.
