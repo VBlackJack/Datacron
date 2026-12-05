@@ -54,6 +54,7 @@ from datacron.core.config import (
     validate_extra_vault_prefix,
 )
 from datacron.core.durability import ReadOnlyModeError
+from datacron.core.logger import get_logger
 from datacron.core.paths import (
     PathConfinementError,
     effective_memory_root,
@@ -72,7 +73,7 @@ from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.indexing.rebuild import rebuild_index_atomic
 from datacron.indexing.reconcile import reconcile
-from datacron.installers.env_merge import env_names_vault
+from datacron.installers.env_merge import ENV_MEMORY_ROOT, ENV_VAULT_ROOT, env_names_vault
 from datacron.installers.mcp_clients import (
     SCOPE_PROJECT,
     SCOPE_USER,
@@ -187,6 +188,8 @@ def _parse_bounded_int(
         )
     return parsed
 
+
+_LOGGER = get_logger("datacron.companion")
 
 _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
     (
@@ -407,6 +410,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "status_not_registered",
             "status_no_config_file",
             "status_unreadable",
+            "status_vault_unspecified",
+            "status_unknown",
             "status_installed",
             "status_failed",
             "targets_label",
@@ -687,28 +692,54 @@ REGISTRATION_OTHER_VAULT: Final[str] = "registered_other_vault"
 REGISTRATION_NONE: Final[str] = "not_registered"
 REGISTRATION_NO_FILE: Final[str] = "no_config_file"
 REGISTRATION_UNREADABLE: Final[str] = "unreadable"
+REGISTRATION_UNSPECIFIED: Final[str] = "registered_vault_unspecified"
 
 
-def _mcp_registration_state(target: ClientTarget, vault_root: Path | None) -> str:
-    """Say what a client config really registers, never just that the file exists.
-
-    The environment of the entry is read here and never leaves this function: only
-    the resulting state goes to the UI. One unreadable file must not break the state.
-    """
-    if not target.config_path.is_file():
-        return REGISTRATION_NO_FILE
-    try:
-        env = read_datacron_env(target)
-    except (MCPClientError, OSError, UnicodeError):
-        return REGISTRATION_UNREADABLE
-    if env is None:
-        return REGISTRATION_NONE
-    if vault_root is not None and env_names_vault(env, vault_root):
+def _entry_registration(
+    env: Mapping[str, object], vault_root: Path | None, memory_root: Path | None
+) -> str:
+    """Classify the environment of a Datacron entry against the Companion's vaults."""
+    entry_vault = env.get(ENV_VAULT_ROOT)
+    if vault_root is None or not isinstance(entry_vault, str) or not entry_vault.strip():
+        # The server then resolves its vault from its arguments or from the
+        # environment of the client process: the entry alone cannot say.
+        return REGISTRATION_UNSPECIFIED
+    memory_matches = memory_root is None or env_names_vault(
+        {ENV_VAULT_ROOT: env.get(ENV_MEMORY_ROOT)}, memory_root
+    )
+    if env_names_vault(env, vault_root) and memory_matches:
         return REGISTRATION_THIS_VAULT
     return REGISTRATION_OTHER_VAULT
 
 
-def _discover_mcp_targets(vault_root: Path | None) -> list[dict[str, Any]]:
+def _mcp_registration_state(
+    target: ClientTarget, vault_root: Path | None, memory_root: Path | None = None
+) -> str:
+    """Say what a client config really registers, never just that the file exists.
+
+    The environment of the entry is read here and never leaves this function: only
+    the resulting state goes to the UI. Whatever goes wrong with one client is
+    confined to its own row, so one bad file never breaks the whole state.
+    """
+    try:
+        if not target.config_path.is_file():
+            return REGISTRATION_NO_FILE
+        env = read_datacron_env(target)
+        if env is None:
+            return REGISTRATION_NONE
+        return _entry_registration(env, vault_root, memory_root)
+    except (MCPClientError, OSError, ValueError, RuntimeError, RecursionError) as exc:
+        _LOGGER.warning(
+            "MCP registration state unavailable client=%s error=%s",
+            target.client_id,
+            type(exc).__name__,
+        )
+        return REGISTRATION_UNREADABLE
+
+
+def _discover_mcp_targets(
+    vault_root: Path | None, memory_root: Path | None = None
+) -> list[dict[str, Any]]:
     scopes = (SCOPE_USER, SCOPE_PROJECT) if vault_root is not None else (SCOPE_USER,)
     targets = discover_targets(
         scopes=scopes,
@@ -720,7 +751,7 @@ def _discover_mcp_targets(vault_root: Path | None) -> list[dict[str, Any]]:
             "display_name": target.display_name,
             "scope": target.scope,
             "config_path": str(target.config_path),
-            "registration": _mcp_registration_state(target, vault_root),
+            "registration": _mcp_registration_state(target, vault_root, memory_root),
         }
         for target in targets
     ]
@@ -774,7 +805,7 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
             "memory_root": str(settings.memory_root) if is_dual else None,
             "memory_source": memory_source if is_dual else _MEMORY_SOURCE_NONE,
         },
-        "mcp_targets": _discover_mcp_targets(vault_root),
+        "mcp_targets": _discover_mcp_targets(vault_root, settings.memory_root if is_dual else None),
         "choices": {
             "clients": list(CLIENT_CHOICES),
             "scopes": list(INSTALL_SCOPE_CHOICES),

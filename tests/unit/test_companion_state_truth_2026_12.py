@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any, Final
@@ -41,6 +42,8 @@ _NEW_COMPANION_KEYS: Final[dict[str, tuple[str, ...]]] = {
         "status_not_registered",
         "status_no_config_file",
         "status_unreadable",
+        "status_vault_unspecified",
+        "status_unknown",
     ),
     "search": (
         "error_title",
@@ -102,10 +105,76 @@ def test_registration_other_vault(tmp_path: Path, vault: Path) -> None:
     assert api._mcp_registration_state(target, vault) == "registered_other_vault"
 
 
-def test_registration_entry_without_env_is_not_this_vault(tmp_path: Path, vault: Path) -> None:
+def test_registration_entry_without_env_leaves_the_vault_unspecified(
+    tmp_path: Path, vault: Path
+) -> None:
     target = _target(tmp_path, "noenv.json")
     _write_json(target, {"command": "datacron"})
-    assert api._mcp_registration_state(target, vault) == "registered_other_vault"
+    assert api._mcp_registration_state(target, vault) == "registered_vault_unspecified"
+
+
+def test_registration_env_without_vault_root_is_unspecified(tmp_path: Path, vault: Path) -> None:
+    target = _target(tmp_path, "novault.json")
+    _write_json(target, {"env": {"OTHER": "x"}})
+    assert api._mcp_registration_state(target, vault) == "registered_vault_unspecified"
+    _write_json(target, {"env": {"DATACRON_VAULT_ROOT": 5}})
+    assert api._mcp_registration_state(target, vault) == "registered_vault_unspecified"
+
+
+def test_registration_without_companion_vault_is_unspecified(tmp_path: Path, vault: Path) -> None:
+    target = _target(tmp_path, "novaultroot.json")
+    _write_json(target, {"env": {"DATACRON_VAULT_ROOT": str(vault)}})
+    assert api._mcp_registration_state(target, None) == "registered_vault_unspecified"
+
+
+def test_registration_ignores_trailing_separator(tmp_path: Path, vault: Path) -> None:
+    target = _target(tmp_path, "slash.json")
+    _write_json(target, {"env": {"DATACRON_VAULT_ROOT": str(vault) + os.sep}})
+    assert api._mcp_registration_state(target, vault) == "registered_this_vault"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="path case only folds on Windows")
+def test_registration_ignores_case_on_windows(tmp_path: Path, vault: Path) -> None:
+    target = _target(tmp_path, "case.json")
+    _write_json(target, {"env": {"DATACRON_VAULT_ROOT": str(vault).swapcase()}})
+    assert api._mcp_registration_state(target, vault) == "registered_this_vault"
+
+
+def test_registration_dual_vault_checks_the_memory_root(tmp_path: Path, vault: Path) -> None:
+    memory = tmp_path / "memory"
+    memory.mkdir()
+    target = _target(tmp_path, "dual.json")
+    base = {"DATACRON_VAULT_ROOT": str(vault)}
+    _write_json(target, {"env": {**base, "DATACRON_MEMORY_ROOT": str(memory)}})
+    assert api._mcp_registration_state(target, vault, memory) == "registered_this_vault"
+    _write_json(target, {"env": {**base, "DATACRON_MEMORY_ROOT": str(tmp_path / "x")}})
+    assert api._mcp_registration_state(target, vault, memory) == "registered_other_vault"
+    _write_json(target, {"env": base})
+    assert api._mcp_registration_state(target, vault, memory) == "registered_other_vault"
+
+
+def test_failure_outside_the_reader_is_confined_to_its_target(
+    tmp_path: Path, vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = _target(tmp_path, "first.json")
+    second = _target(tmp_path, "second.json")
+    _write_json(first, {"env": {"DATACRON_VAULT_ROOT": str(vault)}})
+    _write_json(second, {"env": {"DATACRON_VAULT_ROOT": str(vault)}})
+    real = api.env_names_vault
+    calls: list[int] = []
+
+    def flaky(env: Any, root: Path) -> bool:
+        calls.append(1)
+        if len(calls) == 1:
+            raise ValueError("embedded null byte")
+        return bool(real(env, root))
+
+    monkeypatch.setattr(api, "env_names_vault", flaky)
+    monkeypatch.setattr(api, "discover_targets", lambda **_: [first, second])
+
+    rows = api._discover_mcp_targets(vault)
+
+    assert [row["registration"] for row in rows] == ["unreadable", "registered_this_vault"]
 
 
 def test_registration_not_registered(tmp_path: Path, vault: Path) -> None:

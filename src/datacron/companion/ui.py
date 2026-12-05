@@ -913,12 +913,13 @@ const MCP_REGISTRATION_LABELS = {
   registered_other_vault: () => i18nText("mcp.status_registered_other_vault"),
   not_registered: () => i18nText("mcp.status_not_registered"),
   no_config_file: () => i18nText("mcp.status_no_config_file"),
+  registered_vault_unspecified: () => i18nText("mcp.status_vault_unspecified"),
   unreadable: () => i18nText("mcp.status_unreadable")
 };
 
 function mcpRegistrationLabel(state) {
   const label = MCP_REGISTRATION_LABELS[state];
-  return label ? label() : i18nText("mcp.status_unreadable");
+  return label ? label() : i18nText("mcp.status_unknown");
 }
 
 function renderMcpTargets(targets) {
@@ -1801,10 +1802,10 @@ function searchErrorParts(error) {
   const byType = SEARCH_ERROR_KEYS_BY_TYPE[info.type];
   const pick = byCode || byType;
   const headline = pick ? pick() : i18nText("search.error_generic");
-  const detail = String(info.message || "")
-    .replace(/[\\x00-\\x1f\\x7f]+/g, " ")
-    .trim()
-    .slice(0, SEARCH_ERROR_DETAIL_MAX_CHARS);
+  const cleaned = String(info.message || "")
+    .replace(/[\\x00-\\x1f\\x7f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]+/g, " ")
+    .trim();
+  const detail = Array.from(cleaned).slice(0, SEARCH_ERROR_DETAIL_MAX_CHARS).join("");
   const reference = info.correlation_id ? String(info.correlation_id) : "";
   return { headline: headline, detail: detail, reference: reference };
 }
