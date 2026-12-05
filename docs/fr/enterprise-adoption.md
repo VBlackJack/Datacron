@@ -79,7 +79,7 @@ datacron policy validate .\policy.yaml --json
 Essayer Datacron sans risque avant de brancher un dépôt réel, puis contrôler chaque poste ou dépôt CI en lecture seule :
 
 ```powershell
-# 1. Exécuter une démonstration en 4 étapes dans un vault d'exemple temporaire (écriture, expurgation, audit, annulation), supprimé ensuite
+# 1. Exécuter une démonstration en 4 étapes dans un vault d'exemple temporaire (écriture, expurgation, audit, restauration), supprimé ensuite
 datacron demo
 
 # 2. Contrôler vault, index, frontières d'écriture, politique système et instructions des clients, en lecture seule

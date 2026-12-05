@@ -12,7 +12,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 ### Fixed
 
 - **Migration texts name `_runbooks/`**: the Companion migration description and both deletion confirmations, the `migrate-memory` CLI help and messages, and the setup guide (EN and FR) now list `_runbooks/` next to `.datacron/` and `_memory/` wherever they say what is copied, verified or removed.
-- **French revert action no longer collides with Cancel**: the inbox revert button is now "Restaurer l'état antérieur" and the related French messages say restore instead of cancel, so it can no longer be mistaken for the "Annuler" button of the confirmation dialog.
+- **French revert action no longer collides with Cancel**: the French inbox revert button and its messages now use restore wording (restaurer, restauration) instead of annuler, so the action no longer collides with the confirmation dialog's Cancel button.
 
 ## [2026.1205.00] - 2026-12-05
 

@@ -129,7 +129,7 @@ journal d'opérations, de la plus récente à la plus ancienne, pour que tu puis
 ton assistant a stocké et restaurer l'état antérieur quand c'est faux.
 
 - **Ce qu'elle liste** : une ligne par écriture journalisée (création, ajout, remplacement de
-  section, annulation, etc.) avec son heure, son outil, son acteur, sa note et son état de
+  section, restauration, etc.) avec son heure, son outil, son acteur, sa note et son état de
   relecture. Seuls les changements que la portée du vault admet apparaissent : une note d'un
   dossier exclu n'est jamais listée, et son opération est signalée comme introuvable. Par défaut,
   seuls les changements non relus sont affichés. Les filtres sont le chemin de la note, l'outil,
@@ -140,7 +140,7 @@ ton assistant a stocké et restaurer l'état antérieur quand c'est faux.
   lignes n'apparaît donc que sous forme de marqueur, et si seul un contenu expurgé a changé, la
   vue le dit. Une création affiche le contenu créé. Quand le texte exact n'est plus conservé (la
   rétention de l'historique l'a purgé, ou le vault garde un historique expurgé), la ligne reste
-  dans la liste avec sa marque de relecture, n'affiche aucun diff et ne peut pas être restaurée.
+  dans la liste avec sa marque de relecture, n'affiche aucun diff et son état antérieur ne peut pas être restauré.
 - **Marquer comme relu** : une bascule sur chaque changement. La marque est stockée dans
   `.datacron/companion/review-state.json`, à côté du journal d'opérations : dans le sidecar du
   vault mémoire en mode Dual-Vault, dans le sidecar du vault lui-même en mode Single-Vault. Elle
@@ -151,8 +151,8 @@ ton assistant a stocké et restaurer l'état antérieur quand c'est faux.
   écritures sont désactivées, car il ne modifie aucune note.
 - **Restaurer l'état antérieur** : après une confirmation, restaure les octets exacts que la note avait avant le
   changement, par le même chemin que l'outil `revert_note`. La restauration est elle-même
-  journalisée (acteur `companion:local-operator`), apparaît dans la boîte de réception, peut être
-  restaurée à son tour et rafraîchit l'index de recherche. Envoyer deux fois la même demande ne
+  journalisée (acteur `companion:local-operator`), apparaît dans la boîte de réception, son propre état
+  antérieur peut à son tour être restauré, et elle rafraîchit l'index de recherche. Envoyer deux fois la même demande ne
   l'applique qu'une fois.
 
 Le bouton Restaurer l'état antérieur est masqué, et la demande refusée, quand les écritures sont désactivées (le

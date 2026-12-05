@@ -58,7 +58,7 @@ d'indexation est différé et n'annule jamais l'enregistrement des clients. Opti
 
 Pour essayer Datacron sur des notes d'exemple d'abord, lance `datacron demo` : il travaille dans
 un vault temporaire, montre une écriture confinée, une recherche avec expurgation des secrets, une
-mise à jour auditée et une annulation, puis supprime ce vault. Tes notes et les configurations de
+mise à jour auditée et une restauration, puis supprime ce vault. Tes notes et les configurations de
 tes clients ne sont pas touchées.
 
 Les sections ci-dessous décrivent les **mêmes étapes manuellement**, si tu préfères tout
