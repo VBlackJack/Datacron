@@ -695,6 +695,7 @@
       "banner_policy_active": "A system policy is active: some options are locked by your administrator.",
       "disabled_read_only": "Unavailable: read-only mode is on. See the notice at the top of the page.",
       "disabled_write_off": "Unavailable: writing is turned off in your profile.",
+      "disabled_preview_required": "Unavailable: run a preview first with the same vaults and the same number of days.",
       "locked_by_policy": "{label} (locked by policy)"
     },
     "nav": {
@@ -747,6 +748,11 @@
       "migrate_reconfigure_clients": "Reconfigure the detected MCP clients for the new layout",
       "install_scope_label": "Client configuration scope",
       "migrate_cleanup_confirm": "Remove .datacron/, _memory/ and _runbooks/ from the Docs Vault after the verified copy? Every client still pointing at the old layout will stop seeing its memory.",
+      "migrate_confirm_keep": "Copy .datacron/, _memory/ and _runbooks/ into the memory vault and keep the source copies in the Docs Vault.",
+      "migrate_confirm_remove": "Copy .datacron/, _memory/ and _runbooks/ into the memory vault, then remove them from the Docs Vault. Every client still pointing at the old layout will stop seeing its memory.",
+      "migrate_confirm_clients_named": "The configuration of these MCP clients will be rewritten: {clients}.",
+      "migrate_confirm_clients_generic": "The configuration of every detected MCP client will be rewritten.",
+      "migrate_confirm_stop_clients": "Stop your MCP clients first, then confirm.",
       "migrate_clients_reminder": "MCP clients were not reconfigured: open MCP Clients and configure them for the Dual-Vault layout now.",
       "result_verified": "Verified files",
       "result_resumed": "Already copied by a previous run",

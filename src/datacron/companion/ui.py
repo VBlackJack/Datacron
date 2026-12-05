@@ -37,6 +37,9 @@ _CSS_TEMPLATE: Final[str] = """
   --accent: __accent__;
   --accent-hover: __accent_hover__;
   --accent-pressed: __accent_pressed__;
+  --danger: __danger__;
+  --danger-hover: __danger_hover__;
+  --danger-pressed: __danger_pressed__;
   --text-primary: __text_primary__;
   --text-secondary: __text_secondary__;
   --border: __border__;
@@ -184,6 +187,9 @@ textarea { font-family: var(--font-mono); min-height: 90px; resize: vertical; }
 .btn-primary { background: var(--accent); color: var(--surface); border: 1px solid transparent; }
 .btn-primary:hover { background: var(--accent-hover); }
 .btn-primary:active { background: var(--accent-pressed); }
+.btn-danger { background: var(--danger); color: var(--surface); border: 1px solid transparent; }
+.btn-danger:hover { background: var(--danger-hover); }
+.btn-danger:active { background: var(--danger-pressed); }
 .badge {
   display: inline-block;
   padding: 3px 8px;
@@ -399,7 +405,7 @@ _HTML_BODY: Final[str] = """
         <div class="row">
           <button class="btn btn-primary" id="btn-migrate-dual"
             data-i18n="vaults.migrate_button"></button>
-          <button class="btn" id="btn-cleanup-only"
+          <button class="btn btn-danger" id="btn-cleanup-only"
             data-i18n="vaults.cleanup_only_button"></button>
         </div>
         <div tabindex="0" role="region" aria-label="" data-i18n-aria="vaults.output_label"
@@ -461,9 +467,9 @@ _HTML_BODY: Final[str] = """
         <label for="inp-compact-days" data-i18n="graph.compaction_days_label"></label>
         <input type="number" id="inp-compact-days" value="30" min="0" class="input-narrow" />
         <div class="row">
-          <button class="btn" id="btn-compact-preview"
+          <button class="btn btn-primary" id="btn-compact-preview"
             data-i18n="graph.compaction_preview_btn"></button>
-          <button class="btn btn-primary" id="btn-compact-apply"
+          <button class="btn btn-danger" id="btn-compact-apply"
             data-i18n="graph.compaction_apply_btn"></button>
         </div>
         <div id="compact-output" tabindex="0" role="region" aria-labelledby="compact-title"
@@ -571,7 +577,7 @@ _HTML_BODY: Final[str] = """
           <div class="row">
             <button class="btn" id="btn-inbox-review"
               data-i18n-aria="inbox.mark_reviewed_aria" hidden></button>
-            <button class="btn btn-primary" id="btn-inbox-revert"
+            <button class="btn" id="btn-inbox-revert"
               aria-label="Revert this change" data-i18n-aria="inbox.revert_aria"
               data-i18n="inbox.revert_button" hidden></button>
           </div>
@@ -724,6 +730,85 @@ const READ_ONLY_LOCKED_IDS = [
 ];
 const POLICY_BANNER_ID = "policy-banner";
 const READ_ONLY_REASON_KEY = "app.disabled_read_only";
+const PREVIEW_REQUIRED_REASON_KEY = "app.disabled_preview_required";
+const BACKSLASH = "\\\\";
+// The saved vaults and the days a compaction preview ran with; Apply stays locked until they
+// match again.
+let COMPACT_PREVIEW = null;
+const DRIVE_ROOT_PATTERN = /^[a-z]:[/]$/i;
+
+// Paths typed in the form are compared without separator, trailing slash or drive-letter case
+// differences.
+function normalizeVaultPath(raw) {
+  let path = String(raw || "").trim().split(BACKSLASH).join("/");
+  while (path.length > 1 && path.endsWith("/") && !DRIVE_ROOT_PATTERN.test(path)) {
+    path = path.slice(0, -1);
+  }
+  return /^[a-z]:/i.test(path) ? path.toLowerCase() : path;
+}
+
+function compactionDays() {
+  const input = document.getElementById("inp-compact-days");
+  if (!input) return NaN;
+  return parseInt(input.value || input.defaultValue, 10);
+}
+
+// The server compacts the saved profile, so the key holds the saved vault and memory vault;
+// only the days come from the form.
+function compactionFormKey() {
+  const st = APP_STATE || {};
+  const profile = (st.profile_snapshot && st.profile_snapshot.profile) || {};
+  const memoryRoot = (st.readiness && st.readiness.memory_root) || "";
+  return [
+    normalizeVaultPath(profile.vault_path),
+    normalizeVaultPath(memoryRoot),
+    String(compactionDays())
+  ].join("|");
+}
+
+function forgetCompactionPreview() {
+  COMPACT_PREVIEW = null;
+}
+
+// Fails open on purpose: a page without the compaction form has no Apply button to gate.
+function compactionPreviewMissing() {
+  if (!document.getElementById("inp-compact-days")) return false;
+  return COMPACT_PREVIEW !== compactionFormKey();
+}
+
+// A new preview starts from nothing, so a failed one never keeps the key of an earlier one.
+async function runCompactionPreview() {
+  forgetCompactionPreview();
+  const previewKey = compactionFormKey();
+  const out = await apiCall("/api/compact-memory", "POST", {
+    older_than_days: compactionDays(),
+    dry_run: true
+  });
+  renderCompaction(out);
+  COMPACT_PREVIEW = previewKey;
+  setStatus(pluralText("graph.compaction_preview_done", Math.max(0,
+    (out.candidate_journals || []).length - (out.skipped_notes || []).length), {}));
+}
+
+// Any confirmed Apply attempt consumes the preview, whether the request succeeds or fails.
+async function runCompactionApply() {
+  if (compactionPreviewMissing()) return;
+  if (!window.confirm(i18nText("graph.compaction_apply_confirm"))) return;
+  forgetCompactionPreview();
+  const out = await apiCall("/api/compact-memory", "POST", {
+    older_than_days: compactionDays(),
+    dry_run: false
+  });
+  await refreshState();
+  renderCompaction(out);
+  setStatus(pluralText("graph.compaction_apply_done", out.compacted_count || 0, {}));
+}
+
+function wireCompactionInputs() {
+  ["inp-vault", "inp-mem-vault", "inp-compact-days"].forEach((inputId) => {
+    document.getElementById(inputId).addEventListener("input", refreshActionAvailability);
+  });
+}
 
 function serverGates() {
   const st = APP_STATE || {};
@@ -733,7 +818,8 @@ function serverGates() {
     readOnlySource: st.read_only_source || "none",
     policyActive: Boolean(policy.active),
     strictDurability: Boolean(policy.require_strict_durability),
-    profileWrite: st.profile_write_enabled !== false
+    profileWrite: st.profile_write_enabled !== false,
+    previewMissing: compactionPreviewMissing()
   };
 }
 
@@ -741,6 +827,7 @@ function lockReasonKey(id, gates) {
   if (!READ_ONLY_LOCKED_IDS.includes(id)) return "";
   if (gates.readOnly) return READ_ONLY_REASON_KEY;
   if (id === "btn-compact-apply" && !gates.profileWrite) return "app.disabled_write_off";
+  if (id === "btn-compact-apply" && gates.previewMissing) return PREVIEW_REQUIRED_REASON_KEY;
   return "";
 }
 
@@ -1688,6 +1775,7 @@ function renderState(state) {
     HISTORY_CACHE = null;
     SYNC_CACHE = null;
     COMPACT_CACHE = null;
+    forgetCompactionPreview();
     LAST_SEARCH_RES = null;
     SELECTED_SEARCH_INDEX = 0;
     INBOX.loaded = false;
@@ -2052,12 +2140,41 @@ function clearSearch() {
   renderSearchPreview(null);
 }
 
+// Client names are listed only when the form still holds the saved vault: the targets in the
+// state were discovered for that vault, not for another one typed in the field.
+function affectedClientNames() {
+  const profile = APP_STATE && APP_STATE.profile_snapshot && APP_STATE.profile_snapshot.profile;
+  const typed = normalizeVaultPath(document.getElementById("inp-vault").value);
+  if (!profile || !typed || typed !== normalizeVaultPath(profile.vault_path)) return [];
+  const scope = document.getElementById("sel-migrate-scope").value;
+  const names = ((APP_STATE && APP_STATE.mcp_targets) || [])
+    .filter((target) => (scope !== "user" && scope !== "project") || target.scope === scope)
+    .map((target) => target.display_name);
+  return Array.from(new Set(names)).sort();
+}
+
+function migrationConfirmText(keepSource, reconfigure) {
+  const paragraphs = [
+    i18nText(keepSource ? "vaults.migrate_confirm_keep" : "vaults.migrate_confirm_remove")
+  ];
+  if (reconfigure) {
+    const names = affectedClientNames();
+    paragraphs.push(names.length
+      ? formatText(i18nText("vaults.migrate_confirm_clients_named"), {
+        clients: new Intl.ListFormat(document.documentElement.lang || "en", {
+          style: "long", type: "conjunction"
+        }).format(names)
+      })
+      : i18nText("vaults.migrate_confirm_clients_generic"));
+  }
+  paragraphs.push(i18nText("vaults.migrate_confirm_stop_clients"));
+  return paragraphs.join("\\n\\n");
+}
+
 async function runMigration() {
   const keepSource = document.getElementById("chk-keep-source").checked;
   const reconfigure = document.getElementById("chk-migrate-clients").checked;
-  if (!keepSource && reconfigure && !window.confirm(i18nText("vaults.migrate_cleanup_confirm"))) {
-    return;
-  }
+  if (!window.confirm(migrationConfirmText(keepSource, reconfigure))) return;
   const out = await apiCall("/api/migrate", "POST", {
     vault_path: document.getElementById("inp-vault").value.trim(),
     memory_vault_path: document.getElementById("inp-mem-vault").value.trim(),
@@ -2194,26 +2311,10 @@ window.addEventListener("DOMContentLoaded", () => {
     setStatus(pluralText("graph.analysis_done", out.broken_link_count, { notes: out.total_notes }));
   }));
   const compactPrevBtn = document.getElementById("btn-compact-preview");
-  compactPrevBtn.addEventListener("click", () => runAction(compactPrevBtn, async () => {
-    const out = await apiCall("/api/compact-memory", "POST", {
-      older_than_days: parseInt(document.getElementById("inp-compact-days").value || "30", 10),
-      dry_run: true
-    });
-    renderCompaction(out);
-    setStatus(pluralText("graph.compaction_preview_done", Math.max(0,
-      (out.candidate_journals || []).length - (out.skipped_notes || []).length), {}));
-  }));
+  compactPrevBtn.addEventListener("click", () => runAction(compactPrevBtn, runCompactionPreview));
+  wireCompactionInputs();
   const compactApplyBtn = document.getElementById("btn-compact-apply");
-  compactApplyBtn.addEventListener("click", () => runAction(compactApplyBtn, async () => {
-    if (!window.confirm(i18nText("graph.compaction_apply_confirm"))) return;
-    const out = await apiCall("/api/compact-memory", "POST", {
-      older_than_days: parseInt(document.getElementById("inp-compact-days").value || "30", 10),
-      dry_run: false
-    });
-    await refreshState();
-    renderCompaction(out);
-    setStatus(pluralText("graph.compaction_apply_done", out.compacted_count || 0, {}));
-  }));
+  compactApplyBtn.addEventListener("click", () => runAction(compactApplyBtn, runCompactionApply));
   const mcpBtn = document.getElementById("btn-mcp-configure");
   mcpBtn.addEventListener("click", () => runAction(mcpBtn, async () => {
     const client = document.getElementById("sel-mcp-client").value;

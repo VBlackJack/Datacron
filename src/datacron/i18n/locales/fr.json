@@ -695,6 +695,7 @@
       "banner_policy_active": "Une politique système est active : certaines options sont verrouillées par votre administrateur.",
       "disabled_read_only": "Indisponible : le mode lecture seule est activé. Consultez l'avis en haut de la page.",
       "disabled_write_off": "Indisponible : l'écriture est désactivée dans votre profil.",
+      "disabled_preview_required": "Indisponible : lancez d'abord un aperçu avec les mêmes vaults et le même nombre de jours.",
       "locked_by_policy": "{label} (verrouillé par la politique)"
     },
     "nav": {
@@ -747,6 +748,11 @@
       "migrate_reconfigure_clients": "Reconfigurer les clients MCP détectés pour la nouvelle organisation",
       "install_scope_label": "Portée de configuration des clients",
       "migrate_cleanup_confirm": "Supprimer .datacron/, _memory/ et _runbooks/ du Vault Docs après la copie vérifiée ? Tout client encore pointé vers l'ancienne organisation ne verra plus sa mémoire.",
+      "migrate_confirm_keep": "Copier .datacron/, _memory/ et _runbooks/ dans le vault mémoire et conserver les copies sources dans le Vault Docs.",
+      "migrate_confirm_remove": "Copier .datacron/, _memory/ et _runbooks/ dans le vault mémoire, puis les supprimer du Vault Docs. Tout client encore pointé vers l'ancienne organisation ne verra plus sa mémoire.",
+      "migrate_confirm_clients_named": "La configuration de ces clients MCP sera réécrite : {clients}.",
+      "migrate_confirm_clients_generic": "La configuration de chaque client MCP détecté sera réécrite.",
+      "migrate_confirm_stop_clients": "Arrêtez d'abord vos clients MCP, puis confirmez.",
       "migrate_clients_reminder": "Les clients MCP n'ont pas été reconfigurés : ouvrez Clients MCP et configurez-les maintenant pour l'organisation Dual-Vault.",
       "result_verified": "Fichiers vérifiés",
       "result_resumed": "Déjà copiés par une exécution précédente",
