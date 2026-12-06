@@ -270,8 +270,8 @@ fonctionnel même si `policy.yaml` est invalide et nettoyant chemins et secrets)
 système, index et clients en lecture seule. Commence le diagnostic par ces commandes sur le vault
 voulu. Doctor s'exécute dans ton terminal, mais le serveur tourne avec l'environnement que
 `datacron setup` a écrit dans chaque entrée de client. Pour le contrôle de la frontière
-d'écriture, doctor lit donc celle de `DATACRON_MEMORY_ROOT` et `DATACRON_RUNBOOK_VAULT` qui manque à ton
-terminal dans les entrées de client enregistrées pour le vault :
+d'écriture, doctor lit donc dans les entrées de client enregistrées pour le vault la variable,
+parmi `DATACRON_MEMORY_ROOT` et `DATACRON_RUNBOOK_VAULT`, qui manque à ton terminal :
 `--memory-vault`, `--runbook-vault` et l'environnement du terminal l'emportent toujours, et une
 entrée qui les contredit n'est pas utilisée. Quand des entrées divergent entre elles, chaque paire
 distincte est vérifiée et les clients en échec sont nommés. Les chemins relatifs d'une entrée sont

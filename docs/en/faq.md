@@ -258,10 +258,10 @@ vault, note count, index state, index database, and expected daily sidecar log p
 when `policy.yaml` is invalid and scrubs paths and secrets automatically) checks system policy,
 index, and clients read-only. Start diagnosis with those commands and verify the intended vault.
 Doctor runs in your terminal, but the server runs with the environment `datacron setup` wrote into
-each client entry. For the write boundary check, doctor therefore reads whichever of `DATACRON_MEMORY_ROOT`
-and `DATACRON_RUNBOOK_VAULT` your terminal lacks from the registered client entries of the vault:
-`--memory-vault`, `--runbook-vault` and the terminal environment still win, and an
-entry that disagrees with them is not used. When entries disagree with each other, each distinct
+each client entry. For the write boundary check, doctor therefore reads whichever of
+`DATACRON_MEMORY_ROOT` and `DATACRON_RUNBOOK_VAULT` your terminal lacks from the registered client
+entries of the vault: `--memory-vault`, `--runbook-vault` and the terminal environment still win,
+and an entry that disagrees with them is not used. When entries disagree with each other, each distinct
 pair is checked and the failing clients are named. Relative paths in an entry are ignored, because
 the server resolves them against a folder doctor cannot know. The index and health checks still use
 the values of your terminal: pass `--memory-vault` there if the client entry sets a memory vault.
