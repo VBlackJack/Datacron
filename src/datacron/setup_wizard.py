@@ -1313,22 +1313,19 @@ class RegisteredClientEntry:
     read_only: bool
     memory_root: Path | None = None
     runbook_vault: Path | None = None
-    ignored_relative: tuple[str, ...] = ()
 
 
-def _entry_absolute_path(env: Mapping[str, object], key: str) -> tuple[Path | None, str | None]:
-    """Return ``(absolute path, None)`` for an env path, or ``(None, raw)`` when it is relative.
+def _entry_absolute_path(env: Mapping[str, object], key: str) -> Path | None:
+    """Return the absolute path an env value names, or ``None`` when unset or relative.
 
     The server resolves a relative value against a working directory ``doctor``
-    cannot know, so such a value is dropped and reported instead of guessed.
+    cannot know, so such a value is dropped instead of guessed.
     """
     raw = env.get(key)
     if not isinstance(raw, str) or not raw.strip():
-        return None, None
+        return None
     candidate = Path(raw.strip()).expanduser()
-    if not candidate.is_absolute():
-        return None, raw.strip()
-    return candidate, None
+    return candidate if candidate.is_absolute() else None
 
 
 def registered_client_entries(vault_root: Path) -> list[RegisteredClientEntry] | None:
@@ -1349,8 +1346,6 @@ def registered_client_entries(vault_root: Path) -> list[RegisteredClientEntry] |
             if not env or not env_names_vault(env, vault_root):
                 continue
             write_paths, read_only = _env_settings(env)
-            entry_memory_root, relative_memory = _entry_absolute_path(env, _ENV_MEMORY_ROOT)
-            entry_runbook_vault, relative_runbook = _entry_absolute_path(env, _ENV_RUNBOOK_VAULT)
             entries.append(
                 RegisteredClientEntry(
                     client_id=target.client_id,
@@ -1358,11 +1353,8 @@ def registered_client_entries(vault_root: Path) -> list[RegisteredClientEntry] |
                     scope=target.scope,
                     write_paths=tuple(write_paths),
                     read_only=read_only,
-                    memory_root=entry_memory_root,
-                    runbook_vault=entry_runbook_vault,
-                    ignored_relative=tuple(
-                        raw for raw in (relative_memory, relative_runbook) if raw is not None
-                    ),
+                    memory_root=_entry_absolute_path(env, _ENV_MEMORY_ROOT),
+                    runbook_vault=_entry_absolute_path(env, _ENV_RUNBOOK_VAULT),
                 )
             )
     # RuntimeError: Path.home() cannot be resolved (service accounts, stripped env).

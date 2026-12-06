@@ -685,8 +685,9 @@
     "policy_active_summary": "Politique système verrouillée active ({policy_path}).",
     "write_client_summary": "Frontière d'écriture confinée à {count} chemin(s) par l'entrée de client MCP de {clients} ; DATACRON_WRITE_PATHS de ce shell est vide.",
     "write_client_readonly_summary": "Le mode lecture seule certifié est défini dans chaque entrée de client MCP enregistrée pour ce vault ({clients}).",
-    "write_runbook_client_ok_summary": "Vault des runbooks et domaines validés avec DATACRON_RUNBOOK_VAULT et DATACRON_MEMORY_ROOT de l'entrée de client MCP de {clients} ; ce shell ne définit ni l'un ni l'autre.",
+    "write_runbook_client_ok_summary": "Vault des runbooks et domaines validés avec le vault des runbooks ou la racine mémoire repris de l'entrée de client MCP de {clients}.",
     "write_runbook_client_bad_fix": "Le vault des runbooks {runbook_vault} vient de l'entrée de client MCP de {clients}, pas de ce shell. Corrigez cette entrée (relancez `datacron setup`) ou corrigez runbooks.domains dans .datacron/VAULT.yaml.",
+    "write_runbook_client_memory_fix": "Les domaines ont été vérifiés par rapport à {runbook_vault}, déduit de la racine mémoire de l'entrée de client MCP de {clients}, car aucun vault de runbooks n'est actif. Corrigez cette entrée (relancez `datacron setup`), définissez-y DATACRON_RUNBOOK_VAULT, ou corrigez runbooks.domains dans .datacron/VAULT.yaml.",
     "write_runbook_clients_disagree_fix": "Les entrées de client MCP ne s'accordent pas sur le vault des runbooks et l'une d'elles échoue : {details}. Alignez les entrées (relancez `datacron setup`) ou corrigez runbooks.domains dans .datacron/VAULT.yaml."
   },
   "companion": {

@@ -373,6 +373,26 @@ def _policy_keeps_runbook_vault(runbook_vault: Path | None, policy: Any) -> Path
     return runbook_vault
 
 
+def _shell_memory_root(
+    settings: Settings, resolved_vault: Path, memory_root: Path | None
+) -> Path | None:
+    """Return the memory root this shell provides, or ``None`` when it provides none.
+
+    The shell provides one when the effective memory root (``memory_root``) is set.
+    That value is None when the memory root equals the vault, so an explicit
+    single-vault setting naming the vault itself still counts as given; a setting
+    meant for another vault is dropped by the effective value and counts as unset.
+    """
+    if memory_root is not None:
+        return memory_root.expanduser().resolve()
+    if (
+        settings.memory_root is not None
+        and settings.memory_root.expanduser().resolve() == resolved_vault
+    ):
+        return resolved_vault
+    return None
+
+
 def _resolve_client_paths(
     entries: Sequence[RegisteredClientEntry] | None,
     settings: Settings,
@@ -395,8 +415,8 @@ def _resolve_client_paths(
     except SystemPolicyError:
         return _ClientPaths()
     shell_runbook = _resolved_or_none(settings.runbook_vault)
-    shell_memory = _resolved_or_none(settings.memory_root)
     resolved_vault = vault_root.expanduser().resolve()
+    shell_memory = _shell_memory_root(settings, resolved_vault, memory_root)
     grouped: dict[tuple[Path | None, Path | None, bool], tuple[list[str], list[str]]] = {}
     for entry in entries:
         entry_runbook = _resolved_or_none(entry.runbook_vault)
@@ -494,9 +514,16 @@ def _runbook_boundary(
             )
         except RunbookScopeError as exc:
             is_default_vault = runbook_vault is None
-            if pair is not None:
+            if pair is not None and pair.runbook_vault_borrowed:
                 remediation = t(
                     "doctor_check.write_runbook_client_bad_fix",
+                    locale=locale,
+                    clients=", ".join(pair.display_names),
+                    runbook_vault=domain_vault,
+                )
+            elif is_default_vault and pair is not None:
+                remediation = t(
+                    "doctor_check.write_runbook_client_memory_fix",
                     locale=locale,
                     clients=", ".join(pair.display_names),
                     runbook_vault=domain_vault,
@@ -632,17 +659,49 @@ def _check_write_boundary(
         )
     if failure is not None:
         return _with_client_details(failure, client_paths, vault_root)
-    if not confined and runbook_folder is None:
+    # A runbook vault borrowed from a client entry must not hide that entry's write
+    # verdict: only the shell's own runbook folder settles the boundary without it.
+    own_folder = runbook_folder if settings.runbook_vault is not None else None
+    if not confined and own_folder is None:
         registered = (
             (registered_client_entries(vault_root) if inspect_clients else None)
             if isinstance(client_entries, _Unfetched)
             else fetched
         )
         client_check = _client_write_boundary(
-            registered or [], vault_root, memory_root, locale=locale
+            registered or [],
+            vault_root,
+            memory_root,
+            locale=locale,
+            memory_roots={
+                client_id: pair.memory_root
+                for pair in client_paths.pairs
+                if pair.memory_root is not None
+                for client_id in pair.client_ids
+            },
         )
         if client_check is not None:
             return _with_client_details(client_check, client_paths, vault_root)
+        if client_paths.borrowed and runbook_folder is not None:
+            return _with_client_details(
+                DoctorCheck(
+                    name="write_boundary",
+                    status="ok",
+                    summary=t(
+                        "doctor_check.write_runbook_client_ok_summary",
+                        locale=locale,
+                        clients=", ".join(client_paths.display_names),
+                    ),
+                    details={
+                        "read_only": False,
+                        "write_paths": confined,
+                        "runbook_folder": runbook_folder,
+                        "source": _WRITE_SOURCE_CLIENT_CONFIG,
+                    },
+                ),
+                client_paths,
+                vault_root,
+            )
         return _with_client_details(
             DoctorCheck(
                 name="write_boundary",
@@ -654,20 +713,11 @@ def _check_write_boundary(
             client_paths,
             vault_root,
         )
-    summary = (
-        t(
-            "doctor_check.write_runbook_client_ok_summary",
-            locale=locale,
-            clients=", ".join(client_paths.display_names),
-        )
-        if client_paths.borrowed and not confined
-        else t("doctor_check.write_ok_summary", locale=locale, count=len(confined))
-    )
     return _with_client_details(
         DoctorCheck(
             name="write_boundary",
             status="ok",
-            summary=summary,
+            summary=t("doctor_check.write_ok_summary", locale=locale, count=len(confined)),
             details={
                 "read_only": False,
                 "write_paths": confined,
@@ -686,6 +736,7 @@ def _client_write_boundary(
     memory_root: Path | None,
     *,
     locale: str,
+    memory_roots: Mapping[str, Path] | None = None,
 ) -> DoctorCheck | None:
     """Report the write boundary the registered MCP client entries give the server.
 
@@ -694,6 +745,8 @@ def _client_write_boundary(
     entry with a confined path is enough; read-only is reported only when every entry
     says so. ``None`` leaves the shell's verdict (writes blocked) standing. A path
     outside the policy allowed_write_roots does not count: the server refuses it.
+    ``memory_roots`` maps a client id to the memory root borrowed from its entry, which
+    then confines that entry's paths as well.
     """
     try:
         _, policy = load_system_policy()
@@ -705,12 +758,13 @@ def _client_write_boundary(
     for entry in entries:
         if entry.read_only:
             continue
+        entry_memory = (memory_roots or {}).get(entry.client_id, memory_root)
         entry_paths = [
             str(resolved)
             for resolved in (path.expanduser().resolve() for path in entry.write_paths)
             if (
                 is_within(resolved, vault_root)
-                or (memory_root is not None and is_within(resolved, memory_root))
+                or (entry_memory is not None and is_within(resolved, entry_memory))
             )
             and (not ceiling or any(is_within(resolved, root) for root in ceiling))
         ]

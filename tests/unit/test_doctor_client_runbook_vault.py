@@ -28,7 +28,7 @@ from datacron import setup_wizard
 from datacron.bootstrap import initialize_vault
 from datacron.core.config import Settings, reset_settings_cache
 from datacron.core.paths import sidecar_vault_config
-from datacron.core.policy import ENV_POLICY_FILE
+from datacron.core.policy import ENV_POLICY_FILE, load_system_policy
 from datacron.core.runbook_scope import RunbookScopeError, runbook_vault_folder
 from datacron.doctor import build_support_bundle, run_doctor
 from datacron.installers.mcp_clients import ClientTarget
@@ -134,8 +134,11 @@ def _policy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
     reset_settings_cache()
 
 
-def test_the_false_error_without_a_client_entry(tmp_path: Path) -> None:
+def test_the_false_error_without_a_client_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     vault = _single_vault(tmp_path)
+    monkeypatch.setattr(setup_wizard, "discover_targets", lambda **_: [])
 
     check = _check(vault)
 
@@ -292,7 +295,6 @@ def test_relative_entry_paths_are_ignored(tmp_path: Path, monkeypatch: pytest.Mo
 
     assert entries is not None
     assert entries[0].runbook_vault is None
-    assert entries[0].ignored_relative == ("relative/runbooks",)
     assert check["status"] == "error"
     assert check["details"]["runbook_vault_source"] == "default"
 
@@ -360,10 +362,12 @@ def test_policy_drops_the_borrowed_runbook_vault(
         [("cursor", "Cursor", _env(vault, DATACRON_RUNBOOK_VAULT=vault))],
     )
     try:
+        _, loaded_policy = load_system_policy()
         check = _check(vault, settings)
     finally:
         reset_settings_cache()
 
+    assert loaded_policy is not None
     assert check["status"] == "error"
     assert check["details"]["runbook_vault_source"] == "default"
 
@@ -413,3 +417,112 @@ def test_french_remediation_names_the_client(
     assert check["status"] == "error"
     assert "Corrigez cette entrée" in check["remediation"]
     assert "Bad Client" in check["remediation"]
+
+
+def test_a_borrowed_runbook_vault_keeps_the_client_write_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = _single_vault(tmp_path)
+    write_path = vault / "_memory"
+    _register(
+        tmp_path,
+        monkeypatch,
+        [
+            (
+                "cursor",
+                "Cursor",
+                _env(vault, DATACRON_RUNBOOK_VAULT=vault, DATACRON_WRITE_PATHS=write_path),
+            )
+        ],
+    )
+
+    check = _check(vault)
+
+    assert check["status"] == "ok"
+    assert check["details"]["source"] == "client_config"
+    assert check["details"]["clients"] == ["cursor"]
+    assert check["details"]["write_paths"] == [str(write_path)]
+    assert check["details"]["runbook_vault_source"] == "client_config"
+
+
+def test_a_borrowed_runbook_vault_keeps_the_client_read_only_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = _single_vault(tmp_path)
+    _register(
+        tmp_path,
+        monkeypatch,
+        [
+            (
+                "cursor",
+                "Cursor",
+                _env(vault, DATACRON_RUNBOOK_VAULT=vault, DATACRON_READ_ONLY="true"),
+            )
+        ],
+    )
+
+    check = _check(vault)
+
+    assert check["status"] == "ok"
+    assert check["details"]["read_only"] is True
+    assert check["details"]["source"] == "client_config"
+    assert check["details"]["clients"] == ["cursor"]
+
+
+def test_borrowed_memory_root_confines_the_entry_write_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, memory, runbook_vault = _dual_vault(tmp_path)
+    write_path = memory / "_memory"
+    _register(
+        tmp_path,
+        monkeypatch,
+        [
+            (
+                "cursor",
+                "Cursor",
+                _env(
+                    vault,
+                    DATACRON_MEMORY_ROOT=memory,
+                    DATACRON_RUNBOOK_VAULT=runbook_vault,
+                    DATACRON_WRITE_PATHS=write_path,
+                ),
+            )
+        ],
+    )
+
+    check = _check(vault)
+
+    assert check["status"] == "ok"
+    assert check["details"]["source"] == "client_config"
+    assert check["details"]["write_paths"] == [str(write_path)]
+
+
+def test_a_borrowed_memory_root_alone_does_not_claim_the_runbook_vault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, memory, _runbook_vault = _dual_vault(tmp_path)
+    shell_runbook_vault = memory / "_runbooks"
+    (shell_runbook_vault / "ops").rmdir()
+    _register(
+        tmp_path,
+        monkeypatch,
+        [
+            (
+                "cursor",
+                "Cursor",
+                _env(
+                    vault,
+                    DATACRON_MEMORY_ROOT=memory,
+                    DATACRON_RUNBOOK_VAULT=shell_runbook_vault,
+                ),
+            )
+        ],
+    )
+    settings = Settings(vault_root=vault, read_paths=[vault], runbook_vault=shell_runbook_vault)
+
+    check = _check(vault, settings)
+
+    assert check["status"] == "error"
+    assert "comes from the MCP client entry" not in check["remediation"]
+    assert check["details"]["client_runbook_vaults"][0]["memory_root"] == str(memory)
