@@ -669,7 +669,7 @@
     "protocols_invalid_summary": "Unreadable or malformed memory protocol block in: {clients}.",
     "protocols_invalid_fix": "Run `datacron protocol status --client all` to locate each file, keep exactly one `datacron:protocol:begin` marker before one `datacron:protocol:end` marker, then save the file as UTF-8 and make sure it is readable, then run `datacron protocol install --client all`.",
     "protocols_linked_summary": "Legacy memory protocol block behind a link in: {clients}.",
-    "protocols_linked_fix": "Run `datacron protocol status --client all` to find the file, then edit the link target by hand or remove the link, and run `datacron protocol install --client all` again.",
+    "protocols_linked_fix": "Run `datacron protocol status --client all` to find the file, then remove the Datacron block from the link target by hand, or replace the link with a regular copy, and run `datacron protocol install --client all` again.",
     "protocols_none_manual_summary": "No instruction file carries the memory protocol; manual setup that files cannot confirm is required for: {clients}.",
     "protocols_ok_summary": "Client protocol instructions checked ({count} current).",
     "protocols_none_summary": "No MCP client carries the memory protocol yet.",

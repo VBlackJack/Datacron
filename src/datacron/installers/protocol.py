@@ -29,7 +29,7 @@ from datacron.core.memory_protocol import (
     WINDSURF_PROTOCOL_BLOCK,
 )
 from datacron.i18n import DEFAULT_LOCALE, t
-from datacron.installers.foreign_files import foreign_file_refusal, replace_foreign_file
+from datacron.installers.foreign_files import foreign_file_check, replace_foreign_file
 from datacron.installers.mcp_clients import (
     ALL_CLIENT_IDS,
     ANTIGRAVITY,
@@ -767,9 +767,9 @@ def _cursor_legacy_defect() -> _LegacyDefect | None:
     predicted: they can still stop the migration at write time.
     """
     for path in _cursor_instruction_paths():
-        if not path.is_file():
-            continue
         try:
+            if not path.is_file():
+                continue
             text, _has_bom = _read_text(path)
             span = _find_protocol_span(text)
         except (OSError, UnicodeError, ProtocolInstallError) as exc:
@@ -778,9 +778,10 @@ def _cursor_legacy_defect() -> _LegacyDefect | None:
             continue
         if not _block_removal_text(text, span).strip():
             continue
-        refusal = foreign_file_refusal(path)
+        refusal = foreign_file_check(path)
         if refusal is not None:
-            return _LegacyDefect(path=path, reason="linked", detail=refusal)
+            reason: Literal["defect", "linked"] = "linked" if refusal.kind == "linked" else "defect"
+            return _LegacyDefect(path=path, reason=reason, detail=refusal.message)
     return None
 
 

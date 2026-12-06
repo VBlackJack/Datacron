@@ -98,6 +98,7 @@ def _legacy_cursor_invalid() -> dict[str, Any]:
     defect = _cursor_legacy_defect()
     if defect is None:
         return {}
+    _LOGGER.warning("Protocol inspection failed for %s: %s", defect.path, defect.detail)
     row: dict[str, Any] = {"path": str(defect.path), "distribution": "invalid"}
     if defect.reason == "linked":
         row["reason"] = "linked"

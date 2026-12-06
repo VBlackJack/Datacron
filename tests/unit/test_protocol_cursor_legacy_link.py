@@ -247,3 +247,84 @@ def test_status_writes_nothing(home: Path) -> None:
     before = _listing(home)
     protocol_status(CURSOR)
     assert _listing(home) == before
+
+
+def test_uninspectable_path_is_a_defect_not_a_link(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rules = _write(home / _RULES, _MIXED)
+    real = foreign_files._link_target
+
+    def fake(path: Path) -> str | None:
+        if path == rules:
+            raise PermissionError("denied")
+        return real(path)
+
+    monkeypatch.setattr(foreign_files, "_link_target", fake)
+    outcome = install_memory_protocol(CURSOR)[0]
+    assert not outcome.successful
+    assert "cannot inspect" in outcome.detail
+    row = _row()
+    assert row["distribution"] == "invalid"
+    assert "reason" not in row
+
+
+def test_unreadable_existence_check_is_a_defect(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mdc = _write(home / _MDC, _MIXED)
+    rules = home / _RULES
+    real = Path.is_file
+
+    def fake(self: Path) -> bool:
+        if self == rules:
+            raise PermissionError("denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "is_file", fake)
+    outcome = install_memory_protocol(CURSOR)[0]
+    assert not outcome.successful
+    assert not outcome.changed
+    assert outcome.instruction_path == rules
+    assert mdc.read_bytes() == _MIXED
+    row = _row()
+    assert row["distribution"] == "invalid"
+    assert "reason" not in row
+    catalog = _catalog()
+    check = _check_client_protocols([CURSOR], locale="en")
+    assert check.status == "warn"
+    assert check.details is not None
+    assert check.summary == catalog["protocols_invalid_summary"].format(clients=CURSOR)
+    assert check.remediation == catalog["protocols_invalid_fix"]
+    assert str(home) not in f"{check.summary}{check.remediation}{json.dumps(check.details)}"
+
+
+@pytest.mark.parametrize("data", [_DUPLICATED, b"caf\xe9\n"], ids=["markers", "non_utf8"])
+def test_malformed_legacy_file_has_no_reason(home: Path, data: bytes) -> None:
+    _write(home / _RULES, data)
+    row = _row()
+    assert row["distribution"] == "invalid"
+    assert "reason" not in row
+
+
+def test_doctor_combines_malformed_and_linked_rows(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(home / _MDC, _MIXED)
+    rules = _write(home / _RULES, _MIXED)
+    _patch_linked(monkeypatch, rules)
+    _write(home / ".codex" / "AGENTS.md", _DUPLICATED)
+    catalog = _catalog()
+    check = _check_client_protocols(["codex-cli", CURSOR], locale="en")
+    assert check.status == "warn"
+    assert check.details is not None
+    assert sorted(check.details["invalid"]) == ["codex-cli", CURSOR]
+    assert check.summary == " ".join(
+        [
+            catalog["protocols_invalid_summary"].format(clients="codex-cli"),
+            catalog["protocols_linked_summary"].format(clients=CURSOR),
+        ]
+    )
+    assert (
+        check.remediation == f"{catalog['protocols_invalid_fix']} {catalog['protocols_linked_fix']}"
+    )

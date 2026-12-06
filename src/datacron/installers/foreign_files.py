@@ -28,13 +28,20 @@ import os
 import shutil
 import stat
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 from datacron.core.durability import atomic_durable_write
 from datacron.core.paths import FILE_ATTRIBUTE_REPARSE_POINT, is_link_stat
 
-__all__ = ["BACKUP_SUFFIX", "foreign_file_refusal", "replace_foreign_file"]
+__all__ = [
+    "BACKUP_SUFFIX",
+    "ForeignFileRefusal",
+    "foreign_file_check",
+    "foreign_file_refusal",
+    "replace_foreign_file",
+]
 
 BACKUP_SUFFIX: Final[str] = ".datacron-backup"
 _FILE_ATTRIBUTE_REPARSE_POINT: Final[int] = FILE_ATTRIBUTE_REPARSE_POINT
@@ -53,8 +60,16 @@ def _link_target(path: Path) -> str | None:
     return None
 
 
-def foreign_file_refusal(path: Path) -> str | None:
-    """Return why :func:`replace_foreign_file` would refuse ``path``, or ``None``.
+@dataclass(frozen=True)
+class ForeignFileRefusal:
+    """Why a foreign file would be refused: ``linked`` or ``uninspectable``."""
+
+    kind: Literal["linked", "uninspectable"]
+    message: str
+
+
+def foreign_file_check(path: Path) -> ForeignFileRefusal | None:
+    """Return the refusal :func:`replace_foreign_file` would raise for ``path``, or ``None``.
 
     The refusals are a ``path`` that is itself a link, a ``path`` that cannot be
     inspected, and a ``<name>.datacron-backup`` beside it that is a link or cannot
@@ -65,23 +80,31 @@ def foreign_file_refusal(path: Path) -> str | None:
     try:
         target = _link_target(path)
     except OSError as exc:
-        return f"cannot inspect {path}: {exc}"
+        return ForeignFileRefusal("uninspectable", f"cannot inspect {path}: {exc}")
     if target is not None:
-        return (
+        return ForeignFileRefusal(
+            "linked",
             f"{path} is a link to {target}; Datacron will not replace a link with a "
-            "regular file. Edit the target directly, or remove the link first."
+            "regular file. Edit the target directly, or remove the link first.",
         )
     backup_path = path.with_name(f"{path.name}{BACKUP_SUFFIX}")
     try:
         backup_target = _link_target(backup_path)
     except OSError as exc:
-        return f"cannot inspect {backup_path}: {exc}"
+        return ForeignFileRefusal("uninspectable", f"cannot inspect {backup_path}: {exc}")
     if backup_target is not None:
-        return (
+        return ForeignFileRefusal(
+            "linked",
             f"{backup_path} is a link to {backup_target}; Datacron will not write a "
-            "backup through a link. Remove the link first."
+            "backup through a link. Remove the link first.",
         )
     return None
+
+
+def foreign_file_refusal(path: Path) -> str | None:
+    """Return the message :func:`replace_foreign_file` would raise for ``path``, or ``None``."""
+    refusal = foreign_file_check(path)
+    return None if refusal is None else refusal.message
 
 
 def replace_foreign_file(
