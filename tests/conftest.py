@@ -33,6 +33,7 @@ from ulid import ULID
 
 from datacron import doctor as doctor_mod
 from datacron.cli_locale import ENV_CLI_LANG
+from datacron.config_contract import ENV_COMPANION_CONFIG
 from datacron.core import policy as policy_mod
 from datacron.core.config import Settings, reset_settings_cache
 from datacron.core.hashing import hash_text
@@ -66,11 +67,12 @@ def _settings_env_var(name: str, field: FieldInfo) -> str:
 
 # Derived from the model so that a new Settings field is stripped without editing this
 # list; test_isolated_env_strips_every_settings_variable guards the derivation. The former
-# manual list named no variable outside Settings, so nothing is appended by hand here.
+# manual list named no variable outside Settings; the three read outside Settings (policy
+# file, CLI language, companion config) are appended by name below.
 _ENV_VARS: Final[tuple[str, ...]] = tuple(
     sorted(
         {_settings_env_var(name, field) for name, field in Settings.model_fields.items()}
-        | {ENV_POLICY_FILE, ENV_CLI_LANG}
+        | {ENV_POLICY_FILE, ENV_CLI_LANG, ENV_COMPANION_CONFIG}
     )
 )
 # Client installers locate their config files from the user profile (Path.home(),
@@ -116,6 +118,26 @@ def _isolated_env(
     reset_settings_cache()
     yield
     shutdown_logging()
+    reset_settings_cache()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _isolated_session_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Strip Datacron variables and isolate the system policy path for wider-scoped fixtures.
+
+    Pytest sets up module- and session-scoped fixtures before the function-scoped
+    ``_isolated_env``, so they would otherwise see the developer's real environment
+    (a real ``DATACRON_MEMORY_ROOT``, the real system policy file). Profile and log
+    isolation stay per test, in ``_isolated_env``.
+    """
+    isolated_policy = tmp_path_factory.mktemp("session-system-policy") / "policy.yaml"
+    with pytest.MonkeyPatch.context() as patch:
+        for key in _ENV_VARS:
+            patch.delenv(key, raising=False)
+        patch.setattr(policy_mod, "default_system_policy_path", lambda: isolated_policy)
+        patch.setattr(doctor_mod, "default_system_policy_path", lambda: isolated_policy)
+        reset_settings_cache()
+        yield
     reset_settings_cache()
 
 
