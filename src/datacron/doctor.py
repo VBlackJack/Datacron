@@ -325,6 +325,10 @@ class _Unfetched:
 _UNFETCHED: Final[_Unfetched] = _Unfetched()
 
 
+_EntryKey = tuple[str, str]
+"""Identity of one client entry: ``(client_id, scope)``."""
+
+
 @dataclass(frozen=True, slots=True)
 class _ClientPair:
     """One (runbook vault, memory root) pair a registered client's server starts with."""
@@ -334,6 +338,7 @@ class _ClientPair:
     runbook_vault_borrowed: bool
     client_ids: tuple[str, ...]
     display_names: tuple[str, ...]
+    entry_keys: tuple[_EntryKey, ...] = ()
 
     def effective_runbook_vault(self, vault_root: Path) -> Path:
         """Return the vault the runbook domains are validated against."""
@@ -417,7 +422,9 @@ def _resolve_client_paths(
     shell_runbook = _resolved_or_none(settings.runbook_vault)
     resolved_vault = vault_root.expanduser().resolve()
     shell_memory = _shell_memory_root(settings, resolved_vault, memory_root)
-    grouped: dict[tuple[Path | None, Path | None, bool], tuple[list[str], list[str]]] = {}
+    grouped: dict[
+        tuple[Path | None, Path | None, bool], tuple[list[str], list[str], list[_EntryKey]]
+    ] = {}
     for entry in entries:
         entry_runbook = _resolved_or_none(entry.runbook_vault)
         entry_memory = _resolved_or_none(entry.memory_root)
@@ -438,9 +445,11 @@ def _resolve_client_paths(
             continue
         pair_runbook = settings.runbook_vault if shell_runbook is not None else borrowed_runbook
         key = (pair_runbook, pair_memory, borrowed_runbook is not None)
-        ids, names = grouped.setdefault(key, ([], []))
+        ids, names, keys = grouped.setdefault(key, ([], [], []))
         if entry.client_id not in ids:
             ids.append(entry.client_id)
+        if (entry.client_id, entry.scope) not in keys:
+            keys.append((entry.client_id, entry.scope))
         if entry.display_name not in names:
             names.append(entry.display_name)
     return _ClientPaths(
@@ -451,8 +460,9 @@ def _resolve_client_paths(
                 runbook_vault_borrowed=runbook_borrowed,
                 client_ids=tuple(ids),
                 display_names=tuple(names),
+                entry_keys=tuple(keys),
             )
-            for (runbook, memory, runbook_borrowed), (ids, names) in grouped.items()
+            for (runbook, memory, runbook_borrowed), (ids, names, keys) in grouped.items()
         )
     )
 
@@ -674,10 +684,10 @@ def _check_write_boundary(
             memory_root,
             locale=locale,
             memory_roots={
-                client_id: pair.memory_root
+                entry_key: pair.memory_root
                 for pair in client_paths.pairs
                 if pair.memory_root is not None
-                for client_id in pair.client_ids
+                for entry_key in pair.entry_keys
             },
         )
         if client_check is not None:
@@ -736,7 +746,7 @@ def _client_write_boundary(
     memory_root: Path | None,
     *,
     locale: str,
-    memory_roots: Mapping[str, Path] | None = None,
+    memory_roots: Mapping[_EntryKey, Path] | None = None,
 ) -> DoctorCheck | None:
     """Report the write boundary the registered MCP client entries give the server.
 
@@ -745,8 +755,9 @@ def _client_write_boundary(
     entry with a confined path is enough; read-only is reported only when every entry
     says so. ``None`` leaves the shell's verdict (writes blocked) standing. A path
     outside the policy allowed_write_roots does not count: the server refuses it.
-    ``memory_roots`` maps a client id to the memory root borrowed from its entry, which
-    then confines that entry's paths as well.
+    ``memory_roots`` maps an entry key ``(client_id, scope)`` to the memory root borrowed
+    from that entry, which then confines that entry's paths as well. The scope is part
+    of the key because one client can hold user and project entries with different roots.
     """
     try:
         _, policy = load_system_policy()
@@ -758,7 +769,7 @@ def _client_write_boundary(
     for entry in entries:
         if entry.read_only:
             continue
-        entry_memory = (memory_roots or {}).get(entry.client_id, memory_root)
+        entry_memory = (memory_roots or {}).get((entry.client_id, entry.scope), memory_root)
         entry_paths = [
             str(resolved)
             for resolved in (path.expanduser().resolve() for path in entry.write_paths)
