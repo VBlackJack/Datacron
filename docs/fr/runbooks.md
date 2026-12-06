@@ -181,8 +181,9 @@ replie. La même règle des dossiers exclus s'applique désormais aussi au vault
 qui n'était pas contrôlé jusqu'ici.
 
 Toute violation désactive la capture entière : `runbook_capture` n'est pas proposé, la raison
-est journalisée en avertissement, et `datacron doctor` la signale sous `write_boundary` (depuis un shell sans `DATACRON_RUNBOOK_VAULT`, passez `--runbook-vault <chemin>` pour que doctor vérifie le vault du serveur). Un
-serveur ne démarre jamais un ensemble de domaines à moitié configuré. Le seul cas partiel est la
+est journalisée en avertissement, et `datacron doctor` la signale sous `write_boundary` (depuis
+un shell sans `DATACRON_RUNBOOK_VAULT`, passez `--runbook-vault <chemin>` pour que doctor
+vérifie le vault du serveur). Un serveur ne démarre jamais un ensemble de domaines à moitié configuré. Le seul cas partiel est la
 politique système verrouillée : un domaine dont la racine est hors de `allowed_write_roots` est
 écarté seul, avec un avertissement, et les autres domaines restent disponibles.
 

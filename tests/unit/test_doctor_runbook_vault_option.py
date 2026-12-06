@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -27,11 +26,11 @@ import yaml
 from typer.testing import CliRunner
 
 from datacron.cli import app
+from datacron.cli_locale import ENV_CLI_LANG
 from datacron.core.config import reset_settings_cache
 from datacron.core.policy import ENV_POLICY_FILE
 
 _ENV_RUNBOOK = "DATACRON_RUNBOOK_VAULT"
-_ENV_LANG = "DATACRON_LANG"
 _DOMAIN = "CPDC"
 _TEMPLATE: dict[str, Any] = {
     "language": "en",
@@ -57,13 +56,9 @@ _TEMPLATE: dict[str, Any] = {
 
 
 @pytest.fixture(autouse=True)
-def _clean_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    for name in [key for key in os.environ if key.startswith("DATACRON_")]:
-        monkeypatch.delenv(name)
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("USERPROFILE", str(home))
+def _fresh_settings() -> Iterator[None]:
+    # tests/conftest.py already strips every Settings variable and isolates the profile
+    # and the log directory; only the settings cache needs resetting here.
     reset_settings_cache()
     yield
     reset_settings_cache()
@@ -143,17 +138,35 @@ def test_option_beats_a_bad_environment(tmp_path: Path, monkeypatch: pytest.Monk
     assert check["status"] == "ok"
 
 
-@pytest.mark.parametrize("bad_kind", ["outside", "memory"])
-def test_bad_option_beats_a_good_environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_kind: str
+def test_bad_option_outside_the_vault_beats_a_good_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault = _vault(tmp_path / "vault")
     monkeypatch.setenv(_ENV_RUNBOOK, str(vault))
-    bad = tmp_path / "elsewhere" if bad_kind == "outside" else vault / "_memory"
-    bad.mkdir(exist_ok=True)
+    bad = tmp_path / "elsewhere"
+    bad.mkdir()
     check = _boundary(vault, "--runbook-vault", str(bad), expect_exit=1)
     assert check["status"] == "error"
-    assert "runbook" in check["summary"].lower()
+    assert "must be a folder inside the served vault" in check["summary"]
+    assert "--runbook-vault or DATACRON_RUNBOOK_VAULT" in check["remediation"]
+    assert "runbook_vault_source" not in check["details"]
+
+
+def test_bad_option_masked_by_the_memory_vault_beats_a_good_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = _vault(tmp_path / "vault")
+    memory = tmp_path / "memory"
+    (memory / "_memory").mkdir(parents=True)
+    monkeypatch.setenv(_ENV_RUNBOOK, str(vault))
+    masked = vault / "_memory"
+    check = _boundary(
+        vault, "--memory-vault", str(memory), "--runbook-vault", str(masked), expect_exit=1
+    )
+    assert check["status"] == "error"
+    assert "masked by the memory vault" in check["summary"]
+    assert "--runbook-vault or DATACRON_RUNBOOK_VAULT" in check["remediation"]
+    assert "runbook_vault_source" not in check["details"]
 
 
 def test_foreign_vault_keeps_the_option(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -173,7 +186,8 @@ def test_policy_that_excludes_the_option_drops_it_without_crashing(
     approved.mkdir()
     policy = tmp_path / "policy.yaml"
     policy.write_text(
-        f"policy_version: 1\nallowed_write_roots:\n  - {approved}\n", encoding="utf-8"
+        yaml.safe_dump({"policy_version": 1, "allowed_write_roots": [str(approved)]}),
+        encoding="utf-8",
     )
     monkeypatch.setenv(ENV_POLICY_FILE, str(policy))
     result = _doctor("--vault", str(vault), "--json", "--runbook-vault", str(vault))
@@ -220,7 +234,35 @@ def test_configured_vault_with_a_bad_domain_keeps_the_original_remediation(
     assert "Fix runbooks.domains" in check["remediation"]
 
 
-def test_support_bundle_does_not_leak_the_runbook_path(tmp_path: Path) -> None:
+def _bundle_boundary(tmp_path: Path, vault: Path, *extra: str) -> dict[str, Any]:
+    bundle_file = tmp_path / "bundle.json"
+    result = _doctor("--vault", str(vault), *extra, "--support-bundle", str(bundle_file))
+    assert result.exception is None or isinstance(result.exception, SystemExit), result.output
+    text = bundle_file.read_text(encoding="utf-8")
+    for raw in (str(tmp_path), tmp_path.as_posix(), str(tmp_path).replace("\\", "\\\\")):
+        assert raw not in text
+    bundle = json.loads(text)
+    checks = {row["name"]: row for row in bundle["doctor"]["checks"]}
+    boundary: dict[str, Any] = checks["write_boundary"]
+    return boundary
+
+
+def test_support_bundle_hides_the_default_runbook_vault_path(tmp_path: Path) -> None:
+    vault = _vault(tmp_path / "vault")
+    boundary = _bundle_boundary(tmp_path, vault)
+    assert "<vault>/" in boundary["remediation"]
+
+
+def test_support_bundle_hides_the_default_runbook_vault_path_with_a_memory_vault(
+    tmp_path: Path,
+) -> None:
+    vault = _vault(tmp_path / "vault")
+    memory = _vault(tmp_path / "memory")
+    boundary = _bundle_boundary(tmp_path, vault, "--memory-vault", str(memory))
+    assert "<memory>/" in boundary["remediation"]
+
+
+def test_support_bundle_does_not_leak_a_configured_runbook_path(tmp_path: Path) -> None:
     vault = _vault(tmp_path / "vault")
     sub = vault / "secret-runbook-folder"
     sub.mkdir()
@@ -232,14 +274,19 @@ def test_support_bundle_does_not_leak_the_runbook_path(tmp_path: Path) -> None:
     assert "secret-runbook-folder" not in bundle_file.read_text(encoding="utf-8")
 
 
+def test_an_empty_option_value_is_treated_as_unset(tmp_path: Path) -> None:
+    vault = _vault(tmp_path / "vault")
+    _assert_default_error(_boundary(vault, "--runbook-vault", "", expect_exit=1), vault)
+
+
 def test_french_text_mode_uses_the_french_remediation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault = _vault(tmp_path / "vault")
-    monkeypatch.setenv(_ENV_LANG, "fr")
+    monkeypatch.setenv(ENV_CLI_LANG, "fr")
     result = _doctor("--vault", str(vault))
     assert result.exit_code == 1
-    assert "vérifiés contre le vault des runbooks par défaut" in result.stdout
+    assert "vérifiés par rapport au vault des runbooks par défaut" in result.stdout
     assert "--runbook-vault" in result.stdout
 
 
@@ -247,8 +294,10 @@ def test_json_stays_english_under_a_french_locale(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault = _vault(tmp_path / "vault")
-    monkeypatch.setenv(_ENV_LANG, "fr")
-    _assert_default_error(_boundary(vault, expect_exit=1), vault)
+    monkeypatch.setenv(ENV_CLI_LANG, "fr")
+    check = _boundary(vault, expect_exit=1)
+    _assert_default_error(check, vault)
+    assert "Domains were checked against the default runbook vault" in check["remediation"]
 
 
 def test_help_lists_the_option() -> None:
