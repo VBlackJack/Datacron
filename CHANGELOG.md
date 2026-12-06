@@ -9,14 +9,16 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+## [2026.1206.01] - 2026-12-06
+
 ### Added
 
-- `datacron doctor --runbook-vault <path>` names the runbook vault used to validate `runbooks.domains`, and the default-vault error now says which vault was checked.
+- **Doctor can name the runbook vault**: `datacron doctor --runbook-vault <path>` checks the runbook location and `runbooks.domains` against the vault you name, with priority over `DATACRON_RUNBOOK_VAULT`. Run from a shell without that variable while the MCP server sets it, doctor used to report a false `write_boundary` error ("root ... is not an existing folder"). When no runbook vault is in effect, the error now names the default vault it checked and points to `--runbook-vault`. A locked system policy (`allowed_write_roots`) may still drop the option, as it does for the server.
 
 ### Fixed
 
-- `datacron doctor` with an invalid `policy.yaml` now validates runbook domains against `DATACRON_RUNBOOK_VAULT` instead of the default vault.
-- `datacron protocol install` for Cursor now refuses, before changing anything, a legacy `~/.cursorrules` or `~/.cursor/rules/datacron.mdc` that sits behind a link (or beside a linked backup) when removing its block would rewrite the file. `protocol status` reports it `invalid` with `reason: "linked"` and `datacron doctor` warns. A link holding only the block is removed and its target left alone.
+- **Doctor honours `DATACRON_RUNBOOK_VAULT` with an invalid `policy.yaml`**: runbook domains are now validated against that variable instead of the default vault.
+- **A legacy Cursor file behind a link is refused before any change**: `datacron protocol install` for Cursor no longer fails part-way when `~/.cursorrules` or `~/.cursor/rules/datacron.mdc` is a link (or has a linked backup) and removing its block would rewrite the file. It now refuses before changing anything and names the file. `protocol status` reports it `invalid` with `reason: "linked"` and `datacron doctor` warns with the steps to fix it. A link that holds only the block is removed and its target left alone; a linked `~/.cursor` folder keeps working.
 
 ## [2026.1206.00] - 2026-12-06
 
