@@ -684,7 +684,10 @@
     "policy_inactive_summary": "No locked system policy file active.",
     "policy_active_summary": "Locked system policy active ({policy_path}).",
     "write_client_summary": "Write boundary confined to {count} path(s) by the MCP client entry of {clients}; this shell's DATACRON_WRITE_PATHS is empty.",
-    "write_client_readonly_summary": "Certified read-only mode is set in every MCP client entry registered for this vault ({clients})."
+    "write_client_readonly_summary": "Certified read-only mode is set in every MCP client entry registered for this vault ({clients}).",
+    "write_runbook_client_ok_summary": "Runbook vault and domains validated with the DATACRON_RUNBOOK_VAULT and DATACRON_MEMORY_ROOT held by the MCP client entry of {clients}; this shell sets neither.",
+    "write_runbook_client_bad_fix": "The runbook vault {runbook_vault} comes from the MCP client entry of {clients}, not from this shell. Fix that entry (rerun `datacron setup`) or fix runbooks.domains in .datacron/VAULT.yaml.",
+    "write_runbook_clients_disagree_fix": "The MCP client entries disagree on the runbook vault and one of them fails: {details}. Make the entries agree (rerun `datacron setup`) or fix runbooks.domains in .datacron/VAULT.yaml."
   },
   "companion": {
     "app": {

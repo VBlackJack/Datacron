@@ -9,6 +9,10 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+### Changed
+
+- **Doctor borrows the runbook vault and memory root of client entries**: when the shell sets neither `DATACRON_RUNBOOK_VAULT` nor `DATACRON_MEMORY_ROOT`, the `write_boundary` check validates `runbooks.domains` with the values `datacron setup` wrote into the registered MCP client entries, which removes a false error. Options and the shell environment still win, relative paths in an entry are ignored, system policy is applied, and support bundles redact the borrowed paths.
+
 ## [2026.1206.01] - 2026-12-06
 
 ### Added

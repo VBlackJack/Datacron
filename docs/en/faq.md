@@ -257,10 +257,14 @@ vault, note count, index state, index database, and expected daily sidecar log p
 `datacron doctor --vault "VAULT_PATH"` (or `--support-bundle support-bundle.json`, which works even
 when `policy.yaml` is invalid and scrubs paths and secrets automatically) checks system policy,
 index, and clients read-only. Start diagnosis with those commands and verify the intended vault.
-Doctor reads the environment of the terminal it runs in, not the one your client gives the
-server: when the client entry sets `DATACRON_MEMORY_ROOT` or `DATACRON_RUNBOOK_VAULT` and your
-terminal does not, pass `--memory-vault` and `--runbook-vault` with the same paths, or doctor
-checks the defaults and can report a `write_boundary` error the server does not have.
+Doctor runs in your terminal, but the server runs with the environment `datacron setup` wrote into
+each client entry. For the write boundary check, doctor therefore reads `DATACRON_MEMORY_ROOT` and
+`DATACRON_RUNBOOK_VAULT` from the registered client entries of the vault when your terminal sets
+neither: `--memory-vault`, `--runbook-vault` and the terminal environment still win, and an
+entry that disagrees with them is not used. When entries disagree with each other, each distinct
+pair is checked and the failing clients are named. Relative paths in an entry are ignored, because
+the server resolves them against a folder doctor cannot know. The index and health checks still use
+the values of your terminal: pass `--memory-vault` there if the client entry sets a memory vault.
 
 The location of the runtime log files is controlled by `DATACRON_LOG_DIR`; its current default is
 `~/.datacron/logs`. If the sidecar log directory is empty, check that environment value and the
