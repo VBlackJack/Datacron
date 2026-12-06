@@ -154,7 +154,13 @@ préservant les autres consignes. Redémarrer serveur et client pour recharger l
 Cursor global demande une installation manuelle. En portée utilisateur, Cursor est en
 `invalid`, avec son `path`, quand `~/.cursorrules` ou `~/.cursor/rules/datacron.mdc`, écrits
 par d'anciennes versions, ne se lisent pas en UTF-8 ou portent des marqueurs de protocole
-cassés : l'installateur refuse de les migrer avant correction manuelle. Claude Desktop est
+cassés : l'installateur refuse de les migrer avant correction manuelle. Un ancien fichier
+derrière un lien (ou dont la copie `.datacron-backup` est un lien) dont le bloc serait retiré
+en laissant d'autre contenu autour est signalé `invalid` avec `"reason": "linked"`, et
+l'installateur refuse avant toute modification : retirez à la main le bloc Datacron de la cible
+du lien, ou remplacez le lien par une copie ordinaire. Un lien qui ne contient que le bloc est
+supprimé et sa cible reste intacte. Une erreur de permission peut encore interrompre la
+migration en cours de route. Claude Desktop est
 aussi en `manual` : sans fichier de règles, et son chat ne présentant pas les instructions du serveur MCP au modèle,
 le contrat ne l'atteint que par les préférences Claude de l'utilisateur. Y coller la première
 phrase du contrat, affichée par `datacron protocol install --client claude-desktop` : "Begin

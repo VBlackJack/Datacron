@@ -16,6 +16,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 ### Fixed
 
 - `datacron doctor` with an invalid `policy.yaml` now validates runbook domains against `DATACRON_RUNBOOK_VAULT` instead of the default vault.
+- `datacron protocol install` for Cursor now refuses, before changing anything, a legacy `~/.cursorrules` or `~/.cursor/rules/datacron.mdc` that sits behind a link (or beside a linked backup) when removing its block would rewrite the file. `protocol status` reports it `invalid` with `reason: "linked"` and `datacron doctor` warns. A link holding only the block is removed and its target left alone.
 
 ## [2026.1206.00] - 2026-12-06
 

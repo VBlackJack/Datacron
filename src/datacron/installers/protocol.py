@@ -29,7 +29,7 @@ from datacron.core.memory_protocol import (
     WINDSURF_PROTOCOL_BLOCK,
 )
 from datacron.i18n import DEFAULT_LOCALE, t
-from datacron.installers.foreign_files import replace_foreign_file
+from datacron.installers.foreign_files import foreign_file_check, replace_foreign_file
 from datacron.installers.mcp_clients import (
     ALL_CLIENT_IDS,
     ANTIGRAVITY,
@@ -382,14 +382,22 @@ def _install_cursor_protocol(display_name: str) -> ProtocolInstallOutcome:
     paths = _cursor_instruction_paths()
     current_path: Path | None = None
     changed = False
+    # Validate every existing file, and that each rewrite would be accepted,
+    # before changing either one. A malformed or linked legacy file must not
+    # leave the migration half-applied.
+    defect = _cursor_legacy_defect()
+    if defect is not None:
+        _LOGGER.warning("Protocol install failed for %s: %s", display_name, defect.detail)
+        return ProtocolInstallOutcome(
+            client_id=CURSOR,
+            display_name=display_name,
+            instruction_path=defect.path,
+            successful=False,
+            changed=False,
+            skipped=False,
+            detail=defect.detail,
+        )
     try:
-        # Validate every existing file before changing either one. A malformed
-        # legacy file must not leave the migration half-applied.
-        for current_path in paths:
-            if current_path.is_file():
-                text, _has_bom = _read_text(current_path)
-                _find_protocol_span(text)
-
         for current_path in paths:
             if _is_project_rule_installed_at_home(current_path):
                 # A project-scope rule that landed in the home directory, because
@@ -706,14 +714,8 @@ def _install_block(
     return True
 
 
-def _remove_protocol_block(path: Path, *, delete_if_empty: bool) -> bool:
-    """Remove only the marked block, optionally deleting an emptied file."""
-    if not path.is_file():
-        return False
-    text, has_bom = _read_text(path)
-    span = _find_protocol_span(text)
-    if span is None:
-        return False
+def _block_removal_text(text: str, span: tuple[int, int]) -> str:
+    """Return ``text`` without the marked block and the newline that followed it."""
     start, end = span
     prefix = text[:start]
     suffix = text[end:]
@@ -722,12 +724,65 @@ def _remove_protocol_block(path: Path, *, delete_if_empty: bool) -> bool:
         suffix = ""
         if prefix.endswith(newline):
             prefix = prefix[: -len(newline)]
-    updated = f"{prefix}{suffix}"
+    return f"{prefix}{suffix}"
+
+
+def _remove_protocol_block(path: Path, *, delete_if_empty: bool) -> bool:
+    """Remove only the marked block, optionally deleting an emptied file.
+
+    Deleting a link with ``path.unlink()`` removes the link and leaves its target
+    untouched, which is intended: a link that held only the block carries nothing
+    else to preserve. A link that would be rewritten is refused by the writer.
+    """
+    if not path.is_file():
+        return False
+    text, has_bom = _read_text(path)
+    span = _find_protocol_span(text)
+    if span is None:
+        return False
+    updated = _block_removal_text(text, span)
     if delete_if_empty and not updated.strip():
         path.unlink()
         return True
     _atomic_write_text(path, updated, has_bom=has_bom)
     return True
+
+
+@dataclass(frozen=True)
+class _LegacyDefect:
+    """A legacy Cursor file the installer would refuse to migrate."""
+
+    path: Path
+    reason: Literal["defect", "linked"]
+    detail: str
+
+
+def _cursor_legacy_defect() -> _LegacyDefect | None:
+    """Return the first legacy Cursor file the installer would refuse, in install order.
+
+    A file is refused when it cannot be read as UTF-8, carries broken markers, or
+    holds a block that would be rewritten (other content stays) through a link or
+    beside a linked backup. A link with no block, and a block-only file that would
+    be deleted, are not refused. Permission and read-only failures are not
+    predicted: they can still stop the migration at write time.
+    """
+    for path in _cursor_instruction_paths():
+        try:
+            if not path.is_file():
+                continue
+            text, _has_bom = _read_text(path)
+            span = _find_protocol_span(text)
+        except (OSError, UnicodeError, ProtocolInstallError) as exc:
+            return _LegacyDefect(path=path, reason="defect", detail=str(exc))
+        if span is None or _is_project_rule_installed_at_home(path):
+            continue
+        if not _block_removal_text(text, span).strip():
+            continue
+        refusal = foreign_file_check(path)
+        if refusal is not None:
+            reason: Literal["defect", "linked"] = "linked" if refusal.kind == "linked" else "defect"
+            return _LegacyDefect(path=path, reason=reason, detail=refusal.message)
+    return None
 
 
 def _find_protocol_span(text: str) -> tuple[int, int] | None:
