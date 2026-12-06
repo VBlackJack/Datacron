@@ -119,6 +119,26 @@ def _isolated_env(
     reset_settings_cache()
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _isolated_session_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Scrub Datacron variables and the system policy path for wider-scoped fixtures.
+
+    Pytest sets up module- and session-scoped fixtures before the function-scoped
+    ``_isolated_env``, so they would otherwise see the developer's real environment
+    (a real ``DATACRON_MEMORY_ROOT``, the real system policy file). This session
+    fixture gives them the same clean view.
+    """
+    isolated_policy = tmp_path_factory.mktemp("session-system-policy") / "policy.yaml"
+    with pytest.MonkeyPatch.context() as patch:
+        for key in _ENV_VARS:
+            patch.delenv(key, raising=False)
+        patch.setattr(policy_mod, "default_system_policy_path", lambda: isolated_policy)
+        patch.setattr(doctor_mod, "default_system_policy_path", lambda: isolated_policy)
+        reset_settings_cache()
+        yield
+    reset_settings_cache()
+
+
 @pytest.fixture
 def real_default_system_policy_path(
     _isolated_env: None,
