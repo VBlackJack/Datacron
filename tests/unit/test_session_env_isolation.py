@@ -22,6 +22,7 @@ carries Datacron variables, and the probe asserts they are invisible.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -46,7 +47,7 @@ _FAILURE_TAIL_CHARS: Final[int] = 3000
 
 @dataclass(frozen=True)
 class _ModuleSetupView:
-    datacron_names: list[str]
+    datacron_names: tuple[str, ...]
     memory_root: Path | None
     policy_path: Path
     basetemp: Path
@@ -57,7 +58,9 @@ def module_setup_view(tmp_path_factory: pytest.TempPathFactory) -> _ModuleSetupV
     root = tmp_path_factory.mktemp("probe-vault")
     settings = Settings(read_paths=[root], vault_root=root)
     return _ModuleSetupView(
-        datacron_names=sorted(k.upper() for k in os.environ if k.upper().startswith(_ENV_PREFIX)),
+        datacron_names=tuple(
+            sorted(k.upper() for k in os.environ if k.upper().startswith(_ENV_PREFIX))
+        ),
         memory_root=settings.memory_root,
         policy_path=policy_mod.default_system_policy_path(),
         basetemp=tmp_path_factory.getbasetemp(),
@@ -67,12 +70,15 @@ def module_setup_view(tmp_path_factory: pytest.TempPathFactory) -> _ModuleSetupV
 def test_module_fixture_sees_a_clean_datacron_environment(
     module_setup_view: _ModuleSetupView,
 ) -> None:
-    assert module_setup_view.datacron_names == []
+    assert module_setup_view.datacron_names == ()
     assert module_setup_view.memory_root is None
     assert module_setup_view.policy_path.is_relative_to(module_setup_view.basetemp)
 
 
 def test_module_fixtures_ignore_datacron_variables_from_the_shell(tmp_path: Path) -> None:
+    """Reproduced on 2026-12-06: with a real DATACRON_MEMORY_ROOT in the shell, two tests of
+    test_retrieval_performance_guards.py errored in the module-scoped ``bare_app`` fixture.
+    """
     env = {
         key: value
         for key, value in os.environ.items()
@@ -90,6 +96,7 @@ def test_module_fixtures_ignore_datacron_variables_from_the_shell(tmp_path: Path
             "-q",
             "-p",
             "no:cacheprovider",
+            f"--basetemp={tmp_path / 'child-basetemp'}",
             f"{Path(__file__).resolve()}::{_PROBE_NAME}",
         ],
         capture_output=True,
@@ -100,6 +107,6 @@ def test_module_fixtures_ignore_datacron_variables_from_the_shell(tmp_path: Path
         timeout=_SUBPROCESS_TIMEOUT_SECONDS,
         check=False,
     )
-    tail = result.stdout[-_FAILURE_TAIL_CHARS:]
+    tail = (result.stdout + "\n" + result.stderr)[-_FAILURE_TAIL_CHARS:]
     assert result.returncode == 0, tail
-    assert "1 passed" in result.stdout, tail
+    assert re.search(r"\b1 passed\b", result.stdout), tail
