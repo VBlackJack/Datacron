@@ -9,6 +9,21 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+## [2026.1206.00] - 2026-12-06
+
+### Changed
+
+- **Companion cross-origin isolation**: the Companion page and its JSON API responses now carry `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Resource-Policy: same-origin`. The security boundary guide (EN and FR) now says which responses carry which headers, and that the session token protects against web pages but does not authenticate local processes: on a shared host (Remote Desktop Session Host, multi-user Linux) another account can load the page, read the token and act with the Companion user's rights, including pointing Companion at any folder that user can read. Run Companion only where every local account is trusted, and stop it after use.
+
+### Fixed
+
+- **Runbook capture accepts the caller's local date**: `observed_on` may now be up to one day after the server's UTC date, the same margin follow-ups already use, so a capture made just after local midnight is no longer refused as "in the future". The default stays today (UTC).
+- **Runbook capture rechecks git under the writer lock**: for an existing file, the git busy check (lock file, merge, rebase, cherry-pick, revert) now runs again just before the edit, under the writer lock, so a git operation that started while the capture waited for the lock refuses the write and leaves no journal record.
+- **`get_health` shows a block found by a runbook capture**: runbook domain writers now share the main writer's recovery state, so a blocked operation that makes `runbook_capture` answer `recovery_required` is also reported by `get_health` instead of staying hidden until another write.
+- **A repair no longer reports the journal as clean**: after repairing one blocked operation, the writer rescans the journal, so other blocked operations and unexpected entries stay reported. `datacron ops repair` runs in its own process; the server's `recovery` view updates at its next recovery scan.
+- **Doctor warns on an unreadable memory protocol block**: `datacron doctor` and the Companion diagnostics now warn when a client instruction file has duplicated or out-of-order protocol markers, is not UTF-8 or cannot be read, with the steps to fix it by hand, instead of reporting the check as ok while `protocol install` refuses the file. When only manually configured clients (Cursor and Claude Desktop global rules) exist, the summary names them instead of saying no client carries the protocol.
+- **Legacy Cursor rule files are checked**: `protocol status` and the doctor report Cursor as `invalid`, with the file path, when `~/.cursorrules` or `~/.cursor/rules/datacron.mdc`, written by earlier releases, would make `protocol install` fail, instead of always reporting `manual`.
+
 ## [2026.1205.01] - 2026-12-05
 
 ### Added
