@@ -688,7 +688,17 @@
     "write_runbook_client_ok_summary": "Runbook vault and domains validated with the runbook vault or memory root taken from the MCP client entry of {clients}.",
     "write_runbook_client_bad_fix": "The runbook vault {runbook_vault} comes from the MCP client entry of {clients}, not from this shell. Fix that entry (rerun `datacron setup`) or fix runbooks.domains in .datacron/VAULT.yaml.",
     "write_runbook_client_memory_fix": "Domains were checked against {runbook_vault}, derived from the memory root of the MCP client entry of {clients} because no runbook vault is in effect. Fix that entry (rerun `datacron setup`), set DATACRON_RUNBOOK_VAULT in it, or fix runbooks.domains in .datacron/VAULT.yaml.",
-    "write_runbook_clients_disagree_fix": "The MCP client entries disagree on the runbook vault and one of them fails: {details}. Make the entries agree (rerun `datacron setup`) or fix runbooks.domains in .datacron/VAULT.yaml."
+    "write_runbook_clients_disagree_fix": "The MCP client entries disagree on the runbook vault and one of them fails: {details}. Make the entries agree (rerun `datacron setup`) or fix runbooks.domains in .datacron/VAULT.yaml.",
+    "memory_root_client_summary": "Memory vault taken from the MCP client entry of {clients}: the configuration, index, health and runbook checks use it.",
+    "memory_root_clients_disagree_summary": "The MCP client entries disagree on the memory vault: {details}.",
+    "memory_root_clients_disagree_fix": "Pass `--memory-vault <path>` to choose one, or rerun `datacron setup` so every entry names the same memory vault.",
+    "memory_root_client_missing_summary": "The memory vault of the MCP client entries cannot be used: {details}.",
+    "memory_root_client_missing_fix": "Pass `--memory-vault <path>`, or rerun `datacron setup` so every entry names an existing memory vault.",
+    "memory_root_self_contained_summary": "The vault has its own .datacron/VAULT.yaml, so the memory vault of the MCP client entry of {clients} is not used.",
+    "memory_root_self_contained_fix": "Pass `--memory-vault <path>`, or move the configuration to the memory vault, or rerun `datacron setup` without a memory vault.",
+    "memory_root_topology_summary": "The memory vault of the MCP client entry of {clients} cannot be used: {detail}.",
+    "memory_root_entry_none": "no memory vault",
+    "memory_root_entry_not_folder": "{memory_root} is not an existing folder"
   },
   "companion": {
     "app": {
@@ -959,6 +969,7 @@
       "policy_active": "active",
       "policy_inactive": "inactive",
       "check_vault_directory": "Vault directory",
+      "check_memory_root": "Memory vault",
       "check_vault_config": "Vault configuration",
       "check_search_index": "Search index",
       "check_write_boundary": "Write boundary",

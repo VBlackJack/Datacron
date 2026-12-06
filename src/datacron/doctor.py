@@ -35,11 +35,15 @@ from pydantic import ValidationError
 
 from datacron import __version__
 from datacron.core.config import (
+    SIDECAR_DIR_NAME,
+    VAULT_CONFIG_FILENAME,
+    RootTopologyError,
     RunbooksConfig,
     Settings,
     VaultConfig,
     get_settings,
     load_vault_config,
+    validate_root_topology,
 )
 from datacron.core.error_text import describe_config_error
 from datacron.core.paths import (
@@ -464,6 +468,168 @@ def _resolve_client_paths(
             )
             for (runbook, memory, runbook_borrowed), (ids, names, keys) in grouped.items()
         )
+    )
+
+
+_MemoryConflict = Literal["disagree", "missing", "self_contained", "topology"]
+
+
+@dataclass(frozen=True, slots=True)
+class _MemoryBorrow:
+    """Verdict on borrowing the memory root of the registered client entries.
+
+    ``carries_root`` is true when at least one entry names a memory root this shell
+    lacks; the ``memory_root`` check row exists only then. ``memory_root`` is set
+    when every entry agrees and the root is usable, ``conflict`` names why not.
+    """
+
+    carries_root: bool = False
+    memory_root: Path | None = None
+    clients: tuple[str, ...] = ()
+    conflict: _MemoryConflict | None = None
+    detail: str = ""
+    client_memory_roots: tuple[tuple[tuple[str, ...], Path | None], ...] = ()
+
+    @property
+    def conflicting_roots(self) -> tuple[Path, ...]:
+        """Every distinct root named by the entries when the borrow was refused."""
+        if self.memory_root is not None:
+            return ()
+        return tuple(root for _, root in self.client_memory_roots if root is not None)
+
+
+def _doctor_memory_borrow(
+    entries: Sequence[RegisteredClientEntry] | None,
+    settings: Settings,
+    resolved_vault: Path,
+    memory_root: Path | None,
+    extra_vaults: Mapping[str, Path],
+) -> _MemoryBorrow:
+    """Decide whether every check of ``doctor`` may use the memory root of the entries.
+
+    The sidecar (``VAULT.yaml``, index) lives under the memory root, so a shell that
+    lacks DATACRON_MEMORY_ROOT would look at the wrong folder. The root is borrowed
+    only when this shell sets none, every entry names the same usable one and the
+    vault carries no configuration of its own (the rule the CLI applies to the
+    environment variable). Entries naming no root, or the vault itself, count as
+    naming none.
+    """
+    foreign_vault = settings.vault_root is not None and (
+        settings.vault_root.expanduser().resolve() != resolved_vault
+    )
+    if (
+        not entries
+        or foreign_vault
+        or _shell_memory_root(settings, resolved_vault, memory_root) is not None
+    ):
+        return _MemoryBorrow()
+    groups: dict[Path | None, list[str]] = {}
+    for entry in entries:
+        root = _resolved_or_none(entry.memory_root)
+        key = None if root == resolved_vault else root
+        names = groups.setdefault(key, [])
+        if entry.display_name not in names:
+            names.append(entry.display_name)
+    named = [root for root in groups if root is not None]
+    if not named:
+        return _MemoryBorrow()
+    roots = tuple((tuple(names), root) for root, names in groups.items())
+    all_names = tuple(dict.fromkeys(name for names, _ in roots for name in names))
+    base = _MemoryBorrow(carries_root=True, clients=all_names, client_memory_roots=roots)
+    if len(named) > 1:
+        return replace(base, conflict="disagree")
+    root = named[0]
+    if None in groups or not root.is_dir():
+        return replace(base, conflict="missing")
+    refusal = _memory_refusal(resolved_vault, root, extra_vaults)
+    if refusal is not None:
+        conflict, detail = refusal
+        return replace(base, conflict=conflict, detail=detail)
+    return replace(base, memory_root=root)
+
+
+def _memory_refusal(
+    resolved_vault: Path, root: Path, extra_vaults: Mapping[str, Path]
+) -> tuple[_MemoryConflict, str] | None:
+    """Return why ``root`` cannot serve ``resolved_vault`` as its memory vault, if so."""
+    try:
+        validate_root_topology(resolved_vault, root, dict(extra_vaults))
+    except RootTopologyError as exc:
+        return "topology", str(exc)
+    if (resolved_vault / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).is_file():
+        return "self_contained", ""
+    return None
+
+
+def _borrow_settings(settings: Settings, borrow: _MemoryBorrow) -> Settings:
+    """Return the settings the sidecar-bound checks use: the borrowed root, when any."""
+    if borrow.memory_root is None:
+        return settings
+    read_paths = (
+        [*settings.read_paths, borrow.memory_root] if settings.read_paths else settings.read_paths
+    )
+    return settings.model_copy(update={"memory_root": borrow.memory_root, "read_paths": read_paths})
+
+
+def _describe_entry_root(root: Path | None, *, locale: str) -> str:
+    if root is None:
+        return t("doctor_check.memory_root_entry_none", locale=locale)
+    if not root.is_dir():
+        return t("doctor_check.memory_root_entry_not_folder", locale=locale, memory_root=root)
+    return str(root)
+
+
+def _memory_root_check(borrow: _MemoryBorrow, *, locale: str) -> DoctorCheck | None:
+    """Build the ``memory_root`` row, or ``None`` when the entries name no memory root."""
+    if not borrow.carries_root:
+        return None
+    clients = ", ".join(borrow.clients)
+    roots = [
+        {"clients": list(names), "memory_root": str(root) if root is not None else None}
+        for names, root in borrow.client_memory_roots
+    ]
+    details: dict[str, Any] = {
+        "source": _WRITE_SOURCE_CLIENT_CONFIG,
+        "memory_root": str(borrow.memory_root) if borrow.memory_root is not None else None,
+        "client_memory_roots": roots,
+    }
+    if borrow.conflict is None:
+        return DoctorCheck(
+            name="memory_root",
+            status="ok",
+            summary=t("doctor_check.memory_root_client_summary", locale=locale, clients=clients),
+            details=details,
+        )
+    details["conflict"] = borrow.conflict
+    listing = "; ".join(
+        f"{', '.join(names)}: {_describe_entry_root(root, locale=locale)}"
+        for names, root in borrow.client_memory_roots
+    )
+    if borrow.conflict == "disagree":
+        summary = t(
+            "doctor_check.memory_root_clients_disagree_summary", locale=locale, details=listing
+        )
+        fix = t("doctor_check.memory_root_clients_disagree_fix", locale=locale)
+    elif borrow.conflict == "missing":
+        summary = t(
+            "doctor_check.memory_root_client_missing_summary", locale=locale, details=listing
+        )
+        fix = t("doctor_check.memory_root_client_missing_fix", locale=locale)
+    elif borrow.conflict == "self_contained":
+        summary = t(
+            "doctor_check.memory_root_self_contained_summary", locale=locale, clients=clients
+        )
+        fix = t("doctor_check.memory_root_self_contained_fix", locale=locale)
+    else:
+        summary = t(
+            "doctor_check.memory_root_topology_summary",
+            locale=locale,
+            clients=clients,
+            detail=borrow.detail,
+        )
+        fix = t("doctor_check.memory_root_client_missing_fix", locale=locale)
+    return DoctorCheck(
+        name="memory_root", status="warn", summary=summary, remediation=fix, details=details
     )
 
 
@@ -1072,19 +1238,26 @@ async def run_doctor_async(
     memory_root = effective_memory_root(resolved_vault, settings=active)
     extra_vaults = effective_extra_read_vaults(resolved_vault, settings=active)
 
-    vault_check = await _check_vault_directory(
-        resolved_vault,
-        active,
-        locale=active_locale,
-        prefetched_note_entries=prefetched_note_entries,
-    )
-    cfg_check, loaded_config = _check_vault_config(resolved_vault, active, locale=active_locale)
-    index_check = await _check_search_index(resolved_vault, active, locale=active_locale)
     entries = (
         client_entries
         if not isinstance(client_entries, _Unfetched)
         else await _load_client_entries(resolved_vault, clients)
     )
+    borrow = _doctor_memory_borrow(entries, active, resolved_vault, memory_root, extra_vaults)
+    check_settings = _borrow_settings(active, borrow)
+    check_memory = borrow.memory_root or memory_root
+    memory_check = _memory_root_check(borrow, locale=active_locale)
+
+    vault_check = await _check_vault_directory(
+        resolved_vault,
+        check_settings,
+        locale=active_locale,
+        prefetched_note_entries=prefetched_note_entries,
+    )
+    cfg_check, loaded_config = _check_vault_config(
+        resolved_vault, check_settings, locale=active_locale
+    )
+    index_check = await _check_search_index(resolved_vault, check_settings, locale=active_locale)
     write_check = await asyncio.to_thread(
         _check_write_boundary,
         resolved_vault,
@@ -1102,12 +1275,13 @@ async def run_doctor_async(
     health_check = await asyncio.to_thread(
         _check_health_scan,
         resolved_vault,
-        memory_root,
+        check_memory,
         extra_vaults,
         locale=active_locale,
     )
 
     checks = (
+        *((memory_check,) if memory_check is not None else ()),
         vault_check,
         cfg_check,
         index_check,
@@ -1291,6 +1465,16 @@ def _anonymize_value(
     return value
 
 
+def _add_borrow_replacements(
+    replacements: list[tuple[str, str]], borrow: _MemoryBorrow, pseudonymizer: _Pseudonymizer
+) -> None:
+    """Scrub the borrowed memory root, and every root a refused borrow names."""
+    if borrow.memory_root is not None:
+        _add_path_replacement(replacements, borrow.memory_root, "<memory>")
+    for conflicting in borrow.conflicting_roots:
+        _add_path_replacement(replacements, conflicting, pseudonymizer.path(str(conflicting)))
+
+
 async def build_support_bundle_async(
     vault_root: Path,
     *,
@@ -1310,16 +1494,21 @@ async def build_support_bundle_async(
     memory_root = effective_memory_root(resolved_vault, settings=active)
     extra_vaults = effective_extra_read_vaults(resolved_vault, settings=active)
 
+    client_entries = await _load_client_entries(resolved_vault, clients)
+    borrow = _doctor_memory_borrow(
+        client_entries, active, resolved_vault, memory_root, extra_vaults
+    )
+    check_settings = _borrow_settings(active, borrow)
+
     prefetched_entries: Mapping[str, tuple[Path, int]] | None = None
     if resolved_vault.is_dir():
         try:
             prefetched_entries = await build_configured_reader(
-                resolved_vault, read_only=True, settings=active
+                resolved_vault, read_only=True, settings=check_settings
             ).stat_notes()
         except (OSError, ValueError, ValidationError, yaml.YAMLError):
             prefetched_entries = None
 
-    client_entries = await _load_client_entries(resolved_vault, clients)
     client_paths = _resolve_client_paths(client_entries, active, resolved_vault, memory_root)
     doctor_report = await run_doctor_async(
         resolved_vault,
@@ -1331,7 +1520,7 @@ async def build_support_bundle_async(
     )
     stats_report = await compute_vault_stats_async(
         resolved_vault,
-        settings=active,
+        settings=check_settings,
         prefetched_note_entries=prefetched_entries,
     )
 
@@ -1340,6 +1529,7 @@ async def build_support_bundle_async(
     _add_path_replacement(replacements_list, Path.home(), "<home>")
     if memory_root is not None:
         _add_path_replacement(replacements_list, memory_root, "<memory>")
+    _add_borrow_replacements(replacements_list, borrow, pseudonymizer)
     if active.runbook_vault is not None:
         _add_path_replacement(replacements_list, active.runbook_vault, "<runbook_vault>")
     for pair in client_paths.pairs:

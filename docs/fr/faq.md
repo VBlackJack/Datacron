@@ -275,9 +275,15 @@ parmi `DATACRON_MEMORY_ROOT` et `DATACRON_RUNBOOK_VAULT`, qui manque à ton term
 `--memory-vault`, `--runbook-vault` et l'environnement du terminal l'emportent toujours, et une
 entrée qui les contredit n'est pas utilisée. Quand des entrées divergent entre elles, chaque paire
 distincte est vérifiée et les clients en échec sont nommés. Les chemins relatifs d'une entrée sont
-ignorés, car le serveur les résout depuis un dossier que doctor ne peut pas connaître. Les
-contrôles d'index et de santé utilisent toujours les valeurs de ton terminal : passe
-`--memory-vault` pour eux si l'entrée du client définit un vault mémoire.
+ignorés, car le serveur les résout depuis un dossier que doctor ne peut pas connaître. Le vault
+mémoire reçoit le même traitement pour tous les contrôles, y compris la configuration du vault,
+l'index de recherche et l'analyse de santé (dont le sidecar vit sous lui) : quand ton terminal n'en
+définit aucun, que toutes les entrées nomment le même vault mémoire existant et que le vault n'a pas
+de `.datacron/VAULT.yaml` propre, doctor l'utilise et une ligne `memory_root` nomme les clients.
+Quand les entrées divergent, que l'une ne nomme aucun vault mémoire, que le dossier manque ou chevauche
+le vault, ou que le vault a sa propre configuration, la ligne `memory_root` avertit et nomme les
+clients, et doctor garde les valeurs de ton terminal : passe `--memory-vault` ou relance
+`datacron setup`.
 
 L'emplacement des fichiers de log d'exécution est contrôlé par `DATACRON_LOG_DIR` ; son défaut actuel est
 `~/.datacron/logs`. Si le dossier de logs du sidecar est vide, vérifie cette variable

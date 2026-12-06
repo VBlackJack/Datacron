@@ -467,6 +467,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "status_error",
             "remediation_label",
             "empty_hint",
+            "check_memory_root",
             "check_vault_directory",
             "check_vault_config",
             "check_search_index",

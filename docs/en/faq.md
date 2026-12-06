@@ -263,8 +263,14 @@ each client entry. For the write boundary check, doctor therefore reads whicheve
 entries of the vault: `--memory-vault`, `--runbook-vault` and the terminal environment still win,
 and an entry that disagrees with them is not used. When entries disagree with each other, each distinct
 pair is checked and the failing clients are named. Relative paths in an entry are ignored, because
-the server resolves them against a folder doctor cannot know. The index and health checks still use
-the values of your terminal: pass `--memory-vault` there if the client entry sets a memory vault.
+the server resolves them against a folder doctor cannot know. The memory vault gets the same
+treatment for every check, including the vault configuration, the search index and the health scan
+(whose sidecar lives under it): when your terminal sets none and every entry names the same existing
+memory vault, and the vault has no `.datacron/VAULT.yaml` of its own, doctor uses it and a
+`memory_root` row names the clients. When entries disagree, one names no memory vault, the folder is
+missing or overlaps the vault, or the vault has its own configuration, the `memory_root` row warns
+and names the clients, and doctor keeps your terminal values: pass `--memory-vault` or rerun
+`datacron setup`.
 
 The location of the runtime log files is controlled by `DATACRON_LOG_DIR`; its current default is
 `~/.datacron/logs`. If the sidecar log directory is empty, check that environment value and the
