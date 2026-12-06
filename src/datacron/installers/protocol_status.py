@@ -39,7 +39,7 @@ from datacron.installers.protocol import (
     PROTOCOL_CLIENT_IDS,
     ProtocolInstallError,
     _antigravity_project_instruction_path,
-    _cursor_instruction_paths,
+    _cursor_legacy_defect,
     _cursor_project_rule_path,
     _find_protocol_span,
     _install_path,
@@ -89,12 +89,19 @@ def protocol_status(
 
 
 def _legacy_cursor_invalid() -> dict[str, Any]:
-    """Report an obsolete Cursor home file the installer would refuse to migrate."""
-    for path in _cursor_instruction_paths():
-        inspected = _inspect(path)
-        if inspected["distribution"] == "invalid":
-            return inspected
-    return {}
+    """Report an obsolete Cursor home file the installer would refuse to migrate.
+
+    Shares the installer's own check, so both name the same first file. A file
+    behind a link (or with a linked backup) whose block would be rewritten carries
+    ``reason: "linked"``; every other row keeps its path and ``invalid`` state only.
+    """
+    defect = _cursor_legacy_defect()
+    if defect is None:
+        return {}
+    row: dict[str, Any] = {"path": str(defect.path), "distribution": "invalid"}
+    if defect.reason == "linked":
+        row["reason"] = "linked"
+    return row
 
 
 def _target(client: str, scope: str, project: Path | None) -> Path | None:

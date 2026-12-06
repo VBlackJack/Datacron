@@ -546,6 +546,12 @@ def _check_client_protocols(
         return [row["client"] for row in rows if row.get("distribution") == state]
 
     invalid = _clients_in("invalid")
+    linked = [
+        row["client"]
+        for row in rows
+        if row.get("distribution") == "invalid" and row.get("reason") == "linked"
+    ]
+    malformed = [client for client in invalid if client not in linked]
     outdated = _clients_in("outdated")
     current = _clients_in("current")
     manual = _clients_in("manual")
@@ -553,15 +559,24 @@ def _check_client_protocols(
     if invalid or outdated:
         summaries: list[str] = []
         fixes: list[str] = []
-        if invalid:
+        if malformed:
             summaries.append(
                 t(
                     "doctor_check.protocols_invalid_summary",
                     locale=locale,
-                    clients=", ".join(invalid),
+                    clients=", ".join(malformed),
                 )
             )
             fixes.append(t("doctor_check.protocols_invalid_fix", locale=locale))
+        if linked:
+            summaries.append(
+                t(
+                    "doctor_check.protocols_linked_summary",
+                    locale=locale,
+                    clients=", ".join(linked),
+                )
+            )
+            fixes.append(t("doctor_check.protocols_linked_fix", locale=locale))
         if outdated:
             summaries.append(
                 t(

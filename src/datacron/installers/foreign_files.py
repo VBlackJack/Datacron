@@ -34,7 +34,7 @@ from typing import Final
 from datacron.core.durability import atomic_durable_write
 from datacron.core.paths import FILE_ATTRIBUTE_REPARSE_POINT, is_link_stat
 
-__all__ = ["BACKUP_SUFFIX", "replace_foreign_file"]
+__all__ = ["BACKUP_SUFFIX", "foreign_file_refusal", "replace_foreign_file"]
 
 BACKUP_SUFFIX: Final[str] = ".datacron-backup"
 _FILE_ATTRIBUTE_REPARSE_POINT: Final[int] = FILE_ATTRIBUTE_REPARSE_POINT
@@ -50,6 +50,37 @@ def _link_target(path: Path) -> str | None:
         return os.readlink(path)
     if is_link_stat(status):
         return "a reparse point"
+    return None
+
+
+def foreign_file_refusal(path: Path) -> str | None:
+    """Return why :func:`replace_foreign_file` would refuse ``path``, or ``None``.
+
+    The refusals are a ``path`` that is itself a link, a ``path`` that cannot be
+    inspected, and a ``<name>.datacron-backup`` beside it that is a link or cannot
+    be inspected. Links in parent folders are accepted, as the write accepts them.
+    Permissions and read-only files are not checked: they cannot be told reliably
+    before writing, so a permission error can still surface at write time.
+    """
+    try:
+        target = _link_target(path)
+    except OSError as exc:
+        return f"cannot inspect {path}: {exc}"
+    if target is not None:
+        return (
+            f"{path} is a link to {target}; Datacron will not replace a link with a "
+            "regular file. Edit the target directly, or remove the link first."
+        )
+    backup_path = path.with_name(f"{path.name}{BACKUP_SUFFIX}")
+    try:
+        backup_target = _link_target(backup_path)
+    except OSError as exc:
+        return f"cannot inspect {backup_path}: {exc}"
+    if backup_target is not None:
+        return (
+            f"{backup_path} is a link to {backup_target}; Datacron will not write a "
+            "backup through a link. Remove the link first."
+        )
     return None
 
 
@@ -74,25 +105,10 @@ def replace_foreign_file(
         Exception: Whatever ``error`` builds, when ``path`` is a link or cannot
             be inspected.
     """
-    try:
-        target = _link_target(path)
-    except OSError as exc:
-        raise error(f"cannot inspect {path}: {exc}") from exc
-    if target is not None:
-        raise error(
-            f"{path} is a link to {target}; Datacron will not replace a link with a "
-            "regular file. Edit the target directly, or remove the link first."
-        )
+    refusal = foreign_file_refusal(path)
+    if refusal is not None:
+        raise error(refusal)
     backup_path = path.with_name(f"{path.name}{BACKUP_SUFFIX}")
-    try:
-        backup_target = _link_target(backup_path)
-    except OSError as exc:
-        raise error(f"cannot inspect {backup_path}: {exc}") from exc
-    if backup_target is not None:
-        raise error(
-            f"{backup_path} is a link to {backup_target}; Datacron will not write a "
-            "backup through a link. Remove the link first."
-        )
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         if path.read_bytes() == payload:
