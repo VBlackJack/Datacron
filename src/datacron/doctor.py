@@ -25,7 +25,7 @@ import shutil
 import sqlite3
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -95,6 +95,7 @@ _PATH_HASH_KEYS: Final[frozenset[str]] = frozenset(
         "policy_path",
         "ripgrep_path",
         "runbook_folder",
+        "runbook_vault",
     }
 )
 _PATH_LIST_HASH_KEYS: Final[frozenset[str]] = frozenset({"write_paths", "allowed_write_roots"})
@@ -317,6 +318,305 @@ async def _check_search_index(
     )
 
 
+class _Unfetched:
+    """Marker: the caller did not read the registered client entries."""
+
+
+_UNFETCHED: Final[_Unfetched] = _Unfetched()
+
+
+@dataclass(frozen=True, slots=True)
+class _ClientPair:
+    """One (runbook vault, memory root) pair a registered client's server starts with."""
+
+    runbook_vault: Path | None
+    memory_root: Path | None
+    runbook_vault_borrowed: bool
+    client_ids: tuple[str, ...]
+    display_names: tuple[str, ...]
+
+    def effective_runbook_vault(self, vault_root: Path) -> Path:
+        """Return the vault the runbook domains are validated against."""
+        return self.runbook_vault or default_runbook_vault(vault_root, self.memory_root)
+
+
+@dataclass(frozen=True, slots=True)
+class _ClientPaths:
+    """Runbook vault and memory root pairs borrowed from registered client entries."""
+
+    pairs: tuple[_ClientPair, ...] = ()
+
+    @property
+    def borrowed(self) -> bool:
+        return bool(self.pairs)
+
+    @property
+    def display_names(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(name for pair in self.pairs for name in pair.display_names))
+
+
+def _resolved_or_none(path: Path | None) -> Path | None:
+    return path.expanduser().resolve() if path is not None else None
+
+
+def _policy_keeps_runbook_vault(runbook_vault: Path | None, policy: Any) -> Path | None:
+    """Apply the write rules of ``_policy_write_updates`` to a borrowed runbook vault."""
+    if runbook_vault is None or policy is None:
+        return runbook_vault
+    if policy.force_read_only:
+        return None
+    roots = policy.allowed_write_roots
+    if roots and not any(
+        is_within(runbook_vault, root) or is_within(root, runbook_vault) for root in roots
+    ):
+        return None
+    return runbook_vault
+
+
+def _shell_memory_root(
+    settings: Settings, resolved_vault: Path, memory_root: Path | None
+) -> Path | None:
+    """Return the memory root this shell provides, or ``None`` when it provides none.
+
+    The shell provides one when the effective memory root (``memory_root``) is set.
+    That value is None when the memory root equals the vault, so an explicit
+    single-vault setting naming the vault itself still counts as given; a setting
+    meant for another vault is dropped by the effective value and counts as unset.
+    """
+    if memory_root is not None:
+        return memory_root.expanduser().resolve()
+    if (
+        settings.memory_root is not None
+        and settings.memory_root.expanduser().resolve() == resolved_vault
+    ):
+        return resolved_vault
+    return None
+
+
+def _resolve_client_paths(
+    entries: Sequence[RegisteredClientEntry] | None,
+    settings: Settings,
+    vault_root: Path,
+    memory_root: Path | None,
+) -> _ClientPaths:
+    """Return the runbook vault and memory root pairs the client entries give the server.
+
+    ``doctor`` runs in a shell that rarely sets DATACRON_RUNBOOK_VAULT or
+    DATACRON_MEMORY_ROOT, while each client launches its own server with the values
+    ``datacron setup`` wrote into its entry. A field this shell sets itself (option or
+    environment) wins; only entries that agree with it count. A policy that forbids the
+    borrowed runbook vault drops it, as it does for the server. Nothing is borrowed when
+    the entries are unreadable or the policy cannot be loaded.
+    """
+    if not entries:
+        return _ClientPaths()
+    try:
+        _, policy = load_system_policy()
+    except SystemPolicyError:
+        return _ClientPaths()
+    shell_runbook = _resolved_or_none(settings.runbook_vault)
+    resolved_vault = vault_root.expanduser().resolve()
+    shell_memory = _shell_memory_root(settings, resolved_vault, memory_root)
+    grouped: dict[tuple[Path | None, Path | None, bool], tuple[list[str], list[str]]] = {}
+    for entry in entries:
+        entry_runbook = _resolved_or_none(entry.runbook_vault)
+        entry_memory = _resolved_or_none(entry.memory_root)
+        if shell_runbook is not None and entry_runbook != shell_runbook:
+            continue
+        if shell_memory is not None and entry_memory != shell_memory:
+            continue
+        borrowed_runbook = (
+            _policy_keeps_runbook_vault(entry_runbook, policy) if shell_runbook is None else None
+        )
+        if shell_memory is not None:
+            pair_memory = memory_root
+            borrows_memory = False
+        else:
+            pair_memory = None if entry_memory == resolved_vault else entry_memory
+            borrows_memory = pair_memory is not None
+        if borrowed_runbook is None and not borrows_memory:
+            continue
+        pair_runbook = settings.runbook_vault if shell_runbook is not None else borrowed_runbook
+        key = (pair_runbook, pair_memory, borrowed_runbook is not None)
+        ids, names = grouped.setdefault(key, ([], []))
+        if entry.client_id not in ids:
+            ids.append(entry.client_id)
+        if entry.display_name not in names:
+            names.append(entry.display_name)
+    return _ClientPaths(
+        pairs=tuple(
+            _ClientPair(
+                runbook_vault=runbook,
+                memory_root=memory,
+                runbook_vault_borrowed=runbook_borrowed,
+                client_ids=tuple(ids),
+                display_names=tuple(names),
+            )
+            for (runbook, memory, runbook_borrowed), (ids, names) in grouped.items()
+        )
+    )
+
+
+def _runbook_boundary(
+    vault_root: Path,
+    runbook_vault: Path | None,
+    memory_root: Path | None,
+    extra_vaults: dict[str, Path],
+    runbooks: RunbooksConfig | None,
+    *,
+    locale: str,
+    confined: list[str],
+    pair: _ClientPair | None = None,
+) -> tuple[str | None, DoctorCheck | None]:
+    """Validate the runbook vault and domains; return ``(folder, failure)``.
+
+    ``pair`` is set when the values come from a registered client entry: the
+    remediation then names that client instead of this shell's options.
+    """
+    runbook_folder: str | None = None
+    if runbook_vault is not None:
+        try:
+            runbook_folder = runbook_vault_folder(
+                vault_root,
+                runbook_vault,
+                memory_root=memory_root,
+                extra_read_vaults=extra_vaults,
+            )
+        except RunbookScopeError as exc:
+            remediation = (
+                t(
+                    "doctor_check.write_runbook_client_bad_fix",
+                    locale=locale,
+                    clients=", ".join(pair.display_names),
+                    runbook_vault=runbook_vault,
+                )
+                if pair is not None and pair.runbook_vault_borrowed
+                else t("doctor_check.write_runbook_bad_fix", locale=locale)
+            )
+            return None, DoctorCheck(
+                name="write_boundary",
+                status="error",
+                summary=t("doctor_check.write_runbook_bad_summary", locale=locale, detail=str(exc)),
+                remediation=remediation,
+                details={"read_only": False, "write_paths": confined},
+            )
+    if runbooks is not None and runbooks.domains is not None:
+        # Without DATACRON_RUNBOOK_VAULT the server uses _runbooks beside _memory, so the
+        # domains are validated against that vault. The locked policy is not applied here.
+        domain_vault = runbook_vault or default_runbook_vault(vault_root, memory_root)
+        try:
+            resolve_runbook_domains(
+                vault_root,
+                domain_vault,
+                runbooks,
+                memory_root=memory_root,
+                extra_read_vaults=extra_vaults,
+            )
+        except RunbookScopeError as exc:
+            is_default_vault = runbook_vault is None
+            if pair is not None and pair.runbook_vault_borrowed:
+                remediation = t(
+                    "doctor_check.write_runbook_client_bad_fix",
+                    locale=locale,
+                    clients=", ".join(pair.display_names),
+                    runbook_vault=domain_vault,
+                )
+            elif is_default_vault and pair is not None:
+                remediation = t(
+                    "doctor_check.write_runbook_client_memory_fix",
+                    locale=locale,
+                    clients=", ".join(pair.display_names),
+                    runbook_vault=domain_vault,
+                )
+            elif is_default_vault:
+                remediation = t(
+                    "doctor_check.write_runbook_domains_default_fix",
+                    locale=locale,
+                    runbook_vault=domain_vault,
+                )
+            else:
+                remediation = t("doctor_check.write_runbook_domains_bad_fix", locale=locale)
+            return runbook_folder, DoctorCheck(
+                name="write_boundary",
+                status="error",
+                summary=t("doctor_check.write_runbook_bad_summary", locale=locale, detail=str(exc)),
+                remediation=remediation,
+                details={
+                    "read_only": False,
+                    "write_paths": confined,
+                    "runbook_vault_source": "default" if is_default_vault else "configured",
+                },
+            )
+    return runbook_folder, None
+
+
+def _with_client_details(
+    check: DoctorCheck, client_paths: _ClientPaths, vault_root: Path
+) -> DoctorCheck:
+    """Record the borrowed runbook vault and memory root pairs on a write boundary check."""
+    if not client_paths.borrowed:
+        return check
+    details = dict(check.details)
+    details["runbook_vault_source"] = _WRITE_SOURCE_CLIENT_CONFIG
+    details["client_runbook_vaults"] = [
+        {
+            "clients": list(pair.client_ids),
+            "client_names": list(pair.display_names),
+            "runbook_vault": str(pair.effective_runbook_vault(vault_root)),
+            "memory_root": str(pair.memory_root) if pair.memory_root is not None else None,
+        }
+        for pair in client_paths.pairs
+    ]
+    return replace(check, details=details)
+
+
+def _borrowed_runbook_boundary(
+    vault_root: Path,
+    client_paths: _ClientPaths,
+    extra_vaults: dict[str, Path],
+    runbooks: RunbooksConfig | None,
+    *,
+    locale: str,
+    confined: list[str],
+) -> tuple[str | None, DoctorCheck | None]:
+    """Validate every borrowed pair; return the first folder, or the first failure."""
+    folders: list[str | None] = []
+    failures: list[DoctorCheck] = []
+    verdicts: list[str] = []
+    for pair in client_paths.pairs:
+        folder, failure = _runbook_boundary(
+            vault_root,
+            pair.runbook_vault,
+            pair.memory_root,
+            extra_vaults,
+            runbooks,
+            locale=locale,
+            confined=confined,
+            pair=pair,
+        )
+        folders.append(folder)
+        if failure is not None:
+            failures.append(failure)
+        verdicts.append(
+            f"{', '.join(pair.display_names)} "
+            f"({'error' if failure is not None else 'ok'}): "
+            f"{pair.effective_runbook_vault(vault_root)}"
+        )
+    if not failures:
+        return next((folder for folder in folders if folder is not None), None), None
+    first = failures[0]
+    if len(client_paths.pairs) == 1:
+        return None, first
+    return None, replace(
+        first,
+        remediation=t(
+            "doctor_check.write_runbook_clients_disagree_fix",
+            locale=locale,
+            details="; ".join(verdicts),
+        ),
+    )
+
+
 def _check_write_boundary(
     vault_root: Path,
     settings: Settings,
@@ -326,6 +626,7 @@ def _check_write_boundary(
     locale: str = DEFAULT_LOCALE,
     inspect_clients: bool = True,
     runbooks: RunbooksConfig | None = None,
+    client_entries: Sequence[RegisteredClientEntry] | None | _Unfetched = _UNFETCHED,
 ) -> DoctorCheck:
     if settings.read_only:
         return DoctorCheck(
@@ -340,81 +641,92 @@ def _check_write_boundary(
         for path in resolved_writes
         if is_within(path, vault_root) or (memory_root is not None and is_within(path, memory_root))
     ]
-    runbook_folder: str | None = None
-    if settings.runbook_vault is not None:
-        try:
-            runbook_folder = runbook_vault_folder(
-                vault_root,
-                settings.runbook_vault,
-                memory_root=memory_root,
-                extra_read_vaults=extra_vaults,
-            )
-        except RunbookScopeError as exc:
-            return DoctorCheck(
-                name="write_boundary",
-                status="error",
-                summary=t("doctor_check.write_runbook_bad_summary", locale=locale, detail=str(exc)),
-                remediation=t("doctor_check.write_runbook_bad_fix", locale=locale),
-                details={"read_only": False, "write_paths": confined},
-            )
-    if runbooks is not None and runbooks.domains is not None:
-        # Without DATACRON_RUNBOOK_VAULT the server uses _runbooks beside _memory, so the
-        # domains are validated against that vault. The locked policy is not applied here.
-        domain_vault = settings.runbook_vault or default_runbook_vault(vault_root, memory_root)
-        try:
-            resolve_runbook_domains(
-                vault_root,
-                domain_vault,
-                runbooks,
-                memory_root=memory_root,
-                extra_read_vaults=extra_vaults,
-            )
-        except RunbookScopeError as exc:
-            is_default_vault = settings.runbook_vault is None
-            remediation = (
-                t(
-                    "doctor_check.write_runbook_domains_default_fix",
-                    locale=locale,
-                    runbook_vault=domain_vault,
-                )
-                if is_default_vault
-                else t("doctor_check.write_runbook_domains_bad_fix", locale=locale)
-            )
-            return DoctorCheck(
-                name="write_boundary",
-                status="error",
-                summary=t("doctor_check.write_runbook_bad_summary", locale=locale, detail=str(exc)),
-                remediation=remediation,
-                details={
-                    "read_only": False,
-                    "write_paths": confined,
-                    "runbook_vault_source": "default" if is_default_vault else "configured",
-                },
-            )
-    if not confined and runbook_folder is None:
-        registered = registered_client_entries(vault_root) if inspect_clients else None
+    fetched = None if isinstance(client_entries, _Unfetched) else client_entries
+    client_paths = _resolve_client_paths(fetched, settings, vault_root, memory_root)
+    if client_paths.borrowed:
+        runbook_folder, failure = _borrowed_runbook_boundary(
+            vault_root, client_paths, extra_vaults, runbooks, locale=locale, confined=confined
+        )
+    else:
+        runbook_folder, failure = _runbook_boundary(
+            vault_root,
+            settings.runbook_vault,
+            memory_root,
+            extra_vaults,
+            runbooks,
+            locale=locale,
+            confined=confined,
+        )
+    if failure is not None:
+        return _with_client_details(failure, client_paths, vault_root)
+    # A runbook vault borrowed from a client entry must not hide that entry's write
+    # verdict: only the shell's own runbook folder settles the boundary without it.
+    own_folder = runbook_folder if settings.runbook_vault is not None else None
+    if not confined and own_folder is None:
+        registered = (
+            (registered_client_entries(vault_root) if inspect_clients else None)
+            if isinstance(client_entries, _Unfetched)
+            else fetched
+        )
         client_check = _client_write_boundary(
-            registered or [], vault_root, memory_root, locale=locale
+            registered or [],
+            vault_root,
+            memory_root,
+            locale=locale,
+            memory_roots={
+                client_id: pair.memory_root
+                for pair in client_paths.pairs
+                if pair.memory_root is not None
+                for client_id in pair.client_ids
+            },
         )
         if client_check is not None:
-            return client_check
-        return DoctorCheck(
-            name="write_boundary",
-            status="warn",
-            summary=t("doctor_check.write_empty_summary", locale=locale),
-            remediation=t("doctor_check.write_empty_fix", locale=locale),
-            details={"read_only": False, "write_paths": []},
+            return _with_client_details(client_check, client_paths, vault_root)
+        if client_paths.borrowed and runbook_folder is not None:
+            return _with_client_details(
+                DoctorCheck(
+                    name="write_boundary",
+                    status="ok",
+                    summary=t(
+                        "doctor_check.write_runbook_client_ok_summary",
+                        locale=locale,
+                        clients=", ".join(client_paths.display_names),
+                    ),
+                    details={
+                        "read_only": False,
+                        "write_paths": confined,
+                        "runbook_folder": runbook_folder,
+                        "source": _WRITE_SOURCE_CLIENT_CONFIG,
+                    },
+                ),
+                client_paths,
+                vault_root,
+            )
+        return _with_client_details(
+            DoctorCheck(
+                name="write_boundary",
+                status="warn",
+                summary=t("doctor_check.write_empty_summary", locale=locale),
+                remediation=t("doctor_check.write_empty_fix", locale=locale),
+                details={"read_only": False, "write_paths": []},
+            ),
+            client_paths,
+            vault_root,
         )
-    return DoctorCheck(
-        name="write_boundary",
-        status="ok",
-        summary=t("doctor_check.write_ok_summary", locale=locale, count=len(confined)),
-        details={
-            "read_only": False,
-            "write_paths": confined,
-            "runbook_folder": runbook_folder,
-            "source": _WRITE_SOURCE_ENVIRONMENT,
-        },
+    return _with_client_details(
+        DoctorCheck(
+            name="write_boundary",
+            status="ok",
+            summary=t("doctor_check.write_ok_summary", locale=locale, count=len(confined)),
+            details={
+                "read_only": False,
+                "write_paths": confined,
+                "runbook_folder": runbook_folder,
+                "source": _WRITE_SOURCE_ENVIRONMENT,
+            },
+        ),
+        client_paths,
+        vault_root,
     )
 
 
@@ -424,6 +736,7 @@ def _client_write_boundary(
     memory_root: Path | None,
     *,
     locale: str,
+    memory_roots: Mapping[str, Path] | None = None,
 ) -> DoctorCheck | None:
     """Report the write boundary the registered MCP client entries give the server.
 
@@ -432,6 +745,8 @@ def _client_write_boundary(
     entry with a confined path is enough; read-only is reported only when every entry
     says so. ``None`` leaves the shell's verdict (writes blocked) standing. A path
     outside the policy allowed_write_roots does not count: the server refuses it.
+    ``memory_roots`` maps a client id to the memory root borrowed from its entry, which
+    then confines that entry's paths as well.
     """
     try:
         _, policy = load_system_policy()
@@ -443,12 +758,13 @@ def _client_write_boundary(
     for entry in entries:
         if entry.read_only:
             continue
+        entry_memory = (memory_roots or {}).get(entry.client_id, memory_root)
         entry_paths = [
             str(resolved)
             for resolved in (path.expanduser().resolve() for path in entry.write_paths)
             if (
                 is_within(resolved, vault_root)
-                or (memory_root is not None and is_within(resolved, memory_root))
+                or (entry_memory is not None and is_within(resolved, entry_memory))
             )
             and (not ceiling or any(is_within(resolved, root) for root in ceiling))
         ]
@@ -715,6 +1031,16 @@ def _check_system_policy(*, locale: str = DEFAULT_LOCALE) -> DoctorCheck:
     )
 
 
+async def _load_client_entries(
+    vault_root: Path, clients: Sequence[str] | None
+) -> list[RegisteredClientEntry] | None:
+    """Read the registered client entries once; ``None`` when unreadable or not inspected."""
+    if clients is not None and len(clients) == 0:
+        return None
+    # Reading the MCP client configs probes installed clients: keep it off the event loop.
+    return await asyncio.to_thread(registered_client_entries, vault_root)
+
+
 async def run_doctor_async(
     vault_root: Path,
     *,
@@ -722,8 +1048,13 @@ async def run_doctor_async(
     clients: Sequence[str] | None = None,
     locale: str | None = None,
     prefetched_note_entries: Mapping[str, tuple[Path, int]] | None = None,
+    client_entries: Sequence[RegisteredClientEntry] | None | _Unfetched = _UNFETCHED,
 ) -> DoctorReport:
-    """Inspect a Datacron vault and client environment strictly read-only."""
+    """Inspect a Datacron vault and client environment strictly read-only.
+
+    ``client_entries`` lets a caller that already read the registered MCP client
+    entries pass them in; left out, they are read here, once.
+    """
     active_locale = locale or DEFAULT_LOCALE
     resolved_vault = vault_root.expanduser().resolve()
     active = settings or get_settings()
@@ -738,7 +1069,11 @@ async def run_doctor_async(
     )
     cfg_check, loaded_config = _check_vault_config(resolved_vault, active, locale=active_locale)
     index_check = await _check_search_index(resolved_vault, active, locale=active_locale)
-    # Reading the MCP client configs probes installed clients: keep it off the event loop.
+    entries = (
+        client_entries
+        if not isinstance(client_entries, _Unfetched)
+        else await _load_client_entries(resolved_vault, clients)
+    )
     write_check = await asyncio.to_thread(
         _check_write_boundary,
         resolved_vault,
@@ -748,6 +1083,7 @@ async def run_doctor_async(
         locale=active_locale,
         inspect_clients=clients is None or len(clients) > 0,
         runbooks=loaded_config.runbooks if loaded_config is not None else None,
+        client_entries=entries,
     )
     runtime_check = _check_durability_and_regex(active, locale=active_locale)
     policy_check = _check_system_policy(locale=active_locale)
@@ -972,12 +1308,15 @@ async def build_support_bundle_async(
         except (OSError, ValueError, ValidationError, yaml.YAMLError):
             prefetched_entries = None
 
+    client_entries = await _load_client_entries(resolved_vault, clients)
+    client_paths = _resolve_client_paths(client_entries, active, resolved_vault, memory_root)
     doctor_report = await run_doctor_async(
         resolved_vault,
         settings=active,
         clients=clients,
         locale=locale,
         prefetched_note_entries=prefetched_entries,
+        client_entries=client_entries,
     )
     stats_report = await compute_vault_stats_async(
         resolved_vault,
@@ -992,6 +1331,12 @@ async def build_support_bundle_async(
         _add_path_replacement(replacements_list, memory_root, "<memory>")
     if active.runbook_vault is not None:
         _add_path_replacement(replacements_list, active.runbook_vault, "<runbook_vault>")
+    for pair in client_paths.pairs:
+        if pair.memory_root is not None:
+            _add_path_replacement(replacements_list, pair.memory_root, "<memory>")
+        _add_path_replacement(
+            replacements_list, pair.effective_runbook_vault(resolved_vault), "<runbook_vault>"
+        )
     for prefix, extra_root in extra_vaults.items():
         _add_path_replacement(replacements_list, extra_root, pseudonymizer.extra_vault(prefix))
     for check in doctor_report.checks:

@@ -1311,6 +1311,21 @@ class RegisteredClientEntry:
     scope: str
     write_paths: tuple[Path, ...]
     read_only: bool
+    memory_root: Path | None = None
+    runbook_vault: Path | None = None
+
+
+def _entry_absolute_path(env: Mapping[str, object], key: str) -> Path | None:
+    """Return the absolute path an env value names, or ``None`` when unset or relative.
+
+    The server resolves a relative value against a working directory ``doctor``
+    cannot know, so such a value is dropped instead of guessed.
+    """
+    raw = env.get(key)
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    candidate = Path(raw.strip()).expanduser()
+    return candidate if candidate.is_absolute() else None
 
 
 def registered_client_entries(vault_root: Path) -> list[RegisteredClientEntry] | None:
@@ -1338,6 +1353,8 @@ def registered_client_entries(vault_root: Path) -> list[RegisteredClientEntry] |
                     scope=target.scope,
                     write_paths=tuple(write_paths),
                     read_only=read_only,
+                    memory_root=_entry_absolute_path(env, _ENV_MEMORY_ROOT),
+                    runbook_vault=_entry_absolute_path(env, _ENV_RUNBOOK_VAULT),
                 )
             )
     # RuntimeError: Path.home() cannot be resolved (service accounts, stripped env).
