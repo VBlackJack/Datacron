@@ -327,22 +327,32 @@ def test_entries_without_any_memory_root_change_nothing(
     assert "memory_root" not in with_entry
     assert list(with_entry) == list(without_entry)
     for name, row in with_entry.items():
-        assert row["status"] == without_entry[name]["status"], name
+        assert row == without_entry[name], name
 
 
 def test_support_bundle_hides_the_borrowed_root_and_counts_its_notes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault, memory = _dual(tmp_path, "zz-borrowed-memory")
-    _register(tmp_path, monkeypatch, [("cursor", "Cursor", _env(vault, memory))])
+    # The client name is free text in the summary: naming it after the root puts the raw
+    # path into the bundle, where only the scrub can hide it.
+    _register(tmp_path, monkeypatch, [("cursor", f"Cursor at {memory}", _env(vault, memory))])
 
     bundle = build_support_bundle(vault, settings=_terminal(vault))
 
-    assert "zz-borrowed-memory" not in json.dumps(bundle)
+    dump = json.dumps(bundle)
+    assert "zz-borrowed-memory" not in dump
     assert bundle["stats"]["memory_notes"] == 1
     rows = {row["name"]: row for row in bundle["doctor"]["checks"]}
     assert rows["memory_root"]["status"] == "ok"
     assert rows["search_index"]["status"] == "ok"
+    assert "Cursor at <memory>" in rows["memory_root"]["summary"]
+
+
+def rows_summary(bundle: dict[str, Any]) -> str:
+    """Return the summary of the ``memory_root`` row of a support bundle."""
+    rows = {row["name"]: row for row in bundle["doctor"]["checks"]}
+    return str(rows["memory_root"]["summary"])
 
 
 def test_support_bundle_hides_every_conflicting_root(
@@ -365,6 +375,7 @@ def test_support_bundle_hides_every_conflicting_root(
     dump = json.dumps(bundle)
     assert "zz-first-memory" not in dump
     assert "zz-second-memory" not in dump
+    assert "<path:" in rows_summary(bundle)
     rows = {row["name"]: row for row in bundle["doctor"]["checks"]}
     assert rows["memory_root"]["status"] == "warn"
 
