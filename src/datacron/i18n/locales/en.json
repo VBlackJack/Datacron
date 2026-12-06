@@ -466,6 +466,7 @@
     },
     "enterprise": {
       "opt_json": "Emit structured JSON output instead of text.",
+      "opt_runbook_vault": "Runbook vault root to validate runbooks.domains against (overrides DATACRON_RUNBOOK_VAULT).",
       "opt_export_format": "Output format (json or csv).",
       "opt_audit_since": "Only include records at or after this ISO-8601 timestamp. A date alone or a time without offset is read as UTC (a date starts at 00:00 UTC).",
       "opt_audit_until": "Only include records at or before this ISO-8601 timestamp. A date alone or a time without offset is read as UTC (a date ends at 23:59:59 UTC).",
@@ -654,6 +655,7 @@
     "write_runbook_bad_summary": "Runbook write boundary is misconfigured: {detail}",
     "write_runbook_bad_fix": "Point DATACRON_RUNBOOK_VAULT inside the vault outside masked prefixes.",
     "write_runbook_domains_bad_fix": "Fix runbooks.domains in .datacron/VAULT.yaml: every root must be an existing folder inside the runbook vault, not linked, not excluded, and no root may contain another.",
+    "write_runbook_domains_default_fix": "Domains were checked against the default runbook vault {runbook_vault} because no runbook vault is in effect (DATACRON_RUNBOOK_VAULT unset in this shell, or dropped by policy allowed_write_roots). If the MCP server sets DATACRON_RUNBOOK_VAULT, rerun doctor with --runbook-vault <path> or set it here; otherwise fix runbooks.domains in .datacron/VAULT.yaml.",
     "write_empty_summary": "No confined directory in this shell's DATACRON_WRITE_PATHS nor in an MCP client entry registered for this vault (writes blocked).",
     "write_empty_fix": "Run `datacron setup --enable-write` or use `--read-only`.",
     "write_ok_summary": "Write boundary confined to {count} path(s).",

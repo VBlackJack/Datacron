@@ -9,6 +9,10 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+### Added
+
+- `datacron doctor --runbook-vault <path>` names the runbook vault used to validate `runbooks.domains`, and the default-vault error now says which vault was checked.
+
 ## [2026.1206.00] - 2026-12-06
 
 ### Changed

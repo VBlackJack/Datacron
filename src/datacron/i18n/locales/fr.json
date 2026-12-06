@@ -466,6 +466,7 @@
     },
     "enterprise": {
       "opt_json": "Émet une sortie JSON structurée au lieu de texte.",
+      "opt_runbook_vault": "Racine du vault des runbooks contre laquelle valider runbooks.domains (prime sur DATACRON_RUNBOOK_VAULT).",
       "opt_export_format": "Format de sortie (json ou csv).",
       "opt_audit_since": "Inclut uniquement les entrées à partir de cet horodatage ISO-8601. Une date seule ou une heure sans décalage est lue en UTC (une date commence à 00:00 UTC).",
       "opt_audit_until": "Inclut uniquement les entrées jusqu'à cet horodatage ISO-8601. Une date seule ou une heure sans décalage est lue en UTC (une date se termine à 23:59:59 UTC).",
@@ -654,6 +655,7 @@
     "write_runbook_bad_summary": "La frontière d'écriture des runbooks est mal configurée : {detail}",
     "write_runbook_bad_fix": "Faites pointer DATACRON_RUNBOOK_VAULT à l'intérieur du vault hors préfixes masqués.",
     "write_runbook_domains_bad_fix": "Corrigez runbooks.domains dans .datacron/VAULT.yaml : chaque racine doit être un dossier existant dans le vault des runbooks, sans lien, non exclu, et aucune racine ne doit en contenir une autre.",
+    "write_runbook_domains_default_fix": "Les domaines ont été vérifiés contre le vault des runbooks par défaut {runbook_vault}, car aucun vault de runbooks n'est actif (DATACRON_RUNBOOK_VAULT absent de ce shell, ou écarté par allowed_write_roots de la politique). Si le serveur MCP définit DATACRON_RUNBOOK_VAULT, relancez doctor avec --runbook-vault <chemin> ou définissez-la ici ; sinon corrigez runbooks.domains dans .datacron/VAULT.yaml.",
     "write_empty_summary": "Aucun répertoire confiné dans DATACRON_WRITE_PATHS de ce shell ni dans une entrée de client MCP enregistrée pour ce vault (écritures bloquées).",
     "write_empty_fix": "Lancez `datacron setup --enable-write` ou utilisez `--read-only`.",
     "write_ok_summary": "Frontière d'écriture confinée à {count} chemin(s).",

@@ -79,6 +79,9 @@ template_app = typer.Typer(
 
 VaultOption = Annotated[Path | None, typer.Option("--vault", "-v", help=VAULT_ROOT_HELP)]
 MemoryVaultOption = Annotated[Path | None, typer.Option("--memory-vault", help=MEMORY_VAULT_HELP)]
+RunbookVaultOption = Annotated[
+    Path | None, typer.Option("--runbook-vault", help=t("cli.enterprise.opt_runbook_vault"))
+]
 JsonOption = Annotated[bool, typer.Option("--json", help=t("cli.enterprise.opt_json"))]
 ExportFormatOption = Annotated[
     str, typer.Option("--format", "-f", help=t("cli.enterprise.opt_export_format"))
@@ -213,6 +216,7 @@ def doctor(
     memory_vault: MemoryVaultOption = None,
     as_json: JsonOption = False,
     support_bundle: SupportBundleOption = None,
+    runbook_vault: RunbookVaultOption = None,
 ) -> None:
     """Run read-only diagnostics on the vault, search index, and clients."""
     vault_root, settings = bind_cli_vault(
@@ -220,6 +224,7 @@ def doctor(
         memory_vault,
         allow_policy_error=True,
         default_empty_write_paths=False,
+        runbook_vault=runbook_vault,
     )
     started = log_invocation("doctor", vault=str(vault_root))
     if support_bundle is not None:
