@@ -274,11 +274,6 @@ def test_support_bundle_does_not_leak_a_configured_runbook_path(tmp_path: Path) 
     assert "secret-runbook-folder" not in bundle_file.read_text(encoding="utf-8")
 
 
-def test_an_empty_option_value_is_treated_as_unset(tmp_path: Path) -> None:
-    vault = _vault(tmp_path / "vault")
-    _assert_default_error(_boundary(vault, "--runbook-vault", "", expect_exit=1), vault)
-
-
 def test_french_text_mode_uses_the_french_remediation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

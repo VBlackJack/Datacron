@@ -219,10 +219,6 @@ def doctor(
     runbook_vault: RunbookVaultOption = None,
 ) -> None:
     """Run read-only diagnostics on the vault, search index, and clients."""
-    if runbook_vault is not None and str(runbook_vault) == ".":
-        # An empty option value parses as the current directory; treat it as unset, like
-        # an empty DATACRON_RUNBOOK_VAULT.
-        runbook_vault = None
     vault_root, settings = bind_cli_vault(
         vault,
         memory_vault,
