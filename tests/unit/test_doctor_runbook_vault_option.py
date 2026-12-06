@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -298,4 +299,6 @@ def test_json_stays_english_under_a_french_locale(
 def test_help_lists_the_option() -> None:
     result = _doctor("--help")
     assert result.exit_code == 0
-    assert "--runbook-vault" in result.stdout
+    # Rich colors the help when FORCE_COLOR is set (as in CI), splitting option names.
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
+    assert "--runbook-vault" in plain
