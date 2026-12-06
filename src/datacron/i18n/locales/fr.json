@@ -688,7 +688,17 @@
     "write_runbook_client_ok_summary": "Vault des runbooks et domaines validés avec le vault des runbooks ou la racine mémoire repris de l'entrée de client MCP de {clients}.",
     "write_runbook_client_bad_fix": "Le vault des runbooks {runbook_vault} vient de l'entrée de client MCP de {clients}, pas de ce shell. Corrigez cette entrée (relancez `datacron setup`) ou corrigez runbooks.domains dans .datacron/VAULT.yaml.",
     "write_runbook_client_memory_fix": "Les domaines ont été vérifiés par rapport à {runbook_vault}, déduit de la racine mémoire de l'entrée de client MCP de {clients}, car aucun vault de runbooks n'est actif. Corrigez cette entrée (relancez `datacron setup`), définissez-y DATACRON_RUNBOOK_VAULT, ou corrigez runbooks.domains dans .datacron/VAULT.yaml.",
-    "write_runbook_clients_disagree_fix": "Les entrées de client MCP ne s'accordent pas sur le vault des runbooks et l'une d'elles échoue : {details}. Alignez les entrées (relancez `datacron setup`) ou corrigez runbooks.domains dans .datacron/VAULT.yaml."
+    "write_runbook_clients_disagree_fix": "Les entrées de client MCP ne s'accordent pas sur le vault des runbooks et l'une d'elles échoue : {details}. Alignez les entrées (relancez `datacron setup`) ou corrigez runbooks.domains dans .datacron/VAULT.yaml.",
+    "memory_root_client_summary": "Vault mémoire repris de l'entrée de client MCP de {clients} : les contrôles de configuration, d'index, de santé et des runbooks l'utilisent.",
+    "memory_root_clients_disagree_summary": "Les entrées de client MCP ne s'accordent pas sur le vault mémoire : {details}.",
+    "memory_root_clients_disagree_fix": "Passez `--memory-vault <chemin>` pour en choisir un, ou relancez `datacron setup` pour que chaque entrée nomme le même vault mémoire.",
+    "memory_root_client_missing_summary": "Le vault mémoire des entrées de client MCP est inutilisable : {details}.",
+    "memory_root_client_missing_fix": "Passez `--memory-vault <chemin>`, ou relancez `datacron setup` pour que chaque entrée nomme un vault mémoire existant.",
+    "memory_root_self_contained_summary": "Le vault a son propre .datacron/VAULT.yaml : le vault mémoire de l'entrée de client MCP de {clients} n'est donc pas utilisé.",
+    "memory_root_self_contained_fix": "Passez `--memory-vault <chemin>`, ou déplacez la configuration dans le vault mémoire, ou relancez `datacron setup` sans vault mémoire.",
+    "memory_root_topology_summary": "Le vault mémoire de l'entrée de client MCP de {clients} est inutilisable : {detail}.",
+    "memory_root_entry_none": "aucun vault mémoire",
+    "memory_root_entry_not_folder": "{memory_root} n'est pas un dossier existant"
   },
   "companion": {
     "app": {
@@ -959,6 +969,7 @@
       "policy_active": "active",
       "policy_inactive": "inactive",
       "check_vault_directory": "Dossier du vault",
+      "check_memory_root": "Vault mémoire",
       "check_vault_config": "Configuration du vault",
       "check_search_index": "Index de recherche",
       "check_write_boundary": "Frontière d'écriture",
