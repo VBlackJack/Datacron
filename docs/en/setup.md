@@ -289,7 +289,7 @@ datacron protocol uninstall --client all
 | `DATACRON_READ_ONLY` | `false` | `true` starts the server in certified read-only mode: every writing tool is removed. See [Operational health](operational-health.md#certified-read-only-mode). |
 | `DATACRON_DURABILITY` | `best-effort` | `strict` refuses writes when the file system cannot guarantee a durable directory flush. See [Operational health](operational-health.md#durability-mode). |
 | `DATACRON_LOG_DIR` | `~/.datacron/logs` | Folder of the daily log files. |
-| `DATACRON_RUNBOOK_VAULT` | `_runbooks` beside `_memory` | Folder that holds runbooks, one sub-folder per project; asked by interactive setup, written by `datacron setup --runbook-vault`. Only the runbook capture writes there. See [Runbooks](runbooks.md#setting-up-the-runbook-vault). |
+| `DATACRON_RUNBOOK_VAULT` | `_runbooks` beside `_memory` | Folder that holds runbooks, one sub-folder per project; asked by interactive setup, written by `datacron setup --runbook-vault`. Only the runbook capture writes there. From a terminal that does not set it, `datacron doctor --runbook-vault <path>` checks the same folder as the server. See [Runbooks](runbooks.md#setting-up-the-runbook-vault). |
 | `DATACRON_MAX_RESULT_COUNT` | `20` | Maximum number of results returned. |
 | `DATACRON_MAX_RESULT_TOKENS` | `8000` | Token budget for search results. |
 | `DATACRON_REPAIR_MIN_INTERVAL_SECONDS` | `30` | Minimum interval between repair-on-read sweeps; `0` = every read. |
