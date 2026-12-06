@@ -370,12 +370,26 @@ def _check_write_boundary(
                 extra_read_vaults=extra_vaults,
             )
         except RunbookScopeError as exc:
+            is_default_vault = settings.runbook_vault is None
+            remediation = (
+                t(
+                    "doctor_check.write_runbook_domains_default_fix",
+                    locale=locale,
+                    runbook_vault=domain_vault,
+                )
+                if is_default_vault
+                else t("doctor_check.write_runbook_domains_bad_fix", locale=locale)
+            )
             return DoctorCheck(
                 name="write_boundary",
                 status="error",
                 summary=t("doctor_check.write_runbook_bad_summary", locale=locale, detail=str(exc)),
-                remediation=t("doctor_check.write_runbook_domains_bad_fix", locale=locale),
-                details={"read_only": False, "write_paths": confined},
+                remediation=remediation,
+                details={
+                    "read_only": False,
+                    "write_paths": confined,
+                    "runbook_vault_source": "default" if is_default_vault else "configured",
+                },
             )
     if not confined and runbook_folder is None:
         registered = registered_client_entries(vault_root) if inspect_clients else None

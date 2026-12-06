@@ -102,6 +102,7 @@ def settings_for_cli_vault(
     memory_root: Path | None = None,
     explicit_vault: bool = False,
     default_empty_write_paths: bool = True,
+    runbook_vault: Path | None = None,
 ) -> Settings:
     """Bind a CLI vault without widening configured non-empty scopes.
 
@@ -156,6 +157,9 @@ def settings_for_cli_vault(
                 err=True,
             )
     updates: dict[str, object] = {"vault_root": vault_root, "memory_root": resolved_memory}
+    if runbook_vault is not None:
+        # model_copy skips field validators, so resolve the path here.
+        updates["runbook_vault"] = runbook_vault.expanduser().resolve()
     roots: list[Path] = [resolved_vault]
     if resolved_memory is not None and resolved_memory != resolved_vault:
         roots.append(resolved_memory)
@@ -187,6 +191,7 @@ def fallback_policy_error_settings(
     vault_root: Path,
     *,
     memory_root: Path | None = None,
+    runbook_vault: Path | None = None,
 ) -> Settings:
     """Build baseline Settings without policy enforcement for ``doctor`` diagnostics."""
     resolved_vault = vault_root.expanduser().resolve()
@@ -204,9 +209,16 @@ def fallback_policy_error_settings(
         if raw_write_paths
         else []
     )
+    raw_runbook_vault = os.environ.get("DATACRON_RUNBOOK_VAULT", "").strip()
+    resolved_runbook: Path | None = None
+    if runbook_vault is not None:
+        resolved_runbook = runbook_vault.expanduser().resolve()
+    elif raw_runbook_vault:
+        resolved_runbook = Path(raw_runbook_vault).expanduser().resolve()
     return Settings.model_construct(
         vault_root=resolved_vault,
         memory_root=resolved_mem,
+        runbook_vault=resolved_runbook,
         read_paths=list(roots),
         write_paths=parsed_writes,
     )
@@ -220,6 +232,7 @@ def bind_cli_vault(
     require_existing: bool = False,
     allow_policy_error: bool = False,
     default_empty_write_paths: bool = True,
+    runbook_vault: Path | None = None,
 ) -> tuple[Path, Settings]:
     """Resolve one command's vault and bind its settings, the same way for every command.
 
@@ -250,7 +263,9 @@ def bind_cli_vault(
             if memory_vault is not None
             else (None if foreign_vault else (Path(raw_env_mem) if raw_env_mem else None))
         )
-        return vault_root, fallback_policy_error_settings(vault_root, memory_root=eff_mem)
+        return vault_root, fallback_policy_error_settings(
+            vault_root, memory_root=eff_mem, runbook_vault=runbook_vault
+        )
     vault_root = resolve_vault_root(vault, base_settings, error_exit_code=error_exit_code)
     if require_existing and not vault_root.is_dir():
         fail(t("cli.error.vault_not_found", path=vault_root), exit_code=EXIT_USAGE_ERROR)
@@ -261,6 +276,7 @@ def bind_cli_vault(
             memory_root=memory_vault,
             explicit_vault=vault is not None,
             default_empty_write_paths=default_empty_write_paths,
+            runbook_vault=runbook_vault,
         )
     except SystemPolicyError as exc:
         if not allow_policy_error:
@@ -268,6 +284,9 @@ def bind_cli_vault(
         return vault_root, fallback_policy_error_settings(
             vault_root,
             memory_root=memory_vault if memory_vault is not None else base_settings.memory_root,
+            runbook_vault=(
+                runbook_vault if runbook_vault is not None else base_settings.runbook_vault
+            ),
         )
 
 

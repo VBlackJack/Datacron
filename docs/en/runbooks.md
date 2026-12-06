@@ -176,8 +176,9 @@ folds case. The same excluded-directory rule now also applies to the runbook vau
 which was not checked before.
 
 Any violation disables the whole capture: `runbook_capture` is not offered, the reason is
-logged as a warning, and `datacron doctor` reports it under `write_boundary`. A server
-never starts a half-configured set of domains. The only partial case is the locked system
+logged as a warning, and `datacron doctor` reports it under `write_boundary` (from a shell
+without `DATACRON_RUNBOOK_VAULT`, pass `--runbook-vault <path>` so doctor checks the server's
+vault). A server never starts a half-configured set of domains. The only partial case is the locked system
 policy: a domain whose root is outside `allowed_write_roots` is dropped alone, with a
 warning, and the other domains stay available.
 
