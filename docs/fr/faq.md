@@ -268,7 +268,11 @@ vault, le nombre de notes, l'état de l'index, la base d'index et le chemin atte
 dans le sidecar, et `datacron doctor --vault "CHEMIN_VAULT"` (ou `--support-bundle support-bundle.json`,
 fonctionnel même si `policy.yaml` est invalide et nettoyant chemins et secrets) contrôle politique
 système, index et clients en lecture seule. Commence le diagnostic par ces commandes sur le vault
-voulu.
+voulu. Doctor lit l'environnement du terminal où il s'exécute, pas celui que ton client donne au
+serveur : quand l'entrée du client définit `DATACRON_MEMORY_ROOT` ou `DATACRON_RUNBOOK_VAULT` et
+que ton terminal ne le fait pas, passe `--memory-vault` et `--runbook-vault` avec les mêmes
+chemins, sinon doctor vérifie les valeurs par défaut et peut signaler une erreur `write_boundary`
+que le serveur n'a pas.
 
 L'emplacement des fichiers de log d'exécution est contrôlé par `DATACRON_LOG_DIR` ; son défaut actuel est
 `~/.datacron/logs`. Si le dossier de logs du sidecar est vide, vérifie cette variable
