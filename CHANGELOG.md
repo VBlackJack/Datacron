@@ -7,6 +7,12 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
+## [Unreleased]
+
+### Changed
+
+- **Test suite protects the real vault configuration**: the unit and integration test packages now drop every `DATACRON_*` variable when they are imported, even outside pytest, and the run fails, with a pre-run copy of the file saved, if a real `.datacron/VAULT.yaml` named by the environment changed.
+
 ## [2026.1207.00] - 2026-12-07
 
 ### Fixed

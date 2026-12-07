@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import tempfile
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,6 +32,12 @@ import pytest
 from pydantic.fields import FieldInfo
 from ulid import ULID
 
+from _env_guard import (
+    diff_vault_configs,
+    is_failure,
+    snapshot_vault_configs,
+    write_backup,
+)
 from datacron import doctor as doctor_mod
 from datacron.cli_locale import ENV_CLI_LANG
 from datacron.config_contract import ENV_COMPANION_CONFIG
@@ -44,6 +51,11 @@ from datacron.core.vault import FilesystemVaultReader
 
 NoteFactory = Callable[..., Note]
 ChunkFactory = Callable[..., Chunk]
+
+# Real vault configuration files named by the raw environment, recorded before collection
+# (and so before the unit and integration packages scrub the environment on import).
+# pytest_sessionfinish compares them with the disk once the run is over.
+_VAULT_CONFIG_SNAPSHOT: Final = snapshot_vault_configs()
 
 # The CLI help is built when cli.py is imported at collection, so the language variable
 # must be gone before any test module imports it.
@@ -280,3 +292,58 @@ def chunk_factory(note_factory: NoteFactory) -> ChunkFactory:
         return Chunk.model_validate(defaults)
 
     return _build
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    """Fail the run when a real vault configuration file changed during it.
+
+    Only the controller compares: xdist workers inherit the same environment and would
+    report the same change several times. The pre-run bytes go to a folder pytest never
+    cleans (not the basetemp, which is rotated and may be wiped) and are printed; nothing is
+    restored automatically. A file that could not be read at either end is reported but does
+    not fail the run.
+    """
+    if hasattr(session.config, "workerinput"):
+        return
+    changes = diff_vault_configs(_VAULT_CONFIG_SNAPSHOT)
+    if not changes:
+        return
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+
+    def say(line: str) -> None:
+        if reporter is not None:
+            reporter.write_line(line, red=True)
+        else:
+            print(line)
+
+    say("")
+    say(
+        "A real vault configuration file changed during the test run (by a test or by "
+        "another process, such as a running Datacron server), or could not be verified:"
+    )
+    for change in changes:
+        note = " (could not be read before or after the run)" if change.kind == "unverified" else ""
+        say(f"  {change.kind}: {change.path}{note}")
+    failures = [change for change in changes if is_failure(change)]
+    if failures:
+        backup_dir: Path | None
+        try:
+            backup_dir = Path(tempfile.mkdtemp(prefix="datacron-vault-config-"))
+        except OSError as exc:
+            backup_dir = None
+            say(f"  pre-run copies failed: no backup folder could be created ({exc})")
+        for index, change in enumerate(failures):
+            if backup_dir is None:
+                break
+            try:
+                backup = write_backup(change, backup_dir, index)
+            except OSError as exc:
+                say(f"  pre-run copy failed for {change.path}: {exc}")
+                continue
+            if backup is None:
+                say(f"  no pre-run copy for {change.path} (nothing readable before the run)")
+            else:
+                say(f"  pre-run copy: {backup}")
+        say("Nothing was restored; compare and restore by hand if needed.")
+        if session.exitstatus in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED):
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
