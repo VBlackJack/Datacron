@@ -1746,6 +1746,16 @@ def _parse_extra_read_vaults_value(value: object) -> dict[str, Path]:
     return result
 
 
+def parse_extra_read_vaults_raw(raw: str) -> dict[object, object]:
+    """Parse a DATACRON_EXTRA_READ_VAULTS value without resolving or validating paths."""
+    return _parse_extra_read_vaults_str(raw)
+
+
+def parse_extra_read_vaults(value: object) -> dict[str, Path]:
+    """Parse and validate a DATACRON_EXTRA_READ_VAULTS value into prefix-to-path mounts."""
+    return _parse_extra_read_vaults_value(value)
+
+
 def _roots_overlap(first: Path, second: Path) -> bool:
     """Return whether one resolved root is the other or contains it."""
     return first == second or first.is_relative_to(second) or second.is_relative_to(first)

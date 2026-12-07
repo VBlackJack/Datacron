@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import os
 import platform
 import re
 import secrets
@@ -46,6 +47,7 @@ from datacron.core.config import (
     validate_root_topology,
 )
 from datacron.core.error_text import describe_config_error
+from datacron.core.logger import get_logger
 from datacron.core.paths import (
     effective_extra_read_vaults,
     effective_memory_root,
@@ -88,6 +90,8 @@ __all__ = [
 ]
 
 SUPPORT_BUNDLE_SCHEMA: Final[str] = "datacron-support-bundle-v1"
+_LOGGER = get_logger(__name__)
+
 _WRITE_SOURCE_ENVIRONMENT: Final[str] = "environment"
 _WRITE_SOURCE_CLIENT_CONFIG: Final[str] = "client_config"
 _PATH_HASH_KEYS: Final[frozenset[str]] = frozenset(
@@ -342,7 +346,8 @@ class _ClientPair:
     runbook_vault_borrowed: bool
     client_ids: tuple[str, ...]
     display_names: tuple[str, ...]
-    entry_keys: tuple[_EntryKey, ...] = ()
+    entry_keys: tuple[_EntryKey, ...]
+    extra_read_vaults: Mapping[str, Path] | None
 
     def effective_runbook_vault(self, vault_root: Path) -> Path:
         """Return the vault the runbook domains are validated against."""
@@ -402,11 +407,44 @@ def _shell_memory_root(
     return None
 
 
+_MountsKey = tuple[tuple[str, str], ...]
+_PairKey = tuple[Path | None, Path | None, bool, _MountsKey | None]
+
+
+def _mounts_key(mounts: Mapping[str, Path]) -> _MountsKey:
+    """Return a comparison key for a mount mapping: prefixes fold case like the server."""
+    return tuple(
+        sorted((prefix.casefold(), os.path.normcase(str(root))) for prefix, root in mounts.items())
+    )
+
+
+def _entry_mounts(
+    entry: RegisteredClientEntry, shell_mounts_key: _MountsKey
+) -> tuple[Mapping[str, Path] | None, _MountsKey | None] | None:
+    """Return the mounts a pair must carry for ``entry``, or ``None`` to skip the entry.
+
+    The mounts are ``None`` when the entry sets none or sets the shell's own.
+    """
+    if entry.extra_read_vaults_invalid:
+        _LOGGER.warning(
+            "doctor ignores the client entry %s: its DATACRON_EXTRA_READ_VAULTS "
+            "cannot be read or holds a relative path",
+            entry.client_id,
+        )
+        return None
+    if entry.extra_read_vaults is None:
+        return None, None
+    mounts = dict(entry.extra_read_vaults)
+    key = _mounts_key(mounts)
+    return (None, None) if key == shell_mounts_key else (mounts, key)
+
+
 def _resolve_client_paths(
     entries: Sequence[RegisteredClientEntry] | None,
     settings: Settings,
     vault_root: Path,
     memory_root: Path | None,
+    shell_mounts: Mapping[str, Path],
 ) -> _ClientPaths:
     """Return the runbook vault and memory root pairs the client entries give the server.
 
@@ -416,6 +454,11 @@ def _resolve_client_paths(
     environment) wins; only entries that agree with it count. A policy that forbids the
     borrowed runbook vault drops it, as it does for the server. Nothing is borrowed when
     the entries are unreadable or the policy cannot be loaded.
+
+    A client entry may carry its own DATACRON_EXTRA_READ_VAULTS, which the server it
+    launches validates runbook folders against. Such mounts, when they differ from the
+    shell's (``shell_mounts``), travel with the pair; an entry whose mounts cannot be
+    read is ignored. Mounts alone never create a pair.
     """
     if not entries:
         return _ClientPaths()
@@ -426,10 +469,15 @@ def _resolve_client_paths(
     shell_runbook = _resolved_or_none(settings.runbook_vault)
     resolved_vault = vault_root.expanduser().resolve()
     shell_memory = _shell_memory_root(settings, resolved_vault, memory_root)
+    shell_mounts_key = _mounts_key(shell_mounts)
     grouped: dict[
-        tuple[Path | None, Path | None, bool], tuple[list[str], list[str], list[_EntryKey]]
+        _PairKey, tuple[list[str], list[str], list[_EntryKey], Mapping[str, Path] | None]
     ] = {}
     for entry in entries:
+        mounts = _entry_mounts(entry, shell_mounts_key)
+        if mounts is None:
+            continue
+        entry_mounts, mounts_key = mounts
         entry_runbook = _resolved_or_none(entry.runbook_vault)
         entry_memory = _resolved_or_none(entry.memory_root)
         if shell_runbook is not None and entry_runbook != shell_runbook:
@@ -448,8 +496,8 @@ def _resolve_client_paths(
         if borrowed_runbook is None and not borrows_memory:
             continue
         pair_runbook = settings.runbook_vault if shell_runbook is not None else borrowed_runbook
-        key = (pair_runbook, pair_memory, borrowed_runbook is not None)
-        ids, names, keys = grouped.setdefault(key, ([], [], []))
+        key = (pair_runbook, pair_memory, borrowed_runbook is not None, mounts_key)
+        ids, names, keys, _ = grouped.setdefault(key, ([], [], [], entry_mounts))
         if entry.client_id not in ids:
             ids.append(entry.client_id)
         if (entry.client_id, entry.scope) not in keys:
@@ -465,8 +513,14 @@ def _resolve_client_paths(
                 client_ids=tuple(ids),
                 display_names=tuple(names),
                 entry_keys=tuple(keys),
+                extra_read_vaults=mounts,
             )
-            for (runbook, memory, runbook_borrowed), (ids, names, keys) in grouped.items()
+            for (runbook, memory, runbook_borrowed, _), (
+                ids,
+                names,
+                keys,
+                mounts,
+            ) in grouped.items()
         )
     )
 
@@ -637,7 +691,7 @@ def _runbook_boundary(
     vault_root: Path,
     runbook_vault: Path | None,
     memory_root: Path | None,
-    extra_vaults: dict[str, Path],
+    extra_vaults: Mapping[str, Path],
     runbooks: RunbooksConfig | None,
     *,
     locale: str,
@@ -647,7 +701,8 @@ def _runbook_boundary(
     """Validate the runbook vault and domains; return ``(folder, failure)``.
 
     ``pair`` is set when the values come from a registered client entry: the
-    remediation then names that client instead of this shell's options.
+    remediation then names that client instead of this shell's options. A pair that
+    carries its own mounts validates against them, as the server that client launches does.
     """
     runbook_folder: str | None = None
     if runbook_vault is not None:
@@ -659,16 +714,21 @@ def _runbook_boundary(
                 extra_read_vaults=extra_vaults,
             )
         except RunbookScopeError as exc:
-            remediation = (
-                t(
+            if pair is not None and pair.extra_read_vaults is not None:
+                remediation = t(
+                    "doctor_check.write_runbook_client_mount_fix",
+                    locale=locale,
+                    clients=", ".join(pair.display_names),
+                )
+            elif pair is not None and pair.runbook_vault_borrowed:
+                remediation = t(
                     "doctor_check.write_runbook_client_bad_fix",
                     locale=locale,
                     clients=", ".join(pair.display_names),
                     runbook_vault=runbook_vault,
                 )
-                if pair is not None and pair.runbook_vault_borrowed
-                else t("doctor_check.write_runbook_bad_fix", locale=locale)
-            )
+            else:
+                remediation = t("doctor_check.write_runbook_bad_fix", locale=locale)
             return None, DoctorCheck(
                 name="write_boundary",
                 status="error",
@@ -690,7 +750,13 @@ def _runbook_boundary(
             )
         except RunbookScopeError as exc:
             is_default_vault = runbook_vault is None
-            if pair is not None and pair.runbook_vault_borrowed:
+            if pair is not None and pair.extra_read_vaults is not None:
+                remediation = t(
+                    "doctor_check.write_runbook_client_mount_fix",
+                    locale=locale,
+                    clients=", ".join(pair.display_names),
+                )
+            elif pair is not None and pair.runbook_vault_borrowed:
                 remediation = t(
                     "doctor_check.write_runbook_client_bad_fix",
                     locale=locale,
@@ -764,7 +830,7 @@ def _borrowed_runbook_boundary(
             vault_root,
             pair.runbook_vault,
             pair.memory_root,
-            extra_vaults,
+            pair.extra_read_vaults if pair.extra_read_vaults is not None else extra_vaults,
             runbooks,
             locale=locale,
             confined=confined,
@@ -781,7 +847,10 @@ def _borrowed_runbook_boundary(
     if not failures:
         return next((folder for folder in folders if folder is not None), None), None
     first = failures[0]
-    if len(client_paths.pairs) == 1:
+    # Pairs that differ only by their mounts agree on the runbook vault: the failing
+    # pair's own remediation names the client to correct.
+    same_paths = len({(pair.runbook_vault, pair.memory_root) for pair in client_paths.pairs}) == 1
+    if len(client_paths.pairs) == 1 or same_paths:
         return None, first
     return None, replace(
         first,
@@ -818,7 +887,7 @@ def _check_write_boundary(
         if is_within(path, vault_root) or (memory_root is not None and is_within(path, memory_root))
     ]
     fetched = None if isinstance(client_entries, _Unfetched) else client_entries
-    client_paths = _resolve_client_paths(fetched, settings, vault_root, memory_root)
+    client_paths = _resolve_client_paths(fetched, settings, vault_root, memory_root, extra_vaults)
     if client_paths.borrowed:
         runbook_folder, failure = _borrowed_runbook_boundary(
             vault_root, client_paths, extra_vaults, runbooks, locale=locale, confined=confined
@@ -1419,6 +1488,18 @@ def _add_path_replacement(replacements: list[tuple[str, str]], path: Path, tag: 
     replacements.extend((spelling, tag) for spelling in _path_spellings(resolved))
 
 
+def _add_pair_mount_replacements(
+    replacements: list[tuple[str, str]], client_paths: _ClientPaths, pseudonymizer: _Pseudonymizer
+) -> None:
+    """Pseudonymise the mounts a client entry carries: their paths and masking prefixes."""
+    for pair in client_paths.pairs:
+        for prefix, extra_root in (pair.extra_read_vaults or {}).items():
+            tag = pseudonymizer.extra_vault(prefix)
+            _add_path_replacement(replacements, extra_root, tag)
+            # The scope error names the masking prefix between quotes.
+            replacements.append((f"extra read vault '{prefix}'", f"extra read vault '{tag}'"))
+
+
 def _anonymize_value(
     value: Any,
     *,
@@ -1509,7 +1590,9 @@ async def build_support_bundle_async(
         except (OSError, ValueError, ValidationError, yaml.YAMLError):
             prefetched_entries = None
 
-    client_paths = _resolve_client_paths(client_entries, active, resolved_vault, memory_root)
+    client_paths = _resolve_client_paths(
+        client_entries, active, resolved_vault, memory_root, extra_vaults
+    )
     doctor_report = await run_doctor_async(
         resolved_vault,
         settings=active,
@@ -1540,6 +1623,7 @@ async def build_support_bundle_async(
         )
     for prefix, extra_root in extra_vaults.items():
         _add_path_replacement(replacements_list, extra_root, pseudonymizer.extra_vault(prefix))
+    _add_pair_mount_replacements(replacements_list, client_paths, pseudonymizer)
     for check in doctor_report.checks:
         for detail_key in ("policy_path", "ripgrep_path"):
             raw_val = check.details.get(detail_key)

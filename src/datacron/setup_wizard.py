@@ -52,11 +52,14 @@ from datacron.core.config import (
     enforce_system_policy,
     get_settings,
     load_vault_config,
+    parse_extra_read_vaults,
+    parse_extra_read_vaults_raw,
 )
 from datacron.core.error_text import describe_config_error
 from datacron.core.logger import get_logger
 from datacron.core.paths import (
     LINK_REPARSE_TAGS,
+    effective_extra_read_vaults,
     is_link_stat,
     is_within,
     sidecar_index_db,
@@ -170,6 +173,7 @@ _ENV_WRITE_PATHS: Final[str] = ENV_WRITE_PATHS
 _ENV_DURABILITY: Final[str] = "DATACRON_DURABILITY"
 _ENV_TOOL_PROFILE: Final[str] = "DATACRON_TOOL_PROFILE"
 _ENV_RUNBOOK_VAULT: Final[str] = "DATACRON_RUNBOOK_VAULT"
+_ENV_EXTRA_READ_VAULTS: Final[str] = "DATACRON_EXTRA_READ_VAULTS"
 _ENV_READ_ONLY: Final[str] = ENV_READ_ONLY
 _ENV_TRUE: Final[str] = "true"
 
@@ -1313,6 +1317,34 @@ class RegisteredClientEntry:
     read_only: bool
     memory_root: Path | None = None
     runbook_vault: Path | None = None
+    extra_read_vaults: tuple[tuple[str, Path], ...] | None = None
+    extra_read_vaults_invalid: bool = False
+
+
+def _entry_extra_read_vaults(
+    env: Mapping[str, object], vault_root: Path
+) -> tuple[tuple[tuple[str, Path], ...] | None, bool]:
+    """Return ``(mounts, invalid)`` for the extra read vaults an entry env holds.
+
+    ``mounts`` is ``None`` when the entry sets none. A value that cannot be parsed,
+    or that holds a relative path (the server would resolve it against a working
+    directory ``doctor`` cannot know), is reported as invalid instead of guessed.
+    """
+    raw = env.get(_ENV_EXTRA_READ_VAULTS)
+    if not isinstance(raw, str) or not raw.strip():
+        return None, False
+    try:
+        raw_mapping = parse_extra_read_vaults_raw(raw)
+        if any(
+            not Path(str(target).strip()).expanduser().is_absolute()
+            for target in raw_mapping.values()
+        ):
+            return None, True
+        parsed = parse_extra_read_vaults(raw)
+    except (ValueError, TypeError):
+        return None, True
+    effective = effective_extra_read_vaults(vault_root, extra_read_vaults=parsed)
+    return tuple(sorted(effective.items())), False
 
 
 def _entry_absolute_path(env: Mapping[str, object], key: str) -> Path | None:
@@ -1346,6 +1378,7 @@ def registered_client_entries(vault_root: Path) -> list[RegisteredClientEntry] |
             if not env or not env_names_vault(env, vault_root):
                 continue
             write_paths, read_only = _env_settings(env)
+            extra_mounts, extra_invalid = _entry_extra_read_vaults(env, vault_root)
             entries.append(
                 RegisteredClientEntry(
                     client_id=target.client_id,
@@ -1355,6 +1388,8 @@ def registered_client_entries(vault_root: Path) -> list[RegisteredClientEntry] |
                     read_only=read_only,
                     memory_root=_entry_absolute_path(env, _ENV_MEMORY_ROOT),
                     runbook_vault=_entry_absolute_path(env, _ENV_RUNBOOK_VAULT),
+                    extra_read_vaults=extra_mounts,
+                    extra_read_vaults_invalid=extra_invalid,
                 )
             )
     # RuntimeError: Path.home() cannot be resolved (service accounts, stripped env).

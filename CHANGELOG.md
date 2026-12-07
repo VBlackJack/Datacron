@@ -7,6 +7,12 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
+## [Unreleased]
+
+### Fixed
+
+- **Doctor validates client runbook paths with the entry's mounts**: when a registered MCP client entry carries its own `DATACRON_EXTRA_READ_VAULTS`, `datacron doctor` checks that client's runbook vault and domains against those mounts instead of the shell's, which removes a false pass and a false error. An entry whose mounts cannot be read or hold a relative path is ignored. Support bundles redact the entry mounts.
+
 ## [2026.1206.02] - 2026-12-06
 
 ### Changed
