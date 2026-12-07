@@ -10,6 +10,7 @@
 # distributed under the License is distributed on an "AS IS" BASIS,
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
+# limitations under the License.
 """Guards that keep the test suite away from the developer's real vault configuration.
 
 Reproduces the 2026-12-06 incident (a helper imported outside pytest with the shell's
@@ -325,6 +326,110 @@ def test_run_stays_green_when_no_test_touches_the_vault_configuration(tmp_path: 
     result = _child_pytest(tmp_path, _NOOP_TEST, memory, config, [])
     assert result.returncode == 0, _tail(result)
     assert config.read_bytes() == _SEEDED_CONFIG
+
+
+def _make_unreadable(monkeypatch: pytest.MonkeyPatch, target: Path) -> None:
+    original = Path.read_bytes
+
+    def fake(self: Path) -> bytes:
+        if self == target:
+            raise PermissionError(13, "denied", str(self))
+        return original(self)
+
+    monkeypatch.setattr(Path, "read_bytes", fake)
+
+
+def test_relative_environment_value_is_stored_as_an_absolute_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    guard = _guard()
+    memory, _ = _seed_memory_root(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    before = guard.snapshot_vault_configs([(_ENV_MEMORY_ROOT, memory.name)])
+    assert before[0].path.is_absolute()
+    assert before[0].exists is True
+    monkeypatch.chdir(tmp_path.parent)
+    assert guard.diff_vault_configs(before) == ()
+
+
+def test_file_that_becomes_unreadable_is_a_failing_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    guard = _guard()
+    memory, config = _seed_memory_root(tmp_path)
+    before = guard.snapshot_vault_configs(_env(DATACRON_MEMORY_ROOT=memory))
+    _make_unreadable(monkeypatch, config)
+    changes = guard.diff_vault_configs(before)
+    assert [(change.kind, change.original) for change in changes] == [
+        ("unreadable", _SEEDED_CONFIG)
+    ]
+    assert guard.is_failure(changes[0])
+
+
+def test_unreadable_file_is_recorded_not_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    guard = _guard()
+    memory, config = _seed_memory_root(tmp_path)
+    _make_unreadable(monkeypatch, config)
+    before = guard.snapshot_vault_configs(_env(DATACRON_MEMORY_ROOT=memory))
+    assert len(before) == 1
+    assert (before[0].exists, before[0].readable) == (True, False)
+    changes = guard.diff_vault_configs(before)
+    assert [change.kind for change in changes] == ["unverified"]
+    assert not guard.is_failure(changes[0])
+    monkeypatch.undo()
+    assert [change.kind for change in guard.diff_vault_configs(before)] == ["changed"]
+
+
+# --- the session hook: exit status and reporting -----------------------------------------
+
+_EDIT_THEN_INTERRUPT_TEST: Final[str] = _EDIT_TEST + textwrap.dedent(
+    """
+
+    def test_interrupt() -> None:
+        raise KeyboardInterrupt
+    """
+)
+_SUBPROCESS_INTERRUPTED: Final[int] = 2
+
+
+def test_interrupted_run_keeps_its_exit_status_but_reports_the_change(tmp_path: Path) -> None:
+    memory, config = _seed_memory_root(tmp_path)
+    result = _child_pytest(tmp_path, _EDIT_THEN_INTERRUPT_TEST, memory, config, [])
+    assert result.returncode == _SUBPROCESS_INTERRUPTED, _tail(result)
+    assert str(config) in result.stdout + result.stderr, _tail(result)
+
+
+@pytest.mark.parametrize(
+    ("patch", "expected"),
+    [
+        ("tempfile.mkdtemp = _boom", "pre-run copies failed"),
+        ("pathlib.Path.write_bytes = _boom", "pre-run copy failed for"),
+    ],
+)
+def test_failed_backup_write_still_prints_the_changed_path(
+    tmp_path: Path, patch: str, expected: str
+) -> None:
+    memory, config = _seed_memory_root(tmp_path)
+    prefix = textwrap.dedent(
+        """
+        import pathlib
+        import tempfile
+
+
+        def _boom(*args, **kwargs):
+            raise OSError("disk full")
+
+
+        """
+    )
+    source = prefix + patch + os.linesep + _EDIT_TEST
+    result = _child_pytest(tmp_path, source, memory, config, [])
+    assert result.returncode == 1, _tail(result)
+    out = result.stdout + result.stderr
+    assert str(config) in out, _tail(result)
+    assert expected in out, _tail(result)
 
 
 # --- (e) the session fixture on its own --------------------------------------------------

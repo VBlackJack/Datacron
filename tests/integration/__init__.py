@@ -30,7 +30,11 @@ def _load_env_guard() -> None:
             raise ImportError(_GUARD_PATH)
         module = importlib.util.module_from_spec(spec)
         sys.modules[_GUARD_MODULE] = module
-        spec.loader.exec_module(module)
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop(_GUARD_MODULE, None)
+            raise
     module.scrub_datacron_env()
 
 
