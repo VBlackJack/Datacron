@@ -19,6 +19,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - **`setup --vault X` on a self-contained X**: when X has its own `.datacron/VAULT.yaml` and `DATACRON_MEMORY_ROOT` is set without `DATACRON_VAULT_ROOT`, setup now refuses (exit `2`); pass `--single-vault` or `--memory-vault`.
 - **`mcp serve` and `datacron-mcp` bind like the other commands**: they bind their settings the same way and fill empty read paths with the vault and memory roots; `mcp serve --vault X` also refuses a self-contained X (exit `2`) when only `DATACRON_MEMORY_ROOT` is set, and drops environment write paths outside the bound roots when X is not `DATACRON_VAULT_ROOT`.
 - **Known limit**: the Companion still applies `DATACRON_MEMORY_ROOT` to a profile that has a vault but no memory vault while `DATACRON_VAULT_ROOT` is unset.
+- **Known limit**: a Windows installer run in Single-Vault mode by a user who set `DATACRON_MEMORY_ROOT` at user level now stops when setup refuses (a reset, or an upgrade of a self-contained vault); run it with `/SINGLEVAULT` or remove the variable. The installer itself never sets that variable.
 
 ## [2026.1207.01] - 2026-12-07
 
