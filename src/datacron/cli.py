@@ -454,9 +454,21 @@ def init(
 ) -> None:
     """Initialize the ``.datacron/`` sidecar in a Markdown vault."""
     started = _log_invocation("init", vault_path=str(vault_path), force=force)
+    settings = get_settings()
+    sidecar_memory_root: Path | None = None
+    if settings.memory_root is not None:
+        env_memory = settings.memory_root.expanduser().resolve()
+        if settings.vault_root is None:
+            if env_memory != vault_path.expanduser().resolve():
+                _error(
+                    t("cli.error.init_with_unbound_env_memory", memory_root=env_memory),
+                    exit_code=_EXIT_USAGE_ERROR,
+                )
+        elif settings.vault_root.expanduser().resolve() == vault_path.expanduser().resolve():
+            sidecar_memory_root = env_memory
 
     try:
-        result = initialize_vault(vault_path, force=force)
+        result = initialize_vault(vault_path, force=force, memory_root=sidecar_memory_root)
     except NotADirectoryError as exc:
         _error(str(exc))
 
@@ -2071,6 +2083,7 @@ def setup(
         dual_vault=dual_vault,
         assume_yes=assume_yes,
         single_vault=single_vault,
+        destructive=force or reset,
     )
     resolved_runbook_vault = (
         None
@@ -2375,11 +2388,15 @@ def _prompt_memory_vault(
     dual_vault: bool,
     assume_yes: bool,
     single_vault: bool = False,
+    destructive: bool = False,
 ) -> Path | None:
     """Resolve an explicit, environment-configured, or interactively prompted memory vault root.
 
     The environment memory root follows the MCP server's rule: it is adopted unless
     DATACRON_VAULT_ROOT names another vault. ``single_vault`` is an explicit opt-out.
+    A memory root inherited while DATACRON_VAULT_ROOT is unset is bound with the warning (or
+    the self-contained refusal) an explicit ``--vault`` gets, and ``destructive`` runs
+    (``--force``, ``--reset``) refuse it: they would overwrite or delete that memory vault.
     """
     if single_vault:
         if memory_vault is not None or dual_vault:
@@ -2388,8 +2405,13 @@ def _prompt_memory_vault(
     if memory_vault is not None:
         return _guard_vault_target(memory_vault.expanduser().resolve())
     settings = get_settings()
-    env_memory = _settings_for_cli_vault(settings, vault_root).memory_root
+    env_memory = _settings_for_cli_vault(settings, vault_root, explicit_vault=True).memory_root
     if env_memory is not None:
+        if destructive and settings.vault_root is None:
+            _error(
+                t("cli.error.setup_force_with_unbound_env_memory", memory_root=env_memory),
+                exit_code=_EXIT_USAGE_ERROR,
+            )
         return _guard_vault_target(env_memory.expanduser().resolve())
     if not dual_vault or assume_yes:
         return None
@@ -2429,7 +2451,7 @@ def _prompt_vault(vault: Path | None, assume_yes: bool) -> Path:
         if settings.vault_root is not None:
             return _guard_vault_target(settings.vault_root.expanduser().resolve())
         cwd = Path.cwd().resolve()
-        if sidecar_vault_config(cwd).exists():
+        if sidecar_vault_config(cwd, memory_root=settings.memory_root).exists():
             return _guard_vault_target(cwd)
         _error(t("cli.setup.vault_required_non_interactive"))
     _explain(_SetupPrompt.VAULT)
@@ -3061,8 +3083,8 @@ def mcp_serve(
     the three vault resources. Logs go to the configured FileLogger;
     stdout is reserved for the MCP framing protocol.
     """
-    settings = get_settings()
-    vault_root = _resolve_vault_root(vault, settings)
+    # The server keeps its own write-path policy, so an empty list is not defaulted here.
+    vault_root, settings = _bind_cli_vault(vault, None, default_empty_write_paths=False)
     if not vault_root.is_dir():
         typer.echo(f"Vault not found: {vault_root}", err=True)
         raise typer.Exit(code=1)
@@ -3614,7 +3636,8 @@ def mcp_entry() -> None:
     except ValidationError as exc:
         typer.echo(t("cli.config.invalid", detail=configuration_error_detail(exc)), err=True)
         raise SystemExit(1) from None
-    vault_root = _resolve_vault_root(None, settings)
+    # Same binding as `mcp serve`; the server keeps its own write-path policy.
+    vault_root, settings = _bind_cli_vault(None, None, default_empty_write_paths=False)
     _LOGGER.info("datacron-mcp script entry starting (vault=%s)", vault_root)
     from datacron.mcp.server import run_stdio  # noqa: PLC0415
 

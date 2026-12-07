@@ -7,6 +7,20 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
+## [Unreleased]
+
+### Fixed
+
+- **A memory root from the environment no longer gets its configuration overwritten**: with `DATACRON_MEMORY_ROOT` exported, `datacron init --force` and `datacron setup --force` or `--reset` (run without `--memory-vault`) could overwrite or delete the `.datacron/VAULT.yaml` and index of that memory vault while working on another vault; they are now refused (exit `2`). Setup, the Companion and `migrate-memory` with an explicit memory vault no longer touch the environment's one, and code that passes a vault root no longer inherits it. Vault initialization takes its sidecar folder from its caller and never from the environment.
+
+### Changed
+
+- **A memory root from the environment applies only to the vault it was configured for**: `DATACRON_MEMORY_ROOT` and `DATACRON_EXTRA_READ_VAULTS` apply only to the vault named by `DATACRON_VAULT_ROOT`; a command bound to another vault now drops both. `datacron init` refuses (exit `2`) when `DATACRON_MEMORY_ROOT` is set, `DATACRON_VAULT_ROOT` is unset and the target is not the memory root. Discovery of the vault from the current folder now warns when it uses the environment memory root.
+- **`setup --vault X` on a self-contained X**: when X has its own `.datacron/VAULT.yaml` and `DATACRON_MEMORY_ROOT` is set without `DATACRON_VAULT_ROOT`, setup now refuses (exit `2`); pass `--single-vault` or `--memory-vault`.
+- **`mcp serve` and `datacron-mcp` bind like the other commands**: they bind their settings the same way and fill empty read paths with the vault and memory roots; `mcp serve --vault X` also refuses a self-contained X (exit `2`) when only `DATACRON_MEMORY_ROOT` is set, and drops environment write paths outside the bound roots when X is not `DATACRON_VAULT_ROOT`.
+- **Known limit**: the Companion still applies `DATACRON_MEMORY_ROOT` to a profile that has a vault but no memory vault while `DATACRON_VAULT_ROOT` is unset.
+- **Known limit**: a Windows installer run in Single-Vault mode by a user who set `DATACRON_MEMORY_ROOT` at user level now stops when setup refuses (a reset, or an upgrade of a self-contained vault); run it with `/SINGLEVAULT` or remove the variable. The installer itself never sets that variable.
+
 ## [2026.1207.01] - 2026-12-07
 
 ### Changed

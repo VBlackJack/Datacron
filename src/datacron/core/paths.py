@@ -489,8 +489,8 @@ def effective_memory_root(
     if resolved_settings.memory_root is None:
         return None
     if (
-        resolved_settings.vault_root is not None
-        and _resolve(resolved_settings.vault_root) != resolved_vault
+        resolved_settings.vault_root is None
+        or _resolve(resolved_settings.vault_root) != resolved_vault
     ):
         return None
     resolved_memory = _resolve(resolved_settings.memory_root)
@@ -513,8 +513,8 @@ def effective_extra_read_vaults(
         if not resolved_settings.extra_read_vaults:
             return {}
         if (
-            resolved_settings.vault_root is not None
-            and _resolve(resolved_settings.vault_root) != resolved_vault
+            resolved_settings.vault_root is None
+            or _resolve(resolved_settings.vault_root) != resolved_vault
         ):
             return {}
         source = resolved_settings.extra_read_vaults

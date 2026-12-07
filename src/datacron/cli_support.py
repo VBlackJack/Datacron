@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Final, NoReturn
 
@@ -85,7 +86,18 @@ def resolve_vault_root(
     if settings.vault_root is not None:
         return settings.vault_root
     cwd = Path.cwd().resolve()
-    if sidecar_vault_config(cwd, settings=settings).exists():
+    if sidecar_vault_config(cwd, memory_root=settings.memory_root, settings=settings).exists():
+        env_memory = settings.memory_root
+        if env_memory is not None and env_memory.expanduser().resolve() != cwd:
+            typer.secho(
+                t(
+                    "cli.warning.env_memory_root_used",
+                    memory_root=env_memory.expanduser().resolve(),
+                    vault=cwd,
+                ),
+                fg=typer.colors.YELLOW,
+                err=True,
+            )
         return cwd
     fail(t("cli.error.no_vault_root"), exit_code=error_exit_code)
 
@@ -93,6 +105,53 @@ def resolve_vault_root(
 def _is_within_any(path: Path, roots: list[Path]) -> bool:
     resolved = path.expanduser().resolve()
     return any(resolved == root or resolved.is_relative_to(root) for root in roots)
+
+
+def _warn_env_memory_root_ignored(memory_root: Path | None, vault: Path) -> None:
+    """Tell the user the environment memory root was dropped for another vault."""
+    if memory_root is None:
+        return
+    typer.secho(
+        t("cli.warning.env_memory_root_ignored", memory_root=memory_root, vault=vault),
+        fg=typer.colors.YELLOW,
+        err=True,
+    )
+
+
+def _warn_env_mounts_ignored(mounts: Mapping[str, Path], vault: Path) -> None:
+    """Name the environment read-only mounts dropped for another vault."""
+    if not mounts:
+        return
+    typer.secho(
+        t(
+            "cli.warning.env_extra_mounts_ignored",
+            mounts=", ".join(f"{prefix}={root}" for prefix, root in mounts.items()),
+            vault=vault,
+        ),
+        fg=typer.colors.YELLOW,
+        err=True,
+    )
+
+
+def _check_unbound_env_memory(vault: Path, memory_root: Path) -> None:
+    """Refuse a self-contained vault, or warn, when the environment memory root is unbound."""
+    env_memory = memory_root.expanduser().resolve()
+    if env_memory == vault:
+        return
+    if (vault / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).is_file():
+        fail(
+            t(
+                "cli.error.self_contained_vault_with_env_memory",
+                vault=vault,
+                memory_root=env_memory,
+            ),
+            exit_code=EXIT_USAGE_ERROR,
+        )
+    typer.secho(
+        t("cli.warning.env_memory_root_used", memory_root=env_memory, vault=vault),
+        fg=typer.colors.YELLOW,
+        err=True,
+    )
 
 
 def settings_for_cli_vault(
@@ -127,36 +186,16 @@ def settings_for_cli_vault(
         resolved_memory = memory_root.expanduser().resolve()
     elif foreign_vault:
         resolved_memory = None
-        if settings.memory_root is not None:
-            typer.secho(
-                t(
-                    "cli.warning.env_memory_root_ignored",
-                    memory_root=settings.memory_root,
-                    vault=resolved_vault,
-                ),
-                fg=typer.colors.YELLOW,
-                err=True,
-            )
+        _warn_env_memory_root_ignored(settings.memory_root, resolved_vault)
+        _warn_env_mounts_ignored(settings.extra_read_vaults, resolved_vault)
     else:
         resolved_memory = settings.memory_root
         if resolved_memory is not None and env_vault is None and explicit_vault:
-            env_memory = resolved_memory.expanduser().resolve()
-            own_config = resolved_vault / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME
-            if env_memory != resolved_vault and own_config.is_file():
-                fail(
-                    t(
-                        "cli.error.self_contained_vault_with_env_memory",
-                        vault=resolved_vault,
-                        memory_root=env_memory,
-                    ),
-                    exit_code=EXIT_USAGE_ERROR,
-                )
-            typer.secho(
-                t("cli.warning.env_memory_root_used", memory_root=env_memory, vault=resolved_vault),
-                fg=typer.colors.YELLOW,
-                err=True,
-            )
+            _check_unbound_env_memory(resolved_vault, resolved_memory)
     updates: dict[str, object] = {"vault_root": vault_root, "memory_root": resolved_memory}
+    if foreign_vault:
+        # Environment mounts belong to the vault DATACRON_VAULT_ROOT names, like its memory root.
+        updates["extra_read_vaults"] = {}
     if runbook_vault is not None:
         # model_copy skips field validators, so resolve the path here.
         updates["runbook_vault"] = runbook_vault.expanduser().resolve()

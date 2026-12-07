@@ -102,7 +102,12 @@ def _format_vault_yaml(vault_id: str, created: datetime) -> str:
     return yaml.safe_dump(payload, sort_keys=False, allow_unicode=True)
 
 
-def initialize_vault(vault_path: Path, *, force: bool = False) -> BootstrapResult:
+def initialize_vault(
+    vault_path: Path,
+    *,
+    force: bool = False,
+    memory_root: Path | None = None,
+) -> BootstrapResult:
     """Create the ``.datacron/`` sidecar tree and ``VAULT.yaml`` for a vault.
 
     The vault directory is created if it does not exist. The sidecar
@@ -114,6 +119,11 @@ def initialize_vault(vault_path: Path, *, force: bool = False) -> BootstrapResul
         vault_path: Path to the Markdown vault to initialize. It is expanded and
             resolved to an absolute path.
         force: When ``True``, overwrite an existing ``VAULT.yaml``.
+        memory_root: Physical folder that hosts the ``.datacron/`` sidecar when it
+            differs from the vault. It is never read from the environment or the
+            process settings, so a stray ``DATACRON_MEMORY_ROOT`` cannot redirect
+            the sidecar of a vault the caller named. ``None`` keeps the sidecar
+            inside ``vault_path``.
 
     Returns:
         A :class:`BootstrapResult` describing what was created or preserved.
@@ -129,14 +139,15 @@ def initialize_vault(vault_path: Path, *, force: bool = False) -> BootstrapResul
         resolved.mkdir(parents=True, exist_ok=True)
         _LOGGER.info("Created vault directory %s", resolved)
 
-    sidecar = sidecar_dir(resolved)
+    sidecar_host = memory_root.expanduser().resolve() if memory_root is not None else resolved
+    sidecar = sidecar_dir(resolved, memory_root=sidecar_host)
     sidecar.mkdir(parents=True, exist_ok=True)
-    sidecar_index_dir(resolved).mkdir(parents=True, exist_ok=True)
+    sidecar_index_dir(resolved, memory_root=sidecar_host).mkdir(parents=True, exist_ok=True)
     (sidecar / _LOGS_DIR_NAME).mkdir(parents=True, exist_ok=True)
     (sidecar / HISTORY_DIR_NAME).mkdir(parents=True, exist_ok=True)
     (sidecar / OPLOG_DIR_NAME / OPLOG_PENDING_DIR_NAME).mkdir(parents=True, exist_ok=True)
 
-    config_path = sidecar_vault_config(resolved)
+    config_path = sidecar_vault_config(resolved, memory_root=sidecar_host)
     if config_path.exists() and not force:
         _LOGGER.info("VAULT.yaml already present at %s; keeping existing config", config_path)
         return BootstrapResult(

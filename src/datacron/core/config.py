@@ -42,7 +42,13 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from pydantic.fields import FieldInfo
+from pydantic_settings import (
+    BaseSettings,
+    NoDecode,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
 
 from datacron.core.frontmatter import assert_unique_yaml_mapping_keys
 from datacron.core.link_guards import inspect_unlinked_host_path, is_within
@@ -1856,6 +1862,33 @@ def validate_root_topology(
                 )
 
 
+_BOUND_FIELDS: Final[frozenset[str]] = frozenset({"memory_root", "extra_read_vaults"})
+
+
+class _UnboundEnvSource(PydanticBaseSettingsSource):
+    """Environment source that drops the fields bound to a vault the caller did not name."""
+
+    def __init__(self, inner: PydanticBaseSettingsSource, dropped: frozenset[str]) -> None:
+        super().__init__(inner.settings_cls)
+        self._inner = inner
+        self._dropped = dropped
+
+    def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
+        return self._inner.get_field_value(field, field_name)
+
+    def __call__(self) -> dict[str, Any]:
+        values = self._inner()
+        for name in self._dropped:
+            if name in values:
+                del values[name]
+                _LOGGER.warning(
+                    "Ignoring environment value for %s: vault_root was set explicitly "
+                    "without it, so it is not inherited from the environment",
+                    name,
+                )
+        return values
+
+
 @final
 class Settings(BaseSettings):
     """Datacron runtime settings.
@@ -2040,6 +2073,30 @@ class Settings(BaseSettings):
         if isinstance(value, list):
             return _split_path_list(value)
         raise TypeError(f"Unsupported type for {info.field_name}: {type(value).__name__}")
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Keep an environment memory root and mounts from leaking onto a code-chosen vault.
+
+        When a caller passes ``vault_root`` explicitly without ``memory_root`` (or
+        ``extra_read_vaults``), the environment value of that field was configured for
+        another vault. It is dropped here, where the source is still known.
+        """
+        del dotenv_settings, file_secret_settings
+        init_keys = set(init_settings().keys())
+        if "vault_root" not in init_keys:
+            return (init_settings, env_settings)
+        dropped = _BOUND_FIELDS - init_keys
+        if not dropped:
+            return (init_settings, env_settings)
+        return (init_settings, _UnboundEnvSource(env_settings, dropped))
 
     @field_validator("vault_root", "memory_root", "runbook_vault", mode="before")
     @classmethod
