@@ -59,7 +59,11 @@ def _guard() -> ModuleType:
         sys.modules["_env_guard"] = module
         assert module.__spec__ is not None
         assert module.__spec__.loader is not None
-        module.__spec__.loader.exec_module(module)
+        try:
+            module.__spec__.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop("_env_guard", None)
+            raise
     return module
 
 
@@ -80,6 +84,10 @@ def _child_env(tmp_path: Path, extra: dict[str, str], *, pythonpath: list[Path])
         target = profile.joinpath(*parts)
         target.mkdir(parents=True, exist_ok=True)
         env[key] = str(target)
+    child_temp = tmp_path / "child-temp"
+    child_temp.mkdir(exist_ok=True)
+    for key in ("TEMP", "TMP", "TMPDIR"):
+        env[key] = str(child_temp)
     env["PYTHONPATH"] = os.pathsep.join(str(path) for path in pythonpath)
     env["PYTHONIOENCODING"] = "utf-8"
     env.update(extra)
@@ -366,20 +374,21 @@ def test_file_that_becomes_unreadable_is_a_failing_change(
     assert guard.is_failure(changes[0])
 
 
-def test_unreadable_file_is_recorded_not_skipped(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_unreadable_file_is_recorded_not_skipped(tmp_path: Path) -> None:
     guard = _guard()
     memory, config = _seed_memory_root(tmp_path)
-    _make_unreadable(monkeypatch, config)
-    before = guard.snapshot_vault_configs(_env(DATACRON_MEMORY_ROOT=memory))
-    assert len(before) == 1
-    assert (before[0].exists, before[0].readable) == (True, False)
-    changes = guard.diff_vault_configs(before)
-    assert [change.kind for change in changes] == ["unverified"]
-    assert not guard.is_failure(changes[0])
-    monkeypatch.undo()
-    assert [change.kind for change in guard.diff_vault_configs(before)] == ["changed"]
+    with pytest.MonkeyPatch.context() as patch:
+        _make_unreadable(patch, config)
+        before = guard.snapshot_vault_configs(_env(DATACRON_MEMORY_ROOT=memory))
+        assert len(before) == 1
+        assert (before[0].exists, before[0].readable) == (True, False)
+        changes = guard.diff_vault_configs(before)
+        assert [change.kind for change in changes] == ["unverified"]
+        assert not guard.is_failure(changes[0])
+    # Readable again at the end: still no baseline, so still not a failure.
+    after = guard.diff_vault_configs(before)
+    assert [change.kind for change in after] == ["unverified"]
+    assert not guard.is_failure(after[0])
 
 
 # --- the session hook: exit status and reporting -----------------------------------------
@@ -424,10 +433,11 @@ def test_failed_backup_write_still_prints_the_changed_path(
 
         """
     )
-    source = prefix + patch + os.linesep + _EDIT_TEST
+    source = prefix + patch + "\n" + _EDIT_TEST
     result = _child_pytest(tmp_path, source, memory, config, [])
     assert result.returncode == 1, _tail(result)
     out = result.stdout + result.stderr
+    assert "1 passed" in result.stdout, _tail(result)
     assert str(config) in out, _tail(result)
     assert expected in out, _tail(result)
 

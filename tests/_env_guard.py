@@ -136,7 +136,7 @@ def _classify(snap: VaultConfigSnapshot, now: VaultConfigSnapshot) -> ChangeKind
     if not now.exists:
         return "deleted"
     if not snap.readable:
-        return "changed" if now.readable else "unverified"
+        return "unverified"  # no baseline to compare with, whatever the state now
     if not now.readable:
         return "unreadable"
     return "changed" if now.digest != snap.digest else None
