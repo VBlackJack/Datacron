@@ -138,6 +138,12 @@ and a `VAULT.yaml` configuration file.
 datacron init /path/to/vault
 ```
 
+`datacron init` refuses to run (exit code `2`) when `DATACRON_MEMORY_ROOT` is set,
+`DATACRON_VAULT_ROOT` is unset and the target is not that memory root: the command
+could otherwise write the configuration of the environment's memory vault. Unset
+`DATACRON_MEMORY_ROOT`, set `DATACRON_VAULT_ROOT` to the vault it belongs to, or use
+`datacron setup` with `--memory-vault`.
+
 Expected output:
 
 ```text
@@ -421,7 +427,7 @@ For the next steps, move on to the [user guide](user-guide.md).
   datacron config set --vault /path/to/vault --expected-hash sha256:... --values-json '{"excluded_folders":[".git"]}'
   datacron config set --target companion --values-json '{"cli_timeout_seconds":60}'
   ```
-- **Environment memory vault and an explicit `--vault`**: CLI commands follow the MCP server's rule: `DATACRON_MEMORY_ROOT` applies unless `DATACRON_VAULT_ROOT` names another vault. A command run on another vault ignores `DATACRON_MEMORY_ROOT` and the `DATACRON_WRITE_PATHS` entries outside that vault (a warning says so) and works in single-vault mode; pass `--memory-vault` to give it a dedicated memory vault. When `DATACRON_VAULT_ROOT` is unset, an explicit `--vault` is bound to the environment memory vault with a warning naming it, except a vault that holds its own `.datacron/VAULT.yaml`: that self-contained vault is refused (exit `2`) until you pass `--memory-vault` or set `DATACRON_VAULT_ROOT`.
+- **Environment memory vault and an explicit `--vault`**: CLI commands follow the MCP server's rule: `DATACRON_MEMORY_ROOT` applies unless `DATACRON_VAULT_ROOT` names another vault. A command run on another vault ignores `DATACRON_MEMORY_ROOT` and the `DATACRON_WRITE_PATHS` entries outside that vault (a warning says so) and works in single-vault mode; pass `--memory-vault` to give it a dedicated memory vault. When `DATACRON_VAULT_ROOT` is unset, an explicit `--vault` is bound to the environment memory vault with a warning naming it, except a vault that holds its own `.datacron/VAULT.yaml`: that self-contained vault is refused (exit `2`) until you pass `--memory-vault` or set `DATACRON_VAULT_ROOT`. A memory root from the environment applies only to the vault that `DATACRON_VAULT_ROOT` (or `--vault`) names: code that builds its settings from a vault root, such as vault initialization, never inherits it, and with `DATACRON_VAULT_ROOT` unset the server and the commands attach it to no vault on their own.
 
 ## Build the standalone executable (optional)
 

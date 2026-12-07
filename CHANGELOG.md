@@ -7,6 +7,16 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
+## [Unreleased]
+
+### Fixed
+
+- **`init --force`, `setup`, Companion, `migrate-memory` and `mcp serve` could write the environment's memory vault configuration**: with `DATACRON_MEMORY_ROOT` exported, these commands could create or overwrite the `.datacron/VAULT.yaml` of that memory vault while working on another vault. Vault initialization now takes its sidecar folder from its caller and never from the environment, and `mcp serve --vault` binds its settings like the other commands.
+
+### Changed
+
+- **A memory root from the environment now applies only to the vault it was configured for**: `DATACRON_MEMORY_ROOT` and `DATACRON_EXTRA_READ_VAULTS` apply only to the vault named by `DATACRON_VAULT_ROOT` or `--vault`, and code that passes a vault root no longer inherits them. `datacron init` refuses (exit `2`) to run when `DATACRON_MEMORY_ROOT` is set, `DATACRON_VAULT_ROOT` is unset and the target is not the memory root.
+
 ## [2026.1207.01] - 2026-12-07
 
 ### Changed

@@ -454,9 +454,21 @@ def init(
 ) -> None:
     """Initialize the ``.datacron/`` sidecar in a Markdown vault."""
     started = _log_invocation("init", vault_path=str(vault_path), force=force)
+    settings = get_settings()
+    sidecar_memory_root: Path | None = None
+    if settings.memory_root is not None:
+        env_memory = settings.memory_root.expanduser().resolve()
+        if settings.vault_root is None:
+            if env_memory != vault_path.expanduser().resolve():
+                _error(
+                    t("cli.error.init_with_unbound_env_memory", memory_root=env_memory),
+                    exit_code=_EXIT_USAGE_ERROR,
+                )
+        elif settings.vault_root.expanduser().resolve() == vault_path.expanduser().resolve():
+            sidecar_memory_root = env_memory
 
     try:
-        result = initialize_vault(vault_path, force=force)
+        result = initialize_vault(vault_path, force=force, memory_root=sidecar_memory_root)
     except NotADirectoryError as exc:
         _error(str(exc))
 
@@ -2429,7 +2441,7 @@ def _prompt_vault(vault: Path | None, assume_yes: bool) -> Path:
         if settings.vault_root is not None:
             return _guard_vault_target(settings.vault_root.expanduser().resolve())
         cwd = Path.cwd().resolve()
-        if sidecar_vault_config(cwd).exists():
+        if sidecar_vault_config(cwd, memory_root=settings.memory_root).exists():
             return _guard_vault_target(cwd)
         _error(t("cli.setup.vault_required_non_interactive"))
     _explain(_SetupPrompt.VAULT)
@@ -3061,8 +3073,8 @@ def mcp_serve(
     the three vault resources. Logs go to the configured FileLogger;
     stdout is reserved for the MCP framing protocol.
     """
-    settings = get_settings()
-    vault_root = _resolve_vault_root(vault, settings)
+    # The server keeps its own write-path policy, so an empty list is not defaulted here.
+    vault_root, settings = _bind_cli_vault(vault, None, default_empty_write_paths=False)
     if not vault_root.is_dir():
         typer.echo(f"Vault not found: {vault_root}", err=True)
         raise typer.Exit(code=1)

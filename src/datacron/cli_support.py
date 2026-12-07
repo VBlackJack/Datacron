@@ -85,7 +85,7 @@ def resolve_vault_root(
     if settings.vault_root is not None:
         return settings.vault_root
     cwd = Path.cwd().resolve()
-    if sidecar_vault_config(cwd, settings=settings).exists():
+    if sidecar_vault_config(cwd, memory_root=settings.memory_root, settings=settings).exists():
         return cwd
     fail(t("cli.error.no_vault_root"), exit_code=error_exit_code)
 
