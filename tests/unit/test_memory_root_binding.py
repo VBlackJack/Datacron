@@ -327,9 +327,57 @@ class TestSetupWithInheritedMemoryRoot:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         memory = _env_memory_vault(tmp_path, monkeypatch)
-        result = CliRunner().invoke(app, _setup_args(tmp_path / "docs"))
+        docs = tmp_path / "docs"
+        result = CliRunner().invoke(app, _setup_args(docs))
         assert result.exit_code == 0, result.output
-        assert str(memory.resolve()) in result.output
+        expected = t(
+            "cli.warning.env_memory_root_used", memory_root=memory.resolve(), vault=docs.resolve()
+        )
+        assert expected in result.output
+        assert "DATACRON_VAULT_ROOT" in expected
+
+    def test_self_contained_vault_is_refused_without_force(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        memory = _env_memory_vault(tmp_path, monkeypatch)
+        before = _config_bytes(memory)
+        docs = tmp_path / "docs"
+        initialize_vault(docs)
+        result = CliRunner().invoke(app, _setup_args(docs))
+        assert result.exit_code == 2
+        assert "--single-vault" in result.output
+        assert _config_bytes(memory) == before
+
+    @pytest.mark.parametrize("extra", [(), ("--force",), ("--reset",)])
+    def test_single_vault_flag_keeps_the_environment_memory_vault_out(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: tuple[str, ...]
+    ) -> None:
+        """An installer-shaped Single-Vault run is not bound to the environment memory root."""
+        memory = _env_memory_vault(tmp_path, monkeypatch)
+        before = _config_bytes(memory)
+        docs = tmp_path / "docs"
+        initialize_vault(docs)
+        result = CliRunner().invoke(
+            app,
+            [*_setup_args(docs, "--single-vault", *extra), "--scope", "user"],
+        )
+        assert result.exit_code == 0, result.output
+        assert _config_bytes(memory) == before
+        assert (docs / ".datacron" / "VAULT.yaml").is_file()
+
+    def test_single_vault_config_check_loads_the_vault_own_sidecar(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A broken VAULT.yaml in V must be seen even though M holds a valid one."""
+        _env_memory_vault(tmp_path, monkeypatch)
+        docs = tmp_path / "docs"
+        initialize_vault(docs)
+        sidecar_vault_config(docs).write_text("encoding: [unclosed\n", encoding="utf-8")
+        monkeypatch.setenv(ENV_VAULT, str(docs))
+        reset_settings_cache()
+        plan = SetupPlan(vault_path=docs, client=CLIENT_NONE, build_index=False, single_vault=True)
+        with pytest.raises(ValueError, match=r"VAULT\.yaml"):
+            asyncio.run(run_setup(plan))
 
     def test_explicit_memory_vault_with_force_still_works(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -426,3 +474,25 @@ class TestDiscoveryAndMounts:
         assert bound.extra_read_vaults == {}
         same = cli_support.settings_for_cli_vault(get_settings(), tmp_path / "env-vault")
         assert same.extra_read_vaults == {"docs": (tmp_path / "mount").resolve()}
+
+
+class TestWarningsForOtherVaults:
+    def test_dropped_mounts_are_named(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        monkeypatch.setenv(ENV_VAULT, str(tmp_path / "env-vault"))
+        monkeypatch.setenv(ENV_EXTRA, f"docs={tmp_path / 'mount'}")
+        reset_settings_cache()
+        other = tmp_path / "other"
+        other.mkdir()
+        cli_support.settings_for_cli_vault(get_settings(), other)
+        err = capsys.readouterr().err
+        assert "DATACRON_EXTRA_READ_VAULTS" in err
+        assert "docs=" in err
+
+    def test_no_warning_when_the_vault_is_the_memory_root(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        memory = _env_memory_vault(tmp_path, monkeypatch)
+        cli_support.settings_for_cli_vault(get_settings(), memory, explicit_vault=True)
+        assert capsys.readouterr().err == ""

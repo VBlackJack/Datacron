@@ -151,7 +151,7 @@ Initialized Datacron vault at /path/to/vault
 `DATACRON_VAULT_ROOT` is unset and the target is not that memory root: the command
 could otherwise write the configuration of the environment's memory vault. Unset
 `DATACRON_MEMORY_ROOT`, set `DATACRON_VAULT_ROOT` to the vault it belongs to, or use
-`datacron setup` with `--memory-vault`.
+`datacron setup` with `--memory-vault` or `--single-vault`.
 
 If a `VAULT.yaml` already exists, `init` leaves it untouched; use `--force` to overwrite it.
 The command creates the vault folder if it does not yet exist.
@@ -427,7 +427,7 @@ For the next steps, move on to the [user guide](user-guide.md).
   datacron config set --vault /path/to/vault --expected-hash sha256:... --values-json '{"excluded_folders":[".git"]}'
   datacron config set --target companion --values-json '{"cli_timeout_seconds":60}'
   ```
-- **Environment memory vault**: `DATACRON_MEMORY_ROOT` belongs to the vault named by `DATACRON_VAULT_ROOT`. A command run on another vault ignores it, together with `DATACRON_EXTRA_READ_VAULTS` and the `DATACRON_WRITE_PATHS` entries outside that vault (a warning names the memory root), and works in single-vault mode; pass `--memory-vault` to give it a dedicated memory vault. When `DATACRON_VAULT_ROOT` is unset, the memory root is still used for an explicit `--vault`, for `mcp serve`, `datacron-mcp` and for a vault found from the current folder, each time with a warning naming it; an explicit `--vault` (and `mcp serve`) on a vault that holds its own `.datacron/VAULT.yaml` is refused (exit `2`) until you pass `--memory-vault` or set `DATACRON_VAULT_ROOT`. `datacron setup` applies the same warning and refuses `--force` and `--reset` on a memory vault it inherited this way (exit `2`): pass `--memory-vault` explicitly or unset the variable. Code that builds its settings from a vault root, such as vault initialization, never inherits the environment memory root. Known limit: the Companion still applies `DATACRON_MEMORY_ROOT` to a profile that has a vault but no memory vault while `DATACRON_VAULT_ROOT` is unset.
+- **Environment memory vault**: `DATACRON_MEMORY_ROOT` belongs to the vault named by `DATACRON_VAULT_ROOT`. A command run on another vault ignores it, together with `DATACRON_EXTRA_READ_VAULTS` and the `DATACRON_WRITE_PATHS` entries outside that vault (a warning names the memory root), and works in single-vault mode; pass `--memory-vault` to give it a dedicated memory vault. When `DATACRON_VAULT_ROOT` is unset, the memory root is still used for an explicit `--vault`, for `mcp serve`, `datacron-mcp` and for a vault found from the current folder, each time with a warning naming it; an explicit `--vault` (and `mcp serve --vault`) on a vault that holds its own `.datacron/VAULT.yaml` is refused (exit `2`) until you pass `--memory-vault` or set `DATACRON_VAULT_ROOT` (`datacron setup` also accepts `--single-vault`). `datacron setup` applies the same warning and refuses `--force` and `--reset` on a memory vault it inherited this way (exit `2`): pass `--memory-vault` explicitly, pass `--single-vault`, or unset the variable. Code that builds its settings from a vault root, such as vault initialization, never inherits the environment memory root. Known limit: the Companion still applies `DATACRON_MEMORY_ROOT` to a profile that has a vault but no memory vault while `DATACRON_VAULT_ROOT` is unset.
 
 ## Build the standalone executable (optional)
 

@@ -16,7 +16,8 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 ### Changed
 
 - **A memory root from the environment applies only to the vault it was configured for**: `DATACRON_MEMORY_ROOT` and `DATACRON_EXTRA_READ_VAULTS` apply only to the vault named by `DATACRON_VAULT_ROOT`; a command bound to another vault now drops both. `datacron init` refuses (exit `2`) when `DATACRON_MEMORY_ROOT` is set, `DATACRON_VAULT_ROOT` is unset and the target is not the memory root. Discovery of the vault from the current folder now warns when it uses the environment memory root.
-- **`mcp serve --vault X` and `datacron-mcp` bind like the other commands**: they refuse a self-contained X (exit `2`) when only the memory variable is set, fill empty read paths with the vault and memory roots, and drop environment write paths outside the bound roots for a vault other than `DATACRON_VAULT_ROOT`.
+- **`setup --vault X` on a self-contained X**: when X has its own `.datacron/VAULT.yaml` and `DATACRON_MEMORY_ROOT` is set without `DATACRON_VAULT_ROOT`, setup now refuses (exit `2`); pass `--single-vault` or `--memory-vault`.
+- **`mcp serve` and `datacron-mcp` bind like the other commands**: they bind their settings the same way and fill empty read paths with the vault and memory roots; `mcp serve --vault X` also refuses a self-contained X (exit `2`) when only `DATACRON_MEMORY_ROOT` is set, and drops environment write paths outside the bound roots when X is not `DATACRON_VAULT_ROOT`.
 - **Known limit**: the Companion still applies `DATACRON_MEMORY_ROOT` to a profile that has a vault but no memory vault while `DATACRON_VAULT_ROOT` is unset.
 
 ## [2026.1207.01] - 2026-12-07
