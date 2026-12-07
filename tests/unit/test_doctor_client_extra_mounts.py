@@ -392,3 +392,14 @@ def test_scrub_hides_the_mount_phrase_whatever_its_case() -> None:
 
     assert "CPDC" not in cleaned
     assert "extra read vault '<extra_vault>'" in cleaned
+
+
+def test_scrub_hides_a_mount_name_holding_an_apostrophe() -> None:
+    single = _scrub_roots("masked by extra read vault 'CPDC'", [], _new_pseudonymizer())
+    phrase = "masked by extra read vault " + '"' + "it's-Ops" + '"'
+    double = _scrub_roots(phrase, [], _new_pseudonymizer())
+
+    assert "CPDC" not in single
+    assert "Ops" not in double
+    assert "s-" not in double
+    assert 'extra read vault "<extra_vault>"' in double

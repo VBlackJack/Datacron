@@ -1474,7 +1474,7 @@ def _scrub_username(text: str, username: str) -> str:
 # Scope errors quote the masking folder as spelled in the path, which matches a mount
 # prefix without regard to case, so the phrase is scrubbed whatever the platform.
 _EXTRA_VAULT_PHRASE_RE: Final[re.Pattern[str]] = re.compile(
-    r"(extra read vault ['\"])[^'\"]*(['\"])", re.IGNORECASE
+    r"(extra read vault (['\"])).*?\2", re.IGNORECASE
 )
 
 
