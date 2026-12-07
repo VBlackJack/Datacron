@@ -25,7 +25,7 @@ import secrets
 import shutil
 import sqlite3
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,7 +47,6 @@ from datacron.core.config import (
     validate_root_topology,
 )
 from datacron.core.error_text import describe_config_error
-from datacron.core.logger import get_logger
 from datacron.core.paths import (
     effective_extra_read_vaults,
     effective_memory_root,
@@ -90,8 +89,6 @@ __all__ = [
 ]
 
 SUPPORT_BUNDLE_SCHEMA: Final[str] = "datacron-support-bundle-v1"
-_LOGGER = get_logger(__name__)
-
 _WRITE_SOURCE_ENVIRONMENT: Final[str] = "environment"
 _WRITE_SOURCE_CLIENT_CONFIG: Final[str] = "client_config"
 _PATH_HASH_KEYS: Final[frozenset[str]] = frozenset(
@@ -426,11 +423,6 @@ def _entry_mounts(
     The mounts are ``None`` when the entry sets none or sets the shell's own.
     """
     if entry.extra_read_vaults_invalid:
-        _LOGGER.warning(
-            "doctor ignores the client entry %s: its DATACRON_EXTRA_READ_VAULTS "
-            "cannot be read or holds a relative path",
-            entry.client_id,
-        )
         return None
     if entry.extra_read_vaults is None:
         return None, None
@@ -687,6 +679,15 @@ def _memory_root_check(borrow: _MemoryBorrow, *, locale: str) -> DoctorCheck | N
     )
 
 
+def _passes_scope(validate: Callable[[], object]) -> bool:
+    """Return whether a runbook scope validation succeeds."""
+    try:
+        validate()
+    except RunbookScopeError:
+        return False
+    return True
+
+
 def _runbook_boundary(
     vault_root: Path,
     runbook_vault: Path | None,
@@ -697,12 +698,15 @@ def _runbook_boundary(
     locale: str,
     confined: list[str],
     pair: _ClientPair | None = None,
+    shell_extra_vaults: Mapping[str, Path] | None = None,
 ) -> tuple[str | None, DoctorCheck | None]:
     """Validate the runbook vault and domains; return ``(folder, failure)``.
 
     ``pair`` is set when the values come from a registered client entry: the
     remediation then names that client instead of this shell's options. A pair that
-    carries its own mounts validates against them, as the server that client launches does.
+    carries its own mounts validates against them, as the server that client launches does;
+    the mount remediation is used only when the shell's mounts would have passed
+    (``shell_extra_vaults``), so an unrelated failure keeps its own remediation.
     """
     runbook_folder: str | None = None
     if runbook_vault is not None:
@@ -714,7 +718,19 @@ def _runbook_boundary(
                 extra_read_vaults=extra_vaults,
             )
         except RunbookScopeError as exc:
-            if pair is not None and pair.extra_read_vaults is not None:
+            if (
+                pair is not None
+                and pair.extra_read_vaults is not None
+                and shell_extra_vaults is not None
+                and _passes_scope(
+                    lambda: runbook_vault_folder(
+                        vault_root,
+                        runbook_vault,
+                        memory_root=memory_root,
+                        extra_read_vaults=shell_extra_vaults,
+                    )
+                )
+            ):
                 remediation = t(
                     "doctor_check.write_runbook_client_mount_fix",
                     locale=locale,
@@ -750,7 +766,20 @@ def _runbook_boundary(
             )
         except RunbookScopeError as exc:
             is_default_vault = runbook_vault is None
-            if pair is not None and pair.extra_read_vaults is not None:
+            if (
+                pair is not None
+                and pair.extra_read_vaults is not None
+                and shell_extra_vaults is not None
+                and _passes_scope(
+                    lambda: resolve_runbook_domains(
+                        vault_root,
+                        domain_vault,
+                        runbooks,
+                        memory_root=memory_root,
+                        extra_read_vaults=shell_extra_vaults,
+                    )
+                )
+            ):
                 remediation = t(
                     "doctor_check.write_runbook_client_mount_fix",
                     locale=locale,
@@ -835,6 +864,7 @@ def _borrowed_runbook_boundary(
             locale=locale,
             confined=confined,
             pair=pair,
+            shell_extra_vaults=extra_vaults,
         )
         folders.append(folder)
         if failure is not None:
@@ -850,8 +880,11 @@ def _borrowed_runbook_boundary(
     # Pairs that differ only by their mounts agree on the runbook vault: the failing
     # pair's own remediation names the client to correct.
     same_paths = len({(pair.runbook_vault, pair.memory_root) for pair in client_paths.pairs}) == 1
-    if len(client_paths.pairs) == 1 or same_paths:
+    if len(client_paths.pairs) == 1:
         return None, first
+    if same_paths:
+        remediations = dict.fromkeys(check.remediation for check in failures if check.remediation)
+        return None, replace(first, remediation=" ".join(remediations))
     return None, replace(
         first,
         remediation=t(
@@ -1438,6 +1471,13 @@ def _scrub_username(text: str, username: str) -> str:
     return pattern.sub(lambda match: match.group(1) or _USER_TAG, text)
 
 
+# Scope errors quote the masking folder as spelled in the path, which matches a mount
+# prefix without regard to case, so the phrase is scrubbed whatever the platform.
+_EXTRA_VAULT_PHRASE_RE: Final[re.Pattern[str]] = re.compile(
+    r"(extra read vault ['\"])[^'\"]*(['\"])", re.IGNORECASE
+)
+
+
 def _scrub_roots(
     text: str,
     replacements: Sequence[tuple[str, str]],
@@ -1458,6 +1498,7 @@ def _scrub_roots(
     if username:
         cleaned = _scrub_username(cleaned, username)
     cleaned = _USER_DIR_FALLBACK_RE.sub("<home>", cleaned)
+    cleaned = _EXTRA_VAULT_PHRASE_RE.sub(r"\1<extra_vault>\2", cleaned)
     cleaned = _QUOTED_SINGLE_TAIL_RE.sub(
         lambda match: f"{match.group(1)}/{pseudonymizer.tail(match.group(2))}",
         cleaned,
@@ -1494,10 +1535,7 @@ def _add_pair_mount_replacements(
     """Pseudonymise the mounts a client entry carries: their paths and masking prefixes."""
     for pair in client_paths.pairs:
         for prefix, extra_root in (pair.extra_read_vaults or {}).items():
-            tag = pseudonymizer.extra_vault(prefix)
-            _add_path_replacement(replacements, extra_root, tag)
-            # The scope error names the masking prefix between quotes.
-            replacements.append((f"extra read vault '{prefix}'", f"extra read vault '{tag}'"))
+            _add_path_replacement(replacements, extra_root, pseudonymizer.extra_vault(prefix))
 
 
 def _anonymize_value(

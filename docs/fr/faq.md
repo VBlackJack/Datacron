@@ -285,7 +285,7 @@ le vault, ou que le vault a sa propre configuration, la ligne `memory_root` aver
 clients, et doctor garde les valeurs de ton terminal : passe `--memory-vault` ou relance
 `datacron setup`. Quand une entrée définit sa propre `DATACRON_EXTRA_READ_VAULTS` (setup ne
 l'écrit jamais, mais conserve une valeur écrite à la main), doctor valide les chemins de runbook de
-ce client avec les montages de l'entrée, comme le fait le serveur qu'il lance ; une entrée dont la
+ce client avec les montages de l'entrée, comme le fait le serveur qu'il lance ; une valeur vide signifie aucun montage, et une entrée dont la
 valeur est illisible ou contient un chemin relatif est ignorée. Limite connue : quand ce terminal
 définit lui-même `DATACRON_RUNBOOK_VAULT`, les entrées ne sont utilisées que si elles concordent
 avec lui.

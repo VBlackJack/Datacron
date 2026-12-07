@@ -1331,8 +1331,11 @@ def _entry_extra_read_vaults(
     directory ``doctor`` cannot know), is reported as invalid instead of guessed.
     """
     raw = env.get(_ENV_EXTRA_READ_VAULTS)
-    if not isinstance(raw, str) or not raw.strip():
+    if not isinstance(raw, str):
         return None, False
+    if not raw.strip():
+        # The server parses a blank value to no mounts, which is not the same as unset.
+        return (), False
     try:
         raw_mapping = parse_extra_read_vaults_raw(raw)
         if any(
@@ -1341,9 +1344,9 @@ def _entry_extra_read_vaults(
         ):
             return None, True
         parsed = parse_extra_read_vaults(raw)
-    except (ValueError, TypeError):
+        effective = effective_extra_read_vaults(vault_root, extra_read_vaults=parsed)
+    except (ValueError, TypeError, OSError):
         return None, True
-    effective = effective_extra_read_vaults(vault_root, extra_read_vaults=parsed)
     return tuple(sorted(effective.items())), False
 
 
@@ -1379,6 +1382,12 @@ def registered_client_entries(vault_root: Path) -> list[RegisteredClientEntry] |
                 continue
             write_paths, read_only = _env_settings(env)
             extra_mounts, extra_invalid = _entry_extra_read_vaults(env, vault_root)
+            if extra_invalid:
+                _LOGGER.warning(
+                    "doctor ignores the client entry %s: its DATACRON_EXTRA_READ_VAULTS "
+                    "cannot be read or holds a relative path",
+                    target.client_id,
+                )
             entries.append(
                 RegisteredClientEntry(
                     client_id=target.client_id,

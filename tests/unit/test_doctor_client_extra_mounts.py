@@ -27,7 +27,13 @@ from datacron import setup_wizard
 from datacron.bootstrap import initialize_vault
 from datacron.core.config import Settings
 from datacron.core.paths import sidecar_vault_config
-from datacron.doctor import _resolve_client_paths, build_support_bundle, run_doctor
+from datacron.doctor import (
+    _new_pseudonymizer,
+    _resolve_client_paths,
+    _scrub_roots,
+    build_support_bundle,
+    run_doctor,
+)
 from datacron.installers.mcp_clients import ClientTarget
 from datacron.setup_wizard import registered_client_entries
 
@@ -60,8 +66,8 @@ _TEMPLATE: dict[str, Any] = {
 }
 
 
-def _vault(tmp_path: Path) -> Path:
-    """A single vault with a ``work`` domain under ``CPDC`` and a runbook vault folder."""
+def _vault(tmp_path: Path, *, root: str = "CPDC") -> Path:
+    """A single vault with a ``work`` domain under ``root`` (created only for ``CPDC``)."""
     vault = tmp_path / "vault"
     initialize_vault(vault)
     (vault / "CPDC").mkdir()
@@ -69,7 +75,7 @@ def _vault(tmp_path: Path) -> Path:
     config = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
     config["runbooks"] = {
         "templates": {"infra": _TEMPLATE},
-        "domains": {"work": {"root": "CPDC", "directory_naming": "{slug}-runbook"}},
+        "domains": {"work": {"root": root, "directory_naming": "{slug}-runbook"}},
     }
     config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
     return vault.resolve()
@@ -265,7 +271,7 @@ def test_support_bundle_redacts_the_entry_mounts(
     assert check["status"] == "error"
     assert "zz-secret-mount" not in dump
     assert "extra read vault 'CPDC'" not in dump
-    assert "<extra_vault:" in check["summary"]
+    assert "<extra_vault>" in check["summary"]
 
 
 def test_mount_prefix_masks_without_regard_to_case(
@@ -284,3 +290,105 @@ def test_mount_prefix_masks_without_regard_to_case(
 
     assert check["status"] == "error"
     assert "DATACRON_EXTRA_READ_VAULTS" in check["remediation"]
+
+
+def test_unrelated_failure_keeps_its_own_remediation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = _vault(tmp_path, root="missing-folder")
+    other = tmp_path / "other"
+    other.mkdir()
+    _register(
+        tmp_path,
+        monkeypatch,
+        [("cursor", "Cursor", _env(vault, vault, _mounts(unrelated=other)))],
+    )
+
+    check = _check(vault, _settings(vault))
+
+    assert check["status"] == "error"
+    assert "DATACRON_EXTRA_READ_VAULTS" not in check["remediation"]
+
+
+def test_blank_entry_value_means_no_mounts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault = _vault(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    _register(tmp_path, monkeypatch, [("cursor", "Cursor", _env(vault, vault, ""))])
+    entries = registered_client_entries(vault)
+
+    assert entries is not None
+    assert entries[0].extra_read_vaults == ()
+    assert _check(vault, _settings(vault, CPDC=other))["status"] == "ok"
+
+
+def test_entry_mount_equal_to_the_vault_is_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = _vault(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    _register(tmp_path, monkeypatch, [("cursor", "Cursor", _env(vault, vault, _mounts(x=vault)))])
+    entries = registered_client_entries(vault)
+
+    assert entries is not None
+    assert entries[0].extra_read_vaults == ()
+    assert _check(vault, _settings(vault, CPDC=other))["status"] == "ok"
+
+
+def test_entry_that_cannot_be_resolved_does_not_hide_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = _vault(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    _register(
+        tmp_path,
+        monkeypatch,
+        [
+            ("cursor", "Cursor", _env(vault, vault, _mounts(a=other))),
+            ("windsurf", "Windsurf", _env(vault, vault)),
+        ],
+    )
+
+    def refuse(*_args: object, **_kwargs: object) -> dict[str, Path]:
+        raise OSError("unresolvable")
+
+    monkeypatch.setattr(setup_wizard, "effective_extra_read_vaults", refuse)
+
+    entries = registered_client_entries(vault)
+
+    assert entries is not None
+    assert [entry.extra_read_vaults_invalid for entry in entries] == [True, False]
+
+
+def test_two_failing_pairs_name_every_failing_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = _vault(tmp_path)
+    one = tmp_path / "one"
+    two = tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    _register(
+        tmp_path,
+        monkeypatch,
+        [
+            ("cursor", "First Client", _env(vault, vault, _mounts(CPDC=one))),
+            ("windsurf", "Second Client", _env(vault, vault, _mounts(CPDC=two))),
+        ],
+    )
+
+    check = _check(vault, _settings(vault))
+
+    assert "First Client" in check["remediation"]
+    assert "Second Client" in check["remediation"]
+
+
+def test_scrub_hides_the_mount_phrase_whatever_its_case() -> None:
+    text = "DATACRON_RUNBOOK_VAULT is masked by extra read vault 'CPDC'"
+
+    cleaned = _scrub_roots(text, [], _new_pseudonymizer())
+
+    assert "CPDC" not in cleaned
+    assert "extra read vault '<extra_vault>'" in cleaned

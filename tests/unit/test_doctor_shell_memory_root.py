@@ -48,3 +48,9 @@ def test_no_memory_root_gives_none(tmp_path: Path) -> None:
     vault = (tmp_path / "vault").resolve()
 
     assert _shell_memory_root(Settings(vault_root=vault, memory_root=None), vault, None) is None
+
+
+def test_memory_root_setting_naming_the_vault_counts_as_given(tmp_path: Path) -> None:
+    vault = (tmp_path / "vault").resolve()
+
+    assert _shell_memory_root(Settings(vault_root=vault, memory_root=vault), vault, None) == vault

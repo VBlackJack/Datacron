@@ -272,7 +272,7 @@ missing or overlaps the vault, or the vault has its own configuration, the `memo
 and names the clients, and doctor keeps your terminal values: pass `--memory-vault` or rerun
 `datacron setup`. When an entry sets its own `DATACRON_EXTRA_READ_VAULTS` (setup never writes it,
 but keeps a hand-written one), doctor validates that client's runbook paths with the entry's
-mounts, as the server it launches does; an entry whose value cannot be read or holds a relative
+mounts, as the server it launches does; a blank value means no mounts, and an entry whose value cannot be read or holds a relative
 path is ignored. Known limit: when this terminal sets `DATACRON_RUNBOOK_VAULT` itself, entries are
 only used if they agree with it.
 

@@ -11,7 +11,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ### Fixed
 
-- **Doctor validates client runbook paths with the entry's mounts**: when a registered MCP client entry carries its own `DATACRON_EXTRA_READ_VAULTS`, `datacron doctor` checks that client's runbook vault and domains against those mounts instead of the shell's, which removes a false pass and a false error. An entry whose mounts cannot be read or hold a relative path is ignored. Support bundles redact the entry mounts.
+- **Doctor validates client runbook paths with the entry's mounts**: when a registered MCP client entry carries its own `DATACRON_EXTRA_READ_VAULTS`, `datacron doctor` checks that client's runbook vault and domains against those mounts instead of the shell's, which removes a false pass and a false error. A blank value means no mounts; an entry whose mounts cannot be read or hold a relative path is ignored. The mount remediation appears only when the shell's mounts would have passed. Support bundles redact the entry mounts.
 
 ## [2026.1206.02] - 2026-12-06
 
