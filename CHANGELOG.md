@@ -11,11 +11,13 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ### Fixed
 
-- **`init --force`, `setup`, Companion, `migrate-memory` and `mcp serve` could write the environment's memory vault configuration**: with `DATACRON_MEMORY_ROOT` exported, these commands could create or overwrite the `.datacron/VAULT.yaml` of that memory vault while working on another vault. Vault initialization now takes its sidecar folder from its caller and never from the environment, and `mcp serve --vault` binds its settings like the other commands.
+- **A memory root from the environment no longer gets its configuration overwritten**: with `DATACRON_MEMORY_ROOT` exported, `datacron init --force` and `datacron setup --force` or `--reset` (run without `--memory-vault`) could overwrite or delete the `.datacron/VAULT.yaml` and index of that memory vault while working on another vault; they are now refused (exit `2`). Setup, the Companion and `migrate-memory` with an explicit memory vault no longer touch the environment's one, and code that passes a vault root no longer inherits it. Vault initialization takes its sidecar folder from its caller and never from the environment.
 
 ### Changed
 
-- **A memory root from the environment now applies only to the vault it was configured for**: `DATACRON_MEMORY_ROOT` and `DATACRON_EXTRA_READ_VAULTS` apply only to the vault named by `DATACRON_VAULT_ROOT` or `--vault`, and code that passes a vault root no longer inherits them. `datacron init` refuses (exit `2`) to run when `DATACRON_MEMORY_ROOT` is set, `DATACRON_VAULT_ROOT` is unset and the target is not the memory root.
+- **A memory root from the environment applies only to the vault it was configured for**: `DATACRON_MEMORY_ROOT` and `DATACRON_EXTRA_READ_VAULTS` apply only to the vault named by `DATACRON_VAULT_ROOT`; a command bound to another vault now drops both. `datacron init` refuses (exit `2`) when `DATACRON_MEMORY_ROOT` is set, `DATACRON_VAULT_ROOT` is unset and the target is not the memory root. Discovery of the vault from the current folder now warns when it uses the environment memory root.
+- **`mcp serve --vault X` and `datacron-mcp` bind like the other commands**: they refuse a self-contained X (exit `2`) when only the memory variable is set, fill empty read paths with the vault and memory roots, and drop environment write paths outside the bound roots for a vault other than `DATACRON_VAULT_ROOT`.
+- **Known limit**: the Companion still applies `DATACRON_MEMORY_ROOT` to a profile that has a vault but no memory vault while `DATACRON_VAULT_ROOT` is unset.
 
 ## [2026.1207.01] - 2026-12-07
 

@@ -29,6 +29,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from datacron import cli as cli_module
 from datacron import cli_support
 from datacron.bootstrap import initialize_vault
 from datacron.cli import app
@@ -296,3 +297,132 @@ class TestServeAndDiscovery:
         monkeypatch.chdir(docs)
         found = cli_support.resolve_vault_root(None, get_settings())
         assert found == docs.resolve()
+
+
+def _setup_args(vault: Path, *extra: str) -> list[str]:
+    return ["setup", "--vault", str(vault), "--client", "none", "--no-index", "--yes", *extra]
+
+
+class TestSetupWithInheritedMemoryRoot:
+    def test_force_on_an_inherited_memory_root_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        memory = _env_memory_vault(tmp_path, monkeypatch)
+        before = _config_bytes(memory)
+        result = CliRunner().invoke(app, _setup_args(tmp_path / "docs", "--force"))
+        assert result.exit_code == 2
+        assert "DATACRON_MEMORY_ROOT" in result.output
+        assert _config_bytes(memory) == before
+
+    def test_reset_on_an_inherited_memory_root_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        memory = _env_memory_vault(tmp_path, monkeypatch)
+        before = _config_bytes(memory)
+        result = CliRunner().invoke(app, _setup_args(tmp_path / "docs", "--reset"))
+        assert result.exit_code == 2
+        assert _config_bytes(memory) == before
+
+    def test_plain_setup_warns_about_the_inherited_memory_root(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        memory = _env_memory_vault(tmp_path, monkeypatch)
+        result = CliRunner().invoke(app, _setup_args(tmp_path / "docs"))
+        assert result.exit_code == 0, result.output
+        assert str(memory.resolve()) in result.output
+
+    def test_explicit_memory_vault_with_force_still_works(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        memory = _env_memory_vault(tmp_path, monkeypatch)
+        result = CliRunner().invoke(
+            app, _setup_args(tmp_path / "docs", "--memory-vault", str(memory), "--force")
+        )
+        assert result.exit_code == 0, result.output
+
+    def test_force_is_allowed_when_the_environment_names_the_vault(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _env_memory_vault(tmp_path, monkeypatch)
+        docs = tmp_path / "docs"
+        monkeypatch.setenv(ENV_VAULT, str(docs))
+        reset_settings_cache()
+        result = CliRunner().invoke(app, _setup_args(docs, "--force"))
+        assert result.exit_code == 0, result.output
+
+    @pytest.mark.parametrize("reset", [False, True])
+    def test_single_vault_setup_targets_its_own_sidecar(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reset: bool
+    ) -> None:
+        """With both variables set, a single-vault run must not reach the memory vault."""
+        memory = _env_memory_vault(tmp_path, monkeypatch)
+        before = _config_bytes(memory)
+        docs = tmp_path / "docs"
+        monkeypatch.setenv(ENV_VAULT, str(docs))
+        reset_settings_cache()
+        asyncio.run(
+            run_setup(
+                SetupPlan(
+                    vault_path=docs,
+                    client=CLIENT_NONE,
+                    build_index=False,
+                    force=True,
+                    reset=reset,
+                    single_vault=True,
+                )
+            )
+        )
+        assert _config_bytes(memory) == before
+        assert (docs / ".datacron" / "VAULT.yaml").is_file()
+
+
+class TestDiscoveryAndMounts:
+    def test_discovery_from_the_current_folder_warns(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        memory = _env_memory_vault(tmp_path, monkeypatch)
+        docs = tmp_path / "docs"
+        docs.mkdir()
+        monkeypatch.chdir(docs)
+        cli_support.resolve_vault_root(None, get_settings())
+        assert str(memory.resolve()) in capsys.readouterr().err
+
+    def test_mcp_entry_binds_like_mcp_serve(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        env_memory = _env_memory_vault(tmp_path, monkeypatch)
+        vault = tmp_path / "vault"
+        vault.mkdir()
+        monkeypatch.setenv(ENV_VAULT, str(vault))
+        reset_settings_cache()
+        captured: dict[str, Any] = {}
+
+        async def fake_run_stdio(*, settings: Settings, vault_root: Path) -> None:
+            captured["settings"] = settings
+
+        monkeypatch.setattr("datacron.mcp.server.run_stdio", fake_run_stdio)
+        cli_module.mcp_entry()
+        assert captured["settings"].memory_root == env_memory.resolve()
+        assert captured["settings"].read_paths
+
+    def test_mcp_serve_refuses_a_self_contained_vault_when_only_memory_is_set(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _env_memory_vault(tmp_path, monkeypatch)
+        vault = tmp_path / "vault"
+        initialize_vault(vault)
+        result = CliRunner().invoke(app, ["mcp", "serve", "--vault", str(vault)])
+        assert result.exit_code == 2
+
+    def test_extra_mounts_are_dropped_for_another_vault(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(ENV_VAULT, str(tmp_path / "env-vault"))
+        monkeypatch.setenv(ENV_EXTRA, f"docs={tmp_path / 'mount'}")
+        reset_settings_cache()
+        other = tmp_path / "other"
+        other.mkdir()
+        bound = cli_support.settings_for_cli_vault(get_settings(), other)
+        assert bound.extra_read_vaults == {}
+        same = cli_support.settings_for_cli_vault(get_settings(), tmp_path / "env-vault")
+        assert same.extra_read_vaults == {"docs": (tmp_path / "mount").resolve()}

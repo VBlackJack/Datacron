@@ -41,7 +41,7 @@ d'indexation est différé et n'annule jamais l'enregistrement des clients. Opti
   dans sa configuration MCP utilisateur.
 - `datacron setup --enable-write --write-path CHEMIN` - active l'écriture sur un sous-dossier explicite ; sans `--write-path`, les défauts sont `<vault>/_memory`, `<vault>/_drafts` et `<vault>/_journal` (ou `<memory-vault>/_memory`, `<vault>/_drafts` et `<vault>/_journal` lorsque `--memory-vault` est défini).
 - `datacron setup --vault CHEMIN_DOCS --memory-vault CHEMIN_MEMOIRE` - sépare le vault de documentation utilisateur du vault mémoire Datacron (`.datacron/` et `_memory/` résident dans `CHEMIN_MEMOIRE`).
-- `datacron setup --vault CHEMIN_DOCS --single-vault` - ramène une installation Dual-Vault en vault unique : les entrées clientes perdent `DATACRON_MEMORY_ROOT`. Sans cette option, une nouvelle exécution sur le même vault conserve le vault mémoire déjà nommé par son entrée cliente, et une exécution sur un autre vault démarre en vault unique.
+- `datacron setup --vault CHEMIN_DOCS --single-vault` - ramène une installation Dual-Vault en vault unique : les entrées clientes perdent `DATACRON_MEMORY_ROOT`. Sans cette option, une nouvelle exécution sur le même vault conserve le vault mémoire déjà nommé par son entrée cliente, et une exécution sur un autre vault démarre en vault unique, sauf si `DATACRON_MEMORY_ROOT` est défini dans le shell (voir "Vault mémoire de l'environnement" dans la section 12).
 - `datacron setup --enable-write --machine-wide-write` - active aussi explicitement l'allowlist dans l'environnement utilisateur pour les futurs clients.
 - `datacron setup --durability strict --read-only` - mode durabilité strict et lecture seule certifiée.
 - `datacron setup --preset enterprise-readonly` / `--preset team-runbook` - applique un profil d'entreprise préconfiguré :
@@ -139,12 +139,6 @@ d'opérations) et un fichier de configuration `VAULT.yaml`.
 datacron init /chemin/vers/vault
 ```
 
-`datacron init` refuse de s'exécuter (code `2`) quand `DATACRON_MEMORY_ROOT` est défini,
-que `DATACRON_VAULT_ROOT` ne l'est pas et que la cible n'est pas ce vault mémoire : la
-commande pourrait sinon écrire la configuration du vault mémoire de l'environnement.
-Supprimez `DATACRON_MEMORY_ROOT`, définissez `DATACRON_VAULT_ROOT` sur le vault auquel il
-appartient, ou utilisez `datacron setup` avec `--memory-vault`.
-
 Sortie attendue :
 
 ```text
@@ -153,6 +147,12 @@ Initialized Datacron vault at /chemin/vers/vault
   config:     /chemin/vers/vault/.datacron/VAULT.yaml
   vault_id:   01J...
 ```
+
+`datacron init` refuse de s'exécuter (code `2`) quand `DATACRON_MEMORY_ROOT` est défini,
+que `DATACRON_VAULT_ROOT` ne l'est pas et que la cible n'est pas ce vault mémoire : la
+commande pourrait sinon écrire la configuration du vault mémoire de l'environnement.
+Supprimez `DATACRON_MEMORY_ROOT`, définissez `DATACRON_VAULT_ROOT` sur le vault auquel il
+appartient, ou utilisez `datacron setup` avec `--memory-vault`.
 
 Si un `VAULT.yaml` existe déjà, `init` le laisse intact ; utilise `--force` pour le
 réécrire. La commande crée le dossier du vault s'il n'existe pas encore.
@@ -439,7 +439,7 @@ Pour la suite, passe au [guide utilisateur](user-guide.md).
   datacron config set --vault /chemin/vers/vault --expected-hash sha256:... --values-json '{"excluded_folders":[".git"]}'
   datacron config set --target companion --values-json '{"cli_timeout_seconds":60}'
   ```
-- **Vault mémoire de l'environnement et `--vault` explicite** : les commandes CLI suivent la règle du serveur MCP : `DATACRON_MEMORY_ROOT` s'applique sauf si `DATACRON_VAULT_ROOT` désigne un autre vault. Une commande lancée sur un autre vault ignore `DATACRON_MEMORY_ROOT` et les entrées de `DATACRON_WRITE_PATHS` hors de ce vault (un avertissement le signale) et travaille en Single-Vault ; passez `--memory-vault` pour lui donner un vault mémoire dédié. Quand `DATACRON_VAULT_ROOT` n'est pas défini, un `--vault` explicite est lié au vault mémoire de l'environnement avec un avertissement qui le nomme, sauf un vault qui possède son propre `.datacron/VAULT.yaml` : ce vault autonome est refusé (code `2`) tant que vous ne passez pas `--memory-vault` ou ne définissez pas `DATACRON_VAULT_ROOT`. Un vault mémoire venu de l'environnement ne s'applique qu'au vault que nomme `DATACRON_VAULT_ROOT` (ou `--vault`) : le code qui construit ses réglages à partir d'une racine de vault, comme l'initialisation d'un vault, ne l'hérite jamais, et quand `DATACRON_VAULT_ROOT` n'est pas défini, le serveur et les commandes ne l'attachent d'eux-mêmes à aucun vault.
+- **Vault mémoire de l'environnement** : `DATACRON_MEMORY_ROOT` appartient au vault que nomme `DATACRON_VAULT_ROOT`. Une commande lancée sur un autre vault l'ignore, ainsi que `DATACRON_EXTRA_READ_VAULTS` et les entrées de `DATACRON_WRITE_PATHS` hors de ce vault (un avertissement nomme le vault mémoire), et travaille en vault unique ; passez `--memory-vault` pour lui donner un vault mémoire dédié. Quand `DATACRON_VAULT_ROOT` n'est pas défini, le vault mémoire reste utilisé pour un `--vault` explicite, pour `mcp serve`, `datacron-mcp` et pour un vault trouvé depuis le dossier courant, à chaque fois avec un avertissement qui le nomme ; un `--vault` explicite (et `mcp serve`) sur un vault qui possède son propre `.datacron/VAULT.yaml` est refusé (code `2`) tant que vous ne passez pas `--memory-vault` ou ne définissez pas `DATACRON_VAULT_ROOT`. `datacron setup` applique le même avertissement et refuse `--force` et `--reset` sur un vault mémoire hérité ainsi (code `2`) : passez `--memory-vault` explicitement ou supprimez la variable. Le code qui construit ses réglages à partir d'une racine de vault, comme l'initialisation d'un vault, n'hérite jamais du vault mémoire de l'environnement. Limite connue : le Companion applique encore `DATACRON_MEMORY_ROOT` à un profil qui a un vault mais pas de vault mémoire tant que `DATACRON_VAULT_ROOT` n'est pas défini.
 
 ## Construire l'exécutable autonome (optionnel)
 

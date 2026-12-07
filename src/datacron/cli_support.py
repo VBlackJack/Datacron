@@ -86,6 +86,17 @@ def resolve_vault_root(
         return settings.vault_root
     cwd = Path.cwd().resolve()
     if sidecar_vault_config(cwd, memory_root=settings.memory_root, settings=settings).exists():
+        env_memory = settings.memory_root
+        if env_memory is not None and env_memory.expanduser().resolve() != cwd:
+            typer.secho(
+                t(
+                    "cli.warning.env_memory_root_used",
+                    memory_root=env_memory.expanduser().resolve(),
+                    vault=cwd,
+                ),
+                fg=typer.colors.YELLOW,
+                err=True,
+            )
         return cwd
     fail(t("cli.error.no_vault_root"), exit_code=error_exit_code)
 
@@ -93,6 +104,17 @@ def resolve_vault_root(
 def _is_within_any(path: Path, roots: list[Path]) -> bool:
     resolved = path.expanduser().resolve()
     return any(resolved == root or resolved.is_relative_to(root) for root in roots)
+
+
+def _warn_env_memory_root_ignored(memory_root: Path | None, vault: Path) -> None:
+    """Tell the user the environment memory root was dropped for another vault."""
+    if memory_root is None:
+        return
+    typer.secho(
+        t("cli.warning.env_memory_root_ignored", memory_root=memory_root, vault=vault),
+        fg=typer.colors.YELLOW,
+        err=True,
+    )
 
 
 def settings_for_cli_vault(
@@ -127,16 +149,7 @@ def settings_for_cli_vault(
         resolved_memory = memory_root.expanduser().resolve()
     elif foreign_vault:
         resolved_memory = None
-        if settings.memory_root is not None:
-            typer.secho(
-                t(
-                    "cli.warning.env_memory_root_ignored",
-                    memory_root=settings.memory_root,
-                    vault=resolved_vault,
-                ),
-                fg=typer.colors.YELLOW,
-                err=True,
-            )
+        _warn_env_memory_root_ignored(settings.memory_root, resolved_vault)
     else:
         resolved_memory = settings.memory_root
         if resolved_memory is not None and env_vault is None and explicit_vault:
@@ -157,6 +170,9 @@ def settings_for_cli_vault(
                 err=True,
             )
     updates: dict[str, object] = {"vault_root": vault_root, "memory_root": resolved_memory}
+    if foreign_vault:
+        # Environment mounts belong to the vault DATACRON_VAULT_ROOT names, like its memory root.
+        updates["extra_read_vaults"] = {}
     if runbook_vault is not None:
         # model_copy skips field validators, so resolve the path here.
         updates["runbook_vault"] = runbook_vault.expanduser().resolve()

@@ -341,7 +341,8 @@
       "vault_not_found": "Le chemin du vault n'existe pas ou n'est pas un répertoire : {path}",
       "no_vault_root": "Aucun vault fourni. Passez --vault, définissez DATACRON_VAULT_ROOT ou lancez depuis un dossier contenant .datacron/VAULT.yaml.",
       "self_contained_vault_with_env_memory": "{vault} a son propre .datacron/VAULT.yaml, mais DATACRON_MEMORY_ROOT ({memory_root}) le lierait à un autre vault mémoire, et DATACRON_VAULT_ROOT n'est pas défini. Passer --memory-vault, ou définir DATACRON_VAULT_ROOT sur le vault auquel appartient ce vault mémoire.",
-      "init_with_unbound_env_memory": "DATACRON_MEMORY_ROOT ({memory_root}) est défini alors que DATACRON_VAULT_ROOT ne l'est pas : init pourrait écrire la configuration de ce vault mémoire au lieu de celui que vous avez nommé. Supprimer DATACRON_MEMORY_ROOT, définir DATACRON_VAULT_ROOT sur le vault auquel appartient ce vault mémoire, ou utiliser datacron setup avec --memory-vault."
+      "init_with_unbound_env_memory": "DATACRON_MEMORY_ROOT ({memory_root}) est défini alors que DATACRON_VAULT_ROOT ne l'est pas : init pourrait écrire la configuration de ce vault mémoire au lieu de celui que vous avez nommé. Supprimer DATACRON_MEMORY_ROOT, définir DATACRON_VAULT_ROOT sur le vault auquel appartient ce vault mémoire, ou utiliser datacron setup avec --memory-vault.",
+      "setup_force_with_unbound_env_memory": "DATACRON_MEMORY_ROOT ({memory_root}) est défini alors que DATACRON_VAULT_ROOT ne l'est pas : setup utiliserait ce vault mémoire, et --force ou --reset écraserait ou supprimerait sa configuration et son index. Passer --memory-vault explicitement, ou supprimer DATACRON_MEMORY_ROOT."
     },
     "eval": {
       "failed": "Échec de l'évaluation : {detail}",

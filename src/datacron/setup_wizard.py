@@ -603,8 +603,15 @@ def reset_user_state(
     locale: str = DEFAULT_LOCALE,
 ) -> ResetResult:
     """Remove only the allowlisted Datacron config and generated index."""
-    config_candidate = sidecar_vault_config(vault_root) if config_path is None else config_path
-    index_candidate = sidecar_index_dir(vault_root) if index_dir is None else index_dir
+    # The folder reset is the sidecar host itself: never resolve it through the environment.
+    config_candidate = (
+        sidecar_vault_config(vault_root, memory_root=vault_root)
+        if config_path is None
+        else config_path
+    )
+    index_candidate = (
+        sidecar_index_dir(vault_root, memory_root=vault_root) if index_dir is None else index_dir
+    )
     config, index = _guard_reset_paths(vault_root, config_candidate, index_candidate, locale=locale)
 
     index_removed = False
@@ -1040,7 +1047,9 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
         plan.client,
     )
     vault_root, memory_root, bootstrap, reset_result = _bootstrap_setup_vaults(plan)
-    _require_loadable_vault_config(vault_root, memory_root=memory_root, locale=plan.locale)
+    _require_loadable_vault_config(
+        vault_root, memory_root=memory_root or vault_root, locale=plan.locale
+    )
     if plan.vault_config_overrides:
         override_settings = settings.model_copy(
             update={"vault_root": vault_root, "memory_root": memory_root}
