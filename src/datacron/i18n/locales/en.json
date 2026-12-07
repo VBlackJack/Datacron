@@ -689,6 +689,7 @@
     "write_runbook_client_bad_fix": "The runbook vault {runbook_vault} comes from the MCP client entry of {clients}, not from this shell. Fix that entry (rerun `datacron setup`) or fix runbooks.domains in .datacron/VAULT.yaml.",
     "write_runbook_client_memory_fix": "Domains were checked against {runbook_vault}, derived from the memory root of the MCP client entry of {clients} because no runbook vault is in effect. Fix that entry (rerun `datacron setup`), set DATACRON_RUNBOOK_VAULT in it, or fix runbooks.domains in .datacron/VAULT.yaml.",
     "write_runbook_clients_disagree_fix": "The MCP client entries disagree on the runbook vault and one of them fails: {details}. Make the entries agree (rerun `datacron setup`) or fix runbooks.domains in .datacron/VAULT.yaml.",
+    "write_runbook_client_mount_fix": "The MCP client entry of {clients} sets DATACRON_EXTRA_READ_VAULTS, and a mount there masks or breaks the runbook paths its server validates. Correct that value in the entry by hand: `datacron setup` keeps it when it rewrites the entry.",
     "memory_root_client_summary": "Memory vault taken from the MCP client entry of {clients}: the configuration, index, health and runbook checks use it.",
     "memory_root_clients_disagree_summary": "The MCP client entries disagree on the memory vault: {details}.",
     "memory_root_clients_disagree_fix": "Pass `--memory-vault <path>` to choose one, or rerun `datacron setup` so every entry names the same memory vault.",

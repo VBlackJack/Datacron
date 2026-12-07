@@ -283,7 +283,12 @@ de `.datacron/VAULT.yaml` propre, doctor l'utilise et une ligne `memory_root` no
 Quand les entrées divergent, que l'une ne nomme aucun vault mémoire, que le dossier manque ou chevauche
 le vault, ou que le vault a sa propre configuration, la ligne `memory_root` avertit et nomme les
 clients, et doctor garde les valeurs de ton terminal : passe `--memory-vault` ou relance
-`datacron setup`.
+`datacron setup`. Quand une entrée définit sa propre `DATACRON_EXTRA_READ_VAULTS` (setup ne
+l'écrit jamais, mais conserve une valeur écrite à la main), doctor valide les chemins de runbook de
+ce client avec les montages de l'entrée, comme le fait le serveur qu'il lance ; une valeur vide signifie aucun montage, et une entrée dont la
+valeur est illisible ou contient un chemin relatif est ignorée. Limite connue : quand ce terminal
+définit lui-même `DATACRON_RUNBOOK_VAULT`, les entrées ne sont utilisées que si elles concordent
+avec lui.
 
 L'emplacement des fichiers de log d'exécution est contrôlé par `DATACRON_LOG_DIR` ; son défaut actuel est
 `~/.datacron/logs`. Si le dossier de logs du sidecar est vide, vérifie cette variable
