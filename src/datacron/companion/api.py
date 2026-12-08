@@ -262,6 +262,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "docs_vault_label",
             "memory_vault_label",
             "memory_from_env_hint",
+            "memory_env_not_applied_hint",
             "extra_vaults_label",
             "save_topology",
             "sync_now",
@@ -601,10 +602,11 @@ def _resolve_runtime_roots(
 ) -> tuple[Path | None, Path | None, str]:
     """Resolve the docs vault, the memory vault and where the memory vault came from.
 
-    The environment memory root follows the server's rule (core.paths.effective_memory_root):
-    it applies when the environment sets no vault root, or sets the vault this profile
-    uses. Bound to a foreign vault it would point that vault's sidecar and index at an
-    unrelated memory vault, so an empty profile memory field then means Single-Vault.
+    An explicit profile memory vault always wins. The environment memory root applies only
+    when DATACRON_VAULT_ROOT is set and names the vault this profile uses; with no
+    environment vault root, or a different one, it would point this vault's sidecar and
+    index at an unrelated memory vault, so an empty profile memory field then means
+    Single-Vault.
     """
     env_vault = env_settings.vault_root.expanduser().resolve() if env_settings.vault_root else None
     vault_str = profile.vault_path or (str(env_vault) if env_vault else "")
@@ -616,12 +618,33 @@ def _resolve_runtime_roots(
     if profile.memory_vault_path:
         memory_root = Path(profile.memory_vault_path).expanduser().resolve()
         source = _MEMORY_SOURCE_PROFILE
-    elif env_settings.memory_root is not None and env_vault in (None, vault_root):
+    elif env_settings.memory_root is not None and env_vault is not None and env_vault == vault_root:
         memory_root = env_settings.memory_root.expanduser().resolve()
         source = _MEMORY_SOURCE_ENVIRONMENT
     if memory_root is not None and memory_root == vault_root:
         return vault_root, None, _MEMORY_SOURCE_NONE
     return vault_root, memory_root, source
+
+
+def _unused_env_memory_root(
+    profile: CompanionProfile,
+    env_settings: Settings,
+    memory_source: str,
+    vault_root: Path | None,
+) -> str | None:
+    """Return the environment memory root that is set but not applied to this profile.
+
+    Nothing is reported for an unconfigured profile, or when the environment memory root is
+    the profile vault itself (a valid Single-Vault layout that is honoured).
+    """
+    if vault_root is None or env_settings.memory_root is None or profile.memory_vault_path:
+        return None
+    if memory_source == _MEMORY_SOURCE_ENVIRONMENT:
+        return None
+    env_memory = env_settings.memory_root.expanduser().resolve()
+    if env_memory == vault_root:
+        return None
+    return str(env_memory)
 
 
 def _build_runtime_settings(profile: CompanionProfile) -> tuple[Path | None, Settings]:
@@ -658,6 +681,21 @@ def _build_runtime_settings(profile: CompanionProfile) -> tuple[Path | None, Set
             if env_vault in (None, vault_root)
             else []
         )
+        if confined_env_writes and memory_root is None and env_settings.memory_root is not None:
+            # The environment memory root is not applied here. When a dropped write entry
+            # covered its memory folder, keep this vault's own memory folder writable.
+            env_memory_dir = env_settings.memory_root.expanduser().resolve() / MEMORY_SUBFOLDER_NAME
+            single_memory_dir = vault_root / MEMORY_SUBFOLDER_NAME
+            dropped_env_writes = [
+                path
+                for path in (item.expanduser().resolve() for item in env_settings.write_paths)
+                if path not in confined_env_writes
+            ]
+            if any(
+                is_within(path, env_memory_dir) or is_within(env_memory_dir, path)
+                for path in dropped_env_writes
+            ) and not any(is_within(single_memory_dir, path) for path in confined_env_writes):
+                confined_env_writes.append(single_memory_dir)
         write_paths = (
             confined_env_writes
             if confined_env_writes
@@ -828,6 +866,12 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
             "index_stats": index_stats,
             "memory_root": str(settings.memory_root) if is_dual else None,
             "memory_source": memory_source if is_dual else _MEMORY_SOURCE_NONE,
+            "memory_env_unused_root": _unused_env_memory_root(
+                profile,
+                env_settings,
+                memory_source if is_dual else _MEMORY_SOURCE_NONE,
+                vault_root,
+            ),
         },
         "mcp_targets": _discover_mcp_targets(vault_root, settings.memory_root if is_dual else None),
         "choices": {
