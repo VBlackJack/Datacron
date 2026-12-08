@@ -682,18 +682,19 @@ def _build_runtime_settings(profile: CompanionProfile) -> tuple[Path | None, Set
             else []
         )
         if confined_env_writes and memory_root is None and env_settings.memory_root is not None:
-            # The environment memory root is not applied here, so its write entries were
-            # dropped; keep the single-vault memory folder writable for this vault.
-            dropped_env_memory = env_settings.memory_root.expanduser().resolve()
+            # The environment memory root is not applied here. When a dropped write entry
+            # covered its memory folder, keep this vault's own memory folder writable.
+            env_memory_dir = env_settings.memory_root.expanduser().resolve() / MEMORY_SUBFOLDER_NAME
             single_memory_dir = vault_root / MEMORY_SUBFOLDER_NAME
-            if (
-                dropped_env_memory != vault_root
-                and any(
-                    is_within(item.expanduser().resolve(), dropped_env_memory)
-                    for item in env_settings.write_paths
-                )
-                and single_memory_dir not in confined_env_writes
-            ):
+            dropped_env_writes = [
+                path
+                for path in (item.expanduser().resolve() for item in env_settings.write_paths)
+                if path not in confined_env_writes
+            ]
+            if any(
+                is_within(path, env_memory_dir) or is_within(env_memory_dir, path)
+                for path in dropped_env_writes
+            ) and not any(is_within(single_memory_dir, path) for path in confined_env_writes):
                 confined_env_writes.append(single_memory_dir)
         write_paths = (
             confined_env_writes

@@ -138,11 +138,14 @@ def test_sync_leaves_the_unapplied_environment_memory_vault_untouched(
     assert snapshot() == before
 
 
+@pytest.mark.parametrize("env_vault_set", [False, True])
 def test_env_memory_equal_to_the_vault_reports_no_unused_root(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env_vault_set: bool
 ) -> None:
     docs, _memory = _dirs(tmp_path, monkeypatch)
     monkeypatch.setenv(ENV_MEMORY, str(docs))
+    if env_vault_set:
+        monkeypatch.setenv(ENV_VAULT, str(docs))
     reset_settings_cache()
     readiness = _state({"vault_path": str(docs)}, tmp_path)["readiness"]
     assert readiness["vault_mode"] == "single"
@@ -207,3 +210,73 @@ def test_not_applied_hint_text_and_ui_wiring(locale: str, expected: str) -> None
     html = render_companion_html("token", i18n=companion_i18n_bundle(locale), lang=locale)
     assert "memory_env_unused_root" in html
     assert "memory_env_not_applied_hint" in html
+
+
+def _writes(
+    monkeypatch: pytest.MonkeyPatch, docs: Path, entries: list[Path], **env: str
+) -> list[Path]:
+    monkeypatch.setenv("DATACRON_WRITE_PATHS", os.pathsep.join(str(path) for path in entries))
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    reset_settings_cache()
+    _root, settings = _build_runtime_settings(
+        CompanionProfile(vault_path=str(docs), enable_write=True)
+    )
+    return [path.resolve() for path in settings.write_paths]
+
+
+def test_no_single_vault_memory_folder_when_the_environment_memory_root_applies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs, memory = _dirs(tmp_path, monkeypatch)
+    writes = _writes(
+        monkeypatch,
+        docs,
+        [docs / "_drafts", memory / "_memory"],
+        DATACRON_VAULT_ROOT=str(docs),
+    )
+    assert (docs / "_memory").resolve() not in writes
+    assert (memory / "_memory").resolve() in writes
+
+
+def test_no_single_vault_memory_folder_for_a_foreign_environment_vault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs, memory = _dirs(tmp_path, monkeypatch)
+    other = tmp_path / "other"
+    other.mkdir()
+    writes = _writes(
+        monkeypatch,
+        docs,
+        [other / "_drafts", memory / "_memory"],
+        DATACRON_VAULT_ROOT=str(other),
+    )
+    # Foreign environment vault: the environment entries are ignored, the defaults apply.
+    assert (other / "_drafts").resolve() not in writes
+    assert not any(path == memory.resolve() or memory.resolve() in path.parents for path in writes)
+
+
+def test_no_single_vault_memory_folder_without_an_entry_under_the_environment_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs, _memory = _dirs(tmp_path, monkeypatch)
+    writes = _writes(monkeypatch, docs, [docs / "_drafts", docs / "_journal"])
+    assert (docs / "_memory").resolve() not in writes
+
+
+def test_no_single_vault_memory_folder_for_a_dropped_entry_outside_the_memory_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs, memory = _dirs(tmp_path, monkeypatch)
+    writes = _writes(monkeypatch, docs, [docs / "_drafts", memory / "Notes"])
+    assert (docs / "_memory").resolve() not in writes
+    assert not any(path == memory.resolve() or memory.resolve() in path.parents for path in writes)
+
+
+def test_no_redundant_single_vault_memory_folder_under_a_kept_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs, memory = _dirs(tmp_path, monkeypatch)
+    writes = _writes(monkeypatch, docs, [docs, memory / "_memory"])
+    assert (docs / "_memory").resolve() not in writes
+    assert docs.resolve() in writes
