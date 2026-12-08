@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date
@@ -60,6 +62,7 @@ from datacron.organization.freshness import (
     utc_today,
 )
 from datacron.organization.rules import matches_naming, resolve_rule
+from datacron.organization.stem_keys import cluster_assignments, registered_subjects, series_key
 from datacron.organization.subject_state import (
     LAST_VERIFIED_KEY,
     frontmatter_aliases,
@@ -77,12 +80,15 @@ __all__ = [
     "Deviation",
     "DeviationKind",
     "FreshnessEntry",
+    "NameClusterEntry",
     "OrganizationConfigurationError",
     "OrganizationNoteSnapshot",
     "OrganizationPlan",
+    "SeriesEntry",
     "SkippedNote",
     "TypeFreshnessEntry",
     "hash_organization_plan",
+    "normalize_accumulation_folder",
     "organization_plan_mapping",
     "plan_organization",
     "plan_organization_snapshot",
@@ -105,6 +111,12 @@ _FENCE_EXPECTED: Final[str] = "even number of fence lines"
 _CRLF: Final[str] = "\r\n"
 _CR: Final[str] = "\r"
 _LF: Final[str] = "\n"
+_LIBRARY_GENERATED_KEY: Final[str] = "library_generated"
+_FOLDER_SEPARATOR: Final[str] = "/"
+_CURRENT_SEGMENT: Final[str] = "."
+_PARENT_SEGMENT: Final[str] = ".."
+_DRIVE_PATTERN: Final[re.Pattern[str]] = re.compile(r"[A-Za-z]:")
+_WINDOWS_SEPARATOR: Final[str] = "\\"
 
 
 def _filesystem_parts(path: PurePosixPath, *, fold_case: bool) -> tuple[str, ...]:
@@ -195,6 +207,9 @@ class OrganizationNoteSnapshot:
     # stays the YAML object: rendering it as text first would turn an unquoted
     # integer such as 20200101 into a date retrieval refuses.
     last_verified_raw: object = None
+    # Set by the offline library for the notes it writes itself; the accumulation
+    # blocks leave them out. Never part of the plan mapping.
+    library_generated: bool = False
 
     @property
     def fence_balanced(self) -> bool:
@@ -238,6 +253,27 @@ class TypeFreshnessEntry:
 
 @final
 @dataclass(frozen=True, slots=True)
+class SeriesEntry:
+    """One run of notes in a folder that differ only by a version or a counter."""
+
+    folder: str
+    key: str
+    count: int
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class NameClusterEntry:
+    """One run of notes in a folder that share a leading name."""
+
+    folder: str
+    key: str
+    count: int
+    subject: str | None
+
+
+@final
+@dataclass(frozen=True, slots=True)
 class OrganizationPlan:
     """The full read-only result of one planning pass.
 
@@ -258,6 +294,12 @@ class OrganizationPlan:
     # Same contract as ``freshness``: present only when requested, outside the
     # manifest projection, and never a deviation.
     type_freshness: tuple[TypeFreshnessEntry, ...] | None = None
+    # Same contract again: informative accumulation blocks, present only when a
+    # minimum was requested, outside the manifest projection, never a deviation.
+    series_min: int | None = None
+    series: tuple[SeriesEntry, ...] | None = None
+    cluster_min: int | None = None
+    name_clusters: tuple[NameClusterEntry, ...] | None = None
 
     @property
     def has_deviations(self) -> bool:
@@ -319,6 +361,20 @@ def organization_plan_mapping(plan: OrganizationPlan) -> dict[str, object]:
                 "age_days": item.age_days,
             }
             for item in plan.type_freshness
+        ]
+    if plan.series is not None:
+        mapping["series"] = [
+            {"folder": item.folder, "key": item.key, "count": item.count} for item in plan.series
+        ]
+    if plan.name_clusters is not None:
+        mapping["name_clusters"] = [
+            {
+                "folder": item.folder,
+                "key": item.key,
+                "count": item.count,
+                "subject": item.subject,
+            }
+            for item in plan.name_clusters
         ]
     return mapping
 
@@ -590,6 +646,7 @@ def snapshot_note(
         fence_lines=fence_lines,
         last_verified=frontmatter_day(metadata.get(LAST_VERIFIED_KEY)),
         last_verified_raw=raw_verified,
+        library_generated=bool(metadata.get(_LIBRARY_GENERATED_KEY)),
     )
 
 
@@ -795,6 +852,122 @@ def _type_freshness(
     return tuple(sorted(entries, key=lambda item: item.rel_path))
 
 
+def normalize_accumulation_folder(folder: str) -> str:
+    """Spell a requested folder the way a snapshot spells its parent folder.
+
+    "." names the vault root; a blank value names nothing and is refused. Separators
+    collapse and "." segments
+    vanish. An absolute path, a drive letter or a ".." segment is refused: it names no
+    folder inside the vault, and silently matching nothing would hide the typo.
+    """
+    spelled = folder.strip().replace(_WINDOWS_SEPARATOR, _FOLDER_SEPARATOR)
+    if not spelled:
+        raise OrganizationConfigurationError("accumulation folder is blank")
+    segments = spelled.split(_FOLDER_SEPARATOR)
+    if (
+        spelled.startswith(_FOLDER_SEPARATOR)
+        or _DRIVE_PATTERN.match(spelled) is not None
+        or _PARENT_SEGMENT in segments
+    ):
+        raise OrganizationConfigurationError(
+            f"accumulation folder is not vault-relative: {folder!r}"
+        )
+    return _FOLDER_SEPARATOR.join(item for item in segments if item not in {"", _CURRENT_SEGMENT})
+
+
+def _fold_folder(folder: str, fold_case: bool) -> str:
+    return folder.casefold() if fold_case else folder
+
+
+def _parent_folder(note: OrganizationNoteSnapshot) -> str:
+    parent = PurePosixPath(note.rel_path).parent.as_posix()
+    return "" if parent == "." else parent
+
+
+def _carries_subject_tag(note: OrganizationNoteSnapshot, organization: OrganizationConfig) -> bool:
+    """True when the note already carries a tag of the declared subject namespace."""
+    policy = organization.tags
+    if policy is None or policy.subject_namespace is None:
+        return False
+    prefix = policy.subject_namespace.casefold() + _FOLDER_SEPARATOR
+    return any(tag.casefold().startswith(prefix) for tag in note.tags)
+
+
+def _accumulation(
+    notes: Iterable[OrganizationNoteSnapshot],
+    organization: OrganizationConfig,
+    *,
+    series_min: int | None,
+    cluster_min: int | None,
+    folders: Iterable[str] | None,
+    fold_case: bool = False,
+) -> tuple[tuple[SeriesEntry, ...] | None, tuple[NameClusterEntry, ...] | None]:
+    """Measure the per-event notes piling up in one folder, informatively.
+
+    State notes, history notes and notes the library generated are not events.
+    Only the cluster block also leaves out a note that already carries a subject
+    tag: that note is filed under its subject, so its name proves nothing new.
+    """
+    if series_min is None and cluster_min is None:
+        return None, None
+    wanted = (
+        None
+        if folders is None
+        else {_fold_folder(normalize_accumulation_folder(item), fold_case) for item in folders}
+    )
+    by_folder: dict[str, list[OrganizationNoteSnapshot]] = {}
+    for note in notes:
+        if (
+            note.skipped_reason is not None
+            or note.is_state_note
+            or is_history_stem(note.stem)
+            or note.library_generated
+        ):
+            continue
+        folder = _parent_folder(note)
+        if wanted is not None and _fold_folder(folder, fold_case) not in wanted:
+            continue
+        by_folder.setdefault(folder, []).append(note)
+
+    series_entries: list[SeriesEntry] = []
+    cluster_entries: list[NameClusterEntry] = []
+    subjects = registered_subjects(organization)
+    for folder, folder_notes in by_folder.items():
+        if series_min is not None:
+            series_counts = Counter(
+                key for key in (series_key(note.stem) for note in folder_notes) if key is not None
+            )
+            series_entries.extend(
+                SeriesEntry(folder=folder, key=key, count=count)
+                for key, count in series_counts.items()
+                if count >= series_min
+            )
+        if cluster_min is not None:
+            candidates = [
+                note for note in folder_notes if not _carries_subject_tag(note, organization)
+            ]
+            assignments = cluster_assignments([note.stem for note in candidates], subjects)
+            cluster_counts = Counter(
+                (item.key, item.subject) for item in assignments if item is not None
+            )
+            cluster_entries.extend(
+                NameClusterEntry(folder=folder, key=key, count=count, subject=subject)
+                for (key, subject), count in cluster_counts.items()
+                if count >= cluster_min
+            )
+    series = (
+        tuple(sorted(series_entries, key=lambda item: (item.folder, item.key)))
+        if series_min is not None
+        else None
+    )
+    clusters = (
+        tuple(sorted(cluster_entries, key=lambda item: (item.folder, item.key, item.subject or "")))
+        if cluster_min is not None
+        else None
+    )
+    return series, clusters
+
+
 def _plan_snapshots(
     *,
     vault_root: Path,
@@ -804,9 +977,14 @@ def _plan_snapshots(
     notes: Iterable[OrganizationNoteSnapshot],
     freshness_days: int | None = None,
     freshness_by_type: bool = False,
+    series_min: int | None = None,
+    cluster_min: int | None = None,
+    accumulation_folders: Iterable[str] | None = None,
+    accumulation_fold_case: bool = False,
     today: date | None = None,
 ) -> OrganizationPlan:
     """Evaluate normalized note metadata without materializing note prose."""
+    notes = tuple(notes)
     deviations: list[Deviation] = []
     skipped: list[SkippedNote] = []
     subject_rule_tags = _subject_rule_tags(organization)
@@ -880,6 +1058,14 @@ def _plan_snapshots(
     type_freshness = (
         _type_freshness(governed_notes, organization, today=run_date) if freshness_by_type else None
     )
+    series, name_clusters = _accumulation(
+        notes,
+        organization,
+        series_min=series_min,
+        cluster_min=cluster_min,
+        folders=accumulation_folders,
+        fold_case=accumulation_fold_case,
+    )
     return OrganizationPlan(
         vault_root=str(vault_root.expanduser().resolve()),
         scope=scope,
@@ -891,6 +1077,10 @@ def _plan_snapshots(
         freshness_days=freshness_days,
         freshness=freshness,
         type_freshness=type_freshness,
+        series_min=series_min,
+        series=series,
+        cluster_min=cluster_min,
+        name_clusters=name_clusters,
     )
 
 
@@ -1018,6 +1208,9 @@ def plan_organization(
     settings: Settings | None = None,
     freshness_days: int | None = None,
     freshness_by_type: bool = False,
+    series_min: int | None = None,
+    cluster_min: int | None = None,
+    accumulation_folders: Iterable[str] | None = None,
     today: date | None = None,
 ) -> OrganizationPlan:
     """Measure the gap between a vault and the organization intent it declares.
@@ -1031,6 +1224,11 @@ def plan_organization(
     answers the option, with an empty list, so the JSON field is present
     whenever the caller asked for it. ``freshness_by_type`` does the same for
     every governed note, against the ``review_after_days`` of its own rule.
+
+    ``series_min`` and ``cluster_min`` add the informative accumulation blocks:
+    the runs of at least that many notes in one folder that differ only by a
+    version or counter, or that share a leading name. ``accumulation_folders``
+    restricts both to notes whose parent folder is exactly one of those.
     """
     organization = config.organization
     if organization is None or not organization.rules:
@@ -1045,6 +1243,10 @@ def plan_organization(
             freshness_days=freshness_days,
             freshness=None if freshness_days is None else (),
             type_freshness=() if freshness_by_type else None,
+            series_min=series_min,
+            series=None if series_min is None else (),
+            cluster_min=cluster_min,
+            name_clusters=None if cluster_min is None else (),
         )
 
     context = _prepare_context(vault_root, config, settings or get_settings())
@@ -1081,6 +1283,9 @@ def plan_organization(
             )
             continue
         snapshots.append(snapshot_note(rel_path, size_bytes, metadata, body))
+    requested_folders = None if accumulation_folders is None else tuple(accumulation_folders)
+    # The filesystem probe is only needed to compare requested folders.
+    fold_case = bool(requested_folders) and filesystem_folds_case(context.effective_root)
     return _plan_snapshots(
         vault_root=context.vault_root,
         scope=context.scope_rel_path,
@@ -1089,5 +1294,9 @@ def plan_organization(
         notes=snapshots,
         freshness_days=freshness_days,
         freshness_by_type=freshness_by_type,
+        series_min=series_min,
+        cluster_min=cluster_min,
+        accumulation_folders=requested_folders,
+        accumulation_fold_case=fold_case,
         today=today,
     )

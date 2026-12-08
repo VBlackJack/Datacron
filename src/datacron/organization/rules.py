@@ -32,6 +32,7 @@ __all__ = [
     "matches_naming",
     "resolve_rule",
     "rule_tags",
+    "strip_iso_date_prefix",
 ]
 
 _TOKEN_PATTERN: Final[re.Pattern[str]] = re.compile(r"\{([^{}]*)\}")
@@ -45,6 +46,10 @@ _ISO_DATE_PATTERN: Final[str] = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
 # not police vocabulary.
 _SLUG_PATTERN: Final[str] = r"[^/\\]+"
 _NEVER_MATCH_PATTERN: Final[str] = r"(?!)"
+_ISO_DATE_PREFIX_GROUP: Final[str] = "date"
+_ISO_DATE_PREFIX: Final[re.Pattern[str]] = re.compile(
+    rf"(?P<{_ISO_DATE_PREFIX_GROUP}>{_ISO_DATE_PATTERN})-"
+)
 
 
 def resolve_rule(
@@ -158,6 +163,18 @@ def _is_valid_iso_date(value: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def strip_iso_date_prefix(stem: str) -> str:
+    """Drop a leading ``YYYY-MM-DD-`` from a stem, only when it is a real calendar date.
+
+    A stem without such a prefix, or whose prefix is not a valid date such as
+    ``2026-13-45-``, is returned unchanged.
+    """
+    match = _ISO_DATE_PREFIX.match(stem)
+    if match is None or not _is_valid_iso_date(match.group(_ISO_DATE_PREFIX_GROUP)):
+        return stem
+    return stem[match.end() :]
 
 
 def rule_tags(config: OrganizationConfig | None) -> Sequence[str]:

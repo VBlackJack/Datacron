@@ -7,6 +7,12 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
+## [Unreleased]
+
+### Added
+
+- **`reorganize --dry-run` reports accumulation of notes per folder**: `--series-min N` lists the groups of at least `N` notes (minimum 2) that share a series key taken from the file name (leading date removed, words before the first number token), and `--cluster-min N` lists the groups of at least `N` notes without a subject tag that share a name prefix, with the subject's tag when the name starts with a registered subject or alias. `--accumulation-folder REL` (repeatable) restricts both blocks and is a configuration error (exit `2`) without one of the two options, and a value that is blank, absolute, carries a drive letter or has a `..` segment is refused with exit code `2`. Informative only: no deviation, the exit code and the `organization-plan-v2` schema are unchanged, the JSON keys `series` and `name_clusters` appear only when their option is passed, and `apply_organization_manifest` is unaffected. Unlike `--freshness-days`, both options still require a `VAULT.yaml`. Known limits: names only are read, a series whose notes carry no number is not seen, two spellings of one series give two keys, and a name matches a subject only when both spell their word separators with `-`.
+
 ## [2026.1208.01] - 2026-12-08
 
 ### Changed
