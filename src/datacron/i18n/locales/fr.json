@@ -770,6 +770,7 @@
       "migrate_keep_source": "Conserver les fichiers sources dans le Vault Docs (--keep-source)",
       "migrate_button": "Lancer la migration Dual-Vault",
       "memory_from_env_hint": "Vault mémoire issu de l'environnement : {path}",
+      "memory_env_not_applied_hint": "DATACRON_MEMORY_ROOT ({path}) n'est pas utilisé pour ce vault. Indiquez un vault mémoire pour passer en Dual-Vault.",
       "migrate_reconfigure_clients": "Reconfigurer les clients MCP détectés pour la nouvelle organisation",
       "install_scope_label": "Portée de configuration des clients",
       "migrate_cleanup_confirm": "Supprimer .datacron/, _memory/ et _runbooks/ du Vault Docs après la copie vérifiée ? Tout client encore pointé vers l'ancienne organisation ne verra plus sa mémoire.",

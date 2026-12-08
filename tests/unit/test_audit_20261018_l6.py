@@ -305,7 +305,7 @@ def test_environment_memory_root_applies_only_to_the_environment_vault(
     """Same rule as the server: the environment memory root is ignored for a foreign vault.
 
     Foreign means DATACRON_VAULT_ROOT is set and names another vault; with no
-    environment vault root, the environment memory root applies.
+    environment vault root, the environment memory root does not apply.
     """
     env_vault = tmp_path / "env-vault"
     env_memory = tmp_path / "env-memory"
@@ -335,7 +335,7 @@ def test_environment_memory_root_applies_only_to_the_environment_vault(
     monkeypatch.delenv("DATACRON_VAULT_ROOT")
     reset_settings_cache()
     _root, unset_settings = _build_runtime_settings(CompanionProfile(vault_path=str(other_vault)))
-    assert unset_settings.memory_root == env_memory.resolve()
+    assert unset_settings.memory_root is None
 
 
 # ---------------------------------------------------------------------------

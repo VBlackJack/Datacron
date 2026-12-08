@@ -1753,6 +1753,12 @@ function renderState(state) {
       path: rdy.memory_root
     });
     memHint.hidden = false;
+  } else if (rdy.memory_env_unused_root) {
+    memInput.removeAttribute("placeholder");
+    memHint.textContent = formatText(state.i18n.vaults.memory_env_not_applied_hint, {
+      path: rdy.memory_env_unused_root
+    });
+    memHint.hidden = false;
   } else {
     memInput.removeAttribute("placeholder");
     memHint.textContent = "";

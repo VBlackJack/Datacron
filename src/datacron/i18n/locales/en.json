@@ -770,6 +770,7 @@
       "migrate_keep_source": "Keep source copies in Docs Vault (--keep-source)",
       "migrate_button": "Run Dual-Vault Migration",
       "memory_from_env_hint": "Memory vault from the environment: {path}",
+      "memory_env_not_applied_hint": "DATACRON_MEMORY_ROOT ({path}) is not used for this vault. Enter a memory vault to use Dual-Vault.",
       "migrate_reconfigure_clients": "Reconfigure the detected MCP clients for the new layout",
       "install_scope_label": "Client configuration scope",
       "migrate_cleanup_confirm": "Remove .datacron/, _memory/ and _runbooks/ from the Docs Vault after the verified copy? Every client still pointing at the old layout will stop seeing its memory.",
