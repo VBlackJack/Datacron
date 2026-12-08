@@ -38,7 +38,7 @@
       "invalid_arguments": "Nothing ran. Fix the arguments listed in fields, missing and unexpected to match the tool's inputSchema, then call again.",
       "heading_path_not_found": "Nothing was read. heading_path must be the full trail from the note's top heading, for example Title / Section. Pass one of the listed candidates (heading_path with its heading_occurrence), or inspect the headings with get_note format=map.",
       "heading_path_ambiguous": "Nothing was read. Several sections share this trail: pass one candidate's heading_path (list form) with its heading_occurrence (1-based), both taken from the listed candidates.",
-      "recovery_required": "Stop writers and inspect recovery. Preserve the operation journal and pending files.",
+      "recovery_required": "Stop writers, then run `datacron ops inspect` and, only after reading its output, `datacron ops repair`. Preserve the operation journal and pending files.",
       "manifest_already_committed_state_diverged": "This manifest is already committed and the vault changed since; nothing is corrupt and no recovery is needed. Do not replay it: plan a new manifest from the current vault state.",
       "context_budget_too_small": "Retry with required_tokens or read _memory/INIT.md. Reuse a known contract hash only when its instructions remain in context.",
       "committed_index_incomplete": "The note is already committed. Repair indexing and reread it; do not create a new write request.",
@@ -54,8 +54,8 @@
     },
     "health": {
       "index_stale": "After resolving identity and recovery blockers, reconcile or rebuild the index, then verify health.",
-      "identity_mismatch": "Run ops inspect-id and review each authority before selecting an explicit repair.",
-      "writes_disabled": "Check read-only mode, configured write paths and durability policy before enabling writes.",
+      "identity_mismatch": "Run `datacron ops inspect-id` and review each authority before selecting an explicit repair.",
+      "writes_disabled": "Check read-only mode, configured write paths and durability policy before enabling writes. To turn writes on, the user reruns the Datacron installer and chooses write access, or opens Datacron Companion > MCP Clients, ticks Enable confined write tools and clicks Configure Selected Client, then restarts the MCP client.",
       "integrity_review": "Read full health findings and resolve the reported integrity or scrubber anomalies before maintenance."
     }
   },
@@ -208,7 +208,7 @@
       "stdio_intro": "Add this server to your Claude Code (stdio) MCP config:",
       "clients_registered": "MCP clients registered:",
       "restart_clients": "Restart all already-open MCP clients to inherit the user environment.",
-      "verify_hint": "Verify from your client with get_health, or run `datacron status`.",
+      "verify_hint": "Restart the clients listed above, then ask your assistant to call get_health (or run `datacron status`).",
       "unknown_install_scope": "Unknown install scope {scope}. Expected one of {choices}.",
       "unknown_durability": "Unknown durability {durability}. Expected one of {choices}.",
       "unknown_tool_profile": "Unknown tool profile {profile}. Expected one of {choices}.",
@@ -573,7 +573,10 @@
       "id_label_frontmatter": "frontmatter",
       "id_label_canonical": "canonical",
       "note_changed": "note changed since inspection (hash mismatch); re-read and retry",
-      "id_sources_changed": "identity sources changed since inspection; re-read and retry"
+      "id_sources_changed": "identity sources changed since inspection; re-read and retry",
+      "restore_before_meaning": "  restore-before puts back the exact bytes the operation started from.",
+      "adopt_disk_meaning": "  adopt-disk keeps the bytes now on disk as the result of the operation.",
+      "repair_command": "  to apply: datacron ops repair --operation-id {operation_id} --action {action} --expected-disk-hash {disk_hash} --confirm {operation_id}{vault_args}"
     },
     "index": {
       "help": "Build or refresh the FTS5 index for the vault.",
@@ -635,7 +638,7 @@
       "wrote_entry": "Wrote Datacron MCP entry to {target}"
     },
     "app": {
-      "help": "Datacron -- local-first MCP server for Markdown vaults.",
+      "help": "Datacron -- local MCP server that gives your AI assistant a lasting memory in a Markdown vault. Start: datacron setup - Try: datacron demo",
       "version_help": "Show the version and exit.",
       "lang_unrecognised": "Warning: unrecognised {env_var} value {value}; using English. Supported values: en, fr."
     },
@@ -691,7 +694,7 @@
     "health_failed_summary": "Reliability scan failed: {detail}",
     "health_failed_fix": "Fix VAULT.yaml or unreadable vault files and re-run `datacron doctor`.",
     "health_issues_summary": "Reliability scan found {issues} issue(s) across {notes_count} notes.",
-    "health_issues_fix": "Run `get_health(detail='full')` from MCP or fix frontmatter/links.",
+    "health_issues_fix": "Run `datacron graph-health` or open Companion > Graph & Memory, then fix the listed frontmatter or links.",
     "health_ok_summary": "Reliability scan clean ({notes_count} admitted notes).",
     "policy_error_summary": "Locked system policy failed to load: {detail}",
     "policy_error_fix": "Repair or verify the enterprise policy.yaml file and permissions.",
@@ -756,7 +759,7 @@
       "mode_unconfigured": "Unconfigured",
       "cta_configure": "Configure Vault",
       "cta_sync": "Synchronize & Verify Index",
-      "cta_search": "Test Hybrid Search",
+      "cta_search": "Search your notes",
       "card_notes": "Indexed Notes",
       "card_chunks": "Indexed Chunks",
       "card_generation": "Index Generation",
@@ -929,8 +932,8 @@
       "status_installed": "installed",
       "status_failed": "failed",
       "targets_label": "MCP client configuration status",
-      "configure_done_one": "{count} client configured, {failed} failed.",
-      "configure_done_other": "{count} clients configured, {failed} failed.",
+      "configure_done_one": "{count} client configured, {failed} failed. Restart the client to apply the change.",
+      "configure_done_other": "{count} clients configured, {failed} failed. Restart the clients to apply the change.",
       "errors_title": "Errors"
     },
     "history": {
@@ -1041,7 +1044,7 @@
       "revert_index_incomplete": "The note was restored but the search index was not refreshed; run Synchronize Index.",
       "revert_conflict": "The note changed since this list was loaded. Reload the inbox and look at the change again before reverting.",
       "revert_busy": "Another Datacron writer holds the vault. Nothing was changed; try again in a moment.",
-      "revert_unavailable_creation": "A creation cannot be reverted from the inbox.",
+      "revert_unavailable_creation": "A creation cannot be reverted from the inbox. To undo it, delete or move the note file yourself.",
       "revert_unavailable_history": "The previous text is no longer stored, so this change cannot be reverted."
     },
     "settings": {
@@ -1105,7 +1108,7 @@
       "inbox_writes_disabled": "Writes are disabled for this vault, so nothing was reverted.",
       "inbox_expected_hash_required": "expected_hash must be the current SHA-256 of the note.",
       "inbox_revert_conflict": "The note changed since you loaded it, so nothing was reverted. Reload the inbox.",
-      "inbox_revert_creation": "A creation cannot be reverted: there is no earlier text to restore.",
+      "inbox_revert_creation": "A creation cannot be reverted: there is no earlier text to restore. To undo it, delete or move the note file yourself.",
       "inbox_history_unavailable": "The earlier text of this change is no longer stored, so it cannot be restored.",
       "inbox_note_missing": "The note no longer exists at this path.",
       "inbox_revert_noop": "The note already has that earlier text.",

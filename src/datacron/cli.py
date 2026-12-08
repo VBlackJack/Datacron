@@ -361,6 +361,20 @@ def _yes_no(value: bool) -> str:
     return t("cli.setup.answer_yes") if value else t("cli.setup.answer_no")
 
 
+_OPS_VAULT_OPTION: Final[str] = "--vault"
+_OPS_MEMORY_VAULT_OPTION: Final[str] = "--memory-vault"
+
+
+def _ops_vault_args(vault: Path | None, memory_vault: Path | None) -> str:
+    """Repeat the vault options the user passed, so a printed command targets the same vault."""
+    parts: list[str] = []
+    if vault is not None:
+        parts.append(f'{_OPS_VAULT_OPTION} "{vault}"')
+    if memory_vault is not None:
+        parts.append(f'{_OPS_MEMORY_VAULT_OPTION} "{memory_vault}"')
+    return "".join(f" {part}" for part in parts)
+
+
 def _availability(value: bool) -> str:
     """Display whether a repair action is available, in the CLI language."""
     return t("cli.common.available") if value else t("cli.common.unavailable")
@@ -469,7 +483,7 @@ def init(
 
     try:
         result = initialize_vault(vault_path, force=force, memory_root=sidecar_memory_root)
-    except NotADirectoryError as exc:
+    except (NotADirectoryError, LinkedPathError) as exc:
         _error(str(exc))
 
     if not result.created:
@@ -605,6 +619,33 @@ def ops_inspect(
         adopt_status = _availability(item.adopt_disk_available)
         _print(f"  restore-before: {restore_status}")
         _print(f"  adopt-disk: {adopt_status}")
+        if item.disk_hash:
+            vault_args = _ops_vault_args(vault, memory_vault)
+            offered = (
+                (
+                    item.restore_before_available,
+                    "cli.ops.restore_before_meaning",
+                    _OpsRepairAction.RESTORE_BEFORE,
+                ),
+                (
+                    item.adopt_disk_available,
+                    "cli.ops.adopt_disk_meaning",
+                    _OpsRepairAction.ADOPT_DISK,
+                ),
+            )
+            for is_available, meaning_key, repair_action in offered:
+                if not is_available:
+                    continue
+                _print(t(meaning_key))
+                _print(
+                    t(
+                        "cli.ops.repair_command",
+                        operation_id=item.operation_id,
+                        action=repair_action.value,
+                        disk_hash=item.disk_hash,
+                        vault_args=vault_args,
+                    )
+                )
     _print(t("cli.ops.no_changes"))
     _log_completion("ops.inspect", started)
 

@@ -38,7 +38,7 @@
       "invalid_arguments": "Rien n'a été exécuté. Corriger les arguments listés dans fields, missing et unexpected pour respecter l'inputSchema de l'outil, puis rappeler.",
       "heading_path_not_found": "Rien n'a été lu. heading_path doit être le chemin complet depuis le titre de plus haut niveau de la note, par exemple Titre / Section. Passer l'un des candidats listés (heading_path avec son heading_occurrence), ou inspecter les titres avec get_note format=map.",
       "heading_path_ambiguous": "Rien n'a été lu. Plusieurs sections partagent ce chemin : passer le heading_path d'un candidat (forme liste) avec son heading_occurrence (à partir de 1), tous deux repris des candidats listés.",
-      "recovery_required": "Arrêter les processus d'écriture et inspecter la récupération. Préserver le journal d'opérations et les fichiers en attente.",
+      "recovery_required": "Arrêter les processus d'écriture, puis exécuter `datacron ops inspect` et, seulement après avoir lu sa sortie, `datacron ops repair`. Préserver le journal d'opérations et les fichiers en attente.",
       "manifest_already_committed_state_diverged": "Ce manifeste est déjà appliqué et le vault a changé depuis ; rien n'est corrompu et aucune récupération n'est requise. Ne pas le rejouer : planifier un nouveau manifeste à partir de l'état actuel du vault.",
       "context_budget_too_small": "Réessayer avec required_tokens ou lire _memory/INIT.md. Ne réutiliser une empreinte de contrat connue que si ses instructions restent en contexte.",
       "committed_index_incomplete": "La note est déjà enregistrée. Réparer l'indexation et la relire ; ne pas créer une nouvelle requête d'écriture.",
@@ -54,8 +54,8 @@
     },
     "health": {
       "index_stale": "Après résolution des blocages d'identité et de récupération, réconcilier ou reconstruire l'index, puis vérifier l'état de santé.",
-      "identity_mismatch": "Exécuter ops inspect-id et examiner chaque autorité avant de sélectionner une réparation explicite.",
-      "writes_disabled": "Vérifier le mode lecture seule, les chemins d'écriture configurés et la politique de durabilité avant d'activer les écritures.",
+      "identity_mismatch": "Exécuter `datacron ops inspect-id` et examiner chaque autorité avant de sélectionner une réparation explicite.",
+      "writes_disabled": "Vérifier le mode lecture seule, les chemins d'écriture configurés et la politique de durabilité avant d'activer les écritures. Pour activer les écritures, l'utilisateur relance l'installeur Datacron et choisit l'accès en écriture, ou ouvre Datacron Companion > Clients MCP, coche Activer les outils d'écriture confinés et clique sur Configurer le client sélectionné, puis redémarre le client MCP.",
       "integrity_review": "Lire les résultats complets d'état de santé et résoudre les anomalies d'intégrité ou du scrubber signalées avant toute maintenance."
     }
   },
@@ -208,7 +208,7 @@
       "stdio_intro": "Ajoutez ce serveur à votre configuration MCP de Claude Code (stdio) :",
       "clients_registered": "Clients MCP enregistrés :",
       "restart_clients": "Redémarrez tous les clients MCP déjà ouverts pour qu'ils héritent de l'environnement utilisateur.",
-      "verify_hint": "Vérifiez depuis votre client avec get_health, ou exécutez `datacron status`.",
+      "verify_hint": "Redémarrez les clients listés ci-dessus, puis demandez à votre assistant d'appeler get_health (ou exécutez `datacron status`).",
       "unknown_install_scope": "Portée d'installation inconnue {scope}. Valeurs attendues : {choices}.",
       "unknown_durability": "Durabilité inconnue {durability}. Valeurs attendues : {choices}.",
       "unknown_tool_profile": "Profil d'outils inconnu {profile}. Valeurs attendues : {choices}.",
@@ -573,7 +573,10 @@
       "id_label_frontmatter": "frontmatter",
       "id_label_canonical": "canonique",
       "note_changed": "la note a changé depuis l'inspection (hash différent) ; relisez-la et réessayez",
-      "id_sources_changed": "les sources d'identité ont changé depuis l'inspection ; relisez-les et réessayez"
+      "id_sources_changed": "les sources d'identité ont changé depuis l'inspection ; relisez-les et réessayez",
+      "restore_before_meaning": "  restore-before remet les octets exacts dont l'opération est partie.",
+      "adopt_disk_meaning": "  adopt-disk garde comme résultat de l'opération les octets présents sur le disque.",
+      "repair_command": "  pour appliquer : datacron ops repair --operation-id {operation_id} --action {action} --expected-disk-hash {disk_hash} --confirm {operation_id}{vault_args}"
     },
     "index": {
       "help": "Construit ou rafraîchit l'index FTS5 du vault.",
@@ -635,7 +638,7 @@
       "wrote_entry": "Entrée MCP Datacron écrite dans {target}"
     },
     "app": {
-      "help": "Datacron -- serveur MCP local-first pour vaults Markdown.",
+      "help": "Datacron -- serveur MCP local qui donne à votre assistant IA une mémoire durable dans un vault Markdown. Démarrer : datacron setup - Essayer : datacron demo",
       "version_help": "Affiche la version et quitte.",
       "lang_unrecognised": "Avertissement : valeur {env_var} non reconnue {value} ; l'anglais est utilisé. Valeurs prises en charge : en, fr."
     },
@@ -691,7 +694,7 @@
     "health_failed_summary": "Échec de l'analyse de fiabilité : {detail}",
     "health_failed_fix": "Corrigez VAULT.yaml ou les fichiers illisibles puis relancez `datacron doctor`.",
     "health_issues_summary": "L'analyse de fiabilité a trouvé {issues} problème(s) sur {notes_count} notes.",
-    "health_issues_fix": "Exécutez `get_health(detail='full')` via MCP ou corrigez le frontmatter et les liens.",
+    "health_issues_fix": "Exécutez `datacron graph-health` ou ouvrez Companion > Graphe & Mémoire, puis corrigez le frontmatter ou les liens listés.",
     "health_ok_summary": "Analyse de fiabilité saine ({notes_count} notes admises).",
     "policy_error_summary": "Échec du chargement de la politique système verrouillée : {detail}",
     "policy_error_fix": "Réparez ou vérifiez le fichier policy.yaml entreprise et ses permissions.",
@@ -756,7 +759,7 @@
       "mode_unconfigured": "Non configuré",
       "cta_configure": "Configurer le Vault",
       "cta_sync": "Synchroniser et vérifier l'index",
-      "cta_search": "Tester la recherche hybride",
+      "cta_search": "Rechercher dans vos notes",
       "card_notes": "Notes indexées",
       "card_chunks": "Fragments indexés",
       "card_generation": "Génération d'index",
@@ -929,8 +932,8 @@
       "status_installed": "installé",
       "status_failed": "échec",
       "targets_label": "État de la configuration des clients MCP",
-      "configure_done_one": "{count} client configuré, {failed} en échec.",
-      "configure_done_other": "{count} clients configurés, {failed} en échec.",
+      "configure_done_one": "{count} client configuré, {failed} en échec. Redémarrez le client pour appliquer le changement.",
+      "configure_done_other": "{count} clients configurés, {failed} en échec. Redémarrez les clients pour appliquer le changement.",
       "errors_title": "Erreurs"
     },
     "history": {
@@ -1041,7 +1044,7 @@
       "revert_index_incomplete": "La note a été restaurée mais l'index de recherche n'a pas été rafraîchi ; lancez Synchroniser l'index.",
       "revert_conflict": "La note a changé depuis le chargement de cette liste. Rechargez la boîte de réception et relisez le changement avant de restaurer.",
       "revert_busy": "Un autre écrivain Datacron tient le vault. Rien n'a été modifié ; réessayez dans un instant.",
-      "revert_unavailable_creation": "Une création n'a pas d'état antérieur à restaurer.",
+      "revert_unavailable_creation": "Une création n'a pas d'état antérieur à restaurer. Pour la retirer, supprimez ou déplacez vous-même le fichier de la note.",
       "revert_unavailable_history": "Le texte précédent n'est plus conservé : l'état antérieur ne peut pas être restauré."
     },
     "settings": {
@@ -1105,7 +1108,7 @@
       "inbox_writes_disabled": "Les écritures sont désactivées pour ce vault : rien n'a été restauré.",
       "inbox_expected_hash_required": "expected_hash doit être le SHA-256 actuel de la note.",
       "inbox_revert_conflict": "La note a changé depuis son chargement : rien n'a été restauré. Rechargez la boîte de réception.",
-      "inbox_revert_creation": "Une création n'a pas d'état antérieur : il n'y a pas de texte antérieur à restaurer.",
+      "inbox_revert_creation": "Une création n'a pas d'état antérieur : il n'y a pas de texte antérieur à restaurer. Pour la retirer, supprimez ou déplacez vous-même le fichier de la note.",
       "inbox_history_unavailable": "Le texte antérieur de ce changement n'est plus conservé : il ne peut pas être restauré.",
       "inbox_note_missing": "La note n'existe plus à ce chemin.",
       "inbox_revert_noop": "La note a déjà ce texte antérieur.",
