@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.VBlackJack/datacron",
-  "description": "Local-first MCP server that exposes a Markdown vault through MCP.",
+  "description": "Local MCP server that gives your AI assistant a lasting memory in a Markdown vault.",
   "repository": {
     "url": "https://github.com/VBlackJack/Datacron",
     "source": "github"

@@ -59,6 +59,7 @@ jobs:
   lint-type-test:
     name: Invariant gate (Py${{ matrix.python-version }} / ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     needs: scope
     strategy:
       fail-fast: false

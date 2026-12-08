@@ -28,7 +28,7 @@ build-constraint-dependencies = ["hatchling>=1.27,<2"]
 [project]
 name = "datacron"
 dynamic = ["version"]
-description = "Local-first MCP server that exposes a Markdown vault through MCP."
+description = "Local MCP server that gives your AI assistant a lasting memory in a Markdown vault."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
@@ -41,7 +41,6 @@ classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: Apache Software License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
@@ -184,7 +183,7 @@ line-ending = "lf"
 [tool.mypy]
 python_version = "3.11"
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "scripts", "packaging"]
 plugins = ["pydantic.mypy"]
 warn_unused_ignores = true
 warn_return_any = true
