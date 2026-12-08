@@ -43,7 +43,10 @@ permission covers only three dedicated subfolders: `<vault>/_memory`, `<vault>/_
 enterprise `policy.yaml` ceilings (`force_read_only`, `allowed_write_roots`) block writing even
 when this permission is enabled.
 
-You can enable writing later by running setup again, then restarting the AI assistant so it
+From the graphical route, open Datacron Companion > MCP Clients, tick **Enable confined write
+tools**, click **Configure Selected Client**, then restart the AI client.
+
+You can also enable writing later by running setup again, then restarting the AI assistant so it
 reloads the configuration:
 
 ```bash
@@ -249,6 +252,13 @@ its `regex:` line. To add ripgrep:
    `capabilities.regex_search_ripgrep` in `session_context`. If that is still `false` after
    the restart, set `DATACRON_RIPGREP_PATH` to the absolute path of `rg` (on Windows,
    `(Get-Command rg).Source` prints it) in the environment of the server.
+
+## How do I update Datacron?
+
+1. Rerun the latest `Datacron-Setup.exe` and choose **Keep** when it finds your existing
+   configuration, or run `python -m pip install --upgrade datacron` for a PyPI install.
+2. Restart your AI clients so they load the new version.
+3. Run `datacron doctor` to confirm that everything is still wired up.
 
 ## Where are the logs, and how do I diagnose a problem?
 

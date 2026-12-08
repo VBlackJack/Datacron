@@ -1,28 +1,41 @@
 # Datacron
 
-> Local MCP server to query and maintain a Markdown vault from Claude, Codex, Gemini, or
-> another stdio MCP client, without sending the whole vault into the context.
+> Datacron gives your AI assistant a memory that lasts between conversations: it saves
+> decisions, people and project facts as plain Markdown notes on your computer, finds them
+> when you ask, and lets you see and undo everything it wrote.
+
+**English** | [Français](https://github.com/VBlackJack/Datacron/blob/main/README.fr.md)
 
 <!-- mcp-name: io.github.VBlackJack/datacron -->
 
-[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Python: 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](pyproject.toml)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/VBlackJack/Datacron/blob/main/LICENSE)
+[![Python: 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](https://github.com/VBlackJack/Datacron/blob/main/pyproject.toml)
 [![MCP: local stdio](https://img.shields.io/badge/MCP-local_stdio-purple)](#mcp-tools)
 [![CI](https://github.com/VBlackJack/datacron/actions/workflows/ci.yml/badge.svg)](https://github.com/VBlackJack/datacron/actions/workflows/ci.yml)
 
-**English** | [Français](https://github.com/VBlackJack/Datacron/blob/main/README.fr.md)
+Datacron is a local MCP server: it lets Claude, Codex, Gemini, or another stdio MCP client
+query and maintain a Markdown vault without sending the whole vault into the context.
+
+## Try it in 5 minutes (Windows)
+
+1. Download `Datacron-Setup.exe` from the
+   [latest Release](https://github.com/VBlackJack/datacron/releases/latest) and double-click it.
+   No Python, no terminal, no administrator rights.
+2. Pick your notes folder as the vault and leave **Index this vault now** checked. Your assistant can read
+   the notes but not change them: writing stays off unless you tick it.
+3. Finish, then restart Claude Desktop (or your client) so it loads Datacron. Claude Desktop does not present the server instructions: paste the session start line printed by setup into your Claude preferences.
+4. Ask: "Find the notes for my project and summarize its status with sources."
+5. Optional: in a new terminal, run `datacron demo`. It creates a temporary sample vault, runs a
+   confined write, an audited update and a revert, then deletes the sample vault.
+
+Full guide: [Windows installation](https://github.com/VBlackJack/Datacron/blob/main/docs/en/installation-windows.md).
+Other platforms: see [Installation](#installation).
 
 ## What can you do with Datacron?
 
 Recover project context, prepare for a conversation, and keep track of commitments.
 Datacron gives your assistant durable memory in readable, editable Markdown. Your notes
 remain usable independently of the client you choose.
-
-**Offline library:** build a browsable Markdown
-library for Obsidian or another local reader, with a home page and topic indexes.
-Review proposed rewrites, splits and archives before changing the source vault.
-See the [offline library guide](https://github.com/VBlackJack/Datacron/blob/main/docs/en/human-library.md) and the
-[2026.0913.02 release notes](https://github.com/VBlackJack/Datacron/blob/main/docs/en/offline-library-release-notes.md).
 
 | Need | Example request to your assistant |
 |---|---|
@@ -36,6 +49,12 @@ The assistant orchestrates these requests using the available tools and granted 
 A shared protocol guides reading, people updates, and write verification. Ambiguous identities
 require clarification; storing a deadline does not schedule a reminder.
 [Explore daily follow-up](https://github.com/VBlackJack/Datacron/blob/main/docs/en/memory-discipline.md).
+
+**Offline library:** build a browsable Markdown
+library for Obsidian or another local reader, with a home page and topic indexes.
+Review proposed rewrites, splits and archives before changing the source vault.
+See the [offline library guide](https://github.com/VBlackJack/Datacron/blob/main/docs/en/human-library.md) and the
+[2026.0913.02 release notes](https://github.com/VBlackJack/Datacron/blob/main/docs/en/offline-library-release-notes.md).
 
 **Start here:** [install](#installation) · [first session](#first-session) ·
 [user guide](https://github.com/VBlackJack/Datacron/blob/main/docs/en/user-guide.md) · [MCP reference](#mcp-tools) ·
@@ -75,6 +94,20 @@ Or, to install only the application:
 ```bash
 python -m pip install -e .
 ```
+
+### Standalone binaries
+
+Each [Release](https://github.com/VBlackJack/datacron/releases/latest) also attaches one
+single-file executable per platform, with no Python required, and a `SHA256SUMS` file:
+
+| Platform | Asset |
+|---|---|
+| Windows (x64) | `datacron-windows-x64.exe` |
+| macOS (Apple silicon, arm64 only) | `datacron-macos-arm64` |
+| Linux (x64) | `datacron-linux-x64` |
+
+Check the download against `SHA256SUMS` before running it. The binary bundles the full CLI,
+including `datacron setup`.
 
 ### Requirements
 
@@ -170,6 +203,10 @@ The link imports this example. Open LM Studio's MCP editor and replace both
 
 The example does not enable write tools. CLI setup is safer for packaged installations
 because it writes the actual executable path automatically.
+
+Small local models choose better from a short tool list: add `--tool-profile essential` to the
+setup command above (or set `DATACRON_TOOL_PROFILE=essential` in the `env` block) to register the
+5-tool [essential profile](https://github.com/VBlackJack/Datacron/blob/main/docs/en/essential-profile.md).
 
 Restart the configured client or clients after installation.
 
@@ -386,6 +423,9 @@ MCP resources:
 - `datacron://vault/info`
 - `datacron://policy/active`
 
+Project runbooks use a separate tool, `runbook_capture`, which files each durable project fact
+in that project's runbook. See [Runbooks](https://github.com/VBlackJack/Datacron/blob/main/docs/en/runbooks.md).
+
 ## Search
 
 `search_text` combines several signals:
@@ -538,7 +578,11 @@ ruff check .
 ruff format --check .
 mypy
 pytest
+python scripts/check_invariants.py
 ```
+
+`python scripts/check_invariants.py` is the local gate: run it with the commands above before
+you push, as CI does.
 
 ## License
 

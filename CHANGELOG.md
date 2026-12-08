@@ -15,6 +15,27 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 - **`create_note_ai` hints at a missing subject tag from the file name**: when a note is created inside the organization scope of a vault that declares a tag policy, and its file name starts with a registered subject or alias (leading date removed, split on `-`, longest match, case-insensitive, a tie between two subjects means no hint) while the note carries no subject-namespace tag and no state-note tag and the name is neither number-led nor a history name (`-history-`), the advisory `organization` object of the receipt carries `name_subject` (the registered subject tag) and a `next_step` sentence. Both keys appear only when the hint fires. It uses the same "no subject tag" test as `reorganize --dry-run --cluster-min`, looks forward only (no write tool edits the frontmatter tags of an existing note; retagging goes through a reorganization manifest), and never refuses or fails a write. No tool, input schema or memory protocol contract version changed, and the essential profile's `remember` does not show the hint. Known limit: a `heimdall-rs` note gets the hint for `heimdall` until its own subject is registered.
 
+### Fixed
+
+- **Windows: a first concurrent write on a new lock file no longer fails**: `hold_sidecar_lock` no longer writes a byte into the empty lock file, so a contended lock waits and refuses with `vault_lock_busy` instead of raising a permission error.
+- **A committed organization manifest no longer reports an internal error when the history purge fails**: the purge that follows the commit is guarded, and its failure is logged as a warning.
+- **Excluded folders and files match after Unicode normalization**: names are compared after NFC normalization and case folding, so an excluded name spelled with decomposed accents on disk is no longer indexed or served.
+- **`VAULT.yaml` and Companion profile compare-and-swap writes hold a lock from read to replace**: two writers that present the same expected hash can no longer both succeed; the loser gets a configuration conflict. A dry run takes no lock.
+- **`init --force` and `setup --force` write `VAULT.yaml` atomically**: the file is replaced durably, and a linked `.datacron` path is refused.
+- **Companion Memory Inbox**: the diff of an operation whose history is sealed (the note was later moved out of scope) returns `unavailable` instead of content.
+- **Companion**: listing notes on an indexed vault no longer fails; `GET /api/state` maps typed errors to the same 400, 409 and 403 responses as the other routes.
+- **Companion "Configure Selected Client"** keeps the tool profile already set on the client entry unless a policy restricts profiles, and passes the Companion language to the setup plan.
+- **`get_backlinks` returns the typed duplicate-identity error; `what_changed` logs an index refresh failure** instead of swallowing it.
+
+### Changed
+
+- **"Writes disabled" refusals and health guidance say how to turn writing on** (the installer, or Companion > MCP Clients), and recovery guidance names `datacron ops inspect` then `datacron ops repair`.
+- **`datacron ops inspect` explains each available repair action** and prints the ready-to-run `datacron ops repair` command, repeating the `--vault` and `--memory-vault` options you passed.
+- **`revert_note` and `runbook_capture` descriptions** say where `to_hash` comes from and which facts belong to which tool.
+- **Completion messages and help**: setup and Companion completion messages ask to restart the clients; the Companion home button reads "Search your notes"; `datacron --help`, the PyPI description and the registry description state what Datacron does.
+- **Documentation**: the README opens with the benefit and a 5-minute Windows trial; new sections cover standalone binaries, updating Datacron, the `DATACRON_VAULT_LOCK_TIMEOUT_SECONDS` variable and the `essential` profile for small local models; the `reorganize` exit code wording is corrected.
+- **CI and packaging**: the `lint-type-test` job has a timeout; `release.bat` prints a working `gh pr create` line; the legacy licence classifier is removed; mypy also checks `scripts` and `packaging`.
+
 ## [2026.1208.01] - 2026-12-08
 
 ### Changed

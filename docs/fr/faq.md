@@ -44,8 +44,11 @@ dans Datacron Setup. L'autorisation par défaut couvre uniquement trois sous-dos
 certifié `--read-only` et une politique entreprise verrouillée `policy.yaml` (`force_read_only`,
 `allowed_write_roots`) bloquent l'écriture même quand cette autorisation est activée.
 
-Tu peux activer l'écriture plus tard en relançant le setup, puis redémarrer l'assistant IA pour
-qu'il recharge la configuration :
+Par la voie graphique, ouvre Datacron Companion > Clients MCP, coche **Activer les outils
+d'écriture confinés**, clique sur **Configurer le client sélectionné**, puis redémarre le client IA.
+
+Tu peux aussi activer l'écriture plus tard en relançant le setup, puis redémarrer l'assistant IA
+pour qu'il recharge la configuration :
 
 ```bash
 datacron setup --yes --vault "CHEMIN_VAULT" --client all --scope both --enable-write
@@ -260,6 +263,14 @@ backend utilisé sur sa ligne `regex:`. Pour ajouter ripgrep :
    `capabilities.regex_search_ripgrep` de `session_context`. S'il vaut toujours `false` après
    le redémarrage, définis `DATACRON_RIPGREP_PATH` avec le chemin absolu de `rg` (sous Windows,
    `(Get-Command rg).Source` l'affiche) dans l'environnement du serveur.
+
+## Comment mettre à jour Datacron ?
+
+1. Relance le dernier `Datacron-Setup.exe` et choisis **Garder** quand il trouve ta
+   configuration existante, ou lance `python -m pip install --upgrade datacron` pour une
+   installation PyPI.
+2. Redémarre tes clients IA pour qu'ils chargent la nouvelle version.
+3. Lance `datacron doctor` pour confirmer que tout est toujours branché.
 
 ## Où sont les logs et comment diagnostiquer un problème ?
 

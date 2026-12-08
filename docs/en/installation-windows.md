@@ -29,7 +29,7 @@ see the [frequently asked questions](faq.md).
      Clearing it is how you return to Single-Vault; otherwise setup keeps the Memory
      Vault your client entries already name.
    - **Runbooks folder inside the vault (optional)**: leave empty for the default `_runbooks` folder beside `_memory`, or point to a dedicated project runbooks folder.
-4. Leave **Index now** checked to build the index immediately (recommended), or
+4. Leave **Index this vault now** checked to build the index immediately (recommended), or
    uncheck it to do it later.
 5. **Choose a deployment profile** (**Deployment profile** page, optional): pick **Custom** to choose write permissions manually on the next page, **Enterprise Read-Only** for certified read-only mode with strict durability and the [essential profile](essential-profile.md) in read-only form (4 tools: `recall`, `what_changed`, `get_note`, `get_health`), or **Team Runbook** for strict durability with confined write access, the standard 23 tools and shared runbooks. Selecting **Enterprise Read-Only** or **Team Runbook** skips the manual Write page and ignores any stale machine-wide write checkbox from a prior install.
 6. **Allow note writing** (optional, Custom profile): by default, your AI assistants can read your notes

@@ -1,26 +1,42 @@
 # Datacron
 
-> Serveur MCP local pour interroger et maintenir un vault Markdown depuis Claude, Codex,
-> Gemini ou un autre client MCP stdio, sans envoyer tout le vault dans le contexte.
+> Datacron donne à ton assistant IA une mémoire qui dure d'une conversation à l'autre : il
+> enregistre les décisions, les personnes et les faits de tes projets dans de simples notes
+> Markdown sur ton ordinateur, les retrouve quand tu le demandes, et te laisse voir et annuler
+> tout ce qu'il a écrit.
 
-[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Python: 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](pyproject.toml)
+**Français** | [English](https://github.com/VBlackJack/Datacron/blob/main/README.md)
+
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/VBlackJack/Datacron/blob/main/LICENSE)
+[![Python: 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](https://github.com/VBlackJack/Datacron/blob/main/pyproject.toml)
 [![MCP: local stdio](https://img.shields.io/badge/MCP-local_stdio-purple)](#mcp-tools)
 [![CI](https://github.com/VBlackJack/datacron/actions/workflows/ci.yml/badge.svg)](https://github.com/VBlackJack/datacron/actions/workflows/ci.yml)
 
-**Français** | [English](https://github.com/VBlackJack/Datacron/blob/main/README.md)
+Datacron est un serveur MCP local : il permet à Claude, Codex, Gemini ou un autre client MCP
+stdio d'interroger et de maintenir un vault Markdown sans envoyer tout le vault dans le contexte.
+
+## Essai en 5 minutes (Windows)
+
+1. Télécharge `Datacron-Setup.exe` depuis la
+   [dernière Release](https://github.com/VBlackJack/datacron/releases/latest) et double-clique
+   dessus. Aucun Python, aucun terminal, aucun droit administrateur.
+2. Choisis ton dossier de notes comme vault et laisse cochée la case **Indexer ce vault maintenant**. Ton
+   assistant peut lire les notes mais pas les modifier : l'écriture reste désactivée tant que tu
+   ne la coches pas.
+3. Termine, puis redémarre Claude Desktop (ou ton client) pour qu'il charge Datacron. Claude Desktop ne présente pas les instructions du serveur : colle la ligne de démarrage de session affichée par l'installation dans tes préférences Claude.
+4. Demande : "Retrouve les notes de mon projet et résume son état avec les sources."
+5. Facultatif : dans un nouveau terminal, lance `datacron demo`. Il crée un vault d'exemple
+   temporaire, y fait une écriture confinée, une mise à jour auditée et une annulation, puis
+   supprime le vault d'exemple.
+
+Guide détaillé : [Installation sous Windows](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/installation-windows.md).
+Autres plateformes : voir [Installation](#installation).
 
 ## À quoi sert Datacron ?
 
 Retrouver le contexte d'un projet, préparer un échange et garder la trace des engagements :
 Datacron donne à ton assistant accès à une mémoire durable, lisible et modifiable en Markdown.
 Les notes restent utilisables indépendamment du client choisi.
-
-**Bibliothèque hors ligne :** préparez une
-bibliothèque Markdown consultable dans Obsidian ou un lecteur local, avec accueil et
-index thématiques. Révisez les réécritures, découpages et archives proposés avant de
-modifier le vault source. Voir le [guide hors ligne](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/human-library.md) et les
-[notes de version 2026.0913.02](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/offline-library-release-notes.md).
 
 | Besoin | Exemple de demande à ton assistant |
 |---|---|
@@ -34,6 +50,12 @@ L'assistant orchestre ces demandes avec les outils disponibles et les droits acc
 Le protocole commun guide la lecture, l'enrichissement des fiches personnes et la vérification
 des écritures. Une identité ambiguë demande clarification ; une échéance enregistrée ne programme
 pas de rappel. [Découvrir le suivi quotidien](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/memory-discipline.md).
+
+**Bibliothèque hors ligne :** préparez une
+bibliothèque Markdown consultable dans Obsidian ou un lecteur local, avec accueil et
+index thématiques. Révisez les réécritures, découpages et archives proposés avant de
+modifier le vault source. Voir le [guide hors ligne](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/human-library.md) et les
+[notes de version 2026.0913.02](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/offline-library-release-notes.md).
 
 **Commencer :** [installer](#installation) · [première session](#première-session) ·
 [guide utilisateur](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/user-guide.md) · [référence MCP](#mcp-tools) ·
@@ -73,6 +95,20 @@ Ou, pour installer seulement l'application :
 ```bash
 python -m pip install -e .
 ```
+
+### Binaires autonomes
+
+Chaque [Release](https://github.com/VBlackJack/datacron/releases/latest) joint aussi un
+exécutable monofichier par plateforme, sans Python requis, et un fichier `SHA256SUMS` :
+
+| Plateforme | Fichier |
+|---|---|
+| Windows (x64) | `datacron-windows-x64.exe` |
+| macOS (Apple silicon, arm64 uniquement) | `datacron-macos-arm64` |
+| Linux (x64) | `datacron-linux-x64` |
+
+Vérifie le téléchargement avec `SHA256SUMS` avant de le lancer. Le binaire embarque toute la CLI,
+y compris `datacron setup`.
 
 ### Prérequis
 
@@ -171,6 +207,12 @@ placeholders `<YOUR_VAULT>` avant de démarrer le serveur :
 
 L'exemple n'active pas les outils d'écriture. Le setup CLI est plus sûr pour les
 installations packagées, car il écrit automatiquement le vrai chemin de l'exécutable.
+
+Les petits modèles locaux choisissent mieux dans une liste d'outils courte : ajoute
+`--tool-profile essential` à la commande de setup ci-dessus (ou `DATACRON_TOOL_PROFILE=essential`
+dans le bloc `env`) pour enregistrer le
+[profil essentiel](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/essential-profile.md)
+de 5 outils.
 
 Redémarre le ou les clients configurés après l'installation.
 
@@ -387,6 +429,9 @@ Resources MCP :
 - `datacron://vault/info`
 - `datacron://policy/active`
 
+Les runbooks de projet passent par un outil à part, `runbook_capture`, qui range chaque fait
+durable d'un projet dans le runbook de ce projet. Voir [Runbooks](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/runbooks.md).
+
 ## Recherche
 
 `search_text` combine plusieurs signaux :
@@ -539,7 +584,11 @@ ruff check .
 ruff format --check .
 mypy
 pytest
+python scripts/check_invariants.py
 ```
+
+`python scripts/check_invariants.py` est le contrôle local : lance-le avec les commandes
+ci-dessus avant de pousser, comme le fait la CI.
 
 ## Licence
 

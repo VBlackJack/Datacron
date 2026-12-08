@@ -2,8 +2,11 @@
 
 **English** | [Français](../fr/index.md)
 
-Entry point for all documentation. Datacron is a local MCP server that queries and maintains
-a Markdown vault from Claude, without sending the whole vault into the context.
+Entry point for all documentation. Datacron gives your AI assistant a memory that lasts
+between conversations: it saves decisions, people and project facts as plain Markdown notes on
+your computer, finds them when you ask, and lets you see and undo everything it wrote. It is a
+local MCP server that queries and maintains a Markdown vault from Claude, without sending the
+whole vault into the context.
 
 ## Get started
 

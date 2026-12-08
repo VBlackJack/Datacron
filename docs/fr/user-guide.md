@@ -16,6 +16,11 @@ langage naturel, et ton assistant appelle les outils Datacron pour toi.
 
 ## Le modèle mental en une minute
 
+Datacron donne à ton assistant IA une mémoire qui dure d'une conversation à l'autre : il
+enregistre les décisions, les personnes et les faits de tes projets dans de simples notes
+Markdown sur ton ordinateur, les retrouve quand tu le demandes, et te laisse voir et annuler
+tout ce qu'il a écrit.
+
 Datacron indexe ton dossier de notes et, au lieu d'envoyer tout le vault dans le contexte,
 il renvoie à Claude uniquement les notes ou fragments (chunks) pertinents. Concrètement :
 
