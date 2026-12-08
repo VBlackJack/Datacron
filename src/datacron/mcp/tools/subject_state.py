@@ -32,10 +32,12 @@ from datacron.core.models import ChunkType
 from datacron.indexing.wikilinks import extract_wikilink_targets
 from datacron.mcp.tools.payloads import _redact_retrieval_text
 from datacron.organization.rules import resolve_rule
+from datacron.organization.stem_keys import untagged_name_subject
 from datacron.organization.subject_state import (
     SubjectNote,
     SubjectState,
     has_state_note_tag,
+    is_history_stem,
     note_subject_tags,
     summarize_subject,
 )
@@ -46,6 +48,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "FOLD_GUIDANCE",
+    "NAME_SUBJECT_GUIDANCE",
     "load_subject_notes",
     "placement_guidance",
     "subject_state_payload",
@@ -55,6 +58,11 @@ FOLD_GUIDANCE: Final[str] = (
     "Also fold this change into the subject's state note: update its dated state, "
     "add a dated one-line entry with a wikilink to this note, then set last_verified. "
     "The new note stays as the evidence."
+)
+NAME_SUBJECT_GUIDANCE: Final[str] = (
+    "This file name starts with the registered subject in name_subject, but the note carries "
+    "no subject tag. If the note is about that subject, tag the notes you create about it with "
+    "that tag; if the name only resembles it, ignore this."
 )
 _ROOT_FOLDER: Final[str] = ""
 _WINDOWS_SEPARATOR: Final[str] = "\\"
@@ -131,7 +139,11 @@ async def placement_guidance(
     Nothing here refuses a write: the note is already committed when this runs.
     The response names the folder the vault's rule expects when the note is
     elsewhere, and, for a note of a registered subject, the subject's state
-    notes and whether the new note already links one of them.
+    notes and whether the new note already links one of them. For a note inside the
+    organization scope, ``name_subject`` names the registered subject its file name
+    starts with, when exactly one does, with a ``next_step`` that leaves the tagging
+    to the writer. The hint requires no tag of the subject namespace (registered or
+    not), no state-note tag, and a name that is neither number-led nor a history name.
 
     Args:
         app: The running server.
@@ -177,6 +189,14 @@ async def placement_guidance(
             guidance["subject"] = subject_state_payload(app, state, max_state_notes)
             guidance["links_state_note"] = bool(targets & state_names)
             guidance["next_step"] = FOLD_GUIDANCE
+    elif not subjects and in_scope and not has_state_note_tag(tags):
+        stem = PurePosixPath(posix_rel_path).stem
+        name_subject = (
+            None if is_history_stem(stem) else untagged_name_subject(stem, tags, organization)
+        )
+        if name_subject is not None:
+            guidance["name_subject"] = name_subject
+            guidance["next_step"] = NAME_SUBJECT_GUIDANCE
     return guidance or None
 
 
