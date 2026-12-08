@@ -41,6 +41,7 @@ from datacron.companion.review_state import (
     update_review_state,
 )
 from datacron.config_contract import read_companion_profile
+from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import (
     COMPANION_REVERT_ACTOR,
     INBOX_DEFAULT_LIMIT,
@@ -67,8 +68,13 @@ from datacron.core.operation_log import (
     OperationLogError,
     OperationRecord,
 )
-from datacron.core.paths import PathConfinementError, sidecar_index_db
-from datacron.core.scope import NoteAdmissionError, admits_note_path
+from datacron.core.paths import PathConfinementError, normalize_rel_path_key, sidecar_index_db
+from datacron.core.scope import (
+    NoteAdmissionError,
+    ScopedVaultWriter,
+    admits_note_path,
+    history_candidates,
+)
 from datacron.core.security import SecretRedactor
 from datacron.core.vault_writer import (
     SecretWriteBlockedError,
@@ -407,6 +413,36 @@ def _limit_text(text: str) -> tuple[str, bool]:
     return text[:INBOX_DIFF_MAX_CHARS], True
 
 
+async def _is_sealed(app: DatacronApp, rec: OperationRecord, vault_root: Path) -> bool:
+    """Whether the note's history left the scope, so its bytes must not be served.
+
+    Mirrors the as_of read path: a note moved into an excluded location keeps the
+    journal records of its earlier life, which the scope seals.
+    """
+    fold_case = filesystem_folds_case(vault_root)
+    note_ids = frozenset({rec.note_id}) if rec.note_id else frozenset()
+    writer = app.vault_writer
+    if isinstance(writer, ScopedVaultWriter):
+        candidates = await writer.history_candidates_for(
+            rel_path_key=normalize_rel_path_key(rec.rel_path, fold_case=fold_case),
+            fold_case=fold_case,
+            note_ids=note_ids,
+        )
+    else:
+        candidates = await asyncio.to_thread(
+            history_candidates,
+            await writer.list_operations(),
+            app.scope,
+            rel_path_key=normalize_rel_path_key(rec.rel_path, fold_case=fold_case),
+            fold_case=fold_case,
+            note_ids=note_ids,
+            readable=lambda _rel_path: True,
+        )
+    return (rec.note_id is not None and rec.note_id in candidates.sealed_ids) or (
+        rec.operation_id in candidates.sealed_op_ids
+    )
+
+
 async def get_companion_inbox_diff(
     query: Mapping[str, Any],
     *,
@@ -415,8 +451,10 @@ async def get_companion_inbox_diff(
     """Return the change one operation made, as a unified diff over exact history bytes."""
     locale = companion_locale(profile_path)
     operation_id = _operation_id(query, locale)
-    app, _vault_root, _settings = _open_required(profile_path, locale)
+    app, vault_root, _settings = _open_required(profile_path, locale)
     rec = await _find_record(app, operation_id, locale)
+    if await _is_sealed(app, rec, vault_root):
+        return {"status": _STATUS_UNAVAILABLE}
     redact = SecretRedactor.retrieval_enabled(app.settings)
     after = await _after_bytes(app, rec)
     before: bytes | None = None
