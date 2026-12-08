@@ -547,7 +547,7 @@ class FilesystemVaultWriter:
                     operation=sanitized,
                     fault_injector=fault_injector,
                 )
-                self._operation_journal.purge_history()
+                self._purge_history_after_commit()
             return result
 
     def _validate_organization_manifest_capacity_sync(
@@ -2035,10 +2035,6 @@ def hold_sidecar_lock(
         allow_missing=True,
     )
     with lock_path.open("a+b") as lock_file:
-        lock_file.seek(0, os.SEEK_END)
-        if lock_file.tell() == 0:
-            lock_file.write(b"\x00")
-            lock_file.flush()
         _lock_file(lock_file, key, timeout_seconds)
         try:
             yield

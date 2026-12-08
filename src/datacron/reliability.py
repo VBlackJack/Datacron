@@ -332,11 +332,9 @@ def _admission_policy(
 def _is_admitted(rel_path: str, policy: NoteAdmissionPolicy) -> bool:
     """Report whether the served vault would hand this path to a reader."""
     parts = rel_path.split("/")
-    if any(
-        part.casefold() in policy.excluded_folders or part.startswith(".") for part in parts[:-1]
-    ):
+    if any(policy.excludes_folder(part) or part.startswith(".") for part in parts[:-1]):
         return False
-    return parts[-1].casefold() not in policy.excluded_files
+    return not policy.excludes_file(parts[-1])
 
 
 def _load_notes(

@@ -1556,9 +1556,8 @@ class OrganizationBatchTransaction:
                     allow_missing=False,
                 )
                 if safe_candidate.is_dir():
-                    if (
-                        safe_candidate.name.startswith(".")
-                        or safe_candidate.name.casefold() in policy.excluded_folders
+                    if safe_candidate.name.startswith(".") or policy.excludes_folder(
+                        safe_candidate.name
                     ):
                         continue
                     pending_directories.append(safe_candidate)
@@ -1566,7 +1565,7 @@ class OrganizationBatchTransaction:
                 if (
                     not safe_candidate.is_file()
                     or not safe_candidate.name.casefold().endswith(".md")
-                    or safe_candidate.name.casefold() in policy.excluded_files
+                    or policy.excludes_file(safe_candidate.name)
                 ):
                     continue
                 rel_path = self._relative_path(safe_candidate)
@@ -3952,11 +3951,9 @@ def _rel_path_is_admitted(rel_path: str, policy: NoteAdmissionPolicy) -> bool:
     parts = PurePosixPath(rel_path).parts
     if not parts:
         return False
-    if any(
-        part.startswith(".") or part.casefold() in policy.excluded_folders for part in parts[:-1]
-    ):
+    if any(part.startswith(".") or policy.excludes_folder(part) for part in parts[:-1]):
         return False
-    return parts[-1].casefold() not in policy.excluded_files
+    return not policy.excludes_file(parts[-1])
 
 
 def _require_exact_keys(

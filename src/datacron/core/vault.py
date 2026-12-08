@@ -27,6 +27,7 @@ import enum
 import json
 import os
 import re
+import unicodedata
 from collections.abc import AsyncIterator, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass
@@ -122,6 +123,15 @@ class NoMemoryRoot(enum.Enum):
 NO_MEMORY_ROOT: Final = NoMemoryRoot.NO_MEMORY_ROOT
 
 
+def _admission_key(name: str) -> str:
+    """Return the comparison key for an exclusion name: NFC then casefold.
+
+    macOS filesystems list names in NFD while configuration is typically NFC;
+    both spellings must meet at the same key.
+    """
+    return unicodedata.normalize("NFC", name).casefold()
+
+
 @final
 @dataclass(frozen=True)
 class NoteAdmissionPolicy:
@@ -134,13 +144,21 @@ class NoteAdmissionPolicy:
         object.__setattr__(
             self,
             "excluded_folders",
-            frozenset(item.casefold() for item in self.excluded_folders),
+            frozenset(_admission_key(item) for item in self.excluded_folders),
         )
         object.__setattr__(
             self,
             "excluded_files",
-            frozenset(item.casefold() for item in self.excluded_files),
+            frozenset(_admission_key(item) for item in self.excluded_files),
         )
+
+    def excludes_folder(self, name: str) -> bool:
+        """Return whether ``name`` is an excluded folder (Unicode-normalization safe)."""
+        return _admission_key(name) in self.excluded_folders
+
+    def excludes_file(self, name: str) -> bool:
+        """Return whether ``name`` is an excluded file (Unicode-normalization safe)."""
+        return _admission_key(name) in self.excluded_files
 
 
 def build_configured_reader(
@@ -775,10 +793,10 @@ class FilesystemVaultReader:
             self._collect_markdown_paths_into(subdirectory, results)
 
     def _should_skip_dir(self, name: str) -> bool:
-        return name.casefold() in self._admission_policy.excluded_folders or name.startswith(".")
+        return self._admission_policy.excludes_folder(name) or name.startswith(".")
 
     def _should_skip_file(self, name: str) -> bool:
-        return name.casefold() in self._admission_policy.excluded_files
+        return self._admission_policy.excludes_file(name)
 
     async def _resolve_id(
         self,

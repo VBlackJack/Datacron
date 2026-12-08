@@ -575,11 +575,11 @@ class SingleTenantVaultScope:
             raise NoteAdmissionError(f"Path is not a Markdown note: {rel_path!r}")
         parent_parts = parts[:-1]
         if any(
-            part.startswith(".") or part.casefold() in self._admission_policy.excluded_folders
+            part.startswith(".") or self._admission_policy.excludes_folder(part)
             for part in parent_parts
         ):
             raise NoteAdmissionError(f"Path has an excluded parent: {rel_path!r}")
-        if parts[-1].casefold() in self._admission_policy.excluded_files:
+        if self._admission_policy.excludes_file(parts[-1]):
             raise NoteAdmissionError(f"Path names an excluded file: {rel_path!r}")
 
 
