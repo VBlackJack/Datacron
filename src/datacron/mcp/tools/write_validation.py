@@ -52,7 +52,12 @@ _ATX_CLOSING_SEQUENCE: Final[re.Pattern[str]] = re.compile(r"[ \t]#+$")
 _ATX_LEVEL_MARKER: Final[re.Pattern[str]] = re.compile(r"#{1,6}(?:[ \t]|$)")
 _MARKDOWN_SUFFIX: Final[str] = ".md"
 _WINDOWS_RESERVED_NAMES: Final[frozenset[str]] = WINDOWS_RESERVED_NAMES
-_WRITES_DISABLED_MESSAGE: Final[str] = "writes disabled -- set DATACRON_WRITE_PATHS"
+_WRITES_DISABLED_MESSAGE: Final[str] = (
+    "writes disabled -- set DATACRON_WRITE_PATHS; to turn writes on, the user reruns the "
+    "Datacron installer and chooses write access, or opens Datacron Companion > MCP "
+    "Clients, ticks Enable confined write tools and clicks Configure Selected Client, "
+    "then restarts the MCP client"
+)
 # Markdown ATX headings run from one to six hash marks; every heading selector shares it.
 MAX_HEADING_LEVEL: Final[int] = 6
 HEADING_LEVELS: Final[range] = range(1, MAX_HEADING_LEVEL + 1)

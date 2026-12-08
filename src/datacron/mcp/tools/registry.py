@@ -806,7 +806,8 @@ def register_tools(server: MCPServer[Any], app: Any) -> None:
             "Use this to undo a bad write by restoring exact prior bytes. Restore a note "
             "to exact content-addressed history bytes. Pass the current content_hash as "
             "expected_hash for CAS. The revert is itself durable, reversible, indexed, "
-            "and operation-logged."
+            "and operation-logged. to_hash is the before_hash of a get_note_history entry "
+            "whose restore_available is true."
         ),
         annotations=_REVERT_ANNOTATIONS,
     )

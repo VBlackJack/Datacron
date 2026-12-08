@@ -194,7 +194,8 @@ RUNBOOK_CAPTURE_DESCRIPTION: Final[str] = (
     "skipped, never added twice. A field that looks like a secret is refused. Writes are "
     "confined to the domain's folder, journaled, refused while git is busy or the file "
     "holds a conflict, and never committed to git: commit the change yourself. dry_run "
-    "returns the plan without writing."
+    "returns the plan without writing. A preference, a person or a decision that is not "
+    "about the project's runbook goes to create_note_ai or append_journal instead."
 )
 
 
