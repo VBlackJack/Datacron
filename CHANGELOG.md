@@ -11,7 +11,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ### Changed
 
-- The Companion applies `DATACRON_MEMORY_ROOT` only when `DATACRON_VAULT_ROOT` names the profile vault; otherwise it runs that vault in Single-Vault and the Vaults tab says why.
+- The Companion applies `DATACRON_MEMORY_ROOT` only when `DATACRON_VAULT_ROOT` names the profile vault; otherwise it runs that vault in Single-Vault and the Vaults tab says why; set DATACRON_VAULT_ROOT or enter the memory vault in the Companion profile to keep Dual-Vault.
 
 ## [2026.1208.00] - 2026-12-08
 

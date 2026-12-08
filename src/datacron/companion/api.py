@@ -630,13 +630,21 @@ def _unused_env_memory_root(
     profile: CompanionProfile,
     env_settings: Settings,
     memory_source: str,
+    vault_root: Path | None,
 ) -> str | None:
-    """Return the environment memory root that is set but not applied to this profile."""
-    if env_settings.memory_root is None or profile.memory_vault_path:
+    """Return the environment memory root that is set but not applied to this profile.
+
+    Nothing is reported for an unconfigured profile, or when the environment memory root is
+    the profile vault itself (a valid Single-Vault layout that is honoured).
+    """
+    if vault_root is None or env_settings.memory_root is None or profile.memory_vault_path:
         return None
     if memory_source == _MEMORY_SOURCE_ENVIRONMENT:
         return None
-    return str(env_settings.memory_root.expanduser().resolve())
+    env_memory = env_settings.memory_root.expanduser().resolve()
+    if env_memory == vault_root:
+        return None
+    return str(env_memory)
 
 
 def _build_runtime_settings(profile: CompanionProfile) -> tuple[Path | None, Settings]:
@@ -673,6 +681,20 @@ def _build_runtime_settings(profile: CompanionProfile) -> tuple[Path | None, Set
             if env_vault in (None, vault_root)
             else []
         )
+        if confined_env_writes and memory_root is None and env_settings.memory_root is not None:
+            # The environment memory root is not applied here, so its write entries were
+            # dropped; keep the single-vault memory folder writable for this vault.
+            dropped_env_memory = env_settings.memory_root.expanduser().resolve()
+            single_memory_dir = vault_root / MEMORY_SUBFOLDER_NAME
+            if (
+                dropped_env_memory != vault_root
+                and any(
+                    is_within(item.expanduser().resolve(), dropped_env_memory)
+                    for item in env_settings.write_paths
+                )
+                and single_memory_dir not in confined_env_writes
+            ):
+                confined_env_writes.append(single_memory_dir)
         write_paths = (
             confined_env_writes
             if confined_env_writes
@@ -844,7 +866,10 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
             "memory_root": str(settings.memory_root) if is_dual else None,
             "memory_source": memory_source if is_dual else _MEMORY_SOURCE_NONE,
             "memory_env_unused_root": _unused_env_memory_root(
-                profile, env_settings, memory_source if is_dual else _MEMORY_SOURCE_NONE
+                profile,
+                env_settings,
+                memory_source if is_dual else _MEMORY_SOURCE_NONE,
+                vault_root,
             ),
         },
         "mcp_targets": _discover_mcp_targets(vault_root, settings.memory_root if is_dual else None),

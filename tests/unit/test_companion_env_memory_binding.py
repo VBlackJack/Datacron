@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from typing import Any
 
@@ -135,6 +136,61 @@ def test_sync_leaves_the_unapplied_environment_memory_vault_untouched(
     write_companion_profile_cas({"vault_path": str(docs)}, path=profile_path, expect_absent=True)
     asyncio.run(run_companion_sync({"rebuild": False}, profile_path=profile_path))
     assert snapshot() == before
+
+
+def test_env_memory_equal_to_the_vault_reports_no_unused_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs, _memory = _dirs(tmp_path, monkeypatch)
+    monkeypatch.setenv(ENV_MEMORY, str(docs))
+    reset_settings_cache()
+    readiness = _state({"vault_path": str(docs)}, tmp_path)["readiness"]
+    assert readiness["vault_mode"] == "single"
+    assert readiness["memory_env_unused_root"] is None
+
+
+def test_unconfigured_profile_reports_no_unused_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dirs(tmp_path, monkeypatch)
+    readiness = _state({}, tmp_path)["readiness"]
+    assert readiness["vault_mode"] == "unconfigured"
+    assert readiness["memory_env_unused_root"] is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="case-insensitive paths are Windows-only")
+def test_env_vault_differing_by_case_and_trailing_separator_still_applies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs, memory = _dirs(tmp_path, monkeypatch)
+    monkeypatch.setenv(ENV_VAULT, str(docs).upper() + os.sep)
+    reset_settings_cache()
+    readiness = _state({"vault_path": str(docs)}, tmp_path)["readiness"]
+    assert readiness["vault_mode"] == "dual"
+    assert readiness["memory_source"] == "environment"
+    assert readiness["memory_root"] == str(memory.resolve())
+
+
+def test_unapplied_env_memory_keeps_the_single_vault_memory_folder_writable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs, memory = _dirs(tmp_path, monkeypatch)
+    monkeypatch.setenv(
+        "DATACRON_WRITE_PATHS",
+        os.pathsep.join(
+            str(path) for path in (docs / "_drafts", docs / "_journal", memory / "_memory")
+        ),
+    )
+    reset_settings_cache()
+    _root, settings = _build_runtime_settings(
+        CompanionProfile(vault_path=str(docs), enable_write=True)
+    )
+    assert settings.memory_root is None
+    writes = [path.resolve() for path in settings.write_paths]
+    assert (docs / "_memory").resolve() in writes
+    assert (docs / "_drafts").resolve() in writes
+    assert len(writes) == len(set(writes))
+    assert not any(path == memory.resolve() or memory.resolve() in path.parents for path in writes)
 
 
 @pytest.mark.parametrize(
