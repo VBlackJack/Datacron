@@ -7,11 +7,11 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
-## [Unreleased]
+## [2026.1208.01] - 2026-12-08
 
 ### Changed
 
-- The Companion applies `DATACRON_MEMORY_ROOT` only when `DATACRON_VAULT_ROOT` names the profile vault; otherwise it runs that vault in Single-Vault and the Vaults tab says why; set DATACRON_VAULT_ROOT or enter the memory vault in the Companion profile to keep Dual-Vault.
+- **The Companion binds a memory root from the environment to its own vault**: `DATACRON_MEMORY_ROOT` now applies to a Companion profile only when `DATACRON_VAULT_ROOT` names that profile's vault, the rule the CLI and the server follow since 2026.1208.00. Otherwise the profile vault runs in Single-Vault and the Vaults tab says why. To keep Dual-Vault, set `DATACRON_VAULT_ROOT` or enter the memory vault in the Companion profile. A memory vault entered in the profile always wins.
 
 ## [2026.1208.00] - 2026-12-08
 
