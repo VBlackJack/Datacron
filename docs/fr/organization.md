@@ -388,6 +388,9 @@ datacron reorganize --vault G:\mon-vault --dry-run --freshness-by-type
 | `--kind` | Restreint le rapport à une nature : `WRONG_FOLDER`, `NAMING`, `OVER_SIZE`, `UNGOVERNED`, `UNKNOWN_TAG`, `TAG_CARDINALITY`, `NO_STATE_NOTE`, `UNLINKED` ou `UNBALANCED_FENCE`. |
 | `--freshness-days N` | Liste en plus les notes d'état dont `last_verified` manque, date de plus de `N` jours (entier positif) ou est invalide/futur (fonctionne aussi sans `VAULT.yaml`). Informatif : le code de sortie ne change pas. |
 | `--freshness-by-type` | Liste en plus les notes gouvernées `stale`, `unverified` ou `invalid` au regard du `review_after_days` de leur propre règle. Informatif : le code de sortie ne change pas. |
+| `--series-min N` | Liste en plus, par dossier, les groupes d'au moins `N` notes (entier, minimum 2) qui partagent une clé de série. Informatif : le code de sortie ne change pas. Exige un `VAULT.yaml`. |
+| `--cluster-min N` | Liste en plus, par dossier, les groupes d'au moins `N` notes (entier, minimum 2) qui ne portent aucun tag de sujet et partagent un préfixe de nom. Informatif : le code de sortie ne change pas. Exige un `VAULT.yaml`. |
+| `--accumulation-folder REL` | Dossier relatif au vault, répétable. Restreint les blocs de séries et de regroupements par nom à ces dossiers. Passé sans `--series-min` ni `--cluster-min`, c'est une erreur de configuration (code de sortie `2`). |
 
 `--dry-run` est exigé explicitement. Omis, la commande refuse de s'exécuter. Une valeur de
 `--kind` inconnue liste les valeurs attendues.
@@ -412,6 +415,79 @@ déplace donc jamais le hash du plan qui lie un manifeste. Les deux options se c
 
 Sans règle déclarée, la commande ne rapporte pas une erreur : elle indique qu'il n'y a rien
 à mesurer.
+
+### Accumulation : séries et regroupements par nom
+
+Un dossier peut se remplir d'une note par événement alors que chaque note, prise seule, est
+bien placée : le nombre d'écarts reste alors à zéro. Deux blocs rendent cette accumulation
+visible. Comme les blocs de fraîcheur, ils sont purement informatifs : ils n'ajoutent jamais
+d'écart et ne changent jamais le code de sortie. Contrairement à `--freshness-days`, ils
+exigent toujours un `VAULT.yaml`.
+
+`--series-min N` liste, par dossier, les groupes d'au moins `N` notes qui partagent une clé
+de série. La clé se calcule à partir du nom de fichier :
+
+1. Une date `YYYY-MM-DD-` valide en tête est retirée.
+2. Le reste est découpé sur `-`.
+3. La clé est formée des mots qui précèdent le premier jeton numérique, en minuscules
+   (`Media-Harvest-V2` donne `media-harvest`). Un jeton numérique est un `v` facultatif
+   suivi de chiffres ASCII, éventuellement pointés : `2`, `v2`, `1.9.3`.
+
+| Nom de fichier | Clé de série |
+|---|---|
+| `2026-11-12-epoxy-release-v2-32-0` | `epoxy-release` |
+| `2026-11-20-epoxy-cc2-wave-23` | `epoxy-cc2-wave` (`cc2` est un mot, pas un nombre) |
+| `2026-12-07-media-harvest-v1.9.3-release` | `media-harvest` |
+
+Une note sans jeton numérique n'appartient à aucune série. Un nom dont le premier mot est un
+nombre (une fois la date retirée), ou qui n'est qu'une date, n'appartient à aucune série ni à
+aucun regroupement.
+
+`--cluster-min N` liste, par dossier, les regroupements par nom d'au moins `N` notes qui ne
+portent aucun tag de sujet et partagent un préfixe de nom. Comme la clé de série, la clé de
+regroupement se calcule une fois la date de tête retirée :
+
+- Quand le nom commence par un sujet déclaré ou un de ses alias (plus longue correspondance ;
+  une égalité entre deux sujets vaut absence de correspondance), le groupe est rapporté avec
+  le tag de ce sujet, et sa clé est le dernier segment de ce tag, même quand c'est un alias
+  qui a correspondu. Ces notes ont probablement perdu leur tag de sujet.
+- Sinon la clé est le premier mot du nom, étendu tant que toutes les notes du groupe
+  partagent le mot suivant, et le sujet vaut `null` (le rapport texte l'omet). C'est un projet
+  probablement absent du registre des sujets.
+
+`--accumulation-folder REL` restreint les deux blocs aux dossiers donnés (relatifs au vault)
+et peut être répété. Il désigne le dossier parent exact d'une note, sans descendre dans les
+sous-dossiers. Graphies acceptées : les barres obliques inverses sont lues comme `/`, un `./`
+en tête et un `/` final sont ignorés, et les séparateurs répétés sont fusionnés. Un chemin
+absolu, une lettre de lecteur, un segment `..` ou une valeur vide est une erreur de
+configuration (code de sortie `2`), comme l'est l'option passée sans `--series-min` ni
+`--cluster-min`. `.` et `./` sont acceptés et désignent la racine du vault, où aucune note
+gouvernée ne peut se trouver : ils donnent un bloc vide. La casse est comparée comme le fait le système de fichiers (insensible
+sous Windows et sur les volumes macOS par défaut, exacte ailleurs).
+
+Les deux blocs ne mesurent que les notes situées dans `organization.scope`, et écartent les
+notes d'état, les notes `-history-` et les pages de bibliothèque générées (notes dont la
+valeur de frontmatter `library_generated` est lue par YAML comme vraie ou comme non vide, donc
+`true`, `yes` et aussi une chaîne non vide ; `false` ou une clé absente ne compte pas). Le
+bloc des regroupements par nom écarte aussi les notes qui portent déjà un tag de sujet. Un
+sujet déclaré dont le tag se termine par un nom commençant par un nombre (par exemple
+`7-wonders` ou `v2-api`) n'est jamais rapporté comme regroupement, car un nom qui commence par
+un nombre n'appartient à aucun regroupement. Un `VAULT.yaml` sans aucune règle donne des
+blocs vides. Les blocs sont hors de la projection du
+manifeste : `apply_organization_manifest` n'en est pas affecté, et ils sont absents du plan
+quand leur option n'est pas passée.
+
+Limites connues :
+
+- La mesure ne lit que les noms : une note nommée d'après un thème plutôt que d'après son
+  projet n'est pas regroupée sous le projet.
+- Une série dont les notes ne portent aucun nombre n'est pas vue.
+- Deux graphies d'une même série (`name-v1-2-0-release` et `name-release-1-2-0`) donnent deux
+  clés.
+- Un nom ne correspond à un sujet que si les deux écrivent leurs séparateurs de mots avec `-`.
+
+Datacron ne propose ni déplacement ni fusion à partir de ces blocs : ils signalent, le
+propriétaire décide.
 
 ### Codes de sortie
 
@@ -459,6 +535,18 @@ Freshness by type (review_after_days): 2
   knowledge/facts/retry-budget.md (memory/fact, unverified, window 30 days)
 ```
 
+Avec `--series-min 3` et `--cluster-min 3`, un bloc suit pour chaque option, dans la langue
+du CLI (les exemples de fraîcheur ci-dessus sont en anglais ; ce bloc reprend la sortie
+française telle quelle) :
+
+```text
+Séries (au moins 3 notes) : 1
+  knowledge/releases : epoxy-release (5 notes)
+Regroupements par nom (au moins 3 notes) : 2
+  knowledge/facts : epoxy-cc2 (4 notes)
+  knowledge/facts : media-harvest (3 notes, sujet project/media-harvest)
+```
+
 ## Le contrat JSON
 
 `--json` rend un document dont le schéma est identifié par `organization-plan-v2`. La
@@ -480,6 +568,8 @@ version 1 garde son sens.
 | `skipped` | Notes illisibles : `rel_path`, `reason` |
 | `freshness` | Présent seulement avec `--freshness-days` : `rel_path`, `tag`, `last_verified`, `age_days` (`null` quand la date manque) |
 | `type_freshness` | Présent seulement avec `--freshness-by-type` : `rel_path`, `tag`, `status`, `review_after_days`, `last_verified`, `age_days` (`null` sauf pour `stale`) |
+| `series` | Présent seulement avec `--series-min` : `folder`, `key`, `count` |
+| `name_clusters` | Présent seulement avec `--cluster-min` : `folder`, `key`, `count`, `subject` (`null` quand le nom ne correspond à aucun sujet déclaré) |
 
 L'identité `scanned = governed + unmatched + skipped` est toujours vraie : une note que le
 planner ne peut pas lire est balayée, puis ignorée, et n'est ni gouvernée ni hors règle.

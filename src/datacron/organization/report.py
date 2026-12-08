@@ -106,6 +106,61 @@ def _type_freshness_lines(plan: OrganizationPlan, locale: str) -> list[str]:
     return lines
 
 
+def _series_lines(plan: OrganizationPlan, locale: str) -> list[str]:
+    """Render the informative series block, when the plan carries one."""
+    if plan.series is None or plan.series_min is None:
+        return []
+    lines = [
+        t(
+            "cli.reorganize.report.series_heading",
+            locale=locale,
+            minimum=plan.series_min,
+            count=len(plan.series),
+        )
+    ]
+    for item in plan.series:
+        lines.append(
+            "  "
+            + t(
+                "cli.reorganize.report.series_entry",
+                locale=locale,
+                folder=item.folder or t("cli.reorganize.report.root_folder", locale=locale),
+                name=item.key,
+                count=item.count,
+            )
+        )
+    return lines
+
+
+def _name_cluster_lines(plan: OrganizationPlan, locale: str) -> list[str]:
+    """Render the informative name-cluster block, when the plan carries one."""
+    if plan.name_clusters is None or plan.cluster_min is None:
+        return []
+    lines = [
+        t(
+            "cli.reorganize.report.cluster_heading",
+            locale=locale,
+            minimum=plan.cluster_min,
+            count=len(plan.name_clusters),
+        )
+    ]
+    for item in plan.name_clusters:
+        lines.append(
+            "  "
+            + t(
+                "cli.reorganize.report.cluster_entry"
+                if item.subject is None
+                else "cli.reorganize.report.cluster_entry_subject",
+                locale=locale,
+                folder=item.folder or t("cli.reorganize.report.root_folder", locale=locale),
+                name=item.key,
+                count=item.count,
+                subject=item.subject,
+            )
+        )
+    return lines
+
+
 def render_text(plan: OrganizationPlan, *, locale: str = DEFAULT_LOCALE) -> str:
     """Render a plan as a compact operator-facing report in ``locale``."""
     if plan.scope is None:
@@ -114,6 +169,8 @@ def render_text(plan: OrganizationPlan, *, locale: str = DEFAULT_LOCALE) -> str:
                 t("cli.reorganize.report.no_rules", locale=locale),
                 *_freshness_lines(plan, locale),
                 *_type_freshness_lines(plan, locale),
+                *_series_lines(plan, locale),
+                *_name_cluster_lines(plan, locale),
             ]
         )
 
@@ -136,6 +193,8 @@ def render_text(plan: OrganizationPlan, *, locale: str = DEFAULT_LOCALE) -> str:
         lines.append(f"  {skipped_label:<{_KIND_COLUMN_WIDTH}} {len(plan.skipped)}")
     lines.extend(_freshness_lines(plan, locale))
     lines.extend(_type_freshness_lines(plan, locale))
+    lines.extend(_series_lines(plan, locale))
+    lines.extend(_name_cluster_lines(plan, locale))
 
     if not plan.deviations:
         lines.append(t("cli.reorganize.report.clean", locale=locale))

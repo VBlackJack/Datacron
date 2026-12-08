@@ -368,6 +368,9 @@ datacron reorganize --vault /path/to/vault --dry-run --freshness-by-type
 | `--kind` | Restrict the report to one kind: `WRONG_FOLDER`, `NAMING`, `OVER_SIZE`, `UNGOVERNED`, `UNKNOWN_TAG`, `TAG_CARDINALITY`, `NO_STATE_NOTE`, `UNLINKED` or `UNBALANCED_FENCE`. |
 | `--freshness-days N` | Also list the state notes whose `last_verified` is missing, older than `N` days (positive integer), or invalid/future (works even without `VAULT.yaml` in zero-convention mode). Informative: the exit code is unchanged. |
 | `--freshness-by-type` | Also list the governed notes that are `stale`, `unverified` or `invalid` under the `review_after_days` of their own rule. Informative: the exit code is unchanged. |
+| `--series-min N` | Also list, per folder, the groups of at least `N` notes (integer, minimum 2) that share a series key. Informative: the exit code is unchanged. Requires a `VAULT.yaml`. |
+| `--cluster-min N` | Also list, per folder, the groups of at least `N` notes (integer, minimum 2) that carry no subject tag and share a name prefix. Informative: the exit code is unchanged. Requires a `VAULT.yaml`. |
+| `--accumulation-folder REL` | Repeatable, vault-relative folder. Restricts the series and cluster blocks to those folders. Passed without `--series-min` or `--cluster-min`, it is a configuration error (exit code `2`). |
 
 `--dry-run` must be passed explicitly. Omitted, the command refuses to run. An unknown
 `--kind` value lists the expected values.
@@ -391,6 +394,74 @@ a manifest. The two options combine.
 
 With no rule declared, the command does not report an error: it states there is nothing to
 measure.
+
+### Accumulation: series and name clusters
+
+A folder can fill with one note per event while every note is individually well placed, so
+the deviation count stays at zero. Two blocks make that accumulation visible. Like the
+freshness blocks, they are informative only: they never add a deviation and never change the
+exit code. Unlike `--freshness-days`, they still require a `VAULT.yaml`.
+
+`--series-min N` lists, per folder, the groups of at least `N` notes that share a series
+key. The key is computed from the file name:
+
+1. A leading valid `YYYY-MM-DD-` date is removed.
+2. The rest is split on `-`.
+3. The key is the words before the first number token, case-folded (`Media-Harvest-V2`
+   gives `media-harvest`). A number token is an optional `v` followed by ASCII digits,
+   optionally dotted: `2`, `v2`, `1.9.3`.
+
+| File name | Series key |
+|---|---|
+| `2026-11-12-epoxy-release-v2-32-0` | `epoxy-release` |
+| `2026-11-20-epoxy-cc2-wave-23` | `epoxy-cc2-wave` (`cc2` is a word, not a number) |
+| `2026-12-07-media-harvest-v1.9.3-release` | `media-harvest` |
+
+A note with no number token is in no series. A name whose first word is a number (after the
+date is removed), or that is only a date, is in no series and in no cluster.
+
+`--cluster-min N` lists, per folder, the groups of at least `N` notes that carry no subject
+tag and share a name prefix. Like the series key, the cluster key is computed after the
+leading date is removed:
+
+- When the name starts with a registered subject or alias (longest match; a tie between two
+  subjects means no match), the group is reported with that subject's tag, and its key is the
+  last segment of that tag, even when an alias matched. Those notes probably miss their
+  subject tag.
+- Otherwise the key is the first word of the name, extended while every note of the group
+  shares the next word, and the subject is `null` (the text report omits it). This is a
+  project that is probably not in the subject registry.
+
+`--accumulation-folder REL` restricts both blocks to the given vault-relative folders and can
+be repeated. It matches the exact parent folder of a note, with no recursion into
+subfolders. Accepted spellings: backslashes are read as `/`, a leading `./` and a trailing
+`/` are ignored, and repeated separators are collapsed. An absolute
+path, a drive letter, a `..` segment or a blank value is a configuration error (exit code
+`2`), and so is passing the option without `--series-min` or `--cluster-min`. `.` and `./`
+are accepted and mean the vault root, where no governed note can be, so they give an empty
+block. Case is compared the way the
+filesystem compares it (insensitive on Windows and default macOS volumes, exact elsewhere).
+
+Both blocks measure only the notes inside `organization.scope`, and leave out the state
+notes, the `-history-` notes and the generated library pages (notes whose `library_generated`
+front-matter value YAML reads as true or as a non-empty value, so `true`, `yes` and also a
+non-empty string; `false` or an absent key does not count). The cluster block also leaves out
+the notes that already carry a subject tag. A registered subject whose tag ends in a name
+starting with a number (for example `7-wonders` or `v2-api`) is never reported as a cluster,
+because a number-led name is in no cluster. A `VAULT.yaml` that declares no rules gives
+empty blocks. The blocks
+sit outside the manifest projection, so `apply_organization_manifest` is unaffected, and
+they are absent from the plan when their option is not passed.
+
+Known limits:
+
+- The measure reads names only: notes named after a topic rather than their project are not
+  grouped under the project.
+- A series whose notes carry no number is not seen.
+- Two spellings of one series (`name-v1-2-0-release` and `name-release-1-2-0`) give two keys.
+- A name matches a subject only when both spell their word separators with `-`.
+
+Datacron proposes no move and no merge from these blocks: they signal, the owner decides.
 
 ### Exit codes
 
@@ -437,6 +508,16 @@ Freshness by type (review_after_days): 2
   knowledge/facts/retry-budget.md (memory/fact, unverified, window 30 days)
 ```
 
+With `--series-min 3` and `--cluster-min 3`, a block follows for each option:
+
+```text
+Series (at least 3 notes): 1
+  knowledge/releases: epoxy-release (5 notes)
+Name clusters (at least 3 notes): 2
+  knowledge/facts: epoxy-cc2 (4 notes)
+  knowledge/facts: media-harvest (3 notes, subject project/media-harvest)
+```
+
 ## The JSON contract
 
 `--json` emits a document whose schema is identified by `organization-plan-v2`. The
@@ -457,6 +538,8 @@ preserved as-is. Version 2 adds the three folder and fence counters and the opti
 | `skipped` | Unreadable notes: `rel_path`, `reason` |
 | `freshness` | Present only with `--freshness-days`: `rel_path`, `tag`, `last_verified`, `age_days` (`null` when the date is missing) |
 | `type_freshness` | Present only with `--freshness-by-type`: `rel_path`, `tag`, `status`, `review_after_days`, `last_verified`, `age_days` (`null` unless `stale`) |
+| `series` | Present only with `--series-min`: `folder`, `key`, `count` |
+| `name_clusters` | Present only with `--cluster-min`: `folder`, `key`, `count`, `subject` (`null` when the name matches no registered subject) |
 
 The identity `scanned = governed + unmatched + skipped` always holds: a note the planner
 cannot read is scanned, then skipped, and is neither governed nor unmatched. A folder

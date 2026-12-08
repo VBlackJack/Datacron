@@ -25,7 +25,7 @@ import json
 import os
 import sqlite3
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -1303,10 +1303,35 @@ _REORGANIZE_JSON_HELP: Final[str] = t("cli.reorganize.json_help")
 _REORGANIZE_KIND_HELP: Final[str] = t("cli.reorganize.kind_help")
 _REORGANIZE_FRESHNESS_HELP: Final[str] = t("cli.reorganize.freshness_help")
 _REORGANIZE_FRESHNESS_BY_TYPE_HELP: Final[str] = t("cli.reorganize.freshness_by_type_help")
+_REORGANIZE_SERIES_MIN_HELP: Final[str] = t("cli.reorganize.series_min_help")
+_REORGANIZE_CLUSTER_MIN_HELP: Final[str] = t("cli.reorganize.cluster_min_help")
+_REORGANIZE_ACCUMULATION_FOLDER_HELP: Final[str] = t("cli.reorganize.accumulation_folder_help")
+_REORGANIZE_ACCUMULATION_MIN: Final[int] = 2
 _EXIT_DEVIATIONS_FOUND: Final[int] = 1
 _EXIT_CONFIGURATION_ERROR: Final[int] = 2
 _PARAMETER_SOURCE_COMMAND_LINE: Final[str] = "COMMANDLINE"
 _EXIT_SCRUB_ANOMALIES: Final[int] = 2
+
+
+def _check_accumulation_folders(
+    folders: Sequence[str],
+    normalize: Callable[[str], str],
+) -> None:
+    """Refuse an accumulation folder that names nothing inside the vault.
+
+    ``normalize`` is the planner's own spelling rule, which raises a ``ValueError``
+    subclass for an absolute path, a drive letter or a ``..`` segment.
+    """
+    for spelled in folders:
+        try:
+            normalize(spelled)
+        except ValueError:
+            typer.secho(
+                t("cli.reorganize.bad_accumulation_folder", value=spelled),
+                fg=typer.colors.RED,
+                err=True,
+            )
+            raise typer.Exit(code=_EXIT_CONFIGURATION_ERROR) from None
 
 
 @app.command(help=t("cli.reorganize.help"))
@@ -1327,6 +1352,23 @@ def reorganize(
         "--freshness-by-type",
         help=_REORGANIZE_FRESHNESS_BY_TYPE_HELP,
     ),
+    series_min: int | None = typer.Option(
+        None,
+        "--series-min",
+        min=_REORGANIZE_ACCUMULATION_MIN,
+        help=_REORGANIZE_SERIES_MIN_HELP,
+    ),
+    cluster_min: int | None = typer.Option(
+        None,
+        "--cluster-min",
+        min=_REORGANIZE_ACCUMULATION_MIN,
+        help=_REORGANIZE_CLUSTER_MIN_HELP,
+    ),
+    accumulation_folder: list[str] | None = typer.Option(
+        None,
+        "--accumulation-folder",
+        help=_REORGANIZE_ACCUMULATION_FOLDER_HELP,
+    ),
 ) -> None:
     """Measure how far the vault has drifted from the organization it declares.
 
@@ -1337,6 +1379,7 @@ def reorganize(
     from datacron.organization.planner import (  # noqa: PLC0415
         DeviationKind,
         OrganizationConfigurationError,
+        normalize_accumulation_folder,
         plan_organization,
     )
     from datacron.organization.report import render_json, render_text  # noqa: PLC0415
@@ -1344,6 +1387,14 @@ def reorganize(
     if not dry_run:
         typer.secho(t("cli.reorganize.requires_dry_run"), fg=typer.colors.RED, err=True)
         raise typer.Exit(code=_EXIT_CONFIGURATION_ERROR)
+
+    if accumulation_folder and series_min is None and cluster_min is None:
+        typer.secho(
+            t("cli.reorganize.accumulation_folder_needs_min"), fg=typer.colors.RED, err=True
+        )
+        raise typer.Exit(code=_EXIT_CONFIGURATION_ERROR)
+
+    _check_accumulation_folders(accumulation_folder or (), normalize_accumulation_folder)
 
     selected: DeviationKind | None = None
     if kind is not None:
@@ -1397,6 +1448,9 @@ def reorganize(
             settings=settings,
             freshness_days=freshness_days,
             freshness_by_type=freshness_by_type,
+            series_min=series_min,
+            cluster_min=cluster_min,
+            accumulation_folders=accumulation_folder or None,
         )
     except (OrganizationConfigurationError, OSError) as exc:
         _error(
