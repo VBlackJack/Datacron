@@ -498,7 +498,7 @@ datacron/                              # GitHub: VBlackJack/Datacron
 │   └── conversations/                 # Exemples de traces de conversation
 ├── scripts/
 │   ├── check_invariants.py            # ruff + mypy + tests d'invariants (garde de la CI)
-│   ├── ci_scope.py                    # Matrice CI réduite pour la documentation seule
+│   ├── ci_scope.py                    # Matrice CI : doc seule, changement de version, complète
 │   ├── clear_execstack.py             # Effacement/contrôle PT_GNU_STACK ELF Linux
 │   ├── bump_version.py                # Incrément CalVer
 │   ├── release_preflight.py           # Invariants Git de release, phase par phase
