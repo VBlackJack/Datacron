@@ -1,0 +1,58 @@
+# Copyright 2026 Julien Bombled
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+name: retry-unacquired
+
+# Rerun the failed jobs of a run whose only failure is a hosted macOS runner that
+# GitHub never handed out. The decision lives in scripts/retry_unacquired.py and
+# fails closed: any real failure, fork run, stale run or third attempt is left alone.
+on:
+  workflow_run:
+    workflows: [ci, publish-pypi, release]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    name: Retry never-acquired macOS runners
+    # Only runs that concluded in failure (a gate failed because a job was never acquired);
+    # a cancelled run is left alone. Fork runs are skipped here and again by the script.
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    concurrency:
+      group: retry-unacquired-${{ github.event.workflow_run.id }}
+      cancel-in-progress: false
+    steps:
+      # Default branch only: the script from the failed run's commit is never executed.
+      # The token has actions: write only, so checkout relies on the repository being public.
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
+        with:
+          python-version: "3.12"
+
+      - name: Rerun when only a macOS runner was never acquired
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          REPOSITORY: ${{ github.repository }}
+        run: python scripts/retry_unacquired.py

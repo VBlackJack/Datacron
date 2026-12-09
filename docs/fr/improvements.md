@@ -120,6 +120,12 @@ couverture, invariants, dépendances et ShellCheck. `Quality gate` exige le succ
 ces jobs. Les règles du dépôt doivent exiger ce contrôle pour protéger réellement la branche ;
 les fichiers de workflow seuls ne suffisent pas. Ces modifications ne déclenchent pas de release.
 
+Un run de `ci`, `publish-pypi` ou `release` terminé en échec parce qu'un job macOS hébergé n'a
+jamais obtenu de runner (le `Quality gate` a échoué à cause de lui) est relancé par le workflow
+`retry-unacquired` : jobs en échec seulement, deux fois au plus, jamais pour un fork, une
+tentative remplacée ou un run qui n'est plus le plus récent de sa branche. Un run terminé
+annulé est laissé tel quel, comme tout run avec un vrai échec.
+
 ## Recherche ciblée et contexte des en-têtes
 
 `search_text` accepte trois filtres de périmètre optionnels avec exactement la sémantique de

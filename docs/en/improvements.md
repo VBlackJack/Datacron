@@ -117,6 +117,12 @@ coverage, invariants, dependency audit and ShellCheck. The aggregate `Quality ga
 only when every dependency succeeds. Repository required-check rules must require that context;
 workflow files alone cannot enforce branch protection. No release is triggered by these changes.
 
+A run of `ci`, `publish-pypi` or `release` that concluded in failure because a hosted macOS job
+was never acquired (the `Quality gate` failed because of it) is rerun by the `retry-unacquired`
+workflow: failed jobs only, at most twice, never for forks, superseded attempts or runs that are
+no longer the newest of their branch. A run that ended cancelled is left alone, and so is any
+run with a real failure.
+
 ## Scoped search and heading context
 
 `search_text` accepts three optional scope filters with exactly the `list_notes` semantics:
