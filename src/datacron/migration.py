@@ -19,7 +19,7 @@ import hashlib
 import json
 import os
 import stat
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import ExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -65,6 +65,7 @@ __all__ = [
     "MigrationError",
     "MigrationResult",
     "SymlinkDetectedError",
+    "client_reconfiguration_failed",
     "migrate_memory_to_dedicated_vault",
     "migrate_vault_to_dual",
 ]
@@ -659,6 +660,18 @@ async def _cleanup_source_only(
     )
 
 
+def client_reconfiguration_failed(
+    installs: Sequence[InstallOutcome],
+    errors: Sequence[str],
+) -> bool:
+    """Return whether reconfiguring the MCP clients failed, so the source must stay.
+
+    A client that was not detected leaves no install row and only a warning, so it
+    never counts; an error, or an install row that was not written, does.
+    """
+    return bool(errors) or any(not install.installed for install in installs)
+
+
 async def migrate_vault_to_dual(
     vault_root: Path,
     memory_root: Path,
@@ -754,12 +767,13 @@ async def migrate_vault_to_dual(
                     client=client,
                     install_scope=install_scope,
                     locale=locale,
+                    claude_clients_as_detected=True,
                 )
             )
             client_installs = list(setup_res.client_installs)
             client_errors = list(setup_res.client_errors)
 
-        if not keep_source and client_errors:
+        if not keep_source and client_reconfiguration_failed(client_installs, client_errors):
             warnings.append(t("migration.warning.cleanup_skipped_client_errors", locale=locale))
         elif not keep_source:
             source_cleaned = _clean_source(resolved_vault, warnings, locale=locale)

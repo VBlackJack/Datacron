@@ -146,6 +146,7 @@ from datacron.setup_wizard import (
 
 if TYPE_CHECKING:
     from datacron.eval.baseline import BaselineComparison
+    from datacron.migration import MigrationResult
     from datacron.reliability import ReliabilityScan, ReliabilityViolation
     from datacron.team_template import TeamTemplate
 
@@ -2326,7 +2327,11 @@ def migrate_memory(
     ),
 ) -> None:
     """Split an existing single vault into a clean Docs Vault and a Memory Vault."""
-    from datacron.migration import MigrationError, migrate_vault_to_dual  # noqa: PLC0415
+    from datacron.migration import (  # noqa: PLC0415
+        MigrationError,
+        client_reconfiguration_failed,
+        migrate_vault_to_dual,
+    )
 
     settings = get_settings()
     vault_root = _resolve_vault_root(vault, settings)
@@ -2408,10 +2413,27 @@ def migrate_memory(
     if not outcome.source_cleaned:
         _print(t("cli.migrate_memory.follow_up_source"))
     _log_completion("migrate_memory", started)
-    if outcome.client_errors:
-        for err_msg in outcome.client_errors:
-            typer.secho(t("cli.common.error_line", detail=err_msg), fg=typer.colors.RED, err=True)
+    _render_migration_clients(outcome)
+    if client_reconfiguration_failed(outcome.client_installs, outcome.client_errors):
         raise typer.Exit(code=1)
+
+
+def _render_migration_clients(outcome: MigrationResult) -> None:
+    """Print the client registrations of a migration, then its errors and warnings."""
+    if outcome.client_installs:
+        _print("")
+        _print(t("cli.setup.clients_registered"))
+        for install in outcome.client_installs:
+            mark = "ok " if install.installed else "err"
+            detail = "" if install.installed else f" - {install.detail}"
+            _print(
+                f"  [{mark}] {install.display_name} ({install.scope}): "
+                f"{install.config_path}{detail}"
+            )
+    for err_msg in outcome.client_errors:
+        typer.secho(t("cli.common.error_line", detail=err_msg), fg=typer.colors.RED, err=True)
+    for warning in outcome.warnings:
+        typer.secho(t("cli.common.warning_line", detail=warning), fg=typer.colors.YELLOW, err=True)
 
 
 def _given_on_command_line(ctx: typer.Context, name: str) -> bool:
