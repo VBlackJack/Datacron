@@ -7,6 +7,12 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
+## [Unreleased]
+
+### Fixed
+
+- **The Companion no longer reports a client as registered for this vault when it uses another memory vault**: with the Companion in Single-Vault, an MCP client entry for the same vault whose `DATACRON_MEMORY_ROOT` names a different memory vault is now shown as registered for another vault, as the Dual-Vault case already was.
+
 ## [2026.1209.00] - 2026-12-09
 
 ### Added

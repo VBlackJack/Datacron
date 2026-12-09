@@ -749,19 +749,43 @@ REGISTRATION_UNREADABLE: Final[str] = "unreadable"
 REGISTRATION_UNSPECIFIED: Final[str] = "registered_vault_unspecified"
 
 
+def _entry_memory_matches(
+    env: Mapping[str, object], vault_root: Path, memory_root: Path | None
+) -> bool:
+    """Say whether the memory vault of an entry is the one the Companion works with.
+
+    A missing, null, empty or blank entry memory root means no separate memory vault.
+    Any other string is compared as written, with the same path normalization as the
+    vault root, and a value that is not a string never matches.
+    """
+    raw = env.get(ENV_MEMORY_ROOT)
+    if raw is None:
+        entry_memory: str | None = None
+    elif isinstance(raw, str):
+        entry_memory = raw if raw.strip() else None
+    else:
+        return False
+    if memory_root is None:
+        # Single-Vault: no separate memory vault, or the vault named as its own memory.
+        return entry_memory is None or env_names_vault({ENV_VAULT_ROOT: entry_memory}, vault_root)
+    return entry_memory is not None and env_names_vault({ENV_VAULT_ROOT: entry_memory}, memory_root)
+
+
 def _entry_registration(
     env: Mapping[str, object], vault_root: Path | None, memory_root: Path | None
 ) -> str:
-    """Classify the environment of a Datacron entry against the Companion's vaults."""
+    """Classify the environment of a Datacron entry against the Companion's vaults.
+
+    The entry must name the Companion's vault. Its memory root must then agree with
+    the Companion's layout: absent or equal to the vault in Single-Vault, equal to
+    the memory vault in Dual-Vault. Otherwise the entry serves another memory vault.
+    """
     entry_vault = env.get(ENV_VAULT_ROOT)
     if vault_root is None or not isinstance(entry_vault, str) or not entry_vault.strip():
         # The server then resolves its vault from its arguments or from the
         # environment of the client process: the entry alone cannot say.
         return REGISTRATION_UNSPECIFIED
-    memory_matches = memory_root is None or env_names_vault(
-        {ENV_VAULT_ROOT: env.get(ENV_MEMORY_ROOT)}, memory_root
-    )
-    if env_names_vault(env, vault_root) and memory_matches:
+    if env_names_vault(env, vault_root) and _entry_memory_matches(env, vault_root, memory_root):
         return REGISTRATION_THIS_VAULT
     return REGISTRATION_OTHER_VAULT
 
