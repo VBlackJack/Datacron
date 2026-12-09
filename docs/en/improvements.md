@@ -116,16 +116,21 @@ Both publication workflows call the same CI workflow: Python 3.11-3.13 on Window
 coverage, invariants, dependency audit and ShellCheck. The aggregate `Quality gate` succeeds
 only when every dependency succeeds. Repository required-check rules must require that context;
 workflow files alone cannot enforce branch protection. No release is triggered by these changes.
+The matrix has three tiers, chosen by `scripts/ci_scope.py` from the exact Git diff: a
+documentation-only diff runs one Ubuntu leg; a pull request that only bumps the version (the two
+version literals in `src/datacron/__init__.py` and `server.json`, nothing else) runs Ubuntu and
+Windows without macOS; every other diff, including a version bump pushed to a branch, and every
+tag or release run, gets the full matrix with macOS. Any doubt falls back to the full matrix.
 
 A run of `ci`, `publish-pypi` or `release` that concluded in failure because a hosted macOS job
 was never acquired (the `Quality gate` failed because of it) is rerun by the `retry-unacquired`
-workflow: failed jobs only, at most twice, never for forks, superseded attempts or runs that are
-no longer the newest of their branch. A run that ended cancelled is left alone, and so is any
-run with a real failure. When a release build job is never acquired, the release run ends
+workflow: failed jobs only, at most three times, never for forks, superseded attempts or runs
+that are no longer the newest of their branch. A run that ended cancelled is left alone, and so
+is any run with a real failure. When a release build job is never acquired, the release run ends
 cancelled, nothing is rerun and no GitHub Release is published, so the release must be rerun by
-hand (`gh run rerun <id> --failed`). Both reruns happen in practice: on 2026-12-09 a pull request
-`ci` run whose macOS job went unacquired on two attempts in a row was rerun automatically both
-times and passed on its third attempt.
+hand (`gh run rerun <id> --failed`). The automatic reruns happen in practice: on 2026-12-09 a
+pull request `ci` run whose macOS job went unacquired on two attempts in a row was rerun
+automatically both times and passed on its third attempt.
 
 ## Scoped search and heading context
 

@@ -485,7 +485,7 @@ datacron/                              # GitHub: VBlackJack/Datacron
 │   └── conversations/                 # Conversation trace samples
 ├── scripts/
 │   ├── check_invariants.py            # ruff + mypy + invariant tests (CI gate)
-│   ├── ci_scope.py                    # Documentation-only CI matrix
+│   ├── ci_scope.py                    # CI matrix: docs-only, version bump, full
 │   ├── clear_execstack.py             # Linux ELF PT_GNU_STACK clearing & verification
 │   ├── bump_version.py                # CalVer bump
 │   ├── release_preflight.py           # Release Git invariants, phase by phase

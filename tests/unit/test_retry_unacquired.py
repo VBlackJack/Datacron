@@ -201,7 +201,8 @@ def test_not_eligible(jobs: list[dict[str, Any]]) -> None:
 def test_attempt_cap() -> None:
     jobs = [_never("Invariant gate (Py3.12 / macos-latest)"), _gate()]
     assert retry.eligible(jobs, 2)[0]
-    assert retry.eligible(jobs, 3)[0] is False
+    assert retry.eligible(jobs, 3)[0]
+    assert retry.eligible(jobs, 4)[0] is False
     assert retry.eligible(jobs, 2, max_attempt=2)[0] is False
 
 
@@ -486,8 +487,8 @@ def test_main_does_not_post_on_dry_run(
 
 
 def test_main_does_not_post_at_the_attempt_cap(monkeypatch: pytest.MonkeyPatch) -> None:
-    http = _Http(_run(run_attempt=3), 100, _JOBS)
-    argv = ["--repository", _REPO, "--run-id", "100", "--attempt", "3"]
+    http = _Http(_run(run_attempt=4), 100, _JOBS)
+    argv = ["--repository", _REPO, "--run-id", "100", "--attempt", "4"]
     assert _main(monkeypatch, http, argv) == 0
     assert http.posts == []
 

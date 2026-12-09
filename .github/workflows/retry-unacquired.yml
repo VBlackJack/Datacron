@@ -15,7 +15,7 @@ name: retry-unacquired
 
 # Rerun the failed jobs of a run whose only failure is a hosted macOS runner that
 # GitHub never handed out. The decision lives in scripts/retry_unacquired.py and
-# fails closed: any real failure, fork run, stale run or third attempt is left alone.
+# fails closed: any real failure, fork run, stale run or fourth attempt is left alone.
 on:
   workflow_run:
     workflows: [ci, publish-pypi, release]

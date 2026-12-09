@@ -119,17 +119,23 @@ Les publications réutilisent la CI complète : Python 3.11 à 3.13 sur Windows 
 couverture, invariants, dépendances et ShellCheck. `Quality gate` exige le succès de tous
 ces jobs. Les règles du dépôt doivent exiger ce contrôle pour protéger réellement la branche ;
 les fichiers de workflow seuls ne suffisent pas. Ces modifications ne déclenchent pas de release.
+La matrice a trois niveaux, choisis par `scripts/ci_scope.py` d'après le diff Git exact : un diff
+de documentation seule exécute une seule branche Ubuntu ; une pull request qui ne fait que
+changer la version (les deux littéraux de version de `src/datacron/__init__.py` et `server.json`,
+rien d'autre) exécute Ubuntu et Windows sans macOS ; tout autre diff, y compris un changement de
+version poussé sur une branche, et tout run de tag ou de release, exécute la matrice complète avec
+macOS. Au moindre doute, c'est la matrice complète.
 
 Un run de `ci`, `publish-pypi` ou `release` terminé en échec parce qu'un job macOS hébergé n'a
 jamais obtenu de runner (le `Quality gate` a échoué à cause de lui) est relancé par le workflow
-`retry-unacquired` : jobs en échec seulement, deux fois au plus, jamais pour un fork, une
+`retry-unacquired` : jobs en échec seulement, trois fois au plus, jamais pour un fork, une
 tentative remplacée ou un run qui n'est plus le plus récent de sa branche. Un run terminé
 annulé est laissé tel quel, comme tout run avec un vrai échec. Quand un job de build de release
 n'obtient jamais de runner, le run de release se termine annulé, rien n'est relancé et aucune
 GitHub Release n'est publiée : il faut relancer la release à la main (`gh run rerun <id> --failed`).
-Les deux relances ont bien lieu en pratique : le 2026-12-09, un run `ci` de pull request dont le
-job macOS n'a obtenu aucun runner deux fois de suite a été relancé deux fois automatiquement, et
-il a réussi à sa troisième tentative.
+Les relances automatiques ont bien lieu en pratique : le 2026-12-09, un run `ci` de pull request
+dont le job macOS n'a obtenu aucun runner deux fois de suite a été relancé deux fois
+automatiquement, et il a réussi à sa troisième tentative.
 
 ## Recherche ciblée et contexte des en-têtes
 

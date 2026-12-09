@@ -135,6 +135,14 @@ def test_scope_uses_actual_git_diff(
         target.write_text("Documentation or code", encoding="utf-8")
     git("add", ".")
     git("commit", "--allow-empty", "-qm", "change")
+    matrix = _run_scope(tmp_path, event_name, base, git("rev-parse", "HEAD"), force_full)
+    assert _leg_count(matrix) == expected_count
+
+
+def _run_scope(
+    tmp_path: Path, event_name: str, base: str, head: str, force_full: str
+) -> dict[str, Any]:
+    """Run scripts/ci_scope.py against a throwaway repository and return its matrix."""
     event = tmp_path / "event.json"
     event.write_text(
         json.dumps({"before": base, "pull_request": {"base": {"sha": base}}}),
@@ -151,15 +159,176 @@ def test_scope_uses_actual_git_diff(
             if event_name in {"pull_request", "workflow_dispatch"}
             else "push",
             "GITHUB_REF": "refs/tags/v1" if event_name == "tag" else "refs/heads/test",
-            "GITHUB_SHA": git("rev-parse", "HEAD"),
+            "GITHUB_SHA": head,
             "GITHUB_OUTPUT": str(output),
             "FORCE_FULL": force_full,
         },
         check=True,
         timeout=30,
     )
-    matrix = json.loads(output.read_text(encoding="utf-8").removeprefix("matrix="))
-    assert _leg_count(matrix) == expected_count
+    matrix: dict[str, Any] = json.loads(output.read_text(encoding="utf-8").removeprefix("matrix="))
+    return matrix
+
+
+_BASE_VERSION = "2026.1208.01"
+_NEW_VERSION = "2026.1209.00"
+_INIT_PATH = "src/datacron/__init__.py"
+_INIT_TEMPLATE = (
+    '"""Datacron."""\n\nfrom __future__ import annotations\n\n__version__ = "{version}"\n'
+)
+
+
+def _server_json(version: str, description: str = "Memory server") -> str:
+    return json.dumps(
+        {
+            "name": "datacron",
+            "description": description,
+            "version": version,
+            "packages": [{"registryType": "pypi", "identifier": "datacron", "version": version}],
+        },
+        indent=2,
+    )
+
+
+def _bump_case(
+    tmp_path: Path,
+    event_name: str,
+    changes: dict[str, str],
+    force_full: str = "",
+) -> dict[str, Any]:
+    """Commit a realistic base, apply ``changes`` on top, and run the scope script."""
+    isolated_env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            ["git", *args], cwd=tmp_path, text=True, env=isolated_env
+        ).strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.invalid")
+    files = {
+        _INIT_PATH: _INIT_TEMPLATE.format(version=_BASE_VERSION),
+        "server.json": _server_json(_BASE_VERSION),
+        "src/datacron/cli.py": "VALUE = 1\n",
+        "README.md": "Readme\n",
+    }
+    for name, text in files.items():
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8", newline="\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    for name, text in changes.items():
+        (tmp_path / name).write_text(text, encoding="utf-8", newline="\n")
+    git("add", ".")
+    git("commit", "-qm", "change")
+    return _run_scope(tmp_path, event_name, base, git("rev-parse", "HEAD"), force_full)
+
+
+_BUMPED_INIT = _INIT_TEMPLATE.format(version=_NEW_VERSION)
+_BUMPED_SERVER = _server_json(_NEW_VERSION)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {_INIT_PATH: _BUMPED_INIT, "server.json": _BUMPED_SERVER},
+        {_INIT_PATH: _BUMPED_INIT},
+    ],
+)
+def test_scope_drops_only_macos_for_a_pull_request_version_bump(
+    tmp_path: Path, changes: dict[str, str]
+) -> None:
+    matrix = _bump_case(tmp_path, "pull_request", changes)
+    assert _leg_count(matrix) == 6
+    assert "include" not in matrix
+    assert matrix["os"] == ["ubuntu-latest", "windows-latest"]
+
+
+@pytest.mark.parametrize(
+    ("event_name", "force_full", "changes"),
+    [
+        ("push", "", {_INIT_PATH: _BUMPED_INIT, "server.json": _BUMPED_SERVER}),
+        ("pull_request", "true", {_INIT_PATH: _BUMPED_INIT, "server.json": _BUMPED_SERVER}),
+        (
+            "pull_request",
+            "",
+            {_INIT_PATH: _BUMPED_INIT + "import os\n", "server.json": _BUMPED_SERVER},
+        ),
+        (
+            "pull_request",
+            "",
+            {_INIT_PATH: _BUMPED_INIT, "src/datacron/cli.py": "VALUE = 2\n"},
+        ),
+        (
+            "pull_request",
+            "",
+            {_INIT_PATH: _BUMPED_INIT, "server.json": _BUMPED_SERVER, "README.md": "Changed\n"},
+        ),
+        (
+            "pull_request",
+            "",
+            {"server.json": _server_json(_NEW_VERSION, description="Another description")},
+        ),
+        (
+            "pull_request",
+            "",
+            {_INIT_PATH: _BUMPED_INIT + f'__version__ = "{_NEW_VERSION}"\n'},
+        ),
+        ("pull_request", "", {_INIT_PATH: _BUMPED_INIT, "server.json": "{not json"}),
+        ("pull_request", "", {_INIT_PATH: _BUMPED_INIT, "server.json": "[]"}),
+    ],
+    ids=[
+        "push",
+        "force-full",
+        "extra-import",
+        "other-source-file",
+        "readme-with-version-files",
+        "server-description",
+        "second-version-line",
+        "invalid-json",
+        "json-list",
+    ],
+)
+def test_scope_keeps_the_full_matrix_unless_a_version_bump_is_proven(
+    tmp_path: Path, event_name: str, force_full: str, changes: dict[str, str]
+) -> None:
+    matrix = _bump_case(tmp_path, event_name, changes, force_full)
+    assert _leg_count(matrix) == 7
+    assert matrix["include"] == [{"os": "macos-latest", "python-version": "3.12"}]
+
+
+def test_version_bump_only_compares_blobs_without_their_version_literals() -> None:
+    scope = _scope_module()
+    blobs = {
+        ("a", _INIT_PATH): _INIT_TEMPLATE.format(version=_BASE_VERSION),
+        ("b", _INIT_PATH): _BUMPED_INIT,
+        ("a", "server.json"): _server_json(_BASE_VERSION),
+        ("b", "server.json"): _BUMPED_SERVER,
+    }
+
+    def read(rev: str, path: str) -> str:
+        return blobs[(rev, path)]
+
+    both = [_INIT_PATH, "server.json"]
+    assert scope.version_bump_only(both, read, "a", "b") is True
+    assert scope.version_bump_only([], read, "a", "b") is False
+    assert scope.version_bump_only(["README.md"], read, "a", "b") is False
+    assert scope.version_bump_only([*both, "README.md"], read, "a", "b") is False
+    blobs[("b", "server.json")] = _server_json(_NEW_VERSION, description="Other")
+    assert scope.version_bump_only(both, read, "a", "b") is False
+    with pytest.raises(ValueError, match="__version__"):
+        scope._without_version(_INIT_PATH, "no version here\n")
+    with pytest.raises(ValueError, match="packages"):
+        scope._without_version("server.json", '{"packages": []}')
+    with pytest.raises(ValueError, match="packages"):
+        scope._without_version("server.json", '{"version": "1"}')
+    with pytest.raises(ValueError, match="packages"):
+        scope._without_version("server.json", '{"packages": ["text"]}')
+    with pytest.raises(ValueError, match="Not a version file"):
+        scope._without_version("README.md", "text")
 
 
 def test_reusable_ci_defaults_to_full_matrix() -> None:
@@ -189,6 +358,8 @@ def test_full_matrix_tests_every_platform_the_release_ships() -> None:
     assert released <= tested
     assert all(leg["python-version"] in full["python-version"] for leg in full["include"])
     assert "include" not in scope._DOC_MATRIX
+    expected_version_matrix = {"os": full["os"], "python-version": full["python-version"]}
+    assert expected_version_matrix == scope._VERSION_MATRIX
 
 
 def test_dependency_floors_are_installed_and_gated() -> None:
