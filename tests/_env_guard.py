@@ -19,8 +19,8 @@ Two independent layers live here, both imported by the test packages and by
 * :func:`scrub_datacron_env` drops every ``DATACRON_*`` variable. On 2026-12-06 a helper
   imported outside pytest (``from tests.unit.test_x import _dual_vault``) kept the shell's
   ``DATACRON_MEMORY_ROOT`` and rewrote the real ``.datacron/VAULT.yaml``. ``conftest.py``
-  only runs under pytest, so the unit and integration packages call the scrub when they are
-  imported, whoever imports them.
+  only runs under pytest, so the unit, integration and properties packages call the scrub when
+  they are imported, whoever imports them.
 * :func:`snapshot_vault_configs` and :func:`diff_vault_configs` let the session notice that
   a real vault configuration file named by the environment changed anyway.
 """
@@ -62,8 +62,8 @@ def scrub_datacron_env(environ: MutableMapping[str, str] | None = None) -> tuple
     as ``tests/unit/eval`` run their parent's guard first), and
     ``test_env_guard_coverage.py`` enforces it. Not covered: a test folder put directly
     on ``sys.path`` (``PYTHONPATH=tests/unit``, running from inside a test folder, or
-    ``python tests/unit/test_x.py``), which bypasses the packages. Only the method rule
-    covers it: probe through pytest. The session safety net in ``conftest.py`` catches
+    ``python tests/unit/test_x.py``), which bypasses the packages. Only running probes
+    through pytest covers it. The session safety net in ``conftest.py`` catches
     the damage in those cases.
     """
     target = os.environ if environ is None else environ

@@ -53,7 +53,7 @@ NoteFactory = Callable[..., Note]
 ChunkFactory = Callable[..., Chunk]
 
 # Real vault configuration files named by the raw environment, recorded before collection
-# (and so before the unit and integration packages scrub the environment on import).
+# (and so before the unit, integration and properties packages scrub the environment on import).
 # pytest_sessionfinish compares them with the disk once the run is over.
 _VAULT_CONFIG_SNAPSHOT: Final = snapshot_vault_configs()
 

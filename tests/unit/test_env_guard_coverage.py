@@ -34,7 +34,9 @@ _ENV_MEMORY_ROOT: Final[str] = "DATACRON_MEMORY_ROOT"
 _ENV_RELIABILITY_VAULT: Final[str] = "DATACRON_RELIABILITY_VAULT"
 _ENV_PREFIX: Final[str] = "DATACRON_"
 _PACKAGE_MARKER: Final[str] = "__init__.py"
-_SKIPPED_DIR_NAMES: Final[frozenset[str]] = frozenset({"fixtures", "__pycache__", ".hypothesis"})
+_FIXTURES_DIR_NAME: Final[str] = "fixtures"
+_SKIPPED_DIR_NAMES: Final[frozenset[str]] = frozenset({"__pycache__", ".hypothesis"})
+_ALLOWED_TOP_LEVEL_MODULES: Final[frozenset[str]] = frozenset({"conftest.py", "_env_guard.py"})
 _REQUIRED_TOP_LEVEL: Final[frozenset[str]] = frozenset({"unit", "integration", "properties"})
 _PASSTHROUGH_ENV: Final[tuple[str, ...]] = ("SYSTEMROOT", "PATH", "PATHEXT", "COMSPEC", "WINDIR")
 _SUBPROCESS_TIMEOUT_SECONDS: Final[int] = 120
@@ -44,15 +46,28 @@ _PRINT_KEYS_CODE: Final[str] = (
 )
 
 
-def _test_folders() -> list[Path]:
-    """Return every folder under tests/ (itself excluded) that directly holds a .py file."""
-    found: list[Path] = []
-    for current, dirs, files in os.walk(_TESTS_DIR):
-        dirs[:] = sorted(name for name in dirs if name not in _SKIPPED_DIR_NAMES)
+def _collect_folders(root: Path) -> list[Path]:
+    """Return every folder under ``root`` (itself excluded) that holds, or leads to, a .py file.
+
+    A folder with no .py file of its own is listed when one of its descendants holds one,
+    because pytest imports the descendant through it. Only ``root/fixtures`` is skipped.
+    """
+    found: set[Path] = set()
+    for current, dirs, files in os.walk(root):
         folder = Path(current)
-        if folder != _TESTS_DIR and any(name.endswith(".py") for name in files):
-            found.append(folder)
-    return found
+        dirs[:] = sorted(
+            name
+            for name in dirs
+            if name not in _SKIPPED_DIR_NAMES and folder / name != root / _FIXTURES_DIR_NAME
+        )
+        if folder != root and any(name.endswith(".py") for name in files):
+            found.add(folder)
+            found.update(parent for parent in folder.parents if root in parent.parents)
+    return sorted(found)
+
+
+def _test_folders() -> list[Path]:
+    return _collect_folders(_TESTS_DIR)
 
 
 def _dotted(folder: Path) -> str:
@@ -94,7 +109,7 @@ def _child_env(tmp_path: Path, *, pythonpath: Path) -> dict[str, str]:
 
 def _remaining_datacron_keys(import_target: str, *, cwd: Path, env: dict[str, str]) -> list[str]:
     result = subprocess.run(
-        [sys.executable, "-c", f"import {import_target}\n{_PRINT_KEYS_CODE}"],
+        [sys.executable, "-B", "-c", f"import {import_target}\n{_PRINT_KEYS_CODE}"],
         capture_output=True,
         cwd=cwd,
         env=env,
@@ -119,6 +134,26 @@ def test_every_test_folder_is_a_regular_package() -> None:
         if not (folder / _PACKAGE_MARKER).is_file()
     ]
     assert not missing, f"test folders without {_PACKAGE_MARKER} bypass the env guard: {missing}"
+
+
+def test_collect_folders_reports_a_folder_that_only_leads_to_tests(tmp_path: Path) -> None:
+    (tmp_path / "new" / "sub").mkdir(parents=True)
+    (tmp_path / "new" / "sub" / "test_x.py").write_text("", encoding="utf-8")
+    (tmp_path / "new" / "sub" / _PACKAGE_MARKER).write_text("", encoding="utf-8")
+    (tmp_path / "fixtures").mkdir()
+    (tmp_path / "fixtures" / "data.py").write_text("", encoding="utf-8")
+    (tmp_path / "new" / "fixtures").mkdir()
+    (tmp_path / "new" / "fixtures" / "data.py").write_text("", encoding="utf-8")
+    assert _collect_folders(tmp_path) == [
+        tmp_path / "new",
+        tmp_path / "new" / "fixtures",
+        tmp_path / "new" / "sub",
+    ]
+
+
+def test_only_known_modules_sit_directly_in_the_tests_folder() -> None:
+    names = {path.name for path in _TESTS_DIR.glob("*.py")}
+    assert names == _ALLOWED_TOP_LEVEL_MODULES
 
 
 def test_top_level_packages_are_discovered() -> None:
