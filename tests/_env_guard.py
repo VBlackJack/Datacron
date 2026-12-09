@@ -62,9 +62,10 @@ def scrub_datacron_env(environ: MutableMapping[str, str] | None = None) -> tuple
     as ``tests/unit/eval`` run their parent's guard first), and
     ``test_env_guard_coverage.py`` enforces it. Not covered: a test folder put directly
     on ``sys.path`` (``PYTHONPATH=tests/unit``, running from inside a test folder, or
-    ``python tests/unit/test_x.py``), which bypasses the packages. Only running probes
-    through pytest covers it. The session safety net in ``conftest.py`` catches
-    the damage in those cases.
+    ``python tests/unit/test_x.py``), which bypasses the packages. Outside pytest
+    nothing catches it, because ``conftest.py`` never loads: only running probes
+    through pytest avoids it. Under pytest, the session safety net in ``conftest.py``
+    still detects a changed real config.
     """
     target = os.environ if environ is None else environ
     removed = tuple(
