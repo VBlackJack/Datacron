@@ -57,10 +57,14 @@ def scrub_datacron_env(environ: MutableMapping[str, str] | None = None) -> tuple
     ``datacron.core.config`` is already imported, its settings cache is cleared so a
     ``Settings`` built from the real environment is not reused.
 
-    Not covered: a test module imported with ``tests/unit`` itself on ``sys.path``
-    (``import test_x``) bypasses the package, and so do folders without an
-    ``__init__.py`` (``tests/properties``, ``tests/unit/eval``). The session safety net in
-    ``conftest.py`` catches the damage in those cases.
+    Every test folder is a package whose top level loads this guard
+    (``tests/unit``, ``tests/integration`` and ``tests/properties``; nested folders such
+    as ``tests/unit/eval`` run their parent's guard first), and
+    ``test_env_guard_coverage.py`` enforces it. Not covered: a test folder put directly
+    on ``sys.path`` (``PYTHONPATH=tests/unit``, running from inside a test folder, or
+    ``python tests/unit/test_x.py``), which bypasses the packages. Only the method rule
+    covers it: probe through pytest. The session safety net in ``conftest.py`` catches
+    the damage in those cases.
     """
     target = os.environ if environ is None else environ
     removed = tuple(
