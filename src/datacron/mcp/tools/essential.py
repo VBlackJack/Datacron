@@ -73,6 +73,7 @@ from datacron.core.vault_writer import WriteConflictError
 from datacron.core.write_request import ReplayedWriteError
 from datacron.mcp.tools.ops import _admitted_records
 from datacron.mcp.tools.payloads import (
+    _LOGGER,
     _audit,
     _bounded_count,
     _error_response,
@@ -155,7 +156,9 @@ _COVERAGE_STATEMENT: Final[str] = (
 _REFUSAL_NO_WRITABLE_PATH: Final[str] = (
     "remember cannot create a new note without organization rules because no writable path "
     "is configured inside the vault; configure DATACRON_WRITE_PATHS or pass 'about' as an "
-    "existing note path or id"
+    "existing note path or id; to turn writes on, the user reruns the Datacron installer "
+    "and chooses write access, or opens Datacron Companion > MCP Clients, ticks Enable "
+    "confined write tools and clicks Configure Selected Client, then restarts the MCP client"
 )
 _ZERO_CONVENTION_COLLISION_LIMIT: Final[int] = 10
 _REFUSAL_NO_TAG_POLICY: Final[str] = (
@@ -889,6 +892,7 @@ async def _refresh_index(app: DatacronApp) -> bool:
     try:
         stats = await _repair_index_on_read(app)
     except Exception:
+        _LOGGER.warning("what_changed index refresh failed", exc_info=True)
         return False
     return bool(app.write_policy.writes_allowed and stats["checked_notes"] > 0)
 

@@ -135,6 +135,11 @@ the model and prompt. BL-0019 is the completed campaign that measured this bound
 tracks the remaining full validation of the compact profile. This page therefore certifies no
 particular model.
 
+For a small local model, we recommend the essential tool profile: it presents 5 tools instead
+of 23, a shorter list to choose from. With setup, add `--tool-profile essential`; with a
+hand-written configuration, add `"DATACRON_TOOL_PROFILE": "essential"` to the `env` block. See
+the [essential tool profile](essential-profile.md).
+
 ## References
 
 - [Official Ollama API](https://docs.ollama.com/api/introduction) - local model endpoint.

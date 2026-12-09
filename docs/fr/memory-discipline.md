@@ -53,7 +53,35 @@ déclare une politique `organization.tags` avec des sujets enregistrés :
   et, pour une note d'un sujet enregistré, les notes d'état du sujet, le fait que la nouvelle
   note pointe déjà vers l'une d'elles (`links_state_note`) et un rappel `next_step` d'intégrer
   le changement. Il ne refuse jamais une écriture, et une erreur pendant son calcul laisse la
-  création validée intacte.
+  création validée intacte. Quand le nom de fichier de la nouvelle note commence par un sujet
+  enregistré ou l'un de ses alias alors que la note ne porte aucun tag de sujet, l'objet porte
+  aussi `name_subject` (le tag du sujet enregistré, par exemple `project/heimdall`) et une
+  phrase `next_step` : le nom de fichier commence par ce sujet, la note ne porte aucun tag de
+  sujet, taguer les notes créées sur ce sujet avec ce tag si la note le concerne, et ignorer
+  l'indication si le nom ne fait que lui ressembler. Les deux clés n'apparaissent que lorsque
+  l'indication se déclenche. La correspondance lit le nom de fichier seul, jamais le titre : une
+  date `YYYY-MM-DD-` valide en tête est retirée, le reste est découpé sur `-`, et le nom de
+  sujet ou d'alias enregistré le plus long qui commence le nom de fichier l'emporte, sans tenir
+  compte de la casse ; deux sujets différents à égalité valent absence d'indication. Elle ne se
+  déclenche que si le vault déclare des règles d'organisation avec une politique de tags, que la
+  note se trouve dans le périmètre d'organisation, qu'elle ne porte aucun tag de l'espace de
+  noms des sujets (enregistré ou non) ni aucun tag de note d'état, et que le nom ne commence
+  pas par un nombre et n'est pas un nom d'historique (`-history-`). Elle est consultative :
+  elle n'ajoute ni outil ni champ d'entrée, et ne
+  change ni les schémas des outils ni la version du contrat du protocole mémoire. Le `remember`
+  du profil essentiel ne l'affiche pas, car son reçu ne porte aucun objet `organization`.
+  L'indication regarde vers l'avant : aucun outil d'écriture ne modifie les tags du frontmatter
+  d'une note existante, elle concerne donc les notes à venir, et retaguer les notes existantes
+  passe par un manifeste de réorganisation, décidé par le propriétaire. Elle applique le même
+  test "aucun tag de sujet" et la même correspondance de noms que
+  `datacron reorganize --dry-run --cluster-min N` (voir
+  [organisation](organization.md#accumulation--séries-et-regroupements-par-nom)), et comme
+  cette option elle ignore les notes d'état, les notes d'historique et les noms qui commencent
+  par un nombre. Le bloc `name_clusters` rapporte après coup, par dossier, les groupes d'au
+  moins N notes de ce genre. Limite connue : un projet
+  dont le nom commence par un alias enregistré (une note `heimdall-rs` quand seul `heimdall` est
+  enregistré) reçoit l'indication du sujet plus court tant que son propre sujet n'est pas
+  enregistré ; la formulation conditionnelle de `next_step` couvre ce cas.
 
 `subject_state` porte `subject_tag`, `subject_notes` (les notes qui portent le tag, dans tout
 dossier) et une entrée par note d'état avec `rel_path`, `last_verified` et `newer_notes` : les

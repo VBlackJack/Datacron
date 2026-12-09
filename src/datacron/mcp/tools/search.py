@@ -487,8 +487,15 @@ async def _get_backlinks_impl(
 
     try:
         resolved_id = await _resolve_backlink_target(app, cleaned)
-    except Exception:
-        return _internal_error_response("get_backlinks", started, stage="resolution", target=target)
+    except Exception as exc:
+        # A duplicate identity is a typed, actionable refusal; anything else is opaque.
+        return (
+            _error_response("get_backlinks", exc, started, target=target)
+            if isinstance(exc, DuplicateNoteIdentityError)
+            else _internal_error_response(
+                "get_backlinks", started, stage="resolution", target=target
+            )
+        )
 
     if resolved_id is None:
         payload_unresolved: dict[str, Any] = {
@@ -510,7 +517,7 @@ async def _get_backlinks_impl(
     try:
         repair = await _repair_index_on_read(app)
         sources, truncated = await _find_backlink_sources(app, resolved_id, cleaned, bounded_limit)
-    except SearchIndexStaleError as exc:
+    except (DuplicateNoteIdentityError, SearchIndexStaleError) as exc:
         return _error_response(
             "get_backlinks", exc, started, target=target, resolved_note_id=resolved_id
         )

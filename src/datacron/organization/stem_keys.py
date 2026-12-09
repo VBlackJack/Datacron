@@ -25,12 +25,13 @@ result never depends on the spelling of a filename.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Final, final
 
 from datacron.core.config import OrganizationConfig
 from datacron.organization.rules import strip_iso_date_prefix
+from datacron.organization.subject_state import note_subject_tags
 
 __all__ = [
     "ClusterAssignment",
@@ -42,6 +43,7 @@ __all__ = [
     "registered_subjects",
     "series_key",
     "stem_tokens",
+    "untagged_name_subject",
 ]
 
 _STEM_SEPARATOR: Final[str] = "-"
@@ -148,6 +150,43 @@ def match_registered_subject(
     if len(winners) != 1:
         return None
     return next(iter(winners.values()))
+
+
+def untagged_name_subject(
+    stem: str,
+    tags: Iterable[str],
+    organization: OrganizationConfig | None,
+) -> str | None:
+    """Return the registered subject a stem starts with when the note is not tagged with one.
+
+    The answer is advisory: it is ``None`` without a tag policy, when the note
+    already carries a registered subject tag or any tag of the subject namespace,
+    when the stem has no leading name (empty, or starting with a number), and when
+    no single registered subject matches the stem.
+
+    Args:
+        stem: The note's file stem.
+        tags: The note's effective tags.
+        organization: The loaded organization configuration, if any.
+
+    Returns:
+        The canonical subject tag the stem starts with, or ``None``.
+    """
+    if organization is None or organization.tags is None:
+        return None
+    note_tags = list(tags)
+    if note_subject_tags(note_tags, organization):
+        return None
+    namespace = organization.tags.subject_namespace
+    if namespace is not None:
+        prefix = namespace.casefold() + _NAMESPACE_SEPARATOR
+        if any(tag.casefold().startswith(prefix) for tag in note_tags):
+            return None
+    tokens = stem_tokens(stem)
+    if not tokens or is_number_token(tokens[0]):
+        return None
+    matched = match_registered_subject(tokens, registered_subjects(organization))
+    return None if matched is None else matched.tag
 
 
 @final

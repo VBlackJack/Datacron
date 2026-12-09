@@ -16,6 +16,10 @@ language, and your assistant calls the Datacron tools for you.
 
 ## The mental model in one minute
 
+Datacron gives your AI assistant a memory that lasts between conversations: it saves
+decisions, people and project facts as plain Markdown notes on your computer, finds them when
+you ask, and lets you see and undo everything it wrote.
+
 Datacron indexes your notes folder and, instead of sending the whole vault into the context,
 returns only the relevant notes or fragments (chunks) to Claude. Concretely:
 

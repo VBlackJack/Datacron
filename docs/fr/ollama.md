@@ -139,6 +139,12 @@ qualité dépend du modèle et du prompt. BL-0019 est la campagne terminée qui 
 limite ; BL-0107 suit la validation complète encore ouverte du profil compact. Cette page ne
 certifie donc aucun modèle particulier.
 
+Pour un petit modèle local, nous recommandons le profil d'outils essentiel : il ne présente que
+5 outils au lieu de 23, une liste plus courte où choisir. Avec le setup, ajoute
+`--tool-profile essential` ; avec une configuration écrite à la main, ajoute
+`"DATACRON_TOOL_PROFILE": "essential"` au bloc `env`. Voir le
+[profil d'outils essentiel](essential-profile.md).
+
 ## Références
 
 - [API officielle Ollama](https://docs.ollama.com/api/introduction) - endpoint modèle local.

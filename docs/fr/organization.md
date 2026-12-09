@@ -455,6 +455,16 @@ regroupement se calcule une fois la date de tête retirée :
   partagent le mot suivant, et le sujet vaut `null` (le rapport texte l'omet). C'est un projet
   probablement absent du registre des sujets.
 
+Le même test "aucun tag de sujet" alimente une indication à l'écriture : après un
+`create_note_ai` réussi, l'objet `organization` du reçu peut porter `name_subject` et
+`next_step` quand le nom de la nouvelle note commence par un sujet enregistré ou un alias et que
+la note ne porte aucun tag de sujet (voir [discipline mémoire](memory-discipline.md)).
+L'indication applique la même correspondance de noms et, comme le bloc de regroupements, elle
+ignore les notes d'état, les notes d'historique (noms en `-history-`) et les noms qui
+commencent par un nombre. `--cluster-min` rapporte après coup, par dossier, les groupes d'au
+moins `N` notes de ce genre ; l'indication concerne les notes à venir, et retaguer les notes
+existantes passe par un manifeste de réorganisation, décidé par le propriétaire.
+
 `--accumulation-folder REL` restreint les deux blocs aux dossiers donnés (relatifs au vault)
 et peut être répété. Il désigne le dossier parent exact d'une note, sans descendre dans les
 sous-dossiers. Graphies acceptées : les barres obliques inverses sont lues comme `/`, un `./`

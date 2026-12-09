@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
@@ -833,11 +833,11 @@ def _load_vault_id_state(
     return primary_bytes, primary, migrated_bytes, migrated_values, merged
 
 
-def _scope_excluded_folders(scope: VaultScope) -> frozenset[str]:
+def _scope_excludes_folder(scope: VaultScope) -> Callable[[str], bool]:
     policy = getattr(scope, "admission_policy", None)
     if isinstance(policy, NoteAdmissionPolicy):
-        return policy.excluded_folders
-    return frozenset()
+        return policy.excludes_folder
+    return lambda _name: False
 
 
 def _assert_target_admitted_as_spelled(scope: VaultScope, vault_root: Path, rel_path: str) -> None:
@@ -852,13 +852,9 @@ def _assert_target_note_admitted(scope: VaultScope, rel_path: str) -> None:
     if not isinstance(policy, NoteAdmissionPolicy):
         return
     parts = PurePosixPath(rel_path).parts
-    if (
-        any(
-            part.startswith(".") or part.casefold() in policy.excluded_folders
-            for part in parts[:-1]
-        )
-        or parts[-1].casefold() in policy.excluded_files
-    ):
+    if any(
+        part.startswith(".") or policy.excludes_folder(part) for part in parts[:-1]
+    ) or policy.excludes_file(parts[-1]):
         raise OrganizationManifestError(
             "target_not_admitted",
             f"Operation target is not admitted by note admission policy: {rel_path!r}",
@@ -907,7 +903,7 @@ def _collect_admitted_note_paths(vault_root: Path, scope: VaultScope) -> tuple[P
     pending = _initial_admitted_roots(vault_root, mem_root)
 
     discovered: list[Path] = []
-    excluded_folders = _scope_excluded_folders(scope)
+    excludes_folder = _scope_excludes_folder(scope)
     while pending:
         anchor_root, directory = pending.pop()
         try:
@@ -933,7 +929,7 @@ def _collect_admitted_note_paths(vault_root: Path, scope: VaultScope) -> tuple[P
                     f"Linked or unreadable vault entry: {exc}",
                 ) from exc
             if unlinked.is_dir():
-                if entry.name.startswith(".") or entry.name.casefold() in excluded_folders:
+                if entry.name.startswith(".") or excludes_folder(entry.name):
                     continue
                 pending.append((anchor_root, unlinked))
                 continue

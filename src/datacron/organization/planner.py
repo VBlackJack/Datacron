@@ -490,10 +490,7 @@ def _directory_is_excluded(
 ) -> bool:
     """Apply the canonical admission policy before descending into a directory."""
     relative = directory.relative_to(vault_root)
-    return any(
-        part.startswith(".") or part.casefold() in policy.excluded_folders
-        for part in relative.parts
-    )
+    return any(part.startswith(".") or policy.excludes_folder(part) for part in relative.parts)
 
 
 def _discover_note_paths(context: _OrganizationContext) -> list[Path]:
@@ -535,7 +532,7 @@ def _discover_note_paths(context: _OrganizationContext) -> list[Path]:
             if canonical_candidate.is_dir():
                 if (
                     candidate.name.startswith(".")
-                    or candidate.name.casefold() in policy.excluded_folders
+                    or policy.excludes_folder(candidate.name)
                     or _directory_is_excluded(
                         canonical_candidate,
                         context.effective_root,

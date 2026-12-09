@@ -53,6 +53,31 @@ an `organization.tags` policy with registered subjects:
   of a registered subject, the subject's state notes, whether the new note already links one of
   them (`links_state_note`) and a `next_step` reminder to fold the change. It never refuses a
   write, and a failure while computing it leaves the committed creation untouched.
+  When the new note's file name starts with a registered subject or one of its aliases while
+  the note carries no subject tag, the object also carries `name_subject` (the registered
+  subject tag, for example `project/heimdall`) and a `next_step` sentence: the file name starts
+  with that subject, the note carries no subject tag, tag the notes you create about that
+  subject with that tag if the note is about it, and ignore the hint if the name only
+  resembles it. Both keys appear only when the hint fires. The match reads the file name only,
+  never the title: a leading valid `YYYY-MM-DD-` date is removed, the rest is split on `-`,
+  and the longest registered subject or alias name that starts the file name wins, ignoring
+  case; two different subjects matching equally mean no hint. It fires only when the vault
+  declares organization rules with a tag policy, the note is inside the organization scope,
+  the note carries no tag of the subject namespace (registered or not) and no state-note tag,
+  and the name is neither number-led nor a history name (`-history-`). It is advisory: it adds
+  no tool and no input field, and
+  changes neither the tool schemas nor the memory protocol contract version. The essential
+  profile's `remember` does not show it, because its receipt carries no `organization` object.
+  The hint looks forward: no write tool edits the frontmatter tags of an existing note, so it
+  is about the next notes, and retagging existing notes goes through a reorganization
+  manifest, decided by the owner. It uses the same "no subject tag" test and the same name
+  matching as `datacron reorganize --dry-run --cluster-min N` (see
+  [organization](organization.md#accumulation-series-and-name-clusters)), and like that
+  option it ignores state notes, history notes and number-led names. The `name_clusters`
+  block reports, after the fact and per folder, the groups of at least N such notes. Known limit: a
+  project whose name starts with a registered alias (a `heimdall-rs` note when only `heimdall`
+  is registered) gets the hint for the shorter subject until its own subject is registered; the
+  conditional wording of `next_step` covers that.
 
 `subject_state` carries `subject_tag`, `subject_notes` (notes carrying the tag, in any folder),
 and one entry per state note with `rel_path`, `last_verified` and `newer_notes`: the notes of

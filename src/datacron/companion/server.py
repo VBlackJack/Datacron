@@ -116,6 +116,12 @@ _APP_BROWSER_CANDIDATES: Final[tuple[str, ...]] = (
     "chromium",
 )
 
+
+async def _state_route(_query: Mapping[str, Any], *, profile_path: Path | None) -> dict[str, Any]:
+    """Serve the Companion state through the shared GET route error mapping."""
+    return await get_companion_state(profile_path)
+
+
 _POST_ROUTES: Final[dict[str, PostHandler]] = {
     "/api/topology": save_companion_topology,
     "/api/preferences": save_companion_preferences,
@@ -137,6 +143,7 @@ _GET_ROUTES: Final[dict[str, PostHandler]] = {
     "/api/doctor": get_companion_doctor,
     "/api/inbox": list_companion_inbox,
     "/api/inbox/diff": get_companion_inbox_diff,
+    "/api/state": _state_route,
     "/api/stats": get_companion_stats,
 }
 # Routes that initialize a vault, write its configuration or change its index. They run
@@ -313,23 +320,6 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
                 nonce=nonce,
             )
             self._send_html(html, nonce)
-            return
-        if parsed.path == "/api/state":
-            if self._authorize_api_get():
-                try:
-                    state = asyncio.run(get_companion_state(self._companion_server.profile_path))
-                    self._send_json(HTTPStatus.OK, state)
-                except (ReadOnlyModeError, PathConfinementError, SystemPolicyError) as exc:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
-                except ValidationError as exc:
-                    if _is_system_policy_error(exc):
-                        self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
-                    else:
-                        _LOGGER.exception("Companion internal error on %s", parsed.path)
-                        self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, self._error("internal"))
-                except Exception:
-                    _LOGGER.exception("Companion internal error on %s", parsed.path)
-                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, self._error("internal"))
             return
         query_handler = _GET_ROUTES.get(parsed.path)
         if query_handler is not None:

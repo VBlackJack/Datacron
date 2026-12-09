@@ -299,6 +299,7 @@ datacron protocol uninstall --client all
 | `DATACRON_MAX_RESULT_COUNT` | `20` | Maximum number of results returned. |
 | `DATACRON_MAX_RESULT_TOKENS` | `8000` | Token budget for search results. |
 | `DATACRON_REPAIR_MIN_INTERVAL_SECONDS` | `30` | Minimum interval between repair-on-read sweeps; `0` = every read. |
+| `DATACRON_VAULT_LOCK_TIMEOUT_SECONDS` | `5.0` | Seconds to wait for a vault lock held by another writer, before giving up; a write then refuses with `vault_lock_busy` and can be repeated. |
 | `DATACRON_GET_NOTE_MAX_TOKENS` | `25000` | Budget for `get_note(format="full")`. |
 | `DATACRON_MAX_READ_RESPONSE_CHARS` | `131072` (minimum `4096`) | Serialized JSON ceiling for `get_note` and `list_notes`, including metadata and escaping. |
 | `DATACRON_SESSION_CONTEXT_SECTIONS` | `{}` (no section selected) | JSON mapping of note paths to heading paths for [orientation excerpts](note-sections.md); `{}` keeps opening-page reads. |
@@ -385,8 +386,8 @@ Then measure the gap between the vault and that declaration:
 datacron reorganize --vault /path/to/vault --dry-run
 ```
 
-`reorganize` is read-only: it never moves, renames, or rewrites a note. It exits with code 1
-when the report is not empty, which is not an error. See
+`reorganize` is read-only: it never moves, renames, or rewrites a note. It exits 1 when it
+finds deviations, which is not an error. See
 [Vault organization](organization.md).
 
 ## 11. Final verification
@@ -449,6 +450,12 @@ pip install -e ".[build]"
 The binary bundles the full CLI (including `datacron setup`) and its packaged data; it needs no
 installed Python. `dist/` and `build/` are not version-controlled. Context: ADR-017 in the
 [architecture](architecture.md).
+
+### Standalone binaries
+
+Each GitHub Release also attaches the prebuilt executables, so you do not have to build them:
+`datacron-windows-x64.exe`, `datacron-macos-arm64` (Apple silicon only) and
+`datacron-linux-x64`, with a `SHA256SUMS` file to check the download.
 
 ### Build the Windows installer
 

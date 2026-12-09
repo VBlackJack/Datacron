@@ -1458,8 +1458,9 @@ async def list_companion_notes(
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
     if vault_root is None or not vault_root.is_dir():
         return {"notes": [], "total": 0, "returned": 0}
-    app = build_app(settings=settings, vault_root=vault_root)
-    db_path = sidecar_index_db(vault_root, settings=settings)
+    list_settings = settings.model_copy(update={"read_only": True, "write_paths": []})
+    app = build_app(settings=list_settings, vault_root=vault_root)
+    db_path = sidecar_index_db(vault_root, settings=list_settings)
     if db_path.is_file():
         await app.store.open(db_path, read_only=True)
     try:
@@ -1638,15 +1639,14 @@ async def run_companion_mcp_setup(
         if (active_policy is not None and active_policy.require_strict_durability)
         else profile_snap.profile.durability
     )
-    tool_profile = (
-        active_policy.allowed_tool_profiles[0]
-        if (
-            active_policy is not None
-            and active_policy.allowed_tool_profiles
-            and settings.tool_profile not in active_policy.allowed_tool_profiles
-        )
-        else settings.tool_profile
-    )
+    tool_profile: str | None
+    if active_policy is None or not active_policy.allowed_tool_profiles:
+        # No policy ceiling: keep whatever tool profile the client entry already has.
+        tool_profile = None
+    elif settings.tool_profile not in active_policy.allowed_tool_profiles:
+        tool_profile = active_policy.allowed_tool_profiles[0]
+    else:
+        tool_profile = settings.tool_profile
     res = await run_setup(
         SetupPlan(
             vault_path=resolved_root,
@@ -1659,6 +1659,7 @@ async def run_companion_mcp_setup(
             durability=durability,
             tool_profile=tool_profile,
             read_only=True if settings.read_only else None,
+            locale=locale,
         )
     )
     return {

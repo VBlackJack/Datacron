@@ -29,7 +29,7 @@ consulte les [questions fréquentes](faq.md).
      l'installation précédente. Le vider est la façon de revenir à un vault unique ;
      sinon le setup conserve le Vault Mémoire que tes entrées clientes nomment déjà.
    - **Dossier des runbooks dans le vault (optionnel)** : laisse vide pour le dossier `_runbooks` par défaut à côté de `_memory`, ou indique un dossier dédié aux runbooks projet.
-4. Laisse cochée la case **Indexer maintenant** pour construire l'index tout de
+4. Laisse cochée la case **Indexer ce vault maintenant** pour construire l'index tout de
    suite (recommandé), ou décoche-la pour le faire plus tard.
 5. **Choisir un profil de déploiement** (page **Profil de déploiement**, optionnel) : choisis **Configuration personnalisée** pour régler manuellement les droits d'écriture à l'étape suivante, **Enterprise Read-Only** pour la lecture seule certifiée, la durabilité stricte et le [profil essentiel](essential-profile.md) en lecture seule (4 outils : `recall`, `what_changed`, `get_note`, `get_health`), ou **Team Runbook** pour la durabilité stricte avec écritures confinées, les 23 outils standard et des runbooks partagés. Choisir **Enterprise Read-Only** ou **Team Runbook** saute la page d'écriture manuelle et ignore une éventuelle case machine précédente.
 6. **Autoriser l'écriture de notes** (facultatif, profil personnalisé) : par défaut, tes assistants IA peuvent

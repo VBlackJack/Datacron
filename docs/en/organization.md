@@ -432,6 +432,15 @@ leading date is removed:
   shares the next word, and the subject is `null` (the text report omits it). This is a
   project that is probably not in the subject registry.
 
+The same "no subject tag" test drives a write-time hint: after a successful `create_note_ai`,
+the `organization` object of the receipt can carry `name_subject` and `next_step` when the new
+note's name starts with a registered subject or alias and the note carries no subject tag (see
+[memory discipline](memory-discipline.md)). The hint uses the same name matching, and like
+the cluster block it ignores state notes, history notes (`-history-` names) and number-led
+names. `--cluster-min` reports, after the fact and per folder, the groups of at least `N` such
+notes; the hint is about the next notes, and retagging existing ones goes through a
+reorganization manifest, decided by the owner.
+
 `--accumulation-folder REL` restricts both blocks to the given vault-relative folders and can
 be repeated. It matches the exact parent folder of a note, with no recursion into
 subfolders. Accepted spellings: backslashes are read as `/`, a leading `./` and a trailing

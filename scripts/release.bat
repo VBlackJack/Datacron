@@ -77,7 +77,7 @@ git push origin "HEAD:refs/heads/release/v%VER%" || (
 echo.
 echo   Pushed release/v%VER%. Finish the release with:
 echo.
-echo     gh pr create --base main --head release/v%VER% --fill
+echo     gh pr create --base main --head release/v%VER% --title "chore(version): %VER%" --body "Datacron %VER%"
 echo     gh pr merge --merge ^<number^>          (or merge it from the web UI)
 echo.
 echo   Once main carries the merge, tag its tip and push the tag:

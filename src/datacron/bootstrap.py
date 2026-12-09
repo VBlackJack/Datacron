@@ -43,6 +43,7 @@ from datacron.core.config import (
     OPLOG_PENDING_DIR_NAME,
     VAULT_VERSION_KEY,
 )
+from datacron.core.durability import atomic_durable_write
 from datacron.core.logger import get_logger
 from datacron.core.paths import (
     sidecar_dir,
@@ -50,6 +51,7 @@ from datacron.core.paths import (
     sidecar_vault_config,
 )
 from datacron.core.query_expansion import query_expansion_seed
+from datacron.core.scope import assert_path_chain_without_links
 
 __all__ = ["DEFAULT_DRAFTS_FOLDER", "DEFAULT_JOURNAL_FOLDER", "BootstrapResult", "initialize_vault"]
 
@@ -141,6 +143,7 @@ def initialize_vault(
 
     sidecar_host = memory_root.expanduser().resolve() if memory_root is not None else resolved
     sidecar = sidecar_dir(resolved, memory_root=sidecar_host)
+    assert_path_chain_without_links(sidecar, anchor=sidecar_host, allow_missing=True)
     sidecar.mkdir(parents=True, exist_ok=True)
     sidecar_index_dir(resolved, memory_root=sidecar_host).mkdir(parents=True, exist_ok=True)
     (sidecar / _LOGS_DIR_NAME).mkdir(parents=True, exist_ok=True)
@@ -148,6 +151,7 @@ def initialize_vault(
     (sidecar / OPLOG_DIR_NAME / OPLOG_PENDING_DIR_NAME).mkdir(parents=True, exist_ok=True)
 
     config_path = sidecar_vault_config(resolved, memory_root=sidecar_host)
+    assert_path_chain_without_links(config_path, anchor=sidecar_host, allow_missing=True)
     if config_path.exists() and not force:
         _LOGGER.info("VAULT.yaml already present at %s; keeping existing config", config_path)
         return BootstrapResult(
@@ -160,7 +164,7 @@ def initialize_vault(
 
     vault_id = str(ULID())
     now = datetime.now(tz=UTC)
-    config_path.write_text(_format_vault_yaml(vault_id, now), encoding=DEFAULT_ENCODING)
+    atomic_durable_write(config_path, _format_vault_yaml(vault_id, now).encode(DEFAULT_ENCODING))
     _LOGGER.info("Initialized Datacron vault at %s (vault_id=%s)", resolved, vault_id)
 
     return BootstrapResult(

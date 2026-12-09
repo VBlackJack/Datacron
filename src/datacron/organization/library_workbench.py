@@ -297,14 +297,9 @@ def _copy_attachments(
         except FileNotFoundError:
             continue
         # Explicit local references only; never follow links into excluded metadata.
-        if any(
-            part.casefold() in scope.admission_policy.excluded_folders for part in relative.parts
-        ):
+        if any(scope.admission_policy.excludes_folder(part) for part in relative.parts):
             continue
-        if (
-            relative.name.casefold() in scope.admission_policy.excluded_files
-            or not attachment_path.is_file()
-        ):
+        if scope.admission_policy.excludes_file(relative.name) or not attachment_path.is_file():
             continue
         # Dedup on the path this loop settled on, not on the raw detail. A
         # wiki-style link is rewritten relative to the note that holds it, so

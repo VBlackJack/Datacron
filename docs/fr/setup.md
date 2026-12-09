@@ -307,6 +307,7 @@ datacron protocol uninstall --client all
 | `DATACRON_MAX_RESULT_COUNT` | `20` | Nombre max de résultats retournés. |
 | `DATACRON_MAX_RESULT_TOKENS` | `8000` | Budget token des résultats de recherche. |
 | `DATACRON_REPAIR_MIN_INTERVAL_SECONDS` | `30` | Intervalle minimal entre les sweeps repair-on-read ; `0` = chaque lecture. |
+| `DATACRON_VAULT_LOCK_TIMEOUT_SECONDS` | `5.0` | Secondes d'attente d'un verrou du vault tenu par un autre processus d'écriture, avant d'abandonner ; une écriture refuse alors avec `vault_lock_busy` et peut être relancée. |
 | `DATACRON_GET_NOTE_MAX_TOKENS` | `25000` | Budget de `get_note(format="full")`. |
 | `DATACRON_MAX_READ_RESPONSE_CHARS` | `131072` (minimum `4096`) | Plafond du JSON de `get_note` et `list_notes`, métadonnées et échappement compris. |
 | `DATACRON_SESSION_CONTEXT_SECTIONS` | `{}` (aucune section) | objet JSON associant les notes aux chemins de titres des [extraits d'orientation](note-sections.md) ; `{}` conserve la lecture de la première page. |
@@ -398,7 +399,7 @@ datacron reorganize --vault /chemin/vers/vault --dry-run
 ```
 
 `reorganize` est en lecture seule : il ne déplace, ne renomme et ne réécrit jamais une note.
-Il sort en code 1 quand le rapport n'est pas vide, ce qui n'est pas une erreur. Voir
+Il sort en code 1 quand il trouve des écarts, ce qui n'est pas une erreur. Voir
 [Organisation du vault](organization.md).
 
 ## 11. Vérification finale
@@ -461,6 +462,12 @@ pip install -e ".[build]"
 Le binaire embarque la CLI complète (dont `datacron setup`) et ses données packagées ; il ne
 requiert aucun Python installé. `dist/` et `build/` ne sont pas versionnés. Contexte : ADR-017
 dans [l'architecture](architecture.md).
+
+### Binaires autonomes
+
+Chaque Release GitHub joint aussi les exécutables précompilés, inutile donc de les construire :
+`datacron-windows-x64.exe`, `datacron-macos-arm64` (Apple silicon uniquement) et
+`datacron-linux-x64`, avec un fichier `SHA256SUMS` pour vérifier le téléchargement.
 
 ### Construire l'installeur Windows
 

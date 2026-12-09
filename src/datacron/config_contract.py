@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -26,6 +27,7 @@ import yaml
 from pydantic import ValidationError
 
 from datacron.core.config import (
+    DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
     VALID_DURABILITY_MODES,
     Settings,
     VaultConfig,
@@ -42,6 +44,7 @@ from datacron.core.paths import (
 )
 from datacron.core.policy import SystemPolicyError, load_system_policy
 from datacron.core.scope import LinkedPathError, assert_path_chain_without_links
+from datacron.core.vault_writer import VaultLockBusyError, hold_sidecar_lock
 from datacron.i18n import SUPPORTED_LOCALES, t
 
 if TYPE_CHECKING:
@@ -81,6 +84,8 @@ HASH_ABSENT: Final[str] = "absent"
 # The server refuses a VAULT.yaml above this size at startup (core.config.load_vault_config);
 # writes are capped to the same limit so an import cannot produce a file it then refuses.
 VAULT_CONFIG_MAX_BYTES: Final[int] = 1024 * 1024
+VAULT_CONFIG_LOCK_KEY: Final[str] = "vault-config"
+COMPANION_PROFILE_LOCK_KEY: Final[str] = "companion-profile"
 _HASH_CHUNK_BYTES: Final[int] = 64 * 1024
 
 EXIT_OK: Final[int] = 0
@@ -474,47 +479,19 @@ def _merge_changed_into_raw(raw: Mapping[str, Any], changed: Mapping[str, Any]) 
     return merged
 
 
-def write_vault_config_cas(
+def _write_vault_config_locked(
     vault_root: Path,
-    values: Mapping[str, Any],
+    resolved_root: Path,
+    active_settings: Settings,
+    requested: Mapping[str, Any],
+    requested_archive: list[str] | None,
     *,
-    settings: Settings | None = None,
-    expected_hash: str | None = None,
-    expect_absent: bool = False,
-    allow_reset: bool = False,
-    dry_run: bool = False,
+    expected_hash: str | None,
+    expect_absent: bool,
+    allow_reset: bool,
+    dry_run: bool,
 ) -> VaultConfigSnapshot:
-    """Validate and atomically write `.datacron/VAULT.yaml` under CAS protection.
-
-    Only the keys whose value differs from the current effective configuration are
-    written, on top of the file's existing raw content. A present file that does not
-    parse or validate is refused: its snapshot carries defaults, and writing them back
-    would silently replace the vault identity and settings. ``allow_reset`` is the
-    explicit opt-in that discards the stored content and starts again from defaults.
-    ``dry_run`` runs every check, size cap included, and returns the snapshot that would
-    be written without writing it; the policy write-root check applies to writes only.
-    """
-    resolved_root = vault_root.expanduser().resolve()
-    active_settings = settings or get_settings()
-    raw_cfg_path = sidecar_vault_config(resolved_root, settings=active_settings)
-    _, active_policy = load_system_policy()
-    if (
-        not dry_run
-        and active_policy is not None
-        and active_policy.allowed_write_roots
-        and not any(is_within(raw_cfg_path, root) for root in active_policy.allowed_write_roots)
-    ):
-        raise SystemPolicyError(t("config_contract.outside_allowed_write_roots"))
-    _verify_config_path_without_links(resolved_root, raw_cfg_path, active_settings)
-
-    requested = dict(values)
-    requested_archive: list[str] | None = None
-    if "archive_tags" in requested:
-        raw_arch = requested.pop("archive_tags")
-        if not isinstance(raw_arch, list) or not all(isinstance(x, str) for x in raw_arch):
-            raise ConfigValidationError("archive_tags must be a list of strings")
-        requested_archive = [x.strip() for x in raw_arch if x.strip()]
-
+    """Run the read-check-write of ``write_vault_config_cas``; the caller holds the lock."""
     current = read_vault_config_snapshot(vault_root, settings=active_settings)
     _verify_cas_precondition(
         current.content_hash,
@@ -582,6 +559,74 @@ def write_vault_config_cas(
         ),
         errors=[],
     )
+
+
+def write_vault_config_cas(
+    vault_root: Path,
+    values: Mapping[str, Any],
+    *,
+    settings: Settings | None = None,
+    expected_hash: str | None = None,
+    expect_absent: bool = False,
+    allow_reset: bool = False,
+    dry_run: bool = False,
+) -> VaultConfigSnapshot:
+    """Validate and atomically write `.datacron/VAULT.yaml` under CAS protection.
+
+    Only the keys whose value differs from the current effective configuration are
+    written, on top of the file's existing raw content. A present file that does not
+    parse or validate is refused: its snapshot carries defaults, and writing them back
+    would silently replace the vault identity and settings. ``allow_reset`` is the
+    explicit opt-in that discards the stored content and starts again from defaults.
+    ``dry_run`` runs every check, size cap included, and returns the snapshot that would
+    be written without writing it; the policy write-root check applies to writes only.
+    """
+    resolved_root = vault_root.expanduser().resolve()
+    active_settings = settings or get_settings()
+    raw_cfg_path = sidecar_vault_config(resolved_root, settings=active_settings)
+    _, active_policy = load_system_policy()
+    if (
+        not dry_run
+        and active_policy is not None
+        and active_policy.allowed_write_roots
+        and not any(is_within(raw_cfg_path, root) for root in active_policy.allowed_write_roots)
+    ):
+        raise SystemPolicyError(t("config_contract.outside_allowed_write_roots"))
+    _verify_config_path_without_links(resolved_root, raw_cfg_path, active_settings)
+
+    requested = dict(values)
+    requested_archive: list[str] | None = None
+    if "archive_tags" in requested:
+        raw_arch = requested.pop("archive_tags")
+        if not isinstance(raw_arch, list) or not all(isinstance(x, str) for x in raw_arch):
+            raise ConfigValidationError("archive_tags must be a list of strings")
+        requested_archive = [x.strip() for x in raw_arch if x.strip()]
+
+    lock = (
+        nullcontext()
+        if dry_run
+        else hold_sidecar_lock(
+            raw_cfg_path.parent,
+            anchor=resolve_sidecar_root(resolved_root, settings=active_settings),
+            key=VAULT_CONFIG_LOCK_KEY,
+            timeout_seconds=active_settings.vault_lock_timeout_seconds,
+        )
+    )
+    try:
+        with lock:
+            return _write_vault_config_locked(
+                vault_root,
+                resolved_root,
+                active_settings,
+                requested,
+                requested_archive,
+                expected_hash=expected_hash,
+                expect_absent=expect_absent,
+                allow_reset=allow_reset,
+                dry_run=dry_run,
+            )
+    except VaultLockBusyError as exc:
+        raise ConfigCasConflictError(str(exc)) from exc
 
 
 def companion_config_path() -> Path:
@@ -718,18 +763,27 @@ def write_companion_profile_cas(
 ) -> CompanionProfileSnapshot:
     """Validate and atomically write the Companion user profile under CAS protection."""
     profile = _validate_companion_profile(values)
-    current = read_companion_profile(path)
-    _verify_cas_precondition(
-        current.content_hash,
-        present=current.present,
-        expected_hash=expected_hash,
-        expect_absent=expect_absent,
-    )
-    target = Path(current.config_path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    rendered = json.dumps(asdict(profile), indent=2, sort_keys=True) + "\n"
-    raw_bytes = rendered.encode("utf-8")
-    atomic_durable_write(target, raw_bytes)
+    target = (path or companion_config_path()).expanduser().resolve()
+    try:
+        with hold_sidecar_lock(
+            target.parent,
+            anchor=target.parent,
+            key=COMPANION_PROFILE_LOCK_KEY,
+            timeout_seconds=DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
+        ):
+            current = read_companion_profile(path)
+            _verify_cas_precondition(
+                current.content_hash,
+                present=current.present,
+                expected_hash=expected_hash,
+                expect_absent=expect_absent,
+            )
+            target = Path(current.config_path)
+            rendered = json.dumps(asdict(profile), indent=2, sort_keys=True) + "\n"
+            raw_bytes = rendered.encode("utf-8")
+            atomic_durable_write(target, raw_bytes)
+    except VaultLockBusyError as exc:
+        raise ConfigCasConflictError(str(exc)) from exc
     return CompanionProfileSnapshot(
         contract_version=CONFIG_CONTRACT_VERSION,
         config_path=str(target),
