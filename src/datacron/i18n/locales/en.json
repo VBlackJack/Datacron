@@ -84,7 +84,7 @@
       "runbook_vault_explain_2": "Default: empty, which keeps the current setting or uses _runbooks beside _memory.",
       "runbook_vault_prompt": "Runbooks folder inside the vault (leave empty for the default)",
       "memory_vault_prompt": "Memory vault path (leave empty for single-vault)",
-      "memory_vault_kept": "Kept the dedicated memory vault {path} named by the existing client entry. Pass --single-vault to return to Single-Vault.",
+      "memory_vault_kept": "Kept the dedicated memory vault {path} named by the existing client entry. To return to Single-Vault, run datacron setup with --single-vault.",
       "single_vault_conflict": "--single-vault cannot be combined with --memory-vault or --dual-vault.",
       "from_template_help": "YAML team template file supplying VAULT.yaml conventions and setup defaults.",
       "policy_read_only_refused": "Active read-only mode or enterprise system policy refuses mutating setup options.",
@@ -921,7 +921,7 @@
       "scope_label": "Installation Scope",
       "enable_write_label": "Enable confined write tools (_memory, _drafts, _journal)",
       "configure_button": "Configure Selected Client",
-      "configure_confirm": "Update configuration for {client} ({scope})? Existing Datacron server entries will be overwritten.",
+      "configure_confirm": "Register or update Datacron for {client} ({scope})? This action writes the launch command, the vaults, the durability mode and the write folders. Other settings already in the entry are kept, unless read-only mode or a system policy sets them.",
       "status_registered_this_vault": "registered for this vault",
       "status_registered_other_vault": "registered for another vault",
       "status_not_registered": "not registered",
@@ -934,7 +934,8 @@
       "targets_label": "MCP client configuration status",
       "configure_done_one": "{count} client configured, {failed} failed. Restart the client to apply the change.",
       "configure_done_other": "{count} clients configured, {failed} failed. Restart the clients to apply the change.",
-      "errors_title": "Errors"
+      "errors_title": "Errors",
+      "warnings_title": "Warnings"
     },
     "history": {
       "headline": "Operation Log & Reliability Audit",

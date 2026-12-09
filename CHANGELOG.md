@@ -27,6 +27,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - **Companion "Configure Selected Client"** keeps the tool profile already set on the client entry unless a policy restricts profiles, and passes the Companion language to the setup plan.
 - **`get_backlinks` returns the typed duplicate-identity error; `what_changed` logs an index refresh failure** instead of swallowing it.
 - **The Companion no longer reports a client as registered for this vault when it uses another memory vault**: with the Companion in Single-Vault, an MCP client entry for the same vault whose `DATACRON_MEMORY_ROOT` names a different memory vault is now shown as registered for another vault, as the Dual-Vault case already was.
+- **Companion "Configure" shows the setup warnings**: a memory vault kept from the existing client entry, or no client detected, is now reported in the result, and the confirmation says what the action writes and that other settings are kept instead of claiming the entry is overwritten.
 
 ### Changed
 

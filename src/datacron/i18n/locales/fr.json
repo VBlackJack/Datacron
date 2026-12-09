@@ -84,7 +84,7 @@
       "runbook_vault_explain_2": "Défaut : vide, ce qui conserve le réglage actuel ou utilise _runbooks à côté de _memory.",
       "runbook_vault_prompt": "Dossier des runbooks dans le vault (laisser vide pour le défaut)",
       "memory_vault_prompt": "Chemin du vault mémoire (laisser vide pour un vault unique)",
-      "memory_vault_kept": "Vault mémoire dédié {path} conservé, tel que l'entrée cliente existante le nomme. Passez --single-vault pour revenir à un vault unique.",
+      "memory_vault_kept": "Vault mémoire dédié {path} conservé, tel que l'entrée cliente existante le nomme. Pour revenir à un vault unique, lancez datacron setup avec --single-vault.",
       "single_vault_conflict": "--single-vault ne peut pas être combiné avec --memory-vault ou --dual-vault.",
       "from_template_help": "Fichier modèle YAML d'équipe fournissant les conventions VAULT.yaml et défauts de configuration.",
       "policy_read_only_refused": "Le mode lecture seule ou la politique système refuse les options modifiant la configuration.",
@@ -921,7 +921,7 @@
       "scope_label": "Portée d'installation",
       "enable_write_label": "Activer les outils d'écriture confinés (_memory, _drafts, _journal)",
       "configure_button": "Configurer le client sélectionné",
-      "configure_confirm": "Mettre à jour la configuration de {client} ({scope}) ? L'entrée Datacron existante sera remplacée.",
+      "configure_confirm": "Enregistrer ou mettre à jour Datacron pour {client} ({scope}) ? Cette action écrit la commande de lancement, les vaults, le mode de durabilité et les dossiers d'écriture. Les autres réglages déjà présents dans l'entrée sont conservés, sauf si le mode lecture seule ou une politique système les impose.",
       "status_registered_this_vault": "enregistré pour ce vault",
       "status_registered_other_vault": "enregistré pour un autre vault",
       "status_not_registered": "non enregistré",
@@ -934,7 +934,8 @@
       "targets_label": "État de la configuration des clients MCP",
       "configure_done_one": "{count} client configuré, {failed} en échec. Redémarrez le client pour appliquer le changement.",
       "configure_done_other": "{count} clients configurés, {failed} en échec. Redémarrez les clients pour appliquer le changement.",
-      "errors_title": "Erreurs"
+      "errors_title": "Erreurs",
+      "warnings_title": "Avertissements"
     },
     "history": {
       "headline": "Journal des opérations & Audit de fiabilité",

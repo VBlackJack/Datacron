@@ -1158,6 +1158,9 @@ function renderMcpSetup(out) {
     item.display_name + " (" + translateChoice("scope", item.scope) + "): " +
     i18nText(item.installed ? "mcp.status_installed" : "mcp.status_failed") +
     (item.detail ? " - " + item.detail : "")));
+  if (out.warnings && out.warnings.length) {
+    appendList(box, i18nText("mcp.warnings_title"), out.warnings);
+  }
   if (out.errors && out.errors.length) {
     appendList(box, i18nText("mcp.errors_title"), out.errors);
   }

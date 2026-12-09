@@ -434,6 +434,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "configure_done_one",
             "configure_done_other",
             "errors_title",
+            "warnings_title",
         ),
     ),
     (
@@ -1699,6 +1700,7 @@ async def run_companion_mcp_setup(
             for item in res.client_installs
         ],
         "errors": list(res.client_errors),
+        "warnings": list(res.warnings),
     }
 
 
