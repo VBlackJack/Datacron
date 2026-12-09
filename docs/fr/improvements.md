@@ -127,8 +127,9 @@ tentative remplacée ou un run qui n'est plus le plus récent de sa branche. Un 
 annulé est laissé tel quel, comme tout run avec un vrai échec. Quand un job de build de release
 n'obtient jamais de runner, le run de release se termine annulé, rien n'est relancé et aucune
 GitHub Release n'est publiée : il faut relancer la release à la main (`gh run rerun <id> --failed`).
-"Deux fois au plus" peut se réduire à une seule fois en pratique, car GitHub peut ne pas démarrer
-de nouveau contrôle pour une relance lancée par le jeton du workflow (pas encore observé).
+Les deux relances ont bien lieu en pratique : le 2026-12-09, un run `ci` de pull request dont le
+job macOS n'a obtenu aucun runner deux fois de suite a été relancé deux fois automatiquement, et
+il a réussi à sa troisième tentative.
 
 ## Recherche ciblée et contexte des en-têtes
 

@@ -123,8 +123,9 @@ workflow: failed jobs only, at most twice, never for forks, superseded attempts 
 no longer the newest of their branch. A run that ended cancelled is left alone, and so is any
 run with a real failure. When a release build job is never acquired, the release run ends
 cancelled, nothing is rerun and no GitHub Release is published, so the release must be rerun by
-hand (`gh run rerun <id> --failed`). "At most twice" may be only once in practice, since GitHub
-may not start a new check for a rerun started by the workflow token (not yet observed).
+hand (`gh run rerun <id> --failed`). Both reruns happen in practice: on 2026-12-09 a pull request
+`ci` run whose macOS job went unacquired on two attempts in a row was rerun automatically both
+times and passed on its third attempt.
 
 ## Scoped search and heading context
 
