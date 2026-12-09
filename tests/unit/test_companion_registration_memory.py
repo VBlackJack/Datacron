@@ -57,16 +57,18 @@ def memory(tmp_path: Path) -> Path:
     return root
 
 
-def _state(tmp_path: Path, vault: Path, memory_env: object, **kwargs: Path) -> str:
+_ABSENT: Final[object] = object()
+
+
+def _state(
+    tmp_path: Path, vault: Path, memory_env: object, *, memory_root: Path | None = None
+) -> str:
     target = _target(tmp_path, "client.json")
     env: dict[str, object] = {_ENV_VAULT: str(vault)}
     if memory_env is not _ABSENT:
         env[_ENV_MEMORY] = memory_env
     _write_json(target, {"env": env})
-    return api._mcp_registration_state(target, vault, kwargs.get("memory_root"))
-
-
-_ABSENT: Final[object] = object()
+    return api._mcp_registration_state(target, vault, memory_root)
 
 
 def test_single_vault_entry_with_another_memory_vault_is_other(
@@ -97,6 +99,23 @@ def test_single_vault_blank_memory_is_this(tmp_path: Path, vault: Path, blank: s
 
 def test_single_vault_non_string_memory_is_other(tmp_path: Path, vault: Path) -> None:
     assert _state(tmp_path, vault, 5) == _OTHER
+
+
+def test_single_vault_memory_with_forward_slashes_is_this(tmp_path: Path, vault: Path) -> None:
+    assert _state(tmp_path, vault, vault.as_posix()) == _THIS
+
+
+@pytest.mark.parametrize("odd", ["", "   ", 5])
+def test_dual_vault_blank_or_non_string_memory_is_other(
+    tmp_path: Path, vault: Path, memory: Path, odd: object
+) -> None:
+    assert _state(tmp_path, vault, odd, memory_root=memory) == _OTHER
+
+
+def test_dual_vault_memory_with_a_leading_space_is_other(
+    tmp_path: Path, vault: Path, memory: Path
+) -> None:
+    assert _state(tmp_path, vault, " " + str(memory), memory_root=memory) == _OTHER
 
 
 def test_dual_vault_entry_naming_the_vault_as_memory_is_other(

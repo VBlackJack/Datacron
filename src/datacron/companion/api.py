@@ -755,14 +755,14 @@ def _entry_memory_matches(
     """Say whether the memory vault of an entry is the one the Companion works with.
 
     A missing, null, empty or blank entry memory root means no separate memory vault.
-    Any other string is compared with the same path normalization as the vault root,
-    and a value that is not a string never matches.
+    Any other string is compared as written, with the same path normalization as the
+    vault root, and a value that is not a string never matches.
     """
     raw = env.get(ENV_MEMORY_ROOT)
     if raw is None:
         entry_memory: str | None = None
     elif isinstance(raw, str):
-        entry_memory = raw.strip() or None
+        entry_memory = raw if raw.strip() else None
     else:
         return False
     if memory_root is None:
