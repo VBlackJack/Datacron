@@ -7,12 +7,6 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
-## [Unreleased]
-
-### Fixed
-
-- **The Companion no longer reports a client as registered for this vault when it uses another memory vault**: with the Companion in Single-Vault, an MCP client entry for the same vault whose `DATACRON_MEMORY_ROOT` names a different memory vault is now shown as registered for another vault, as the Dual-Vault case already was.
-
 ## [2026.1209.00] - 2026-12-09
 
 ### Added
@@ -32,6 +26,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - **Companion**: listing notes on an indexed vault no longer fails; `GET /api/state` maps typed errors to the same 400, 409 and 403 responses as the other routes.
 - **Companion "Configure Selected Client"** keeps the tool profile already set on the client entry unless a policy restricts profiles, and passes the Companion language to the setup plan.
 - **`get_backlinks` returns the typed duplicate-identity error; `what_changed` logs an index refresh failure** instead of swallowing it.
+- **The Companion no longer reports a client as registered for this vault when it uses another memory vault**: with the Companion in Single-Vault, an MCP client entry for the same vault whose `DATACRON_MEMORY_ROOT` names a different memory vault is now shown as registered for another vault, as the Dual-Vault case already was.
 
 ### Changed
 
@@ -40,7 +35,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - **`revert_note` and `runbook_capture` descriptions** say where `to_hash` comes from and which facts belong to which tool.
 - **Completion messages and help**: setup and Companion completion messages ask to restart the clients; the Companion home button reads "Search your notes"; `datacron --help`, the PyPI description and the registry description state what Datacron does.
 - **Documentation**: the README opens with the benefit and a 5-minute Windows trial; new sections cover standalone binaries, updating Datacron, the `DATACRON_VAULT_LOCK_TIMEOUT_SECONDS` variable and the `essential` profile for small local models; the `reorganize` exit code wording is corrected.
-- **CI and packaging**: the `lint-type-test` job has a timeout; `release.bat` prints a working `gh pr create` line; the legacy licence classifier is removed; mypy also checks `scripts` and `packaging`.
+- **CI and packaging**: the `lint-type-test` job has a timeout; `release.bat` prints a working `gh pr create` line; the legacy licence classifier is removed; mypy also checks `scripts` and `packaging`; runs that failed only because a hosted macOS runner was never acquired are now rerun automatically (at most twice).
 
 ## [2026.1208.01] - 2026-12-08
 
