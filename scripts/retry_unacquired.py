@@ -43,7 +43,6 @@ PAGE_SIZE = 100
 DEFAULT_MAX_ATTEMPT = 3
 EXIT_API_ERROR = 1
 EXIT_USAGE_ERROR = 2
-HTTP_ERROR_FLOOR = 400
 MACOS_LABEL_PREFIX = "macos-"
 GATE_JOB_SUFFIX = "Quality gate"
 CONCLUSION_SUCCESS = "success"
@@ -51,6 +50,16 @@ CONCLUSION_SKIPPED = "skipped"
 CONCLUSION_FAILURE = "failure"
 CONCLUSION_CANCELLED = "cancelled"
 OK_CONCLUSIONS = frozenset({CONCLUSION_SUCCESS, CONCLUSION_SKIPPED})
+NEWEST_RUN_PER_PAGE = 1
+HTTP_SUCCESS_FLOOR = 200
+HTTP_SUCCESS_CEILING = 300
+# Concurrency groups are keyed on the ref: push and workflow_dispatch runs of one ref share a
+# group and can cancel each other, while pull_request runs have a ref of their own.
+_CONCURRENCY_EVENTS: Mapping[str, tuple[str, ...]] = {
+    "push": ("push", "workflow_dispatch"),
+    "workflow_dispatch": ("push", "workflow_dispatch"),
+    "pull_request": ("pull_request",),
+}
 
 Job = Mapping[str, Any]
 Getter = Callable[[str], Any]
@@ -136,12 +145,36 @@ def check_run(get: Getter, repository: str, run_id: int, attempt: int) -> Decisi
     branch = run.get("head_branch")
     if not workflow_id or not event or not branch:
         return Decision(False, "run lacks a workflow, an event or a branch to compare")
-    query = urllib.parse.urlencode({"branch": branch, "event": event, "per_page": 1})
+    events = _CONCURRENCY_EVENTS.get(event)
+    if events is None:
+        return Decision(False, f"event {event!r} is not retried")
+    for queried in events:
+        reason = _stale_reason(get, repository, workflow_id, branch, queried, event, run_id)
+        if reason is not None:
+            return Decision(False, reason)
+    return None
+
+
+def _stale_reason(
+    get: Getter,
+    repository: str,
+    workflow_id: int,
+    branch: str,
+    queried: str,
+    own_event: str,
+    run_id: int,
+) -> str | None:
+    """Why the newest run of ``queried`` events on this branch rules out a rerun, if it does."""
+    query = urllib.parse.urlencode(
+        {"branch": branch, "event": queried, "per_page": NEWEST_RUN_PER_PAGE}
+    )
     newest = get(f"/repos/{repository}/actions/workflows/{workflow_id}/runs?{query}")
     runs = newest.get("workflow_runs") if isinstance(newest, Mapping) else None
-    if not runs or runs[0].get("id") != run_id:
-        newest_id = runs[0].get("id") if runs else None
-        return Decision(False, f"a newer run exists for this branch and event ({newest_id})")
+    newest_id = runs[0].get("id") if runs else None
+    if queried == own_event and newest_id is None:
+        return "the run is missing from the newest runs of its branch"
+    if isinstance(newest_id, int) and newest_id > run_id:
+        return f"a newer {queried} run exists for this branch ({newest_id})"
     return None
 
 
@@ -184,20 +217,17 @@ def _request(method: str, path: str, token: str) -> Any:
         connection.request(method, path, headers=headers)
         response = connection.getresponse()
         body = response.read()
-    except OSError as exc:
+    except (OSError, http.client.HTTPException) as exc:
         raise ApiError(f"{method} {path.partition('?')[0]} failed: {type(exc).__name__}") from exc
     finally:
         connection.close()
-    if response.status >= HTTP_ERROR_FLOOR:
+    if not HTTP_SUCCESS_FLOOR <= response.status < HTTP_SUCCESS_CEILING:
         raise ApiError(f"{method} {path.partition('?')[0]} returned HTTP {response.status}")
     return json.loads(body) if body else {}
 
 
-def _report(decision: Decision, dry_run: bool) -> None:
-    action = "rerun" if decision.rerun else "skip"
-    if decision.rerun and dry_run:
-        action = "rerun (dry run, nothing sent)"
-    lines = [f"decision: {action}", f"reason: {decision.reason}"]
+def _emit(lines: Sequence[str]) -> None:
+    """Write lines to stdout and, when set, to the GitHub step summary."""
     print("\n".join(lines))
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
@@ -235,12 +265,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             attempt,
             args.max_attempt,
         )
+        action = "rerun" if decision.rerun else "skip"
+        if decision.rerun and args.dry_run:
+            action = "rerun (dry run, nothing sent)"
+        # The decision is recorded before the POST so it survives a failed request.
+        _emit([f"decision: {action}", f"reason: {decision.reason}"])
         if decision.rerun and not args.dry_run:
             _request("POST", f"/repos/{repository}/actions/runs/{run_id}/rerun-failed-jobs", token)
+            _emit(["outcome: rerun of the failed jobs requested"])
     except (ApiError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_API_ERROR
-    _report(decision, args.dry_run)
     return 0
 
 

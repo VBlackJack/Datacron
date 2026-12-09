@@ -35,6 +35,11 @@ _WORKFLOWS = _ROOT / ".github" / "workflows"
 _SHA = re.compile(r"@[0-9a-f]{40}(\s|$)")
 _REPO = "VBlackJack/Datacron"
 _FULL_PAGE = 100
+_CREDENTIAL = "fixture-secret-value"
+_SHARED_GROUP = {
+    "push": ("push", "workflow_dispatch"),
+    "workflow_dispatch": ("push", "workflow_dispatch"),
+}
 
 
 def _load_script() -> ModuleType:
@@ -102,21 +107,57 @@ def _failed(name: str, label: str = "macos-latest") -> dict[str, Any]:
     }
 
 
-def test_run_48089779922_attempt_1_is_eligible() -> None:
-    jobs = [
-        _ok("Scope"),
-        _ok("Invariant gate (Py3.11 / ubuntu-latest)"),
-        _never("Invariant gate (Py3.12 / macos-latest)"),
-        _ok("ShellCheck"),
-        _gate(),
+def _skipped(name: str) -> dict[str, Any]:
+    return {
+        "name": name,
+        "conclusion": "skipped",
+        "runner_id": None,
+        "runner_name": None,
+        "labels": ["ubuntu-latest"],
+        "steps": [],
+    }
+
+
+def _run_48089779922_attempt_1() -> list[dict[str, Any]]:
+    """Job names, conclusions and runner shape of run 48089779922 attempt 1 (a tag push)."""
+    return [
+        _ok("Release quality / Select validation scope"),
+        _ok("Release quality / Dependency vulnerability scan"),
+        _ok("Release quality / ShellCheck"),
+        _ok("Release quality / Declared dependency floors"),
+        _ok("Release quality / Invariant gate (Py3.12 / ubuntu-latest)"),
+        _ok("Release quality / Invariant gate (Py3.11 / windows-latest)", ["windows-latest"]),
+        _ok("Release quality / Invariant gate (Py3.12 / windows-latest)", ["windows-latest"]),
+        _ok("Release quality / Invariant gate (Py3.13 / ubuntu-latest)"),
+        _ok("Release quality / Invariant gate (Py3.13 / windows-latest)", ["windows-latest"]),
+        _never("Release quality / Invariant gate (Py3.12 / macos-latest)"),
+        _ok("Release quality / Invariant gate (Py3.11 / ubuntu-latest)"),
+        {**_ok("Release quality / Quality gate"), "conclusion": "failure"},
+        _skipped("Build Python distributions"),
+        _skipped("Publish to PyPI"),
+        _skipped("Publish server metadata to the MCP Registry"),
     ]
-    ok, reason = retry.eligible(jobs, 1)
+
+
+def test_run_48089779922_attempt_1_is_eligible() -> None:
+    ok, reason = retry.eligible(_run_48089779922_attempt_1(), 1)
     assert ok, reason
 
 
-def test_release_style_never_acquired_only_is_eligible() -> None:
-    jobs = [_ok("Build executable (windows-latest)"), _never("Build executable (macos-latest)")]
+def test_release_gate_failure_from_a_never_acquired_job_is_eligible() -> None:
+    jobs = [
+        _ok("Release quality / ShellCheck"),
+        _never("Release quality / Invariant gate (Py3.12 / macos-latest)"),
+        _gate(),
+        _skipped("Build Python distributions"),
+    ]
     assert retry.eligible(jobs, 1)[0]
+
+
+def test_real_shape_with_a_real_failure_is_not_eligible() -> None:
+    jobs = _run_48089779922_attempt_1()
+    jobs[4] = _failed("Release quality / Invariant gate (Py3.12 / ubuntu-latest)", "ubuntu-latest")
+    assert retry.eligible(jobs, 1)[0] is False
 
 
 @pytest.mark.parametrize(
@@ -142,6 +183,12 @@ def test_release_style_never_acquired_only_is_eligible() -> None:
         # Unexpected job states fail closed.
         [_never("Invariant gate"), {**_ok("ShellCheck"), "conclusion": None}],
         [_never("Invariant gate"), {**_ok("ShellCheck"), "conclusion": "timed_out"}],
+        # Other conclusions fail closed.
+        [_never("Invariant gate"), {**_ok("ShellCheck"), "conclusion": "neutral"}],
+        [_never("Invariant gate"), {**_ok("ShellCheck"), "conclusion": "action_required"}],
+        [_never("Invariant gate"), {**_ok("ShellCheck"), "conclusion": "stale"}],
+        # A cancelled gate means the run was cancelled, not that a runner was missing.
+        [_never("Invariant gate"), _gate("cancelled")],
         # Missing fields fail closed.
         [{"name": "Invariant gate", "conclusion": "cancelled"}],
         [],
@@ -159,20 +206,41 @@ def test_attempt_cap() -> None:
 
 
 class _FakeApi:
-    """Answers the three GET endpoints the script uses; no network."""
+    """Answers the three GET endpoints the script uses and checks the query; no network.
 
-    def __init__(self, run: dict[str, Any], newest_id: int, jobs: list[dict[str, Any]]) -> None:
+    ``newest`` maps an event name to the id of the newest run of that event. A query for an
+    event that is not a key is a test failure, as is any other branch or page size.
+    """
+
+    def __init__(
+        self,
+        run: dict[str, Any],
+        newest: int | dict[str, int],
+        jobs: list[dict[str, Any]],
+    ) -> None:
         self.run = run
-        self.newest_id = newest_id
+        group = _SHARED_GROUP.get(run["event"], (run["event"],))
+        self.newest = newest if isinstance(newest, dict) else dict.fromkeys(group, newest)
         self.jobs = jobs
         self.calls: list[str] = []
+        self.events_queried: list[str] = []
 
     def __call__(self, path: str) -> Any:
         self.calls.append(path)
         if "/attempts/" in path:
             return {"total_count": len(self.jobs), "jobs": self.jobs}
         if "/workflows/" in path:
-            return {"workflow_runs": [{"id": self.newest_id}]}
+            assert path.startswith(
+                f"/repos/{_REPO}/actions/workflows/{self.run['workflow_id']}/runs?"
+            )
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+            assert query["branch"] == [self.run["head_branch"]]
+            assert query["per_page"] == [str(retry.NEWEST_RUN_PER_PAGE)]
+            (event,) = query["event"]
+            self.events_queried.append(event)
+            assert event in self.newest, f"unexpected event query {event!r}"
+            return {"workflow_runs": [{"id": self.newest[event]}]}
+        assert path == f"/repos/{_REPO}/actions/runs/{self.run['id']}"
         return self.run
 
 
@@ -212,7 +280,46 @@ def test_decide_skips_a_deleted_fork() -> None:
 def test_decide_skips_when_a_newer_run_exists() -> None:
     decision = retry.decide(_FakeApi(_run(), 101, _JOBS), _REPO, 100, 1, 3)
     assert decision.rerun is False
-    assert "newer run" in decision.reason
+    assert "a newer push run exists" in decision.reason
+
+
+def test_decide_queries_push_and_dispatch_for_a_push_run() -> None:
+    api = _FakeApi(_run(), 100, _JOBS)
+    assert retry.decide(api, _REPO, 100, 1, 3).rerun
+    assert sorted(api.events_queried) == ["push", "workflow_dispatch"]
+
+
+def test_decide_skips_when_a_dispatch_run_is_newer_than_a_failed_push_run() -> None:
+    run = _run(head_branch="v2026.1208.01")
+    api = _FakeApi(run, {"push": 100, "workflow_dispatch": 101}, _JOBS)
+    decision = retry.decide(api, _REPO, 100, 1, 3)
+    assert decision.rerun is False
+    assert "workflow_dispatch" in decision.reason
+    assert not any("/attempts/" in call for call in api.calls)
+
+
+def test_decide_skips_when_a_push_run_is_newer_than_a_failed_dispatch_run() -> None:
+    api = _FakeApi(_run(event="workflow_dispatch"), {"push": 101, "workflow_dispatch": 100}, _JOBS)
+    assert retry.decide(api, _REPO, 100, 1, 3).rerun is False
+
+
+def test_decide_ignores_an_older_run_of_the_other_event() -> None:
+    api = _FakeApi(_run(), {"push": 100, "workflow_dispatch": 99}, _JOBS)
+    assert retry.decide(api, _REPO, 100, 1, 3).rerun
+
+
+def test_decide_queries_only_pull_request_for_a_pull_request_run() -> None:
+    api = _FakeApi(_run(event="pull_request", head_branch="fix/x"), 100, _JOBS)
+    assert retry.decide(api, _REPO, 100, 1, 3).rerun
+    assert api.events_queried == ["pull_request"]
+
+
+@pytest.mark.parametrize("event", ["schedule", "release", "workflow_run", "issues"])
+def test_decide_skips_any_other_event(event: str) -> None:
+    api = _FakeApi(_run(event=event), 100, _JOBS)
+    decision = retry.decide(api, _REPO, 100, 1, 3)
+    assert decision.rerun is False
+    assert api.events_queried == []
 
 
 def test_decide_skips_a_superseded_attempt() -> None:
@@ -250,7 +357,10 @@ def test_workflow_permissions_are_minimal() -> None:
     assert list(workflow["jobs"]) == ["retry"]
     job = workflow["jobs"]["retry"]
     assert job["permissions"] == {"actions": "write"}
-    assert job["if"] == "github.event.workflow_run.conclusion == 'failure'"
+    condition = str(job["if"])
+    assert "github.event.workflow_run.conclusion == 'failure'" in condition
+    assert "cancelled" not in condition
+    assert "github.event.workflow_run.head_repository.full_name == github.repository" in condition
     assert job["timeout-minutes"] == 5
     assert job["concurrency"]["cancel-in-progress"] is False
     assert "workflow_run.id" in job["concurrency"]["group"]
@@ -267,6 +377,7 @@ def test_workflow_pins_every_action_and_never_checks_out_the_event() -> None:
     for step in steps:
         if str(step.get("uses", "")).startswith("actions/checkout"):
             assert "ref" not in step.get("with", {})
+            assert step["with"]["persist-credentials"] is False
     assert "head_sha" not in text
 
 
@@ -295,3 +406,120 @@ def test_gate_fails_closed_on_abandoned_dependencies(result: str) -> None:
         check=False,
     )
     assert process.returncode != 0
+
+
+class _Http:
+    """Stands in for the HTTP layer of the script and records every request."""
+
+    def __init__(self, run: dict[str, Any], newest_id: int, jobs: list[dict[str, Any]]) -> None:
+        self.get = _FakeApi(run, newest_id, jobs)
+        self.posts: list[str] = []
+
+    def __call__(self, method: str, path: str, auth: str) -> Any:
+        assert auth == _CREDENTIAL
+        if method == "POST":
+            self.posts.append(path)
+            return {}
+        assert method == "GET"
+        return self.get(path)
+
+
+def _main(
+    monkeypatch: pytest.MonkeyPatch,
+    http: _Http,
+    argv: list[str],
+    env: dict[str, str] | None = None,
+) -> int:
+    for name in ("RUN_ID", "RUN_ATTEMPT", "REPOSITORY", "GITHUB_STEP_SUMMARY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GH_TOKEN", _CREDENTIAL)
+    for name, value in (env or {}).items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(retry, "_request", http)
+    return int(retry.main(argv))
+
+
+_ARGS = ["--repository", _REPO, "--run-id", "100", "--attempt", "1"]
+_RERUN_PATH = f"/repos/{_REPO}/actions/runs/100/rerun-failed-jobs"
+
+
+def test_main_posts_exactly_one_rerun(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    http = _Http(_run(), 100, _JOBS)
+    assert _main(monkeypatch, http, _ARGS) == 0
+    assert http.posts == [_RERUN_PATH]
+    out = capsys.readouterr().out
+    assert out.index("decision: rerun") < out.index("outcome:")
+    assert _CREDENTIAL not in out
+
+
+def test_main_reads_the_run_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    http = _Http(_run(), 100, _JOBS)
+    env = {"RUN_ID": "100", "RUN_ATTEMPT": "1", "REPOSITORY": _REPO}
+    assert _main(monkeypatch, http, [], env) == 0
+    assert http.posts == [_RERUN_PATH]
+
+
+def test_main_writes_the_step_summary(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    summary = tmp_path / "summary.md"
+    http = _Http(_run(), 100, _JOBS)
+    assert _main(monkeypatch, http, _ARGS, {"GITHUB_STEP_SUMMARY": str(summary)}) == 0
+    text = summary.read_text(encoding="utf-8")
+    assert "decision: rerun" in text
+    assert _CREDENTIAL not in text
+
+
+def test_main_does_not_post_on_skip(monkeypatch: pytest.MonkeyPatch) -> None:
+    http = _Http(_run(), 101, _JOBS)
+    assert _main(monkeypatch, http, _ARGS) == 0
+    assert http.posts == []
+
+
+def test_main_does_not_post_on_dry_run(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    http = _Http(_run(), 100, _JOBS)
+    assert _main(monkeypatch, http, [*_ARGS, "--dry-run"]) == 0
+    assert http.posts == []
+    assert "dry run" in capsys.readouterr().out
+
+
+def test_main_does_not_post_at_the_attempt_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    http = _Http(_run(run_attempt=3), 100, _JOBS)
+    argv = ["--repository", _REPO, "--run-id", "100", "--attempt", "3"]
+    assert _main(monkeypatch, http, argv) == 0
+    assert http.posts == []
+
+
+@pytest.mark.parametrize("missing", ["RUN_ID", "RUN_ATTEMPT", "REPOSITORY"])
+def test_main_exits_2_when_the_environment_is_incomplete(
+    monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    env = {"RUN_ID": "100", "RUN_ATTEMPT": "1", "REPOSITORY": _REPO}
+    del env[missing]
+    http = _Http(_run(), 100, _JOBS)
+    assert _main(monkeypatch, http, [], env) == 2
+    assert http.posts == []
+    assert http.get.calls == []
+
+
+def test_main_reports_the_decision_before_a_failed_post(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    http = _Http(_run(), 100, _JOBS)
+
+    def failing(method: str, path: str, auth: str) -> Any:
+        if method == "POST":
+            raise retry.ApiError("POST failed")
+        return http(method, path, auth)
+
+    monkeypatch.setattr(retry, "_request", failing)
+    for name in ("RUN_ID", "RUN_ATTEMPT", "REPOSITORY", "GITHUB_STEP_SUMMARY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GH_TOKEN", _CREDENTIAL)
+    assert retry.main(_ARGS) == 1
+    captured = capsys.readouterr()
+    assert "decision: rerun" in captured.out
+    assert "outcome:" not in captured.out
+    assert "POST failed" in captured.err
