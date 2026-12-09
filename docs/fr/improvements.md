@@ -124,7 +124,11 @@ Un run de `ci`, `publish-pypi` ou `release` terminé en échec parce qu'un job m
 jamais obtenu de runner (le `Quality gate` a échoué à cause de lui) est relancé par le workflow
 `retry-unacquired` : jobs en échec seulement, deux fois au plus, jamais pour un fork, une
 tentative remplacée ou un run qui n'est plus le plus récent de sa branche. Un run terminé
-annulé est laissé tel quel, comme tout run avec un vrai échec.
+annulé est laissé tel quel, comme tout run avec un vrai échec. Quand un job de build de release
+n'obtient jamais de runner, le run de release se termine annulé, rien n'est relancé et aucune
+GitHub Release n'est publiée : il faut relancer la release à la main (`gh run rerun <id> --failed`).
+"Deux fois au plus" peut se réduire à une seule fois en pratique, car GitHub peut ne pas démarrer
+de nouveau contrôle pour une relance lancée par le jeton du workflow (pas encore observé).
 
 ## Recherche ciblée et contexte des en-têtes
 
