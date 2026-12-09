@@ -279,7 +279,13 @@ class SetupPlan:
         force: Overwrite an existing ``VAULT.yaml``.
         reset: Remove the generated config and index before setup.
         locale: Catalog locale for the messages setup produces (errors and
-            warnings). Only the CLI sets it; other callers keep English.
+            warnings). The CLI and the Companion set it; other callers keep
+            English.
+        claude_clients_as_detected: Register ``claude-desktop`` and
+            ``claude-code`` like any detected client (per-scope config files
+            and outcomes) instead of the direct Claude Desktop writer and the
+            Claude Code paste snippet. The Companion and the migration engine
+            set it; the setup command keeps the snippet.
     """
 
     vault_path: Path
@@ -300,6 +306,7 @@ class SetupPlan:
     reset: bool = False
     vault_config_overrides: dict[str, Any] = field(default_factory=dict)
     locale: str = DEFAULT_LOCALE
+    claude_clients_as_detected: bool = False
 
 
 @dataclass(frozen=True)
@@ -326,7 +333,10 @@ class SetupResult:
         memory_vault_path: Resolved dedicated memory vault root, when configured.
         runbook_vault_path: The runbook vault the written configs hold, a
             preserved one included, or ``None`` when there is none.
-        client_installs: Per-client registration outcomes for ``client=all``.
+        client_installs: Per-client registration outcomes, one per config
+            scope, for every client except the direct Claude Desktop writer
+            and the Claude Code snippet (unless the plan registers them like
+            detected clients).
         reset_result: Surgical reset outcome, when reset was requested.
         warnings: Non-fatal messages surfaced to the operator.
         client_errors: Client configurations that were requested and could
@@ -1086,7 +1096,7 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
             client_errors,
             include=None,
         )
-    elif plan.client == CLIENT_CLAUDE_DESKTOP:
+    elif plan.client == CLIENT_CLAUDE_DESKTOP and not plan.claude_clients_as_detected:
         try:
             client_config_path = install_claude_desktop_config(
                 vault_root, extra_env=extra_env, removed_env=removed_env
@@ -1097,7 +1107,7 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
                 t("cli.setup.claude_desktop_not_written", locale=plan.locale, detail=exc)
             )
             _LOGGER.warning("cli.setup client config failed: %s", exc)
-    elif plan.client == CLIENT_CLAUDE_CODE:
+    elif plan.client == CLIENT_CLAUDE_CODE and not plan.claude_clients_as_detected:
         stdio_config = claude_code_stdio_config(vault_root, extra_env)
         written_envs.append(("Claude Code", _client_env(vault_root, extra_env)))
     elif plan.client != CLIENT_NONE:
@@ -1283,7 +1293,7 @@ def _existing_vault_envs(
     try:
         if client == CLIENT_CLAUDE_DESKTOP:
             envs.append(datacron_env_in_config(config_path_for_platform()))
-        elif client not in (CLIENT_CLAUDE_CODE, CLIENT_NONE):
+        elif client != CLIENT_NONE:
             targets = discover_targets(
                 scopes=_scopes_for(install_scope),
                 project_dir=vault_root,

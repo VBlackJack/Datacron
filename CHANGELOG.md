@@ -13,6 +13,10 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 - **CI**: a pull request that only bumps the version no longer waits for a macOS runner (Ubuntu and Windows still run; tags keep the full matrix with macOS), and a run whose macOS runner is never acquired is now rerun automatically up to three times.
 
+### Fixed
+
+- **Companion "Configure" and memory migration write Claude Desktop and Claude Code like other clients**: choosing either client now writes its configuration and reports one result row per scope instead of "0 clients configured" (Claude Code was not written at all, and a command resolution failure returned an internal error); a migration no longer cleans the source when a client row failed; `setup --client claude-code` reads the existing Claude Code entry for its defaults and memory vault, like other clients, and still prints the snippet; `migrate-memory --client claude-code` now writes Claude Code and keeps its write setting, and `migrate-memory` exits 1 and lists a client it failed to reconfigure.
+
 ## [2026.1209.00] - 2026-12-09
 
 ### Added

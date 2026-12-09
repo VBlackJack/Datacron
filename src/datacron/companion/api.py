@@ -87,7 +87,12 @@ from datacron.mcp.server import build_app
 from datacron.mcp.tools.read import list_notes_impl
 from datacron.mcp.tools.search import search_regex_impl, search_text_impl
 from datacron.memory_compaction import DEFAULT_COMPACTION_DAYS, compact_vault_memory
-from datacron.migration import MigrationError, MigrationResult, migrate_vault_to_dual
+from datacron.migration import (
+    MigrationError,
+    MigrationResult,
+    client_reconfiguration_failed,
+    migrate_vault_to_dual,
+)
 from datacron.setup_wizard import (
     CLIENT_ALL,
     CLIENT_CHOICES,
@@ -1265,7 +1270,7 @@ async def _reconfigure_clients(
     client: str,
     install_scope: str,
     locale: str,
-) -> tuple[list[InstallOutcome], list[str], list[str]]:
+) -> tuple[list[InstallOutcome], list[str]]:
     """Point the clients at the Dual-Vault layout, each keeping its own write setting.
 
     The write and read-only settings come from each client's current entry for this
@@ -1291,7 +1296,6 @@ async def _reconfigure_clients(
         )
     installs: list[InstallOutcome] = []
     errors: list[str] = []
-    notes: list[str] = []
     for run_client, write, read_only in runs:
         result = await run_setup(
             SetupPlan(
@@ -1305,13 +1309,13 @@ async def _reconfigure_clients(
                 client=run_client,
                 install_scope=install_scope,
                 read_only=True if read_only else None,
+                locale=locale,
+                claude_clients_as_detected=True,
             )
         )
         installs.extend(result.client_installs)
         errors.extend(result.client_errors)
-        if result.stdio_config is not None:
-            notes.append(t("companion.migration.client_manual", locale=locale, client=run_client))
-    return installs, errors, notes
+    return installs, errors
 
 
 def _migration_payload(
@@ -1416,16 +1420,15 @@ async def run_companion_migration(
     client_errors: list[str] = []
     reconfigure = options.client != CLIENT_NONE
     if reconfigure:
-        installs, client_errors, notes = await _reconfigure_clients(
+        installs, client_errors = await _reconfigure_clients(
             result.vault_path,
             result.memory_vault_path,
             client=options.client,
             install_scope=options.install_scope,
             locale=locale,
         )
-        warnings.extend(notes)
     source_cleaned = False
-    if not options.keep_source and client_errors:
+    if not options.keep_source and client_reconfiguration_failed(installs, client_errors):
         warnings.append(t("migration.warning.cleanup_skipped_client_errors", locale=locale))
     elif not options.keep_source:
         try:
@@ -1685,6 +1688,7 @@ async def run_companion_mcp_setup(
             tool_profile=tool_profile,
             read_only=True if settings.read_only else None,
             locale=locale,
+            claude_clients_as_detected=True,
         )
     )
     return {

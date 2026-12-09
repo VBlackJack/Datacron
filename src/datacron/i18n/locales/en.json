@@ -1069,8 +1069,7 @@
       "partial_saved": "Partially saved: the vault configuration was saved, the preferences were not ({error})."
     },
     "migration": {
-      "profile_not_updated": "The migration succeeded but the Companion profile could not be updated; set the docs vault to {vault} and the memory vault to {memory_vault}, then save the topology.",
-      "client_manual": "{client} is not configured automatically; paste the Datacron entry for the Dual-Vault layout into it by hand."
+      "profile_not_updated": "The migration succeeded but the Companion profile could not be updated; set the docs vault to {vault} and the memory vault to {memory_vault}, then save the topology."
     },
     "errors": {
       "vault_required": "Configure a valid primary documentation vault first.",
