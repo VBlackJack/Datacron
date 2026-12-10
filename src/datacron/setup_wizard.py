@@ -96,6 +96,7 @@ from datacron.installers.mcp_clients import (
     SCOPE_USER,
     InstallOutcome,
     MCPClientError,
+    detect_clients,
     discover_targets,
     install_targets,
     read_datacron_env,
@@ -126,6 +127,7 @@ __all__ = [
     "existing_client_settings",
     "existing_memory_vault",
     "get_user_write_env",
+    "no_target_warning",
     "registered_client_entries",
     "reset_user_state",
     "run_setup",
@@ -1503,6 +1505,41 @@ def _removed_env_keys(plan: SetupPlan) -> tuple[str, ...]:
     return tuple(removed)
 
 
+def no_target_warning(client: str, install_scope: str, *, locale: str = DEFAULT_LOCALE) -> str:
+    """Explain why a setup run found no client configuration to write.
+
+    A client can be installed yet have no configuration for the requested scope
+    (for example Claude Desktop has no project configuration), which is not the
+    same as being absent.
+
+    Args:
+        client: The requested client id, or ``CLIENT_ALL``.
+        install_scope: The requested install scope.
+        locale: Catalog locale for the message.
+
+    Returns:
+        The localized warning text.
+    """
+    include = None if client == CLIENT_ALL else (client,)
+    if install_scope == INSTALL_SCOPE_PROJECT:
+        detected = detect_clients(include=include)
+        if detected:
+            return t(
+                "cli.setup.client_scope_unsupported",
+                locale=locale,
+                clients=", ".join(detected),
+                scope=repr(install_scope),
+            )
+    if client == CLIENT_ALL:
+        return t("cli.setup.no_clients_detected", locale=locale)
+    return t(
+        "cli.setup.client_not_detected",
+        locale=locale,
+        client=repr(client),
+        scope=repr(install_scope),
+    )
+
+
 def _install_detected_clients(
     plan: SetupPlan,
     vault_root: Path,
@@ -1534,17 +1571,13 @@ def _install_detected_clients(
         include=include,
     )
     if not targets:
-        if include is None:
-            warnings.append(t("cli.setup.no_clients_detected", locale=plan.locale))
-        else:
-            warnings.append(
-                t(
-                    "cli.setup.client_not_detected",
-                    locale=plan.locale,
-                    client=repr(include[0]),
-                    scope=repr(plan.install_scope),
-                )
+        warnings.append(
+            no_target_warning(
+                CLIENT_ALL if include is None else include[0],
+                plan.install_scope,
+                locale=plan.locale,
             )
+        )
         return []
     return install_targets(
         targets,

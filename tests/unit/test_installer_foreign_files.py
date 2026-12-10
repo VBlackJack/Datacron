@@ -142,7 +142,14 @@ def test_setup_fails_when_a_requested_client_could_not_be_registered(
     """The installer runs setup hidden and trusts the exit code."""
     target = ClientTarget("cursor", "Cursor", "user", tmp_path / "mcp.json", "json-mcpservers")
 
-    def fake_install(targets: Any, *, command: str, args: Any, env: dict[str, str]) -> Any:
+    def fake_install(
+        targets: Any,
+        *,
+        command: str,
+        args: Any,
+        env: dict[str, str],
+        removed_env: Any = (),
+    ) -> Any:
         return [
             InstallOutcome(
                 "cursor", "Cursor", "user", target.config_path, installed=False, detail="bad"
@@ -173,3 +180,6 @@ def test_setup_fails_when_a_requested_client_could_not_be_registered(
     )
 
     assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert "[err] Cursor (user)" in result.output
+    assert " - bad" in result.output

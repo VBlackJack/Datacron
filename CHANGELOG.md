@@ -7,6 +7,13 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
+## [Unreleased]
+
+### Fixed
+
+- **Memory migration shows the setup warnings**: `migrate-memory` and the Companion migration now report the warnings raised while reconfiguring clients (for example the single-writer warning for a synchronized folder) instead of dropping them.
+- **Accurate message for a client with no project configuration**: when project scope is requested for an installed client that has none (LM Studio, Windsurf, and Claude Desktop in `migrate-memory` and the Companion), the warning now says that no configuration exists for that scope and suggests scope 'user', instead of claiming the client was not detected; `--client all` gets the same message when only such clients are installed.
+
 ## [2026.1209.01] - 2026-12-09
 
 ### Changed

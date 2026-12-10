@@ -772,6 +772,7 @@ async def migrate_vault_to_dual(
             )
             client_installs = list(setup_res.client_installs)
             client_errors = list(setup_res.client_errors)
+            warnings.extend(setup_res.warnings)
 
         if not keep_source and client_reconfiguration_failed(client_installs, client_errors):
             warnings.append(t("migration.warning.cleanup_skipped_client_errors", locale=locale))

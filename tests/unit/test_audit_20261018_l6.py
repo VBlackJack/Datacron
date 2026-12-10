@@ -689,7 +689,9 @@ def test_migration_keeps_the_source_when_client_reconfiguration_fails(
     memory = tmp_path / "memory"
 
     async def _failing_setup(_plan: Any) -> Any:
-        return SimpleNamespace(client_installs=[], client_errors=["claude-desktop: denied"])
+        return SimpleNamespace(
+            client_installs=[], client_errors=["claude-desktop: denied"], warnings=[]
+        )
 
     monkeypatch.setattr("datacron.migration.run_setup", _failing_setup)
     result = asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=False, client="all"))
@@ -726,7 +728,7 @@ class _FakeClients:
 
     async def setup(self, plan: Any) -> Any:
         self.plans.append(plan)
-        return SimpleNamespace(client_installs=[], client_errors=[], stdio_config=None)
+        return SimpleNamespace(client_installs=[], client_errors=[], warnings=[], stdio_config=None)
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(companion_api, "discover_targets", self.discover)

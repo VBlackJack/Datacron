@@ -234,6 +234,7 @@
       "client_autoinstall_skipped": "Client auto-install skipped: {detail}",
       "no_clients_detected": "No MCP clients detected; nothing to auto-install.",
       "client_not_detected": "MCP client {client} was not detected for scope {scope}; no config written.",
+      "client_scope_unsupported": "{clients}: no configuration exists for scope {scope}; no config written. Use scope 'user', and name the memory vault if you have one.",
       "settings_differ": "Clients hold different settings after the merge: {details}",
       "settings_differ_item": "{label}: writing {paths}, read-only {read_only}",
       "write_disabled": "disabled"
