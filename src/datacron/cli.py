@@ -2384,11 +2384,7 @@ def migrate_memory(
     except (MigrationError, NotADirectoryError, OSError, ValueError) as exc:
         _error(str(exc))
 
-    state_label = (
-        t("cli.migrate_memory.state_cleaned")
-        if outcome.source_cleaned
-        else t("cli.migrate_memory.state_kept")
-    )
+    state_label = _migration_source_state(outcome, keep_source=keep_source)
     _print(t("cli.migrate_memory.completed"))
     _print(t("cli.migrate_memory.vault_line", vault=outcome.vault_path))
     _print(t("cli.migrate_memory.memory_line", memory_vault=outcome.memory_vault_path))
@@ -2412,12 +2408,24 @@ def migrate_memory(
         _print(t("cli.migrate_memory.follow_up_clients"))
     else:
         _print(t("cli.migrate_memory.follow_up_restart"))
-    if not outcome.source_cleaned:
+    if not outcome.source_cleaned and not outcome.cleanup_blocked_by_clients:
         _print(t("cli.migrate_memory.follow_up_source"))
     _log_completion("migrate_memory", started)
     _render_migration_clients(outcome)
-    if client_reconfiguration_failed(outcome.client_installs, outcome.client_errors):
+    if outcome.cleanup_blocked_by_clients or client_reconfiguration_failed(
+        outcome.client_installs, outcome.client_errors
+    ):
         raise typer.Exit(code=1)
+
+
+def _migration_source_state(outcome: MigrationResult, *, keep_source: bool) -> str:
+    """Return the state text of the source: cleaned, kept as asked, or kept despite a request."""
+    if outcome.source_cleaned:
+        return t("cli.migrate_memory.state_cleaned")
+    if keep_source:
+        return t("cli.migrate_memory.state_kept")
+    # Cleanup was requested but refused (clients, client errors or a blocked move).
+    return t("cli.migrate_memory.state_kept_refused")
 
 
 def _render_migration_clients(outcome: MigrationResult) -> None:

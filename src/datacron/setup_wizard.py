@@ -26,6 +26,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import re
 import shlex
 import stat
 import sys
@@ -96,13 +97,16 @@ from datacron.installers.mcp_clients import (
     ALL_CLIENT_IDS,
     SCOPE_PROJECT,
     SCOPE_USER,
+    SERVER_NAME,
     ClientTarget,
     InstallOutcome,
     MCPClientError,
     detect_clients,
     discover_targets,
+    discover_unregistration_targets,
     install_targets,
     read_datacron_env,
+    read_datacron_like_servers,
 )
 
 __all__ = [
@@ -116,6 +120,9 @@ __all__ = [
     "SETUP_PRESET_CHOICES",
     "SETUP_PRESET_ENTERPRISE_READONLY",
     "SETUP_PRESET_TEAM_RUNBOOK",
+    "SOURCE_USE_SOURCE",
+    "SOURCE_USE_UNDETERMINED",
+    "SOURCE_USE_UNREADABLE",
     "MachineWriteEnvResult",
     "RegisteredClientEntry",
     "ResetExecutionError",
@@ -123,8 +130,10 @@ __all__ = [
     "ResetResult",
     "SetupPlan",
     "SetupResult",
+    "SourceClientUse",
     "apply_setup_preset",
     "claude_code_stdio_config",
+    "clients_using_source",
     "configure_user_write_env",
     "default_write_paths",
     "existing_client_settings",
@@ -1450,6 +1459,281 @@ def registered_client_entries(vault_root: Path) -> list[RegisteredClientEntry] |
         _LOGGER.warning("doctor could not read registered client entries: %s", exc)
         return None
     return entries
+
+
+# Why a client entry keeps a migrated source in place (see SourceClientUse.reason).
+SOURCE_USE_SOURCE: Final[str] = "source"
+SOURCE_USE_UNDETERMINED: Final[str] = "undetermined"
+SOURCE_USE_UNREADABLE: Final[str] = "unreadable"
+# A path that still holds an unexpanded variable: ${NAME}, $NAME or %NAME%.
+_UNEXPANDED_VARIABLE: Final[re.Pattern[str]] = re.compile(
+    r"\$\{[^}]*\}|\$[A-Za-z_]|%[A-Za-z_][^%]*%"
+)
+_SOURCE_USE_ERRORS: Final[tuple[type[BaseException], ...]] = (
+    MCPClientError,
+    OSError,
+    ValueError,
+    RuntimeError,
+    RecursionError,
+)
+# The folders a migration removes from the docs vault.
+_SOURCE_FOLDERS: Final[frozenset[str]] = frozenset(
+    os.path.normcase(name) for name in (SIDECAR_DIR_NAME, *MEMORY_ROOT_SUBFOLDERS)
+)
+# The subcommand whose --vault option the server honors; `datacron-mcp` ignores its arguments.
+_SERVE_COMMAND: Final[str] = "serve"
+
+
+@dataclass(frozen=True, slots=True)
+class SourceClientUse:
+    """One MCP client entry that still depends on a docs vault's own memory folders.
+
+    ``config_path`` is ``None`` for the single generic row returned when the client
+    configurations could not even be listed. ``server_name`` is the key of the entry in
+    the client file.
+    """
+
+    display_name: str
+    scope: str
+    config_path: Path | None
+    reason: str
+    server_name: str = SERVER_NAME
+
+
+def _unresolved_path(value: str) -> bool:
+    """Tell whether a configured path cannot be turned into one absolute location."""
+    if _UNEXPANDED_VARIABLE.search(value):
+        return True
+    return not Path(value.strip()).expanduser().is_absolute()
+
+
+def _parts_below(path: Path, root: Path) -> tuple[str, ...] | None:
+    """Return the path parts of ``path`` below ``root``, or ``None`` when it is not below.
+
+    The platform's own comparison runs first; then every existing ancestor of ``path``
+    is compared to ``root`` with ``os.path.samefile``, so a link, an extended-length
+    prefix, an administrative share, a short 8.3 name or a differently cased path still match. An
+    ``OSError`` is left to the caller, which must not treat it as a pass.
+    """
+    path_key, root_key = _path_key(path), _path_key(root)
+    if path_key.is_relative_to(root_key):
+        return path_key.relative_to(root_key).parts
+    if not root.exists():
+        return None
+    tail: list[str] = []
+    current = path.expanduser().resolve(strict=False)
+    while True:
+        if current.exists() and os.path.samefile(current, root):
+            return tuple(reversed(tail))
+        parent = current.parent
+        if parent == current:
+            return None
+        tail.append(os.path.normcase(current.name))
+        current = parent
+
+
+def _memory_use_reason(memory_value: object, vault_root: Path) -> str:
+    """Relate a configured memory root to ``vault_root``: ``source`` or no block (``""``)."""
+    if not isinstance(memory_value, str) or _unresolved_path(memory_value):
+        return SOURCE_USE_UNDETERMINED
+    below = _parts_below(Path(memory_value.strip()), vault_root)
+    return SOURCE_USE_SOURCE if below is not None else ""
+
+
+def _vault_use_reason(vault_value: object, vault_root: Path) -> str:
+    """Relate the vault of an entry without a memory root to ``vault_root``."""
+    if not isinstance(vault_value, str) or _unresolved_path(vault_value):
+        return SOURCE_USE_UNDETERMINED
+    below = _parts_below(Path(vault_value.strip()), vault_root)
+    if below is not None and (not below or below[0] in _SOURCE_FOLDERS):
+        return SOURCE_USE_SOURCE
+    return ""
+
+
+def _env_value(env: Mapping[str, object], name: str) -> object | None:
+    """Return the value of ``name`` in ``env``, comparing the key names case-insensitively.
+
+    ``None`` stands for absent, blank or whitespace only.
+    """
+    value: object | None = env.get(name)
+    if value is None:
+        folded = name.casefold()
+        value = next(
+            (
+                item
+                for key, item in env.items()
+                if isinstance(key, str) and key.casefold() == folded
+            ),
+            None,
+        )
+    if isinstance(value, str) and not value.strip():
+        return None
+    return value
+
+
+def _vault_from_args(args: Sequence[str]) -> str | None:
+    """Return the vault a ``--vault X``, ``--vault=X``, ``-v X`` or ``-vX`` argument names.
+
+    Only the options after a ``serve`` token count: ``datacron mcp serve`` takes its vault
+    from them, while ``datacron-mcp`` (``mcp_entry``) ignores its arguments and a launcher's
+    own ``-v`` (``docker run -v``, ``uvx -v``) is something else. The last occurrence wins.
+    """
+    if _SERVE_COMMAND not in args:
+        return None
+    rest = args[args.index(_SERVE_COMMAND) + 1 :]
+    found: str | None = None
+    for index, arg in enumerate(rest):
+        value: str | None = None
+        if arg in ("--vault", "-v"):
+            value = rest[index + 1] if index + 1 < len(rest) else None
+        elif arg.startswith("--vault="):
+            value = arg[len("--vault=") :]
+        elif arg.startswith("-v") and not arg.startswith("--"):
+            value = arg[2:]
+        if value is not None and value.strip():
+            found = value
+    return found
+
+
+def _same_vault(first: object, second: str) -> bool:
+    """Tell whether two vault values name the same folder; ``ValueError`` when unknowable."""
+    if not isinstance(first, str) or _unresolved_path(first) or _unresolved_path(second):
+        raise ValueError("unresolved vault")
+    return _parts_below(Path(first.strip()), Path(second.strip())) == ()
+
+
+def _readings(
+    env: Mapping[str, object], args: Sequence[str]
+) -> list[tuple[object | None, object | None]]:
+    """Return the ``(vault, memory)`` pairs the server started from this entry may resolve.
+
+    The shell may cause a block, never a pass: a client started from a launcher does not
+    inherit the variables of the terminal that runs the migration. So the readings without
+    the shell and with it are both returned, and the caller keeps the blocking one.
+
+    The ``--vault`` option replaces the vault, and the memory root then applies unless
+    ``DATACRON_VAULT_ROOT`` names another vault (``settings_for_cli_vault`` in
+    cli_support.py). The shell memory root is read only when neither the entry nor a
+    ``--vault`` option names a vault.
+    """
+    entry_vault = _env_value(env, _ENV_VAULT_ROOT)
+    entry_memory = _env_value(env, _ENV_MEMORY_ROOT)
+    arg_vault = _vault_from_args(args)
+    shell_vault = _env_value(os.environ, _ENV_VAULT_ROOT)
+    if arg_vault is not None:
+        if _unresolved_path(arg_vault):
+            raise ValueError("unresolved --vault")
+        env_vaults = [entry_vault] if entry_vault is not None else [None, shell_vault]
+        readings: list[tuple[object | None, object | None]] = []
+        for env_vault in env_vaults:
+            foreign = env_vault is not None and not _same_vault(env_vault, arg_vault)
+            readings.append((arg_vault, None if foreign else entry_memory))
+        return readings
+    if entry_vault is not None:
+        return [(entry_vault, entry_memory)]
+    shell_memory = _env_value(os.environ, _ENV_MEMORY_ROOT)
+    return [
+        (None, entry_memory),
+        (shell_vault, entry_memory if entry_memory is not None else shell_memory),
+    ]
+
+
+_SEVERITY: Final[dict[str | None, int]] = {
+    None: 0,
+    SOURCE_USE_UNDETERMINED: 1,
+    SOURCE_USE_SOURCE: 2,
+}
+
+
+def _reading_reason(
+    vault_value: object | None, memory_value: object | None, scope: str, vault_root: Path
+) -> str | None:
+    """Decide one reading: the memory root first, then the vault, then the fallback."""
+    try:
+        if memory_value is not None:
+            reason = _memory_use_reason(memory_value, vault_root)
+        elif vault_value is not None:
+            reason = _vault_use_reason(vault_value, vault_root)
+        else:
+            reason = SOURCE_USE_SOURCE if scope == SCOPE_PROJECT else SOURCE_USE_UNDETERMINED
+    except (OSError, ValueError, RuntimeError):
+        return SOURCE_USE_UNDETERMINED
+    return reason or None
+
+
+def _source_use_reason(
+    env: Mapping[str, object], args: Sequence[str], scope: str, vault_root: Path
+) -> str | None:
+    """Return why the entry keeps ``vault_root``'s own memory in use, or ``None``.
+
+    The memory root decides first. Without one, the vault decides; with neither, a project
+    entry falls back to the working directory. Where the readings with and without the
+    shell differ, the blocking one wins.
+    """
+    try:
+        readings = _readings(env, args)
+    except (OSError, ValueError, RuntimeError):
+        return SOURCE_USE_UNDETERMINED
+    reasons = [_reading_reason(vault, memory, scope, vault_root) for vault, memory in readings]
+    return max(reasons, key=lambda reason: _SEVERITY[reason])
+
+
+def _config_mentions_datacron(path: Path) -> bool:
+    """Return whether the raw bytes of an unparsable config could hold a Datacron entry.
+
+    NUL bytes are dropped first, so a UTF-16 file is searched like any other.
+    """
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return True
+    return b"datacron" in raw.replace(b"\x00", b"").lower()
+
+
+def clients_using_source(vault_root: Path) -> list[SourceClientUse]:
+    """Return the MCP client entries that still use ``vault_root``'s own memory folders.
+
+    Read-only. A migration must not remove ``.datacron/``, ``_memory/`` and
+    ``_runbooks/`` from the docs vault while an entry binds a client to them: the
+    client would silently lose its memory. Every client configuration found on this
+    computer is read, also those of clients that are no longer detected, and every server
+    entry that is Datacron under any name. An entry that names this vault without a memory
+    vault, or whose memory vault lies inside it, uses the source; an entry whose vault or
+    memory vault cannot be determined, or a file that cannot be read but may hold a
+    Datacron entry, is reported too, because the safe answer is to keep the source. The
+    runbook vault and the write paths never count.
+    """
+    try:
+        targets = discover_unregistration_targets(
+            scopes=_scopes_for(INSTALL_SCOPE_BOTH),
+            project_dir=vault_root,
+        )
+    except _SOURCE_USE_ERRORS:
+        return [SourceClientUse("", "", None, SOURCE_USE_UNREADABLE)]
+    uses: list[SourceClientUse] = []
+    seen: set[tuple[str, str, Path, str]] = set()
+    for target in targets:
+        try:
+            servers = read_datacron_like_servers(target)
+        except _SOURCE_USE_ERRORS:
+            if not _config_mentions_datacron(target.config_path):
+                continue
+            rows = [(SERVER_NAME, SOURCE_USE_UNREADABLE)]
+        else:
+            rows = []
+            for server in servers:
+                reason = _source_use_reason(server.env, server.args, target.scope, vault_root)
+                if reason is not None:
+                    rows.append((server.name, reason))
+        for name, reason in rows:
+            key = (target.display_name, target.scope, _path_key(target.config_path), name)
+            if key in seen:
+                continue
+            seen.add(key)
+            uses.append(
+                SourceClientUse(target.display_name, target.scope, target.config_path, reason, name)
+            )
+    return uses
 
 
 def existing_memory_vault(

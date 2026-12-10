@@ -64,11 +64,11 @@
       "vault_root": "Racine du vault. Repli : DATACRON_VAULT_ROOT, puis le dossier courant contenant VAULT.yaml sous .datacron.",
       "memory_vault": "Racine du vault mémoire dédié (.datacron/ et _memory/ y résident). Repli : DATACRON_MEMORY_ROOT.",
       "dual_vault": "Demander interactivement le chemin d'un vault mémoire dédié pendant la configuration.",
-      "keep_source": "Conserver les .datacron/, _memory/ et _runbooks/ d'origine dans le vault de documentation (par défaut). Passer --cleanup-source pour les supprimer une fois la copie vérifiée.",
+      "keep_source": "Conserver les .datacron/, _memory/ et _runbooks/ d'origine dans le vault de documentation (par défaut). Passer --cleanup-source pour les supprimer une fois la copie vérifiée ; la suppression est refusée tant qu'une configuration de client trouvée sur cet ordinateur les utilise encore.",
       "migrate_client": "Client MCP à reconfigurer pour le nouveau vault mémoire ({choices}). Par défaut : tous les clients détectés ; 'none' laisse chaque client inchangé.",
       "migrate_enable_write": "Activer ou retirer la liste d'écriture autorisée dans les clients reconfigurés. Omis, chaque entrée client garde ses propres dossiers d'écriture et son mode lecture seule.",
       "reset_invalid": "Autoriser l'écriture à remplacer un fichier invalide ou illisible par les valeurs par défaut et les valeurs fournies. Sans cette option, un fichier invalide est refusé, jamais réinitialisé.",
-      "migrate_cleanup_only": "Ne rien copier : vérifier les _memory/ et _runbooks/ sources par rapport au vault mémoire (ou au manifeste de copie) d'une migration précédente, puis supprimer les .datacron/, _memory/ et _runbooks/ sources. Incompatible avec --keep-source/--cleanup-source, --client, --scope et --enable-write/--no-write.",
+      "migrate_cleanup_only": "Ne rien copier : vérifier les _memory/ et _runbooks/ sources par rapport au vault mémoire (ou au manifeste de copie) d'une migration précédente, puis supprimer les .datacron/, _memory/ et _runbooks/ sources. La suppression est refusée tant qu'une configuration de client trouvée sur cet ordinateur utilise encore la source. Incompatible avec --keep-source/--cleanup-source, --client, --scope et --enable-write/--no-write.",
       "single_vault": "Ramener une installation Dual-Vault en vault unique : l'entrée cliente perd DATACRON_MEMORY_ROOT au lieu de le conserver.",
       "force": "Écrase un .datacron/VAULT.yaml existant.",
       "scope_choices": "Avec --client all, portée de la configuration ({choices}).",
@@ -266,6 +266,7 @@
       "source_cleaned_line": "  source:        {state}",
       "state_cleaned": "nettoyé (.datacron/, _memory/ et _runbooks/ supprimés du vault de documentation)",
       "state_kept": "conservé (par défaut ; --cleanup-source le supprime)",
+      "state_kept_refused": "nettoyage non terminé, voir l'avertissement",
       "same_root": "Le vault mémoire doit être un répertoire différent du vault de documentation : {path}",
       "overlapping_roots": "Le vault de documentation et le vault mémoire ne doivent pas se chevaucher : {vault} vs {memory_vault}",
       "missing_source": "Le vault source ne contient ni .datacron/VAULT.yaml ni _memory/ à migrer : {vault}",
@@ -277,7 +278,7 @@
       },
       "follow_up_restart": "Ensuite : redémarrer les clients MCP pour qu'ils chargent le nouveau vault mémoire.",
       "follow_up_clients": "Ensuite : aucun client n'a été reconfiguré (--client none). Lancer `datacron setup` avec --memory-vault, sinon les clients continuent de lire l'ancien emplacement.",
-      "follow_up_source": "La copie source a été conservée. Une fois les clients passés sur le vault mémoire, supprimer .datacron/, _memory/ et _runbooks/ du vault de documentation.",
+      "follow_up_source": "La copie source a été conservée. Une fois que les clients utilisent le vault mémoire, lancez `datacron migrate-memory --vault ... --memory-vault ... --cleanup-only` pour supprimer .datacron/, _memory/ et _runbooks/ du vault de documentation.",
       "cleanup_only_conflict": "--cleanup-only ne copie rien et ne modifie aucun client ; retirer {options}.",
       "cleanup_only_unsupported": "Cette version de Datacron ne sait pas exécuter migrate-memory --cleanup-only ; mettre Datacron à jour.",
       "cleanup_only_completed": "Nettoyage de la source terminé : .datacron/, _memory/ et _runbooks/ supprimés de {vault} après vérification par rapport à {memory_vault}."
@@ -789,9 +790,9 @@
       "memory_env_not_applied_hint": "DATACRON_MEMORY_ROOT ({path}) n'est pas utilisé pour ce vault. Indiquez un vault mémoire pour passer en Dual-Vault.",
       "migrate_reconfigure_clients": "Reconfigurer les clients MCP détectés pour la nouvelle organisation",
       "install_scope_label": "Portée de configuration des clients",
-      "migrate_cleanup_confirm": "Supprimer .datacron/, _memory/ et _runbooks/ du Vault Docs après la copie vérifiée ? Tout client encore pointé vers l'ancienne organisation ne verra plus sa mémoire.",
+      "migrate_cleanup_confirm": "Supprimer .datacron/, _memory/ et _runbooks/ du Vault Docs après la copie vérifiée ? La source est conservée si une configuration de client trouvée sur cet ordinateur l'utilise encore.",
       "migrate_confirm_keep": "Copier .datacron/, _memory/ et _runbooks/ dans le vault mémoire et conserver les copies sources dans le Vault Docs.",
-      "migrate_confirm_remove": "Copier .datacron/, _memory/ et _runbooks/ dans le vault mémoire, puis les supprimer du Vault Docs. Tout client encore pointé vers l'ancienne organisation ne verra plus sa mémoire.",
+      "migrate_confirm_remove": "Copier .datacron/, _memory/ et _runbooks/ dans le vault mémoire, puis les supprimer du Vault Docs. La source est conservée si une configuration de client trouvée sur cet ordinateur l'utilise encore.",
       "migrate_confirm_clients_named": "La configuration de ces clients MCP sera réécrite : {clients}.",
       "migrate_confirm_clients_generic": "La configuration de chaque client MCP détecté sera réécrite.",
       "migrate_confirm_stop_clients": "Arrêtez d'abord vos clients MCP, puis confirmez.",
@@ -806,7 +807,7 @@
       "result_mode": "Mode",
       "result_stats": "Statistiques",
       "cleanup_only_button": "Supprimer la source migrée",
-      "cleanup_only_confirm": "Supprimer maintenant .datacron/, _memory/ et _runbooks/ du Vault Docs ? C'est refusé si un fichier mémoire source n'est pas déjà dans le vault mémoire.",
+      "cleanup_only_confirm": "Supprimer maintenant .datacron/, _memory/ et _runbooks/ du Vault Docs ? C'est refusé si un fichier mémoire source n'est pas déjà dans le vault mémoire, ou tant qu'une configuration de client trouvée sur cet ordinateur utilise encore la source.",
       "sync_mode_incremental": "Incrémental",
       "sync_mode_rebuild": "Reconstruction complète",
       "output_label": "Résultats",
@@ -1155,7 +1156,14 @@
       "target_outside_allowed_roots": "Le vault mémoire cible se trouve hors de allowed_write_roots de la stratégie d'entreprise.",
       "source_outside_allowed_roots": "Le nettoyage du vault source se trouve hors de allowed_write_roots de la stratégie d'entreprise."
     },
+    "client_reason": {
+      "source": "encore sur l'ancienne organisation",
+      "undetermined": "vault mémoire indéterminable",
+      "unreadable": "fichier illisible",
+      "all_clients": "configurations de clients MCP"
+    },
     "warning": {
+      "cleanup_clients_on_source": "La source a été conservée : ces entrées de clients MCP utilisent encore {vault} pour leur mémoire, ou n'ont pas pu être vérifiées : {clients}. Dirigez-les vers le vault mémoire (`datacron setup --vault \"{vault}\" --memory-vault \"{memory_vault}\" --client all --scope both`, ou Companion > Clients MCP), corrigez le fichier ou supprimez l'entrée. Pour un client qui n'est plus installé, ou une entrée de serveur portant un autre nom, modifiez ou supprimez l'entrée. Puis lancez le nettoyage de la source (Companion : Supprimer la source migrée ; ligne de commande : l'option de nettoyage seul de migrate-memory).",
       "tombstone_left": "La source a été retirée du vault de documentation, mais {path} n'a pas pu être supprimé ({detail}) ; supprimez-le à la main.",
       "cleanup_skipped_client_errors": "La source a été conservée car un client MCP n'a pas pu être reconfiguré ; corrigez la configuration du client, puis lancez le nettoyage de la source (Companion : Supprimer la source migrée ; ligne de commande : l'option de nettoyage seul de migrate-memory)."
     }
