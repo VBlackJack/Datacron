@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import tomllib
@@ -55,8 +56,10 @@ __all__ = [
     "ALL_CLIENT_IDS",
     "SCOPE_PROJECT",
     "SCOPE_USER",
+    "SERVER_NAME",
     "ClientTarget",
     "InstallOutcome",
+    "ServerEntry",
     "UnregisterOutcome",
     "client_display_name",
     "detect_clients",
@@ -64,12 +67,14 @@ __all__ = [
     "discover_unregistration_targets",
     "install_targets",
     "read_datacron_env",
+    "read_datacron_like_servers",
     "unregister_targets",
 ]
 
 _LOGGER = get_logger(__name__)
 
-_SERVER_NAME: Final[str] = "datacron"
+SERVER_NAME: Final[str] = "datacron"
+_SERVER_NAME: Final[str] = SERVER_NAME
 
 SCOPE_USER: Final[str] = "user"
 SCOPE_PROJECT: Final[str] = "project"
@@ -633,6 +638,107 @@ def read_datacron_env(target: ClientTarget) -> dict[str, object] | None:
         return None
     env = entry.get("env")
     return dict(env) if isinstance(env, dict) else {}
+
+
+_PATH_SEPARATORS: Final[re.Pattern[str]] = re.compile(r"[\\/]")
+_ARG_PIECES: Final[re.Pattern[str]] = re.compile(r"[\s\"']+")
+# A bare package spec for Datacron: `datacron`, `datacron[extra]`, `datacron==1`, `datacron.cli`.
+_BARE_PACKAGE: Final[re.Pattern[str]] = re.compile(r"datacron(?:[\[=<>~!@.].*)?")
+_LAUNCHER_NAMES: Final[frozenset[str]] = frozenset({"datacron", "datacron-mcp"})
+_LAUNCHER_SUFFIXES: Final[tuple[str, ...]] = (".exe", ".cmd")
+
+
+@dataclass(frozen=True)
+class ServerEntry:
+    """A server entry read from a client config: its key, environment and arguments."""
+
+    name: str
+    env: dict[str, object]
+    args: tuple[str, ...]
+
+
+def _last_component(text: str) -> str:
+    """Return the last path component of ``text``, whatever separator it uses."""
+    return _PATH_SEPARATORS.split(text.strip())[-1].casefold()
+
+
+def _is_launcher(component: str) -> bool:
+    """Tell whether a path component is the Datacron launcher, with or without a suffix."""
+    for suffix in _LAUNCHER_SUFFIXES:
+        if component.endswith(suffix):
+            component = component[: -len(suffix)]
+            break
+    return component in _LAUNCHER_NAMES
+
+
+def _arg_names_datacron(arg: str) -> bool:
+    """Tell whether one argument runs or installs Datacron, as opposed to naming a folder."""
+    if "datacron_" in arg.casefold():
+        return True
+    for piece in _ARG_PIECES.split(arg):
+        folded = piece.casefold()
+        if not folded:
+            continue
+        component = _last_component(folded)
+        if component in ("datacron.exe", "datacron-mcp.exe", "datacron-mcp"):
+            return True
+        if not _PATH_SEPARATORS.search(folded) and _BARE_PACKAGE.fullmatch(folded):
+            return True
+    return False
+
+
+def _looks_like_datacron(name: str, entry: dict[str, Any], env: dict[str, object]) -> bool:
+    """Tell whether a server entry starts Datacron, under any name."""
+    if name == _SERVER_NAME:
+        return True
+    if any(isinstance(key, str) and key.casefold().startswith("datacron_") for key in env):
+        return True
+    command = entry.get("command")
+    if (
+        isinstance(command, str)
+        and command.strip()
+        and (_is_launcher(_last_component(command)) or _SERVER_NAME in name.casefold())
+    ):
+        return True
+    args = entry.get("args")
+    return isinstance(args, list) and any(
+        isinstance(arg, str) and _arg_names_datacron(arg) for arg in args
+    )
+
+
+def read_datacron_like_servers(target: ClientTarget) -> list[ServerEntry]:
+    """Return every server entry in ``target`` that starts Datacron.
+
+    Read-only, and wider than :func:`read_datacron_env`, which reads only the key
+    ``datacron``: besides that key, an entry counts when it has a ``DATACRON_*``
+    environment key, when an argument carries one, when its command or an argument is the
+    ``datacron``/``datacron-mcp`` launcher or package, or when its name mentions Datacron
+    and it has a command. A folder that merely has the word in its path does not count.
+    Nothing is created or rewritten; an unreadable config raises like
+    :func:`read_datacron_env`.
+    """
+    if target.fmt == _FMT_TOML:
+        servers = _load_toml(target.config_path).get("mcp_servers")
+    else:
+        key = "mcpServers" if target.fmt == _FMT_JSON_MCPSERVERS else "servers"
+        servers = _load_json(target.config_path).get(key)
+    if not isinstance(servers, dict):
+        return []
+    found: list[ServerEntry] = []
+    for name, entry in servers.items():
+        if not isinstance(name, str) or not isinstance(entry, dict):
+            continue
+        raw_env = entry.get("env")
+        env = dict(raw_env) if isinstance(raw_env, dict) else {}
+        if _looks_like_datacron(name, entry, env):
+            raw_args = entry.get("args")
+            args = (
+                tuple(arg for arg in raw_args if isinstance(arg, str))
+                if isinstance(raw_args, list)
+                else ()
+            )
+            found.append(ServerEntry(name, env, args))
+    return found
 
 
 def _load_json(path: Path) -> dict[str, Any]:

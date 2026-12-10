@@ -49,10 +49,12 @@ from datacron.core.vault import ULID_SIDECAR_FILENAME
 from datacron.core.vault_writer import FilesystemVaultWriter, VaultLockBusyError
 from datacron.i18n import DEFAULT_LOCALE, t
 from datacron.indexing.rebuild import rebuild_index_atomic
+from datacron.installers.mcp_clients import SERVER_NAME
 from datacron.setup_wizard import (
     CLIENT_NONE,
     INSTALL_SCOPE_BOTH,
     SetupPlan,
+    clients_using_source,
     default_write_paths,
     run_setup,
 )
@@ -132,6 +134,8 @@ class MigrationResult:
     client_errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     resumed_files: int = 0
+    # True when a requested cleanup was refused because an MCP client entry still uses the source.
+    cleanup_blocked_by_clients: bool = False
 
 
 def _sha256_file(path: Path) -> str:
@@ -624,6 +628,38 @@ def _verify_cleanup_matches_destination(
         )
 
 
+def _clients_on_source_message(
+    resolved_vault: Path,
+    resolved_memory: Path,
+    *,
+    locale: str = DEFAULT_LOCALE,
+) -> str | None:
+    """Return the localized refusal naming the MCP clients that still use the source.
+
+    ``None`` means no client configuration found on this computer uses it, or could not
+    be checked, so removing it loses no client's memory.
+    """
+    uses = clients_using_source(resolved_vault)
+    if not uses:
+        return None
+    items: list[str] = []
+    for use in uses:
+        reason = t(f"migration.client_reason.{use.reason}", locale=locale)
+        if use.config_path is None:
+            label = t("migration.client_reason.all_clients", locale=locale)
+            items.append(f"{label} [{reason}]")
+            continue
+        server = "" if use.server_name == SERVER_NAME else f' "{use.server_name}"'
+        items.append(f"{use.display_name} ({use.scope}){server}: {use.config_path} [{reason}]")
+    return t(
+        "migration.warning.cleanup_clients_on_source",
+        locale=locale,
+        vault=resolved_vault,
+        memory_vault=resolved_memory,
+        clients="; ".join(items),
+    )
+
+
 async def _cleanup_source_only(
     resolved_vault: Path,
     resolved_memory: Path,
@@ -634,6 +670,9 @@ async def _cleanup_source_only(
     warnings: list[str] = []
     async with _source_write_lock(resolved_vault, base, locale=locale):
         _verify_cleanup_matches_destination(resolved_vault, resolved_memory, locale=locale)
+        blocked = _clients_on_source_message(resolved_vault, resolved_memory, locale=locale)
+        if blocked is not None:
+            raise MigrationError(blocked)
         tombstone = _quarantine_source(resolved_vault, locale=locale)
         left = _delete_tree(tombstone)
         if left:
@@ -695,8 +734,13 @@ async def migrate_vault_to_dual(
 
     ``cleanup_only`` finishes a migration whose source was kept: nothing is copied,
     reindexed or reconfigured; the source is removed once every source `_memory/` file is
-    proven to be in the memory vault. It works after the memory vault has been written
-    to, when a full rerun would refuse the diverged sidecar.
+    proven to be in the memory vault and no client entry still uses it. It works after the
+    memory vault has been written to, when a full rerun would refuse the diverged sidecar.
+
+    Removing the source is refused while an MCP client configuration found on this
+    computer still uses it, or cannot be checked: a full run keeps the source, names those
+    clients in a warning and sets ``MigrationResult.cleanup_blocked_by_clients``; a
+    cleanup-only run raises ``MigrationError`` before anything is moved.
 
     ``locale`` selects the catalog language of the messages this call produces (errors,
     warnings and the setup plan it builds); only the CLI sets it.
@@ -727,6 +771,7 @@ async def migrate_vault_to_dual(
     client_installs: list[InstallOutcome] = []
     client_errors: list[str] = []
     source_cleaned = False
+    cleanup_blocked_by_clients = False
 
     async with _source_write_lock(resolved_vault, base, locale=locale):
         sidecar_pairs, memory_pairs = _collect_migration_pairs(
@@ -784,7 +829,12 @@ async def migrate_vault_to_dual(
         if not keep_source and client_reconfiguration_failed(client_installs, client_errors):
             warnings.append(t("migration.warning.cleanup_skipped_client_errors", locale=locale))
         elif not keep_source:
-            source_cleaned = _clean_source(resolved_vault, warnings, locale=locale)
+            blocked = _clients_on_source_message(resolved_vault, resolved_memory, locale=locale)
+            if blocked is not None:
+                warnings.append(blocked)
+                cleanup_blocked_by_clients = True
+            else:
+                source_cleaned = _clean_source(resolved_vault, warnings, locale=locale)
 
     if source_cleaned:
         _remove_lock_leftovers(resolved_vault)
@@ -802,6 +852,7 @@ async def migrate_vault_to_dual(
         client_errors=client_errors,
         warnings=warnings,
         resumed_files=resumed_files,
+        cleanup_blocked_by_clients=cleanup_blocked_by_clients,
     )
 
 
