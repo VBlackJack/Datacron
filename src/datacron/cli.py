@@ -2374,7 +2374,9 @@ def migrate_memory(
                 keep_source=keep_source,
                 client=client,
                 install_scope=scope,
+                # The engine ignores this value when it keeps each client's own setting.
                 enable_write=resolved_enable_write,
+                keep_client_write=enable_write is None,
                 settings=settings,
                 locale=cli_locale(),
             )

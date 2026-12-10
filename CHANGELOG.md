@@ -11,6 +11,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ### Fixed
 
+- **Memory migration keeps each client's write access**: without a write option, `migrate-memory` and the Companion migration now keep each client's own write folders and read-only mode, in each scope, and only adapt the folders that moved to the memory vault; before, one client's setting could be applied to the others, giving write access to a client that had none. A folder outside the enterprise policy `allowed_write_roots` is dropped with a warning. A client configuration that cannot be read is left untouched and reported as failed, and the source is kept.
 - **Memory migration shows the setup warnings**: `migrate-memory` and the Companion migration now report the warnings raised while reconfiguring clients (for example the single-writer warning for a synchronized folder) instead of dropping them.
 - **Accurate message for a client with no project configuration**: when project scope is requested for an installed client that has none (LM Studio, Windsurf, and Claude Desktop in `migrate-memory` and the Companion), the warning now says that no configuration exists for that scope and suggests scope 'user', instead of claiming the client was not detected; `--client all` gets the same message when only such clients are installed.
 

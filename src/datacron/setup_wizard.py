@@ -29,7 +29,7 @@ import os
 import shlex
 import stat
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -41,6 +41,7 @@ from datacron.bootstrap import BootstrapResult, initialize_vault
 from datacron.config_contract import read_vault_config_snapshot, write_vault_config_cas
 from datacron.core.config import (
     INDEX_DIR_NAME,
+    MEMORY_ROOT_SUBFOLDERS,
     MEMORY_SUBFOLDER_NAME,
     RUNBOOKS_SUBFOLDER_NAME,
     SIDECAR_DIR_NAME,
@@ -75,6 +76,7 @@ from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.indexing.reconcile import reconcile
 from datacron.installers.claude_desktop import (
     ClaudeDesktopConfigError,
+    MCPServerInvocation,
     config_path_for_platform,
     datacron_env_in_config,
     install_claude_desktop_config,
@@ -94,6 +96,7 @@ from datacron.installers.mcp_clients import (
     ALL_CLIENT_IDS,
     SCOPE_PROJECT,
     SCOPE_USER,
+    ClientTarget,
     InstallOutcome,
     MCPClientError,
     detect_clients,
@@ -288,6 +291,14 @@ class SetupPlan:
             and outcomes) instead of the direct Claude Desktop writer and the
             Claude Code paste snippet. The Companion and the migration engine
             set it; the setup command keeps the snippet.
+        keep_client_write: Each detected client entry keeps its own write
+            allowlist and read-only mode, whatever the setting of the others:
+            ``enable_write``, ``write_paths`` and ``read_only`` are ignored for
+            those entries. Only the folders that moved to the memory vault are
+            rewritten; an entry without write access gains none and an entry
+            that cannot be read is left untouched and reported as failed. It
+            requires ``claude_clients_as_detected`` and is dropped by an active
+            read-only policy.
     """
 
     vault_path: Path
@@ -309,6 +320,7 @@ class SetupPlan:
     vault_config_overrides: dict[str, Any] = field(default_factory=dict)
     locale: str = DEFAULT_LOCALE
     claude_clients_as_detected: bool = False
+    keep_client_write: bool = False
 
 
 @dataclass(frozen=True)
@@ -459,6 +471,8 @@ def _validate_plan(plan: SetupPlan) -> None:
                 choices=sorted(VALID_TOOL_PROFILES),
             )
         )
+    if plan.keep_client_write and not plan.claude_clients_as_detected:
+        raise ValueError(t("cli.setup.keep_client_write_requires_detected", locale=locale))
     if plan.machine_wide_write and not plan.enable_write:
         raise ValueError(t("cli.setup.plan_machine_wide_requires_write", locale=locale))
     if plan.enable_write is False and plan.write_paths:
@@ -980,6 +994,7 @@ def _enforce_read_only_setup(plan: SetupPlan, *, read_only_enforced: bool) -> Se
         enable_write=False,
         write_paths=[],
         runbook_vault_path=None,
+        keep_client_write=False,
     )
 
 
@@ -1016,6 +1031,10 @@ def _enforce_setup_policy(
     warnings: list[str],
 ) -> SetupPlan:
     """Enforce active read-only and enterprise policy ceilings on ``SetupPlan``."""
+    if plan.keep_client_write:
+        # Each entry keeps its own settings, so the plan's global write choice is moot:
+        # leaving it would create folders and check roots no entry is given.
+        plan = replace(plan, enable_write=None, write_paths=[], read_only=None)
     read_only_enforced = settings.read_only or (policy is not None and policy.force_read_only)
     updated = _enforce_read_only_setup(plan, read_only_enforced=read_only_enforced)
     if policy is None:
@@ -1097,6 +1116,8 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
             warnings,
             client_errors,
             include=None,
+            memory_root=memory_root,
+            policy=active_policy,
         )
     elif plan.client == CLIENT_CLAUDE_DESKTOP and not plan.claude_clients_as_detected:
         try:
@@ -1121,6 +1142,8 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
             warnings,
             client_errors,
             include=(plan.client,),
+            memory_root=memory_root,
+            policy=active_policy,
         )
     written_envs.extend(
         (f"{outcome.display_name} ({outcome.scope})", outcome.env)
@@ -1549,11 +1572,15 @@ def _install_detected_clients(
     client_errors: list[str],
     *,
     include: tuple[str, ...] | None,
+    memory_root: Path | None = None,
+    policy: EnterprisePolicy | None = None,
 ) -> list[InstallOutcome]:
     """Register Datacron with detected MCP clients in the requested scope.
 
     The vault root doubles as the project directory for project-scope config, so
     opening the vault as a project in an editor picks up Datacron automatically.
+    ``memory_root`` and ``policy`` only matter when the plan keeps each client's
+    own write setting.
     """
     try:
         invocation = resolve_mcp_invocation()
@@ -1579,6 +1606,18 @@ def _install_detected_clients(
             )
         )
         return []
+    if plan.keep_client_write:
+        return _install_keeping_write(
+            plan,
+            targets,
+            invocation=invocation,
+            env=env,
+            removed_env=removed_env,
+            vault_root=vault_root,
+            memory_root=memory_root,
+            policy=policy,
+            warnings=warnings,
+        )
     return install_targets(
         targets,
         command=invocation.command,
@@ -1586,6 +1625,178 @@ def _install_detected_clients(
         env=env,
         removed_env=removed_env,
     )
+
+
+def _path_key(path: Path) -> Path:
+    """Return ``path`` resolved and case-folded the way the platform compares paths."""
+    return Path(os.path.normcase(str(path.expanduser().resolve(strict=False))))
+
+
+def _relocated_write_paths(
+    paths: Sequence[str],
+    vault_root: Path,
+    memory_root: Path,
+) -> list[str]:
+    """Return a write allowlist with the folders that moved to ``memory_root`` rewritten.
+
+    A path at or under ``vault_root/<name>`` for a memory-root folder (``_memory``,
+    ``_runbooks``) becomes the same path under ``memory_root``. A path that is, or
+    contains, ``vault_root`` stays and gains ``memory_root/<name>`` for each of those
+    folders, so it still reaches what moved. Everything else, relative values
+    included, stays verbatim. The result is deduplicated in order and a second pass
+    over it changes nothing.
+    """
+    vault = vault_root.expanduser().resolve(strict=False)
+    memory = memory_root.expanduser().resolve(strict=False)
+    moved_roots = [(vault / name, memory / name) for name in MEMORY_ROOT_SUBFOLDERS]
+    relocated: list[str] = []
+    for text in paths:
+        candidate = Path(text).expanduser()
+        if not candidate.is_absolute():
+            relocated.append(text)
+            continue
+        resolved = candidate.resolve(strict=False)
+        resolved_key = _path_key(resolved)
+        moved = next(
+            ((old, new) for old, new in moved_roots if resolved_key.is_relative_to(_path_key(old))),
+            None,
+        )
+        if moved is not None:
+            old, new = moved
+            relocated.append(str(new.joinpath(*resolved.parts[len(_path_key(old).parts) :])))
+            continue
+        relocated.append(text)
+        if _path_key(vault).is_relative_to(resolved_key):
+            relocated.extend(str(new) for _old, new in moved_roots)
+    unique: dict[Path | str, str] = {}
+    for text in relocated:
+        key: Path | str = _path_key(Path(text)) if Path(text).expanduser().is_absolute() else text
+        unique.setdefault(key, text)
+    return list(unique.values())
+
+
+def _kept_write_paths(
+    current: Mapping[str, object] | None,
+    vault_root: Path,
+    memory_root: Path | None,
+) -> list[str]:
+    """Return the write folders an entry for this vault keeps in the new layout.
+
+    An entry that already names a memory vault is Dual-Vault: its folders are kept
+    as they are, never relocated or extended. Only a Single-Vault entry has the
+    folders that moved rewritten.
+    """
+    if current is None or not env_names_vault(current, vault_root):
+        return []
+    value = current.get(_ENV_WRITE_PATHS)
+    held = split_env_paths(value) if isinstance(value, str) else []
+    old_memory = current.get(ENV_MEMORY_ROOT)
+    already_dual = (
+        isinstance(old_memory, str)
+        and bool(old_memory.strip())
+        and _path_key(Path(old_memory.strip())) != _path_key(vault_root)
+    )
+    if memory_root is None or already_dual:
+        return held
+    return _relocated_write_paths(held, vault_root, memory_root)
+
+
+def _write_paths_within_policy(
+    paths: list[str],
+    policy: EnterprisePolicy | None,
+    warnings: list[str],
+    *,
+    locale: str,
+) -> list[str]:
+    """Drop the paths outside the policy's allowed write roots, one warning each.
+
+    A relative value cannot be placed against the roots, so it is dropped as well
+    while a policy limits the roots.
+    """
+    if policy is None or not policy.allowed_write_roots:
+        return paths
+    kept: list[str] = []
+    for text in paths:
+        candidate = Path(text).expanduser()
+        if candidate.is_absolute() and any(
+            is_within(candidate.resolve(), root) for root in policy.allowed_write_roots
+        ):
+            kept.append(text)
+            continue
+        warnings.append(t("cli.setup.write_path_outside_allowed_roots", locale=locale, path=text))
+    return kept
+
+
+def _install_keeping_write(
+    plan: SetupPlan,
+    targets: list[ClientTarget],
+    *,
+    invocation: MCPServerInvocation,
+    env: dict[str, str],
+    removed_env: tuple[str, ...],
+    vault_root: Path,
+    memory_root: Path | None,
+    policy: EnterprisePolicy | None,
+    warnings: list[str],
+) -> list[InstallOutcome]:
+    """Register Datacron with each target, keeping what that target's entry allows.
+
+    One config file is one client in one scope, so each is resolved alone: an
+    entry for this vault keeps its own write folders (those that moved to the
+    memory vault are rewritten) and its read-only mode; an entry without write
+    access, without a Datacron entry or bound to another vault is given no write folders. A
+    file that cannot be read is not written and is reported as failed.
+    """
+    shared_env = {
+        key: value for key, value in env.items() if key not in (_ENV_WRITE_PATHS, _ENV_READ_ONLY)
+    }
+    outcomes: list[InstallOutcome] = []
+    for target in targets:
+        try:
+            current = read_datacron_env(target)
+            kept = _write_paths_within_policy(
+                _kept_write_paths(current, vault_root, memory_root),
+                policy,
+                warnings,
+                locale=plan.locale,
+            )
+        except (MCPClientError, OSError, RuntimeError, ValueError) as exc:
+            outcomes.append(
+                InstallOutcome(
+                    target.client_id,
+                    target.display_name,
+                    target.scope,
+                    target.config_path,
+                    installed=False,
+                    detail=str(exc),
+                )
+            )
+            _LOGGER.warning("cli.setup could not resolve %s: %s", target.config_path, exc)
+            continue
+        supplied = dict(shared_env)
+        # A blank allowlist disables writing, while a removed key would let a
+        # machine-level variable apply: the key is never removed from an entry that has it.
+        if kept or (current is not None and _ENV_WRITE_PATHS in current):
+            supplied[_ENV_WRITE_PATHS] = os.pathsep.join(kept)
+        outcomes.extend(
+            install_targets(
+                [target],
+                command=invocation.command,
+                args=list(invocation.args),
+                env=supplied,
+                removed_env=removed_env,
+            )
+        )
+    if any(
+        outcome.installed and outcome.env is not None and _env_settings(outcome.env)[0]
+        for outcome in outcomes
+    ):
+        single_writer_warning = _single_writer_warning(
+            memory_root or vault_root, locale=plan.locale
+        )
+        if single_writer_warning is not None:
+            warnings.append(single_writer_warning)
+    return outcomes
 
 
 def claude_code_stdio_config(vault_root: Path, extra_env: dict[str, str]) -> str:

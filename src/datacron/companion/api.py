@@ -1275,10 +1275,13 @@ async def _reconfigure_clients(
     """Point the clients at the Dual-Vault layout, each keeping its own write setting.
 
     The write and read-only settings come from each client's current entry for this
-    vault, as the command line does: rewriting an entry must neither grant write access
-    to a read-only client nor take it from a writable one. A client with no entry for
-    the vault is registered without write access. Clients sharing one setting are
-    written in one run; otherwise each client gets its own run.
+    vault: rewriting an entry must neither grant write access to a read-only client nor
+    take it from a writable one. The plan asks setup to keep them (``keep_client_write``),
+    which resolves every config file, so every scope of a client, on its own; the grouping
+    below only decides how many runs there are. A client with no entry for the vault is
+    registered without write folders, and a config that cannot be read is reported as
+    failed. Clients sharing one setting are written in one run; otherwise each client
+    gets its own run.
 
     Returns the installs, the client errors and the setup warnings (deduplicated, in
     order). When ``client`` is ``all`` and no client is found, nothing is written and
@@ -1319,6 +1322,7 @@ async def _reconfigure_clients(
                 read_only=True if read_only else None,
                 locale=locale,
                 claude_clients_as_detected=True,
+                keep_client_write=True,
             )
         )
         installs.extend(result.client_installs)
