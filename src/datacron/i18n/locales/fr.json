@@ -234,6 +234,7 @@
       "client_autoinstall_skipped": "Installation automatique des clients ignorée : {detail}",
       "no_clients_detected": "Aucun client MCP détecté ; rien à installer automatiquement.",
       "client_not_detected": "Le client MCP {client} n'a pas été détecté pour la portée {scope} ; aucune configuration écrite.",
+      "client_scope_unsupported": "{clients} : aucune configuration n'existe pour la portée {scope} ; aucune configuration écrite. Utilisez la portée 'user', et indiquez le vault mémoire si vous en avez un.",
       "settings_differ": "Les clients portent des paramètres différents après la fusion : {details}",
       "settings_differ_item": "{label} : écriture {paths}, lecture seule {read_only}",
       "write_disabled": "désactivée"

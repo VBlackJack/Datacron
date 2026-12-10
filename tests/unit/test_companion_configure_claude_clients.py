@@ -419,6 +419,7 @@ def test_companion_keeps_the_source_when_an_install_row_failed(
         return SimpleNamespace(
             client_installs=[_failed_row(tmp_path / "config.json")],
             client_errors=[],
+            warnings=[],
             stdio_config=None,
         )
 
@@ -478,7 +479,9 @@ def test_engine_keeps_the_source_when_an_install_row_failed(
 
     async def _failing_setup(_plan: Any) -> Any:
         return SimpleNamespace(
-            client_installs=[_failed_row(tmp_path / "config.json")], client_errors=[]
+            client_installs=[_failed_row(tmp_path / "config.json")],
+            client_errors=[],
+            warnings=[],
         )
 
     monkeypatch.setattr("datacron.migration.run_setup", _failing_setup)
@@ -515,7 +518,9 @@ def test_migrate_memory_command_fails_and_lists_a_failed_client_row(
 
     async def _failing_setup(_plan: Any) -> Any:
         return SimpleNamespace(
-            client_installs=[_failed_row(tmp_path / "config.json")], client_errors=[]
+            client_installs=[_failed_row(tmp_path / "config.json")],
+            client_errors=[],
+            warnings=[],
         )
 
     monkeypatch.setattr("datacron.migration.run_setup", _failing_setup)

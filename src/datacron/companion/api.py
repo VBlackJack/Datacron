@@ -103,6 +103,7 @@ from datacron.setup_wizard import (
     SetupPlan,
     default_write_paths,
     existing_client_settings,
+    no_target_warning,
     run_setup,
 )
 from datacron.stats import compute_vault_stats_async
@@ -1270,7 +1271,7 @@ async def _reconfigure_clients(
     client: str,
     install_scope: str,
     locale: str,
-) -> tuple[list[InstallOutcome], list[str]]:
+) -> tuple[list[InstallOutcome], list[str], list[str]]:
     """Point the clients at the Dual-Vault layout, each keeping its own write setting.
 
     The write and read-only settings come from each client's current entry for this
@@ -1278,12 +1279,18 @@ async def _reconfigure_clients(
     to a read-only client nor take it from a writable one. A client with no entry for
     the vault is registered without write access. Clients sharing one setting are
     written in one run; otherwise each client gets its own run.
+
+    Returns the installs, the client errors and the setup warnings (deduplicated, in
+    order). When ``client`` is ``all`` and no client is found, nothing is written and
+    the warning says why.
     """
     groups: dict[tuple[bool, bool], list[str]] = {}
     for client_id in _client_ids_to_reconfigure(vault_root, client, install_scope):
         current = existing_client_settings(vault_root, client_id, install_scope)
         key = (bool(current[0]), bool(current[1])) if current is not None else (False, False)
         groups.setdefault(key, []).append(client_id)
+    if client == CLIENT_ALL and not groups:
+        return [], [], [no_target_warning(client, install_scope, locale=locale)]
     runs: list[tuple[str, bool, bool]] = []
     if client == CLIENT_ALL and len(groups) == 1:
         (write, read_only), _ids = next(iter(groups.items()))
@@ -1296,6 +1303,7 @@ async def _reconfigure_clients(
         )
     installs: list[InstallOutcome] = []
     errors: list[str] = []
+    warnings: list[str] = []
     for run_client, write, read_only in runs:
         result = await run_setup(
             SetupPlan(
@@ -1315,7 +1323,8 @@ async def _reconfigure_clients(
         )
         installs.extend(result.client_installs)
         errors.extend(result.client_errors)
-    return installs, errors
+        warnings.extend(result.warnings)
+    return installs, errors, list(dict.fromkeys(warnings))
 
 
 def _migration_payload(
@@ -1420,13 +1429,14 @@ async def run_companion_migration(
     client_errors: list[str] = []
     reconfigure = options.client != CLIENT_NONE
     if reconfigure:
-        installs, client_errors = await _reconfigure_clients(
+        installs, client_errors, client_warnings = await _reconfigure_clients(
             result.vault_path,
             result.memory_vault_path,
             client=options.client,
             install_scope=options.install_scope,
             locale=locale,
         )
+        warnings.extend(client_warnings)
     source_cleaned = False
     if not options.keep_source and client_reconfiguration_failed(installs, client_errors):
         warnings.append(t("migration.warning.cleanup_skipped_client_errors", locale=locale))
