@@ -683,6 +683,7 @@ async def migrate_vault_to_dual(
     settings: Settings | None = None,
     cleanup_only: bool = False,
     locale: str = DEFAULT_LOCALE,
+    keep_client_write: bool = False,
 ) -> MigrationResult:
     """Copy `.datacron/`, `_memory/` and `_runbooks/` to `memory_root`, verify, reindex, then clean.
 
@@ -699,6 +700,11 @@ async def migrate_vault_to_dual(
 
     ``locale`` selects the catalog language of the messages this call produces (errors,
     warnings and the setup plan it builds); only the CLI sets it.
+
+    ``keep_client_write`` makes each client entry keep its own write folders and
+    read-only mode instead of receiving ``enable_write``: the plan then carries no write
+    choice, and a client config that cannot be read is left untouched and reported as
+    failed, which keeps the source.
     """
     resolved_vault, resolved_memory = _validate_migration_roots(
         vault_root, memory_root, locale=locale
@@ -762,12 +768,13 @@ async def migrate_vault_to_dual(
                     vault_path=resolved_vault,
                     memory_vault_path=resolved_memory,
                     build_index=False,
-                    enable_write=enable_write,
-                    write_paths=write_roots if enable_write else [],
+                    enable_write=None if keep_client_write else enable_write,
+                    write_paths=[] if keep_client_write or not enable_write else write_roots,
                     client=client,
                     install_scope=install_scope,
                     locale=locale,
                     claude_clients_as_detected=True,
+                    keep_client_write=keep_client_write,
                 )
             )
             client_installs = list(setup_res.client_installs)
