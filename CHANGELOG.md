@@ -7,6 +7,35 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
+## [2026.1213.00] - 2026-12-13
+
+### Changed
+
+- **`datacron://vault/info` no longer gives the vault as a host path**: `vault_root` is now the folder name and `vault_config` the path of `VAULT.yaml` relative to its root, with `vault_root_label` and `vault_config_root_label` (`docs` or `memory`) naming that root; `index.path` is unchanged. A client that read the two changed fields as filesystem paths must use the CLI instead. `datacron://vault/map` no longer prints the host path when the vault is unavailable, and the support bundle now also pseudonymizes write roots, the log folder, policy write roots and symlink targets.
+- **`eval` baselines are reported stale after upgrade until saved again**: the evaluation configuration hash now includes the memory root and the extra read vaults, so a baseline saved by an earlier version is reported stale until it is saved again. When the tool profile has no `search_text`, `eval` now falls back to `recall`, and it passes the memory root, the extra read vaults and the tool profile to the evaluated server. In Dual-Vault, baselines now live under the memory root, and a baseline saved under the docs vault is still read.
+- **The Windows installer ships the licence texts**: `LICENSE.txt` and `THIRD-PARTY-NOTICES.txt` are installed next to `datacron.exe` and attached to the GitHub release, and the setup-failure dialog shows the path of the installer log. The notices carry the full licence text of every bundled Python package and of the CPython runtime and native libraries (libffi, OpenSSL, SQLite, xz, zlib).
+- **CI**: every job has a timeout, the full matrix also runs weekly, and the PyPI workflow installs the built wheel in a clean environment before publishing.
+
+### Fixed
+
+- **Setup keeps strict durability**: `setup` (interactive, `--yes` and `--client claude-code`) and the Companion no longer turn a client's `DATACRON_DURABILITY=strict` into `best-effort`. When client entries hold different values, pressing Enter keeps each client's own value; the setup summary reports `mixed` in that case and reads the targets actually written. Choosing strict in the Companion upgrades existing entries; best-effort never downgrades them.
+- **Enterprise policy in `mcp install` and tool profiles**: `datacron mcp install` now applies the enterprise policy (forced read-only, strict durability, allowed tool profiles, allowed write roots) to the Claude Desktop entry. `mcp install`, `setup` and the Companion share one profile rule: keep the profile an entry already holds when the policy allows it, else the requested one, else `standard` when allowed, else the first allowed profile; the Companion no longer rewrites a held `essential` to `standard`.
+- **Client configuration writes refuse a file that changed since it was read**: `setup`, `mcp install` and uninstall check a client configuration file just before replacing it and refuse instead of overwriting another program's change. Each client's configuration is read on its own, so an unreadable file affects only that client.
+- **Memory and runbook folders follow the memory vault**: when setup moves an entry to a separate memory vault, write folders and `DATACRON_RUNBOOK_VAULT` under `<docs>/_memory` or `<docs>/_runbooks` are moved under the memory vault. `setup` and `migrate-memory` now also repair an entry already in Dual-Vault that still held such a folder, which the memory vault masks, so writes to the memory vault were refused; the same applies when the memory vault moves from one folder to another. Only those folders move; no write access is added.
+- **Organization manifests and Dual-Vault**: a batch stays inside its declared roots, and content in an extra read vault (a link, an unreadable folder, a note with invalid frontmatter) can no longer abort a manifest or its recovery; a manifest whose resulting id equals a note id in an extra read vault is still refused.
+- **Note ids are never lost between processes**: the id sidecar is merged under a cross-process lock, adds only missing mappings and never overwrites one written by another process; a read that cannot take the lock keeps the new mapping pending instead of failing. The lock wait follows `vault_lock_timeout_seconds`, and recovery takes the identity and configuration locks only when a batch is pending.
+- **Hardlinked notes and Windows device names**: hardlinked notes are listed and read again. Creating a note named after a Windows device (`con`, `aux`, `nul`, `com1`...) is refused; existing such notes stay readable.
+- **Secret scan and quality check never scan less**: an unreadable `VAULT.yaml` is reported and the vault is still scanned, and a vault without `VAULT.yaml` is scanned with the same coverage as before.
+- **`get_follow_up` paths round-trip**: `note_rel_path` is redacted like other tools' paths but no longer escaped, so it can be passed back to `get_note`.
+- **`datacron ops repair-id` no longer deadlocks on its own identity lock.**
+- **Companion**: the MCP write choice is saved by "Configure clients"; busy buttons are restored after every error and navigation is disabled while busy; pressed buttons meet WCAG AA contrast and controls are at least 44 px high; preferences can be saved while `VAULT.yaml` is invalid; the reason a client failed is shown, and foreign-file refusals are localized.
+- **`datacron doctor` reports pending recovery** with a `recovery` check.
+- **`migrate-memory --cleanup-only` reports a refused cleanup**: it prints the client errors and warnings and exits 1 when the source is kept.
+- **`contradiction_scan` no longer proposes a patch for a section that has subsections**.
+- **Linked paths and clearer errors**: the Companion profile file and the scrub checkpoint refuse links, and policy and `VAULT.yaml` errors are worded the same way everywhere.
+- **Cursor paste instructions**: when Cursor alone is configured and its file is not written, the Companion now shows the snippet to paste, as the CLI does, and the snippet keeps the durability Cursor already holds instead of `best-effort`.
+- **Migration refusals in the user's language**: the refusal to clean a source still used by a client is shown in French in a French Companion, and `migrate-memory` passes the CLI language to the migration.
+
 ## [2026.1210.00] - 2026-12-10
 
 ### Fixed

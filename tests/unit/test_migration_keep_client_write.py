@@ -468,6 +468,7 @@ _BOOM_MARKER: Final[str] = "boom-marker-path"
 def test_a_dual_vault_entry_keeps_its_write_folders_as_they_are(
     tmp_path: Path, held_name: str, other_memory: bool
 ) -> None:
+    """Folders are kept and never extended; the masked memory folder moves to the memory vault."""
     docs = _single_vault(tmp_path / "docs")
     memory = tmp_path / "memory"
     entry_memory = tmp_path / ("elsewhere-memory" if other_memory else "memory")
@@ -479,7 +480,8 @@ def test_a_dual_vault_entry_keeps_its_write_folders_as_they_are(
     _migrate("cli", tmp_path, docs, memory)
     _migrate("cli", tmp_path, docs, memory)
 
-    assert _write_paths(_cursor_user()) == [held]
+    expected = str(memory / _MEMORY_FOLDER) if held_name == _MEMORY_FOLDER else held
+    assert _write_paths(_cursor_user()) == [expected]
 
 
 def test_a_blank_allowlist_stays_blank_and_an_entry_without_the_key_gets_none(

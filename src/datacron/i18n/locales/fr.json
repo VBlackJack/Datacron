@@ -1,5 +1,8 @@
 {
   "contradiction": {
+    "manual_action": {
+      "target_has_subsections": "La section cible contient des sous-sections que patch_note_section ne peut pas remplacer ; modifier une sous-section manuellement."
+    },
     "provenance": {
       "contradiction": "CORRECTION",
       "refinement": "MISE À JOUR",
@@ -955,7 +958,8 @@
       "configure_done_one": "{count} client configuré, {failed} en échec. Redémarrez le client pour appliquer le changement.",
       "configure_done_other": "{count} clients configurés, {failed} en échec. Redémarrez les clients pour appliquer le changement.",
       "errors_title": "Erreurs",
-      "warnings_title": "Avertissements"
+      "warnings_title": "Avertissements",
+      "stdio_config_title": "Collez cette entrée de serveur à la main dans la configuration MCP du client :"
     },
     "history": {
       "headline": "Journal des opérations & Audit de fiabilité",

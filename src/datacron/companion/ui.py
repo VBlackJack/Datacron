@@ -1174,6 +1174,17 @@ function renderMcpSetup(out) {
   if (out.errors && out.errors.length) {
     appendList(box, i18nText("mcp.errors_title"), out.errors);
   }
+  if (out.stdio_config) {
+    const heading = document.createElement("h2");
+    heading.textContent = i18nText("mcp.stdio_config_title");
+    box.appendChild(heading);
+    const snippet = document.createElement("textarea");
+    snippet.readOnly = true;
+    snippet.rows = 10;
+    snippet.setAttribute("aria-label", i18nText("mcp.stdio_config_title"));
+    snippet.value = out.stdio_config;
+    box.appendChild(snippet);
+  }
 }
 
 function syncModeLabel(mode) {

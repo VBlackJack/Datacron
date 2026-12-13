@@ -148,6 +148,50 @@ def _relocate_memory_bound_keys(
         )
 
 
+def roots_overlap(first: str, second: str) -> bool:
+    """Return whether two roots are equal or one lies inside the other."""
+    a = _normalized(first)
+    b = _normalized(second)
+    return a.is_relative_to(b) or b.is_relative_to(a)
+
+
+def relocate_memory_write_paths(paths: Iterable[str], old_base: str, new_base: str) -> list[str]:
+    """Move write-path entries under ``old_base/_memory`` or ``old_base/_runbooks`` to ``new_base``.
+
+    Entries elsewhere, relative entries included, stay verbatim and no entry is
+    ever added. The result is deduplicated in order and a second pass over it
+    changes nothing.
+    """
+    joined = os.pathsep.join(paths)
+    return split_env_paths(_relocate_memory_write_paths(joined, old_base, new_base))
+
+
+def _repair_masked_memory_paths(
+    merged: dict[str, object],
+    supplied: Mapping[str, str],
+    removed_keys: frozenset[str],
+    new_root: str | None,
+    old_root: object,
+) -> None:
+    """Move memory-root folders a Dual-Vault entry holds under the docs vault.
+
+    In Dual-Vault the docs vault's ``_memory`` and ``_runbooks`` folders are
+    masked by the memory vault, so a write grant or runbook vault left there can
+    never work. Only the paths under those two folders move; nothing is added.
+    """
+    if ENV_MEMORY_ROOT in removed_keys:
+        return
+    vault = new_root if new_root is not None else old_root
+    if not isinstance(vault, str) or not vault.strip():
+        return
+    memory = supplied.get(ENV_MEMORY_ROOT, merged.get(ENV_MEMORY_ROOT))
+    if not isinstance(memory, str) or not memory.strip():
+        return
+    if roots_overlap(memory, vault):
+        return
+    _relocate_memory_bound_keys(merged, supplied, old_base=vault, new_base=memory)
+
+
 def _apply_default_env(
     merged: dict[str, object],
     default_env: Mapping[str, str] | None,
@@ -234,6 +278,8 @@ def merge_server_env(
         )
         new_mem_base = new_memory_root if new_memory_root is not None else new_root
         _relocate_memory_bound_keys(merged, supplied, old_base=old_mem_base, new_base=new_mem_base)
+    if not vault_changed:
+        _repair_masked_memory_paths(merged, supplied, removed_keys, new_root, old_root)
     if (vault_changed or memory_changed) and new_root is not None:
         active_roots: list[str] = [new_root]
         if new_memory_root is not None:

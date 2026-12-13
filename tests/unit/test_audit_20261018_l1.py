@@ -635,7 +635,7 @@ def test_migrate_memory_cleanup_only_is_passed_through_alone(
         return _migration_result(vault_root, memory_root)
 
     def no_client_lookup(*args: object) -> None:
-        raise AssertionError("cleanup-only must not read client configurations")
+        raise AssertionError("cleanup-only must not resolve a client write choice")
 
     monkeypatch.setattr(migration_module, "migrate_vault_to_dual", fake_migrate)
     monkeypatch.setattr(cli_module, "existing_client_settings", no_client_lookup)

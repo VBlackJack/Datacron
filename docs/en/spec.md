@@ -495,7 +495,7 @@ The server registers exactly three pull-only resources:
 | URI | Type | Observable contract |
 |---|---|---|
 | `datacron://vault/map` | `text/markdown` | Lightweight tree with titles and tags, truncated to budget; `important: true` adds `*` |
-| `datacron://vault/info` | `application/json` | Root, initialization, note count, index path and statistics, and result limits |
+| `datacron://vault/info` | `application/json` | Root folder name, initialization, note count, index path and statistics, and result limits; the vault root and `VAULT.yaml` are given relative and labelled with their root (`docs` or `memory`) rather than as host paths |
 | `datacron://policy/active` | `application/json` | `read-only` or `read-write` mode, effective write-tool activation, and write allowlist |
 
 `policy/active` returns empty lists for `auto-create`, `review-patch`, `dangerous`, and

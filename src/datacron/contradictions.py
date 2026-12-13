@@ -664,10 +664,7 @@ async def _resolve_addressability(  # noqa: PLR0911 - guard clauses preserve ref
     except SectionHasSubsectionsError:
         return replace(
             candidate,
-            manual_action=(
-                "Target section contains subsections that patch_note_section cannot replace; "
-                "edit a subsection manually."
-            ),
+            manual_action=t("contradiction.manual_action.target_has_subsections"),
         )
     except ValueError:
         return replace(

@@ -758,7 +758,7 @@ def test_companion_migration_defaults_keep_source_and_reconfigure_clients(
     clients.install(monkeypatch)
     payload = {"vault_path": str(vault), "memory_vault_path": str(memory)}
     out = asyncio.run(run_companion_migration(payload, profile_path=profile_path))
-    assert calls == [{"keep_source": True, "client": "none"}]
+    assert calls == [{"keep_source": True, "client": "none", "locale": "fr"}]
     assert [plan.install_scope for plan in clients.plans] == ["user"]
     assert out["migration"]["source_cleaned"] is False
 
@@ -770,7 +770,7 @@ def test_companion_migration_defaults_keep_source_and_reconfigure_clients(
 
     confirmed = {**payload, "keep_source": False, "confirm_cleanup": True}
     out = asyncio.run(run_companion_migration(confirmed, profile_path=profile_path))
-    assert calls[-1] == {"cleanup_only": True}
+    assert calls[-1] == {"cleanup_only": True, "locale": "fr"}
     assert out["migration"]["source_cleaned"] is True
 
 
@@ -829,7 +829,7 @@ def test_companion_cleanup_only_is_exposed_and_needs_confirmation(
     out = asyncio.run(
         run_companion_migration({**payload, "confirm_cleanup": True}, profile_path=profile_path)
     )
-    assert calls == [{"cleanup_only": True}]
+    assert calls == [{"cleanup_only": True, "locale": "fr"}]
     assert out["migration"]["source_cleaned"] is True
     html = render_companion_html("tok")
     assert "window.confirm" in _js_function(html, "runCleanupOnly")

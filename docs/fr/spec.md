@@ -521,7 +521,7 @@ Le serveur enregistre exactement trois resources pull-only:
 | URI | Type | Contrat observable |
 |---|---|---|
 | `datacron://vault/map` | `text/markdown` | Arborescence légère avec titres et tags, tronquée au budget; `important: true` ajoute `*` |
-| `datacron://vault/info` | `application/json` | Racine, initialisation, compte de notes, chemin et statistiques d'index, limites de résultat |
+| `datacron://vault/info` | `application/json` | Nom du dossier racine, initialisation, compte de notes, chemin et statistiques d'index, limites de résultat ; la racine et `VAULT.yaml` sont donnés en relatif, étiquetés par leur racine (`docs` ou `memory`), et non en chemins de l'hôte |
 | `datacron://policy/active` | `application/json` | Mode `read-only` ou `read-write`, activation effective des write tools et allowlist d'écriture |
 
 `policy/active` retourne des listes vides pour `auto-create`, `review-patch`, `dangerous` et

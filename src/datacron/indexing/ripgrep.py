@@ -150,6 +150,11 @@ def matches_vault_glob(rel_path: str, glob: str) -> bool:
     return match(0, 0)
 
 
+def _now() -> float:
+    """Return the running event loop clock, the single time source of search deadlines."""
+    return asyncio.get_running_loop().time()
+
+
 def _is_shadowed_by_extra_roots(rel_path: str, shadowed_prefixes: tuple[str, ...]) -> bool:
     """Return True when `rel_path` in `vault_root` is shadowed by a mounted extra root."""
     if not shadowed_prefixes:
@@ -261,13 +266,12 @@ class RipgrepWrapper:
         last_error: RipgrepError | None = None
         # One deadline for the whole search, not one per root: with a memory vault and
         # mounts, a per-root timeout let one call run for several times the setting.
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + timeout_seconds
+        deadline = _now() + timeout_seconds
         for root_prefix, root_dir in roots_to_search:
             remaining = limit - len(combined)
             if remaining <= 0:
                 break
-            budget = deadline - loop.time()
+            budget = deadline - _now()
             if budget <= 0:
                 last_error = RipgrepError(
                     None, f"ripgrep search timed out after {timeout_seconds} seconds"
@@ -299,7 +303,7 @@ class RipgrepWrapper:
                         if fallback_max_pattern_length is None
                         else fallback_max_pattern_length
                     ),
-                    timeout_seconds=max(deadline - loop.time(), _MIN_FALLBACK_BUDGET_SECONDS),
+                    timeout_seconds=max(deadline - _now(), _MIN_FALLBACK_BUDGET_SECONDS),
                     admit=admit,
                 )
             except RipgrepError as exc:
