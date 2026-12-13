@@ -58,6 +58,8 @@ server.
 folder):
 
 - `datacron.exe`, the program itself (its folder is added to your user PATH);
+- `LICENSE.txt`, the Datacron licence (Apache 2.0), and `THIRD-PARTY-NOTICES.txt`, the
+  licence texts of the Python packages and native libraries bundled in `datacron.exe`;
 - `ripgrep\rg.exe`, the upstream [ripgrep](https://github.com/BurntSushi/ripgrep) search tool
   that `search_regex` uses, kept in its own subfolder so it is not added to your PATH;
 - `ripgrep\THIRD-PARTY-NOTICES.txt`, the licence notices of ripgrep and of the libraries
