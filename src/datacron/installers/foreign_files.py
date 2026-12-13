@@ -112,28 +112,56 @@ def replace_foreign_file(
     payload: bytes,
     *,
     error: Callable[[str], Exception],
+    expected_bytes: bytes | None = None,
+    expect_absent: bool = False,
 ) -> bool:
     """Write ``payload`` to ``path`` unless it already holds exactly those bytes.
 
     A link is refused rather than replaced: ``os.replace`` onto it writes a
     regular file over the link. The previous content is copied next to the file
-    before a real change, and only then. Returns whether the file was written.
+    before a real change, and only then. When ``expected_bytes`` or
+    ``expect_absent`` is given, the current file state is verified immediately
+    before replacing so concurrent edits made after the caller's read are not
+    clobbered. Returns whether the file was written.
 
     Args:
         path: The foreign file to replace.
         payload: The complete new content.
         error: Builds the exception the caller's module raises.
+        expected_bytes: Exact bytes the caller read before preparing ``payload``.
+        expect_absent: Require ``path`` not to exist before writing.
 
     Raises:
-        Exception: Whatever ``error`` builds, when ``path`` is a link or cannot
-            be inspected.
+        Exception: Whatever ``error`` builds, when ``path`` is a link, cannot
+            be inspected, or changed concurrently since it was read.
     """
     refusal = foreign_file_refusal(path)
     if refusal is not None:
         raise error(refusal)
     backup_path = path.with_name(f"{path.name}{BACKUP_SUFFIX}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
+    exists = path.exists()
+    if expect_absent and exists:
+        raise error(
+            f"{path} appeared while Datacron was preparing the update; "
+            "refusing to overwrite concurrent edits."
+        )
+    if expected_bytes is not None:
+        if not exists:
+            raise error(
+                f"{path} disappeared while Datacron was preparing the update; "
+                "refusing to overwrite concurrent edits."
+            )
+        current_bytes = path.read_bytes()
+        if current_bytes != expected_bytes:
+            raise error(
+                f"{path} changed while Datacron was preparing the update; "
+                "refusing to overwrite concurrent edits."
+            )
+        if current_bytes == payload:
+            return False
+        shutil.copy2(path, backup_path)
+    elif exists:
         if path.read_bytes() == payload:
             return False
         shutil.copy2(path, backup_path)

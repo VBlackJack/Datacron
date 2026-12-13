@@ -32,7 +32,7 @@ import json
 import os
 import shutil
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -173,6 +173,7 @@ def install_claude_desktop_config(
     command: str | None = None,
     extra_env: dict[str, str] | None = None,
     removed_env: Iterable[str] = (),
+    default_env: Mapping[str, str] | None = None,
 ) -> Path:
     """Install Datacron into the Claude Desktop ``claude_desktop_config.json``.
 
@@ -213,7 +214,7 @@ def install_claude_desktop_config(
         invocation.command,
     )
 
-    config = _load_existing_config(target)
+    config, raw_bytes = _load_existing_config_with_bytes(target)
     servers = config.setdefault(_MCP_SERVERS_KEY, {})
     if not isinstance(servers, dict):
         raise ClaudeDesktopConfigError(
@@ -241,9 +242,15 @@ def install_claude_desktop_config(
             "env": supplied,
         },
         removed_env,
+        default_env=default_env,
     )
 
-    _write_atomically(target, config)
+    _write_atomically(
+        target,
+        config,
+        expected_bytes=raw_bytes,
+        expect_absent=raw_bytes is None,
+    )
     _LOGGER.info("Wrote %s entries to %s", len(servers), target)
     return target
 
@@ -280,15 +287,19 @@ def _preserved_datacron_env(existing_entry: object) -> dict[str, str]:
     }
 
 
-def _load_existing_config(path: Path) -> dict[str, Any]:
+def _load_existing_config_with_bytes(path: Path) -> tuple[dict[str, Any], bytes | None]:
     if not path.exists():
-        return {}
+        return {}, None
     try:
-        raw = path.read_text(encoding="utf-8-sig")  # an editor may save a BOM
+        raw_bytes = path.read_bytes()
     except OSError as exc:
         raise ClaudeDesktopConfigError(f"Failed to read {path}: {exc}") from exc
+    try:
+        raw = raw_bytes.decode("utf-8-sig")  # an editor may save a BOM
+    except UnicodeDecodeError as exc:
+        raise ClaudeDesktopConfigError(f"Failed to decode {path}: {exc}") from exc
     if not raw.strip():
-        return {}
+        return {}, raw_bytes
     try:
         loaded = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -300,10 +311,21 @@ def _load_existing_config(path: Path) -> dict[str, Any]:
         raise ClaudeDesktopConfigError(
             f"Existing config at {path} is not a JSON object (found {type(loaded).__name__})."
         )
+    return loaded, raw_bytes
+
+
+def _load_existing_config(path: Path) -> dict[str, Any]:
+    loaded, _raw_bytes = _load_existing_config_with_bytes(path)
     return loaded
 
 
-def _write_atomically(path: Path, payload: dict[str, Any]) -> None:
+def _write_atomically(
+    path: Path,
+    payload: dict[str, Any],
+    *,
+    expected_bytes: bytes | None = None,
+    expect_absent: bool = False,
+) -> None:
     """Replace this client's config durably, keeping a copy of what was there.
 
     The rename kept the existing config intact if the process died mid-write,
@@ -315,4 +337,10 @@ def _write_atomically(path: Path, payload: dict[str, Any]) -> None:
     one does the same, for the same reason.
     """
     serialized = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
-    replace_foreign_file(path, serialized.encode("utf-8"), error=ClaudeDesktopConfigError)
+    replace_foreign_file(
+        path,
+        serialized.encode("utf-8"),
+        error=ClaudeDesktopConfigError,
+        expected_bytes=expected_bytes,
+        expect_absent=expect_absent,
+    )

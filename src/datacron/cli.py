@@ -81,7 +81,7 @@ from datacron.core.paths import (
     sidecar_index_db,
     sidecar_vault_config,
 )
-from datacron.core.policy import SystemPolicyError
+from datacron.core.policy import SystemPolicyError, load_system_policy
 from datacron.core.scope import LinkedPathError, SingleTenantVaultScope
 from datacron.core.vault import (
     MIGRATED_ULID_SIDECAR_FILENAME,
@@ -139,6 +139,7 @@ from datacron.setup_wizard import (
     _scopes_for,
     apply_setup_preset,
     default_write_paths,
+    existing_client_durability,
     existing_client_settings,
     get_user_write_env,
     run_setup,
@@ -1077,10 +1078,13 @@ async def _realign_index_identity(
     if not db_path.exists():
         return None, None
     config = _load_vault_yaml(vault_root, settings=active_settings) or VaultConfig()
-    reader = build_configured_reader(vault_root, settings=active_settings)
+    # Caller already holds writer.lock_note_identity and updated the sidecar directly;
+    # keeping reader read-only and sidecar_writeback=False avoids re-acquiring the
+    # non-reentrant IDENTITY_LOCK_KEY during index realignment.
+    reader = build_configured_reader(vault_root, read_only=True, settings=active_settings)
     chunker = MarkdownChunker(max_tokens=active_settings.chunk_max_tokens)
     store = SQLiteFTS5Store(term_map=config.query_expansion, archive_tags=config.archive_tags)
-    await store.open(db_path)
+    await store.open(db_path, sidecar_writeback=False)
     try:
         indexed = await store.list_indexed_notes_with_mtime()
         entry = indexed.get(rel_path)
@@ -1776,9 +1780,9 @@ async def _run_eval(
     baseline = None
     if compare:
         try:
-            baseline = load_baseline(vault_root)
+            baseline = load_baseline(vault_root, settings=settings)
         except FileNotFoundError:
-            missing_path = baseline_path(vault_root)
+            missing_path = baseline_path(vault_root, settings=settings)
             if json_output:
                 _print(
                     json.dumps({"error": _machine_text("cli.eval.no_baseline", path=missing_path)})
@@ -1881,7 +1885,7 @@ def _finalize_eval_report(
     saved_path = None
     if save_baseline_requested:
         save_baseline(report, vault_root, settings, config)
-        saved_path = baseline_path(vault_root)
+        saved_path = baseline_path(vault_root, settings=settings)
 
     if json_output:
         output = report.model_dump(mode="json")
@@ -2197,7 +2201,16 @@ def setup(
             return
     resolved_client = _prompt_client(client, assume_yes)
     resolved_scope = _prompt_scope(scope, resolved_client, assume_yes)
-    resolved_durability = _prompt_durability(eff_durability, assume_yes)
+    current_durability = (
+        existing_client_durability(resolved_vault, resolved_client, resolved_scope)
+        if not assume_yes and eff_durability is None
+        else None
+    )
+    resolved_durability = _prompt_durability(
+        eff_durability,
+        assume_yes,
+        current_durability=current_durability,
+    )
     # Interactive prompts default to what this vault's client entry already holds,
     # so Enter on a rerun keeps it. They defaulted to "no", and a "no" now removes
     # the setting, so Enter silently took write access away.
@@ -2481,6 +2494,19 @@ def _run_migration_cleanup_only(vault_root: Path, memory_root: Path, settings: S
         outcome = asyncio.run(pending)
     except (MigrationError, NotADirectoryError, OSError, ValueError) as exc:
         _error(str(exc))
+    for err_msg in outcome.client_errors:
+        typer.secho(t("cli.common.error_line", detail=err_msg), fg=typer.colors.RED, err=True)
+    for warning in outcome.warnings:
+        typer.secho(t("cli.common.warning_line", detail=warning), fg=typer.colors.YELLOW, err=True)
+    if not outcome.source_cleaned:
+        _print(
+            t(
+                "cli.migrate_memory.source_cleaned_line",
+                state=t("cli.migrate_memory.state_kept_refused"),
+            )
+        )
+        _log_completion("migrate_memory.cleanup_only", started)
+        raise typer.Exit(code=1)
     _print(
         t(
             "cli.migrate_memory.cleanup_only_completed",
@@ -2618,17 +2644,29 @@ def _prompt_scope(scope: str | None, client: str, assume_yes: bool) -> str:
     return answer
 
 
-def _prompt_durability(durability: str | None, assume_yes: bool) -> str:
+def _prompt_durability(
+    durability: str | None,
+    assume_yes: bool,
+    *,
+    current_durability: str | None = None,
+) -> str | None:
     if durability is not None:
         return durability
     if assume_yes:
-        return DEFAULT_DURABILITY_MODE
+        return None
     _explain(_SetupPrompt.DURABILITY)
+    default_choice = (
+        current_durability
+        if current_durability in VALID_DURABILITY_MODES
+        else DEFAULT_DURABILITY_MODE
+    )
     answer: str = typer.prompt(
         t("cli.setup.durability_prompt"),
-        default=DEFAULT_DURABILITY_MODE,
+        default=default_choice,
         type=click.Choice(sorted(VALID_DURABILITY_MODES)),
     )
+    if current_durability is not None and answer == current_durability:
+        return None
     return answer
 
 
@@ -3153,6 +3191,18 @@ def _protocol_detail_text(detail: str) -> str:
     return detail
 
 
+def _print_protocol_manual_instructions(outcome: ProtocolInstallOutcome) -> None:
+    if not outcome.manual_instructions:
+        return
+    manual = (
+        cursor_manual_instructions(cli_locale())
+        if outcome.manual_instructions == cursor_manual_instructions()
+        else outcome.manual_instructions
+    )
+    for line in manual.splitlines():
+        _print(f"         {line}" if line else "")
+
+
 def _render_protocol_outcomes(
     outcomes: list[ProtocolInstallOutcome],
     *,
@@ -3173,14 +3223,7 @@ def _render_protocol_outcomes(
             _print(
                 f"  [skip] {outcome.display_name}: {target}{_protocol_detail_text(outcome.detail)}"
             )
-            if outcome.manual_instructions:
-                manual = (
-                    cursor_manual_instructions(cli_locale())
-                    if outcome.manual_instructions == cursor_manual_instructions()
-                    else outcome.manual_instructions
-                )
-                for line in manual.splitlines():
-                    _print(f"         {line}" if line else "")
+            _print_protocol_manual_instructions(outcome)
             continue
         mark = "ok " if outcome.successful else "err"
         path = outcome.instruction_path or t("cli.common.not_applicable")
@@ -3191,6 +3234,7 @@ def _render_protocol_outcomes(
             _print(message)
         else:
             typer.secho(message, fg=typer.colors.YELLOW, err=True)
+            _print_protocol_manual_instructions(outcome)
     return any(not outcome.successful for outcome in outcomes)
 
 
@@ -3251,19 +3295,72 @@ def mcp_install(
     ),
 ) -> None:
     """Write the Datacron MCP server entry into a target client's config."""
-    settings = get_settings()
+    settings = enforce_system_policy(get_settings())
+    _, active_policy = load_system_policy()
     vault_root = _resolve_vault_root(vault, settings)
 
     if client != "claude-desktop":
         _error(t("cli.mcp.unknown_client", client=repr(client)))
 
+    from datacron.core.paths import is_within  # noqa: PLC0415
     from datacron.installers.claude_desktop import (  # noqa: PLC0415
         ClaudeDesktopConfigError,
+        config_path_for_platform,
+        datacron_env_in_config,
         install_claude_desktop_config,
     )
+    from datacron.installers.env_merge import (  # noqa: PLC0415
+        ENV_DURABILITY,
+        ENV_READ_ONLY,
+        ENV_TOOL_PROFILE,
+        ENV_WRITE_PATHS,
+        split_env_paths,
+    )
+
+    extra_env: dict[str, str] = {}
+    removed_env: list[str] = []
+    if settings.read_only or (active_policy is not None and active_policy.force_read_only):
+        extra_env[ENV_READ_ONLY] = "true"
+        removed_env.append(ENV_WRITE_PATHS)
+    if active_policy is not None and active_policy.require_strict_durability:
+        extra_env[ENV_DURABILITY] = "strict"
+    existing_env: dict[str, str] = {}
+    try:
+        probe_path = (config_path or config_path_for_platform()).expanduser()
+        existing_env = datacron_env_in_config(probe_path)
+    except (ClaudeDesktopConfigError, OSError, ValueError):
+        existing_env = {}
+    if active_policy is not None and active_policy.allowed_tool_profiles:
+        held_profile = existing_env.get(ENV_TOOL_PROFILE, "").strip().lower()
+        if not held_profile or held_profile not in active_policy.allowed_tool_profiles:
+            extra_env[ENV_TOOL_PROFILE] = active_policy.allowed_tool_profiles[0]
+    if (
+        active_policy is not None
+        and active_policy.allowed_write_roots
+        and ENV_WRITE_PATHS not in removed_env
+        and ENV_WRITE_PATHS in existing_env
+    ):
+        allowed_written = [
+            part
+            for part in split_env_paths(existing_env[ENV_WRITE_PATHS])
+            if Path(part).expanduser().is_absolute()
+            and any(
+                is_within(Path(part).expanduser().resolve(), root)
+                for root in active_policy.allowed_write_roots
+            )
+        ]
+        if allowed_written:
+            extra_env[ENV_WRITE_PATHS] = os.pathsep.join(allowed_written)
+        else:
+            removed_env.append(ENV_WRITE_PATHS)
 
     try:
-        target = install_claude_desktop_config(vault_root, config_path=config_path)
+        target = install_claude_desktop_config(
+            vault_root,
+            config_path=config_path,
+            extra_env=extra_env or None,
+            removed_env=removed_env,
+        )
     except ClaudeDesktopConfigError as exc:
         _error(t("cli.mcp.install_failed", detail=exc))
 

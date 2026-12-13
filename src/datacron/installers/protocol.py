@@ -396,6 +396,7 @@ def _install_cursor_protocol(display_name: str) -> ProtocolInstallOutcome:
             changed=False,
             skipped=False,
             detail=defect.detail,
+            manual_instructions=cursor_manual_instructions(),
         )
     try:
         for current_path in paths:
@@ -419,6 +420,7 @@ def _install_cursor_protocol(display_name: str) -> ProtocolInstallOutcome:
             changed=changed,
             skipped=False,
             detail=str(exc),
+            manual_instructions=cursor_manual_instructions(),
         )
 
     detail = DETAIL_OBSOLETE_BLOCK_REMOVED if changed else DETAIL_MANUAL_SETUP_REQUIRED
@@ -626,19 +628,25 @@ def _apply_owned_rule_file(
     """Install or remove a dedicated rule file without touching foreign bytes."""
     try:
         if operation == "install":
-            text, has_bom = _read_text(path)
+            text, has_bom, raw_bytes = _read_text_with_bytes(path)
             # An empty file has no foreign content to protect, and refusing it
             # left the install permanently stuck on nothing: a killed run, a
             # crash between metadata and data, a New-Item or a placeholder
             # committed to a repository all produce zero bytes, and the message
             # spoke of content the file does not have.
-            if path.exists() and text.strip() and _find_protocol_span(text) is None:
+            if raw_bytes is not None and text.strip() and _find_protocol_span(text) is None:
                 raise ProtocolInstallError(
                     f"{path} has no Datacron protocol markers; refusing to overwrite"
                 )
             changed = has_bom or text != content
             if changed:
-                _atomic_write_text(path, content, has_bom=False)
+                _atomic_write_text(
+                    path,
+                    content,
+                    has_bom=False,
+                    expected_bytes=raw_bytes,
+                    expect_absent=raw_bytes is None,
+                )
             detail = DETAIL_INSTALLED if changed else DETAIL_ALREADY_INSTALLED
             skipped = False
         elif not path.exists():
@@ -686,7 +694,7 @@ def _apply_owned_rule_file(
 def _install_block(
     path: Path, *, block: str = PROTOCOL_BLOCK, max_chars: int | None = None
 ) -> bool:
-    text, has_bom = _read_text(path)
+    text, has_bom, raw_bytes = _read_text_with_bytes(path)
     newline = _detect_newline(text)
     rendered = block.replace("\n", newline)
     span = _find_protocol_span(text)
@@ -710,7 +718,13 @@ def _install_block(
         )
     if updated == text:
         return False
-    _atomic_write_text(path, updated, has_bom=has_bom)
+    _atomic_write_text(
+        path,
+        updated,
+        has_bom=has_bom,
+        expected_bytes=raw_bytes,
+        expect_absent=raw_bytes is None,
+    )
     return True
 
 
@@ -736,7 +750,7 @@ def _remove_protocol_block(path: Path, *, delete_if_empty: bool) -> bool:
     """
     if not path.is_file():
         return False
-    text, has_bom = _read_text(path)
+    text, has_bom, raw_bytes = _read_text_with_bytes(path)
     span = _find_protocol_span(text)
     if span is None:
         return False
@@ -744,7 +758,13 @@ def _remove_protocol_block(path: Path, *, delete_if_empty: bool) -> bool:
     if delete_if_empty and not updated.strip():
         path.unlink()
         return True
-    _atomic_write_text(path, updated, has_bom=has_bom)
+    _atomic_write_text(
+        path,
+        updated,
+        has_bom=has_bom,
+        expected_bytes=raw_bytes,
+        expect_absent=raw_bytes is None,
+    )
     return True
 
 
@@ -799,20 +819,32 @@ def _find_protocol_span(text: str) -> tuple[int, int] | None:
     return start, end + len(PROTOCOL_MARKER_END)
 
 
-def _read_text(path: Path) -> tuple[str, bool]:
+def _read_text_with_bytes(path: Path) -> tuple[str, bool, bytes | None]:
     if not path.exists():
-        return "", False
+        return "", False, None
     payload = path.read_bytes()
     has_bom = payload.startswith(codecs.BOM_UTF8)
     raw = payload[len(codecs.BOM_UTF8) :] if has_bom else payload
-    return raw.decode("utf-8"), has_bom
+    return raw.decode("utf-8"), has_bom, payload
+
+
+def _read_text(path: Path) -> tuple[str, bool]:
+    text, has_bom, _raw = _read_text_with_bytes(path)
+    return text, has_bom
 
 
 def _detect_newline(text: str) -> str:
     return "\r\n" if "\r\n" in text else "\n"
 
 
-def _atomic_write_text(path: Path, text: str, *, has_bom: bool) -> None:
+def _atomic_write_text(
+    path: Path,
+    text: str,
+    *,
+    has_bom: bool,
+    expected_bytes: bytes | None = None,
+    expect_absent: bool = False,
+) -> None:
     """Replace an instruction file durably, keeping the bytes it had.
 
     These files belong to the user's editor, not to Datacron: the shared writer
@@ -822,4 +854,10 @@ def _atomic_write_text(path: Path, text: str, *, has_bom: bool) -> None:
     payload = text.encode("utf-8")
     if has_bom:
         payload = codecs.BOM_UTF8 + payload
-    replace_foreign_file(path, payload, error=ProtocolInstallError)
+    replace_foreign_file(
+        path,
+        payload,
+        error=ProtocolInstallError,
+        expected_bytes=expected_bytes,
+        expect_absent=expect_absent,
+    )

@@ -75,9 +75,9 @@ class BaselineComparison(BaseModel):
     passed: bool
 
 
-def baseline_path(vault_root: Path) -> Path:
+def baseline_path(vault_root: Path, *, settings: Settings | None = None) -> Path:
     """Return the canonical vault-local baseline path."""
-    return sidecar_dir(vault_root) / _BASELINE_REL_PATH
+    return sidecar_dir(vault_root, settings=settings) / _BASELINE_REL_PATH
 
 
 def eval_config_hash(settings: Settings, vault_config: VaultConfig) -> str:
@@ -96,6 +96,10 @@ def eval_config_hash(settings: Settings, vault_config: VaultConfig) -> str:
             # that moved every score left the hash identical and the stale-baseline
             # warning silent.
             "read_paths": sorted(str(path) for path in settings.read_paths),
+            "memory_root": None if settings.memory_root is None else str(settings.memory_root),
+            "extra_read_vaults": sorted(
+                (mount, str(path)) for mount, path in settings.extra_read_vaults.items()
+            ),
             "write_scope_configured": bool(settings.write_paths),
         },
         "vault": {
@@ -132,7 +136,7 @@ def save_baseline(
         config_hash=eval_config_hash(settings, vault_config),
         summary=report.summary,
     )
-    target = baseline_path(vault_root)
+    target = baseline_path(vault_root, settings=settings)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_suffix(".json.tmp")
     serialized = json.dumps(
@@ -146,7 +150,7 @@ def save_baseline(
     return baseline
 
 
-def load_baseline(vault_root: Path) -> EvalBaseline:
+def load_baseline(vault_root: Path, *, settings: Settings | None = None) -> EvalBaseline:
     """Load and validate the vault-local baseline, refusing a version it cannot read.
 
     The version was stamped on every baseline and never read back, so a format
@@ -154,7 +158,7 @@ def load_baseline(vault_root: Path) -> EvalBaseline:
     reported: a baseline written under a different shape loads with empty
     metrics, and empty metrics are what no later run can regress against.
     """
-    target = baseline_path(vault_root)
+    target = baseline_path(vault_root, settings=settings)
     baseline = EvalBaseline.model_validate_json(target.read_text(encoding=_ENCODING_UTF8))
     if baseline.schema_version != _BASELINE_SCHEMA_VERSION:
         raise ValueError(
