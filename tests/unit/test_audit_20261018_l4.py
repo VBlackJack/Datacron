@@ -15,7 +15,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import sqlite3
 from collections.abc import AsyncGenerator
 from pathlib import Path
@@ -415,16 +414,18 @@ async def test_regex_roots_share_one_deadline_and_report_partial_results(
     mount.mkdir()
     budgets: list[float] = []
     sentinel = AsyncMock()
+    clock = [0.0]
 
     async def fake_root(**kwargs: Any) -> list[SearchResult]:
         budgets.append(float(kwargs["timeout_seconds"]))
         if kwargs["prefix"] is None:
-            await asyncio.sleep(_SLOW_ROOT_SECONDS)
+            clock[0] += _SLOW_ROOT_SECONDS
             return [sentinel]
         raise RipgrepError(2, "mount failed")
 
     warnings: list[str] = []
     monkeypatch.setattr(ripgrep_module, "_search_single_root", fake_root)
+    monkeypatch.setattr(ripgrep_module, "_now", lambda: clock[0])
     monkeypatch.setattr(
         ripgrep_module._LOGGER,
         "warning",
@@ -438,8 +439,7 @@ async def test_regex_roots_share_one_deadline_and_report_partial_results(
         extra_roots={"mnt": mount},
     )
     assert results == [sentinel]
-    assert budgets[0] == pytest.approx(_SEARCH_TIMEOUT_SECONDS)
-    assert budgets[1] <= _SEARCH_TIMEOUT_SECONDS - _SLOW_ROOT_SECONDS / 2
+    assert budgets == [_SEARCH_TIMEOUT_SECONDS, _SEARCH_TIMEOUT_SECONDS - _SLOW_ROOT_SECONDS]
     assert any("partial results" in item for item in warnings)
 
 
