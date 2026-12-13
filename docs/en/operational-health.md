@@ -1,7 +1,7 @@
 ---
 title: Operational health, certified read-only mode, and durability policy
 verified: 2026-09-20
-tested_on: "Datacron 2026.0828.01 / MCP stdio / mcp 2.0.0 / Python 3.11.15"
+tested_on: "Datacron 2026.0828.01 / MCP stdio / mcp 2.3.0 / Python 3.11.15"
 ---
 
 # Operational health, certified read-only mode, and durability policy

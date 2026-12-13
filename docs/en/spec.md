@@ -1,7 +1,7 @@
 ---
 title: Datacron - Public Vault and MCP Server Contract
 verified: 2026-09-20
-tested_on: "Datacron MCP stdio / mcp 2.0.0 / Python 3.11.15"
+tested_on: "Datacron MCP stdio / mcp 2.3.0 / Python 3.11.15"
 ---
 
 # Datacron - Public Vault and MCP Server Contract
