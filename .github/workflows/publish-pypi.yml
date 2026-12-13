@@ -36,6 +36,7 @@ jobs:
     name: Build Python distributions
     needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5
@@ -61,6 +62,19 @@ jobs:
       - name: Check distribution metadata
         run: uvx --from twine==7.0.0 twine check dist/*
 
+      - name: Smoke-test built wheel in clean environment
+        shell: bash
+        run: |
+          WHEEL_PATH="$(realpath dist/*.whl)"
+          SMOKE_VENV="$RUNNER_TEMP/wheel-smoke"
+          uv venv --python 3.12 "$SMOKE_VENV"
+          uv pip install --python "$SMOKE_VENV/bin/python" "$WHEEL_PATH"
+          (
+            cd "$RUNNER_TEMP"
+            "$SMOKE_VENV/bin/datacron" --help >/dev/null
+            "$SMOKE_VENV/bin/datacron-mcp" --help >/dev/null
+          )
+
       - name: Upload distributions
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6
         with:
@@ -73,6 +87,7 @@ jobs:
     needs: build-dist
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment: pypi
     permissions:
       id-token: write
@@ -93,6 +108,7 @@ jobs:
     needs: publish-pypi
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write

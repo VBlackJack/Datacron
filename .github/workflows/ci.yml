@@ -24,6 +24,8 @@ on:
     branches: [main, dev, "feature/**", "fix/**", "delivery/**"]
   pull_request:
     branches: [main, dev]
+  schedule:
+    - cron: "0 6 * * 1"
 
 # Read-only by default: no job here writes to the repository, and a push run
 # otherwise received the repository's default token scope.
@@ -38,6 +40,7 @@ jobs:
   scope:
     name: Select validation scope
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       matrix: ${{ steps.scope.outputs.matrix }}
     steps:
@@ -103,6 +106,7 @@ jobs:
   shellcheck:
     name: ShellCheck
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5
       - name: No shell scripts to check
@@ -119,6 +123,7 @@ jobs:
   dependency-audit:
     name: Dependency vulnerability scan
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5
@@ -143,6 +148,7 @@ jobs:
   lowest-direct:
     name: Declared dependency floors
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5
@@ -180,6 +186,7 @@ jobs:
     if: always()
     needs: [scope, lint-type-test, shellcheck, dependency-audit, lowest-direct]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Require every validation job to succeed
         env:
