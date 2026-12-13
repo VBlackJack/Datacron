@@ -93,6 +93,9 @@ jobs:
           python -m pip install uv==0.11.3
           uv sync --frozen --extra dev --python "${{ matrix.python-version }}"
 
+      - name: Third-party notices match uv.lock
+        run: python scripts/generate_python_notices.py --check
+
       - name: Blocking invariant gate
         run: uv run --python "${{ matrix.python-version }}" --frozen --no-sync --extra dev python scripts/check_invariants.py
 

@@ -79,17 +79,21 @@ _POLL_INTERVAL_SECONDS: Final[float] = 0.5
 _RIPGREP_DIR: Final[str] = "ripgrep"
 _RIPGREP_EXE: Final[str] = "rg.exe"
 _RIPGREP_NOTICES: Final[str] = "THIRD-PARTY-NOTICES.txt"
-# Every file the installer may leave directly in {app}: the payload, Inno's
-# uninstaller pair (Inno 6 embeds its messages, so there is no unins000.msg),
-# and the two bundled ripgrep files in their own folder. {app} is on the user
+# Every file the installer may leave directly in {app}: the payload, the license
+# and third-party notices texts, Inno's uninstaller pair (Inno 6 embeds its
+# messages, so there is no unins000.msg), and the two bundled ripgrep files in
+# their own folder. {app} is on the user
 # PATH, so a stray rg.exe, rg.cmd or rg.bat anywhere in it would make ripgrep
 # resolvable by name, which is the one thing the separate folder exists to
-# prevent. The [Files] section and the [Code] section write nothing else there:
+# prevent. The [Files] section writes the payload, the two texts and the ripgrep
+# folder, and the [Code] section writes nothing else there:
 # logs go beside the folder (/LOG), and the vault and its index live in the
 # vault.
 _EXPECTED_APP_FILES: Final[frozenset[str]] = frozenset(
     {
         "datacron.exe",
+        "license.txt",
+        "third-party-notices.txt",
         "unins000.exe",
         "unins000.dat",
         f"{_RIPGREP_DIR}\\{_RIPGREP_EXE}".casefold(),

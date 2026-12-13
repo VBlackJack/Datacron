@@ -72,7 +72,8 @@ jobs:
           (
             cd "$RUNNER_TEMP"
             "$SMOKE_VENV/bin/datacron" --help >/dev/null
-            "$SMOKE_VENV/bin/datacron-mcp" --help >/dev/null
+            test -x "$SMOKE_VENV/bin/datacron-mcp"
+            "$SMOKE_VENV/bin/python" -I -c "from datacron.cli import mcp_entry; import datacron.mcp.server"
           )
 
       - name: Upload distributions

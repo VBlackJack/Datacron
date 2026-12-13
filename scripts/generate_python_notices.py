@@ -12,7 +12,21 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Generate deterministic third-party license notices for bundled Python dependencies."""
+"""Generate and verify deterministic third-party license notices.
+
+The notices file carries, for every runtime dependency of ``datacron`` locked in
+``uv.lock``, the full license text read from the installed distribution, plus the
+license texts of the native libraries that PyInstaller bundles with CPython.
+
+Modes:
+
+* ``--refresh`` (default): rewrite the notices file. It needs the locked packages
+  installed at their locked versions, so it is meant to run on Windows, the
+  superset platform (pywin32 and colorama are Windows-only).
+* ``--check``: needs no installed package and works on every OS. It verifies that
+  the committed file lists exactly the locked runtime closure (names and versions)
+  and the native-library section, with the committed override texts.
+"""
 
 from __future__ import annotations
 
@@ -21,6 +35,7 @@ import importlib.metadata as importlib_metadata
 import re
 import sys
 import tomllib
+import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
@@ -28,20 +43,75 @@ from typing import Final
 _REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[1]
 _DEFAULT_LOCK: Final[Path] = _REPO_ROOT / "uv.lock"
 _DEFAULT_OUTPUT: Final[Path] = _REPO_ROOT / "packaging" / "THIRD-PARTY-NOTICES.txt"
+_DEFAULT_OVERRIDES: Final[Path] = _REPO_ROOT / "packaging" / "license-overrides"
+_NATIVE_SUBDIR: Final[str] = "native"
 _MAX_LICENSE_FIELD_CHARS: Final[int] = 120
+_UNKNOWN_LICENSE_LABEL: Final[str] = "See package distribution metadata"
+_RULE: Final[str] = "-" * 78
+_PACKAGE_MARKER_RE: Final[re.Pattern[str]] = re.compile(
+    r"^=== PACKAGE: (\S+) VERSION: (\S+) ===$", re.MULTILINE
+)
+_NATIVE_MARKER_RE: Final[re.Pattern[str]] = re.compile(r"^=== NATIVE: (\S+) ===$", re.MULTILINE)
 _WHITESPACE_RE: Final[re.Pattern[str]] = re.compile(r"\s+")
-# Deterministic license fallback for OS-marker-gated packages that are absent
-# from the active venv on other operating systems (for example Windows-only
-# runtime dependencies when --check runs on Linux or macOS CI runners).
-_KNOWN_PLATFORM_LICENSES: Final[dict[str, str]] = {
-    "colorama": "OSI Approved :: BSD License",
-    "httpx2-jsfetch": "BSD-3-Clause",
-    "pywin32": "OSI Approved :: Python Software Foundation License",
+_LICENSE_NAME_RE: Final[re.Pattern[str]] = re.compile(
+    r"^(LICEN[SC]E|COPYING|NOTICE)([-._].*)?$", re.IGNORECASE
+)
+_EMSCRIPTEN_ONLY_MARKER: Final[str] = "sys_platform == 'emscripten'"
+_TYPOGRAPHIC_TO_ASCII: Final[dict[int, str]] = {
+    0x2013: "-",
+    0x2014: "-",
+    0x2010: "-",
+    0x2011: "-",
+    0x2212: "-",
+    0x2018: "'",
+    0x2019: "'",
+    0x201C: '"',
+    0x201D: '"',
+    0x00AB: '"',
+    0x00BB: '"',
+    0x2026: "...",
+    0x00A0: " ",
+    0x2009: " ",
+    0x200B: "",
+    0xFEFF: "",
+    0x00A9: "(C)",
+    0x0141: "L",
+    0x0142: "l",
+    0x00D8: "O",
+    0x00F8: "o",
 }
+# Native libraries PyInstaller bundles next to CPython in the frozen binaries.
+# The key is the override file stem under packaging/license-overrides/native/.
+_NATIVE_LIBRARIES: Final[tuple[tuple[str, str, str], ...]] = (
+    ("cpython", "CPython runtime (PSF license, includes bzip2 and Tcl/Tk terms)", "PSF-2.0"),
+    ("libffi", "libffi", "MIT"),
+    ("openssl", "OpenSSL", "Apache-2.0"),
+    ("sqlite", "SQLite", "Public Domain"),
+    ("xz", "XZ Utils / liblzma", "Public Domain / 0BSD"),
+    ("zlib", "zlib", "Zlib"),
+)
+
+
+class NoticesError(RuntimeError):
+    """Raised when notices cannot be generated or verified."""
 
 
 def _normalize_name(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _is_emscripten_only(marker: object) -> bool:
+    """Return True when a marker is false on every shipping platform (Emscripten only).
+
+    Conservative: only a marker made of ``and`` terms, one of which is exactly the
+    Emscripten platform test, is skipped. Any ``or`` or parenthesis keeps the edge.
+    """
+    if not isinstance(marker, str):
+        return False
+    if "(" in marker or re.search(r"\bor\b", marker):
+        return False
+    terms = [term.strip() for term in re.split(r"\band\b", marker)]
+    return _EMSCRIPTEN_ONLY_MARKER in terms
 
 
 def _dependency_names(entry: dict[str, object]) -> list[str]:
@@ -51,7 +121,9 @@ def _dependency_names(entry: dict[str, object]) -> list[str]:
     return [
         _normalize_name(dep["name"])
         for dep in deps
-        if isinstance(dep, dict) and isinstance(dep.get("name"), str)
+        if isinstance(dep, dict)
+        and isinstance(dep.get("name"), str)
+        and not _is_emscripten_only(dep.get("marker"))
     ]
 
 
@@ -86,13 +158,8 @@ def _runtime_dependency_closure(lock_path: Path) -> list[tuple[str, str]]:
     ]
 
 
-def _license_for_distribution(name: str) -> str:
+def _license_label(dist: importlib_metadata.Distribution) -> str:
     """Resolve a concise single-line license label from installed package metadata."""
-    normalized = _normalize_name(name)
-    try:
-        dist = importlib_metadata.distribution(name)
-    except importlib_metadata.PackageNotFoundError:
-        return _KNOWN_PLATFORM_LICENSES.get(normalized, "See package distribution metadata")
     meta = dist.metadata
     expr_values = meta.get_all("License-Expression", [])
     expr = expr_values[0] if expr_values else None
@@ -104,59 +171,220 @@ def _license_for_distribution(name: str) -> str:
         if "License ::" in line
     ]
     if classifiers:
-        unique = list(dict.fromkeys(classifiers))
-        return "; ".join(unique)
+        return "; ".join(dict.fromkeys(classifiers))
     license_values = meta.get_all("License", [])
     raw_license = license_values[0] if license_values else None
     if raw_license and raw_license.strip():
-        first_line = raw_license.strip().splitlines()[0].strip()
-        cleaned = _WHITESPACE_RE.sub(" ", first_line)
+        cleaned = _WHITESPACE_RE.sub(" ", raw_license.strip().splitlines()[0].strip())
         if cleaned and len(cleaned) <= _MAX_LICENSE_FIELD_CHARS:
             return cleaned
-    return _KNOWN_PLATFORM_LICENSES.get(normalized, "See package distribution metadata")
+    return _UNKNOWN_LICENSE_LABEL
 
 
-def render_notices(lock_path: Path = _DEFAULT_LOCK) -> str:
-    """Render the deterministic third-party notice document for bundled Python packages."""
-    packages = _runtime_dependency_closure(lock_path)
+def _normalize_text(raw: bytes) -> str:
+    """Decode a license file and reduce it to deterministic ASCII-safe LF text."""
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("cp1252", errors="replace")
+    text = text.translate(_TYPOGRAPHIC_TO_ASCII)
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    lines = [line.rstrip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    return "\n".join(lines).strip("\n")
+
+
+def _installed_license_files(dist: importlib_metadata.Distribution) -> list[tuple[str, str]]:
+    """Return sorted ``(relative path, text)`` license files shipped by a distribution."""
+    declared = {
+        entry.strip().replace("\\", "/") for entry in dist.metadata.get_all("License-File", [])
+    }
+    found: dict[str, str] = {}
+    for package_path in dist.files or []:
+        parts = package_path.parts
+        in_dist_info = bool(parts) and parts[0].endswith(".dist-info")
+        posix = package_path.as_posix()
+        relative = posix
+        if in_dist_info:
+            relative = "/".join(parts[1:])
+            if relative.startswith("licenses/"):
+                relative = relative[len("licenses/") :]
+        is_declared = in_dist_info and relative in declared
+        is_named = (
+            _LICENSE_NAME_RE.match(package_path.name) is not None and package_path.suffix != ".py"
+        )
+        if not (is_declared or is_named):
+            continue
+        located = Path(str(dist.locate_file(package_path)))
+        if not located.is_file():
+            continue
+        found[posix] = _normalize_text(located.read_bytes())
+    return sorted(found.items())
+
+
+def _override_text(overrides_dir: Path, relative: str) -> str | None:
+    path = overrides_dir / relative
+    if not path.is_file():
+        return None
+    return _normalize_text(path.read_bytes())
+
+
+def _render_package(name: str, version: str, overrides_dir: Path) -> str:
+    try:
+        dist = importlib_metadata.distribution(name)
+    except importlib_metadata.PackageNotFoundError as exc:
+        raise NoticesError(
+            f"Locked package {name} {version} is not installed; run --refresh in an "
+            "environment synced from uv.lock on Windows."
+        ) from exc
+    if dist.version != version:
+        raise NoticesError(
+            f"Installed {name} is {dist.version} but uv.lock pins {version}; "
+            "sync the environment from uv.lock before refreshing."
+        )
+    texts: dict[str, list[str]] = {}
+    for source, text in _installed_license_files(dist):
+        if text:
+            texts.setdefault(text, []).append(source)
+    if not texts:
+        override = _override_text(overrides_dir, f"{_normalize_name(name)}.txt")
+        if override is None:
+            raise NoticesError(
+                f"Package {name} {version} ships no license file and no override exists at "
+                f"{overrides_dir / (_normalize_name(name) + '.txt')}."
+            )
+        texts[override] = ["override"]
     lines = [
-        "Datacron - Third-Party Python Runtime Notices",
-        "=============================================",
-        "",
-        "Datacron is licensed under the Apache License, Version 2.0 (see LICENSE).",
-        "Standalone binaries and installers bundle the CPython runtime (PSF-2.0) and",
-        "the following third-party Python packages resolved from uv.lock:",
+        f"=== PACKAGE: {_normalize_name(name)} VERSION: {version} ===",
+        f"License: {_license_label(dist)}",
         "",
     ]
-    for name, version in packages:
-        license_label = _license_for_distribution(name)
-        lines.append(f"- {name} {version} - {license_label}")
-    lines.append("")
+    for text, sources in texts.items():
+        lines.append(f"[{', '.join(sources)}]")
+        lines.append(_RULE)
+        lines.append(text)
+        lines.append(_RULE)
+        lines.append("")
     return "\n".join(lines)
+
+
+def _render_native_section(overrides_dir: Path) -> str:
+    lines = [
+        "CPython runtime and native libraries",
+        "====================================",
+        "",
+        "PyInstaller binaries include these native libraries through the CPython runtime.",
+        "",
+    ]
+    for key, title, expression in _NATIVE_LIBRARIES:
+        text = _override_text(overrides_dir, f"{_NATIVE_SUBDIR}/{key}.txt")
+        if text is None:
+            raise NoticesError(
+                f"Missing native license text: {overrides_dir / _NATIVE_SUBDIR / (key + '.txt')}"
+            )
+        lines.extend(
+            [f"=== NATIVE: {key} ===", f"{title} - {expression}", "", _RULE, text, _RULE, ""]
+        )
+    return "\n".join(lines)
+
+
+def _render_header() -> str:
+    return "\n".join(
+        [
+            "Datacron - Third-Party Notices",
+            "==============================",
+            "",
+            "Datacron is licensed under the Apache License, Version 2.0 (see LICENSE).",
+            "Standalone binaries and installers bundle the CPython runtime (PSF-2.0), the",
+            "native libraries listed in the last section, and the following third-party",
+            "Python packages resolved from uv.lock. Each package entry reproduces the license",
+            "text and copyright notice shipped with the package.",
+            "",
+            "Python packages",
+            "===============",
+            "",
+        ]
+    )
+
+
+def render_notices(lock_path: Path, overrides_dir: Path) -> str:
+    """Render the notices document from the installed distributions and overrides."""
+    parts = [_render_header()]
+    parts.extend(
+        _render_package(name, version, overrides_dir)
+        for name, version in _runtime_dependency_closure(lock_path)
+    )
+    parts.append(_render_native_section(overrides_dir))
+    return "\n".join(parts).rstrip("\n") + "\n"
+
+
+def check_notices(lock_path: Path, notices_path: Path, overrides_dir: Path) -> list[str]:
+    """Return a list of human-readable problems; empty means the file is consistent."""
+    if not notices_path.is_file():
+        return [f"Missing notices file: {notices_path}"]
+    text = notices_path.read_text(encoding="utf-8")
+    expected = {
+        _normalize_name(name): version for name, version in _runtime_dependency_closure(lock_path)
+    }
+    committed = {_normalize_name(n): v for n, v in _PACKAGE_MARKER_RE.findall(text)}
+    problems: list[str] = []
+    for name in sorted(expected.keys() - committed.keys()):
+        problems.append(f"- missing package: {name} {expected[name]}")
+    for name in sorted(committed.keys() - expected.keys()):
+        problems.append(f"+ unexpected package: {name} {committed[name]}")
+    for name in sorted(expected.keys() & committed.keys()):
+        if expected[name] != committed[name]:
+            problems.append(
+                f"~ {name}: notices have {committed[name]}, uv.lock has {expected[name]}"
+            )
+    wanted_native = [key for key, _title, _expr in _NATIVE_LIBRARIES]
+    if _NATIVE_MARKER_RE.findall(text) != wanted_native:
+        problems.append(f"native library sections differ from the expected list {wanted_native}")
+    else:
+        try:
+            native_block = _render_native_section(overrides_dir)
+        except NoticesError as exc:
+            problems.append(str(exc))
+        else:
+            if native_block.strip("\n") not in text:
+                problems.append("native library section differs from the committed override texts")
+    if problems:
+        problems.insert(0, f"Out-of-date notices file: {notices_path}")
+    return problems
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate packaging/THIRD-PARTY-NOTICES.txt.")
     parser.add_argument("--lock", type=Path, default=_DEFAULT_LOCK, help="Path to uv.lock")
+    parser.add_argument("--output", type=Path, default=_DEFAULT_OUTPUT, help="Notices file path")
     parser.add_argument(
-        "--output", type=Path, default=_DEFAULT_OUTPUT, help="Output notices file path"
+        "--overrides",
+        type=Path,
+        default=_DEFAULT_OVERRIDES,
+        help="Directory holding committed license override texts",
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--check",
         action="store_true",
-        help="Fail if the output file does not match generated notices.",
+        help="Verify the committed file against uv.lock without installed packages.",
+    )
+    mode.add_argument(
+        "--refresh",
+        action="store_true",
+        help="Rewrite the notices file from installed distributions (default).",
     )
     args = parser.parse_args(argv)
-    rendered = render_notices(args.lock)
-    if args.check:
-        if not args.output.is_file():
-            sys.stderr.write(f"Missing notices file: {args.output}\n")
-            return 1
-        existing = args.output.read_text(encoding="utf-8")
-        if existing != rendered:
-            sys.stderr.write(f"Out-of-date notices file: {args.output}\n")
-            return 1
-        return 0
+    try:
+        if args.check:
+            problems = check_notices(args.lock, args.output, args.overrides)
+            if problems:
+                sys.stderr.write("\n".join(problems) + "\n")
+                return 1
+            return 0
+        rendered = render_notices(args.lock, args.overrides)
+    except NoticesError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 1
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(rendered, encoding="utf-8", newline="\n")
     return 0
