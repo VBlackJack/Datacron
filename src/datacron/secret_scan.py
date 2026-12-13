@@ -25,7 +25,13 @@ import yaml
 from pydantic import ValidationError
 
 from datacron import __version__
-from datacron.core.config import Settings, get_settings, load_vault_config
+from datacron.core.config import (
+    DEFAULT_EXCLUDED_FILES,
+    DEFAULT_EXCLUDED_FOLDERS,
+    Settings,
+    get_settings,
+    load_vault_config,
+)
 from datacron.core.paths import sidecar_vault_config
 from datacron.core.scope import NoteAdmissionPolicy
 from datacron.core.security import SecretRedactor
@@ -201,30 +207,30 @@ def scan_note_bytes_for_secrets(
     ]
 
 
+def _default_scan_admission_policy() -> NoteAdmissionPolicy:
+    return NoteAdmissionPolicy(
+        excluded_folders=SKIPPED_FOLDERS | frozenset(DEFAULT_EXCLUDED_FOLDERS),
+        excluded_files=frozenset(DEFAULT_EXCLUDED_FILES),
+    )
+
+
 def _resolve_scan_admission_policy(
     resolved_vault: Path,
     settings: Settings,
 ) -> tuple[NoteAdmissionPolicy, bool]:
     cfg_path = sidecar_vault_config(resolved_vault, settings=settings)
     if not cfg_path.is_file():
-        return (
-            NoteAdmissionPolicy(excluded_folders=SKIPPED_FOLDERS, excluded_files=frozenset()),
-            False,
-        )
+        return _default_scan_admission_policy(), False
     try:
         vault_cfg = load_vault_config(cfg_path)
     except (OSError, TypeError, ValueError, ValidationError, yaml.YAMLError):
-        return (
-            NoteAdmissionPolicy(excluded_folders=SKIPPED_FOLDERS, excluded_files=frozenset()),
-            True,
-        )
+        return _default_scan_admission_policy(), True
+    if vault_cfg is None:
+        return _default_scan_admission_policy(), False
     return (
         NoteAdmissionPolicy(
-            excluded_folders=SKIPPED_FOLDERS
-            | (frozenset(vault_cfg.excluded_folders) if vault_cfg is not None else frozenset()),
-            excluded_files=(
-                frozenset(vault_cfg.excluded_files) if vault_cfg is not None else frozenset()
-            ),
+            excluded_folders=SKIPPED_FOLDERS | frozenset(vault_cfg.excluded_folders),
+            excluded_files=frozenset(vault_cfg.excluded_files),
         ),
         False,
     )
@@ -253,7 +259,14 @@ async def scan_vault_secrets_async(
     if effective_policy is None:
         effective_policy, cfg_failed = _resolve_scan_admission_policy(resolved_vault, active)
         if cfg_failed:
-            scan_errors.append(".datacron/VAULT.yaml")
+            return SecretScanReport(
+                version=__version__,
+                vault_root=str(resolved_vault),
+                scanned_notes=0,
+                finding_count=0,
+                findings=(),
+                scan_errors=(".datacron/VAULT.yaml",),
+            )
 
     reader = build_configured_reader(
         resolved_vault,

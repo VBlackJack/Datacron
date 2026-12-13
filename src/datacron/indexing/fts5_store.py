@@ -21,7 +21,7 @@ import re
 import sqlite3
 import time
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -37,8 +37,9 @@ from datacron.core.config import (
     HISTORICAL_STATUSES,
     SEARCH_CONTENT_WEIGHT,
     SEARCH_CONTEXT_WEIGHT,
+    SIDECAR_DIR_NAME,
 )
-from datacron.core.durability import atomic_durable_write
+from datacron.core.durability import IDENTITY_LOCK_KEY, atomic_durable_write, hold_advisory_lock
 from datacron.core.frontmatter import (
     coerce_string_list,
     extract_tags,
@@ -2053,10 +2054,25 @@ class SQLiteFTS5Store:
             rows,
         )
         await connection.commit()
-        if writeback and not ulids_path.exists():
-            await asyncio.to_thread(_write_ulid_mappings, ulids_path, mappings)
-        if writeback and not migrated_path.exists():
-            await asyncio.to_thread(_write_ulid_mappings, migrated_path, mappings)
+        if writeback and (not ulids_path.exists() or not migrated_path.exists()):
+
+            def _persist_migrated_sidecars() -> None:
+                lock = (
+                    hold_advisory_lock(
+                        sidecar_dir,
+                        key=IDENTITY_LOCK_KEY,
+                        timeout_seconds=DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
+                    )
+                    if sidecar_dir.name.casefold() == SIDECAR_DIR_NAME.casefold()
+                    else nullcontext()
+                )
+                with lock:
+                    if not ulids_path.exists():
+                        _write_ulid_mappings(ulids_path, mappings)
+                    if not migrated_path.exists():
+                        _write_ulid_mappings(migrated_path, mappings)
+
+            await asyncio.to_thread(_persist_migrated_sidecars)
         _LOGGER.info("Imported %s ULID mappings from JsonIdStore", len(rows))
 
     def _require_connection(self) -> aiosqlite.Connection:

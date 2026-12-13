@@ -30,6 +30,7 @@ from typing import Any, Final, Literal, final
 import yaml
 from pydantic import BaseModel, ConfigDict, field_validator
 
+from datacron.core.error_text import describe_config_error
 from datacron.core.frontmatter import assert_unique_yaml_mapping_keys
 from datacron.core.link_guards import inspect_unlinked_host_path, is_link_stat
 from datacron.core.regex_safety import validate_secret_redaction_patterns
@@ -356,8 +357,13 @@ def _load_single_policy_file(
         raw_text = raw_abs.read_bytes().decode("utf-8")
         assert_unique_yaml_mapping_keys(raw_text)
         decoded = yaml.safe_load(raw_text)
-    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
-        raise SystemPolicyError(f"Failed to parse system policy file {target}: {exc}") from exc
+    except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError) as exc:
+        detail = (
+            describe_config_error(exc)
+            if isinstance(exc, (ValueError, yaml.YAMLError))
+            else str(exc)
+        )
+        raise SystemPolicyError(f"Failed to parse system policy file {target}: {detail}") from exc
 
     payload = {} if decoded is None else decoded
     if not isinstance(payload, dict):
@@ -366,7 +372,8 @@ def _load_single_policy_file(
     try:
         policy = EnterprisePolicy.model_validate(payload)
     except ValueError as exc:
-        raise SystemPolicyError(f"Invalid system policy file {target}: {exc}") from exc
+        detail = describe_config_error(exc)
+        raise SystemPolicyError(f"Invalid system policy file {target}: {detail}") from exc
     return raw_abs.resolve(), policy
 
 

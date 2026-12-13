@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import unicodedata
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
@@ -290,6 +291,10 @@ class OrganizationBatchWriter(VaultWriter, Protocol):
         ...
 
 
+def _mount_key(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
 @final
 class SingleTenantVaultScope:
     """Allow one complete local vault, with writes restricted by configuration."""
@@ -308,7 +313,7 @@ class SingleTenantVaultScope:
             settings=settings,
         )
         self._extra_read_by_folded: dict[str, tuple[str, Path]] = {
-            prefix.casefold(): (prefix, root) for prefix, root in self._extra_read_vaults.items()
+            _mount_key(prefix): (prefix, root) for prefix, root in self._extra_read_vaults.items()
         }
         if admission_policy is None:
             config_path = sidecar_vault_config(
@@ -338,6 +343,11 @@ class SingleTenantVaultScope:
         """Return the resolved Dual-Vault memory root if configured, else None."""
         return self._memory_root
 
+    @property
+    def extra_read_vaults(self) -> dict[str, Path]:
+        """Return the resolved mounted read-only vaults mapped by prefix."""
+        return dict(self._extra_read_vaults)
+
     def _target_for_rel_path(self, rel_path: str) -> tuple[Path, str | Path, tuple[str, ...]]:
         # The parts are cut from the string the target is built from. Stripping
         # it first made the link check walk "notes/a.md" while the write went to
@@ -352,7 +362,7 @@ class SingleTenantVaultScope:
             memory_parts = PurePosixPath(memory_rel_path.replace("\\", "/")).parts
             return self._memory_root, memory_rel_path, memory_parts
         if parts and self._extra_read_by_folded:
-            extra_match = self._extra_read_by_folded.get(parts[0].casefold())
+            extra_match = self._extra_read_by_folded.get(_mount_key(parts[0]))
             if extra_match is not None:
                 sub_parts = parts[1:]
                 sub_rel = Path(*sub_parts) if sub_parts else Path()
@@ -388,7 +398,7 @@ class SingleTenantVaultScope:
                 raise PathConfinementError(
                     f"Path {resolved} in docs vault is masked by memory vault {self._memory_root}."
                 )
-            if rel.parts and rel.parts[0].casefold() in self._extra_read_by_folded:
+            if rel.parts and _mount_key(rel.parts[0]) in self._extra_read_by_folded:
                 raise PathConfinementError(
                     f"Path {resolved} in docs vault is masked by extra read vault {rel.parts[0]!r}."
                 )
@@ -443,6 +453,11 @@ class SingleTenantVaultScope:
             raise NoteAdmissionError(f"Path escapes the admitted vault: {rel_path!r}") from exc
         if not resolved.is_file():
             raise NoteAdmissionError(f"Path is not a live note: {rel_path!r}")
+        try:
+            if os.lstat(resolved).st_nlink > 1:
+                raise NoteAdmissionError(f"Path is a hardlinked note file: {rel_path!r}")
+        except OSError as exc:
+            raise NoteAdmissionError(f"Path is not a live note: {rel_path!r}") from exc
         return resolved
 
     def admits_note_path(self, rel_path: str) -> bool:
@@ -561,7 +576,12 @@ class SingleTenantVaultScope:
             )
         except (NoteAdmissionError, PathConfinementError):
             return False
-        return resolved.is_file()
+        if not resolved.is_file():
+            return False
+        try:
+            return os.lstat(resolved).st_nlink <= 1
+        except OSError:
+            return False
 
     def _admits_resolved_pair(self, rel_path: str, resolved: Path) -> bool:
         """Admit a pair whose two sides have to be resolved separately to compare."""
@@ -603,6 +623,16 @@ class ConjunctiveVaultScope:
     def admission_policy(self) -> NoteAdmissionPolicy:
         """Return the canonical policy shared with the production reader."""
         return self._canonical.admission_policy
+
+    @property
+    def memory_root(self) -> Path | None:
+        """Return the canonical Dual-Vault memory root if configured."""
+        return self._canonical.memory_root
+
+    @property
+    def extra_read_vaults(self) -> dict[str, Path]:
+        """Return the canonical mounted read-only vaults."""
+        return self._canonical.extra_read_vaults
 
     def authorize_path(self, path: Path, access: AccessMode) -> Path:
         canonical = self._canonical.authorize_path(path, access)

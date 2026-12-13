@@ -186,6 +186,13 @@ def assert_vault_rel_path(rel_path: str) -> str:
             raise PathConfinementError(
                 f"Vault-relative path components must not contain a colon: {rel_path!r}"
             )
+        if (
+            sys.platform == "win32"
+            and part.split(".", 1)[0].rstrip(" ").casefold() in WINDOWS_RESERVED_NAMES
+        ):
+            raise PathConfinementError(
+                f"Vault-relative path must not use the reserved device name {part!r}"
+            )
     return rel_path
 
 

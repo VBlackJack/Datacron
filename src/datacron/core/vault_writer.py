@@ -16,23 +16,25 @@
 from __future__ import annotations
 
 import asyncio
-import errno
 import os
 import re
 import sqlite3
 import sys
-import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, NoReturn, final
+from typing import Final, final
 from uuid import uuid4
 
 if sys.platform == "win32":
     import msvcrt
+
+    _PLATFORM_LOCK_MODULE: object = msvcrt
 else:
     import fcntl
+
+    _PLATFORM_LOCK_MODULE = fcntl
 
 from datacron.core.batch_transaction import (
     BatchApplyResult,
@@ -51,14 +53,21 @@ from datacron.core.config import (
     VaultConfig,
 )
 from datacron.core.durability import (
+    IDENTITY_LOCK_KEY,
+    VAULT_CONFIG_LOCK_KEY,
     DurabilityStatus,
     RecoveryRequiredError,
     UnexpectedRecoveryEntryError,
+    VaultLockBusyError,
     WritePolicy,
     atomic_durable_write,
     durable_flush_directory,
+    lock_advisory_handle,
     probe_directory_durability,
+    read_bytes_with_windows_retry,
+    unlock_advisory_handle,
 )
+from datacron.core.frontmatter import is_frontmatter_fence_line
 from datacron.core.hashing import sha256_bytes
 from datacron.core.logger import get_logger
 from datacron.core.manifest_types import ValidatedOrganizationBundle
@@ -74,6 +83,7 @@ from datacron.core.paths import (
     assert_vault_rel_path,
     assert_within_write_paths,
     canonical_memory_root_rel_path,
+    effective_extra_read_vaults,
     effective_memory_root,
     is_memory_root_folder,
     is_memory_root_rel_path,
@@ -96,9 +106,12 @@ from datacron.core.security import SecretRedactor
 from datacron.core.vault import ULID_SIDECAR_FILENAME
 from datacron.core.write_request import ACTIVE_WRITE_REQUEST, ReplayedWriteError
 
+_lock_file = lock_advisory_handle
+
 __all__ = [
     "FAULT_POINTS",
     "OPERATION_FAULT_POINTS",
+    "VAULT_CONFIG_LOCK_KEY",
     "BatchApplyResult",
     "FilesystemVaultWriter",
     "OperationRecoveryError",
@@ -107,6 +120,7 @@ __all__ = [
     "SecretWriteBlockedError",
     "UlidCollisionError",
     "UlidVerificationError",
+    "VaultLockBusyError",
     "WriteConflictError",
     "atomic_durable_write",
     "durable_flush_directory",
@@ -140,7 +154,6 @@ _FRONTMATTER_ID_PATTERN: Final[re.Pattern[str]] = re.compile(
 )
 _CONTENT_HASH_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$")
 _OPERATION_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-_LOCK_RETRY_SECONDS: Final[float] = 0.05
 _REASON_PENDING_DISK_HASH_MISMATCH: Final[str] = "pending_disk_hash_mismatch"
 _REASON_COMMITTED_DISK_HASH_MISMATCH: Final[str] = "committed_disk_hash_mismatch"
 _REASON_REPAIR_DISK_HASH_MISMATCH: Final[str] = "repair_disk_hash_mismatch"
@@ -185,14 +198,6 @@ class RecoveryState:
         self.outcome: RecoveryOutcome = RecoveryOutcome()
 
 
-class VaultLockBusyError(RuntimeError):
-    """Raised when an advisory lock stays held past the configured timeout.
-
-    Signals contention from another datacron writer process rather than a
-    corrupt or unusable vault, so callers may defer the work and retry later.
-    """
-
-
 @final
 class FilesystemVaultWriter:
     """Serialize note transactions under configured write and EOL policies."""
@@ -229,6 +234,7 @@ class FilesystemVaultWriter:
             self._operation_journal,
             write_paths=settings.write_paths,
             memory_root=self._memory_root,
+            extra_read_vaults=effective_extra_read_vaults(self._vault_root, settings=settings),
         )
         self._recovery_state = RecoveryState() if recovery_state is None else recovery_state
 
@@ -341,7 +347,7 @@ class FilesystemVaultWriter:
                 self._advisory_lock("identity"),
                 self._advisory_lock(f"note:{self._lock_key(target)}"),
             ):
-                current_bytes = target.read_bytes() if target.is_file() else None
+                current_bytes = read_bytes_with_windows_retry(target) if target.is_file() else None
                 _check_expected_hash(expected_hash, current_bytes)
                 yield
 
@@ -538,7 +544,11 @@ class FilesystemVaultWriter:
             recovery = self._recover_operations_sync(purge_history=False)
             self._raise_if_recovery_blocked(recovery)
             sanitized = self._sanitize_organization_operation(operation)
-            with self._advisory_lock("oplog"):
+            with (
+                self._advisory_lock(IDENTITY_LOCK_KEY),
+                self._advisory_lock(VAULT_CONFIG_LOCK_KEY),
+                self._advisory_lock("oplog"),
+            ):
                 result = self._batch_transaction.apply(
                     bundle,
                     confirmation_token=confirmation_token,
@@ -673,7 +683,7 @@ class FilesystemVaultWriter:
 
         identity_lock = self._advisory_lock("identity") if note_id is not None else nullcontext()
         with identity_lock, self._advisory_lock(f"note:{self._lock_key(target)}"):
-            current_bytes = target.read_bytes() if target.exists() else None
+            current_bytes = read_bytes_with_windows_retry(target) if target.exists() else None
             self._check_request_replay(
                 safe_rel_path, current_bytes, expected_hash, expected_hash_accepted=overwrite
             )
@@ -740,7 +750,7 @@ class FilesystemVaultWriter:
         self._raise_if_recovery_blocked(recovery)
         target, safe_rel_path = self._resolve_target(rel_path)
         with self._advisory_lock(f"note:{self._lock_key(target)}"):
-            current_bytes = target.read_bytes() if target.is_file() else None
+            current_bytes = read_bytes_with_windows_retry(target) if target.is_file() else None
             self._check_request_replay(safe_rel_path, current_bytes, expected_hash)
             _check_expected_hash(expected_hash, current_bytes)
             if expected_hash is None:
@@ -794,7 +804,7 @@ class FilesystemVaultWriter:
         self._raise_if_recovery_blocked(recovery)
         target, safe_rel_path = self._resolve_target(rel_path)
         with self._advisory_lock(f"note:{self._lock_key(target)}"):
-            current_bytes = target.read_bytes() if target.is_file() else None
+            current_bytes = read_bytes_with_windows_retry(target) if target.is_file() else None
             self._check_request_replay(safe_rel_path, current_bytes, expected_hash)
             _check_expected_hash(expected_hash, current_bytes)
             if expected_hash is None:
@@ -1207,9 +1217,14 @@ class FilesystemVaultWriter:
         allowed: bool,
     ) -> BatchRecoveryOutcome:
         """Recover global batches only through an explicitly canonical caller."""
-        with self._advisory_lock("oplog"):
-            if allowed:
+        if allowed:
+            with (
+                self._advisory_lock(IDENTITY_LOCK_KEY),
+                self._advisory_lock(VAULT_CONFIG_LOCK_KEY),
+                self._advisory_lock("oplog"),
+            ):
                 return self._batch_transaction.recover()
+        with self._advisory_lock("oplog"):
             if self._batch_transaction.has_pending_batches():
                 raise RecoveryRequiredError(
                     "Recovery required: pending organization batches must be recovered "
@@ -1994,10 +2009,10 @@ def _check_expected_hash(expected_hash: str | None, current_bytes: bytes | None)
 def _frontmatter_block(raw: str) -> str | None:
     text = raw[1:] if raw.startswith("\ufeff") else raw
     lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
+    if not lines or not is_frontmatter_fence_line(lines[0]):
         return None
     for index, line in enumerate(lines[1:], start=1):
-        if line.strip() == "---":
+        if is_frontmatter_fence_line(line):
             return "\n".join(lines[1:index])
     return None
 
@@ -2035,82 +2050,16 @@ def hold_sidecar_lock(
         allow_missing=True,
     )
     with lock_path.open("a+b") as lock_file:
-        _lock_file(lock_file, key, timeout_seconds)
+        lock_advisory_handle(lock_file, key, timeout_seconds)
         try:
             yield
         finally:
-            _unlock_file(lock_file)
+            unlock_advisory_handle(lock_file)
 
 
 def _inject(fault_injector: FaultInjector | None, point: str) -> None:
     if fault_injector is not None:
         fault_injector(point)
-
-
-def _raise_vault_lock_busy(key: str, timeout_seconds: float, cause: OSError) -> NoReturn:
-    """Log advisory-lock contention and raise a typed, bounded-timeout error."""
-    _LOGGER.warning(
-        "Vault advisory lock %r still held after %.1fs; another datacron writer is holding it",
-        key,
-        timeout_seconds,
-    )
-    raise VaultLockBusyError(
-        f"vault lock {key!r} busy after {timeout_seconds:.1f}s "
-        "-- another datacron writer is holding it"
-    ) from cause
-
-
-if sys.platform == "win32":
-
-    def _lock_file(lock_file: object, key: str, timeout_seconds: float) -> None:
-        file_handle = lock_file
-        if not hasattr(file_handle, "fileno") or not hasattr(file_handle, "seek"):
-            raise TypeError("lock file must expose fileno and seek")
-        file_handle.seek(0)
-        deadline = time.monotonic() + timeout_seconds
-        while True:
-            try:
-                msvcrt.locking(file_handle.fileno(), msvcrt.LK_NBLCK, 1)
-                return
-            except OSError as exc:
-                if exc.errno not in {errno.EACCES, errno.EDEADLK}:
-                    raise
-                if time.monotonic() >= deadline:
-                    _raise_vault_lock_busy(key, timeout_seconds, exc)
-                time.sleep(_LOCK_RETRY_SECONDS)
-
-    def _unlock_file(lock_file: object) -> None:
-        file_handle = lock_file
-        if not hasattr(file_handle, "fileno") or not hasattr(file_handle, "seek"):
-            raise TypeError("lock file must expose fileno and seek")
-        file_handle.seek(0)
-        msvcrt.locking(file_handle.fileno(), msvcrt.LK_UNLCK, 1)
-
-else:
-    _LOCK_BUSY_ERRNOS: Final[frozenset[int]] = frozenset(
-        {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK}
-    )
-
-    def _lock_file(lock_file: object, key: str, timeout_seconds: float) -> None:
-        if not hasattr(lock_file, "fileno"):
-            raise TypeError("lock file must expose fileno")
-        file_descriptor = lock_file.fileno()
-        deadline = time.monotonic() + timeout_seconds
-        while True:
-            try:
-                fcntl.flock(file_descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return
-            except OSError as exc:
-                if exc.errno not in _LOCK_BUSY_ERRNOS:
-                    raise
-                if time.monotonic() >= deadline:
-                    _raise_vault_lock_busy(key, timeout_seconds, exc)
-                time.sleep(_LOCK_RETRY_SECONDS)
-
-    def _unlock_file(lock_file: object) -> None:
-        if not hasattr(lock_file, "fileno"):
-            raise TypeError("lock file must expose fileno")
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 def _conformance_check(writer: VaultWriter) -> None:

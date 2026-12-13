@@ -15,20 +15,25 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import platform
 import stat
 import sys
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, final
+from typing import Final, NoReturn, final
 from uuid import uuid4
 
 if sys.platform == "win32":
     import ctypes
+    import msvcrt
     from ctypes import wintypes
+else:
+    import fcntl
 
 from datacron.core.config import (
     OS_METADATA_FILENAME_PREFIX,
@@ -36,23 +41,30 @@ from datacron.core.config import (
     Settings,
 )
 from datacron.core.hashing import sha256_bytes
+from datacron.core.link_guards import assert_unlinked_host_path
 from datacron.core.logger import get_logger
 
 __all__ = [
+    "IDENTITY_LOCK_KEY",
     "RECOVERY_REQUIRED_CODE",
+    "VAULT_CONFIG_LOCK_KEY",
     "DurabilityStatus",
     "DurabilityUnavailableError",
     "ReadOnlyModeError",
     "ReadOnlyVaultError",
     "RecoveryRequiredError",
     "UnexpectedRecoveryEntryError",
+    "VaultLockBusyError",
     "WritePolicy",
     "atomic_durable_write",
     "durable_flush_directory",
     "flush_directory_entry",
+    "hold_advisory_lock",
     "is_os_metadata_file",
+    "lock_advisory_handle",
     "probe_directory_durability",
     "read_bytes_with_windows_retry",
+    "unlock_advisory_handle",
 ]
 
 _LOGGER = get_logger(__name__)
@@ -67,7 +79,18 @@ _READ_RETRY_MAX_ATTEMPTS: Final[int] = 10
 _READ_RETRY_INITIAL_SLEEP_SECONDS: Final[float] = 0.005
 _READ_RETRY_MAX_SLEEP_SECONDS: Final[float] = 0.1
 RECOVERY_REQUIRED_CODE: Final[str] = "recovery_required"
+IDENTITY_LOCK_KEY: Final[str] = "identity"
+VAULT_CONFIG_LOCK_KEY: Final[str] = "vault-config"
+_ADVISORY_LOCK_RETRY_SECONDS: Final[float] = 0.05
 FaultInjector = Callable[[str], None]
+
+
+class VaultLockBusyError(RuntimeError):
+    """Raised when an advisory lock stays held past the configured timeout.
+
+    Signals contention from another datacron writer process rather than a
+    corrupt or unusable vault, so callers may defer the work and retry later.
+    """
 
 
 class ReadOnlyModeError(PermissionError):
@@ -533,3 +556,94 @@ if sys.platform == "win32":
             return True
         finally:
             close_handle(handle)
+
+
+def _raise_advisory_lock_busy(key: str, timeout_seconds: float, cause: OSError) -> NoReturn:
+    """Log advisory-lock contention and raise a typed, bounded-timeout error."""
+    _LOGGER.warning(
+        "Vault advisory lock %r still held after %.1fs; another datacron writer is holding it",
+        key,
+        timeout_seconds,
+    )
+    raise VaultLockBusyError(
+        f"vault lock {key!r} busy after {timeout_seconds:.1f}s "
+        "-- another datacron writer is holding it"
+    ) from cause
+
+
+if sys.platform == "win32":
+
+    def lock_advisory_handle(lock_file: object, key: str, timeout_seconds: float) -> None:
+        """Acquire a non-blocking cross-process advisory lock with bounded retries."""
+        file_handle = lock_file
+        if not hasattr(file_handle, "fileno") or not hasattr(file_handle, "seek"):
+            raise TypeError("lock file must expose fileno and seek")
+        file_handle.seek(0)
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            try:
+                msvcrt.locking(file_handle.fileno(), msvcrt.LK_NBLCK, 1)
+                return
+            except OSError as exc:
+                if exc.errno not in {errno.EACCES, errno.EDEADLK}:
+                    raise
+                if time.monotonic() >= deadline:
+                    _raise_advisory_lock_busy(key, timeout_seconds, exc)
+                time.sleep(_ADVISORY_LOCK_RETRY_SECONDS)
+
+    def unlock_advisory_handle(lock_file: object) -> None:
+        """Release a previously acquired Windows advisory file lock."""
+        file_handle = lock_file
+        if not hasattr(file_handle, "fileno") or not hasattr(file_handle, "seek"):
+            raise TypeError("lock file must expose fileno and seek")
+        file_handle.seek(0)
+        msvcrt.locking(file_handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+else:
+    _LOCK_BUSY_ERRNOS: Final[frozenset[int]] = frozenset(
+        {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK}
+    )
+
+    def lock_advisory_handle(lock_file: object, key: str, timeout_seconds: float) -> None:
+        """Acquire a non-blocking POSIX flock advisory lock with bounded retries."""
+        if not hasattr(lock_file, "fileno"):
+            raise TypeError("lock file must expose fileno")
+        file_descriptor = lock_file.fileno()
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            try:
+                fcntl.flock(file_descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except OSError as exc:
+                if exc.errno not in _LOCK_BUSY_ERRNOS:
+                    raise
+                if time.monotonic() >= deadline:
+                    _raise_advisory_lock_busy(key, timeout_seconds, exc)
+                time.sleep(_ADVISORY_LOCK_RETRY_SECONDS)
+
+    def unlock_advisory_handle(lock_file: object) -> None:
+        """Release a previously acquired POSIX flock advisory lock."""
+        if not hasattr(lock_file, "fileno"):
+            raise TypeError("lock file must expose fileno")
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def hold_advisory_lock(
+    sidecar: Path,
+    *,
+    key: str,
+    timeout_seconds: float,
+) -> Iterator[None]:
+    """Hold the cross-process advisory lock named ``key`` under ``<sidecar>/locks``."""
+    lock_dir = assert_unlinked_host_path(sidecar / "locks", allow_missing=True)
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_dir = assert_unlinked_host_path(lock_dir, allow_missing=False)
+    lock_name = f"{sha256_bytes(key.encode('utf-8'))}.lock"
+    lock_path = assert_unlinked_host_path(lock_dir / lock_name, allow_missing=True)
+    with lock_path.open("a+b") as lock_file:
+        lock_advisory_handle(lock_file, key, timeout_seconds)
+        try:
+            yield
+        finally:
+            unlock_advisory_handle(lock_file)

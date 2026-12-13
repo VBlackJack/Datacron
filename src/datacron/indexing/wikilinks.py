@@ -19,6 +19,7 @@ import re
 from collections.abc import Iterator
 from typing import Final, final
 
+from datacron.core.frontmatter import is_frontmatter_fence_line
 from datacron.core.markdown_headings import (
     OpenFence,
     fence_ranges,
@@ -156,12 +157,12 @@ def _excluded_code_ranges(
 def _frontmatter_range(content: str) -> tuple[int, int] | None:
     offset = 1 if content.startswith("\ufeff") else 0
     lines = split_markdown_lines(content[offset:])
-    if not lines or lines[0].strip() != "---":
+    if not lines or not is_frontmatter_fence_line(lines[0]):
         return None
     position = offset + len(lines[0])
     for line in lines[1:]:
         position += len(line)
-        if line.strip() == "---":
+        if is_frontmatter_fence_line(line):
             return offset, position
     return None
 

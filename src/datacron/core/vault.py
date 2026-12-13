@@ -29,20 +29,26 @@ import os
 import re
 import unicodedata
 from collections.abc import AsyncIterator, Mapping
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Final, final
 
 from datacron.core.config import (
+    DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
     MEMORY_ROOT_SUBFOLDERS,
     SIDECAR_DIR_NAME,
     Settings,
     VaultConfig,
     load_vault_config,
 )
-from datacron.core.durability import atomic_durable_write, read_bytes_with_windows_retry
+from datacron.core.durability import (
+    IDENTITY_LOCK_KEY,
+    atomic_durable_write,
+    hold_advisory_lock,
+    read_bytes_with_windows_retry,
+)
 from datacron.core.frontmatter import (
     FrontmatterError,
     build_tiered_alias_index,
@@ -325,7 +331,17 @@ class JsonIdStore:
     def _write_sync(self, data: dict[str, str]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         serialized = json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
-        atomic_durable_write(self._path, serialized.encode("utf-8"))
+        lock = (
+            hold_advisory_lock(
+                self._path.parent,
+                key=IDENTITY_LOCK_KEY,
+                timeout_seconds=DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
+            )
+            if self._path.parent.name.casefold() == SIDECAR_DIR_NAME.casefold()
+            else nullcontext()
+        )
+        with lock:
+            atomic_durable_write(self._path, serialized.encode("utf-8"))
 
     async def _ensure_loaded(self) -> dict[str, str]:
         if self._cache is None:
@@ -469,7 +485,8 @@ class FilesystemVaultReader:
             settings=settings,
         )
         self._extra_read_by_folded: dict[str, tuple[str, Path]] = {
-            prefix.casefold(): (prefix, root) for prefix, root in self._extra_read_vaults.items()
+            _admission_key(prefix): (prefix, root)
+            for prefix, root in self._extra_read_vaults.items()
         }
         # The memory root is settled by now. Passing ``None`` on would make the path
         # helper consult the process settings again; naming the vault root itself is
@@ -537,7 +554,7 @@ class FilesystemVaultReader:
                 raise ValueError(
                     f"Path {resolved} in docs vault is masked by memory vault {self._memory_root}."
                 )
-            if rel.parts and rel.parts[0].casefold() in self._extra_read_by_folded:
+            if rel.parts and _admission_key(rel.parts[0]) in self._extra_read_by_folded:
                 raise ValueError(
                     f"Path {resolved} in docs vault is masked by extra read vault {rel.parts[0]!r}."
                 )
@@ -559,6 +576,8 @@ class FilesystemVaultReader:
         resolved = path.expanduser().resolve()
         if not resolved.is_file():
             raise FileNotFoundError(f"Note not found: {resolved}")
+        if os.lstat(resolved).st_nlink > 1:
+            raise ValueError(f"Refusing hardlinked note file: {resolved}")
         if not self._is_inside_vault(resolved):
             raise ValueError(f"Path {resolved} is outside the vault root {self._vault_root}.")
 
@@ -704,7 +723,7 @@ class FilesystemVaultReader:
         rel = path.relative_to(self._vault_root)
         if not rel.parts:
             return True
-        top_folded = rel.parts[0].casefold()
+        top_folded = _admission_key(rel.parts[0])
         if top_folded in self._extra_read_by_folded:
             return False
         return not (self._memory_root is not None and is_memory_root_folder(top_folded))
@@ -714,8 +733,8 @@ class FilesystemVaultReader:
             return self._vault_root
         normalized = folder.strip().replace("\\", "/").lstrip("/")
         parts = PurePosixPath(normalized).parts if normalized else ()
-        if parts and parts[0].casefold() in self._extra_read_by_folded:
-            _, extra_root = self._extra_read_by_folded[parts[0].casefold()]
+        if parts and _admission_key(parts[0]) in self._extra_read_by_folded:
+            _, extra_root = self._extra_read_by_folded[_admission_key(parts[0])]
             target = extra_root.joinpath(*parts[1:]).resolve()
             if not self._is_inside_vault(target):
                 raise ValueError(f"Folder {folder!r} escapes vault root {self._vault_root}.")
@@ -754,6 +773,13 @@ class FilesystemVaultReader:
                     self._collect_markdown_paths_into(extra_root, results)
         return results
 
+    @staticmethod
+    def _is_hardlinked_entry(entry: os.DirEntry[str], entry_stat: os.stat_result) -> bool:
+        link_count = entry_stat.st_nlink
+        if link_count == 0:
+            link_count = os.lstat(entry.path).st_nlink
+        return link_count > 1
+
     def _collect_markdown_paths_into(self, directory: Path, results: list[Path]) -> None:
         try:
             with os.scandir(directory) as scanned:
@@ -766,6 +792,7 @@ class FilesystemVaultReader:
                 continue
             try:
                 is_directory = entry.is_dir(follow_symlinks=False)
+                entry_stat = entry.stat(follow_symlinks=False)
                 # A Windows junction is not a symlink to ``DirEntry`` and reads as
                 # a plain directory, so the walk descended into it and listed its
                 # notes under a second path: twice in a fallback listing, and a
@@ -773,14 +800,14 @@ class FilesystemVaultReader:
                 # path. The writer refuses the same links through this predicate.
                 # ``scandir`` carries the attributes and the reparse tag with the
                 # entry on Windows, so this asks the filesystem nothing new.
-                if is_directory and is_link_stat(entry.stat(follow_symlinks=False)):
+                if is_directory and is_link_stat(entry_stat):
                     continue
             except OSError:
                 continue
             if is_directory:
                 if directory == self._vault_root and (
                     (self._memory_root is not None and is_memory_root_folder(entry.name))
-                    or entry.name.casefold() in self._extra_read_by_folded
+                    or _admission_key(entry.name) in self._extra_read_by_folded
                 ):
                     continue
                 if not self._should_skip_dir(entry.name):
@@ -788,6 +815,11 @@ class FilesystemVaultReader:
                 continue
             is_markdown = entry.name.lower().endswith(_MARKDOWN_SUFFIX)
             if is_markdown and not self._should_skip_file(entry.name):
+                try:
+                    if self._is_hardlinked_entry(entry, entry_stat):
+                        continue
+                except OSError:
+                    continue
                 results.append(Path(entry.path))
         for subdirectory in subdirectories:
             self._collect_markdown_paths_into(subdirectory, results)

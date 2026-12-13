@@ -28,6 +28,8 @@ from pydantic import ValidationError
 from datacron import __version__
 from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import (
+    DEFAULT_EXCLUDED_FILES,
+    DEFAULT_EXCLUDED_FOLDERS,
     OrganizationConfig,
     Settings,
     VaultConfig,
@@ -188,6 +190,13 @@ def _safe_error_detail(exc: Exception, *, redactor: SecretRedactor | None) -> st
     return redactor.redact_text(detail) if redactor is not None else detail
 
 
+def _default_quality_admission_policy() -> NoteAdmissionPolicy:
+    return NoteAdmissionPolicy(
+        excluded_folders=SKIPPED_FOLDERS | frozenset(DEFAULT_EXCLUDED_FOLDERS),
+        excluded_files=frozenset(DEFAULT_EXCLUDED_FILES),
+    )
+
+
 def _load_quality_vault_config(
     vault_root: Path,
     settings: Settings,
@@ -197,18 +206,14 @@ def _load_quality_vault_config(
 ) -> tuple[VaultConfig | None, NoteAdmissionPolicy, list[QualityFinding]]:
     cfg_path = sidecar_vault_config(vault_root, settings=settings)
     if not cfg_path.is_file():
-        return (
-            None,
-            NoteAdmissionPolicy(excluded_folders=SKIPPED_FOLDERS, excluded_files=frozenset()),
-            [],
-        )
+        return None, _default_quality_admission_policy(), []
     try:
         vault_cfg = load_vault_config(cfg_path)
     except (OSError, TypeError, ValueError, ValidationError, yaml.YAMLError) as exc:
         detail = _safe_error_detail(exc, redactor=redactor)
         return (
             None,
-            NoteAdmissionPolicy(excluded_folders=SKIPPED_FOLDERS, excluded_files=frozenset()),
+            _default_quality_admission_policy(),
             [
                 QualityFinding(
                     rule_id=_RULE_SCAN_ERROR,
@@ -219,12 +224,11 @@ def _load_quality_vault_config(
                 )
             ],
         )
+    if vault_cfg is None:
+        return None, _default_quality_admission_policy(), []
     policy = NoteAdmissionPolicy(
-        excluded_folders=SKIPPED_FOLDERS
-        | (frozenset(vault_cfg.excluded_folders) if vault_cfg is not None else frozenset()),
-        excluded_files=(
-            frozenset(vault_cfg.excluded_files) if vault_cfg is not None else frozenset()
-        ),
+        excluded_folders=SKIPPED_FOLDERS | frozenset(vault_cfg.excluded_folders),
+        excluded_files=frozenset(vault_cfg.excluded_files),
     )
     return vault_cfg, policy, []
 
@@ -459,6 +463,20 @@ async def run_quality_check_async(
     vault_cfg, admission_policy, cfg_findings = _load_quality_vault_config(
         resolved_vault, active, redactor=redactor, locale=locale
     )
+    if cfg_findings:
+        return QualityCheckReport(
+            version=__version__,
+            vault_root=str(resolved_vault),
+            passed=False,
+            failed_gates=("scan_errors",),
+            finding_count=len(cfg_findings),
+            secret_count=0,
+            broken_link_count=0,
+            stale_count=0,
+            invalid_freshness_count=0,
+            findings=tuple(cfg_findings),
+            scan_error_count=len(cfg_findings),
+        )
     org_cfg = vault_cfg.organization if vault_cfg is not None else None
     (
         parsed_notes,

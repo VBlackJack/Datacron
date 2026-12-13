@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -861,12 +862,28 @@ def _assert_target_note_admitted(scope: VaultScope, rel_path: str) -> None:
         )
 
 
+def _effective_scope_extra_read_vaults(scope: VaultScope | None) -> dict[str, Path]:
+    if scope is None:
+        return {}
+    extra = getattr(scope, "extra_read_vaults", None)
+    if isinstance(extra, Mapping):
+        return {
+            str(prefix): Path(root)
+            for prefix, root in extra.items()
+            if isinstance(prefix, str) and isinstance(root, Path)
+        }
+    return {}
+
+
 def _rel_path_for_admitted_path(
     path: Path,
     *,
     vault_root: Path,
     scope: VaultScope | None = None,
 ) -> str:
+    for prefix, extra_root in _effective_scope_extra_read_vaults(scope).items():
+        if path.is_relative_to(extra_root):
+            return PurePosixPath(prefix, *path.relative_to(extra_root).parts).as_posix()
     mem_root = _effective_scope_memory_root(scope)
     if mem_root is not None and path.is_relative_to(mem_root):
         return path.relative_to(mem_root).as_posix()
@@ -876,31 +893,63 @@ def _rel_path_for_admitted_path(
 def _initial_admitted_roots(
     vault_root: Path,
     mem_root: Path | None,
+    extra_read_vaults: Mapping[str, Path],
 ) -> list[tuple[Path, Path]]:
     roots: list[tuple[Path, Path]] = [(vault_root, vault_root)]
-    if mem_root is None:
-        return roots
-    for subfolder in MEMORY_ROOT_SUBFOLDERS:
-        mem_subdir = mem_root / subfolder
+    if mem_root is not None:
+        for subfolder in MEMORY_ROOT_SUBFOLDERS:
+            mem_subdir = mem_root / subfolder
+            try:
+                unlinked_mem = assert_path_chain_without_links(
+                    mem_subdir,
+                    anchor=mem_root,
+                    allow_missing=True,
+                )
+            except (FileNotFoundError, LinkedPathError, OSError) as exc:
+                raise OrganizationManifestError(
+                    "vault_path_invalid",
+                    f"Linked or unreadable memory directory: {exc}",
+                ) from exc
+            if unlinked_mem.is_dir():
+                roots.append((mem_root, unlinked_mem))
+    for extra_root in extra_read_vaults.values():
         try:
-            unlinked_mem = assert_path_chain_without_links(
-                mem_subdir,
-                anchor=mem_root,
+            unlinked_extra = assert_path_chain_without_links(
+                extra_root,
+                anchor=extra_root,
                 allow_missing=True,
             )
         except (FileNotFoundError, LinkedPathError, OSError) as exc:
             raise OrganizationManifestError(
                 "vault_path_invalid",
-                f"Linked or unreadable memory directory: {exc}",
+                f"Linked or unreadable mounted directory: {exc}",
             ) from exc
-        if unlinked_mem.is_dir():
-            roots.append((mem_root, unlinked_mem))
+        if unlinked_extra.is_dir():
+            roots.append((extra_root, unlinked_extra))
     return roots
+
+
+def _is_masked_docs_root_entry(
+    entry_name: str,
+    *,
+    anchor_root: Path,
+    directory: Path,
+    vault_root: Path,
+    mem_root: Path | None,
+    extra_folded: set[str],
+) -> bool:
+    if anchor_root != vault_root or directory != vault_root:
+        return False
+    if mem_root is not None and is_memory_root_folder(entry_name):
+        return True
+    return unicodedata.normalize("NFC", entry_name).casefold() in extra_folded
 
 
 def _collect_admitted_note_paths(vault_root: Path, scope: VaultScope) -> tuple[Path, ...]:
     mem_root = _effective_scope_memory_root(scope)
-    pending = _initial_admitted_roots(vault_root, mem_root)
+    extra_read_vaults = _effective_scope_extra_read_vaults(scope)
+    extra_folded = {unicodedata.normalize("NFC", prefix).casefold() for prefix in extra_read_vaults}
+    pending = _initial_admitted_roots(vault_root, mem_root, extra_read_vaults)
 
     discovered: list[Path] = []
     excludes_folder = _scope_excludes_folder(scope)
@@ -914,11 +963,13 @@ def _collect_admitted_note_paths(vault_root: Path, scope: VaultScope) -> tuple[P
                 f"Cannot enumerate vault directory {directory}: {exc}",
             ) from exc
         for entry in entries:
-            if (
-                mem_root is not None
-                and anchor_root == vault_root
-                and directory == vault_root
-                and is_memory_root_folder(entry.name)
+            if _is_masked_docs_root_entry(
+                entry.name,
+                anchor_root=anchor_root,
+                directory=directory,
+                vault_root=vault_root,
+                mem_root=mem_root,
+                extra_folded=extra_folded,
             ):
                 continue
             try:
@@ -935,7 +986,7 @@ def _collect_admitted_note_paths(vault_root: Path, scope: VaultScope) -> tuple[P
                 continue
             if not unlinked.is_file() or unlinked.suffix.casefold() != MARKDOWN_SUFFIX:
                 continue
-            rel_path = unlinked.relative_to(anchor_root).as_posix()
+            rel_path = _rel_path_for_admitted_path(unlinked, vault_root=vault_root, scope=scope)
             try:
                 admitted = scope.authorize_note_rel_path(rel_path)
             except NoteAdmissionError:

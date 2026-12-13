@@ -25,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
@@ -45,7 +46,7 @@ from datacron.core.case_folding import case_folding_for, fold_path_key
 from datacron.core.config import (
     CANONICAL_ULID_PATTERN,
     LEGACY_NOTE_ID_PATTERN,
-    MEMORY_SUBFOLDER_NAME,
+    MEMORY_ROOT_SUBFOLDERS,
     SIDECAR_DIR_NAME,
     VaultConfig,
 )
@@ -92,8 +93,10 @@ from datacron.core.paths import (
     ASCII_CONTROL_CHAR_BOUNDARY,
     PathConfinementError,
     assert_within_paths,
+    effective_extra_read_vaults,
     effective_memory_root,
-    is_memory_rel_path,
+    is_memory_root_folder,
+    is_memory_root_rel_path,
     strict_json_loads,
 )
 from datacron.core.recovery import BlockedOperation
@@ -460,12 +463,21 @@ class OrganizationBatchTransaction:
         *,
         write_paths: Iterable[Path],
         memory_root: Path | None = None,
+        extra_read_vaults: Mapping[str, Path] | None = None,
     ) -> None:
         self._vault_root = vault_root.expanduser().resolve()
         self._memory_root = effective_memory_root(
             self._vault_root,
             memory_root=memory_root,
         )
+        self._extra_read_vaults = effective_extra_read_vaults(
+            self._vault_root,
+            extra_read_vaults=extra_read_vaults,
+        )
+        self._extra_read_by_folded: dict[str, tuple[str, Path]] = {
+            unicodedata.normalize("NFC", prefix).casefold(): (prefix, root)
+            for prefix, root in self._extra_read_vaults.items()
+        }
         self._sidecar_root = (
             self._memory_root if self._memory_root is not None else self._vault_root
         )
@@ -1509,14 +1521,31 @@ class OrganizationBatchTransaction:
         _scope, policy = self._live_organization_policy()
         notes = self._collect_live_admitted_note_paths(self._vault_root, policy)
         if self._memory_root is not None:
-            mem_subdir = assert_path_chain_without_links(
-                self._memory_root / MEMORY_SUBFOLDER_NAME,
-                anchor=self._memory_root,
+            for subfolder in MEMORY_ROOT_SUBFOLDERS:
+                mem_subdir = assert_path_chain_without_links(
+                    self._memory_root / subfolder,
+                    anchor=self._memory_root,
+                    allow_missing=True,
+                )
+                if mem_subdir.is_dir():
+                    for identity, item in self._collect_live_admitted_note_paths(
+                        mem_subdir,
+                        policy,
+                    ).items():
+                        if identity in notes:
+                            raise OperationLogError(
+                                f"live scope contains case-colliding notes: {item[0]!r}"
+                            )
+                        notes[identity] = item
+        for extra_root in self._extra_read_vaults.values():
+            unlinked_extra = assert_path_chain_without_links(
+                extra_root,
+                anchor=extra_root,
                 allow_missing=True,
             )
-            if mem_subdir.is_dir():
+            if unlinked_extra.is_dir():
                 for identity, item in self._collect_live_admitted_note_paths(
-                    mem_subdir,
+                    unlinked_extra,
                     policy,
                 ).items():
                     if identity in notes:
@@ -1528,28 +1557,33 @@ class OrganizationBatchTransaction:
             cached[_LIVE_ADMITTED_KEY] = dict(notes)
         return notes
 
+    def _anchor_for_live_root(self, root: Path) -> Path:
+        for extra_root in self._extra_read_vaults.values():
+            if root.is_relative_to(extra_root):
+                return extra_root
+        if self._memory_root is not None and root.is_relative_to(self._memory_root):
+            return self._memory_root
+        return self._vault_root
+
     def _collect_live_admitted_note_paths(
         self,
         root: Path,
         policy: NoteAdmissionPolicy,
     ) -> dict[str, tuple[str, Path]]:
-        anchor_root = (
-            self._memory_root
-            if self._memory_root is not None and root.is_relative_to(self._memory_root)
-            else self._vault_root
-        )
+        anchor_root = self._anchor_for_live_root(root)
         pending_directories = [root]
         notes: dict[str, tuple[str, Path]] = {}
         while pending_directories:
             directory = pending_directories.pop()
             for candidate in sorted(directory.iterdir()):
-                if (
-                    self._memory_root is not None
-                    and anchor_root == self._vault_root
-                    and directory == self._vault_root
-                    and candidate.name.casefold() == MEMORY_SUBFOLDER_NAME.casefold()
-                ):
-                    continue
+                if anchor_root == self._vault_root and directory == self._vault_root:
+                    if self._memory_root is not None and is_memory_root_folder(candidate.name):
+                        continue
+                    if (
+                        unicodedata.normalize("NFC", candidate.name).casefold()
+                        in self._extra_read_by_folded
+                    ):
+                        continue
                 safe_candidate = assert_path_chain_without_links(
                     candidate,
                     anchor=anchor_root,
@@ -2705,7 +2739,7 @@ class OrganizationBatchTransaction:
         if (
             normalized.casefold() == SIDECAR_DIR_NAME.casefold()
             or normalized.casefold().startswith(f"{SIDECAR_DIR_NAME.casefold()}/")
-            or is_memory_rel_path(normalized)
+            or is_memory_root_rel_path(normalized)
         ):
             return self._sidecar_root
         return self._vault_root
@@ -2726,6 +2760,20 @@ class OrganizationBatchTransaction:
 
     def _relative_path(self, path: Path) -> str:
         expanded = path.expanduser()
+        for prefix, extra_root in self._extra_read_vaults.items():
+            try:
+                safe_extra = assert_path_chain_without_links(
+                    expanded,
+                    anchor=extra_root,
+                    allow_missing=True,
+                )
+                rel_extra = safe_extra.relative_to(extra_root)
+            except (OSError, ValueError):
+                rel_extra = None
+            if rel_extra is not None:
+                if not rel_extra.parts or any(part in {"", ".", ".."} for part in rel_extra.parts):
+                    raise BatchConflictError(f"invalid vault-relative batch path: {path}")
+                return PurePosixPath(prefix, *rel_extra.parts).as_posix()
         if self._memory_root is not None:
             try:
                 safe_mem = assert_path_chain_without_links(
@@ -2740,11 +2788,10 @@ class OrganizationBatchTransaction:
                 if (
                     not rel_mem.parts
                     or any(part in {"", ".", ".."} for part in rel_mem.parts)
-                    or rel_mem.parts[0].casefold()
-                    not in {
-                        MEMORY_SUBFOLDER_NAME.casefold(),
-                        SIDECAR_DIR_NAME.casefold(),
-                    }
+                    or not (
+                        is_memory_root_folder(rel_mem.parts[0])
+                        or rel_mem.parts[0].casefold() == SIDECAR_DIR_NAME.casefold()
+                    )
                 ):
                     raise BatchConflictError(f"invalid vault-relative batch path: {path}")
                 return rel_mem.as_posix()
@@ -2759,10 +2806,12 @@ class OrganizationBatchTransaction:
             raise BatchConflictError(f"batch path is outside vault root: {path}") from exc
         if not relative.parts or any(part in {"", ".", ".."} for part in relative.parts):
             raise BatchConflictError(f"invalid vault-relative batch path: {path}")
-        if self._memory_root is not None and relative.parts[0].casefold() in {
-            MEMORY_SUBFOLDER_NAME.casefold(),
-            SIDECAR_DIR_NAME.casefold(),
-        }:
+        if self._memory_root is not None and (
+            is_memory_root_folder(relative.parts[0])
+            or relative.parts[0].casefold() == SIDECAR_DIR_NAME.casefold()
+        ):
+            raise BatchConflictError(f"batch path is outside vault root: {path}")
+        if unicodedata.normalize("NFC", relative.parts[0]).casefold() in self._extra_read_by_folded:
             raise BatchConflictError(f"batch path is outside vault root: {path}")
         return relative.as_posix()
 
