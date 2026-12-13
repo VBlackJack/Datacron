@@ -163,6 +163,7 @@
       "client_prompt": "MCP client",
       "scope_prompt": "Install scope",
       "durability_prompt": "Durability mode",
+      "durability_prompt_differ": "Durability mode (existing entries differ; '{keep}' leaves each one as it is)",
       "write_prompt": "Let my AI assistants write notes (in 3 dedicated subfolders only)?",
       "write_paths_prompt": "Write-allowlisted directories (separate with {separator})",
       "write_paths_required": "At least one write-allowlisted directory is required.",
@@ -194,6 +195,7 @@
       "summary_writing_enabled": "  writing:    enabled -> {paths}{suffix}",
       "summary_writing_disabled": "  writing:    disabled",
       "summary_durability": "  durability: {value}{suffix}",
+      "summary_durability_mixed": "mixed (differs between clients)",
       "summary_tools": "  tools:      {profile}{suffix}",
       "summary_runbooks": "  runbooks:   {path}{suffix}",
       "summary_read_only": "  read-only:  {state}{suffix}",
@@ -808,6 +810,7 @@
       "result_source_cleaned": "Source removed from the Docs Vault",
       "result_source_kept": "Source kept in the Docs Vault",
       "result_clients": "Reconfigured clients",
+      "result_client_detail": " - {detail}",
       "result_warnings": "Warnings",
       "result_mode": "Mode",
       "result_stats": "Statistics",
@@ -946,6 +949,8 @@
       "status_unknown": "status unknown",
       "status_installed": "installed",
       "status_failed": "failed",
+      "target_detail": " - {detail}",
+      "write_choice_not_saved": "The write choice could not be saved in the Companion profile; the client entries are configured.",
       "targets_label": "MCP client configuration status",
       "configure_done_one": "{count} client configured, {failed} failed. Restart the client to apply the change.",
       "configure_done_other": "{count} clients configured, {failed} failed. Restart the clients to apply the change.",
@@ -1243,6 +1248,16 @@
     "secret_detected": "Potential secret ({rule}): {snippet}",
     "secret_scan_read_failed": "Failed to read note for secret scanning: {rel_path}",
     "broken_wikilink": "Broken wikilink target [[{alias}]]."
+  },
+  "installers": {
+    "foreign_files": {
+      "appeared": "{path} appeared while Datacron was preparing the update; refusing to overwrite concurrent edits.",
+      "disappeared": "{path} disappeared while Datacron was preparing the update; refusing to overwrite concurrent edits.",
+      "changed": "{path} changed while Datacron was preparing the update; refusing to overwrite concurrent edits.",
+      "cannot_inspect": "cannot inspect {path}: {detail}",
+      "linked": "{path} is a link to {target}; Datacron will not replace a link with a regular file. Edit the target directly, or remove the link first.",
+      "backup_linked": "{path} is a link to {target}; Datacron will not write a backup through a link. Remove the link first."
+    }
   },
   "protocol": {
     "cursor_manual": "Cursor global rules are set in Settings > Rules (there is no user-global rules file). Paste this block there:\n\n{block}",

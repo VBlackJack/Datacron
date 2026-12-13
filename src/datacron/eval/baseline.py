@@ -26,6 +26,7 @@ from pydantic import BaseModel, ConfigDict
 from datacron import __version__
 from datacron.core.config import (
     CONFIDENCE_PENALTY,
+    SIDECAR_DIR_NAME,
     SUPERSEDED_DEMOTION_FACTOR,
     Settings,
     VaultConfig,
@@ -39,7 +40,9 @@ __all__ = [
     "baseline_path",
     "compare_with_baseline",
     "eval_config_hash",
+    "legacy_baseline_path",
     "load_baseline",
+    "readable_baseline_path",
     "save_baseline",
 ]
 
@@ -78,6 +81,26 @@ class BaselineComparison(BaseModel):
 def baseline_path(vault_root: Path, *, settings: Settings | None = None) -> Path:
     """Return the canonical vault-local baseline path."""
     return sidecar_dir(vault_root, settings=settings) / _BASELINE_REL_PATH
+
+
+def legacy_baseline_path(vault_root: Path) -> Path:
+    """Return where earlier versions saved the baseline: under the docs root, always.
+
+    In a Dual-Vault layout the sidecar now resolves to the memory root, so a
+    baseline saved before that sits at this other location.
+    """
+    return vault_root.expanduser().resolve() / SIDECAR_DIR_NAME / _BASELINE_REL_PATH
+
+
+def readable_baseline_path(vault_root: Path, *, settings: Settings | None = None) -> Path:
+    """Return the baseline to read: the canonical path, else the legacy one when only it exists."""
+    target = baseline_path(vault_root, settings=settings)
+    if target.is_file():
+        return target
+    legacy = legacy_baseline_path(vault_root)
+    if legacy != target and legacy.is_file():
+        return legacy
+    return target
 
 
 def eval_config_hash(settings: Settings, vault_config: VaultConfig) -> str:
@@ -158,7 +181,7 @@ def load_baseline(vault_root: Path, *, settings: Settings | None = None) -> Eval
     reported: a baseline written under a different shape loads with empty
     metrics, and empty metrics are what no later run can regress against.
     """
-    target = baseline_path(vault_root, settings=settings)
+    target = readable_baseline_path(vault_root, settings=settings)
     baseline = EvalBaseline.model_validate_json(target.read_text(encoding=_ENCODING_UTF8))
     if baseline.schema_version != _BASELINE_SCHEMA_VERSION:
         raise ValueError(

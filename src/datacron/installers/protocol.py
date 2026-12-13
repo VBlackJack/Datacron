@@ -178,6 +178,7 @@ def install_memory_protocol(
     *,
     project_dir: Path | None = None,
     scope: str = SCOPE_USER,
+    locale: str = DEFAULT_LOCALE,
 ) -> list[ProtocolInstallOutcome]:
     """Install or refresh the protocol for one client in one concrete scope."""
     concrete_scope = _validate_scope(scope)
@@ -188,6 +189,7 @@ def install_memory_protocol(
         operation="install",
         project_dir=project_dir,
         scope=concrete_scope,
+        locale=locale,
     )
 
 
@@ -196,6 +198,7 @@ def uninstall_memory_protocol(
     *,
     project_dir: Path | None = None,
     scope: str = SCOPE_USER,
+    locale: str = DEFAULT_LOCALE,
 ) -> list[ProtocolInstallOutcome]:
     """Remove the protocol for one client in one concrete scope."""
     concrete_scope = _validate_scope(scope)
@@ -206,6 +209,7 @@ def uninstall_memory_protocol(
         operation="uninstall",
         project_dir=project_dir,
         scope=concrete_scope,
+        locale=locale,
     )
 
 
@@ -277,6 +281,7 @@ def _apply_to_clients(
     operation: _Operation,
     project_dir: Path | None,
     scope: _Scope,
+    locale: str = DEFAULT_LOCALE,
 ) -> list[ProtocolInstallOutcome]:
     outcomes: list[ProtocolInstallOutcome] = []
     for client_id in clients:
@@ -333,7 +338,7 @@ def _apply_to_clients(
             )
             continue
         if client_id == CURSOR and operation == "install":
-            outcomes.append(_install_cursor_protocol(display_name))
+            outcomes.append(_install_cursor_protocol(display_name, locale=locale))
             continue
         if client_id == VS_CODE:
             outcomes.append(
@@ -377,7 +382,9 @@ def _is_project_rule_installed_at_home(path: Path) -> bool:
     return text == _CURSOR_RULE_CONTENT
 
 
-def _install_cursor_protocol(display_name: str) -> ProtocolInstallOutcome:
+def _install_cursor_protocol(
+    display_name: str, *, locale: str = DEFAULT_LOCALE
+) -> ProtocolInstallOutcome:
     """Remove obsolete Cursor blocks and return manual global-rule instructions."""
     paths = _cursor_instruction_paths()
     current_path: Path | None = None
@@ -385,7 +392,7 @@ def _install_cursor_protocol(display_name: str) -> ProtocolInstallOutcome:
     # Validate every existing file, and that each rewrite would be accepted,
     # before changing either one. A malformed or linked legacy file must not
     # leave the migration half-applied.
-    defect = _cursor_legacy_defect()
+    defect = _cursor_legacy_defect(locale=locale)
     if defect is not None:
         _LOGGER.warning("Protocol install failed for %s: %s", display_name, defect.detail)
         return ProtocolInstallOutcome(
@@ -777,7 +784,7 @@ class _LegacyDefect:
     detail: str
 
 
-def _cursor_legacy_defect() -> _LegacyDefect | None:
+def _cursor_legacy_defect(*, locale: str = DEFAULT_LOCALE) -> _LegacyDefect | None:
     """Return the first legacy Cursor file the installer would refuse, in install order.
 
     A file is refused when it cannot be read as UTF-8, carries broken markers, or
@@ -798,7 +805,7 @@ def _cursor_legacy_defect() -> _LegacyDefect | None:
             continue
         if not _block_removal_text(text, span).strip():
             continue
-        refusal = foreign_file_check(path)
+        refusal = foreign_file_check(path, locale=locale)
         if refusal is not None:
             reason: Literal["defect", "linked"] = "linked" if refusal.kind == "linked" else "defect"
             return _LegacyDefect(path=path, reason=reason, detail=refusal.message)

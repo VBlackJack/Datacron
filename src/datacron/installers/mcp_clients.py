@@ -45,6 +45,7 @@ from typing import Any, Final
 import tomli_w
 
 from datacron.core.logger import get_logger
+from datacron.i18n import DEFAULT_LOCALE
 from datacron.installers.claude_desktop import (
     ClaudeDesktopConfigError,
     config_path_for_platform,
@@ -408,6 +409,7 @@ def install_targets(
     env: dict[str, str],
     removed_env: Iterable[str] = (),
     default_env: Mapping[str, str] | None = None,
+    locale: str = DEFAULT_LOCALE,
 ) -> list[InstallOutcome]:
     """Write the Datacron server entry into each target, collecting outcomes.
 
@@ -427,6 +429,7 @@ def install_targets(
                 env=env,
                 removed_env=removed,
                 default_env=default_env,
+                locale=locale,
             )
             outcomes.append(
                 InstallOutcome(
@@ -506,6 +509,7 @@ def _install_one(
     env: dict[str, str],
     removed_env: tuple[str, ...] = (),
     default_env: Mapping[str, str] | None = None,
+    locale: str = DEFAULT_LOCALE,
 ) -> Mapping[str, object]:
     """Write one entry and return the environment it holds after the merge."""
     if target.fmt == _FMT_JSON_MCPSERVERS:
@@ -515,6 +519,7 @@ def _install_one(
             _stdio_entry(command, args, env),
             removed_env,
             default_env=default_env,
+            locale=locale,
         )
     if target.fmt == _FMT_JSON_SERVERS:
         return _merge_json(
@@ -523,6 +528,7 @@ def _install_one(
             _stdio_entry(command, args, env, with_type=True),
             removed_env,
             default_env=default_env,
+            locale=locale,
         )
     if target.fmt == _FMT_TOML:
         return _merge_toml(
@@ -532,6 +538,7 @@ def _install_one(
             env=env,
             removed_env=removed_env,
             default_env=default_env,
+            locale=locale,
         )
     raise MCPClientError(  # pragma: no cover - guarded by _client_format
         f"Unknown config format: {target.fmt!r}"
@@ -573,6 +580,7 @@ def _merge_json(
     removed_env: tuple[str, ...] = (),
     *,
     default_env: Mapping[str, str] | None = None,
+    locale: str = DEFAULT_LOCALE,
 ) -> Mapping[str, object]:
     config, raw_bytes = _load_json_with_bytes(path)
     servers = config.setdefault(servers_key, {})
@@ -590,6 +598,7 @@ def _merge_json(
         serialized.encode("utf-8"),
         expected_bytes=raw_bytes,
         expect_absent=raw_bytes is None,
+        locale=locale,
     )
     return _entry_env(merged)
 
@@ -602,6 +611,7 @@ def _merge_toml(
     env: dict[str, str],
     removed_env: tuple[str, ...] = (),
     default_env: Mapping[str, str] | None = None,
+    locale: str = DEFAULT_LOCALE,
 ) -> Mapping[str, object]:
     config, raw_bytes = _load_toml_with_bytes(path)
     servers = config.setdefault("mcp_servers", {})
@@ -619,6 +629,7 @@ def _merge_toml(
         tomli_w.dumps(config).encode("utf-8"),
         expected_bytes=raw_bytes,
         expect_absent=raw_bytes is None,
+        locale=locale,
     )
     return _entry_env(merged)
 
@@ -832,6 +843,7 @@ def _atomic_write(
     *,
     expected_bytes: bytes | None = None,
     expect_absent: bool = False,
+    locale: str = DEFAULT_LOCALE,
 ) -> None:
     """Replace a client config through the shared writer for foreign files.
 
@@ -845,4 +857,5 @@ def _atomic_write(
         error=MCPClientError,
         expected_bytes=expected_bytes,
         expect_absent=expect_absent,
+        locale=locale,
     )

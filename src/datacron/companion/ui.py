@@ -1167,7 +1167,7 @@ function renderMcpSetup(out) {
   appendList(box, null, (out.installed || []).map((item) =>
     item.display_name + " (" + translateChoice("scope", item.scope) + "): " +
     i18nText(item.installed ? "mcp.status_installed" : "mcp.status_failed") +
-    (item.detail ? " - " + item.detail : "")));
+    (item.detail ? formatText(i18nText("mcp.target_detail"), { detail: item.detail }) : "")));
   if (out.warnings && out.warnings.length) {
     appendList(box, i18nText("mcp.warnings_title"), out.warnings);
   }
@@ -1213,7 +1213,8 @@ function renderMigration(mig, clientsRequested) {
   box.appendChild(sourceState);
   if (clientsRequested) {
     appendList(box, i18nText("vaults.result_clients"), (mig.client_installs || []).map((item) => {
-      const detail = !item.installed && item.detail ? " - " + item.detail : "";
+      const detail = !item.installed && item.detail
+        ? formatText(i18nText("vaults.result_client_detail"), { detail: item.detail }) : "";
       return item.display_name + " (" + translateChoice("scope", item.scope) + "): " +
         i18nText(item.installed ? "mcp.status_installed" : "mcp.status_failed") + detail;
     }));

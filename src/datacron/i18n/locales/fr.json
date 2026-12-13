@@ -163,6 +163,7 @@
       "client_prompt": "Client MCP",
       "scope_prompt": "Portée d'installation",
       "durability_prompt": "Mode de durabilité",
+      "durability_prompt_differ": "Mode de durabilité (les entrées existantes diffèrent ; '{keep}' laisse chacune telle quelle)",
       "write_prompt": "Autoriser mes assistants IA à écrire des notes (dans 3 sous-dossiers dédiés uniquement) ?",
       "write_paths_prompt": "Répertoires de la liste d'autorisation d'écriture (séparés par {separator})",
       "write_paths_required": "Au moins un répertoire de la liste d'autorisation d'écriture est requis.",
@@ -194,6 +195,7 @@
       "summary_writing_enabled": "  écriture:      activée -> {paths}{suffix}",
       "summary_writing_disabled": "  écriture:      désactivée",
       "summary_durability": "  durabilité:    {value}{suffix}",
+      "summary_durability_mixed": "mixte (différente selon les clients)",
       "summary_tools": "  outils:        {profile}{suffix}",
       "summary_runbooks": "  runbooks:      {path}{suffix}",
       "summary_read_only": "  lecture seule: {state}{suffix}",
@@ -808,6 +810,7 @@
       "result_source_cleaned": "Source supprimée du Vault Docs",
       "result_source_kept": "Source conservée dans le Vault Docs",
       "result_clients": "Clients reconfigurés",
+      "result_client_detail": " - {detail}",
       "result_warnings": "Avertissements",
       "result_mode": "Mode",
       "result_stats": "Statistiques",
@@ -946,6 +949,8 @@
       "status_unknown": "état inconnu",
       "status_installed": "installé",
       "status_failed": "échec",
+      "target_detail": " - {detail}",
+      "write_choice_not_saved": "Le choix d'écriture n'a pas pu être enregistré dans le profil du Companion ; les entrées des clients sont configurées.",
       "targets_label": "État de la configuration des clients MCP",
       "configure_done_one": "{count} client configuré, {failed} en échec. Redémarrez le client pour appliquer le changement.",
       "configure_done_other": "{count} clients configurés, {failed} en échec. Redémarrez les clients pour appliquer le changement.",
@@ -1243,6 +1248,16 @@
     "secret_detected": "Secret potentiel ({rule}) : {snippet}",
     "secret_scan_read_failed": "Échec de lecture de la note pour l'analyse de secrets : {rel_path}",
     "broken_wikilink": "Cible de lien wiki cassée [[{alias}]]."
+  },
+  "installers": {
+    "foreign_files": {
+      "appeared": "{path} est apparu pendant que Datacron préparait la mise à jour ; refus d'écraser des modifications concurrentes.",
+      "disappeared": "{path} a disparu pendant que Datacron préparait la mise à jour ; refus d'écraser des modifications concurrentes.",
+      "changed": "{path} a changé pendant que Datacron préparait la mise à jour ; refus d'écraser des modifications concurrentes.",
+      "cannot_inspect": "impossible d'inspecter {path} : {detail}",
+      "linked": "{path} est un lien vers {target} ; Datacron ne remplacera pas un lien par un fichier ordinaire. Modifiez directement la cible, ou supprimez d'abord le lien.",
+      "backup_linked": "{path} est un lien vers {target} ; Datacron n'écrira pas de sauvegarde à travers un lien. Supprimez d'abord le lien."
+    }
   },
   "protocol": {
     "cursor_manual": "Les règles globales Cursor sont définies dans Settings > Rules (il n'existe pas de fichier global utilisateur). Collez ce bloc :\n\n{block}",

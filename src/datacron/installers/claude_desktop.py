@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from datacron.core.logger import get_logger
+from datacron.i18n import DEFAULT_LOCALE
 from datacron.installers.env_merge import ENV_READ_PATHS, ENV_VAULT_ROOT, merge_server_entry
 from datacron.installers.foreign_files import replace_foreign_file
 
@@ -174,6 +175,7 @@ def install_claude_desktop_config(
     extra_env: dict[str, str] | None = None,
     removed_env: Iterable[str] = (),
     default_env: Mapping[str, str] | None = None,
+    locale: str = DEFAULT_LOCALE,
 ) -> Path:
     """Install Datacron into the Claude Desktop ``claude_desktop_config.json``.
 
@@ -191,6 +193,7 @@ def install_claude_desktop_config(
             subprocess environment.
         removed_env: Env var names the caller explicitly turns off; they are
             dropped from the existing entry instead of being preserved.
+        locale: Catalog locale of the refusal messages of the writer.
 
     Returns:
         The :class:`Path` of the config file that was written.
@@ -250,6 +253,7 @@ def install_claude_desktop_config(
         config,
         expected_bytes=raw_bytes,
         expect_absent=raw_bytes is None,
+        locale=locale,
     )
     _LOGGER.info("Wrote %s entries to %s", len(servers), target)
     return target
@@ -325,6 +329,7 @@ def _write_atomically(
     *,
     expected_bytes: bytes | None = None,
     expect_absent: bool = False,
+    locale: str = DEFAULT_LOCALE,
 ) -> None:
     """Replace this client's config durably, keeping a copy of what was there.
 
@@ -343,4 +348,5 @@ def _write_atomically(
         error=ClaudeDesktopConfigError,
         expected_bytes=expected_bytes,
         expect_absent=expect_absent,
+        locale=locale,
     )

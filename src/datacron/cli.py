@@ -21,6 +21,7 @@ and MCP server management commands.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import os
 import sqlite3
@@ -31,7 +32,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, TypeVar
+from typing import TYPE_CHECKING, Any, Final, TypeVar, cast
 
 import click
 import typer
@@ -128,6 +129,7 @@ from datacron.setup_wizard import (
     CLIENT_CHOICES,
     CLIENT_NONE,
     DEFAULT_WRITE_SUBFOLDERS,
+    DURABILITY_MIXED,
     INSTALL_SCOPE_BOTH,
     INSTALL_SCOPE_CHOICES,
     INSTALL_SCOPE_USER,
@@ -139,9 +141,10 @@ from datacron.setup_wizard import (
     _scopes_for,
     apply_setup_preset,
     default_write_paths,
-    existing_client_durability,
+    existing_client_durabilities,
     existing_client_settings,
     get_user_write_env,
+    resolve_policy_tool_profile,
     run_setup,
 )
 
@@ -152,6 +155,10 @@ if TYPE_CHECKING:
     from datacron.team_template import TeamTemplate
 
 _OptT = TypeVar("_OptT")
+_ProtocolWriterT = TypeVar("_ProtocolWriterT", bound=Callable[..., Any])
+
+# Prompt answer that leaves each client entry's own durability mode untouched.
+_DURABILITY_KEEP: Final[str] = "keep"
 
 __all__ = ["app", "mcp_entry"]
 
@@ -2201,15 +2208,16 @@ def setup(
             return
     resolved_client = _prompt_client(client, assume_yes)
     resolved_scope = _prompt_scope(scope, resolved_client, assume_yes)
-    current_durability = (
-        existing_client_durability(resolved_vault, resolved_client, resolved_scope)
+    held_durabilities = (
+        existing_client_durabilities(resolved_vault, resolved_client, resolved_scope)
         if not assume_yes and eff_durability is None
-        else None
+        else frozenset[str]()
     )
     resolved_durability = _prompt_durability(
         eff_durability,
         assume_yes,
-        current_durability=current_durability,
+        current_durability=next(iter(held_durabilities)) if len(held_durabilities) == 1 else None,
+        entries_differ=len(held_durabilities) > 1,
     )
     # Interactive prompts default to what this vault's client entry already holds,
     # so Enter on a rerun keeps it. They defaulted to "no", and a "no" now removes
@@ -2391,7 +2399,6 @@ def migrate_memory(
                 enable_write=resolved_enable_write,
                 keep_client_write=enable_write is None,
                 settings=settings,
-                locale=cli_locale(),
             )
         )
     except (MigrationError, NotADirectoryError, OSError, ValueError) as exc:
@@ -2649,12 +2656,25 @@ def _prompt_durability(
     assume_yes: bool,
     *,
     current_durability: str | None = None,
+    entries_differ: bool = False,
 ) -> str | None:
+    """Resolve the durability choice; ``None`` keeps what each client entry holds.
+
+    When the existing entries hold different modes, Enter keeps each entry as it
+    is; a mode typed explicitly applies to all of them.
+    """
     if durability is not None:
         return durability
     if assume_yes:
         return None
     _explain(_SetupPrompt.DURABILITY)
+    if entries_differ:
+        chosen: str = typer.prompt(
+            t("cli.setup.durability_prompt_differ", keep=_DURABILITY_KEEP),
+            default=_DURABILITY_KEEP,
+            type=click.Choice([*sorted(VALID_DURABILITY_MODES), _DURABILITY_KEEP]),
+        )
+        return None if chosen == _DURABILITY_KEEP else chosen
     default_choice = (
         current_durability
         if current_durability in VALID_DURABILITY_MODES
@@ -2665,8 +2685,6 @@ def _prompt_durability(
         default=default_choice,
         type=click.Choice(sorted(VALID_DURABILITY_MODES)),
     )
-    if current_durability is not None and answer == current_durability:
-        return None
     return answer
 
 
@@ -2877,7 +2895,12 @@ def _render_setup_result(result: SetupResult, *, failed: bool = False) -> None:
     else:
         _print(t("cli.setup.summary_writing_disabled"))
     _render_machine_write_env(result)
-    _print(t("cli.setup.summary_durability", value=result.durability, suffix=suffix))
+    durability_value = (
+        t("cli.setup.summary_durability_mixed")
+        if result.durability == DURABILITY_MIXED
+        else result.durability
+    )
+    _print(t("cli.setup.summary_durability", value=durability_value, suffix=suffix))
     _render_tool_profile(result, suffix)
     _print(t("cli.setup.summary_read_only", state=_yes_no(bool(result.read_only)), suffix=suffix))
     _render_unapplied_action(result, suffix)
@@ -3029,6 +3052,14 @@ def protocol_status_command(
     typer.echo(json.dumps(result, indent=2))
 
 
+def _with_cli_locale(writer: _ProtocolWriterT) -> _ProtocolWriterT:
+    """Bind the CLI locale to ``writer``; the default locale keeps the plain call."""
+    locale = cli_locale()
+    if locale == DEFAULT_LOCALE:
+        return writer
+    return cast("_ProtocolWriterT", functools.partial(writer, locale=locale))
+
+
 @protocol_app.command("install", help=t("cli.protocol.install_help"))
 def protocol_install(
     client: str = typer.Option(
@@ -3054,7 +3085,7 @@ def protocol_install(
         outcomes: list[ProtocolInstallOutcome] = []
         for concrete_scope in scopes:
             outcomes.extend(
-                install_memory_protocol(
+                _with_cli_locale(install_memory_protocol)(
                     client,
                     project_dir=project_dir if concrete_scope == SCOPE_PROJECT else None,
                     scope=concrete_scope,
@@ -3093,7 +3124,7 @@ def protocol_uninstall(
         outcomes: list[ProtocolInstallOutcome] = []
         for concrete_scope in scopes:
             outcomes.extend(
-                uninstall_memory_protocol(
+                _with_cli_locale(uninstall_memory_protocol)(
                     client,
                     project_dir=project_dir if concrete_scope == SCOPE_PROJECT else None,
                     scope=concrete_scope,
@@ -3150,7 +3181,7 @@ def _install_setup_protocol(
         else:
             continue
         outcomes.extend(
-            install_memory_protocol(
+            _with_cli_locale(install_memory_protocol)(
                 protocol_client,
                 project_dir=project_dir if concrete_scope == SCOPE_PROJECT else None,
                 scope=concrete_scope,
@@ -3331,9 +3362,12 @@ def mcp_install(
     except (ClaudeDesktopConfigError, OSError, ValueError):
         existing_env = {}
     if active_policy is not None and active_policy.allowed_tool_profiles:
-        held_profile = existing_env.get(ENV_TOOL_PROFILE, "").strip().lower()
-        if not held_profile or held_profile not in active_policy.allowed_tool_profiles:
-            extra_env[ENV_TOOL_PROFILE] = active_policy.allowed_tool_profiles[0]
+        selected_profile = resolve_policy_tool_profile(
+            active_policy.allowed_tool_profiles,
+            held=existing_env.get(ENV_TOOL_PROFILE),
+        )
+        if selected_profile is not None:
+            extra_env[ENV_TOOL_PROFILE] = selected_profile
     if (
         active_policy is not None
         and active_policy.allowed_write_roots
