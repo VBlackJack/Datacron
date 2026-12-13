@@ -33,6 +33,7 @@ from datacron.core.frontmatter import (
     parse_preserving_bom_and_body_eols,
     serialize_preserving_bom,
 )
+from datacron.core.frontmatter_edit import FrontmatterEditRefusedError
 from datacron.core.hashing import HASH_HEX_LENGTH
 from datacron.core.paths import WINDOWS_RESERVED_NAMES, PathConfinementError
 
@@ -64,7 +65,6 @@ HEADING_LEVELS: Final[range] = range(1, MAX_HEADING_LEVEL + 1)
 _REJECTED_ENTRY_SEPARATOR: Final[str] = " -- "
 _MAX_REJECTED_ENTRIES: Final[int] = 16
 _MAX_REJECTED_ENTRY_CHARS: Final[int] = 300
-FRONTMATTER_EDIT_REFUSED_CODE: Final[str] = "frontmatter_edit_refused"
 _UNLOCATED_FRONTMATTER_MESSAGE: Final[str] = (
     "this note's frontmatter block could not be located exactly, so it cannot be edited "
     "without rewriting it"
@@ -579,16 +579,6 @@ def _backlog_counter_key(value: str) -> tuple[int, str]:
     return len(digits), digits
 
 
-class FrontmatterEditRefusedError(ValueError):
-    """A frontmatter change that cannot be made without rewriting keys it does not touch.
-
-    Nothing is written when this is raised. It replaces the old fallback, which
-    re-dumped the whole block through PyYAML and so rewrote every other key.
-    """
-
-    code: Final[str] = FRONTMATTER_EDIT_REFUSED_CODE
-
-
 @dataclass(frozen=True)
 class _FrontmatterEntry:
     """One top-level key of a frontmatter block, located in the block's text."""
@@ -710,7 +700,7 @@ def _frontmatter_header_span(raw: str) -> tuple[int, int, str]:
     lines = raw[offset:].splitlines(keepends=True)
     opening = next((i for i, line in enumerate(lines) if line.strip()), None)
     if opening is None or FRONTMATTER_BOUNDARY_PATTERN.fullmatch(lines[opening]) is None:
-        raise ValueError("this edit requires an explicit YAML frontmatter mapping")
+        raise FrontmatterEditRefusedError("this edit requires an explicit YAML frontmatter mapping")
     closing = next(
         (
             i
@@ -720,7 +710,7 @@ def _frontmatter_header_span(raw: str) -> tuple[int, int, str]:
         None,
     )
     if closing is None:
-        raise ValueError("this edit requires closed YAML frontmatter")
+        raise FrontmatterEditRefusedError("this edit requires closed YAML frontmatter")
     start = offset + sum(map(len, lines[: opening + 1]))
     end = offset + sum(map(len, lines[:closing]))
     eol = "\r\n" if lines[opening].endswith("\r\n") else "\n"

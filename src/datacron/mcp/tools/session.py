@@ -42,6 +42,7 @@ from datacron.mcp.tools.payloads import (
     _audit,
     _error_response,
     _internal_error_response,
+    _sanitize_retrieval_metadata,
 )
 from datacron.mcp.tools.read import _build_full_payload, _build_section_payload
 from datacron.mcp.tools.runbook import locate_runbook, runbook_capture_offered
@@ -338,7 +339,7 @@ def _full_source(app: DatacronApp, note: Note, limit: int | None = None) -> dict
     }
     item["next_read"] = {
         "tool": "get_note",
-        "id_or_path": full["rel_path"],
+        "id_or_path": note.id if full["rel_path"] != note.rel_path else full["rel_path"],
         "offset": full["next_offset"] or 0,
         "format": "full",
     }
@@ -392,8 +393,9 @@ def _orientation_source(app: DatacronApp, note: Note) -> dict[str, Any]:
             # No unique source span exists, so do not reflect the configured selector.
             # Each list gets its own entry: a later mutation of one report must never
             # leak into the other through a shared dict.
-            unavailable.append({"preference_index": index + 1, "reason": str(exc)})
-            fallback_selections.append({"preference_index": index + 1, "reason": str(exc)})
+            safe_reason = _sanitize_retrieval_metadata(app, str(exc))
+            unavailable.append({"preference_index": index + 1, "reason": safe_reason})
+            fallback_selections.append({"preference_index": index + 1, "reason": safe_reason})
             continue
         fallback_selections.append({"preference_index": index + 1, "section": selected["section"]})
         next_offset = selected["next_offset"] if quota else 0

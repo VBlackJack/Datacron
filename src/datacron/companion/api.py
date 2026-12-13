@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -46,12 +47,14 @@ from datacron.core.config import (
     SIDECAR_DIR_NAME,
     VALID_DURABILITY_MODES,
     VAULT_CONFIG_FILENAME,
+    RootTopologyError,
     Settings,
     VaultConfig,
     enforce_system_policy,
     get_settings,
     load_vault_config,
     validate_extra_vault_prefix,
+    validate_root_topology,
 )
 from datacron.core.durability import ReadOnlyModeError
 from datacron.core.logger import get_logger
@@ -63,6 +66,7 @@ from datacron.core.paths import (
     sidecar_vault_config,
 )
 from datacron.core.policy import EnterprisePolicy, SystemPolicyError, load_system_policy
+from datacron.core.sandbox import unwrap_vault_content
 from datacron.core.scope import admits_note_path
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import build_configured_reader
@@ -400,6 +404,13 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "compact_field_compacted_notes",
             "compact_field_note_count",
             "compact_field_date",
+            "compact_field_note_id",
+            "compact_field_title",
+            "compact_field_entry_date",
+            "compact_field_month_bucket",
+            "compact_field_byte_size",
+            "compact_field_source_note_count",
+            "compact_field_source_rel_paths",
         ),
     ),
     (
@@ -484,6 +495,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "check_system_policy",
             "check_client_protocols",
             "check_health_scan",
+            "check_recovery",
             "stats_title",
             "stats_reload_button",
             "stats_notes",
@@ -723,10 +735,44 @@ def _build_runtime_settings(profile: CompanionProfile) -> tuple[Path | None, Set
     return vault_root, enforce_system_policy(updated)
 
 
+_SEARCH_SWEEP_CACHE_MAX: Final[int] = 16
+_SEARCH_SWEEP_CACHE: dict[tuple[str, str], tuple[int, float]] = {}
+
+
+def _unwrap_companion_search_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Strip outer ``<vault_content>`` frames from Companion search snippets only."""
+    raw_results = payload.get("results")
+    if not isinstance(raw_results, list):
+        return payload
+    cleaned: list[Any] = []
+    for item in raw_results:
+        if not isinstance(item, dict):
+            cleaned.append(item)
+            continue
+        updated = dict(item)
+        for field in ("snippet", "text", "content"):
+            val = updated.get(field)
+            if isinstance(val, str):
+                updated[field] = unwrap_vault_content(val)
+        cleaned.append(updated)
+    return {**payload, "results": cleaned}
+
+
 def _require_vault(vault_root: Path | None, locale: str) -> Path:
     if vault_root is None or not vault_root.is_dir():
         raise ValueError(t("companion.errors.vault_required", locale=locale))
     return vault_root
+
+
+def _validate_runtime_topology(vault_root: Path, settings: Settings) -> None:
+    try:
+        validate_root_topology(
+            vault_root,
+            memory_root=settings.memory_root,
+            extra_read_vaults=settings.extra_read_vaults,
+        )
+    except RootTopologyError as exc:
+        raise ConfigValidationError(str(exc)) from exc
 
 
 async def _read_index_stats(vault_root: Path | None, settings: Settings) -> dict[str, int]:
@@ -949,6 +995,35 @@ def _require_writable_companion(settings: Settings, locale: str) -> None:
         raise ReadOnlyModeError(t("companion.errors.read_only_policy", locale=locale))
 
 
+def _validate_topology_payload(
+    values: Mapping[str, Any],
+    resolved_fields: Mapping[str, Path],
+) -> None:
+    if "vault_path" not in resolved_fields:
+        return
+    extra_resolved: dict[str, Path] = {}
+    raw_extra = values.get("extra_read_vaults")
+    if isinstance(raw_extra, Mapping):
+        for raw_prefix, raw_extra_path in raw_extra.items():
+            if not isinstance(raw_prefix, str) or not isinstance(raw_extra_path, str):
+                continue
+            if not raw_extra_path.strip():
+                continue
+            try:
+                clean_prefix = validate_extra_vault_prefix(raw_prefix)
+            except (TypeError, ValueError):
+                continue
+            extra_resolved[clean_prefix] = Path(raw_extra_path.strip()).expanduser().resolve()
+    try:
+        validate_root_topology(
+            resolved_fields["vault_path"],
+            memory_root=resolved_fields.get("memory_vault_path"),
+            extra_read_vaults=extra_resolved,
+        )
+    except RootTopologyError as exc:
+        raise ConfigValidationError(str(exc)) from exc
+
+
 async def save_companion_topology(
     payload: Mapping[str, Any],
     *,
@@ -979,6 +1054,7 @@ async def save_companion_topology(
             if candidate == home_root:
                 raise ValueError(t("cli.migrate_memory.error.unsafe_home_root", locale=locale))
             resolved_fields[field_name] = candidate
+    _validate_topology_payload(values, resolved_fields)
     allowed_roots = active_policy.allowed_write_roots if active_policy is not None else ()
     if allowed_roots and "vault_path" in resolved_fields:
         candidate_vault = resolved_fields["vault_path"]
@@ -1359,6 +1435,7 @@ def _migration_payload(
                     "display_name": item.display_name,
                     "scope": item.scope,
                     "installed": item.installed,
+                    "detail": item.detail,
                 }
                 for item in installs
             ],
@@ -1552,6 +1629,7 @@ async def run_companion_search(
     profile_snap = read_companion_profile(profile_path)
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
     resolved_root = _require_vault(vault_root, locale)
+    _validate_runtime_topology(resolved_root, settings)
     query = str(payload.get("query") or "").strip()
     if not query:
         return {
@@ -1568,25 +1646,47 @@ async def run_companion_search(
     db_path = sidecar_index_db(resolved_root, settings=search_settings)
     if not db_path.is_file():
         raise ValueError(t("companion.errors.index_missing", locale=locale))
+    cache_key = (str(resolved_root), str(db_path))
+    db_mtime_ns = db_path.stat().st_mtime_ns
+    cached_sweep = _SEARCH_SWEEP_CACHE.get(cache_key)
+    if (
+        cached_sweep is not None
+        and cached_sweep[0] == db_mtime_ns
+        and search_settings.repair_min_interval_seconds > 0
+        and (time.monotonic() - cached_sweep[1]) < search_settings.repair_min_interval_seconds
+    ):
+        app.repair_state.last_sweep_completed_at = cached_sweep[1]
     await app.store.open(db_path, read_only=True)
     try:
         if mode == "regex":
-            return await search_regex_impl(
+            raw_result = await search_regex_impl(
                 app,
                 pattern=query,
                 glob=_folder_to_regex_glob(folder),
                 limit=limit,
             )
-        return await search_text_impl(
-            app,
-            query=query,
-            limit=limit,
-            include_superseded=False,
-            folder=folder,
-            tags=None,
-            frontmatter=None,
-            group_by_note=False,
-        )
+        else:
+            raw_result = await search_text_impl(
+                app,
+                query=query,
+                limit=limit,
+                include_superseded=False,
+                folder=folder,
+                tags=None,
+                frontmatter=None,
+                group_by_note=False,
+            )
+        if app.repair_state.last_sweep_completed_at is not None:
+            if (
+                cache_key not in _SEARCH_SWEEP_CACHE
+                and len(_SEARCH_SWEEP_CACHE) >= _SEARCH_SWEEP_CACHE_MAX
+            ):
+                _SEARCH_SWEEP_CACHE.pop(next(iter(_SEARCH_SWEEP_CACHE)), None)
+            _SEARCH_SWEEP_CACHE[cache_key] = (
+                db_mtime_ns,
+                app.repair_state.last_sweep_completed_at,
+            )
+        return _unwrap_companion_search_payload(raw_result)
     finally:
         await app.store.close()
 

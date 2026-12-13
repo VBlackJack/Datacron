@@ -33,7 +33,12 @@ from datacron.mcp.sandbox import (
     sanitize_payload_strings,
     wrap_vault_content,
 )
-from datacron.mcp.tools.payloads import _audit, _error_response, _internal_error_response
+from datacron.mcp.tools.payloads import (
+    _audit,
+    _error_response,
+    _internal_error_response,
+    _sanitize_retrieval_metadata,
+)
 from datacron.mcp.tools.session import rendered_size
 
 if TYPE_CHECKING:
@@ -168,7 +173,7 @@ async def get_follow_up(
                         # apply_organization_manifest performs by design, that
                         # stored path names a file that no longer exists. This is
                         # where the note actually is, now.
-                        "note_rel_path": note.rel_path,
+                        "note_rel_path": _sanitize_retrieval_metadata(app, note.rel_path),
                         "note_content_hash": note.content_hash,
                         "source_freshness": "not_revalidated",
                     }

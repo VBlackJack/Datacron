@@ -719,7 +719,12 @@
     "memory_root_self_contained_fix": "Passez `--memory-vault <chemin>`, ou déplacez la configuration dans le vault mémoire, ou relancez `datacron setup` sans vault mémoire.",
     "memory_root_topology_summary": "Le vault mémoire de l'entrée de client MCP de {clients} est inutilisable : {detail}.",
     "memory_root_entry_none": "aucun vault mémoire",
-    "memory_root_entry_not_folder": "{memory_root} n'est pas un dossier existant"
+    "memory_root_entry_not_folder": "{memory_root} n'est pas un dossier existant",
+    "recovery_ok_summary": "Aucune entrée de récupération d'écriture en attente ou bloquée.",
+    "recovery_pending_summary": "{pending} écriture(s) en attente et {batches} lot(s) en attente nécessitent une inspection de récupération.",
+    "recovery_unexpected_summary": "{count} entrée(s) inattendue(s) dans le répertoire de récupération bloquent les écritures.",
+    "recovery_error_summary": "Impossible d'inspecter l'état de récupération : {detail}",
+    "recovery_fix": "Exécutez `datacron ops inspect` pour examiner les opérations en attente ou bloquées avant réparation."
   },
   "companion": {
     "app": {
@@ -903,7 +908,14 @@
       "compact_field_digest_rel_path": "Chemin de synthèse",
       "compact_field_compacted_notes": "Compactées",
       "compact_field_note_count": "Notes",
-      "compact_field_date": "Date"
+      "compact_field_date": "Date",
+      "compact_field_note_id": "Identifiant",
+      "compact_field_title": "Titre",
+      "compact_field_entry_date": "Date d'entrée",
+      "compact_field_month_bucket": "Mois cible",
+      "compact_field_byte_size": "Taille (octets)",
+      "compact_field_source_note_count": "Notes sources",
+      "compact_field_source_rel_paths": "Chemins sources"
     },
     "choices": {
       "client_all": "Tous les clients détectés",
@@ -999,7 +1011,8 @@
       "check_durability_and_regex": "Durabilité et moteur regex",
       "check_system_policy": "Politique système",
       "check_client_protocols": "Protocoles mémoire des clients",
-      "check_health_scan": "Analyse de santé du vault"
+      "check_health_scan": "Analyse de santé du vault",
+      "check_recovery": "Récupération des écritures"
     },
     "inbox": {
       "headline": "Boîte de réception mémoire : relire ce qui a été écrit",

@@ -31,6 +31,7 @@ from mcp.server import MCPServer
 from datacron import __version__
 from datacron.core.config import (
     INDEX_DB_FILENAME,
+    SIDECAR_DIR_NAME,
     TOKEN_ESTIMATE_CHARS_PER_TOKEN,
     VAULT_CONFIG_FILENAME,
     VAULT_VERSION_KEY,
@@ -100,7 +101,7 @@ async def _build_vault_map(app: DatacronApp) -> str:
         notes = await app.vault_reader.list_notes()
     except (FileNotFoundError, ValueError):
         _LOGGER.exception("vault map: list_notes failed")
-        return f"# {app.vault_root}\n\n_(vault unavailable)_\n"
+        return f"# {app.vault_root.name or 'vault'}\n\n_(vault unavailable)_\n"
 
     lines: list[str] = [f"# {app.vault_root.name or app.vault_root}"]
     grouped = _group_by_folder(notes)
@@ -126,9 +127,11 @@ async def _build_vault_info(app: DatacronApp) -> str:
 
     info: dict[str, Any] = {
         VAULT_VERSION_KEY: __version__,
-        "vault_root": str(app.vault_root),
+        "vault_root": app.vault_root.name or "vault",
         "vault_initialized": vault_config.is_file(),
-        "vault_config": str(vault_config) if vault_config.is_file() else None,
+        "vault_config": (
+            f"{SIDECAR_DIR_NAME}/{VAULT_CONFIG_FILENAME}" if vault_config.is_file() else None
+        ),
         "note_count": note_count,
         "index": {
             # "built" reflects whether the FTS5 store holds indexed notes -

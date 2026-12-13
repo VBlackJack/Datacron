@@ -232,7 +232,16 @@ def _parse_timestamp(value: str) -> datetime | None:
 
 async def _admitted_records(app: DatacronApp) -> list[OperationRecord]:
     records = await app.vault_writer.list_operations()
-    return [rec for rec in records if admits_note_path(app.scope, rec.rel_path)]
+    admitted_cache: dict[str, bool] = {}
+    admitted: list[OperationRecord] = []
+    for rec in records:
+        allowed = admitted_cache.get(rec.rel_path)
+        if allowed is None:
+            allowed = admits_note_path(app.scope, rec.rel_path)
+            admitted_cache[rec.rel_path] = allowed
+        if allowed:
+            admitted.append(rec)
+    return admitted
 
 
 async def _find_record(app: DatacronApp, operation_id: str, locale: str) -> OperationRecord:
@@ -249,6 +258,59 @@ async def _current_note(app: DatacronApp, rel_path: str) -> tuple[str | None, st
     except (OSError, ValueError, NoteAdmissionError, PathConfinementError):
         return None, None
     return protect_note_title(app, note), note.content_hash
+
+
+async def _build_inbox_rows(
+    app: DatacronApp,
+    page: list[tuple[OperationRecord, str, str]],
+    *,
+    reviewed_ids: Mapping[str, str],
+    writes_enabled: bool,
+) -> list[dict[str, Any]]:
+    present = await _present(app, (rec.before_hash for rec, _safe_path, _safe_actor in page))
+    rows: list[dict[str, Any]] = []
+    lineages: dict[str, frozenset[str]] = {}
+    notes_cache: dict[str, tuple[str | None, str | None]] = {}
+    writable_cache: dict[str, bool] = {}
+    for rec, safe_path, safe_actor in page:
+        cached_note = notes_cache.get(rec.rel_path)
+        if cached_note is None:
+            cached_note = await _current_note(app, rec.rel_path)
+            notes_cache[rec.rel_path] = cached_note
+        title, content_hash = cached_note
+        if writes_enabled and rec.rel_path not in lineages:
+            lineages[rec.rel_path] = await _lineage(app, rec.rel_path)
+        if writes_enabled:
+            path_writable = writable_cache.get(rec.rel_path)
+            if path_writable is None:
+                path_writable = app.scope.allows_rel_path(rec.rel_path, "write")
+                writable_cache[rec.rel_path] = path_writable
+        else:
+            path_writable = False
+        can_revert = (
+            writes_enabled
+            and path_writable
+            and rec.before_hash is not None
+            and rec.before_hash in present
+            and rec.before_hash in lineages.get(rec.rel_path, frozenset())
+            and content_hash is not None
+            and content_hash != rec.before_hash
+        )
+        rows.append(
+            {
+                "operation_id": rec.operation_id,
+                "timestamp": rec.timestamp,
+                "rel_path": safe_path,
+                "title": title if title is not None else _redact_path(app, Path(rec.rel_path).stem),
+                "op": rec.op,
+                "tool": rec.tool,
+                "actor": safe_actor,
+                "reviewed": rec.operation_id in reviewed_ids,
+                "can_revert": can_revert,
+                "content_hash": content_hash,
+            }
+        )
+    return rows
 
 
 async def list_companion_inbox(
@@ -321,36 +383,12 @@ async def list_companion_inbox(
 
     page = matching[offset : offset + limit]
     writes_enabled = app.write_policy.effective_writes_enabled
-    present = await _present(app, (rec.before_hash for rec, _safe_path, _safe_actor in page))
-    rows: list[dict[str, Any]] = []
-    lineages: dict[str, frozenset[str]] = {}
-    for rec, safe_path, safe_actor in page:
-        title, content_hash = await _current_note(app, rec.rel_path)
-        if writes_enabled and rec.rel_path not in lineages:
-            lineages[rec.rel_path] = await _lineage(app, rec.rel_path)
-        can_revert = (
-            writes_enabled
-            and app.scope.allows_rel_path(rec.rel_path, "write")
-            and rec.before_hash is not None
-            and rec.before_hash in present
-            and rec.before_hash in lineages.get(rec.rel_path, frozenset())
-            and content_hash is not None
-            and content_hash != rec.before_hash
-        )
-        rows.append(
-            {
-                "operation_id": rec.operation_id,
-                "timestamp": rec.timestamp,
-                "rel_path": safe_path,
-                "title": title if title is not None else _redact_path(app, Path(rec.rel_path).stem),
-                "op": rec.op,
-                "tool": rec.tool,
-                "actor": safe_actor,
-                "reviewed": rec.operation_id in state.reviewed,
-                "can_revert": can_revert,
-                "content_hash": content_hash,
-            }
-        )
+    rows = await _build_inbox_rows(
+        app,
+        page,
+        reviewed_ids=state.reviewed,
+        writes_enabled=writes_enabled,
+    )
     return {
         "operations": rows,
         "total": len(matching),
