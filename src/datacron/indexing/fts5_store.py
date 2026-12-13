@@ -38,8 +38,14 @@ from datacron.core.config import (
     SEARCH_CONTENT_WEIGHT,
     SEARCH_CONTEXT_WEIGHT,
     SIDECAR_DIR_NAME,
+    get_settings,
 )
-from datacron.core.durability import IDENTITY_LOCK_KEY, atomic_durable_write, hold_advisory_lock
+from datacron.core.durability import (
+    IDENTITY_LOCK_KEY,
+    VaultLockBusyError,
+    atomic_durable_write,
+    hold_advisory_lock,
+)
 from datacron.core.frontmatter import (
     coerce_string_list,
     extract_tags,
@@ -956,7 +962,11 @@ class SQLiteFTS5Store:
         term_map: Mapping[str, Sequence[str]] | None = None,
         *,
         archive_tags: Iterable[str] = DEFAULT_ARCHIVE_TAGS,
+        lock_timeout_seconds: float | None = None,
     ) -> None:
+        # ``None`` defers to the configured ``vault_lock_timeout_seconds`` when the
+        # identity lock is first needed.
+        self._lock_timeout_seconds = lock_timeout_seconds
         self._conn: aiosqlite.Connection | None = None
         self._db_path: Path | None = None
         self._read_only = False
@@ -2055,13 +2065,18 @@ class SQLiteFTS5Store:
         )
         await connection.commit()
         if writeback and (not ulids_path.exists() or not migrated_path.exists()):
+            lock_timeout = (
+                self._lock_timeout_seconds
+                if self._lock_timeout_seconds is not None
+                else get_settings().vault_lock_timeout_seconds
+            )
 
             def _persist_migrated_sidecars() -> None:
                 lock = (
                     hold_advisory_lock(
                         sidecar_dir,
                         key=IDENTITY_LOCK_KEY,
-                        timeout_seconds=DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
+                        timeout_seconds=lock_timeout,
                     )
                     if sidecar_dir.name.casefold() == SIDECAR_DIR_NAME.casefold()
                     else nullcontext()
@@ -2072,7 +2087,14 @@ class SQLiteFTS5Store:
                     if not migrated_path.exists():
                         _write_ulid_mappings(migrated_path, mappings)
 
-            await asyncio.to_thread(_persist_migrated_sidecars)
+            try:
+                await asyncio.to_thread(_persist_migrated_sidecars)
+            except VaultLockBusyError:
+                # The sidecars are a bootstrap cache of what the index now holds:
+                # a later open writes them, and the import above already succeeded.
+                _LOGGER.info(
+                    "ULID sidecar write-back skipped: identity lock is busy (%s)", sidecar_dir
+                )
         _LOGGER.info("Imported %s ULID mappings from JsonIdStore", len(rows))
 
     def _require_connection(self) -> aiosqlite.Connection:

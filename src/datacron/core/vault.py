@@ -41,10 +41,12 @@ from datacron.core.config import (
     SIDECAR_DIR_NAME,
     Settings,
     VaultConfig,
+    get_settings,
     load_vault_config,
 )
 from datacron.core.durability import (
     IDENTITY_LOCK_KEY,
+    VaultLockBusyError,
     atomic_durable_write,
     hold_advisory_lock,
     read_bytes_with_windows_retry,
@@ -269,11 +271,35 @@ class JsonIdStore:
     remains as a fallback bootstrap.
     """
 
-    def __init__(self, path: Path, *, read_only: bool = False) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        read_only: bool = False,
+        lock_timeout_seconds: float = DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
+    ) -> None:
         self._path = path
         self._read_only = read_only
+        self._lock_timeout_seconds = lock_timeout_seconds
         self._cache: dict[str, str] | None = None
+        # Mappings learned in this process that the sidecar does not hold yet. They
+        # survive a busy identity lock and are merged into the next flush.
+        self._pending: dict[str, str] = {}
         self._lock = asyncio.Lock()
+        # Serializes this process's flushes without holding ``_lock`` while the
+        # cross-process lock is awaited.
+        self._persist_lock = asyncio.Lock()
+        # Bumped by invalidate_cache so a flush that raced with it never restores
+        # a snapshot the invalidation just dropped.
+        self._generation = 0
+        # What the last unlocked look at the sidecar saw: its stat fingerprint and
+        # content, so a cache miss re-reads the file only when it changed.
+        self._disk_fingerprint: tuple[int, int] | None = None
+        self._disk_view: dict[str, str] = {}
+        # Mappings the migrated sidecar holds and the primary one lacks. The load
+        # must not take the identity lock, so the repair is flushed afterwards.
+        self._repair_additions: dict[str, str] = {}
+        self._needs_flush = False
         # True while a pass is staging identities to be written once at its end.
         self._deferring = False
         self._deferred_dirty = False
@@ -319,50 +345,147 @@ class JsonIdStore:
                     self._path,
                 )
             else:
-                self._write_sync(merged)
-                _LOGGER.info(
-                    "Repaired ULID sidecar %s from %s (%s mappings)",
-                    self._path,
-                    migrated_path,
-                    len(merged),
-                )
+                self._repair_additions = {
+                    key: value for key, value in merged.items() if key not in primary
+                }
         return merged
 
-    def _write_sync(self, data: dict[str, str]) -> None:
+    def _write_sync(self, data: Mapping[str, str]) -> dict[str, str]:
+        """Add the mappings the sidecar lacks and return what it holds afterwards.
+
+        The identity lock is held across the read and the write, and the sidecar is
+        re-read under it: another process may have committed mappings (a batch move
+        keeps a note's identity at its new path) that this process never loaded. A
+        mapping already on disk is never overwritten or removed. Identity of a note
+        without a stored mapping is derived from its path, so skipping the write
+        when the lock is busy changes nothing a reader returns.
+        """
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        serialized = json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
         lock = (
             hold_advisory_lock(
                 self._path.parent,
                 key=IDENTITY_LOCK_KEY,
-                timeout_seconds=DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
+                timeout_seconds=self._lock_timeout_seconds,
             )
             if self._path.parent.name.casefold() == SIDECAR_DIR_NAME.casefold()
             else nullcontext()
         )
         with lock:
-            atomic_durable_write(self._path, serialized.encode("utf-8"))
+            try:
+                on_disk = read_ulid_mappings(self._path) if self._path.exists() else {}
+            except ValueError as exc:
+                raise IdentitySidecarError(f"ULID sidecar {self._path} is damaged: {exc}") from exc
+            merged = dict(on_disk)
+            for key, value in data.items():
+                merged.setdefault(key, value)
+            if merged != on_disk:
+                serialized = json.dumps(merged, indent=2, sort_keys=True, ensure_ascii=False)
+                atomic_durable_write(self._path, (serialized + "\n").encode("utf-8"))
+            return merged
 
     async def _ensure_loaded(self) -> dict[str, str]:
         if self._cache is None:
-            self._cache = await asyncio.to_thread(self._load_sync)
+            self._repair_additions = {}
+            loaded = await asyncio.to_thread(self._load_sync)
+            if self._repair_additions:
+                self._pending.update(
+                    {k: v for k, v in self._repair_additions.items() if k not in self._pending}
+                )
+                self._repair_additions = {}
+                self._needs_flush = True
+            for key, value in self._pending.items():
+                loaded.setdefault(key, value)
+            self._cache = loaded
         return self._cache
+
+    async def _flush_if_repair_pending(self) -> None:
+        if self._needs_flush and not self._deferring and not self._read_only:
+            self._needs_flush = False
+            await self._flush_pending()
 
     async def get(self, rel_path: str) -> str | None:
         async with self._lock:
             cache = await self._ensure_loaded()
-            return cache.get(rel_path)
+            found = cache.get(rel_path)
+        await self._flush_if_repair_pending()
+        return found
 
-    async def set(self, rel_path: str, note_id: str) -> None:
+    def _read_disk_view_sync(self) -> dict[str, str]:
+        """Return the sidecar as it is now, without the identity lock.
+
+        Only a reader of whole-file atomic replacements, so it never sees a partial
+        file. Anything unreadable reads as empty: this is a hint for picking up an
+        identity another process already stored, and the locked write re-checks.
+        """
+        try:
+            stat = self._path.stat()
+        except OSError:
+            return {}
+        fingerprint = (stat.st_mtime_ns, stat.st_size)
+        if fingerprint != self._disk_fingerprint:
+            try:
+                self._disk_view = read_ulid_mappings(self._path)
+            except (OSError, ValueError):
+                return {}
+            self._disk_fingerprint = fingerprint
+        return self._disk_view
+
+    async def set(self, rel_path: str, note_id: str) -> str:
+        """Record ``note_id`` for ``rel_path`` and return the id actually stored.
+
+        An id another process already stored for the path wins: the caller must use
+        the returned value, or a note would have two identities within one pass.
+        """
         if self._read_only:
             raise PermissionError("read-only ULID store refuses mutation")
+        on_disk = await asyncio.to_thread(self._read_disk_view_sync)
         async with self._lock:
             cache = await self._ensure_loaded()
+            stored = on_disk.get(rel_path)
+            if stored is not None:
+                cache[rel_path] = stored
+                self._pending.pop(rel_path, None)
+                return stored
             cache[rel_path] = note_id
+            self._pending[rel_path] = note_id
             if self._deferring:
                 self._deferred_dirty = True
+                return note_id
+        await self._flush_pending()
+        async with self._lock:
+            return (self._cache or {}).get(rel_path, note_id)
+
+    async def _flush_pending(self) -> None:
+        """Merge the pending mappings into the sidecar, outside the cache lock.
+
+        A busy identity lock is not an error on this read-driven path: the mappings
+        stay pending and ride along with the next flush.
+        """
+        async with self._persist_lock:
+            async with self._lock:
+                additions = dict(self._pending)
+                generation = self._generation
+            if not additions:
                 return
-            await asyncio.to_thread(self._write_sync, dict(cache))
+            try:
+                merged = await asyncio.to_thread(self._write_sync, additions)
+            except VaultLockBusyError:
+                _LOGGER.info(
+                    "ULID sidecar %s not updated: identity lock is busy; %s mappings stay pending",
+                    self._path,
+                    len(additions),
+                )
+                return
+            async with self._lock:
+                if generation == self._generation:
+                    refreshed = dict(merged)
+                    for key, value in self._pending.items():
+                        if key not in additions:
+                            refreshed.setdefault(key, value)
+                    self._cache = refreshed
+                self._pending = {
+                    key: value for key, value in self._pending.items() if key not in additions
+                }
 
     @asynccontextmanager
     async def deferred_writes(self) -> AsyncIterator[None]:
@@ -394,7 +517,7 @@ class JsonIdStore:
         try:
             yield
         except BaseException:
-            with suppress(OSError):
+            with suppress(OSError, VaultLockBusyError):
                 await self._flush_deferred()
             raise
         else:
@@ -404,23 +527,25 @@ class JsonIdStore:
             self._deferred_dirty = False
 
     async def _flush_deferred(self) -> None:
-        """Write the staged mapping once, if anything was staged."""
+        """Write the staged mappings once, if anything was staged."""
         async with self._lock:
-            if not self._deferred_dirty or self._cache is None:
+            if not self._deferred_dirty:
                 return
-            snapshot = dict(self._cache)
             self._deferred_dirty = False
-        await asyncio.to_thread(self._write_sync, snapshot)
+        await self._flush_pending()
 
     async def invalidate_cache(self) -> None:
         """Drop the lazy snapshot after an out-of-band sidecar mutation."""
         async with self._lock:
             self._cache = None
+            self._generation += 1
 
     async def snapshot(self) -> dict[str, str]:
         async with self._lock:
             cache = await self._ensure_loaded()
-            return dict(cache)
+            copied = dict(cache)
+        await self._flush_if_repair_pending()
+        return copied
 
 
 @dataclass(frozen=True)
@@ -500,7 +625,11 @@ class FilesystemVaultReader:
             / ULID_SIDECAR_FILENAME
         )
         self._read_only = read_only
-        self._id_store = id_store or JsonIdStore(sidecar, read_only=read_only)
+        self._id_store = id_store or JsonIdStore(
+            sidecar,
+            read_only=read_only,
+            lock_timeout_seconds=(settings or get_settings()).vault_lock_timeout_seconds,
+        )
         if admission_policy is not None and (
             excluded_folders is not None or excluded_files is not None
         ):
@@ -576,8 +705,6 @@ class FilesystemVaultReader:
         resolved = path.expanduser().resolve()
         if not resolved.is_file():
             raise FileNotFoundError(f"Note not found: {resolved}")
-        if os.lstat(resolved).st_nlink > 1:
-            raise ValueError(f"Refusing hardlinked note file: {resolved}")
         if not self._is_inside_vault(resolved):
             raise ValueError(f"Path {resolved} is outside the vault root {self._vault_root}.")
 
@@ -773,13 +900,6 @@ class FilesystemVaultReader:
                     self._collect_markdown_paths_into(extra_root, results)
         return results
 
-    @staticmethod
-    def _is_hardlinked_entry(entry: os.DirEntry[str], entry_stat: os.stat_result) -> bool:
-        link_count = entry_stat.st_nlink
-        if link_count == 0:
-            link_count = os.lstat(entry.path).st_nlink
-        return link_count > 1
-
     def _collect_markdown_paths_into(self, directory: Path, results: list[Path]) -> None:
         try:
             with os.scandir(directory) as scanned:
@@ -792,7 +912,6 @@ class FilesystemVaultReader:
                 continue
             try:
                 is_directory = entry.is_dir(follow_symlinks=False)
-                entry_stat = entry.stat(follow_symlinks=False)
                 # A Windows junction is not a symlink to ``DirEntry`` and reads as
                 # a plain directory, so the walk descended into it and listed its
                 # notes under a second path: twice in a fallback listing, and a
@@ -800,7 +919,7 @@ class FilesystemVaultReader:
                 # path. The writer refuses the same links through this predicate.
                 # ``scandir`` carries the attributes and the reparse tag with the
                 # entry on Windows, so this asks the filesystem nothing new.
-                if is_directory and is_link_stat(entry_stat):
+                if is_directory and is_link_stat(entry.stat(follow_symlinks=False)):
                     continue
             except OSError:
                 continue
@@ -815,11 +934,6 @@ class FilesystemVaultReader:
                 continue
             is_markdown = entry.name.lower().endswith(_MARKDOWN_SUFFIX)
             if is_markdown and not self._should_skip_file(entry.name):
-                try:
-                    if self._is_hardlinked_entry(entry, entry_stat):
-                        continue
-                except OSError:
-                    continue
                 results.append(Path(entry.path))
         for subdirectory in subdirectories:
             self._collect_markdown_paths_into(subdirectory, results)
@@ -858,8 +972,7 @@ class FilesystemVaultReader:
         new_id = derive_note_id(rel_path)
         if self._read_only:
             return new_id
-        await self._id_store.set(rel_path, new_id)
-        return new_id
+        return await self._id_store.set(rel_path, new_id)
 
     async def _read_alias_record(self, path: Path, fingerprint: tuple[int, int]) -> _AliasRecord:
         """Read only the four values the alias tiers are built from.

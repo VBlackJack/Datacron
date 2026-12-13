@@ -1537,22 +1537,12 @@ class OrganizationBatchTransaction:
                                 f"live scope contains case-colliding notes: {item[0]!r}"
                             )
                         notes[identity] = item
-        for extra_root in self._extra_read_vaults.values():
-            unlinked_extra = assert_path_chain_without_links(
-                extra_root,
-                anchor=extra_root,
-                allow_missing=True,
-            )
-            if unlinked_extra.is_dir():
-                for identity, item in self._collect_live_admitted_note_paths(
-                    unlinked_extra,
-                    policy,
-                ).items():
-                    if identity in notes:
-                        raise OperationLogError(
-                            f"live scope contains case-colliding notes: {item[0]!r}"
-                        )
-                    notes[identity] = item
+        # Mounted read-only vaults are deliberately not walked here. This inventory
+        # feeds recovery, whose answer has to be the one the batch was validated
+        # against: a mount is outside this vault's locks, can change between the
+        # validation and a restart, and was not part of the inventory when batches
+        # left pending by an earlier version were validated. A mount that is
+        # unreadable, linked or oversized must never leave a batch unrecoverable.
         if cached is not None:
             cached[_LIVE_ADMITTED_KEY] = dict(notes)
         return notes

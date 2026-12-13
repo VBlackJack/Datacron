@@ -453,11 +453,6 @@ class SingleTenantVaultScope:
             raise NoteAdmissionError(f"Path escapes the admitted vault: {rel_path!r}") from exc
         if not resolved.is_file():
             raise NoteAdmissionError(f"Path is not a live note: {rel_path!r}")
-        try:
-            if os.lstat(resolved).st_nlink > 1:
-                raise NoteAdmissionError(f"Path is a hardlinked note file: {rel_path!r}")
-        except OSError as exc:
-            raise NoteAdmissionError(f"Path is not a live note: {rel_path!r}") from exc
         return resolved
 
     def admits_note_path(self, rel_path: str) -> bool:
@@ -576,12 +571,7 @@ class SingleTenantVaultScope:
             )
         except (NoteAdmissionError, PathConfinementError):
             return False
-        if not resolved.is_file():
-            return False
-        try:
-            return os.lstat(resolved).st_nlink <= 1
-        except OSError:
-            return False
+        return resolved.is_file()
 
     def _admits_resolved_pair(self, rel_path: str, resolved: Path) -> bool:
         """Admit a pair whose two sides have to be resolved separately to compare."""

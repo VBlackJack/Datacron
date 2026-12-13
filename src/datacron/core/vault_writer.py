@@ -80,6 +80,7 @@ from datacron.core.operation_log import (
 )
 from datacron.core.paths import (
     PathConfinementError,
+    assert_creatable_vault_rel_path,
     assert_vault_rel_path,
     assert_within_write_paths,
     canonical_memory_root_rel_path,
@@ -683,7 +684,13 @@ class FilesystemVaultWriter:
 
         identity_lock = self._advisory_lock("identity") if note_id is not None else nullcontext()
         with identity_lock, self._advisory_lock(f"note:{self._lock_key(target)}"):
-            current_bytes = read_bytes_with_windows_retry(target) if target.exists() else None
+            if not overwrite:
+                # Before the target is touched: on some Windows versions a reserved
+                # device name resolves to the device, not to a missing file.
+                assert_creatable_vault_rel_path(rel_path)
+            current_bytes = read_bytes_with_windows_retry(target) if target.is_file() else None
+            if current_bytes is None:
+                assert_creatable_vault_rel_path(rel_path)
             self._check_request_replay(
                 safe_rel_path, current_bytes, expected_hash, expected_hash_accepted=overwrite
             )
@@ -1218,6 +1225,12 @@ class FilesystemVaultWriter:
     ) -> BatchRecoveryOutcome:
         """Recover global batches only through an explicitly canonical caller."""
         if allowed:
+            # Nothing pending is the common startup: the oplog lock alone covers the
+            # orphan cleanup that recovery then performs, as it always did. Only a
+            # pending batch needs the documented order, which is re-checked inside.
+            with self._advisory_lock("oplog"):
+                if not self._batch_transaction.has_pending_batches():
+                    return self._batch_transaction.recover()
             with (
                 self._advisory_lock(IDENTITY_LOCK_KEY),
                 self._advisory_lock(VAULT_CONFIG_LOCK_KEY),

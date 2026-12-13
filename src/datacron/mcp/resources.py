@@ -38,7 +38,7 @@ from datacron.core.config import (
 )
 from datacron.core.logger import get_logger
 from datacron.core.models import Note
-from datacron.core.paths import sidecar_dir, sidecar_index_dir
+from datacron.core.paths import effective_memory_root, sidecar_dir, sidecar_index_dir
 from datacron.mcp.sandbox import sanitize_metadata_value
 from datacron.mcp.tools.retrieval import protect_note_title
 
@@ -54,6 +54,8 @@ URI_VAULT_INFO: Final[str] = "datacron://vault/info"
 URI_POLICY_ACTIVE: Final[str] = "datacron://policy/active"
 _TRUNCATION_MARKER: Final[str] = "[...vault map truncated to fit token budget...]"
 _VAULT_MAP_TAG_LIMIT: Final[int] = 5
+ROOT_LABEL_DOCS: Final[str] = "docs"
+ROOT_LABEL_MEMORY: Final[str] = "memory"
 
 
 def register_resources(server: MCPServer[DatacronApp], app: DatacronApp) -> None:
@@ -123,15 +125,26 @@ async def _build_vault_info(app: DatacronApp) -> str:
     sidecar = sidecar_dir(app.vault_root, settings=app.settings)
     index_db = sidecar_index_dir(app.vault_root, settings=app.settings) / INDEX_DB_FILENAME
     vault_config = sidecar / VAULT_CONFIG_FILENAME
+    # The sidecar lives under the memory root in a Dual-Vault layout, so the
+    # relative config path alone is ambiguous: the label names the root it is
+    # relative to, without handing out the host path.
+    memory_root = effective_memory_root(app.vault_root, settings=app.settings)
+    config_root_label = (
+        ROOT_LABEL_MEMORY
+        if memory_root is not None and sidecar.parent.resolve() == memory_root.resolve()
+        else ROOT_LABEL_DOCS
+    )
     indexed_notes, indexed_chunks, last_indexed_at, stats_error = await _safe_store_stats(app)
 
     info: dict[str, Any] = {
         VAULT_VERSION_KEY: __version__,
         "vault_root": app.vault_root.name or "vault",
+        "vault_root_label": ROOT_LABEL_DOCS,
         "vault_initialized": vault_config.is_file(),
         "vault_config": (
             f"{SIDECAR_DIR_NAME}/{VAULT_CONFIG_FILENAME}" if vault_config.is_file() else None
         ),
+        "vault_config_root_label": config_root_label if vault_config.is_file() else None,
         "note_count": note_count,
         "index": {
             # "built" reflects whether the FTS5 store holds indexed notes -

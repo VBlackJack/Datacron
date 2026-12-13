@@ -47,6 +47,7 @@ from datacron.core.frontmatter import (
     resolve_note_title,
 )
 from datacron.core.hashing import NOTE_ID_LENGTH, derive_note_id
+from datacron.core.logger import get_logger
 from datacron.core.manifest_types import (
     MARKDOWN_SUFFIX,
     MAX_INVENTORY_NOTE_BYTES,
@@ -141,6 +142,8 @@ __all__ = [
     "validate_organization_bundle",
 ]
 
+_LOGGER = get_logger(__name__)
+
 _MANIFEST_SUFFIX: Final[str] = ".json"
 _YAML_SUFFIX: Final[Literal[".yaml"]] = ".yaml"
 _PAYLOAD_DIRECTORY_NAME: Final[str] = "payloads"
@@ -166,6 +169,9 @@ class _ProjectedIdentity:
     aliases: tuple[str, ...]
     snapshot: OrganizationNoteSnapshot
     sha256: str
+    mounted: bool = False
+    """True for a note served from a read-only mount: read for the title, stem and
+    alias takeover check only, never for inventory digests or sidecar repair."""
 
     @property
     def stem(self) -> str:
@@ -913,6 +919,8 @@ def _initial_admitted_roots(
             if unlinked_mem.is_dir():
                 roots.append((mem_root, unlinked_mem))
     for extra_root in extra_read_vaults.values():
+        # A mount is somebody else's tree, read the way the reader reads it: a link
+        # or an unreadable root is skipped, not a reason to refuse every manifest.
         try:
             unlinked_extra = assert_path_chain_without_links(
                 extra_root,
@@ -920,10 +928,8 @@ def _initial_admitted_roots(
                 allow_missing=True,
             )
         except (FileNotFoundError, LinkedPathError, OSError) as exc:
-            raise OrganizationManifestError(
-                "vault_path_invalid",
-                f"Linked or unreadable mounted directory: {exc}",
-            ) from exc
+            _LOGGER.info("Skipping mounted vault %s in the identity inventory: %s", extra_root, exc)
+            continue
         if unlinked_extra.is_dir():
             roots.append((extra_root, unlinked_extra))
     return roots
@@ -945,9 +951,55 @@ def _is_masked_docs_root_entry(
     return unicodedata.normalize("NFC", entry_name).casefold() in extra_folded
 
 
+def _unlinked_inventory_entry(entry: Path, *, anchor_root: Path, lenient: bool) -> Path | None:
+    """Return the entry without links, or ``None`` when a mount entry is to be skipped."""
+    try:
+        return assert_path_chain_without_links(entry, anchor=anchor_root)
+    except (FileNotFoundError, LinkedPathError, OSError) as exc:
+        if lenient:
+            _LOGGER.debug("Skipping mounted entry %s: %s", entry, exc)
+            return None
+        raise OrganizationManifestError(
+            "vault_path_invalid",
+            f"Linked or unreadable vault entry: {exc}",
+        ) from exc
+
+
+def _admitted_inventory_note(
+    unlinked: Path,
+    *,
+    vault_root: Path,
+    scope: VaultScope,
+    lenient: bool,
+) -> Path | None:
+    """Return the note when the scope admits it, ``None`` when it is not a note to keep."""
+    rel_path = _rel_path_for_admitted_path(unlinked, vault_root=vault_root, scope=scope)
+    try:
+        admitted = scope.authorize_note_rel_path(rel_path)
+    except NoteAdmissionError:
+        return None
+    except (PathConfinementError, RuntimeError, OSError) as exc:
+        if lenient:
+            _LOGGER.debug("Skipping mounted note %s: %s", rel_path, exc)
+            return None
+        raise OrganizationManifestError(
+            "source_not_admitted",
+            f"Cannot authorize admitted note {rel_path!r}: {exc}",
+        ) from exc
+    if admitted != unlinked.resolve():
+        if lenient:
+            return None
+        raise OrganizationManifestError(
+            "vault_path_invalid",
+            f"Scope redirected admitted note {rel_path!r}",
+        )
+    return unlinked
+
+
 def _collect_admitted_note_paths(vault_root: Path, scope: VaultScope) -> tuple[Path, ...]:
     mem_root = _effective_scope_memory_root(scope)
     extra_read_vaults = _effective_scope_extra_read_vaults(scope)
+    mount_roots = frozenset(extra_read_vaults.values())
     extra_folded = {unicodedata.normalize("NFC", prefix).casefold() for prefix in extra_read_vaults}
     pending = _initial_admitted_roots(vault_root, mem_root, extra_read_vaults)
 
@@ -955,9 +1007,15 @@ def _collect_admitted_note_paths(vault_root: Path, scope: VaultScope) -> tuple[P
     excludes_folder = _scope_excludes_folder(scope)
     while pending:
         anchor_root, directory = pending.pop()
+        # A mount is read the way the reader reads it: whatever cannot be read is
+        # skipped. Only the vault's own tree refuses a manifest.
+        lenient = anchor_root in mount_roots
         try:
             entries = tuple(directory.iterdir())
         except OSError as exc:
+            if lenient:
+                _LOGGER.info("Skipping unreadable mounted directory %s: %s", directory, exc)
+                continue
             raise OrganizationManifestError(
                 "source_unreadable",
                 f"Cannot enumerate vault directory {directory}: {exc}",
@@ -972,13 +1030,9 @@ def _collect_admitted_note_paths(vault_root: Path, scope: VaultScope) -> tuple[P
                 extra_folded=extra_folded,
             ):
                 continue
-            try:
-                unlinked = assert_path_chain_without_links(entry, anchor=anchor_root)
-            except (FileNotFoundError, LinkedPathError, OSError) as exc:
-                raise OrganizationManifestError(
-                    "vault_path_invalid",
-                    f"Linked or unreadable vault entry: {exc}",
-                ) from exc
+            unlinked = _unlinked_inventory_entry(entry, anchor_root=anchor_root, lenient=lenient)
+            if unlinked is None:
+                continue
             if unlinked.is_dir():
                 if entry.name.startswith(".") or excludes_folder(entry.name):
                     continue
@@ -986,22 +1040,11 @@ def _collect_admitted_note_paths(vault_root: Path, scope: VaultScope) -> tuple[P
                 continue
             if not unlinked.is_file() or unlinked.suffix.casefold() != MARKDOWN_SUFFIX:
                 continue
-            rel_path = _rel_path_for_admitted_path(unlinked, vault_root=vault_root, scope=scope)
-            try:
-                admitted = scope.authorize_note_rel_path(rel_path)
-            except NoteAdmissionError:
-                continue
-            except (PathConfinementError, RuntimeError) as exc:
-                raise OrganizationManifestError(
-                    "source_not_admitted",
-                    f"Cannot authorize admitted note {rel_path!r}: {exc}",
-                ) from exc
-            if admitted != unlinked.resolve():
-                raise OrganizationManifestError(
-                    "vault_path_invalid",
-                    f"Scope redirected admitted note {rel_path!r}",
-                )
-            discovered.append(unlinked)
+            note = _admitted_inventory_note(
+                unlinked, vault_root=vault_root, scope=scope, lenient=lenient
+            )
+            if note is not None:
+                discovered.append(note)
     return tuple(
         sorted(
             discovered,
@@ -1016,6 +1059,7 @@ def _read_projected_identity(
     vault_root: Path,
     scope: VaultScope | None = None,
     id_mappings: Mapping[str, str],
+    mounted: bool = False,
 ) -> _ProjectedIdentity:
     rel_path = _rel_path_for_admitted_path(path, vault_root=vault_root, scope=scope)
     try:
@@ -1062,6 +1106,7 @@ def _read_projected_identity(
         aliases=tuple(coerce_string_list(metadata.get("aliases"), keep_empty_scalar=True)),
         snapshot=snapshot_note(rel_path, len(raw_bytes), metadata, body),
         sha256=sha256_bytes(raw_bytes),
+        mounted=mounted,
     )
 
 
@@ -1071,16 +1116,37 @@ def _inventory_admitted_identities(
     id_mappings: Mapping[str, str],
 ) -> dict[str, _ProjectedIdentity]:
     identities: dict[str, _ProjectedIdentity] = {}
+    mount_roots = tuple(_effective_scope_extra_read_vaults(scope).values())
     for path in _collect_admitted_note_paths(vault_root, scope):
-        identity = _read_projected_identity(
-            path,
-            vault_root=vault_root,
-            scope=scope,
-            id_mappings=id_mappings,
-        )
+        mounted = any(path.is_relative_to(root) for root in mount_roots)
+        try:
+            identity = _read_projected_identity(
+                path,
+                vault_root=vault_root,
+                scope=scope,
+                id_mappings=id_mappings,
+                mounted=mounted,
+            )
+        except OrganizationManifestError as exc:
+            if not mounted:
+                raise
+            # Mount content is not under this vault's locks and not this vault's
+            # to repair: a note the reader would tolerate must not block a manifest.
+            _LOGGER.info("Skipping unreadable mounted note %s: %s", path, exc)
+            continue
         normalized = PurePosixPath(identity.rel_path).as_posix().casefold()
         existing = identities.get(normalized)
         if existing is not None:
+            if mounted or existing.mounted:
+                # The vault's own note always survives a collision with a mount's.
+                kept, dropped = (existing, identity) if mounted else (identity, existing)
+                identities[normalized] = kept
+                _LOGGER.info(
+                    "Skipping mounted note %s: case-colliding with %s",
+                    dropped.rel_path,
+                    kept.rel_path,
+                )
+                continue
             raise OrganizationManifestError(
                 "vault_path_collision",
                 f"Case-insensitive admitted note collision: "
@@ -1265,6 +1331,35 @@ def _validate_sidecar_operation_identity(
             )
 
 
+def _assert_no_projected_id_collision(
+    projected: Mapping[str, _ProjectedIdentity],
+    result_items: list[_ProjectedIdentity],
+) -> None:
+    """Refuse two projected notes sharing one id, unless only a mount is involved.
+
+    A mount's own duplicates are not this manifest's to refuse. A result taking a
+    mount note's id still is: the reader would serve two notes under one identity.
+    """
+    result_note_ids = {item.note_id.casefold() for item in result_items}
+    ids: dict[str, _ProjectedIdentity] = {}
+    for item in projected.values():
+        normalized_id = item.note_id.casefold()
+        previous = ids.get(normalized_id)
+        if previous is not None and previous.rel_path != item.rel_path:
+            if (previous.mounted or item.mounted) and normalized_id not in result_note_ids:
+                if previous.mounted and not item.mounted:
+                    # Keep the vault's own note: two of them sharing the id are
+                    # still refused when the next one shows up.
+                    ids[normalized_id] = item
+                continue
+            raise OrganizationManifestError(
+                "result_id_collision",
+                f"Projected note id {item.note_id!r} collides between "
+                f"{previous.rel_path!r} and {item.rel_path!r}",
+            )
+        ids[normalized_id] = item
+
+
 def _validate_projected_identities(
     live: Mapping[str, _ProjectedIdentity],
     operations: tuple[ResolvedOrganizationOperation, ...],
@@ -1291,17 +1386,7 @@ def _validate_projected_identities(
         projected[normalized_target] = result
         result_items.append(result)
 
-    ids: dict[str, str] = {}
-    for item in projected.values():
-        normalized_id = item.note_id.casefold()
-        previous_path = ids.get(normalized_id)
-        if previous_path is not None and previous_path != item.rel_path:
-            raise OrganizationManifestError(
-                "result_id_collision",
-                f"Projected note id {item.note_id!r} collides between "
-                f"{previous_path!r} and {item.rel_path!r}",
-            )
-        ids[normalized_id] = item.rel_path
+    _assert_no_projected_id_collision(projected, result_items)
 
     live_items = tuple(live.values())
     live_alias_index = build_tiered_alias_index(
@@ -1363,7 +1448,7 @@ def _scope_note_rows(
     selected = [
         item
         for item in identities.values()
-        if _filesystem_path_key(item.rel_path).startswith(prefixes)
+        if not item.mounted and _filesystem_path_key(item.rel_path).startswith(prefixes)
     ]
     return [
         {
@@ -1506,7 +1591,8 @@ def _project_scope_notes(
     return tuple(
         item.snapshot
         for item in sorted(projected_identities.values(), key=lambda value: value.rel_path)
-        if _path_belongs_to_organization_scope(item.rel_path, organization_scope)
+        if not item.mounted
+        and _path_belongs_to_organization_scope(item.rel_path, organization_scope)
     )
 
 
@@ -1595,9 +1681,13 @@ def _canonicalize_and_project_live_identities(
         primary,
         migrated,
         live_frontmatter_ids={
-            item.rel_path: item.frontmatter_id for item in live_identities.values()
+            item.rel_path: item.frontmatter_id
+            for item in live_identities.values()
+            if not item.mounted
         },
-        live_aliases={item.rel_path: item.aliases for item in live_identities.values()},
+        live_aliases={
+            item.rel_path: item.aliases for item in live_identities.values() if not item.mounted
+        },
         operation_paths=operation_paths,
         operation_result_ids=tuple(resolved.operation.result.id for resolved in operations),
         operation_result_aliases=tuple(

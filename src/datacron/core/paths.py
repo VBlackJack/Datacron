@@ -56,6 +56,7 @@ __all__ = [
     "LINK_REPARSE_TAGS",
     "WINDOWS_RESERVED_NAMES",
     "PathConfinementError",
+    "assert_creatable_vault_rel_path",
     "assert_unlinked_host_path",
     "assert_vault_rel_path",
     "assert_within_paths",
@@ -186,13 +187,28 @@ def assert_vault_rel_path(rel_path: str) -> str:
             raise PathConfinementError(
                 f"Vault-relative path components must not contain a colon: {rel_path!r}"
             )
-        if (
-            sys.platform == "win32"
-            and part.split(".", 1)[0].rstrip(" ").casefold() in WINDOWS_RESERVED_NAMES
-        ):
-            raise PathConfinementError(
-                f"Vault-relative path must not use the reserved device name {part!r}"
-            )
+    return rel_path
+
+
+def assert_creatable_vault_rel_path(rel_path: str) -> str:
+    """Refuse a path a new note may not be created at, on top of the read rules.
+
+    A reserved Win32 device name (``con``, ``nul``, ``com1``... with or without an
+    extension) cannot be created as a file. A note that already carries such a name
+    is still listed and readable, so the rule is a creation rule and does not belong
+    in :func:`assert_vault_rel_path`, which every read goes through.
+
+    Raises:
+        PathConfinementError: If :func:`assert_vault_rel_path` refuses the path, or,
+            on Windows, a component is a reserved device name.
+    """
+    assert_vault_rel_path(rel_path)
+    if sys.platform == "win32":
+        for part in PurePosixPath(rel_path.replace("\\", "/")).parts:
+            if part.split(".", 1)[0].rstrip(" ").casefold() in WINDOWS_RESERVED_NAMES:
+                raise PathConfinementError(
+                    f"Vault-relative path must not use the reserved device name {part!r}"
+                )
     return rel_path
 
 
