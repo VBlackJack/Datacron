@@ -95,7 +95,8 @@ english.EnableWriteTools=Let my AI assistants write notes (in 3 dedicated subfol
 english.MachineWideWrite=Remember this permission for AI assistants installed later
 english.VaultRequiredSilent=/VAULT=<path> is required for a silent Datacron installation.
 english.VaultQuoteRejected=The vault path must not contain a double quote character; such a path cannot be passed safely to a command line.
-english.SetupFailed=Datacron was installed, but automatic setup failed. Correct the problem, then run Datacron Setup from the Start menu. Setup will return a failure exit code.
+english.SetupFailed=Datacron was installed, but automatic setup failed. Review the installer log below, correct the problem, then run Datacron Setup from the Start menu. Setup will return a failure exit code.
+english.SetupLogLocation=Installer log: %1
 english.PathFailed=Datacron could not add its application folder to your user PATH.
 english.DirectoryFailed=Datacron could not create the selected vault folder:
 english.RegistryFailed=Datacron could not save the selected vault for reinstall and uninstall. Automatic setup was not started.
@@ -137,7 +138,8 @@ french.EnableWriteTools=Autoriser mes assistants IA a ecrire des notes (dans 3 s
 french.MachineWideWrite=Retenir cette autorisation pour les assistants IA installes plus tard
 french.VaultRequiredSilent=/VAULT=<chemin> est obligatoire pour une installation silencieuse de Datacron.
 french.VaultQuoteRejected=Le chemin du vault ne doit pas contenir de guillemet double ; un tel chemin ne peut pas etre transmis sans risque a une ligne de commande.
-french.SetupFailed=Datacron a ete installe, mais la configuration automatique a echoue. Corrigez le probleme, puis lancez Datacron Setup depuis le menu Demarrer. Le setup retournera un code d'echec.
+french.SetupFailed=Datacron a ete installe, mais la configuration automatique a echoue. Consultez le journal d'installation ci-dessous, corrigez le probleme, puis lancez Datacron Setup depuis le menu Demarrer. Le setup retournera un code d'echec.
+french.SetupLogLocation=Journal d'installation : %1
 french.PathFailed=Datacron n'a pas pu ajouter son dossier d'application au PATH utilisateur.
 french.DirectoryFailed=Datacron n'a pas pu creer le dossier de vault selectionne :
 french.RegistryFailed=Datacron n'a pas pu memoriser le vault pour la reinstallation et la desinstallation. Le setup automatique n'a pas ete lance.
@@ -171,6 +173,8 @@ Type: dirifempty; Name: "{app}\ripgrep"
 
 [Files]
 Source: "{#PayloadPath}"; DestDir: "{app}"; DestName: "datacron.exe"; Flags: ignoreversion
+Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; DestName: "THIRD-PARTY-NOTICES.txt"; Flags: ignoreversion
 #ifdef RipgrepPath
 ; rg.exe lives in its own folder: AddAppToUserPath appends {app} to the user PATH.
 Source: "{#RipgrepPath}"; DestDir: "{app}\ripgrep"; DestName: "rg.exe"; Flags: ignoreversion
@@ -744,11 +748,18 @@ begin
 end;
 
 procedure MarkSetupFailure(const MessageText: String);
+var
+  LogPath: String;
+  DetailText: String;
 begin
   SetupFailed := True;
   Log('Datacron post-install setup failed: ' + MessageText);
+  DetailText := MessageText + #13#10#13#10 + CustomMessage('SetupFailed');
+  LogPath := ExpandConstant('{log}');
+  if LogPath <> '' then
+    DetailText := DetailText + #13#10#13#10 + FmtMessage(CustomMessage('SetupLogLocation'), [LogPath]);
   SuppressibleMsgBox(
-    MessageText + #13#10#13#10 + CustomMessage('SetupFailed'),
+    DetailText,
     mbError,
     MB_OK,
     IDOK
