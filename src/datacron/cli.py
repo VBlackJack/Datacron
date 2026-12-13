@@ -2399,6 +2399,7 @@ def migrate_memory(
                 enable_write=resolved_enable_write,
                 keep_client_write=enable_write is None,
                 settings=settings,
+                locale=cli_locale(),
             )
         )
     except (MigrationError, NotADirectoryError, OSError, ValueError) as exc:

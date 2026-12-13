@@ -1,5 +1,8 @@
 {
   "contradiction": {
+    "manual_action": {
+      "target_has_subsections": "Target section contains subsections that patch_note_section cannot replace; edit a subsection manually."
+    },
     "provenance": {
       "contradiction": "CORRECTION",
       "refinement": "UPDATE",
@@ -955,7 +958,8 @@
       "configure_done_one": "{count} client configured, {failed} failed. Restart the client to apply the change.",
       "configure_done_other": "{count} clients configured, {failed} failed. Restart the clients to apply the change.",
       "errors_title": "Errors",
-      "warnings_title": "Warnings"
+      "warnings_title": "Warnings",
+      "stdio_config_title": "Paste this server entry into the client MCP configuration by hand:"
     },
     "history": {
       "headline": "Operation Log & Reliability Audit",

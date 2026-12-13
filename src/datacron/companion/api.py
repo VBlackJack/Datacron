@@ -455,6 +455,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "configure_done_other",
             "errors_title",
             "warnings_title",
+            "stdio_config_title",
         ),
     ),
     (
@@ -1456,6 +1457,9 @@ async def _run_engine(
     locale: str,
     **kwargs: Any,
 ) -> MigrationResult:
+    if locale != DEFAULT_LOCALE:
+        # Bound only off the default, so the engine call stays unchanged for the default locale.
+        kwargs["locale"] = locale
     try:
         return await migrate_vault_to_dual(vault_path, memory_path, **kwargs)
     except MigrationError:
@@ -1526,8 +1530,11 @@ async def run_companion_migration(
         warnings.append(t("migration.warning.cleanup_skipped_client_errors", locale=locale))
     elif not options.keep_source:
         try:
+            cleanup_kwargs: dict[str, Any] = {"cleanup_only": True}
+            if locale != DEFAULT_LOCALE:
+                cleanup_kwargs["locale"] = locale
             cleaned = await migrate_vault_to_dual(
-                result.vault_path, result.memory_vault_path, cleanup_only=True
+                result.vault_path, result.memory_vault_path, **cleanup_kwargs
             )
         except (MigrationError, OSError) as exc:
             warnings.append(str(exc))
@@ -1794,9 +1801,9 @@ async def run_companion_mcp_setup(
         # No policy ceiling: keep whatever tool profile the client entry already has.
         tool_profile = None
     else:
-        tool_profile = resolve_policy_tool_profile(
-            active_policy.allowed_tool_profiles, requested=settings.tool_profile
-        )
+        # No requested profile: the process default is not a choice made here, and supplying
+        # it would rewrite a held allowed profile and make run_setup skip its per-target clamp.
+        tool_profile = resolve_policy_tool_profile(active_policy.allowed_tool_profiles)
     res = await run_setup(
         SetupPlan(
             vault_path=resolved_root,
@@ -1833,6 +1840,7 @@ async def run_companion_mcp_setup(
         ],
         "errors": list(res.client_errors),
         "warnings": warnings,
+        "stdio_config": res.stdio_config,
     }
 
 
