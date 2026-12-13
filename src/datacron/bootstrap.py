@@ -22,6 +22,7 @@ implementation, so the two can never drift apart.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,12 +39,17 @@ from datacron.core.config import (
     DEFAULT_HISTORY_MODE,
     DEFAULT_HISTORY_RETENTION_DAYS,
     DEFAULT_LINE_ENDINGS,
+    DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
     HISTORY_DIR_NAME,
     OPLOG_DIR_NAME,
     OPLOG_PENDING_DIR_NAME,
     VAULT_VERSION_KEY,
 )
-from datacron.core.durability import atomic_durable_write
+from datacron.core.durability import (
+    VAULT_CONFIG_LOCK_KEY,
+    atomic_durable_write,
+    hold_advisory_lock,
+)
 from datacron.core.logger import get_logger
 from datacron.core.paths import (
     sidecar_dir,
@@ -152,7 +158,8 @@ def initialize_vault(
 
     config_path = sidecar_vault_config(resolved, memory_root=sidecar_host)
     assert_path_chain_without_links(config_path, anchor=sidecar_host, allow_missing=True)
-    if config_path.exists() and not force:
+    config_existed = config_path.exists()
+    if config_existed and not force:
         _LOGGER.info("VAULT.yaml already present at %s; keeping existing config", config_path)
         return BootstrapResult(
             vault_path=resolved,
@@ -164,7 +171,21 @@ def initialize_vault(
 
     vault_id = str(ULID())
     now = datetime.now(tz=UTC)
-    atomic_durable_write(config_path, _format_vault_yaml(vault_id, now).encode(DEFAULT_ENCODING))
+    lock = (
+        hold_advisory_lock(
+            sidecar,
+            key=VAULT_CONFIG_LOCK_KEY,
+            timeout_seconds=DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
+        )
+        if config_existed
+        else nullcontext()
+    )
+    with lock:
+        assert_path_chain_without_links(config_path, anchor=sidecar_host, allow_missing=True)
+        atomic_durable_write(
+            config_path,
+            _format_vault_yaml(vault_id, now).encode(DEFAULT_ENCODING),
+        )
     _LOGGER.info("Initialized Datacron vault at %s (vault_id=%s)", resolved, vault_id)
 
     return BootstrapResult(

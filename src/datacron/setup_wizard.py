@@ -23,6 +23,7 @@ plan (from flags or interactive questions) and renders the result.
 
 from __future__ import annotations
 
+import functools
 import importlib
 import json
 import os
@@ -34,13 +35,15 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Final, Literal, Protocol, cast
+from typing import Any, Final, Literal, Protocol, TypeVar, cast
 
 import yaml
 
 from datacron.bootstrap import BootstrapResult, initialize_vault
 from datacron.config_contract import read_vault_config_snapshot, write_vault_config_cas
 from datacron.core.config import (
+    DEFAULT_DURABILITY_MODE,
+    DEFAULT_TOOL_PROFILE,
     INDEX_DIR_NAME,
     MEMORY_ROOT_SUBFOLDERS,
     MEMORY_SUBFOLDER_NAME,
@@ -95,6 +98,7 @@ from datacron.installers.env_merge import (
 )
 from datacron.installers.mcp_clients import (
     ALL_CLIENT_IDS,
+    CURSOR,
     SCOPE_PROJECT,
     SCOPE_USER,
     SERVER_NAME,
@@ -116,6 +120,7 @@ __all__ = [
     "CLIENT_CLAUDE_DESKTOP",
     "CLIENT_NONE",
     "DEFAULT_WRITE_SUBFOLDERS",
+    "DURABILITY_MIXED",
     "INSTALL_SCOPE_CHOICES",
     "SETUP_PRESET_CHOICES",
     "SETUP_PRESET_ENTERPRISE_READONLY",
@@ -136,12 +141,15 @@ __all__ = [
     "clients_using_source",
     "configure_user_write_env",
     "default_write_paths",
+    "existing_client_durabilities",
+    "existing_client_durability",
     "existing_client_settings",
     "existing_memory_vault",
     "get_user_write_env",
     "no_target_warning",
     "registered_client_entries",
     "reset_user_state",
+    "resolve_policy_tool_profile",
     "run_setup",
 ]
 
@@ -186,6 +194,11 @@ _ENV_READ_PATHS: Final[str] = ENV_READ_PATHS
 _ENV_WRITE_PATHS: Final[str] = ENV_WRITE_PATHS
 _ENV_DURABILITY: Final[str] = "DATACRON_DURABILITY"
 _ENV_TOOL_PROFILE: Final[str] = "DATACRON_TOOL_PROFILE"
+
+_WriterT = TypeVar("_WriterT", bound=Callable[..., Any])
+
+# Reported by the setup summary when the written targets hold different durability modes.
+DURABILITY_MIXED: Final[str] = "mixed"
 _ENV_RUNBOOK_VAULT: Final[str] = "DATACRON_RUNBOOK_VAULT"
 _ENV_EXTRA_READ_VAULTS: Final[str] = "DATACRON_EXTRA_READ_VAULTS"
 _ENV_READ_ONLY: Final[str] = ENV_READ_ONLY
@@ -308,6 +321,9 @@ class SetupPlan:
             that cannot be read is left untouched and reported as failed. It
             requires ``claude_clients_as_detected`` and is dropped by an active
             read-only policy.
+        default_durability: Durability mode given to an entry that holds none
+            and when ``durability`` is ``None``; ``None`` means
+            :data:`DEFAULT_DURABILITY_MODE`. An existing entry keeps its value.
     """
 
     vault_path: Path
@@ -320,7 +336,7 @@ class SetupPlan:
     replace_existing_write_env: bool = False
     client: str = CLIENT_ALL
     install_scope: str = INSTALL_SCOPE_BOTH
-    durability: str = "best-effort"
+    durability: str | None = None
     tool_profile: str | None = None
     read_only: bool | None = None
     runbook_vault_path: Path | None = None
@@ -330,6 +346,7 @@ class SetupPlan:
     locale: str = DEFAULT_LOCALE
     claude_clients_as_detected: bool = False
     keep_client_write: bool = False
+    default_durability: str | None = None
 
 
 @dataclass(frozen=True)
@@ -462,7 +479,7 @@ def _validate_plan(plan: SetupPlan) -> None:
                 choices=list(INSTALL_SCOPE_CHOICES),
             )
         )
-    if plan.durability not in VALID_DURABILITY_MODES:
+    if plan.durability is not None and plan.durability not in VALID_DURABILITY_MODES:
         raise ValueError(
             t(
                 "cli.setup.unknown_durability",
@@ -1007,6 +1024,33 @@ def _enforce_read_only_setup(plan: SetupPlan, *, read_only_enforced: bool) -> Se
     )
 
 
+def resolve_policy_tool_profile(
+    allowed: Sequence[str],
+    *,
+    held: str | None = None,
+    requested: str | None = None,
+) -> str | None:
+    """Return the tool profile to write under an ``allowed_tool_profiles`` ceiling.
+
+    The one rule shared by setup, ``mcp install`` and the Companion. Precedence:
+    the profile the entry already ``held`` when allowed; else the ``requested``
+    one when allowed; else the default profile when allowed; else the first
+    allowed profile. ``None`` means nothing has to be written: the held profile
+    stays, or the entry holds no profile and the default is allowed (the key is
+    not added). A held profile that is not allowed is always replaced.
+    """
+    if not allowed:
+        return None
+    held_name = held.strip().lower() if held is not None and held.strip() else None
+    if held_name is not None and held_name in allowed:
+        return None
+    if requested is not None and requested.strip().lower() in allowed:
+        return requested.strip().lower()
+    if DEFAULT_TOOL_PROFILE in allowed:
+        return None if held_name is None else DEFAULT_TOOL_PROFILE
+    return allowed[0]
+
+
 def _apply_policy_ceilings(
     plan: SetupPlan,
     policy: EnterprisePolicy,
@@ -1017,17 +1061,19 @@ def _apply_policy_ceilings(
         warnings.append(t("cli.setup.policy_strict_durability_override", locale=plan.locale))
         updated = replace(updated, durability="strict")
     if policy.allowed_tool_profiles:
-        effective_profile = updated.tool_profile or "standard"
-        if effective_profile not in policy.allowed_tool_profiles:
+        selected_profile = resolve_policy_tool_profile(
+            policy.allowed_tool_profiles, held=updated.tool_profile
+        )
+        if selected_profile is not None:
             warnings.append(
                 t(
                     "cli.setup.policy_tool_profile_restricted",
                     locale=updated.locale,
                     allowed=", ".join(policy.allowed_tool_profiles),
-                    selected=policy.allowed_tool_profiles[0],
+                    selected=selected_profile,
                 )
             )
-            updated = replace(updated, tool_profile=policy.allowed_tool_profiles[0])
+            updated = replace(updated, tool_profile=selected_profile)
     if policy.allowed_write_roots:
         updated = _enforce_setup_write_roots(updated, policy.allowed_write_roots)
     return updated
@@ -1111,49 +1157,19 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
         else _build_extra_env(plan, write_paths, memory_root, vault_root)
     )
     removed_env = _removed_env_keys(plan)
-    client_config_path: Path | None = None
-    stdio_config: str | None = None
-    client_installs: list[InstallOutcome] = []
     client_errors: list[str] = []
     written_envs: list[tuple[str, Mapping[str, object]]] = []
-    if plan.client == CLIENT_ALL:
-        client_installs = _install_detected_clients(
-            plan,
-            vault_root,
-            extra_env,
-            removed_env,
-            warnings,
-            client_errors,
-            include=None,
-            memory_root=memory_root,
-            policy=active_policy,
-        )
-    elif plan.client == CLIENT_CLAUDE_DESKTOP and not plan.claude_clients_as_detected:
-        try:
-            client_config_path = install_claude_desktop_config(
-                vault_root, extra_env=extra_env, removed_env=removed_env
-            )
-            written_envs.append(("Claude Desktop", datacron_env_in_config(client_config_path)))
-        except ClaudeDesktopConfigError as exc:
-            client_errors.append(
-                t("cli.setup.claude_desktop_not_written", locale=plan.locale, detail=exc)
-            )
-            _LOGGER.warning("cli.setup client config failed: %s", exc)
-    elif plan.client == CLIENT_CLAUDE_CODE and not plan.claude_clients_as_detected:
-        stdio_config = claude_code_stdio_config(vault_root, extra_env)
-        written_envs.append(("Claude Code", _client_env(vault_root, extra_env)))
-    elif plan.client != CLIENT_NONE:
-        client_installs = _install_detected_clients(
-            plan,
-            vault_root,
-            extra_env,
-            removed_env,
-            warnings,
-            client_errors,
-            include=(plan.client,),
-            memory_root=memory_root,
-            policy=active_policy,
-        )
+    client_config_path, stdio_config, client_installs = _register_setup_clients(
+        plan,
+        vault_root=vault_root,
+        memory_root=memory_root,
+        extra_env=extra_env,
+        removed_env=removed_env,
+        active_policy=active_policy,
+        warnings=warnings,
+        client_errors=client_errors,
+        written_envs=written_envs,
+    )
     written_envs.extend(
         (f"{outcome.display_name} ({outcome.scope})", outcome.env)
         for outcome in client_installs
@@ -1189,7 +1205,7 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
         client_config_path=client_config_path,
         write_paths=effective_write_paths,
         read_only=effective_read_only,
-        durability=plan.durability,
+        durability=_effective_durability(written_envs, plan.durability),
         tool_profile=_effective_tool_profile(written_envs, plan.tool_profile),
         runbook_vault_path=_effective_runbook_vault(written_envs, plan.runbook_vault_path),
         memory_vault_path=memory_root,
@@ -1200,6 +1216,89 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
         warnings=warnings,
         client_errors=client_errors,
     )
+
+
+def _register_setup_clients(
+    plan: SetupPlan,
+    *,
+    vault_root: Path,
+    memory_root: Path | None,
+    extra_env: dict[str, str],
+    removed_env: tuple[str, ...],
+    active_policy: EnterprisePolicy | None,
+    warnings: list[str],
+    client_errors: list[str],
+    written_envs: list[tuple[str, Mapping[str, object]]],
+) -> tuple[Path | None, str | None, list[InstallOutcome]]:
+    """Register Datacron in the client target(s) chosen by ``plan``."""
+    client_config_path: Path | None = None
+    stdio_config: str | None = None
+    client_installs: list[InstallOutcome] = []
+    if plan.client == CLIENT_ALL:
+        client_installs = _install_detected_clients(
+            plan,
+            vault_root,
+            extra_env,
+            removed_env,
+            warnings,
+            client_errors,
+            include=None,
+            memory_root=memory_root,
+            policy=active_policy,
+        )
+    elif plan.client == CLIENT_CLAUDE_DESKTOP and not plan.claude_clients_as_detected:
+        try:
+            desktop_extra_env = _clamp_claude_desktop_tool_profile(
+                extra_env, active_policy, warnings, locale=plan.locale
+            )
+            client_config_path = _localized(install_claude_desktop_config, plan.locale)(
+                vault_root,
+                extra_env=desktop_extra_env,
+                removed_env=removed_env,
+                default_env={_ENV_DURABILITY: plan.default_durability or DEFAULT_DURABILITY_MODE},
+            )
+            written_envs.append(("Claude Desktop", datacron_env_in_config(client_config_path)))
+        except ClaudeDesktopConfigError as exc:
+            client_errors.append(
+                t("cli.setup.claude_desktop_not_written", locale=plan.locale, detail=exc)
+            )
+            _LOGGER.warning("cli.setup client config failed: %s", exc)
+    elif plan.client == CLIENT_CLAUDE_CODE and not plan.claude_clients_as_detected:
+        held_durability = (
+            None
+            if _ENV_DURABILITY in extra_env
+            else existing_client_durability(vault_root, CLIENT_CLAUDE_CODE, plan.install_scope)
+        )
+        snippet_extra_env = {
+            _ENV_DURABILITY: held_durability or plan.default_durability or DEFAULT_DURABILITY_MODE,
+            **extra_env,
+        }
+        stdio_config = claude_code_stdio_config(vault_root, snippet_extra_env)
+        written_envs.append(("Claude Code", _client_env(vault_root, snippet_extra_env)))
+    elif plan.client != CLIENT_NONE:
+        client_installs = _install_detected_clients(
+            plan,
+            vault_root,
+            extra_env,
+            removed_env,
+            warnings,
+            client_errors,
+            include=(plan.client,),
+            memory_root=memory_root,
+            policy=active_policy,
+        )
+        if (
+            plan.client == CURSOR
+            and client_installs
+            and not any(outcome.installed for outcome in client_installs)
+        ):
+            try:
+                stdio_config = claude_code_stdio_config(
+                    vault_root, {_ENV_DURABILITY: DEFAULT_DURABILITY_MODE, **extra_env}
+                )
+            except ClaudeDesktopConfigError:
+                stdio_config = None
+    return client_config_path, stdio_config, client_installs
 
 
 def _require_loadable_vault_config(
@@ -1236,6 +1335,29 @@ def _client_env(vault_root: Path, extra_env: Mapping[str, str]) -> dict[str, str
         _ENV_READ_PATHS: str(vault_root),
         **extra_env,
     }
+
+
+def _effective_durability(
+    written_envs: list[tuple[str, Mapping[str, object]]],
+    requested: str | None,
+) -> str:
+    """Return the durability mode the written configs hold, preserved values included.
+
+    ``written_envs`` only lists the targets that were written. When they hold
+    different modes the result is :data:`DURABILITY_MIXED`.
+    """
+    fallback = requested or DEFAULT_DURABILITY_MODE
+    held_modes: list[str] = []
+    for _label, env in written_envs:
+        held = env.get(_ENV_DURABILITY)
+        held_modes.append(
+            held if isinstance(held, str) and held in VALID_DURABILITY_MODES else fallback
+        )
+    if not held_modes:
+        return fallback
+    if len(set(held_modes)) > 1:
+        return DURABILITY_MIXED
+    return held_modes[0]
 
 
 def _effective_tool_profile(
@@ -1320,24 +1442,77 @@ def _existing_vault_envs(
 ) -> list[Mapping[str, object]] | None:
     """Return the Datacron entries written for ``vault_root`` this run would touch.
 
-    The clients and scopes are the ones setup would configure. ``None`` means
-    a client config could not be read.
+    The clients and scopes are the ones setup would configure. Unreadable
+    configs are isolated per target so one broken client file never hides
+    healthy entries; ``None`` is returned only when no matching entry could be
+    read and at least one config read failed.
     """
     envs: list[Mapping[str, object]] = []
-    try:
-        if client == CLIENT_CLAUDE_DESKTOP:
+    failed = 0
+    if client == CLIENT_CLAUDE_DESKTOP:
+        try:
             envs.append(datacron_env_in_config(config_path_for_platform()))
-        elif client != CLIENT_NONE:
+        except (ClaudeDesktopConfigError, OSError, ValueError) as exc:
+            _LOGGER.warning("cli.setup could not read existing client settings: %s", exc)
+            return None
+    elif client != CLIENT_NONE:
+        try:
             targets = discover_targets(
                 scopes=_scopes_for(install_scope),
                 project_dir=vault_root,
                 include=None if client == CLIENT_ALL else (client,),
             )
-            envs.extend(found for target in targets if (found := read_datacron_env(target)))
-    except (ClaudeDesktopConfigError, MCPClientError, OSError, ValueError) as exc:
-        _LOGGER.warning("cli.setup could not read existing client settings: %s", exc)
+        except (ClaudeDesktopConfigError, MCPClientError, OSError, ValueError) as exc:
+            _LOGGER.warning("cli.setup could not discover existing client targets: %s", exc)
+            return None
+        for target in targets:
+            try:
+                found = read_datacron_env(target)
+            except (ClaudeDesktopConfigError, MCPClientError, OSError, ValueError) as exc:
+                failed += 1
+                _LOGGER.warning(
+                    "cli.setup could not read existing client settings from %s: %s",
+                    target.config_path,
+                    exc,
+                )
+                continue
+            if found:
+                envs.append(found)
+    matching = [env for env in envs if env_names_vault(env, vault_root)]
+    if not matching and failed > 0:
         return None
-    return [env for env in envs if env_names_vault(env, vault_root)]
+    return matching
+
+
+def existing_client_durability(
+    vault_root: Path,
+    client: str,
+    install_scope: str,
+) -> str | None:
+    """Return the durability mode every existing entry for ``vault_root`` holds, or ``None``.
+
+    ``None`` also means the entries hold different modes: no single value
+    describes them, and callers must not write one client's value to another.
+    """
+    modes = existing_client_durabilities(vault_root, client, install_scope)
+    return next(iter(modes)) if len(modes) == 1 else None
+
+
+def existing_client_durabilities(
+    vault_root: Path,
+    client: str,
+    install_scope: str,
+) -> frozenset[str]:
+    """Return the distinct durability modes the existing entries for ``vault_root`` hold."""
+    envs = _existing_vault_envs(vault_root, client, install_scope)
+    if not envs:
+        return frozenset()
+    held_modes: set[str] = set()
+    for env in envs:
+        held = env.get(_ENV_DURABILITY)
+        if isinstance(held, str) and held in VALID_DURABILITY_MODES:
+            held_modes.add(held)
+    return frozenset(held_modes)
 
 
 def existing_client_settings(
@@ -1847,6 +2022,84 @@ def no_target_warning(client: str, install_scope: str, *, locale: str = DEFAULT_
     )
 
 
+def _clamp_tool_profile_for_existing(
+    existing_env: Mapping[str, object] | None,
+    supplied_env: dict[str, str],
+    policy: EnterprisePolicy | None,
+    warnings: list[str],
+    *,
+    locale: str,
+) -> dict[str, str]:
+    """Clamp a preserved ``DATACRON_TOOL_PROFILE`` that violates ``policy``."""
+    if (
+        policy is None
+        or not policy.allowed_tool_profiles
+        or _ENV_TOOL_PROFILE in supplied_env
+        or existing_env is None
+    ):
+        return supplied_env
+    held = existing_env.get(_ENV_TOOL_PROFILE)
+    if not isinstance(held, str) or not held.strip():
+        return supplied_env
+    selected = resolve_policy_tool_profile(policy.allowed_tool_profiles, held=held)
+    if selected is None:
+        return supplied_env
+    warning = t(
+        "cli.setup.policy_tool_profile_restricted",
+        locale=locale,
+        allowed=", ".join(policy.allowed_tool_profiles),
+        selected=selected,
+    )
+    if warning not in warnings:
+        warnings.append(warning)
+    return {**supplied_env, _ENV_TOOL_PROFILE: selected}
+
+
+def _clamp_claude_desktop_tool_profile(
+    extra_env: dict[str, str],
+    policy: EnterprisePolicy | None,
+    warnings: list[str],
+    *,
+    locale: str,
+) -> dict[str, str]:
+    if policy is None or not policy.allowed_tool_profiles or _ENV_TOOL_PROFILE in extra_env:
+        return extra_env
+    try:
+        existing = datacron_env_in_config(config_path_for_platform())
+    except (ClaudeDesktopConfigError, OSError, ValueError):
+        return extra_env
+    return _clamp_tool_profile_for_existing(existing, extra_env, policy, warnings, locale=locale)
+
+
+def _localized(writer: _WriterT, locale: str) -> _WriterT:
+    """Return ``writer`` bound to ``locale``; the default locale leaves it untouched.
+
+    The installers accept a ``locale`` for the messages they raise. Binding it
+    only when it differs keeps the call as before for the default locale.
+    """
+    if locale == DEFAULT_LOCALE:
+        return writer
+    return cast("_WriterT", functools.partial(writer, locale=locale))
+
+
+def _with_default_durability_if_absent(
+    existing_env: Mapping[str, object] | None,
+    supplied_env: dict[str, str],
+    default: str | None = None,
+) -> dict[str, str]:
+    """Supply a default mode only when neither ``supplied_env`` nor ``existing_env`` sets it.
+
+    The default is ``best-effort`` unless the caller names another mode.
+    """
+    if _ENV_DURABILITY in supplied_env:
+        return supplied_env
+    if existing_env is not None:
+        held = existing_env.get(_ENV_DURABILITY)
+        if isinstance(held, str) and held.strip():
+            return supplied_env
+    return {**supplied_env, _ENV_DURABILITY: default or DEFAULT_DURABILITY_MODE}
+
+
 def _install_detected_clients(
     plan: SetupPlan,
     vault_root: Path,
@@ -1864,7 +2117,7 @@ def _install_detected_clients(
     The vault root doubles as the project directory for project-scope config, so
     opening the vault as a project in an editor picks up Datacron automatically.
     ``memory_root`` and ``policy`` only matter when the plan keeps each client's
-    own write setting.
+    own write setting or clamps an existing tool profile to enterprise policy.
     """
     try:
         invocation = resolve_mcp_invocation()
@@ -1875,6 +2128,7 @@ def _install_detected_clients(
         _LOGGER.warning("cli.setup could not resolve MCP command: %s", exc)
         return []
 
+    install_clients = _localized(install_targets, plan.locale)
     env = _client_env(vault_root, extra_env)
     targets = discover_targets(
         scopes=_scopes_for(plan.install_scope),
@@ -1902,7 +2156,42 @@ def _install_detected_clients(
             policy=policy,
             warnings=warnings,
         )
-    return install_targets(
+    need_per_target_inspect = _ENV_DURABILITY not in env or (
+        policy is not None and bool(policy.allowed_tool_profiles) and _ENV_TOOL_PROFILE not in env
+    )
+    if need_per_target_inspect:
+        per_target_envs: list[dict[str, str]] = []
+        for target in targets:
+            try:
+                existing = read_datacron_env(target)
+            except (MCPClientError, OSError, ValueError):
+                existing = None
+            target_env = _with_default_durability_if_absent(existing, env, plan.default_durability)
+            target_env = _clamp_tool_profile_for_existing(
+                existing, target_env, policy, warnings, locale=plan.locale
+            )
+            per_target_envs.append(target_env)
+        if all(item == per_target_envs[0] for item in per_target_envs[1:]):
+            return install_clients(
+                targets,
+                command=invocation.command,
+                args=list(invocation.args),
+                env=per_target_envs[0],
+                removed_env=removed_env,
+            )
+        outcomes: list[InstallOutcome] = []
+        for target, target_env in zip(targets, per_target_envs, strict=True):
+            outcomes.extend(
+                install_clients(
+                    [target],
+                    command=invocation.command,
+                    args=list(invocation.args),
+                    env=target_env,
+                    removed_env=removed_env,
+                )
+            )
+        return outcomes
+    return install_clients(
         targets,
         command=invocation.command,
         args=list(invocation.args),
@@ -2034,6 +2323,7 @@ def _install_keeping_write(
     shared_env = {
         key: value for key, value in env.items() if key not in (_ENV_WRITE_PATHS, _ENV_READ_ONLY)
     }
+    install_clients = _localized(install_targets, plan.locale)
     outcomes: list[InstallOutcome] = []
     for target in targets:
         try:
@@ -2057,13 +2347,18 @@ def _install_keeping_write(
             )
             _LOGGER.warning("cli.setup could not resolve %s: %s", target.config_path, exc)
             continue
-        supplied = dict(shared_env)
+        supplied = _with_default_durability_if_absent(
+            current, dict(shared_env), plan.default_durability
+        )
+        supplied = _clamp_tool_profile_for_existing(
+            current, supplied, policy, warnings, locale=plan.locale
+        )
         # A blank allowlist disables writing, while a removed key would let a
         # machine-level variable apply: the key is never removed from an entry that has it.
         if kept or (current is not None and _ENV_WRITE_PATHS in current):
             supplied[_ENV_WRITE_PATHS] = os.pathsep.join(kept)
         outcomes.extend(
-            install_targets(
+            install_clients(
                 [target],
                 command=invocation.command,
                 args=list(invocation.args),
@@ -2119,7 +2414,9 @@ def _build_extra_env(
     vault_root: Path | None = None,
 ) -> dict[str, str]:
     """Build the extra client-config environment from the plan's options."""
-    env: dict[str, str] = {_ENV_DURABILITY: plan.durability}
+    env: dict[str, str] = {}
+    if plan.durability is not None:
+        env[_ENV_DURABILITY] = plan.durability
     if plan.tool_profile is not None:
         env[_ENV_TOOL_PROFILE] = plan.tool_profile
     if plan.runbook_vault_path is not None:

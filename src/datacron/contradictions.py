@@ -28,9 +28,15 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 from datacron.core import config as core_config
 from datacron.core.hashing import index_generation_hash
 from datacron.core.markdown_headings import markdown_headings, split_markdown_lines
-from datacron.core.markdown_sections import find_section_span, heading_ancestry
+from datacron.core.markdown_sections import (
+    SectionHasSubsectionsError,
+    find_section_span,
+    heading_ancestry,
+    reject_section_with_subsections,
+)
 from datacron.core.models import Chunk, ChunkType, Note
-from datacron.mcp.sandbox import sanitize_metadata_value, wrap_vault_content
+from datacron.core.sandbox import sanitize_metadata_value, wrap_vault_content
+from datacron.i18n import t
 
 if TYPE_CHECKING:
     from datacron.mcp.server import DatacronApp
@@ -243,10 +249,16 @@ def format_update_block(
     *,
     today: date,
     truncated: bool = False,
+    locale: str | None = None,
 ) -> str:
     """Return the one canonical dated section-level provenance block."""
-    label = core_config.DEFAULT_CONTRADICTION_PROVENANCE_LABELS[classification.name.lower()]
-    connector = core_config.DEFAULT_CONTRADICTION_SOURCE_CONNECTOR
+    key = classification.name.lower()
+    if locale is None:
+        label = core_config.DEFAULT_CONTRADICTION_PROVENANCE_LABELS[key]
+        connector = core_config.DEFAULT_CONTRADICTION_SOURCE_CONNECTOR
+    else:
+        label = t(f"contradiction.provenance.{key}", locale=locale)
+        connector = t("contradiction.provenance.source_connector", locale=locale)
     if truncated:
         return f"> {label} {today.isoformat()} : {connector} {source_rel_path}."
     cleaned_statement = _clean_statement(statement, classification, truncated=truncated)
@@ -640,6 +652,30 @@ async def _resolve_addressability(  # noqa: PLR0911 - guard clauses preserve ref
     heading, level = selector
     if heading != candidate.target.section_title:
         return replace(candidate, manual_action="Indexed heading no longer matches the note.")
+    target_lines = split_markdown_lines(target_note.content)
+    try:
+        content_start, content_end = find_section_span(target_lines, heading, level)
+        reject_section_with_subsections(
+            target_lines,
+            content_start,
+            content_end,
+            source_context=target_note.content,
+        )
+    except SectionHasSubsectionsError:
+        return replace(
+            candidate,
+            manual_action=(
+                "Target section contains subsections that patch_note_section cannot replace; "
+                "edit a subsection manually."
+            ),
+        )
+    except ValueError:
+        return replace(
+            candidate,
+            manual_action=(
+                "Target heading is missing or ambiguous for patch_note_section; edit manually."
+            ),
+        )
     return replace(
         candidate,
         addressable=True,

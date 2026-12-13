@@ -39,10 +39,10 @@ DARK_THEME_COLORS: Final[MappingProxyType[str, str]] = MappingProxyType(
         "highlight": "#343746",
         "accent": "#BD93F9",
         "accent_hover": "#CAA9FA",
-        "accent_pressed": "#A67AF7",
+        "accent_pressed": "#B28CF9",
         "danger": "#FF6E6E",
         "danger_hover": "#FF8A8A",
-        "danger_pressed": "#F25555",
+        "danger_pressed": "#F96868",
         "text_primary": "#F8F8F2",
         "text_secondary": "#BFC4D6",
         "border": "#7D92D2",
@@ -61,7 +61,7 @@ LAYOUT_TOKENS: Final[MappingProxyType[str, str]] = MappingProxyType(
         "control_radius": "8px",
         "card_padding": "20px",
         "page_padding": "24px 28px",
-        "control_min_height": "40px",
+        "control_min_height": "44px",
         "font_sans": "'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif",
         "font_mono": "Consolas, 'Cascadia Mono', monospace",
     }
@@ -114,9 +114,14 @@ def verify_theme_wcag_aa() -> dict[str, float]:
         "text_secondary_on_card": contrast_ratio(c["text_secondary"], c["card"]),
         "text_secondary_on_highlight": contrast_ratio(c["text_secondary"], c["highlight"]),
         "btn_primary_text_on_accent": contrast_ratio(c["surface"], c["accent"]),
+        "btn_primary_text_on_accent_pressed": contrast_ratio(c["surface"], c["accent_pressed"]),
+        "btn_primary_on_card_control": contrast_ratio(c["accent"], c["card"]),
+        "btn_primary_pressed_on_card_control": contrast_ratio(c["accent_pressed"], c["card"]),
         "btn_danger_text_on_danger": contrast_ratio(c["surface"], c["danger"]),
         "btn_danger_text_on_danger_hover": contrast_ratio(c["surface"], c["danger_hover"]),
         "btn_danger_text_on_danger_pressed": contrast_ratio(c["surface"], c["danger_pressed"]),
+        "btn_danger_on_card_control": contrast_ratio(c["danger"], c["card"]),
+        "btn_danger_pressed_on_card_control": contrast_ratio(c["danger_pressed"], c["card"]),
         "diff_add_on_surface": contrast_ratio(c["success"], c["surface"]),
         "diff_del_on_surface": contrast_ratio(c["error"], c["surface"]),
         "diff_hunk_on_surface": contrast_ratio(c["info"], c["surface"]),
@@ -133,7 +138,9 @@ def verify_theme_wcag_aa() -> dict[str, float]:
     }
     for name, ratio in checks.items():
         threshold = (
-            WCAG_AA_NON_TEXT_RATIO if name.startswith(("border_", "focus_")) else WCAG_AA_TEXT_RATIO
+            WCAG_AA_NON_TEXT_RATIO
+            if name.startswith(("border_", "focus_")) or name.endswith("_on_card_control")
+            else WCAG_AA_TEXT_RATIO
         )
         if ratio < threshold:
             raise ValueError(f"WCAG AA contrast failure for {name}: {ratio:.2f} < {threshold}")

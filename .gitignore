@@ -74,4 +74,4 @@ docs/doc-sync*.md
 datacron-redteam-data-integrity.md
 lot*_design_review.md
 lot*_report.md
-experiments/
+/experiments/

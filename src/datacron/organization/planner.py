@@ -50,7 +50,7 @@ from datacron.core.paths import (
     PathConfinementError,
     assert_within_paths,
     effective_memory_root,
-    is_memory_rel_path,
+    is_memory_root_rel_path,
 )
 from datacron.core.scope import NoteAdmissionError, SingleTenantVaultScope
 from datacron.core.vault import SKIPPED_FOLDERS, NoteAdmissionPolicy
@@ -440,7 +440,7 @@ def _prepare_context(
     mem_root = effective_memory_root(resolved_root, settings=settings)
     effective_root = (
         mem_root
-        if mem_root is not None and is_memory_rel_path(organization.scope)
+        if mem_root is not None and is_memory_root_rel_path(organization.scope)
         else resolved_root
     )
 
@@ -509,7 +509,7 @@ def _discover_note_paths(context: _OrganizationContext) -> list[Path]:
                 [context.scope_root],
                 kind="read",
             )
-        except (PathConfinementError, RuntimeError):
+        except (OSError, PathConfinementError, RuntimeError):
             continue
         if canonical_directory in visited or _directory_is_excluded(
             canonical_directory,
@@ -519,7 +519,12 @@ def _discover_note_paths(context: _OrganizationContext) -> list[Path]:
             continue
         visited.add(canonical_directory)
 
-        for candidate in canonical_directory.iterdir():
+        try:
+            directory_entries = list(canonical_directory.iterdir())
+        except OSError:
+            continue
+
+        for candidate in directory_entries:
             try:
                 canonical_candidate = context.guard.authorize_path(candidate, "read")
                 canonical_candidate = assert_within_paths(
@@ -527,7 +532,11 @@ def _discover_note_paths(context: _OrganizationContext) -> list[Path]:
                     [context.scope_root],
                     kind="read",
                 )
-            except (OSError, PathConfinementError, RuntimeError):
+            except (PathConfinementError, RuntimeError):
+                continue
+            except OSError:
+                if candidate.name.casefold().endswith(_NOTE_SUFFIX):
+                    discovered.append(candidate)
                 continue
             if canonical_candidate.is_dir():
                 if (
@@ -547,28 +556,58 @@ def _discover_note_paths(context: _OrganizationContext) -> list[Path]:
     return discovered
 
 
-def _authorize_note_paths(
+def _authorize_note_paths_with_skips(
     candidates: Iterable[Path],
     context: _OrganizationContext,
-) -> list[Path]:
-    """Authorize, confine and de-duplicate notes before any content access."""
+) -> tuple[list[Path], list[OrganizationNoteSnapshot]]:
+    """Authorize, confine and de-duplicate notes while recording unreadable files."""
     admitted: list[Path] = []
+    skipped: list[OrganizationNoteSnapshot] = []
     seen: set[Path] = set()
+    seen_skipped: set[str] = set()
     for candidate in candidates:
         try:
             lexical_rel_path = candidate.relative_to(context.effective_root).as_posix()
+        except ValueError:
+            continue
+        try:
             authorized = context.guard.authorize_note_rel_path(lexical_rel_path)
             authorized = assert_within_paths(authorized, [context.scope_root], kind="read")
-        except (OSError, NoteAdmissionError, PathConfinementError, RuntimeError, ValueError):
+        except (NoteAdmissionError, PathConfinementError, RuntimeError, ValueError):
+            continue
+        except OSError as exc:
+            if lexical_rel_path not in seen_skipped:
+                seen_skipped.add(lexical_rel_path)
+                skipped.append(
+                    OrganizationNoteSnapshot(
+                        rel_path=lexical_rel_path,
+                        size_bytes=0,
+                        tags=(),
+                        calendar_date=None,
+                        skipped_reason=type(exc).__name__,
+                    )
+                )
             continue
         if authorized in seen:
             continue
         seen.add(authorized)
         admitted.append(authorized)
-    return sorted(
-        admitted,
-        key=lambda item: item.relative_to(context.effective_root).as_posix(),
+    return (
+        sorted(
+            admitted,
+            key=lambda item: item.relative_to(context.effective_root).as_posix(),
+        ),
+        sorted(skipped, key=lambda item: item.rel_path),
     )
+
+
+def _authorize_note_paths(
+    candidates: Iterable[Path],
+    context: _OrganizationContext,
+) -> list[Path]:
+    """Authorize, confine and de-duplicate notes before any content access."""
+    admitted, _skipped = _authorize_note_paths_with_skips(candidates, context)
+    return admitted
 
 
 def _iter_note_paths(
@@ -595,10 +634,36 @@ def _normalize_line_endings(body: str) -> str:
     return body.replace(_CRLF, _LF).replace(_CR, _LF)
 
 
-def _is_fence_line(line: str) -> bool:
-    """Apply the shared opening-and-closing fence rule to one body line."""
-    indent = len(line) - len(line.lstrip(" "))
-    return indent <= _FENCE_MAX_INDENT and line[indent:].startswith(_FENCE_MARKER)
+def _count_backtick_fence_boundaries(lines: list[str]) -> int:
+    """Count CommonMark backtick fence boundary lines while ignoring nested/tilde fences."""
+    fence_lines = 0
+    open_char: str | None = None
+    open_len = 0
+    for line in lines:
+        indent = len(line) - len(line.lstrip(" "))
+        if indent > _FENCE_MAX_INDENT:
+            continue
+        stripped = line[indent:]
+        if not stripped or stripped[0] not in {"`", "~"}:
+            continue
+        marker = stripped[0]
+        run_len = len(stripped) - len(stripped.lstrip(marker))
+        if run_len < len(_FENCE_MARKER):
+            continue
+        rest = stripped[run_len:]
+        if open_char is None:
+            if marker == "`" and "`" in rest:
+                continue
+            open_char = marker
+            open_len = run_len
+            if marker == "`":
+                fence_lines += 1
+        elif marker == open_char and run_len >= open_len and rest.strip(" \t") == "":
+            if marker == "`":
+                fence_lines += 1
+            open_char = None
+            open_len = 0
+    return fence_lines
 
 
 def _scan_body(body: str) -> tuple[int, tuple[str, ...]]:
@@ -609,7 +674,7 @@ def _scan_body(body: str) -> tuple[int, tuple[str, ...]]:
     parser, which skips fenced blocks of either kind, inline code and escaped
     brackets; each target is casefolded and deduplicated in first-seen order.
     """
-    fence_lines = sum(1 for line in body.splitlines() if _is_fence_line(line))
+    fence_lines = _count_backtick_fence_boundaries(body.splitlines())
     targets = dict.fromkeys(
         target.casefold()
         for target in extract_wikilink_targets(body, ChunkType.NARRATIVE)
@@ -1119,7 +1184,7 @@ def _snapshot_target_folders(
     )
     effective_root = (
         mem_root
-        if mem_root is not None and is_memory_rel_path(organization.scope)
+        if mem_root is not None and is_memory_root_rel_path(organization.scope)
         else resolved_root
     )
     fold_case = filesystem_folds_case(effective_root)
@@ -1167,7 +1232,7 @@ def plan_organization_snapshot(
         effective_memory_root(resolved_root, settings=settings) if settings is not None else None
     )
     effective_root = (
-        mem_root if mem_root is not None and is_memory_rel_path(scope) else resolved_root
+        mem_root if mem_root is not None and is_memory_root_rel_path(scope) else resolved_root
     )
     fold_case = filesystem_folds_case(effective_root)
     scope_key = _filesystem_parts(PurePosixPath(scope), fold_case=fold_case)
@@ -1247,9 +1312,10 @@ def plan_organization(
         )
 
     context = _prepare_context(vault_root, config, settings or get_settings())
-    snapshots: list[OrganizationNoteSnapshot] = []
     candidates = _discover_note_paths(context)
-    for path in _authorize_note_paths(candidates, context):
+    admitted_paths, skipped_snapshots = _authorize_note_paths_with_skips(candidates, context)
+    snapshots: list[OrganizationNoteSnapshot] = list(skipped_snapshots)
+    for path in admitted_paths:
         relative = path.relative_to(context.effective_root)
         rel_path = relative.as_posix()
         try:

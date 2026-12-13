@@ -45,6 +45,7 @@ from typing import Any, Final
 import tomli_w
 
 from datacron.core.logger import get_logger
+from datacron.i18n import DEFAULT_LOCALE
 from datacron.installers.claude_desktop import (
     ClaudeDesktopConfigError,
     config_path_for_platform,
@@ -407,6 +408,8 @@ def install_targets(
     args: list[str],
     env: dict[str, str],
     removed_env: Iterable[str] = (),
+    default_env: Mapping[str, str] | None = None,
+    locale: str = DEFAULT_LOCALE,
 ) -> list[InstallOutcome]:
     """Write the Datacron server entry into each target, collecting outcomes.
 
@@ -420,7 +423,13 @@ def install_targets(
     for target in targets:
         try:
             written_env = _install_one(
-                target, command=command, args=args, env=env, removed_env=removed
+                target,
+                command=command,
+                args=args,
+                env=env,
+                removed_env=removed,
+                default_env=default_env,
+                locale=locale,
             )
             outcomes.append(
                 InstallOutcome(
@@ -499,11 +508,18 @@ def _install_one(
     args: list[str],
     env: dict[str, str],
     removed_env: tuple[str, ...] = (),
+    default_env: Mapping[str, str] | None = None,
+    locale: str = DEFAULT_LOCALE,
 ) -> Mapping[str, object]:
     """Write one entry and return the environment it holds after the merge."""
     if target.fmt == _FMT_JSON_MCPSERVERS:
         return _merge_json(
-            target.config_path, "mcpServers", _stdio_entry(command, args, env), removed_env
+            target.config_path,
+            "mcpServers",
+            _stdio_entry(command, args, env),
+            removed_env,
+            default_env=default_env,
+            locale=locale,
         )
     if target.fmt == _FMT_JSON_SERVERS:
         return _merge_json(
@@ -511,10 +527,18 @@ def _install_one(
             "servers",
             _stdio_entry(command, args, env, with_type=True),
             removed_env,
+            default_env=default_env,
+            locale=locale,
         )
     if target.fmt == _FMT_TOML:
         return _merge_toml(
-            target.config_path, command=command, args=args, env=env, removed_env=removed_env
+            target.config_path,
+            command=command,
+            args=args,
+            env=env,
+            removed_env=removed_env,
+            default_env=default_env,
+            locale=locale,
         )
     raise MCPClientError(  # pragma: no cover - guarded by _client_format
         f"Unknown config format: {target.fmt!r}"
@@ -554,17 +578,28 @@ def _merge_json(
     servers_key: str,
     entry: dict[str, Any],
     removed_env: tuple[str, ...] = (),
+    *,
+    default_env: Mapping[str, str] | None = None,
+    locale: str = DEFAULT_LOCALE,
 ) -> Mapping[str, object]:
-    config = _load_json(path)
+    config, raw_bytes = _load_json_with_bytes(path)
     servers = config.setdefault(servers_key, {})
     if not isinstance(servers, dict):
         raise MCPClientError(
             f"{path}: existing {servers_key!r} is not an object; refusing to edit."
         )
-    merged = merge_server_entry(servers.get(_SERVER_NAME), entry, removed_env)
+    merged = merge_server_entry(
+        servers.get(_SERVER_NAME), entry, removed_env, default_env=default_env
+    )
     servers[_SERVER_NAME] = merged
     serialized = json.dumps(config, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
-    _atomic_write(path, serialized.encode("utf-8"))
+    _atomic_write(
+        path,
+        serialized.encode("utf-8"),
+        expected_bytes=raw_bytes,
+        expect_absent=raw_bytes is None,
+        locale=locale,
+    )
     return _entry_env(merged)
 
 
@@ -575,22 +610,32 @@ def _merge_toml(
     args: list[str],
     env: dict[str, str],
     removed_env: tuple[str, ...] = (),
+    default_env: Mapping[str, str] | None = None,
+    locale: str = DEFAULT_LOCALE,
 ) -> Mapping[str, object]:
-    config = _load_toml(path)
+    config, raw_bytes = _load_toml_with_bytes(path)
     servers = config.setdefault("mcp_servers", {})
     if not isinstance(servers, dict):
         raise MCPClientError(f"{path}: existing 'mcp_servers' is not a table; refusing to edit.")
     entry: dict[str, Any] = {"command": command, "args": list(args)}
     if env:
         entry["env"] = dict(env)
-    merged = merge_server_entry(servers.get(_SERVER_NAME), entry, removed_env)
+    merged = merge_server_entry(
+        servers.get(_SERVER_NAME), entry, removed_env, default_env=default_env
+    )
     servers[_SERVER_NAME] = merged
-    _atomic_write(path, tomli_w.dumps(config).encode("utf-8"))
+    _atomic_write(
+        path,
+        tomli_w.dumps(config).encode("utf-8"),
+        expected_bytes=raw_bytes,
+        expect_absent=raw_bytes is None,
+        locale=locale,
+    )
     return _entry_env(merged)
 
 
 def _remove_json_entry(path: Path, servers_key: str) -> bool:
-    config = _load_json(path)
+    config, raw_bytes = _load_json_with_bytes(path)
     if servers_key not in config:
         return False
     servers = config[servers_key]
@@ -602,12 +647,17 @@ def _remove_json_entry(path: Path, servers_key: str) -> bool:
         return False
     del servers[_SERVER_NAME]
     serialized = json.dumps(config, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
-    _atomic_write(path, serialized.encode("utf-8"))
+    _atomic_write(
+        path,
+        serialized.encode("utf-8"),
+        expected_bytes=raw_bytes,
+        expect_absent=raw_bytes is None,
+    )
     return True
 
 
 def _remove_toml_entry(path: Path) -> bool:
-    config = _load_toml(path)
+    config, raw_bytes = _load_toml_with_bytes(path)
     if "mcp_servers" not in config:
         return False
     servers = config["mcp_servers"]
@@ -616,7 +666,12 @@ def _remove_toml_entry(path: Path) -> bool:
     if _SERVER_NAME not in servers:
         return False
     del servers[_SERVER_NAME]
-    _atomic_write(path, tomli_w.dumps(config).encode("utf-8"))
+    _atomic_write(
+        path,
+        tomli_w.dumps(config).encode("utf-8"),
+        expected_bytes=raw_bytes,
+        expect_absent=raw_bytes is None,
+    )
     return True
 
 
@@ -741,38 +796,66 @@ def read_datacron_like_servers(target: ClientTarget) -> list[ServerEntry]:
     return found
 
 
-def _load_json(path: Path) -> dict[str, Any]:
+def _load_json_with_bytes(path: Path) -> tuple[dict[str, Any], bytes | None]:
     if not path.exists():
-        return {}
-    raw = path.read_text(encoding="utf-8-sig")  # an editor may save a BOM
+        return {}, None
+    raw_bytes = path.read_bytes()
+    try:
+        raw = raw_bytes.decode("utf-8-sig")  # an editor may save a BOM
+    except UnicodeDecodeError as exc:
+        raise MCPClientError(f"{path} is not valid UTF-8: {exc}; refusing to overwrite.") from exc
     if not raw.strip():
-        return {}
+        return {}, raw_bytes
     try:
         loaded = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise MCPClientError(f"{path} is not valid JSON: {exc}; refusing to overwrite.") from exc
     if not isinstance(loaded, dict):
         raise MCPClientError(f"{path} is not a JSON object (found {type(loaded).__name__}).")
+    return loaded, raw_bytes
+
+
+def _load_json(path: Path) -> dict[str, Any]:
+    loaded, _raw_bytes = _load_json_with_bytes(path)
     return loaded
 
 
-def _load_toml(path: Path) -> dict[str, Any]:
+def _load_toml_with_bytes(path: Path) -> tuple[dict[str, Any], bytes | None]:
     if not path.exists():
-        return {}
+        return {}, None
     raw = path.read_bytes()
     if not raw.strip():
-        return {}
+        return {}, raw
     try:
-        return dict(tomllib.loads(raw.decode("utf-8")))
+        return dict(tomllib.loads(raw.decode("utf-8"))), raw
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         raise MCPClientError(f"{path} is not valid TOML: {exc}; refusing to overwrite.") from exc
 
 
-def _atomic_write(path: Path, payload: bytes) -> None:
+def _load_toml(path: Path) -> dict[str, Any]:
+    loaded, _raw_bytes = _load_toml_with_bytes(path)
+    return loaded
+
+
+def _atomic_write(
+    path: Path,
+    payload: bytes,
+    *,
+    expected_bytes: bytes | None = None,
+    expect_absent: bool = False,
+    locale: str = DEFAULT_LOCALE,
+) -> None:
     """Replace a client config through the shared writer for foreign files.
 
     It refuses a link, copies the previous content aside before a real change
     only, and leaves an unchanged file alone, so a second identical setup run no
     longer overwrites the backup of a config whose comments the first run dropped.
     """
-    replace_foreign_file(path, payload, error=MCPClientError)
+    replace_foreign_file(
+        path,
+        payload,
+        error=MCPClientError,
+        expected_bytes=expected_bytes,
+        expect_absent=expect_absent,
+        locale=locale,
+    )

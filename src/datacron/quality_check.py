@@ -52,6 +52,7 @@ from datacron.organization.freshness import (
 )
 from datacron.secret_scan import (
     SARIF_SCHEMA_URL,
+    default_scan_admission_policy,
     read_bounded_note_bytes,
     sarif_uri,
     scan_note_bytes_for_secrets,
@@ -197,18 +198,14 @@ def _load_quality_vault_config(
 ) -> tuple[VaultConfig | None, NoteAdmissionPolicy, list[QualityFinding]]:
     cfg_path = sidecar_vault_config(vault_root, settings=settings)
     if not cfg_path.is_file():
-        return (
-            None,
-            NoteAdmissionPolicy(excluded_folders=SKIPPED_FOLDERS, excluded_files=frozenset()),
-            [],
-        )
+        return None, default_scan_admission_policy(), []
     try:
         vault_cfg = load_vault_config(cfg_path)
     except (OSError, TypeError, ValueError, ValidationError, yaml.YAMLError) as exc:
         detail = _safe_error_detail(exc, redactor=redactor)
         return (
             None,
-            NoteAdmissionPolicy(excluded_folders=SKIPPED_FOLDERS, excluded_files=frozenset()),
+            default_scan_admission_policy(),
             [
                 QualityFinding(
                     rule_id=_RULE_SCAN_ERROR,
@@ -219,12 +216,11 @@ def _load_quality_vault_config(
                 )
             ],
         )
+    if vault_cfg is None:
+        return None, default_scan_admission_policy(), []
     policy = NoteAdmissionPolicy(
-        excluded_folders=SKIPPED_FOLDERS
-        | (frozenset(vault_cfg.excluded_folders) if vault_cfg is not None else frozenset()),
-        excluded_files=(
-            frozenset(vault_cfg.excluded_files) if vault_cfg is not None else frozenset()
-        ),
+        excluded_folders=SKIPPED_FOLDERS | frozenset(vault_cfg.excluded_folders),
+        excluded_files=frozenset(vault_cfg.excluded_files),
     )
     return vault_cfg, policy, []
 

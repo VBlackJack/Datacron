@@ -358,6 +358,8 @@ class OperationJournal:
         self._tail_loaded = False
         self._request_keys: set[int] | None = None
         self._request_keys_end = 0
+        self._records_cache_key: tuple[int, int, int, int, bool] | None = None
+        self._records_cache: tuple[tuple[OperationRecord, ...], bool] | None = None
 
     @property
     def history_enabled(self) -> bool:
@@ -656,15 +658,21 @@ class OperationJournal:
                     raise
         except OSError as exc:
             self._tail_loaded = False
+            self._records_cache_key = None
+            self._records_cache = None
             raise OperationLogError("failed to append the operation log") from exc
         except OperationLogError:
             self._tail_loaded = False
+            self._records_cache_key = None
+            self._records_cache = None
             raise
         if created:
             _durable_flush_directory(oplog_dir)
         self._tail_record = chained
         self._tail_hash = sha256_bytes(line)
         self._tail_loaded = True
+        self._records_cache_key = None
+        self._records_cache = None
         return True
 
     def repair_torn_tail(self) -> Path | None:
@@ -714,6 +722,8 @@ class OperationJournal:
         except OSError as exc:
             raise OperationLogError("failed to repair the torn operation log tail") from exc
         self._tail_loaded = False
+        self._records_cache_key = None
+        self._records_cache = None
         _LOGGER.warning(
             "Cut a torn %d-byte fragment off the end of the operation log at byte offset %d; "
             "the fragment was saved to %s",
@@ -747,7 +757,20 @@ class OperationJournal:
         """Return ``(records, chain_verified)``; v1 unchained logs yield ``False``."""
         operations_path = self._guard_operations_path()
         if not operations_path.is_file():
+            self._records_cache_key = None
+            self._records_cache = None
             return [], True
+        stat_result = operations_path.stat()
+        cache_key = (
+            stat_result.st_mtime_ns,
+            stat_result.st_ctime_ns,
+            stat_result.st_size,
+            stat_result.st_ino,
+            allow_migration,
+        )
+        if self._records_cache_key == cache_key and self._records_cache is not None:
+            cached_records, cached_verified = self._records_cache
+            return list(cached_records), cached_verified
         if not allow_migration:
             data = operations_path.read_bytes()
             first_line = _first_nonempty_ascii_line(data)
@@ -764,15 +787,31 @@ class OperationJournal:
                     raise OperationLogError(
                         "operation log contains mixed legacy and chained records"
                     )
+                self._records_cache_key = cache_key
+                self._records_cache = (tuple(records), False)
                 return records, False
             if first_record.format_version == _FORMAT_VERSION:
-                return _parse_records(data, verify_chain=True), True
+                records = _parse_records(data, verify_chain=True)
+                self._records_cache_key = cache_key
+                self._records_cache = (tuple(records), True)
+                return records, True
             raise OperationLogError(
                 f"operation record schema requires format_version {_FORMAT_VERSION}"
             )
         self._ensure_tail_state()
         operations_path = self._guard_operations_path()
-        return _parse_records(operations_path.read_bytes(), verify_chain=True), True
+        final_stat = operations_path.stat()
+        final_key = (
+            final_stat.st_mtime_ns,
+            final_stat.st_ctime_ns,
+            final_stat.st_size,
+            final_stat.st_ino,
+            allow_migration,
+        )
+        records = _parse_records(operations_path.read_bytes(), verify_chain=True)
+        self._records_cache_key = final_key
+        self._records_cache = (tuple(records), True)
+        return records, True
 
     def read_records(self, *, allow_migration: bool = True) -> list[OperationRecord]:
         records, _chain_verified = self.read_records_with_status(allow_migration=allow_migration)

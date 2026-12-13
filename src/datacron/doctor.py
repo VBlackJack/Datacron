@@ -46,11 +46,14 @@ from datacron.core.config import (
     load_vault_config,
     validate_root_topology,
 )
+from datacron.core.durability import UnexpectedRecoveryEntryError, is_os_metadata_file
 from datacron.core.error_text import describe_config_error
+from datacron.core.operation_log import OperationJournal, OperationLogError
 from datacron.core.paths import (
     effective_extra_read_vaults,
     effective_memory_root,
     is_within,
+    sidecar_dir,
     sidecar_index_db,
     sidecar_vault_config,
 )
@@ -1310,6 +1313,92 @@ def _check_system_policy(*, locale: str = DEFAULT_LOCALE) -> DoctorCheck:
     )
 
 
+def _count_pending_batches(sidecar: Path) -> int:
+    batches_pending_dir = sidecar / "oplog" / "batches" / "pending"
+    if not batches_pending_dir.is_dir():
+        return 0
+    pending_batches = 0
+    with os.scandir(batches_pending_dir) as scan:
+        for entry in scan:
+            if not is_os_metadata_file(Path(entry.path)):
+                pending_batches += 1
+    return pending_batches
+
+
+def _check_recovery(
+    vault_root: Path,
+    settings: Settings,
+    *,
+    locale: str = DEFAULT_LOCALE,
+) -> DoctorCheck:
+    """Inspect pending write operations and organization batches strictly read-only."""
+    sidecar = sidecar_dir(vault_root, settings=settings)
+    if not sidecar.is_dir():
+        return DoctorCheck(
+            name="recovery",
+            status="ok",
+            summary=t("doctor_check.recovery_ok_summary", locale=locale),
+            details={"pending_count": 0, "unexpected_count": 0, "pending_batches": 0},
+        )
+    journal = OperationJournal(sidecar.parent, retention_days=0, history_mode="redacted")
+    try:
+        pending_paths, unexpected = journal.scan_pending()
+        pending_batches = _count_pending_batches(sidecar)
+    except UnexpectedRecoveryEntryError as exc:
+        count = len(exc.entries)
+        return DoctorCheck(
+            name="recovery",
+            status="error",
+            summary=t("doctor_check.recovery_unexpected_summary", locale=locale, count=count),
+            remediation=t("doctor_check.recovery_fix", locale=locale),
+            details={"pending_count": 0, "unexpected_count": count, "pending_batches": 0},
+        )
+    except (OperationLogError, OSError) as exc:
+        return DoctorCheck(
+            name="recovery",
+            status="error",
+            summary=t("doctor_check.recovery_error_summary", locale=locale, detail=str(exc)),
+            remediation=t("doctor_check.recovery_fix", locale=locale),
+            details={"pending_count": 0, "unexpected_count": 0, "pending_batches": 0},
+        )
+    details = {
+        "pending_count": len(pending_paths),
+        "unexpected_count": len(unexpected),
+        "pending_batches": pending_batches,
+    }
+    if unexpected:
+        return DoctorCheck(
+            name="recovery",
+            status="error",
+            summary=t(
+                "doctor_check.recovery_unexpected_summary",
+                locale=locale,
+                count=len(unexpected),
+            ),
+            remediation=t("doctor_check.recovery_fix", locale=locale),
+            details=details,
+        )
+    if pending_paths or pending_batches:
+        return DoctorCheck(
+            name="recovery",
+            status="error",
+            summary=t(
+                "doctor_check.recovery_pending_summary",
+                locale=locale,
+                pending=len(pending_paths),
+                batches=pending_batches,
+            ),
+            remediation=t("doctor_check.recovery_fix", locale=locale),
+            details=details,
+        )
+    return DoctorCheck(
+        name="recovery",
+        status="ok",
+        summary=t("doctor_check.recovery_ok_summary", locale=locale),
+        details=details,
+    )
+
+
 async def _load_client_entries(
     vault_root: Path, clients: Sequence[str] | None
 ) -> list[RegisteredClientEntry] | None:
@@ -1381,6 +1470,12 @@ async def run_doctor_async(
         extra_vaults,
         locale=active_locale,
     )
+    recovery_check = await asyncio.to_thread(
+        _check_recovery,
+        resolved_vault,
+        check_settings,
+        locale=active_locale,
+    )
 
     checks = (
         *((memory_check,) if memory_check is not None else ()),
@@ -1392,6 +1487,7 @@ async def run_doctor_async(
         policy_check,
         protocol_check,
         health_check,
+        recovery_check,
     )
     overall = max(checks, key=lambda item: _STATUS_ORDER[item.status]).status
     return DoctorReport(
@@ -1594,6 +1690,40 @@ def _add_borrow_replacements(
         _add_path_replacement(replacements, conflicting, pseudonymizer.path(str(conflicting)))
 
 
+def _add_runtime_bundle_replacements(
+    replacements_list: list[tuple[str, str]],
+    *,
+    vault_root: Path,
+    memory_root: Path | None,
+    active: Settings,
+    pseudonymizer: _Pseudonymizer,
+) -> None:
+    """Scrub active write roots, log dir, policy allowed roots, and symlink targets."""
+    for write_root in active.write_paths:
+        _add_path_replacement(replacements_list, write_root, pseudonymizer.path(str(write_root)))
+    _add_path_replacement(
+        replacements_list, active.log_dir, pseudonymizer.path(str(active.log_dir))
+    )
+    try:
+        _, loaded_policy = load_system_policy()
+    except SystemPolicyError:
+        loaded_policy = None
+    if loaded_policy is not None:
+        for allowed_root in loaded_policy.allowed_write_roots:
+            _add_path_replacement(
+                replacements_list, allowed_root, pseudonymizer.path(str(allowed_root))
+            )
+    for maybe_linked in (vault_root, memory_root, *active.write_paths):
+        if maybe_linked is not None and maybe_linked.is_symlink():
+            try:
+                link_target = maybe_linked.resolve()
+            except OSError:
+                continue
+            _add_path_replacement(
+                replacements_list, link_target, pseudonymizer.path(str(link_target))
+            )
+
+
 async def build_support_bundle_async(
     vault_root: Path,
     *,
@@ -1662,6 +1792,13 @@ async def build_support_bundle_async(
     for prefix, extra_root in extra_vaults.items():
         _add_path_replacement(replacements_list, extra_root, pseudonymizer.extra_vault(prefix))
     _add_pair_mount_replacements(replacements_list, client_paths, pseudonymizer)
+    _add_runtime_bundle_replacements(
+        replacements_list,
+        vault_root=vault_root,
+        memory_root=memory_root,
+        active=active,
+        pseudonymizer=pseudonymizer,
+    )
     for check in doctor_report.checks:
         for detail_key in ("policy_path", "ripgrep_path"):
             raw_val = check.details.get(detail_key)

@@ -29,10 +29,15 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any, Final
 
+from datacron.core.config import MEMORY_ROOT_SUBFOLDERS, RUNBOOKS_SUBFOLDER_NAME
+
 __all__ = [
+    "ENV_DURABILITY",
     "ENV_MEMORY_ROOT",
     "ENV_READ_ONLY",
     "ENV_READ_PATHS",
+    "ENV_RUNBOOK_VAULT",
+    "ENV_TOOL_PROFILE",
     "ENV_VAULT_ROOT",
     "ENV_WRITE_PATHS",
     "env_flag_enabled",
@@ -47,6 +52,9 @@ ENV_MEMORY_ROOT: Final[str] = "DATACRON_MEMORY_ROOT"
 ENV_READ_PATHS: Final[str] = "DATACRON_READ_PATHS"
 ENV_WRITE_PATHS: Final[str] = "DATACRON_WRITE_PATHS"
 ENV_READ_ONLY: Final[str] = "DATACRON_READ_ONLY"
+ENV_DURABILITY: Final[str] = "DATACRON_DURABILITY"
+ENV_RUNBOOK_VAULT: Final[str] = "DATACRON_RUNBOOK_VAULT"
+ENV_TOOL_PROFILE: Final[str] = "DATACRON_TOOL_PROFILE"
 
 # Allowlists that only make sense inside the vault(s) they were written for.
 _VAULT_BOUND_PATH_KEYS: Final[tuple[str, ...]] = (ENV_WRITE_PATHS, ENV_READ_PATHS)
@@ -86,11 +94,94 @@ def _paths_inside_any(value: str, vault_roots: Iterable[str]) -> list[str]:
     ]
 
 
+def _relocate_memory_subpath(
+    text: str,
+    old_base: str,
+    new_base: str,
+    subfolders: tuple[str, ...],
+) -> str:
+    candidate = Path(text).expanduser()
+    if not candidate.is_absolute():
+        return text
+    resolved = candidate.resolve(strict=False)
+    resolved_key = _normalized(str(resolved))
+    old_root = Path(old_base).expanduser().resolve(strict=False)
+    new_root = Path(new_base).expanduser().resolve(strict=False)
+    for subfolder in subfolders:
+        old_sub = old_root / subfolder
+        old_sub_key = _normalized(str(old_sub))
+        if resolved_key.is_relative_to(old_sub_key):
+            tail = resolved.parts[len(old_sub.parts) :]
+            return str((new_root / subfolder).joinpath(*tail))
+    return text
+
+
+def _relocate_memory_write_paths(value: str, old_base: str, new_base: str) -> str:
+    relocated = [
+        _relocate_memory_subpath(part, old_base, new_base, MEMORY_ROOT_SUBFOLDERS)
+        for part in split_env_paths(value)
+    ]
+    unique: dict[Path | str, str] = {}
+    for part in relocated:
+        key: Path | str = _normalized(part) if Path(part).expanduser().is_absolute() else part
+        unique.setdefault(key, part)
+    return os.pathsep.join(unique.values())
+
+
+def _relocate_memory_bound_keys(
+    merged: dict[str, object],
+    supplied: Mapping[str, str],
+    *,
+    old_base: str,
+    new_base: str,
+) -> None:
+    write_val = merged.get(ENV_WRITE_PATHS)
+    if ENV_WRITE_PATHS not in supplied and isinstance(write_val, str) and write_val.strip():
+        merged[ENV_WRITE_PATHS] = _relocate_memory_write_paths(write_val, old_base, new_base)
+    runbook_val = merged.get(ENV_RUNBOOK_VAULT)
+    if ENV_RUNBOOK_VAULT not in supplied and isinstance(runbook_val, str) and runbook_val.strip():
+        merged[ENV_RUNBOOK_VAULT] = _relocate_memory_subpath(
+            runbook_val,
+            old_base,
+            new_base,
+            (RUNBOOKS_SUBFOLDER_NAME,),
+        )
+
+
+def _apply_default_env(
+    merged: dict[str, object],
+    default_env: Mapping[str, str] | None,
+    removed_keys: frozenset[str],
+) -> None:
+    if not default_env:
+        return
+    for key, value in default_env.items():
+        if key not in merged and key not in removed_keys:
+            merged[key] = value
+
+
+def _filter_vault_bound_paths(
+    merged: dict[str, object],
+    supplied: Mapping[str, str],
+    active_roots: list[str],
+) -> None:
+    for key in (*_VAULT_BOUND_PATH_KEYS, ENV_RUNBOOK_VAULT):
+        value = merged.get(key)
+        if key in supplied or not isinstance(value, str):
+            continue
+        kept = _paths_inside_any(value, active_roots)
+        if kept:
+            merged[key] = os.pathsep.join(kept)
+        else:
+            del merged[key]
+
+
 def merge_server_env(
     existing: Mapping[str, object],
     supplied: Mapping[str, str],
     *,
     removed: Iterable[str] = (),
+    default_env: Mapping[str, str] | None = None,
 ) -> dict[str, object]:
     """Lay ``supplied`` over ``existing`` and return the environment to write.
 
@@ -99,11 +190,17 @@ def merge_server_env(
         supplied: What this run sets; it always wins.
         removed: Keys this run explicitly turns off; they are dropped from
             ``existing`` rather than kept.
+        default_env: Fallback values applied only when the key is neither
+            preserved from ``existing``, set in ``supplied``, nor listed in
+            ``removed``.
 
     When ``supplied`` names a vault root or memory root other than the one
     ``existing`` was written for, preserved allowlist entries outside the active
     vault root(s) are dropped, and the variable with them when nothing is left.
-    A change of vault root also drops a memory root this run did not supply.
+    When only the memory root changes on the same vault, memory-root subfolders
+    (``_memory`` and ``_runbooks``) in preserved write/runbook paths are
+    relocated before filtering. A change of vault root also drops a memory root
+    this run did not supply.
     """
     removed_keys = frozenset(removed)
     merged: dict[str, object] = {
@@ -129,6 +226,14 @@ def merge_server_env(
     memory_dropped = vault_changed and new_memory_root is None
     if memory_dropped:
         merged.pop(ENV_MEMORY_ROOT, None)
+    if not vault_changed and memory_changed and new_root is not None:
+        old_mem_base = (
+            old_memory_root
+            if isinstance(old_memory_root, str) and old_memory_root.strip()
+            else (old_root if isinstance(old_root, str) else new_root)
+        )
+        new_mem_base = new_memory_root if new_memory_root is not None else new_root
+        _relocate_memory_bound_keys(merged, supplied, old_base=old_mem_base, new_base=new_mem_base)
     if (vault_changed or memory_changed) and new_root is not None:
         active_roots: list[str] = [new_root]
         if new_memory_root is not None:
@@ -139,16 +244,9 @@ def merge_server_env(
             and not memory_dropped
         ):
             active_roots.append(old_memory_root)
-        for key in _VAULT_BOUND_PATH_KEYS:
-            value = merged.get(key)
-            if key in supplied or not isinstance(value, str):
-                continue
-            kept = _paths_inside_any(value, active_roots)
-            if kept:
-                merged[key] = os.pathsep.join(kept)
-            else:
-                del merged[key]
+        _filter_vault_bound_paths(merged, supplied, active_roots)
     merged.update(supplied)
+    _apply_default_env(merged, default_env, removed_keys)
     if not vault_changed:
         _keep_memory_root_readable(merged, supplied)
     return merged
@@ -180,6 +278,8 @@ def merge_server_entry(
     existing: object,
     entry: dict[str, Any],
     removed_env: Iterable[str] = (),
+    *,
+    default_env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Return ``entry`` laid over the Datacron entry a client config already holds.
 
@@ -192,7 +292,15 @@ def merge_server_entry(
     included, goes through here.
     """
     if not isinstance(existing, dict):
-        return entry
+        if not default_env:
+            return entry
+        removed_keys = frozenset(removed_env)
+        supplied_env = entry.get("env")
+        env_copy: dict[str, Any] = dict(supplied_env) if isinstance(supplied_env, dict) else {}
+        for key, value in default_env.items():
+            if key not in env_copy and key not in removed_keys:
+                env_copy[key] = value
+        return {**entry, "env": env_copy}
     merged: dict[str, Any] = {**existing, **{k: v for k, v in entry.items() if k != "env"}}
     existing_env = existing.get("env")
     supplied_env = entry.get("env", {})
@@ -200,6 +308,7 @@ def merge_server_entry(
         existing_env if isinstance(existing_env, dict) else {},
         supplied_env if isinstance(supplied_env, dict) else {},
         removed=removed_env,
+        default_env=default_env,
     )
     if env or isinstance(existing_env, dict):
         merged["env"] = env

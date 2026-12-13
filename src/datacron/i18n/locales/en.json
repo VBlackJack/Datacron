@@ -163,6 +163,7 @@
       "client_prompt": "MCP client",
       "scope_prompt": "Install scope",
       "durability_prompt": "Durability mode",
+      "durability_prompt_differ": "Durability mode (existing entries differ; '{keep}' leaves each one as it is)",
       "write_prompt": "Let my AI assistants write notes (in 3 dedicated subfolders only)?",
       "write_paths_prompt": "Write-allowlisted directories (separate with {separator})",
       "write_paths_required": "At least one write-allowlisted directory is required.",
@@ -194,6 +195,7 @@
       "summary_writing_enabled": "  writing:    enabled -> {paths}{suffix}",
       "summary_writing_disabled": "  writing:    disabled",
       "summary_durability": "  durability: {value}{suffix}",
+      "summary_durability_mixed": "mixed (differs between clients)",
       "summary_tools": "  tools:      {profile}{suffix}",
       "summary_runbooks": "  runbooks:   {path}{suffix}",
       "summary_read_only": "  read-only:  {state}{suffix}",
@@ -719,7 +721,12 @@
     "memory_root_self_contained_fix": "Pass `--memory-vault <path>`, or move the configuration to the memory vault, or rerun `datacron setup` without a memory vault.",
     "memory_root_topology_summary": "The memory vault of the MCP client entry of {clients} cannot be used: {detail}.",
     "memory_root_entry_none": "no memory vault",
-    "memory_root_entry_not_folder": "{memory_root} is not an existing folder"
+    "memory_root_entry_not_folder": "{memory_root} is not an existing folder",
+    "recovery_ok_summary": "No pending or blocked write recovery entries.",
+    "recovery_pending_summary": "{pending} pending write(s) and {batches} pending batch(es) require recovery inspection.",
+    "recovery_unexpected_summary": "{count} unexpected entry(ies) in the recovery directory block writes.",
+    "recovery_error_summary": "Unable to inspect recovery state: {detail}",
+    "recovery_fix": "Run `datacron ops inspect` to review pending or blocked operations before repairing."
   },
   "companion": {
     "app": {
@@ -803,6 +810,7 @@
       "result_source_cleaned": "Source removed from the Docs Vault",
       "result_source_kept": "Source kept in the Docs Vault",
       "result_clients": "Reconfigured clients",
+      "result_client_detail": " - {detail}",
       "result_warnings": "Warnings",
       "result_mode": "Mode",
       "result_stats": "Statistics",
@@ -903,7 +911,14 @@
       "compact_field_digest_rel_path": "Digest path",
       "compact_field_compacted_notes": "Compacted",
       "compact_field_note_count": "Notes",
-      "compact_field_date": "Date"
+      "compact_field_date": "Date",
+      "compact_field_note_id": "Note ID",
+      "compact_field_title": "Title",
+      "compact_field_entry_date": "Entry date",
+      "compact_field_month_bucket": "Month bucket",
+      "compact_field_byte_size": "Size (bytes)",
+      "compact_field_source_note_count": "Source notes",
+      "compact_field_source_rel_paths": "Source paths"
     },
     "choices": {
       "client_all": "All detected clients",
@@ -934,6 +949,8 @@
       "status_unknown": "status unknown",
       "status_installed": "installed",
       "status_failed": "failed",
+      "target_detail": " - {detail}",
+      "write_choice_not_saved": "The write choice could not be saved in the Companion profile; the client entries are configured.",
       "targets_label": "MCP client configuration status",
       "configure_done_one": "{count} client configured, {failed} failed. Restart the client to apply the change.",
       "configure_done_other": "{count} clients configured, {failed} failed. Restart the clients to apply the change.",
@@ -999,7 +1016,8 @@
       "check_durability_and_regex": "Durability and regex engine",
       "check_system_policy": "Enterprise policy",
       "check_client_protocols": "Client memory protocols",
-      "check_health_scan": "Vault health scan"
+      "check_health_scan": "Vault health scan",
+      "check_recovery": "Write recovery"
     },
     "inbox": {
       "headline": "Memory Inbox: review what was written",
@@ -1230,6 +1248,16 @@
     "secret_detected": "Potential secret ({rule}): {snippet}",
     "secret_scan_read_failed": "Failed to read note for secret scanning: {rel_path}",
     "broken_wikilink": "Broken wikilink target [[{alias}]]."
+  },
+  "installers": {
+    "foreign_files": {
+      "appeared": "{path} appeared while Datacron was preparing the update; refusing to overwrite concurrent edits.",
+      "disappeared": "{path} disappeared while Datacron was preparing the update; refusing to overwrite concurrent edits.",
+      "changed": "{path} changed while Datacron was preparing the update; refusing to overwrite concurrent edits.",
+      "cannot_inspect": "cannot inspect {path}: {detail}",
+      "linked": "{path} is a link to {target}; Datacron will not replace a link with a regular file. Edit the target directly, or remove the link first.",
+      "backup_linked": "{path} is a link to {target}; Datacron will not write a backup through a link. Remove the link first."
+    }
   },
   "protocol": {
     "cursor_manual": "Cursor global rules are set in Settings > Rules (there is no user-global rules file). Paste this block there:\n\n{block}",

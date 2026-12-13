@@ -71,7 +71,7 @@ Avant de commencer, vérifie que tu disposes de :
 | Prérequis | Détail |
 |---|---|
 | Python 3.11+ (inutile avec l'installeur Windows) | `python --version` doit renvoyer 3.11 ou plus. |
-| `ripgrep` (recommandé) | Le binaire `rg` dans le `PATH` rend `search_regex` rapide. Sans lui, `search_regex` se rabat sur un balayage plus lent des notes indexées, avec la syntaxe des expressions régulières de Python. L'installeur Windows n'inclut pas ripgrep. |
+| `ripgrep` (recommandé) | Le binaire `rg` dans le `PATH` rend `search_regex` rapide. Sans lui, `search_regex` se rabat sur un balayage plus lent des notes indexées, avec la syntaxe des expressions régulières de Python. L'installeur Windows embarque un binaire ripgrep vérifié (`rg.exe`) dans son dossier d'installation. |
 | Un vault Markdown | N'importe quel dossier de fichiers `.md`. Il reste un dossier normal. |
 | Un client MCP | Claude Desktop (installeur automatique) ou tout client MCP stdio. |
 

@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -46,12 +47,14 @@ from datacron.core.config import (
     SIDECAR_DIR_NAME,
     VALID_DURABILITY_MODES,
     VAULT_CONFIG_FILENAME,
+    RootTopologyError,
     Settings,
     VaultConfig,
     enforce_system_policy,
     get_settings,
     load_vault_config,
     validate_extra_vault_prefix,
+    validate_root_topology,
 )
 from datacron.core.durability import ReadOnlyModeError
 from datacron.core.logger import get_logger
@@ -63,6 +66,7 @@ from datacron.core.paths import (
     sidecar_vault_config,
 )
 from datacron.core.policy import EnterprisePolicy, SystemPolicyError, load_system_policy
+from datacron.core.sandbox import unwrap_vault_content
 from datacron.core.scope import admits_note_path
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import build_configured_reader
@@ -104,6 +108,7 @@ from datacron.setup_wizard import (
     default_write_paths,
     existing_client_settings,
     no_target_warning,
+    resolve_policy_tool_profile,
     run_setup,
 )
 from datacron.stats import compute_vault_stats_async
@@ -295,6 +300,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "result_source_cleaned",
             "result_source_kept",
             "result_clients",
+            "result_client_detail",
             "result_warnings",
             "result_mode",
             "result_stats",
@@ -400,6 +406,13 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "compact_field_compacted_notes",
             "compact_field_note_count",
             "compact_field_date",
+            "compact_field_note_id",
+            "compact_field_title",
+            "compact_field_entry_date",
+            "compact_field_month_bucket",
+            "compact_field_byte_size",
+            "compact_field_source_note_count",
+            "compact_field_source_rel_paths",
         ),
     ),
     (
@@ -436,6 +449,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "status_unknown",
             "status_installed",
             "status_failed",
+            "target_detail",
             "targets_label",
             "configure_done_one",
             "configure_done_other",
@@ -484,6 +498,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "check_system_policy",
             "check_client_protocols",
             "check_health_scan",
+            "check_recovery",
             "stats_title",
             "stats_reload_button",
             "stats_notes",
@@ -723,10 +738,44 @@ def _build_runtime_settings(profile: CompanionProfile) -> tuple[Path | None, Set
     return vault_root, enforce_system_policy(updated)
 
 
+_SEARCH_SWEEP_CACHE_MAX: Final[int] = 16
+_SEARCH_SWEEP_CACHE: dict[tuple[str, str], tuple[int, float]] = {}
+
+
+def _unwrap_companion_search_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Strip outer ``<vault_content>`` frames from Companion search snippets only."""
+    raw_results = payload.get("results")
+    if not isinstance(raw_results, list):
+        return payload
+    cleaned: list[Any] = []
+    for item in raw_results:
+        if not isinstance(item, dict):
+            cleaned.append(item)
+            continue
+        updated = dict(item)
+        for field in ("snippet", "text", "content"):
+            val = updated.get(field)
+            if isinstance(val, str):
+                updated[field] = unwrap_vault_content(val)
+        cleaned.append(updated)
+    return {**payload, "results": cleaned}
+
+
 def _require_vault(vault_root: Path | None, locale: str) -> Path:
     if vault_root is None or not vault_root.is_dir():
         raise ValueError(t("companion.errors.vault_required", locale=locale))
     return vault_root
+
+
+def _validate_runtime_topology(vault_root: Path, settings: Settings) -> None:
+    try:
+        validate_root_topology(
+            vault_root,
+            memory_root=settings.memory_root,
+            extra_read_vaults=settings.extra_read_vaults,
+        )
+    except RootTopologyError as exc:
+        raise ConfigValidationError(str(exc)) from exc
 
 
 async def _read_index_stats(vault_root: Path | None, settings: Settings) -> dict[str, int]:
@@ -949,6 +998,35 @@ def _require_writable_companion(settings: Settings, locale: str) -> None:
         raise ReadOnlyModeError(t("companion.errors.read_only_policy", locale=locale))
 
 
+def _validate_topology_payload(
+    values: Mapping[str, Any],
+    resolved_fields: Mapping[str, Path],
+) -> None:
+    if "vault_path" not in resolved_fields:
+        return
+    extra_resolved: dict[str, Path] = {}
+    raw_extra = values.get("extra_read_vaults")
+    if isinstance(raw_extra, Mapping):
+        for raw_prefix, raw_extra_path in raw_extra.items():
+            if not isinstance(raw_prefix, str) or not isinstance(raw_extra_path, str):
+                continue
+            if not raw_extra_path.strip():
+                continue
+            try:
+                clean_prefix = validate_extra_vault_prefix(raw_prefix)
+            except (TypeError, ValueError):
+                continue
+            extra_resolved[clean_prefix] = Path(raw_extra_path.strip()).expanduser().resolve()
+    try:
+        validate_root_topology(
+            resolved_fields["vault_path"],
+            memory_root=resolved_fields.get("memory_vault_path"),
+            extra_read_vaults=extra_resolved,
+        )
+    except RootTopologyError as exc:
+        raise ConfigValidationError(str(exc)) from exc
+
+
 async def save_companion_topology(
     payload: Mapping[str, Any],
     *,
@@ -979,6 +1057,7 @@ async def save_companion_topology(
             if candidate == home_root:
                 raise ValueError(t("cli.migrate_memory.error.unsafe_home_root", locale=locale))
             resolved_fields[field_name] = candidate
+    _validate_topology_payload(values, resolved_fields)
     allowed_roots = active_policy.allowed_write_roots if active_policy is not None else ()
     if allowed_roots and "vault_path" in resolved_fields:
         candidate_vault = resolved_fields["vault_path"]
@@ -1359,6 +1438,7 @@ def _migration_payload(
                     "display_name": item.display_name,
                     "scope": item.scope,
                     "installed": item.installed,
+                    "detail": item.detail,
                 }
                 for item in installs
             ],
@@ -1552,6 +1632,7 @@ async def run_companion_search(
     profile_snap = read_companion_profile(profile_path)
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
     resolved_root = _require_vault(vault_root, locale)
+    _validate_runtime_topology(resolved_root, settings)
     query = str(payload.get("query") or "").strip()
     if not query:
         return {
@@ -1568,25 +1649,47 @@ async def run_companion_search(
     db_path = sidecar_index_db(resolved_root, settings=search_settings)
     if not db_path.is_file():
         raise ValueError(t("companion.errors.index_missing", locale=locale))
+    cache_key = (str(resolved_root), str(db_path))
+    db_mtime_ns = db_path.stat().st_mtime_ns
+    cached_sweep = _SEARCH_SWEEP_CACHE.get(cache_key)
+    if (
+        cached_sweep is not None
+        and cached_sweep[0] == db_mtime_ns
+        and search_settings.repair_min_interval_seconds > 0
+        and (time.monotonic() - cached_sweep[1]) < search_settings.repair_min_interval_seconds
+    ):
+        app.repair_state.last_sweep_completed_at = cached_sweep[1]
     await app.store.open(db_path, read_only=True)
     try:
         if mode == "regex":
-            return await search_regex_impl(
+            raw_result = await search_regex_impl(
                 app,
                 pattern=query,
                 glob=_folder_to_regex_glob(folder),
                 limit=limit,
             )
-        return await search_text_impl(
-            app,
-            query=query,
-            limit=limit,
-            include_superseded=False,
-            folder=folder,
-            tags=None,
-            frontmatter=None,
-            group_by_note=False,
-        )
+        else:
+            raw_result = await search_text_impl(
+                app,
+                query=query,
+                limit=limit,
+                include_superseded=False,
+                folder=folder,
+                tags=None,
+                frontmatter=None,
+                group_by_note=False,
+            )
+        if app.repair_state.last_sweep_completed_at is not None:
+            if (
+                cache_key not in _SEARCH_SWEEP_CACHE
+                and len(_SEARCH_SWEEP_CACHE) >= _SEARCH_SWEEP_CACHE_MAX
+            ):
+                _SEARCH_SWEEP_CACHE.pop(next(iter(_SEARCH_SWEEP_CACHE)), None)
+            _SEARCH_SWEEP_CACHE[cache_key] = (
+                db_mtime_ns,
+                app.repair_state.last_sweep_completed_at,
+            )
+        return _unwrap_companion_search_payload(raw_result)
     finally:
         await app.store.close()
 
@@ -1676,19 +1779,24 @@ async def run_companion_mcp_setup(
             for path in write_roots
             if any(is_within(path, root) for root in active_policy.allowed_write_roots)
         ]
+    # Strict (forced by policy or chosen in the profile) upgrades existing entries. Best-effort
+    # never downgrades one: it only seeds a new entry, so a strict set by the CLI survives.
     durability = (
         "strict"
-        if (active_policy is not None and active_policy.require_strict_durability)
-        else profile_snap.profile.durability
+        if (
+            (active_policy is not None and active_policy.require_strict_durability)
+            or profile_snap.profile.durability == "strict"
+        )
+        else None
     )
     tool_profile: str | None
     if active_policy is None or not active_policy.allowed_tool_profiles:
         # No policy ceiling: keep whatever tool profile the client entry already has.
         tool_profile = None
-    elif settings.tool_profile not in active_policy.allowed_tool_profiles:
-        tool_profile = active_policy.allowed_tool_profiles[0]
     else:
-        tool_profile = settings.tool_profile
+        tool_profile = resolve_policy_tool_profile(
+            active_policy.allowed_tool_profiles, requested=settings.tool_profile
+        )
     res = await run_setup(
         SetupPlan(
             vault_path=resolved_root,
@@ -1699,12 +1807,18 @@ async def run_companion_mcp_setup(
             client=client,
             install_scope=scope,
             durability=durability,
+            default_durability=profile_snap.profile.durability,
             tool_profile=tool_profile,
             read_only=True if settings.read_only else None,
             locale=locale,
             claude_clients_as_detected=True,
         )
     )
+    warnings = list(res.warnings)
+    if "enable_write" in payload and any(item.installed for item in res.client_installs):
+        warnings.extend(
+            _persist_enable_write(enable_write, profile_path=profile_path, locale=locale)
+        )
     return {
         "installed": [
             {
@@ -1718,8 +1832,43 @@ async def run_companion_mcp_setup(
             for item in res.client_installs
         ],
         "errors": list(res.client_errors),
-        "warnings": list(res.warnings),
+        "warnings": warnings,
     }
+
+
+def _persist_enable_write(
+    enable_write: bool,
+    *,
+    profile_path: Path | None,
+    locale: str,
+) -> list[str]:
+    """Store the write choice the MCP client configuration just applied.
+
+    The topology save no longer carries this value, so this is the one place
+    that keeps the checkbox across reloads. A concurrent profile write is merged
+    by reading the latest profile again; a failure is reported, never raised,
+    because the client entries are already written.
+    """
+    for _attempt in range(_PROFILE_WRITE_ATTEMPTS):
+        snapshot = read_companion_profile(profile_path)
+        if snapshot.present and not snapshot.valid:
+            break
+        if snapshot.profile.enable_write == enable_write:
+            return []
+        values = asdict(snapshot.profile)
+        values["enable_write"] = enable_write
+        try:
+            write_companion_profile_cas(
+                values,
+                path=profile_path,
+                expected_hash=snapshot.content_hash,
+            )
+        except ConfigCasConflictError:
+            continue
+        except (ConfigValidationError, OSError):
+            break
+        return []
+    return [t("companion.mcp.write_choice_not_saved", locale=locale)]
 
 
 async def get_companion_history(

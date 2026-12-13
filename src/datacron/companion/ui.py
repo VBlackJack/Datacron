@@ -225,6 +225,7 @@ textarea { font-family: var(--font-mono); min-height: 90px; resize: vertical; }
 }
 .list-item {
   width: 100%;
+  min-height: var(--control-height);
   text-align: left;
   color: var(--text-primary);
   font: inherit;
@@ -255,10 +256,11 @@ textarea { font-family: var(--font-mono); min-height: 90px; resize: vertical; }
   background: var(--surface);
   outline: 1px solid var(--accent);
 }
+.list-item.selected:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .list-line { display: block; }
 .list-meta { font-size: 11px; color: var(--text-secondary); }
 .check-row {
-  min-height: 36px;
+  min-height: var(--control-height);
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -936,6 +938,13 @@ async function runAction(btn, fn) {
   const activeEl = document.activeElement;
   const buttons = Array.from(document.querySelectorAll("button.btn"));
   buttons.forEach((b) => { b.disabled = true; });
+  const extraControls = [
+    document.getElementById("lang-select"),
+    document.getElementById("chk-inbox-unreviewed"),
+    document.getElementById("sel-inbox-since"),
+    ...Array.from(document.querySelectorAll(".nav-btn, .list-item"))
+  ].filter((el) => el && !el.disabled);
+  extraControls.forEach((el) => { el.disabled = true; });
   const origText = btn ? btn.textContent : null;
   const pendingText = origText ? origText + "..." : null;
   if (btn && pendingText !== null) {
@@ -948,6 +957,7 @@ async function runAction(btn, fn) {
     setStatus(err && err.message ? err.message : String(err));
   } finally {
     buttons.forEach((b) => { b.disabled = false; });
+    extraControls.forEach((el) => { el.disabled = false; });
     if (btn && origText !== null && btn.textContent === pendingText) {
       btn.textContent = origText;
     }
@@ -1157,7 +1167,7 @@ function renderMcpSetup(out) {
   appendList(box, null, (out.installed || []).map((item) =>
     item.display_name + " (" + translateChoice("scope", item.scope) + "): " +
     i18nText(item.installed ? "mcp.status_installed" : "mcp.status_failed") +
-    (item.detail ? " - " + item.detail : "")));
+    (item.detail ? formatText(i18nText("mcp.target_detail"), { detail: item.detail }) : "")));
   if (out.warnings && out.warnings.length) {
     appendList(box, i18nText("mcp.warnings_title"), out.warnings);
   }
@@ -1202,9 +1212,12 @@ function renderMigration(mig, clientsRequested) {
     ? "vaults.result_source_cleaned" : "vaults.result_source_kept");
   box.appendChild(sourceState);
   if (clientsRequested) {
-    appendList(box, i18nText("vaults.result_clients"), (mig.client_installs || []).map((item) =>
-      item.display_name + " (" + item.scope + "): " +
-      i18nText(item.installed ? "mcp.status_installed" : "mcp.status_failed")));
+    appendList(box, i18nText("vaults.result_clients"), (mig.client_installs || []).map((item) => {
+      const detail = !item.installed && item.detail
+        ? formatText(i18nText("vaults.result_client_detail"), { detail: item.detail }) : "";
+      return item.display_name + " (" + translateChoice("scope", item.scope) + "): " +
+        i18nText(item.installed ? "mcp.status_installed" : "mcp.status_failed") + detail;
+    }));
   }
   const warnings = [...(mig.warnings || []), ...(mig.client_errors || [])];
   if (!clientsRequested) warnings.push(i18nText("vaults.migrate_clients_reminder"));
@@ -1661,11 +1674,28 @@ function vaultCfgResetRequested() {
     document.getElementById("chk-vault-cfg-reset").checked);
 }
 
+function settingsPreferencesDirty() {
+  if (!APP_STATE || !APP_STATE.profile_snapshot || !APP_STATE.profile_snapshot.profile) {
+    return false;
+  }
+  const prof = APP_STATE.profile_snapshot.profile;
+  const durEl = document.getElementById("sel-durability");
+  const timeoutEl = document.getElementById("sel-timeout");
+  const durability = durEl ? durEl.value : "";
+  const timeout = timeoutEl ? parseInt(timeoutEl.value || "0", 10) : 0;
+  const durabilityBaseline = serverGates().strictDurability ? "strict" : prof.durability;
+  return Boolean(
+    (durability && durability !== durabilityBaseline) ||
+    (timeout && timeout !== prof.cli_timeout_seconds)
+  );
+}
+
 function updateVaultCfgSaveState() {
   const btn = document.getElementById("btn-save-vault-cfg");
   if (!btn || BUSY) return;
   const invalidConfig = Boolean(
-    VAULT_CFG_BASE && !VAULT_CFG_BASE.valid && !vaultCfgResetRequested()
+    VAULT_CFG_BASE && !VAULT_CFG_BASE.valid && !vaultCfgResetRequested() &&
+    !settingsPreferencesDirty()
   );
   btn.disabled = invalidConfig || Boolean(btn.dataset.locked);
 }
@@ -1851,9 +1881,22 @@ function collectProfileDraft() {
 }
 
 async function saveTopology() {
+  const draft = collectProfileDraft();
+  if (APP_STATE && APP_STATE.profile_snapshot && APP_STATE.profile_snapshot.profile) {
+    const stored = APP_STATE.profile_snapshot.profile;
+    draft.cli_timeout_seconds = stored.cli_timeout_seconds;
+    draft.enable_write = stored.enable_write;
+    if (!serverGates().strictDurability) {
+      draft.durability = stored.durability;
+    } else if (stored.durability === "strict") {
+      draft.durability = "strict";
+    } else {
+      delete draft.durability;
+    }
+  }
   const st = await apiCall("/api/topology", "POST", {
     expected_hash: APP_STATE ? APP_STATE.profile_snapshot.content_hash : null,
-    profile: collectProfileDraft()
+    profile: draft
   });
   renderState(st);
   setStatus(i18nText("vaults.topology_saved"));
@@ -1935,17 +1978,7 @@ async function saveLanguage() {
 
 async function saveVaultConfig() {
   if (!APP_STATE || !VAULT_CFG_BASE) return;
-  const current = vaultCfgFieldValues();
   const reset = vaultCfgResetRequested();
-  if (!VAULT_CFG_BASE.valid && !reset) {
-    throw new Error(i18nText("settings.config_invalid"));
-  }
-  const edited = {};
-  Object.keys(current).forEach((key) => {
-    if (reset || JSON.stringify(current[key]) !== JSON.stringify(VAULT_CFG_BASE.values[key])) {
-      edited[key] = current[key];
-    }
-  });
   const prof = APP_STATE.profile_snapshot.profile;
   const preferences = {};
   const durability = document.getElementById("sel-durability").value;
@@ -1954,6 +1987,17 @@ async function saveVaultConfig() {
   const durabilityBaseline = serverGates().strictDurability ? "strict" : prof.durability;
   if (durability && durability !== durabilityBaseline) preferences.durability = durability;
   if (timeout && timeout !== prof.cli_timeout_seconds) preferences.cli_timeout_seconds = timeout;
+  const edited = {};
+  if (VAULT_CFG_BASE.valid || reset) {
+    const current = vaultCfgFieldValues();
+    Object.keys(current).forEach((key) => {
+      if (reset || JSON.stringify(current[key]) !== JSON.stringify(VAULT_CFG_BASE.values[key])) {
+        edited[key] = current[key];
+      }
+    });
+  } else if (!Object.keys(preferences).length) {
+    throw new Error(i18nText("settings.config_invalid"));
+  }
   if (!Object.keys(edited).length && !Object.keys(preferences).length) {
     setStatus(i18nText("settings.nothing_to_save"));
     return;
@@ -2217,6 +2261,9 @@ function formatCompactionValue(val) {
   if (typeof val === "boolean") {
     return i18nText(val ? "app.bool_true" : "app.bool_false");
   }
+  if (Array.isArray(val)) {
+    return val.join(", ");
+  }
   return val;
 }
 
@@ -2394,6 +2441,10 @@ window.addEventListener("DOMContentLoaded", () => {
   saveVaultCfgBtn.addEventListener("click", () => runAction(saveVaultCfgBtn, saveVaultConfig));
   document.getElementById("chk-vault-cfg-reset").addEventListener("change",
     updateVaultCfgSaveState);
+  ["sel-durability", "sel-timeout"].forEach((controlId) => {
+    const el = document.getElementById(controlId);
+    if (el) el.addEventListener("change", updateVaultCfgSaveState);
+  });
   window.addEventListener("keydown", (ev) => {
     if (ev.key === "F5") { ev.preventDefault(); runAction(globalRefreshBtn, refreshAndAnnounce); }
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {

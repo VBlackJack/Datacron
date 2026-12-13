@@ -41,6 +41,7 @@ __all__ = [
     "coerce_string_list",
     "extract_tags",
     "has_ambiguous_leading_delimiter_block",
+    "is_frontmatter_fence_line",
     "matches_frontmatter_filter",
     "normalize_tag_filter",
     "parse",
@@ -499,13 +500,22 @@ def assert_finite_yaml_values(value: object) -> None:
             pending.extend(item)
 
 
+_MIN_FRONTMATTER_FENCE_HYPHENS: Final[int] = 3
+
+
+def is_frontmatter_fence_line(line: str) -> bool:
+    """Return whether ``line`` is a YAML frontmatter delimiter of 3+ hyphens."""
+    stripped = line.strip(" \t\r\n")
+    return len(stripped) >= _MIN_FRONTMATTER_FENCE_HYPHENS and stripped.strip("-") == ""
+
+
 def strict_frontmatter_block(text: str) -> str | None:
     """Return frontmatter YAML for duplicate-key validation, when present."""
     parseable = text[1:] if text.startswith(_BOM) else text
     lines = parseable.lstrip().splitlines()
-    if not lines or lines[0].strip() != "---":
+    if not lines or not is_frontmatter_fence_line(lines[0]):
         return None
     for index, line in enumerate(lines[1:], start=1):
-        if line.strip() == "---":
+        if is_frontmatter_fence_line(line):
             return "\n".join(lines[1:index])
     return None

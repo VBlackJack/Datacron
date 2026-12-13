@@ -26,8 +26,9 @@ from typing import Any, Final, Literal, cast
 from uuid import uuid4
 
 from datacron.core.config import Settings
-from datacron.core.durability import WritePolicy
+from datacron.core.durability import WritePolicy, read_bytes_with_windows_retry
 from datacron.core.hashing import index_generation_hash, sha256_bytes
+from datacron.core.link_guards import assert_unlinked_host_path
 from datacron.core.logger import get_logger
 from datacron.core.paths import PathConfinementError
 from datacron.core.protocols import FTS5Store
@@ -225,9 +226,13 @@ def initialize_canaries(
     for name, content in sorted(settings.scrub_canaries.items()):
         rel_path = (settings.scrub_canary_dir / name).as_posix()
         target = scope.authorize_rel_path(rel_path, "write")
+        try:
+            assert_unlinked_host_path(target, allow_missing=True)
+        except ValueError as exc:
+            raise PathConfinementError(str(exc)) from exc
         data = content.encode("utf-8")
         if target.exists():
-            current = target.read_bytes()
+            current = read_bytes_with_windows_retry(target)
             if current != data:
                 raise CanaryInitializationError(
                     f"refusing to overwrite altered integrity canary: {rel_path}"
@@ -239,6 +244,10 @@ def initialize_canaries(
     for rel_path, target, data in targets:
         if target.exists():
             continue
+        try:
+            assert_unlinked_host_path(target, allow_missing=True)
+        except ValueError as exc:
+            raise PathConfinementError(str(exc)) from exc
         target.parent.mkdir(parents=True, exist_ok=True)
         atomic_durable_write(target, data)
         created += 1
@@ -443,7 +452,7 @@ async def _check_note(
     detected_at = _utc_now()
     try:
         path = scope.authorize_rel_path(rel_path, "read")
-        raw = await asyncio.to_thread(path.read_bytes)
+        raw = await asyncio.to_thread(read_bytes_with_windows_retry, path)
     except PathConfinementError:
         return (
             ScrubAnomaly(
@@ -514,7 +523,7 @@ async def _check_canaries(
         detected_at = _utc_now()
         try:
             path = scope.authorize_rel_path(rel_path, "read")
-            raw = await asyncio.to_thread(path.read_bytes)
+            raw = await asyncio.to_thread(read_bytes_with_windows_retry, path)
         except PathConfinementError:
             anomalies.append(
                 ScrubAnomaly(
@@ -630,8 +639,18 @@ def _checkpoint_path(
     access: Literal["read", "write"],
 ) -> Path:
     if settings.scrub_checkpoint_path.is_absolute():
-        return scope.authorize_path(settings.scrub_checkpoint_path, access)
-    return scope.authorize_rel_path(settings.scrub_checkpoint_path.as_posix(), access)
+        try:
+            assert_unlinked_host_path(settings.scrub_checkpoint_path, allow_missing=True)
+        except ValueError as exc:
+            raise PathConfinementError(str(exc)) from exc
+        resolved = scope.authorize_path(settings.scrub_checkpoint_path, access)
+    else:
+        resolved = scope.authorize_rel_path(settings.scrub_checkpoint_path.as_posix(), access)
+    try:
+        assert_unlinked_host_path(resolved, allow_missing=True)
+    except ValueError as exc:
+        raise PathConfinementError(str(exc)) from exc
+    return resolved
 
 
 def _read_state_path(path: Path) -> ScrubState | None:

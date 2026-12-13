@@ -38,11 +38,29 @@ async def e2e_search_transport(
     vault_root: Path,
     settings: Settings,
 ) -> AsyncIterator[ToolSearch]:
-    """Yield a ``search_text`` callback backed by one initialized stdio session."""
+    """Yield a search callback backed by one initialized stdio session.
+
+    Uses ``search_text`` when available, and falls back to ``recall`` when the
+    active tool profile (for example ``essential``) omits ``search_text``.
+    """
     params = _server_parameters(vault_root, settings)
     async with Client(stdio_client(params), mode="auto") as session:
+        tools_response = await session.list_tools()
+        available_tools = {tool.name for tool in tools_response.tools}
+        use_recall = "search_text" not in available_tools and "recall" in available_tools
 
         async def _search(query: str, limit: int) -> dict[str, Any]:
+            if use_recall:
+                response = await session.call_tool(
+                    "recall",
+                    {"question": query, "limit": limit},
+                )
+                if response.is_error:
+                    raise RuntimeError(f"MCP recall failed: {_response_text(response.content)}")
+                payload = json.loads(_response_text(response.content))
+                if not isinstance(payload, dict):
+                    raise TypeError("MCP recall returned a non-object JSON payload")
+                return _normalize_recall_payload(payload)
             response = await session.call_tool(
                 "search_text",
                 {"query": query, "limit": limit},
@@ -57,6 +75,24 @@ async def e2e_search_transport(
         yield _search
 
 
+def _normalize_recall_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Adapt ``recall`` items so eval metrics read ``note_rel_path`` uniformly."""
+    raw_results = payload.get("results")
+    if not isinstance(raw_results, list):
+        return payload
+    normalized: list[Any] = []
+    for item in raw_results:
+        if (
+            isinstance(item, dict)
+            and "note_rel_path" not in item
+            and isinstance(item.get("rel_path"), str)
+        ):
+            normalized.append({**item, "note_rel_path": item["rel_path"]})
+        else:
+            normalized.append(item)
+    return {**payload, "results": normalized}
+
+
 def _server_parameters(vault_root: Path, settings: Settings) -> StdioServerParameters:
     """Launch the project server with the effective eval settings."""
     env = dict(os.environ)
@@ -67,6 +103,7 @@ def _server_parameters(vault_root: Path, settings: Settings) -> StdioServerParam
             "DATACRON_READ_PATHS": os.pathsep.join(str(path) for path in read_paths),
             "DATACRON_WRITE_PATHS": os.pathsep.join(str(path) for path in settings.write_paths),
             "DATACRON_READ_ONLY": str(settings.read_only).lower(),
+            "DATACRON_TOOL_PROFILE": settings.tool_profile,
             "DATACRON_MAX_RESULT_COUNT": str(settings.max_result_count),
             "DATACRON_MAX_RESULT_TOKENS": str(settings.max_result_tokens),
             "DATACRON_LOG_DIR": str(settings.log_dir),
@@ -74,6 +111,16 @@ def _server_parameters(vault_root: Path, settings: Settings) -> StdioServerParam
             "PYTHONUNBUFFERED": "1",
         }
     )
+    if settings.memory_root is not None:
+        env["DATACRON_MEMORY_ROOT"] = str(settings.memory_root)
+    else:
+        env.pop("DATACRON_MEMORY_ROOT", None)
+    if settings.extra_read_vaults:
+        env["DATACRON_EXTRA_READ_VAULTS"] = os.pathsep.join(
+            f"{name}={path}" for name, path in settings.extra_read_vaults.items()
+        )
+    else:
+        env.pop("DATACRON_EXTRA_READ_VAULTS", None)
     return StdioServerParameters(
         command=sys.executable,
         args=["-c", "from datacron.cli import mcp_entry; mcp_entry()"],

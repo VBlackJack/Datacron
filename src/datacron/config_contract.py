@@ -34,8 +34,10 @@ from datacron.core.config import (
     get_settings,
     validate_extra_vault_prefix,
 )
-from datacron.core.durability import atomic_durable_write
+from datacron.core.durability import VAULT_CONFIG_LOCK_KEY, atomic_durable_write
+from datacron.core.error_text import describe_config_error
 from datacron.core.frontmatter import assert_unique_yaml_mapping_keys
+from datacron.core.link_guards import inspect_unlinked_host_path
 from datacron.core.paths import (
     is_link_stat,
     is_within,
@@ -61,6 +63,7 @@ __all__ = [
     "EXIT_OK",
     "EXIT_VALIDATION_ERROR",
     "HASH_ABSENT",
+    "VAULT_CONFIG_LOCK_KEY",
     "VAULT_CONFIG_MAX_BYTES",
     "CompanionProfile",
     "CompanionProfileSnapshot",
@@ -84,7 +87,6 @@ HASH_ABSENT: Final[str] = "absent"
 # The server refuses a VAULT.yaml above this size at startup (core.config.load_vault_config);
 # writes are capped to the same limit so an import cannot produce a file it then refuses.
 VAULT_CONFIG_MAX_BYTES: Final[int] = 1024 * 1024
-VAULT_CONFIG_LOCK_KEY: Final[str] = "vault-config"
 COMPANION_PROFILE_LOCK_KEY: Final[str] = "companion-profile"
 _HASH_CHUNK_BYTES: Final[int] = 64 * 1024
 
@@ -339,6 +341,11 @@ def read_vault_config_snapshot(
             errors=[],
         )
     except (UnicodeDecodeError, yaml.YAMLError, ValidationError, ValueError, TypeError) as exc:
+        detail = (
+            describe_config_error(exc)
+            if isinstance(exc, (ValueError, yaml.YAMLError))
+            else str(exc)
+        )
         return VaultConfigSnapshot(
             contract_version=CONFIG_CONTRACT_VERSION,
             config_path=str(cfg_path),
@@ -346,7 +353,7 @@ def read_vault_config_snapshot(
             content_hash=content_hash,
             valid=False,
             values=_dump_vault_config_values(VaultConfig()),
-            errors=[str(exc)],
+            errors=[detail],
         )
 
 
@@ -527,7 +534,8 @@ def _write_vault_config_locked(
     try:
         validated = VaultConfig.model_validate(merged_raw)
     except (ValidationError, ValueError, TypeError) as exc:
-        raise ConfigValidationError(str(exc)) from exc
+        detail = describe_config_error(exc) if isinstance(exc, ValueError) else str(exc)
+        raise ConfigValidationError(detail) from exc
 
     rendered = yaml.safe_dump(
         merged_raw,
@@ -629,15 +637,29 @@ def write_vault_config_cas(
         raise ConfigCasConflictError(str(exc)) from exc
 
 
-def companion_config_path() -> Path:
-    """Resolve the persistent user profile path for Datacron Companion."""
+def _raw_companion_config_path() -> Path:
     override = os.environ.get(ENV_COMPANION_CONFIG, "").strip()
     if override:
-        return Path(override).expanduser().resolve()
+        return Path(override).expanduser()
     local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
     if local_app_data:
-        return (Path(local_app_data) / _APP_DIR_NAME / _COMPANION_FILENAME).resolve()
-    return (Path.home() / ".config" / "datacron" / _COMPANION_FILENAME).resolve()
+        return Path(local_app_data) / _APP_DIR_NAME / _COMPANION_FILENAME
+    return Path.home() / ".config" / "datacron" / _COMPANION_FILENAME
+
+
+def _verify_companion_profile_without_links(raw_target: Path) -> Path:
+    try:
+        raw_abs, leaf_stat = inspect_unlinked_host_path(raw_target, allow_missing=True)
+    except ValueError as exc:
+        raise SymlinkDetectedError(str(exc)) from exc
+    if leaf_stat is not None and is_link_stat(leaf_stat):
+        raise SymlinkDetectedError(f"Refusing linked Companion profile path: {raw_abs}")
+    return raw_abs.resolve()
+
+
+def companion_config_path() -> Path:
+    """Resolve the persistent user profile path for Datacron Companion."""
+    return _raw_companion_config_path().resolve()
 
 
 def _validate_companion_profile(raw: Mapping[str, Any]) -> CompanionProfile:
@@ -685,7 +707,8 @@ def _validate_companion_profile(raw: Mapping[str, Any]) -> CompanionProfile:
 
 def read_companion_profile(path: Path | None = None) -> CompanionProfileSnapshot:
     """Read the persistent Companion user profile and compute its CAS hash."""
-    target = (path or companion_config_path()).expanduser().resolve()
+    raw_target = path.expanduser() if path is not None else _raw_companion_config_path()
+    target = _verify_companion_profile_without_links(raw_target)
     if not target.is_file():
         return CompanionProfileSnapshot(
             contract_version=CONFIG_CONTRACT_VERSION,
@@ -763,7 +786,8 @@ def write_companion_profile_cas(
 ) -> CompanionProfileSnapshot:
     """Validate and atomically write the Companion user profile under CAS protection."""
     profile = _validate_companion_profile(values)
-    target = (path or companion_config_path()).expanduser().resolve()
+    raw_target = path.expanduser() if path is not None else _raw_companion_config_path()
+    target = _verify_companion_profile_without_links(raw_target)
     try:
         with hold_sidecar_lock(
             target.parent,

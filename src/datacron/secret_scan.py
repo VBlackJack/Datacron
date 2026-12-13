@@ -26,16 +26,20 @@ from pydantic import ValidationError
 
 from datacron import __version__
 from datacron.core.config import Settings, get_settings, load_vault_config
+from datacron.core.logger import get_logger
 from datacron.core.paths import sidecar_vault_config
 from datacron.core.scope import NoteAdmissionPolicy
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import SKIPPED_FOLDERS, build_configured_reader
+
+_LOGGER = get_logger(__name__)
 
 __all__ = [
     "MAX_SECRET_SCAN_BYTES",
     "SARIF_SCHEMA_URL",
     "SecretFinding",
     "SecretScanReport",
+    "default_scan_admission_policy",
     "read_bounded_note_bytes",
     "sarif_uri",
     "scan_note_bytes_for_secrets",
@@ -201,30 +205,32 @@ def scan_note_bytes_for_secrets(
     ]
 
 
+def default_scan_admission_policy() -> NoteAdmissionPolicy:
+    """Return the widest coverage: only the always-skipped folders are excluded."""
+    return NoteAdmissionPolicy(excluded_folders=SKIPPED_FOLDERS, excluded_files=frozenset())
+
+
 def _resolve_scan_admission_policy(
     resolved_vault: Path,
     settings: Settings,
 ) -> tuple[NoteAdmissionPolicy, bool]:
     cfg_path = sidecar_vault_config(resolved_vault, settings=settings)
     if not cfg_path.is_file():
-        return (
-            NoteAdmissionPolicy(excluded_folders=SKIPPED_FOLDERS, excluded_files=frozenset()),
-            False,
-        )
+        return default_scan_admission_policy(), False
     try:
         vault_cfg = load_vault_config(cfg_path)
     except (OSError, TypeError, ValueError, ValidationError, yaml.YAMLError):
-        return (
-            NoteAdmissionPolicy(excluded_folders=SKIPPED_FOLDERS, excluded_files=frozenset()),
-            True,
+        _LOGGER.warning(
+            "secret scan: %s is unreadable, scanning with the default coverage",
+            cfg_path.name,
         )
+        return default_scan_admission_policy(), True
+    if vault_cfg is None:
+        return default_scan_admission_policy(), False
     return (
         NoteAdmissionPolicy(
-            excluded_folders=SKIPPED_FOLDERS
-            | (frozenset(vault_cfg.excluded_folders) if vault_cfg is not None else frozenset()),
-            excluded_files=(
-                frozenset(vault_cfg.excluded_files) if vault_cfg is not None else frozenset()
-            ),
+            excluded_folders=SKIPPED_FOLDERS | frozenset(vault_cfg.excluded_folders),
+            excluded_files=frozenset(vault_cfg.excluded_files),
         ),
         False,
     )

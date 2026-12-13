@@ -34,6 +34,7 @@ from typing import Final, Literal
 
 from datacron.core.durability import atomic_durable_write
 from datacron.core.paths import FILE_ATTRIBUTE_REPARSE_POINT, is_link_stat
+from datacron.i18n import DEFAULT_LOCALE, t
 
 __all__ = [
     "BACKUP_SUFFIX",
@@ -68,7 +69,7 @@ class ForeignFileRefusal:
     message: str
 
 
-def foreign_file_check(path: Path) -> ForeignFileRefusal | None:
+def foreign_file_check(path: Path, *, locale: str = DEFAULT_LOCALE) -> ForeignFileRefusal | None:
     """Return the refusal :func:`replace_foreign_file` would raise for ``path``, or ``None``.
 
     The refusals are a ``path`` that is itself a link, a ``path`` that cannot be
@@ -80,30 +81,44 @@ def foreign_file_check(path: Path) -> ForeignFileRefusal | None:
     try:
         target = _link_target(path)
     except OSError as exc:
-        return ForeignFileRefusal("uninspectable", f"cannot inspect {path}: {exc}")
+        return ForeignFileRefusal(
+            "uninspectable",
+            t("installers.foreign_files.cannot_inspect", locale=locale, path=path, detail=exc),
+        )
     if target is not None:
         return ForeignFileRefusal(
             "linked",
-            f"{path} is a link to {target}; Datacron will not replace a link with a "
-            "regular file. Edit the target directly, or remove the link first.",
+            t("installers.foreign_files.linked", locale=locale, path=path, target=target),
         )
     backup_path = path.with_name(f"{path.name}{BACKUP_SUFFIX}")
     try:
         backup_target = _link_target(backup_path)
     except OSError as exc:
-        return ForeignFileRefusal("uninspectable", f"cannot inspect {backup_path}: {exc}")
+        return ForeignFileRefusal(
+            "uninspectable",
+            t(
+                "installers.foreign_files.cannot_inspect",
+                locale=locale,
+                path=backup_path,
+                detail=exc,
+            ),
+        )
     if backup_target is not None:
         return ForeignFileRefusal(
             "linked",
-            f"{backup_path} is a link to {backup_target}; Datacron will not write a "
-            "backup through a link. Remove the link first.",
+            t(
+                "installers.foreign_files.backup_linked",
+                locale=locale,
+                path=backup_path,
+                target=backup_target,
+            ),
         )
     return None
 
 
-def foreign_file_refusal(path: Path) -> str | None:
+def foreign_file_refusal(path: Path, *, locale: str = DEFAULT_LOCALE) -> str | None:
     """Return the message :func:`replace_foreign_file` would raise for ``path``, or ``None``."""
-    refusal = foreign_file_check(path)
+    refusal = foreign_file_check(path, locale=locale)
     return None if refusal is None else refusal.message
 
 
@@ -112,28 +127,49 @@ def replace_foreign_file(
     payload: bytes,
     *,
     error: Callable[[str], Exception],
+    expected_bytes: bytes | None = None,
+    expect_absent: bool = False,
+    locale: str = DEFAULT_LOCALE,
 ) -> bool:
     """Write ``payload`` to ``path`` unless it already holds exactly those bytes.
 
     A link is refused rather than replaced: ``os.replace`` onto it writes a
     regular file over the link. The previous content is copied next to the file
-    before a real change, and only then. Returns whether the file was written.
+    before a real change, and only then. When ``expected_bytes`` or
+    ``expect_absent`` is given, the current file state is verified immediately
+    before replacing so concurrent edits made after the caller's read are not
+    clobbered. Returns whether the file was written.
 
     Args:
         path: The foreign file to replace.
         payload: The complete new content.
         error: Builds the exception the caller's module raises.
+        expected_bytes: Exact bytes the caller read before preparing ``payload``.
+        expect_absent: Require ``path`` not to exist before writing.
+        locale: Catalog locale of the refusal messages.
 
     Raises:
-        Exception: Whatever ``error`` builds, when ``path`` is a link or cannot
-            be inspected.
+        Exception: Whatever ``error`` builds, when ``path`` is a link, cannot
+            be inspected, or changed concurrently since it was read.
     """
-    refusal = foreign_file_refusal(path)
+    refusal = foreign_file_refusal(path, locale=locale)
     if refusal is not None:
         raise error(refusal)
     backup_path = path.with_name(f"{path.name}{BACKUP_SUFFIX}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
+    exists = path.exists()
+    if expect_absent and exists:
+        raise error(t("installers.foreign_files.appeared", locale=locale, path=path))
+    if expected_bytes is not None:
+        if not exists:
+            raise error(t("installers.foreign_files.disappeared", locale=locale, path=path))
+        current_bytes = path.read_bytes()
+        if current_bytes != expected_bytes:
+            raise error(t("installers.foreign_files.changed", locale=locale, path=path))
+        if current_bytes == payload:
+            return False
+        shutil.copy2(path, backup_path)
+    elif exists:
         if path.read_bytes() == payload:
             return False
         shutil.copy2(path, backup_path)

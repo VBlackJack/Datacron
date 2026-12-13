@@ -70,7 +70,7 @@ Before you start, make sure you have:
 | Requirement | Detail |
 |---|---|
 | Python 3.11+ (not needed with the Windows installer) | `python --version` must report 3.11 or newer. |
-| `ripgrep` (recommended) | The `rg` binary on your `PATH` makes `search_regex` fast. Without it, `search_regex` falls back to a slower scan of the indexed notes, with Python regular-expression syntax. The Windows installer does not include ripgrep. |
+| `ripgrep` (recommended) | The `rg` binary on your `PATH` makes `search_regex` fast. Without it, `search_regex` falls back to a slower scan of the indexed notes, with Python regular-expression syntax. The Windows installer bundles a verified ripgrep binary (`rg.exe`) in its install folder. |
 | A Markdown vault | Any folder of `.md` files. It stays an ordinary folder. |
 | An MCP client | Claude Desktop (automatic installer) or any stdio MCP client. |
 
