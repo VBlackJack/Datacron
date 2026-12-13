@@ -94,6 +94,8 @@ from datacron.installers.env_merge import (
     ENV_WRITE_PATHS,
     env_flag_enabled,
     env_names_vault,
+    relocate_memory_write_paths,
+    roots_overlap,
     split_env_paths,
 )
 from datacron.installers.mcp_clients import (
@@ -1293,8 +1295,19 @@ def _register_setup_clients(
             and not any(outcome.installed for outcome in client_installs)
         ):
             try:
+                held_cursor_durability = (
+                    None
+                    if _ENV_DURABILITY in extra_env
+                    else existing_client_durability(vault_root, CURSOR, plan.install_scope)
+                )
                 stdio_config = claude_code_stdio_config(
-                    vault_root, {_ENV_DURABILITY: DEFAULT_DURABILITY_MODE, **extra_env}
+                    vault_root,
+                    {
+                        _ENV_DURABILITY: held_cursor_durability
+                        or plan.default_durability
+                        or DEFAULT_DURABILITY_MODE,
+                        **extra_env,
+                    },
                 )
             except ClaudeDesktopConfigError:
                 stdio_config = None
@@ -2248,6 +2261,21 @@ def _relocated_write_paths(
     return list(unique.values())
 
 
+def _repaired_dual_write_paths(
+    held: list[str],
+    vault_root: Path,
+    memory_root: Path | None,
+    old_memory: str,
+) -> list[str]:
+    """Move the masked ``_memory``/``_runbooks`` subpaths of a Dual-Vault entry, adding nothing."""
+    if memory_root is None or roots_overlap(str(memory_root), str(vault_root)):
+        return held
+    repaired = relocate_memory_write_paths(held, str(vault_root), str(memory_root))
+    if not roots_overlap(old_memory, str(memory_root)):
+        repaired = relocate_memory_write_paths(repaired, old_memory, str(memory_root))
+    return repaired
+
+
 def _kept_write_paths(
     current: Mapping[str, object] | None,
     vault_root: Path,
@@ -2256,7 +2284,9 @@ def _kept_write_paths(
     """Return the write folders an entry for this vault keeps in the new layout.
 
     An entry that already names a memory vault is Dual-Vault: its folders are kept
-    as they are, never relocated or extended. Only a Single-Vault entry has the
+    as they are and never extended. Only the folders the memory vault masks
+    (``_memory`` and ``_runbooks`` under the docs vault or under a previous memory
+    vault) are moved under the effective memory vault. A Single-Vault entry has the
     folders that moved rewritten.
     """
     if current is None or not env_names_vault(current, vault_root):
@@ -2269,7 +2299,9 @@ def _kept_write_paths(
         and bool(old_memory.strip())
         and _path_key(Path(old_memory.strip())) != _path_key(vault_root)
     )
-    if memory_root is None or already_dual:
+    if already_dual:
+        return _repaired_dual_write_paths(held, vault_root, memory_root, str(old_memory).strip())
+    if memory_root is None:
         return held
     return _relocated_write_paths(held, vault_root, memory_root)
 
