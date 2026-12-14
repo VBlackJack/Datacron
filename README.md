@@ -497,6 +497,7 @@ datacron compact-memory --vault /path/to/vault --older-than-days 30 --dry-run
 datacron compact-memory --vault /path/to/vault --older-than-days 30 --apply
 datacron config get --vault /path/to/vault --json
 datacron config set --vault /path/to/vault --expected-hash sha256:... --values-json '{"excluded_folders":[".git"]}'
+datacron config set --vault /path/to/vault --values-file values.json   # Windows PowerShell 5.1 strips the quotes of --values-json: use a file
 datacron setup --protocol           # also install client memory rules
 datacron protocol install --client all
 datacron protocol status --client all --scope user

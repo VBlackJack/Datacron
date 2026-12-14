@@ -149,6 +149,7 @@ from datacron.setup_wizard import (
 )
 
 if TYPE_CHECKING:
+    from datacron.config_contract import ConfigValuesFileError
     from datacron.eval.baseline import BaselineComparison
     from datacron.migration import MigrationResult
     from datacron.reliability import ReliabilityScan, ReliabilityViolation
@@ -3647,12 +3648,67 @@ def config_get_cmd(
     _print(f"valid: {snap.valid}")
 
 
+_VALUES_JSON_OPTION: Final[str] = "--values-json"
+_VALUES_FILE_OPTION: Final[str] = "--values-file"
+
+
+def _decode_config_set_values(
+    values_json: str | None,
+    values_file: Path | None,
+    say: Callable[..., str],
+    read_file: Callable[[Path], str],
+    file_error: type[ConfigValuesFileError],
+    validation_exit_code: int,
+) -> dict[str, Any]:
+    """Return the JSON object given to `config set`, or exit with the matching code.
+
+    Exactly one source must be given (usage error otherwise); a file is read and
+    decoded by ``read_file`` (the contract reader, passed in because the contract
+    module is imported lazily), then both sources share the same JSON path.
+    """
+    if (values_json is None) == (values_file is None):
+        typer.echo(
+            say(
+                "cli.config.error_line",
+                detail=say(
+                    "cli.config.values_source_exclusive",
+                    json_option=_VALUES_JSON_OPTION,
+                    file_option=_VALUES_FILE_OPTION,
+                ),
+            ),
+            err=True,
+        )
+        raise typer.Exit(code=_EXIT_USAGE_ERROR)
+
+    used_option = _VALUES_JSON_OPTION if values_file is None else _VALUES_FILE_OPTION
+    try:
+        values_text = values_json or ""
+        if values_file is not None:
+            values_text = read_file(values_file)
+    except file_error as exc:
+        typer.echo(say("cli.config.error_line", detail=say(exc.key, **exc.params)), err=True)
+        raise typer.Exit(code=exc.exit_code) from exc
+    try:
+        decoded = json.loads(values_text)
+        if not isinstance(decoded, dict):
+            raise ValueError(say("cli.config.values_object", option=used_option))
+    except (json.JSONDecodeError, ValueError) as exc:
+        typer.echo(say("cli.config.error_line", detail=exc), err=True)
+        raise typer.Exit(code=validation_exit_code) from exc
+    return cast("dict[str, Any]", decoded)
+
+
 @config_app.command("set", help=t("cli.config.set_help"))
 def config_set_cmd(
-    values_json: str = typer.Option(
-        ...,
-        "--values-json",
+    values_json: str | None = typer.Option(
+        None,
+        _VALUES_JSON_OPTION,
         help=t("cli.config.set_payload_help"),
+    ),
+    values_file: Path | None = typer.Option(
+        None,
+        _VALUES_FILE_OPTION,
+        help=t("cli.config.set_values_file_help"),
     ),
     vault_arg: Path | None = typer.Argument(
         None,
@@ -3700,8 +3756,10 @@ def config_set_cmd(
         EXIT_VALIDATION_ERROR,
         ConfigContractError,
         ConfigReadOnlyError,
+        ConfigValuesFileError,
         merge_companion_profile_values,
         read_companion_profile,
+        read_values_file_text,
         write_companion_profile_cas,
         write_vault_config_cas,
     )
@@ -3713,13 +3771,14 @@ def config_set_cmd(
         typer.echo(say("cli.config.unknown_target", target=repr(target)), err=True)
         raise typer.Exit(code=EXIT_VALIDATION_ERROR)
 
-    try:
-        decoded = json.loads(values_json)
-        if not isinstance(decoded, dict):
-            raise ValueError(say("cli.config.values_json_object"))
-    except (json.JSONDecodeError, ValueError) as exc:
-        typer.echo(say("cli.config.error_line", detail=exc), err=True)
-        raise typer.Exit(code=EXIT_VALIDATION_ERROR) from exc
+    decoded = _decode_config_set_values(
+        values_json,
+        values_file,
+        say,
+        read_values_file_text,
+        ConfigValuesFileError,
+        EXIT_VALIDATION_ERROR,
+    )
 
     if clean_target == "companion":
         # Same rule as the Companion preferences API: under read-only mode or the

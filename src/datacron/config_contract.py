@@ -15,9 +15,11 @@
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import json
 import os
+import stat
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -71,12 +73,14 @@ __all__ = [
     "ConfigContractError",
     "ConfigReadOnlyError",
     "ConfigValidationError",
+    "ConfigValuesFileError",
     "LinkedPathError",
     "SymlinkDetectedError",
     "VaultConfigSnapshot",
     "companion_config_path",
     "merge_companion_profile_values",
     "read_companion_profile",
+    "read_values_file_text",
     "read_vault_config_snapshot",
     "write_companion_profile_cas",
     "write_vault_config_cas",
@@ -101,6 +105,10 @@ DEFAULT_CLI_TIMEOUT_SECONDS: Final[int] = 30
 ENV_COMPANION_CONFIG: Final[str] = "DATACRON_COMPANION_CONFIG"
 _APP_DIR_NAME: Final[str] = "Datacron"
 _COMPANION_FILENAME: Final[str] = "companion.json"
+_UTF8_BOM: Final[bytes] = codecs.BOM_UTF8
+_UTF16_BOMS: Final[tuple[bytes, ...]] = (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+_UTF32_BOMS: Final[tuple[bytes, ...]] = (codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)
+_NUL_CHARACTER: Final[str] = "\x00"
 
 
 class ConfigContractError(ValueError):
@@ -113,6 +121,20 @@ class ConfigValidationError(ConfigContractError):
     """Raised when configuration values fail schema validation."""
 
     exit_code: int = EXIT_VALIDATION_ERROR
+
+
+class ConfigValuesFileError(ConfigValidationError):
+    """Raised when a ``--values-file`` cannot be read or decoded.
+
+    Carries a catalog key and its parameters instead of a rendered message, so the
+    caller picks the language (machine output stays in the default locale). Neither
+    the key nor the parameters ever hold content read from the file.
+    """
+
+    def __init__(self, key: str, **params: object) -> None:
+        super().__init__(key)
+        self.key = key
+        self.params = params
 
 
 class ConfigReadOnlyError(ConfigContractError):
@@ -817,3 +839,66 @@ def write_companion_profile_cas(
         profile=profile,
         errors=[],
     )
+
+
+def _decode_values_file_bytes(raw: bytes, path: Path) -> str:
+    """Decode the bytes of a values file chosen by its byte order mark.
+
+    UTF-32 is refused by name (its little-endian mark starts like UTF-16's), UTF-8
+    with a mark and UTF-16 with a mark are accepted, and anything without a mark
+    must be strict UTF-8. Text holding a NUL is an encoding error: it is what
+    UTF-16 without a mark looks like once read as UTF-8.
+    """
+    if raw.startswith(_UTF32_BOMS):
+        raise ConfigValuesFileError("cli.config.values_file_utf32", path=path)
+    if raw.startswith(_UTF8_BOM):
+        codec = "utf-8-sig"
+    elif raw.startswith(_UTF16_BOMS):
+        codec = "utf-16"
+    else:
+        codec = "utf-8"
+    try:
+        text = raw.decode(codec)
+    except UnicodeDecodeError as exc:
+        raise ConfigValuesFileError("cli.config.values_file_encoding", path=path) from exc
+    if _NUL_CHARACTER in text:
+        raise ConfigValuesFileError("cli.config.values_file_encoding", path=path)
+    return text
+
+
+def read_values_file_text(path: Path) -> str:
+    """Read a ``--values-file`` as text, bounded by ``VAULT_CONFIG_MAX_BYTES``.
+
+    The path is expanded (``~``) but not resolved against any vault. A missing,
+    linked, non-regular (directory, device), oversized, unreadable or undecodable
+    file raises ``ConfigValuesFileError`` (exit code 6) whose parameters never
+    include file content.
+    """
+    try:
+        safe_path, leaf_stat = inspect_unlinked_host_path(path, allow_missing=False)
+    except FileNotFoundError as exc:
+        raise ConfigValuesFileError("cli.config.values_file_not_found", path=path) from exc
+    except (OSError, ValueError) as exc:
+        raise ConfigValuesFileError("cli.config.values_file_refused", path=path) from exc
+    if leaf_stat is None or not stat.S_ISREG(leaf_stat.st_mode):
+        raise ConfigValuesFileError("cli.config.values_file_not_regular", path=safe_path)
+    if leaf_stat.st_size > VAULT_CONFIG_MAX_BYTES:
+        raise ConfigValuesFileError(
+            "cli.config.values_file_too_large", path=safe_path, limit=VAULT_CONFIG_MAX_BYTES
+        )
+    try:
+        with safe_path.open("rb") as handle:
+            opened_stat = os.fstat(handle.fileno())
+            # The leaf may have been swapped between the inspection and the open.
+            if not stat.S_ISREG(opened_stat.st_mode) or not os.path.samestat(
+                leaf_stat, opened_stat
+            ):
+                raise ConfigValuesFileError("cli.config.values_file_refused", path=safe_path)
+            raw = handle.read(VAULT_CONFIG_MAX_BYTES + 1)
+    except OSError as exc:
+        raise ConfigValuesFileError("cli.config.values_file_unreadable", path=safe_path) from exc
+    if len(raw) > VAULT_CONFIG_MAX_BYTES:
+        raise ConfigValuesFileError(
+            "cli.config.values_file_too_large", path=safe_path, limit=VAULT_CONFIG_MAX_BYTES
+        )
+    return _decode_values_file_bytes(raw, safe_path)
