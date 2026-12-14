@@ -35,6 +35,11 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any, Final, final
 
+from datacron.core.archive_pattern import (
+    YEAR_DIGITS,
+    fold_folder_name,
+    render_archive_subfolder,
+)
 from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import (
     DEFAULT_STATE_NOTE_NAMESPACE,
@@ -43,6 +48,8 @@ from datacron.core.config import (
     Settings,
     VaultConfig,
     get_settings,
+    has_archive_tag,
+    is_lifecycle_archived,
 )
 from datacron.core.frontmatter import FrontmatterError, extract_tags, parse
 from datacron.core.models import ChunkType
@@ -112,6 +119,8 @@ _CRLF: Final[str] = "\r\n"
 _CR: Final[str] = "\r"
 _LF: Final[str] = "\n"
 _LIBRARY_GENERATED_KEY: Final[str] = "library_generated"
+_CREATED_KEY: Final[str] = "created"
+_NO_CREATED_DETAIL: Final[str] = " (archived, no created date)"
 _FOLDER_SEPARATOR: Final[str] = "/"
 _CURRENT_SEGMENT: Final[str] = "."
 _PARENT_SEGMENT: Final[str] = ".."
@@ -210,6 +219,10 @@ class OrganizationNoteSnapshot:
     # Set by the offline library for the notes it writes itself; the accumulation
     # blocks leave them out. Never part of the plan mapping.
     library_generated: bool = False
+    # Content-free archive inputs: the archived flag or a historical status, and the
+    # year of the ``created`` date (never ``updated``). Outside the plan mapping.
+    lifecycle_archived: bool = False
+    created_year: int | None = None
 
     @property
     def fence_balanced(self) -> bool:
@@ -709,7 +722,57 @@ def snapshot_note(
         last_verified=frontmatter_day(metadata.get(LAST_VERIFIED_KEY)),
         last_verified_raw=raw_verified,
         library_generated=bool(metadata.get(_LIBRARY_GENERATED_KEY)),
+        lifecycle_archived=is_lifecycle_archived(metadata),
+        created_year=_created_year(metadata),
     )
+
+
+def _created_year(metadata: Mapping[str, Any]) -> int | None:
+    """Year of the ``created`` date as written; ``updated`` is never a fallback."""
+    day = frontmatter_day(metadata.get(_CREATED_KEY))
+    return None if day is None else int(day[:YEAR_DIGITS])
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class _ArchivePolicy:
+    """The archive placement inputs of one planning pass, set only when the key is."""
+
+    pattern: str
+    tags: frozenset[str]
+    fold_case: bool
+
+    def is_archived(self, note: OrganizationNoteSnapshot) -> bool:
+        """Same predicate as the index: flag, historical status or an archive tag."""
+        return note.lifecycle_archived or has_archive_tag(note.tags, self.tags)
+
+    def folder_for(self, note: OrganizationNoteSnapshot, rule_folder: str) -> str | None:
+        """The archive folder of an archived note, or None when its year is unknown."""
+        rendered = render_archive_subfolder(self.pattern, note.created_year)
+        if rendered is None:
+            return None
+        return f"{rule_folder}{_FOLDER_SEPARATOR}{rendered}" if rule_folder else rendered
+
+    def same_folder(self, left: str, right: str) -> bool:
+        """Folder equality, NFC then casefold when the filesystem folds case."""
+        if self.fold_case:
+            return fold_folder_name(left) == fold_folder_name(right)
+        return left == right
+
+
+def _in_place(
+    note: OrganizationNoteSnapshot,
+    folder: str,
+    expected_folder: str,
+    archive: _ArchivePolicy | None,
+) -> bool:
+    """True when the note sits where its rule wants it, flat or in its archive folder."""
+    if folder == expected_folder:
+        return True
+    if archive is None or not archive.is_archived(note):
+        return False
+    target = archive.folder_for(note, expected_folder)
+    return target is not None and archive.same_folder(folder, target)
 
 
 def _evaluate(
@@ -721,17 +784,28 @@ def _evaluate(
     expected_folder: str,
     calendar_date: str | None,
     fence_lines: int,
+    *,
+    note: OrganizationNoteSnapshot,
+    archive: _ArchivePolicy | None,
 ) -> list[Deviation]:
     """Measure one governed note against its rule."""
     found: list[Deviation] = []
-    if folder != expected_folder:
+    if not _in_place(note, folder, expected_folder, archive):
+        expected = expected_folder
+        detail = f"in {folder or '(vault root)'}"
+        if archive is not None and archive.is_archived(note):
+            target = archive.folder_for(note, expected_folder)
+            if target is not None:
+                expected = target
+            else:
+                detail += _NO_CREATED_DETAIL
         found.append(
             Deviation(
                 rel_path=rel_path,
                 kind=DeviationKind.WRONG_FOLDER,
                 tag=rule.tag,
-                detail=f"in {folder or '(vault root)'}",
-                expected=expected_folder,
+                detail=detail,
+                expected=expected,
             )
         )
     if not matches_naming(stem, rule.naming, calendar_date=calendar_date):
@@ -801,11 +875,30 @@ def _is_linking_candidate(note: OrganizationNoteSnapshot, since: str) -> bool:
     )
 
 
+def _primary_state_note(
+    state_notes: list[OrganizationNoteSnapshot],
+    archive: _ArchivePolicy | None,
+) -> OrganizationNoteSnapshot:
+    """The state note a link points to: the first live one when archiving is on.
+
+    State notes arrive in rel_path order. Without the archive key the first one
+    wins, exactly as before; with it, an archived state note is named only when no
+    other state note exists, so archiving one never changes what an UNLINKED
+    deviation asks for while a live state note remains.
+    """
+    if archive is not None:
+        for candidate in state_notes:
+            if not archive.is_archived(candidate):
+                return candidate
+    return state_notes[0]
+
+
 def _evaluate_subject_folder(
     rule: OrganizationRule,
     folder: str,
     notes: list[OrganizationNoteSnapshot],
     organization: OrganizationConfig,
+    archive: _ArchivePolicy | None = None,
 ) -> list[Deviation]:
     """Measure one subject folder: its state note and the links to it."""
     found: list[Deviation] = []
@@ -828,7 +921,7 @@ def _evaluate_subject_folder(
     accepted: set[str] = set()
     for state_note in state_notes:
         accepted.update(_state_note_names(state_note))
-    primary_stem = state_notes[0].stem
+    primary_stem = _primary_state_note(state_notes, archive).stem
     for note in notes:
         if not _is_linking_candidate(note, since):
             continue
@@ -1044,6 +1137,7 @@ def _plan_snapshots(
     accumulation_folders: Iterable[str] | None = None,
     accumulation_fold_case: bool = False,
     today: date | None = None,
+    archive: _ArchivePolicy | None = None,
 ) -> OrganizationPlan:
     """Evaluate normalized note metadata without materializing note prose."""
     notes = tuple(notes)
@@ -1091,12 +1185,14 @@ def _plan_snapshots(
                 expected_folder=expected_folder,
                 calendar_date=note.calendar_date,
                 fence_lines=note.fence_lines,
+                note=note,
+                archive=archive,
             )
         )
         if note.is_state_note:
             state_notes.append((note, rule.tag))
         governed_notes.append(note)
-        if rule.tag in subject_rule_tags and folder == expected_folder:
+        if rule.tag in subject_rule_tags and _in_place(note, folder, expected_folder, archive):
             subject_folders.setdefault(rule.tag, []).append(note)
     for rule in organization.rules:
         folder_notes = subject_folders.get(rule.tag)
@@ -1107,6 +1203,7 @@ def _plan_snapshots(
                     target_folders[rule.tag],
                     folder_notes,
                     organization,
+                    archive,
                 )
             )
     run_date = today if today is not None else utc_today()
@@ -1143,6 +1240,21 @@ def _plan_snapshots(
         series=series,
         cluster_min=cluster_min,
         name_clusters=name_clusters,
+    )
+
+
+def _archive_policy(
+    config: VaultConfig,
+    organization: OrganizationConfig,
+    effective_root: Path,
+) -> _ArchivePolicy | None:
+    """Build the archive inputs, probing the filesystem only when the key is set."""
+    if organization.archive_subfolder is None:
+        return None
+    return _ArchivePolicy(
+        pattern=organization.archive_subfolder,
+        tags=config.archive_tags,
+        fold_case=filesystem_folds_case(effective_root),
     )
 
 
@@ -1260,6 +1372,7 @@ def plan_organization_snapshot(
         organization=active,
         target_folders=targets,
         notes=materialized,
+        archive=_archive_policy(config, active, effective_root),
     )
 
 
@@ -1362,4 +1475,5 @@ def plan_organization(
         accumulation_folders=requested_folders,
         accumulation_fold_case=fold_case,
         today=today,
+        archive=_archive_policy(config, organization, context.effective_root),
     )

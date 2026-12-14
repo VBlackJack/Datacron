@@ -25,7 +25,7 @@ note tags  ->  first declared rule that matches  ->  expected folder + name
 
 ## The `organization` block in `.datacron/VAULT.yaml`
 
-The block holds five keys, and only five.
+The block holds six keys, and only six.
 
 | Key | Type | Purpose |
 |---|---|---|
@@ -34,6 +34,7 @@ The block holds five keys, and only five.
 | `tags` | mapping | The optional [tag policy](#the-tags-block-a-declared-tag-policy). |
 | `state_note_min_notes` | integer, at least 1 | From how many notes a subject folder must carry a state note. Absent: `NO_STATE_NOTE` is not measured. |
 | `linking_since` | date | From which calendar date a new note of a subject folder must link to its state note. Absent: `UNLINKED` is not measured. |
+| `archive_subfolder` | string | The dated subfolder of a rule folder where archived notes belong, for instance `archive/{year}`. Absent: no change. See [archived notes](#archived-notes). |
 
 `state_note_min_notes` and `linking_since` are read strictly: a boolean is not a count, a
 number is not a date, and either key declared without a `tags` policy carrying a
@@ -149,6 +150,106 @@ matters:
 
 Template constraint on `{iso_date}`: a template holds at most one, and when it holds one,
 the template must start with it.
+
+## Archived notes
+
+By default an archived note stays in its rule folder. The optional `archive_subfolder` key
+lets a vault file its archived notes in a dated subfolder of that folder instead. It is
+opt-in: **when the key is absent, nothing changes** and the report is byte-identical to the
+one of an earlier version.
+
+```yaml
+organization:
+  scope: knowledge
+  archive_subfolder: "archive/{year}"
+  rules:
+    - tag: kind/meeting
+      folder: knowledge/meetings
+```
+
+With this block, an archived `kind/meeting` note belongs in `knowledge/meetings/archive/2026`
+when its `created` date is in 2026.
+
+### What counts as archived
+
+The test is the one the index already applies to ranking. A note is archived when it has any of:
+
+- `archived: true` in its frontmatter;
+- a `status` of `archived`, `historical` or `superseded`;
+- a tag listed in [`archive_tags`](#the-tags-block-a-declared-tag-policy) (declared or default).
+
+Two things do **not** make a note archived: an `invalid_at` date, and the fact that another
+note supersedes it. Neither sends a note to the archive folder.
+
+### The pattern
+
+`archive_subfolder` is a folder pattern, relative to the rule folder of each governed note
+(not to the vault). Backslashes are read as `/`, and outer slashes are stripped.
+
+- `{year}` is the only token. It may share a segment with literal text: `archive-{year}`.
+- Any other brace, or an unbalanced one, is refused.
+- The pattern is validated like a rule folder: no `..` or `.` segment, no `:`, no absolute
+  path, no empty segment, no hidden segment (starting with `.`), no Windows reserved name,
+  no trailing dot or space.
+- No literal segment may be an excluded folder, since the planner and the index never read
+  one. The comparison is NFC plus casefold, so the default excluded `_archive` cannot be used
+  (nor `_Archive`). A segment with `{year}` is refused when an excluded folder matches it
+  with any four digits.
+
+A load-time configuration error fails every tool, as for the other `organization` keys.
+
+### The year
+
+`{year}` is the year of the note's `created` date, as written. A timezone-aware datetime
+keeps its written year: there is no conversion to UTC.
+
+`updated` is never used. `{date}` in a [naming template](#naming-templates) falls back to
+`updated`, but the archive year does not: `updated` moves on every edit, and archiving a note
+edits it, so the expected folder would drift. When `created` is missing or unusable, the note
+has **no archive location**. It is in place only flat in its rule folder. In any other folder
+it is `WRONG_FOLDER`, with `expected` set to the rule folder and a `detail` of
+`in <folder> (archived, no created date)`. The planner never invents a date.
+
+A pattern without `{year}` (`archive`) needs no date: the rule above about a missing `created`
+applies to patterns with `{year}` only.
+
+### Where an archived note may be
+
+| Situation | Verdict |
+|---|---|
+| Archived, in the right archive folder | In place. |
+| Archived, flat in the rule folder | In place. The key never forces a move. |
+| Not archived, in an archive folder | `WRONG_FOLDER`, `expected` = the rule folder. |
+| Archived, in the wrong year folder or deeper | `WRONG_FOLDER`, `expected` = the right archive folder (the rule folder when `created` is unusable). |
+| Archived, anywhere else | `WRONG_FOLDER`, `expected` = the archive folder (the rule folder without a usable year). |
+
+The archive folder in `expected` is always spelled as in the pattern. On a case-insensitive
+filesystem the suffix is matched case-insensitively (NFC plus casefold), so a folder on disk
+named `Archive/2026` satisfies `archive/{year}` and is not reported. On a case-sensitive
+filesystem the match is exact.
+
+### Interactions
+
+- **Subject folders.** An archived note in place, flat or in its archive folder, still counts
+  for `NO_STATE_NOTE` and `UNLINKED` of its subject. An archived state note in the archive
+  folder still satisfies `NO_STATE_NOTE`. Moving an archived note between flat and archive
+  therefore changes no deviation besides its `rel_path`. When a subject folder holds several
+  state notes, `UNLINKED` names the first live (non-archived) one in path order, and an
+  archived state note only when no other exists.
+- **Rule order.** A rule keyed by an archive tag places notes by its own folder, under the
+  usual first-declared-wins order. The key does not override a rule.
+- **Accumulation blocks.** Series and name clusters follow the parent folder of a note. They
+  stay informative and outside the manifest projection.
+- **Manifests.** `apply_organization_manifest` accepts a `move_replace_exact` to
+  `<folder>/archive/2026/<name>.md`. The projected report is measured by the same planner and
+  keeps its shape. The batch creates the missing folders. Spell an existing folder exactly as
+  it is on disk in a manifest target (otherwise `target_case_mismatch`), even when `expected`
+  shows the spelling of the pattern: the note is in place there anyway. A bundle whose new
+  target folders differ only by case or by Unicode normalization form is refused with
+  `target_folder_case_conflict`.
+- **Upgrade.** An executable older than this version refuses the whole `VAULT.yaml` with an
+  `extra_forbidden` validation error, which stops its server. Upgrade every installation
+  before declaring the key.
 
 ## The `tags` block: a declared tag policy
 
