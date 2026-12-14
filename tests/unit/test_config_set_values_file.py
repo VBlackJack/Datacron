@@ -250,8 +250,9 @@ def test_windows_device_name_is_refused(vault: Path) -> None:
     result = _set(vault, "--values-file", "CON")
 
     assert result.exit_code == EXIT_VALIDATION_ERROR
-    # The inspection refuses the device path before the regular-file check is reached.
-    assert _REFUSED_FRAGMENT in result.output
+    # Depending on the host, the path inspection refuses the device name first, or it
+    # resolves to \\.\CON and the regular-file check refuses it: both are refusals.
+    assert _REFUSED_FRAGMENT in result.output or _NOT_REGULAR_FRAGMENT in result.output
 
 
 def test_symlinked_values_file_is_refused(tmp_path: Path, vault: Path) -> None:
