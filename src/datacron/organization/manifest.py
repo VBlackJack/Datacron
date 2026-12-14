@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 import os
 import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
@@ -625,6 +625,35 @@ def _resolve_move_source(vault_root: Path, rel_path: str, scope: VaultScope) -> 
         )
     _assert_target_spelling_matches_disk(vault_root, rel_path, scope=scope, include_leaf=True)
     return source_path
+
+
+def _assert_no_target_folder_case_conflict(
+    resolved_operations: Sequence[ResolvedOrganizationOperation],
+) -> None:
+    """Refuse two targets whose new parent folders differ only by case or Unicode form.
+
+    A folder that does not exist yet is created as spelled, so two spellings in one
+    bundle would create two folders on a case-sensitive filesystem and one, under the
+    first spelling to land, on a folding one: the projected report and the live one
+    could not agree. Folders that already exist are checked against the disk
+    elsewhere, so only the not-yet-existing prefixes are compared here.
+    """
+    seen: dict[str, str] = {}
+    for resolved in resolved_operations:
+        parts = PurePosixPath(resolved.operation.target).parts
+        for depth in range(1, len(parts)):
+            folder = resolved.target_path.parents[len(parts) - 1 - depth]
+            if folder.exists():
+                continue
+            spelling = PurePosixPath(*parts[:depth]).as_posix()
+            key = unicodedata.normalize("NFC", spelling).casefold()
+            previous = seen.setdefault(key, spelling)
+            if previous != spelling:
+                raise OrganizationManifestError(
+                    "target_folder_case_conflict",
+                    f"New target folders {previous!r} and {spelling!r} differ only by case "
+                    "or Unicode form; spell them the same way",
+                )
 
 
 def _assert_absent_case_insensitive(path: Path) -> None:
@@ -1857,6 +1886,7 @@ def _validate_organization_bundle(
             )
         )
 
+    _assert_no_target_folder_case_conflict(resolved_operations)
     live_identities = _inventory_admitted_identities(
         resolved_vault,
         scope,

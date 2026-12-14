@@ -25,7 +25,7 @@ import logging
 import os
 import re
 import stat
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from functools import lru_cache
@@ -50,6 +50,10 @@ from pydantic_settings import (
     SettingsConfigDict,
 )
 
+from datacron.core.archive_pattern import (
+    archive_pattern_hits_excluded,
+    normalize_archive_subfolder,
+)
 from datacron.core.frontmatter import assert_unique_yaml_mapping_keys
 from datacron.core.link_guards import inspect_unlinked_host_path, is_within
 from datacron.core.memory_protocol import (
@@ -145,6 +149,37 @@ DEFAULT_ARCHIVE_TAGS: Final[tuple[str, ...]] = (
 # demotes such a note and the offline library classes it historical: one set, so the
 # two never disagree about the same note.
 HISTORICAL_STATUSES: Final[frozenset[str]] = frozenset({"archived", "historical", "superseded"})
+_ARCHIVED_KEY: Final[str] = "archived"
+_STATUS_KEY: Final[str] = "status"
+# The non-hidden names of ``datacron.core.vault.SKIPPED_FOLDERS`` (that module imports
+# this one, so it cannot be imported here); hidden names are refused by the pattern
+# normalizer already. A unit test pins this set to the vault module.
+_VISIBLE_SKIPPED_FOLDERS: Final[frozenset[str]] = frozenset({"node_modules"})
+
+
+def is_lifecycle_archived(metadata: Mapping[str, Any]) -> bool:
+    """True when the frontmatter flags the note archived or gives it a historical status."""
+    status = str(metadata.get(_STATUS_KEY, "")).casefold()
+    return metadata.get(_ARCHIVED_KEY) is True or status in HISTORICAL_STATUSES
+
+
+def has_archive_tag(tags: Iterable[str], archive_tags: frozenset[str]) -> bool:
+    """True when a note tag, casefolded here, is one of the casefolded archive tags."""
+    return bool(archive_tags & {tag.casefold() for tag in tags})
+
+
+def is_archived_note(
+    metadata: Mapping[str, Any],
+    tags: Iterable[str],
+    archive_tags: frozenset[str],
+) -> bool:
+    """The single archived predicate shared by the index and the organization planner.
+
+    ``archive_tags`` must already be casefolded; the note tags are folded here.
+    """
+    return is_lifecycle_archived(metadata) or has_archive_tag(tags, archive_tags)
+
+
 DEFAULT_STATE_NOTE_NAMESPACE: Final[str] = "kind"
 # BM25 column weights: the chunk body and its context (note title plus heading trail).
 SEARCH_CONTENT_WEIGHT: Final[float] = 1.0
@@ -661,6 +696,17 @@ class OrganizationConfig(BaseModel):
     tags: OrganizationTagPolicy | None = None
     state_note_min_notes: int | None = None
     linking_since: date | None = None
+    # Opt-in folder pattern (token ``{year}``, the year of the created date) under
+    # each rule folder where an archived note may also live. Absent keeps the plan
+    # byte-identical to the one computed before the key existed.
+    archive_subfolder: str | None = None
+
+    @field_validator("archive_subfolder", mode="before")
+    @classmethod
+    def _normalize_archive_subfolder(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        return normalize_archive_subfolder(value)
 
     @field_validator("state_note_min_notes", mode="before")
     @classmethod
@@ -1554,6 +1600,23 @@ class VaultConfig(BaseModel):
     organization: OrganizationConfig | None = None
     # Same non-regression guarantee: no block, no runbook behaviour anywhere.
     runbooks: RunbooksConfig | None = None
+
+    @model_validator(mode="after")
+    def _archive_subfolder_is_admitted(self) -> VaultConfig:
+        """An archive folder the admission policy skips would hide the archived notes."""
+        organization = self.organization
+        if organization is None or organization.archive_subfolder is None:
+            return self
+        hit = archive_pattern_hits_excluded(
+            organization.archive_subfolder,
+            (*_VISIBLE_SKIPPED_FOLDERS, *self.excluded_folders),
+        )
+        if hit is not None:
+            raise ValueError(
+                f"organization archive_subfolder {organization.archive_subfolder!r} names the "
+                f"excluded folder {hit!r}: notes there would be invisible"
+            )
+        return self
 
     @field_validator("top_level_archive_tags", mode="before")
     @classmethod
