@@ -7,6 +7,12 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
+## [Unreleased]
+
+### Added
+
+- **`datacron config set --values-file <path>`**: reads the JSON object from a file, for shells that mangle `--values-json`. Windows PowerShell 5.1 strips the double quotes of an argument passed to a native program, so `--values-json '{"a":1}'` arrives as `{a:1}` and fails. Give exactly one of `--values-json` or `--values-file` (both or neither is a usage error, exit `2`). The file is bounded to 1 MiB, must be a regular file and not a link, and is decoded as UTF-8 with or without a BOM, or UTF-16 with a BOM (what PowerShell 5.1 `>` and `Out-File` write); UTF-32 and undecodable bytes are refused. Any read, decoding or JSON error exits `6`; read and decoding errors name the file and never print its content, and a JSON error gives the parser position, as with `--values-json`. There is no stdin form: PowerShell 5.1 pipes text to a native program with `$OutputEncoding` set to ASCII, which silently turns accents into `?`.
+
 ## [2026.1213.00] - 2026-12-13
 
 ### Changed
