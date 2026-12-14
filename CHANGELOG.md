@@ -7,6 +7,12 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
+## [Unreleased]
+
+### Added
+
+- **`organization.archive_subfolder` files archived notes in a dated subfolder**: an optional folder pattern relative to each rule folder, for instance `archive/{year}`, where `{year}` is the only token and is the year of the note's `created` date as written (never `updated`, no UTC conversion). A note is archived by `archived: true`, a `status` of `archived`, `historical` or `superseded`, or an archive tag; `invalid_at` and being superseded by another note do not count. An archived note is in place flat or in its archive folder; a non-archived note in an archive folder, or an archived note in the wrong year folder, is `WRONG_FOLDER`; an archived note with no usable `created` date is in place only flat (patterns with `{year}` only: a pattern without it needs no date). The suffix is matched case-insensitively on a case-insensitive filesystem. Subject measurements (`NO_STATE_NOTE`, `UNLINKED`) are unchanged by the move, and `apply_organization_manifest` measures a `move_replace_exact` into the archive folder with the same planner (a bundle whose new target folders differ only by case or Unicode normalization form is refused with `target_folder_case_conflict`; spell an existing folder as on disk, otherwise `target_case_mismatch`). Without the key the report is unchanged. **Upgrade every installation before declaring it**: an older executable refuses the whole `VAULT.yaml` with an `extra_forbidden` validation error. See [Vault organization](docs/en/organization.md#archived-notes).
+
 ## [2026.1213.00] - 2026-12-13
 
 ### Changed

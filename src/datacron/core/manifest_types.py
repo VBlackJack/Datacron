@@ -33,6 +33,11 @@ from pydantic import (
     model_validator,
 )
 
+from datacron.core.archive_pattern import (
+    SAMPLE_YEAR,
+    normalize_archive_subfolder,
+    render_archive_subfolder,
+)
 from datacron.core.config import (
     CANONICAL_ULID_PATTERN,
     LEGACY_NOTE_ID_PATTERN,
@@ -103,6 +108,7 @@ _WINDOWS_INVALID_PATH_CHARACTERS: Final[frozenset[str]] = frozenset('<>"|?*')
 _WINDOWS_RESERVED_NAMES: Final[frozenset[str]] = WINDOWS_RESERVED_NAMES
 _JSON_SEPARATORS: Final[tuple[str, str]] = (",", ":")
 _ORGANIZATION_PATH_SENTINEL: Final[str] = "__datacron_organization_path__.md"
+
 _IDENTITY_CASE_CANONICALIZATION_SCHEMA: Final[str] = "identity-sidecar-case-canonicalizations-v1"
 _CASE_COLLISION_PAIR_SIZE: Final[int] = 2
 
@@ -597,6 +603,12 @@ def _validate_raw_organization_paths(document: Mapping[str, object]) -> None:
         validate_organization_directory_rel_path(
             raw_scope,
             label="organization.scope",
+        )
+    raw_archive = organization.get("archive_subfolder")
+    if isinstance(raw_archive, str) and raw_archive.strip():
+        validate_organization_directory_rel_path(
+            render_archive_subfolder(normalize_archive_subfolder(raw_archive), SAMPLE_YEAR) or "",
+            label="organization.archive_subfolder",
         )
     raw_rules = organization.get("rules")
     if not isinstance(raw_rules, list):

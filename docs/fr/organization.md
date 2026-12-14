@@ -28,7 +28,7 @@ tags de la note  ->  première règle déclarée qui correspond  ->  dossier + n
 
 ## Le bloc `organization` de `.datacron/VAULT.yaml`
 
-Le bloc porte cinq clés, et cinq seulement.
+Le bloc porte six clés, et six seulement.
 
 | Clé | Type | Rôle |
 |---|---|---|
@@ -37,6 +37,7 @@ Le bloc porte cinq clés, et cinq seulement.
 | `tags` | dictionnaire | La [politique de tags](#le-bloc-tags--une-politique-de-tags-déclarée) optionnelle. |
 | `state_note_min_notes` | entier, au moins 1 | A partir de combien de notes un dossier de sujet doit porter une note d'état. Absente : `NO_STATE_NOTE` n'est pas mesuré. |
 | `linking_since` | date | A partir de quelle date calendaire une nouvelle note d'un dossier de sujet doit lier sa note d'état. Absente : `UNLINKED` n'est pas mesuré. |
+| `archive_subfolder` | chaîne | Sous-dossier daté d'un dossier de règle où vont les notes archivées, par exemple `archive/{year}`. Absente : rien ne change. Voir les [notes archivées](#notes-archivées). |
 
 `state_note_min_notes` et `linking_since` sont lues strictement : un booléen n'est pas un
 compte, un nombre n'est pas une date, et l'une ou l'autre déclarée sans politique `tags`
@@ -154,6 +155,115 @@ compte :
 
 Contrainte de gabarit sur `{iso_date}` : un gabarit en contient au plus un, et s'il en
 contient un, il doit commencer par lui.
+
+## Notes archivées
+
+Par défaut, une note archivée reste dans le dossier de sa règle. La clé facultative
+`archive_subfolder` permet à un vault de ranger ses notes archivées dans un sous-dossier
+daté de ce dossier. Elle est à activer explicitement : **quand la clé est absente, rien ne
+change** et le rapport est identique, octet pour octet, à celui d'une version antérieure.
+
+```yaml
+organization:
+  scope: knowledge
+  archive_subfolder: "archive/{year}"
+  rules:
+    - tag: kind/meeting
+      folder: knowledge/meetings
+```
+
+Avec ce bloc, une note archivée `kind/meeting` va dans `knowledge/meetings/archive/2026`
+quand sa date `created` tombe en 2026.
+
+### Ce qui compte comme archivé
+
+Le test est celui que l'index applique déjà au classement. Une note est archivée quand elle
+a l'un de ces éléments :
+
+- `archived: true` dans son frontmatter ;
+- un `status` valant `archived`, `historical` ou `superseded` ;
+- un tag listé dans [`archive_tags`](#le-bloc-tags--une-politique-de-tags-déclarée) (déclaré
+  ou par défaut).
+
+Deux choses ne rendent **pas** une note archivée : une date `invalid_at`, et le fait qu'une
+autre note la remplace. Ni l'une ni l'autre n'envoie une note dans le dossier d'archive.
+
+### Le motif
+
+`archive_subfolder` est un motif de dossier, relatif au dossier de la règle de chaque note
+gouvernée (pas au vault). Les antislashs sont lus comme `/`, et les barres obliques
+extérieures sont retirées.
+
+- `{year}` est le seul token. Il peut partager un segment avec du texte littéral :
+  `archive-{year}`.
+- Toute autre accolade, ou une accolade non appariée, est refusée.
+- Le motif est validé comme un dossier de règle : pas de segment `..` ou `.`, pas de `:`,
+  pas de chemin absolu, pas de segment vide, pas de segment caché (commençant par `.`), pas
+  de nom réservé Windows, pas de point ou d'espace final.
+- Aucun segment littéral ne peut être un dossier exclu, car le planner et l'index n'en lisent
+  jamais. La comparaison est NFC plus repli de casse : le `_archive` exclu par défaut ne peut
+  donc pas servir (ni `_Archive`). Un segment avec `{year}` est refusé quand un dossier exclu
+  lui correspond avec quatre chiffres quelconques.
+
+Une erreur de configuration au chargement fait échouer tous les tools, comme pour les autres
+clés d'`organization`.
+
+### L'année
+
+`{year}` est l'année de la date `created` de la note, telle qu'écrite. Un datetime avec fuseau
+garde son année écrite : aucune conversion en UTC.
+
+`updated` n'est jamais utilisé. `{date}` d'un [gabarit de nom](#les-gabarits-de-nom) se
+replie sur `updated`, mais pas l'année d'archive : `updated` bouge à chaque modification, et
+archiver une note la modifie, donc le dossier attendu dériverait. Quand `created` manque ou
+est inutilisable, la note n'a **aucun emplacement d'archive**. Elle n'est en place qu'à plat
+dans le dossier de sa règle. Dans tout autre dossier, elle est `WRONG_FOLDER`, avec
+`expected` valant le dossier de la règle et un `detail` de
+`in <dossier> (archived, no created date)`. Le planner n'invente jamais une date.
+
+Un motif sans `{year}` (`archive`) n'a besoin d'aucune date : la règle ci-dessus sur un `created`
+absent ne vaut que pour les motifs avec `{year}`.
+
+### Où une note archivée peut se trouver
+
+| Situation | Verdict |
+|---|---|
+| Archivée, dans le bon dossier d'archive | En place. |
+| Archivée, à plat dans le dossier de la règle | En place. La clé n'impose jamais un déplacement. |
+| Non archivée, dans un dossier d'archive | `WRONG_FOLDER`, `expected` = le dossier de la règle. |
+| Archivée, dans le mauvais dossier d'année ou plus profond | `WRONG_FOLDER`, `expected` = le bon dossier d'archive (le dossier de la règle quand `created` est inutilisable). |
+| Archivée, ailleurs | `WRONG_FOLDER`, `expected` = le dossier d'archive (le dossier de la règle sans année utilisable). |
+
+Le dossier d'archive d'`expected` est toujours écrit comme dans le motif. Sur un système de
+fichiers insensible à la casse, le suffixe est comparé sans tenir compte de la casse (NFC
+plus repli de casse) : un dossier nommé `Archive/2026` sur le disque satisfait
+`archive/{year}` et n'est pas rapporté. Sur un système sensible à la casse, la comparaison
+est exacte.
+
+### Interactions
+
+- **Dossiers de sujet.** Une note archivée en place, à plat ou dans son dossier d'archive,
+  compte toujours pour `NO_STATE_NOTE` et `UNLINKED` de son sujet. Une note d'état archivée
+  dans le dossier d'archive satisfait toujours `NO_STATE_NOTE`. Déplacer une note archivée
+  entre le plat et l'archive ne change donc aucun écart, hormis son `rel_path`.
+  Quand un dossier de sujet contient plusieurs notes d'état, `UNLINKED` nomme la première
+  note vivante (non archivée) dans l'ordre des chemins, et une note d'état archivée seulement
+  s'il n'en existe aucune autre.
+- **Ordre des règles.** Une règle portée par un tag d'archive place les notes selon son propre
+  dossier, avec l'ordre habituel (la première déclarée gagne). La clé ne supplante aucune
+  règle.
+- **Blocs d'accumulation.** Les séries et regroupements par nom suivent le dossier parent
+  d'une note. Ils restent informatifs et hors de la projection du manifeste.
+- **Manifestes.** `apply_organization_manifest` accepte un `move_replace_exact` vers
+  `<dossier>/archive/2026/<nom>.md`. Le rapport projeté est mesuré par le même planner et
+  garde sa forme. Le lot crée les dossiers manquants. Dans une cible de manifeste, écrire un
+  dossier existant exactement comme sur le disque (sinon `target_case_mismatch`), même quand
+  `expected` montre l'orthographe du motif : la note y est en place de toute façon. Un lot dont
+  les nouveaux dossiers cibles ne diffèrent que par la casse ou par la forme de normalisation
+  Unicode est refusé avec `target_folder_case_conflict`.
+- **Mise à niveau.** Un exécutable antérieur à cette version refuse tout le `VAULT.yaml` avec
+  une erreur de validation `extra_forbidden`, ce qui arrête son serveur. Mettre à niveau
+  chaque installation avant de déclarer la clé.
 
 ## Le bloc `tags` : une politique de tags déclarée
 

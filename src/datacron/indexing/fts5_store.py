@@ -34,11 +34,11 @@ from datacron.core.config import (
     DEFAULT_ARCHIVE_TAGS,
     DEFAULT_MAX_RESULT_COUNT,
     DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
-    HISTORICAL_STATUSES,
     SEARCH_CONTENT_WEIGHT,
     SEARCH_CONTEXT_WEIGHT,
     SIDECAR_DIR_NAME,
     get_settings,
+    is_archived_note,
 )
 from datacron.core.durability import (
     IDENTITY_LOCK_KEY,
@@ -2387,11 +2387,7 @@ def _temporal_meta_from_frontmatter(
         valid_from=_optional_str(parsed.get("valid_from")),
         invalid_at=_optional_str(parsed.get("invalid_at")),
         invalidated_by=_optional_str(parsed.get("invalidated_by")),
-        archived=(
-            parsed.get("archived") is True
-            or status in HISTORICAL_STATUSES
-            or bool(archive_tags & {tag.casefold() for tag in note_tags})
-        ),
+        archived=is_archived_note(parsed, note_tags, archive_tags),
         status=status or None,
     )
 
