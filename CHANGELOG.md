@@ -7,6 +7,18 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
+## [Unreleased]
+
+### Fixed
+
+- **A file briefly held by another program no longer blocks writes**: the organization batch and recovery paths retry transient Windows sharing violations on reads and deletes. A batch that still cannot be read is reported as `pending_batch_read_unavailable`, not as a precondition mismatch, and the next write of the server that ran the recovery retries it instead of waiting for a restart.
+- **A committed write is no longer reported as failed** when its pending receipt cannot be deleted. The leftover is marked under `.datacron/oplog/cleanup` and removed by a later write, even if the note has been edited meanwhile.
+- **`datacron ops repair` can act on a renamed or deleted note**: `--expected-disk-hash absent` with `--action restore-before` restores it from history, and refuses if the file has reappeared.
+
+### Changed
+
+- **Much faster organization manifests**: bounded reads no longer allocate their whole limit for every note (64 MiB per note during the identity inventory), and the projected identity check no longer compares every note with every sidecar entry.
+
 ## [2026.1214.00] - 2026-12-14
 
 ### Added

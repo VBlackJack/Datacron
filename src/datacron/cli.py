@@ -90,6 +90,7 @@ from datacron.core.vault import (
     build_configured_reader,
 )
 from datacron.core.vault_writer import (
+    EXPECTED_ABSENT,
     FilesystemVaultWriter,
     VaultLockBusyError,
     WriteConflictError,
@@ -629,7 +630,9 @@ def ops_inspect(
         adopt_status = _availability(item.adopt_disk_available)
         _print(f"  restore-before: {restore_status}")
         _print(f"  adopt-disk: {adopt_status}")
-        if item.disk_hash:
+        # A renamed or deleted note has no hash to confirm; only a restore
+        # can act on it, against the explicit absent state.
+        if item.disk_hash or item.restore_before_available:
             vault_args = _ops_vault_args(vault, memory_vault)
             offered = (
                 (
@@ -652,7 +655,7 @@ def ops_inspect(
                         "cli.ops.repair_command",
                         operation_id=item.operation_id,
                         action=repair_action.value,
-                        disk_hash=item.disk_hash,
+                        disk_hash=item.disk_hash or EXPECTED_ABSENT,
                         vault_args=vault_args,
                     )
                 )
@@ -722,7 +725,7 @@ def ops_repair(
     _print(f"  operation_id: {repaired.operation_id}")
     _print(f"  repair_operation_id: {repaired.repair_operation_id}")
     _print(f"  rel_path: {repaired.rel_path}")
-    _print(f"  before_hash: {repaired.before_hash}")
+    _print(f"  before_hash: {repaired.before_hash or t('cli.common.absent')}")
     _print(f"  after_hash: {repaired.after_hash}")
     _log_completion("ops.repair", started)
 

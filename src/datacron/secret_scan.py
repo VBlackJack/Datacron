@@ -25,6 +25,7 @@ import yaml
 from pydantic import ValidationError
 
 from datacron import __version__
+from datacron.core.bounded_io import read_at_most
 from datacron.core.config import Settings, get_settings, load_vault_config
 from datacron.core.logger import get_logger
 from datacron.core.paths import sidecar_vault_config
@@ -180,7 +181,7 @@ def read_bounded_note_bytes(path: Path, max_bytes: int | None = None) -> bytes |
     """Read up to ``max_bytes`` from ``path``, returning ``None`` when oversized."""
     limit = MAX_SECRET_SCAN_BYTES if max_bytes is None else max_bytes
     with path.open("rb") as fh:
-        raw_bytes = fh.read(limit + 1)
+        raw_bytes = read_at_most(fh, limit + 1)
     if len(raw_bytes) > limit:
         return None
     return raw_bytes

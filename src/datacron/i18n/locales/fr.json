@@ -540,7 +540,7 @@
       "help": "Inspecte ou répare explicitement la reprise des opérations bloquées.",
       "operation_id_help": "ID de l'opération bloquée.",
       "action_help": "Action de réparation exacte.",
-      "expected_hash_help": "SHA-256 exact du disque, copié depuis `datacron ops inspect`.",
+      "expected_hash_help": "SHA-256 exact du disque, copié depuis `datacron ops inspect`, ou `absent` pour restaurer avec restore-before une note renommée ou supprimée.",
       "confirm_help": "Répétez l'ID exact de l'opération pour autoriser la réparation.",
       "rel_path_help": "Chemin de la note relatif au vault.",
       "expected_note_hash_help": "SHA-256 exact de la note, copié depuis `datacron ops inspect-id`.",

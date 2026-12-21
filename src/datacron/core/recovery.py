@@ -49,5 +49,5 @@ class RecoveryRepairResult:
     repair_operation_id: str
     rel_path: str
     action: RecoveryRepairAction
-    before_hash: str
+    before_hash: str | None
     after_hash: str
