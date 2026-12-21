@@ -1,0 +1,617 @@
+# Copyright 2026 Julien Bombled
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""The ``datacron export``, ``import`` and ``backup`` commands."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Annotated, Any, Final
+
+import typer
+
+from datacron.backup import BackupError, Notice
+from datacron.backup import schedule as scheduler
+from datacron.backup.destinations import (
+    Suggestion,
+    check_destination,
+    is_network_path,
+    is_synced,
+    resolve_destination,
+    same_volume,
+    suggestions,
+)
+from datacron.backup.layout import VaultSources, discover_sources, ensure_writable
+from datacron.backup.restore import ImportResult, import_archive, role_path
+from datacron.backup.runner import (
+    STATUS_BUSY,
+    STATUS_NOT_DUE,
+    export_archive,
+    run_backup,
+    verify_named_archive,
+)
+from datacron.backup.settings import (
+    DEFAULT_INTERVAL_HOURS,
+    BackupProfile,
+    local_backups_dir,
+    profile_key,
+    read_profiles,
+    update_profile,
+)
+from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP
+from datacron.cli_locale import cli_locale
+from datacron.cli_locale import ct as t
+from datacron.cli_support import EXIT_FAILURE, EXIT_USAGE_ERROR, bind_cli_vault, fail
+from datacron.core.config import (
+    Settings,
+    VaultConfig,
+    enforce_system_policy,
+    get_settings,
+    load_vault_config,
+)
+from datacron.core.paths import sidecar_vault_config
+from datacron.indexing.rebuild import rebuild_index_atomic
+from datacron.secret_scan import scan_vault_secrets
+from datacron.setup_wizard import (
+    CLIENT_CHOICES,
+    CLIENT_NONE,
+    INSTALL_SCOPE_BOTH,
+    SetupPlan,
+    default_write_paths,
+    run_setup,
+)
+
+__all__ = ["register_backup_commands"]
+
+# Replaced by tests so that no command ever reaches the real task scheduler.
+_SCHEDULE_RUNNER: scheduler.Runner | None = None
+_PLACEHOLDER_FOLDER: Final[str] = "<FOLDER>"
+
+backup_app = typer.Typer(help=t("cli.backup.app_help"), no_args_is_help=True)
+
+VaultOption = Annotated[Path | None, typer.Option("--vault", "-v", help=VAULT_ROOT_HELP)]
+MemoryOption = Annotated[Path | None, typer.Option("--memory-vault", help=MEMORY_VAULT_HELP)]
+JsonOption = Annotated[bool, typer.Option("--json", help=t("cli.backup.json_help"))]
+
+
+def _interactive() -> bool:
+    return sys.stdin.isatty()
+
+
+def _platform() -> str:
+    return sys.platform
+
+
+def _text(key: str, params: dict[str, object]) -> str:
+    return t(key, **params)
+
+
+def _warn(notices: Sequence[Notice]) -> None:
+    for notice in notices:
+        typer.secho(_text(notice.key, notice.params), fg=typer.colors.YELLOW, err=True)
+
+
+def _notice_rows(notices: Sequence[Notice]) -> list[dict[str, str]]:
+    return [{"key": n.key, "message": _text(n.key, n.params)} for n in notices]
+
+
+def _echo_json(payload: object) -> None:
+    typer.echo(json.dumps(payload, indent=2, sort_keys=True))
+
+
+@contextmanager
+def _reported() -> Iterator[None]:
+    """Turn a refusal or a filesystem failure into one localized message and exit code 1."""
+    try:
+        yield
+    except BackupError as exc:
+        fail(_text(exc.key, exc.params))
+    except OSError as exc:
+        fail(t("backup.error.io", detail=str(exc)))
+
+
+def _bound_sources(
+    vault: Path | None, memory_vault: Path | None
+) -> tuple[VaultSources, list[Notice], Settings]:
+    vault_root, settings = bind_cli_vault(
+        vault,
+        memory_vault,
+        error_exit_code=EXIT_USAGE_ERROR,
+        require_existing=True,
+        default_empty_write_paths=False,
+    )
+    ensure_writable(settings)
+    sources, notices = discover_sources(vault_root, settings.memory_root, settings)
+    return sources, notices, settings
+
+
+def export_command(
+    output: Annotated[Path, typer.Argument(help=t("cli.backup.output_help"))],
+    vault: VaultOption = None,
+    memory_vault: MemoryOption = None,
+    no_history: Annotated[
+        bool, typer.Option("--no-history", help=t("cli.backup.no_history_help"))
+    ] = False,
+    as_json: JsonOption = False,
+) -> None:
+    """Write one verified archive holding everything Datacron needs on another computer."""
+    with _reported():
+        sources, notices, settings = _bound_sources(vault, memory_vault)
+        manifest, more, left_out = export_archive(
+            output, sources, settings, include_history=not no_history
+        )
+        notices = [*notices, *more]
+        target = output.expanduser().resolve()
+        if as_json:
+            _echo_json(
+                {
+                    "archive": str(target),
+                    "files": len(manifest.files),
+                    "layout": manifest.layout,
+                    "history_included": manifest.history_included,
+                    "pending_operation": manifest.pending_operation,
+                    "missing_history": manifest.missing_history,
+                    "documents_left_out": left_out,
+                    "notices": _notice_rows(notices),
+                }
+            )
+            return
+        _warn(notices)
+        typer.echo(t("cli.backup.exported", path=str(target), count=len(manifest.files)))
+        if no_history:
+            typer.echo(t("cli.backup.exported_without_history"))
+        if left_out:
+            typer.echo(t("cli.backup.documents_left_out", count=left_out))
+
+
+def _restored_settings(result: ImportResult) -> Settings:
+    roots = [result.vault_root]
+    if result.memory_root is not None:
+        roots.append(result.memory_root)
+    return enforce_system_policy(
+        get_settings().model_copy(
+            update={
+                "vault_root": result.vault_root,
+                "memory_root": result.memory_root,
+                "read_paths": roots,
+                "write_paths": roots,
+                "runbook_vault": None,
+            }
+        )
+    )
+
+
+def _rebuild(result: ImportResult) -> tuple[int | None, str | None]:
+    """Build the index of the restored vault; a failure leaves the restored files in place."""
+    try:
+        settings = _restored_settings(result)
+        config = load_vault_config(sidecar_vault_config(result.vault_root, settings=settings))
+        stats = asyncio.run(
+            rebuild_index_atomic(result.vault_root, settings, config or VaultConfig())
+        )
+    except Exception as exc:  # the restore succeeded; report and name the command to run
+        return None, str(exc)
+    return int(stats["reindexed_notes"]), None
+
+
+def _setup_command(result: ImportResult, client: str) -> str:
+    parts = ["datacron", "setup", "--vault", f'"{result.vault_root}"']
+    if result.memory_root is not None:
+        parts += ["--memory-vault", f'"{result.memory_root}"']
+    return " ".join([*parts, "--client", client])
+
+
+def _configure_client(result: ImportResult, client: str) -> list[str]:
+    """Register the restored vault with the client the owner asked for."""
+    manifest = result.manifest
+    folders = [role_path(result, role, path) for role, path in manifest.write_folders]
+    runbooks = manifest.runbook_vault
+    setup = asyncio.run(
+        run_setup(
+            SetupPlan(
+                vault_path=result.vault_root,
+                memory_vault_path=result.memory_root,
+                build_index=False,
+                enable_write=True,
+                write_paths=folders or default_write_paths(result.vault_root, result.memory_root),
+                runbook_vault_path=None if runbooks is None else role_path(result, *runbooks),
+                client=client,
+                install_scope=INSTALL_SCOPE_BOTH,
+                locale=cli_locale(),
+                claude_clients_as_detected=True,
+            )
+        )
+    )
+    return [*setup.client_errors, *setup.warnings]
+
+
+def import_command(
+    archive: Annotated[Path, typer.Argument(help=t("cli.backup.archive_help"))],
+    vault: Annotated[Path, typer.Option("--vault", "-v", help=t("cli.backup.target_help"))],
+    memory_vault: Annotated[
+        Path | None, typer.Option("--memory-vault", help=t("cli.backup.memory_target_help"))
+    ] = None,
+    client: Annotated[
+        str,
+        typer.Option(
+            "--client", help=t("cli.backup.client_help", choices=", ".join(CLIENT_CHOICES))
+        ),
+    ] = CLIENT_NONE,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help=t("cli.backup.dry_run_help"))] = False,
+    as_json: JsonOption = False,
+) -> None:
+    """Restore an archive into empty or missing folders and rebuild the index."""
+    if client not in CLIENT_CHOICES:
+        fail(
+            t("cli.backup.unknown_client", client=client, choices=", ".join(CLIENT_CHOICES)),
+            exit_code=EXIT_USAGE_ERROR,
+        )
+    with _reported():
+        settings = enforce_system_policy(get_settings())
+        result = import_archive(archive, vault, memory_vault, settings, dry_run=dry_run)
+        manifest = result.manifest
+        notes: int | None = None
+        index_error: str | None = None
+        client_messages: list[str] = []
+        if result.restored:
+            notes, index_error = _rebuild(result)
+            if client != CLIENT_NONE:
+                client_messages = _configure_client(result, client)
+        command = _setup_command(result, client if client != CLIENT_NONE else "all")
+        if as_json:
+            _echo_json(
+                {
+                    "restored": result.restored,
+                    "files": len(manifest.files),
+                    "layout": manifest.layout,
+                    "history_included": manifest.history_included,
+                    "pending_operation": manifest.pending_operation,
+                    "indexed_notes": notes,
+                    "index_error": index_error,
+                    "client_messages": client_messages,
+                    "setup_command": command,
+                }
+            )
+            return
+        if manifest.pending_operation:
+            _warn([Notice("backup.notice.restored_pending")])
+        if not manifest.history_included:
+            _warn([Notice("backup.notice.restored_without_history")])
+        if not result.restored:
+            typer.echo(t("cli.backup.dry_run_ok", count=len(manifest.files)))
+            return
+        typer.echo(t("cli.backup.restored", count=len(manifest.files), path=result.vault_root))
+        if result.memory_root is not None:
+            typer.echo(t("cli.backup.restored_memory", path=result.memory_root))
+        if index_error is None:
+            typer.echo(t("cli.backup.indexed", count=notes))
+        else:
+            _warn([Notice("backup.notice.index_failed", {"detail": index_error})])
+        for message in client_messages:
+            typer.secho(message, fg=typer.colors.YELLOW, err=True)
+        if client == CLIENT_NONE:
+            typer.echo(t("cli.backup.next_step", command=command))
+
+
+def _suggestion_lines(found: Sequence[Suggestion]) -> list[str]:
+    return [
+        f"  {number}. {t(f'cli.backup.suggestion.{item.kind}')}: {item.path}"
+        for number, item in enumerate(found, start=1)
+    ]
+
+
+def _choose_destination(sources: VaultSources) -> Path:
+    """Let the owner pick a suggestion or type a folder; never choose for them."""
+    found = suggestions([sources.vault_root, sources.memory_base])
+    lines = _suggestion_lines(found)
+    if not _interactive():
+        command = f'datacron backup configure --destination "{_PLACEHOLDER_FOLDER}"'
+        listed = "\n".join(lines) or f"  {t('cli.backup.no_suggestion')}"
+        fail(
+            t("cli.backup.destination_required", suggestions=listed, command=command),
+            exit_code=EXIT_USAGE_ERROR,
+        )
+    if lines:
+        typer.echo(t("cli.backup.suggestions_title"))
+        for line in lines:
+            typer.echo(line)
+    answer = str(typer.prompt(t("cli.backup.destination_prompt"))).strip().strip('"')
+    if answer.isdigit() and 1 <= int(answer) <= len(found):
+        return found[int(answer) - 1].path
+    return resolve_destination(answer)
+
+
+def _acknowledge_synced(
+    destination: Path, sources: VaultSources, settings: Settings, given: bool
+) -> None:
+    """Say once what publishing to a synced folder means, and require an explicit yes."""
+    findings = scan_vault_secrets(sources.vault_root, settings=settings).finding_count
+    typer.secho(t("cli.backup.cleartext", path=destination), fg=typer.colors.YELLOW, err=True)
+    typer.secho(t("cli.backup.secret_count", count=findings), fg=typer.colors.YELLOW, err=True)
+    if given:
+        return
+    if not _interactive():
+        raise BackupError("backup.error.acknowledge_required", path=str(destination))
+    if not typer.confirm(t("cli.backup.cleartext_prompt"), default=False):
+        raise BackupError("backup.error.cancelled")
+
+
+@backup_app.command("configure", help=t("cli.backup.configure_help"))
+def configure_command(
+    destination: Annotated[
+        str | None, typer.Option("--destination", help=t("cli.backup.destination_help"))
+    ] = None,
+    with_history: Annotated[
+        bool, typer.Option("--with-history", help=t("cli.backup.with_history_help"))
+    ] = False,
+    acknowledge: Annotated[
+        bool, typer.Option("--acknowledge-cleartext", help=t("cli.backup.acknowledge_help"))
+    ] = False,
+    assume_yes: Annotated[bool, typer.Option("--yes", help=t("cli.backup.yes_help"))] = False,
+    interval_hours: Annotated[
+        int, typer.Option("--interval-hours", min=1, help=t("cli.backup.interval_help"))
+    ] = DEFAULT_INTERVAL_HOURS,
+    vault: VaultOption = None,
+    memory_vault: MemoryOption = None,
+) -> None:
+    """Choose where the regular backups of this vault go."""
+    with _reported():
+        sources, notices, settings = _bound_sources(vault, memory_vault)
+        profiles, read_hash = read_profiles()
+        key = profile_key(sources.memory_base)
+        previous = profiles.get(key)
+        folder = (
+            _choose_destination(sources)
+            if destination is None
+            else resolve_destination(destination)
+        )
+        roots = [sources.vault_root, sources.memory_base]
+        check_destination(folder, roots)
+        if not is_network_path(folder) and folder.exists() and not folder.is_dir():
+            raise BackupError("backup.error.destination_unavailable", path=str(folder))
+        synced = is_synced(folder)
+        known = previous is not None and previous.destination == str(folder)
+        acknowledged = previous is not None and known and previous.cleartext_acknowledged
+        if synced and not acknowledged:
+            _acknowledge_synced(folder, sources, settings, acknowledge)
+            acknowledged = True
+        if synced and not with_history:
+            check_destination(local_backups_dir(key), roots)
+        _warn(notices)
+        if same_volume(folder, sources.memory_base):
+            _warn([Notice("backup.notice.same_volume", {"path": str(folder)})])
+        picked = destination is None and not assume_yes
+        if picked and not typer.confirm(t("cli.backup.confirm_prompt", path=folder), default=True):
+            raise BackupError("backup.error.cancelled")
+        folder.mkdir(parents=True, exist_ok=True)
+
+        def change(current: BackupProfile | None) -> BackupProfile:
+            base = current or BackupProfile(vault_root="", memory_root=None, destination="")
+            if base.destination != str(folder):
+                base.last_success = None
+            base.vault_root = str(sources.vault_root)
+            base.memory_root = None if sources.memory_root is None else str(sources.memory_root)
+            base.destination = str(folder)
+            base.with_history = with_history
+            base.synced = synced
+            base.cleartext_acknowledged = acknowledged
+            base.interval_hours = interval_hours
+            base.write_folders = [str(path) for path in sources.write_folders]
+            base.runbook_vault = (
+                None if sources.runbook_vault is None else str(sources.runbook_vault)
+            )
+            base.last_error = None
+            return base
+
+        profile = update_profile(key, change, expected_hash=read_hash)
+        typer.echo(t("cli.backup.configured", path=folder))
+        if synced and not with_history:
+            typer.echo(t("cli.backup.light_destination", path=local_backups_dir(key)))
+        left = [
+            record
+            for record in profile.archives
+            if record.kind == "destination" and record.directory != str(folder)
+        ]
+        if left:
+            typer.echo(t("cli.backup.old_archives_kept"))
+            for record in left:
+                typer.echo(f"  {record.path}")
+        typer.echo(t("cli.backup.configure_next"))
+
+
+def _selected(vault: Path | None, memory_vault: Path | None) -> dict[str, BackupProfile]:
+    profiles = read_profiles()[0]
+    if vault is not None or memory_vault is not None:
+        wanted = {
+            str(path.expanduser().resolve()) for path in (memory_vault, vault) if path is not None
+        }
+        profiles = {
+            key: profile
+            for key, profile in profiles.items()
+            if wanted <= {profile.vault_root, profile.memory_root}
+        }
+    if not profiles:
+        raise BackupError("backup.error.not_configured")
+    return profiles
+
+
+def _run_settings(profile: BackupProfile) -> Settings:
+    roots = [Path(profile.vault_root)]
+    if profile.memory_root is not None:
+        roots.append(Path(profile.memory_root))
+    return enforce_system_policy(
+        get_settings().model_copy(
+            update={
+                "vault_root": roots[0],
+                "memory_root": None if profile.memory_root is None else roots[1],
+                "read_paths": roots,
+            }
+        )
+    )
+
+
+@backup_app.command("run", help=t("cli.backup.run_help"))
+def run_command(
+    if_due: Annotated[bool, typer.Option("--if-due", help=t("cli.backup.if_due_help"))] = False,
+    as_json: JsonOption = False,
+    vault: VaultOption = None,
+    memory_vault: MemoryOption = None,
+) -> None:
+    """Back up every configured vault, or the one named."""
+    failed = False
+    rows: list[dict[str, Any]] = []
+    with _reported():
+        selected = _selected(vault, memory_vault)
+    for key, profile in selected.items():
+        name = profile.memory_root or profile.vault_root
+        try:
+            outcome = run_backup(key, _run_settings(profile), if_due=if_due)
+        except (BackupError, OSError, ValueError) as exc:
+            failed = True
+            message = (
+                _text(exc.key, exc.params)
+                if isinstance(exc, BackupError)
+                else t("backup.error.io", detail=str(exc))
+            )
+            rows.append({"vault": name, "status": "failed", "error": message})
+            typer.secho(message, fg=typer.colors.RED, err=True)
+            continue
+        rows.append(
+            {
+                "vault": name,
+                "status": outcome.status,
+                "archives": [str(record.path) for record in outcome.archives],
+                "documents_left_out": outcome.documents_left_out,
+                "notices": _notice_rows(outcome.notices),
+            }
+        )
+        if as_json:
+            continue
+        _warn(outcome.notices)
+        if outcome.status == STATUS_NOT_DUE:
+            typer.echo(t("cli.backup.not_due", vault=name))
+        elif outcome.status == STATUS_BUSY:
+            typer.echo(t("cli.backup.busy", vault=name))
+        else:
+            for record in outcome.archives:
+                typer.echo(t("cli.backup.written", path=record.path))
+            if outcome.documents_left_out:
+                typer.echo(t("cli.backup.documents_left_out", count=outcome.documents_left_out))
+    if as_json:
+        _echo_json(rows)
+    if failed:
+        raise typer.Exit(EXIT_FAILURE)
+
+
+@backup_app.command("list", help=t("cli.backup.list_help"))
+def list_command(
+    as_json: JsonOption = False,
+    vault: VaultOption = None,
+    memory_vault: MemoryOption = None,
+) -> None:
+    """List the archives this computer wrote, without opening any of them."""
+    with _reported():
+        now = datetime.now(UTC)
+        rows: list[dict[str, Any]] = []
+        for profile in _selected(vault, memory_vault).values():
+            for record in sorted(profile.archives, key=lambda r: r.created, reverse=True):
+                age = now - datetime.fromisoformat(record.created)
+                rows.append(
+                    {
+                        **asdict(record),
+                        "vault": profile.memory_root or profile.vault_root,
+                        "age_days": max(age.days, 0),
+                        "present": record.path.is_file(),
+                    }
+                )
+        if as_json:
+            _echo_json(rows)
+            return
+        if not rows:
+            typer.echo(t("cli.backup.list_empty"))
+        for row in rows:
+            flags = [
+                t(f"cli.backup.flag.{flag}")
+                for flag, shown in (
+                    ("light", not row["history"]),
+                    ("pending", row["pending"]),
+                    ("unverified", not row["verified"]),
+                    ("missing", not row["present"]),
+                )
+                if shown
+            ]
+            path = Path(str(row["directory"])) / str(row["name"])
+            suffix = f" [{', '.join(flags)}]" if flags else ""
+            typer.echo(t("cli.backup.list_row", days=row["age_days"], path=path) + suffix)
+
+
+@backup_app.command("verify", help=t("cli.backup.verify_help"))
+def verify_command(
+    archive: Annotated[str, typer.Argument(help=t("cli.backup.verify_argument_help"))],
+    as_json: JsonOption = False,
+) -> None:
+    """Reopen one archive and prove every file in it."""
+    with _reported():
+        path, manifest = verify_named_archive(archive)
+        if as_json:
+            _echo_json(
+                {
+                    "archive": str(path),
+                    "valid": True,
+                    "files": len(manifest.files),
+                    "created": manifest.created,
+                    "history_included": manifest.history_included,
+                    "pending_operation": manifest.pending_operation,
+                }
+            )
+            return
+        typer.echo(t("cli.backup.verified", path=path, count=len(manifest.files)))
+
+
+@backup_app.command("schedule", help=t("cli.backup.schedule_help"))
+def schedule_command(
+    at: Annotated[str, typer.Option("--at", help=t("cli.backup.at_help"))] = scheduler.DEFAULT_TIME,
+    remove: Annotated[bool, typer.Option("--remove", help=t("cli.backup.remove_help"))] = False,
+) -> None:
+    """Have the operating system start the backup every day."""
+    with _reported():
+        if not remove and not read_profiles()[0]:
+            raise BackupError("backup.error.not_configured")
+        if _platform() == "win32":
+            if remove:
+                scheduler.remove_task(runner=_SCHEDULE_RUNNER)
+                typer.echo(t("cli.backup.unscheduled", name=scheduler.TASK_NAME))
+            else:
+                scheduler.register_task(at, runner=_SCHEDULE_RUNNER)
+                typer.echo(t("cli.backup.scheduled", name=scheduler.TASK_NAME, at=at))
+            return
+        if remove:
+            typer.echo(t("cli.backup.remove_manually"))
+            return
+        key = "cli.backup.launchd_entry" if _platform() == "darwin" else "cli.backup.cron_entry"
+        typer.echo(t(key))
+        typer.echo(scheduler.manual_entry(at, _platform()))
+
+
+def register_backup_commands(app: typer.Typer) -> None:
+    """Mount ``export``, ``import`` and the ``backup`` group on the root command."""
+    app.command("export", help=t("cli.backup.export_help"))(export_command)
+    app.command("import", help=t("cli.backup.import_help"))(import_command)
+    app.add_typer(backup_app, name="backup")

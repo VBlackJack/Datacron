@@ -43,6 +43,7 @@ from rich.progress import Progress, TaskID, TextColumn
 
 from datacron import __version__, cli_support
 from datacron.bootstrap import initialize_vault
+from datacron.cli_backup import register_backup_commands
 from datacron.cli_enterprise import register_enterprise_commands
 from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP
 from datacron.cli_library import app as library_app
@@ -310,6 +311,7 @@ app.add_typer(protocol_app, name="protocol")
 app.add_typer(ops_app, name="ops")
 app.add_typer(library_app, name="library")
 register_enterprise_commands(app)
+register_backup_commands(app)
 
 
 def _version_callback(value: bool) -> None:
