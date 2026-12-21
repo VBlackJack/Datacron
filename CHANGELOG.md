@@ -7,6 +7,18 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
+## [Unreleased]
+
+### Added
+
+- **`datacron companion --preset-vault`**: fills a Companion profile that names no vault yet and leaves a stored one alone. The Windows installer's Companion shortcut uses it, and the installer's last page offers to open the Companion (unchecked).
+
+### Fixed
+
+- **The Start menu shortcut no longer undoes Dual-Vault at every launch**: it passed `--vault`, which clears the stored memory vault. Run the installer again to rewrite an existing shortcut.
+- **Companion**: a refused index rebuild or a locked index now says to close the AI clients and retry instead of "internal server error"; configuring a client no longer makes the next save fail with a conflict; the status bar stays in view and errors are marked and announced; the search says when it shows only the first results and how many changed notes it left out; an extra vault line without `=` is refused instead of dropped; Refresh reloads the visible tab and keeps unsaved fields unless you confirm; a failed diff in the Inbox clears the detail pane; overlapping-folder refusals are localized; a damaged `companion.json` is reported and replaced only after confirmation; switching language keeps the result on screen.
+- **Windows installer**: the output of `datacron setup` goes to the installer log and its last lines are shown in the failure dialog; a refusal made before anything is installed no longer says that Datacron was installed.
+
 ## [2026.1214.00] - 2026-12-14
 
 ### Added

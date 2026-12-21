@@ -20,6 +20,7 @@ import hmac
 import json
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import threading
 import webbrowser
@@ -58,12 +59,13 @@ from datacron.companion.inbox import (
 )
 from datacron.companion.ui import render_companion_html
 from datacron.config_contract import ConfigCasConflictError, ConfigValidationError
-from datacron.core.durability import ReadOnlyModeError
+from datacron.core.durability import ReadOnlyModeError, VaultLockBusyError
 from datacron.core.logger import get_logger
 from datacron.core.operation_log import OperationLogError
 from datacron.core.paths import PathConfinementError
 from datacron.core.policy import SystemPolicyError
 from datacron.i18n import t
+from datacron.indexing.rebuild import IndexRebuildError
 from datacron.migration import MigrationError
 
 if TYPE_CHECKING:
@@ -109,6 +111,8 @@ def _is_system_policy_error(exc: BaseException) -> bool:
 
 
 _LOGGER = get_logger(__name__)
+# SQLite reports a held database or table only through this wording.
+_SQLITE_LOCKED_MARKER: Final[str] = "is locked"
 _APP_BROWSER_CANDIDATES: Final[tuple[str, ...]] = (
     "msedge",
     "chrome",
@@ -384,9 +388,25 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
         except (ConfigValidationError, MigrationError, ValueError, FileNotFoundError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except IndexRebuildError as exc:
+            _LOGGER.warning("Companion index rebuild refused on %s: %s", path, exc)
+            self._send_json(HTTPStatus.CONFLICT, self._error("index_rebuild_refused"))
+        except VaultLockBusyError as exc:
+            _LOGGER.warning("Companion found the vault locked on %s: %s", path, exc)
+            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, self._error("vault_busy"))
+        except sqlite3.OperationalError as exc:
+            if _SQLITE_LOCKED_MARKER not in str(exc):
+                self._send_internal_error(path)
+                return
+            _LOGGER.warning("Companion found the index locked on %s: %s", path, exc)
+            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, self._error("vault_busy"))
         except Exception:
-            _LOGGER.exception("Companion internal error on %s", path)
-            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, self._error("internal"))
+            self._send_internal_error(path)
+
+    def _send_internal_error(self, path: str) -> None:
+        """Log the active exception and answer without its detail."""
+        _LOGGER.exception("Companion internal error on %s", path)
+        self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, self._error("internal"))
 
 
 def create_companion_server(
