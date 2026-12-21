@@ -32,14 +32,16 @@ from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Annotated, Any, Final
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from mcp.types import ToolAnnotations
+from pydantic import Field
 
 from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import (
+    RUNBOOK_CAPTURE_KINDS,
     RUNBOOK_EXCLUDED_DIRECTORIES,
     RUNBOOK_MARKDOWN_SUFFIX,
     RUNBOOK_NAMING_SLUG,
@@ -101,6 +103,7 @@ from datacron.organization.runbook_entries import (
     RUNBOOK_LINE_FIELD_MAX_CHARS,
     RunbookEntry,
     RunbookEntryError,
+    capture_fields_summary,
     entry_key,
     render_entry,
     render_update,
@@ -875,6 +878,20 @@ async def _write(
     )
 
 
+# The enum is published only: the capture keeps refusing an unknown kind itself,
+# with its own message.
+_CaptureKind = Annotated[str, Field(json_schema_extra={"enum": [*RUNBOOK_CAPTURE_KINDS]})]
+_CaptureFields = Annotated[
+    dict[str, str],
+    Field(
+        description=(
+            f"Fields per kind, optional in brackets. {capture_fields_summary()}. "
+            "A measured command needs its output."
+        )
+    ),
+]
+
+
 def register_runbook_tools(
     server: MCPServer[Any], app: DatacronApp, *, annotations: ToolAnnotations
 ) -> None:
@@ -888,10 +905,10 @@ def register_runbook_tools(
     )
     async def runbook_capture(
         subject: str,
-        kind: str,
+        kind: _CaptureKind,
         evidence: str,
         source: str,
-        fields: dict[str, str],
+        fields: _CaptureFields,
         ctx: Context[Any, Any],
         observed_on: str | None = None,
         target_role: str | None = None,

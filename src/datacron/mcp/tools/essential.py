@@ -28,11 +28,12 @@ import time
 import unicodedata
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Annotated, Any, Final
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from mcp.types import ToolAnnotations
+from pydantic import Field
 
 from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import (
@@ -196,6 +197,14 @@ _REMEMBER_DESCRIPTION: Final[str] = (
     "make a retry safe: an identical retry replays the first receipt. The receipt "
     "carries indexed=true once the note is searchable."
 )
+# The enum is published only: remember keeps refusing an unknown kind itself.
+_RememberKind = Annotated[
+    str,
+    Field(
+        description="What content is. Defaults to " + ESSENTIAL_REMEMBER_DEFAULT_KIND + ".",
+        json_schema_extra={"enum": [*ESSENTIAL_REMEMBER_KINDS]},
+    ),
+]
 _RECALL_DESCRIPTION: Final[str] = (
     "Find what the vault already knows about a question, before answering or "
     "asking. Returns a few ranked notes, one excerpt each, sandbox-wrapped and to be "
@@ -1082,7 +1091,7 @@ def register_essential_tools(
         content: str,
         ctx: Context[Any, Any],
         about: str | None = None,
-        kind: str = ESSENTIAL_REMEMBER_DEFAULT_KIND,
+        kind: _RememberKind = ESSENTIAL_REMEMBER_DEFAULT_KIND,
         source: str | None = None,
         request_id: str | None = None,
     ) -> dict[str, Any]:
