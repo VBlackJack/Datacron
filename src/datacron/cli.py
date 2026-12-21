@@ -3882,6 +3882,11 @@ def companion_cmd(
         "--memory-vault",
         help=MEMORY_VAULT_HELP,
     ),
+    preset_vault: Path | None = typer.Option(
+        None,
+        "--preset-vault",
+        help=t("cli.companion.preset_vault_help"),
+    ),
     port: int = typer.Option(
         0,
         "--port",
@@ -3907,9 +3912,18 @@ def companion_cmd(
         write_companion_profile_cas,
     )
 
-    if vault is not None or memory_vault is not None:
+    if vault is not None and preset_vault is not None:
+        _error(t("cli.companion.preset_conflict"), exit_code=2)
+    if vault is not None or memory_vault is not None or preset_vault is not None:
         current = read_companion_profile()
+        # A preset is what a shortcut passes at every launch: it only fills a profile
+        # that names no vault yet, so it never undoes a choice made in the Companion.
+        # A damaged profile is left for the page to report.
+        if preset_vault is not None and (not current.valid or current.profile.vault_path):
+            vault = memory_vault = preset_vault = None
         changes: dict[str, str] = {}
+        if preset_vault is not None:
+            vault = preset_vault
         if vault is not None:
             changes["vault_path"] = str(_guard_vault_target(vault.expanduser().resolve()))
             # An explicit vault without --memory-vault is a single-vault choice: keeping
@@ -3920,10 +3934,11 @@ def companion_cmd(
                 _guard_vault_target(memory_vault.expanduser().resolve())
             )
         try:
-            write_companion_profile_cas(
-                merge_companion_profile_values(current, changes),
-                expected_hash=current.content_hash,
-            )
+            if changes:
+                write_companion_profile_cas(
+                    merge_companion_profile_values(current, changes),
+                    expected_hash=current.content_hash,
+                )
         except ConfigContractError as exc:
             _error(t("cli.companion.profile_not_saved", detail=str(exc)), exit_code=exc.exit_code)
 

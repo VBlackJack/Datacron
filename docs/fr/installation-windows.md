@@ -96,7 +96,7 @@ d'abord l'ancien vault de tes clients, pour éviter les entrées fantômes.
 
 ## 4. Raccourcis du menu Démarrer
 
-- **Datacron Companion** : ouvre le panneau de contrôle graphique local (`127.0.0.1`) dans ton navigateur pour gérer la topologie des vaults, la recherche, la santé du graphe, la compaction, les clients MCP, l'historique d'audit et les réglages.
+- **Datacron Companion** : ouvre le panneau de contrôle graphique local (`127.0.0.1`) dans ton navigateur pour gérer la topologie des vaults, la recherche, la santé du graphe, la compaction, les clients MCP, l'historique d'audit et les réglages. Le raccourci ne remplit le profil Companion avec le vault de l'installeur que si le profil n'en désigne encore aucun : les vaults choisis dans le panneau sont donc conservés ; pour faire passer le panneau sur un autre vault après une réinstallation, changez-le dans **Vaults & Index**. Un raccourci laissé par une version antérieure est réécrit quand vous relancez l'installeur. La dernière page de l'installeur propose aussi d'ouvrir le Companion (case décochée).
 - **Datacron Status** : ouvre une console sur l'état du vault, de l'index et de la santé.
 - **Datacron Setup** : relance la configuration (par exemple pour réenregistrer un client).
 
