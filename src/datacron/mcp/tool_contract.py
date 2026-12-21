@@ -245,6 +245,7 @@ class SearchTextOutput(TypedDict, total=False):
     limit_applied: Required[int]
     truncated_for_tokens: Required[bool]
     limit_reached: Required[bool]
+    skipped_unreadable_notes: int | None
     filters: SearchFiltersOutput | None
     grouped_by_note: bool | None
     index_repair: ReconcileStatsOutput | None

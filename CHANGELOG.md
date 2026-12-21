@@ -19,6 +19,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - **One process indexing no longer fails the reads of another**: a bulk index pass now also commits on elapsed time, and a read that finds the index locked serves it as it stands instead of returning `internal_error`.
 - **A sweep no longer deletes the row of a note another process just indexed**: before a row is dropped as vanished, the vault is walked again.
 - **`recall` excerpts show the match**: the section is located from the matched chunk, so a heading holding " / " or repeated in a note no longer yields the opening page, and a match far into a section is paged to.
+- **One locked note no longer fails a whole call**: `list_notes`, the searches, `get_backlinks` and `session_context` skip a note the system refuses to open and report how many were skipped.
 
 ## [2026.1214.00] - 2026-12-14
 

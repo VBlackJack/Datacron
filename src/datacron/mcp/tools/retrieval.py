@@ -26,6 +26,7 @@ from datacron.core.logger import get_logger
 from datacron.core.markdown_headings import MarkdownHeading, markdown_headings, split_markdown_lines
 from datacron.core.markdown_sections import heading_ancestry
 from datacron.core.models import Chunk, Note, SearchResult
+from datacron.core.paths import PathConfinementError
 from datacron.core.scope import NoteAdmissionError
 from datacron.core.security import (
     REDACTED,
@@ -196,7 +197,35 @@ class SearchIndexStaleError(ValueError):
     code: Final[str] = SEARCH_INDEX_STALE_CODE
 
 
-async def protect_results(app: DatacronApp, results: list[SearchResult]) -> list[SearchResult]:
+async def _read_parent(
+    app: DatacronApp, path: str, *, unusable: set[str], locked: set[str]
+) -> Note | None:
+    """Read the parent note of a hit, or record in which set it could not be served."""
+    try:
+        return await app.vault_reader.read_note(app.scope.authorize_note_rel_path(path))
+    except (ValueError, FileNotFoundError, NoteAdmissionError) as exc:
+        # The note was re-saved in a legacy encoding, removed, or given
+        # frontmatter the reader refuses (a ValueError, such as a date out
+        # of range), after it was indexed. Its chunks describe bytes the
+        # file no longer holds, so they are dropped rather than failing the
+        # whole search until the next sweep removes them from the index.
+        _LOGGER.warning("Dropping search results of unreadable note %s: %s", path, exc)
+        unusable.add(path)
+        app.repair_state.stale_note_paths.add(path)
+    except PathConfinementError:
+        raise
+    except OSError as exc:
+        _LOGGER.warning("Dropping search results of locked note %s: %s", path, exc)
+        locked.add(path)
+    return None
+
+
+async def protect_results(
+    app: DatacronApp,
+    results: list[SearchResult],
+    *,
+    skipped: set[str] | None = None,
+) -> list[SearchResult]:
     """Load each admitted parent once; never redact stale chunks against new bytes.
 
     Per parent, the chunk list comes from the retrieval memo (keyed by the note's
@@ -209,6 +238,9 @@ async def protect_results(app: DatacronApp, results: list[SearchResult]) -> list
     repair throttle window used to turn every search that ranked it into an internal
     error. Its path is recorded so the next repair sweeps at once. Only when every
     hit was dropped that way does the read fail, with a typed, retryable refusal.
+
+    A parent the system refuses to open, such as a file another program holds
+    locked, is not stale: its hits are dropped and its path is added to ``skipped``.
     """
     if not results or not app.secret_redactor.retrieval_enabled(app.settings):
         return results
@@ -217,30 +249,23 @@ async def protect_results(app: DatacronApp, results: list[SearchResult]) -> list
     protectors: dict[str, _ChunkProtector | None] = {}
     redactors: dict[str, SourceFragmentRedactor] = {}
     unusable: set[str] = set()
+    locked: set[str] = set()
     stale_hits = 0
     protected = []
     for result in results:
         chunk = result.chunk
         path = chunk.note_rel_path
+        if path in locked:
+            continue
         if path in unusable:
             stale_hits += 1
             continue
         if path not in parents:
-            try:
-                parents[path] = await app.vault_reader.read_note(
-                    app.scope.authorize_note_rel_path(path)
-                )
-            except (ValueError, FileNotFoundError, NoteAdmissionError) as exc:
-                # The note was re-saved in a legacy encoding, removed, or given
-                # frontmatter the reader refuses (a ValueError, such as a date out
-                # of range), after it was indexed. Its chunks describe bytes the
-                # file no longer holds, so they are dropped rather than failing the
-                # whole search until the next sweep removes them from the index.
-                _LOGGER.warning("Dropping search results of unreadable note %s: %s", path, exc)
-                unusable.add(path)
-                app.repair_state.stale_note_paths.add(path)
-                stale_hits += 1
+            note = await _read_parent(app, path, unusable=unusable, locked=locked)
+            if note is None:
+                stale_hits += path in unusable
                 continue
+            parents[path] = note
             live_chunks[path] = {
                 item.chunk_id: item for item in app.chunk_memo.chunks(app.chunker, parents[path])
             }
@@ -275,6 +300,8 @@ async def protect_results(app: DatacronApp, results: list[SearchResult]) -> list
             else "every match came from notes changed since they were indexed; "
             "run `datacron index` to refresh a read-only index"
         )
+    if skipped is not None:
+        skipped.update(locked)
     if stale_hits:
         _LOGGER.info("Dropped %d stale search result(s) pending index repair", stale_hits)
     return protected

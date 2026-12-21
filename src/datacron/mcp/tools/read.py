@@ -81,6 +81,7 @@ from datacron.mcp.sandbox import (
 )
 from datacron.mcp.tool_contract import GetNoteOutput
 from datacron.mcp.tools.payloads import (
+    _LOGGER,
     _audit,
     _bounded_count,
     _error_response,
@@ -233,6 +234,8 @@ async def _list_notes_impl(
             limit=bounded_limit,
             offset=offset,
         )
+        skipped = 0
+        consumed: list[int] | None = None
         if indexed_page is None:
             notes = await app.vault_reader.list_notes(folder=folder)
             filtered = [
@@ -244,8 +247,9 @@ async def _list_notes_impl(
             start = min(offset, total)
             returned = filtered[start : start + bounded_limit]
         else:
-            returned, total = indexed_page
+            returned, total, consumed = indexed_page
             start = min(offset, total)
+            skipped = consumed[-1] - len(returned)
     except (FileNotFoundError, ValueError, PathConfinementError) as exc:
         return _error_response(
             "list_notes",
@@ -262,7 +266,7 @@ async def _list_notes_impl(
             "list_notes", started, folder=folder, tags=tags, frontmatter=frontmatter
         )
 
-    end = min(start + len(returned), total)
+    end = min(start + len(returned) + skipped, total)
     next_offset = end if end < total else None
     payload = {
         "notes": [_note_summary(app, note) for note in returned],
@@ -273,8 +277,10 @@ async def _list_notes_impl(
         "truncated": start > 0 or next_offset is not None,
         "limit_applied": bounded_limit,
     }
+    if skipped:
+        payload["skipped_unreadable_notes"] = skipped
     try:
-        payload = _fit_list_page(app, payload, "notes")
+        payload = _fit_list_page(app, payload, "notes", consumed=consumed)
     except ValueError as exc:
         return _error_response("list_notes", exc, started)
     _audit(
@@ -303,7 +309,7 @@ async def _list_notes_from_index(
     frontmatter: dict[str, str] | None,
     limit: int,
     offset: int,
-) -> tuple[list[Note], int] | None:
+) -> tuple[list[Note], int, list[int]] | None:
     """Return an index-selected note page, or ``None`` for filesystem fallback."""
     app.scope.authorize_rel_path(folder or "", "read")
     cleaned_folder = (folder or "").strip().replace("\\", "/").strip("/")
@@ -336,14 +342,23 @@ async def _list_notes_from_index(
     page_paths = admitted_paths[start : start + limit]
 
     notes: list[Note] = []
-    try:
-        for rel_path in page_paths:
+    consumed = [0]
+    for position, rel_path in enumerate(page_paths, start=1):
+        try:
             notes.append(await _read_note_by_rel_path(app, rel_path))
-    except (FileNotFoundError, NoteAdmissionError, UnicodeDecodeError):
-        # A note re-saved in a legacy encoding between the repair and this read
-        # must not fail the whole listing; the walk below skips it.
-        return None
-    return notes, total
+        except (FileNotFoundError, NoteAdmissionError, UnicodeDecodeError):
+            # A note re-saved in a legacy encoding between the repair and this read
+            # must not fail the whole listing; the walk below skips it.
+            return None
+        except PathConfinementError:
+            raise
+        except OSError as exc:
+            _LOGGER.warning("list_notes: skipping unreadable note %s: %s", rel_path, exc)
+            continue
+        consumed.append(position)
+    # The last entry covers the whole page, skipped notes included.
+    consumed[-1] = len(page_paths)
+    return notes, total, consumed
 
 
 _BATCH_MEMBER_KIND_KEY: Final = "batch_member_kind"
@@ -1286,13 +1301,24 @@ def _require_response_budget(app: DatacronApp, payload: dict[str, Any]) -> None:
         )
 
 
-def _fit_list_page(app: DatacronApp, payload: dict[str, Any], key: str) -> dict[str, Any]:
+def _fit_list_page(
+    app: DatacronApp,
+    payload: dict[str, Any],
+    key: str,
+    *,
+    consumed: list[int] | None = None,
+) -> dict[str, Any]:
+    """Fit a page of rows into the response budget.
+
+    ``consumed[count]`` is how far past the page offset the first ``count`` rows
+    reach, when that is more than ``count`` because entries were skipped.
+    """
     rows = payload[key]
     total = payload["total"]
     start = payload["offset"]
 
     def candidate(count: int) -> dict[str, Any]:
-        end = start + count
+        end = start + (count if consumed is None else consumed[count])
         return {
             **payload,
             key: rows[:count],
