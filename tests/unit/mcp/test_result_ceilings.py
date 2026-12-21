@@ -20,7 +20,11 @@ from pathlib import Path
 
 import pytest
 
-from datacron.core.config import LIST_NOTES_MAX_RESULT_COUNT, Settings
+from datacron.core.config import (
+    DEFAULT_MAX_RESULT_COUNT,
+    LIST_NOTES_MAX_RESULT_COUNT,
+    Settings,
+)
 from datacron.mcp.server import DatacronApp, build_app
 from datacron.mcp.tools.read import _list_notes_impl
 from datacron.mcp.tools.search import _get_backlinks_impl, _search_regex_impl, _search_text_impl
@@ -83,8 +87,20 @@ async def test_searches_say_when_the_limit_was_reached(app: DatacronApp) -> None
     ] is False
 
 
-async def test_a_list_page_may_be_longer_than_a_search_result(app: DatacronApp) -> None:
+@pytest.mark.parametrize(
+    ("configured", "applied"),
+    [
+        (DEFAULT_MAX_RESULT_COUNT, LIST_NOTES_MAX_RESULT_COUNT),
+        (LIST_NOTES_MAX_RESULT_COUNT + 1, LIST_NOTES_MAX_RESULT_COUNT + 1),
+        (3, 3),
+    ],
+)
+async def test_the_list_ceiling_is_higher_unless_the_operator_lowered_it(
+    tmp_path: Path, configured: int, applied: int
+) -> None:
+    settings = Settings(read_paths=[tmp_path], vault_root=tmp_path, max_result_count=configured)
+    app = build_app(settings=settings, vault_root=tmp_path)
+
     listed = await _list_notes_impl(app, folder=None, tags=None, limit=500)
 
-    assert listed["limit_applied"] == LIST_NOTES_MAX_RESULT_COUNT
-    assert listed["returned"] == _SOURCES + 1
+    assert listed["limit_applied"] == applied
