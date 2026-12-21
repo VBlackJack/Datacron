@@ -21,6 +21,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - **A sweep no longer deletes the row of a note another process just indexed**: before a row is dropped as vanished, the vault is walked again.
 - **`recall` excerpts show the match**: the section is located from the matched chunk, so a heading holding " / " or repeated in a note no longer yields the opening page, and a match far into a section is paged to.
 - **One locked note no longer fails a whole call**: `list_notes`, the searches, `get_backlinks` and `session_context` skip a note the system refuses to open and report how many were skipped.
+- **English update blocks are recognized**: `contradiction_scan` now reads the dates of, and ignores in comparisons, update blocks labelled in English as well as in French. Proposed blocks are still written with French labels.
 
 ## [2026.1214.00] - 2026-12-14
 
