@@ -149,6 +149,7 @@ async def reconcile(
                     store,
                     reader,
                     chunker,
+                    walked=frozenset(live),
                     # An undecodable note is treated as gone, so its rows are purged.
                     live={
                         rel_path: entry
@@ -246,6 +247,7 @@ async def _apply_pass(
     chunker: ASTChunker,
     *,
     live: dict[str, tuple[Path, int]],
+    walked: frozenset[str],
     indexed: dict[str, tuple[str, str, int | None]],
     prepared: dict[str, tuple[str, str]],
     gated: frozenset[str],
@@ -256,9 +258,12 @@ async def _apply_pass(
     counts: _PassCounts,
 ) -> None:
     """Apply one settled pass to the index, recording what it publishes as it goes."""
-    counts.deleted = await _purge_vanished_notes(store, indexed, live, prepared)
+    counts.deleted = await _purge_vanished_notes(store, reader, indexed, live, prepared, walked)
 
     for rel_path, (path, st_mtime_ns) in live.items():
+        # Checked for every note visited: a long stretch of unchanged or slow notes
+        # must not keep the writer reserved against every other process.
+        await store.commit_bulk_if_due()
         entry = indexed.get(rel_path)
 
         # Cheap path: mtime unchanged -> trust the index, do not read or hash.
@@ -329,9 +334,11 @@ async def _report(progress: IndexProgress | None, completed: int, total: int) ->
 
 async def _purge_vanished_notes(
     store: FTS5Store,
+    reader: VaultReader,
     indexed: dict[str, tuple[str, str, int | None]],
     live: dict[str, tuple[Path, int]],
     prepared: dict[str, tuple[str, str]],
+    walked: frozenset[str],
 ) -> int:
     """Drop index rows for paths that are gone, before any live note is processed.
 
@@ -340,9 +347,18 @@ async def _purge_vanished_notes(
     is still on disk but could not be read is absent from ``prepared`` and present
     in ``live``, so its rows are deliberately left alone rather than dropped on a
     read error.
+
+    The walk is older than the indexed list, so a row absent from it may belong to
+    a note another process wrote and indexed in between. The vault is walked again
+    before such a row is dropped, and it stays when its note is there and admitted.
     """
+    appeared: frozenset[str] = frozenset()
+    if any(rel_path not in walked for rel_path in indexed):
+        appeared = frozenset(await reader.stat_notes()) - walked
     deleted = 0
     for rel_path, (note_id, _content_hash, _fs_mtime) in indexed.items():
+        if rel_path in appeared:
+            continue
         if rel_path not in live or (rel_path in prepared and prepared[rel_path][0] != note_id):
             await store.delete_note(note_id)
             deleted += 1

@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import PurePath
@@ -485,16 +486,30 @@ async def _get_backlinks_impl(
             target=target,
         )
 
+    stage = "scan"
+    resolved_id: str | None = None
+    sources: list[dict[str, Any]] = []
+    truncated = False
     try:
+        # The repair comes first: resolving against the index and alias cache of a
+        # moment ago answered "no backlinks" for a note another process just wrote.
+        repair = await _repair_index_on_read(app)
+        stage = "resolution"
+        await _refresh_alias_cache(app)
         resolved_id = await _resolve_backlink_target(app, cleaned)
-    except Exception as exc:
-        # A duplicate identity is a typed, actionable refusal; anything else is opaque.
-        return (
-            _error_response("get_backlinks", exc, started, target=target)
-            if isinstance(exc, DuplicateNoteIdentityError)
-            else _internal_error_response(
-                "get_backlinks", started, stage="resolution", target=target
+        if resolved_id is not None:
+            stage = "scan"
+            sources, truncated = await _find_backlink_sources(
+                app, resolved_id, cleaned, bounded_limit
             )
+    except (DuplicateNoteIdentityError, SearchIndexStaleError) as exc:
+        # A duplicate identity is a typed, actionable refusal; anything else is opaque.
+        context = {} if resolved_id is None else {"resolved_note_id": resolved_id}
+        return _error_response("get_backlinks", exc, started, target=target, **context)
+    except Exception:
+        context = {} if resolved_id is None else {"resolved_note_id": resolved_id}
+        return _internal_error_response(
+            "get_backlinks", started, stage=stage, target=target, **context
         )
 
     if resolved_id is None:
@@ -505,6 +520,8 @@ async def _get_backlinks_impl(
             "returned": 0,
             "limit_applied": bounded_limit,
         }
+        if repair["reindexed_notes"] or repair["deleted_notes"]:
+            payload_unresolved["index_repair"] = repair
         _audit(
             "get_backlinks",
             started,
@@ -513,18 +530,6 @@ async def _get_backlinks_impl(
             returned=0,
         )
         return payload_unresolved
-
-    try:
-        repair = await _repair_index_on_read(app)
-        sources, truncated = await _find_backlink_sources(app, resolved_id, cleaned, bounded_limit)
-    except (DuplicateNoteIdentityError, SearchIndexStaleError) as exc:
-        return _error_response(
-            "get_backlinks", exc, started, target=target, resolved_note_id=resolved_id
-        )
-    except Exception:
-        return _internal_error_response(
-            "get_backlinks", started, stage="scan", target=target, resolved_note_id=resolved_id
-        )
 
     payload: dict[str, Any] = {
         "target": _redact_retrieval_text(app, cleaned),
@@ -657,34 +662,60 @@ async def _repair_index_on_read(app: DatacronApp) -> ReconcileStats:
             and not pending_stale
         ):
             return _throttled_repair_stats()
-
-        # One walk per sweep. Its keys are the paths this scope admits as live
-        # notes, which is the answer list_notes used to buy a second time, once
-        # per indexed note, right after this returns.
-        live = await app.vault_reader.stat_notes()
-        app.repair_state.live_note_paths = frozenset(live)
-        if not app.write_policy.writes_allowed:
-            indexed = await app.store.list_indexed_notes_with_mtime()
-            stats: ReconcileStats = {
-                "checked_notes": len(live),
-                "indexed_notes_before": len(indexed),
-                "reindexed_notes": 0,
-                "deleted_notes": 0,
-                "skipped_notes": len(live),
-            }
-        else:
-            stats = await reconcile(
-                app.store,
-                app.vault_reader,
-                app.chunker,
-                mtime_gate=True,
-                live=live,
-                rechunk_paths=stale,
-            )
-            app.repair_state.stale_note_paths.difference_update(stale)
+        try:
+            stats = await _sweep_index(app, stale)
+        except sqlite3.OperationalError as exc:
+            if not _is_database_locked(exc):
+                raise
+            # Another process holds the writer. A read has no reason to fail over
+            # that: it serves the index as it stands and the next read sweeps again.
+            _LOGGER.warning("Index repair skipped, the index is locked: %s", exc)
+            await app.vault_reader.invalidate_alias_cache()
+            return _throttled_repair_stats()
         app.repair_state.last_sweep_completed_at = _repair_clock()
 
     await _invalidate_alias_cache_if_index_changed(app, stats)
+    return stats
+
+
+def _is_database_locked(exc: sqlite3.OperationalError) -> bool:
+    """Return whether SQLite refused because another connection holds the lock."""
+    name = getattr(exc, "sqlite_errorname", "")
+    return name.startswith(("SQLITE_BUSY", "SQLITE_LOCKED"))
+
+
+async def _sweep_index(app: DatacronApp, stale: frozenset[str]) -> ReconcileStats:
+    """Walk the vault once and bring the index up to date, under the reconcile lock."""
+    # One walk per sweep. Its keys are the paths this scope admits as live
+    # notes, which is the answer list_notes used to buy a second time, once
+    # per indexed note, right after this returns.
+    live = await app.vault_reader.stat_notes()
+    app.repair_state.live_note_paths = frozenset(live)
+    if not app.write_policy.writes_allowed:
+        # Nothing reconciles here, so an external edit moves no generation:
+        # the walk itself is what says the alias cache is out of date.
+        walk = hash(frozenset((path, mtime) for path, (_, mtime) in live.items()))
+        if walk != app.repair_state.read_only_walk:
+            app.repair_state.read_only_walk = walk
+            await app.vault_reader.invalidate_alias_cache()
+        indexed = await app.store.list_indexed_notes_with_mtime()
+        stats: ReconcileStats = {
+            "checked_notes": len(live),
+            "indexed_notes_before": len(indexed),
+            "reindexed_notes": 0,
+            "deleted_notes": 0,
+            "skipped_notes": len(live),
+        }
+    else:
+        stats = await reconcile(
+            app.store,
+            app.vault_reader,
+            app.chunker,
+            mtime_gate=True,
+            live=live,
+            rechunk_paths=stale,
+        )
+        app.repair_state.stale_note_paths.difference_update(stale)
     return stats
 
 
@@ -741,6 +772,19 @@ def _throttled_repair_stats() -> ReconcileStats:
 async def _invalidate_alias_cache_if_index_changed(app: DatacronApp, stats: ReconcileStats) -> None:
     if stats["reindexed_notes"] or stats["deleted_notes"]:
         await app.vault_reader.invalidate_alias_cache()
+
+
+async def _refresh_alias_cache(app: DatacronApp) -> None:
+    """Drop the alias cache when the index moved since it was built.
+
+    This process's own sweep only reports what it changed itself. Another process
+    that indexed a note first leaves nothing for that sweep to find, and only the
+    store generation says the vault is no longer what the cache was built from.
+    """
+    generation = await app.store.get_generation()
+    if generation != app.repair_state.alias_generation:
+        await app.vault_reader.invalidate_alias_cache()
+        app.repair_state.alias_generation = generation
 
 
 async def _resolve_backlink_target(app: DatacronApp, target: str) -> str | None:

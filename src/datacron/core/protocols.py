@@ -126,6 +126,10 @@ class FTS5Store(Protocol):
         """
         ...
 
+    async def commit_bulk_if_due(self) -> None:
+        """Commit an open bulk batch that has held the writer long enough."""
+        ...
+
     async def upsert_note(
         self, note: Note, chunks: list[Chunk], fs_mtime_ns: int | None = None
     ) -> None:

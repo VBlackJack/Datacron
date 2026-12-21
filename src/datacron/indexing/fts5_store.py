@@ -75,6 +75,9 @@ _LOGGER = get_logger(__name__)
 
 _CHUNKER_VERSION_KEY: Final[str] = "chunker_version"
 _BULK_COMMIT_NOTES: Final[int] = 500
+# A batch also commits once it has been open this long, so another process waiting
+# for the writer is served well within its busy timeout.
+_BULK_COMMIT_SECONDS: Final[float] = 1.0
 """Notes written per durable commit while a bulk scope is open.
 
 Large enough that the commit stops dominating a cold index, small enough that the
@@ -914,6 +917,11 @@ _FTS5_UNAVAILABLE_MESSAGE: Final[str] = (
 )
 
 
+def _bulk_clock() -> float:
+    """Return a monotonic timestamp, split out for deterministic tests."""
+    return time.monotonic()
+
+
 class Fts5UnavailableError(RuntimeError):
     """Raised when the interpreter's SQLite cannot create an FTS5 table.
 
@@ -988,6 +996,7 @@ class SQLiteFTS5Store:
         self._bulk_commit_every: int | None = None
         self._bulk_transaction_open = False
         self._bulk_units = 0
+        self._bulk_started = 0.0
 
     async def open(
         self,
@@ -1142,7 +1151,10 @@ class SQLiteFTS5Store:
         cold index of a vault is exactly that pass, and the commits dominated it.
 
         Inside this scope the writes share a transaction that commits every
-        ``commit_every`` notes and once more on exit. Nothing weaker is promised: the
+        ``commit_every`` notes, after ``_BULK_COMMIT_SECONDS``, and once more on exit.
+        A pass that visits notes without writing them calls
+        :meth:`commit_bulk_if_due`, or the time bound would only hold while writing.
+        Nothing weaker is promised: the
         index is derived from the vault, and a crash mid-pass leaves it missing the
         notes of the uncommitted batch, which the next pass indexes because their
         stored mtime is absent. What the scope does hold is the SQLite write lock,
@@ -1182,6 +1194,7 @@ class SQLiteFTS5Store:
         if not self._bulk_transaction_open:
             await connection.execute("BEGIN IMMEDIATE")
             self._bulk_transaction_open = True
+            self._bulk_started = _bulk_clock()
 
     async def _end_write_unit(self, connection: aiosqlite.Connection) -> None:
         """Commit one write, or count it against the open batch."""
@@ -1189,10 +1202,25 @@ class SQLiteFTS5Store:
             await connection.commit()
             return
         self._bulk_units += 1
-        if self._bulk_units >= self._bulk_commit_every:
-            await connection.commit()
-            self._bulk_transaction_open = False
-            self._bulk_units = 0
+        if self._bulk_units >= self._bulk_commit_every or self._bulk_due():
+            await self._commit_batch(connection)
+
+    def _bulk_due(self) -> bool:
+        return _bulk_clock() - self._bulk_started >= _BULK_COMMIT_SECONDS
+
+    async def _commit_batch(self, connection: aiosqlite.Connection) -> None:
+        await connection.commit()
+        self._bulk_transaction_open = False
+        self._bulk_units = 0
+
+    async def commit_bulk_if_due(self) -> None:
+        """Commit the open batch when it has held the writer long enough."""
+        if not self._bulk_transaction_open or not self._bulk_due():
+            return
+        connection = self._require_connection()
+        async with self._write_lock:
+            if self._bulk_transaction_open:
+                await self._commit_batch(connection)
 
     async def _abandon_write_unit(self, connection: aiosqlite.Connection) -> None:
         """Roll back after a failed write, discarding the rest of the batch with it.
