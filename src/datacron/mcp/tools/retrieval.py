@@ -18,6 +18,8 @@ from __future__ import annotations
 import json
 import re
 from bisect import bisect_left
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Final
 
 from datacron.core.config import TOKEN_ESTIMATE_CHARS_PER_TOKEN, ULID_LENGTH
@@ -38,6 +40,8 @@ from datacron.indexing.chunker import content_line_offset
 from datacron.mcp.sandbox import VAULT_CONTENT_CLOSE
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from datacron.mcp.server import DatacronApp
 
 _LOGGER = get_logger(__name__)
@@ -220,12 +224,21 @@ async def _read_parent(
     return None
 
 
-async def protect_results(
-    app: DatacronApp,
-    results: list[SearchResult],
-    *,
-    skipped: set[str] | None = None,
-) -> list[SearchResult]:
+_LOCKED_NOTES: ContextVar[set[str] | None] = ContextVar("datacron_locked_notes", default=None)
+
+
+@contextmanager
+def collect_locked_notes() -> Iterator[set[str]]:
+    """Collect the paths :func:`protect_results` could not open inside this scope."""
+    found: set[str] = set()
+    token = _LOCKED_NOTES.set(found)
+    try:
+        yield found
+    finally:
+        _LOCKED_NOTES.reset(token)
+
+
+async def protect_results(app: DatacronApp, results: list[SearchResult]) -> list[SearchResult]:
     """Load each admitted parent once; never redact stale chunks against new bytes.
 
     Per parent, the chunk list comes from the retrieval memo (keyed by the note's
@@ -240,7 +253,8 @@ async def protect_results(
     hit was dropped that way does the read fail, with a typed, retryable refusal.
 
     A parent the system refuses to open, such as a file another program holds
-    locked, is not stale: its hits are dropped and its path is added to ``skipped``.
+    locked, is not stale: its hits are dropped and its path is reported to
+    :func:`collect_locked_notes`.
     """
     if not results or not app.secret_redactor.retrieval_enabled(app.settings):
         return results
@@ -300,8 +314,9 @@ async def protect_results(
             else "every match came from notes changed since they were indexed; "
             "run `datacron index` to refresh a read-only index"
         )
-    if skipped is not None:
-        skipped.update(locked)
+    collector = _LOCKED_NOTES.get()
+    if collector is not None:
+        collector.update(locked)
     if stale_hits:
         _LOGGER.info("Dropped %d stale search result(s) pending index repair", stale_hits)
     return protected

@@ -67,7 +67,12 @@ from datacron.mcp.tools.payloads import (
     _sanitize_retrieval_metadata,
     _validate_frontmatter_filter,
 )
-from datacron.mcp.tools.retrieval import SearchIndexStaleError, bound_results, protect_results
+from datacron.mcp.tools.retrieval import (
+    SearchIndexStaleError,
+    bound_results,
+    collect_locked_notes,
+    protect_results,
+)
 from datacron.organization.freshness import declares_review_windows, freshness_payload, utc_today
 
 if TYPE_CHECKING:
@@ -115,20 +120,19 @@ async def _search_text_impl(
     except (FileNotFoundError, ValueError, PathConfinementError) as exc:
         return _error_response("search_text", exc, started, query=query, folder=folder)
     filters = _search_filters(folder=scope_folder, tags=tags, frontmatter=frontmatter)
-    skipped: set[str] = set()
     try:
-        raw_results, note_matches, repair = await _retrieve_ranked_results(
-            app,
-            query=cleaned,
-            bounded_limit=bounded_limit,
-            include_superseded=include_superseded,
-            folder=scope_folder,
-            tags=tags,
-            frontmatter=frontmatter,
-            group_by_note=group_by_note,
-            timings_ms=timings_ms,
-            skipped=skipped,
-        )
+        with collect_locked_notes() as skipped:
+            raw_results, note_matches, repair = await _retrieve_ranked_results(
+                app,
+                query=cleaned,
+                bounded_limit=bounded_limit,
+                include_superseded=include_superseded,
+                folder=scope_folder,
+                tags=tags,
+                frontmatter=frontmatter,
+                group_by_note=group_by_note,
+                timings_ms=timings_ms,
+            )
         freshness_by_note = await _search_freshness_by_note(app, raw_results)
     except (DuplicateNoteIdentityError, SearchIndexStaleError) as exc:
         return _error_response("search_text", exc, started, query=query)
@@ -262,7 +266,6 @@ async def _retrieve_ranked_results(
     frontmatter: dict[str, str] | None,
     group_by_note: bool,
     timings_ms: dict[str, float],
-    skipped: set[str] | None = None,
 ) -> tuple[list[SearchResult], dict[str, int], ReconcileStats]:
     """Repair, search, re-rank, optionally collapse by note, and redact, with timings."""
     stage_started = time.perf_counter()
@@ -324,7 +327,7 @@ async def _retrieve_ranked_results(
         )
         timings_ms["note_matches"] = _elapsed_ms(stage_started)
 
-    return await protect_results(app, results, skipped=skipped), note_matches, repair
+    return await protect_results(app, results), note_matches, repair
 
 
 def _collapse_by_note(results: list[SearchResult]) -> list[SearchResult]:
@@ -420,8 +423,8 @@ async def _search_regex_impl(
             **rg_kwargs,
         )
         raw_results = _filter_admitted_results(app, raw_results)
-        skipped: set[str] = set()
-        raw_results = await protect_results(app, raw_results, skipped=skipped)
+        with collect_locked_notes() as skipped:
+            raw_results = await protect_results(app, raw_results)
     except (
         FileNotFoundError,
         RegexFallbackError,
@@ -519,9 +522,10 @@ async def _get_backlinks_impl(
         resolved_id = await _resolve_backlink_target(app, cleaned)
         if resolved_id is not None:
             stage = "scan"
-            sources, truncated = await _find_backlink_sources(
-                app, resolved_id, cleaned, bounded_limit, offset, skipped
-            )
+            with collect_locked_notes() as skipped:
+                sources, truncated = await _find_backlink_sources(
+                    app, resolved_id, cleaned, bounded_limit, offset
+                )
     except (DuplicateNoteIdentityError, SearchIndexStaleError) as exc:
         # A duplicate identity is a typed, actionable refusal; anything else is opaque.
         context = {} if resolved_id is None else {"resolved_note_id": resolved_id}
@@ -828,7 +832,6 @@ async def _find_backlink_sources(
     target_alias: str,
     limit: int,
     offset: int = 0,
-    skipped: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Scan indexed wikilink metadata and return source chunks pointing at the target.
 
@@ -884,9 +887,7 @@ async def _find_backlink_sources(
     # Protect every source in one pass: the parent note is read once per source note,
     # not once per matching chunk.
     protected = await protect_results(
-        app,
-        [SearchResult(chunk=chunk, score=0, snippet="") for chunk in matched],
-        skipped=skipped,
+        app, [SearchResult(chunk=chunk, score=0, snippet="") for chunk in matched]
     )
     sources: list[dict[str, Any]] = []
     for result in protected:
