@@ -12,9 +12,10 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 ### Fixed
 
 - **`migrate-memory` no longer deletes notes edited while it runs**: the source is compared with the memory vault after being moved aside, and put back when a `_memory/` or `_runbooks/` file changed or appeared. `--cleanup-source` that leaves the source behind now exits with code 1.
-- **A migration can be rerun after a source note was renamed or deleted**: unchanged copies of notes gone from the source are removed from the memory vault instead of making the index rebuild fail.
+- **A migration can be rerun after a source note was renamed or deleted**: unchanged copies of notes gone from the source are moved to the memory vault's `.datacron/backups/` instead of making the index rebuild fail.
+- **Migration and cleanup never delete a note they have not proven copied**: they are refused while an earlier cleanup folder still holds notes, after an interrupted copy only real destination files count, and a folder that cannot be listed stops the run.
 - **`setup` no longer writes a layout the server refuses**: nested roots are rejected before any folder is created, and a client whose extra read vault overlaps them is left unwritten and reported as failed.
-- **`setup` no longer hides or splits memory silently**: a change between Single-Vault and Dual-Vault warns about notes that stop being visible; a client added to a Dual-Vault install takes the memory vault the other clients use; clients on different memory vaults each keep their own.
+- **`setup` no longer hides or splits memory silently**: a change between Single-Vault and Dual-Vault warns about notes that stop being visible; a client added to a Dual-Vault install takes the memory vault the other clients use; clients on different memory vaults, or on different layouts, each keep their own, and entries bound to another vault are left untouched.
 - **The Claude Code and Cursor snippets keep the settings of the entry they replace** (write folders, tool profile, read-only mode).
 - **`doctor` keeps reading the other clients when one configuration file is unreadable**, and names that file in a `client_configs` warning row.
 - **The first `.datacron-backup` of a client file is never overwritten**: later versions get a dated copy, five are kept, and a read-only client file no longer blocks later runs through its backup.

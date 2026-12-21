@@ -91,6 +91,8 @@
       "memory_vault_from_other_client": "Using the memory vault {path} that the other MCP clients of this vault already use.",
       "memory_vaults_differ": "The client entries of this vault use different memory vaults ({paths}). Each entry keeps its own; pass --memory-vault to move them all to one.",
       "memory_vaults_differ_destructive": "The client entries of this vault use different memory vaults ({paths}). Pass --memory-vault or --single-vault to say which one --reset, --force or a template applies to.",
+      "memory_layouts_differ": "Some client entries of this vault use the memory vault {paths} and others are Single-Vault. Each entry keeps its own; pass --memory-vault or --single-vault to move them all to one layout.",
+      "memory_layouts_differ_destructive": "Some client entries of this vault use the memory vault {paths} and others are Single-Vault. Pass --memory-vault or --single-vault to say what --reset, --force or a template applies to.",
       "client_not_registered_memory_differs": "Not registered, because no memory vault could be chosen for it: {clients}. Rerun with --memory-vault.",
       "docs_memory_hidden": "{count} memory note(s) under {vault} are not in {memory_vault} and clients will no longer see them. To move them, run datacron migrate-memory --vault with {vault} and --memory-vault with a new, empty folder.",
       "memory_vault_hidden": "{count} memory note(s) in {memory_vault} will no longer be visible in Single-Vault. datacron migrate-memory only moves notes out of the documentation vault: to keep them visible, rerun with --memory-vault {memory_vault} instead, or copy them by hand.",
@@ -1193,6 +1195,7 @@
       "pending_operations": "The source vault {vault} has {count} pending write operation(s); nothing was migrated. Start the Datacron server once on this vault to finish them, or inspect them with `datacron ops inspect`, then retry.",
       "cleanup_blocked": "Source cleanup refused: {path} could not be moved ({detail}). Nothing was deleted and the copy in the memory vault is complete and verified. Close every Datacron server and client using the documentation vault, then run the source cleanup again (Companion: Remove the migrated source; command line: the cleanup-only option of migrate-memory).",
       "cleanup_rollback_incomplete": "Source cleanup refused: {path} could not be moved ({detail}), and these moves could not be undone (original <- current location): {stranded}. Nothing was deleted; move these entries back by hand.",
+      "stranded_notes": "Refused, nothing was changed: {path} still holds memory notes left by an earlier cleanup. Move the files of its _memory and _runbooks folders back under {vault}, keeping their relative paths and without overwriting a newer file (keep both), delete the emptied folder, then run again.",
       "cleanup_without_copy": "No completed migration was found in {memory_vault}; run the full migration before a cleanup-only run.",
       "cleanup_source_differs": "The source was not removed: {count} source file(s) are not in the memory vault as copied: {paths}. Copy or merge them into the memory vault first, or run the full migration again while the memory vault is unchanged.",
       "read_only_blocked": "Migration is not permitted while read-only mode or enterprise policy is active.",
@@ -1210,7 +1213,9 @@
       "tombstone_left": "The source was moved out of the documentation vault, but {path} could not be deleted ({detail}); delete it by hand.",
       "source_changed": "The source was kept: {count} memory file(s) changed or appeared while the migration ran ({paths}). Run the migration again to copy them.",
       "quarantine_kept": "Part of the source could not be put back and was kept in {path}, nothing was deleted: {stranded}. Move it back by hand.",
-      "vanished_copies_removed": "Removed {count} copy(ies) from the memory vault of notes since renamed or deleted in the source: {paths}",
+      "source_not_restored": "{count} memory file(s) changed or appeared while the migration ran ({paths}) and the source could not be fully put back ({stranded}). Nothing was deleted: the notes left behind are in {path}. Move them back under the documentation vault, keeping newer files aside; a new run is refused until then.",
+      "source_without_memory": "The source {vault} has no memory file at all, so nothing was removed from the memory vault ({count} earlier copies kept). Check that the folder is synchronized or mounted.",
+      "vanished_copies_removed": "Moved {count} copy(ies) of notes since renamed or deleted in the source out of the memory vault: {paths}. They are kept in {backup}.",
       "cleanup_skipped_client_errors": "The source was kept because an MCP client could not be reconfigured; fix the client configuration, then run the source cleanup (Companion: Remove the migrated source; command line: the cleanup-only option of migrate-memory)."
     }
   },

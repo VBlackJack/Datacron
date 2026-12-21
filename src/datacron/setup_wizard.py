@@ -2042,11 +2042,11 @@ def _keep_own_memory_vaults(
     memory vault is refused.
     """
     paths = ", ".join(str(root) for root in memory_roots)
+    # One named root means the other entries are Single-Vault.
+    kind = "memory_vaults_differ" if len(memory_roots) > 1 else "memory_layouts_differ"
     if plan.reset or plan.force or plan.vault_config_overrides:
-        raise ValueError(
-            t("cli.setup.memory_vaults_differ_destructive", locale=plan.locale, paths=paths)
-        )
-    warnings.append(t("cli.setup.memory_vaults_differ", locale=plan.locale, paths=paths))
+        raise ValueError(t(f"cli.setup.{kind}_destructive", locale=plan.locale, paths=paths))
+    warnings.append(t(f"cli.setup.{kind}", locale=plan.locale, paths=paths))
     return replace(plan, keep_own_memory_vaults=True)
 
 
@@ -2065,6 +2065,8 @@ def _memory_notes(root: Path) -> list[Path]:
 
 def _warn_hidden_memory(plan: SetupPlan, warnings: list[str]) -> None:
     """Warn when the layout this run writes stops showing existing memory notes."""
+    if plan.keep_own_memory_vaults:
+        return  # every entry keeps the layout it has
     vault = plan.vault_path.expanduser().resolve()
     memory = (
         None if plan.memory_vault_path is None else plan.memory_vault_path.expanduser().resolve()
@@ -2118,17 +2120,14 @@ def _inherit_memory_vault(plan: SetupPlan, warnings: list[str]) -> SetupPlan:
     named = [root for root in roots if root is not None]
     message = "cli.setup.memory_vault_kept"
     if not envs:
-        roots = _distinct_roots(
-            [
-                _entry_memory_root(env, resolved_docs_vault)
-                for env in _known_vault_envs(resolved_docs_vault)
-            ]
+        others = _known_vault_envs(resolved_docs_vault, installed_only=True) or _known_vault_envs(
+            resolved_docs_vault
         )
+        roots = _distinct_roots([_entry_memory_root(env, resolved_docs_vault) for env in others])
         named = [root for root in roots if root is not None]
         message = "cli.setup.memory_vault_from_other_client"
-        differ = bool(named) and len(roots) > 1
-    else:
-        differ = len(named) > 1
+    # A Single-Vault entry beside a Dual-Vault one is a disagreement too.
+    differ = len(roots) > 1
     if not named:
         return plan
     inherited = named[0]
@@ -2350,6 +2349,10 @@ def _install_detected_clients(
         except (MCPClientError, OSError, RuntimeError, ValueError) as exc:
             results.append(_failed_outcome(target, str(exc)))
             continue
+        # An entry bound to another vault is not this vault's: rewriting it would
+        # move that client here, with another vault's memory.
+        if current is not None and not env_names_vault(current, vault_root):
+            current = None
         own_env = _env_for_own_memory(env, [current] if current else [], vault_root, memory_root)
         if current is None or own_env is None:
             unregistered.append(f"{target.display_name} ({target.scope})")
@@ -2764,16 +2767,18 @@ def _distinct_roots(roots: Sequence[Path | None]) -> list[Path | None]:
     return list(unique.values())
 
 
-def _known_vault_envs(vault_root: Path) -> list[Mapping[str, object]]:
+def _known_vault_envs(
+    vault_root: Path, *, installed_only: bool = False
+) -> list[Mapping[str, object]]:
     """Return the entries every client configuration found here holds for ``vault_root``.
 
     Wider than the clients being configured: a client added to a Dual-Vault
     install has no entry yet, and only the others say where the memory lives.
+    ``installed_only`` leaves out what uninstalled clients left behind.
     """
+    discover = discover_targets if installed_only else discover_unregistration_targets
     try:
-        targets = discover_unregistration_targets(
-            scopes=_scopes_for(INSTALL_SCOPE_BOTH), project_dir=vault_root
-        )
+        targets = discover(scopes=_scopes_for(INSTALL_SCOPE_BOTH), project_dir=vault_root)
     except (ClaudeDesktopConfigError, MCPClientError, OSError, RuntimeError, ValueError) as exc:
         _LOGGER.warning("cli.setup could not list the client configurations: %s", exc)
         return []
@@ -2867,14 +2872,16 @@ def _snippet_env(
             or plan.default_durability
             or DEFAULT_DURABILITY_MODE,
         }
-    held_write = held.get(_ENV_WRITE_PATHS)
+    merged = merge_server_env(held, supplied, removed=removed_env)
+    # Filtered after the merge, which moves held folders to the memory vault: an allowed
+    # destination was dropped for where the folder used to be.
+    held_write = merged.get(_ENV_WRITE_PATHS)
     if isinstance(held_write, str) and _ENV_WRITE_PATHS not in supplied:
-        held[_ENV_WRITE_PATHS] = os.pathsep.join(
+        merged[_ENV_WRITE_PATHS] = os.pathsep.join(
             _write_paths_within_policy(
                 split_env_paths(held_write), policy, warnings, locale=plan.locale
             )
         )
-    merged = merge_server_env(held, supplied, removed=removed_env)
     return {key: value for key, value in merged.items() if isinstance(value, str)}
 
 

@@ -30,6 +30,8 @@ from datacron import migration as migration_mod
 from datacron import setup_wizard
 from datacron.bootstrap import initialize_vault
 from datacron.cli import app as cli_app
+from datacron.core.durability import atomic_durable_write
+from datacron.core.policy import EnterprisePolicy
 from datacron.doctor import run_doctor_async
 from datacron.installers import mcp_clients
 from datacron.installers.claude_desktop import MCPServerInvocation
@@ -211,8 +213,10 @@ def test_a_migration_can_be_rerun_after_a_source_note_moved(tmp_path: Path, chan
     note.write_text("---\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\n---\n# Fact\n", encoding="utf-8")
     kept = docs / _MEMORY / "kept.md"
     kept.write_text("# Kept\n", encoding="utf-8")
+    (docs / _MEMORY / "other.md").write_text("# Other\n", encoding="utf-8")
     memory = tmp_path / "mem"
     asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+    original = (memory / _MEMORY / "fact.md").read_bytes()
     (memory / _MEMORY / "kept.md").write_text("edited in the memory vault\n", encoding="utf-8")
     kept.unlink()
     if change == "renamed":
@@ -225,6 +229,8 @@ def test_a_migration_can_be_rerun_after_a_source_note_moved(tmp_path: Path, chan
     assert not (memory / _MEMORY / "fact.md").exists()
     assert (memory / _MEMORY / "kept.md").read_text(encoding="utf-8").startswith("edited")
     assert any(f"{_MEMORY}/fact.md" in warning for warning in result.warnings)
+    (backup,) = (memory / ".datacron" / "backups").glob("vanished-*/_memory/fact.md")
+    assert backup.read_bytes() == original
 
 
 def test_a_recreated_source_folder_never_removes_memory_vault_notes(tmp_path: Path) -> None:
@@ -321,14 +327,20 @@ def test_clients_on_different_memory_vaults_each_keep_their_own(tmp_path: Path) 
                 _ENV_WRITE_PATHS: str(memory / _MEMORY),
             },
         )
-    _claude_code().write_text("{}", encoding="utf-8")
+    other = _vault(tmp_path / "other")
+    other_memory = _vault(tmp_path / "other-mem")
+    _write_entry(
+        _claude_code(),
+        {_ENV_VAULT_ROOT: str(other), _ENV_MEMORY_ROOT: str(other_memory)},
+    )
+    foreign = _claude_code().read_bytes()
 
     result = _setup(docs)
 
     assert _env_of(_cursor())[_ENV_MEMORY_ROOT] == str(first)
     assert _env_of(_gemini())[_ENV_MEMORY_ROOT] == str(second)
     assert _env_of(_gemini())[_ENV_WRITE_PATHS] == str(second / _MEMORY)
-    assert "datacron" not in _claude_code().read_text(encoding="utf-8")
+    assert _claude_code().read_bytes() == foreign
     assert result.memory_vault_path is None
     assert any("Claude Code" in warning for warning in result.warnings)
 
@@ -485,3 +497,204 @@ def test_refusals_of_the_writers_use_the_cli_language(
     output = " ".join(result.output.split())
     assert result.exit_code == 1, output
     assert "n'écrira pas de sauvegarde" in output
+
+
+# --- never delete a note that is not proven copied -----------------------------------------
+
+
+def _bytes_of(root: Path) -> dict[str, bytes]:
+    return {
+        note.relative_to(root).as_posix(): note.read_bytes() for note in sorted(root.rglob("*.md"))
+    }
+
+
+@pytest.mark.parametrize("cleanup_only", [True, False])
+def test_notes_stranded_in_an_older_tombstone_are_never_swept(
+    tmp_path: Path, cleanup_only: bool
+) -> None:
+    docs = _vault(tmp_path / "docs", "fact.md")
+    memory = tmp_path / "mem"
+    asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+    tombstone = docs / ".datacron" / "migration-tombstone-older"
+    stranded = tombstone / _MEMORY / "only-copy.md"
+    stranded.parent.mkdir(parents=True)
+    stranded.write_bytes(b"the only copy")
+    before = (_bytes_of(docs), _bytes_of(memory))
+
+    with pytest.raises(migration_mod.MigrationError) as refused:
+        asyncio.run(
+            migrate_vault_to_dual(docs, memory, keep_source=cleanup_only, cleanup_only=cleanup_only)
+        )
+
+    assert str(tombstone) in str(refused.value)
+    assert (_bytes_of(docs), _bytes_of(memory)) == before
+
+
+def test_an_older_tombstone_without_memory_files_is_swept(tmp_path: Path) -> None:
+    docs = _vault(tmp_path / "docs", "fact.md")
+    older = docs / ".datacron" / "migration-tombstone-older"
+    mirrored = older / "history" / _MEMORY / "fact.md"
+    mirrored.parent.mkdir(parents=True)
+    mirrored.write_bytes(b"old revision")
+
+    result = asyncio.run(migrate_vault_to_dual(docs, tmp_path / "mem", keep_source=False))
+
+    assert result.source_cleaned
+    assert not older.exists()
+
+
+def test_an_empty_source_removes_nothing_from_the_memory_vault(tmp_path: Path) -> None:
+    docs = _vault(tmp_path / "docs", "fact.md", "other.md")
+    memory = tmp_path / "mem"
+    asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+    before = _bytes_of(memory)
+    for note in (docs / _MEMORY).iterdir():
+        note.unlink()
+
+    result = asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+
+    assert _bytes_of(memory) == before
+    assert any("no memory file" in warning for warning in result.warnings)
+
+
+def test_cleanup_after_an_interrupted_copy_keeps_the_only_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs = _vault(tmp_path / "docs", "fact.md")
+    memory = tmp_path / "mem"
+    before = _bytes_of(docs)
+    write = atomic_durable_write
+
+    def _killed(path: Path, payload: bytes) -> None:
+        if path.name == "fact.md":
+            raise KeyboardInterrupt
+        write(path, payload)
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(migration_mod, "atomic_durable_write", _killed)
+        with pytest.raises(KeyboardInterrupt):
+            asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+
+    with pytest.raises(migration_mod.MigrationError):
+        asyncio.run(migrate_vault_to_dual(docs, memory, cleanup_only=True))
+
+    assert _bytes_of(docs) == before
+    assert not (memory / _MEMORY / "fact.md").exists()
+
+
+@pytest.mark.parametrize("change", ["edit", "rename", "delete"])
+def test_cleanup_still_runs_after_the_memory_vault_was_worked_in(
+    tmp_path: Path, change: str
+) -> None:
+    docs = _vault(tmp_path / "docs", "fact.md")
+    memory = tmp_path / "mem"
+    asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+    note = memory / _MEMORY / "fact.md"
+    if change == "edit":
+        note.write_bytes(b"edited")
+    elif change == "rename":
+        note.rename(note.with_name("renamed.md"))
+    else:
+        note.unlink()
+
+    result = asyncio.run(migrate_vault_to_dual(docs, memory, cleanup_only=True))
+
+    assert result.source_cleaned
+
+
+def test_an_unlistable_memory_folder_stops_the_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs = _vault(tmp_path / "docs", "sub/fact.md")
+    before = _bytes_of(docs)
+    scandir = os.scandir
+
+    def _locked(path: Any = ".") -> Any:
+        if Path(path) == docs / _MEMORY / "sub":
+            raise PermissionError("locked")
+        return scandir(path)
+
+    with monkeypatch.context() as locked:
+        locked.setattr(os, "scandir", _locked)
+        with pytest.raises(PermissionError):
+            asyncio.run(migrate_vault_to_dual(docs, tmp_path / "mem", keep_source=False))
+
+    assert _bytes_of(docs) == before
+
+
+def test_a_case_only_rename_keeps_the_file_just_copied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs = _vault(tmp_path / "docs", "fact.md", "other.md")
+    memory = tmp_path / "mem"
+    asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+    content = (docs / _MEMORY / "fact.md").read_bytes()
+    (docs / _MEMORY / "fact.md").rename(docs / _MEMORY / "Fact.md")
+    lexists = os.path.lexists
+
+    def _case_sensitive(path: Any) -> bool:
+        target = Path(path)
+        if target.parent == docs / _MEMORY:
+            return target.name in os.listdir(target.parent)
+        return lexists(path)
+
+    monkeypatch.setattr(os.path, "lexists", _case_sensitive)
+
+    asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+
+    assert (memory / _MEMORY / "Fact.md").read_bytes() == content
+
+
+# --- layouts and leftovers -----------------------------------------------------------------
+
+
+def test_single_and_dual_entries_each_keep_their_layout(tmp_path: Path) -> None:
+    docs = _vault(tmp_path / "docs")
+    memory = _vault(tmp_path / "mem")
+    _write_entry(_cursor(), {_ENV_VAULT_ROOT: str(docs), _ENV_MEMORY_ROOT: str(memory)})
+    _write_entry(_gemini(), {_ENV_VAULT_ROOT: str(docs)})
+
+    result = _setup(docs)
+
+    assert _env_of(_cursor())[_ENV_MEMORY_ROOT] == str(memory)
+    assert _ENV_MEMORY_ROOT not in _env_of(_gemini())
+    assert any("Single-Vault" in warning for warning in result.warnings)
+    assert not any("different memory vaults" in warning for warning in result.warnings)
+
+
+def test_an_uninstalled_client_does_not_decide_the_memory_vault(tmp_path: Path) -> None:
+    docs = _vault(tmp_path / "docs")
+    memory = _vault(tmp_path / "mem")
+    stale = _vault(tmp_path / "stale")
+    # Antigravity is detected by its own folder, not by the one holding its config.
+    leftover = Path.home() / ".gemini" / "config" / "mcp_config.json"
+    _write_entry(leftover, {_ENV_VAULT_ROOT: str(docs), _ENV_MEMORY_ROOT: str(stale)})
+    _write_entry(_cursor(), {_ENV_VAULT_ROOT: str(docs), _ENV_MEMORY_ROOT: str(memory)})
+
+    _setup(docs, client="gemini-cli")
+
+    assert _env_of(_gemini())[_ENV_MEMORY_ROOT] == str(memory)
+
+
+def test_the_snippet_filters_write_folders_where_they_move_to(tmp_path: Path) -> None:
+    docs = _vault(tmp_path / "docs")
+    memory = _vault(tmp_path / "mem")
+    _write_entry(
+        _claude_code(),
+        {_ENV_VAULT_ROOT: str(docs), _ENV_WRITE_PATHS: str(docs / _MEMORY)},
+    )
+    plan = SetupPlan(vault_path=docs, memory_vault_path=memory, install_scope="user")
+
+    env = setup_wizard._snippet_env(
+        plan,
+        "claude-code",
+        vault_root=docs,
+        memory_root=memory,
+        extra_env={_ENV_MEMORY_ROOT: str(memory)},
+        removed_env=(),
+        policy=EnterprisePolicy(allowed_write_roots=(memory,)),
+        warnings=[],
+    )
+
+    assert env is not None
+    assert env[_ENV_WRITE_PATHS] == str(memory / _MEMORY)
