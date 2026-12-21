@@ -64,6 +64,7 @@ __all__ = [
     "lock_advisory_handle",
     "probe_directory_durability",
     "read_bytes_with_windows_retry",
+    "replace_with_windows_retry",
     "unlock_advisory_handle",
 ]
 
@@ -246,6 +247,10 @@ def _replace_with_windows_retry(source: Path, destination: Path) -> None:
             )
             time.sleep(sleep_seconds)
             sleep_seconds = min(sleep_seconds * 2, _REPLACE_RETRY_MAX_SLEEP_SECONDS)
+
+
+# Public for writers of large files that must not hold their content in memory.
+replace_with_windows_retry = _replace_with_windows_retry
 
 
 def read_bytes_with_windows_retry(path: Path) -> bytes:
