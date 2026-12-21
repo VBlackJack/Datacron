@@ -251,7 +251,7 @@ Useful environment variables:
 | `DATACRON_WRITE_PATHS` | empty | write allowlist; empty = write tools disabled |
 | `DATACRON_POLICY_FILE` | unset | optional explicit overlay for locked enterprise `policy.yaml` (merges at the strictest ceiling per field with the OS policy path) |
 | `DATACRON_BLOCK_SECRET_WRITES` | `false` | opt-in write secret guard rejecting a write when the resulting note holds a high-confidence credential it did not already hold (manifest payloads are checked whole) |
-| `DATACRON_MAX_RESULT_COUNT` | `20` | maximum number of results returned |
+| `DATACRON_MAX_RESULT_COUNT` | `20` | maximum number of results returned (`list_notes` pages may reach 100) |
 | `DATACRON_MAX_RESULT_TOKENS` | `8000` | token budget for search results |
 | `DATACRON_REPAIR_MIN_INTERVAL_SECONDS` | `30` | minimum interval between repair-on-read sweeps; `0` = every read |
 | `DATACRON_GET_NOTE_MAX_TOKENS` | `25000` | budget for `get_note(format="full")` |

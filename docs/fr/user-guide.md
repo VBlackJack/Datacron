@@ -50,7 +50,7 @@ il renvoie à Claude uniquement les notes ou fragments (chunks) pertinents. Conc
 | `get_note` | Lit une note précise par ULID, par identifiant de chunk ou par chemin relatif ; contenu paginé, chunk isolé, ou plan des titres. |
 | `search_text` | Recherche BM25 sur l'index FTS5 : snippets classés, notes obsolètes démotées par défaut. |
 | `search_regex` | Recherche littérale par expression régulière via ripgrep (syntaxe ripgrep), résolue vers les chunks indexés. Elle ne porte que sur le corps des notes : une correspondance dans le frontmatter n'est pas renvoyée. Sans ripgrep, le balayage porte sur les corps de chunks indexés, en syntaxe regex Python : plus lent. |
-| `get_backlinks` | Renvoie les chunks dont les wikilinks pointent vers un ULID ou un alias donné. |
+| `get_backlinks` | Renvoie les chunks dont les wikilinks pointent vers un ULID ou un alias donné ; paginer avec `offset`. |
 
 Par exemple, `list_notes(frontmatter={"confidence": "needs_verification", "origin": "ai"})`
 renvoie les notes qui correspondent aux deux paires. Les clés et les valeurs de frontmatter

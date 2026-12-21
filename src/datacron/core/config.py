@@ -91,6 +91,9 @@ DEFAULT_LOG_LEVEL: Final[str] = "INFO"
 DEFAULT_LOG_DIR: Final[Path] = Path.home() / ".datacron" / "logs"
 DEFAULT_MAX_RESULT_TOKENS: Final[int] = 8000
 DEFAULT_MAX_RESULT_COUNT: Final[int] = 20
+# list_notes pages are also bounded by the response character budget, so they can
+# be longer than a ranked result list.
+LIST_NOTES_MAX_RESULT_COUNT: Final[int] = 100
 DEFAULT_HISTORY_LIMIT: Final[int] = 100
 RETRIEVAL_CHUNK_MEMO_MAX_BYTES: Final[int] = 32 * 1024 * 1024
 RETRIEVAL_CHUNK_MEMO_MAX_ENTRIES: Final[int] = 128

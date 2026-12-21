@@ -244,6 +244,7 @@ class SearchTextOutput(TypedDict, total=False):
     returned: Required[int]
     limit_applied: Required[int]
     truncated_for_tokens: Required[bool]
+    limit_reached: Required[bool]
     filters: SearchFiltersOutput | None
     grouped_by_note: bool | None
     index_repair: ReconcileStatsOutput | None

@@ -33,6 +33,7 @@ from datacron.core.config import (
     CANONICAL_ULID_PATTERN,
     CHUNK_CONTEXT_SEPARATOR,
     ESSENTIAL_RECALL_MATCH_LEAD_CHARS,
+    LIST_NOTES_MAX_RESULT_COUNT,
     TOKEN_ESTIMATE_CHARS_PER_TOKEN,
 )
 from datacron.core.frontmatter import (
@@ -209,7 +210,9 @@ async def _list_notes_impl(
     frontmatter: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
-    bounded_limit = _bounded_count(limit, app.settings.max_result_count)
+    bounded_limit = _bounded_count(
+        limit, max(app.settings.max_result_count, LIST_NOTES_MAX_RESULT_COUNT)
+    )
     validation_error = _validate_list_notes_request(offset=offset, frontmatter=frontmatter)
     if validation_error is not None:
         exc, context = validation_error

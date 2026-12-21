@@ -155,6 +155,8 @@ async def _search_text_impl(
         "returned": len(results),
         "limit_applied": bounded_limit,
         "truncated_for_tokens": truncated_for_tokens,
+        # A full page says nothing about what was left out, so it is announced.
+        "limit_reached": len(raw_results) >= bounded_limit,
     }
     if filters:
         payload["filters"] = filters
@@ -451,6 +453,7 @@ async def _search_regex_impl(
         "returned": len(results),
         "limit_applied": bounded_limit,
         "truncated_for_tokens": truncated_for_tokens,
+        "limit_reached": len(raw_results) >= bounded_limit,
     }
     if repair["reindexed_notes"] or repair["deleted_notes"]:
         payload["index_repair"] = repair
@@ -474,6 +477,7 @@ async def _get_backlinks_impl(
     *,
     target: str,
     limit: int,
+    offset: int = 0,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     bounded_limit = _bounded_count(limit, app.settings.max_result_count)
@@ -482,6 +486,13 @@ async def _get_backlinks_impl(
         return _error_response(
             "get_backlinks",
             ValueError("target must not be empty"),
+            started,
+            target=target,
+        )
+    if offset < 0:
+        return _error_response(
+            "get_backlinks",
+            ValueError("offset must be zero or positive"),
             started,
             target=target,
         )
@@ -500,7 +511,7 @@ async def _get_backlinks_impl(
         if resolved_id is not None:
             stage = "scan"
             sources, truncated = await _find_backlink_sources(
-                app, resolved_id, cleaned, bounded_limit
+                app, resolved_id, cleaned, bounded_limit, offset
             )
     except (DuplicateNoteIdentityError, SearchIndexStaleError) as exc:
         # A duplicate identity is a typed, actionable refusal; anything else is opaque.
@@ -519,6 +530,8 @@ async def _get_backlinks_impl(
             "results": [],
             "returned": 0,
             "limit_applied": bounded_limit,
+            "offset": offset,
+            "next_offset": None,
         }
         if repair["reindexed_notes"] or repair["deleted_notes"]:
             payload_unresolved["index_repair"] = repair
@@ -545,6 +558,8 @@ async def _get_backlinks_impl(
         # looks for one source past the page, so exactly `limit` sources is not
         # reported as truncated.
         "truncated": truncated,
+        "offset": offset,
+        "next_offset": offset + bounded_limit if truncated else None,
     }
     if repair["reindexed_notes"] or repair["deleted_notes"]:
         payload["index_repair"] = repair
@@ -801,6 +816,7 @@ async def _find_backlink_sources(
     target_note_id: str,
     target_alias: str,
     limit: int,
+    offset: int = 0,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Scan indexed wikilink metadata and return source chunks pointing at the target.
 
@@ -809,7 +825,7 @@ async def _find_backlink_sources(
     A small alias-resolution cache amortizes the per-link cost when multiple
     chunks reference the same target string.
 
-    Returns the page of sources and whether more sources exist past it.
+    Returns the page of sources past ``offset`` and whether more exist after it.
     """
     target_alias_lower = target_alias.strip().lower()
     alias_cache: dict[str, str | None] = {target_alias_lower: target_note_id}
@@ -844,10 +860,10 @@ async def _find_backlink_sources(
             continue
         seen_chunk_ids.add(source.chunk_id)
         matched_ids.append(source.chunk_id)
-        if len(matched_ids) > limit:
+        if len(matched_ids) > offset + limit:
             break
-    truncated = len(matched_ids) > limit
-    matched_ids = matched_ids[:limit]
+    truncated = len(matched_ids) > offset + limit
+    matched_ids = matched_ids[offset : offset + limit]
 
     by_id = await app.store.chunks_by_ids(matched_ids)
     # A chunk can vanish between the scan and this fetch if another request reindexed
