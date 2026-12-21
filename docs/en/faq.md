@@ -145,6 +145,8 @@ results look inconsistent. It performs an exact live scan: inspect `consistent_w
 `stale_entries`, and `hash_divergences`. If the index is inconsistent, stop all writers, make a
 verified backup of `.datacron` outside the vault, and run:
 
+[`datacron export`](backup-and-transfer.md) makes a verified archive of the memory, `.datacron` and the write folders.
+
 ```bash
 datacron reindex --vault "VAULT_PATH"
 ```

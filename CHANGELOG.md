@@ -7,6 +7,13 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
+## [Unreleased]
+
+### Added
+
+- **`datacron export` and `datacron import`**: one verified ZIP archive with a `manifest.json` (size and SHA-256 of every file) to move a vault to another computer. It holds `_memory`, `_runbooks`, `.datacron` without index, locks, logs or scrubber state, and the write and runbook folders of the documents vault; other documents are not included and are counted in the output. It is taken while clients keep writing, and reopened and checked before it is published. Import accepts empty or missing folders only, refuses unsafe names, altered or truncated archives and newer formats, rebuilds the index and configures no client unless `--client` is given.
+- **`datacron backup configure`, `run`, `list`, `verify` and `schedule`**: regular backups to any folder you choose. In a synced folder the destination receives the archive without previous note versions and the complete one stays on the computer, after one acknowledgement that archives are not encrypted. Retention keeps 7 daily and 4 weekly archives and deletes only files it wrote. `schedule` registers a per-user Windows task, and prints the cron or launchd entry elsewhere. See [Backup, export and import](docs/en/backup-and-transfer.md).
+
 ## [2026.1214.00] - 2026-12-14
 
 ### Added

@@ -60,6 +60,8 @@ sauvegarde exacte aux octets, vérifiée et hors du vault, des notes affectées 
 `.datacron` complet. Conserve-la jusqu'à ce que la réponse d'application, le reconcile de l'index,
 l'oracle planner et les contrôles de santé soient tous verts.
 
+[`datacron export`](backup-and-transfer.md) produit une archive vérifiée de la mémoire, de `.datacron` et des dossiers d'écriture.
+
 `datacron ops inspect --vault CHEMIN` rapporte les blocages ordinaires et ceux des batchs
 d'organisation. Une raison commençant par `pending_batch_` relève d'une transaction entière : les
 deux actions sont indiquées indisponibles, car `ops repair`, limité à une note, ne peut pas résoudre

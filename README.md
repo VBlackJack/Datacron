@@ -316,7 +316,8 @@ vault.
 
 For `apply_organization_manifest`, also stop every other Datacron client and server during the
 maintenance window. Before applying, keep a verified byte-exact backup outside the vault of the
-affected notes and the complete `.datacron` directory until every post-commit check is green. Call
+affected notes and the complete `.datacron` directory until every post-commit check is green
+([`datacron export`](docs/en/backup-and-transfer.md) makes one). Call
 `mode="validate"` first, review the bounded hashes it returns, then reuse
 the exact `confirmation_token` with `mode="apply"`. The token binds the manifest and payloads, all
 admitted Markdown notes inside `organization.scope`, the exact vault configuration and identity
@@ -566,6 +567,7 @@ Technical references:
 - [Security boundary](https://github.com/VBlackJack/Datacron/blob/main/docs/en/security-boundary.md)
 - [Integrity scrubber](https://github.com/VBlackJack/Datacron/blob/main/docs/en/integrity-scrubber.md)
 - [Operational health and durability](https://github.com/VBlackJack/Datacron/blob/main/docs/en/operational-health.md)
+- [Backup, export and import](https://github.com/VBlackJack/Datacron/blob/main/docs/en/backup-and-transfer.md)
 - [Enterprise adoption guide](https://github.com/VBlackJack/Datacron/blob/main/docs/en/enterprise-adoption.md)
 - [Freshness contract](https://github.com/VBlackJack/Datacron/blob/main/docs/en/freshness-contract-v1.md)
 

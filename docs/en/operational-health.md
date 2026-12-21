@@ -54,6 +54,8 @@ Before `apply_organization_manifest`, stop every Datacron client and server and 
 byte-exact backup outside the vault of the affected notes and the complete `.datacron` directory.
 Keep it until the apply response, index reconcile, planner oracle, and health checks are all green.
 
+[`datacron export`](backup-and-transfer.md) makes a verified archive of the memory, `.datacron` and the write folders.
+
 `datacron ops inspect --vault PATH` reports ordinary and organization-batch recovery blockers.
 A reason beginning with `pending_batch_` belongs to a whole transaction: both actions are reported
 as unavailable because the single-note `ops repair` command cannot safely resolve one member while

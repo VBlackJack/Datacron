@@ -155,6 +155,8 @@ retry the identical request/token as described in [organization](organization.md
 The operation history supports restoring replaced notes; a review copy is not a
 verified vault-and-sidecar backup.
 
+[`datacron export`](backup-and-transfer.md) makes a verified archive of the memory, `.datacron` and the write folders.
+
 ## Offline acceptance check
 
 Disconnect networking, open `preview/` in Obsidian and use its home page to find a

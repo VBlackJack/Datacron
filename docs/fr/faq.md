@@ -152,6 +152,8 @@ exact : examine `consistent_with_vault`, `stale_entries` et `hash_divergences`. 
 incohérent, arrête tous les writers, réalise une sauvegarde vérifiée de `.datacron` hors du vault,
 puis lance :
 
+[`datacron export`](backup-and-transfer.md) produit une archive vérifiée de la mémoire, de `.datacron` et des dossiers d'écriture.
+
 ```bash
 datacron reindex --vault "CHEMIN_VAULT"
 ```
