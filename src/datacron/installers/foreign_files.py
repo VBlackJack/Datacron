@@ -25,10 +25,13 @@ by a regular file that the repository no longer tracked.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, Literal
 
@@ -38,6 +41,7 @@ from datacron.i18n import DEFAULT_LOCALE, t
 
 __all__ = [
     "BACKUP_SUFFIX",
+    "DATED_BACKUPS_KEPT",
     "ForeignFileRefusal",
     "foreign_file_check",
     "foreign_file_refusal",
@@ -45,6 +49,10 @@ __all__ = [
 ]
 
 BACKUP_SUFFIX: Final[str] = ".datacron-backup"
+# How many dated copies stay beside the first one, which is never replaced or pruned.
+DATED_BACKUPS_KEPT: Final[int] = 5
+_BACKUP_TIMESTAMP: Final[str] = "%Y%m%dT%H%M%S%fZ"
+_BACKUP_TIMESTAMP_PATTERN: Final[str] = r"\.\d{8}T\d{12}Z(-\d+)?"
 _FILE_ATTRIBUTE_REPARSE_POINT: Final[int] = FILE_ATTRIBUTE_REPARSE_POINT
 
 
@@ -122,6 +130,43 @@ def foreign_file_refusal(path: Path, *, locale: str = DEFAULT_LOCALE) -> str | N
     return None if refusal is None else refusal.message
 
 
+def _dated_backups(first: Path) -> list[Path]:
+    """Return the dated backups beside ``first``, oldest first."""
+    pattern = re.compile(re.escape(first.name) + _BACKUP_TIMESTAMP_PATTERN)
+    return sorted(
+        (entry for entry in first.parent.iterdir() if pattern.fullmatch(entry.name)),
+        key=lambda entry: entry.name,
+    )
+
+
+def _keep_backup(path: Path, first: Path) -> None:
+    """Copy ``path`` aside before it is replaced.
+
+    The first backup holds the file as the user wrote it, so it is never
+    overwritten: a second real change used to replace it with Datacron's own
+    rewrite. Later versions get a dated name, and only the newest ones are kept.
+    """
+    target = first
+    if os.path.lexists(first):
+        content = path.read_bytes()
+        dated = _dated_backups(first)
+        newest = dated[-1] if dated else first
+        if first.read_bytes() == content or newest.read_bytes() == content:
+            return
+        stamp = datetime.now(UTC).strftime(_BACKUP_TIMESTAMP)
+        target = first.with_name(f"{first.name}.{stamp}")
+        attempt = 0
+        while os.path.lexists(target):
+            attempt += 1
+            target = first.with_name(f"{first.name}.{stamp}-{attempt}")
+    shutil.copy2(path, target)
+    # The copy inherits a read-only attribute, which would block pruning it later.
+    os.chmod(target, stat.S_IMODE(os.stat(target).st_mode) | stat.S_IWRITE)
+    for outdated in _dated_backups(first)[:-DATED_BACKUPS_KEPT]:
+        with suppress(OSError):
+            outdated.unlink()
+
+
 def replace_foreign_file(
     path: Path,
     payload: bytes,
@@ -135,8 +180,8 @@ def replace_foreign_file(
 
     A link is refused rather than replaced: ``os.replace`` onto it writes a
     regular file over the link. The previous content is copied next to the file
-    before a real change, and only then. When ``expected_bytes`` or
-    ``expect_absent`` is given, the current file state is verified immediately
+    before a real change, and only then; the first copy is never overwritten. When
+    ``expected_bytes`` or ``expect_absent`` is given, the current file state is verified immediately
     before replacing so concurrent edits made after the caller's read are not
     clobbered. Returns whether the file was written.
 
@@ -168,10 +213,10 @@ def replace_foreign_file(
             raise error(t("installers.foreign_files.changed", locale=locale, path=path))
         if current_bytes == payload:
             return False
-        shutil.copy2(path, backup_path)
+        _keep_backup(path, backup_path)
     elif exists:
         if path.read_bytes() == payload:
             return False
-        shutil.copy2(path, backup_path)
+        _keep_backup(path, backup_path)
     atomic_durable_write(path, payload)
     return True

@@ -49,6 +49,7 @@ from datacron.i18n import DEFAULT_LOCALE
 from datacron.installers.claude_desktop import (
     ClaudeDesktopConfigError,
     config_path_for_platform,
+    encode_json_config,
 )
 from datacron.installers.env_merge import merge_server_entry
 from datacron.installers.foreign_files import replace_foreign_file
@@ -457,12 +458,14 @@ def install_targets(
     return outcomes
 
 
-def unregister_targets(targets: list[ClientTarget]) -> list[UnregisterOutcome]:
+def unregister_targets(
+    targets: list[ClientTarget], *, locale: str = DEFAULT_LOCALE
+) -> list[UnregisterOutcome]:
     """Remove Datacron from each target while collecting every outcome."""
     outcomes: list[UnregisterOutcome] = []
     for target in targets:
         try:
-            changed = _unregister_one(target)
+            changed = _unregister_one(target, locale=locale)
             detail = "" if changed else "already unregistered"
             outcomes.append(
                 UnregisterOutcome(
@@ -545,13 +548,13 @@ def _install_one(
     )
 
 
-def _unregister_one(target: ClientTarget) -> bool:
+def _unregister_one(target: ClientTarget, *, locale: str = DEFAULT_LOCALE) -> bool:
     if target.fmt == _FMT_JSON_MCPSERVERS:
-        return _remove_json_entry(target.config_path, "mcpServers")
+        return _remove_json_entry(target.config_path, "mcpServers", locale=locale)
     if target.fmt == _FMT_JSON_SERVERS:
-        return _remove_json_entry(target.config_path, "servers")
+        return _remove_json_entry(target.config_path, "servers", locale=locale)
     if target.fmt == _FMT_TOML:
-        return _remove_toml_entry(target.config_path)
+        return _remove_toml_entry(target.config_path, locale=locale)
     raise MCPClientError(f"Unknown config format: {target.fmt!r}")
 
 
@@ -592,10 +595,9 @@ def _merge_json(
         servers.get(_SERVER_NAME), entry, removed_env, default_env=default_env
     )
     servers[_SERVER_NAME] = merged
-    serialized = json.dumps(config, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
     _atomic_write(
         path,
-        serialized.encode("utf-8"),
+        encode_json_config(config),
         expected_bytes=raw_bytes,
         expect_absent=raw_bytes is None,
         locale=locale,
@@ -634,7 +636,7 @@ def _merge_toml(
     return _entry_env(merged)
 
 
-def _remove_json_entry(path: Path, servers_key: str) -> bool:
+def _remove_json_entry(path: Path, servers_key: str, *, locale: str = DEFAULT_LOCALE) -> bool:
     config, raw_bytes = _load_json_with_bytes(path)
     if servers_key not in config:
         return False
@@ -646,17 +648,17 @@ def _remove_json_entry(path: Path, servers_key: str) -> bool:
     if _SERVER_NAME not in servers:
         return False
     del servers[_SERVER_NAME]
-    serialized = json.dumps(config, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
     _atomic_write(
         path,
-        serialized.encode("utf-8"),
+        encode_json_config(config),
         expected_bytes=raw_bytes,
         expect_absent=raw_bytes is None,
+        locale=locale,
     )
     return True
 
 
-def _remove_toml_entry(path: Path) -> bool:
+def _remove_toml_entry(path: Path, *, locale: str = DEFAULT_LOCALE) -> bool:
     config, raw_bytes = _load_toml_with_bytes(path)
     if "mcp_servers" not in config:
         return False
@@ -671,6 +673,7 @@ def _remove_toml_entry(path: Path) -> bool:
         tomli_w.dumps(config).encode("utf-8"),
         expected_bytes=raw_bytes,
         expect_absent=raw_bytes is None,
+        locale=locale,
     )
     return True
 

@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 from uuid import uuid4
 
+import yaml
+
 from datacron.bootstrap import initialize_vault
 from datacron.core.config import (
     COMPANION_STATE_DIR_NAME,
@@ -35,6 +37,7 @@ from datacron.core.config import (
     MEMORY_SUBFOLDER_NAME,
     OPLOG_DIR_NAME,
     SIDECAR_DIR_NAME,
+    VAULT_CONFIG_FILENAME,
     Settings,
     VaultConfig,
     enforce_system_policy,
@@ -339,6 +342,64 @@ def _copy_and_verify_pairs(
     return verified, resumed
 
 
+def _remove_vanished_copies(
+    resolved_vault: Path,
+    resolved_memory: Path,
+    memory_pairs: list[tuple[Path, Path, str]],
+    warnings: list[str],
+    *,
+    locale: str = DEFAULT_LOCALE,
+) -> None:
+    """Remove copies of notes that were renamed or deleted in the source since a run.
+
+    A renamed note left its old copy beside the new one, two files with one
+    identity, and the rebuild then failed for good. Only a file the manifest
+    recorded and that still holds exactly those bytes is removed. The source must
+    still be the vault that was copied: once cleaned, a ``_memory`` folder
+    recreated there says nothing about what the memory vault should hold.
+    """
+    source_id = _vault_identity(resolved_vault)
+    if source_id is None or source_id != _vault_identity(resolved_memory):
+        return
+    recorded = _read_copy_manifest(resolved_memory)
+    current = {rel_label for _src_file, _dst_file, rel_label in memory_pairs}
+    removed: list[str] = []
+    for rel_label, digest in list(recorded.items()):
+        rel_path = Path(rel_label)
+        if rel_label in current or rel_path.parts[0] not in MEMORY_ROOT_SUBFOLDERS:
+            continue
+        # lexists, not the label set: a rename that only changes case is the same file.
+        if ".." in rel_path.parts or os.path.lexists(resolved_vault / rel_path):
+            continue
+        destination = resolved_memory / rel_path
+        if not destination.is_file() or destination.is_symlink():
+            continue
+        if _sha256_file(destination) != digest:
+            continue
+        destination.unlink()
+        del recorded[rel_label]
+        removed.append(rel_label)
+    if removed:
+        _write_copy_manifest(resolved_memory, recorded)
+        warnings.append(
+            t(
+                "migration.warning.vanished_copies_removed",
+                locale=locale,
+                count=len(removed),
+                paths=", ".join(removed[:_MAX_LISTED_PATHS]),
+            )
+        )
+
+
+def _vault_identity(root: Path) -> str | None:
+    """Return the ``vault_id`` of the sidecar under ``root``, or ``None``."""
+    try:
+        config = load_vault_config(root / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME)
+    except (ValueError, TypeError, OSError, yaml.YAMLError):
+        return None
+    return None if config is None or config.vault_id is None else str(config.vault_id)
+
+
 def _record_destination_hashes(
     pairs: list[tuple[Path, Path, str]],
     resolved_memory: Path,
@@ -439,7 +500,9 @@ async def _source_write_lock(
         yield
 
 
-def _quarantine_source(resolved_vault: Path, *, locale: str = DEFAULT_LOCALE) -> Path:
+def _quarantine_source(
+    resolved_vault: Path, *, locale: str = DEFAULT_LOCALE
+) -> tuple[Path, list[tuple[Path, Path]]]:
     """Move the source sidecar, `_memory/` and `_runbooks/` into one tombstone, or move nothing.
 
     Each move is a same-volume rename, so it either happens whole or not at all. The
@@ -487,7 +550,7 @@ def _quarantine_source(resolved_vault: Path, *, locale: str = DEFAULT_LOCALE) ->
                 t("migration.error.cleanup_blocked", locale=locale, path=original, detail=exc)
             ) from exc
         completed.append((original, target))
-    return tombstone
+    return tombstone, completed
 
 
 def _undo_moves(completed: list[tuple[Path, Path]]) -> list[str]:
@@ -495,6 +558,9 @@ def _undo_moves(completed: list[tuple[Path, Path]]) -> list[str]:
     stranded: list[str] = []
     for done_original, done_target in reversed(completed):
         try:
+            # A writer may have recreated the entry since the move: never replace it.
+            if os.path.lexists(done_original):
+                raise FileExistsError(done_original)
             os.replace(done_target, done_original)
         except OSError:
             stranded.append(f"{done_original} <- {done_target}")
@@ -550,22 +616,97 @@ def _remove_lock_leftovers(resolved_vault: Path) -> None:
         return
 
 
+def _memory_file_is_copied(
+    src_file: Path, dst_file: Path, rel_label: str, manifest: dict[str, str]
+) -> bool:
+    """Return whether deleting a source memory file loses nothing.
+
+    It is byte-identical to its destination copy, or still holds the exact bytes a
+    previous run copied (the destination copy may have been edited since).
+    """
+    source_digest = _sha256_file(src_file)
+    if dst_file.is_file() and _sha256_file(dst_file) == source_digest:
+        return True
+    return manifest.get(rel_label) == source_digest
+
+
+def _changed_since_copy(
+    tombstone: Path,
+    resolved_memory: Path,
+    *,
+    locale: str = DEFAULT_LOCALE,
+) -> list[str]:
+    """Return the quarantined memory files the memory vault does not hold.
+
+    The write lock stops Datacron only: an editor or a sync tool can add or change a
+    note between the copy and the quarantine, and deleting it then would lose it.
+    Sidecar files are not compared, running servers rewrite them.
+    """
+    manifest = _read_copy_manifest(resolved_memory)
+    changed: list[str] = []
+    for subfolder in MEMORY_ROOT_SUBFOLDERS:
+        pairs = _collect_tree_pairs(
+            tombstone / subfolder,
+            resolved_memory / subfolder,
+            subfolder,
+            skip_sidecar_excludes=False,
+            locale=locale,
+        )
+        changed.extend(
+            rel_label
+            for src_file, dst_file, rel_label in pairs
+            if not _memory_file_is_copied(src_file, dst_file, rel_label, manifest)
+        )
+    return changed
+
+
 def _clean_source(
     resolved_vault: Path,
+    resolved_memory: Path,
     warnings: list[str],
     *,
     locale: str = DEFAULT_LOCALE,
 ) -> bool:
-    """Quarantine then delete the source; return whether the source is fully gone.
+    """Quarantine, verify then delete the source; return whether the source is fully gone.
 
-    A refusal to move (the source is intact) or an incomplete deletion is reported as a
-    warning: by then the copy, the reindex and the client reconfiguration have succeeded,
-    and failing the whole call would hide that.
+    A refusal to move (the source is intact), a note that changed since the copy (the
+    move is undone) or an incomplete deletion is reported as a warning: by then the
+    copy, the reindex and the client reconfiguration have succeeded, and failing the
+    whole call would hide that.
     """
     try:
-        tombstone = _quarantine_source(resolved_vault, locale=locale)
+        tombstone, moves = _quarantine_source(resolved_vault, locale=locale)
     except MigrationError as exc:
         warnings.append(str(exc))
+        return False
+    try:
+        changed = _changed_since_copy(tombstone, resolved_memory, locale=locale)
+        detail = ", ".join(changed[:_MAX_LISTED_PATHS])
+    except (MigrationError, OSError) as exc:
+        # Unverifiable is treated as changed: keeping the source loses nothing.
+        changed, detail = [str(tombstone)], str(exc)
+    if changed:
+        stranded = _undo_moves(moves)
+        warnings.append(
+            t(
+                "migration.warning.source_changed",
+                locale=locale,
+                count=len(changed),
+                paths=detail,
+            )
+        )
+        if stranded:
+            warnings.append(
+                t(
+                    "migration.warning.quarantine_kept",
+                    locale=locale,
+                    path=tombstone,
+                    stranded="; ".join(stranded[:_MAX_LISTED_PATHS]),
+                )
+            )
+        else:
+            with suppress(OSError):
+                tombstone.rmdir()
         return False
     left = _delete_tree(tombstone)
     if left:
@@ -603,14 +744,11 @@ def _verify_cleanup_matches_destination(
     sidecar_pairs, memory_pairs = _collect_migration_pairs(
         resolved_vault, resolved_memory, locale=locale
     )
-    differing: list[str] = []
-    for src_file, dst_file, rel_label in memory_pairs:
-        source_digest = _sha256_file(src_file)
-        if dst_file.is_file() and _sha256_file(dst_file) == source_digest:
-            continue
-        if manifest.get(rel_label) == source_digest:
-            continue
-        differing.append(rel_label)
+    differing = [
+        rel_label
+        for src_file, dst_file, rel_label in memory_pairs
+        if not _memory_file_is_copied(src_file, dst_file, rel_label, manifest)
+    ]
     for _src_file, dst_file, rel_label in sidecar_pairs:
         if rel_label.split("/")[1] in _DIVERGING_SIDECAR_ENTRIES:
             continue
@@ -673,18 +811,8 @@ async def _cleanup_source_only(
         blocked = _clients_on_source_message(resolved_vault, resolved_memory, locale=locale)
         if blocked is not None:
             raise MigrationError(blocked)
-        tombstone = _quarantine_source(resolved_vault, locale=locale)
-        left = _delete_tree(tombstone)
-        if left:
-            warnings.append(
-                t(
-                    "migration.warning.tombstone_left",
-                    locale=locale,
-                    path=tombstone,
-                    detail="; ".join(left[:_MAX_LISTED_PATHS]),
-                )
-            )
-    if not left:
+        cleaned = _clean_source(resolved_vault, resolved_memory, warnings, locale=locale)
+    if cleaned:
         _remove_lock_leftovers(resolved_vault)
     return MigrationResult(
         vault_path=resolved_vault,
@@ -694,7 +822,7 @@ async def _cleanup_source_only(
         verified_files=0,
         indexed_notes=0,
         indexed_chunks=0,
-        source_cleaned=not left,
+        source_cleaned=cleaned,
         warnings=warnings,
     )
 
@@ -786,6 +914,9 @@ async def migrate_vault_to_dual(
             all_pairs, resolved_memory, locale=locale
         )
 
+        _remove_vanished_copies(
+            resolved_vault, resolved_memory, memory_pairs, warnings, locale=locale
+        )
         initialize_vault(resolved_memory, force=False)
 
         write_roots = default_write_paths(resolved_vault, resolved_memory)
@@ -834,7 +965,9 @@ async def migrate_vault_to_dual(
                 warnings.append(blocked)
                 cleanup_blocked_by_clients = True
             else:
-                source_cleaned = _clean_source(resolved_vault, warnings, locale=locale)
+                source_cleaned = _clean_source(
+                    resolved_vault, resolved_memory, warnings, locale=locale
+                )
 
     if source_cleaned:
         _remove_lock_leftovers(resolved_vault)
