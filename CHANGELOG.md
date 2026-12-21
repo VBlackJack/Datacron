@@ -7,6 +7,12 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
+## [Unreleased]
+
+### Changed
+
+- **Index repair no longer resolves every note**: the walk that precedes a search proves each folder once and asks the filesystem for the real path of a note only when the note is a link, a reparse point or reached through one. On a synthetic vault of 1,500 notes the walk and its admission went from about 2.1 s to 1.2 s. Confinement answers are unchanged, and reading a note still checks its full path.
+
 ## [2026.1214.00] - 2026-12-14
 
 ### Added
