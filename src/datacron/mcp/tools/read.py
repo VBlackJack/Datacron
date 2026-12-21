@@ -19,7 +19,9 @@ import asyncio
 import json
 import re
 import time
+import unicodedata
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -30,6 +32,7 @@ from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import (
     CANONICAL_ULID_PATTERN,
     CHUNK_CONTEXT_SEPARATOR,
+    ESSENTIAL_RECALL_MATCH_LEAD_CHARS,
     TOKEN_ESTIMATE_CHARS_PER_TOKEN,
 )
 from datacron.core.frontmatter import (
@@ -722,6 +725,100 @@ async def _resolve_historical_note(
     return note, extra
 
 
+@dataclass(frozen=True, slots=True)
+class ExcerptFocus:
+    """Where a search matched a note, so its excerpt can be cut around the match.
+
+    The lines are those of the matched chunk, counted in the whole file. ``terms``
+    are the words to look for inside them.
+    """
+
+    line_start: int
+    line_end: int
+    terms: tuple[str, ...]
+
+
+def _fold_in_place(text: str) -> str:
+    """Drop case and accents one character at a time, so offsets stay valid."""
+    return "".join(
+        unicodedata.normalize("NFKD", character)[:1].casefold()[:1] or character
+        for character in text
+    )
+
+
+def _excerpt_offset(content: str, first: int, last: int, focus: ExcerptFocus, limit: int) -> int:
+    """Return the page offset that shows the match found in ``content[first:last]``.
+
+    Zero when the first page already holds it. Otherwise the page starts a little
+    before the line that carries the most of the terms, or before the chunk when
+    none of them is spelled out in it.
+    """
+    lines = split_markdown_lines(content)
+    position = sum(len(line) for line in lines[:first])
+    match, best = position, 0
+    terms = {_fold_in_place(term) for term in focus.terms}
+    for line in lines[first:last]:
+        folded = _fold_in_place(line)
+        found = [term for term in terms if term in folded]
+        score = sum(len(term) for term in found)
+        if score > best:
+            match, best = position + min(folded.find(term) for term in found), score
+        position += len(line)
+    if match + ESSENTIAL_RECALL_MATCH_LEAD_CHARS <= limit:
+        return 0
+    start = match - ESSENTIAL_RECALL_MATCH_LEAD_CHARS
+    line_start = content.rfind("\n", 0, start) + 1
+    return line_start if match - line_start < limit // 2 else max(start, 0)
+
+
+def _build_focused_payload(
+    app: DatacronApp,
+    note: Note,
+    focus: ExcerptFocus,
+    *,
+    limit: int,
+    freshness: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Page the section that holds the matched chunk, at the match.
+
+    The section is found by the chunk's line, not by its heading trail: the trail
+    is a joined string that a heading containing the separator splits wrongly, and
+    that a repeated heading leaves ambiguous.
+    """
+    lines = split_markdown_lines(note.content)
+    offset = content_line_offset(note)
+    first = min(max(focus.line_start - offset - 1, 0), max(len(lines) - 1, 0))
+    last = max(focus.line_end - offset, first + 1)
+    headings = markdown_headings(lines)
+    enclosing = [index for index, item in enumerate(headings) if item.start <= first]
+    if not enclosing:
+        return _build_full_payload(
+            app,
+            note,
+            offset=0,
+            limit=limit,
+            freshness=freshness,
+            focus=(focus, first, last),
+        )
+    ancestries = heading_ancestry(headings)
+    index = enclosing[-1]
+    trail = [ancestor.text for ancestor in ancestries[index]]
+    occurrence = sum(
+        [ancestor.text for ancestor in ancestors] == trail for ancestors in ancestries[: index + 1]
+    )
+    start = headings[index].start
+    return _build_section_payload(
+        app,
+        note,
+        trail,
+        occurrence,
+        offset=0,
+        limit=limit,
+        freshness=freshness,
+        focus=(focus, first - start, last - start),
+    )
+
+
 async def _get_note_impl(
     app: DatacronApp,
     *,
@@ -733,6 +830,7 @@ async def _get_note_impl(
     heading_occurrence: int | None = None,
     with_freshness: bool = True,
     as_of: str | None = None,
+    focus: ExcerptFocus | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     validation_error = _validate_get_note_request(fmt=fmt, offset=offset, limit=limit)
@@ -795,7 +893,15 @@ async def _get_note_impl(
         # One verdict per read, computed before any builder fits the page to the budget.
         freshness = _note_freshness(app, note) if with_freshness else None
         payload = (
-            _build_section_payload(
+            _build_focused_payload(
+                app,
+                note,
+                focus,
+                limit=limit or app.settings.get_note_max_tokens * TOKEN_ESTIMATE_CHARS_PER_TOKEN,
+                freshness=freshness,
+            )
+            if focus is not None
+            else _build_section_payload(
                 app,
                 note,
                 heading_path,
@@ -987,6 +1093,7 @@ def _build_section_payload(
     limit: int | None,
     freshness: dict[str, Any] | None = None,
     extra: Mapping[str, Any] | None = None,
+    focus: tuple[ExcerptFocus, int, int] | None = None,
 ) -> dict[str, Any]:
     lines = split_markdown_lines(note.content)
     headings = markdown_headings(lines)
@@ -1059,6 +1166,7 @@ def _build_section_payload(
         section=section,
         freshness=freshness,
         extra=extra,
+        focus=focus,
     )
 
 
@@ -1519,6 +1627,7 @@ def _build_full_payload(
     section: dict[str, Any] | None = None,
     freshness: dict[str, Any] | None = None,
     extra: Mapping[str, Any] | None = None,
+    focus: tuple[ExcerptFocus, int, int] | None = None,
 ) -> dict[str, Any]:
     max_tokens = app.settings.get_note_max_tokens
     max_chars = max_tokens * TOKEN_ESTIMATE_CHARS_PER_TOKEN
@@ -1529,6 +1638,10 @@ def _build_full_payload(
             else note.content
         )
     total_chars = len(retrieval_content)
+    if focus is not None:
+        # Measured on the text that is paged, which redaction may have changed.
+        match, first, last = focus
+        offset = _excerpt_offset(retrieval_content, first, last, match, limit or max_chars)
     start = min(offset, total_chars)
     requested_limit = limit if limit is not None else max_chars
     limit_applied = min(requested_limit, max_chars)

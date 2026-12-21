@@ -82,6 +82,7 @@ from datacron.mcp.tools.payloads import (
     _sanitize_retrieval_metadata,
 )
 from datacron.mcp.tools.read import (
+    ExcerptFocus,
     _get_note_impl,
     _read_note_by_rel_path,
     _resolve_note,
@@ -128,7 +129,9 @@ _TOOL_WHAT_CHANGED: Final[str] = "what_changed"
 _MARKDOWN_SUFFIX: Final[str] = ".md"
 _POSIX_SEPARATOR: Final[str] = "/"
 _WINDOWS_SEPARATOR: Final[str] = "\\"
-_HEADING_TRAIL_SEPARATOR: Final[str] = " / "
+_HIGHLIGHT_PATTERN: Final[re.Pattern[str]] = re.compile(r"\*\*([^*\n]+)\*\*")
+# Shorter words match inside too many others to say where the answer is.
+_QUESTION_WORD_PATTERN: Final[re.Pattern[str]] = re.compile(r"\w{3,}")
 _ENTRY_CONTINUATION_INDENT: Final[str] = "    "
 _TITLE_LEADING_MARKERS: Final[re.Pattern[str]] = re.compile(r"^[#>*\-\s]+")
 _LINE_BREAK: Final[re.Pattern[str]] = re.compile(r"\r\n|\r|\n")
@@ -628,12 +631,6 @@ async def _remember_impl(
         return _internal_error_response(_TOOL_REMEMBER, started)
 
 
-def _heading_trail(header_path: str) -> list[str]:
-    if not header_path:
-        return []
-    return [part for part in header_path.split(_HEADING_TRAIL_SEPARATOR) if part]
-
-
 def _recall_scope_filters(
     app: DatacronApp, scope: str | None
 ) -> tuple[str | None, list[str] | None]:
@@ -694,8 +691,17 @@ async def _recall_freshness(
     return verdict, resolved_frontmatter.get("last_verified")
 
 
+def _match_terms(snippet: str, question: str) -> tuple[str, ...]:
+    """Words that locate a match: what the index highlighted, then the question's."""
+    return tuple(
+        dict.fromkeys(
+            [*_HIGHLIGHT_PATTERN.findall(snippet), *_QUESTION_WORD_PATTERN.findall(question)]
+        )
+    )
+
+
 async def _recall_item(
-    app: DatacronApp, hit: dict[str, Any], *, today: date
+    app: DatacronApp, hit: dict[str, Any], *, question: str, today: date
 ) -> dict[str, Any] | None:
     note_id = str(hit.get("note_id") or "")
     shown_rel_path = str(hit["note_rel_path"])
@@ -703,39 +709,35 @@ async def _recall_item(
     read_more_id = (
         note_id if REDACTED in shown_rel_path and target_id == note_id else shown_rel_path
     )
-    trail = _heading_trail(str(hit.get("header_path") or ""))
-    payload: dict[str, Any] = {}
+    focus = ExcerptFocus(
+        line_start=int(hit["line_start"]),
+        line_end=int(hit["line_end"]),
+        terms=_match_terms(str(hit.get("snippet") or ""), question),
+    )
+    payload = await _get_note_impl(
+        app,
+        id_or_path=target_id,
+        fmt="full",
+        limit=ESSENTIAL_RECALL_EXCERPT_MAX_CHARS,
+        with_freshness=False,
+        focus=focus,
+    )
+    if "error" in payload:
+        return None
     read_more: dict[str, Any] = {
         "tool": "get_note",
         "id_or_path": read_more_id,
-        "heading_path": trail or None,
+        "heading_path": None,
     }
-    if trail:
-        payload = await _get_note_impl(
-            app,
-            id_or_path=target_id,
-            fmt="full",
-            limit=ESSENTIAL_RECALL_EXCERPT_MAX_CHARS,
-            heading_path=trail,
-            with_freshness=False,
-        )
-    if not trail or "error" in payload:
-        # No usable section: read the opening page of the note, capped like a section.
-        payload = await _get_note_impl(
-            app,
-            id_or_path=target_id,
-            fmt="full",
-            limit=ESSENTIAL_RECALL_EXCERPT_MAX_CHARS,
-            with_freshness=False,
-        )
-        read_more = {"tool": "get_note", "id_or_path": read_more_id, "heading_path": None}
-        trail = []
-        if "error" in payload:
-            return None
+    section = payload.get("section")
+    shown_trail: list[str] = []
+    if isinstance(section, dict):
+        shown_trail = section["heading_path"]
+        read_more["heading_path"] = shown_trail
+        if section["matching_headings"] > 1:
+            read_more["heading_occurrence"] = section["heading_occurrence"]
     frontmatter = payload.get("frontmatter")
     last_verified = frontmatter.get("last_verified") if isinstance(frontmatter, dict) else None
-    section = payload.get("section")
-    shown_trail = section["heading_path"] if isinstance(section, dict) else trail
     item: dict[str, Any] = {
         "rel_path": payload["rel_path"],
         "title": payload.get("title", ""),
@@ -785,7 +787,7 @@ async def _recall_impl(
         items: list[dict[str, Any]] = []
         today = utc_today()
         for hit in found["results"][:bounded]:
-            item = await _recall_item(app, hit, today=today)
+            item = await _recall_item(app, hit, question=found["query"], today=today)
             if item is not None:
                 items.append(item)
     except Exception:

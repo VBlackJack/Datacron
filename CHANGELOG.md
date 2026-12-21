@@ -18,6 +18,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - **`get_backlinks` no longer answers "none" after another process or an editor writes**: the index is repaired before the target is resolved, and the alias cache is dropped when the index generation moved.
 - **One process indexing no longer fails the reads of another**: a bulk index pass now also commits on elapsed time, and a read that finds the index locked serves it as it stands instead of returning `internal_error`.
 - **A sweep no longer deletes the row of a note another process just indexed**: before a row is dropped as vanished, the vault is walked again.
+- **`recall` excerpts show the match**: the section is located from the matched chunk, so a heading holding " / " or repeated in a note no longer yields the opening page, and a match far into a section is paged to.
 
 ## [2026.1214.00] - 2026-12-14
 
