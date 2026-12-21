@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import stat
+import sys
 import warnings
 import zipfile
 from collections import Counter
@@ -235,9 +236,12 @@ def test_a_link_in_an_archived_folder_is_refused(tmp_path: Path) -> None:
         link.symlink_to(outside, target_is_directory=True)
     except OSError:
         # Creating a symlink needs a privilege on Windows; a junction does not.
-        import _winapi
+        if sys.platform == "win32":
+            import _winapi
 
-        _winapi.CreateJunction(str(outside), str(link))
+            _winapi.CreateJunction(str(outside), str(link))
+        else:
+            raise
 
     with pytest.raises(BackupError) as refused:
         _export(source, tmp_path / "a.zip")

@@ -117,15 +117,14 @@ def is_synced(path: Path, environ: Mapping[str, str] | None = None) -> bool:
 
 def fixed_drives() -> list[Path]:
     """Return the fixed drives of a Windows computer; elsewhere none is guessed."""
-    if sys.platform != "win32":
-        return []
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    mask = kernel32.GetLogicalDrives()
     drives: list[Path] = []
-    for index, letter in enumerate(_DRIVE_LETTERS):
-        root = f"{letter}:\\"
-        if mask & (1 << index) and kernel32.GetDriveTypeW(root) == _DRIVE_FIXED:
-            drives.append(Path(root))
+    if sys.platform == "win32":
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        mask = kernel32.GetLogicalDrives()
+        for index, letter in enumerate(_DRIVE_LETTERS):
+            root = f"{letter}:\\"
+            if mask & (1 << index) and kernel32.GetDriveTypeW(root) == _DRIVE_FIXED:
+                drives.append(Path(root))
     return drives
 
 
