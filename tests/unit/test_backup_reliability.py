@@ -555,15 +555,23 @@ def test_names_a_casefold_would_confuse_are_both_archived(vaults: Vaults, tmp_pa
     assert restored == set(names)
 
 
-def _merge_names(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make the import staging folders blind to case and Unicode form."""
+def _merge_names(monkeypatch: pytest.MonkeyPatch, *paths: str) -> None:
+    """Make the import staging folders blind to case and Unicode form for ``paths``.
+
+    Only the names the test gives are folded: every other one, the configuration the
+    import writes and renames for instance, must stay as it is on any disk.
+    """
+    given = {archive_module._folded(name) for path in paths for name in path.split("/")}
     real_open, real_mkdir, real_utime = Path.open, Path.mkdir, os.utime
 
     def merged(path: Path) -> Path:
         parts = path.parts
         for index, part in enumerate(parts):
             if part.startswith(".dc-import-"):
-                inside = (archive_module._folded(name) for name in parts[index + 1 :])
+                inside = (
+                    folded if (folded := archive_module._folded(name)) in given else name
+                    for name in parts[index + 1 :]
+                )
                 return Path(*parts[: index + 1], *inside)
         return path
 
@@ -614,7 +622,7 @@ def test_names_the_disk_merges_are_both_restored_and_named(
     landed: str,
 ) -> None:
     archive = _archive_holding(vaults, tmp_path, first, second)
-    _merge_names(monkeypatch)
+    _merge_names(monkeypatch, first, second)
 
     result = _invoke("import", archive, *_new_targets(tmp_path), "--json")
 
@@ -628,8 +636,9 @@ def test_names_the_disk_merges_are_both_restored_and_named(
 def test_folders_the_disk_merges_stay_merged_and_are_named(
     vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    archive = _archive_holding(vaults, tmp_path, "_memory/proj/one.md", "_memory/PROJ/two.md")
-    _merge_names(monkeypatch)
+    paths = ("_memory/proj/one.md", "_memory/PROJ/two.md")
+    archive = _archive_holding(vaults, tmp_path, *paths)
+    _merge_names(monkeypatch, *paths)
 
     result = _invoke("import", archive, *_new_targets(tmp_path))
 
