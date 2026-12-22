@@ -21,6 +21,7 @@ import html
 import json
 import logging
 import os
+import shlex
 import shutil
 import sys
 import tempfile
@@ -1776,6 +1777,7 @@ def test_doctor_and_the_card_say_the_backup_saves_another_memory_vault(
 ) -> None:
     _configure(vaults, tmp_path / "backups")
     memory = _other_memory(tmp_path)
+    _client_file(vaults, ".mcp.json", "mcpServers", memory)
     settings = vaults.settings.model_copy(update={"memory_root": memory})
 
     report = run_doctor(vaults.vault, settings=settings, clients=[])
@@ -1833,6 +1835,7 @@ def test_configure_for_the_same_documents_vault_replaces_the_former_backup(
     _invoke("backup", "run")
     kept = _archives(destination)
     memory = _other_memory(tmp_path)
+    _client_file(vaults, ".mcp.json", "mcpServers", memory)
 
     result = _invoke("backup", "configure", "--vault", vaults.vault, "--memory-vault", memory)
     profile = _profile()
@@ -1874,6 +1877,7 @@ def test_the_commands_that_move_the_memory_say_the_backup_did_not_follow(
     _invoke("backup", "configure", "--destination", tmp_path / "backups", "--vault", single.vault)
     before = backup_config_path().read_bytes()
     memory = tmp_path / "memory2"
+    _client_file(single, ".mcp.json", "mcpServers", memory)
     extra: list[object] = ["--yes"] if command == "setup" else []
 
     result = _invoke(
@@ -2041,3 +2045,24 @@ def test_a_real_move_is_still_said_and_replaced(vaults: Vaults, tmp_path: Path) 
     assert _MOVED in ran.output
     assert "replaces" in replaced.output
     assert _profile().memory_root == str(memory)
+
+
+def test_with_nothing_declared_both_backups_are_kept_and_one_can_be_removed(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    destination = tmp_path / "backups"
+    _configure(vaults, destination)
+    memory = _other_memory(tmp_path)
+    before = _state_for(vaults, memory)
+
+    second = _invoke("backup", "configure", "--destination", destination,
+                     "--vault", vaults.vault, "--memory-vault", memory)  # fmt: skip
+    (line,) = [row for row in second.output.splitlines() if "is kept" in row]
+    command = shlex.split(line.split("run: ", 1)[1])
+    shutil.rmtree(vaults.base)
+    removed = _invoke(*command[1:])
+
+    assert before == "none"
+    assert command[0] == "datacron"
+    assert str(vaults.base) in removed.output
+    assert [profile.memory_root for profile in read_profiles()[0].values()] == [str(memory)]

@@ -45,6 +45,7 @@ __all__ = [
     "former_backups",
     "moved_notice",
     "read_backup_health",
+    "remove_command",
 ]
 
 BackupState = Literal[
@@ -120,6 +121,18 @@ def moved_notice(vault: Path, memory: Path | None) -> str | None:
     )
 
 
+def remove_command(profile: BackupProfile) -> str | None:
+    """Return the command that removes one backup, ready to paste.
+
+    ``None`` when a folder name holds a character that cannot be shown as it is.
+    """
+    command = (
+        f"{_CONFIGURE_COMMAND} --remove --vault {powershell_quoted(profile.vault_root)}"
+        f" --memory-vault {powershell_quoted(profile.memory_root or profile.vault_root)}"
+    )
+    return command if shows_as_is(command) else None
+
+
 def find_profile(memory_base: Path) -> tuple[str, BackupProfile] | None:
     """Return the key and settings of the backup of a vault, when one is configured."""
     now = datetime.now(UTC)
@@ -153,17 +166,15 @@ def _newest_problems(memory_base: Path) -> int:
 def former_backups(
     profiles: Mapping[str, BackupProfile], documents: Path, memory_base: Path
 ) -> list[tuple[str, BackupProfile]]:
-    """Return the backups of ``documents`` whose memory vault was abandoned for ``memory_base``.
+    """Return the backups of ``documents`` whose memory vault was abandoned.
 
-    A backup whose memory vault something still declares is not one of them. The
-    newest configuration comes last.
+    Empty when ``memory_base`` has its own backup. One whose memory vault is still
+    declared, or that nothing contradicts, is not one of them. The newest comes last.
     """
     return [
         (key, profile)
         for key, profile in profiles_of_documents(profiles, documents, memory_base)
-        if memory_that_replaced(
-            documents, Path(profile.memory_root or profile.vault_root), current=memory_base
-        )
+        if memory_that_replaced(documents, Path(profile.memory_root or profile.vault_root))
         is not None
     ]
 

@@ -182,10 +182,11 @@ Relancer `configure` sur le même dossier garde `--synced`, `--with-history` et 
 que tu ne donnes pas d'option, et dit ce qui a été repris. `--not-synced` et `--without-history`
 les annulent.
 
-Un ancien vault mémoire n'est tenu pour abandonné que si plus rien ne le déclare : ni les
-réglages ni aucune entrée de client de ce vault de documentation, tous lisibles. Deux clients
-peuvent utiliser deux vaults mémoire : `configure` ajoute alors une seconde sauvegarde et les deux
-tournent. Pour un vault abandonné, `configure` pour le même vault de documentation remplace
+Un ancien vault mémoire n'est tenu pour abandonné que sur une preuve positive : les réglages ou
+une entrée de client de ce vault de documentation nomment un autre vault mémoire, aucun ne nomme
+l'ancien, et tous sont lisibles. Sinon `configure` ajoute une seconde sauvegarde, les deux
+tournent, et il affiche la commande qui retire l'autre. Pour un vault mémoire abandonné,
+`configure` pour le même vault de documentation remplace
 l'ancienne sauvegarde : il reprend sa destination et ses options, sauf si tu en donnes d'autres, et dit que
 les archives déjà écrites sont conservées et ne sont plus purgées. En attendant, `datacron doctor`,
 le Companion et `session_context` disent que la sauvegarde régulière enregistre encore l'ancien

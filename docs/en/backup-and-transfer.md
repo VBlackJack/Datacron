@@ -175,9 +175,10 @@ folder but cannot confirm that the upload happened: check your sync client.
 Running `configure` again on the same folder keeps `--synced`, `--with-history` and the interval
 unless you give an option, and says what it kept. `--not-synced` and `--without-history` undo them.
 
-A former memory vault counts as abandoned only when nothing declares it any more: neither the
-settings nor any client entry of that documents vault, all of them readable. Two clients may use
-two memory vaults: `configure` then adds a second backup and both run. For an abandoned one,
+A former memory vault counts as abandoned only on positive evidence: the settings or a client
+entry of that documents vault name another memory vault, none names the former one, and all of
+them can be read. Otherwise `configure` adds a second backup, both run, and it prints the command
+that removes the other one. For an abandoned memory vault,
 `configure` for the same documents vault replaces the former backup: it
 takes its destination and options unless you give others, and says that the archives already
 written are kept and no longer rotated. Until then, `datacron doctor`, the Companion and

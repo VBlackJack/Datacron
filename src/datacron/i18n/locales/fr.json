@@ -741,6 +741,7 @@
       "remove_ambiguous": "Plusieurs sauvegardes utilisent ce vault de documentation. Nommez-en une avec --memory-vault.",
       "replaced": "Ceci remplace la sauvegarde de {vault}. Les archives déjà écrites sont conservées et ne sont plus purgées.",
       "removed": "La sauvegarde de {vault} est retirée. Les archives déjà écrites sont conservées et ne sont plus purgées.",
+      "other_kept": "La sauvegarde de {vault} est conservée. Si ce vault mémoire ne sert plus, lancez : {command}",
       "configure_next": "Lancez 'datacron backup run' maintenant, puis 'datacron backup schedule' pour la rendre quotidienne.",
       "not_due": "{vault} : la dernière sauvegarde est assez récente, rien à faire.",
       "busy": "{vault} : une sauvegarde est déjà en cours.",

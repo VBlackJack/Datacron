@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -82,7 +83,7 @@ from datacron.backup.status import (
     status_of,
 )
 from datacron.backup_health import configure_command as configure_backup_command
-from datacron.backup_health import former_backups
+from datacron.backup_health import former_backups, remove_command
 from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP
 from datacron.cli_locale import cli_locale
 from datacron.cli_locale import ct as t
@@ -725,7 +726,7 @@ def configure_command(
         )
         typer.echo(t("cli.backup.configured", path=folder))
         _warn_dropped_folders(previous, sources)
-        _show_replaced([former for _old, former in replaced])
+        _show_former_backups([former for _old, former in replaced], key, profile)
         if kept.names:
             typer.echo(t("cli.backup.kept_options", options=" ".join(kept.names)))
         if synced and not with_history and not local_refused:
@@ -765,11 +766,26 @@ def _show_kept_archives(profile: BackupProfile) -> None:
         typer.echo(f"  {printable(str(record.path))}")
 
 
-def _show_replaced(former_profiles: Sequence[BackupProfile]) -> None:
-    for former in former_profiles:
+def _show_former_backups(
+    replaced: Sequence[BackupProfile], key: str, configured: BackupProfile
+) -> None:
+    """Say what became of the other backups of this documents vault."""
+    for former in replaced:
         saved = printable(former.memory_root or former.vault_root)
         typer.echo(t("cli.backup.replaced", vault=saved))
         _show_kept_archives(former)
+    _show_other_backups(key, configured)
+
+
+def _show_other_backups(key: str, configured: BackupProfile) -> None:
+    """Say which other backups of this documents vault are kept, and how to remove one."""
+    documents = os.path.normcase(configured.vault_root)
+    for other_key, other in read_profiles()[0].items():
+        if other_key == key or os.path.normcase(other.vault_root) != documents:
+            continue
+        saved = printable(other.memory_root or other.vault_root)
+        command = remove_command(other) or t("backup.notice.invisible_name")
+        typer.echo(t("cli.backup.other_kept", vault=saved, command=command))
 
 
 def _remove_backup(

@@ -741,6 +741,7 @@
       "remove_ambiguous": "Several backups use this documents vault. Name one with --memory-vault.",
       "replaced": "This replaces the backup of {vault}. The archives already written are kept and are no longer rotated.",
       "removed": "The backup of {vault} is removed. The archives already written are kept and are no longer rotated.",
+      "other_kept": "The backup of {vault} is kept. If that memory vault is no longer used, run: {command}",
       "configure_next": "Run 'datacron backup run' now, then 'datacron backup schedule' to make it daily.",
       "not_due": "{vault}: the last backup is recent enough, nothing to do.",
       "busy": "{vault}: a backup is already running.",

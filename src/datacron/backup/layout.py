@@ -249,23 +249,19 @@ def _declared_memories(vault: Path) -> list[Path] | None:
     return None if unreadable else declared
 
 
-def memory_that_replaced(
-    vault_root: Path, former_base: Path, *, current: Path | None = None
-) -> Path | None:
+def memory_that_replaced(vault_root: Path, former_base: Path) -> Path | None:
     """Return the memory vault used instead of ``former_base``, when it was abandoned.
 
-    ``former_base`` counts as abandoned only when it is known that nothing declares
-    it any more for the documents vault ``vault_root``: two clients may well use two
-    memory vaults. ``current`` is the memory vault in use, when the caller has one.
+    Only positive evidence counts: the settings or a client entry of the documents
+    vault ``vault_root`` name another memory vault, and none names ``former_base``.
+    Two clients may well use two memory vaults, and a vault nobody declares may
+    still be in use.
     """
-    vault = _resolved(vault_root)
-    declared = _declared_memories(vault)
-    if declared is None:
+    declared = _declared_memories(_resolved(vault_root))
+    if not declared:
         return None
-    if current is not None:
-        declared = [_resolved(current), *declared]
     held = os.path.normcase(_resolved(former_base))
-    if not declared or held in {os.path.normcase(path) for path in declared}:
+    if held in {os.path.normcase(path) for path in declared}:
         return None
     return declared[0]
 
