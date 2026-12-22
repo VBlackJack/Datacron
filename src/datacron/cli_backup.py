@@ -24,7 +24,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Final
+from typing import Annotated, Any, Final, NoReturn
 
 import typer
 
@@ -51,7 +51,7 @@ from datacron.backup.layout import (
     VaultSources,
     discover_sources,
     ensure_writable,
-    memory_that_replaced,
+    memories_that_replaced,
     read_client_environments,
 )
 from datacron.backup.restore import ImportResult, import_archive, role_path
@@ -686,7 +686,7 @@ def configure_command(
         profiles, read_hash = read_profiles()
         key = profile_key(sources.memory_base)
         previous = profiles.get(key)
-        replaced = former_backups(profiles, sources.vault_root, sources.memory_base)
+        replaced = _migrated_backups(profiles, sources)
         # What is not given comes from the backup this one replaces.
         held = previous or (replaced[-1][1] if replaced else None)
         if destination is None and previous is None and held is not None:
@@ -748,6 +748,23 @@ def _confirm_picked(folder: Path, *, picked: bool) -> None:
         raise BackupError("backup.error.cancelled")
 
 
+def _migrated_backups(
+    profiles: dict[str, BackupProfile], sources: VaultSources
+) -> list[tuple[str, BackupProfile]]:
+    """Return the backups this one replaces: those of a single vault since split in two.
+
+    A former dedicated memory vault is kept: a client Datacron cannot see may use it.
+    """
+    if sources.memory_root is None:
+        return []
+    return [
+        (key, profile)
+        for key, profile in former_backups(profiles, sources.vault_root, sources.memory_base)
+        if profile_key(Path(profile.memory_root or profile.vault_root))
+        == profile_key(Path(profile.vault_root))
+    ]
+
+
 def _show_left_behind(profile: BackupProfile, folder: Path) -> None:
     """List the archives a change of destination leaves in the former folder."""
     left = [
@@ -799,17 +816,37 @@ def _remove_backup(
     if named is None:
         fail(t("cli.backup.remove_unnamed"), exit_code=EXIT_USAGE_ERROR)
     profiles, read_hash = read_profiles()
+    # Exactly what the options name, or nothing: a second run must not remove another.
     key = profile_key(named)
-    if key not in profiles:
-        matching = _selected(vault, memory_vault)
-        if len(matching) > 1:
-            fail(t("cli.backup.remove_ambiguous"), exit_code=EXIT_USAGE_ERROR)
-        key = next(iter(matching))
-    former = profiles[key]
+    former = profiles.get(key)
+    if former is not None and not _is_named(former, vault, memory_vault):
+        former = None
+    if former is None:
+        _refuse_removal(profiles, vault or named)
     remove_profile(key, expected_hash=read_hash)
     saved = printable(former.memory_root or former.vault_root)
     typer.echo(t("cli.backup.removed", vault=saved))
     _show_kept_archives(former)
+
+
+def _is_named(profile: BackupProfile, vault: Path | None, memory_vault: Path | None) -> bool:
+    """Whether the options name this backup; ``--vault`` alone names a single vault."""
+    documents = profile_key(Path(profile.vault_root))
+    if vault is not None and profile_key(vault) != documents:
+        return False
+    return memory_vault is not None or (
+        profile_key(Path(profile.memory_root or profile.vault_root)) == documents
+    )
+
+
+def _refuse_removal(profiles: dict[str, BackupProfile], documents: Path) -> NoReturn:
+    """Say that nothing was removed, and how to remove the backups there are."""
+    lines = [t("cli.backup.remove_none")]
+    wanted = profile_key(documents)
+    for profile in profiles.values():
+        if profile_key(Path(profile.vault_root)) == wanted:
+            lines.append(remove_command(profile) or t("backup.notice.invisible_name"))
+    fail("\n".join(lines), exit_code=EXIT_USAGE_ERROR)
 
 
 def _selected(vault: Path | None, memory_vault: Path | None) -> dict[str, BackupProfile]:
@@ -851,7 +888,10 @@ def _memory_change(profile: BackupProfile) -> Path | None:
     try:
         vault = Path(profile.vault_root)
         saved = profile.memory_root or profile.vault_root
-        changed = memory_that_replaced(vault, Path(saved))
+        declared = memories_that_replaced(vault, Path(saved))
+        # A replacing memory vault with its own backup needs no warning any more.
+        backed_up = read_profiles()[0]
+        changed = next((path for path in declared if profile_key(path) not in backed_up), None)
         if changed is None:
             return None
         command = configure_backup_command(vault, changed)

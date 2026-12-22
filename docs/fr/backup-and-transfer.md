@@ -184,15 +184,19 @@ les annulent.
 
 Un ancien vault mémoire n'est tenu pour abandonné que sur une preuve positive : les réglages ou
 une entrée de client de ce vault de documentation nomment un autre vault mémoire, aucun ne nomme
-l'ancien, et tous sont lisibles. Sinon `configure` ajoute une seconde sauvegarde, les deux
-tournent, et il affiche la commande qui retire l'autre. Pour un vault mémoire abandonné,
-`configure` pour le même vault de documentation remplace
-l'ancienne sauvegarde : il reprend sa destination et ses options, sauf si tu en donnes d'autres, et dit que
-les archives déjà écrites sont conservées et ne sont plus purgées. En attendant, `datacron doctor`,
-le Companion et `session_context` disent que la sauvegarde régulière enregistre encore l'ancien
-vault mémoire, et `setup` et `migrate-memory` affichent la commande.
-`datacron backup configure --remove --vault <dossier>` (et `--memory-vault`) retire une sauvegarde
-des réglages de cet ordinateur ; ses archives sont conservées.
+l'ancien, et tous sont lisibles. Tant que le vault mémoire utilisé n'a pas sa propre sauvegarde,
+`datacron doctor`, le Companion et `session_context` disent que la sauvegarde régulière enregistre
+encore l'ancien vault mémoire, et `setup` et `migrate-memory` affichent la commande.
+
+`configure` ne remplace une ancienne sauvegarde qu'après une vraie migration : l'ancienne
+enregistrait un vault unique, la nouvelle un vault de documentation et un vault mémoire séparé.
+Elle reprend alors sa destination et ses options, sauf si tu en donnes d'autres, et dit que les
+archives déjà écrites sont conservées et ne sont plus purgées. Dans tous les autres cas, les deux
+sauvegardes sont conservées, les deux tournent, et la commande qui retire l'autre est affichée.
+
+`datacron backup configure --remove` retire exactement la sauvegarde que les options nomment, ou
+rien : `--vault <dossier> --memory-vault <dossier>`, ou `--vault <dossier>` seul pour un vault
+unique. Ses archives sont conservées.
 
 ### 3. Les lancer
 

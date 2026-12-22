@@ -738,7 +738,7 @@
       "remove_help": "Retirer la sauvegarde de ce vault des réglages de cet ordinateur. Les archives sont conservées.",
       "remove_alone": "--remove n'accepte que --vault et --memory-vault.",
       "remove_unnamed": "Nommez le vault dont retirer la sauvegarde, avec --vault ou --memory-vault.",
-      "remove_ambiguous": "Plusieurs sauvegardes utilisent ce vault de documentation. Nommez-en une avec --memory-vault.",
+      "remove_none": "Aucune sauvegarde ne correspond à ces options ; rien n'a été retiré. Pour retirer une sauvegarde de ce vault de documentation, utilisez sa commande exacte :",
       "replaced": "Ceci remplace la sauvegarde de {vault}. Les archives déjà écrites sont conservées et ne sont plus purgées.",
       "removed": "La sauvegarde de {vault} est retirée. Les archives déjà écrites sont conservées et ne sont plus purgées.",
       "other_kept": "La sauvegarde de {vault} est conservée. Si ce vault mémoire ne sert plus, lancez : {command}",

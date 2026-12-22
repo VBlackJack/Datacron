@@ -90,7 +90,7 @@ __all__ = [
     "iter_documents",
     "iter_history",
     "iter_vault_files",
-    "memory_that_replaced",
+    "memories_that_replaced",
     "read_client_environments",
     "still_listed",
 ]
@@ -221,7 +221,12 @@ def read_client_environments(vault_root: Path) -> tuple[list[Mapping[str, object
         return [], 1
     for target in targets:
         try:
-            environments.extend(server.env for server in read_datacron_like_servers(target))
+            for server in read_datacron_like_servers(target):
+                # No folder name holds a NUL: an entry with one says nothing usable.
+                if any("\0" in str(value) for value in server.env.values()):
+                    unreadable += 1
+                else:
+                    environments.append(server.env)
         except (OSError, ValueError, RecursionError, MCPClientError):
             unreadable += 1
     return environments, unreadable
@@ -249,21 +254,21 @@ def _declared_memories(vault: Path) -> list[Path] | None:
     return None if unreadable else declared
 
 
-def memory_that_replaced(vault_root: Path, former_base: Path) -> Path | None:
-    """Return the memory vault used instead of ``former_base``, when it was abandoned.
+def memories_that_replaced(vault_root: Path, former_base: Path) -> list[Path]:
+    """Return the memory vaults used instead of ``former_base``, when it was abandoned.
 
     Only positive evidence counts: the settings or a client entry of the documents
     vault ``vault_root`` name another memory vault, and none names ``former_base``.
     Two clients may well use two memory vaults, and a vault nobody declares may
-    still be in use.
+    still be in use. Empty when ``former_base`` is not abandoned.
     """
     declared = _declared_memories(_resolved(vault_root))
     if not declared:
-        return None
+        return []
     held = os.path.normcase(_resolved(former_base))
     if held in {os.path.normcase(path) for path in declared}:
-        return None
-    return declared[0]
+        return []
+    return declared
 
 
 def _text(env: Mapping[str, object], key: str) -> str | None:

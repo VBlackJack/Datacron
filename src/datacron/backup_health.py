@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Final, Literal
 
 from datacron.backup import BackupError, powershell_quoted, printable, shows_as_is
-from datacron.backup.layout import memory_that_replaced
+from datacron.backup.layout import memories_that_replaced
 from datacron.backup.settings import BackupProfile, read_profiles
 from datacron.backup.status import (
     BackupStatus,
@@ -174,8 +174,7 @@ def former_backups(
     return [
         (key, profile)
         for key, profile in profiles_of_documents(profiles, documents, memory_base)
-        if memory_that_replaced(documents, Path(profile.memory_root or profile.vault_root))
-        is not None
+        if memories_that_replaced(documents, Path(profile.memory_root or profile.vault_root))
     ]
 
 

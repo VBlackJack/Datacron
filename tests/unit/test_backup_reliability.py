@@ -1825,12 +1825,14 @@ def test_a_run_for_a_memory_vault_no_longer_in_use_is_not_a_success(
 
 
 def test_configure_for_the_same_documents_vault_replaces_the_former_backup(
-    vaults: Vaults, tmp_path: Path
+    tmp_path: Path,
 ) -> None:
+    vaults = make_vaults(tmp_path / "single")
+    vaults.write("_memory/alpha.md", "# Alpha\n")
     destination = tmp_path / "backups"
     _invoke(
         "backup", "configure", "--destination", destination, "--interval-hours", "48",
-        *_flags(vaults),
+        "--vault", vaults.vault,
     )  # fmt: skip
     _invoke("backup", "run")
     kept = _archives(destination)
@@ -1861,8 +1863,12 @@ def test_remove_forgets_a_backup_and_keeps_its_archives(vaults: Vaults, tmp_path
         "backup", "configure", "--remove", "--destination", destination, *_flags(vaults),
         expect=_USAGE_EXIT,
     )  # fmt: skip
-    result = _invoke("backup", "configure", "--remove", "--vault", vaults.vault)
+    refused = _invoke(
+        "backup", "configure", "--remove", "--vault", vaults.vault, expect=_USAGE_EXIT
+    )
+    result = _invoke("backup", "configure", "--remove", *_flags(vaults))
 
+    assert "nothing was removed" in refused.output
     assert read_profiles()[0] == {}
     assert all(name in result.output for name in kept)
     assert _archives(destination) == kept
@@ -1974,7 +1980,7 @@ def test_a_failing_memory_check_stops_no_backup(
 
     destination = tmp_path / "backups"
     _configure(vaults, destination)
-    monkeypatch.setattr(cli_backup, "memory_that_replaced", broken)
+    monkeypatch.setattr(cli_backup, "memories_that_replaced", broken)
 
     _invoke("backup", "run")
 
@@ -2030,19 +2036,18 @@ def test_backups_sharing_a_destination_are_rotated_apart(vaults: Vaults, tmp_pat
     assert len(_archives(destination)) < 40
 
 
-def test_a_real_move_is_still_said_and_replaced(vaults: Vaults, tmp_path: Path) -> None:
+def test_a_real_migration_is_still_said_and_replaced(tmp_path: Path) -> None:
+    vaults = make_vaults(tmp_path / "single")
+    vaults.write("_memory/alpha.md", "# Alpha\n")
     destination = tmp_path / "backups"
-    _client_file(vaults, ".mcp.json", "mcpServers", vaults.base)
-    _configure(vaults, destination)
+    _invoke("backup", "configure", "--destination", destination, "--vault", vaults.vault)
     memory = _other_memory(tmp_path)
     _client_file(vaults, ".mcp.json", "mcpServers", memory)
 
     state = _state_for(vaults, memory)
-    ran = _invoke("backup", "run", expect=_INCOMPLETE_EXIT)
     replaced = _invoke("backup", "configure", "--vault", vaults.vault, "--memory-vault", memory)
 
     assert state == "moved"
-    assert _MOVED in ran.output
     assert "replaces" in replaced.output
     assert _profile().memory_root == str(memory)
 
@@ -2066,3 +2071,60 @@ def test_with_nothing_declared_both_backups_are_kept_and_one_can_be_removed(
     assert command[0] == "datacron"
     assert str(vaults.base) in removed.output
     assert [profile.memory_root for profile in read_profiles()[0].values()] == [str(memory)]
+
+
+def test_another_dedicated_memory_vault_is_warned_about_and_both_backups_are_kept(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    destination = tmp_path / "backups"
+    _client_file(vaults, ".mcp.json", "mcpServers", vaults.base)
+    _configure(vaults, destination)
+    memory = _other_memory(tmp_path)
+    _client_file(vaults, ".mcp.json", "mcpServers", memory)
+
+    state = _state_for(vaults, memory)
+    warned = _invoke("backup", "run", expect=_INCOMPLETE_EXIT)
+    configured = _invoke("backup", "configure", "--destination", destination,
+                         "--vault", vaults.vault, "--memory-vault", memory)  # fmt: skip
+    quiet = _invoke("backup", "run")
+
+    assert state == "moved"
+    assert _MOVED in warned.output
+    assert "is kept" in configured.output
+    assert "replaces" not in configured.output
+    assert _MOVED not in quiet.output
+    assert len(read_profiles()[0]) == 2
+    assert _state_for(vaults, memory) == "ok"
+
+
+@pytest.mark.parametrize("form", ["both", "documents-only"])
+def test_removing_twice_never_removes_a_second_backup(tmp_path: Path, form: str) -> None:
+    single = make_vaults(tmp_path / "single")
+    destination = tmp_path / "backups"
+    _invoke("backup", "configure", "--destination", destination, "--vault", single.vault)
+    memory = _other_memory(tmp_path)
+    _invoke("backup", "configure", "--destination", destination,
+            "--vault", single.vault, "--memory-vault", memory)  # fmt: skip
+    named: list[object] = ["--vault", single.vault]
+    if form == "both":
+        named += ["--memory-vault", single.vault]
+
+    _invoke("backup", "configure", "--remove", *named)
+    again = _invoke("backup", "configure", "--remove", *named, expect=_USAGE_EXIT)
+
+    assert [profile.memory_root for profile in read_profiles()[0].values()] == [str(memory)]
+    assert "nothing was removed" in again.output
+    assert "--memory-vault" in again.output
+    assert str(memory) in again.output
+
+
+def test_a_nul_in_a_client_path_counts_as_an_unreadable_entry(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    destination = tmp_path / "backups"
+    _configure(vaults, destination)
+    _client_file(vaults, ".mcp.json", "mcpServers", Path("bad\0name"))
+
+    _invoke("backup", "run")
+
+    assert _profile().last_complete is not None

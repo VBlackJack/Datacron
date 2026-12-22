@@ -177,14 +177,19 @@ unless you give an option, and says what it kept. `--not-synced` and `--without-
 
 A former memory vault counts as abandoned only on positive evidence: the settings or a client
 entry of that documents vault name another memory vault, none names the former one, and all of
-them can be read. Otherwise `configure` adds a second backup, both run, and it prints the command
-that removes the other one. For an abandoned memory vault,
-`configure` for the same documents vault replaces the former backup: it
-takes its destination and options unless you give others, and says that the archives already
-written are kept and no longer rotated. Until then, `datacron doctor`, the Companion and
-`session_context` say that the regular backup still saves the former memory vault, and `setup` and
-`migrate-memory` print the command. `datacron backup configure --remove --vault <folder>` (and
-`--memory-vault`) removes a backup from this computer's settings; its archives are kept.
+them can be read. Until the memory vault in use has its own backup, `datacron doctor`, the
+Companion and `session_context` say that the regular backup still saves the former memory vault,
+and `setup` and `migrate-memory` print the command.
+
+`configure` replaces a former backup only after a real migration: the former one saved a single
+vault, the new one a documents vault and a separate memory vault. It then takes its destination and
+options unless you give others, and says that the archives already written are kept and no longer
+rotated. In every other case it keeps both backups, both run, and it prints the command that
+removes the other one.
+
+`datacron backup configure --remove` removes exactly the backup the options name, or nothing:
+`--vault <folder> --memory-vault <folder>`, or `--vault <folder>` alone for a single vault. Its
+archives are kept.
 
 ### 3. Run them
 

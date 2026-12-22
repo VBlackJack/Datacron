@@ -738,7 +738,7 @@
       "remove_help": "Remove the backup of this vault from this computer's settings. The archives are kept.",
       "remove_alone": "--remove only takes --vault and --memory-vault.",
       "remove_unnamed": "Name the vault whose backup to remove, with --vault or --memory-vault.",
-      "remove_ambiguous": "Several backups use this documents vault. Name one with --memory-vault.",
+      "remove_none": "No backup matches these options; nothing was removed. To remove a backup of this documents vault, use its exact command:",
       "replaced": "This replaces the backup of {vault}. The archives already written are kept and are no longer rotated.",
       "removed": "The backup of {vault} is removed. The archives already written are kept and are no longer rotated.",
       "other_kept": "The backup of {vault} is kept. If that memory vault is no longer used, run: {command}",
