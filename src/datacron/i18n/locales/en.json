@@ -287,7 +287,7 @@
       "same_root": "Memory vault must be a different directory from the documentation vault: {path}",
       "overlapping_roots": "Documentation vault and memory vault must not overlap: {vault} vs {memory_vault}",
       "missing_source": "Source vault has neither .datacron/VAULT.yaml nor _memory/ to migrate: {vault}",
-      "target_conflict": "Target memory vault already contains a different file at {rel_path}; refusing to overwrite.",
+      "target_conflict": "Target memory vault already contains a different file at {rel_path}; refusing to overwrite. Compare that file in both vaults, copy the version to keep over the other one, then run again.",
       "hash_mismatch": "SHA-256 verification failed after copying {rel_path}; source files were preserved.",
       "error": {
         "vault_not_found": "Vault path does not exist or is not a directory: {path}",
@@ -1198,7 +1198,7 @@
       "stranded_notes": "Refused, nothing was changed: {path} still holds memory notes left by an earlier cleanup. Move the files of its _memory and _runbooks folders back under {vault}, keeping their relative paths; where a file already exists, keep the newer version in place and the older one outside _memory and _runbooks, delete the emptied folder, then run again.",
       "cleanup_without_copy": "No completed migration was found in {memory_vault}; run the full migration before a cleanup-only run.",
       "cleanup_source_differs": "The source was not removed: {count} source file(s) are not in the memory vault as copied: {paths}. Copy or merge them into the memory vault first, or run the full migration again while the memory vault is unchanged.",
-      "cleanup_memory_vault_empty": "The source was not removed: {memory_vault} holds no memory file at all while the source holds {count}. Check that the memory vault is synchronized or mounted, or run the full migration again.",
+      "cleanup_memory_vault_empty": "The source was not removed: {memory_vault} holds no memory file at all while the source holds {count}. Check that the memory vault is synchronized or mounted. If its notes are really gone, copy the files of the source _memory and _runbooks folders to the same paths in the memory vault, then run the source cleanup again; a full migration also restores them, but can be refused when .datacron files have since diverged.",
       "read_only_blocked": "Migration is not permitted while read-only mode or enterprise policy is active.",
       "target_outside_allowed_roots": "Target memory vault lies outside enterprise policy allowed_write_roots.",
       "source_outside_allowed_roots": "Source vault cleanup lies outside enterprise policy allowed_write_roots."
@@ -1217,7 +1217,8 @@
       "source_not_restored": "{count} memory file(s) changed or appeared while the migration ran ({paths}) and the source could not be fully put back ({stranded}). Nothing was deleted: the notes left behind are in {path}. Move them back under the documentation vault, and where a file already exists, keep the newer version in place and the older one outside _memory and _runbooks; a new run is refused until then.",
       "source_without_memory": "The source {vault} has no memory file at all, so nothing was removed from the memory vault ({count} earlier copies kept). Check that the folder is synchronized or mounted.",
       "vanished_copies_removed": "Moved {count} copy(ies) of notes since renamed or deleted in the source out of the memory vault: {paths}. They are kept in {backup}.",
-      "cleanup_absent_in_memory": "{count} source note(s) were no longer in the memory vault (renamed or deleted there since the copy) and were removed with the source: {paths}.",
+      "cleanup_absent_in_memory": "{count} source note(s) are no longer in the memory vault (renamed or deleted there since the copy); removing the source removes them too: {paths}.",
+      "cleanup_absent_cut": "{count} source note(s) are no longer in the memory vault (renamed or deleted there since the copy); removing the source removes them too. The first {shown}: {paths}.",
       "cleanup_skipped_client_errors": "The source was kept because an MCP client could not be reconfigured; fix the client configuration, then run the source cleanup (Companion: Remove the migrated source; command line: the cleanup-only option of migrate-memory)."
     }
   },

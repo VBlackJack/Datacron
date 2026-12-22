@@ -287,7 +287,7 @@
       "same_root": "Le vault mémoire doit être un répertoire différent du vault de documentation : {path}",
       "overlapping_roots": "Le vault de documentation et le vault mémoire ne doivent pas se chevaucher : {vault} vs {memory_vault}",
       "missing_source": "Le vault source ne contient ni .datacron/VAULT.yaml ni _memory/ à migrer : {vault}",
-      "target_conflict": "Le vault mémoire cible contient déjà un fichier différent à {rel_path} ; écrasement refusé.",
+      "target_conflict": "Le vault mémoire cible contient déjà un fichier différent à {rel_path} ; écrasement refusé. Comparez ce fichier dans les deux vaults, copiez la version à garder par-dessus l'autre, puis relancez.",
       "hash_mismatch": "Échec de la vérification SHA-256 après copie de {rel_path} ; les fichiers sources ont été préservés.",
       "error": {
         "vault_not_found": "Le chemin du vault n'existe pas ou n'est pas un répertoire : {path}",
@@ -1198,7 +1198,7 @@
       "stranded_notes": "Refusé, rien n'a été modifié : {path} contient encore des notes mémoire laissées par un nettoyage précédent. Replacez les fichiers de ses dossiers _memory et _runbooks sous {vault}, avec les mêmes chemins relatifs ; quand un fichier existe déjà, gardez la version la plus récente en place et l'ancienne hors de _memory et _runbooks, supprimez le dossier vidé, puis relancez.",
       "cleanup_without_copy": "Aucune migration terminée n'a été trouvée dans {memory_vault} ; lancez la migration complète avant un nettoyage seul.",
       "cleanup_source_differs": "La source n'a pas été supprimée : {count} fichier(s) source ne sont pas dans le vault mémoire tels que copiés : {paths}. Copiez-les ou fusionnez-les d'abord dans le vault mémoire, ou relancez la migration complète tant que le vault mémoire n'a pas changé.",
-      "cleanup_memory_vault_empty": "La source n'a pas été supprimée : {memory_vault} ne contient aucun fichier mémoire alors que la source en contient {count}. Vérifiez que le vault mémoire est synchronisé ou monté, ou relancez la migration complète.",
+      "cleanup_memory_vault_empty": "La source n'a pas été supprimée : {memory_vault} ne contient aucun fichier mémoire alors que la source en contient {count}. Vérifiez que le vault mémoire est synchronisé ou monté. Si ses notes ont réellement disparu, copiez les fichiers des dossiers _memory et _runbooks de la source aux mêmes chemins dans le vault mémoire, puis relancez le nettoyage de la source ; une migration complète les restaure aussi, mais peut être refusée quand des fichiers .datacron ont divergé depuis.",
       "read_only_blocked": "La migration n'est pas autorisée tant que le mode lecture seule ou la stratégie d'entreprise est active.",
       "target_outside_allowed_roots": "Le vault mémoire cible se trouve hors de allowed_write_roots de la stratégie d'entreprise.",
       "source_outside_allowed_roots": "Le nettoyage du vault source se trouve hors de allowed_write_roots de la stratégie d'entreprise."
@@ -1217,7 +1217,8 @@
       "source_not_restored": "{count} fichier(s) mémoire modifié(s) ou apparu(s) pendant la migration ({paths}) et la source n'a pas pu être entièrement remise en place ({stranded}). Rien n'a été supprimé : les notes restantes sont dans {path}. Replacez-les sous le vault de documentation et, quand un fichier existe déjà, gardez la version la plus récente en place et l'ancienne hors de _memory et _runbooks ; une nouvelle exécution est refusée tant que ce n'est pas fait.",
       "source_without_memory": "La source {vault} ne contient aucun fichier mémoire, rien n'a donc été retiré du vault mémoire ({count} copie(s) précédente(s) conservée(s)). Vérifiez que le dossier est synchronisé ou monté.",
       "vanished_copies_removed": "{count} copie(s) de notes renommées ou supprimées depuis dans la source retirée(s) du vault mémoire : {paths}. Elles sont conservées dans {backup}.",
-      "cleanup_absent_in_memory": "{count} note(s) de la source n'étaient plus dans le vault mémoire (renommées ou supprimées là-bas depuis la copie) et ont été supprimées avec la source : {paths}.",
+      "cleanup_absent_in_memory": "{count} note(s) de la source ne sont plus dans le vault mémoire (renommées ou supprimées là-bas depuis la copie) ; supprimer la source les supprime aussi : {paths}.",
+      "cleanup_absent_cut": "{count} note(s) de la source ne sont plus dans le vault mémoire (renommées ou supprimées là-bas depuis la copie) ; supprimer la source les supprime aussi. Les {shown} premières : {paths}.",
       "cleanup_skipped_client_errors": "La source a été conservée car un client MCP n'a pas pu être reconfiguré ; corrigez la configuration du client, puis lancez le nettoyage de la source (Companion : Supprimer la source migrée ; ligne de commande : l'option de nettoyage seul de migrate-memory)."
     }
   },

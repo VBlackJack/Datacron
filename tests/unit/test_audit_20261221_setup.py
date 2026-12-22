@@ -826,3 +826,66 @@ def test_the_vanished_backup_folder_name_stays_short(tmp_path: Path) -> None:
     (folder,) = (memory / ".datacron" / "backups").iterdir()
     assert len(folder.name) <= len("vanished-20261222T000000000000Z-12345678")
     assert (folder / _MEMORY / "fact.md").read_bytes() == original
+
+
+def test_a_file_that_appeared_where_a_copy_never_arrived_is_not_vouched_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs = _vault(tmp_path / "docs", "fact.md")
+    memory = tmp_path / "mem"
+    asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+    source = docs / _MEMORY / "new.md"
+    source.write_bytes(b"# New\n\nwritten in the source\n")
+    original = source.read_bytes()
+    _migrate_interrupted_on(docs, memory, "new.md", monkeypatch)
+    other = memory / _MEMORY / "new.md"
+    other.write_bytes(b"# Other\n\nappeared in the memory vault\n")
+    appeared = other.read_bytes()
+    source.unlink()  # not synchronized while the rerun happens
+    asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+    source.write_bytes(original)
+
+    with pytest.raises(migration_mod.MigrationError):
+        asyncio.run(migrate_vault_to_dual(docs, memory, cleanup_only=True))
+
+    assert source.read_bytes() == original
+    assert other.read_bytes() == appeared
+
+
+def test_system_files_do_not_make_an_emptied_memory_vault_look_alive(tmp_path: Path) -> None:
+    docs = _vault(tmp_path / "docs", "fact.md")
+    memory = tmp_path / "mem"
+    asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+    before = _bytes_of(docs)
+    (memory / _MEMORY / "fact.md").unlink()
+    (memory / _MEMORY / "desktop.ini").write_bytes(b"[.ShellClassInfo]")
+
+    with pytest.raises(migration_mod.MigrationError):
+        asyncio.run(migrate_vault_to_dual(docs, memory, cleanup_only=True))
+
+    assert _bytes_of(docs) == before
+
+
+def test_a_cut_list_of_absent_notes_says_so_before_deleting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = [f"note{index:02}.md" for index in range(12)]
+    docs = _vault(tmp_path / "docs", *names)
+    memory = tmp_path / "mem"
+    asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+    for name in names[:11]:
+        (memory / _MEMORY / name).unlink()
+    said: list[str] = []
+    clean = migration_mod._clean_source
+
+    def _recording(
+        vault: Path, memory_vault: Path, warnings: list[str], *, locale: str = "en"
+    ) -> bool:
+        said.extend(warnings)
+        return clean(vault, memory_vault, warnings, locale=locale)
+
+    monkeypatch.setattr(migration_mod, "_clean_source", _recording)
+
+    asyncio.run(migrate_vault_to_dual(docs, memory, cleanup_only=True))
+
+    assert any(w.startswith("11 ") and "first 10" in w.lower() for w in said)

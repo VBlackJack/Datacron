@@ -46,7 +46,12 @@ from datacron.core.config import (
     get_settings,
     load_vault_config,
 )
-from datacron.core.durability import UnexpectedRecoveryEntryError, atomic_durable_write
+from datacron.core.durability import (
+    UnexpectedRecoveryEntryError,
+    atomic_durable_write,
+    is_os_metadata_file,
+)
+from datacron.core.logger import get_logger
 from datacron.core.operation_log import OperationJournal
 from datacron.core.paths import PathConfinementError, is_link_stat, is_within, sidecar_vault_config
 from datacron.core.policy import load_system_policy
@@ -94,6 +99,7 @@ _MUTATION_LOCK_KEY: Final[str] = "mutation"
 # retry can tell its own earlier copy from a file somebody else put there.
 COPY_MANIFEST_FILENAME: Final[str] = "migration-manifest.json"
 _COPY_MANIFEST_VERSION: Final[int] = 1
+_LOGGER = get_logger(__name__)
 # Manifest key set once a copy pass has put every file it lists in the destination.
 _COPY_COMPLETE_KEY: Final[str] = "complete"
 # Destination sidecar folder that receives copies taken out of the memory vault.
@@ -383,6 +389,7 @@ def _copy_and_verify_pairs(
     the manifest never vouches for bytes the destination has not held.
     """
     previous = _read_copy_manifest(resolved_memory)
+    interrupted = _copy_completion(resolved_memory) is False
     planned: dict[str, str] = dict(previous)
     resumed = 0
     for src_file, dst_file, rel_label in pairs:
@@ -427,11 +434,19 @@ def _copy_and_verify_pairs(
         raise
     if pairs:
         # A label with no destination file was never copied by this pass: forget it, so
-        # the mark never vouches for a file an interrupted run only planned.
+        # the mark never vouches for a file an interrupted run only planned. After an
+        # interrupted pass, a label this one did not copy must also still hold the
+        # recorded bytes: another file may have appeared where the copy never arrived.
+        current = {rel_label for _src_file, _dst_file, rel_label in pairs}
         arrived = {
             label: digest
             for label, digest in planned.items()
             if (resolved_memory / label).is_file()
+            and (
+                not interrupted
+                or label in current
+                or _sha256_file(resolved_memory / label) == digest
+            )
         }
         _write_copy_manifest(resolved_memory, arrived, complete=True)
     return verified, resumed
@@ -933,24 +948,42 @@ def _verify_cleanup_matches_destination(
                 paths=shown,
             )
         )
-    if memory_pairs and not _holds_memory_files(resolved_memory):
+    notes = [pair for pair in memory_pairs if not is_os_metadata_file(pair[0])]
+    if notes and not _holds_memory_files(resolved_memory):
         raise MigrationError(
             t(
                 "migration.error.cleanup_memory_vault_empty",
                 locale=locale,
                 memory_vault=resolved_memory,
-                count=len(memory_pairs),
+                count=len(notes),
             )
         )
-    return [rel_label for _src_file, dst_file, rel_label in memory_pairs if not dst_file.is_file()]
+    return [rel_label for _src_file, dst_file, rel_label in notes if not dst_file.is_file()]
 
 
 def _holds_memory_files(resolved_memory: Path) -> bool:
-    """Return whether any file is left under the memory folders of the memory vault."""
+    """Return whether any file is left under the memory folders of the memory vault.
+
+    Files a file manager or a sync client drops there do not count.
+    """
     return any(
-        filenames
+        not is_os_metadata_file(Path(root) / filename)
         for subfolder in MEMORY_ROOT_SUBFOLDERS
-        for _root, _dirnames, filenames in os.walk(resolved_memory / subfolder, followlinks=False)
+        for root, _dirnames, filenames in os.walk(resolved_memory / subfolder, followlinks=False)
+        for filename in filenames
+    )
+
+
+def _absent_notes_message(absent: list[str], *, locale: str = DEFAULT_LOCALE) -> str:
+    """Name the source notes the memory vault no longer has, saying when the list is cut."""
+    shown = absent[:_MAX_LISTED_PATHS]
+    key = "cleanup_absent_in_memory" if len(shown) == len(absent) else "cleanup_absent_cut"
+    return t(
+        f"migration.warning.{key}",
+        locale=locale,
+        count=len(absent),
+        shown=len(shown),
+        paths=", ".join(shown),
     )
 
 
@@ -999,16 +1032,12 @@ async def _cleanup_source_only(
         blocked = _clients_on_source_message(resolved_vault, resolved_memory, locale=locale)
         if blocked is not None:
             raise MigrationError(blocked)
+        if absent:
+            # Said before anything is deleted, so an interrupted deletion leaves a trace.
+            message = _absent_notes_message(absent, locale=locale)
+            _LOGGER.warning("%s", message)
+            warnings.append(message)
         cleaned = _clean_source(resolved_vault, resolved_memory, warnings, locale=locale)
-    if cleaned and absent:
-        warnings.append(
-            t(
-                "migration.warning.cleanup_absent_in_memory",
-                locale=locale,
-                count=len(absent),
-                paths=", ".join(absent[:_MAX_LISTED_PATHS]),
-            )
-        )
     if cleaned:
         _remove_lock_leftovers(resolved_vault)
     return MigrationResult(
