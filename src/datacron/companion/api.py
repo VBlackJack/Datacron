@@ -221,6 +221,9 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "banner_read_only_settings",
             "banner_read_only_policy",
             "banner_policy_active",
+            "banner_profile_invalid",
+            "error_status",
+            "discard_edits_confirm",
             "disabled_read_only",
             "disabled_write_off",
             "disabled_preview_required",
@@ -249,6 +252,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "status_unconfigured",
             "status_dual",
             "status_single",
+            "status_profile_invalid",
             "mode_dual",
             "mode_single",
             "mode_unconfigured",
@@ -275,6 +279,10 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "memory_from_env_hint",
             "memory_env_not_applied_hint",
             "extra_vaults_label",
+            "extra_line_invalid",
+            "extra_line_duplicate",
+            "vault_change_discards_settings",
+            "profile_reset_confirm",
             "save_topology",
             "sync_now",
             "rebuild_now",
@@ -353,6 +361,10 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "error_details",
             "results_found_one",
             "results_found_other",
+            "results_limited_one",
+            "results_limited_other",
+            "results_dropped_one",
+            "results_dropped_other",
             "preview_title",
             "preview_chunk_id",
             "preview_section",
@@ -440,6 +452,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "enable_write_label",
             "configure_button",
             "configure_confirm",
+            "configure_confirm_write",
+            "configure_confirm_no_write",
             "status_registered_this_vault",
             "status_registered_other_vault",
             "status_not_registered",
@@ -498,6 +512,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "check_durability_and_regex",
             "check_system_policy",
             "check_client_protocols",
+            "check_client_configs",
             "check_health_scan",
             "check_recovery",
             "stats_title",
@@ -762,13 +777,82 @@ def _unwrap_companion_search_payload(payload: dict[str, Any]) -> dict[str, Any]:
     return {**payload, "results": cleaned}
 
 
+def _cap_search_payload(
+    payload: Mapping[str, Any], *, limit: int, dropped_notes: int
+) -> dict[str, Any]:
+    """Cut a probed search to ``limit`` and say what the list leaves out."""
+    results = list(payload.get("results") or [])
+    applied = int(payload.get("limit_applied", limit))
+    # A server cap at or under the limit leaves no room to probe: a full list may be cut.
+    reached = len(results) > limit if applied > limit else len(results) >= applied
+    shown = results[:limit]
+    reached = (
+        reached or bool(payload.get("truncated_for_tokens")) or len(shown) + dropped_notes > limit
+    )
+    return {
+        **payload,
+        "results": shown,
+        "returned": len(shown),
+        "limit_applied": min(limit, applied),
+        "limit_reached": reached,
+        "dropped_notes": dropped_notes,
+    }
+
+
 def _require_vault(vault_root: Path | None, locale: str) -> Path:
     if vault_root is None or not vault_root.is_dir():
         raise ValueError(t("companion.errors.vault_required", locale=locale))
     return vault_root
 
 
-def _validate_runtime_topology(vault_root: Path, settings: Settings) -> None:
+def _topology_refusal(
+    vault_root: Path,
+    memory_root: Path | None,
+    extra_read_vaults: Mapping[str, Path],
+    *,
+    locale: str,
+    fallback: str,
+) -> str:
+    """Say in the user's language which two folders of a refused layout overlap."""
+
+    def _overlap(first: Path, second: Path) -> bool:
+        return first.is_relative_to(second) or second.is_relative_to(first)
+
+    roots = [vault_root]
+    if memory_root is not None and memory_root != vault_root:
+        if _overlap(memory_root, vault_root):
+            return t(
+                "companion.errors.topology_memory_overlap",
+                locale=locale,
+                memory=memory_root,
+                vault=vault_root,
+            )
+        roots.append(memory_root)
+    mounts = list(extra_read_vaults.items())
+    for index, (prefix, mount) in enumerate(mounts):
+        for root in roots:
+            if _overlap(mount, root):
+                return t(
+                    "companion.errors.topology_mount_overlap",
+                    locale=locale,
+                    prefix=prefix,
+                    mount=mount,
+                    root=root,
+                )
+        for other, other_mount in mounts[index + 1 :]:
+            if _overlap(mount, other_mount):
+                return t(
+                    "companion.errors.topology_mounts_overlap",
+                    locale=locale,
+                    prefix=prefix,
+                    other=other,
+                )
+    return fallback
+
+
+def _validate_runtime_topology(
+    vault_root: Path, settings: Settings, *, locale: str = DEFAULT_LOCALE
+) -> None:
     try:
         validate_root_topology(
             vault_root,
@@ -776,7 +860,14 @@ def _validate_runtime_topology(vault_root: Path, settings: Settings) -> None:
             extra_read_vaults=settings.extra_read_vaults,
         )
     except RootTopologyError as exc:
-        raise ConfigValidationError(str(exc)) from exc
+        message = _topology_refusal(
+            vault_root,
+            settings.memory_root,
+            settings.extra_read_vaults,
+            locale=locale,
+            fallback=str(exc),
+        )
+        raise ConfigValidationError(message) from exc
 
 
 async def _read_index_stats(vault_root: Path | None, settings: Settings) -> dict[str, int]:
@@ -993,6 +1084,23 @@ def _policy_view(policy: EnterprisePolicy | None) -> dict[str, Any]:
     }
 
 
+def _require_valid_profile(snapshot: CompanionProfileSnapshot, locale: str) -> None:
+    """Refuse to act for a damaged profile.
+
+    Its snapshot holds the defaults, so an action would run on whatever vault the
+    environment names, with write access on.
+    """
+    if snapshot.present and not snapshot.valid:
+        raise ConfigValidationError(
+            t(
+                "companion.errors.profile_damaged_action",
+                locale=locale,
+                path=snapshot.config_path,
+                errors="; ".join(snapshot.errors),
+            )
+        )
+
+
 def _require_writable_companion(settings: Settings, locale: str) -> None:
     """Refuse mutating Companion operations while read-only mode or policy is active."""
     if settings.read_only:
@@ -1002,11 +1110,29 @@ def _require_writable_companion(settings: Settings, locale: str) -> None:
 def _validate_topology_payload(
     values: Mapping[str, Any],
     resolved_fields: Mapping[str, Path],
+    *,
+    locale: str,
 ) -> None:
+    raw_extra = values.get("extra_read_vaults")
+    if isinstance(raw_extra, Mapping):
+        # The profile writer refuses these too, but only in English.
+        for raw_prefix, raw_extra_path in raw_extra.items():
+            prefix, target = str(raw_prefix).strip(), str(raw_extra_path).strip()
+            if not prefix and not target:
+                continue
+            try:
+                validate_extra_vault_prefix(prefix)
+            except ValueError as exc:
+                raise ConfigValidationError(
+                    t("companion.errors.extra_prefix_invalid", locale=locale, prefix=prefix)
+                ) from exc
+            if not target:
+                raise ConfigValidationError(
+                    t("companion.errors.extra_path_empty", locale=locale, prefix=prefix)
+                )
     if "vault_path" not in resolved_fields:
         return
     extra_resolved: dict[str, Path] = {}
-    raw_extra = values.get("extra_read_vaults")
     if isinstance(raw_extra, Mapping):
         for raw_prefix, raw_extra_path in raw_extra.items():
             if not isinstance(raw_prefix, str) or not isinstance(raw_extra_path, str):
@@ -1025,7 +1151,14 @@ def _validate_topology_payload(
             extra_read_vaults=extra_resolved,
         )
     except RootTopologyError as exc:
-        raise ConfigValidationError(str(exc)) from exc
+        message = _topology_refusal(
+            resolved_fields["vault_path"],
+            resolved_fields.get("memory_vault_path"),
+            extra_resolved,
+            locale=locale,
+            fallback=str(exc),
+        )
+        raise ConfigValidationError(message) from exc
 
 
 async def save_companion_topology(
@@ -1049,6 +1182,16 @@ async def save_companion_topology(
         and values.get("durability") != "strict"
     ):
         raise ConfigValidationError(t("companion.errors.strict_durability_required", locale=locale))
+    current = read_companion_profile(profile_path)
+    if current.present and not current.valid and payload.get("reset_profile") is not True:
+        # The page then shows defaults: replacing the file must be asked for.
+        raise ConfigValidationError(
+            t(
+                "companion.errors.profile_invalid",
+                locale=locale,
+                errors="; ".join(current.errors),
+            )
+        )
     home_root = Path.home().expanduser().resolve()
     resolved_fields: dict[str, Path] = {}
     for field_name in ("vault_path", "memory_vault_path"):
@@ -1058,7 +1201,7 @@ async def save_companion_topology(
             if candidate == home_root:
                 raise ValueError(t("cli.migrate_memory.error.unsafe_home_root", locale=locale))
             resolved_fields[field_name] = candidate
-    _validate_topology_payload(values, resolved_fields)
+    _validate_topology_payload(values, resolved_fields, locale=locale)
     allowed_roots = active_policy.allowed_write_roots if active_policy is not None else ()
     if allowed_roots and "vault_path" in resolved_fields:
         candidate_vault = resolved_fields["vault_path"]
@@ -1196,6 +1339,7 @@ async def save_vault_config(
     profile_snap = read_companion_profile(profile_path)
     locale = companion_locale(profile_path)
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
+    _require_valid_profile(profile_snap, locale)
     _require_writable_companion(settings, locale)
     resolved_root = _require_vault(vault_root, locale)
     expected_hash = payload.get("expected_hash")
@@ -1237,6 +1381,7 @@ async def run_companion_sync(
     profile_snap = read_companion_profile(profile_path)
     locale = companion_locale(profile_path)
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
+    _require_valid_profile(profile_snap, locale)
     _require_writable_companion(settings, locale)
     resolved_root = _require_vault(vault_root, locale)
     sidecar_target = settings.memory_root if settings.memory_root is not None else resolved_root
@@ -1485,6 +1630,7 @@ async def run_companion_migration(
     """
     profile_snap = read_companion_profile(profile_path)
     locale = companion_locale(profile_path)
+    _require_valid_profile(profile_snap, locale)
     _require_writable_companion(enforce_system_policy(get_settings()), locale)
     vault_str = str(payload.get("vault_path") or profile_snap.profile.vault_path).strip()
     mem_str = str(
@@ -1639,7 +1785,7 @@ async def run_companion_search(
     profile_snap = read_companion_profile(profile_path)
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
     resolved_root = _require_vault(vault_root, locale)
-    _validate_runtime_topology(resolved_root, settings)
+    _validate_runtime_topology(resolved_root, settings, locale=locale)
     query = str(payload.get("query") or "").strip()
     if not query:
         return {
@@ -1647,6 +1793,8 @@ async def run_companion_search(
             "results": [],
             "returned": 0,
             "limit_applied": limit,
+            "limit_reached": False,
+            "dropped_notes": 0,
         }
     folder_raw = str(payload.get("folder") or "").strip()
     folder = folder_raw if folder_raw else None
@@ -1667,19 +1815,21 @@ async def run_companion_search(
     ):
         app.repair_state.last_sweep_completed_at = cached_sweep[1]
     await app.store.open(db_path, read_only=True)
+    # One result more than shown tells a full page from a cut one.
+    probe_limit = limit + 1
     try:
         if mode == "regex":
             raw_result = await search_regex_impl(
                 app,
                 pattern=query,
                 glob=_folder_to_regex_glob(folder),
-                limit=limit,
+                limit=probe_limit,
             )
         else:
             raw_result = await search_text_impl(
                 app,
                 query=query,
-                limit=limit,
+                limit=probe_limit,
                 include_superseded=False,
                 folder=folder,
                 tags=None,
@@ -1695,6 +1845,14 @@ async def run_companion_search(
             _SEARCH_SWEEP_CACHE[cache_key] = (
                 db_mtime_ns,
                 app.repair_state.last_sweep_completed_at,
+            )
+        if "error" not in raw_result:
+            raw_result = _cap_search_payload(
+                raw_result,
+                limit=limit,
+                # This app lives for one request and never repairs, so these are the
+                # notes whose hits were just left out because they changed on disk.
+                dropped_notes=len(app.repair_state.stale_note_paths),
             )
         return _unwrap_companion_search_payload(raw_result)
     finally:
@@ -1738,6 +1896,7 @@ async def run_companion_compaction(
     resolved_root = _require_vault(vault_root, locale)
     dry_run = bool(payload.get("dry_run", True))
     if not dry_run:
+        _require_valid_profile(profile_snap, locale)
         _require_writable_companion(settings, locale)
         if not profile_snap.profile.enable_write:
             raise ReadOnlyModeError(t("companion.errors.compaction_writes_disabled", locale=locale))
@@ -1768,6 +1927,7 @@ async def run_companion_mcp_setup(
     """Configure MCP client registrations using SetupPlan and run_setup."""
     profile_snap = read_companion_profile(profile_path)
     locale = companion_locale(profile_path)
+    _require_valid_profile(profile_snap, locale)
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
     resolved_root = _require_vault(vault_root, locale)
     client = str(payload.get("client", "all")).strip()
