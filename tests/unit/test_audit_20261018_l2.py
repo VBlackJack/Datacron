@@ -415,7 +415,10 @@ def test_installer_companion_shortcut_names_the_vault() -> None:
     """F-5: the Companion shortcut opened whatever vault the environment named."""
     body = _source()
     assert 'Parameters: "{code:CompanionShortcutParameters}"' in body
-    assert "Result := 'companion' + VaultArguments;" in _routine("CompanionShortcutParameters")
+    assert (
+        "Result := 'companion --preset-vault ' + QuotedArgument(EffectiveVaultPath);"
+        in _routine("CompanionShortcutParameters")
+    )
     arguments = _routine("VaultArguments")
     assert "if EffectiveMemoryVaultPath <> '' then" in arguments
 

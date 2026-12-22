@@ -9,6 +9,10 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+### Added
+
+- **`datacron companion --preset-vault`**: fills a Companion profile that names no vault yet and leaves a stored one alone; with `--switch-to-preset`, what the installer's last page passes, another stored vault is replaced. The Windows installer's Companion shortcut uses it, and the installer's last page offers to open the Companion (unchecked).
+
 ### Fixed
 
 - **`migrate-memory` no longer deletes notes edited while it runs**: the source is compared with the memory vault after being moved aside, and put back when a `_memory/` or `_runbooks/` file changed or appeared. `--cleanup-source` that leaves the source behind now exits with code 1.
@@ -20,6 +24,9 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - **`doctor` keeps reading the other clients when one configuration file is unreadable**, and names that file in a `client_configs` warning row.
 - **The first `.datacron-backup` of a client file is never overwritten**: later versions get a dated copy, five are kept, and a read-only client file no longer blocks later runs through its backup.
 - `protocol install`, `mcp install` and `unregister` print their refusals in the CLI language, and a lone surrogate escape in a client JSON file no longer stops the write.
+- **The Start menu shortcut no longer undoes Dual-Vault at every launch**: it passed `--vault`, which clears the stored memory vault. Run the installer again to rewrite an existing shortcut. A memory vault already cleared by the old shortcut is not restored: choose it again in Vaults & Index.
+- **Companion**: a refused index rebuild or a locked index now says to close the AI clients and retry instead of "internal server error"; configuring a client no longer makes the next save fail with a conflict; the status bar stays in view and errors are marked and announced; the search says when it shows only the first results and how many changed notes it left out; an extra vault line without `=` is refused instead of dropped; Refresh reloads the visible tab and keeps unsaved fields unless you confirm; a failed diff in the Inbox clears the detail pane; overlapping-folder refusals are localized; a damaged `companion.json` is reported, blocks the actions that write, and is replaced only after confirmation; the write checkbox keeps your choice after a failed client configuration and the confirmation says whether write access is given; changing vaults asks before unsaved Settings edits are dropped; switching language keeps the result on screen.
+- **Windows installer**: the output of `datacron setup` goes to the installer log and its last lines are shown in the failure dialog; a refusal made before anything is installed no longer says that Datacron was installed.
 
 ## [2026.1214.00] - 2026-12-14
 
