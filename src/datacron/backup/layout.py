@@ -70,6 +70,7 @@ __all__ = [
     "REASON_EMPTY_FOLDER",
     "REASON_LINK",
     "REASON_MISSING_FOLDER",
+    "REASON_PENDING_OUTSIDE",
     "REASON_UNREADABLE",
     "REASON_UNSAFE_NAME",
     "ClientEnvironments",
@@ -102,6 +103,7 @@ _MANAGED_TOP_NAMES: Final[tuple[str, ...]] = (*MEMORY_ROOT_SUBFOLDERS, SIDECAR_D
 
 REASON_UNSAFE_NAME: Final[str] = "unsafe_name"
 REASON_EMPTIED_MEMORY: Final[str] = "emptied_memory"
+REASON_PENDING_OUTSIDE: Final[str] = "pending_outside"
 REASON_LINK: Final[str] = "link"
 REASON_UNREADABLE: Final[str] = "unreadable"
 REASON_CHANGING: Final[str] = "keeps_changing"
@@ -113,6 +115,7 @@ REASONS: Final[frozenset[str]] = frozenset(
     {
         REASON_UNSAFE_NAME,
         REASON_EMPTIED_MEMORY,
+        REASON_PENDING_OUTSIDE,
         REASON_LINK,
         REASON_UNREADABLE,
         REASON_CHANGING,

@@ -770,6 +770,7 @@
         "damaged_history": "stored note version is damaged",
         "damaged_journal": "operation journal is damaged; its bytes are kept as they are",
         "missing_folder": "expected folder is missing (if on purpose: create it again, empty, or take it out of your write or runbook folders and run configure again)",
+        "pending_outside": "a write operation still pending touches this note, which the archive does not cover: it cannot be finished from this archive",
         "emptied_memory": "a folder of the memory vault that held files is now empty (restore its files from the last complete archive)",
         "empty_folder": "a volume was mounted on this folder, which is now empty and not mounted (mount the volume again)"
       },

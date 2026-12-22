@@ -55,6 +55,7 @@ from datacron.backup.layout import (
     REASON_EMPTIED_MEMORY,
     REASON_EMPTY_FOLDER,
     REASON_MISSING_FOLDER,
+    REASON_PENDING_OUTSIDE,
     REASON_UNREADABLE,
     REASON_UNSAFE_NAME,
     REASONS,
@@ -171,6 +172,12 @@ _PENDING_PREFIXES: Final[tuple[str, ...]] = (
     f"{_OPLOG_PREFIX}batches/pending/",
     f"{_OPLOG_PREFIX}batches/stage/",
 )
+# The receipts of operations and batches not finished yet, and what they name notes by.
+_RECEIPT_PREFIXES: Final[tuple[str, ...]] = _PENDING_PREFIXES[:2]
+_RECEIPT_PATH_KEYS: Final[frozenset[str]] = frozenset(
+    {"rel_path", "source_rel_path", "target_rel_path"}
+)
+_SHA256: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
 # Read only while the writer locks are held: an open handle on a pending or staged
 # file makes the writer's own replace fail, and these are the state being committed.
 _LOCKED_ONLY: Final[tuple[str, ...]] = (
@@ -560,6 +567,58 @@ def _forget_gone(
             del snapshot.problems[key]
 
 
+def _strings_under(value: object, key: str) -> Iterator[tuple[str, str]]:
+    """Yield every ``(key, string)`` of a parsed receipt, however deep."""
+    if isinstance(value, dict):
+        for name, item in value.items():
+            yield from _strings_under(item, name)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings_under(item, key)
+    elif isinstance(value, str):
+        yield key, value
+
+
+def _pending_needs(snapshot: Snapshot) -> tuple[set[str], set[str]]:
+    """Return the history blobs and the note paths the pending receipts name.
+
+    Recovery needs those blobs, so even an archive without history keeps them. Every
+    hash a receipt holds counts, whichever field carries it: batches and single
+    operations alike.
+    """
+    blobs: set[str] = set()
+    paths: set[str] = set()
+    for key, item in snapshot.files.items():
+        if not key[1].startswith(_RECEIPT_PREFIXES):
+            continue
+        try:
+            payload = json.loads(snapshot.read(item).decode("utf-8"))
+            found = list(_strings_under(payload, ""))
+        except (ValueError, RecursionError):
+            continue  # recovery refuses such a receipt, whatever it names
+        blobs.update(value for _name, value in found if _SHA256.fullmatch(value))
+        paths.update(value for name, value in found if name in _RECEIPT_PATH_KEYS)
+    return blobs, paths
+
+
+def _check_pending_reach(sources: VaultSources, snapshot: Snapshot) -> None:
+    """Report the notes a pending operation touches that this archive does not cover.
+
+    Restored elsewhere, the vault could not finish the operation.
+    """
+    covered = [*sources.tracked, sources.sidecar]
+    if sources.include_documents:
+        covered.append(sources.vault_root)
+    for relative in sorted(_pending_needs(snapshot)[1]):
+        reserved = relative.split("/", 1)[0] in (*MEMORY_ROOT_SUBFOLDERS, SIDECAR_DIR_NAME)
+        role, root = (
+            (MEMORY_ROLE, sources.memory_base) if reserved else (DOCS_ROLE, sources.vault_root)
+        )
+        target = root / relative
+        if not any(target.is_relative_to(folder) for folder in covered):
+            snapshot.problems[(role, relative)] = REASON_PENDING_OUTSIDE
+
+
 def _needs_copy(
     snapshot: Snapshot, key: tuple[str, str], status: os.stat_result, *, locked: bool
 ) -> bool:
@@ -620,8 +679,12 @@ def _synchronise(
             and not is_os_metadata_file(sources.memory_base / relative)
             for _role, relative in present
         )
-    if history:
+    # Without history, only the blobs a pending receipt names, read under the lock.
+    wanted = _pending_needs(snapshot)[0] if locked and not history else set()
+    if history or (locked and snapshot.pending_operation):
         for _role, relative, source in iter_history(sources):
+            if not history and source.name not in wanted:
+                continue
             check_budget()
             key = (MEMORY_ROLE, relative)
             if key not in snapshot.files and key not in snapshot.problems:
@@ -765,6 +828,7 @@ def snapshot_vault(
         )
         phase("released")
         _check_folders(sources, snapshot)
+        _check_pending_reach(sources, snapshot)
         try:
             snapshot.documents_left_out = count_documents_left_out(sources, set(snapshot.files))
         except OSError:
@@ -889,10 +953,11 @@ def _compression(snapshot: Snapshot, item: _Staged) -> int:
 
 def write_archive(snapshot: Snapshot, target: Path, *, include_history: bool) -> Manifest:
     """Write the snapshot as a ZIP at ``target`` and prove it restorable before returning."""
+    needed = {f"{_HISTORY_PREFIX}{digest}" for digest in _pending_needs(snapshot)[0]}
     staged = [
         item
         for key, item in sorted(snapshot.files.items())
-        if include_history or not key[1].startswith(_HISTORY_PREFIX)
+        if include_history or not key[1].startswith(_HISTORY_PREFIX) or key[1] in needed
     ]
     entries = tuple(item.entry for item in staged)
     _validate_inventory(entries)
