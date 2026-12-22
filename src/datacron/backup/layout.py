@@ -36,7 +36,9 @@ from datacron.core.config import (
     SIDECAR_DIR_NAME,
     VAULT_CONFIG_FILENAME,
     Settings,
+    get_settings,
 )
+from datacron.core.logger import get_logger
 from datacron.core.paths import is_link_stat, is_within
 from datacron.core.policy import load_system_policy
 from datacron.core.vault import SKIPPED_FOLDERS
@@ -51,11 +53,14 @@ from datacron.installers.env_merge import (
 from datacron.installers.mcp_clients import (
     SCOPE_PROJECT,
     SCOPE_USER,
+    MCPClientError,
     discover_unregistration_targets,
     read_datacron_like_servers,
 )
 from datacron.migration import should_skip_sidecar_file
 from datacron.setup_wizard import default_write_paths
+
+_LOGGER = get_logger("backup.layout")
 
 __all__ = [
     "DOCS_ROLE",
@@ -79,13 +84,13 @@ __all__ = [
     "ProblemReport",
     "VaultSources",
     "count_documents_left_out",
-    "declared_memory_change",
     "discover_sources",
     "ensure_allowed_path",
     "ensure_writable",
     "iter_documents",
     "iter_history",
     "iter_vault_files",
+    "memory_that_replaced",
     "read_client_environments",
     "still_listed",
 ]
@@ -212,33 +217,51 @@ def read_client_environments(vault_root: Path) -> tuple[list[Mapping[str, object
         targets = discover_unregistration_targets(
             scopes=(SCOPE_USER, SCOPE_PROJECT), project_dir=vault_root
         )
-    except (OSError, ValueError):
+    except (OSError, ValueError, MCPClientError):
         return [], 1
     for target in targets:
         try:
             environments.extend(server.env for server in read_datacron_like_servers(target))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError, MCPClientError):
             unreadable += 1
     return environments, unreadable
 
 
-def declared_memory_change(vault_root: Path, memory_base: Path, settings: Settings) -> Path | None:
-    """Return the memory vault now declared for ``vault_root``, when it is not ``memory_base``.
+def _declared_memories(vault: Path) -> list[Path] | None:
+    """Return every memory vault declared for the documents vault ``vault``.
 
-    Read from the settings and the client entries of that documents vault. ``None``
-    when nothing declares it, or when something still declares ``memory_base``.
+    From the settings and from the client entries of that vault. ``None`` when any
+    of them cannot be read: nothing is concluded from partial knowledge.
     """
-    vault = _resolved(vault_root)
-    environments, _unreadable = read_client_environments(vault)
-    declared = [
-        _resolved(_text(env, ENV_MEMORY_ROOT) or vault)
-        for env in environments
-        if env_names_vault(env, vault)
-    ]
-    if settings.vault_root is not None and _resolved(settings.vault_root) == vault:
-        declared.append(_resolved(settings.memory_root or vault))
-    held = os.path.normcase(_resolved(memory_base))
-    if not declared or held in {os.path.normcase(path) for path in declared}:
+    try:
+        environments, unreadable = read_client_environments(vault)
+        settings = get_settings()
+        declared = [
+            _resolved(_text(env, ENV_MEMORY_ROOT) or vault)
+            for env in environments
+            if env_names_vault(env, vault)
+        ]
+        if settings.vault_root is not None and _resolved(settings.vault_root) == vault:
+            declared.append(_resolved(settings.memory_root or vault))
+    except Exception:  # whatever cannot be read, the answer is the same
+        _LOGGER.warning("The declared memory vaults cannot be read", exc_info=True)
+        return None
+    return None if unreadable else declared
+
+
+def memory_that_replaced(vault_root: Path, former_base: Path) -> Path | None:
+    """Return the memory vault used instead of ``former_base``, when it was abandoned.
+
+    Only positive evidence counts: the settings or a client entry of the documents
+    vault ``vault_root`` name another memory vault, and none names ``former_base``.
+    Two clients may well use two memory vaults, and a vault nobody declares may
+    still be in use.
+    """
+    declared = _declared_memories(_resolved(vault_root))
+    if not declared:
+        return None
+    held = os.path.normcase(_resolved(former_base))
+    if held in {os.path.normcase(path) for path in declared}:
         return None
     return declared[0]
 

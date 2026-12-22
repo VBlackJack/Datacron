@@ -21,6 +21,7 @@ import html
 import json
 import logging
 import os
+import shlex
 import shutil
 import sys
 import tempfile
@@ -51,7 +52,7 @@ from datacron.backup.settings import (
     profile_key,
     read_profiles,
 )
-from datacron.backup_health import configure_command
+from datacron.backup_health import configure_command, read_backup_health
 from datacron.bootstrap import initialize_vault
 from datacron.cli import app
 from datacron.companion.api import get_companion_state
@@ -1776,6 +1777,7 @@ def test_doctor_and_the_card_say_the_backup_saves_another_memory_vault(
 ) -> None:
     _configure(vaults, tmp_path / "backups")
     memory = _other_memory(tmp_path)
+    _client_file(vaults, ".mcp.json", "mcpServers", memory)
     settings = vaults.settings.model_copy(update={"memory_root": memory})
 
     report = run_doctor(vaults.vault, settings=settings, clients=[])
@@ -1833,6 +1835,7 @@ def test_configure_for_the_same_documents_vault_replaces_the_former_backup(
     _invoke("backup", "run")
     kept = _archives(destination)
     memory = _other_memory(tmp_path)
+    _client_file(vaults, ".mcp.json", "mcpServers", memory)
 
     result = _invoke("backup", "configure", "--vault", vaults.vault, "--memory-vault", memory)
     profile = _profile()
@@ -1874,6 +1877,7 @@ def test_the_commands_that_move_the_memory_say_the_backup_did_not_follow(
     _invoke("backup", "configure", "--destination", tmp_path / "backups", "--vault", single.vault)
     before = backup_config_path().read_bytes()
     memory = tmp_path / "memory2"
+    _client_file(single, ".mcp.json", "mcpServers", memory)
     extra: list[object] = ["--yes"] if command == "setup" else []
 
     result = _invoke(
@@ -1918,3 +1922,147 @@ def test_notes_left_by_a_migration_are_reported_in_both_sidecars(
         ("docs", ".datacron/migration-tombstone-1", "left_by_migration"),
         ("memory", ".datacron/migration-tombstone-1", "left_by_migration"),
     ]
+
+
+# A former memory vault is replaced only when nothing declares it any more
+
+
+def _client_file(vaults: Vaults, relative: str, key: str, memory: Path) -> None:
+    """Write a project-scoped client entry of the documents vault."""
+    env = {"DATACRON_VAULT_ROOT": str(vaults.vault), "DATACRON_MEMORY_ROOT": str(memory)}
+    config = vaults.vault / relative
+    config.parent.mkdir(parents=True, exist_ok=True)
+    entry = {"command": "datacron-mcp", "env": env}
+    config.write_text(json.dumps({key: {"datacron": entry}}), encoding="utf-8")
+
+
+def _damaged_client_file(vaults: Vaults) -> None:
+    config = vaults.vault / ".vscode" / "mcp.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("{ damaged", encoding="utf-8")
+
+
+def _state_for(vaults: Vaults, memory: Path) -> str:
+    settings = vaults.settings.model_copy(update={"memory_root": memory})
+    report = run_doctor(vaults.vault, settings=settings, clients=[])
+    (check,) = [item for item in report.checks if item.name == "backup"]
+    return str(check.details["state"])
+
+
+def test_a_damaged_client_file_stops_no_backup_and_moves_nothing(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    destination = tmp_path / "backups"
+    _configure(vaults, destination)
+    memory = _other_memory(tmp_path)
+    _client_file(vaults, ".mcp.json", "mcpServers", memory)
+    _damaged_client_file(vaults)
+
+    result = _invoke("backup", "run")
+
+    assert _MOVED not in result.output
+    assert _archives(destination)
+    assert _profile().last_complete is not None
+    assert read_backup_health(memory, vaults.vault).state == "none"
+
+
+def test_a_failing_memory_check_stops_no_backup(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_arguments: object, **_options: object) -> None:
+        raise RuntimeError("unexpected")
+
+    destination = tmp_path / "backups"
+    _configure(vaults, destination)
+    monkeypatch.setattr(cli_backup, "memory_that_replaced", broken)
+
+    _invoke("backup", "run")
+
+    assert _archives(destination)
+    assert _profile().last_complete is not None
+
+
+def test_two_clients_on_two_memory_vaults_keep_two_backups(vaults: Vaults, tmp_path: Path) -> None:
+    destination = tmp_path / "backups"
+    memory = _other_memory(tmp_path)
+    _client_file(vaults, ".mcp.json", "mcpServers", vaults.base)
+    _client_file(vaults, ".vscode/mcp.json", "servers", memory)
+    _configure(vaults, destination)
+    before = _state_for(vaults, memory)
+
+    second = _invoke("backup", "configure", "--destination", destination,
+                     "--vault", vaults.vault, "--memory-vault", memory)  # fmt: skip
+    ran = _invoke("backup", "run")
+
+    assert before == "none"
+    assert "replaces" not in second.output
+    assert _MOVED not in ran.output
+    profiles = read_profiles()[0]
+    assert {profile.memory_root for profile in profiles.values()} == {
+        str(vaults.base),
+        str(memory),
+    }
+    assert all(profile.last_complete for profile in profiles.values())
+    assert _state_for(vaults, memory) == _state_for(vaults, vaults.base) == "ok"
+
+
+def test_backups_sharing_a_destination_are_rotated_apart(vaults: Vaults, tmp_path: Path) -> None:
+    destination = tmp_path / "backups"
+    memory = _other_memory(tmp_path)
+    _client_file(vaults, ".mcp.json", "mcpServers", vaults.base)
+    _client_file(vaults, ".vscode/mcp.json", "servers", memory)
+    _configure(vaults, destination)
+    _invoke("backup", "configure", "--destination", destination,
+            "--vault", vaults.vault, "--memory-vault", memory)  # fmt: skip
+    first, other = sorted(
+        read_profiles()[0], key=lambda key: read_profiles()[0][key].memory_root != str(vaults.base)
+    )
+    runner_module.run_backup(other, vaults.settings.model_copy(update={"memory_root": memory}),
+                             now=_day(0))  # fmt: skip
+    kept_apart = {record.name for record in read_profiles()[0][other].archives}
+
+    for number in range(1, 40):
+        runner_module.run_backup(first, vaults.settings, now=_day(number))
+
+    held = read_profiles()[0]
+    assert {record.name for record in held[other].archives} == kept_apart
+    assert kept_apart <= _archives(destination)
+    assert len(_archives(destination)) < 40
+
+
+def test_a_real_move_is_still_said_and_replaced(vaults: Vaults, tmp_path: Path) -> None:
+    destination = tmp_path / "backups"
+    _client_file(vaults, ".mcp.json", "mcpServers", vaults.base)
+    _configure(vaults, destination)
+    memory = _other_memory(tmp_path)
+    _client_file(vaults, ".mcp.json", "mcpServers", memory)
+
+    state = _state_for(vaults, memory)
+    ran = _invoke("backup", "run", expect=_INCOMPLETE_EXIT)
+    replaced = _invoke("backup", "configure", "--vault", vaults.vault, "--memory-vault", memory)
+
+    assert state == "moved"
+    assert _MOVED in ran.output
+    assert "replaces" in replaced.output
+    assert _profile().memory_root == str(memory)
+
+
+def test_with_nothing_declared_both_backups_are_kept_and_one_can_be_removed(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    destination = tmp_path / "backups"
+    _configure(vaults, destination)
+    memory = _other_memory(tmp_path)
+    before = _state_for(vaults, memory)
+
+    second = _invoke("backup", "configure", "--destination", destination,
+                     "--vault", vaults.vault, "--memory-vault", memory)  # fmt: skip
+    (line,) = [row for row in second.output.splitlines() if "is kept" in row]
+    command = shlex.split(line.split("run: ", 1)[1])
+    shutil.rmtree(vaults.base)
+    removed = _invoke(*command[1:])
+
+    assert before == "none"
+    assert command[0] == "datacron"
+    assert str(vaults.base) in removed.output
+    assert [profile.memory_root for profile in read_profiles()[0].values()] == [str(memory)]

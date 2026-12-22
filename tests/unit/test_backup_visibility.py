@@ -728,7 +728,7 @@ def test_a_support_bundle_names_no_folder_in_the_configure_command(vaults: Vault
 
 
 def test_health_and_session_context_say_the_memory_vault_changed(
-    vaults: Vaults, tmp_path: Path
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     destination = tmp_path / "destination"
     _configure(vaults, destination)
@@ -738,6 +738,10 @@ def test_health_and_session_context_say_the_memory_vault_changed(
         update={"memory_root": moved.base, "read_paths": [vaults.vault, moved.base],
                 "write_paths": default_write_paths(vaults.vault, moved.base)}
     ))  # fmt: skip
+
+    monkeypatch.setenv("DATACRON_VAULT_ROOT", str(vaults.vault))
+    monkeypatch.setenv("DATACRON_MEMORY_ROOT", str(moved.base))
+    reset_settings_cache()
 
     health, context = _serve_tools(now_used)
 
