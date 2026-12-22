@@ -36,7 +36,7 @@ from pydantic import ValidationError
 
 from datacron import __version__
 from datacron.backup.status import describe_last_error
-from datacron.backup_health import read_backup_health
+from datacron.backup_health import configure_command, read_backup_health
 from datacron.core.config import (
     SIDECAR_DIR_NAME,
     VAULT_CONFIG_FILENAME,
@@ -1426,20 +1426,26 @@ def _check_recovery(
 
 
 _BACKUP_CHECK: Final[str] = "backup"
+_BACKUP_UNCONFIGURED_STATES: Final[frozenset[str]] = frozenset({"none", "unreadable"})
 _BACKUP_WARNING_STATES: Final[frozenset[str]] = frozenset(
     {"unreadable", "failed", "incomplete", "late"}
 )
 
 
-def _check_backup(memory_base: Path, *, locale: str = DEFAULT_LOCALE) -> DoctorCheck:
+def _check_backup(
+    vault_root: Path, memory_root: Path | None, *, locale: str = DEFAULT_LOCALE
+) -> DoctorCheck:
     """Report the regular backup of the memory vault, never as an error.
 
     A backup says nothing about whether the vault can be served, so it must not
     change the exit code of ``doctor``.
     """
-    health = read_backup_health(memory_base)
+    health = read_backup_health(memory_root or vault_root)
     status = health.status
     details: dict[str, Any] = {"state": health.state}
+    dual = memory_root is not None and memory_root != vault_root
+    if health.state in _BACKUP_UNCONFIGURED_STATES:
+        details["dual"] = dual
     values: dict[str, object] = {}
     if status is not None:
         never = t("doctor_check.backup_never", locale=locale)
@@ -1460,12 +1466,19 @@ def _check_backup(memory_base: Path, *, locale: str = DEFAULT_LOCALE) -> DoctorC
             values["date"] = status.last_success or never
             values["count"] = health.problems
     state = health.state
+    summary = t(f"doctor_check.backup_{state}_summary", locale=locale, **values)
+    # An incomplete backup can also be late, and each needs saying.
+    if state == "incomplete" and status is not None and status.late:
+        summary += " " + t("doctor_check.backup_also_late", locale=locale)
+    command = configure_command(vault_root, memory_root)
     return DoctorCheck(
         name=_BACKUP_CHECK,
         status="warn" if state in _BACKUP_WARNING_STATES else "ok",
-        summary=t(f"doctor_check.backup_{state}_summary", locale=locale, **values),
+        summary=summary,
         remediation=(
-            None if state == "ok" else t(f"doctor_check.backup_{state}_fix", locale=locale)
+            None
+            if state == "ok"
+            else t(f"doctor_check.backup_{state}_fix", locale=locale, command=command)
         ),
         details=details,
     )
@@ -1550,7 +1563,7 @@ async def run_doctor_async(
         locale=active_locale,
     )
     backup_check = await asyncio.to_thread(
-        _check_backup, check_memory or resolved_vault, locale=active_locale
+        _check_backup, resolved_vault, check_memory, locale=active_locale
     )
 
     checks = (
@@ -1802,24 +1815,40 @@ def _add_runtime_bundle_replacements(
             )
 
 
-def _without_backup_reason(report: DoctorReport, *, locale: str | None) -> DoctorReport:
-    """Name a failed backup by its catalog key only, for a bundle that leaves the computer.
+def _without_backup_paths(report: DoctorReport, *, locale: str | None) -> DoctorReport:
+    """Strip the folders of the backup check from a bundle that leaves the computer.
 
-    The sentence can hold the destination folder, which is under none of the roots
-    the bundle knows how to pseudonymize.
+    A failure sentence can hold the destination folder, which is under none of the
+    roots the bundle knows how to pseudonymize, and a quoted folder of the command
+    can escape that replacement.
     """
+    active_locale = locale or DEFAULT_LOCALE
+
+    def _strip(check: DoctorCheck) -> DoctorCheck:
+        state = check.details.get("state")
+        if state == "failed":
+            return replace(
+                check,
+                summary=t(
+                    "doctor_check.backup_failed_bundle",
+                    locale=active_locale,
+                    reason=check.details["last_error"],
+                ),
+            )
+        if state in _BACKUP_UNCONFIGURED_STATES:
+            memory = "<memory>" if check.details.get("dual") else None
+            return replace(
+                check,
+                remediation=t(
+                    f"doctor_check.backup_{state}_fix",
+                    locale=active_locale,
+                    command=configure_command("<vault>", memory),
+                ),
+            )
+        return check
+
     checks = tuple(
-        replace(
-            check,
-            summary=t(
-                "doctor_check.backup_failed_bundle",
-                locale=locale or DEFAULT_LOCALE,
-                reason=check.details["last_error"],
-            ),
-        )
-        if check.name == _BACKUP_CHECK and check.details.get("state") == "failed"
-        else check
-        for check in report.checks
+        _strip(check) if check.name == _BACKUP_CHECK else check for check in report.checks
     )
     return replace(report, checks=checks)
 
@@ -1869,7 +1898,7 @@ async def build_support_bundle_async(
         prefetched_note_entries=prefetched_entries,
         client_entries=client_entries,
     )
-    doctor_report = _without_backup_reason(doctor_report, locale=locale)
+    doctor_report = _without_backup_paths(doctor_report, locale=locale)
     stats_report = await compute_vault_stats_async(
         resolved_vault,
         settings=check_settings,

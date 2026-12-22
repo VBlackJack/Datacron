@@ -853,7 +853,7 @@
     "recovery_fix": "Exécutez `datacron ops inspect` pour examiner les opérations en attente ou bloquées avant réparation.",
     "backup_never": "jamais",
     "backup_none_summary": "Aucune sauvegarde régulière de ce vault n'est configurée.",
-    "backup_none_fix": "Lancez : datacron backup configure",
+    "backup_none_fix": "Lancez : {command}",
     "backup_ok_summary": "Sauvegarde à jour : dernière sauvegarde complète {date}.",
     "backup_waiting_summary": "Une sauvegarde est configurée et n'a pas encore été lancée.",
     "backup_waiting_fix": "Lancez : datacron backup run",
@@ -865,7 +865,8 @@
     "backup_incomplete_summary": "La dernière sauvegarde ({date}) est incomplète, éléments absents : {count}. Dernière sauvegarde complète : {complete}.",
     "backup_incomplete_fix": "Lancez : datacron backup run, qui liste ce qui manque.",
     "backup_unreadable_summary": "Les réglages de sauvegarde de cet ordinateur sont illisibles.",
-    "backup_unreadable_fix": "Lancez : datacron backup configure, qui met de côté le fichier illisible."
+    "backup_unreadable_fix": "Lancez : {command}, qui met de côté le fichier illisible. Chaque vault est ensuite à reconfigurer.",
+    "backup_also_late": "La sauvegarde est aussi en retard."
   },
   "companion": {
     "app": {
@@ -931,13 +932,16 @@
       "backup_failed": "La dernière sauvegarde a échoué ({date}). {reason}",
       "backup_incomplete_one": "La dernière sauvegarde ({date}) est incomplète : {count} élément manque. Dernière sauvegarde complète : {complete}.",
       "backup_incomplete_other": "La dernière sauvegarde ({date}) est incomplète : {count} éléments manquent. Dernière sauvegarde complète : {complete}.",
-      "backup_unreadable": "Les réglages de sauvegarde de cet ordinateur sont illisibles. Cette commande met de côté le fichier illisible :",
+      "backup_unreadable": "Les réglages de sauvegarde de cet ordinateur sont illisibles. Cette commande met de côté le fichier illisible, et chaque vault est ensuite à reconfigurer :",
       "backup_cli_only": "La configuration et la restauration se font en ligne de commande : voir la page de documentation \"Sauvegarde, export et import\".",
       "backup_never": "jamais",
       "backup_done": "Sauvegarde écrite.",
       "backup_done_incomplete_one": "Sauvegarde écrite, mais {count} élément y manque.",
       "backup_done_incomplete_other": "Sauvegarde écrite, mais {count} éléments y manquent.",
-      "backup_busy": "Une sauvegarde est déjà en cours. Réessayez quand elle sera terminée."
+      "backup_busy": "Une sauvegarde est déjà en cours. Réessayez quand elle sera terminée.",
+      "backup_no_vault": "Choisissez d'abord un vault pour voir l'état de sa sauvegarde.",
+      "backup_also_late": "La sauvegarde est aussi en retard.",
+      "backup_running": "Sauvegarde en cours, cela peut prendre plusieurs minutes."
     },
     "vaults": {
       "headline": "Topologie des Vaults, Dual-Vault & Indexation",

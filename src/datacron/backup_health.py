@@ -41,7 +41,9 @@ BackupState = Literal["none", "unreadable", "failed", "incomplete", "late", "wai
 UNREADABLE_KEY: Final[str] = "backup.error.settings_invalid"
 # What a damaged or locked settings file can raise, including a timestamp nobody
 # can compare: a report about backups must never break the report that holds it.
-_UNREADABLE: Final = (BackupError, OSError, ValueError, TypeError)
+# OverflowError: a stored interval too large for a duration.
+_UNREADABLE: Final = (BackupError, OSError, ValueError, TypeError, OverflowError)
+_CONFIGURE_COMMAND: Final[str] = "datacron backup configure"
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +79,20 @@ class BackupHealth:
             "late": status.late,
             "last_error": status.last_error,
         }
+
+
+def _powershell_quoted(path: Path | str) -> str:
+    """Quote a folder so that PowerShell expands nothing in it."""
+    escaped = str(path).replace("'", "''")
+    return f"'{escaped}'"
+
+
+def configure_command(vault: Path | str, memory: Path | str | None) -> str:
+    """Return the command that configures the backup of one vault, ready to paste."""
+    command = f"{_CONFIGURE_COMMAND} --vault {_powershell_quoted(vault)}"
+    if memory is not None and str(memory) != str(vault):
+        command += f" --memory-vault {_powershell_quoted(memory)}"
+    return command
 
 
 def find_profile(memory_base: Path) -> tuple[str, BackupProfile] | None:

@@ -171,6 +171,9 @@ async def session_context(
         )
         # Account for digit growth in counters before accepting the final serialization.
         final_size = rendered_size(result)
+        if final_size > maximum and result.pop("warnings", None) is not None:
+            # The backup line must never turn an answer into a refusal.
+            final_size = rendered_size(result)
         if final_size > maximum:
             return _budget_refusal(started, final_size)
         _audit(

@@ -1897,19 +1897,24 @@ function renderBackup(backup, readOnly) {
   // Only a failed run interrupts a screen reader; the other states are information.
   if (view.state === "failed") status.setAttribute("role", "alert");
   else status.removeAttribute("role");
+  let text;
   if (view.state === "incomplete") {
-    status.textContent = pluralText("home.backup_incomplete", view.problems || 0, {
+    text = pluralText("home.backup_incomplete", view.problems || 0, {
       date: backupDate(view.last_success), complete: backupDate(view.last_complete) });
+    if (view.late) text += " " + i18nText("home.backup_also_late");
   } else {
     const date = view.state === "failed" ? view.last_error_at : view.last_complete;
-    status.textContent = formatText(i18nText("home.backup_" + view.state), {
+    text = formatText(i18nText("home.backup_" + view.state), {
       date: backupDate(date), reason: view.reason || "" });
   }
+  // Writing the same text again would make a screen reader repeat the alert.
+  if (status.textContent !== text) status.textContent = text;
   const command = document.getElementById("backup-command");
   command.textContent = view.command || "";
   command.hidden = !view.command;
   // The server refuses the run in read-only mode, and the banner says why.
-  document.getElementById("btn-backup-run").hidden = Boolean(view.command || readOnly);
+  document.getElementById("btn-backup-run").hidden = Boolean(
+    view.command || view.state === "no_vault" || readOnly);
 }
 
 async function runBackupNow() {
@@ -2632,7 +2637,11 @@ window.addEventListener("DOMContentLoaded", () => {
     announceSync(out);
   }));
   const backupBtn = document.getElementById("btn-backup-run");
-  backupBtn.addEventListener("click", () => runAction(backupBtn, runBackupNow));
+  backupBtn.addEventListener("click", () => {
+    // Said before runAction disables the buttons; a busy page keeps its own message.
+    if (!BUSY) setStatus(i18nText("home.backup_running"));
+    runAction(backupBtn, runBackupNow);
+  });
   const globalRefreshBtn = document.getElementById("btn-global-refresh");
   globalRefreshBtn.addEventListener("click", () => runAction(globalRefreshBtn, refreshAndAnnounce));
   document.getElementById("lang-select").addEventListener("change", () =>

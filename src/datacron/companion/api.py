@@ -33,7 +33,7 @@ from datacron.backup import BackupError
 from datacron.backup.runner import run_backup
 from datacron.backup.settings import BackupProfile
 from datacron.backup.status import describe_last_error
-from datacron.backup_health import BackupHealth, find_profile, read_backup_health
+from datacron.backup_health import configure_command, find_profile, read_backup_health
 from datacron.bootstrap import initialize_vault
 from datacron.config_contract import (
     ALLOWED_CLI_TIMEOUTS,
@@ -167,7 +167,7 @@ _READ_ONLY_SOURCE_NONE: Final[str] = "none"
 _READ_ONLY_SOURCE_SETTINGS: Final[str] = "settings"
 _READ_ONLY_SOURCE_POLICY: Final[str] = "policy"
 
-_BACKUP_CONFIGURE_COMMAND: Final[str] = "datacron backup configure"
+_BACKUP_NO_VAULT: Final[str] = "no_vault"
 
 
 def companion_locale(profile_path: Path | None = None) -> str:
@@ -292,6 +292,9 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_done_incomplete_one",
             "backup_done_incomplete_other",
             "backup_busy",
+            "backup_no_vault",
+            "backup_also_late",
+            "backup_running",
         ),
     ),
     (
@@ -1082,7 +1085,11 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
             "timeouts": list(ALLOWED_CLI_TIMEOUTS),
         },
         "i18n": companion_i18n_bundle(effective_profile.ui_language),
-        "backup": _backup_view(vault_root, settings, effective_profile.ui_language),
+        "backup": _backup_view(
+            None if profile_snap.present and not profile_snap.valid else vault_root,
+            settings,
+            effective_profile.ui_language,
+        ),
     }
 
 
@@ -1405,23 +1412,19 @@ async def save_vault_config(
 def _backup_view(vault_root: Path | None, settings: Settings, lang: str) -> dict[str, Any]:
     """Describe the regular backup of the vault for the Home page card."""
     if vault_root is None:
-        health = BackupHealth("none")
-    else:
-        health = read_backup_health(settings.memory_root or vault_root)
+        # Saying "none" here would be false when a backup exists for the vault to come.
+        return {"state": _BACKUP_NO_VAULT, "problems": 0}
+    health = read_backup_health(settings.memory_root or vault_root)
     view: dict[str, Any] = {"state": health.state, "problems": health.problems}
     status = health.status
     if status is not None:
+        view["late"] = status.late
         view["last_complete"] = status.last_complete
         view["last_success"] = status.last_success
         view["last_error_at"] = status.last_error_at
         view["reason"] = describe_last_error(status, locale=lang)
     else:
-        command = _BACKUP_CONFIGURE_COMMAND
-        if vault_root is not None:
-            command += f' --vault "{vault_root}"'
-            if settings.memory_root is not None:
-                command += f' --memory-vault "{settings.memory_root}"'
-        view["command"] = command
+        view["command"] = configure_command(vault_root, settings.memory_root)
     return view
 
 
@@ -1471,10 +1474,16 @@ async def run_companion_backup(
         raise ValueError(" ".join(parts)) from exc
     except OSError as exc:
         raise ValueError(_message("backup.error.io", {"detail": str(exc)})) from exc
+    notices = [_message(notice.key, notice.params) for notice in outcome.notices]
+    if outcome.documents_left_out:
+        notices.append(
+            _message("cli.backup.documents_left_out", {"count": outcome.documents_left_out})
+        )
     return {
         "status": outcome.status,
         "problems": len(outcome.problems),
-        "notices": [_message(notice.key, notice.params) for notice in outcome.notices],
+        "documents_left_out": outcome.documents_left_out,
+        "notices": notices,
     }
 
 

@@ -853,7 +853,7 @@
     "recovery_fix": "Run `datacron ops inspect` to review pending or blocked operations before repairing.",
     "backup_never": "never",
     "backup_none_summary": "No regular backup of this vault is configured.",
-    "backup_none_fix": "Run: datacron backup configure",
+    "backup_none_fix": "Run: {command}",
     "backup_ok_summary": "Backup up to date: last complete backup {date}.",
     "backup_waiting_summary": "A backup is configured and has not run yet.",
     "backup_waiting_fix": "Run: datacron backup run",
@@ -865,7 +865,8 @@
     "backup_incomplete_summary": "The last backup ({date}) is incomplete, entries missing: {count}. Last complete backup: {complete}.",
     "backup_incomplete_fix": "Run: datacron backup run, which lists what is missing.",
     "backup_unreadable_summary": "The backup settings of this computer cannot be read.",
-    "backup_unreadable_fix": "Run: datacron backup configure, which sets the unreadable file aside."
+    "backup_unreadable_fix": "Run: {command}, which sets the unreadable file aside. Every vault then has to be configured again.",
+    "backup_also_late": "The backup is also late."
   },
   "companion": {
     "app": {
@@ -931,13 +932,16 @@
       "backup_failed": "The last backup failed ({date}). {reason}",
       "backup_incomplete_one": "The last backup ({date}) is incomplete: {count} entry is missing. Last complete backup: {complete}.",
       "backup_incomplete_other": "The last backup ({date}) is incomplete: {count} entries are missing. Last complete backup: {complete}.",
-      "backup_unreadable": "The backup settings of this computer cannot be read. This command sets the unreadable file aside:",
+      "backup_unreadable": "The backup settings of this computer cannot be read. This command sets the unreadable file aside, and every vault then has to be configured again:",
       "backup_cli_only": "Configuration and restore are done on the command line: see the documentation page \"Backup, export and import\".",
       "backup_never": "never",
       "backup_done": "Backup written.",
       "backup_done_incomplete_one": "Backup written, but {count} entry is missing from it.",
       "backup_done_incomplete_other": "Backup written, but {count} entries are missing from it.",
-      "backup_busy": "A backup is already running. Try again when it has finished."
+      "backup_busy": "A backup is already running. Try again when it has finished.",
+      "backup_no_vault": "Choose a vault first to see the state of its backup.",
+      "backup_also_late": "The backup is also late.",
+      "backup_running": "Backup running, this may take several minutes."
     },
     "vaults": {
       "headline": "Vault Topology, Dual-Vault & Indexing",

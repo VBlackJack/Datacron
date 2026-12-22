@@ -38,13 +38,21 @@ from datacron.backup.settings import (
     read_profiles,
     update_profile,
 )
+from datacron.backup_health import configure_command
 from datacron.cli import app
+from datacron.cli_backup import _run_settings
 from datacron.companion import server as server_module
-from datacron.companion.api import get_companion_state, run_companion_backup
+from datacron.companion.api import (
+    _backup_settings,
+    get_companion_state,
+    run_companion_backup,
+)
 from datacron.core.config import reset_settings_cache
 from datacron.core.durability import ReadOnlyModeError
+from datacron.core.memory_protocol import SESSION_MIN_TOKENS
 from datacron.core.paths import sidecar_index_db
 from datacron.doctor import build_support_bundle, run_doctor
+from datacron.i18n import t
 from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.mcp.health import build_health
@@ -151,7 +159,7 @@ def test_doctor_reports_each_state_of_the_backup_and_never_as_an_error(
     assert row.status == ("warn" if state in _WARNING_STATES else "ok")
     assert (row.remediation is None) is (state == "ok")
     if state == "none":
-        assert row.remediation == "Run: datacron backup configure"
+        assert row.remediation == f"Run: {configure_command(vaults.vault, vaults.base)}"
     if state == "failed":
         assert _DESTINATION_NAME in row.summary
     if state == "incomplete":
@@ -258,7 +266,7 @@ def test_the_companion_state_describes_the_backup(
     assert view["state"] == state
     if state in {"none", "unreadable"}:
         assert view["command"] == (
-            f'datacron backup configure --vault "{vaults.vault}" --memory-vault "{vaults.base}"'
+            f"datacron backup configure --vault '{vaults.vault}' --memory-vault '{vaults.base}'"
         )
     else:
         assert "command" not in view
@@ -487,3 +495,213 @@ out.complete = byId("status-message").textContent;
 
     assert out["partial"].startswith("Compaction done in part: 1 note compacted.")
     assert out["complete"] == "Compaction applied, 1 note compacted."
+
+
+# review fixes
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_without_a_usable_profile_the_card_asks_for_a_vault_and_gives_no_command(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damaged: bool
+) -> None:
+    _set_state(vaults, tmp_path, "ok")
+    monkeypatch.delenv("DATACRON_VAULT_ROOT", raising=False)
+    reset_settings_cache()
+    profile = tmp_path / "companion.json"
+    if damaged:
+        profile.write_text("{damaged", encoding="utf-8")
+
+    view = asyncio.run(get_companion_state(profile))["backup"]
+
+    assert view == {"state": "no_vault", "problems": 0}
+
+
+@needs_node
+def test_the_card_without_a_vault_offers_neither_command_nor_button(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+renderBackup({ state: "no_vault" });
+out.text = byId("backup-status").textContent;
+out.button = !byId("btn-backup-run").hidden;
+out.command = !byId("backup-command").hidden;
+""",
+    )
+
+    assert out["text"].startswith("Choose a vault first")
+    assert not out["button"]
+    assert not out["command"]
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_an_incomplete_backup_that_is_late_says_both(
+    vaults: Vaults, tmp_path: Path, late: bool
+) -> None:
+    _set_state(vaults, tmp_path, "incomplete")
+    if late:
+
+        def _age(current: BackupProfile | None) -> BackupProfile:
+            assert current is not None
+            current.last_complete = _ago(days=9)
+            return current
+
+        update_profile(profile_key(vaults.base), _age)
+
+    report = run_doctor(vaults.vault, settings=vaults.settings, clients=[])
+    view = asyncio.run(get_companion_state(_companion_profile(vaults, tmp_path)))["backup"]
+
+    (row,) = [check for check in report.checks if check.name == "backup"]
+    assert ("The backup is also late." in row.summary) is late
+    assert (view["state"], view["late"]) == ("incomplete", late)
+
+
+@needs_node
+def test_the_card_adds_the_late_sentence_to_an_incomplete_backup(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+renderBackup({ state: "incomplete", problems: 1, late: true });
+out.late = byId("backup-status").textContent;
+renderBackup({ state: "incomplete", problems: 1, late: false });
+out.current = byId("backup-status").textContent;
+""",
+    )
+
+    assert out["late"].endswith("The backup is also late.")
+    assert "late" not in out["current"]
+
+
+def test_back_up_now_counts_the_documents_left_out(vaults: Vaults, tmp_path: Path) -> None:
+    (vaults.vault / "manual.md").write_text("# Manual\n", encoding="utf-8")
+    _configure(vaults, tmp_path / "destination")
+
+    done = asyncio.run(run_companion_backup({}, profile_path=_companion_profile(vaults, tmp_path)))
+
+    count = done["documents_left_out"]
+    assert count >= 1
+    assert t("cli.backup.documents_left_out", locale="en", count=count) in done["notices"]
+
+
+def test_an_interval_too_large_for_a_duration_breaks_no_report(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    _set_state(vaults, tmp_path, "ok")
+
+    def _stretch(current: BackupProfile | None) -> BackupProfile:
+        assert current is not None
+        current.interval_hours = 10**12
+        return current
+
+    update_profile(profile_key(vaults.base), _stretch)
+
+    health, context = _serve_tools(vaults)
+    report = run_doctor(vaults.vault, settings=vaults.settings, clients=[])
+
+    assert "error" not in context, context
+    assert health["backup"]["last_error"] == "backup.error.settings_invalid"
+    (row,) = [check for check in report.checks if check.name == "backup"]
+    assert row.details["state"] == "unreadable"
+
+
+def test_the_backup_line_never_turns_an_answer_into_a_refusal(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    notes = [f"_memory/absent-note-with-a-long-name-{index:02d}.md" for index in range(6)]
+
+    async def sweep() -> list[tuple[int, bool]]:
+        """Return the budgets just above the smallest answered one, and what they got."""
+        store = SQLiteFTS5Store()
+        database = sidecar_index_db(vaults.vault, memory_root=vaults.base, settings=vaults.settings)
+        database.parent.mkdir(parents=True, exist_ok=True)
+        await store.open(database)
+        try:
+            built = build_app(
+                settings=vaults.settings,
+                vault_root=vaults.vault,
+                chunker=MarkdownChunker(),
+                store=store,
+            )
+
+            async def answered(budget: int) -> bool:
+                # A subject lengthens ``coverage`` after the backup line was sized.
+                context = await session_context(
+                    built, subject="alpha", note_paths=notes, max_tokens=budget
+                )
+                return "contract" in context
+
+            low, high = SESSION_MIN_TOKENS, built.settings.max_result_tokens
+            while low < high:
+                middle = (low + high) // 2
+                if await answered(middle):
+                    high = middle
+                else:
+                    low = middle + 1
+            smallest = low
+            _set_state(vaults, tmp_path, "late")
+            return [(budget, await answered(budget)) for budget in range(smallest, smallest + 80)]
+        finally:
+            await store.close()
+
+    refused = [budget for budget, ok in asyncio.run(sweep()) if not ok]
+
+    assert refused == []
+
+
+@needs_node
+def test_the_card_rewrites_its_alert_only_when_the_text_changes(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const status = byId("backup-status");
+let writes = 0, text = "";
+Object.defineProperty(status, "textContent", {
+  get() { return text; }, set(v) { writes += 1; text = String(v); } });
+const view = { state: "failed", reason: "The disk is full." };
+renderBackup(view);
+renderBackup(view);
+out.same = writes;
+renderBackup({ state: "failed", reason: "The disk is absent." });
+out.changed = writes;
+""",
+    )
+
+    assert (out["same"], out["changed"]) == (1, 2)
+
+
+@needs_node
+def test_the_page_says_a_backup_is_running_before_it_disables_the_buttons(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+out.atDisable = [];
+const probe = { set disabled(v) {
+  if (v) out.atDisable.push(byId("status-message").textContent); } };
+document.querySelectorAll = (s) => (s === "button.btn" ? [probe] : []);
+routes["/api/backup"] = () => [200, { status: "done", problems: 0, notices: [] }];
+await click("btn-backup-run");
+""",
+    )
+
+    assert out["atDisable"] == ["Backup running, this may take several minutes."]
+
+
+@pytest.mark.parametrize("dual", [False, True])
+def test_the_companion_and_the_command_line_bind_the_same_settings(
+    tmp_path: Path, dual: bool
+) -> None:
+    profile = BackupProfile(
+        vault_root=str(tmp_path / "documents"),
+        memory_root=str(tmp_path / "memory") if dual else None,
+        destination=str(tmp_path / "destination"),
+        configured_at=_ago(hours=1),
+    )
+
+    assert _backup_settings(profile).model_dump() == _run_settings(profile).model_dump()
+
+
+def test_a_support_bundle_names_no_folder_in_the_configure_command(vaults: Vaults) -> None:
+    bundle = json.dumps(build_support_bundle(vaults.vault, settings=vaults.settings, clients=[]))
+
+    assert "backup configure --vault '<vault>' --memory-vault '<memory>'" in bundle
