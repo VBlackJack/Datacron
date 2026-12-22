@@ -3869,6 +3869,56 @@ def config_set_cmd(
     )
 
 
+def _save_launch_vaults(
+    vault: Path | None,
+    memory_vault: Path | None,
+    preset_vault: Path | None,
+    switch_to_preset: bool,
+) -> None:
+    """Save the vaults given on the ``companion`` command line into its profile."""
+    from datacron.config_contract import (  # noqa: PLC0415
+        ConfigContractError,
+        merge_companion_profile_values,
+        read_companion_profile,
+        write_companion_profile_cas,
+    )
+
+    current = read_companion_profile()
+    # A preset is what a shortcut passes at every launch: it only fills a profile
+    # that names no vault yet, so it never undoes a choice made in the Companion.
+    # --switch-to-preset is for a vault the user has just chosen: it replaces another
+    # stored vault, and leaves a profile already on that one as it is.
+    # A damaged profile is left for the page to report.
+    if preset_vault is not None:
+        stored = current.profile.vault_path
+        keep = bool(stored) and (
+            not switch_to_preset
+            or Path(stored).expanduser().resolve() == preset_vault.expanduser().resolve()
+        )
+        if keep or not current.valid:
+            vault = memory_vault = preset_vault = None
+    changes: dict[str, str] = {}
+    if preset_vault is not None:
+        vault = preset_vault
+    if vault is not None:
+        changes["vault_path"] = str(_guard_vault_target(vault.expanduser().resolve()))
+        # An explicit vault without --memory-vault is a single-vault choice: keeping
+        # the stored memory vault would go on syncing into it.
+        changes["memory_vault_path"] = ""
+    if memory_vault is not None:
+        changes["memory_vault_path"] = str(_guard_vault_target(memory_vault.expanduser().resolve()))
+    try:
+        if changes:
+            write_companion_profile_cas(
+                merge_companion_profile_values(current, changes),
+                expected_hash=current.content_hash,
+            )
+    except ConfigContractError as exc:
+        _error(t("cli.companion.profile_not_saved", detail=str(exc)), exit_code=exc.exit_code)
+    except OSError as exc:
+        _error(t("cli.companion.profile_not_saved", detail=str(exc)), exit_code=1)
+
+
 @app.command("companion", help=t("cli.companion.help"))
 def companion_cmd(
     vault: Path | None = typer.Option(
@@ -3886,6 +3936,11 @@ def companion_cmd(
         None,
         "--preset-vault",
         help=t("cli.companion.preset_vault_help"),
+    ),
+    switch_to_preset: bool = typer.Option(
+        False,
+        "--switch-to-preset",
+        help=t("cli.companion.switch_to_preset_help"),
     ),
     port: int = typer.Option(
         0,
@@ -3905,44 +3960,13 @@ def companion_cmd(
         create_companion_server,
         launch_companion_window,
     )
-    from datacron.config_contract import (  # noqa: PLC0415
-        ConfigContractError,
-        merge_companion_profile_values,
-        read_companion_profile,
-        write_companion_profile_cas,
-    )
 
     if vault is not None and preset_vault is not None:
         _error(t("cli.companion.preset_conflict"), exit_code=2)
+    if switch_to_preset and preset_vault is None:
+        _error(t("cli.companion.switch_requires_preset"), exit_code=2)
     if vault is not None or memory_vault is not None or preset_vault is not None:
-        current = read_companion_profile()
-        # A preset is what a shortcut passes at every launch: it only fills a profile
-        # that names no vault yet, so it never undoes a choice made in the Companion.
-        # A damaged profile is left for the page to report.
-        if preset_vault is not None and (not current.valid or current.profile.vault_path):
-            vault = memory_vault = preset_vault = None
-        changes: dict[str, str] = {}
-        if preset_vault is not None:
-            vault = preset_vault
-        if vault is not None:
-            changes["vault_path"] = str(_guard_vault_target(vault.expanduser().resolve()))
-            # An explicit vault without --memory-vault is a single-vault choice: keeping
-            # the stored memory vault would go on syncing into it.
-            changes["memory_vault_path"] = ""
-        if memory_vault is not None:
-            changes["memory_vault_path"] = str(
-                _guard_vault_target(memory_vault.expanduser().resolve())
-            )
-        try:
-            if changes:
-                write_companion_profile_cas(
-                    merge_companion_profile_values(current, changes),
-                    expected_hash=current.content_hash,
-                )
-        except ConfigContractError as exc:
-            _error(t("cli.companion.profile_not_saved", detail=str(exc)), exit_code=exc.exit_code)
-        except OSError as exc:
-            _error(t("cli.companion.profile_not_saved", detail=str(exc)), exit_code=1)
+        _save_launch_vaults(vault, memory_vault, preset_vault, switch_to_preset)
 
     server, url, _token = create_companion_server(port=port)
     _print(t("cli.companion.launching", url=url))

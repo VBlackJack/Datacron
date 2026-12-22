@@ -92,7 +92,7 @@ old vault from your clients to avoid stale entries.
 
 ## 4. Start menu shortcuts
 
-- **Datacron Companion**: opens the local graphical control panel (`127.0.0.1`) in your browser to manage vault topology, search, graph health, compaction, MCP clients, audit history, and settings. The shortcut fills the Companion profile with the installer's vault only when the profile names none yet, so the vaults you choose in the panel are kept; to move the panel to another vault after a reinstall, change it in **Vaults & Index**. A shortcut left by an earlier version is rewritten when you run the installer again. The last page of the installer also offers to open the Companion (unchecked). When you installed on another vault than the previous install, that entry opens the vault you just chose and saves it in the profile.
+- **Datacron Companion**: opens the local graphical control panel (`127.0.0.1`) in your browser to manage vault topology, search, graph health, compaction, MCP clients, audit history, and settings. The shortcut fills the Companion profile with the installer's vault only when the profile names none yet, so the vaults you choose in the panel are kept; to move the panel to another vault after a reinstall, change it in **Vaults & Index**. A shortcut left by an earlier version is rewritten when you run the installer again. The last page of the installer also offers to open the Companion (unchecked). That entry switches the Companion to the vault you just chose when its profile names another one; a profile already on that vault is left as it is.
 - **Datacron Status**: opens a console showing vault, index, and health state.
 - **Datacron Setup**: re-runs setup (for example to re-register a client).
 

@@ -38,6 +38,7 @@ from datacron.companion import server as server_module
 from datacron.companion.api import (
     _cap_search_payload,
     companion_i18n_bundle,
+    companion_locale,
     get_companion_state,
     run_companion_compaction,
     run_companion_mcp_setup,
@@ -51,6 +52,7 @@ from datacron.companion.inbox import revert_companion_inbox, review_companion_in
 from datacron.companion.ui import render_companion_html
 from datacron.config_contract import ConfigValidationError
 from datacron.core.durability import VaultLockBusyError
+from datacron.i18n import t
 from datacron.indexing.rebuild import IndexRebuildError
 
 _INSTALLER: Final[Path] = (
@@ -140,6 +142,53 @@ def test_preset_vault_cannot_be_combined_with_vault(tmp_path: Path) -> None:
     assert not (tmp_path / "companion.json").exists()
 
 
+@pytest.mark.usefixtures("idle_server")
+def test_switch_to_preset_replaces_another_stored_vault(tmp_path: Path) -> None:
+    chosen, chosen_memory = tmp_path / "chosen", tmp_path / "chosen-memory"
+    for folder in (chosen, chosen_memory):
+        folder.mkdir()
+    old = {"vault_path": str(tmp_path / "old"), "memory_vault_path": str(tmp_path / "old-mem")}
+
+    _profile(tmp_path, **old)
+    result = _launch(
+        "--preset-vault", str(chosen), "--memory-vault", str(chosen_memory), "--switch-to-preset"
+    )
+    assert result.exit_code == 0, result.output
+    assert _stored(tmp_path)["vault_path"] == str(chosen.resolve())
+    assert _stored(tmp_path)["memory_vault_path"] == str(chosen_memory.resolve())
+
+    _profile(tmp_path, **old)
+    assert _launch("--preset-vault", str(chosen), "--switch-to-preset").exit_code == 0
+    assert _stored(tmp_path)["vault_path"] == str(chosen.resolve())
+    assert _stored(tmp_path)["memory_vault_path"] == ""
+
+
+@pytest.mark.usefixtures("idle_server")
+def test_switch_to_preset_leaves_a_profile_already_on_that_vault(tmp_path: Path) -> None:
+    chosen = tmp_path / "chosen"
+    chosen.mkdir()
+    _profile(tmp_path, vault_path=f"{chosen}/", memory_vault_path=str(tmp_path / "mine"))
+    before = (tmp_path / "companion.json").read_bytes()
+
+    result = _launch("--preset-vault", str(chosen), "--switch-to-preset")
+
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "companion.json").read_bytes() == before
+
+    (tmp_path / "companion.json").write_text("{damaged", encoding="utf-8")
+    assert _launch("--preset-vault", str(chosen), "--switch-to-preset").exit_code == 0
+    assert (tmp_path / "companion.json").read_text("utf-8") == "{damaged"
+
+
+@pytest.mark.usefixtures("idle_server")
+def test_switch_to_preset_needs_a_preset_vault(tmp_path: Path) -> None:
+    result = _launch("--vault", str(tmp_path), "--switch-to-preset")
+
+    assert result.exit_code == 2
+    assert "needs --preset-vault" in " ".join(result.output.split())
+    assert not (tmp_path / "companion.json").exists()
+
+
 # --- the installer -----------------------------------------------------------------
 
 
@@ -160,16 +209,13 @@ def test_installer_offers_the_companion_unchecked_after_a_successful_setup() -> 
     entry = text[text.index("[Run]") : text.index("[Code]")]
     for flag in ("postinstall", "nowait", "skipifsilent", "unchecked"):
         assert flag in entry
-    assert 'Parameters: "{code:CompanionLastPageParameters}"' in entry
+    assert 'Parameters: "{code:CompanionShortcutParameters} --switch-to-preset"' in entry
     assert "Result := not SetupFailed;" in _routine("CompanionCanBeOpened")
 
 
-def test_installer_opens_a_newly_chosen_vault_from_the_last_page() -> None:
-    body = _routine("CompanionLastPageParameters")
-    assert "Trim(PreviousVaultPath) = ''" in body
-    assert "NormalizePathEntry(PreviousVaultPath)" in body
-    assert "Result := CompanionShortcutParameters(Param)" in body
-    assert "Result := 'companion' + VaultArguments;" in body
+def test_installer_shortcut_never_switches_a_stored_vault() -> None:
+    assert "--switch-to-preset" not in _iss().split("[Code]")[1]
+    assert "CompanionLastPageParameters" not in _iss()
 
 
 def test_installer_caps_each_kept_output_line() -> None:
@@ -378,8 +424,10 @@ def test_a_damaged_profile_blocks_every_action_that_writes(
         (revert_companion_inbox, {"operation_id": "op", "expected_hash": note_hash}),
     ]
 
+    locale = companion_locale(profile)
+    message = t("companion.errors.profile_damaged_action", locale=locale, path="@", errors="@")
     for action, payload in actions:
-        with pytest.raises(ConfigValidationError, match="damaged"):
+        with pytest.raises(ConfigValidationError, match=re.escape(message.split("@")[1])):
             asyncio.run(action(payload, profile_path=profile))
 
     assert launched == []
@@ -562,7 +610,7 @@ out.confirmWrite = window.asked[window.asked.length - 1];
 
     assert out["box"] is False
     assert out["sent"] == [False, False]
-    assert "Write access will NOT be given" in out["confirm"]
+    assert "gives NO write access" in out["confirm"]
     assert "Write access WILL be given" in out["confirmWrite"]
 
 
@@ -603,22 +651,72 @@ out.asked = window.asked.length;
 
 
 @needs_node
-def test_an_unchanged_error_is_not_announced_again(tmp_path: Path) -> None:
+def test_only_the_unchanged_profile_banner_stays_silent(tmp_path: Path) -> None:
     out = _run_page(
         tmp_path,
         """
-const region = byId("status-error");
-let writes = 0;
-let text = "";
-Object.defineProperty(region, "textContent", {
-  get() { return text; }, set(v) { writes += 1; text = v; } });
+const watch = (id) => {
+  const seen = { writes: 0 };
+  let text = "";
+  Object.defineProperty(byId(id), "textContent", {
+    get() { return text; }, set(v) { seen.writes += 1; text = v; } });
+  return seen;
+};
+const banner = watch("profile-banner");
+const alert = watch("status-error");
+STATE.profile_snapshot.valid = false;
+STATE.profile_snapshot.errors = ["bad json"];
+await click("btn-global-refresh");
+await click("btn-global-refresh");
+out.banner = banner.writes;
+alert.writes = 0;
 setStatus("boom", true);
 setStatus("boom", true);
-out.writes = writes;
+out.alert = alert.writes;
 """,
     )
 
-    assert out == {"writes": 1}
+    assert out == {"banner": 1, "alert": 2}
+
+
+@needs_node
+def test_another_spelling_of_the_same_vault_asks_nothing(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        r"""
+STATE.profile_snapshot.profile.vault_path = "C:\\Notes\\Vault";
+await click("btn-global-refresh");
+byId("txt-excluded").value = "typed/**";
+byId("inp-vault").value = "c:/notes/vault/";
+routes["/api/topology"] = (body) => {
+  STATE.profile_snapshot.profile.vault_path = body.profile.vault_path;
+  return [200, copy(STATE)];
+};
+window.asked.length = 0;
+await click("btn-save-topology");
+out.asked = window.asked.length;
+out.kept = byId("txt-excluded").value;
+""",
+    )
+
+    assert out == {"asked": 0, "kept": "typed/**"}
+
+
+@needs_node
+def test_a_cleanup_only_run_keeps_the_typed_vault_paths(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+byId("inp-vault").value = "typed-vault";
+byId("inp-mem-vault").value = "typed-memory";
+routes["/api/migrate"] = () => [200, { status: "success", source_removed: false }];
+await click("btn-cleanup-only");
+out.vault = byId("inp-vault").value;
+out.memory = byId("inp-mem-vault").value;
+""",
+    )
+
+    assert out == {"vault": "typed-vault", "memory": "typed-memory"}
 
 
 @needs_node

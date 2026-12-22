@@ -350,7 +350,9 @@
       "port_help": "Port TCP localhost (0 choisit un port libre éphémère).",
       "no_window_help": "Démarre le serveur Companion sans ouvrir de fenêtre de bureau.",
       "preset_vault_help": "Vault qui remplit un profil Companion qui n'en désigne encore aucun ; un vault enregistré est conservé. Avec --memory-vault, le vault mémoire est rempli en même temps.",
-      "preset_conflict": "--vault et --preset-vault ne peuvent pas être combinés."
+      "preset_conflict": "--vault et --preset-vault ne peuvent pas être combinés.",
+      "switch_to_preset_help": "Avec --preset-vault : remplace aussi un vault enregistré s'il est différent.",
+      "switch_requires_preset": "--switch-to-preset exige --preset-vault."
     },
     "warning": {
       "env_memory_root_ignored": "DATACRON_MEMORY_ROOT ({memory_root}) appartient au vault désigné par DATACRON_VAULT_ROOT, pas à {vault} ; il est ignoré. Passer --memory-vault pour utiliser un vault mémoire dédié.",
@@ -967,7 +969,7 @@
       "configure_button": "Configurer le client sélectionné",
       "configure_confirm": "Enregistrer ou mettre à jour Datacron pour {client} ({scope}) ? Cette action écrit la commande de lancement, les vaults, le mode de durabilité et les dossiers d'écriture. Les autres réglages déjà présents dans l'entrée sont conservés, sauf si le mode lecture seule ou une politique système les impose.",
       "configure_confirm_write": "L'accès en écriture SERA accordé : les clients IA pourront créer et modifier des notes dans _memory, _drafts et _journal.",
-      "configure_confirm_no_write": "L'accès en écriture NE SERA PAS accordé : les clients IA pourront seulement lire, et une autorisation d'écriture déjà posée pour ce vault est retirée.",
+      "configure_confirm_no_write": "Cette configuration ne donne AUCUN accès en écriture : les clients IA n'en reçoivent pas d'elle, et une autorisation d'écriture déjà posée pour ce vault est retirée.",
       "status_registered_this_vault": "enregistré pour ce vault",
       "status_registered_other_vault": "enregistré pour un autre vault",
       "status_not_registered": "non enregistré",

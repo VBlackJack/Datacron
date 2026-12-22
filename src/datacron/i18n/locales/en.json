@@ -350,7 +350,9 @@
       "port_help": "Localhost TCP port (0 selects an ephemeral free port).",
       "no_window_help": "Start the Companion server without opening a desktop window.",
       "preset_vault_help": "Vault used to fill a Companion profile that names none yet; a stored vault is kept. With --memory-vault, the memory vault is filled along with it.",
-      "preset_conflict": "--vault and --preset-vault cannot be combined."
+      "preset_conflict": "--vault and --preset-vault cannot be combined.",
+      "switch_to_preset_help": "With --preset-vault: also replace a stored vault that is another one.",
+      "switch_requires_preset": "--switch-to-preset needs --preset-vault."
     },
     "warning": {
       "env_memory_root_ignored": "DATACRON_MEMORY_ROOT ({memory_root}) belongs to the vault named by DATACRON_VAULT_ROOT, not to {vault}; it is ignored. Pass --memory-vault to use a dedicated memory vault.",
@@ -967,7 +969,7 @@
       "configure_button": "Configure Selected Client",
       "configure_confirm": "Register or update Datacron for {client} ({scope})? This action writes the launch command, the vaults, the durability mode and the write folders. Other settings already in the entry are kept, unless read-only mode or a system policy sets them.",
       "configure_confirm_write": "Write access WILL be given: the AI clients can create and change notes in _memory, _drafts and _journal.",
-      "configure_confirm_no_write": "Write access will NOT be given: the AI clients can only read, and a write permission already set for this vault is removed.",
+      "configure_confirm_no_write": "This configuration gives NO write access: the AI clients receive none from it, and a write permission already set for this vault is removed.",
       "status_registered_this_vault": "registered for this vault",
       "status_registered_other_vault": "registered for another vault",
       "status_not_registered": "not registered",

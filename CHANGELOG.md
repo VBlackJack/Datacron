@@ -11,7 +11,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ### Added
 
-- **`datacron companion --preset-vault`**: fills a Companion profile that names no vault yet and leaves a stored one alone. The Windows installer's Companion shortcut uses it, and the installer's last page offers to open the Companion (unchecked).
+- **`datacron companion --preset-vault`**: fills a Companion profile that names no vault yet and leaves a stored one alone; with `--switch-to-preset`, what the installer's last page passes, another stored vault is replaced. The Windows installer's Companion shortcut uses it, and the installer's last page offers to open the Companion (unchecked).
 
 ### Fixed
 

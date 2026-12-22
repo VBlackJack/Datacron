@@ -711,8 +711,11 @@ function setStatus(text, isError) {
   const statusEl = document.getElementById("status-message");
   const errorEl = document.getElementById("status-error");
   const failed = Boolean(isError && errorEl);
-  const alertText = failed ? formatText(i18nText("app.error_status"), { message: text }) : "";
-  if (errorEl && errorEl.textContent !== alertText) errorEl.textContent = alertText;
+  if (errorEl) {
+    errorEl.textContent = failed
+      ? formatText(i18nText("app.error_status"), { message: text })
+      : "";
+  }
   if (statusEl) statusEl.textContent = failed ? "" : text;
 }
 
@@ -1858,12 +1861,14 @@ function rememberServerValues(skipped) {
 function renderProfileBanner(snapshot) {
   const banner = document.getElementById("profile-banner");
   const damaged = snapshot.valid === false;
-  banner.textContent = damaged
+  const notice = damaged
     ? formatText(i18nText("app.banner_profile_invalid"), {
       path: snapshot.config_path,
       errors: (snapshot.errors || []).join("; ")
     })
     : "";
+  // An alert region announces each write: a refresh must not repeat the same notice.
+  if (banner.textContent !== notice) banner.textContent = notice;
   banner.hidden = !damaged;
 }
 
@@ -1928,7 +1933,7 @@ function renderState(state) {
   const extraLines = Object.entries(prof.extra_read_vaults || {}).map(([k, v]) => k + "=" + v);
   document.getElementById("inp-extra-vaults").value = extraLines.join("\\n");
 
-  const vaultKey = (prof.vault_path || "") + "|" + (prof.memory_vault_path || "");
+  const vaultKey = pathKey(prof.vault_path) + "|" + pathKey(prof.memory_vault_path);
   const vaultChanged = Boolean(LAST_VAULT_KEY && vaultKey !== LAST_VAULT_KEY);
   // Another vault has another VAULT.yaml: edits of the previous one do not follow.
   if (vaultChanged) VAULT_CFG_FIELDS.forEach((id) => { delete kept[id]; });
@@ -2037,12 +2042,22 @@ function collectProfileDraft() {
   return draft;
 }
 
+// Two spellings of one folder give one key: separators, trailing slash, Windows case.
+function pathKey(path) {
+  const unified = (path || "").trim().split("\\\\").join("/");
+  const unc = unified.startsWith("//");
+  const key = unified.split("/").filter(
+    (part, index) => part !== "." && (part !== "" || index === 0 || (unc && index === 1))
+  ).join("/");
+  return unc || key.charAt(1) === ":" ? key.toLowerCase() : key;
+}
+
 // VAULT.yaml belongs to one vault: moving to another one drops its unsaved edits.
 function confirmVaultChange(vaultPath, memoryPath) {
   const snapshot = APP_STATE && APP_STATE.profile_snapshot;
   const stored = snapshot && snapshot.profile;
-  if (!stored || (vaultPath === (stored.vault_path || "") &&
-      memoryPath === (stored.memory_vault_path || ""))) return true;
+  if (!stored || (pathKey(vaultPath) === pathKey(stored.vault_path) &&
+      pathKey(memoryPath) === pathKey(stored.memory_vault_path))) return true;
   if (!VAULT_CFG_FIELDS.some(fieldEdited)) return true;
   return window.confirm(i18nText("vaults.vault_change_discards_settings"));
 }
@@ -2479,7 +2494,7 @@ async function runCleanupOnly() {
     cleanup_only: true,
     confirm_cleanup: true
   });
-  await refreshState("vault-paths");
+  await refreshState();
   renderMigration(out.migration, false);
   setStatus(formatText(i18nText("vaults.cleanup_done"), {
     source: i18nText(out.migration.source_cleaned
