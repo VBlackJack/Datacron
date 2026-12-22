@@ -35,6 +35,9 @@ jobs:
   windows-install:
     runs-on: windows-latest
     timeout-minutes: 30
+    # Validate the interpreter the release ships, not the .python-version one.
+    env:
+      UV_PYTHON: '3.12'
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -45,6 +48,10 @@ jobs:
           python -m pip install uv==0.11.3
           uv sync --frozen --extra build --extra dev
           choco install innosetup --version 6.7.1 --no-progress -y
+      - name: Require the release interpreter
+        shell: bash
+        run: |
+          uv run --frozen --no-sync --extra build --extra dev python -c 'import sys; v = sys.version_info[:2]; sys.exit(0 if v == (3, 12) else f"expected Python 3.12, got {v}")'
       - name: Fetch and verify the pinned ripgrep
         shell: pwsh
         run: |

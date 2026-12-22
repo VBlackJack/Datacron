@@ -13,6 +13,10 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 - **`datacron companion --preset-vault`**: fills a Companion profile that names no vault yet and leaves a stored one alone; with `--switch-to-preset`, what the installer's last page passes, another stored vault is replaced. The Windows installer's Companion shortcut uses it, and the installer's last page offers to open the Companion (unchecked).
 
+### Changed
+
+- **Documentation**: exit code `1` of `reorganize` is described as "at least one deviation"; the MCP dependency range, the distribution channels, the CI matrix and the Companion preference example are corrected.
+
 ### Fixed
 
 - **`migrate-memory` no longer deletes notes edited while it runs**: the source is compared with the memory vault after being moved aside, and put back when a `_memory/` or `_runbooks/` file changed or appeared. `--cleanup-source` that leaves the source behind now exits with code 1.
@@ -27,6 +31,14 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - **The Start menu shortcut no longer undoes Dual-Vault at every launch**: it passed `--vault`, which clears the stored memory vault. Run the installer again to rewrite an existing shortcut. A memory vault already cleared by the old shortcut is not restored: choose it again in Vaults & Index.
 - **Companion**: a refused index rebuild or a locked index now says to close the AI clients and retry instead of "internal server error"; configuring a client no longer makes the next save fail with a conflict; the status bar stays in view and errors are marked and announced; the search says when it shows only the first results and how many changed notes it left out; an extra vault line without `=` is refused instead of dropped; Refresh reloads the visible tab and keeps unsaved fields unless you confirm; a failed diff in the Inbox clears the detail pane; overlapping-folder refusals are localized; a damaged `companion.json` is reported, blocks the actions that write, and is replaced only after confirmation; the write checkbox keeps your choice after a failed client configuration and the confirmation says whether write access is given; changing vaults asks before unsaved Settings edits are dropped; switching language keeps the result on screen.
 - **Windows installer**: the output of `datacron setup` goes to the installer log and its last lines are shown in the failure dialog; a refusal made before anything is installed no longer says that Datacron was installed.
+- **Release binaries are built with Python 3.12**: `uv run` followed `.python-version` and rebuilt the synced 3.12 environment with 3.11, so the published executables bundled 3.11. The release and runtime validation jobs now pin `UV_PYTHON` and fail when the interpreter is not 3.12.
+- **The vulnerability scan covers Windows and macOS packages**: CI audits an export of the whole lock, without platform markers, instead of the Linux environment.
+- **Integrity scrub**: a note written while a pass runs is judged against the current index, not reported as a mismatch against the hash read at the start of the pass.
+- **Memory compaction goes on after a month the secret guard refuses**: that month is reported as skipped instead of stopping the run. `compact-memory --apply` now lists every skipped entry with its reason and exits `3` (done in part). This includes a note whose frontmatter cannot be edited, which used to exit `0`. `digests_planned` then holds only the digests written.
+- **`set_frontmatter` writes `true` over `1`** (and `false` over `0`): the change was reported as none and the key kept its value.
+- **Frontmatter**: a note with a `content` or `handler` key can be edited; a change from `1` to `true`, `0` to `false` or `1` to `1.0` is written; an indented `---` inside a block scalar no longer closes the block.
+- **`reorganize` lists a folder it cannot read** as a skipped entry (`folder/`, counted in `scanned`) instead of passing over its notes.
+- **`init --force` while another process holds the configuration lock** prints an error instead of a traceback.
 
 ## [2026.1214.00] - 2026-12-14
 

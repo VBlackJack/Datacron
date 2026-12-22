@@ -325,9 +325,11 @@
       "dry_run_summary": "Memory compaction preview (cutoff < {cutoff_date}): {candidate_count} journal notes across {digest_count} monthly digests ({superseded_count} superseded notes detected).",
       "applied_summary": "Memory compaction complete: compacted {compacted_count} journal notes into {digests_written} monthly digests.",
       "digest_item": "  [digest] {digest_rel_path} ({source_note_count} source notes)",
+      "incomplete_summary": "Memory compaction done in part: compacted {compacted_count} journal notes into {digests_written} monthly digests; {skipped_count} entries skipped.",
+      "skipped_item": "  [skipped] {rel_path}: {reason}",
       "help": "Consolidate historical _memory/journal/ notes into monthly archive digests.",
       "older_than_help": "Consolidate journal notes older than this number of days.",
-      "apply_help": "Write monthly digests and tag compacted source journals (default: --dry-run)."
+      "apply_help": "Write monthly digests and tag compacted source journals (default: --dry-run). Exit code 3 means done in part: the skipped entries are listed."
     },
     "config": {
       "saved": "Configuration saved ({config_path}, hash={content_hash}).",
@@ -475,7 +477,7 @@
       "bad_kind": "Unknown --kind '{value}'. Expected one of: {allowed}.",
       "bad_vault": "Vault root is not a readable directory: {vault_root}.",
       "bad_config": "Invalid organization configuration: {detail}",
-      "help": "Measure how far the vault has drifted from the organization it declares.\n\nRead-only by construction. Exit code 0 means no deviation, 1 means the\nreport is not empty, and 2 means the vault or its configuration could not\nbe read -- so a non-empty report is detectable in CI without being an error.",
+      "help": "Measure how far the vault has drifted from the organization it declares.\n\nRead-only by construction. Exit code 0 means no deviation, 1 means at\nleast one deviation, and 2 means the vault or its configuration could not\nbe read -- so a deviation is detectable in CI without being an error.",
       "report": {
         "heading": "Organization report for {vault_root}",
         "no_rules": "No organization rules declared in .datacron/VAULT.yaml -- nothing to measure.",

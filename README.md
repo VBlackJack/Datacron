@@ -365,7 +365,7 @@ machine-local absolute paths, so a synced vault carries them to every machine. P
 | Daily memory | `session_context`, `prepare_follow_up`, `get_follow_up`: bounded context, sourced follow-up, and structured state |
 | Graph & Compaction | `datacron graph-health` (broken links, orphans, hubs, cross-vault links) and `datacron compact-memory` (monthly journal digests) |
 | Memory protocol | Shared versioned server/client contract; `protocol status` checks distribution, not model behavior |
-| Distribution | Windows installer (`Datacron-Setup.exe`), standalone executable (PyInstaller) with no Python required, or installation from source |
+| Distribution | Windows installer (`Datacron-Setup.exe`), standalone executable (PyInstaller) with no Python required, PyPI package, or installation from source |
 
 ## MCP Tools
 
@@ -571,7 +571,7 @@ Technical references:
 
 ## Development
 
-CI runs the invariants and the entire regression suite on Linux/Python 3.12 for changes limited to the READMEs, CHANGELOG, and Markdown pages under `docs/fr/` or `docs/en/`. All other changes retain the full seven-leg matrix (Linux and Windows on Python 3.11-3.13, plus macOS on Python 3.12). Publications require the full matrix, as do empty or unverifiable diffs. ShellCheck, the dependency audit, the declared dependency floor (`lowest-direct`), and the required `Quality gate` remain active in both paths. The first push of a new branch also uses the full matrix because no previous comparison point is available.
+CI runs the invariants and the entire regression suite on Linux/Python 3.12 for changes limited to the READMEs, CHANGELOG, and Markdown pages under `docs/fr/` or `docs/en/`. A pull request that only changes the version literals runs six legs (Linux and Windows on Python 3.11-3.13). All other changes retain the full seven-leg matrix (the same six, plus macOS on Python 3.12). Publications require the full matrix, as do empty or unverifiable diffs. ShellCheck, the dependency audit, the declared dependency floor (`lowest-direct`), and the required `Quality gate` remain active in both paths. The first push of a new branch also uses the full matrix because no previous comparison point is available.
 
 ```bash
 python -m pip install -e ".[dev]"
