@@ -101,11 +101,12 @@ def _make_link(link: Path, target: Path) -> None:
     try:
         link.symlink_to(target, target_is_directory=True)
     except OSError:
-        if not _WINDOWS:
-            raise
-        import _winapi
+        if sys.platform == "win32":
+            import _winapi
 
-        _winapi.CreateJunction(str(target), str(link))
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            raise
 
 
 # The writer only waits for what is short
