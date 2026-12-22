@@ -22,13 +22,15 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Final, NoReturn
 
 import typer
 from pydantic import ValidationError
 
+from datacron.cli_locale import cli_locale
 from datacron.cli_locale import ct as t
 from datacron.core.config import (
     SIDECAR_DIR_NAME,
@@ -41,12 +43,14 @@ from datacron.core.durability import atomic_durable_write
 from datacron.core.logger import get_logger
 from datacron.core.paths import assert_unlinked_host_path, sidecar_vault_config
 from datacron.core.policy import SystemPolicyError
+from datacron.i18n import DEFAULT_LOCALE
 
 __all__ = [
     "EXIT_FAILURE",
     "EXIT_USAGE_ERROR",
     "atomic_write_cli_output",
     "bind_cli_vault",
+    "confirm",
     "echo_line",
     "fail",
     "fallback_policy_error_settings",
@@ -55,10 +59,14 @@ __all__ = [
     "log_invocation",
     "resolve_vault_root",
     "settings_for_cli_vault",
+    "stopping_on_abort",
 ]
 
 EXIT_FAILURE: Final[int] = 1
 EXIT_USAGE_ERROR: Final[int] = 2
+# The English answers stay accepted in French: scripts and habits type them.
+_YES_ANSWERS: Final[frozenset[str]] = frozenset({"o", "oui", "y", "yes"})
+_NO_ANSWERS: Final[frozenset[str]] = frozenset({"n", "non", "no"})
 # The logger keeps the root CLI's name so existing log filters and records stay unchanged.
 _LOGGER = get_logger("datacron.cli")
 
@@ -72,6 +80,40 @@ def fail(message: str, *, exit_code: int = EXIT_FAILURE) -> NoReturn:
     """Print ``message`` in red on stderr and exit with ``exit_code``."""
     typer.secho(message, fg=typer.colors.RED, err=True)
     raise typer.Exit(code=exit_code)
+
+
+def confirm(question: str, *, default: bool) -> bool:
+    """Ask a yes or no question in the selected language.
+
+    ``typer.confirm`` only takes the English words, so French has its own loop. Both
+    raise ``typer.Abort`` on Ctrl+C and on a closed input.
+    """
+    if cli_locale() == DEFAULT_LOCALE:
+        return typer.confirm(question, default=default)
+    hint = t("cli.confirm.default_yes" if default else "cli.confirm.default_no")
+    while True:
+        answer = typer.prompt(f"{question} {hint}", default="", show_default=False)
+        word = str(answer).strip().casefold()
+        if not word:
+            return default
+        if word in _YES_ANSWERS:
+            return True
+        if word in _NO_ANSWERS:
+            return False
+        typer.echo(t("cli.confirm.retry"))
+
+
+@contextmanager
+def stopping_on_abort(message: str) -> Iterator[None]:
+    """Turn an unanswered question into ``message``; wrap only what writes nothing before it.
+
+    The exit code stays the one of an abort.
+    """
+    try:
+        yield
+    except typer.Abort:
+        typer.echo(err=True)
+        fail(message)
 
 
 def resolve_vault_root(

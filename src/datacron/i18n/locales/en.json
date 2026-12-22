@@ -160,6 +160,7 @@
       "read_only_prompt": "Configure certified read-only mode?",
       "protocol_prompt": "Install the Datacron memory protocol in detected client instructions?",
       "reset_prompt": "Reset Datacron configuration and generated index for this vault?",
+      "stopped": "Stopped. Nothing was changed.",
       "reset_cancelled": "Reset cancelled; nothing changed.",
       "help": "Guided end-to-end setup: initialize, wire an MCP client, and index.\n\nRuns interactively by default, asking for the vault location and each\noption not supplied as a flag. With ``--reset``, the generated index and\nall custom ``VAULT.yaml`` settings are removed, then setup recreates them.\nThe index is rebuilt unless ``--no-index`` leaves its recreated directory\nempty. Note identities, audit data, sidecar logs, and Markdown files remain\nunchanged. Pass ``--yes`` for an unattended run that accepts the defaults,\nor provide flags to script the whole setup.",
       "vault_help": "Vault root to set up. Prompted interactively if omitted.",
@@ -688,6 +689,11 @@
       "unavailable": "unavailable",
       "error_line": "  error: {detail}",
       "warning_line": "  warning: {detail}"
+    },
+    "confirm": {
+      "default_yes": "[Y/n]",
+      "default_no": "[y/N]",
+      "retry": "Please answer y (yes) or n (no)."
     },
     "backup": {
       "app_help": "Regular verified backups of a vault.",

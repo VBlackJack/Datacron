@@ -2050,13 +2050,15 @@ def _prompt_read_only_and_protocol(
         _explain(_SetupPrompt.READ_ONLY)
         current_read_only = None if current is None else current[1]
         _explain_current(current_read_only)
-        answer = typer.confirm(t("cli.setup.read_only_prompt"), default=bool(current_read_only))
+        answer = cli_support.confirm(
+            t("cli.setup.read_only_prompt"), default=bool(current_read_only)
+        )
         resolved_read_only = _kept_or_answer(answer, current_read_only)
     if protocol_enabled or assume_yes:
         resolved_protocol = protocol_enabled
     else:
         _explain(_SetupPrompt.PROTOCOL)
-        resolved_protocol = typer.confirm(
+        resolved_protocol = cli_support.confirm(
             t("cli.setup.protocol_prompt"),
             default=False,
         )
@@ -2202,70 +2204,67 @@ def setup(
         runbook_vault=runbook_vault,
     )
 
-    resolved_vault = _prompt_vault(vault, assume_yes)
-    resolved_memory_vault = _prompt_memory_vault(
-        memory_vault,
-        vault_root=resolved_vault,
-        dual_vault=dual_vault,
-        assume_yes=assume_yes,
-        single_vault=single_vault,
-        destructive=force or reset,
-    )
-    resolved_runbook_vault = (
-        None
-        if eff_preset == SETUP_PRESET_ENTERPRISE_READONLY and runbook_vault is None
-        else _prompt_runbook_vault(runbook_vault, assume_yes=assume_yes)
-    )
-    if reset and not assume_yes:
-        _explain(_SetupPrompt.RESET)
-        if not typer.confirm(
-            t("cli.setup.reset_prompt"),
-            default=False,
+    with cli_support.stopping_on_abort(t("cli.setup.stopped")):
+        resolved_vault = _prompt_vault(vault, assume_yes)
+        resolved_memory_vault = _prompt_memory_vault(
+            memory_vault,
+            vault_root=resolved_vault,
+            dual_vault=dual_vault,
+            assume_yes=assume_yes,
+            single_vault=single_vault,
+            destructive=force or reset,
+        )
+        resolved_runbook_vault = (
+            None
+            if eff_preset == SETUP_PRESET_ENTERPRISE_READONLY and runbook_vault is None
+            else _prompt_runbook_vault(runbook_vault, assume_yes=assume_yes)
+        )
+        if reset and not assume_yes:
+            _explain(_SetupPrompt.RESET)
+            if not cli_support.confirm(
+                t("cli.setup.reset_prompt"),
+                default=False,
+            ):
+                _print(t("cli.setup.reset_cancelled"))
+                _log_completion("setup", started)
+                return
+        resolved_client = _prompt_client(client, assume_yes)
+        resolved_scope = _prompt_scope(scope, resolved_client, assume_yes)
+        resolved_durability = _prompt_held_durability(
+            eff_durability,
+            assume_yes,
+            vault_root=resolved_vault,
+            client=resolved_client,
+            scope=resolved_scope,
+        )
+        # Interactive prompts default to what this vault's client entry already holds,
+        # so Enter on a rerun keeps it. They defaulted to "no", and a "no" now removes
+        # the setting, so Enter silently took write access away.
+        current: tuple[bool, bool] | None = None
+        if not assume_yes and (
+            (eff_enable_write is None and write_path is None) or eff_read_only is None
         ):
-            _print(t("cli.setup.reset_cancelled"))
-            _log_completion("setup", started)
-            return
-    resolved_client = _prompt_client(client, assume_yes)
-    resolved_scope = _prompt_scope(scope, resolved_client, assume_yes)
-    held_durabilities = (
-        existing_client_durabilities(resolved_vault, resolved_client, resolved_scope)
-        if not assume_yes and eff_durability is None
-        else frozenset[str]()
-    )
-    resolved_durability = _prompt_durability(
-        eff_durability,
-        assume_yes,
-        current_durability=next(iter(held_durabilities)) if len(held_durabilities) == 1 else None,
-        entries_differ=len(held_durabilities) > 1,
-    )
-    # Interactive prompts default to what this vault's client entry already holds,
-    # so Enter on a rerun keeps it. They defaulted to "no", and a "no" now removes
-    # the setting, so Enter silently took write access away.
-    current: tuple[bool, bool] | None = None
-    if not assume_yes and (
-        (eff_enable_write is None and write_path is None) or eff_read_only is None
-    ):
-        current = existing_client_settings(resolved_vault, resolved_client, resolved_scope)
-    resolved_enable_write, resolved_write_paths = _prompt_write(
-        eff_enable_write,
-        write_path,
-        resolved_vault,
-        assume_yes,
-        current_write=None if current is None else current[0],
-        memory_root=resolved_memory_vault,
-    )
-    resolved_machine_wide_write, replace_existing_write_env = _prompt_machine_wide_write(
-        machine_wide_write,
-        resolved_enable_write,
-        resolved_write_paths or default_write_paths(resolved_vault, resolved_memory_vault),
-        assume_yes,
-    )
-    resolved_read_only, resolved_protocol = _prompt_read_only_and_protocol(
-        read_only=eff_read_only,
-        protocol_enabled=protocol_enabled,
-        assume_yes=assume_yes,
-        current=current,
-    )
+            current = existing_client_settings(resolved_vault, resolved_client, resolved_scope)
+        resolved_enable_write, resolved_write_paths = _prompt_write(
+            eff_enable_write,
+            write_path,
+            resolved_vault,
+            assume_yes,
+            current_write=None if current is None else current[0],
+            memory_root=resolved_memory_vault,
+        )
+        resolved_machine_wide_write, replace_existing_write_env = _prompt_machine_wide_write(
+            machine_wide_write,
+            resolved_enable_write,
+            resolved_write_paths or default_write_paths(resolved_vault, resolved_memory_vault),
+            assume_yes,
+        )
+        resolved_read_only, resolved_protocol = _prompt_read_only_and_protocol(
+            read_only=eff_read_only,
+            protocol_enabled=protocol_enabled,
+            assume_yes=assume_yes,
+            current=current,
+        )
 
     plan = SetupPlan(
         vault_path=resolved_vault,
@@ -2721,6 +2720,28 @@ def _prompt_durability(
     return answer
 
 
+def _prompt_held_durability(
+    durability: str | None,
+    assume_yes: bool,
+    *,
+    vault_root: Path,
+    client: str,
+    scope: str,
+) -> str | None:
+    """Ask for the durability, offering what the client entries of this vault hold."""
+    held = (
+        existing_client_durabilities(vault_root, client, scope)
+        if not assume_yes and durability is None
+        else frozenset[str]()
+    )
+    return _prompt_durability(
+        durability,
+        assume_yes,
+        current_durability=next(iter(held)) if len(held) == 1 else None,
+        entries_differ=len(held) > 1,
+    )
+
+
 def _prompt_write(
     enable_write: bool | None,
     write_path: Path | None,
@@ -2748,7 +2769,7 @@ def _prompt_write(
         return None, []
     _explain(_SetupPrompt.WRITE)
     _explain_current(current_write)
-    answer = typer.confirm(
+    answer = cli_support.confirm(
         t("cli.setup.write_prompt"),
         default=bool(current_write),
     )
@@ -2804,7 +2825,7 @@ def _prompt_machine_wide_write(
         if assume_yes:
             return False, False
         _explain(_SetupPrompt.MACHINE_WIDE_WRITE)
-        requested = typer.confirm(
+        requested = cli_support.confirm(
             t("cli.setup.machine_wide_prompt"),
             default=False,
         )
@@ -2821,7 +2842,7 @@ def _prompt_machine_wide_write(
                 _print(t("cli.setup.user_allowlist_differs"))
             else:
                 _explain(_SetupPrompt.REPLACE_WRITE_ENV)
-                replace = typer.confirm(
+                replace = cli_support.confirm(
                     t("cli.setup.replace_allowlist_prompt"),
                     default=False,
                 )
@@ -3022,10 +3043,12 @@ def unregister(
         _log_completion("unregister", started)
         return
 
-    if not assume_yes and not typer.confirm(
-        t("cli.unregister.confirm", count=len(targets)),
-        default=True,
-    ):
+    with cli_support.stopping_on_abort(t("cli.setup.stopped")):
+        confirmed = assume_yes or cli_support.confirm(
+            t("cli.unregister.confirm", count=len(targets)),
+            default=True,
+        )
+    if not confirmed:
         _print(t("cli.unregister.aborted"))
         _log_completion("unregister", started)
         return

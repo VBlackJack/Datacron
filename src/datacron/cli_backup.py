@@ -99,7 +99,15 @@ from datacron.backup_health import former_backups, remove_command
 from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP
 from datacron.cli_locale import cli_locale
 from datacron.cli_locale import ct as t
-from datacron.cli_support import EXIT_FAILURE, EXIT_USAGE_ERROR, bind_cli_vault, fail
+from datacron.cli_support import (
+    EXIT_FAILURE,
+    EXIT_USAGE_ERROR,
+    bind_cli_vault,
+    confirm,
+    fail,
+    stopping_on_abort,
+)
+from datacron.config_contract import HASH_ABSENT
 from datacron.core.config import (
     SIDECAR_DIR_NAME,
     Settings,
@@ -150,7 +158,20 @@ JsonOption = Annotated[bool, typer.Option("--json", help=t("cli.backup.json_help
 
 
 def _interactive() -> bool:
-    return sys.stdin.isatty()
+    """Whether somebody can answer: Windows calls the null device a terminal too."""
+    answers = sys.stdin.isatty()
+    if answers and sys.platform == "win32":
+        import ctypes  # noqa: PLC0415
+        import msvcrt  # noqa: PLC0415
+
+        try:
+            handle = msvcrt.get_osfhandle(sys.stdin.fileno())
+        except (OSError, ValueError):
+            return False
+        mode = ctypes.c_uint32()
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        answers = bool(kernel32.GetConsoleMode(ctypes.c_void_p(handle), ctypes.byref(mode)))
+    return answers
 
 
 def _platform() -> str:
@@ -613,7 +634,7 @@ def _ask_documents(sources: VaultSources) -> bool:
         return False
     params: dict[str, object] = {"count": count, "size": _size(total)}
     if _interactive():
-        return typer.confirm(_text("cli.backup.documents_question", params), default=True)
+        return confirm(_text("cli.backup.documents_question", params), default=True)
     typer.secho(_text("cli.backup.documents_not_taken", params), fg=typer.colors.YELLOW, err=True)
     return False
 
@@ -671,7 +692,7 @@ def _acknowledge_synced(
         return
     if not _interactive():
         raise BackupError("backup.error.acknowledge_required", path=str(destination))
-    if not typer.confirm(t("cli.backup.cleartext_prompt"), default=False):
+    if not confirm(t("cli.backup.cleartext_prompt"), default=False):
         raise BackupError("backup.error.cancelled")
 
 
@@ -840,7 +861,7 @@ def configure_command(
     ] = None,
 ) -> None:
     """Choose where the regular backups of this vault go."""
-    with _reported():
+    with _reported(), stopping_on_abort(t("backup.error.cancelled")):
         if remove:
             docs = None if include_docs is None else "--include-docs"
             given = (acknowledge, destination, with_history, force_synced, interval_hours, docs)
@@ -849,8 +870,7 @@ def configure_command(
         _check_interval(interval_hours)
         sources, notices, settings = _bound_sources(vault, memory_vault)
         _check_documents_option(include_docs, sources)
-        _set_aside_unreadable()
-        profiles, read_hash = read_profiles()
+        profiles, read_hash, unreadable = _profiles_to_configure()
         key = profile_key(sources.memory_base)
         previous = profiles.get(key)
         replaced = _migrated_backups(profiles, sources)
@@ -884,6 +904,8 @@ def configure_command(
         _warn(notices)
         _say_kind_of_folder(folder, sources, synced=synced)
         _confirm_picked(folder, picked=destination is None and not assume_yes)
+        if unreadable:
+            _set_aside_unreadable()
         marker = mark_destination(folder)
         chosen = _Choice(
             folder,
@@ -918,6 +940,20 @@ def _check_documents_option(include_docs: bool | None, sources: VaultSources) ->
         fail(t("backup.error.runbooks_are_documents"), exit_code=EXIT_USAGE_ERROR)
 
 
+def _profiles_to_configure() -> tuple[dict[str, BackupProfile], str, bool]:
+    """Read the settings; a damaged file counts as none, and the caller moves it aside.
+
+    It is moved after the last question, so that a stopped run has changed nothing.
+    """
+    try:
+        profiles, read_hash = read_profiles()
+    except BackupError as exc:
+        if exc.key != "backup.error.settings_invalid":
+            raise
+        return {}, HASH_ABSENT, True
+    return profiles, read_hash, False
+
+
 def _set_aside_unreadable() -> None:
     aside = set_aside_unreadable_settings(datetime.now(UTC))
     if aside is not None:
@@ -944,7 +980,7 @@ def _say_kind_of_folder(folder: Path, sources: VaultSources, *, synced: bool) ->
 
 def _confirm_picked(folder: Path, *, picked: bool) -> None:
     """Ask before taking a folder that was chosen from a list rather than named."""
-    if picked and not typer.confirm(t("cli.backup.confirm_prompt", path=folder), default=True):
+    if picked and not confirm(t("cli.backup.confirm_prompt", path=folder), default=True):
         raise BackupError("backup.error.cancelled")
 
 

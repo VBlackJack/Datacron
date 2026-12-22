@@ -160,6 +160,7 @@
       "read_only_prompt": "Configurer le mode lecture seule certifié ?",
       "protocol_prompt": "Installer le protocole mémoire Datacron dans les instructions des clients détectés ?",
       "reset_prompt": "Réinitialiser la configuration Datacron et l'index généré pour ce vault ?",
+      "stopped": "Arrêté. Rien n'a été modifié.",
       "reset_cancelled": "Réinitialisation annulée ; rien n'a changé.",
       "help": "Configuration guidée de bout en bout : initialise le vault, branche un client MCP et construit l'index.\n\nFonctionne en mode interactif par défaut et demande l'emplacement du vault ainsi que chaque option non fournie en paramètre. Avec ``--reset``, l'index généré et tous les réglages personnalisés de ``VAULT.yaml`` sont supprimés, puis setup les recrée. L'index est reconstruit, sauf si ``--no-index`` laisse vide son répertoire recréé. Les identités de notes, les données d'audit, les journaux du sidecar et les fichiers Markdown restent inchangés. Passez ``--yes`` pour une exécution sans surveillance qui accepte les valeurs par défaut, ou fournissez des options pour scripter toute la configuration.",
       "vault_help": "Racine du vault à configurer. Demandée interactivement si omise.",
@@ -688,6 +689,11 @@
       "unavailable": "indisponible",
       "error_line": "  erreur: {detail}",
       "warning_line": "  avertissement: {detail}"
+    },
+    "confirm": {
+      "default_yes": "[O/n]",
+      "default_no": "[o/N]",
+      "retry": "Répondez par o (oui) ou n (non)."
     },
     "backup": {
       "app_help": "Sauvegardes vérifiées et régulières d'un vault.",
