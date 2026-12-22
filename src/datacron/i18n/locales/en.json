@@ -1496,6 +1496,9 @@
       "local_kept": "A complete local copy was still written: {path}",
       "settings_set_aside": "The backup settings could not be read and were set aside as {path}. Every vault has to be configured again.",
       "journal_torn": "The last record of the operation journal is incomplete: a write was interrupted. Run 'datacron ops inspect' on the vault."
+    },
+    "advice": {
+      "run_again": "Run 'datacron backup run' to try again."
     }
   }
 }

@@ -493,6 +493,55 @@ def test_a_busy_run_has_its_own_exit_code_and_is_not_a_success(
     assert _profile().last_success is None
 
 
+@pytest.mark.parametrize("locale", ["en", "fr"])
+def test_the_last_error_is_stored_as_a_key_and_rendered_for_the_reader(
+    vaults: Vaults, tmp_path: Path, locale: str
+) -> None:
+    from datacron.backup.status import backup_status, describe_last_error
+    from datacron.i18n import t
+
+    destination = tmp_path / "backups"
+    _configure(vaults, destination)
+    shutil.rmtree(destination)
+    with pytest.raises(BackupError):
+        _run(vaults, _day(0))
+
+    status = backup_status(vaults.base, now=_day(1))
+
+    assert status is not None
+    assert status.last_error == "backup.error.destination_unavailable"
+    assert status.last_error_params["path"] == str(destination.resolve())
+    expected = t(status.last_error, locale=locale, **status.last_error_params)
+    sentence = describe_last_error(status, locale=locale)
+    assert sentence == f"{expected} {t('backup.advice.run_again', locale=locale)}"
+
+
+@pytest.mark.parametrize(
+    ("stored", "key", "shown"),
+    [
+        ("backup.error.destination_unmarked {'path': 'E:/x'}", "destination_unmarked", "E:/x"),
+        (
+            "backup.error.destination_unmarked {'path': PosixPath('/x')}",
+            "destination_unmarked",
+            "?",
+        ),
+        ("[Errno 13] denied: 'E:/x'", "io", "denied"),
+        ("backup.error.from_the_future", "from_the_future", "from_the_future"),
+    ],
+)
+def test_an_error_stored_by_an_earlier_build_still_reads(stored: str, key: str, shown: str) -> None:
+    from datacron.backup.status import describe_last_error, status_of
+
+    profile = BackupProfile(vault_root="v", memory_root=None, destination="d", last_error=stored)
+
+    status = status_of(profile, _day(0))
+    sentence = describe_last_error(status, locale="fr")
+
+    assert status.last_error == f"backup.error.{key}"
+    assert sentence is not None
+    assert shown in sentence
+
+
 # The local copy and the destination
 
 

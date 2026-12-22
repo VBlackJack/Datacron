@@ -1496,6 +1496,9 @@
       "local_kept": "Une copie complète locale a tout de même été écrite : {path}",
       "settings_set_aside": "Les réglages de sauvegarde étaient illisibles et ont été mis de côté sous {path}. Chaque vault est à configurer de nouveau.",
       "journal_torn": "Le dernier enregistrement du journal des opérations est incomplet : une écriture a été interrompue. Lancez 'datacron ops inspect' sur le vault."
+    },
+    "advice": {
+      "run_again": "Lancez 'datacron backup run' pour réessayer."
     }
   }
 }
