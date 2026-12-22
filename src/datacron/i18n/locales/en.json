@@ -767,8 +767,8 @@
         "keeps_changing": "kept changing while being read",
         "damaged_history": "stored note version is damaged",
         "damaged_journal": "operation journal is damaged; its bytes are kept as they are",
-        "missing_folder": "expected folder is missing (if on purpose: put a file back in it, or take it out of your write or runbook folders and run configure again)",
-        "empty_folder": "expected folder is empty (if on purpose: put a file back in it, or take it out of your write or runbook folders and run configure again)"
+        "missing_folder": "expected folder is missing (if on purpose: create it again, empty, or take it out of your write or runbook folders and run configure again)",
+        "empty_folder": "a volume was mounted on this folder, which is now empty and not mounted (mount the volume again)"
       },
       "include_docs_help": "Also take every other file of the documents vault (.git excluded).",
       "synced_help": "The destination is uploaded by a sync client: keep previous note versions local unless --with-history, and acknowledge it. --not-synced undoes it; a OneDrive folder is always synced.",
@@ -1525,6 +1525,7 @@
     },
     "notice": {
       "invisible_name": "A folder name holds an invisible character, so no command is shown. Rename that folder first.",
+      "folder_emptied": "{path} is empty; it held {files} file(s) in the last complete archive.",
       "folder_dropped": "No longer one of the write or runbook folders of this backup: {path}",
       "client_config_unreadable": "{count} client configuration(s) could not be read: check that no write folder is missing from the archive.",
       "write_folder_outside": "Write folder outside both vaults, not archived: {path}",

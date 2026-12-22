@@ -110,6 +110,8 @@ class BackupProfile:
     configured_at: str | None = None
     destination_id: str = ""
     held_folders: list[str] = field(default_factory=list)
+    held_mounts: list[str] = field(default_factory=list)
+    held_files: dict[str, int] = field(default_factory=dict)
     archives: list[ArchiveRecord] = field(default_factory=list)
 
 

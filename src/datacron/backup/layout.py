@@ -23,7 +23,7 @@ import os
 import stat
 import sys
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
@@ -138,6 +138,9 @@ class VaultSources:
     required: tuple[Path, ...] = ()
     # Folders the last complete archive held files from, judged the same way.
     held: tuple[Path, ...] = ()
+    # Among them, those that were mount points then, and how many files each gave.
+    held_mounts: tuple[Path, ...] = ()
+    held_files: Mapping[str, int] = field(default_factory=dict)
     # Also take every other file of the documents vault.
     include_documents: bool = False
 

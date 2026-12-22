@@ -137,18 +137,27 @@ def test_an_absent_documents_drive_refuses_the_run_and_keeps_the_archives(
     assert _profile().last_error is not None
 
 
-@pytest.mark.parametrize("emptied", [False, True], ids=["missing", "empty"])
+def _mounted(monkeypatch: pytest.MonkeyPatch, *folders: Path) -> None:
+    """Make exactly ``folders`` answer as mount points."""
+    points = {os.path.normcase(folder.resolve()) for folder in folders}
+    monkeypatch.setattr(os.path, "ismount", lambda path: os.path.normcase(path) in points)
+
+
+@pytest.mark.parametrize("lost_mount", [False, True], ids=["missing", "unmounted"])
 def test_a_folder_the_last_complete_archive_held_makes_the_next_one_incomplete(
-    vaults: Vaults, tmp_path: Path, emptied: bool
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lost_mount: bool
 ) -> None:
     destination = tmp_path / "backups"
     _configure(vaults, destination)
-    (vaults.vault / "_drafts").mkdir()
-    (vaults.vault / "_drafts" / "note.md").write_text("# Draft\n", encoding="utf-8")
+    drafts = vaults.vault / "_drafts"
+    drafts.mkdir(exist_ok=True)
+    (drafts / "note.md").write_text("# Draft\n", encoding="utf-8")
+    _mounted(monkeypatch, drafts) if lost_mount else _mounted(monkeypatch)
     assert not _run(vaults, _day(0)).problems
-    shutil.rmtree(vaults.vault / "_drafts")
-    if emptied:
-        (vaults.vault / "_drafts").mkdir()
+    shutil.rmtree(drafts)
+    if lost_mount:
+        drafts.mkdir()
+    _mounted(monkeypatch)
 
     result = _invoke("backup", "run", expect=_INCOMPLETE_EXIT)
     listed = json.loads(_invoke("backup", "list", "--json").output)
@@ -159,9 +168,48 @@ def test_a_folder_the_last_complete_archive_held_makes_the_next_one_incomplete(
     _configure(vaults, destination)
     again = _invoke("backup", "run", expect=_INCOMPLETE_EXIT)
     assert "_drafts" in again.output
-    (vaults.vault / "_drafts").mkdir(exist_ok=True)
-    (vaults.vault / "_drafts" / "note.md").write_text("# Draft\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("mounted", [False, True], ids=["ordinary", "still-mounted"])
+def test_an_emptied_folder_is_named_once_and_the_archive_is_complete(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mounted: bool
+) -> None:
+    destination = tmp_path / "backups"
+    _configure(vaults, destination)
+    drafts = vaults.vault / "_drafts"
+    drafts.mkdir(exist_ok=True)
+    for name in ("one.md", "two.md"):
+        (drafts / name).write_text("# Draft\n", encoding="utf-8")
+    _mounted(monkeypatch, *([drafts] if mounted else []))
     _invoke("backup", "run")
+    (drafts / "one.md").unlink()
+    (drafts / "two.md").unlink()
+    before = _archives(destination)
+
+    emptied = json.loads(_invoke("backup", "run", "--json").output)
+    (archive,) = _archives(destination) - before
+    checked = _invoke("backup", "verify", destination / archive)
+    reread = json.loads(_invoke("backup", "verify", destination / archive, "--json").output)
+    later = _invoke("backup", "run")
+
+    sentence = "docs/_drafts is empty; it held 2 file(s) in the last complete archive."
+    assert [n["message"] for n in emptied[0]["notices"]].count(sentence) == 1
+    assert not emptied[0]["incomplete"]
+    assert checked.output.count(sentence) == 1
+    assert [n["message"] for n in reread["notices"]] == [sentence]
+    assert "is empty" not in later.output
+    assert _profile().last_complete == _profile().last_success
+
+
+def test_an_emptied_memory_vault_is_still_refused(vaults: Vaults, tmp_path: Path) -> None:
+    _configure(vaults, tmp_path / "backups")
+    _run(vaults, _day(0))
+    shutil.rmtree(vaults.base)
+    vaults.base.mkdir()
+
+    result = _invoke("backup", "run", expect=1)
+
+    assert str(vaults.base) in result.output
 
 
 def test_a_configured_runbook_folder_that_is_gone_is_reported(
@@ -1467,15 +1515,17 @@ def test_an_export_waits_for_no_run_and_says_it_did_nothing(vaults: Vaults, tmp_
     assert not (tmp_path / "a.zip").exists()
 
 
-def test_configure_again_still_reports_a_folder_emptied_since(
+def test_configure_again_still_reports_a_mount_lost_since(
     vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     settings, books = _with_runbooks(vaults)
     monkeypatch.setenv("DATACRON_RUNBOOK_VAULT", str(books))
     reset_settings_cache()
     _configure(vaults, tmp_path / "backups")
+    _mounted(monkeypatch, books)
     _run(vaults, _day(0), settings=settings)
     (books / "one.md").unlink()
+    _mounted(monkeypatch)
 
     _configure(vaults, tmp_path / "backups")
     outcome = _run(vaults, _day(1), settings=settings)

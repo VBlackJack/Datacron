@@ -33,6 +33,7 @@ import time
 import unicodedata
 import zipfile
 import zlib
+from collections import Counter
 from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -203,6 +204,22 @@ class Problem:
 
 
 @dataclass(frozen=True, slots=True)
+class Emptied:
+    """A folder that gave files to the last complete archive and is now empty."""
+
+    role: str
+    path: str
+    files: int
+
+    @property
+    def notice(self) -> Notice:
+        return Notice(
+            "backup.notice.folder_emptied",
+            {"path": f"{self.role}/{self.path}", "files": self.files},
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class Manifest:
     """The description every archive carries, readable without Datacron."""
 
@@ -219,6 +236,7 @@ class Manifest:
     runbook_vault: tuple[str, str] | None
     files: tuple[ArchiveEntry, ...]
     problems: tuple[Problem, ...] = ()
+    emptied: tuple[Emptied, ...] = ()
 
     @property
     def incomplete(self) -> bool:
@@ -240,6 +258,9 @@ class Manifest:
             "problems": [
                 {"role": item.role, "path": item.path, "reason": item.reason}
                 for item in self.problems
+            ],
+            "emptied": [
+                {"role": item.role, "path": item.path, "files": item.files} for item in self.emptied
             ],
             "write_folders": [{"role": role, "path": path} for role, path in self.write_folders],
             "runbook_vault": None
@@ -281,6 +302,9 @@ class Snapshot:
     files: dict[tuple[str, str], _Staged] = field(default_factory=dict)
     problems: dict[tuple[str, str], str] = field(default_factory=dict)
     held_folders: tuple[Path, ...] = ()
+    held_mounts: tuple[Path, ...] = ()
+    held_files: dict[str, int] = field(default_factory=dict)
+    emptied: list[Emptied] = field(default_factory=list)
     pending_operation: bool = False
     notices: list[Notice] = field(default_factory=list)
     documents_left_out: int = 0
@@ -606,26 +630,38 @@ def _copy_documents(sources: VaultSources, stager: _Stager, snapshot: Snapshot) 
 
 
 def _check_folders(sources: VaultSources, snapshot: Snapshot) -> None:
-    """Label every expected folder that gave no file, and remember those that did."""
-    parents: set[str] = set()
+    """Judge every expected folder that gave no file, and remember those that did.
+
+    An empty folder is a loss only when it was a mount point and is one no longer:
+    its owner may empty any other.
+    """
+    given: Counter[str] = Counter()
     for item in snapshot.files.values():
-        parents.update(os.path.normcase(parent) for parent in item.source.parents)
+        given.update(os.path.normcase(parent) for parent in item.source.parents)
     snapshot.held_folders = tuple(
-        folder for folder in sources.tracked if os.path.normcase(folder) in parents
+        folder for folder in sources.tracked if os.path.normcase(folder) in given
     )
+    snapshot.held_mounts = tuple(
+        folder for folder in snapshot.held_folders if os.path.ismount(folder)
+    )
+    snapshot.held_files = {
+        str(folder): given[os.path.normcase(folder)] for folder in snapshot.held_folders
+    }
     held = {os.path.normcase(folder) for folder in sources.held}
+    mounted = {os.path.normcase(folder) for folder in sources.held_mounts}
     for folder in dict.fromkeys((*sources.required, *sources.held)):
         key = os.path.normcase(folder)
-        if key in parents:
-            continue
-        if not folder.is_dir():
-            reason = REASON_MISSING_FOLDER
-        elif key in held:  # it held files in the last complete archive
-            reason = REASON_EMPTY_FOLDER
-        else:
+        if key in given:
             continue
         role, relative = _relative_folder(sources, folder) or (DOCS_ROLE, str(folder))
-        snapshot.problems.setdefault((role, relative), reason)
+        if not folder.is_dir():
+            snapshot.problems.setdefault((role, relative), REASON_MISSING_FOLDER)
+        elif key in mounted and not os.path.ismount(folder):
+            snapshot.problems.setdefault((role, relative), REASON_EMPTY_FOLDER)
+        elif key in held:
+            emptied = Emptied(role, relative, sources.held_files.get(str(folder), 0))
+            snapshot.emptied.append(emptied)
+            snapshot.notices.append(emptied.notice)
 
 
 def _locked_phase(
@@ -862,6 +898,7 @@ def write_archive(snapshot: Snapshot, target: Path, *, include_history: bool) ->
         else _relative_folder(sources, sources.runbook_vault),
         files=entries,
         problems=snapshot.listed_problems(),
+        emptied=tuple(snapshot.emptied),
     )
     with zipfile.ZipFile(target, "x", compression=zipfile.ZIP_DEFLATED) as archive:
         for item in staged:
@@ -918,6 +955,15 @@ def _problem(row: object) -> Problem:
     return Problem(role, path, str(reason))
 
 
+def _emptied(row: object) -> Emptied:
+    if not isinstance(row, dict):
+        raise BackupError("backup.error.invalid_manifest", detail="emptied")
+    role, path, files = row.get("role"), row.get("path"), row.get("files")
+    if not (isinstance(role, str) and isinstance(path, str) and type(files) is int):
+        raise BackupError("backup.error.invalid_manifest", detail="emptied")
+    return Emptied(role, path, files)
+
+
 def _parse_manifest(raw: bytes) -> Manifest:
     try:
         payload = json.loads(raw.decode("utf-8"))
@@ -937,13 +983,14 @@ def _parse_manifest(raw: bytes) -> Manifest:
     rows, layout = payload.get("files"), payload.get("layout")
     folders, runbooks = payload.get("write_folders"), payload.get("runbook_vault")
     missing = payload.get("missing_history")
-    problems = payload.get("problems", [])
+    problems, emptied = payload.get("problems", []), payload.get("emptied", [])
     if not (
         isinstance(rows, list)
         and layout in {LAYOUT_SINGLE, LAYOUT_DUAL}
         and isinstance(folders, list)
         and type(missing) is int
         and isinstance(problems, list)
+        and isinstance(emptied, list)
     ):
         raise BackupError("backup.error.invalid_manifest", detail="layout")
     return Manifest(
@@ -960,6 +1007,7 @@ def _parse_manifest(raw: bytes) -> Manifest:
         runbook_vault=None if runbooks is None else _folder(runbooks),
         files=tuple(_entry(row) for row in rows),
         problems=tuple(_problem(row) for row in problems),
+        emptied=tuple(_emptied(row) for row in emptied),
     )
 
 

@@ -894,6 +894,7 @@ def verify_command(
     """Reopen one archive and prove every file in it."""
     with _reported():
         path, manifest = verify_named_archive(archive)
+        notices = [item.notice for item in manifest.emptied]
         if as_json:
             _echo_json(
                 {
@@ -905,9 +906,11 @@ def verify_command(
                     "pending_operation": manifest.pending_operation,
                     "incomplete": manifest.incomplete,
                     "problems": _problem_rows(manifest.problems),
+                    "notices": _notice_rows(notices),
                 }
             )
             return
+        _warn(notices)
         typer.echo(t("cli.backup.verified", path=path, count=len(manifest.files)))
         _show_problems(manifest.problems)
         _show_missing_history(manifest)

@@ -91,6 +91,8 @@ class RunOutcome:
     documents_left_out: int = 0
     problems: tuple[Problem, ...] = ()
     held_folders: tuple[Path, ...] = ()
+    held_mounts: tuple[Path, ...] = ()
+    held_files: dict[str, int] = field(default_factory=dict)
 
 
 def export_archive(
@@ -312,6 +314,8 @@ def run_backup(
                 if not outcome.problems:
                     current.last_complete = current.last_success
                     current.held_folders = [str(folder) for folder in outcome.held_folders]
+                    current.held_mounts = [str(folder) for folder in outcome.held_mounts]
+                    current.held_files = outcome.held_files
                 return current
 
             update_profile(key, succeeded)
@@ -337,7 +341,12 @@ def _run_locked(
             None if profile.runbook_vault is None else Path(profile.runbook_vault)
         ),
     )
-    sources = replace(sources, held=tuple(Path(folder) for folder in profile.held_folders))
+    sources = replace(
+        sources,
+        held=tuple(Path(folder) for folder in profile.held_folders),
+        held_mounts=tuple(Path(folder) for folder in profile.held_mounts),
+        held_files=profile.held_files,
+    )
     destination = Path(profile.destination)
     check_destination(destination, [sources.vault_root, sources.memory_base])
     synced = profile.synced or is_synced(destination)
@@ -382,6 +391,8 @@ def _run_locked(
         outcome.documents_left_out = snapshot.documents_left_out
         outcome.problems = snapshot.listed_problems()
         outcome.held_folders = snapshot.held_folders
+        outcome.held_mounts = snapshot.held_mounts
+        outcome.held_files = snapshot.held_files
     if synced:
         outcome.notices.append(
             Notice("backup.notice.upload_unconfirmed", {"path": str(destination)})

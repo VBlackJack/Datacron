@@ -45,10 +45,16 @@ A missing vault folder, an unplugged drive for example, fails the run. So does a
 identity or journal file that cannot be read.
 
 An expected folder is a write or runbook folder you configured, or one that the last complete
-backup held files from. It is a problem when it is missing, or empty although the last complete
-backup held files from it. `backup configure` run again keeps that memory. If you removed or emptied
-such a folder on purpose, put a file back in it, or take it out of your write folders (or runbook
-folder) and run `backup configure` again: it names the folders it no longer expects.
+backup held files from. It is a problem when it is missing.
+
+You may empty any of these folders: the archive is complete, and the run, `--json` and
+`backup verify` name the folder once, with the number of files it held. One case is a problem: a
+volume was mounted on the folder at the last complete backup, and the folder is now empty and no
+longer a mount point. Mount the volume again. A missing or empty memory vault stops the run.
+
+`backup configure` run again keeps what it knows of these folders. To stop expecting a write or
+runbook folder, take it out of your settings and run `backup configure` again: it names the folders
+it no longer expects.
 
 ## Move to another computer
 

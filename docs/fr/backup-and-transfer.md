@@ -45,11 +45,17 @@ Un dossier de vault absent, un disque débranché par exemple, fait échouer la 
 pour un fichier de configuration, d'identités ou de journal illisible.
 
 Un dossier attendu est un dossier d'écriture ou de runbooks que tu as configuré, ou dont la
-dernière sauvegarde complète contenait des fichiers. C'est un problème quand il est absent, ou vide
-alors que la dernière sauvegarde complète en contenait des fichiers. Si tu l'as supprimé ou vidé
-volontairement, remets-y un fichier, ou retire-le de tes dossiers d'écriture (ou du dossier de
-runbooks) et relance `backup configure` : il nomme les dossiers qu'il n'attend plus. Relancer
-`backup configure` conserve par ailleurs la mémoire des dossiers qui contenaient des fichiers.
+dernière sauvegarde complète contenait des fichiers. C'est un problème quand il est absent.
+
+Tu peux vider n'importe lequel de ces dossiers : l'archive est complète, et le passage, `--json`
+et `backup verify` nomment le dossier une fois, avec le nombre de fichiers qu'il contenait. Un seul
+cas est un problème : un volume était monté sur le dossier lors de la dernière sauvegarde complète,
+et le dossier est maintenant vide et n'est plus un point de montage. Remonte le volume. Un vault
+mémoire absent ou vide arrête le passage.
+
+`backup configure` relancé conserve ce qu'il sait de ces dossiers. Pour ne plus attendre un dossier
+d'écriture ou de runbooks, retire-le de tes réglages et relance `backup configure` : il nomme les
+dossiers qu'il n'attend plus.
 
 ## Changer d'ordinateur
 
