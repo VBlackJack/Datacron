@@ -28,6 +28,8 @@ from typing import Final
 
 import pytest
 
+from datacron import setup_wizard
+
 _TESTS_DIR: Final[Path] = Path(__file__).resolve().parents[1]
 _ROOT: Final[Path] = _TESTS_DIR.parent
 _ENV_MEMORY_ROOT: Final[str] = "DATACRON_MEMORY_ROOT"
@@ -172,3 +174,8 @@ def test_dotted_import_from_repo_root_scrubs(folder: str, tmp_path: Path) -> Non
     env = _child_env(tmp_path, pythonpath=_ROOT)
     remaining = _remaining_datacron_keys(folder, cwd=_ROOT, env=env)
     assert remaining == [_ENV_RELIABILITY_VAULT]
+
+
+def test_no_test_reaches_the_real_registry_unfaked() -> None:
+    with pytest.raises(pytest.fail.Exception, match="real Windows registry"):
+        setup_wizard._load_winreg()

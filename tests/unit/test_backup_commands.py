@@ -46,6 +46,7 @@ from datacron.cli import app
 from datacron.core.config import reset_settings_cache
 from datacron.core.paths import sidecar_index_db
 from datacron.core.policy import ENV_POLICY_FILE
+from datacron.i18n import t as translate
 from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.mcp.server import DatacronApp, build_app
@@ -718,3 +719,15 @@ def test_schedule_refuses_a_bad_time(
     assert not scheduler.calls
     with pytest.raises(BackupError):
         resolve_destination("  ")
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_the_command_without_a_terminal_names_the_folder_in_the_language(
+    vaults: Vaults, monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    monkeypatch.setenv("DATACRON_LANG", language)
+
+    result = _invoke("backup", "configure", *_flags(vaults), expect=2)
+
+    placeholder = translate("cli.backup.folder_placeholder", locale=language)
+    assert f'datacron backup configure --destination "{placeholder}"' in result.output

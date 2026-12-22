@@ -128,7 +128,7 @@ __all__ = ["register_backup_commands"]
 
 # Replaced by tests so that no command ever reaches the real task scheduler.
 _SCHEDULE_RUNNER: scheduler.Runner | None = None
-_PLACEHOLDER_FOLDER: Final[str] = "<FOLDER>"
+_CONFIGURE_COMMAND: Final[tuple[str, ...]] = ("datacron", "backup", "configure", "--destination")
 # Distinct from a failure: an archive exists, and something is missing from it.
 _LOGGER = get_logger("cli.backup")
 EXIT_BACKUP_INCOMPLETE: Final[int] = 3
@@ -538,7 +538,8 @@ def _choose_destination(sources: VaultSources) -> Path:
     found = suggestions([sources.vault_root, sources.memory_base])
     lines = _suggestion_lines(found)
     if not _interactive():
-        command = f'datacron backup configure --destination "{_PLACEHOLDER_FOLDER}"'
+        placeholder = t("cli.backup.folder_placeholder")
+        command = " ".join((*_CONFIGURE_COMMAND, f'"{placeholder}"'))
         listed = "\n".join(lines) or f"  {t('cli.backup.no_suggestion')}"
         fail(
             t("cli.backup.destination_required", suggestions=listed, command=command),
@@ -1293,7 +1294,9 @@ def verify_command(
 @backup_app.command("schedule", help=t("cli.backup.schedule_help"))
 def schedule_command(
     at: Annotated[str, typer.Option("--at", help=t("cli.backup.at_help"))] = scheduler.DEFAULT_TIME,
-    remove: Annotated[bool, typer.Option("--remove", help=t("cli.backup.remove_help"))] = False,
+    remove: Annotated[
+        bool, typer.Option("--remove", help=t("cli.backup.schedule_remove_help"))
+    ] = False,
 ) -> None:
     """Have the operating system start the backup every day."""
     with _reported():
