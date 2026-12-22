@@ -446,21 +446,92 @@ def test_a_name_the_disk_already_holds_gets_a_suffix(vaults: Vaults, tmp_path: P
 # Status
 
 
-def test_list_says_late_and_shows_the_last_error(vaults: Vaults, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("language", "expected"),
+    [
+        ("en", ("LATE", "last error", "The destination is not available", "to try again")),
+        ("fr", ("EN RETARD", "dernière erreur", "La destination n'est pas", "pour réessayer")),
+    ],
+)
+def test_list_says_late_and_shows_the_last_error(
+    vaults: Vaults,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    language: str,
+    expected: tuple[str, ...],
+) -> None:
     destination = tmp_path / "backups"
     _configure(vaults, destination)
     _run(vaults, datetime.now(UTC) - timedelta(days=9))
     shutil.rmtree(destination)
     with pytest.raises(BackupError):
         _run(vaults, datetime.now(UTC))
+    monkeypatch.setenv("DATACRON_LANG", language)
 
     text = _invoke("backup", "list").output
     (health,) = json.loads(_invoke("backup", "list", "--json").output)["vaults"]
 
-    assert "LATE" in text
-    assert "last error" in text
+    for part in (*expected, str(destination.resolve())):
+        assert part in text
+    assert "backup.error." not in text
     assert health["late"] is True
+    assert health["last_error"] == "backup.error.destination_unavailable"
     assert health["last_error_at"]
+
+
+def test_a_run_refused_before_it_starts_is_recorded(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure(vaults, tmp_path / "backups")
+    policy = tmp_path / "policy.yaml"
+    policy.write_text("policy_version: nonsense\n", encoding="utf-8")
+    monkeypatch.setenv(ENV_POLICY_FILE, str(policy))
+    reset_settings_cache()
+
+    result = _invoke("backup", "run", expect=1)
+
+    assert "enterprise policy cannot be used" in result.output
+    assert "File operation failed" not in result.output
+    assert _profile().last_error == "backup.error.configuration"
+    assert _profile().last_error_at
+
+
+@pytest.mark.parametrize("given", [[], ["--not-synced", "--without-history"]])
+def test_configure_again_keeps_what_is_not_given(
+    vaults: Vaults, tmp_path: Path, given: list[str]
+) -> None:
+    destination = tmp_path / "cloud"
+    base = ["backup", "configure", "--destination", destination, *_flags(vaults)]
+    _invoke(
+        *base, "--synced", "--with-history", "--acknowledge-cleartext", "--interval-hours", "12"
+    )
+
+    result = _invoke(*base, *given)
+
+    profile = _profile()
+    assert profile.interval_hours == 12
+    assert (profile.synced, profile.with_history) == (not given, not given)
+    assert "--interval-hours 12" in result.output
+    assert ("--synced --with-history" in result.output) is not bool(given)
+
+
+@pytest.mark.parametrize("root", ["vault", "base"])
+def test_a_write_folder_that_is_a_vault_root_is_named_again(
+    vaults: Vaults, tmp_path: Path, root: str
+) -> None:
+    folder = getattr(vaults, root)
+    (vaults.vault / "handbook.md").write_text("# Handbook\n", encoding="utf-8")
+    settings = vaults.settings.model_copy(
+        update={"write_paths": [*vaults.settings.write_paths, folder]}
+    )
+    sources, _notices = discover_sources(vaults.vault, vaults.memory, settings)
+    export_archive(tmp_path / "a.zip", sources, settings)
+    docs, memory = (tmp_path / "pc2" / "d").resolve(), (tmp_path / "pc2" / "m").resolve()
+
+    result = _invoke("import", tmp_path / "a.zip", "--vault", docs, "--memory-vault", memory)
+
+    restored = docs if root == "vault" else memory
+    assert str(restored) in result.output.split("DATACRON_WRITE_PATHS")[1].split()
 
 
 def test_the_status_reads_only_the_settings(vaults: Vaults, tmp_path: Path) -> None:
@@ -491,6 +562,55 @@ def test_a_busy_run_has_its_own_exit_code_and_is_not_a_success(
         _invoke("backup", "run", expect=4)
 
     assert _profile().last_success is None
+
+
+@pytest.mark.parametrize("locale", ["en", "fr"])
+def test_the_last_error_is_stored_as_a_key_and_rendered_for_the_reader(
+    vaults: Vaults, tmp_path: Path, locale: str
+) -> None:
+    from datacron.backup.status import backup_status, describe_last_error
+    from datacron.i18n import t
+
+    destination = tmp_path / "backups"
+    _configure(vaults, destination)
+    shutil.rmtree(destination)
+    with pytest.raises(BackupError):
+        _run(vaults, _day(0))
+
+    status = backup_status(vaults.base, now=_day(1))
+
+    assert status is not None
+    assert status.last_error == "backup.error.destination_unavailable"
+    assert status.last_error_params["path"] == str(destination.resolve())
+    expected = t(status.last_error, locale=locale, **status.last_error_params)
+    sentence = describe_last_error(status, locale=locale)
+    assert sentence == f"{expected} {t('backup.advice.run_again', locale=locale)}"
+
+
+@pytest.mark.parametrize(
+    ("stored", "key", "shown"),
+    [
+        ("backup.error.destination_unmarked {'path': 'E:/x'}", "destination_unmarked", "E:/x"),
+        (
+            "backup.error.destination_unmarked {'path': PosixPath('/x')}",
+            "destination_unmarked",
+            "?",
+        ),
+        ("[Errno 13] denied: 'E:/x'", "io", "denied"),
+        ("backup.error.from_the_future", "from_the_future", "from_the_future"),
+    ],
+)
+def test_an_error_stored_by_an_earlier_build_still_reads(stored: str, key: str, shown: str) -> None:
+    from datacron.backup.status import describe_last_error, status_of
+
+    profile = BackupProfile(vault_root="v", memory_root=None, destination="d", last_error=stored)
+
+    status = status_of(profile, _day(0))
+    sentence = describe_last_error(status, locale="fr")
+
+    assert status.last_error == f"backup.error.{key}"
+    assert sentence is not None
+    assert shown in sentence
 
 
 # The local copy and the destination
@@ -873,6 +993,7 @@ def test_a_task_that_cannot_be_removed_is_an_error(
     result = _invoke("backup", "schedule", "--remove", expect=1)
 
     assert "Access is denied" in result.output
+    assert "could not be removed" in result.output
 
 
 def test_the_task_definition_survives_spaces_and_ampersands(

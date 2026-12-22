@@ -29,7 +29,7 @@ import typer
 
 from datacron.backup import BackupError, Notice, printable
 from datacron.backup import schedule as scheduler
-from datacron.backup.archive import Problem
+from datacron.backup.archive import Manifest, Problem
 from datacron.backup.destinations import (
     Suggestion,
     check_destination,
@@ -52,6 +52,7 @@ from datacron.backup.runner import (
     STATUS_NOT_DUE,
     RunOutcome,
     export_archive,
+    record_failure,
     run_backup,
     verify_named_archive,
 )
@@ -64,7 +65,7 @@ from datacron.backup.settings import (
     set_aside_unreadable_settings,
     update_profile,
 )
-from datacron.backup.status import BackupStatus, status_of
+from datacron.backup.status import BackupStatus, describe_last_error, failure_of, status_of
 from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP
 from datacron.cli_locale import cli_locale
 from datacron.cli_locale import ct as t
@@ -223,6 +224,7 @@ def export_command(
         if left_out:
             typer.echo(t("cli.backup.documents_left_out", count=left_out))
         _show_problems(manifest.problems)
+        _show_missing_history(manifest)
         if manifest.incomplete:
             raise typer.Exit(EXIT_BACKUP_INCOMPLETE)
 
@@ -330,9 +332,15 @@ def _live_roots() -> list[Path]:
     return roots
 
 
+def _show_missing_history(manifest: Manifest) -> None:
+    if manifest.missing_history:
+        _warn([Notice("backup.notice.missing_history", {"count": manifest.missing_history})])
+
+
 def _show_import_warnings(result: ImportResult) -> None:
     manifest = result.manifest
     _show_problems(manifest.problems)
+    _show_missing_history(manifest)
     for name, landed in result.renamed:
         params: dict[str, object] = {"name": printable(name), "restored": printable(landed)}
         _warn([Notice("backup.notice.renamed", params)])
@@ -492,6 +500,41 @@ class _Choice:
     destination_id: str
 
 
+@dataclass(frozen=True, slots=True)
+class _Options:
+    """The options of ``configure``, and the names of those kept from before."""
+
+    synced: bool
+    with_history: bool
+    interval_hours: int
+    names: tuple[str, ...]
+
+
+def _kept_options(
+    previous: BackupProfile | None,
+    same_destination: bool,
+    synced: bool | None,
+    with_history: bool | None,
+    interval_hours: int | None,
+) -> _Options:
+    """Fill what was not given: the interval follows the vault, the rest its destination."""
+    held = previous if same_destination else None
+    names: list[str] = []
+    if synced is None:
+        synced = held is not None and held.synced
+        if synced:
+            names.append("--synced")
+    if with_history is None:
+        with_history = held is not None and held.with_history
+        if with_history:
+            names.append("--with-history")
+    if interval_hours is None:
+        interval_hours = previous.interval_hours if previous else DEFAULT_INTERVAL_HOURS
+        if interval_hours != DEFAULT_INTERVAL_HOURS:
+            names.append(f"--interval-hours {interval_hours}")
+    return _Options(synced, with_history, interval_hours, tuple(names))
+
+
 def _configured(
     current: BackupProfile | None, sources: VaultSources, chosen: _Choice
 ) -> BackupProfile:
@@ -511,6 +554,7 @@ def _configured(
     profile.write_folders = [str(path) for path in sources.write_folders]
     profile.runbook_vault = None if sources.runbook_vault is None else str(sources.runbook_vault)
     profile.last_error = None
+    profile.last_error_params = {}
     profile.last_error_at = None
     profile.held_folders = []  # a new baseline for what a complete archive holds
     return profile
@@ -533,18 +577,20 @@ def configure_command(
         str | None, typer.Option("--destination", help=t("cli.backup.destination_help"))
     ] = None,
     with_history: Annotated[
-        bool, typer.Option("--with-history", help=t("cli.backup.with_history_help"))
-    ] = False,
+        bool | None,
+        typer.Option("--with-history/--without-history", help=t("cli.backup.with_history_help")),
+    ] = None,
     acknowledge: Annotated[
         bool, typer.Option("--acknowledge-cleartext", help=t("cli.backup.acknowledge_help"))
     ] = False,
     assume_yes: Annotated[bool, typer.Option("--yes", help=t("cli.backup.yes_help"))] = False,
     force_synced: Annotated[
-        bool, typer.Option("--synced", help=t("cli.backup.synced_help"))
-    ] = False,
+        bool | None, typer.Option("--synced/--not-synced", help=t("cli.backup.synced_help"))
+    ] = None,
     interval_hours: Annotated[
-        int, typer.Option("--interval-hours", min=1, help=t("cli.backup.interval_help"))
-    ] = DEFAULT_INTERVAL_HOURS,
+        int | None,
+        typer.Option("--interval-hours", min=1, help=t("cli.backup.interval_help")),
+    ] = None,
     vault: VaultOption = None,
     memory_vault: MemoryOption = None,
 ) -> None:
@@ -566,8 +612,12 @@ def configure_command(
         check_destination(folder, roots)
         if not is_network_path(folder) and folder.exists() and not folder.is_dir():
             raise BackupError("backup.error.destination_unavailable", path=str(folder))
-        synced = force_synced or is_synced(folder)
         known = previous is not None and previous.destination == str(folder)
+        kept = _kept_options(previous, known, force_synced, with_history, interval_hours)
+        force_synced = kept.synced
+        with_history = kept.with_history
+        interval_hours = kept.interval_hours
+        synced = force_synced or is_synced(folder)
         acknowledged = previous is not None and known and previous.cleartext_acknowledged
         if synced and not acknowledged:
             _acknowledge_synced(folder, sources, settings, acknowledge)
@@ -590,6 +640,8 @@ def configure_command(
             key, lambda current: _configured(current, sources, chosen), expected_hash=read_hash
         )
         typer.echo(t("cli.backup.configured", path=folder))
+        if kept.names:
+            typer.echo(t("cli.backup.kept_options", options=" ".join(kept.names)))
         if synced and not with_history and not local_refused:
             typer.echo(t("cli.backup.light_destination", path=local_backups_dir(key)))
         left = [
@@ -667,13 +719,12 @@ def run_command(
         name = profile.memory_root or profile.vault_root
         try:
             outcome = run_backup(key, _run_settings(profile), if_due=if_due)
-        except (BackupError, OSError, ValueError) as exc:
+        except (OSError, ValueError) as exc:  # BackupError is a ValueError
             failed = True
-            message = (
-                _text(exc.key, exc.params)
-                if isinstance(exc, BackupError)
-                else t("backup.error.io", detail=str(exc))
-            )
+            record_failure(key, datetime.now(UTC), exc)
+            error, params = failure_of(exc)
+            shown = {param: printable(value) for param, value in params.items()}
+            message = t(error, **shown)
             rows.append({"vault": name, "status": "failed", "error": message})
             typer.secho(message, fg=typer.colors.RED, err=True)
             if isinstance(exc, BackupError):
@@ -715,8 +766,8 @@ def _show_status(status: BackupStatus) -> None:
             success=status.last_success or never,
         )
     )
-    if status.last_error is not None:
-        detail = printable(status.last_error)
+    detail = describe_last_error(status, locale=cli_locale())
+    if detail is not None:
         typer.secho(
             t("cli.backup.status_error", date=status.last_error_at or never, detail=detail),
             fg=typer.colors.RED,
@@ -797,6 +848,7 @@ def verify_command(
             return
         typer.echo(t("cli.backup.verified", path=path, count=len(manifest.files)))
         _show_problems(manifest.problems)
+        _show_missing_history(manifest)
         if manifest.incomplete:
             raise typer.Exit(EXIT_BACKUP_INCOMPLETE)
 

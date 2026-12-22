@@ -15,15 +15,35 @@
 
 from __future__ import annotations
 
+import ast
 import os
+import re
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final
 
+from datacron.backup import BackupError, printable
 from datacron.backup.settings import BackupProfile, read_profiles
+from datacron.i18n import t
 
-__all__ = ["BackupStatus", "backup_status", "status_of"]
+__all__ = [
+    "BackupStatus",
+    "backup_status",
+    "describe_last_error",
+    "failure_of",
+    "status_of",
+]
+
+_IO_KEY: Final[str] = "backup.error.io"
+_CONFIGURATION_KEY: Final[str] = "backup.error.configuration"
+_ADVICE_KEY: Final[str] = "backup.advice.run_again"
+_UNKNOWN_VALUE: Final[str] = "?"
+# Earlier builds stored the text of the exception: "<key> {params}", or a system message.
+_STORED_KEY: Final[re.Pattern[str]] = re.compile(
+    r"(backup\.error\.[a-z_]+)(?: (\{.*\}))?", re.DOTALL
+)
 
 # A backup is late once this many intervals passed without a complete one.
 _LATE_INTERVALS: Final[int] = 2
@@ -36,9 +56,51 @@ class BackupStatus:
     vault: str
     last_success: str | None
     last_complete: str | None
+    # A catalog key: render it with describe_last_error.
     last_error: str | None
+    last_error_params: dict[str, str]
     last_error_at: str | None
     late: bool
+
+
+def failure_of(exc: Exception) -> tuple[str, dict[str, str]]:
+    """Return the catalog key and parameters that describe a failed backup."""
+    if isinstance(exc, BackupError):
+        return exc.key, {name: str(value) for name, value in exc.params.items()}
+    key = _IO_KEY if isinstance(exc, OSError) else _CONFIGURATION_KEY
+    return key, {"detail": str(exc)}
+
+
+def _stored_error(profile: BackupProfile) -> tuple[str | None, dict[str, str]]:
+    stored = profile.last_error
+    if stored is None:
+        return None, {}
+    match = _STORED_KEY.fullmatch(stored)
+    if match is None:
+        return _IO_KEY, {"detail": stored}
+    params = dict(profile.last_error_params)
+    if match.group(2) is not None:
+        try:
+            old = ast.literal_eval(match.group(2))
+        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+            old = {}
+        if isinstance(old, dict):
+            params = {str(name): str(value) for name, value in old.items()}
+    return match.group(1), params
+
+
+def describe_last_error(status: BackupStatus, *, locale: str) -> str | None:
+    """Return the last error as a sentence with advice, in the language ``locale``."""
+    if status.last_error is None:
+        return None
+    params = {name: printable(value) for name, value in status.last_error_params.items()}
+    try:
+        template = t(status.last_error, locale=locale)
+    except KeyError:  # a key another version of Datacron stored
+        template = t(_IO_KEY, locale=locale)
+        params = {"detail": printable(status.last_error)}
+    sentence = template.format_map(defaultdict(lambda: _UNKNOWN_VALUE, params))
+    return f"{sentence} {t(_ADVICE_KEY, locale=locale)}"
 
 
 def status_of(profile: BackupProfile, now: datetime) -> BackupStatus:
@@ -46,11 +108,13 @@ def status_of(profile: BackupProfile, now: datetime) -> BackupStatus:
     reference = profile.last_complete or profile.configured_at
     allowed = timedelta(hours=_LATE_INTERVALS * profile.interval_hours)
     late = reference is None or now - datetime.fromisoformat(reference) > allowed
+    error, params = _stored_error(profile)
     return BackupStatus(
         vault=profile.memory_root or profile.vault_root,
         last_success=profile.last_success,
         last_complete=profile.last_complete,
-        last_error=profile.last_error,
+        last_error=error,
+        last_error_params=params,
         last_error_at=profile.last_error_at,
         late=late,
     )

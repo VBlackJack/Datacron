@@ -100,7 +100,9 @@ class BackupProfile:
     runbook_vault: str | None = None
     last_success: str | None = None
     last_complete: str | None = None
+    # A catalog key and its parameters, never a rendered sentence.
     last_error: str | None = None
+    last_error_params: dict[str, str] = field(default_factory=dict)
     last_error_at: str | None = None
     configured_at: str | None = None
     destination_id: str = ""

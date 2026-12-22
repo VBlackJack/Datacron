@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -48,6 +49,7 @@ from datacron.backup.settings import (
     read_profiles,
     update_profile,
 )
+from datacron.backup.status import failure_of
 from datacron.core.config import Settings
 from datacron.core.vault_writer import VaultLockBusyError
 
@@ -55,6 +57,7 @@ __all__ = [
     "RunOutcome",
     "export_archive",
     "is_due",
+    "record_failure",
     "run_backup",
     "verify_named_archive",
 ]
@@ -244,6 +247,22 @@ def _local_folder(key: str, sources: VaultSources) -> tuple[Path | None, list[No
     return local, []
 
 
+def record_failure(key: str, moment: datetime, exc: Exception) -> None:
+    """Keep what stopped a backup of ``key``, for whoever looks later."""
+    error, params = failure_of(exc)
+
+    def failed(held: BackupProfile | None) -> BackupProfile:
+        current = _existing(held)
+        current.last_error = error
+        current.last_error_params = params
+        current.last_error_at = moment.isoformat(timespec="seconds")
+        return current
+
+    # Failing to note a failure must not replace it, nor stop the other vaults.
+    with suppress(BackupError, OSError):
+        update_profile(key, failed)
+
+
 def run_backup(
     key: str,
     settings: Settings,
@@ -263,22 +282,15 @@ def run_backup(
                 return RunOutcome(STATUS_NOT_DUE)
             try:
                 outcome = _run_locked(key, profile, settings, moment, on_phase)
-            except (BackupError, OSError) as exc:
-                detail = str(exc)
-
-                def failed(held: BackupProfile | None) -> BackupProfile:
-                    current = _existing(held)
-                    current.last_error = detail
-                    current.last_error_at = moment.isoformat(timespec="seconds")
-                    return current
-
-                update_profile(key, failed)
+            except (OSError, ValueError) as exc:  # BackupError is a ValueError
+                record_failure(key, moment, exc)
                 raise
 
             def succeeded(held: BackupProfile | None) -> BackupProfile:
                 current = _existing(held)
                 current.last_success = moment.isoformat(timespec="seconds")
                 current.last_error = None
+                current.last_error_params = {}
                 current.last_error_at = None
                 if not outcome.problems:
                     current.last_complete = current.last_success

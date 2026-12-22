@@ -36,7 +36,8 @@ chemin et sa raison dans `manifest.json` et à l'écran, et la commande sort ave
 | Code de sortie | Sens |
 |---|---|
 | `0` | terminé |
-| `1` | échec : aucune nouvelle archive sur laquelle compter |
+| `1` | échec : aucune nouvelle archive sur laquelle compter. Aussi : un import a restauré le vault mais le client demandé avec `--client` n'a pas pu être configuré |
+| `2` | la commande n'a pas été comprise : option fausse ou manquante, ou vault inexistant |
 | `3` | une archive a été écrite ou restaurée, et il lui manque quelque chose |
 | `4` | rien n'a été fait : une autre sauvegarde de ce vault était en cours |
 
@@ -72,10 +73,14 @@ datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Not
 datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Notes\memory
 ```
 
-5. Fais pointer tes clients sur les dossiers restaurés, d'une des deux façons :
-   - relance l'installeur, choisis les dossiers restaurés, garde la configuration actuelle
-     (choix recommandé) et coche l'autorisation d'écriture ;
-   - ou lance la commande `datacron setup` affichée par l'import.
+5. Fais pointer tes clients sur les dossiers restaurés.
+   - **Installé avec l'installeur Windows :** relance l'installeur et choisis les dossiers
+     restaurés (un dossier de runbooks personnalisé va dans le troisième champ), garde la
+     configuration actuelle (choix recommandé) et coche l'autorisation d'écriture.
+   - **Installé sans l'installeur :** lance la commande `datacron setup` affichée par l'import.
+     Ne l'utilise pas sur une installation faite par l'installeur : elle ne met pas à jour le vault
+     que l'installeur mémorise, et la mise à jour suivante ferait repointer tes clients vers le
+     dossier temporaire.
 6. Si l'import a listé d'autres dossiers d'écriture, ajoute-les à `DATACRON_WRITE_PATHS` dans
    l'entrée du client.
 7. Ouvre ton client IA et demande-lui de chercher une note que tu connais.
@@ -144,9 +149,14 @@ Dans un dossier synchronisé, Datacron écrit par défaut :
 - sur cet ordinateur seulement, une archive **complète**, dans le dossier `backups` voisin de
   `backup.json`.
 
-Avec `--with-history`, l'archive complète va dans le dossier synchronisé. La copie locale est
-écrite en premier : elle existe même quand la destination est indisponible. Datacron écrit dans le
+Avec `--with-history`, l'archive complète va dans le dossier synchronisé : aucune copie locale
+n'est alors gardée. Quand il y a une copie locale, elle est écrite en premier : elle existe même
+quand la destination est indisponible. Datacron écrit dans le
 dossier mais ne peut pas confirmer l'envoi : vérifie ton client de synchronisation.
+
+Relancer `configure` sur le même dossier garde `--synced`, `--with-history` et l'intervalle tant
+que tu ne donnes pas d'option, et dit ce qui a été repris. `--not-synced` et `--without-history`
+les annulent.
 
 ### 3. Les lancer
 
@@ -179,8 +189,11 @@ datacron backup verify datacron-1a2b3c4d-20261221T123000Z-5e6f7a8b-full.zip
 `list` montre, par vault, la dernière sauvegarde complète, le dernier succès, la dernière erreur,
 et **EN RETARD** quand aucune sauvegarde complète n'a eu lieu depuis deux intervalles. Il n'ouvre
 jamais les archives, donc les fichiers disponibles uniquement dans le cloud ne sont pas
-téléchargés. `verify` en ouvre une. Teste une restauration de temps en temps : importe une archive
+téléchargés. `verify NOM` en ouvre une et montre ce qui manque à une archive incomplète. Teste une restauration de temps en temps : importe une archive
 dans un dossier temporaire.
+
+**Une sauvegarde planifiée qui échoue n'affiche rien à l'écran.** Consulte `datacron backup list`
+(et `datacron doctor`) de temps en temps.
 
 ## Combien sont conservées
 

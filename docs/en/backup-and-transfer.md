@@ -36,7 +36,8 @@ in `manifest.json` and in the output, and the command exits with code `3`.
 | Exit code | Meaning |
 |---|---|
 | `0` | done |
-| `1` | failed: no new archive you can count on |
+| `1` | failed: no new archive you can count on. Also: an import restored the vault but the client asked for with `--client` could not be configured |
+| `2` | the command was not understood: a wrong or missing option, or a vault that does not exist |
 | `3` | an archive was written or restored, and something is missing from it |
 | `4` | nothing was done: another backup of this vault was running |
 
@@ -71,10 +72,13 @@ datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Not
 datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Notes\memory
 ```
 
-5. Point your clients at the restored folders, in one of two ways:
-   - run the installer again, choose the restored folders, keep "Keep my current Datacron
-     configuration", and tick "Let my AI assistants write notes";
-   - or run the `datacron setup` command that the import printed.
+5. Point your clients at the restored folders.
+   - **Installed with the Windows installer:** run the installer again and choose the restored
+     folders (a custom runbook folder goes in the third field, "Runbooks folder"), keep "Keep my
+     current Datacron configuration", and tick "Let my AI assistants write notes".
+   - **Installed without the installer:** run the `datacron setup` command that the import printed.
+     Do not use it on an installer setup: it does not update the vault the installer remembers, so
+     the next upgrade would point your clients back to the temporary folder.
 6. If the import listed other write folders, add them to `DATACRON_WRITE_PATHS` in the client
    entry.
 7. Open your AI client and ask it to search for a note you know.
@@ -139,9 +143,13 @@ In a synced folder, Datacron writes by default:
 - in the synced folder, a **light** archive, without previous note versions;
 - on this computer only, a **complete** archive, in the `backups` folder beside `backup.json`.
 
-Pass `--with-history` to put the complete archive in the synced folder instead. The local copy is
-written first, so it exists even when the destination is unavailable. Datacron writes into the
+Pass `--with-history` to put the complete archive in the synced folder instead: no local copy is
+kept then. When there is a local copy, it is written first, so it exists even when the destination
+is unavailable. Datacron writes into the
 folder but cannot confirm that the upload happened: check your sync client.
+
+Running `configure` again on the same folder keeps `--synced`, `--with-history` and the interval
+unless you give an option, and says what it kept. `--not-synced` and `--without-history` undo them.
 
 ### 3. Run them
 
@@ -172,8 +180,12 @@ datacron backup verify datacron-1a2b3c4d-20261221T123000Z-5e6f7a8b-full.zip
 
 `list` shows, per vault, the last complete backup, the last success, the last error, and **LATE**
 when no complete backup happened within twice the interval. It never opens the archives, so
-cloud-only files are not downloaded. `verify` opens one. Test a restore now and then: import an
+cloud-only files are not downloaded. `verify NAME` opens one, and shows what an incomplete archive
+lacks. Test a restore now and then: import an
 archive into a temporary folder.
+
+**A scheduled run that fails shows nothing on screen.** Look at `datacron backup list` (and
+`datacron doctor`) from time to time.
 
 ## How many are kept
 
