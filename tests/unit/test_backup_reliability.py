@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import html
 import json
@@ -52,10 +53,13 @@ from datacron.backup.settings import (
 from datacron.backup_health import configure_command
 from datacron.bootstrap import initialize_vault
 from datacron.cli import app
+from datacron.companion.api import get_companion_state
 from datacron.core.config import Settings, reset_settings_cache
 from datacron.core.policy import ENV_POLICY_FILE
+from datacron.doctor import build_support_bundle, run_doctor
 
 from .backup_vaults import Vaults, make_vaults
+from .test_audit_20261221_companion import _profile as _page_profile
 
 _INCOMPLETE_EXIT = 3
 
@@ -137,6 +141,21 @@ def test_an_absent_documents_drive_refuses_the_run_and_keeps_the_archives(
     assert _profile().last_error is not None
 
 
+def _backup_check(vaults: Vaults) -> Any:
+    report = run_doctor(vaults.vault, settings=vaults.settings, clients=[])
+    (check,) = [item for item in report.checks if item.name == "backup"]
+    return check
+
+
+def _card_profile(vaults: Vaults, tmp_path: Path) -> Path:
+    return _page_profile(
+        tmp_path,
+        vault_path=str(vaults.vault),
+        memory_vault_path=str(vaults.base),
+        ui_language="en",
+    )
+
+
 def _mounted(monkeypatch: pytest.MonkeyPatch, *folders: Path) -> None:
     """Make exactly ``folders`` answer as mount points."""
     points = {os.path.normcase(folder.resolve()) for folder in folders}
@@ -171,7 +190,7 @@ def test_a_folder_the_last_complete_archive_held_makes_the_next_one_incomplete(
 
 
 @pytest.mark.parametrize("mounted", [False, True], ids=["ordinary", "still-mounted"])
-def test_an_emptied_folder_is_named_once_and_the_archive_is_complete(
+def test_an_emptied_folder_is_named_until_it_holds_files_again(
     vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mounted: bool
 ) -> None:
     destination = tmp_path / "backups"
@@ -181,24 +200,71 @@ def test_an_emptied_folder_is_named_once_and_the_archive_is_complete(
     for name in ("one.md", "two.md"):
         (drafts / name).write_text("# Draft\n", encoding="utf-8")
     _mounted(monkeypatch, *([drafts] if mounted else []))
-    _invoke("backup", "run")
+    _run(vaults, _day(0))
     (drafts / "one.md").unlink()
     (drafts / "two.md").unlink()
+    _run(vaults, _day(1))
     before = _archives(destination)
 
     emptied = json.loads(_invoke("backup", "run", "--json").output)
     (archive,) = _archives(destination) - before
     checked = _invoke("backup", "verify", destination / archive)
-    reread = json.loads(_invoke("backup", "verify", destination / archive, "--json").output)
-    later = _invoke("backup", "run")
+    listed = _invoke("backup", "list")
+    check = _backup_check(vaults)
+    bundle = json.dumps(build_support_bundle(vaults.vault, settings=vaults.settings, clients=[]))
+    view = asyncio.run(get_companion_state(_card_profile(vaults, tmp_path)))["backup"]
+    _configure(vaults, destination)
+    kept = _invoke("backup", "list")
 
-    sentence = "docs/_drafts is empty; it held 2 file(s) in the last complete archive."
+    sentence = "docs/_drafts has been empty since the archive of 2026-03-01 (2 file(s))."
     assert [n["message"] for n in emptied[0]["notices"]].count(sentence) == 1
     assert not emptied[0]["incomplete"]
     assert checked.output.count(sentence) == 1
-    assert [n["message"] for n in reread["notices"]] == [sentence]
-    assert "is empty" not in later.output
-    assert _profile().last_complete == _profile().last_success
+    assert sentence in listed.output
+    assert sentence in kept.output
+    assert (check.status, check.summary.count(sentence)) == ("ok", 1)
+    assert "_drafts" not in bundle
+    assert view["emptied"] == [sentence]
+    (drafts / "one.md").write_text("# Draft\n", encoding="utf-8")
+    assert "is empty" not in _invoke("backup", "run").output
+    assert "has been empty" not in _invoke("backup", "list").output
+
+
+def test_an_emptied_folder_that_leaves_the_configuration_is_forgotten(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, books = _with_runbooks(vaults)
+    monkeypatch.setenv("DATACRON_RUNBOOK_VAULT", str(books))
+    reset_settings_cache()
+    _configure(vaults, tmp_path / "backups")
+    _run(vaults, _day(0), settings=settings)
+    (books / "one.md").unlink()
+    _run(vaults, _day(1), settings=settings)
+    assert _profile().emptied
+    monkeypatch.delenv("DATACRON_RUNBOOK_VAULT")
+    reset_settings_cache()
+
+    _configure(vaults, tmp_path / "backups")
+
+    assert not _profile().emptied
+
+
+@pytest.mark.parametrize("name", ["_memory", "_runbooks"])
+def test_an_emptied_reserved_folder_makes_the_archive_incomplete(
+    vaults: Vaults, tmp_path: Path, name: str
+) -> None:
+    _configure(vaults, tmp_path / "backups")
+    folder = vaults.base / name
+    folder.mkdir(exist_ok=True)
+    (folder / "note.md").write_text("# Note\n", encoding="utf-8")
+    _run(vaults, _day(0))
+    for path in sorted(folder.rglob("*"), reverse=True):
+        path.rmdir() if path.is_dir() else path.unlink()
+
+    result = _invoke("backup", "run", expect=_INCOMPLETE_EXIT)
+
+    assert f"memory/{name}" in result.output
+    assert _profile().last_complete == _day(0).isoformat(timespec="seconds")
 
 
 def test_an_emptied_memory_vault_is_still_refused(vaults: Vaults, tmp_path: Path) -> None:

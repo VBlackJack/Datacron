@@ -47,10 +47,18 @@ identity or journal file that cannot be read.
 An expected folder is a write or runbook folder you configured, or one that the last complete
 backup held files from. It is a problem when it is missing.
 
-You may empty any of these folders: the archive is complete, and the run, `--json` and
-`backup verify` name the folder once, with the number of files it held. One case is a problem: a
-volume was mounted on the folder at the last complete backup, and the folder is now empty and no
-longer a mount point. Mount the volume again. A missing or empty memory vault stops the run.
+`_memory` and `_runbooks` in the memory vault are reserved: once they held files, finding one empty
+makes the archive incomplete. A sync client or an assistant can empty them by mistake. Restore their
+files from the last complete archive.
+
+You may empty any other of these folders: the archive is complete. Until the folder holds files
+again or leaves your configuration, the run, `--json`, `backup verify`, `backup list`,
+`datacron doctor` and the Companion say since which archive it is empty and how many files it held:
+that is the archive to open if you want them back.
+
+One more case is a problem: a volume was mounted on the folder at the last complete backup, and the
+folder is now empty and no longer a mount point. Mount the volume again. A missing or empty memory
+vault stops the run.
 
 `backup configure` run again keeps what it knows of these folders. To stop expecting a write or
 runbook folder, take it out of your settings and run `backup configure` again: it names the folders
@@ -201,7 +209,7 @@ archive into a temporary folder.
 
 | Folder | Complete archives kept |
 |---|---|
-| destination | the last 7 days that have one, and 4 weeks |
+| destination | the last 7 days that have one, and 5 weeks (about four weeks back) |
 | local copies on this computer | 3 |
 
 Incomplete archives, and those taken while a write operation was pending, are counted apart: the

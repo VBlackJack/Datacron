@@ -515,7 +515,7 @@ def test_rotation_with_a_clock(vaults: Vaults, tmp_path: Path) -> None:
     assert foreign.read_bytes() == b"someone else's"
     assert len(list(destination.glob("*.zip"))) == len(records) + 1
     assert days[-7:] == [(_NOW + timedelta(days=day)).date() for day in range(3, 10)]
-    assert len({day.isocalendar()[:2] for day in days}) == 4
+    assert len({day.isocalendar()[:2] for day in days}) == 5
 
 
 def test_an_altered_file_is_never_deleted(vaults: Vaults, tmp_path: Path) -> None:

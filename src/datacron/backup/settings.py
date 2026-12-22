@@ -42,6 +42,7 @@ __all__ = [
     "MAX_INTERVAL_HOURS",
     "ArchiveRecord",
     "BackupProfile",
+    "EmptiedRecord",
     "backup_config_path",
     "hold_run_lock",
     "key_digest",
@@ -88,6 +89,16 @@ class ArchiveRecord:
         return Path(self.directory) / self.name
 
 
+@dataclass(frozen=True, slots=True)
+class EmptiedRecord:
+    """A folder found empty that held files in an earlier complete archive."""
+
+    folder: str
+    label: str
+    since: str
+    files: int
+
+
 @dataclass(slots=True)
 class BackupProfile:
     """The regular backup of one memory vault."""
@@ -112,6 +123,8 @@ class BackupProfile:
     held_folders: list[str] = field(default_factory=list)
     held_mounts: list[str] = field(default_factory=list)
     held_files: dict[str, int] = field(default_factory=dict)
+    held_since: dict[str, str] = field(default_factory=dict)
+    emptied: list[EmptiedRecord] = field(default_factory=list)
     archives: list[ArchiveRecord] = field(default_factory=list)
 
 
@@ -146,7 +159,11 @@ def _read(path: Path) -> tuple[dict[str, BackupProfile], str]:
             raise BackupError("backup.error.settings_invalid", path=str(path))
         profiles = {
             key: BackupProfile(
-                **{**value, "archives": [ArchiveRecord(**row) for row in value["archives"]]}
+                **{
+                    **value,
+                    "archives": [ArchiveRecord(**row) for row in value["archives"]],
+                    "emptied": [EmptiedRecord(**row) for row in value.get("emptied", [])],
+                }
             )
             for key, value in payload["vaults"].items()
         }

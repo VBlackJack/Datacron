@@ -32,7 +32,7 @@ from datacron.audit_export import (
 from datacron.backup import BackupError
 from datacron.backup.runner import run_backup
 from datacron.backup.settings import BackupProfile
-from datacron.backup.status import describe_last_error
+from datacron.backup.status import describe_emptied, describe_last_error
 from datacron.backup_health import configure_command, find_profile, read_backup_health
 from datacron.bootstrap import initialize_vault
 from datacron.config_contract import (
@@ -1423,6 +1423,7 @@ def _backup_view(vault_root: Path | None, settings: Settings, lang: str) -> dict
         view["last_success"] = status.last_success
         view["last_error_at"] = status.last_error_at
         view["reason"] = describe_last_error(status, locale=lang)
+        view["emptied"] = describe_emptied(status, locale=lang)
     else:
         view["command"] = configure_command(vault_root, settings.memory_root) or t(
             "backup.notice.invisible_name", locale=lang

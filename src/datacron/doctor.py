@@ -35,7 +35,7 @@ import yaml
 from pydantic import ValidationError
 
 from datacron import __version__
-from datacron.backup.status import describe_last_error
+from datacron.backup.status import describe_emptied, describe_last_error
 from datacron.backup_health import configure_command, read_backup_health
 from datacron.core.config import (
     SIDECAR_DIR_NAME,
@@ -1470,6 +1470,10 @@ def _check_backup(
     # An incomplete backup can also be late, and each needs saying.
     if state == "incomplete" and status is not None and status.late:
         summary += " " + t("doctor_check.backup_also_late", locale=locale)
+    if status is not None and status.emptied:
+        sentences = describe_emptied(status, locale=locale or DEFAULT_LOCALE)
+        details["emptied"] = sentences
+        summary = " ".join([summary, *sentences])
     command = configure_command(vault_root, memory_root)
     fix_key = f"doctor_check.backup_{state}_fix"
     if command is None and state in _BACKUP_UNCONFIGURED_STATES:
@@ -1824,6 +1828,13 @@ def _without_backup_paths(report: DoctorReport, *, locale: str | None) -> Doctor
     active_locale = locale or DEFAULT_LOCALE
 
     def _strip(check: DoctorCheck) -> DoctorCheck:
+        # The sentences about emptied folders name them.
+        named = check.details.get("emptied", [])
+        summary = check.summary
+        for sentence in named:
+            summary = summary.replace(f" {sentence}", "")
+        details = {key: value for key, value in check.details.items() if key != "emptied"}
+        check = replace(check, summary=summary, details=details)
         state = check.details.get("state")
         if state == "failed":
             return replace(

@@ -52,6 +52,7 @@ from datacron.backup.layout import (
     REASON_CHANGING,
     REASON_DAMAGED_HISTORY,
     REASON_DAMAGED_JOURNAL,
+    REASON_EMPTIED_MEMORY,
     REASON_EMPTY_FOLDER,
     REASON_MISSING_FOLDER,
     REASON_UNREADABLE,
@@ -75,6 +76,7 @@ from datacron.core.config import (
     DEFAULT_HISTORY_RETENTION_DAYS,
     DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
     HISTORY_DIR_NAME,
+    MEMORY_ROOT_SUBFOLDERS,
     OPLOG_DIR_NAME,
     SIDECAR_DIR_NAME,
     VAULT_CONFIG_FILENAME,
@@ -114,6 +116,8 @@ MANIFEST_NAME: Final[str] = "manifest.json"
 _PARTIAL_SUFFIX: Final[str] = ".partial"
 # A manifest folder that is the root of its vault.
 _ROOT_FOLDER: Final[str] = "."
+# The day of an ISO 8601 timestamp.
+_DATE_CHARS: Final[int] = 10
 
 # Ceilings an archive must stay within, applied when it is written and when it is read.
 MAX_ENTRIES: Final[int] = 1_000_000
@@ -210,12 +214,18 @@ class Emptied:
     role: str
     path: str
     files: int
+    # When the last complete archive that held those files was made.
+    since: str
+
+    @property
+    def label(self) -> str:
+        return f"{self.role}/{self.path}"
 
     @property
     def notice(self) -> Notice:
         return Notice(
             "backup.notice.folder_emptied",
-            {"path": f"{self.role}/{self.path}", "files": self.files},
+            {"path": self.label, "date": self.since[:_DATE_CHARS], "files": self.files},
         )
 
 
@@ -260,7 +270,8 @@ class Manifest:
                 for item in self.problems
             ],
             "emptied": [
-                {"role": item.role, "path": item.path, "files": item.files} for item in self.emptied
+                {"role": i.role, "path": i.path, "files": i.files, "since": i.since}
+                for i in self.emptied
             ],
             "write_folders": [{"role": role, "path": path} for role, path in self.write_folders],
             "runbook_vault": None
@@ -304,7 +315,9 @@ class Snapshot:
     held_folders: tuple[Path, ...] = ()
     held_mounts: tuple[Path, ...] = ()
     held_files: dict[str, int] = field(default_factory=dict)
+    held_since: dict[str, str] = field(default_factory=dict)
     emptied: list[Emptied] = field(default_factory=list)
+    emptied_folders: list[Path] = field(default_factory=list)
     pending_operation: bool = False
     notices: list[Notice] = field(default_factory=list)
     documents_left_out: int = 0
@@ -632,23 +645,23 @@ def _copy_documents(sources: VaultSources, stager: _Stager, snapshot: Snapshot) 
 def _check_folders(sources: VaultSources, snapshot: Snapshot) -> None:
     """Judge every expected folder that gave no file, and remember those that did.
 
-    An empty folder is a loss only when it was a mount point and is one no longer:
-    its owner may empty any other.
+    An emptied folder is a loss when it was a mount point and is one no longer, or
+    when the memory vault reserves it. Any other may be emptied by its owner: it is
+    named, and remembered until it holds files again.
     """
     given: Counter[str] = Counter()
     for item in snapshot.files.values():
         given.update(os.path.normcase(parent) for parent in item.source.parents)
-    snapshot.held_folders = tuple(
-        folder for folder in sources.tracked if os.path.normcase(folder) in given
-    )
-    snapshot.held_mounts = tuple(
-        folder for folder in snapshot.held_folders if os.path.ismount(folder)
-    )
-    snapshot.held_files = {
-        str(folder): given[os.path.normcase(folder)] for folder in snapshot.held_folders
-    }
+    now = snapshot.created.isoformat(timespec="seconds")
+    with_files = [folder for folder in sources.tracked if os.path.normcase(folder) in given]
+    mounts = [folder for folder in with_files if os.path.ismount(folder)]
+    files = {str(folder): given[os.path.normcase(folder)] for folder in with_files}
+    since = dict.fromkeys(files, now)
+
     held = {os.path.normcase(folder) for folder in sources.held}
     mounted = {os.path.normcase(folder) for folder in sources.held_mounts}
+    tracked = {os.path.normcase(folder) for folder in sources.tracked}
+    reserved = {os.path.normcase(sources.memory_base / name) for name in MEMORY_ROOT_SUBFOLDERS}
     for folder in dict.fromkeys((*sources.required, *sources.held)):
         key = os.path.normcase(folder)
         if key in given:
@@ -658,10 +671,25 @@ def _check_folders(sources: VaultSources, snapshot: Snapshot) -> None:
             snapshot.problems.setdefault((role, relative), REASON_MISSING_FOLDER)
         elif key in mounted and not os.path.ismount(folder):
             snapshot.problems.setdefault((role, relative), REASON_EMPTY_FOLDER)
-        elif key in held:
-            emptied = Emptied(role, relative, sources.held_files.get(str(folder), 0))
+        elif key in held and key in reserved:
+            snapshot.problems.setdefault((role, relative), REASON_EMPTIED_MEMORY)
+        elif key in held and key in tracked:
+            stored = str(folder)
+            count = sources.held_files.get(stored, 0)
+            then = sources.held_since.get(stored, "")
+            emptied = Emptied(role, relative, count, then)
             snapshot.emptied.append(emptied)
+            snapshot.emptied_folders.append(folder)
             snapshot.notices.append(emptied.notice)
+            # Still expected to hold files: said again until it does, or leaves.
+            with_files.append(folder)
+            files[stored], since[stored] = count, then
+            if key in mounted:
+                mounts.append(folder)
+    snapshot.held_folders = tuple(with_files)
+    snapshot.held_mounts = tuple(mounts)
+    snapshot.held_files = files
+    snapshot.held_since = since
 
 
 def _locked_phase(
@@ -958,10 +986,16 @@ def _problem(row: object) -> Problem:
 def _emptied(row: object) -> Emptied:
     if not isinstance(row, dict):
         raise BackupError("backup.error.invalid_manifest", detail="emptied")
-    role, path, files = row.get("role"), row.get("path"), row.get("files")
-    if not (isinstance(role, str) and isinstance(path, str) and type(files) is int):
+    role, path = row.get("role"), row.get("path")
+    files, since = row.get("files"), row.get("since")
+    if not (
+        isinstance(role, str)
+        and isinstance(path, str)
+        and type(files) is int
+        and isinstance(since, str)
+    ):
         raise BackupError("backup.error.invalid_manifest", detail="emptied")
-    return Emptied(role, path, files)
+    return Emptied(role, path, files, since)
 
 
 def _parse_manifest(raw: bytes) -> Manifest:

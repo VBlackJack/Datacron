@@ -768,6 +768,7 @@
         "damaged_history": "version stockée d'une note endommagée",
         "damaged_journal": "journal des opérations endommagé ; ses octets sont conservés tels quels",
         "missing_folder": "dossier attendu absent (si c'est voulu : recréez-le vide, ou retirez-le de vos dossiers d'écriture ou de runbooks et relancez configure)",
+        "emptied_memory": "un dossier du vault mémoire qui contenait des fichiers est maintenant vide (restaurez ses fichiers depuis la dernière archive complète)",
         "empty_folder": "un volume était monté sur ce dossier, qui est maintenant vide et non monté (remontez le volume)"
       },
       "include_docs_help": "Prendre aussi tous les autres fichiers du vault documents (.git exclu).",
@@ -1525,7 +1526,7 @@
     },
     "notice": {
       "invisible_name": "Un nom de dossier contient un caractère invisible : aucune commande n'est affichée. Renommez d'abord ce dossier.",
-      "folder_emptied": "{path} est vide ; il contenait {files} fichier(s) dans la dernière archive complète.",
+      "folder_emptied": "{path} est vide depuis l'archive du {date} ({files} fichier(s)).",
       "folder_dropped": "Ne fait plus partie des dossiers d'écriture ou de runbooks de cette sauvegarde : {path}",
       "client_config_unreadable": "{count} configuration(s) de client illisible(s) : vérifiez qu'aucun dossier d'écriture ne manque dans l'archive.",
       "write_folder_outside": "Dossier d'écriture hors des deux vaults, non archivé : {path}",

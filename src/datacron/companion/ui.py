@@ -377,6 +377,7 @@ _HTML_BODY: Final[str] = """
       <div class="card">
         <h2 data-i18n="home.backup_title"></h2>
         <p id="backup-status"></p>
+        <p class="hint" id="backup-emptied" hidden></p>
         <p class="mono-box" id="backup-command" hidden></p>
         <div class="row">
           <button class="btn" id="btn-backup-run" data-i18n="home.backup_run" hidden></button>
@@ -1909,6 +1910,9 @@ function renderBackup(backup, readOnly) {
   }
   // Writing the same text again would make a screen reader repeat the alert.
   if (status.textContent !== text) status.textContent = text;
+  const emptied = document.getElementById("backup-emptied");
+  emptied.textContent = (view.emptied || []).join(" ");
+  emptied.hidden = !emptied.textContent;
   const command = document.getElementById("backup-command");
   command.textContent = view.command || "";
   command.hidden = !view.command;

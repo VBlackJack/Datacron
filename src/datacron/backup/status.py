@@ -25,12 +25,18 @@ from pathlib import Path
 from typing import Final
 
 from datacron.backup import BackupError, printable
-from datacron.backup.settings import MAX_INTERVAL_HOURS, BackupProfile, read_profiles
+from datacron.backup.settings import (
+    MAX_INTERVAL_HOURS,
+    BackupProfile,
+    EmptiedRecord,
+    read_profiles,
+)
 from datacron.i18n import t
 
 __all__ = [
     "BackupStatus",
     "backup_status",
+    "describe_emptied",
     "describe_last_error",
     "failure_of",
     "status_of",
@@ -41,6 +47,8 @@ _CONFIGURATION_KEY: Final[str] = "backup.error.configuration"
 _UNEXPECTED_KEY: Final[str] = "backup.error.unexpected"
 _ADVICE_KEY: Final[str] = "backup.advice.run_again"
 _UNKNOWN_VALUE: Final[str] = "?"
+# The day of an ISO 8601 timestamp.
+_DATE_CHARS: Final[int] = 10
 # Earlier builds stored the text of the exception: "<key> {params}", or a system message.
 _STORED_KEY: Final[re.Pattern[str]] = re.compile(
     r"(backup\.error\.[a-z_]+)(?: (\{.*\}))?", re.DOTALL
@@ -64,6 +72,21 @@ class BackupStatus:
     last_error_params: dict[str, str]
     last_error_at: str | None
     late: bool
+    emptied: tuple[EmptiedRecord, ...] = ()
+
+
+def describe_emptied(status: BackupStatus, *, locale: str) -> list[str]:
+    """Return one sentence for each folder found empty, in the language ``locale``."""
+    return [
+        t(
+            "backup.notice.folder_emptied",
+            locale=locale,
+            path=printable(record.label),
+            date=record.since[:_DATE_CHARS],
+            files=record.files,
+        )
+        for record in status.emptied
+    ]
 
 
 def failure_of(exc: Exception) -> tuple[str, dict[str, str]]:
@@ -125,6 +148,7 @@ def status_of(profile: BackupProfile, now: datetime) -> BackupStatus:
         last_error_params=params,
         last_error_at=profile.last_error_at,
         late=late,
+        emptied=tuple(profile.emptied),
     )
 
 

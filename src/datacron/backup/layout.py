@@ -66,6 +66,7 @@ __all__ = [
     "REASON_CHANGING",
     "REASON_DAMAGED_HISTORY",
     "REASON_DAMAGED_JOURNAL",
+    "REASON_EMPTIED_MEMORY",
     "REASON_EMPTY_FOLDER",
     "REASON_LINK",
     "REASON_MISSING_FOLDER",
@@ -100,6 +101,7 @@ _HEX_DIGITS: Final[frozenset[str]] = frozenset("0123456789abcdef")
 _MANAGED_TOP_NAMES: Final[tuple[str, ...]] = (*MEMORY_ROOT_SUBFOLDERS, SIDECAR_DIR_NAME)
 
 REASON_UNSAFE_NAME: Final[str] = "unsafe_name"
+REASON_EMPTIED_MEMORY: Final[str] = "emptied_memory"
 REASON_LINK: Final[str] = "link"
 REASON_UNREADABLE: Final[str] = "unreadable"
 REASON_CHANGING: Final[str] = "keeps_changing"
@@ -110,6 +112,7 @@ REASON_EMPTY_FOLDER: Final[str] = "empty_folder"
 REASONS: Final[frozenset[str]] = frozenset(
     {
         REASON_UNSAFE_NAME,
+        REASON_EMPTIED_MEMORY,
         REASON_LINK,
         REASON_UNREADABLE,
         REASON_CHANGING,
@@ -141,6 +144,8 @@ class VaultSources:
     # Among them, those that were mount points then, and how many files each gave.
     held_mounts: tuple[Path, ...] = ()
     held_files: Mapping[str, int] = field(default_factory=dict)
+    # When the last complete archive that held files from each was made.
+    held_since: Mapping[str, str] = field(default_factory=dict)
     # Also take every other file of the documents vault.
     include_documents: bool = False
 

@@ -72,7 +72,13 @@ from datacron.backup.settings import (
     set_aside_unreadable_settings,
     update_profile,
 )
-from datacron.backup.status import BackupStatus, describe_last_error, failure_of, status_of
+from datacron.backup.status import (
+    BackupStatus,
+    describe_emptied,
+    describe_last_error,
+    failure_of,
+    status_of,
+)
 from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP
 from datacron.cli_locale import cli_locale
 from datacron.cli_locale import ct as t
@@ -594,6 +600,7 @@ def _configured(
 ) -> BackupProfile:
     profile = current or BackupProfile(vault_root="", memory_root=None, destination="")
     profile.held_folders = _still_expected(profile, sources)
+    profile.emptied = [row for row in profile.emptied if row.folder in profile.held_folders]
     if profile.destination != str(chosen.folder):
         profile.last_success = None
         profile.last_complete = None
@@ -826,6 +833,8 @@ def _show_status(status: BackupStatus) -> None:
             success=status.last_success or never,
         )
     )
+    for sentence in describe_emptied(status, locale=cli_locale()):
+        typer.secho(sentence, fg=typer.colors.YELLOW)
     detail = describe_last_error(status, locale=cli_locale())
     if detail is not None:
         typer.secho(
