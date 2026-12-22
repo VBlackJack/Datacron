@@ -839,7 +839,10 @@ async function runCompactionApply() {
   });
   await refreshState();
   renderCompaction(out);
-  setStatus(pluralText("graph.compaction_apply_done", out.compacted_count || 0, {}));
+  // A skipped month or note means the run did only part of what the preview offered.
+  const key = (out.skipped_notes || []).length
+    ? "graph.compaction_apply_partial" : "graph.compaction_apply_done";
+  setStatus(pluralText(key, out.compacted_count || 0, {}));
 }
 
 function wireCompactionInputs() {
@@ -2347,6 +2350,9 @@ function searchCaveats(res) {
   }
   if (res && res.dropped_notes) {
     caveats.push(pluralText("search.results_dropped", res.dropped_notes, {}));
+  }
+  if (res && res.skipped_unreadable_notes) {
+    caveats.push(pluralText("search.results_unreadable", res.skipped_unreadable_notes, {}));
   }
   return caveats;
 }
