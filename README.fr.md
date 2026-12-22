@@ -257,7 +257,7 @@ Variables d'environnement utiles :
 | `DATACRON_WRITE_PATHS` | vide | allowlist d'écriture ; vide = write tools désactivés |
 | `DATACRON_POLICY_FILE` | non définie | complément explicite pour la politique verrouillée `policy.yaml` (fusionné au plafond le plus strict avec le chemin système de l'OS) |
 | `DATACRON_BLOCK_SECRET_WRITES` | `false` | garde d'écriture optionnelle qui refuse une écriture dont la note résultante contient un identifiant à haute confiance qu'elle ne contenait pas déjà (les charges de manifeste sont vérifiées en entier) |
-| `DATACRON_MAX_RESULT_COUNT` | `20` | nombre max de résultats retournés |
+| `DATACRON_MAX_RESULT_COUNT` | `20` | nombre max de résultats retournés (les pages de `list_notes` vont jusqu'à 100) |
 | `DATACRON_MAX_RESULT_TOKENS` | `8000` | budget token des résultats de recherche |
 | `DATACRON_REPAIR_MIN_INTERVAL_SECONDS` | `30` | intervalle minimal entre les sweeps repair-on-read ; `0` = chaque lecture |
 | `DATACRON_GET_NOTE_MAX_TOKENS` | `25000` | budget de `get_note(format="full")` |
@@ -371,7 +371,7 @@ vault synchronisé les emporte partout. Passer `--scope user` pour en garder le 
 | Mémoire quotidienne | `session_context`, `prepare_follow_up`, `get_follow_up` : contexte borné, suivis sourcés et états structurés |
 | Graphe & Compaction | `datacron graph-health` (liens cassés, orphelins, hubs, liens inter-vaults) et `datacron compact-memory` (digests mensuels du journal) |
 | Protocole mémoire | Contrat commun versionné pour le serveur et les clients ; `protocol status` vérifie sa distribution, pas le comportement du modèle |
-| Distribution | Installeur Windows (`Datacron-Setup.exe`), exécutable autonome (PyInstaller) sans Python requis, ou installation depuis les sources |
+| Distribution | Installeur Windows (`Datacron-Setup.exe`), exécutable autonome (PyInstaller) sans Python requis, paquet PyPI, ou installation depuis les sources |
 
 ## MCP Tools
 
@@ -577,7 +577,7 @@ Références techniques :
 
 ## Développement
 
-La CI exécute les invariants et toute la suite de régression sur Linux/Python 3.12 pour les changements limités aux README, au CHANGELOG et aux pages Markdown de `docs/fr/` ou `docs/en/`. Tout autre changement conserve les sept jambes de la matrice complète (Linux et Windows sur Python 3.11-3.13, plus macOS sur Python 3.12). Les publications imposent la matrice complète ; un diff vide ou invérifiable aussi. ShellCheck, l'audit des dépendances, la vérification du plancher des dépendances (`lowest-direct`) et le contrôle obligatoire `Quality gate` restent actifs dans les deux parcours. La première poussée d'une nouvelle branche utilise également la matrice complète, faute de point de comparaison précédent.
+La CI exécute les invariants et toute la suite de régression sur Linux/Python 3.12 pour les changements limités aux README, au CHANGELOG et aux pages Markdown de `docs/fr/` ou `docs/en/`. Une pull request qui ne change que les littéraux de version exécute six jambes (Linux et Windows sur Python 3.11-3.13). Tout autre changement conserve les sept jambes de la matrice complète (les six mêmes, plus macOS sur Python 3.12). Les publications imposent la matrice complète ; un diff vide ou invérifiable aussi. ShellCheck, l'audit des dépendances, la vérification du plancher des dépendances (`lowest-direct`) et le contrôle obligatoire `Quality gate` restent actifs dans les deux parcours. La première poussée d'une nouvelle branche utilise également la matrice complète, faute de point de comparaison précédent.
 
 ```bash
 python -m pip install -e ".[dev]"

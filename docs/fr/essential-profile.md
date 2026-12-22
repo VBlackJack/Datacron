@@ -99,7 +99,9 @@ Retrouve ce que le vault sait déjà sur une question.
 Il exécute la recherche plein texte existante, groupée par note, puis lit la meilleure section de
 chaque résultat. Chaque résultat contient `rel_path`, `title`, `heading_path`, un `excerpt`
 enveloppé par le sandbox, `content_hash`, `last_verified` et `read_more` : les arguments exacts
-de `get_note` pour lire la section complète. Quand le vault déclare des
+de `get_note` pour lire la section complète. La section est celle qui contient le passage
+trouvé ; quand ce passage est plus loin que la première page, l'extrait commence juste avant et
+`excerpt_truncated` vaut `true`. Quand le vault déclare des
 [délais de revérification](organization.md#délais-de-revérification), chaque résultat porte
 aussi `freshness`, et un résultat `stale`, `unverified` ou `invalid` se revérifie avant qu'on
 s'y fie (cette consigne ne vient que de la description de `recall` : les instructions

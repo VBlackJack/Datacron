@@ -81,6 +81,23 @@ Large enough that the commit stops dominating a cold index, small enough that th
 write lock is released often enough for another datacron process to make progress
 and that a crash loses only a bounded amount of work the next pass redoes anyway.
 """
+# A batch also commits once it has been open this long, so another process waiting
+# for the writer is served well within its busy timeout.
+_BULK_COMMIT_SECONDS: Final[float] = 1.0
+# Free time left after an intermediate batch. A process waiting on the writer retries
+# at intervals of up to 100 ms, and would miss a shorter gap every time.
+_BULK_PEER_PAUSE_SECONDS: Final[float] = 0.11
+_BUMP_GENERATION_SQL: Final[str] = (
+    "INSERT INTO index_meta(key, value) VALUES ('generation', '1') "
+    "ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT);"
+)
+_SELECT_GENERATION_SQL: Final[str] = (
+    "SELECT CAST(value AS INTEGER) FROM index_meta WHERE key = 'generation';"
+)
+_UPSERT_META_SQL: Final[str] = (
+    "INSERT INTO index_meta(key, value) VALUES (?, ?) "
+    "ON CONFLICT(key) DO UPDATE SET value = excluded.value;"
+)
 # Rows per keyset page of ``iter_all_chunks``; no read cursor outlives one page.
 _ITER_CHUNKS_PAGE_ROWS: Final[int] = 256
 
@@ -914,6 +931,11 @@ _FTS5_UNAVAILABLE_MESSAGE: Final[str] = (
 )
 
 
+def _bulk_clock() -> float:
+    """Return a monotonic timestamp, split out for deterministic tests."""
+    return time.monotonic()
+
+
 class Fts5UnavailableError(RuntimeError):
     """Raised when the interpreter's SQLite cannot create an FTS5 table.
 
@@ -938,6 +960,15 @@ class _SearchScope:
     tags_json: str
     frontmatter_pairs: tuple[tuple[str, str], ...] = ()
     note_ids_json: str | None = None
+
+
+async def _commit_or_rollback(connection: aiosqlite.Connection) -> None:
+    """Commit, or discard the transaction so the connection stays usable."""
+    try:
+        await connection.commit()
+    except BaseException:
+        await connection.rollback()
+        raise
 
 
 async def _has_table(connection: aiosqlite.Connection, name: str) -> bool:
@@ -988,6 +1019,8 @@ class SQLiteFTS5Store:
         self._bulk_commit_every: int | None = None
         self._bulk_transaction_open = False
         self._bulk_units = 0
+        self._bulk_started = 0.0
+        self._bulk_changed = False
 
     async def open(
         self,
@@ -1036,7 +1069,7 @@ class SQLiteFTS5Store:
                     resolved_path,
                     writeback=sidecar_writeback,
                 )
-        except Exception:
+        except BaseException:
             await self.close()
             raise
 
@@ -1067,71 +1100,64 @@ class SQLiteFTS5Store:
         _validate_chunks_belong_to_note(note, chunks)
 
         indexed_at = datetime.now(tz=UTC).isoformat()
-        async with self._write_lock:
-            # Reserve the writer before reading identity ownership. Deferred transactions
-            # can deadlock when independent clients both promote a shared read lock.
-            await self._begin_write_unit(connection)
-            try:
-                async with connection.execute(
-                    "SELECT rel_path FROM notes WHERE note_id = ?", (note.id,)
-                ) as cursor:
-                    owner = await cursor.fetchone()
-                if owner is not None and owner[0] != note.rel_path:
-                    raise DuplicateNoteIdentityError(note.id, str(owner[0]), note.rel_path)
-                await connection.execute(
-                    _DELETE_CHUNKS_FTS_BY_NOTE_OR_PATH_SQL,
-                    (note.id, note.rel_path),
+        # The writer is reserved before identity ownership is read. Deferred
+        # transactions can deadlock when independent clients both promote a shared lock.
+        async with self._write_unit():
+            async with connection.execute(
+                "SELECT rel_path FROM notes WHERE note_id = ?", (note.id,)
+            ) as cursor:
+                owner = await cursor.fetchone()
+            if owner is not None and owner[0] != note.rel_path:
+                raise DuplicateNoteIdentityError(note.id, str(owner[0]), note.rel_path)
+            await connection.execute(
+                _DELETE_CHUNKS_FTS_BY_NOTE_OR_PATH_SQL,
+                (note.id, note.rel_path),
+            )
+            await connection.execute(
+                _DELETE_CHUNK_LOOKUP_BY_NOTE_OR_PATH_SQL,
+                (note.id, note.rel_path),
+            )
+            # Order matters: the superseded identity is read from ``notes`` and must be
+            # resolved before that row is deleted, or its pairs survive with no owner.
+            await connection.execute(_DELETE_SUPERSEDED_FRONTMATTER_SQL, (note.rel_path, note.id))
+            await connection.execute(
+                "DELETE FROM notes WHERE rel_path = ? AND note_id != ?",
+                (note.rel_path, note.id),
+            )
+            await connection.execute(_INSERT_NOTE_SQL, _note_row(note, indexed_at, fs_mtime_ns))
+            await connection.execute(_DELETE_NOTE_FRONTMATTER_SQL, (note.id,))
+            await connection.executemany(
+                _INSERT_NOTE_FRONTMATTER_SQL,
+                _frontmatter_pair_rows(note.id, _frontmatter_json(note.frontmatter)),
+            )
+            await connection.execute(
+                "DELETE FROM ulid_paths WHERE rel_path = ? OR note_id = ?",
+                (note.rel_path, note.id),
+            )
+            await connection.execute(
+                "INSERT INTO ulid_paths(rel_path, note_id) VALUES (?, ?)",
+                (note.rel_path, note.id),
+            )
+            if chunks:
+                base_rowid = await _fetch_int(
+                    connection,
+                    "SELECT COALESCE(MAX(chunk_rowid), 0) FROM chunk_lookup;",
                 )
-                await connection.execute(
-                    _DELETE_CHUNK_LOOKUP_BY_NOTE_OR_PATH_SQL,
-                    (note.id, note.rel_path),
-                )
-                # Order matters: the superseded identity is read from ``notes`` and must be
-                # resolved before that row is deleted, or its pairs survive with no owner.
-                await connection.execute(
-                    _DELETE_SUPERSEDED_FRONTMATTER_SQL, (note.rel_path, note.id)
-                )
-                await connection.execute(
-                    "DELETE FROM notes WHERE rel_path = ? AND note_id != ?",
-                    (note.rel_path, note.id),
-                )
-                await connection.execute(_INSERT_NOTE_SQL, _note_row(note, indexed_at, fs_mtime_ns))
-                await connection.execute(_DELETE_NOTE_FRONTMATTER_SQL, (note.id,))
-                await connection.executemany(
-                    _INSERT_NOTE_FRONTMATTER_SQL,
-                    _frontmatter_pair_rows(note.id, _frontmatter_json(note.frontmatter)),
-                )
-                await connection.execute(
-                    "DELETE FROM ulid_paths WHERE rel_path = ? OR note_id = ?",
-                    (note.rel_path, note.id),
-                )
-                await connection.execute(
-                    "INSERT INTO ulid_paths(rel_path, note_id) VALUES (?, ?)",
-                    (note.rel_path, note.id),
-                )
-                if chunks:
-                    base_rowid = await _fetch_int(
-                        connection,
-                        "SELECT COALESCE(MAX(chunk_rowid), 0) FROM chunk_lookup;",
+                fts_rows = [
+                    _chunk_row(
+                        base_rowid + offset,
+                        chunk,
+                        _chunk_context(note.title, chunk.header_path),
                     )
-                    fts_rows = [
-                        _chunk_row(
-                            base_rowid + offset,
-                            chunk,
-                            _chunk_context(note.title, chunk.header_path),
-                        )
-                        for offset, chunk in enumerate(chunks, start=1)
-                    ]
-                    lookup_rows = [
-                        _chunk_lookup_row(base_rowid + offset, chunk)
-                        for offset, chunk in enumerate(chunks, start=1)
-                    ]
-                    await connection.executemany(_INSERT_CHUNK_SQL, fts_rows)
-                    await connection.executemany(_INSERT_CHUNK_LOOKUP_SQL, lookup_rows)
-            except Exception:
-                await self._abandon_write_unit(connection)
-                raise
-            await self._end_write_unit(connection)
+                    for offset, chunk in enumerate(chunks, start=1)
+                ]
+                lookup_rows = [
+                    _chunk_lookup_row(base_rowid + offset, chunk)
+                    for offset, chunk in enumerate(chunks, start=1)
+                ]
+                await connection.executemany(_INSERT_CHUNK_SQL, fts_rows)
+                await connection.executemany(_INSERT_CHUNK_LOOKUP_SQL, lookup_rows)
+            self._bulk_changed = True
 
     @asynccontextmanager
     async def bulk_writes(self, *, commit_every: int = _BULK_COMMIT_NOTES) -> AsyncIterator[None]:
@@ -1142,10 +1168,14 @@ class SQLiteFTS5Store:
         cold index of a vault is exactly that pass, and the commits dominated it.
 
         Inside this scope the writes share a transaction that commits every
-        ``commit_every`` notes and once more on exit. Nothing weaker is promised: the
+        ``commit_every`` notes, after ``_BULK_COMMIT_SECONDS``, and once more on exit.
+        A pass that visits notes without writing them calls
+        :meth:`commit_bulk_if_due`, or the time bound would only hold while writing.
+        Nothing weaker is promised: the
         index is derived from the vault, and a crash mid-pass leaves it missing the
         notes of the uncommitted batch, which the next pass indexes because their
-        stored mtime is absent. What the scope does hold is the SQLite write lock,
+        stored mtime is absent. Every batch that changes notes advances the index
+        generation in its own transaction. What the scope does hold is the SQLite write lock,
         for a batch rather than for a note, so a concurrent datacron process waits
         longer; that is why the batch is bounded rather than the whole pass.
         """
@@ -1158,6 +1188,7 @@ class SQLiteFTS5Store:
         self._bulk_commit_every = commit_every
         self._bulk_transaction_open = False
         self._bulk_units = 0
+        self._bulk_changed = False
         try:
             yield
         except BaseException:
@@ -1166,11 +1197,28 @@ class SQLiteFTS5Store:
             raise
         else:
             if self._bulk_transaction_open:
-                await connection.commit()
+                await self._commit_batch(connection)
         finally:
             self._bulk_commit_every = None
             self._bulk_transaction_open = False
             self._bulk_units = 0
+
+    @asynccontextmanager
+    async def _write_unit(self) -> AsyncIterator[None]:
+        """Run one write so that no failure or cancellation leaves it open.
+
+        A cancelled call still has its queued statement, ``BEGIN`` included, run by
+        the connection thread, so the guard starts before ``BEGIN`` is awaited.
+        """
+        connection = self._require_connection()
+        async with self._write_lock:
+            try:
+                await self._begin_write_unit(connection)
+                yield
+                await self._end_write_unit(connection)
+            except BaseException:
+                await self._abandon_write_unit(connection)
+                raise
 
     async def _begin_write_unit(self, connection: aiosqlite.Connection) -> None:
         """Open the transaction one write needs, or join the batch already open."""
@@ -1182,17 +1230,47 @@ class SQLiteFTS5Store:
         if not self._bulk_transaction_open:
             await connection.execute("BEGIN IMMEDIATE")
             self._bulk_transaction_open = True
+            self._bulk_started = _bulk_clock()
 
     async def _end_write_unit(self, connection: aiosqlite.Connection) -> None:
         """Commit one write, or count it against the open batch."""
         if self._bulk_commit_every is None:
-            await connection.commit()
+            await _commit_or_rollback(connection)
             return
         self._bulk_units += 1
-        if self._bulk_units >= self._bulk_commit_every:
+        if self._bulk_units >= self._bulk_commit_every or self._bulk_due():
+            await self._commit_batch_and_yield(connection)
+
+    def _bulk_due(self) -> bool:
+        return _bulk_clock() - self._bulk_started >= _BULK_COMMIT_SECONDS
+
+    async def _commit_batch(self, connection: aiosqlite.Connection) -> None:
+        try:
+            if self._bulk_changed:
+                # In the batch's own transaction: a crash after the commit must not
+                # leave other processes trusting what they cached before it.
+                await connection.execute(_BUMP_GENERATION_SQL)
             await connection.commit()
+        except BaseException:
+            await connection.rollback()
+            raise
+        finally:
             self._bulk_transaction_open = False
             self._bulk_units = 0
+            self._bulk_changed = False
+
+    async def _commit_batch_and_yield(self, connection: aiosqlite.Connection) -> None:
+        await self._commit_batch(connection)
+        await asyncio.sleep(_BULK_PEER_PAUSE_SECONDS)
+
+    async def commit_bulk_if_due(self) -> None:
+        """Commit the open batch when it has held the writer long enough."""
+        if not self._bulk_transaction_open or not self._bulk_due():
+            return
+        connection = self._require_connection()
+        async with self._write_lock:
+            if self._bulk_transaction_open:
+                await self._commit_batch_and_yield(connection)
 
     async def _abandon_write_unit(self, connection: aiosqlite.Connection) -> None:
         """Roll back after a failed write, discarding the rest of the batch with it.
@@ -1200,9 +1278,12 @@ class SQLiteFTS5Store:
         A batch is one transaction, so the writes already in it cannot be kept. They
         are redone by the next pass, which is why the scope promises no more than that.
         """
-        await connection.rollback()
         self._bulk_transaction_open = False
         self._bulk_units = 0
+        self._bulk_changed = False
+        # Queued behind whatever is still running before the first suspension, so it
+        # takes effect even if this call is cancelled again while waiting for it.
+        await connection.rollback()
 
     async def record_mtime(self, note_id: str, fs_mtime_ns: int) -> None:
         """Update the stored filesystem mtime for ``note_id`` without re-chunking.
@@ -1219,32 +1300,37 @@ class SQLiteFTS5Store:
         """
         connection = self._require_connection()
         self._require_writable()
-        async with self._write_lock:
-            await self._begin_write_unit(connection)
-            try:
-                await connection.execute(_RECORD_MTIME_SQL, (fs_mtime_ns, note_id))
-            except Exception:
-                await self._abandon_write_unit(connection)
-                raise
-            await self._end_write_unit(connection)
+        async with self._write_unit():
+            await connection.execute(_RECORD_MTIME_SQL, (fs_mtime_ns, note_id))
 
-    async def delete_note(self, note_id: str) -> None:
-        """Remove a note, its chunks, and its path mapping if present."""
+    async def delete_note(self, note_id: str, *, rel_path: str | None = None) -> bool:
+        """Remove a note, its chunks, and its path mapping if present.
+
+        With ``rel_path`` the note is removed only while it is still indexed there:
+        another process may have indexed it at a new path since the caller looked.
+        Returns whether the removal ran.
+        """
         connection = self._require_connection()
         self._require_writable()
 
-        async with self._write_lock:
-            await self._begin_write_unit(connection)
-            try:
+        async with self._write_unit():
+            if rel_path is not None:
+                async with connection.execute(
+                    "SELECT 1 FROM notes WHERE note_id = ? AND rel_path = ?",
+                    (note_id, rel_path),
+                ) as cursor:
+                    held = await cursor.fetchone() is not None
+            else:
+                held = True
+            if held:
                 await connection.execute(_DELETE_CHUNKS_FTS_BY_NOTE_SQL, (note_id,))
                 await connection.execute(_DELETE_CHUNK_LOOKUP_BY_NOTE_SQL, (note_id,))
                 await connection.execute("DELETE FROM notes WHERE note_id = ?", (note_id,))
                 await connection.execute(_DELETE_NOTE_FRONTMATTER_SQL, (note_id,))
                 await connection.execute("DELETE FROM ulid_paths WHERE note_id = ?", (note_id,))
-            except Exception:
-                await self._abandon_write_unit(connection)
-                raise
-            await self._end_write_unit(connection)
+            if held:
+                self._bulk_changed = True
+        return held
 
     async def search(
         self,
@@ -1686,15 +1772,9 @@ class SQLiteFTS5Store:
         """Set the generation seed on a writable offline index."""
         if generation < 0:
             raise ValueError("generation must be non-negative")
-        connection = self._require_connection()
+        self._require_connection()
         self._require_writable()
-        async with self._write_lock:
-            await connection.execute(
-                "INSERT INTO index_meta(key, value) VALUES ('generation', ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
-                (str(generation),),
-            )
-            await connection.commit()
+        await self._write_meta("generation", str(generation))
 
     async def get_chunker_version(self) -> int | None:
         """Return the chunker version that wrote the index, ``None`` when unrecorded."""
@@ -1710,21 +1790,23 @@ class SQLiteFTS5Store:
 
     async def set_chunker_version(self, version: int) -> None:
         """Record the chunker version every indexed note is now chunked with."""
-        connection = self._require_connection()
+        self._require_connection()
         self._require_writable()
-        async with self._write_lock:
-            await connection.execute(
-                "INSERT INTO index_meta(key, value) VALUES (?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
-                (_CHUNKER_VERSION_KEY, str(version)),
-            )
-            await connection.commit()
+        await self._write_meta(_CHUNKER_VERSION_KEY, str(version))
+
+    async def _write_meta(self, key: str, value: str) -> None:
+        """Write one ``index_meta`` row, inside the open batch when there is one."""
+        connection = self._require_connection()
+        async with self._write_unit():
+            await connection.execute(_UPSERT_META_SQL, (key, value))
 
     async def increment_generation(self) -> int:
-        """Advance generation after one complete reconcile operation."""
-        generation = await self.get_generation() + 1
-        await self.set_generation(generation)
-        return generation
+        """Advance the generation in one statement, so no number is ever reused."""
+        connection = self._require_connection()
+        self._require_writable()
+        async with self._write_unit():
+            await connection.execute(_BUMP_GENERATION_SQL)
+            return await _fetch_int(connection, _SELECT_GENERATION_SQL)
 
     async def iter_all_chunks(self) -> AsyncIterator[Chunk]:
         """Stream all indexed chunks in insertion/document order.

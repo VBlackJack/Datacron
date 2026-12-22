@@ -42,6 +42,7 @@ from datacron.core.frontmatter import (
 __all__ = [
     "FRONTMATTER_EDIT_REFUSED_CODE",
     "FrontmatterEditRefusedError",
+    "same_frontmatter_value",
     "serialize_preserving_frontmatter",
 ]
 
@@ -115,7 +116,11 @@ def serialize_preserving_frontmatter(
         if original:
             raise FrontmatterEditRefusedError(_UNLOCATED_FRONTMATTER_MESSAGE)
         return serialize_preserving_bom(metadata, body, has_bom=has_bom)
-    changed = [key for key in metadata if key not in original or original[key] != metadata[key]]
+    changed = [
+        key
+        for key in metadata
+        if key not in original or not same_frontmatter_value(original[key], metadata[key])
+    ]
     changed.extend(key for key in original if key not in metadata)
     head, eol = _edit_frontmatter_fields(head, metadata, changed)
     if body and not head.endswith(("\n", "\r")):
@@ -125,6 +130,26 @@ def serialize_preserving_frontmatter(
     result = head + body
     _verify_frontmatter(result, metadata)
     return result
+
+
+def same_frontmatter_value(left: object, right: object) -> bool:
+    """Compare frontmatter values as YAML writes them, not only as Python does.
+
+    Python holds ``1 == True`` and ``1 == 1.0``, which made such a change look
+    like no change and dropped it.
+    """
+    if left is right:
+        # PyYAML reads every ``.nan`` as one object, which equals nothing.
+        return True
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(
+            same_frontmatter_value(value, right[key]) for key, value in left.items()
+        )
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(map(same_frontmatter_value, left, right))
+    if any(isinstance(left, kind) is not isinstance(right, kind) for kind in (bool, float)):
+        return False
+    return left == right
 
 
 def _edit_frontmatter_fields(
@@ -173,7 +198,7 @@ def _verify_frontmatter(result: str, metadata: dict[str, Any]) -> None:
         parsed, _ = parse(result)
     except FrontmatterError as exc:
         raise FrontmatterEditRefusedError(_UNVERIFIED_FRONTMATTER_MESSAGE) from exc
-    if parsed != metadata:
+    if not same_frontmatter_value(parsed, metadata):
         raise FrontmatterEditRefusedError(_UNVERIFIED_FRONTMATTER_MESSAGE)
 
 

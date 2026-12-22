@@ -303,7 +303,7 @@ datacron protocol uninstall --client all
 | `DATACRON_DURABILITY` | `best-effort` | `strict` refuses writes when the file system cannot guarantee a durable directory flush. See [Operational health](operational-health.md#durability-mode). |
 | `DATACRON_LOG_DIR` | `~/.datacron/logs` | Folder of the daily log files. |
 | `DATACRON_RUNBOOK_VAULT` | `_runbooks` beside `_memory` | Folder that holds runbooks, one sub-folder per project; asked by interactive setup, written by `datacron setup --runbook-vault`. Only the runbook capture writes there. From a terminal that does not set it, `datacron doctor --runbook-vault <path>` checks the same folder as the server. See [Runbooks](runbooks.md#setting-up-the-runbook-vault). |
-| `DATACRON_MAX_RESULT_COUNT` | `20` | Maximum number of results returned. |
+| `DATACRON_MAX_RESULT_COUNT` | `20` | Maximum number of results returned. `list_notes` pages may reach 100, unless this value is set below the default. |
 | `DATACRON_MAX_RESULT_TOKENS` | `8000` | Token budget for search results. |
 | `DATACRON_REPAIR_MIN_INTERVAL_SECONDS` | `30` | Minimum interval between repair-on-read sweeps; `0` = every read. |
 | `DATACRON_VAULT_LOCK_TIMEOUT_SECONDS` | `5.0` | Seconds to wait for a vault lock held by another writer, before giving up; a write then refuses with `vault_lock_busy` and can be repeated. |
@@ -426,7 +426,7 @@ For the next steps, move on to the [user guide](user-guide.md).
   ```bash
   datacron graph-health --vault /path/to/vault --json
   ```
-- **Smart Memory Compaction (`datacron compact-memory`)**: enforces locked `policy.yaml` ceilings (`force_read_only`, `allowed_write_roots`) and consolidates `_memory/journal/` notes older than `--older-than-days` (default `30`) into monthly archive digests (`_memory/archive/journal-YYYY-MM.md`) while preserving wikilinks. With `--apply`, each compacted source journal gets the `archive/compacted` and `memory/archive` tags and a `compacted_into` field naming its digest; its `status` is not changed. The vault is given with `--vault` (or as a positional argument):
+- **Smart Memory Compaction (`datacron compact-memory`)**: enforces locked `policy.yaml` ceilings (`force_read_only`, `allowed_write_roots`) and consolidates `_memory/journal/` notes older than `--older-than-days` (default `30`) into monthly archive digests (`_memory/archive/journal-YYYY-MM.md`) while preserving wikilinks. With `--apply`, each compacted source journal gets the `archive/compacted` and `memory/archive` tags and a `compacted_into` field naming its digest; its `status` is not changed. A month whose digest cannot be written (frontmatter that cannot be edited in place, or a likely secret under `block_secret_writes`) is left as it is and the later months go on. A note whose frontmatter cannot be edited is skipped too. In both cases `--apply` lists what it skipped, with the reason, and exits `3` (done in part; a skipped note used to exit `0`); `--json` gives the same entries in `skipped_notes`, and `digests_planned` holds only the digests written. The vault is given with `--vault` (or as a positional argument):
   ```bash
   datacron compact-memory --vault /path/to/vault --older-than-days 30 --dry-run
   datacron compact-memory --vault /path/to/vault --older-than-days 30 --apply
@@ -437,19 +437,19 @@ For the next steps, move on to the [user guide](user-guide.md).
   ```bash
   datacron config get --vault /path/to/vault --json
   datacron config set --vault /path/to/vault --expected-hash sha256:... --values-json '{"excluded_folders":[".git"]}'
-  datacron config set --target companion --values-json '{"cli_timeout_seconds":60}'
+  datacron config set --target companion --values-json '{"ui_language":"en"}'
   ```
   ```powershell
   Set-Content -Path values.json -Encoding utf8 -Value '{"excluded_folders":[".git"]}'
   datacron config set --vault C:\path\to\vault --values-file values.json
-  '{"cli_timeout_seconds":60}' > values.json
+  '{"ui_language":"en"}' > values.json
   datacron config set --target companion --values-file values.json
   ```
 - **Environment memory vault**: `DATACRON_MEMORY_ROOT` belongs to the vault named by `DATACRON_VAULT_ROOT`. A command run on another vault ignores it, together with `DATACRON_EXTRA_READ_VAULTS` and the `DATACRON_WRITE_PATHS` entries outside that vault (a warning names the memory root), and works in single-vault mode; pass `--memory-vault` to give it a dedicated memory vault. When `DATACRON_VAULT_ROOT` is unset, the memory root is still used for an explicit `--vault`, for `mcp serve`, `datacron-mcp` and for a vault found from the current folder, each time with a warning naming it; an explicit `--vault` (and `mcp serve --vault`) on a vault that holds its own `.datacron/VAULT.yaml` is refused (exit `2`) until you pass `--memory-vault` or set `DATACRON_VAULT_ROOT` (`datacron setup` also accepts `--single-vault`). `datacron setup` applies the same warning and refuses `--force` and `--reset` on a memory vault it inherited this way (exit `2`): pass `--memory-vault` explicitly, pass `--single-vault`, or unset the variable. Code that builds its settings from a vault root, such as vault initialization, never inherits the environment memory root. The Companion applies `DATACRON_MEMORY_ROOT` only when `DATACRON_VAULT_ROOT` names the profile vault; otherwise it runs that vault in single-vault mode and the Vaults tab says so. A memory vault set in the profile always wins.
 
 ## Build the standalone executable (optional)
 
-To ship Datacron to users without Python, a standalone single-file executable (~22 MB) can be
+To ship Datacron to users without Python, a standalone single-file executable can be
 built with PyInstaller:
 
 ```powershell

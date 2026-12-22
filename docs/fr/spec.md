@@ -434,7 +434,7 @@ est exclu de `datacron protocol install`, car aucun fichier d'instructions globa
 ## 13. Transport stdio
 
 Le transport serveur exposé est MCP sur stdio. `datacron mcp serve` et le point d'entrée
-`datacron-mcp` lancent la boucle `MCPServer` du SDK Python MCP v2 (`mcp>=2,<3`) et s'arrêtent
+`datacron-mcp` lancent la boucle `MCPServer` du SDK Python MCP v2 (`mcp>=2.3.0,<3`) et s'arrêtent
 lorsque le client se déconnecte ou que le processus est interrompu.
 
 Le serveur n'ouvre aucun listener réseau et la CLI actuelle n'expose pas de transport HTTP.
@@ -571,6 +571,15 @@ du tool et la requête répétée sont séparés. `token_count` décrit toujours
 l'extrait rendu. Une coupe ou une omission active `truncated_for_tokens=true`. L'extrait regex
 conserve la zone correspondante si elle tient ; si les métadonnées seules dépassent le budget,
 moins de résultats sont retournés.
+
+Les réponses disent ce qu'elles laissent de côté. `limit_reached=true` signifie que la
+recherche s'est arrêtée à sa limite : d'autres correspondances peuvent exister.
+`get_backlinks` renvoie `next_offset` : répéter l'appel avec `offset=next_offset` jusqu'à null.
+`skipped_unreadable_notes` compte les notes que le système a refusé d'ouvrir (verrouillées par
+un autre programme, par exemple) : un résultat vide ne prouve alors pas une absence.
+`index_repair_skipped=true` signifie qu'un autre processus tenait l'index et que la réponse
+vient de l'index tel qu'il était avant les dernières modifications ; rappeler l'outil. Ces deux
+derniers champs n'apparaissent que lorsqu'ils s'appliquent.
 
 La limite regex compte les correspondances résolues et admises, pas les occurrences brutes du
 frontmatter ou des fichiers. Les trames ripgrep sont lues progressivement et bornées chacune

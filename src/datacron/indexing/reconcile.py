@@ -134,47 +134,36 @@ async def reconcile(
     # The identity scope covers the reads of both loops; the commit scope covers the
     # writes of the second.
     counts = _PassCounts()
-    try:
-        async with reader.defer_identity_writes():
-            prepared, owners, unreadable, undecodable = await _prepare_live_identities(
+    async with reader.defer_identity_writes():
+        prepared, owners, unreadable, undecodable = await _prepare_live_identities(
+            reader,
+            live,
+            indexed,
+            gated=gated,
+            rechunk=rechunk_paths,
+            on_settled=advance,
+        )
+        async with store.bulk_writes():
+            await _apply_pass(
+                store,
                 reader,
-                live,
-                indexed,
+                chunker,
+                walked=frozenset(live),
+                # An undecodable note is treated as gone, so its rows are purged.
+                live={
+                    rel_path: entry
+                    for rel_path, entry in live.items()
+                    if rel_path not in undecodable
+                },
+                indexed=indexed,
+                prepared=prepared,
                 gated=gated,
                 rechunk=rechunk_paths,
-                on_settled=advance,
+                unreadable=unreadable,
+                owners=owners,
+                advance=advance,
+                counts=counts,
             )
-            async with store.bulk_writes():
-                await _apply_pass(
-                    store,
-                    reader,
-                    chunker,
-                    # An undecodable note is treated as gone, so its rows are purged.
-                    live={
-                        rel_path: entry
-                        for rel_path, entry in live.items()
-                        if rel_path not in undecodable
-                    },
-                    indexed=indexed,
-                    prepared=prepared,
-                    gated=gated,
-                    rechunk=rechunk_paths,
-                    unreadable=unreadable,
-                    owners=owners,
-                    advance=advance,
-                    counts=counts,
-                )
-    except Exception:
-        # Every delete and every upsert commits as it goes, so a pass that fails
-        # part-way has already published rows. The generation is what tells the
-        # temporal cache its answer is stale, and that cache lives as long as the
-        # server process: leaving it unmoved kept a note ranked from its pre-edit
-        # metadata for the rest of the run, with no error on any later search. A
-        # refusal that published nothing, such as a duplicate identity, leaves the
-        # counter alone, which is why the pass reports what it wrote as it writes.
-        if counts.published:
-            await _advance_generation_after_failure(store)
-        raise
     deleted, reindexed, skipped = counts.deleted, counts.reindexed, counts.skipped
     if upgrade:
         await store.set_chunker_version(CHUNKER_VERSION)
@@ -190,9 +179,6 @@ async def reconcile(
             "each one was logged with its path above",
             len(undecodable),
         )
-
-    if reindexed or deleted:
-        await store.increment_generation()
 
     stats = ReconcileStats(
         checked_notes=len(live),
@@ -214,30 +200,11 @@ async def reconcile(
 
 @dataclass
 class _PassCounts:
-    """What one pass has published so far.
-
-    Owned by the caller rather than returned, because the question it answers is
-    only interesting when the pass did not finish: every delete and every upsert
-    commits as it goes, so a pass that raises has already changed rows, and the
-    generation has to move for exactly those rows and not for a refusal that
-    changed nothing.
-    """
+    """What one pass has written so far."""
 
     deleted: int = 0
     reindexed: int = 0
     skipped: int = 0
-
-    @property
-    def published(self) -> bool:
-        return bool(self.deleted or self.reindexed)
-
-
-async def _advance_generation_after_failure(store: FTS5Store) -> None:
-    """Move the generation after a failed pass, without masking why it failed."""
-    try:
-        await store.increment_generation()
-    except Exception as exc:
-        _LOGGER.error("Could not advance the index generation after a failed pass: %s", exc)
 
 
 async def _apply_pass(
@@ -246,6 +213,7 @@ async def _apply_pass(
     chunker: ASTChunker,
     *,
     live: dict[str, tuple[Path, int]],
+    walked: frozenset[str],
     indexed: dict[str, tuple[str, str, int | None]],
     prepared: dict[str, tuple[str, str]],
     gated: frozenset[str],
@@ -256,9 +224,12 @@ async def _apply_pass(
     counts: _PassCounts,
 ) -> None:
     """Apply one settled pass to the index, recording what it publishes as it goes."""
-    counts.deleted = await _purge_vanished_notes(store, indexed, live, prepared)
+    counts.deleted = await _purge_vanished_notes(store, reader, indexed, live, prepared, walked)
 
     for rel_path, (path, st_mtime_ns) in live.items():
+        # Checked for every note visited: a long stretch of unchanged or slow notes
+        # must not keep the writer reserved against every other process.
+        await store.commit_bulk_if_due()
         entry = indexed.get(rel_path)
 
         # Cheap path: mtime unchanged -> trust the index, do not read or hash.
@@ -329,9 +300,11 @@ async def _report(progress: IndexProgress | None, completed: int, total: int) ->
 
 async def _purge_vanished_notes(
     store: FTS5Store,
+    reader: VaultReader,
     indexed: dict[str, tuple[str, str, int | None]],
     live: dict[str, tuple[Path, int]],
     prepared: dict[str, tuple[str, str]],
+    walked: frozenset[str],
 ) -> int:
     """Drop index rows for paths that are gone, before any live note is processed.
 
@@ -340,12 +313,20 @@ async def _purge_vanished_notes(
     is still on disk but could not be read is absent from ``prepared`` and present
     in ``live``, so its rows are deliberately left alone rather than dropped on a
     read error.
+
+    The walk is older than the indexed list, so a row absent from it may belong to
+    a note another process wrote and indexed in between. The vault is walked again
+    before such a row is dropped, and it stays when its note is there and admitted.
     """
+    appeared: frozenset[str] = frozenset()
+    if any(rel_path not in walked for rel_path in indexed):
+        appeared = frozenset(await reader.stat_notes()) - walked
     deleted = 0
     for rel_path, (note_id, _content_hash, _fs_mtime) in indexed.items():
+        if rel_path in appeared:
+            continue
         if rel_path not in live or (rel_path in prepared and prepared[rel_path][0] != note_id):
-            await store.delete_note(note_id)
-            deleted += 1
+            deleted += await store.delete_note(note_id, rel_path=rel_path)
     return deleted
 
 

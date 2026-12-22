@@ -13,6 +13,13 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 - **`datacron companion --preset-vault`**: fills a Companion profile that names no vault yet and leaves a stored one alone; with `--switch-to-preset`, what the installer's last page passes, another stored vault is replaced. The Windows installer's Companion shortcut uses it, and the installer's last page offers to open the Companion (unchecked).
 
+### Changed
+
+- **Documentation**: exit code `1` of `reorganize` is described as "at least one deviation"; the MCP dependency range, the distribution channels, the CI matrix and the Companion preference example are corrected.
+- **Index repair no longer resolves every note**: the walk that precedes a search proves each folder once and asks the filesystem for the real path of a note only when the note is a link, a reparse point or reached through one. On a synthetic vault of 1,500 notes the walk and its admission went from about 2.1 s to 1.2 s. Confinement answers are unchanged, and reading a note still checks its full path.
+- **Result ceilings are announced**: `get_backlinks` takes an `offset` and returns `next_offset`, `search_text` and `search_regex` report `limit_reached`, and `list_notes` pages may hold up to 100 notes unless `DATACRON_MAX_RESULT_COUNT` is set below its default.
+- **Accepted values are in the schemas**: `remember` publishes its kinds, `runbook_capture` publishes its kinds and the fields each one takes.
+
 ### Fixed
 
 - **`migrate-memory` no longer deletes notes edited while it runs**: the source is compared with the memory vault after being moved aside, and put back when a `_memory/` or `_runbooks/` file changed or appeared. `--cleanup-source` that leaves the source behind now exits with code 1.
@@ -27,6 +34,24 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - **The Start menu shortcut no longer undoes Dual-Vault at every launch**: it passed `--vault`, which clears the stored memory vault. Run the installer again to rewrite an existing shortcut. A memory vault already cleared by the old shortcut is not restored: choose it again in Vaults & Index.
 - **Companion**: a refused index rebuild or a locked index now says to close the AI clients and retry instead of "internal server error"; configuring a client no longer makes the next save fail with a conflict; the status bar stays in view and errors are marked and announced; the search says when it shows only the first results and how many changed notes it left out; an extra vault line without `=` is refused instead of dropped; Refresh reloads the visible tab and keeps unsaved fields unless you confirm; a failed diff in the Inbox clears the detail pane; overlapping-folder refusals are localized; a damaged `companion.json` is reported, blocks the actions that write, and is replaced only after confirmation; the write checkbox keeps your choice after a failed client configuration and the confirmation says whether write access is given; changing vaults asks before unsaved Settings edits are dropped; switching language keeps the result on screen.
 - **Windows installer**: the output of `datacron setup` goes to the installer log and its last lines are shown in the failure dialog; a refusal made before anything is installed no longer says that Datacron was installed.
+- **Release binaries are built with Python 3.12**: `uv run` followed `.python-version` and rebuilt the synced 3.12 environment with 3.11, so the published executables bundled 3.11. The release and runtime validation jobs now pin `UV_PYTHON` and fail when the interpreter is not 3.12.
+- **The vulnerability scan covers Windows and macOS packages**: CI audits an export of the whole lock, without platform markers, instead of the Linux environment.
+- **Integrity scrub**: a note written while a pass runs is judged against the current index, not reported as a mismatch against the hash read at the start of the pass.
+- **Memory compaction goes on after a month the secret guard refuses**: that month is reported as skipped instead of stopping the run. `compact-memory --apply` now lists every skipped entry with its reason and exits `3` (done in part). This includes a note whose frontmatter cannot be edited, which used to exit `0`. `digests_planned` then holds only the digests written.
+- **`set_frontmatter` writes `true` over `1`** (and `false` over `0`): the change was reported as none and the key kept its value.
+- **Frontmatter**: a note with a `content` or `handler` key can be edited; a change from `1` to `true`, `0` to `false` or `1` to `1.0` is written; an indented `---` inside a block scalar no longer closes the block.
+- **`reorganize` lists a folder it cannot read** as a skipped entry (`folder/`, counted in `scanned`) instead of passing over its notes.
+- **`init --force` while another process holds the configuration lock** prints an error instead of a traceback.
+- **`get_backlinks` no longer answers "none" after another process or an editor writes**: the index is repaired before the target is resolved, and the alias cache is dropped when the index generation moved.
+- **One process indexing no longer fails the reads of another**: a bulk index pass now also commits on elapsed time, and a read that finds the index locked serves it as it stands instead of returning `internal_error`.
+- **A sweep no longer deletes the row of a note another process just indexed**: before a row is dropped as vanished, the vault is walked again.
+- **`recall` excerpts show the match**: the section is located from the matched chunk, so a heading holding " / " or repeated in a note no longer yields the opening page, and a match far into a section is paged to.
+- **One locked note no longer fails a whole call**: `list_notes`, the searches, `get_backlinks` and `session_context` skip a note the system refuses to open and report how many were skipped.
+- **English update blocks are recognized**: `contradiction_scan` now reads the dates of, and ignores in comparisons, update blocks labelled in English as well as in French. Proposed blocks are still written with French labels.
+- **A refused index write no longer wedges the server**: a write that another process blocks is rolled back, so the next sweep succeeds; a long index pass leaves a gap between batches for a waiting process and advances the generation with each batch.
+- **An incomplete answer says so**: `recall` reports the matches it could not read, `list_notes` keeps that count in its structured result, index-backed reads set `index_repair_skipped` when another process held the index, `limit_reached` is judged before hits are dropped, and backlink pages follow the note paths.
+- **`recall` excerpts and redaction**: a redacted multi-line secret no longer moves the excerpt past the match, and the question's common words no longer compete with the highlighted ones.
+- **A cancelled call no longer leaves the index write open**, and the index generation is advanced in one statement, so a number is never reused. A redacted section no longer takes its author's bold text as the search terms of an excerpt, and a confirmed `contradiction_scan` keeps `index_repair_skipped`.
 
 ## [2026.1214.00] - 2026-12-14
 

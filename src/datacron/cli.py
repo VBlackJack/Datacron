@@ -493,7 +493,7 @@ def init(
 
     try:
         result = initialize_vault(vault_path, force=force, memory_root=sidecar_memory_root)
-    except (NotADirectoryError, LinkedPathError) as exc:
+    except (NotADirectoryError, LinkedPathError, VaultLockBusyError) as exc:
         _error(str(exc))
 
     if not result.created:
@@ -1365,6 +1365,8 @@ _EXIT_DEVIATIONS_FOUND: Final[int] = 1
 _EXIT_CONFIGURATION_ERROR: Final[int] = 2
 _PARAMETER_SOURCE_COMMAND_LINE: Final[str] = "COMMANDLINE"
 _EXIT_SCRUB_ANOMALIES: Final[int] = 2
+# compact-memory --apply ran to the end but left notes uncompacted; 1 stays "failed".
+_EXIT_COMPACTION_INCOMPLETE: Final[int] = 3
 
 
 def _check_accumulation_folders(
@@ -1426,9 +1428,9 @@ def reorganize(
 ) -> None:
     """Measure how far the vault has drifted from the organization it declares.
 
-    Read-only by construction. Exit code 0 means no deviation, 1 means the
-    report is not empty, and 2 means the vault or its configuration could not
-    be read -- so a non-empty report is detectable in CI without being an error.
+    Read-only by construction. Exit code 0 means no deviation, 1 means at
+    least one deviation, and 2 means the vault or its configuration could not
+    be read -- so a deviation is detectable in CI without being an error.
     """
     from datacron.organization.planner import (  # noqa: PLC0415
         DeviationKind,
@@ -3549,8 +3551,11 @@ def compact_memory_cmd(
     except (FileNotFoundError, NotADirectoryError, PermissionError, ValueError) as exc:
         _error(str(exc))
 
+    incomplete = not report.dry_run and bool(report.skipped_notes)
     if as_json:
         _print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+        if incomplete:
+            raise typer.Exit(code=_EXIT_COMPACTION_INCOMPLETE)
         return
 
     if report.dry_run:
@@ -3566,7 +3571,10 @@ def compact_memory_cmd(
     else:
         _print(
             t(
-                "cli.compact_memory.applied_summary",
+                "cli.compact_memory.incomplete_summary"
+                if incomplete
+                else "cli.compact_memory.applied_summary",
+                skipped_count=len(report.skipped_notes),
                 compacted_count=report.compacted_count,
                 digests_written=report.digests_written,
             )
@@ -3579,6 +3587,16 @@ def compact_memory_cmd(
                 source_note_count=digest.source_note_count,
             )
         )
+    for skipped in report.skipped_notes:
+        _print(
+            t(
+                "cli.compact_memory.skipped_item",
+                rel_path=skipped.rel_path,
+                reason=skipped.reason,
+            )
+        )
+    if incomplete:
+        raise typer.Exit(code=_EXIT_COMPACTION_INCOMPLETE)
 
 
 config_app = typer.Typer(

@@ -199,7 +199,7 @@ measurement never produces a batch and application never infers one. See
 ### 5.4 MCP protocol compatibility matrix
 
 Verified on 2026-08-11 over the real stdio transport with the Python MCP SDK v2
-(`mcp>=2,<3`). The server exposes no HTTP listener.
+(`mcp>=2.3.0,<3`). The server exposes no HTTP listener.
 
 | Revision | Datacron status | Verification |
 |---|---|---|
@@ -347,7 +347,7 @@ index and client config, with location choices) stays the installation entry poi
 binary bundles it. Reproducible build via `scripts/build_installer.ps1` (Windows) and `scripts/build_installer.sh`
 (Unix), behind the optional `[build]` dependency. Packaged reliability evidence
 (`reliability_evidence.json`) is included via `--collect-data`.
-Accepted cost: multi-OS builds and size (~22 MB). `dist/` and `build/` stay out of version
+Accepted cost: multi-OS builds and a binary of a few tens of MB. `dist/` and `build/` stay out of version
 control.
 Rejected: pipx-only distribution (excludes users without Python); Docker as an end-user
 channel (uid/gid friction for a file-local tool).

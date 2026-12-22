@@ -49,7 +49,7 @@ returns only the relevant notes or fragments (chunks) to Claude. Concretely:
 | `get_note` | Reads a specific note by ULID, chunk id, or relative path; paginated content, single chunk, or heading outline. |
 | `search_text` | BM25 search over the FTS5 index: ranked snippets, stale notes demoted by default. |
 | `search_regex` | Literal regular-expression search via ripgrep (ripgrep syntax), resolved to indexed chunks. It searches note bodies only: a match inside frontmatter is not returned. Without ripgrep it scans indexed chunk bodies with Python regex syntax instead, which is slower. |
-| `get_backlinks` | Returns chunks whose wikilinks point to a given ULID or alias. |
+| `get_backlinks` | Returns chunks whose wikilinks point to a given ULID or alias; page with `offset`. |
 
 For example, `list_notes(frontmatter={"confidence": "needs_verification", "origin": "ai"})`
 returns notes matching both pairs. Frontmatter keys and values are matched case-insensitively;
@@ -347,6 +347,14 @@ Search budgets include the serialized results and their metadata/envelopes, usin
 four-characters-per-token estimate; outer tool fields and the echoed query are separate.
 `truncated_for_tokens=true` signals cropped excerpts or omitted results. Regex excerpts keep the
 matching region when it fits, and frontmatter matches no longer consume the result limit.
+
+Answers say what they leave out. `limit_reached=true` means the search stopped at its limit,
+so other matches may exist. `get_backlinks` returns `next_offset`: repeat the call with
+`offset=next_offset` until it is null. `skipped_unreadable_notes` counts the notes the system
+refused to open (locked by another program, for instance), so an empty result is then not proof
+of absence. `index_repair_skipped=true` means another process held the index and the answer
+comes from the index as it was before the latest edits; call again. The last two fields appear
+only when they apply.
 
 For unusually large lines, `regex_frame_too_large` means one ripgrep JSON frame exceeded
 `DATACRON_REGEX_MAX_FRAME_BYTES` (8 MiB by default). Narrow the glob, or increase this setting

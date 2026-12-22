@@ -174,6 +174,10 @@ async def rebuild_index_atomic(
             mtime_gate=False,
             progress=progress,
         )
+        # The temp index is private until published, so the generations its batches
+        # went through mean nothing: the published one is the next after the live one.
+        if reconcile_stats["reindexed_notes"] or reconcile_stats["deleted_notes"]:
+            await temp_store.set_generation(previous_generation + 1)
         # Publishing a complete empty index is still a new generation. Reconcile
         # advances only when it inserts or deletes a row.
         await _advance_empty_rebuild_generation(
