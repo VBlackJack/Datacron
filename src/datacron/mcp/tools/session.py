@@ -20,6 +20,7 @@ import json
 import time
 from typing import TYPE_CHECKING, Any, Final, Literal
 
+from datacron.backup_health import read_backup_health
 from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import TOKEN_ESTIMATE_CHARS_PER_TOKEN
 from datacron.core.memory_protocol import (
@@ -35,6 +36,7 @@ from datacron.core.memory_protocol import (
 from datacron.core.models import Note
 from datacron.core.scope import NoteAdmissionError
 from datacron.core.temporal import rerank_temporal
+from datacron.i18n import t
 from datacron.indexing.ripgrep import effective_ripgrep_path, ripgrep_available
 from datacron.mcp.tools.payloads import (
     _LOGGER,
@@ -134,6 +136,7 @@ async def session_context(
     if kernel_size > maximum:
         return _budget_refusal(started, kernel_size)
     try:
+        await _attach_backup_warning(app, result, maximum)
         paths = list(dict.fromkeys([*(note_paths or []), *app.settings.session_context_paths]))
         pinned_paths = list(note_paths or [])
         if subject and subject.strip():
@@ -180,6 +183,31 @@ async def session_context(
         return result
     except Exception:
         return _internal_error_response("session_context", started)
+
+
+async def _attach_backup_warning(app: DatacronApp, result: dict[str, Any], maximum: int) -> None:
+    """Tell the client, in one line, that the backup of the memory failed or is late.
+
+    Nothing is added otherwise. The line is paid for before the sources are fitted,
+    so that a full budget cannot silence it, and dropped when the contract leaves
+    no room, so that it can never cause a refusal.
+    """
+    health = await asyncio.to_thread(read_backup_health, app.settings.memory_root or app.vault_root)
+    status = health.status
+    if status is None or not health.needs_attention:
+        return
+    never = t("backup.health.never")
+    if status.last_error is not None:
+        line = t(
+            "backup.health.session_failed",
+            date=status.last_error_at or never,
+            error=status.last_error,
+        )
+    else:
+        line = t("backup.health.session_late", date=status.last_complete or never)
+    result["warnings"] = [line]
+    if rendered_size(result) > maximum:
+        result.pop("warnings")
 
 
 async def _attach_subject_state(

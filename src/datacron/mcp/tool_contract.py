@@ -87,6 +87,7 @@ class SessionContextOutput(TypedDict, total=False):
     truncated: bool
     subject_state: dict[str, Any] | None
     runbook: dict[str, str] | None
+    warnings: list[str] | None
 
 
 class PreparedFollowUpOutput(TypedDict, total=False):
@@ -491,6 +492,16 @@ class HealthRecoveryOutput(TypedDict):
     operations: list[HealthRecoveryOperationOutput]
 
 
+class HealthBackupOutput(TypedDict):
+    """Regular backup of the memory vault: no path and no value from the vault."""
+
+    configured: bool
+    last_success: str | None
+    last_complete: str | None
+    late: bool
+    last_error: str | None
+
+
 class GetHealthOutput(TypedDict):
     """Successful ``get_health`` payload."""
 
@@ -502,6 +513,7 @@ class GetHealthOutput(TypedDict):
     vault_checksum: HealthChecksumOutput
     durability: dict[str, Any]
     recovery: HealthRecoveryOutput
+    backup: HealthBackupOutput
     scrubber: dict[str, Any]
     invariants: HealthInvariantsOutput
     guidance: NotRequired[list[dict[str, str]]]

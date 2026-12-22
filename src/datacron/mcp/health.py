@@ -23,6 +23,7 @@ from importlib import resources
 from typing import TYPE_CHECKING, Any, Final
 
 from datacron import __version__
+from datacron.backup_health import read_backup_health
 from datacron.core.hashing import index_generation_hash
 from datacron.core.paths import resolve_vault_rel_target
 from datacron.core.scope import SingleTenantVaultScope
@@ -190,6 +191,8 @@ async def build_health(
         and (app.settings.durability != "strict" or app.durability_status.directory_flush_supported)
     )
     integrity = _build_integrity(scan, detail=detail, limit=bounded_limit)
+    # Reported beside the status, never inside it: a late backup is not a sick vault.
+    backup = await asyncio.to_thread(read_backup_health, app.settings.memory_root or root)
     payload: dict[str, Any] = {
         "status": "critical" if scrubber_critical else ("healthy" if healthy else "degraded"),
         "server_version": __version__,
@@ -237,6 +240,7 @@ async def build_health(
             "statuses": statuses,
             "scope_notes": evidence.get("scope_notes", {}),
         },
+        "backup": backup.report(),
     }
 
     payload["guidance"] = health_guidance(payload)

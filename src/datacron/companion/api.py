@@ -29,6 +29,11 @@ from datacron.audit_export import (
     export_audit_json,
     parse_audit_timestamp,
 )
+from datacron.backup import BackupError
+from datacron.backup.runner import run_backup
+from datacron.backup.settings import BackupProfile
+from datacron.backup.status import describe_last_error
+from datacron.backup_health import BackupHealth, find_profile, read_backup_health
 from datacron.bootstrap import initialize_vault
 from datacron.config_contract import (
     ALLOWED_CLI_TIMEOUTS,
@@ -123,6 +128,7 @@ __all__ = [
     "get_companion_state",
     "get_companion_stats",
     "list_companion_notes",
+    "run_companion_backup",
     "run_companion_compaction",
     "run_companion_graph_health",
     "run_companion_mcp_setup",
@@ -160,6 +166,8 @@ _MEMORY_SOURCE_NONE: Final[str] = "none"
 _READ_ONLY_SOURCE_NONE: Final[str] = "none"
 _READ_ONLY_SOURCE_SETTINGS: Final[str] = "settings"
 _READ_ONLY_SOURCE_POLICY: Final[str] = "policy"
+
+_BACKUP_CONFIGURE_COMMAND: Final[str] = "datacron backup configure"
 
 
 def companion_locale(profile_path: Path | None = None) -> str:
@@ -268,6 +276,22 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "step2_title",
             "step3_title",
             "step4_title",
+            "backup_title",
+            "backup_run",
+            "backup_none",
+            "backup_ok",
+            "backup_waiting",
+            "backup_late",
+            "backup_failed",
+            "backup_incomplete_one",
+            "backup_incomplete_other",
+            "backup_unreadable",
+            "backup_cli_only",
+            "backup_never",
+            "backup_done",
+            "backup_done_incomplete_one",
+            "backup_done_incomplete_other",
+            "backup_busy",
         ),
     ),
     (
@@ -516,6 +540,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "check_durability_and_regex",
             "check_system_policy",
             "check_client_protocols",
+            "check_backup",
             "check_client_configs",
             "check_health_scan",
             "check_recovery",
@@ -1057,6 +1082,7 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
             "timeouts": list(ALLOWED_CLI_TIMEOUTS),
         },
         "i18n": companion_i18n_bundle(effective_profile.ui_language),
+        "backup": _backup_view(vault_root, settings, effective_profile.ui_language),
     }
 
 
@@ -1374,6 +1400,82 @@ async def save_vault_config(
         reset=reset,
     )
     return {"vault_config_snapshot": vault_snap.to_dict()}
+
+
+def _backup_view(vault_root: Path | None, settings: Settings, lang: str) -> dict[str, Any]:
+    """Describe the regular backup of the vault for the Home page card."""
+    if vault_root is None:
+        health = BackupHealth("none")
+    else:
+        health = read_backup_health(settings.memory_root or vault_root)
+    view: dict[str, Any] = {"state": health.state, "problems": health.problems}
+    status = health.status
+    if status is not None:
+        view["last_complete"] = status.last_complete
+        view["last_success"] = status.last_success
+        view["last_error_at"] = status.last_error_at
+        view["reason"] = describe_last_error(status, locale=lang)
+    else:
+        command = _BACKUP_CONFIGURE_COMMAND
+        if vault_root is not None:
+            command += f' --vault "{vault_root}"'
+            if settings.memory_root is not None:
+                command += f' --memory-vault "{settings.memory_root}"'
+        view["command"] = command
+    return view
+
+
+def _backup_settings(profile: BackupProfile) -> Settings:
+    """Bind the settings to the vault of a backup, as ``datacron backup run`` does."""
+    vault_root = Path(profile.vault_root)
+    memory_root = None if profile.memory_root is None else Path(profile.memory_root)
+    return enforce_system_policy(
+        get_settings().model_copy(
+            update={
+                "vault_root": vault_root,
+                "memory_root": memory_root,
+                "read_paths": [root for root in (vault_root, memory_root) if root is not None],
+            }
+        )
+    )
+
+
+async def run_companion_backup(
+    _payload: Mapping[str, Any] | None = None,
+    *,
+    profile_path: Path | None = None,
+) -> dict[str, Any]:
+    """Run the configured backup of the vault now, with the runner of the command line.
+
+    It only adds an archive; configuring and restoring stay on the command line.
+    """
+    profile_snap = read_companion_profile(profile_path)
+    locale = companion_locale(profile_path)
+    vault_root, settings = _build_runtime_settings(profile_snap.profile)
+    _require_valid_profile(profile_snap, locale)
+    _require_writable_companion(settings, locale)
+    resolved_root = _require_vault(vault_root, locale)
+
+    def _message(key: str, params: Mapping[str, object]) -> str:
+        return t(key, locale=locale, **params)
+
+    try:
+        found = find_profile(settings.memory_root or resolved_root)
+        if found is None:
+            raise BackupError("backup.error.not_configured")
+        key, profile = found
+        outcome = await asyncio.to_thread(run_backup, key, _backup_settings(profile))
+    except BackupError as exc:
+        parts = [_message(exc.key, exc.params)]
+        parts += [_message(notice.key, notice.params) for notice in exc.notices]
+        raise ValueError(" ".join(parts)) from exc
+    except OSError as exc:
+        raise ValueError(_message("backup.error.io", {"detail": str(exc)})) from exc
+    return {
+        "status": outcome.status,
+        "problems": len(outcome.problems),
+        "notices": [_message(notice.key, notice.params) for notice in outcome.notices],
+    }
 
 
 async def run_companion_sync(

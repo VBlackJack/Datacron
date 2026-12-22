@@ -35,6 +35,8 @@ import yaml
 from pydantic import ValidationError
 
 from datacron import __version__
+from datacron.backup.status import describe_last_error
+from datacron.backup_health import read_backup_health
 from datacron.core.config import (
     SIDECAR_DIR_NAME,
     VAULT_CONFIG_FILENAME,
@@ -1423,6 +1425,52 @@ def _check_recovery(
     )
 
 
+_BACKUP_CHECK: Final[str] = "backup"
+_BACKUP_WARNING_STATES: Final[frozenset[str]] = frozenset(
+    {"unreadable", "failed", "incomplete", "late"}
+)
+
+
+def _check_backup(memory_base: Path, *, locale: str = DEFAULT_LOCALE) -> DoctorCheck:
+    """Report the regular backup of the memory vault, never as an error.
+
+    A backup says nothing about whether the vault can be served, so it must not
+    change the exit code of ``doctor``.
+    """
+    health = read_backup_health(memory_base)
+    status = health.status
+    details: dict[str, Any] = {"state": health.state}
+    values: dict[str, object] = {}
+    if status is not None:
+        never = t("doctor_check.backup_never", locale=locale)
+        details.update(
+            last_success=status.last_success,
+            last_complete=status.last_complete,
+            last_error=status.last_error,
+        )
+        values = {
+            "date": status.last_complete or never,
+            "complete": status.last_complete or never,
+        }
+        if health.state == "failed":
+            values["date"] = status.last_error_at or never
+            values["reason"] = describe_last_error(status, locale=locale)
+        elif health.state == "incomplete":
+            details["problems"] = health.problems
+            values["date"] = status.last_success or never
+            values["count"] = health.problems
+    state = health.state
+    return DoctorCheck(
+        name=_BACKUP_CHECK,
+        status="warn" if state in _BACKUP_WARNING_STATES else "ok",
+        summary=t(f"doctor_check.backup_{state}_summary", locale=locale, **values),
+        remediation=(
+            None if state == "ok" else t(f"doctor_check.backup_{state}_fix", locale=locale)
+        ),
+        details=details,
+    )
+
+
 async def _load_client_entries(
     vault_root: Path, clients: Sequence[str] | None
 ) -> list[RegisteredClientEntry] | None:
@@ -1501,6 +1549,9 @@ async def run_doctor_async(
         check_settings,
         locale=active_locale,
     )
+    backup_check = await asyncio.to_thread(
+        _check_backup, check_memory or resolved_vault, locale=active_locale
+    )
 
     checks = (
         *((client_config_check,) if client_config_check is not None else ()),
@@ -1514,6 +1565,7 @@ async def run_doctor_async(
         protocol_check,
         health_check,
         recovery_check,
+        backup_check,
     )
     overall = max(checks, key=lambda item: _STATUS_ORDER[item.status]).status
     return DoctorReport(
@@ -1750,6 +1802,28 @@ def _add_runtime_bundle_replacements(
             )
 
 
+def _without_backup_reason(report: DoctorReport, *, locale: str | None) -> DoctorReport:
+    """Name a failed backup by its catalog key only, for a bundle that leaves the computer.
+
+    The sentence can hold the destination folder, which is under none of the roots
+    the bundle knows how to pseudonymize.
+    """
+    checks = tuple(
+        replace(
+            check,
+            summary=t(
+                "doctor_check.backup_failed_bundle",
+                locale=locale or DEFAULT_LOCALE,
+                reason=check.details["last_error"],
+            ),
+        )
+        if check.name == _BACKUP_CHECK and check.details.get("state") == "failed"
+        else check
+        for check in report.checks
+    )
+    return replace(report, checks=checks)
+
+
 async def build_support_bundle_async(
     vault_root: Path,
     *,
@@ -1795,6 +1869,7 @@ async def build_support_bundle_async(
         prefetched_note_entries=prefetched_entries,
         client_entries=client_entries,
     )
+    doctor_report = _without_backup_reason(doctor_report, locale=locale)
     stats_report = await compute_vault_stats_async(
         resolved_vault,
         settings=check_settings,
