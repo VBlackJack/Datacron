@@ -57,6 +57,7 @@ from datacron.core.durability import (
     atomic_durable_write,
     hold_advisory_lock,
     read_bytes_with_windows_retry,
+    single_attempt_reads,
 )
 from datacron.core.frontmatter import (
     FrontmatterError,
@@ -799,14 +800,15 @@ class FilesystemVaultReader:
         if limit is not None:
             paths = paths[:limit]
         notes: list[Note] = []
-        for path in paths:
-            try:
-                notes.append(await self.read_note(path))
-            except (OSError, ValueError) as exc:
-                _LOGGER.warning("Skipping unreadable note %s: %s", path, exc)
-                collector = _UNREADABLE_NOTES.get()
-                if collector is not None:
-                    collector.append(self._rel_path_for_resolved(path))
+        with single_attempt_reads():
+            for path in paths:
+                try:
+                    notes.append(await self.read_note(path))
+                except (OSError, ValueError) as exc:
+                    _LOGGER.warning("Skipping unreadable note %s: %s", path, exc)
+                    collector = _UNREADABLE_NOTES.get()
+                    if collector is not None:
+                        collector.append(self._rel_path_for_resolved(path))
         return notes
 
     async def note_paths(self) -> dict[str, Path]:
@@ -1062,16 +1064,17 @@ class FilesystemVaultReader:
         fingerprints = await asyncio.to_thread(self._fingerprint_notes, paths)
         reused = self._alias_records
         records: dict[str, _AliasRecord] = {}
-        for path, fingerprint in fingerprints.items():
-            rel_path = self._rel_path_for_resolved(path)
-            known = reused.get(rel_path)
-            if known is not None and known.fingerprint == fingerprint:
-                records[rel_path] = known
-                continue
-            try:
-                records[rel_path] = await self._read_alias_record(path, fingerprint)
-            except (OSError, ValueError) as exc:
-                _LOGGER.warning("Alias index: skipping %s: %s", path, exc)
+        with single_attempt_reads():
+            for path, fingerprint in fingerprints.items():
+                rel_path = self._rel_path_for_resolved(path)
+                known = reused.get(rel_path)
+                if known is not None and known.fingerprint == fingerprint:
+                    records[rel_path] = known
+                    continue
+                try:
+                    records[rel_path] = await self._read_alias_record(path, fingerprint)
+                except (OSError, ValueError) as exc:
+                    _LOGGER.warning("Alias index: skipping %s: %s", path, exc)
         self._alias_records = records
         return list(records.values())
 

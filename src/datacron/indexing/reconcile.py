@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
 
+from datacron.core.durability import single_attempt_reads
 from datacron.core.logger import get_logger
 from datacron.core.protocols import ASTChunker, FTS5Store, VaultReader
 from datacron.core.vault import DuplicateNoteIdentityError, IdentitySidecarError
@@ -262,7 +263,8 @@ async def _apply_pass(
         # New note, or content actually changed: read it again now. The pre-pass kept
         # only its identity and hash so the whole vault is never held in memory.
         try:
-            note = await reader.read_note(path)
+            with single_attempt_reads():
+                note = await reader.read_note(path)
         except (OSError, ValueError) as exc:
             _LOGGER.warning("Skipping unreadable note %s: %s", path, exc)
             counts.skipped += 1
@@ -368,38 +370,39 @@ async def _prepare_live_identities(
     owners: dict[str, str] = {}
     unreadable: set[str] = set()
     undecodable: set[str] = set()
-    for rel_path, (path, _mtime) in live.items():
-        if rel_path in gated:
-            note_id = indexed[rel_path][0]
-        else:
-            try:
-                note = await reader.read_note(path)
-            except (OSError, IdentitySidecarError) as exc:
-                # A damaged ``ulids.json`` is state the note depends on, not the
-                # note: every note without a frontmatter id fails on it, and
-                # purging on that emptied the index of intact notes. So those
-                # keep their rows, like a locked file.
-                _LOGGER.warning("Skipping unreadable note %s: %s", path, exc)
-                unreadable.add(rel_path)
-                await on_settled()
-                continue
-            except ValueError as exc:
-                _LOGGER.warning("Dropping undecodable note %s from the index: %s", path, exc)
-                undecodable.add(rel_path)
-                await on_settled()
-                continue
-            prepared[rel_path] = (note.id, note.content_hash)
-            note_id = note.id
-            entry = indexed.get(rel_path)
-            settled = (
-                entry is not None
-                and entry[:2] == (note.id, note.content_hash)
-                and rel_path not in rechunk
-            )
-            del note
-            if settled:
-                await on_settled()
-        if note_id in owners:
-            raise DuplicateNoteIdentityError(note_id, owners[note_id], rel_path)
-        owners[note_id] = rel_path
+    with single_attempt_reads():
+        for rel_path, (path, _mtime) in live.items():
+            if rel_path in gated:
+                note_id = indexed[rel_path][0]
+            else:
+                try:
+                    note = await reader.read_note(path)
+                except (OSError, IdentitySidecarError) as exc:
+                    # A damaged ``ulids.json`` is state the note depends on, not the
+                    # note: every note without a frontmatter id fails on it, and
+                    # purging on that emptied the index of intact notes. So those
+                    # keep their rows, like a locked file.
+                    _LOGGER.warning("Skipping unreadable note %s: %s", path, exc)
+                    unreadable.add(rel_path)
+                    await on_settled()
+                    continue
+                except ValueError as exc:
+                    _LOGGER.warning("Dropping undecodable note %s from the index: %s", path, exc)
+                    undecodable.add(rel_path)
+                    await on_settled()
+                    continue
+                prepared[rel_path] = (note.id, note.content_hash)
+                note_id = note.id
+                entry = indexed.get(rel_path)
+                settled = (
+                    entry is not None
+                    and entry[:2] == (note.id, note.content_hash)
+                    and rel_path not in rechunk
+                )
+                del note
+                if settled:
+                    await on_settled()
+            if note_id in owners:
+                raise DuplicateNoteIdentityError(note_id, owners[note_id], rel_path)
+            owners[note_id] = rel_path
     return prepared, owners, frozenset(unreadable), frozenset(undecodable)

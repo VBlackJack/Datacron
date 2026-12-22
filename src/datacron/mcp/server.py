@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 from functools import wraps
 from inspect import isawaitable
 from pathlib import Path
-from typing import Any, Final, TypeVar, final
+from typing import Any, Final, TypeVar, cast, final
 
 from mcp import MCPError
 from mcp.server import MCPServer
@@ -86,6 +86,7 @@ from datacron.core.durability import (
 )
 from datacron.core.logger import configure_logging, get_logger, shutdown_logging
 from datacron.core.memory_protocol import PROTOCOL_BLOCK
+from datacron.core.operation_log import OperationLogError, is_held_file_failure
 from datacron.core.paths import (
     assert_within_read_paths,
     effective_extra_read_vaults,
@@ -113,6 +114,7 @@ from datacron.core.runbook_scope import (
 from datacron.core.scope import (
     ConjunctiveVaultScope,
     NoteAdmissionPolicy,
+    OrganizationBatchWriter,
     ScopedVaultReader,
     ScopedVaultWriter,
     SingleTenantVaultScope,
@@ -797,6 +799,19 @@ async def _startup_recover_operations(app: DatacronApp) -> None:
             exc,
         )
         return
+    except (OSError, OperationLogError) as exc:
+        # A journal or a note held by another program is not damage: starting
+        # keeps reads available, and the next write retries the recovery.
+        cause = exc.__cause__ if isinstance(exc, OperationLogError) else exc
+        if not (is_held_file_failure(exc) and isinstance(cause, PermissionError)):
+            raise
+        _LOGGER.warning(
+            "Startup operation-log recovery deferred, a file is unavailable: %s: %s; "
+            "tools will register now and recovery is retried on the next write",
+            exc,
+            exc.__cause__ or exc,
+        )
+        return
     if recovered:
         _LOGGER.warning("Recovered %d committed operation-log entries", recovered)
     blocked = app.vault_writer.recovery_blocked
@@ -807,6 +822,20 @@ async def _startup_recover_operations(app: DatacronApp) -> None:
             len(blocked),
             blocked[0].operation_id,
         )
+
+
+async def _startup_batch_pending(app: DatacronApp) -> bool:
+    """Return whether an organization batch still awaits recovery after startup.
+
+    Its receipt holds the identity sidecars as they were, so nothing may rewrite
+    them before it is recovered. Unknown counts as pending.
+    """
+    writer = cast("OrganizationBatchWriter", app.vault_writer)
+    try:
+        return await writer.has_pending_organization_batches()
+    except (OSError, VaultLockBusyError) as exc:
+        _LOGGER.warning("Could not look for pending organization batches: %s", exc)
+        return True
 
 
 def server_instructions(app: DatacronApp) -> str:
@@ -852,8 +881,10 @@ def create_server(app: DatacronApp) -> MCPServer[DatacronApp]:
                 raise FileNotFoundError(f"Memory root not found: {memory_root}")
             if app.write_policy.writes_allowed:
                 (memory_root / MEMORY_SUBFOLDER_NAME).mkdir(parents=True, exist_ok=True)
+        batch_pending = False
         if app.write_policy.writes_allowed:
             await _startup_recover_operations(app)
+            batch_pending = await _startup_batch_pending(app)
         else:
             _LOGGER.info("Writable startup recovery skipped by active write policy")
         db_path = sidecar_index_db(
@@ -862,7 +893,9 @@ def create_server(app: DatacronApp) -> MCPServer[DatacronApp]:
             settings=app.settings,
         )
         index_read_only = not app.write_policy.writes_allowed
-        await app.store.open(db_path, read_only=index_read_only)
+        await app.store.open(
+            db_path, read_only=index_read_only, sidecar_writeback=not batch_pending
+        )
         _LOGGER.info(
             "FTS5 store opened at %s (read_only=%s)",
             db_path,

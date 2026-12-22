@@ -42,6 +42,7 @@ from datacron.core.config import (
     get_settings,
     load_vault_config,
 )
+from datacron.core.durability import single_attempt_reads
 from datacron.core.frontmatter import FrontmatterError
 from datacron.core.logger import get_logger
 from datacron.core.operation_log import OperationJournal, OperationLogError
@@ -200,29 +201,30 @@ async def _scan_notes_stats(
     counts: Counter[FreshnessStatus] = Counter()
     review_windows = declares_review_windows(org_cfg)
 
-    for rel_path, (abs_path, _mtime_ns) in sorted(note_entries.items()):
-        normalized_rel = rel_path.replace("\\", "/")
-        cmp_rel = normalized_rel.casefold() if fold_case else normalized_rel
-        if cmp_rel.startswith(mem_cmp):
-            memory_notes += 1
-        elif rb_cmp == "" or cmp_rel.startswith(rb_cmp):
-            runbook_notes += 1
-        if not review_windows:
-            continue
-        try:
-            note = await reader.read_note(abs_path)
-        except (OSError, UnicodeDecodeError, FrontmatterError, ValueError):
-            parse_errors += 1
-            continue
-        verdict = assess_freshness(
-            note.tags,
-            note.frontmatter,
-            org_cfg,
-            today=ref_day,
-            rel_path=normalized_rel,
-            fold_case=fold_case,
-        )
-        counts[verdict.status] += 1
+    with single_attempt_reads():
+        for rel_path, (abs_path, _mtime_ns) in sorted(note_entries.items()):
+            normalized_rel = rel_path.replace("\\", "/")
+            cmp_rel = normalized_rel.casefold() if fold_case else normalized_rel
+            if cmp_rel.startswith(mem_cmp):
+                memory_notes += 1
+            elif rb_cmp == "" or cmp_rel.startswith(rb_cmp):
+                runbook_notes += 1
+            if not review_windows:
+                continue
+            try:
+                note = await reader.read_note(abs_path)
+            except (OSError, UnicodeDecodeError, FrontmatterError, ValueError):
+                parse_errors += 1
+                continue
+            verdict = assess_freshness(
+                note.tags,
+                note.frontmatter,
+                org_cfg,
+                today=ref_day,
+                rel_path=normalized_rel,
+                fold_case=fold_case,
+            )
+            counts[verdict.status] += 1
 
     docs_notes = max(total_notes - memory_notes - runbook_notes, 0)
     freshness = FreshnessBreakdown(

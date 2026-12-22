@@ -110,8 +110,13 @@ class FTS5Store(Protocol):
     contracts section 2.3 for transaction semantics and snippet format.
     """
 
-    async def open(self, db_path: Path, *, read_only: bool = False) -> None:
-        """Open the database, optionally without any writable SQLite sidecar."""
+    async def open(
+        self, db_path: Path, *, read_only: bool = False, sidecar_writeback: bool = True
+    ) -> None:
+        """Open the database, optionally without any writable SQLite sidecar.
+
+        Without ``sidecar_writeback`` the identity sidecars are left as they are.
+        """
         ...
 
     async def close(self) -> None:

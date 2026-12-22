@@ -92,6 +92,7 @@ from datacron.core.operation_log import (
     OperationJournal,
     OperationLogError,
     OperationRecord,
+    is_held_file_failure,
 )
 from datacron.core.paths import (
     ASCII_CONTROL_CHAR_BOUNDARY,
@@ -179,6 +180,9 @@ _MAX_IDENTITY_SIDECAR_CASE_CANONICALIZATIONS: Final[int] = 8192
 _STREAM_CHUNK_BYTES: Final[int] = 64 * 1024
 _REASON_CROSS_BATCH_EFFECT: Final[str] = "pending_batch_cross_effect"
 _REASON_READ_UNAVAILABLE: Final[str] = "pending_batch_read_unavailable"
+_STILL_PENDING: Final[str] = (
+    "the batch stays pending: the next write or the next start completes or refuses it"
+)
 _REASON_OPERATION_RECORD_MISMATCH: Final[str] = "pending_batch_operation_record_mismatch"
 _REASON_RECEIPT_MISMATCH: Final[str] = "pending_batch_receipt_mismatch"
 _REASON_SCOPE_VIOLATION: Final[str] = "pending_batch_scope_violation"
@@ -477,9 +481,9 @@ def _naming_unreadable_files(
 def _retried_by_the_next_write(
     method: Callable[Concatenate[OrganizationBatchTransaction, _Params], _Result],
 ) -> Callable[Concatenate[OrganizationBatchTransaction, _Params], _Result]:
-    """Note that ``method`` stopped on a file it could not read, write or delete.
+    """Note that ``method`` stopped on a held file and left a batch pending.
 
-    What it left pending is then recovered by the next write of this instance.
+    The next write of this instance then recovers it.
     """
 
     @wraps(method)
@@ -488,11 +492,33 @@ def _retried_by_the_next_write(
     ) -> _Result:
         try:
             return method(self, *args, **kwargs)
-        except _NOT_READ_FAILURES:
+        except (OSError, OperationLogError) as exc:
+            if is_held_file_failure(exc) and self._receipt_remains():
+                self.recovery_deferred_by_read = True
             raise
-        except (_BatchReadError, OSError):
-            self.recovery_deferred_by_read = True
-            raise
+
+    return wrapper
+
+
+def _reporting_a_pending_batch(
+    method: Callable[Concatenate[OrganizationBatchTransaction, _Params], _Result],
+) -> Callable[Concatenate[OrganizationBatchTransaction, _Params], _Result]:
+    """Tell the caller of a failed apply that its batch is still pending."""
+
+    @wraps(method)
+    def wrapper(
+        self: OrganizationBatchTransaction, /, *args: _Params.args, **kwargs: _Params.kwargs
+    ) -> _Result:
+        try:
+            return method(self, *args, **kwargs)
+        except RecoveryRequiredError as exc:
+            if not (self.recovery_deferred_by_read and self._receipt_remains()):
+                raise
+            raise RecoveryRequiredError(f"{exc}; {_STILL_PENDING}") from exc
+        except (OSError, OperationLogError) as exc:
+            if not (is_held_file_failure(exc) and self._receipt_remains()):
+                raise
+            raise BatchConflictError(f"{exc}: {exc.__cause__ or exc}; {_STILL_PENDING}") from exc
 
     return wrapper
 
@@ -647,6 +673,7 @@ class OrganizationBatchTransaction:
 
     @_following_vault_case
     @_naming_unreadable_files
+    @_reporting_a_pending_batch
     @_retried_by_the_next_write
     def apply(
         self,
@@ -795,16 +822,15 @@ class OrganizationBatchTransaction:
         return tuple(item for item in batches if not self._is_committed_debris(item))
 
     @_following_vault_case
-    def finish_committed_cleanup(self) -> bool:
-        """Retry leftover committed receipts; report whether real work remains."""
-        unfinished = False
+    def finish_committed_cleanup(self) -> frozenset[str]:
+        """Retry leftover receipts; return the ids recognized as committed."""
+        committed: set[str] = set()
         for path in self._pending_paths():
             pending = self._read_pending_stable(path)
             if self._is_committed_debris(pending):
                 self._cleanup_committed(pending.batch_id)
-            else:
-                unfinished = True
-        return unfinished
+                committed.add(pending.batch_id)
+        return frozenset(committed)
 
     @_following_vault_case
     @_retried_by_the_next_write
@@ -1377,7 +1403,7 @@ class OrganizationBatchTransaction:
             return (
                 BlockedOperation(
                     operation_id=member.operation_id,
-                    rel_path=member.target_rel_path,
+                    rel_path=self._unreadable_rel_path(exc) or member.target_rel_path,
                     reason=_REASON_READ_UNAVAILABLE,
                     expected_before_hash=member.result_before_hash,
                     expected_after_hash=member.after_hash,
@@ -1386,6 +1412,18 @@ class OrganizationBatchTransaction:
                     adopt_disk_available=False,
                 ),
             )
+
+    def _unreadable_rel_path(self, exc: BaseException) -> str | None:
+        """Name the file behind a read failure, relative to its root."""
+        cause = exc.__cause__ if isinstance(exc, _BatchReadError) else exc
+        filename = getattr(cause, "filename", None)
+        if not isinstance(filename, str):
+            return None
+        path = Path(filename)
+        for root in (self._vault_root, self._memory_root):
+            if root is not None and path.is_relative_to(root):
+                return path.relative_to(root).as_posix()
+        return path.name
 
     def _classify_readable(
         self,
@@ -2825,6 +2863,12 @@ class OrganizationBatchTransaction:
                         "Recovery required: atomic receipt temporary is not a regular file"
                     )
                 self._delete_file_durable(safe_candidate)
+
+    def _receipt_remains(self) -> bool:
+        try:
+            return bool(self._pending_paths())
+        except (OSError, OperationLogError):
+            return True
 
     def pending_batch_ids(self) -> frozenset[str]:
         """Return the ids of the batch receipts still on disk."""
@@ -4313,6 +4357,11 @@ def _require_hash(value: str, label: str) -> None:
 
 def _recovery_required(blocked: tuple[BlockedOperation, ...]) -> RecoveryRequiredError:
     first = blocked[0]
+    if first.reason == _REASON_READ_UNAVAILABLE:
+        return RecoveryRequiredError(
+            f"Recovery required: organization batch could not read {first.rel_path}; "
+            f"first operation_id={first.operation_id}"
+        )
     return RecoveryRequiredError(
         "Recovery required: organization batch contains "
         f"{len(blocked)} divergent path(s); first operation_id={first.operation_id}"
