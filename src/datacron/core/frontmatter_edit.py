@@ -42,6 +42,7 @@ from datacron.core.frontmatter import (
 __all__ = [
     "FRONTMATTER_EDIT_REFUSED_CODE",
     "FrontmatterEditRefusedError",
+    "same_frontmatter_value",
     "serialize_preserving_frontmatter",
 ]
 
@@ -118,7 +119,7 @@ def serialize_preserving_frontmatter(
     changed = [
         key
         for key in metadata
-        if key not in original or not _same_value(original[key], metadata[key])
+        if key not in original or not same_frontmatter_value(original[key], metadata[key])
     ]
     changed.extend(key for key in original if key not in metadata)
     head, eol = _edit_frontmatter_fields(head, metadata, changed)
@@ -131,7 +132,7 @@ def serialize_preserving_frontmatter(
     return result
 
 
-def _same_value(left: object, right: object) -> bool:
+def same_frontmatter_value(left: object, right: object) -> bool:
     """Compare frontmatter values as YAML writes them, not only as Python does.
 
     Python holds ``1 == True`` and ``1 == 1.0``, which made such a change look
@@ -142,10 +143,10 @@ def _same_value(left: object, right: object) -> bool:
         return True
     if isinstance(left, dict) and isinstance(right, dict):
         return left.keys() == right.keys() and all(
-            _same_value(value, right[key]) for key, value in left.items()
+            same_frontmatter_value(value, right[key]) for key, value in left.items()
         )
     if isinstance(left, list) and isinstance(right, list):
-        return len(left) == len(right) and all(map(_same_value, left, right))
+        return len(left) == len(right) and all(map(same_frontmatter_value, left, right))
     if any(isinstance(left, kind) is not isinstance(right, kind) for kind in (bool, float)):
         return False
     return left == right
@@ -197,7 +198,7 @@ def _verify_frontmatter(result: str, metadata: dict[str, Any]) -> None:
         parsed, _ = parse(result)
     except FrontmatterError as exc:
         raise FrontmatterEditRefusedError(_UNVERIFIED_FRONTMATTER_MESSAGE) from exc
-    if not _same_value(parsed, metadata):
+    if not same_frontmatter_value(parsed, metadata):
         raise FrontmatterEditRefusedError(_UNVERIFIED_FRONTMATTER_MESSAGE)
 
 

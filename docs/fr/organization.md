@@ -462,7 +462,8 @@ gouvernées qu'il le souhaite. Avec une politique déclarée, une telle note res
 reste vraie.
 
 Une note que le planner ne parvient pas à lire est reportée dans `skipped` avec son motif.
-Elle n'interrompt jamais le balayage.
+Il en va de même d'un dossier qu'il ne parvient pas à lister, sous la forme `dossier/` : les
+notes qu'il contient n'ont pas été vues. Ni l'une ni l'autre n'interrompt le balayage.
 
 Les écarts sont triés par chemin puis par nature, jamais par l'ordre de parcours du
 système de fichiers : deux exécutions sur un vault inchangé rendent le même rapport.
@@ -688,14 +689,15 @@ version 1 garde son sens.
 | `unmatched` | Notes admises qu'aucune règle ne réclame |
 | `counts` | Nombre d'écarts par nature, une clé par nature ; les clés sont triées alphabétiquement dans le document sérialisé, et l'ordre déclaré des natures s'applique au rapport texte |
 | `deviations` | Liste d'écarts : `rel_path`, `kind`, `tag`, `detail`, `expected` |
-| `skipped` | Notes illisibles : `rel_path`, `reason` |
+| `skipped` | Notes illisibles, et dossiers impossibles à lister (`rel_path` finit par `/`) : `rel_path`, `reason` |
 | `freshness` | Présent seulement avec `--freshness-days` : `rel_path`, `tag`, `last_verified`, `age_days` (`null` quand la date manque) |
 | `type_freshness` | Présent seulement avec `--freshness-by-type` : `rel_path`, `tag`, `status`, `review_after_days`, `last_verified`, `age_days` (`null` sauf pour `stale`) |
 | `series` | Présent seulement avec `--series-min` : `folder`, `key`, `count` |
 | `name_clusters` | Présent seulement avec `--cluster-min` : `folder`, `key`, `count`, `subject` (`null` quand le nom ne correspond à aucun sujet déclaré) |
 
 L'identité `scanned = governed + unmatched + skipped` est toujours vraie : une note que le
-planner ne peut pas lire est balayée, puis ignorée, et n'est ni gouvernée ni hors règle.
+planner ne peut pas lire est balayée, puis ignorée, et n'est ni gouvernée ni hors règle ;
+une entrée `dossier/` compte de la même façon, une seule fois, quel que soit son contenu.
 Un écart de dossier (`NO_STATE_NOTE`) a le dossier pour `rel_path` ; il ne change aucun
 des compteurs.
 

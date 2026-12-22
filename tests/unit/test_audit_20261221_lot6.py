@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -39,14 +40,20 @@ from datacron.core.frontmatter import (
     strict_frontmatter_block,
 )
 from datacron.core.frontmatter_edit import serialize_preserving_frontmatter
-from datacron.core.hashing import sha256_bytes
+from datacron.core.hashing import hash_text, sha256_bytes
+from datacron.core.paths import sidecar_index_db
 from datacron.core.scope import SingleTenantVaultScope
+from datacron.core.vault_writer import _frontmatter_block
 from datacron.i18n import t
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.indexing.rebuild import rebuild_index_atomic
+from datacron.mcp.server import build_app
+from datacron.mcp.tools import _set_frontmatter_impl
 from datacron.memory_compaction import compact_vault_memory
 from datacron.organization.planner import plan_organization
 from datacron.scrubber import ScrubState, run_integrity_scrub
+
+_TOKEN_TAIL = "a1B2c3D4e5F6g7H8i9J0" * 2
 
 # --- integrity scrub: a write that lands during the pass ---
 
@@ -58,15 +65,20 @@ class _LiveIndex:
         self.store = store
         self.rewritten: dict[str, str] = {}
         self.removed: set[str] = set()
+        self.full_reads = 0
 
     async def stats(self) -> Any:
         return await self.store.stats()
 
     async def list_indexed_notes(self) -> dict[str, tuple[str, str]]:
-        rows = await self.store.list_indexed_notes()
-        for rel_path, content_hash in self.rewritten.items():
-            rows[rel_path] = (rows[rel_path][0], content_hash)
-        return {key: value for key, value in rows.items() if key not in self.removed}
+        self.full_reads += 1
+        return await self.store.list_indexed_notes()
+
+    async def indexed_note(self, rel_path: str) -> tuple[str, str] | None:
+        row = await self.store.indexed_note(rel_path)
+        if row is None or rel_path in self.removed:
+            return None
+        return row[0], self.rewritten.get(rel_path, row[1])
 
 
 async def _scrub_with_concurrent_write(tmp_path: Path, change: str) -> ScrubState:
@@ -105,7 +117,7 @@ async def _scrub_with_concurrent_write(tmp_path: Path, change: str) -> ScrubStat
             index.rewritten["b.md"] = sha256_bytes(data)
 
     try:
-        return await run_integrity_scrub(
+        state = await run_integrity_scrub(
             vault,
             settings,
             SingleTenantVaultScope(vault, settings),
@@ -116,6 +128,9 @@ async def _scrub_with_concurrent_write(tmp_path: Path, change: str) -> ScrubStat
             index,  # type: ignore[arg-type]
             note_observer=write_during_pass,
         )
+        # One read to plan the pass; an anomaly costs one row, not the index.
+        assert index.full_reads == 1
+        return state
     finally:
         await store.close()
 
@@ -292,3 +307,83 @@ def test_init_force_reports_a_busy_lock_without_a_traceback(
         result = CliRunner().invoke(app, ["init", str(vault), "--force"])
     assert result.exit_code == 1
     assert isinstance(result.exception, SystemExit)
+
+
+# --- compact-memory command: a refused month is visible ---
+
+
+def _secret_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    memory = tmp_path / "memory"
+    bootstrap.initialize_vault(memory)
+    journal = memory / "_memory" / "journal"
+    journal.mkdir(parents=True, exist_ok=True)
+    for stem, note_id, body in (
+        ("2026-01-10", "01J00000000000000000000601", "token: ghp_" + _TOKEN_TAIL),
+        ("2026-02-10", "01J00000000000000000000602", "Nothing private."),
+    ):
+        (journal / f"{stem}.md").write_text(
+            f"---\nid: {note_id}\ntitle: {stem}\n---\n{body}\n", encoding="utf-8"
+        )
+    monkeypatch.setenv("DATACRON_BLOCK_SECRET_WRITES", "true")
+    return memory
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_compact_memory_apply_shows_a_refused_month(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, as_json: bool
+) -> None:
+    vault = _secret_vault(tmp_path, monkeypatch)
+    arguments = ["compact-memory", "--vault", str(vault), "--apply"]
+
+    result = CliRunner().invoke(app, [*arguments, "--json"] if as_json else arguments)
+
+    assert result.exit_code == 3, result.output
+    assert "ghp_" not in result.output
+    if as_json:
+        payload = json.loads(result.stdout)
+        assert [item["month_bucket"] for item in payload["digests_planned"]] == ["2026-02"]
+        assert "_memory/archive/journal-2026-01.md" in {
+            item["rel_path"] for item in payload["skipped_notes"]
+        }
+        return
+    lines = result.stdout.splitlines()
+    assert any("done in part" in line or "partielle" in line for line in lines)
+    refused = [line for line in lines if "journal-2026-01.md" in line]
+    assert len(refused) == 1
+    assert "[digest]" not in refused[0]
+    assert "secret" in refused[0]
+    assert any("[digest]" in line and "journal-2026-02.md" in line for line in lines)
+
+
+# --- set_frontmatter: 1 is not true ---
+
+
+async def test_set_frontmatter_writes_true_over_one(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    bootstrap.initialize_vault(vault)
+    raw = "---\nid: 01J00000000000000000000603\ntitle: a\narchived: 1\n---\nbody\n"
+    (vault / "note.md").write_text(raw, encoding="utf-8", newline="\n")
+    settings = Settings(
+        vault_root=vault, read_paths=[vault], write_paths=[vault], log_dir=tmp_path / "logs"
+    )
+    server = build_app(settings=settings, vault_root=vault)
+    await server.store.open(sidecar_index_db(vault))
+    try:
+        result = await _set_frontmatter_impl(
+            server, rel_path="note.md", archived=True, expected_hash=hash_text(raw)
+        )
+    finally:
+        await server.store.close()
+
+    assert result["updated"]["fields"] == ["archived"], result
+    assert "\narchived: true\n" in (vault / "note.md").read_text(encoding="utf-8")
+
+
+# --- duplicate-id scan: the opening fence ---
+
+
+@pytest.mark.parametrize("opening", ["---", "  ---", "\t--- "])
+def test_the_id_scan_accepts_the_opening_fence_the_reader_accepts(opening: str) -> None:
+    raw = f"{opening}\nid: 01J00000000000000000000604\n---\nbody\n"
+    assert parse(raw)[0]["id"] == "01J00000000000000000000604"
+    assert _frontmatter_block(raw) == "id: 01J00000000000000000000604"

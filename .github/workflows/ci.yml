@@ -152,15 +152,25 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          # pip-audit refuses two versions of one package in a file, so the nth
+          # version of a name goes to the nth file.
+          mkdir -p "$RUNNER_TEMP/audit"
           uv export --frozen --all-extras --all-groups --no-emit-project \
             --no-hashes --no-header --no-annotate \
-            | sed 's/ *;.*$//' > "$RUNNER_TEMP/audit-requirements.txt"
-          cat "$RUNNER_TEMP/audit-requirements.txt"
+            | sed 's/ *;.*$//' | sort -u \
+            | awk -F'==' -v dir="$RUNNER_TEMP/audit" \
+              '{ print > (dir "/requirements-" ++seen[$1] ".txt") }'
+          cat "$RUNNER_TEMP"/audit/requirements-*.txt
 
       - name: Audit dependencies for known CVEs
-        run: >-
-          uv run --no-project --python 3.12 --with pip-audit==2.10.1 pip-audit
-          --no-deps --disable-pip -r "$RUNNER_TEMP/audit-requirements.txt"
+        shell: bash
+        run: |
+          status=0
+          for requirements in "$RUNNER_TEMP"/audit/requirements-*.txt; do
+            uv run --no-project --python 3.12 --with pip-audit==2.10.1 pip-audit \
+              --no-deps --disable-pip -r "$requirements" || status=1
+          done
+          exit "$status"
 
   # The lock file tests the newest versions; nothing tested the oldest ones the
   # package metadata accepts. Two floors had been below what the code imports:

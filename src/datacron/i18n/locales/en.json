@@ -313,9 +313,11 @@
       "dry_run_summary": "Memory compaction preview (cutoff < {cutoff_date}): {candidate_count} journal notes across {digest_count} monthly digests ({superseded_count} superseded notes detected).",
       "applied_summary": "Memory compaction complete: compacted {compacted_count} journal notes into {digests_written} monthly digests.",
       "digest_item": "  [digest] {digest_rel_path} ({source_note_count} source notes)",
+      "incomplete_summary": "Memory compaction done in part: compacted {compacted_count} journal notes into {digests_written} monthly digests; {skipped_count} entries skipped.",
+      "skipped_item": "  [skipped] {rel_path}: {reason}",
       "help": "Consolidate historical _memory/journal/ notes into monthly archive digests.",
       "older_than_help": "Consolidate journal notes older than this number of days.",
-      "apply_help": "Write monthly digests and tag compacted source journals (default: --dry-run)."
+      "apply_help": "Write monthly digests and tag compacted source journals (default: --dry-run). Exit code 3 means done in part: the skipped entries are listed."
     },
     "config": {
       "saved": "Configuration saved ({config_path}, hash={content_hash}).",

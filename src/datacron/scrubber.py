@@ -526,7 +526,7 @@ async def _confirm_note_anomaly(
     A journaled write that lands during the pass changes the note and its indexed
     hash, and the hash read at the start would report it as corruption.
     """
-    entry = (await store.list_indexed_notes()).get(anomaly.rel_path)
+    entry = await store.indexed_note(anomaly.rel_path)
     if entry is None:
         return None, size_bytes
     if entry[1] == expected_hash:

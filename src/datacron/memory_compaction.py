@@ -125,8 +125,11 @@ class MemoryCompactionReport:
     """Outcome of a dry-run or applied memory compaction pass.
 
     ``skipped_notes`` lists candidates whose frontmatter cannot be edited without
-    rewriting keys compaction does not set. They are left untouched and kept out
-    of the digest, so a digest's ``compacted_notes`` names only marked notes.
+    rewriting keys compaction does not set, and, on apply, the months whose digest
+    was refused (frontmatter, or a secret the write guard blocks) with their notes.
+    They are left untouched and kept out of the digest, so a digest's
+    ``compacted_notes`` names only marked notes. On apply ``digests_planned`` holds
+    only the digests that were written.
     """
 
     dry_run: bool
@@ -534,6 +537,7 @@ async def compact_vault_memory(
     )
 
     digests_written = 0
+    written_digests: set[str] = set()
     compacted_count = 0
     skipped_notes: list[SkippedCompactionNote] = []
     for bucket, all_bucket_notes in sorted(grouped_notes.items()):
@@ -565,6 +569,7 @@ async def compact_vault_memory(
             )
             continue
         digests_written += 1
+        written_digests.add(digest_rel)
         for note in bucket_notes:
             try:
                 await _mark_source_note_compacted(
@@ -576,9 +581,10 @@ async def compact_vault_memory(
                     now_iso,
                 )
             except (FrontmatterEditRefusedError, SecretWriteBlockedError) as exc:
-                # The note changed on disk after the check above. The digest
-                # already holds its section; the report names it so the two
-                # can be told apart, and a rerun after a fix marks it.
+                # The note changed on disk after the check above (frontmatter,
+                # or a secret the write guard now refuses). The digest already
+                # holds its section; the report names it so the two can be told
+                # apart, and a rerun after a fix marks it.
                 skipped_notes.append(SkippedCompactionNote(rel_path=note.rel_path, reason=str(exc)))
                 continue
             compacted_count += 1
@@ -591,7 +597,9 @@ async def compact_vault_memory(
         compacted_count=compacted_count,
         digests_written=digests_written,
         candidate_journals=candidates,
-        digests_planned=digests_planned,
+        digests_planned=[
+            digest for digest in digests_planned if digest.digest_rel_path in written_digests
+        ],
         superseded_notes=superseded_paths,
         skipped_notes=skipped_notes,
     )

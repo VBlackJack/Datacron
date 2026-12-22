@@ -432,8 +432,8 @@ model, not a tolerance: a vault may hold as many ungoverned notes as it likes. W
 declared, such a note is still counted in `unmatched` and additionally reported as
 `UNGOVERNED`, so the identity below keeps holding.
 
-A note the planner cannot read is reported in `skipped` with its reason. It never
-interrupts the scan.
+A note the planner cannot read is reported in `skipped` with its reason. So is a folder it
+cannot list, as `folder/`: the notes inside were not seen. Neither interrupts the scan.
 
 Deviations are sorted by path then by kind, never by filesystem traversal order: two runs
 over an unchanged vault produce the same report.
@@ -648,14 +648,15 @@ preserved as-is. Version 2 adds the three folder and fence counters and the opti
 | `unmatched` | Admitted notes no rule claims |
 | `counts` | Deviation count per kind, one key per kind; keys are sorted alphabetically in the serialized document, and the declared kind order applies to the text report |
 | `deviations` | Gap list: `rel_path`, `kind`, `tag`, `detail`, `expected` |
-| `skipped` | Unreadable notes: `rel_path`, `reason` |
+| `skipped` | Unreadable notes, and folders that could not be listed (`rel_path` ends with `/`): `rel_path`, `reason` |
 | `freshness` | Present only with `--freshness-days`: `rel_path`, `tag`, `last_verified`, `age_days` (`null` when the date is missing) |
 | `type_freshness` | Present only with `--freshness-by-type`: `rel_path`, `tag`, `status`, `review_after_days`, `last_verified`, `age_days` (`null` unless `stale`) |
 | `series` | Present only with `--series-min`: `folder`, `key`, `count` |
 | `name_clusters` | Present only with `--cluster-min`: `folder`, `key`, `count`, `subject` (`null` when the name matches no registered subject) |
 
 The identity `scanned = governed + unmatched + skipped` always holds: a note the planner
-cannot read is scanned, then skipped, and is neither governed nor unmatched. A folder
+cannot read is scanned, then skipped, and is neither governed nor unmatched; a `folder/`
+entry counts the same way, once, whatever it holds. A folder
 deviation (`NO_STATE_NOTE`) has the folder as `rel_path`; it changes none of the counters.
 
 ```json

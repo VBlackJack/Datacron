@@ -498,9 +498,7 @@ _MIN_FRONTMATTER_FENCE_HYPHENS: Final[int] = 3
 
 def is_frontmatter_fence_line(line: str) -> bool:
     """Return whether ``line`` is a YAML frontmatter delimiter of 3+ hyphens."""
-    # Trailing whitespace only, as the real parser: an indented ``---`` is
-    # content of a block scalar, not the closing fence.
-    stripped = line.rstrip(" \t\r\n")
+    stripped = line.strip(" \t\r\n")
     return len(stripped) >= _MIN_FRONTMATTER_FENCE_HYPHENS and stripped.strip("-") == ""
 
 
@@ -511,6 +509,8 @@ def strict_frontmatter_block(text: str) -> str | None:
     if not lines or not is_frontmatter_fence_line(lines[0]):
         return None
     for index, line in enumerate(lines[1:], start=1):
-        if is_frontmatter_fence_line(line):
+        # The closing fence is not indented, as for the real parser: an indented
+        # ``---`` is content of a block scalar.
+        if is_frontmatter_fence_line(line) and not line[0].isspace():
             return "\n".join(lines[1:index])
     return None
