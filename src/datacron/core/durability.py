@@ -25,7 +25,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, NoReturn, final
+from typing import Final, NoReturn, TypeVar, final
 from uuid import uuid4
 
 if sys.platform == "win32":
@@ -56,6 +56,7 @@ __all__ = [
     "UnexpectedRecoveryEntryError",
     "VaultLockBusyError",
     "WritePolicy",
+    "atomic_durable_create",
     "atomic_durable_write",
     "durable_flush_directory",
     "flush_directory_entry",
@@ -64,10 +65,14 @@ __all__ = [
     "lock_advisory_handle",
     "probe_directory_durability",
     "read_bytes_with_windows_retry",
+    "rmdir_with_windows_retry",
+    "unlink_with_windows_retry",
     "unlock_advisory_handle",
+    "with_windows_retry",
 ]
 
 _LOGGER = get_logger(__name__)
+_T = TypeVar("_T")
 _WINDOWS_MAX_PATH: Final[int] = 32768
 # Shared by both sides of the same race: a Windows atomic replace and a read of
 # the destination it is replacing report the identical transient codes.
@@ -197,6 +202,33 @@ def atomic_durable_write(
     return sha256_bytes(data)
 
 
+def atomic_durable_create(path: Path, data: bytes) -> str:
+    """Atomically publish ``data`` at ``path`` only if nothing is there.
+
+    Windows ``rename`` refuses an existing destination. POSIX ``rename``
+    replaces it, so a hard link is used there; a filesystem without hard links
+    refuses the publication rather than risk overwriting a file.
+
+    Raises:
+        FileExistsError: If ``path`` already exists.
+    """
+    temp_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        with temp_path.open("xb") as temp_file:
+            temp_file.write(data)
+            temp_file.flush()
+            os.fsync(temp_file.fileno())
+        publish = os.rename if sys.platform == "win32" else os.link
+        with_windows_retry(
+            lambda: publish(temp_path, path), path=path, action="exclusive publication"
+        )
+        if not _flush_directory_or_false(path.parent):
+            _fsync_file(path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+    return sha256_bytes(data)
+
+
 def _copy_permission_bits(original: Path, replacement: Path) -> None:
     """Give ``replacement`` the permission bits of the file it is about to replace.
 
@@ -219,6 +251,26 @@ def _copy_permission_bits(original: Path, replacement: Path) -> None:
     os.chmod(replacement, mode)
 
 
+def _is_transient_sharing_error(exc: OSError) -> bool:
+    """Return whether ``exc`` may be another program briefly holding the path.
+
+    The Win32 calls behind ``os.replace`` and ``unlink`` report winerror 5, 32
+    or 33. ``open()`` goes through the C runtime, which reports the same sharing
+    violation as ``EACCES`` with no winerror at all. That form cannot be told
+    from a real permission refusal, which therefore also costs the bounded
+    delay before it is raised.
+    """
+    transient = False
+    if sys.platform == "win32":
+        winerror = getattr(exc, "winerror", None)
+        transient = (
+            exc.errno == errno.EACCES
+            if winerror is None
+            else winerror in _WINDOWS_TRANSIENT_SHARING_ERRORS
+        )
+    return transient
+
+
 def _replace_with_windows_retry(source: Path, destination: Path) -> None:
     """Atomically replace a path, retrying only transient Windows sharing errors."""
     sleep_seconds = _REPLACE_RETRY_INITIAL_SLEEP_SECONDS
@@ -229,9 +281,7 @@ def _replace_with_windows_retry(source: Path, destination: Path) -> None:
         except OSError as exc:
             winerror = getattr(exc, "winerror", None)
             should_retry = (
-                sys.platform == "win32"
-                and winerror in _WINDOWS_TRANSIENT_SHARING_ERRORS
-                and attempt < _REPLACE_RETRY_MAX_ATTEMPTS
+                _is_transient_sharing_error(exc) and attempt < _REPLACE_RETRY_MAX_ATTEMPTS
             )
             if not should_retry:
                 raise
@@ -248,34 +298,27 @@ def _replace_with_windows_retry(source: Path, destination: Path) -> None:
             sleep_seconds = min(sleep_seconds * 2, _REPLACE_RETRY_MAX_SLEEP_SECONDS)
 
 
-def read_bytes_with_windows_retry(path: Path) -> bytes:
-    """Read a file's exact bytes, retrying only transient Windows sharing errors.
+def with_windows_retry(operation: Callable[[], _T], *, path: Path, action: str) -> _T:
+    """Run ``operation``, retrying only transient Windows sharing errors.
 
-    This is the read-side twin of :func:`_replace_with_windows_retry`. While one
-    writer atomically replaces a note, Windows denies an open of that same path
-    for a few milliseconds, and the loser observes ``winerror`` 5, 32 or 33. The
-    write itself is already committed, so failing the reader turns a durable,
-    successful mutation into a caller-visible error.
-
-    Only that window is absorbed. A durable permission failure, a non-transient
-    code and every non-Windows platform are re-raised on the first attempt, so a
-    genuinely unreadable note never looks like a slow one.
+    A sync client, an indexer or a scanner holding ``path`` for a few
+    milliseconds is what :func:`_is_transient_sharing_error` recognizes. The
+    attempts are bounded: the sleeps add up to 0.555 seconds at most, after
+    which the last error is raised. Other codes and every non-Windows platform
+    are re-raised on the first attempt.
     """
     sleep_seconds = _READ_RETRY_INITIAL_SLEEP_SECONDS
     for attempt in range(1, _READ_RETRY_MAX_ATTEMPTS + 1):
         try:
-            return path.read_bytes()
+            return operation()
         except OSError as exc:
             winerror = getattr(exc, "winerror", None)
-            should_retry = (
-                sys.platform == "win32"
-                and winerror in _WINDOWS_TRANSIENT_SHARING_ERRORS
-                and attempt < _READ_RETRY_MAX_ATTEMPTS
-            )
+            should_retry = _is_transient_sharing_error(exc) and attempt < _READ_RETRY_MAX_ATTEMPTS
             if not should_retry:
                 raise
             _LOGGER.debug(
-                "Retrying note read path=%s winerror=%s failed_attempt=%d/%d delay_seconds=%.3f",
+                "Retrying %s path=%s winerror=%s failed_attempt=%d/%d delay_seconds=%.3f",
+                action,
                 path,
                 winerror,
                 attempt,
@@ -284,7 +327,28 @@ def read_bytes_with_windows_retry(path: Path) -> bytes:
             )
             time.sleep(sleep_seconds)
             sleep_seconds = min(sleep_seconds * 2, _READ_RETRY_MAX_SLEEP_SECONDS)
-    raise RuntimeError(f"read retry loop exited without a result for {path}")
+    raise RuntimeError(f"{action} retry loop exited without a result for {path}")
+
+
+def read_bytes_with_windows_retry(path: Path) -> bytes:
+    """Read a file's exact bytes, retrying only transient Windows sharing errors.
+
+    This is the read-side twin of :func:`_replace_with_windows_retry`. While one
+    writer atomically replaces a note, Windows denies an open of that same path
+    for a few milliseconds. The write itself is already committed, so failing
+    the reader turns a durable, successful mutation into a caller-visible error.
+    """
+    return with_windows_retry(path.read_bytes, path=path, action="note read")
+
+
+def unlink_with_windows_retry(path: Path, *, missing_ok: bool = False) -> None:
+    """Delete a file, waiting out a transient Windows sharing violation."""
+    with_windows_retry(lambda: path.unlink(missing_ok=missing_ok), path=path, action="file delete")
+
+
+def rmdir_with_windows_retry(path: Path) -> None:
+    """Remove an empty directory, waiting out a transient Windows sharing violation."""
+    with_windows_retry(path.rmdir, path=path, action="directory removal")
 
 
 def durable_flush_directory(path: Path) -> None:
@@ -322,9 +386,7 @@ def _fsync_file(path: Path) -> None:
         except OSError as exc:
             winerror = getattr(exc, "winerror", None)
             should_retry = (
-                sys.platform == "win32"
-                and winerror in _WINDOWS_TRANSIENT_SHARING_ERRORS
-                and attempt < _REPLACE_RETRY_MAX_ATTEMPTS
+                _is_transient_sharing_error(exc) and attempt < _REPLACE_RETRY_MAX_ATTEMPTS
             )
             if not should_retry:
                 raise

@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, TypeAlias, cast
 from mcp.server.mcpserver import Context
 
 from datacron.core.batch_transaction import BatchApplyResult, BatchConflictError
+from datacron.core.bounded_io import read_at_most
 from datacron.core.config import Settings, VaultConfig
 from datacron.core.durability import (
     DurabilityUnavailableError,
@@ -186,7 +187,7 @@ def _read_config_bytes(
         if not safe_path.is_file():
             raise OrganizationProjectionError("VAULT.yaml is not a regular file")
         with safe_path.open("rb") as handle:
-            raw_bytes = handle.read(MAX_PAYLOAD_BYTES + 1)
+            raw_bytes = read_at_most(handle, MAX_PAYLOAD_BYTES + 1)
         if len(raw_bytes) > MAX_PAYLOAD_BYTES:
             raise OrganizationProjectionError(
                 f"VAULT.yaml exceeds the {MAX_PAYLOAD_BYTES}-byte validation limit"

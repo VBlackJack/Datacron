@@ -49,5 +49,7 @@ class RecoveryRepairResult:
     repair_operation_id: str
     rel_path: str
     action: RecoveryRepairAction
-    before_hash: str
+    before_hash: str | None
     after_hash: str
+    # Other notes carrying the frontmatter id of a note restored from absence.
+    shared_id_paths: tuple[str, ...] = ()
