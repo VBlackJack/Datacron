@@ -206,6 +206,15 @@ the indexed chunk and retains the normal stale-source checks. Stored chunk IDs,
 note bytes and hashes are unchanged. Synthesized search snippets cannot reinsert
 the protected heading through their context labels.
 
+## Backup archives
+
+`datacron export` and `datacron backup` write ZIP archives that are **not encrypted**. They hold
+your notes, the history of the git repositories they take and, unless the archive is light or made
+with `--no-history`, the previous versions of your notes. With `--include-docs`, or when the runbook
+vault is the documents vault, they hold your private documents too. Secrets you have since removed may still be in those histories, and secret redaction
+does not apply to archives. A synced destination uploads what it receives: choose one only if that
+is acceptable. See [Backup, export and import](backup-and-transfer.md).
+
 ## Content-hash output
 
 `get_note` also returns the byte-exact note hash under both `content_hash` and

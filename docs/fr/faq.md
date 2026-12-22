@@ -277,6 +277,16 @@ backend utilisé sur sa ligne `regex:`. Pour ajouter ripgrep :
 2. Redémarre tes clients IA pour qu'ils chargent la nouvelle version.
 3. Lance `datacron doctor` pour confirmer que tout est toujours branché.
 
+## Que se passe-t-il si mon antivirus bloque un fichier pendant une sauvegarde ?
+
+Un fichier que Datacron ne peut pas lire, parce qu'un antivirus le bloque par exemple, est nommé
+dans la sortie et dans `manifest.json` : l'archive est écrite mais marquée incomplète (code de
+sortie `3`). S'il s'agit d'un fichier dont aucune archive ne peut se passer (configuration,
+identités ou journal), l'exécution échoue. Un fichier que l'antivirus a supprimé n'est plus dans
+les sauvegardes suivantes : reprends-le dans une archive antérieure qui le contient, tant que cette
+archive est conservée. Datacron ne modifie jamais l'antivirus ni ses réglages. Voir
+[Sauvegarde, export et import](backup-and-transfer.md#quand-une-archive-est-incomplète).
+
 ## Où sont les logs et comment diagnostiquer un problème ?
 
 Le setup crée `<vault>/.datacron/logs/`, `datacron status --vault "CHEMIN_VAULT"` affiche le

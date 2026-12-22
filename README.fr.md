@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/VBlackJack/Datacron/main/docs/assets/datacron-icon.png" alt="Icône de Datacron" width="96">
+
 # Datacron
 
 > Datacron donne à ton assistant IA une mémoire qui dure d'une conversation à l'autre : il
@@ -369,6 +371,7 @@ vault synchronisé les emporte partout. Passer `--scope user` pour en garder le 
 | Setup guidé | `datacron setup` : init + index + enregistrement MCP en une commande (`--memory-vault`, `--single-vault`, `--preset enterprise-readonly` ou `team-runbook`, `--from-template`) |
 | Panneau graphique | `datacron companion` : panneau de contrôle graphique local (`127.0.0.1`, 9 vues) pour la topologie, la recherche, le graphe, la compaction, les clients MCP, l'export d'audit (JSON/CSV), la boîte de réception mémoire, Doctor avec Statistiques & Gouvernance (`GET /api/stats`) et les réglages CAS |
 | Gouvernance entreprise & CI | Plafonds `policy.yaml` verrouillés, `datacron doctor` (`--support-bundle`), `datacron stats`, `datacron scan-secrets`, `datacron check --format sarif`, `datacron audit export`, `datacron policy`/`template`, `datacron glossary import` et `datacron demo` |
+| Sauvegarde et transfert | Datacron sauvegarde, exporte et importe un vault : `datacron backup` pour les sauvegardes régulières planifiées, `datacron export` et `import` pour changer d'ordinateur, `--include-docs` pour prendre tous les fichiers des vaults ([guide](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/backup-and-transfer.md)) |
 | Clients | Auto-détection et enregistrement via `datacron setup --client all` : Claude Desktop, Claude Code, Cursor, Gemini CLI, Antigravity, LM Studio, Codex CLI, Windsurf, VS Code |
 | Mémoire quotidienne | `session_context`, `prepare_follow_up`, `get_follow_up` : contexte borné, suivis sourcés et états structurés |
 | Graphe & Compaction | `datacron graph-health` (liens cassés, orphelins, hubs, liens inter-vaults) et `datacron compact-memory` (digests mensuels du journal) |

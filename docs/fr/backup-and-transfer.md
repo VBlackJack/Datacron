@@ -35,19 +35,23 @@ laissés.
 ### Dépôts git
 
 Un dossier `.git` est copié fichier par fichier, avec ses commits, ses branches, sa configuration et
-ses hooks. Aucun programme git n'est nécessaire. Cela vaut aussi pour les archives allégées et pour
+ses hooks. Sous Linux et macOS, rends les hooks de nouveau exécutables après un import. Aucun
+programme git n'est nécessaire. Cela vaut aussi pour les archives allégées et pour
 `export --no-history` : ce que tu as commité un jour, un secret retiré depuis compris, voyage avec
 le dépôt.
 
 Les fichiers sont listés, copiés, puis listés de nouveau jusqu'à ce que plus rien ne bouge, quatre
-listages au maximum à chaque tentative. Un dépôt qui change encore est alors signalé (il a changé
-pendant la lecture) et l'archive est incomplète : relance la sauvegarde quand le travail sur ce
-dépôt est arrêté. Ce que tu modifies après le dernier listage part dans la sauvegarde suivante.
+listages au maximum à chaque tentative. Un dépôt qui change encore est alors signalé "modifié sans
+cesse pendant la lecture" (`keeps_changing` dans le manifeste) et l'archive est incomplète : relance
+la sauvegarde quand le travail sur ce dépôt est arrêté. Ce que tu modifies après le dernier listage
+part dans la sauvegarde suivante.
 
 Un dépôt peut garder une partie de son historique ailleurs : un fichier `.git` qui renvoie vers un
 autre dossier (un worktree lié par exemple), ou un fichier `objects/info/alternates`. Quand cet
-endroit est hors de ce que l'archive prend, le passage le nomme : cet historique n'est **pas**
-sauvegardé.
+endroit est hors de ce que l'archive prend, le passage affiche le fichier qui y renvoie : cet
+historique n'est **pas** sauvegardé. L'archive compte quand même comme complète, et `backup verify`
+et `backup list` ne répètent pas l'avertissement : lance une fois `datacron backup run` à la main
+pour le voir.
 
 Un worktree lié restauré à un autre endroit pointe encore vers l'ancien. Lance
 `git worktree repair <nouveau dossier du worktree>` dans le dépôt principal restauré pour le
@@ -87,8 +91,9 @@ pour un fichier de configuration, d'identités ou de journal illisible.
 Quand tous les fichiers sont pris, les deux dossiers de vault sont eux aussi attendus. Un dossier
 qui disparaît pendant le passage, ou trouvé vide alors qu'il contenait des fichiers, rend l'archive
 incomplète. Si tu as vidé le vault documents exprès, lance `backup configure --without-docs` ; quand
-il est aussi le vault de runbooks, lance `backup configure --remove`, puis de nouveau `configure`
-(les archives antérieures restent, sans plus être purgées).
+il est aussi le vault de runbooks, lance `backup configure --remove` avec les options `--vault` et
+`--memory-vault` de cette sauvegarde, puis de nouveau `configure` (les archives antérieures restent,
+sans plus être purgées).
 
 Un dossier attendu est un dossier d'écriture ou de runbooks que tu as configuré, ou dont une
 sauvegarde, même incomplète, contenait des fichiers. C'est un problème quand il est absent. Tant
@@ -205,12 +210,15 @@ disque que le vault est accepté avec un avertissement.
 Dans un terminal, quand aucun choix n'est enregistré et que des fichiers resteraient dehors,
 `configure` demande s'il faut les prendre aussi, avec leur nombre et leur taille ; la réponse
 proposée est oui. Sans terminal, ils ne sont pas pris, et la commande dit ce qui reste dehors et
-nomme `--include-docs`. Le choix appartient au vault : il est conservé quand tu changes de
-destination, jusqu'à `--without-docs`. Avant de demander la moindre confirmation, `configure`
-affiche ce que prend un passage (nombre de fichiers et taille avant compression) et combien
-d'archives sont gardées. Il nomme aussi ce qu'il ne peut pas prendre (liens, dossiers qu'il ne peut
-pas ouvrir) : chaque archive est incomplète tant qu'ils sont là. Il avertit quand la taille dépasse
-ce qu'une archive peut contenir, 64 Go, car chaque passage échouerait alors.
+nomme `--include-docs`. Un oui appartient au vault : il est conservé quand tu changes de
+destination, jusqu'à `--without-docs`. Un non n'est pas retenu : `configure` redemande à chaque
+lancement dans un terminal sans `--include-docs` ni `--without-docs`, même avec `--yes`. Après cette
+question, et avant de te demander d'accepter le dossier, `configure` affiche ce que prend un passage
+(nombre de fichiers et taille avant compression) et combien d'archives sont gardées. Il nomme aussi
+ce qu'il ne peut pas prendre (liens, dossiers qu'il ne peut pas ouvrir) : chaque archive est
+incomplète tant qu'ils sont là. Il avertit quand la taille dépasse ce qu'une archive peut contenir,
+64 Go, car chaque passage échouerait alors. Une archive contient aussi au plus un million de
+fichiers ; `configure` n'avertit pas pour cette limite.
 
 Seul `configure` crée la destination. Il y écrit un petit fichier,
 `.datacron-backup-destination`, et une sauvegarde refuse un dossier qui ne l'a pas : un disque non
@@ -276,7 +284,9 @@ datacron backup schedule --at 12:30
 `datacron backup run --if-due`. Elle se rattrape après une mise en veille et tourne aussi sur
 batterie. Avec le `datacron.exe` installé, une fenêtre de console peut apparaître pendant
 l'exécution : ne la ferme pas. Sous Linux et macOS, la commande affiche la ligne cron ou l'entrée
-launchd à installer et ne modifie rien. `--remove` supprime la tâche Windows.
+launchd à installer et ne modifie rien. `--remove` supprime la tâche Windows. Windows arrête un
+passage qui dure plus de deux heures, sans qu'aucune erreur soit enregistrée : `backup list` montre
+alors seulement **EN RETARD**. Fais le premier passage d'un gros vault à la main.
 
 Si ton poste est administré et que la tâche ne peut pas être enregistrée, tes réglages sont
 conservés et la commande à lancer autrement est affichée. Une politique d'entreprise qui restreint
@@ -325,7 +335,9 @@ construit l'archive. Prévois la taille avant compression qu'affiche `configure`
 la destination, prévois le nombre d'archives gardées, plus celle en cours d'écriture ; jusqu'à deux
 fois plus d'archives quand aucune sauvegarde n'est complète pendant des semaines. Chaque archive est
 complète à elle seule : rien n'est partagé entre deux. Les fichiers déjà compressés (images,
-documents bureautiques, archives, packs git) occupent à peu près leur propre taille.
+documents bureautiques, archives, packs git) occupent à peu près leur propre taille. Avec un dossier
+synchronisé, prévois aussi sur cet ordinateur les copies du dossier `backups`, qui contiennent les
+versions précédentes des notes : 3 complètes, jusqu'à 3 incomplètes, et celle en cours d'écriture.
 
 ## Un disque externe comme destination
 
@@ -351,8 +363,8 @@ fonctionne déjà. Ne formate qu'un disque neuf ou vide, et vérifie avant son n
 planifiée n'hérite pas des variables définies dans ton terminal.
 
 La version 2026.1222.00 ne sait pas lire un `backup.json` qui contient `include_documents`, ce
-qu'écrit `--include-docs`, ou `git_acknowledged`, ce qu'écrit la confirmation d'un dossier
-synchronisé. Pour revenir à cette version :
+qu'écrit `--include-docs` ou un oui à la question, ou `git_acknowledged`, ce qu'écrit la
+confirmation d'un dossier synchronisé. Pour revenir à cette version :
 
 1. Avec la version actuelle, lance
    `datacron backup configure --remove --vault <dossier> --memory-vault <dossier>` pour chaque vault

@@ -265,6 +265,15 @@ its `regex:` line. To add ripgrep:
 2. Restart your AI clients so they load the new version.
 3. Run `datacron doctor` to confirm that everything is still wired up.
 
+## What if my antivirus blocks a file during a backup?
+
+A file Datacron cannot read, one an antivirus blocks for example, is named in the output and in
+`manifest.json`: the archive is written but marked incomplete (exit code `3`). If it is a file no
+archive can do without (configuration, identity or journal), the run fails instead. A file the
+antivirus removed is no longer in later backups: take it from an earlier archive that holds it,
+while that archive is still kept. Datacron never changes the antivirus or its settings. See
+[Backup, export and import](backup-and-transfer.md#when-an-archive-is-incomplete).
+
 ## Where are the logs, and how do I diagnose a problem?
 
 Setup creates `<vault>/.datacron/logs/`, `datacron status --vault "VAULT_PATH"` reports the
