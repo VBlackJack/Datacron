@@ -346,6 +346,10 @@ def _source() -> str:
     return _INSTALLER.read_text(encoding="utf-8")
 
 
+def _french() -> str:
+    return _INSTALLER.with_name("datacron-french.isl").read_text(encoding="utf-8")
+
+
 def _routine(name: str) -> str:
     body = _source()
     start = re.search(rf"^(?:function|procedure) {name}\b", body, re.M)
@@ -381,7 +385,7 @@ def test_installer_write_box_is_prefilled_from_the_recorded_choice() -> None:
     assert "RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '1')" in setup
     assert "RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '0')" in setup
     assert "english.WriteSwitchConflict=" in body
-    assert "french.WriteSwitchConflict=" in body
+    assert re.search(r"^WriteSwitchConflict=", _french(), re.M)
 
 
 def test_installer_silent_mode_falls_back_to_the_recorded_memory_vault() -> None:
@@ -442,7 +446,7 @@ def test_installer_setup_messages_are_custom_messages() -> None:
     assert "'datacron setup returned exit code '" not in body
     for name in ("SetupStartFailed", "SetupExitCode"):
         assert f"english.{name}=" in body
-        assert f"french.{name}=" in body
+        assert re.search(rf"^{name}=", _french(), re.M), name
     assert "FmtMessage(CustomMessage('SetupExitCode')" in body
 
 

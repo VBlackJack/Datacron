@@ -1,0 +1,66 @@
+; Copyright 2026 Julien Bombled
+;
+; Licensed under the Apache License, Version 2.0 (the "License");
+; you may not use this file except in compliance with the License.
+; You may obtain a copy of the License at
+;
+;     http://www.apache.org/licenses/LICENSE-2.0
+;
+; Unless required by applicable law or agreed to in writing, software
+; distributed under the License is distributed on an "AS IS" BASIS,
+; WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+; See the License for the specific language governing permissions and
+; limitations under the License.
+
+; French messages of the installer. They live here, in UTF-8 without a byte order
+; mark, because the .iss stays pure ASCII; a name carries no language prefix.
+
+[Messages]
+
+[CustomMessages]
+ReinstallCaption=Configuration Datacron existante
+ReinstallDescription=Choisissez ce que cette installation doit faire avec le vault sélectionné.
+ReinstallSubCaption=Garder conserve la configuration et l'index généré. Réinitialiser les supprime avant le setup ; les identités de notes, l'audit, les logs et les fichiers Markdown restent inchangés.
+KeepConfig=Garder ma configuration Datacron actuelle (recommandé)
+ResetConfig=Réinitialiser la configuration et reconstruire l'index généré
+VaultPageCaption=Vault Markdown (Single-Vault ou Dual-Vault)
+VaultPageDescription=Choisissez le ou les dossiers que Datacron doit servir.
+VaultPageSubCaption=Vous pouvez commencer avec un dossier vide et ajouter des notes Markdown plus tard. Mode Dual-Vault (optionnel) : laissez le second champ vide pour tout garder dans un seul dossier, ou choisissez un dossier Vault Mémoire dédié pour que Datacron y stocke .datacron/ et _memory/ séparément sans toucher à votre dossier de documentation.
+PrimaryVaultLabel=Vault de documentation principal :
+MemoryVaultLabel=Vault Mémoire dédié (mode Dual-Vault optionnel - laisser vide pour un vault unique) :
+RunbookVaultLabel=Dossier des runbooks, dans l'un des vaults ci-dessus (optionnel - laisser vide pour _runbooks à côté de _memory) :
+IndexNow=Indexer ce vault maintenant
+WritePageCaption=Autoriser l'écriture de notes
+WritePageDescription=Choisissez si vos assistants IA peuvent créer des notes.
+WritePageSubCaption=Par défaut, vos assistants IA (Claude, Cursor...) peuvent LIRE vos notes mais jamais les modifier. Cochez la première case pour leur permettre aussi de créer et mettre à jour des notes - uniquement dans trois sous-dossiers dédiés (_memory, _drafts, _journal ; en mode Dual-Vault, _memory est placé dans votre Vault Mémoire). Tout le reste de vos notes reste intouchable. La case reprend le dernier choix enregistré par cet installeur ; la laisser telle quelle conserve l'autorisation actuelle, et décocher une case cochée la retire.
+EnableWriteTools=Autoriser mes assistants IA à écrire des notes (dans 3 sous-dossiers dédiés uniquement)
+MachineWideWrite=Retenir cette autorisation pour les assistants IA installés plus tard
+VaultRequiredSilent=/VAULT=<chemin> est obligatoire pour une installation silencieuse de Datacron.
+VaultQuoteRejected=Le chemin du vault ne doit pas contenir de guillemet double ; un tel chemin ne peut pas être transmis sans risque à une ligne de commande.
+SetupFailed=Datacron a été installé, mais la configuration automatique a échoué. Consultez le journal d'installation ci-dessous, corrigez le problème, puis lancez Datacron Setup depuis le menu Démarrer. Le setup retournera un code d'échec.
+SetupLogLocation=Journal d'installation : %1
+SetupRefused=Rien n'a été installé. Corrigez le problème ci-dessus, puis relancez l'installeur.
+SetupOutputTail=Dernières lignes rapportées par datacron :
+OpenCompanion=Ouvrir Datacron Companion
+PathFailed=Datacron n'a pas pu ajouter son dossier d'application au PATH utilisateur.
+DirectoryFailed=Datacron n'a pas pu créer le dossier de vault sélectionné :
+RegistryFailed=Datacron n'a pas pu mémoriser le vault pour la réinstallation et la désinstallation. Le setup automatique n'a pas été lancé.
+ResetFailed=Datacron n'a pas pu réinitialiser sa configuration et son index généré. Fermez toutes les applications IA utilisant Datacron, puis relancez l'installeur.
+UnregisterFailed=Datacron n'a pas pu retirer toutes les entrées des clients MCP. L'opération continue ; vérifiez manuellement les configurations clientes.
+ProtocolFailed=Datacron a été enregistré, mais ses instructions mémoire n'ont pas pu être installées dans tous les clients IA détectés. Relancez Datacron Setup ou utilisez "datacron protocol install --client all".
+ProtocolRemoveFailed=Datacron n'a pas pu retirer tous les blocs d'instructions mémoire installés. L'opération continue ; vérifiez manuellement les fichiers d'instructions des clients.
+SetupStartFailed=Impossible de lancer datacron.exe.
+SetupExitCode=datacron setup a retourné le code de sortie %1.
+WriteSwitchConflict=/ENABLEWRITE et /DISABLEWRITE ne peuvent pas être combinés.
+SingleVaultConflict=/SINGLEVAULT et /MEMORYVAULT= ne peuvent pas être combinés.
+PresetPageCaption=Profil de déploiement (preset optionnel)
+PresetPageDescription=Choisissez un preset entreprise optionnel ou gardez une configuration personnalisée.
+PresetPageSubCaption=Enterprise Read-Only retire l'écriture et active la durabilité stricte. Team Runbook active la durabilité stricte et les runbooks partagés. Personnalisé permet de régler les droits manuellement.
+PresetCustom=Configuration personnalisée (régler les droits à l'étape suivante)
+PresetEnterpriseReadOnly=Enterprise Read-Only (lecture seule certifiée, outils essentiels, audit strict)
+PresetTeamRunbook=Team Runbook (durabilité stricte, écritures confinées, runbooks partagés)
+PresetInvalidSilent=Valeur /PRESET= inconnue. Valeurs attendues : 'enterprise-readonly' ou 'team-runbook'.
+PresetWriteConflict=/PRESET=enterprise-readonly ne peut pas être combiné avec /ENABLEWRITE ou /MACHINEWIDEWRITE.
+PresetRunbookWriteConflict=/PRESET=team-runbook ne peut pas être combiné avec /DISABLEWRITE.
+PresetReadOnlyRunbookDrop=Le dossier des runbooks saisi sera ignoré avec le preset Enterprise Read-Only, qui n'utilise pas de runbooks. Continuer avec ce preset ?
+PresetReadOnlyRunbookConflict=/PRESET=enterprise-readonly ne peut pas être combiné avec /RUNBOOKVAULT=. Le preset Enterprise Read-Only n'utilise pas de dossier de runbooks.

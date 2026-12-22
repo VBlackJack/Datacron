@@ -38,6 +38,8 @@ import pytest
 _REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 _INSTALLER: Final[Path] = _REPO_ROOT / "packaging" / "windows" / "datacron-installer.iss"
 _VALIDATOR: Final[Path] = _REPO_ROOT / "scripts" / "verify_windows_install.py"
+_FRENCH: Final[Path] = _INSTALLER.with_name("datacron-french.isl")
+_MESSAGE_NAME: Final[re.Pattern[str]] = re.compile(r"^([A-Za-z0-9_]+)=", re.M)
 
 
 _ROUTINE: Final[re.Pattern[str]] = re.compile(r"^(?:function|procedure)\s+([A-Za-z_]\w*)", re.M)
@@ -48,6 +50,15 @@ _STRING_LITERAL: Final[re.Pattern[str]] = re.compile(r"'(?:[^']|'')*'")
 
 def _source() -> str:
     return _INSTALLER.read_text(encoding="utf-8")
+
+
+def _french() -> str:
+    """Return the French custom messages, which carry no language prefix."""
+    return _FRENCH.read_text(encoding="utf-8")
+
+
+def _french_has(name: str) -> bool:
+    return re.search(rf"^{name}=", _french(), re.M) is not None
 
 
 def _code_section() -> str:
@@ -205,7 +216,7 @@ def test_dual_vault_memory_field_is_exposed_and_wired() -> None:
     """The Windows installer wizard exposes and wires the optional Dual-Vault memory folder."""
     body = _source()
     assert "english.MemoryVaultLabel=" in body
-    assert "french.MemoryVaultLabel=" in body
+    assert _french_has("MemoryVaultLabel")
     assert "VaultPage.Add(CustomMessage('PrimaryVaultLabel'));" in body
     assert "VaultPage.Add(CustomMessage('MemoryVaultLabel'));" in body
     assert "MemoryVaultPath := NormalizePathEntry(SelectedMemoryVaultPath);" in body
@@ -217,7 +228,7 @@ def test_optional_runbook_folder_is_exposed_and_wired() -> None:
     """The wizard offers an optional runbooks folder and hands it to setup only when set."""
     body = _source()
     assert "english.RunbookVaultLabel=" in body
-    assert "french.RunbookVaultLabel=" in body
+    assert _french_has("RunbookVaultLabel")
     assert "VaultPage.Add(CustomMessage('RunbookVaultLabel'));" in body
     assert "RunbookVaultPath := NormalizePathEntry(SelectedRunbookVaultPath);" in body
     assert "if RunbookVaultPath <> '' then\n    Parameters := Parameters + ' --runbook-vault '" in (
@@ -230,9 +241,9 @@ def test_enterprise_presets_are_exposed_and_wired() -> None:
     """The installer exposes enterprise presets in wizard and silent modes."""
     body = _source()
     assert "english.PresetEnterpriseReadOnly=" in body
-    assert "french.PresetEnterpriseReadOnly=" in body
+    assert _french_has("PresetEnterpriseReadOnly")
     assert "english.PresetTeamRunbook=" in body
-    assert "french.PresetTeamRunbook=" in body
+    assert _french_has("PresetTeamRunbook")
     assert "PresetNameEnterpriseReadOnly = 'enterprise-readonly'" in body
     assert "PresetNameTeamRunbook = 'team-runbook'" in body
     assert "CommandLineValue('PRESET')" in body
@@ -291,7 +302,7 @@ def test_enterprise_readonly_never_passes_or_records_a_runbook_folder() -> None:
     assert guard in prepare
     assert "PresetReadOnlyRunbookConflict" in prepare
     assert "english.PresetReadOnlyRunbookConflict=" in body
-    assert "french.PresetReadOnlyRunbookConflict=" in body
+    assert _french_has("PresetReadOnlyRunbookConflict")
     # The wizard disables the field for that preset and does not prefill it.
     assert "VaultPage.Edits[2].Enabled := RunbookEnabled;" in body
     assert "VaultPage.Buttons[2].Enabled := RunbookEnabled;" in body
@@ -312,7 +323,7 @@ def test_readonly_preset_confirms_before_dropping_a_typed_runbook_folder() -> No
     assert "= IDYES;" in nxt
     # The confirmation is localized both ways.
     assert "english.PresetReadOnlyRunbookDrop=" in body
-    assert "french.PresetReadOnlyRunbookDrop=" in body
+    assert _french_has("PresetReadOnlyRunbookDrop")
     # The command-line conflict applies only to a preset passed on the command line.
     prepare = body[
         body.index("function PrepareToInstall") : body.index("function UserPathContains")
@@ -322,6 +333,28 @@ def test_readonly_preset_confirms_before_dropping_a_typed_runbook_folder() -> No
         "NormalizePreset(CommandLineValue('PRESET')) = PresetNameEnterpriseReadOnly"
         in prepare[at - 300 : at]
     )
+
+
+def test_both_languages_hold_exactly_the_same_messages() -> None:
+    """A message missing in one language stops the compilation, on the runner only."""
+    body = _source()
+    english = re.findall(r"^english\.([A-Za-z0-9_]+)=", body, re.M)
+    french = _MESSAGE_NAME.findall(_french().split("[CustomMessages]", 1)[1])
+
+    assert len(english) > 40, "the message scan found almost nothing, so it is broken"
+    assert sorted(french) == sorted(english)
+    assert len(set(english)) == len(english)
+    assert not re.search(r"^french\.", body, re.M), "French lives in the .isl alone"
+    assert '"compiler:Languages\\French.isl,datacron-french.isl"' in body
+
+
+def test_the_french_file_is_utf8_without_a_byte_order_mark_and_is_accented() -> None:
+    raw = _FRENCH.read_bytes()
+
+    assert not raw.startswith(b"\xef\xbb\xbf")
+    text = raw.decode("utf-8")
+    for word in ("écriture", "mémoire", "créer", "été", "Vérif".lower()):
+        assert word in text, word
 
 
 _BASE_ARGUMENTS: Final[list[str]] = [

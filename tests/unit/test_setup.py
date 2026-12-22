@@ -819,32 +819,36 @@ def test_windows_installer_write_page_uses_plain_language() -> None:
     installer = (
         Path(__file__).parents[2] / "packaging" / "windows" / "datacron-installer.iss"
     ).read_text(encoding="utf-8")
+    french = (
+        Path(__file__).parents[2] / "packaging" / "windows" / "datacron-french.isl"
+    ).read_text(encoding="utf-8")
     expected_messages = (
         "english.WritePageCaption=Allow note writing",
         "english.WritePageDescription=Choose whether your AI assistants can create notes.",
         "english.EnableWriteTools=Let my AI assistants write notes "
         "(in 3 dedicated subfolders only)",
         "english.MachineWideWrite=Remember this permission for AI assistants installed later",
-        "french.WritePageCaption=Autoriser l'ecriture de notes",
-        "french.WritePageDescription=Choisissez si vos assistants IA peuvent creer des notes.",
-        "french.EnableWriteTools=Autoriser mes assistants IA a ecrire des notes "
-        "(dans 3 sous-dossiers dedies uniquement)",
-        "french.MachineWideWrite=Retenir cette autorisation pour les assistants IA "
-        "installes plus tard",
+    )
+    expected_french = (
+        "WritePageCaption=Autoriser l'écriture de notes",
+        "WritePageDescription=Choisissez si vos assistants IA peuvent créer des notes.",
+        "EnableWriteTools=Autoriser mes assistants IA à écrire des notes "
+        "(dans 3 sous-dossiers dédiés uniquement)",
+        "MachineWideWrite=Retenir cette autorisation pour les assistants IA installés plus tard",
     )
 
     for message in expected_messages:
         assert message in installer
+    for message in expected_french:
+        assert message in french.splitlines()
     french_write_messages = [
-        line for line in installer.splitlines() if line.startswith("french.WritePage")
-    ]
-    french_write_messages.extend(
         line
-        for line in installer.splitlines()
-        if line.startswith(("french.EnableWriteTools", "french.MachineWideWrite"))
-    )
+        for line in french.splitlines()
+        if line.startswith(("WritePage", "EnableWriteTools", "MachineWideWrite"))
+    ]
     assert len(french_write_messages) == 5
-    assert all(message.isascii() for message in french_write_messages)
+    assert not french.startswith("\ufeff")
+    assert not any(line.startswith("french.") for line in installer.splitlines())
     assert "WritePage.Values[0] := InitialWriteEnabled;" in installer
     assert "WritePage.Values[1] := False;" in installer
     assert "WritePage.CheckListBox.OnClickCheck := @WritePageClickCheck;" in installer

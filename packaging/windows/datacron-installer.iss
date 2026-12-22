@@ -74,7 +74,7 @@ SignedUninstaller=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
-Name: "french"; MessagesFile: "compiler:Languages\French.isl"
+Name: "french"; MessagesFile: "compiler:Languages\French.isl,datacron-french.isl"
 
 [CustomMessages]
 english.ReinstallCaption=Existing Datacron configuration
@@ -123,52 +123,6 @@ english.PresetWriteConflict=/PRESET=enterprise-readonly cannot be combined with 
 english.PresetRunbookWriteConflict=/PRESET=team-runbook cannot be combined with /DISABLEWRITE.
 english.PresetReadOnlyRunbookDrop=The runbooks folder you entered will be ignored with the Enterprise Read-Only preset, which does not use runbooks. Continue with this preset?
 english.PresetReadOnlyRunbookConflict=/PRESET=enterprise-readonly cannot be combined with /RUNBOOKVAULT=. The Enterprise Read-Only preset does not use a runbooks folder.
-french.ReinstallCaption=Configuration Datacron existante
-french.ReinstallDescription=Choisissez ce que cette installation doit faire avec le vault selectionne.
-french.ReinstallSubCaption=Garder conserve la configuration et l'index genere. Reinitialiser les supprime avant le setup ; les identites de notes, l'audit, les logs et les fichiers Markdown restent inchanges.
-french.KeepConfig=Garder ma configuration Datacron actuelle (recommande)
-french.ResetConfig=Reinitialiser la configuration et reconstruire l'index genere
-french.VaultPageCaption=Vault Markdown (Single-Vault ou Dual-Vault)
-french.VaultPageDescription=Choisissez le ou les dossiers que Datacron doit servir.
-french.VaultPageSubCaption=Vous pouvez commencer avec un dossier vide et ajouter des notes Markdown plus tard. Mode Dual-Vault (optionnel) : laissez le second champ vide pour tout garder dans un seul dossier, ou choisissez un dossier Vault Memoire dedie pour que Datacron y stocke .datacron/ et _memory/ separement sans toucher a votre dossier de documentation.
-french.PrimaryVaultLabel=Vault de documentation principal :
-french.MemoryVaultLabel=Vault Memoire dedie (mode Dual-Vault optionnel - laisser vide pour un vault unique) :
-french.RunbookVaultLabel=Dossier des runbooks, dans l'un des vaults ci-dessus (optionnel - laisser vide pour _runbooks a cote de _memory) :
-french.IndexNow=Indexer ce vault maintenant
-french.WritePageCaption=Autoriser l'ecriture de notes
-french.WritePageDescription=Choisissez si vos assistants IA peuvent creer des notes.
-french.WritePageSubCaption=Par defaut, vos assistants IA (Claude, Cursor...) peuvent LIRE vos notes mais jamais les modifier. Cochez la premiere case pour leur permettre aussi de creer et mettre a jour des notes - uniquement dans trois sous-dossiers dedies (_memory, _drafts, _journal ; en mode Dual-Vault, _memory est place dans votre Vault Memoire). Tout le reste de vos notes reste intouchable. La case reprend le dernier choix enregistre par cet installeur ; la laisser telle quelle conserve l'autorisation actuelle, et decocher une case cochee la retire.
-french.EnableWriteTools=Autoriser mes assistants IA a ecrire des notes (dans 3 sous-dossiers dedies uniquement)
-french.MachineWideWrite=Retenir cette autorisation pour les assistants IA installes plus tard
-french.VaultRequiredSilent=/VAULT=<chemin> est obligatoire pour une installation silencieuse de Datacron.
-french.VaultQuoteRejected=Le chemin du vault ne doit pas contenir de guillemet double ; un tel chemin ne peut pas etre transmis sans risque a une ligne de commande.
-french.SetupFailed=Datacron a ete installe, mais la configuration automatique a echoue. Consultez le journal d'installation ci-dessous, corrigez le probleme, puis lancez Datacron Setup depuis le menu Demarrer. Le setup retournera un code d'echec.
-french.SetupLogLocation=Journal d'installation : %1
-french.SetupRefused=Rien n'a ete installe. Corrigez le probleme ci-dessus, puis relancez l'installeur.
-french.SetupOutputTail=Dernieres lignes rapportees par datacron :
-french.OpenCompanion=Ouvrir Datacron Companion
-french.PathFailed=Datacron n'a pas pu ajouter son dossier d'application au PATH utilisateur.
-french.DirectoryFailed=Datacron n'a pas pu creer le dossier de vault selectionne :
-french.RegistryFailed=Datacron n'a pas pu memoriser le vault pour la reinstallation et la desinstallation. Le setup automatique n'a pas ete lance.
-french.ResetFailed=Datacron n'a pas pu reinitialiser sa configuration et son index genere. Fermez toutes les applications IA utilisant Datacron, puis relancez l'installeur.
-french.UnregisterFailed=Datacron n'a pas pu retirer toutes les entrees des clients MCP. L'operation continue ; verifiez manuellement les configurations clientes.
-french.ProtocolFailed=Datacron a ete enregistre, mais ses instructions memoire n'ont pas pu etre installees dans tous les clients IA detectes. Relancez Datacron Setup ou utilisez "datacron protocol install --client all".
-french.ProtocolRemoveFailed=Datacron n'a pas pu retirer tous les blocs d'instructions memoire installes. L'operation continue ; verifiez manuellement les fichiers d'instructions des clients.
-french.SetupStartFailed=Impossible de lancer datacron.exe.
-french.SetupExitCode=datacron setup a retourne le code de sortie %1.
-french.WriteSwitchConflict=/ENABLEWRITE et /DISABLEWRITE ne peuvent pas etre combines.
-french.SingleVaultConflict=/SINGLEVAULT et /MEMORYVAULT= ne peuvent pas etre combines.
-french.PresetPageCaption=Profil de deploiement (preset optionnel)
-french.PresetPageDescription=Choisissez un preset entreprise optionnel ou gardez une configuration personnalisee.
-french.PresetPageSubCaption=Enterprise Read-Only retire l'ecriture et active la durabilite stricte. Team Runbook active la durabilite stricte et les runbooks partages. Personnalise permet de regler les droits manuellement.
-french.PresetCustom=Configuration personnalisee (regler les droits a l'etape suivante)
-french.PresetEnterpriseReadOnly=Enterprise Read-Only (lecture seule certifiee, outils essentiels, audit strict)
-french.PresetTeamRunbook=Team Runbook (durabilite stricte, ecritures confinees, runbooks partages)
-french.PresetInvalidSilent=Valeur /PRESET= inconnue. Valeurs attendues : 'enterprise-readonly' ou 'team-runbook'.
-french.PresetWriteConflict=/PRESET=enterprise-readonly ne peut pas etre combine avec /ENABLEWRITE ou /MACHINEWIDEWRITE.
-french.PresetRunbookWriteConflict=/PRESET=team-runbook ne peut pas etre combine avec /DISABLEWRITE.
-french.PresetReadOnlyRunbookDrop=Le dossier des runbooks saisi sera ignore avec le preset Enterprise Read-Only, qui n'utilise pas de runbooks. Continuer avec ce preset ?
-french.PresetReadOnlyRunbookConflict=/PRESET=enterprise-readonly ne peut pas etre combine avec /RUNBOOKVAULT=. Le preset Enterprise Read-Only n'utilise pas de dossier de runbooks.
 
 #ifndef RipgrepPath
 [InstallDelete]

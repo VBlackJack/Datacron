@@ -236,8 +236,9 @@ def test_installer_refusal_does_not_claim_an_installation() -> None:
     assert "MarkSetupFailure(" not in prepare
     assert prepare.count("MarkSetupRefusal(") == 7
     assert "CustomMessage('SetupRefused')" in _routine("MarkSetupRefusal")
-    for language in ("english", "french"):
-        assert f"{language}.SetupRefused=" in _iss()
+    assert "english.SetupRefused=" in _iss()
+    french = _INSTALLER.with_name("datacron-french.isl").read_text(encoding="utf-8")
+    assert "\nSetupRefused=Rien n'a été installé." in french
 
 
 # --- refused or locked index -------------------------------------------------------
