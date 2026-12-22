@@ -375,26 +375,37 @@ def test_companion_http_server_endpoints_and_csrf_protection(tmp_path: Path) -> 
         assert status_init == int(HTTPStatus.OK)
         assert state_init["profile_snapshot"]["content_hash"] == HASH_ABSENT
 
-        # Save Dual-Vault topology
+        # Save Dual-Vault topology: a memory folder that does not exist is asked about first
+        save_body: dict[str, object] = {
+            "expected_hash": HASH_ABSENT,
+            "profile": {
+                "vault_path": str(docs_vault),
+                "memory_vault_path": str(memory_vault),
+                "extra_read_vaults": {},
+                "ui_language": "fr",
+                "cli_timeout_seconds": 30,
+                "enable_write": True,
+                "durability": "best-effort",
+            },
+        }
+        status_ask, question = _http_json(
+            f"{base_url}api/topology", method="POST", token=token, body=save_body
+        )
+        assert status_ask == int(HTTPStatus.CONFLICT)
+        assert question["code"] == "folder_missing"
+        assert question["path"] == str(memory_vault.resolve())
+        assert not memory_vault.exists()
+        assert not profile_file.exists()
+
         status_top, state_after_top = _http_json(
             f"{base_url}api/topology",
             method="POST",
             token=token,
-            body={
-                "expected_hash": HASH_ABSENT,
-                "profile": {
-                    "vault_path": str(docs_vault),
-                    "memory_vault_path": str(memory_vault),
-                    "extra_read_vaults": {},
-                    "ui_language": "fr",
-                    "cli_timeout_seconds": 30,
-                    "enable_write": True,
-                    "durability": "best-effort",
-                },
-            },
+            body={**save_body, "create_missing": [question["path"]]},
         )
         assert status_top == int(HTTPStatus.OK)
         assert state_after_top["readiness"]["vault_mode"] == "dual"
+        assert (memory_vault / ".datacron" / "VAULT.yaml").is_file()
 
         # Synchronize index
         status_sync, sync_data = _http_json(

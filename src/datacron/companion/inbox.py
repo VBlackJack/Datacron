@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Final
 from datacron.companion.api import (
     _build_runtime_settings,
     _parse_bounded_int,
+    _require_folders_present,
     _require_valid_profile,
     companion_locale,
 )
@@ -153,10 +154,14 @@ def _refuse(locale: str, key: str, http_status: int, **extra: Any) -> InboxError
 
 
 def _open_optional(profile_path: Path | None) -> tuple[DatacronApp, Path, Settings] | None:
-    """Build the vault app, or ``None`` when no valid vault is configured yet."""
+    """Build the vault app, or ``None`` when no valid vault is configured yet.
+
+    A configured vault that is gone is refused, never listed as having no change.
+    """
     profile_snap = read_companion_profile(profile_path)
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
-    if vault_root is None or not vault_root.is_dir():
+    _require_folders_present(settings, vault_root, companion_locale(profile_path))
+    if vault_root is None:
         return None
     return build_app(settings=settings, vault_root=vault_root), vault_root, settings
 

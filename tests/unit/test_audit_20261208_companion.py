@@ -55,6 +55,7 @@ from datacron.core.operation_log import OperationRecord
 from datacron.core.paths import sidecar_index_db
 from datacron.core.policy import EnterprisePolicy, SystemPolicyError
 from datacron.core.vault_writer import FilesystemVaultWriter
+from datacron.i18n import t
 from datacron.installers.claude_desktop import MCPServerInvocation
 from datacron.installers.mcp_clients import ClientTarget
 from datacron.mcp.server import build_app
@@ -279,7 +280,11 @@ def test_api_state_maps_errors_like_the_other_get_routes(
         code, payload = _get(base_url, "/api/state", token=token)
 
     assert code == status
-    assert str(error) in payload["error"]
+    if isinstance(error, ConfigCasConflictError):
+        # The page shows its own sentence, never the hashes of the exception.
+        assert payload == {"error": t("companion.errors.settings_changed", locale="en")}
+    else:
+        assert str(error) in payload["error"]
 
 
 def test_api_state_still_serves_the_state(tmp_path: Path) -> None:
