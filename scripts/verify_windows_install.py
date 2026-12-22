@@ -65,6 +65,8 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.types import TextContent
 
 _DEFAULT_TIMEOUT = 300
+# What the installer exits with when the files are in place but setup refused.
+_SETUP_FAILED_EXIT: Final[int] = 20
 _DISPOSABLE_FLAG = "DATACRON_DISPOSABLE_MACHINE"
 _STATE_KEY: Final[str] = r"Software\Datacron"
 _VAULT_VALUE: Final[str] = "VaultRoot"
@@ -566,7 +568,11 @@ def scenario_user_path_entry_is_preserved(context: Context) -> dict[str, Any]:
 
 
 def scenario_superseded_unregistration_warns(context: Context) -> dict[str, Any]:
-    """A failed unregistration of a superseded vault is a warning, not exit 20."""
+    """A failed unregistration of a superseded vault is a warning, not exit 20.
+
+    Only the files inside the superseded folder are unregistered, so the failure
+    is provoked there: a project configuration that is not JSON.
+    """
     first_vault = context.root / "first-vault"
     first_vault.mkdir()
     destination = context.root / "app-superseded"
@@ -576,9 +582,10 @@ def scenario_superseded_unregistration_warns(context: Context) -> dict[str, Any]
 
     evidence: dict[str, Any] = {}
     try:
-        unreachable = "Z:\\datacron-does-not-exist"
-        _set_registry_string(_STATE_KEY, _VAULT_VALUE, unreachable)
-        evidence["superseded_vault"] = unreachable
+        superseded = _vault_folder(context, "superseded-vault")
+        (superseded / ".mcp.json").write_text("{ not json", encoding="utf-8")
+        _set_registry_string(_STATE_KEY, _VAULT_VALUE, str(superseded))
+        evidence["superseded_vault"] = str(superseded)
 
         second_vault = context.root / "second-vault"
         second_vault.mkdir()
@@ -592,19 +599,58 @@ def scenario_superseded_unregistration_warns(context: Context) -> dict[str, Any]
         evidence["reported_as_warning"] = "Datacron post-install warning" in text
         if second.returncode != 0:
             raise ScenarioError(f"a superseded vault left the install at exit {second.returncode}")
-        if evidence["unregistration_failed"]:
-            if not evidence["reported_as_warning"]:
-                raise ScenarioError("the failed unregistration was not reported as a warning")
-        else:
-            # Pointing the recorded vault at an unreachable drive was meant to
-            # make `datacron unregister` exit non-zero. It did not, so the
-            # install stayed at exit 0 for the ordinary reason and the warning
-            # path was never entered. Passing on that would claim the fix was
-            # measured when only its absence was.
-            evidence["inconclusive"] = True
-            evidence["note"] = "the unregistration succeeded, so the warning path was not exercised"
+        if not evidence["unregistration_failed"]:
+            raise ScenarioError(
+                "the unregistration did not fail, so the warning path was not measured"
+            )
+        if not evidence["reported_as_warning"]:
+            raise ScenarioError("the failed unregistration was not reported as a warning")
     finally:
         evidence["uninstall_exit_code"] = _uninstall(context, destination)
+    return evidence
+
+
+def _entry_vault(config: Path) -> str | None:
+    """Return the vault the Datacron entry of a JSON client configuration names."""
+    if not config.is_file():
+        return None
+    servers = json.loads(config.read_text(encoding="utf-8")).get("mcpServers", {})
+    value = servers.get("datacron", {}).get("env", {}).get("DATACRON_VAULT_ROOT")
+    return None if value is None else str(value)
+
+
+def scenario_refused_folder_change_keeps_the_previous_one(context: Context) -> dict[str, Any]:
+    """A setup refused after a change of folder leaves the assistants and the record alone."""
+    kept = _vault_folder(context, "kept-vault")
+    refused = _vault_folder(context, "refused-vault")
+    outside = _vault_folder(context, "outside-runbooks")
+    # One assistant for setup to write, on a machine that has none.
+    cursor = Path.home() / ".cursor"
+    created = not cursor.exists()
+    cursor.mkdir(exist_ok=True)
+    destination = context.root / "app-refused-change"
+    try:
+        first = _install(context, destination=destination, vault_argument=f'/VAULT="{kept}"')
+        if first.returncode != 0:
+            raise ScenarioError(f"the first installation failed with exit code {first.returncode}")
+        second = _install(
+            context,
+            destination=destination,
+            vault_argument=f'/VAULT="{refused}"',
+            extra=(f'/RUNBOOKVAULT="{outside}"',),
+        )
+        recorded = _registry_value(_STATE_KEY, _VAULT_VALUE)
+        named = _entry_vault(cursor / "mcp.json")
+        evidence = {"exit_code": second.returncode, "recorded": recorded, "entry": named}
+        if second.returncode != _SETUP_FAILED_EXIT:
+            raise ScenarioError("setup did not refuse the folders", evidence=evidence)
+        for label, value in (("recorded folder", recorded), ("assistant entry", named)):
+            if value is None or not _same_location(Path(value), kept):
+                raise ScenarioError(f"the {label} moved to {value!r}", evidence=evidence)
+    finally:
+        _uninstall(context, destination)
+        if created:
+            shutil.rmtree(cursor, ignore_errors=True)
     return evidence
 
 
@@ -1629,6 +1675,10 @@ _SCENARIOS: Final[tuple[tuple[str, Callable[[Context], dict[str, Any]]], ...]] =
     ("quote_in_vault_path_refused", scenario_quote_in_vault_path),
     ("user_path_entry_preserved", scenario_user_path_entry_is_preserved),
     ("superseded_unregistration_warns", scenario_superseded_unregistration_warns),
+    (
+        "refused_folder_change_keeps_the_previous_one",
+        scenario_refused_folder_change_keeps_the_previous_one,
+    ),
     ("silent_without_vault_refused", scenario_silent_without_vault),
 )
 

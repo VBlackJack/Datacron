@@ -436,7 +436,9 @@ def test_installer_shortcuts_follow_the_single_vault_answer() -> None:
         "PathsPrepared := True;"
     )
     setup = _routine("RunDatacronSetup")
-    assert "RegDeleteValue(HKCU, InstallerStateKey, InstallerMemoryVaultValue);" in setup
+    recorder = _routine("RecordVaultFolders")
+    assert "RegDeleteValue(HKCU, InstallerStateKey, InstallerMemoryVaultValue);" in recorder
+    assert setup.count("if not RecordVaultFolders then") == 2, "first install and update"
 
 
 def test_installer_setup_messages_are_custom_messages() -> None:

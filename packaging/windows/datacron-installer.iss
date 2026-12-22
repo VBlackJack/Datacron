@@ -114,7 +114,8 @@ english.SetupOutputTail=Last lines reported by datacron:
 english.OpenCompanion=Open Datacron Companion
 english.PathFailed=Datacron could not add its application folder to your user PATH.
 english.DirectoryFailed=Datacron could not create the selected vault folder:
-english.RegistryFailed=Datacron could not save the selected vault for reinstall and uninstall. Automatic setup was not started.
+english.RegistryFailed=Datacron could not save the selected vault for reinstall and uninstall.
+english.WriteEnvRemoved=The permission to write that was remembered for AI assistants installed later named the previous notes folder, so it was removed.
 english.ResetFailed=Datacron could not reset its configuration and generated index. Close every AI application using Datacron, then run the installer again.
 english.UnregisterFailed=Datacron could not remove every MCP client entry. The operation will continue; review the client configurations manually.
 english.ProtocolFailed=Datacron was registered, but its memory instructions could not be installed in every detected AI client. Run Datacron Setup again or use "datacron protocol install --client all".
@@ -179,6 +180,12 @@ const
   PresetNameTeamRunbook = 'team-runbook';
   SetupOutputTailLines = 8;
   SetupOutputLineChars = 200;
+  { The fixed lines setup prints for this installer, and the hidden option that
+    asks for them. An older datacron refuses the option as a usage error. }
+  SetupMarkerPrefix = '@@datacron:';
+  MarkerOption = '--installer-markers';
+  MarkerEntriesWritten = '@@datacron:entries_written';
+  UsageExitCode = 2;
 
 var
   VaultPage: TInputDirWizardPage;
@@ -205,6 +212,8 @@ var
   ResetSwitchDefault: Integer;
   InitialWriteEnabled: Boolean;
   SetupOutputTail: TStringList;
+  SetupMarkers: TStringList;
+  MarkerOptionRefused: Boolean;
 
 function CommandLineSwitchPresent(const Name: String): Boolean;
 var
@@ -553,6 +562,7 @@ var
   PreviousWriteChoice: String;
 begin
   SetupOutputTail := TStringList.Create;
+  SetupMarkers := TStringList.Create;
   { The switch chooses which option the page opens on; the operator still decides. }
   if CommandLineSwitchPresent('RESETCONFIG') then
     ResetSwitchDefault := 1
@@ -886,6 +896,13 @@ begin
   Log('datacron: ' + S);
   if Trim(S) = '' then
     Exit;
+  if Pos(SetupMarkerPrefix, S) = 1 then
+  begin
+    SetupMarkers.Add(Trim(S));
+    Exit;
+  end;
+  if Pos(MarkerOption, S) > 0 then
+    MarkerOptionRefused := True;
   SetupOutputTail.Add(Copy(S, 1, SetupOutputLineChars));
   if SetupOutputTail.Count > SetupOutputTailLines then
     SetupOutputTail.Delete(0);
@@ -899,6 +916,8 @@ function RunDatacronCaptured(
 ): Boolean;
 begin
   SetupOutputTail.Clear;
+  SetupMarkers.Clear;
+  MarkerOptionRefused := False;
   try
     Result := ExecAndLogOutput(
       ExecutablePath,
@@ -913,6 +932,22 @@ begin
     { Raised when the output cannot be redirected: report it as a start failure. }
     Log(GetExceptionMessage);
     Result := False;
+  end;
+end;
+
+{ Ask for the markers, and run exactly as before with a datacron without them. }
+function RunSetupCommand(
+  const ExecutablePath, Parameters: String;
+  var ResultCode: Integer
+): Boolean;
+begin
+  Result := RunDatacronCaptured(
+    ExecutablePath, Parameters + ' ' + MarkerOption, ResultCode
+  );
+  if Result and (ResultCode = UsageExitCode) and MarkerOptionRefused then
+  begin
+    Log('This datacron does not know ' + MarkerOption + '; running setup without it.');
+    Result := RunDatacronCaptured(ExecutablePath, Parameters, ResultCode);
   end;
 end;
 
@@ -1192,61 +1227,17 @@ begin
   Log('Removed the user write allowlist created by this installation.');
 end;
 
-procedure RunDatacronSetup;
-var
-  ExecutablePath: String;
-  Parameters: String;
-  ResetConfiguration: Boolean;
-  Choice: Integer;
-  MachineWide: Boolean;
-  HadWriteEnv: Boolean;
-  ResultCode: Integer;
+{ The folders the next run of this installer starts from. }
+function RecordVaultFolders: Boolean;
 begin
-  if not AddAppToUserPath then
-  begin
-    MarkSetupFailure(CustomMessage('PathFailed'));
-    Exit;
-  end;
-
-  ExecutablePath := ExpandConstant('{app}\datacron.exe');
-  if (Trim(PreviousVaultPath) <> '') and
-     (CompareText(
-       NormalizePathEntry(PreviousVaultPath),
-       NormalizePathEntry(VaultPath)
-     ) <> 0) then
-  begin
-    Parameters :=
-      'unregister --yes --client all --scope both --vault ' +
-      QuotedArgument(NormalizePathEntry(PreviousVaultPath));
-    if not Exec(
-      ExecutablePath,
-      Parameters,
-      ExpandConstant('{app}'),
-      SW_HIDE,
-      ewWaitUntilTerminated,
-      ResultCode
-    ) then
-      MarkSetupWarning(CustomMessage('UnregisterFailed'))
-    else if ResultCode <> 0 then
-    begin
-      Log(
-        'Datacron old-vault unregistration returned exit code ' +
-        IntToStr(ResultCode) + '.'
-      );
-      MarkSetupWarning(CustomMessage('UnregisterFailed'));
-    end;
-  end;
-
-  if not RegWriteStringValue(
+  Result := RegWriteStringValue(
     HKCU,
     InstallerStateKey,
     InstallerVaultValue,
     VaultPath
-  ) then
-  begin
-    MarkSetupFailure(CustomMessage('RegistryFailed'));
+  );
+  if not Result then
     Exit;
-  end;
   if MemoryVaultPath <> '' then
     RegWriteStringValue(
       HKCU,
@@ -1265,6 +1256,72 @@ begin
     )
   else
     RegDeleteValue(HKCU, InstallerStateKey, InstallerRunbookVaultValue);
+end;
+
+{ Delete the user write allowlist only while it still holds exactly what this
+  installer recorded creating, and hand the value back so it can be restored. }
+function TakeBackCreatedWriteEnv(var Value: String): Boolean;
+var
+  AddedValue: String;
+begin
+  Result := False;
+  if not RegQueryStringValue(HKCU, InstallerStateKey, InstallerWriteEnvValue, AddedValue) then
+    Exit;
+  if not RegQueryStringValue(HKCU, UserEnvironmentKey, WriteEnvName, Value) then
+    Exit;
+  if Value <> AddedValue then
+    Exit;
+  Result := RegDeleteValue(HKCU, UserEnvironmentKey, WriteEnvName);
+end;
+
+procedure RestoreWriteEnv(const Value: String);
+begin
+  if Pos('%', Value) > 0 then
+    RegWriteExpandStringValue(HKCU, UserEnvironmentKey, WriteEnvName, Value)
+  else
+    RegWriteStringValue(HKCU, UserEnvironmentKey, WriteEnvName, Value);
+  Log('Restored the user write allowlist: setup wrote nothing.');
+end;
+
+procedure RunDatacronSetup;
+var
+  ExecutablePath: String;
+  Parameters: String;
+  ResetConfiguration: Boolean;
+  Choice: Integer;
+  MachineWide: Boolean;
+  HadWriteEnv: Boolean;
+  ResultCode: Integer;
+  SetupCode: Integer;
+  Updating: Boolean;
+  FolderChanged: Boolean;
+  Started: Boolean;
+  EntriesWritten: Boolean;
+  StaleWriteEnvRemoved: Boolean;
+  StaleWriteEnv: String;
+begin
+  if not AddAppToUserPath then
+  begin
+    MarkSetupFailure(CustomMessage('PathFailed'));
+    Exit;
+  end;
+
+  ExecutablePath := ExpandConstant('{app}\datacron.exe');
+  Updating := Trim(PreviousVaultPath) <> '';
+  FolderChanged := Updating and
+    (CompareText(
+      NormalizePathEntry(PreviousVaultPath),
+      NormalizePathEntry(VaultPath)
+    ) <> 0);
+  { A first install records the folders before setup, so that uninstall knows
+    the vault whatever happens next. An update records them only once setup has
+    written them into an assistant: until then the previous ones stay true. }
+  if not Updating then
+    if not RecordVaultFolders then
+    begin
+      MarkSetupFailure(CustomMessage('RegistryFailed'));
+      Exit;
+    end;
 
   ResetConfiguration := ResetConfigurationRequested;
   { User scope only: project scope writes five client configs and their backups
@@ -1302,17 +1359,74 @@ begin
     Parameters := Parameters + ' --no-write';
   if MachineWide then
     Parameters := Parameters + ' --machine-wide-write';
+  { setup keeps a user write allowlist it finds, which after a change of folder
+    names the previous one. Take back the one this installer created, first. }
+  StaleWriteEnvRemoved := False;
+  if FolderChanged then
+    StaleWriteEnvRemoved := TakeBackCreatedWriteEnv(StaleWriteEnv);
   HadWriteEnv := RegValueExists(HKCU, UserEnvironmentKey, WriteEnvName);
 
-  if not RunDatacronCaptured(ExecutablePath, Parameters, ResultCode) then
+  Started := RunSetupCommand(ExecutablePath, Parameters, ResultCode);
+  SetupCode := ResultCode;
+  EntriesWritten := Started and
+    ((SetupCode = 0) or (SetupMarkers.IndexOf(MarkerEntriesWritten) >= 0));
+
+  if StaleWriteEnvRemoved then
+  begin
+    if EntriesWritten then
+    begin
+      RegDeleteValue(HKCU, InstallerStateKey, InstallerWriteEnvValue);
+      Log('Removed the user write allowlist of the previous notes folder.');
+      if (not MachineWide) and (not WizardSilent) then
+        SuppressibleMsgBox(
+          CustomMessage('WriteEnvRemoved'), mbInformation, MB_OK, IDOK
+        );
+    end
+    else
+      RestoreWriteEnv(StaleWriteEnv);
+  end;
+
+  if Updating and EntriesWritten then
+  begin
+    if not RecordVaultFolders then
+      MarkSetupFailure(CustomMessage('RegistryFailed'));
+    if FolderChanged then
+    begin
+      { setup has already replaced the user entries. Only the files an earlier
+        release wrote inside the previous folder are left, and 'both' would now
+        remove the new entries. }
+      Parameters :=
+        'unregister --yes --client all --scope project --vault ' +
+        QuotedArgument(NormalizePathEntry(PreviousVaultPath));
+      if not Exec(
+        ExecutablePath,
+        Parameters,
+        ExpandConstant('{app}'),
+        SW_HIDE,
+        ewWaitUntilTerminated,
+        ResultCode
+      ) then
+        MarkSetupWarning(CustomMessage('UnregisterFailed'))
+      else if ResultCode <> 0 then
+      begin
+        Log(
+          'Datacron old-vault unregistration returned exit code ' +
+          IntToStr(ResultCode) + '.'
+        );
+        MarkSetupWarning(CustomMessage('UnregisterFailed'));
+      end;
+    end;
+  end;
+
+  if not Started then
     MarkSetupFailure(CustomMessage('SetupStartFailed'))
-  else if ResultCode <> 0 then
+  else if SetupCode <> 0 then
   begin
     if ResetConfiguration then
       MarkSetupFailure(WithOutputTail(CustomMessage('ResetFailed')))
     else
       MarkSetupFailure(WithOutputTail(
-        FmtMessage(CustomMessage('SetupExitCode'), [IntToStr(ResultCode)])
+        FmtMessage(CustomMessage('SetupExitCode'), [IntToStr(SetupCode)])
       ));
   end
   else

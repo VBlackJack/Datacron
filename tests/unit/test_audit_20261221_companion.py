@@ -227,7 +227,11 @@ def test_installer_shows_what_setup_reported() -> None:
     assert "ExecAndLogOutput(" in capture
     assert "Log('datacron: ' + S);" in _routine("CaptureSetupLine")
     setup = _routine("RunDatacronSetup")
-    assert setup.count("RunDatacronCaptured(") == 2
+    # One run of setup, through the helper that retries without the marker option,
+    # and one of the protocol install.
+    assert setup.count("RunSetupCommand(") == 1
+    assert setup.count("RunDatacronCaptured(") == 1
+    assert _routine("RunSetupCommand").count("RunDatacronCaptured(") == 2
     assert setup.count("WithOutputTail(") == 3
 
 

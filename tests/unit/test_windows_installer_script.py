@@ -208,6 +208,7 @@ def test_each_installer_finding_has_a_scenario_that_would_catch_it() -> None:
         "user_path_entry_preserved",
         "superseded_unregistration_warns",
         "silent_without_vault_refused",
+        "refused_folder_change_keeps_the_previous_one",
     } <= names
     assert "RESETCONFIG" in module._MANUAL_STEP, "the wizard step is still owed and must say so"
 
@@ -421,6 +422,43 @@ def test_folder_combinations_setup_refuses_are_refused_on_their_page() -> None:
     assert nxt.index("if WizardSilent then") < nxt.index("Result := NotesFolderAccepted")
 
 
+def test_an_update_records_the_folders_only_after_setup_wrote_them() -> None:
+    """A setup that fails must leave the assistants and the remembered folder alone."""
+    setup = _routine_text("RunDatacronSetup")
+    run = setup.index("RunSetupCommand(")
+
+    first_install = setup.index("if not Updating then")
+    assert first_install < setup.index("RecordVaultFolders") < run
+    assert setup.index("if Updating and EntriesWritten then") > run
+    assert setup.rindex("RecordVaultFolders") > run
+    assert setup.index("'unregister ") > run
+    assert "--scope project --vault" in setup
+    assert "--scope both" not in setup
+    assert "SetupMarkers.IndexOf(MarkerEntriesWritten)" in setup
+    assert setup.count("InstallerVaultValue") == 0, "one writer of the folders"
+
+
+def test_a_setup_without_the_marker_option_runs_as_before() -> None:
+    body = _source()
+    helper = _routine_text("RunSetupCommand")
+
+    assert "MarkerOption = '--installer-markers';" in body
+    assert "(ResultCode = UsageExitCode) and MarkerOptionRefused" in helper
+    assert "RunDatacronCaptured(ExecutablePath, Parameters, ResultCode)" in helper
+    assert "MarkerOptionRefused := True;" in _routine_text("CaptureSetupLine")
+
+
+def test_a_write_allowlist_of_the_previous_folder_is_taken_back_and_restorable() -> None:
+    setup = _routine_text("RunDatacronSetup")
+    take = _routine_text("TakeBackCreatedWriteEnv")
+
+    assert take.index("if Value <> AddedValue then") < take.index("RegDeleteValue")
+    removal = setup.index("TakeBackCreatedWriteEnv(StaleWriteEnv)")
+    assert setup.index("if FolderChanged then") < removal
+    assert removal < setup.index("HadWriteEnv := RegValueExists") < setup.index("RunSetupCommand(")
+    assert "RestoreWriteEnv(StaleWriteEnv)" in setup
+
+
 _BASE_ARGUMENTS: Final[list[str]] = [
     "--installer",
     "setup.exe",
@@ -440,10 +478,10 @@ def _validate(extra: list[str]) -> None:
     module._validate_arguments(parser, parser.parse_args([*_BASE_ARGUMENTS, *extra]))
 
 
-def test_the_validator_knows_both_ripgrep_scenarios_without_changing_the_seven() -> None:
-    """The ripgrep scenarios are optional: the original seven and their order stay."""
+def test_the_validator_knows_both_ripgrep_scenarios_without_changing_the_others() -> None:
+    """The ripgrep scenarios are optional: the eight that always run stay as they are."""
     module = _validator_module()
-    assert len(module._SCENARIOS) == 7
+    assert len(module._SCENARIOS) == 8
     optional = {name: required for name, _run, required in module._OPTIONAL_SCENARIOS}
 
     assert set(optional) == {
