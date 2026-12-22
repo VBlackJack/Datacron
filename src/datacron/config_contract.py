@@ -48,6 +48,7 @@ from datacron.core.paths import (
 )
 from datacron.core.policy import SystemPolicyError, load_system_policy
 from datacron.core.scope import LinkedPathError, assert_path_chain_without_links
+from datacron.core.vault import has_pending_batch_receipt
 from datacron.core.vault_writer import VaultLockBusyError, hold_sidecar_lock
 from datacron.i18n import SUPPORTED_LOCALES, t
 
@@ -71,6 +72,7 @@ __all__ = [
     "CompanionProfileSnapshot",
     "ConfigCasConflictError",
     "ConfigContractError",
+    "ConfigPendingBatchError",
     "ConfigReadOnlyError",
     "ConfigValidationError",
     "ConfigValuesFileError",
@@ -141,6 +143,12 @@ class ConfigReadOnlyError(ConfigContractError):
     """Raised when a configuration write is refused because read-only mode is active."""
 
     exit_code: int = EXIT_VALIDATION_ERROR
+
+
+class ConfigPendingBatchError(ConfigContractError):
+    """Raised when VAULT.yaml must stay as it is until a batch is recovered."""
+
+    exit_code: int = EXIT_CAS_CONFLICT
 
 
 class ConfigCasConflictError(ConfigContractError):
@@ -644,6 +652,9 @@ def write_vault_config_cas(
     )
     try:
         with lock:
+            # Recovery compares the file with the pending receipt.
+            if not dry_run and has_pending_batch_receipt(raw_cfg_path.parent):
+                raise ConfigPendingBatchError(t("config_contract.pending_batch"))
             return _write_vault_config_locked(
                 vault_root,
                 resolved_root,

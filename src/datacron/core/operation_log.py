@@ -35,6 +35,7 @@ from datacron.core.config import (
     SIDECAR_DIR_NAME,
 )
 from datacron.core.durability import (
+    RecoveryRequiredError,
     UnexpectedRecoveryEntryError,
     atomic_durable_write,
     durable_flush_directory,
@@ -45,8 +46,8 @@ from datacron.core.durability import (
 )
 from datacron.core.hashing import sha256_bytes
 from datacron.core.logger import get_logger
+from datacron.core.paths import PathConfinementError, strict_json_loads
 from datacron.core.paths import is_link_stat as _is_link
-from datacron.core.paths import strict_json_loads
 
 JsonScalar: TypeAlias = str | int | float | bool | None
 
@@ -786,13 +787,18 @@ class OperationJournal:
             return False
 
     def forget_committed_debris(self, operation_id: str) -> None:
-        """Drop the mark once the receipt is gone."""
+        """Drop the mark once the receipt is gone, in one attempt.
+
+        This runs under the writer lock on every write, so a mark another program
+        holds, or an entry that is not one of our marks, is left for a later sweep
+        without waiting.
+        """
         try:
             marker = self._cleanup_marker(operation_id)
-            if marker.exists():
-                unlink_with_windows_retry(marker, missing_ok=True)
+            if marker.is_file():
+                marker.unlink(missing_ok=True)
         except (OSError, OperationLogError) as exc:
-            _LOGGER.warning("Could not remove cleanup marker %s: %s", operation_id, exc)
+            _LOGGER.debug("Cleanup marker left in place %s: %s", operation_id, exc)
 
     def committed_marks(self) -> tuple[str, ...]:
         """Return the operation and batch ids currently marked as debris."""
@@ -1417,6 +1423,19 @@ def _iter_lines_reverse(stream: BinaryIO, end: int) -> Iterator[tuple[int, bytes
 _TAIL_READ_CHUNK_BYTES: Final[int] = 4096
 _TAIL_RECORDS_COUNT: Final[int] = 2
 _TAIL_REQUIRED_NEWLINES: Final[int] = _TAIL_RECORDS_COUNT + 1
+
+
+def is_held_file_failure(exc: BaseException) -> bool:
+    """Return whether ``exc`` reports a file that could not be used just now.
+
+    An ``OperationLogError`` counts when an ``OSError`` caused it: a journal
+    another program holds is retried, a damaged one is not. Refused paths,
+    recovery refusals and missing files do not clear by trying again.
+    """
+    cause = exc.__cause__ if isinstance(exc, OperationLogError) else exc
+    return isinstance(cause, OSError) and not isinstance(
+        cause, PathConfinementError | RecoveryRequiredError | FileNotFoundError
+    )
 
 
 def _read_tail_records(path: Path) -> list[tuple[OperationRecord, bytes]]:

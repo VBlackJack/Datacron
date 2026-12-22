@@ -29,7 +29,7 @@ if sys.platform == "win32":
     from ctypes import wintypes
 
 from datacron.core.config import Settings, VaultConfig
-from datacron.core.durability import WritePolicy, probe_directory_durability
+from datacron.core.durability import WritePolicy, probe_directory_durability, single_attempt_reads
 from datacron.core.logger import get_logger
 from datacron.core.paths import resolve_sidecar_root, sidecar_index_db
 from datacron.core.protocols import VaultReader
@@ -108,14 +108,15 @@ async def _live_note_identities(reader: VaultReader) -> dict[str, tuple[str, str
     every rebuild, the one command meant to repair the index.
     """
     identities: dict[str, tuple[str, str]] = {}
-    for rel_path, path in (await reader.note_paths()).items():
-        try:
-            note = await reader.read_note(path)
-        except (OSError, ValueError) as exc:
-            _LOGGER.warning("Rebuild check skips unreadable note %s: %s", path, exc)
-            continue
-        identities[rel_path] = (note.id, note.content_hash)
-        del note
+    with single_attempt_reads():
+        for rel_path, path in (await reader.note_paths()).items():
+            try:
+                note = await reader.read_note(path)
+            except (OSError, ValueError) as exc:
+                _LOGGER.warning("Rebuild check skips unreadable note %s: %s", path, exc)
+                continue
+            identities[rel_path] = (note.id, note.content_hash)
+            del note
     return identities
 
 

@@ -80,12 +80,14 @@ from datacron.core.config import (
 )
 from datacron.core.durability import (
     DurabilityStatus,
+    RecoveryDeferredError,
     RecoveryRequiredError,
     WritePolicy,
     probe_directory_durability,
 )
 from datacron.core.logger import configure_logging, get_logger, shutdown_logging
 from datacron.core.memory_protocol import PROTOCOL_BLOCK
+from datacron.core.operation_log import OperationLogError, is_held_file_failure
 from datacron.core.paths import (
     assert_within_read_paths,
     effective_extra_read_vaults,
@@ -786,6 +788,13 @@ async def _startup_recover_operations(app: DatacronApp) -> None:
             exc,
         )
         return
+    except RecoveryDeferredError as exc:
+        _LOGGER.warning(
+            "Startup operation-log recovery deferred: %s; tools will register now "
+            "and recovery is retried on the next write",
+            exc,
+        )
+        return
     except RecoveryRequiredError as exc:
         # A stray file in a recovery directory, or batch evidence this scope may
         # not recover, used to abort the lifespan: the client saw no tool at all.
@@ -795,6 +804,19 @@ async def _startup_recover_operations(app: DatacronApp) -> None:
             "Startup operation-log recovery blocked: %s; tools will register and reads "
             "remain available",
             exc,
+        )
+        return
+    except (OSError, OperationLogError) as exc:
+        # A journal or a note held by another program is not damage: starting
+        # keeps reads available, and the next write retries the recovery.
+        cause = exc.__cause__ if isinstance(exc, OperationLogError) else exc
+        if not (is_held_file_failure(exc) and isinstance(cause, PermissionError)):
+            raise
+        _LOGGER.warning(
+            "Startup operation-log recovery deferred, a file is unavailable: %s: %s; "
+            "tools will register now and recovery is retried on the next write",
+            exc,
+            exc.__cause__ or exc,
         )
         return
     if recovered:

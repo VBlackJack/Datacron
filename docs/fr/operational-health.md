@@ -36,7 +36,9 @@ La réponse contient :
   (`effective_writes_enabled`). Cette conjonction est un prérequis de politique/configuration,
   pas la preuve que les ACL, l'espace libre, l'état de récupération ou une E/S concrète
   autoriseront l'écriture ;
-- `recovery` : besoin éventuel de réparer explicitement des opérations bloquées, leur nombre et,
+- `recovery` : `pending_batch`, présent et vrai tant qu'un lot d'organisation attend sa récupération (la
+  prochaine écriture le termine dès qu'aucun autre programme ne tient ses fichiers), besoin
+  éventuel de réparer explicitement des opérations bloquées, leur nombre et,
   avec `detail=full`, des preuves bornées sans contenu de note, ainsi que `unexpected_entries`,
   les chemins relatifs au vault des fichiers d'un répertoire de reprise que la reprise ne sait pas
   classer (voir plus bas). Il reflète le dernier balayage de reprise de n'importe quel écrivain

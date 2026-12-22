@@ -59,7 +59,11 @@ from datacron.companion.inbox import (
     review_companion_inbox,
 )
 from datacron.companion.ui import render_companion_html
-from datacron.config_contract import ConfigCasConflictError, ConfigValidationError
+from datacron.config_contract import (
+    ConfigCasConflictError,
+    ConfigPendingBatchError,
+    ConfigValidationError,
+)
 from datacron.core.durability import ReadOnlyModeError, VaultLockBusyError
 from datacron.core.logger import get_logger
 from datacron.core.operation_log import OperationLogError
@@ -387,7 +391,7 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
             else:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-        except (ConfigCasConflictError, OperationLogError) as exc:
+        except (ConfigCasConflictError, ConfigPendingBatchError, OperationLogError) as exc:
             self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
         except (ConfigValidationError, MigrationError, ValueError, FileNotFoundError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

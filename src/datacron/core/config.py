@@ -268,6 +268,8 @@ INDEX_DIR_NAME: Final[str] = "index"
 INDEX_DB_FILENAME: Final[str] = "datacron.db"
 HISTORY_DIR_NAME: Final[str] = "history"
 OPLOG_DIR_NAME: Final[str] = "oplog"
+BATCHES_DIR_NAME: Final[str] = "batches"
+BATCH_PENDING_DIR_NAME: Final[str] = "pending"
 OPLOG_PENDING_DIR_NAME: Final[str] = "pending"
 # Companion memory inbox. The review marks live in a sidecar file keyed by operation id,
 # never in the operation journal or in a note.

@@ -22,7 +22,7 @@ import sqlite3
 import sys
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final, final
 from uuid import uuid4
@@ -56,6 +56,7 @@ from datacron.core.durability import (
     IDENTITY_LOCK_KEY,
     VAULT_CONFIG_LOCK_KEY,
     DurabilityStatus,
+    RecoveryDeferredError,
     RecoveryRequiredError,
     UnexpectedRecoveryEntryError,
     VaultLockBusyError,
@@ -78,6 +79,7 @@ from datacron.core.operation_log import (
     OperationJournal,
     OperationLogError,
     OperationRecord,
+    is_held_file_failure,
 )
 from datacron.core.paths import (
     PathConfinementError,
@@ -627,12 +629,26 @@ class FilesystemVaultWriter:
         actor: str,
     ) -> RecoveryRepairResult:
         with self._advisory_lock("mutation"):
-            return self._repair_recovery_sync(
+            result = self._repair_recovery_sync(
                 operation_id,
                 action,
                 expected_disk_hash,
                 actor,
             )
+        # Outside the lock: the warning walks the whole vault.
+        return self._with_shared_id_paths(result)
+
+    def _with_shared_id_paths(self, result: RecoveryRepairResult) -> RecoveryRepairResult:
+        """Add the other holders of a restored note's id to a committed repair."""
+        if result.before_hash is not None:
+            return result
+        try:
+            restored = self._resolve_record_candidate(result.rel_path)
+            shared = self._shared_id_paths(restored, restored.read_bytes())
+        except (OSError, ValueError, OperationLogError) as exc:
+            _LOGGER.warning("Could not look for notes sharing the restored id: %s", exc)
+            return result
+        return replace(result, shared_id_paths=shared)
 
     def _purge_history_guarded_sync(self) -> list[str]:
         with self._advisory_lock("mutation"):
@@ -1127,6 +1143,20 @@ class FilesystemVaultWriter:
         except UnexpectedRecoveryEntryError as exc:
             self._recovery_state.outcome = RecoveryOutcome(unexpected_entries=exc.entries)
             raise
+        except (OSError, OperationLogError) as exc:
+            # The scan may stop before batch recovery ran at all.
+            if not is_held_file_failure(exc):
+                raise
+            if recover_organization_batches:
+                self._batch_transaction.recovery_deferred_by_read = True
+            cause = exc.__cause__ if isinstance(exc, OperationLogError) else exc
+            if not isinstance(cause, PermissionError):
+                raise
+            _LOGGER.warning("Recovery deferred: %s: %s", exc, cause)
+            raise RecoveryDeferredError(
+                "recovery required: another program holds a file that recovery needs; "
+                "this call wrote nothing"
+            ) from exc
 
     def _sweep_stale_marks(self) -> None:
         with self._advisory_lock("oplog"):
@@ -1271,14 +1301,22 @@ class FilesystemVaultWriter:
     def _only_committed_leftovers_remain(self) -> bool:
         """Clean up committed receipts and report whether a write may go on.
 
-        Pending batches are asked for again afterwards. A receipt still held is
-        let through only when the cleanup saw it and recognized it as committed;
-        a pending batch nothing accounts for refuses the write.
+        Pending batches are asked for again afterwards. Every receipt still there
+        must be one the cleanup recognized as committed: one that arrived since,
+        or a pending batch nothing accounts for, refuses the write. So does a
+        receipt another program holds too firmly to be read.
         """
-        unfinished = self._batch_transaction.finish_committed_cleanup()
+        try:
+            committed = self._batch_transaction.finish_committed_cleanup()
+        except OperationLogError as exc:
+            if not is_held_file_failure(exc):
+                raise
+            _LOGGER.warning("Could not read a pending organization batch: %s", exc)
+            return False
         if not self._batch_transaction.has_pending_batches():
             return True
-        return not unfinished and bool(self._batch_transaction.pending_batch_ids())
+        remaining = self._batch_transaction.pending_batch_ids()
+        return bool(remaining) and remaining <= committed
 
     def _inspect_recovery_sync(self) -> tuple[BlockedOperation, ...]:
         """Report blocked operations without changing durable state.
@@ -1448,9 +1486,6 @@ class FilesystemVaultWriter:
             action=action,
             before_hash=current_hash,
             after_hash=repair.after_hash,
-            shared_id_paths=(
-                self._shared_id_paths(candidate, after_bytes) if current_hash is None else ()
-            ),
         )
 
     def _refresh_recovery_outcome_after_repair(self, repaired_operation_id: str) -> None:
@@ -2127,10 +2162,17 @@ class FilesystemVaultWriter:
             return ()
         note_id = match.group(1)
         return tuple(
-            self._safe_relative_path(path).as_posix()
+            self._display_path(path)
             for path in self._notes_with_frontmatter_id(note_id)
             if not path.samefile(restored)
         )
+
+    def _display_path(self, path: Path) -> str:
+        """Name a note relative to the vault, or as it is when outside it."""
+        try:
+            return self._safe_relative_path(path).as_posix()
+        except (OSError, ValueError):
+            return str(path)
 
 
 def _configured_eol(policy: str) -> str:

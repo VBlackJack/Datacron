@@ -37,6 +37,7 @@ from datacron.core.config import (
     LIST_NOTES_MAX_RESULT_COUNT,
     TOKEN_ESTIMATE_CHARS_PER_TOKEN,
 )
+from datacron.core.durability import single_attempt_reads
 from datacron.core.frontmatter import (
     FrontmatterError,
     coerce_string_list,
@@ -1558,7 +1559,8 @@ async def _walk_for_unindexed_note(app: DatacronApp, note_id: str) -> Note | Non
         if entry is not None and entry[2] is not None and entry[2] == fs_mtime_ns:
             continue
         try:
-            note = await app.vault_reader.read_note(path)
+            with single_attempt_reads():
+                note = await app.vault_reader.read_note(path)
         except (OSError, ValueError, NoteAdmissionError, PathConfinementError):
             continue
         if note.id == note_id:

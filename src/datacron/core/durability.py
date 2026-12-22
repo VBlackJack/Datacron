@@ -23,6 +23,7 @@ import sys
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, NoReturn, TypeVar, final
@@ -52,6 +53,7 @@ __all__ = [
     "DurabilityUnavailableError",
     "ReadOnlyModeError",
     "ReadOnlyVaultError",
+    "RecoveryDeferredError",
     "RecoveryRequiredError",
     "UnexpectedRecoveryEntryError",
     "VaultLockBusyError",
@@ -67,6 +69,7 @@ __all__ = [
     "read_bytes_with_windows_retry",
     "replace_with_windows_retry",
     "rmdir_with_windows_retry",
+    "single_attempt_reads",
     "unlink_with_windows_retry",
     "unlock_advisory_handle",
     "with_windows_retry",
@@ -114,6 +117,12 @@ class RecoveryRequiredError(PermissionError):
     """Raised when quarantined operation evidence blocks every mutation."""
 
     code: Final[str] = RECOVERY_REQUIRED_CODE
+
+
+class RecoveryDeferredError(RecoveryRequiredError):
+    """Raised when recovery must wait for a file another program holds."""
+
+    retryable: Final[bool] = True
 
 
 class UnexpectedRecoveryEntryError(RecoveryRequiredError):
@@ -335,6 +344,24 @@ def with_windows_retry(operation: Callable[[], _T], *, path: Path, action: str) 
     raise RuntimeError(f"{action} retry loop exited without a result for {path}")
 
 
+_SINGLE_ATTEMPT_READS: ContextVar[bool] = ContextVar("datacron_single_attempt_reads", default=False)
+
+
+@contextmanager
+def single_attempt_reads() -> Iterator[None]:
+    """Make note reads try once, for a scan that skips what it cannot read.
+
+    A scan over the vault would otherwise pay the whole retry delay for every
+    note another program keeps open. The setting follows the current task and
+    the threads it starts.
+    """
+    token = _SINGLE_ATTEMPT_READS.set(True)
+    try:
+        yield
+    finally:
+        _SINGLE_ATTEMPT_READS.reset(token)
+
+
 def read_bytes_with_windows_retry(path: Path) -> bytes:
     """Read a file's exact bytes, retrying only transient Windows sharing errors.
 
@@ -343,6 +370,8 @@ def read_bytes_with_windows_retry(path: Path) -> bytes:
     for a few milliseconds. The write itself is already committed, so failing
     the reader turns a durable, successful mutation into a caller-visible error.
     """
+    if _SINGLE_ATTEMPT_READS.get():
+        return path.read_bytes()
     return with_windows_retry(path.read_bytes, path=path, action="note read")
 
 

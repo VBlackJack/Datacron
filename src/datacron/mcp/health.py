@@ -25,9 +25,9 @@ from typing import TYPE_CHECKING, Any, Final
 from datacron import __version__
 from datacron.backup_health import read_backup_health
 from datacron.core.hashing import index_generation_hash
-from datacron.core.paths import resolve_vault_rel_target
+from datacron.core.paths import resolve_vault_rel_target, sidecar_dir
 from datacron.core.scope import SingleTenantVaultScope
-from datacron.core.vault import FilesystemVaultReader
+from datacron.core.vault import FilesystemVaultReader, has_pending_batch_receipt
 from datacron.mcp.bounds import bounded_count
 from datacron.mcp.guidance import health_guidance
 from datacron.mcp.sandbox import sanitize_metadata_value, sanitize_payload_strings
@@ -183,11 +183,13 @@ async def build_health(
     scrubber_critical = isinstance(scrubber_anomaly_count, int) and scrubber_anomaly_count > 0
     recovery_blocked = app.vault_writer.recovery_blocked
     recovery_unexpected = app.vault_writer.recovery_unexpected_entries
+    pending_batch = has_pending_batch_receipt(sidecar_dir(app.vault_root, settings=app.settings))
     healthy = (
         not stale_paths
         and _integrity_is_clean(scan)
         and not recovery_blocked
         and not recovery_unexpected
+        and not pending_batch
         and (app.settings.durability != "strict" or app.durability_status.directory_flush_supported)
     )
     integrity = _build_integrity(scan, detail=detail, limit=bounded_limit)
@@ -227,6 +229,7 @@ async def build_health(
         "recovery": _build_recovery(
             recovery_blocked,
             recovery_unexpected,
+            pending_batch=pending_batch,
             detail=detail,
             limit=bounded_limit,
         ),
@@ -251,6 +254,7 @@ def _build_recovery(
     blocked: tuple[Any, ...],
     unexpected_entries: tuple[str, ...],
     *,
+    pending_batch: bool,
     detail: HealthDetail,
     limit: int,
 ) -> dict[str, Any]:
@@ -262,7 +266,9 @@ def _build_recovery(
     """
     selected = blocked[:limit] if detail == "full" else ()
     return {
-        "required": bool(blocked or unexpected_entries),
+        "required": bool(blocked or unexpected_entries or pending_batch),
+        # Present only while true, so a healthy reply keeps its shape.
+        **({"pending_batch": True} if pending_batch else {}),
         "blocked_operations": len(blocked),
         "unexpected_entries": [
             sanitize_metadata_value(entry)
