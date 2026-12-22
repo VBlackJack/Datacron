@@ -11,17 +11,46 @@ listing every file, its size and its SHA-256.
 | Included | Not included |
 |---|---|
 | `_memory`, `_runbooks` | the search index (rebuilt on import) |
-| `.datacron`: configuration, note identities, operation journal, stored note versions | locks, logs, temporary files, scrubber state |
-| the write folders and the runbook folder of the documents vault | the other files of the documents vault, unless you ask with `export --include-docs` |
-| | empty folders: they are not restored |
+| `.datacron`: configuration, note identities, operation journal, stored note versions | locks, logs, temporary files, system files such as `Thumbs.db`, scrubber state |
+| the write folders and the runbook folder of the documents vault | the other files of both vaults, unless you ask (see below) |
+| git repositories found inside what the archive takes, with their history | the `*.lock` files of a `.git` folder and its unfinished `tmp_*` objects |
+| | empty folders: they are not restored, except those a git repository needs |
 
-The third row matters. Documents you keep in the vault outside the write and runbook folders are
-**not** in a regular backup. The command says how many Markdown files it left out: back them up
-with your usual tool, or export them with `--include-docs` (version control folders named `.git`
-stay out).
+The third row matters. Documents you keep outside the write and runbook folders are **not** in a
+regular backup until you ask for them:
 
-Archives are **not encrypted**. They hold your notes, and by default the previous versions of
-your notes, which may contain secrets you have since removed.
+```powershell
+datacron backup configure --include-docs --vault C:\Notes\docs --memory-vault C:\Notes\memory
+datacron export D:\datacron-move.zip --include-docs --vault C:\Notes\docs --memory-vault C:\Notes\memory
+```
+
+The archive then holds every file of the documents vault and of the memory vault, whatever the
+folder names (`.obsidian`, `node_modules` and the like included). Still left out: what the right
+column of the table names, the documents vault's own `.datacron` folder when the memory vault is
+separate, and links, which make the archive incomplete. When your runbook vault is the documents
+vault itself, every file is already taken, and `--without-docs` is refused because it would leave
+runbooks out. `export` and `backup run` say how many files they left out.
+
+### Git repositories
+
+A `.git` folder is copied file by file, with its commits, branches, configuration and hooks. No git
+program is needed. That holds for light archives and for `export --no-history` too: what you once
+committed, a removed secret included, travels with the repository.
+
+Files are listed, copied and listed again until nothing has moved, at most four listings
+in each attempt. A repository that still changes then is reported as `keeps changing` and the
+archive is incomplete: run the backup again when the work on it has stopped. What you change after
+the last listing goes into the next backup.
+
+A repository can keep part of its history elsewhere: a `.git` file that points to another folder (a
+linked worktree for example), or an `objects/info/alternates` file. When that place is outside what
+the archive takes, the run names it: that history is **not** backed up.
+
+A linked worktree restored to another place still points to the old one. Run
+`git worktree repair <new worktree folder>` in the restored main repository to fix it.
+
+Archives are **not encrypted**. They hold your notes and, by default, their previous versions and
+the history of your git repositories, which may contain secrets you have since removed.
 
 Export and backup are refused in read-only mode: a consistent copy needs the writer lock inside
 `.datacron`.
@@ -49,21 +78,29 @@ all to a folder outside the vault, then run the backup again.
 A missing vault folder, an unplugged drive for example, fails the run. So does a configuration,
 identity or journal file that cannot be read.
 
-An expected folder is a write or runbook folder you configured, or one that the last complete
-backup held files from. It is a problem when it is missing.
+When every file is taken, both vault folders are expected too. One that disappears during the run,
+or that is found empty after it held files, makes the archive incomplete. If you emptied the
+documents vault on purpose, run `backup configure --without-docs`; when it is also the runbook
+vault, run `backup configure --remove`, then `configure` again (earlier archives stay, no longer
+rotated).
+
+An expected folder is a write or runbook folder you configured, or one that a backup held files
+from, an incomplete backup included. It is a problem when it is missing. While it is empty or
+missing, the archive that last held its files is kept at the destination, and also on this computer
+as long as runs reach the destination.
 
 `_memory` and `_runbooks` in the memory vault are reserved: once they held files, finding one empty
 makes the archive incomplete. A sync client or an assistant can empty them by mistake. Restore their
-files from the last complete archive.
+files from an earlier archive: `datacron backup list` shows them.
 
 You may empty any other of these folders: the archive is complete. Until the folder holds files
 again or leaves your configuration, the run, `--json`, `backup verify`, `backup list`,
 `datacron doctor` and the Companion say since which archive it is empty and how many files it held:
 that is the archive to open if you want them back.
 
-One more case is a problem: a volume was mounted on the folder at the last complete backup, and the
-folder is now empty and no longer a mount point. Mount the volume again. A missing or empty memory
-vault stops the run.
+One more case is a problem: a volume was mounted on the folder at an earlier backup, and the folder
+is now empty and no longer a mount point. Mount the volume again. A missing or empty memory vault
+stops the run.
 
 `backup configure` run again keeps what it knows of these folders. To stop expecting a write or
 runbook folder, take it out of your settings and run `backup configure` again: it names the folders
@@ -80,8 +117,9 @@ On the old computer:
 datacron export D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Notes\memory --include-docs
 ```
 
-Leave `--memory-vault` out if you have a single vault. `--no-history` leaves out previous note
-versions: reverting to one of them after the import then reports that the history is missing.
+Leave `--memory-vault` out if you have a single vault. `--no-history` leaves out stored note
+versions: reverting to one of them after the import then reports that the history is missing. Git
+repositories keep their history all the same.
 
 On the new computer:
 
@@ -127,6 +165,13 @@ one name. There the second file gets a suffix such as ` (2)` and is listed with 
 and two such folders become one, which the import says, naming both. Links to a renamed file are not
 rewritten. It configures no client unless you pass `--client`.
 
+An archive holds no empty folder, and git refuses a repository without its `refs` and `objects`
+folders: the import creates both for every restored repository.
+
+`import` and `import --dry-run` say how many git repositories the archive holds. **Open them only if
+you trust the author of the archive**: a git configuration or a hook can start a program. Nothing is
+refused.
+
 ## Regular backups
 
 ### 1. Choose where they go
@@ -148,6 +193,15 @@ synced folder. `--destination onedrive` is a shortcut that works only when a sin
 account is present. A folder inside a vault is refused, and a folder on the same drive as the
 vault is accepted with a warning.
 
+In a terminal, when no choice is stored and some files would be left out, `configure` asks whether
+to take them too, with their number and size; the proposed answer is yes. Without a terminal, they
+are not taken, and the command says what is left out and names `--include-docs`. The choice belongs
+to the vault: it is kept when you change the destination, until `--without-docs`. Before it asks you
+to confirm anything, `configure` prints what one run takes (number of files and size before
+compression) and how many archives are kept. It also names what it cannot take (links, folders it
+cannot open): each archive is incomplete while they are there. It warns when the size is above what
+one archive may hold, 64 GB, since every run would then fail.
+
 Only `configure` creates the destination. It writes a small file there,
 `.datacron-backup-destination`, and a run refuses a folder without it: an unmounted disk or a
 reused drive letter never receives a backup by mistake. To use a folder that lost the file, run
@@ -160,11 +214,17 @@ a redirected folder), `configure` says it treats it as an ordinary folder: add `
 
 Archives are not encrypted, and people who administer the account that holds the folder can read
 them. `configure` says so once and asks for confirmation, or takes `--acknowledge-cleartext`. It
-also shows how many possible secrets the scan finds in your current notes.
+also shows how many possible secrets the scan finds in the Markdown notes the archive takes. Nothing
+but Markdown notes is scanned, and git repositories go with their whole history. Git histories are
+confirmed too: when the archive takes every file or holds a git repository and the folder was
+accepted without them, `backup run` sends nothing there until `configure` has asked again. The copy
+kept on this computer is still made, except with `--with-history`, which keeps none: such a
+destination gets nothing until accepted.
 
 In a synced folder, Datacron writes by default:
 
-- in the synced folder, a **light** archive, without previous note versions;
+- in the synced folder, a **light** archive, without stored note versions (git repositories are
+  still there with their history);
 - on this computer only, a **complete** archive, in the `backups` folder beside `backup.json`.
 
 Pass `--with-history` to put the complete archive in the synced folder instead: no local copy is
@@ -173,7 +233,8 @@ is unavailable. Datacron writes into the
 folder but cannot confirm that the upload happened: check your sync client.
 
 Running `configure` again on the same folder keeps `--synced`, `--with-history` and the interval
-unless you give an option, and says what it kept. `--not-synced` and `--without-history` undo them.
+unless you give an option, and says what it kept (`--include-docs` too). `--not-synced`,
+`--without-history` and `--without-docs` undo them.
 
 A former memory vault counts as abandoned only on positive evidence: the settings or a client
 entry of that documents vault name another memory vault, none names the former one, and all of
@@ -235,18 +296,56 @@ archive into a temporary folder.
 | destination | the last 7 days that have one, and 5 weeks (about four weeks back) |
 | local copies on this computer | 3 |
 
-Incomplete archives, and those taken while a write operation was pending, are counted apart: the
-3 newest are kept and they never push a complete one out. "Newest" follows the order in which
-archives were written, so a wrong clock does not delete them. Only archives this computer wrote
-and recorded are deleted, and only while the file still has the recorded name and size. The newest
-complete one is never deleted. After you change the destination, the archives in the old folder
-stay there.
+Incomplete archives, and those taken while a write operation was pending, are counted apart: the 3
+newest are kept and they never push a complete one out. At the destination, those newer than the
+last complete one (all of them when there is none) follow the same days and weeks as complete ones.
+An archive kept for an emptied folder comes on top. "Newest" follows the order in which archives
+were written, so a wrong clock does not delete them. Only archives this computer wrote and recorded
+are deleted, and only while the file still has the recorded name and size. The newest complete one
+is never deleted. After you change the destination, the archives in the old folder stay there.
+
+## How much room to plan for
+
+A run first copies every file it takes into the temporary folder of the system, then builds the
+archive there. Plan for the size before compression that `configure` prints, plus one archive. At
+the destination, plan for the number of archives kept, plus the one being written; up to twice as
+many archives when no backup is complete for weeks. Each archive is complete in itself: nothing is
+shared between two of them. Files that are already compressed (images, office documents, archives,
+git packs) take about their own size.
+
+## An external disk as destination
+
+A disk used only for backups protects from the failure of the disk that holds the vault. Plug it in
+and give a folder on it to `configure`, for example `--destination E:\DatacronBackups`.
+
+**Formatting a disk erases everything on it.** It is not needed for a disk that already works. Only
+format a new or empty disk, and check its name and size before you do.
+
+- A run refuses the folder unless it holds the marker file `.datacron-backup-destination`. With the
+  disk unplugged, or another disk under that letter, the run fails and writes nothing there.
+- Windows can give the disk another letter. The run then fails: give the disk its former letter
+  again, or run `configure --destination` with the new path. Archives recorded under the former path
+  are no longer rotated.
+- Archives are not encrypted: encrypt the disk itself, with BitLocker or another disk encryption.
+  Keep the recovery key somewhere else than on this computer.
 
 ## Settings file
 
 `backup.json` sits beside the Companion profile: `%LOCALAPPDATA%\Datacron\` on Windows,
 `~/.config/datacron/` elsewhere. `DATACRON_BACKUP_CONFIG` names another file. A scheduled task does
 not inherit variables set in your terminal.
+
+Version 2026.1222.00 cannot read a `backup.json` that holds `include_documents`, which
+`--include-docs` writes, or `git_acknowledged`, which the confirmation of a synced folder writes. To
+go back to that version:
+
+1. With the current version, run
+   `datacron backup configure --remove --vault <folder> --memory-vault <folder>` for each configured
+   vault (`--vault` alone for a single vault). This removes its entry from `backup.json`. The
+   archives, local copies included, stay where they are.
+2. Install the old version and run `datacron backup configure` again.
+
+The old version does not know the archives written before: it never rotates or lists them.
 
 ## Restoring after a loss
 

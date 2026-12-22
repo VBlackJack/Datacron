@@ -48,6 +48,8 @@ _IO_KEY: Final[str] = "backup.error.io"
 _CONFIGURATION_KEY: Final[str] = "backup.error.configuration"
 _UNEXPECTED_KEY: Final[str] = "backup.error.unexpected"
 _ADVICE_KEY: Final[str] = "backup.advice.run_again"
+# Refusals that running again cannot lift: their sentence already says what to do.
+_NO_RETRY_KEYS: Final[frozenset[str]] = frozenset({"backup.error.scope_not_acknowledged"})
 _UNKNOWN_VALUE: Final[str] = "?"
 # The day of an ISO 8601 timestamp.
 _DATE_CHARS: Final[int] = 10
@@ -131,6 +133,8 @@ def describe_last_error(status: BackupStatus, *, locale: str) -> str | None:
         template = t(_IO_KEY, locale=locale)
         params = {"detail": printable(status.last_error)}
     sentence = template.format_map(defaultdict(lambda: _UNKNOWN_VALUE, params))
+    if status.last_error in _NO_RETRY_KEYS:
+        return sentence
     return f"{sentence} {t(_ADVICE_KEY, locale=locale)}"
 
 

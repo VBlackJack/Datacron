@@ -92,6 +92,12 @@ def _quiet_busy_lock(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.ERROR, logger="datacron.core.durability")
 
 
+@pytest.fixture
+def _quiet_layout(caplog: pytest.LogCaptureFixture) -> None:
+    """Keep the unreadable-vaults warning off the captured stream, for the same reason."""
+    caplog.set_level(logging.ERROR, logger="datacron.backup.layout")
+
+
 def _invoke(*arguments: object, expect: int = 0) -> Result:
     result = CliRunner().invoke(app, [str(argument) for argument in arguments])
     assert result.exit_code == expect, f"{result.output}\n{result.exception!r}"
@@ -351,7 +357,7 @@ def test_incomplete_archives_never_push_a_complete_one_out(vaults: Vaults, tmp_p
         _run(vaults, _day(number), settings=settings)
 
     assert complete.is_file()
-    assert len(_archives(destination)) == 4
+    assert len(_archives(destination)) == 11
 
 
 def test_a_destination_that_vanishes_before_rotation_keeps_its_catalog(
@@ -717,6 +723,7 @@ def test_list_says_late_and_shows_the_last_error(
     assert health["last_error_at"]
 
 
+@pytest.mark.usefixtures("_quiet_layout")
 def test_a_run_refused_before_it_starts_is_recorded(
     vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1019,7 +1026,7 @@ def test_the_whole_documents_vault_on_request(
 
     assert (tmp_path / "d" / "handbook.md").is_file() is include
     assert (tmp_path / "d" / "sheets" / "data.bin").is_file() is include
-    assert not (tmp_path / "d" / ".git").exists()
+    assert (tmp_path / "d" / ".git").exists() is include
     assert ("--include-docs" in result.output) is not include
 
 

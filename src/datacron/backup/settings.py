@@ -25,10 +25,10 @@ import json
 import os
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
-from typing import Final
+from typing import Any, Final, TypeVar
 
 from datacron.backup import BackupError
 from datacron.config_contract import HASH_ABSENT, companion_config_path
@@ -65,6 +65,7 @@ _RUN_LOCK_PREFIX: Final[str] = "backup-run:"
 _FORMAT_VERSION: Final[int] = 1
 _KEY_DIGEST_CHARS: Final[int] = 8
 _ASIDE_STAMP: Final[str] = "%Y%m%dT%H%M%S%fZ"
+_Row = TypeVar("_Row")
 
 
 @dataclass(slots=True)
@@ -127,6 +128,10 @@ class BackupProfile:
     held_since: dict[str, str] = field(default_factory=dict)
     emptied: list[EmptiedRecord] = field(default_factory=list)
     archives: list[ArchiveRecord] = field(default_factory=list)
+    # Take every file of the vault; follows the vault, not the destination.
+    include_documents: bool = False
+    # The synced destination was accepted knowing that git histories go with it.
+    git_acknowledged: bool = False
 
 
 def backup_config_path() -> Path:
@@ -149,6 +154,29 @@ def local_backups_dir(key: str) -> Path:
     return backup_config_path().parent / _LOCAL_DIR_NAME / key_digest(key)
 
 
+def _known(kind: type[_Row], values: dict[str, Any]) -> _Row:
+    """Build one row, ignoring the keys a newer version added."""
+    names = {item.name for item in fields(kind)}  # type: ignore[arg-type]
+    return kind(**{name: value for name, value in values.items() if name in names})
+
+
+def _profile(value: dict[str, Any]) -> BackupProfile:
+    rows = {
+        "archives": [_known(ArchiveRecord, row) for row in value["archives"]],
+        "emptied": [_known(EmptiedRecord, row) for row in value.get("emptied", [])],
+    }
+    return _known(BackupProfile, {**value, **rows})
+
+
+def _stored(profile: BackupProfile) -> dict[str, Any]:
+    """Render one profile. A false new setting is left out: older versions refuse the key."""
+    value = asdict(profile)
+    for name in ("include_documents", "git_acknowledged"):
+        if not value[name]:
+            del value[name]
+    return value
+
+
 def _read(path: Path) -> tuple[dict[str, BackupProfile], str]:
     try:
         raw = path.read_bytes()
@@ -158,16 +186,7 @@ def _read(path: Path) -> tuple[dict[str, BackupProfile], str]:
         payload = json.loads(raw.decode("utf-8"))
         if payload["version"] != _FORMAT_VERSION:
             raise BackupError("backup.error.settings_invalid", path=str(path))
-        profiles = {
-            key: BackupProfile(
-                **{
-                    **value,
-                    "archives": [ArchiveRecord(**row) for row in value["archives"]],
-                    "emptied": [EmptiedRecord(**row) for row in value.get("emptied", [])],
-                }
-            )
-            for key, value in payload["vaults"].items()
-        }
+        profiles = {key: _profile(value) for key, value in payload["vaults"].items()}
     except (UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError) as exc:
         if isinstance(exc, BackupError):
             raise
@@ -239,7 +258,7 @@ def _rewrite(
             mutate(profiles)
             payload = {
                 "version": _FORMAT_VERSION,
-                "vaults": {name: asdict(value) for name, value in profiles.items()},
+                "vaults": {name: _stored(value) for name, value in profiles.items()},
             }
             rendered = json.dumps(payload, indent=2, sort_keys=True) + "\n"
             atomic_durable_write(path, rendered.encode("utf-8"))

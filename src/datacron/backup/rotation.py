@@ -40,6 +40,13 @@ def _newest_per(
     return set(kept.values())
 
 
+def _daily_and_weekly(ordered: Sequence[ArchiveRecord]) -> set[str]:
+    """Return the newest archive of each of the latest local days and weeks."""
+    dates = [datetime.fromisoformat(record.created).astimezone().date() for record in ordered]
+    weeks = [date.isocalendar()[:2] for date in dates]
+    return _newest_per(ordered, dates, DAILY_KEPT) | _newest_per(ordered, weeks, WEEKLY_KEPT)
+
+
 def expired(
     records: Sequence[ArchiveRecord], *, local: bool, protected: Collection[str] = ()
 ) -> list[ArchiveRecord]:
@@ -47,7 +54,8 @@ def expired(
 
     Order is that of the catalog, not of the clock. Archives that are incomplete or
     hold a pending operation have their own small allowance and never push a complete
-    one out. Neither ``protected`` names, the newest complete archive, nor an archive
+    one out; at a destination, those newer than every complete one also get its days
+    and weeks. Neither ``protected`` names, the newest complete archive, nor an archive
     that failed verification is ever returned.
     """
     ordered = sorted(
@@ -60,9 +68,10 @@ def expired(
     if local:
         kept = {record.name for record in good[:LOCAL_KEPT]}
     else:
-        dates = [datetime.fromisoformat(record.created).astimezone().date() for record in good]
-        weeks = [date.isocalendar()[:2] for date in dates]
-        kept = _newest_per(good, dates, DAILY_KEPT) | _newest_per(good, weeks, WEEKLY_KEPT)
+        # What is set apart and newer than every good archive is all there is since.
+        since = good[0].sequence if good else None
+        fresh = [record for record in apart if since is None or record.sequence > since]
+        kept = _daily_and_weekly(good) | _daily_and_weekly(fresh)
     kept.update(record.name for record in good[:1])
     kept.update(record.name for record in apart[:INCOMPLETE_KEPT])
     kept.update(protected)
