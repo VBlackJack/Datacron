@@ -217,8 +217,15 @@ def test_dual_vault_memory_field_is_exposed_and_wired() -> None:
     body = _source()
     assert "english.MemoryVaultLabel=" in body
     assert _french_has("MemoryVaultLabel")
+    _assert_one_folder_per_page(body)
     assert "VaultPage.Add(CustomMessage('PrimaryVaultLabel'));" in body
-    assert "VaultPage.Add(CustomMessage('MemoryVaultLabel'));" in body
+    assert "MemoryPage.Add(CustomMessage('MemoryVaultLabel'));" in body
+    skip = _routine_text("ShouldSkipPage")
+    assert "(PageID = VaultPage.ID) or (PageID = MemoryPage.ID)" in skip
+    assert "Result := not MemoryCheckBox.Checked" in skip
+    wanted = _routine_text("WantedMemoryVaultPath")
+    assert "if MemoryCheckBox.Checked then" in wanted
+    assert "Trim(MemoryPage.Values[0])" in wanted
     assert "MemoryVaultPath := NormalizePathEntry(SelectedMemoryVaultPath);" in body
     assert "' --memory-vault ' + QuotedArgument(MemoryVaultPath)" in body
     assert "Parameters := Parameters + ' --no-write';" in body
@@ -229,7 +236,11 @@ def test_optional_runbook_folder_is_exposed_and_wired() -> None:
     body = _source()
     assert "english.RunbookVaultLabel=" in body
     assert _french_has("RunbookVaultLabel")
-    assert "VaultPage.Add(CustomMessage('RunbookVaultLabel'));" in body
+    _assert_one_folder_per_page(body)
+    assert "RunbookPage.Add(CustomMessage('RunbookVaultLabel'));" in body
+    skip = _routine_text("ShouldSkipPage")
+    assert "(PageID = RunbookPage.ID)" in skip
+    assert "Result := (not RunbookCheckBox.Checked) or" in skip
     assert "RunbookVaultPath := NormalizePathEntry(SelectedRunbookVaultPath);" in body
     assert "if RunbookVaultPath <> '' then\n    Parameters := Parameters + ' --runbook-vault '" in (
         body.replace("\r\n", "\n")
@@ -303,9 +314,12 @@ def test_enterprise_readonly_never_passes_or_records_a_runbook_folder() -> None:
     assert "PresetReadOnlyRunbookConflict" in prepare
     assert "english.PresetReadOnlyRunbookConflict=" in body
     assert _french_has("PresetReadOnlyRunbookConflict")
-    # The wizard disables the field for that preset and does not prefill it.
-    assert "VaultPage.Edits[2].Enabled := RunbookEnabled;" in body
-    assert "VaultPage.Buttons[2].Enabled := RunbookEnabled;" in body
+    # The wizard disables the box for that preset, skips its page and does not prefill it.
+    assert "RunbookCheckBox.Enabled := RunbookEnabled;" in body
+    assert (
+        "Result := (not RunbookCheckBox.Checked) or (PresetPage.SelectedValueIndex = 1)"
+        in _routine_text("ShouldSkipPage")
+    )
     assert "then\n    InitialRunbookPath := ''\n  else" in body
 
 
@@ -317,7 +331,10 @@ def test_readonly_preset_confirms_before_dropping_a_typed_runbook_folder() -> No
     ]
     assert "(not WizardSilent) and (CurPageID = PresetPage.ID) and" in nxt
     assert "(PresetPage.SelectedValueIndex = 1) and" in nxt
-    assert "(Trim(VaultPage.Values[2]) <> '')" in nxt
+    assert "(WantedRunbookVaultPath <> '')" in nxt
+    wanted = _routine_text("WantedRunbookVaultPath")
+    assert "if RunbookCheckBox.Checked then" in wanted
+    assert "Trim(RunbookPage.Values[0])" in wanted
     assert "CustomMessage('PresetReadOnlyRunbookDrop')" in nxt
     assert "MB_YESNO" in nxt
     assert "= IDYES;" in nxt
@@ -355,6 +372,53 @@ def test_the_french_file_is_utf8_without_a_byte_order_mark_and_is_accented() -> 
     text = raw.decode("utf-8")
     for word in ("écriture", "mémoire", "créer", "été", "Vérif".lower()):
         assert word in text, word
+
+
+def _routine_text(name: str) -> str:
+    body = _source()
+    start = re.search(rf"^(?:function|procedure) {name}\b", body, re.M)
+    assert start is not None, name
+    following = re.search(r"^(?:function|procedure) ", body[start.end() :], re.M)
+    end = len(body) if following is None else start.end() + following.start()
+    return body[start.start() : end]
+
+
+def _assert_one_folder_per_page(body: str) -> None:
+    """Inno refuses Next while any field of a folder page is empty.
+
+    A page with a second, optional field can therefore not be left with its
+    default choices, which is what stopped every new interactive install.
+    """
+    for page in ("VaultPage", "MemoryPage", "RunbookPage"):
+        assert body.count(f"{page}.Add(") == 1, page
+    assert "VaultPage.Values[1]" not in body
+    assert "VaultPage.Values[2]" not in body
+
+
+def test_existing_configuration_is_read_from_the_folder_setup_will_use() -> None:
+    refresh = _routine_text("RefreshExistingConfig")
+    assert refresh.index("WantedMemoryVaultPath") < refresh.index("VaultPage.Values[0]")
+    assert "ReinstallPage.SelectedValueIndex := ResetSwitchDefault" in refresh
+    skip = _routine_text("ShouldSkipPage")
+    assert skip.index("else if PageID = ReinstallPage.ID") < skip.index("RefreshExistingConfig;")
+
+
+def test_folder_combinations_setup_refuses_are_refused_on_their_page() -> None:
+    notes = _routine_text("NotesFolderAccepted")
+    assert "GetEnv('USERPROFILE')" in notes
+    memory = _routine_text("MemoryFolderAccepted")
+    assert "PathIsInside(MemoryPage.Values[0], VaultPage.Values[0])" in memory
+    assert "PathIsInside(VaultPage.Values[0], MemoryPage.Values[0])" in memory
+    runbook = _routine_text("RunbookFolderAccepted")
+    assert "(not MemoryCheckBox.Checked) or" in runbook
+    nxt = _routine_text("NextButtonClick")
+    for page, check in (
+        ("VaultPage", "NotesFolderAccepted"),
+        ("MemoryPage", "MemoryFolderAccepted"),
+        ("RunbookPage", "RunbookFolderAccepted"),
+    ):
+        assert re.search(rf"CurPageID = {page}\.ID then\s+Result := {check}", nxt), page
+    assert nxt.index("if WizardSilent then") < nxt.index("Result := NotesFolderAccepted")
 
 
 _BASE_ARGUMENTS: Final[list[str]] = [

@@ -82,12 +82,23 @@ english.ReinstallDescription=Choose what this installation should do with the se
 english.ReinstallSubCaption=Keep preserves your configuration and generated index. Reset removes them before setup; note identities, audit data, logs, and Markdown files remain unchanged.
 english.KeepConfig=Keep my current Datacron configuration (recommended)
 english.ResetConfig=Reset configuration and rebuild the generated index
-english.VaultPageCaption=Markdown vault (Single-Vault or Dual-Vault)
-english.VaultPageDescription=Choose the folder(s) Datacron should serve.
-english.VaultPageSubCaption=You can start with an empty folder and add Markdown notes later. Optional Dual-Vault mode: leave the second field empty to keep everything in one folder, or pick a dedicated Memory Vault folder so Datacron stores .datacron/ and _memory/ separately while keeping your documentation folder untouched.
-english.PrimaryVaultLabel=Primary documentation vault:
-english.MemoryVaultLabel=Dedicated Memory Vault (optional Dual-Vault mode - leave empty for Single-Vault):
-english.RunbookVaultLabel=Runbooks folder, inside one of the vaults above (optional - leave empty for _runbooks beside _memory):
+english.VaultPageCaption=Your notes folder
+english.VaultPageDescription=Choose the folder of the notes Datacron serves.
+english.VaultPageSubCaption=You can start with an empty folder and add Markdown notes later. The two folder boxes below are optional: unticked, everything stays in this one folder.
+english.PrimaryVaultLabel=Documentation vault folder:
+english.MemoryCheck=Keep the memory in a separate folder
+english.MemoryPageCaption=Memory folder
+english.MemoryPageDescription=Choose where Datacron keeps its memory.
+english.MemoryPageSubCaption=Datacron stores .datacron/ and _memory/ there and leaves your documentation folder untouched. Choose a folder outside the notes folder.
+english.MemoryVaultLabel=Memory vault folder:
+english.RunbookCheck=Use a dedicated runbooks folder
+english.RunbookPageCaption=Runbooks folder
+english.RunbookPageDescription=Choose where your runbooks live.
+english.RunbookPageSubCaption=Choose a folder inside the notes folder or the memory folder. Without a dedicated folder, runbooks go to _runbooks beside _memory.
+english.RunbookVaultLabel=Runbooks folder:
+english.FolderProfileRoot=Choose a folder of your own, not your whole user folder.
+english.MemoryOverlap=The memory folder must be outside the notes folder.%n%nNotes: %1%nMemory: %2
+english.RunbookOutside=The runbooks folder must be inside the notes folder or the memory folder.%n%nRunbooks: %1%nNotes: %2%nMemory: %3
 english.IndexNow=Index this vault now
 english.WritePageCaption=Allow note writing
 english.WritePageDescription=Choose whether your AI assistants can create notes.
@@ -171,6 +182,10 @@ const
 
 var
   VaultPage: TInputDirWizardPage;
+  MemoryPage: TInputDirWizardPage;
+  RunbookPage: TInputDirWizardPage;
+  MemoryCheckBox: TNewCheckBox;
+  RunbookCheckBox: TNewCheckBox;
   ReinstallPage: TInputOptionWizardPage;
   PresetPage: TInputOptionWizardPage;
   WritePage: TInputOptionWizardPage;
@@ -258,6 +273,24 @@ begin
     Result := '';
 end;
 
+{ An unticked box means no such folder, whatever its page still holds. A ticked
+  box leads to a native folder page, which refuses an empty or malformed path. }
+function WantedMemoryVaultPath: String;
+begin
+  if MemoryCheckBox.Checked then
+    Result := Trim(MemoryPage.Values[0])
+  else
+    Result := '';
+end;
+
+function WantedRunbookVaultPath: String;
+begin
+  if RunbookCheckBox.Checked then
+    Result := Trim(RunbookPage.Values[0])
+  else
+    Result := '';
+end;
+
 function SelectedVaultPath: String;
 begin
   if WizardSilent then
@@ -289,7 +322,7 @@ begin
     end;
   end
   else
-    Result := Trim(VaultPage.Values[1]);
+    Result := WantedMemoryVaultPath;
 end;
 
 function SelectedPreset: String;
@@ -315,7 +348,7 @@ begin
   Result := '';
   { The Enterprise Read-Only preset has no runbooks: setup refuses
     --runbook-vault together with it, so neither the recorded folder nor the
-    wizard field is ever used for that preset. }
+    wizard page is ever used for that preset. }
   if SelectedPreset = PresetNameEnterpriseReadOnly then
     Exit;
   if WizardSilent then
@@ -334,7 +367,7 @@ begin
     end;
   end
   else
-    Result := Trim(VaultPage.Values[2]);
+    Result := WantedRunbookVaultPath;
 end;
 
 function EffectiveVaultPath: String;
@@ -358,15 +391,15 @@ end;
 
 function SingleVaultRequested: Boolean;
 begin
-  { An empty memory field alone is not a choice: a Dual-Vault install made with
+  { An unticked memory box alone is not a choice: a Dual-Vault install made with
     "datacron setup" is not in the registry, and setup keeps the memory vault
-    its client entry names. Clearing a field this installer had filled is the
+    its client entry names. Unticking a box this installer had ticked is the
     choice, and so is /SINGLEVAULT. }
   if WizardSilent then
     Result := CommandLineSwitchPresent('SINGLEVAULT')
   else
     Result := (Trim(PreviousMemoryVaultPath) <> '') and
-      (Trim(VaultPage.Values[1]) = '');
+      (not MemoryCheckBox.Checked);
 end;
 
 function ResetConfigurationRequested: Boolean;
@@ -496,6 +529,22 @@ begin
     WritePage.Values[1] := False;
 end;
 
+function NewVaultPageBox(
+  const Caption: String;
+  const Top: Integer;
+  const Checked: Boolean
+): TNewCheckBox;
+begin
+  Result := TNewCheckBox.Create(VaultPage);
+  Result.Parent := VaultPage.Surface;
+  Result.Caption := Caption;
+  Result.Checked := Checked;
+  Result.Left := VaultPage.Edits[0].Left;
+  Result.Top := Top;
+  Result.Width := VaultPage.SurfaceWidth;
+  Result.Height := ScaleY(17);
+end;
+
 procedure InitializeWizard;
 var
   InitialPath: String;
@@ -562,22 +611,47 @@ begin
   );
   VaultPage.Add(CustomMessage('PrimaryVaultLabel'));
   VaultPage.Values[0] := InitialPath;
-  VaultPage.Add(CustomMessage('MemoryVaultLabel'));
-  VaultPage.Values[1] := InitialMemoryPath;
-  VaultPage.Add(CustomMessage('RunbookVaultLabel'));
-  VaultPage.Values[2] := InitialRunbookPath;
 
-  IndexNowCheckBox := TNewCheckBox.Create(VaultPage);
-  IndexNowCheckBox.Parent := VaultPage.Surface;
-  IndexNowCheckBox.Caption := CustomMessage('IndexNow');
-  IndexNowCheckBox.Checked := True;
-  IndexNowCheckBox.Top :=
-    VaultPage.Edits[2].Top + VaultPage.Edits[2].Height + ScaleY(16);
-  IndexNowCheckBox.Left := VaultPage.Edits[2].Left;
-  IndexNowCheckBox.Width := VaultPage.Edits[2].Width;
+  IndexNowCheckBox := NewVaultPageBox(
+    CustomMessage('IndexNow'),
+    VaultPage.Edits[0].Top + VaultPage.Edits[0].Height + ScaleY(16),
+    True
+  );
+  MemoryCheckBox := NewVaultPageBox(
+    CustomMessage('MemoryCheck'),
+    IndexNowCheckBox.Top + IndexNowCheckBox.Height + ScaleY(8),
+    InitialMemoryPath <> ''
+  );
+  RunbookCheckBox := NewVaultPageBox(
+    CustomMessage('RunbookCheck'),
+    MemoryCheckBox.Top + MemoryCheckBox.Height + ScaleY(8),
+    InitialRunbookPath <> ''
+  );
+
+  MemoryPage := CreateInputDirPage(
+    VaultPage.ID,
+    CustomMessage('MemoryPageCaption'),
+    CustomMessage('MemoryPageDescription'),
+    CustomMessage('MemoryPageSubCaption'),
+    False,
+    ''
+  );
+  MemoryPage.Add(CustomMessage('MemoryVaultLabel'));
+  MemoryPage.Values[0] := InitialMemoryPath;
+
+  RunbookPage := CreateInputDirPage(
+    MemoryPage.ID,
+    CustomMessage('RunbookPageCaption'),
+    CustomMessage('RunbookPageDescription'),
+    CustomMessage('RunbookPageSubCaption'),
+    False,
+    ''
+  );
+  RunbookPage.Add(CustomMessage('RunbookVaultLabel'));
+  RunbookPage.Values[0] := InitialRunbookPath;
 
   ReinstallPage := CreateInputOptionPage(
-    VaultPage.ID,
+    RunbookPage.ID,
     CustomMessage('ReinstallCaption'),
     CustomMessage('ReinstallDescription'),
     CustomMessage('ReinstallSubCaption'),
@@ -640,36 +714,13 @@ begin
   PathsPrepared := False;
 end;
 
-function NextButtonClick(CurPageID: Integer): Boolean;
+procedure RefreshExistingConfig;
 var
-  CandidateVault: String;
-  CandidateMemoryVault: String;
   SidecarRoot: String;
 begin
-  Result := True;
-  { The runbook field sits on the vault page, before the preset page: a folder
-    typed there is discarded when Enterprise Read-Only is picked afterwards. }
-  if (not WizardSilent) and (CurPageID = PresetPage.ID) and
-     (PresetPage.SelectedValueIndex = 1) and
-     (Trim(VaultPage.Values[2]) <> '') then
-  begin
-    Result := SuppressibleMsgBox(
-      CustomMessage('PresetReadOnlyRunbookDrop'),
-      mbConfirmation,
-      MB_YESNO,
-      IDYES
-    ) = IDYES;
-    Exit;
-  end;
-  if CurPageID <> VaultPage.ID then
-    Exit;
-
-  CandidateVault := Trim(VaultPage.Values[0]);
-  CandidateMemoryVault := Trim(VaultPage.Values[1]);
-  if CandidateMemoryVault <> '' then
-    SidecarRoot := CandidateMemoryVault
-  else
-    SidecarRoot := CandidateVault;
+  SidecarRoot := WantedMemoryVaultPath;
+  if SidecarRoot = '' then
+    SidecarRoot := Trim(VaultPage.Values[0]);
   if CompareText(SidecarRoot, LastDetectedVaultPath) <> 0 then
     ReinstallPage.SelectedValueIndex := ResetSwitchDefault;
   ExistingConfigDetected := (SidecarRoot <> '') and FileExists(
@@ -680,18 +731,88 @@ begin
   LastDetectedVaultPath := SidecarRoot;
 end;
 
+procedure ShowFolderRefusal(const MessageText: String);
+begin
+  Log('Datacron folder refused: ' + MessageText);
+  SuppressibleMsgBox(MessageText, mbError, MB_OK, IDOK);
+end;
+
+{ The three page checks repeat rules setup enforces after the files are copied.
+  They are never stricter than setup, which stays the judge. }
+function NotesFolderAccepted: Boolean;
+begin
+  Result := CompareText(
+    NormalizePathEntry(VaultPage.Values[0]),
+    NormalizePathEntry(GetEnv('USERPROFILE'))
+  ) <> 0;
+  if not Result then
+    ShowFolderRefusal(CustomMessage('FolderProfileRoot'));
+end;
+
+function MemoryFolderAccepted: Boolean;
+begin
+  Result := not (
+    PathIsInside(MemoryPage.Values[0], VaultPage.Values[0]) or
+    PathIsInside(VaultPage.Values[0], MemoryPage.Values[0])
+  );
+  if not Result then
+    ShowFolderRefusal(FmtMessage(CustomMessage('MemoryOverlap'), [
+      Trim(VaultPage.Values[0]), Trim(MemoryPage.Values[0])
+    ]));
+end;
+
+function RunbookFolderAccepted: Boolean;
+begin
+  { Without a memory folder here, setup may still keep the one the assistants
+    already use, and the runbooks may lie inside it: leave that to setup. }
+  Result := (not MemoryCheckBox.Checked) or
+    PathIsInside(RunbookPage.Values[0], VaultPage.Values[0]) or
+    PathIsInside(RunbookPage.Values[0], MemoryPage.Values[0]);
+  if not Result then
+    ShowFolderRefusal(FmtMessage(CustomMessage('RunbookOutside'), [
+      Trim(RunbookPage.Values[0]), Trim(VaultPage.Values[0]), Trim(MemoryPage.Values[0])
+    ]));
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  { The runbooks page comes before the preset page: a folder chosen there is
+    discarded when Enterprise Read-Only is picked afterwards. }
+  if (not WizardSilent) and (CurPageID = PresetPage.ID) and
+     (PresetPage.SelectedValueIndex = 1) and
+     (WantedRunbookVaultPath <> '') then
+  begin
+    Result := SuppressibleMsgBox(
+      CustomMessage('PresetReadOnlyRunbookDrop'),
+      mbConfirmation,
+      MB_YESNO,
+      IDYES
+    ) = IDYES;
+    Exit;
+  end;
+  if WizardSilent then
+    Exit;
+  if CurPageID = VaultPage.ID then
+    Result := NotesFolderAccepted
+  else if CurPageID = MemoryPage.ID then
+    Result := MemoryFolderAccepted
+  else if CurPageID = RunbookPage.ID then
+    Result := RunbookFolderAccepted;
+end;
+
 procedure UpdateRunbookFieldState;
 var
   RunbookEnabled: Boolean;
 begin
-  { The runbook field is meaningless for Enterprise Read-Only: disable it. }
+  { Runbooks are meaningless for Enterprise Read-Only: disable their box. }
   RunbookEnabled := PresetPage.SelectedValueIndex <> 1;
-  VaultPage.Edits[2].Enabled := RunbookEnabled;
-  VaultPage.Buttons[2].Enabled := RunbookEnabled;
+  RunbookCheckBox.Enabled := RunbookEnabled;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
+  Log('Datacron wizard page: ' + IntToStr(CurPageID));
   if CurPageID = VaultPage.ID then
     UpdateRunbookFieldState;
 end;
@@ -699,10 +820,19 @@ end;
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   if WizardSilent then
-    Result := (PageID = VaultPage.ID) or (PageID = ReinstallPage.ID)
+    Result := (PageID = VaultPage.ID) or (PageID = MemoryPage.ID)
+      or (PageID = RunbookPage.ID) or (PageID = ReinstallPage.ID)
       or (PageID = PresetPage.ID) or (PageID = WritePage.ID)
+  else if PageID = MemoryPage.ID then
+    Result := not MemoryCheckBox.Checked
+  else if PageID = RunbookPage.ID then
+    Result := (not RunbookCheckBox.Checked) or (PresetPage.SelectedValueIndex = 1)
   else if PageID = ReinstallPage.ID then
-    Result := not ExistingConfigDetected
+  begin
+    { Read here, after every folder page, from the folder setup will use. }
+    RefreshExistingConfig;
+    Result := not ExistingConfigDetected;
+  end
   else if PageID = WritePage.ID then
     Result := PresetPage.SelectedValueIndex <> 0
   else

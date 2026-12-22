@@ -195,6 +195,16 @@ def test_the_runner_clicks_through_the_wizard_after_the_silent_scenarios() -> No
     assert "install-interactive-evidence.json" in step
 
 
+def test_the_driver_looks_for_the_texts_the_installer_shows() -> None:
+    module = _module()
+    installer = (_REPO_ROOT / "packaging" / "windows" / "datacron-installer.iss").read_text(
+        encoding="utf-8"
+    )
+
+    assert f"english.MemoryCheck={module._MEMORY_CHECKBOX_LABEL}\n" in installer
+    assert f"english.ReinstallCaption={module._REINSTALL_PAGE_TITLE}\n" in installer
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="reads a real Win32 window")
 def test_the_window_reader_reads_the_desktop_window_without_touching_it() -> None:
     if sys.platform == "win32":
