@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Final
 from uuid import uuid4
 
 from datacron.core.config import TOKEN_ESTIMATE_CHARS_PER_TOKEN
+from datacron.core.durability import RecoveryDeferredError
 from datacron.core.logger import get_logger
 from datacron.core.paths import effective_extra_read_vaults, note_source_vault
 from datacron.core.vault_writer import VaultLockBusyError
@@ -60,10 +61,13 @@ def _error_response(tool: str, exc: BaseException, started: float, **fields: Any
         # Contention with another Datacron writer, not a fault: nothing was written
         # and the same call can simply be repeated. It surfaced as internal_error.
         error["retryable"] = True
+    deferred = isinstance(exc, RecoveryDeferredError)
+    if deferred:
+        error["retryable"] = True
     code = VAULT_LOCK_BUSY_CODE if lock_busy else getattr(exc, "code", None)
     if code is not None:
         error["code"] = code
-    action = ERROR_ACTIONS.get(code or type(exc).__name__)
+    action = ERROR_ACTIONS.get("recovery_deferred" if deferred else code or type(exc).__name__)
     if action:
         error["next_action"] = action
     return {"error": error}

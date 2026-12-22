@@ -43,8 +43,11 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Final, final
 
 from datacron.core.config import (
+    BATCH_PENDING_DIR_NAME,
+    BATCHES_DIR_NAME,
     DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
     MEMORY_ROOT_SUBFOLDERS,
+    OPLOG_DIR_NAME,
     SIDECAR_DIR_NAME,
     Settings,
     VaultConfig,
@@ -57,6 +60,7 @@ from datacron.core.durability import (
     atomic_durable_write,
     hold_advisory_lock,
     read_bytes_with_windows_retry,
+    single_attempt_reads,
 )
 from datacron.core.frontmatter import (
     FrontmatterError,
@@ -284,6 +288,27 @@ class IdentitySidecarError(ValueError):
     """
 
 
+class _BatchPendingError(Exception):
+    """The identity sidecar must stay as it is while a batch is pending."""
+
+
+def has_pending_batch_receipt(sidecar: Path) -> bool:
+    """Return whether an organization batch receipt is pending under ``sidecar``.
+
+    The receipt holds the identity sidecars as they were, and recovery refuses
+    the batch for good once one of them changed. So nothing that reads may write
+    them meanwhile. A listing that fails counts as pending.
+    """
+    pending = sidecar / OPLOG_DIR_NAME / BATCHES_DIR_NAME / BATCH_PENDING_DIR_NAME
+    try:
+        with os.scandir(pending) as entries:
+            return any(entry.name.endswith(".json") for entry in entries)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
 @final
 class JsonIdStore:
     """JSON-backed mapping from vault-relative paths to ULIDs.
@@ -382,6 +407,9 @@ class JsonIdStore:
         mapping already on disk is never overwritten or removed. Identity of a note
         without a stored mapping is derived from its path, so skipping the write
         when the lock is busy changes nothing a reader returns.
+
+        Raises ``_BatchPendingError``, having written nothing, while an
+        organization batch is pending.
         """
         self._path.parent.mkdir(parents=True, exist_ok=True)
         lock = (
@@ -394,6 +422,11 @@ class JsonIdStore:
             else nullcontext()
         )
         with lock:
+            # Asked under the identity lock, which apply and recovery hold.
+            if self._path.parent.name.casefold() == SIDECAR_DIR_NAME.casefold() and (
+                has_pending_batch_receipt(self._path.parent)
+            ):
+                raise _BatchPendingError
             try:
                 on_disk = read_ulid_mappings(self._path) if self._path.exists() else {}
             except ValueError as exc:
@@ -495,6 +528,13 @@ class JsonIdStore:
             except VaultLockBusyError:
                 _LOGGER.info(
                     "ULID sidecar %s not updated: identity lock is busy; %s mappings stay pending",
+                    self._path,
+                    len(additions),
+                )
+                return
+            except _BatchPendingError:
+                _LOGGER.debug(
+                    "ULID sidecar %s left as is while a batch is pending; %s mappings stay pending",
                     self._path,
                     len(additions),
                 )
@@ -799,14 +839,15 @@ class FilesystemVaultReader:
         if limit is not None:
             paths = paths[:limit]
         notes: list[Note] = []
-        for path in paths:
-            try:
-                notes.append(await self.read_note(path))
-            except (OSError, ValueError) as exc:
-                _LOGGER.warning("Skipping unreadable note %s: %s", path, exc)
-                collector = _UNREADABLE_NOTES.get()
-                if collector is not None:
-                    collector.append(self._rel_path_for_resolved(path))
+        with single_attempt_reads():
+            for path in paths:
+                try:
+                    notes.append(await self.read_note(path))
+                except (OSError, ValueError) as exc:
+                    _LOGGER.warning("Skipping unreadable note %s: %s", path, exc)
+                    collector = _UNREADABLE_NOTES.get()
+                    if collector is not None:
+                        collector.append(self._rel_path_for_resolved(path))
         return notes
 
     async def note_paths(self) -> dict[str, Path]:
@@ -1062,16 +1103,17 @@ class FilesystemVaultReader:
         fingerprints = await asyncio.to_thread(self._fingerprint_notes, paths)
         reused = self._alias_records
         records: dict[str, _AliasRecord] = {}
-        for path, fingerprint in fingerprints.items():
-            rel_path = self._rel_path_for_resolved(path)
-            known = reused.get(rel_path)
-            if known is not None and known.fingerprint == fingerprint:
-                records[rel_path] = known
-                continue
-            try:
-                records[rel_path] = await self._read_alias_record(path, fingerprint)
-            except (OSError, ValueError) as exc:
-                _LOGGER.warning("Alias index: skipping %s: %s", path, exc)
+        with single_attempt_reads():
+            for path, fingerprint in fingerprints.items():
+                rel_path = self._rel_path_for_resolved(path)
+                known = reused.get(rel_path)
+                if known is not None and known.fingerprint == fingerprint:
+                    records[rel_path] = known
+                    continue
+                try:
+                    records[rel_path] = await self._read_alias_record(path, fingerprint)
+                except (OSError, ValueError) as exc:
+                    _LOGGER.warning("Alias index: skipping %s: %s", path, exc)
         self._alias_records = records
         return list(records.values())
 

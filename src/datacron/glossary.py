@@ -28,6 +28,7 @@ from typing import Any, Final
 import yaml
 
 from datacron.config_contract import read_vault_config_snapshot, write_vault_config_cas
+from datacron.core.bounded_io import read_at_most
 from datacron.core.config import Settings, enforce_system_policy, get_settings
 from datacron.core.frontmatter import assert_unique_yaml_mapping_keys
 from datacron.core.link_guards import inspect_unlinked_host_path
@@ -291,7 +292,7 @@ def _read_bounded_glossary_text(path: Path, locale: str) -> tuple[Path, str]:
     resolved = safe_path.resolve()
     try:
         with safe_path.open("rb") as fh:
-            raw_bytes = fh.read(_GLOSSARY_MAX_BYTES + 1)
+            raw_bytes = read_at_most(fh, _GLOSSARY_MAX_BYTES + 1)
         if len(raw_bytes) > _GLOSSARY_MAX_BYTES:
             raise GlossaryImportError(
                 t(

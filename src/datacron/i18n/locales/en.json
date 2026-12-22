@@ -33,7 +33,8 @@
   },
   "guidance": {
     "errors": {
-      "duplicate_note_identity": "Inspect the conflicting note IDs; choose their identities explicitly, then retry indexing.",
+      "recovery_deferred": "Close the program that holds a vault or .datacron file, then repeat the same call. Do not edit notes or identity files meanwhile.",
+      "duplicate_note_identity": "If get_health reports a pending organization batch, change no ID: the duplicate is a half-done move, so repeat a write to finish it. Otherwise inspect the conflicting note IDs; choose their identities explicitly, then retry indexing.",
       "StaleChunkError": "Read the parent note and refresh the index before requesting a new chunk ID.",
       "search_index_stale": "Retry the same read: it refreshes the changed notes first. On a read-only server, run `datacron index` before retrying.",
       "search_query_too_large": "Shorten the query to the few distinctive words that matter; use search_regex for an exact passage.",
@@ -551,6 +552,7 @@
       "vault_id_line": "  vault_id:   {vault_id}"
     },
     "ops": {
+      "id_repair_pending_batch": "An organization batch is waiting to be recovered. Start the Datacron server or write a note to recover it, then repair the identity.",
       "inspect_help": "Inspect blocked operation manifests without changing durable state.",
       "repair_help": "Repair one blocked operation under exact ID and disk-hash confirmation.",
       "inspect_id_help": "Inspect note-identity divergences without changing durable state.",
@@ -558,7 +560,7 @@
       "help": "Inspect or explicitly repair blocked operation recovery.",
       "operation_id_help": "Blocked operation ID.",
       "action_help": "Exact repair action.",
-      "expected_hash_help": "Exact disk SHA-256 copied from `datacron ops inspect`.",
+      "expected_hash_help": "Exact disk SHA-256 copied from `datacron ops inspect`, or `absent` to restore a renamed or deleted note with restore-before.",
       "confirm_help": "Repeat the exact operation ID to authorize the repair.",
       "rel_path_help": "Vault-relative note path.",
       "expected_note_hash_help": "Exact note SHA-256 copied from `datacron ops inspect-id`.",
@@ -574,6 +576,7 @@
       "reason_line": "  reason: {reason}",
       "repair_not_confirmed": "Repair not confirmed. Pass --confirm {value}",
       "repair_refused": "Recovery repair refused: {detail}",
+      "restored_id_shared": "Warning: the restored note has the same id as: {paths}. If the note was renamed, keep one of them.",
       "repair_restored": "Repair complete: restored exact before bytes.",
       "repair_adopted": "Repair complete: adopted current disk bytes.",
       "inspect_id_failed": "Identity inspection failed: {detail}",
@@ -1285,6 +1288,7 @@
     "outside_allowed_write_roots": "Cannot import glossary into VAULT.yaml outside enterprise policy allowed_write_roots."
   },
   "config_contract": {
+    "pending_batch": "An organization batch is waiting to be recovered, so VAULT.yaml was not changed. Start the Datacron server or write a note to recover it, then try again.",
     "outside_allowed_write_roots": "Refusing to modify VAULT.yaml outside enterprise policy allowed_write_roots.",
     "vault_yaml_too_large": "VAULT.yaml exceeds the {limit}-byte limit the server loads.",
     "vault_yaml_write_too_large": "Refusing to write VAULT.yaml: the result would be {size} bytes, above the {limit}-byte limit the server loads."

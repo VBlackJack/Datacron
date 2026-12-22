@@ -486,6 +486,7 @@ class HealthRecoveryOutput(TypedDict):
     """Bounded recovery evidence included in operational health."""
 
     required: bool
+    pending_batch: NotRequired[bool]
     blocked_operations: int
     unexpected_entries: list[str]
     operations: list[HealthRecoveryOperationOutput]

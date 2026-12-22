@@ -35,6 +35,7 @@ from datacron.config_contract import (
     CompanionProfile,
     CompanionProfileSnapshot,
     ConfigCasConflictError,
+    ConfigPendingBatchError,
     ConfigValidationError,
     VaultConfigSnapshot,
     read_companion_profile,
@@ -1362,13 +1363,16 @@ async def save_vault_config(
     # A reset is an explicit request to start again from the defaults the Settings
     # view displays for an invalid file, with the user's edits on top.
     to_write: dict[str, Any] = {**current.values, **values} if reset else dict(values)
-    vault_snap = _write_vault_config(
-        resolved_root,
-        to_write,
-        settings=settings,
-        expected_hash=exp_str,
-        reset=reset,
-    )
+    try:
+        vault_snap = _write_vault_config(
+            resolved_root,
+            to_write,
+            settings=settings,
+            expected_hash=exp_str,
+            reset=reset,
+        )
+    except ConfigPendingBatchError as exc:
+        raise ConfigPendingBatchError(t("config_contract.pending_batch", locale=locale)) from exc
     return {"vault_config_snapshot": vault_snap.to_dict()}
 
 

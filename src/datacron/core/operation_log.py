@@ -35,15 +35,19 @@ from datacron.core.config import (
     SIDECAR_DIR_NAME,
 )
 from datacron.core.durability import (
+    RecoveryRequiredError,
     UnexpectedRecoveryEntryError,
     atomic_durable_write,
     durable_flush_directory,
     is_os_metadata_file,
+    read_bytes_with_windows_retry,
+    unlink_with_windows_retry,
+    with_windows_retry,
 )
 from datacron.core.hashing import sha256_bytes
 from datacron.core.logger import get_logger
+from datacron.core.paths import PathConfinementError, strict_json_loads
 from datacron.core.paths import is_link_stat as _is_link
-from datacron.core.paths import strict_json_loads
 
 JsonScalar: TypeAlias = str | int | float | bool | None
 
@@ -51,6 +55,9 @@ _HASH_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$")
 _OPERATIONS_FILENAME: Final[str] = "operations.jsonl"
 _FORMAT_VERSION: Final[int] = 2
 _MAX_PENDING_RECORD_BYTES: Final[int] = 64 * 1024
+_CLEANUP_DIR_NAME: Final[str] = "cleanup"
+# Excludes the dot-prefixed temporaries of the atomic writer.
+_MARK_NAME_PATTERN: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _REVERSE_READ_CHUNK_BYTES: Final[int] = 64 * 1024
 """Bytes read per step when the journal is scanned backwards.
 
@@ -470,7 +477,7 @@ class OperationJournal:
         path = self._guard_history_target(history_dir / content_hash)
         if path.exists():
             path = self._guard_history_target(path)
-            existing = path.read_bytes()
+            existing = read_bytes_with_windows_retry(path)
             if sha256_bytes(existing) != content_hash or existing != data:
                 raise OperationLogError(f"history blob is corrupt: {content_hash}")
             return content_hash
@@ -486,7 +493,7 @@ class OperationJournal:
         if not path.is_file():
             raise HistoryUnavailableError(f"history version not found: {content_hash}")
         path = self._guard_history_target(path)
-        data = path.read_bytes()
+        data = read_bytes_with_windows_retry(path)
         if sha256_bytes(data) != content_hash:
             raise OperationLogError(f"history blob hash mismatch: {content_hash}")
         return data
@@ -526,9 +533,13 @@ class OperationJournal:
     def read_pending_snapshot(self, path: Path) -> tuple[OperationRecord, bytes]:
         """Read one bounded receipt and bind its bytes to its operation filename."""
         safe_path = self._guard_pending_target(path)
-        try:
+
+        def read_head() -> bytes:
             with safe_path.open("rb") as handle:
-                snapshot = handle.read(_MAX_PENDING_RECORD_BYTES + 1)
+                return handle.read(_MAX_PENDING_RECORD_BYTES + 1)
+
+        try:
+            snapshot = with_windows_retry(read_head, path=safe_path, action="pending read")
         except OSError as exc:
             raise OperationLogError(f"invalid pending operation manifest: {safe_path}") from exc
         # Bytes that are not a manifest bound to their own filename are not
@@ -741,13 +752,76 @@ class OperationJournal:
             raise OperationLogError("torn fragment copy escapes the operation log directory")
         return target
 
-    def remove_pending(self, operation_id: str) -> None:
+    def remove_pending(self, operation_id: str, *, retry: bool = True) -> None:
         path = self.pending_path(operation_id)
         if not path.exists():
             return
         path = self._guard_pending_target(path)
-        path.unlink()
+        if retry:
+            unlink_with_windows_retry(path)
+        else:
+            path.unlink()
         _durable_flush_directory(self._guard_pending_root())
+
+    def mark_committed_debris(self, operation_id: str) -> None:
+        """Note that a committed operation's pending receipt could not be deleted.
+
+        Without the mark, a later external edit of the note would turn the
+        leftover into a blocked recovery, although nothing is left to recover.
+        No mark is worth failing a committed write: a linked or unwritable marker
+        folder is logged and the receipt is treated as unmarked.
+        """
+        try:
+            marker = self._cleanup_marker(operation_id)
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write(marker, b"")
+        except (OSError, OperationLogError) as exc:
+            _LOGGER.warning("Could not mark leftover pending receipt %s: %s", operation_id, exc)
+
+    def is_committed_debris(self, operation_id: str) -> bool:
+        """Return whether this pending receipt was marked as awaiting deletion only."""
+        try:
+            return self._cleanup_marker(operation_id).is_file()
+        except (OSError, OperationLogError) as exc:
+            _LOGGER.warning("Could not read cleanup marker %s: %s", operation_id, exc)
+            return False
+
+    def forget_committed_debris(self, operation_id: str) -> None:
+        """Drop the mark once the receipt is gone, in one attempt.
+
+        This runs under the writer lock on every write, so a mark another program
+        holds, or an entry that is not one of our marks, is left for a later sweep
+        without waiting.
+        """
+        try:
+            marker = self._cleanup_marker(operation_id)
+            if marker.is_file():
+                marker.unlink(missing_ok=True)
+        except (OSError, OperationLogError) as exc:
+            _LOGGER.debug("Cleanup marker left in place %s: %s", operation_id, exc)
+
+    def committed_marks(self) -> tuple[str, ...]:
+        """Return the operation and batch ids currently marked as debris."""
+        try:
+            self._guard_oplog_root()
+            folder = self._guard_path(self._oplog_dir / _CLEANUP_DIR_NAME)
+            if not folder.is_dir():
+                return ()
+            names = sorted(entry.name for entry in folder.iterdir())
+        except (OSError, OperationLogError) as exc:
+            _LOGGER.warning("Could not list cleanup markers: %s", exc)
+            return ()
+        return tuple(name for name in names if _MARK_NAME_PATTERN.fullmatch(name))
+
+    def sweep_committed_marks(self, live_batch_ids: frozenset[str]) -> None:
+        """Drop the marks whose receipt is gone, removed by hand or by a recovery."""
+        for name in self.committed_marks():
+            if name not in live_batch_ids and not self.pending_path(name).exists():
+                self.forget_committed_debris(name)
+
+    def _cleanup_marker(self, operation_id: str) -> Path:
+        self._guard_oplog_root()
+        return self._guard_path(self._oplog_dir / _CLEANUP_DIR_NAME / operation_id)
 
     def read_records_with_status(
         self,
@@ -1349,6 +1423,19 @@ def _iter_lines_reverse(stream: BinaryIO, end: int) -> Iterator[tuple[int, bytes
 _TAIL_READ_CHUNK_BYTES: Final[int] = 4096
 _TAIL_RECORDS_COUNT: Final[int] = 2
 _TAIL_REQUIRED_NEWLINES: Final[int] = _TAIL_RECORDS_COUNT + 1
+
+
+def is_held_file_failure(exc: BaseException) -> bool:
+    """Return whether ``exc`` reports a file that could not be used just now.
+
+    An ``OperationLogError`` counts when an ``OSError`` caused it: a journal
+    another program holds is retried, a damaged one is not. Refused paths,
+    recovery refusals and missing files do not clear by trying again.
+    """
+    cause = exc.__cause__ if isinstance(exc, OperationLogError) else exc
+    return isinstance(cause, OSError) and not isinstance(
+        cause, PathConfinementError | RecoveryRequiredError | FileNotFoundError
+    )
 
 
 def _read_tail_records(path: Path) -> list[tuple[OperationRecord, bytes]]:

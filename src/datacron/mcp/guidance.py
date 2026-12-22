@@ -38,7 +38,12 @@ def health_guidance(payload: dict[str, Any]) -> list[dict[str, str]]:
             {
                 "code": "recovery_required",
                 "severity": "blocking",
-                "action": ERROR_ACTIONS["recovery_required"],
+                "action": ERROR_ACTIONS[
+                    "recovery_required"
+                    if payload["recovery"].get("blocked_operations")
+                    or payload["recovery"].get("unexpected_entries")
+                    else "recovery_deferred"
+                ],
             }
         )
     if not payload["index"]["consistent_with_vault"]:

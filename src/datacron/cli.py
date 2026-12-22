@@ -88,8 +88,10 @@ from datacron.core.vault import (
     MIGRATED_ULID_SIDECAR_FILENAME,
     ULID_SIDECAR_FILENAME,
     build_configured_reader,
+    has_pending_batch_receipt,
 )
 from datacron.core.vault_writer import (
+    EXPECTED_ABSENT,
     FilesystemVaultWriter,
     VaultLockBusyError,
     WriteConflictError,
@@ -629,7 +631,9 @@ def ops_inspect(
         adopt_status = _availability(item.adopt_disk_available)
         _print(f"  restore-before: {restore_status}")
         _print(f"  adopt-disk: {adopt_status}")
-        if item.disk_hash:
+        # A renamed or deleted note has no hash to confirm; only a restore
+        # can act on it, against the explicit absent state.
+        if item.disk_hash or item.restore_before_available:
             vault_args = _ops_vault_args(vault, memory_vault)
             offered = (
                 (
@@ -652,7 +656,7 @@ def ops_inspect(
                         "cli.ops.repair_command",
                         operation_id=item.operation_id,
                         action=repair_action.value,
-                        disk_hash=item.disk_hash,
+                        disk_hash=item.disk_hash or EXPECTED_ABSENT,
                         vault_args=vault_args,
                     )
                 )
@@ -722,8 +726,10 @@ def ops_repair(
     _print(f"  operation_id: {repaired.operation_id}")
     _print(f"  repair_operation_id: {repaired.repair_operation_id}")
     _print(f"  rel_path: {repaired.rel_path}")
-    _print(f"  before_hash: {repaired.before_hash}")
+    _print(f"  before_hash: {repaired.before_hash or t('cli.common.absent')}")
     _print(f"  after_hash: {repaired.after_hash}")
+    if repaired.shared_id_paths:
+        _print(t("cli.ops.restored_id_shared", paths=", ".join(repaired.shared_id_paths)))
     _log_completion("ops.repair", started)
 
 
@@ -1160,6 +1166,9 @@ async def _repair_note_id(
     if cleaned_hash is None:
         raise ValueError(t("cli.ops.expected_hash_required"))
     rel_path = rel_path.strip().replace("\\", "/")
+    # The repair writes the identity sidecar, which a pending batch compares.
+    if has_pending_batch_receipt(sidecar_dir(vault_root, settings=settings)):
+        raise ValueError(t("cli.ops.id_repair_pending_batch"))
     scan = scan_vault_read_only(
         vault_root,
         memory_root=settings.memory_root,
@@ -3776,6 +3785,7 @@ def config_set_cmd(
     from datacron.config_contract import (  # noqa: PLC0415
         EXIT_VALIDATION_ERROR,
         ConfigContractError,
+        ConfigPendingBatchError,
         ConfigReadOnlyError,
         ConfigValuesFileError,
         merge_companion_profile_values,
@@ -3874,6 +3884,10 @@ def config_set_cmd(
             expect_absent=expect_absent,
             allow_reset=reset_invalid,
         )
+    except ConfigPendingBatchError as exc:
+        detail = say("config_contract.pending_batch")
+        typer.echo(say("cli.config.error_line", detail=detail), err=True)
+        raise typer.Exit(code=exc.exit_code) from exc
     except ConfigContractError as exc:
         typer.echo(say("cli.config.error_line", detail=exc), err=True)
         raise typer.Exit(code=exc.exit_code) from exc

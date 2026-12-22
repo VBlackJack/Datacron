@@ -42,8 +42,11 @@ from typing import (
     final,
 )
 
+from datacron.core.bounded_io import read_at_most
 from datacron.core.case_folding import case_folding_for, fold_path_key
 from datacron.core.config import (
+    BATCH_PENDING_DIR_NAME,
+    BATCHES_DIR_NAME,
     CANONICAL_ULID_PATTERN,
     LEGACY_NOTE_ID_PATTERN,
     MEMORY_ROOT_SUBFOLDERS,
@@ -56,6 +59,9 @@ from datacron.core.durability import (
     atomic_durable_write,
     durable_flush_directory,
     is_os_metadata_file,
+    rmdir_with_windows_retry,
+    unlink_with_windows_retry,
+    with_windows_retry,
 )
 from datacron.core.frontmatter import (
     FrontmatterError,
@@ -88,6 +94,7 @@ from datacron.core.operation_log import (
     OperationJournal,
     OperationLogError,
     OperationRecord,
+    is_held_file_failure,
 )
 from datacron.core.paths import (
     ASCII_CONTROL_CHAR_BOUNDARY,
@@ -146,8 +153,6 @@ _RESULT_SCHEMA: Final[str] = "organization-batch-result-v1"
 _LIVE_ADMITTED_KEY: Final[str] = "live_admitted_note_paths"
 _SCOPE_HASHES_KEY: Final[str] = "live_scope_note_hashes"
 _CANONICALIZATION_KEY: Final[str] = "case_canonicalization_inventory"
-_BATCHES_DIR_NAME: Final[str] = "batches"
-_PENDING_DIR_NAME: Final[str] = "pending"
 _STAGE_DIR_NAME: Final[str] = "stage"
 _COMMITTED_DIR_NAME: Final[str] = "committed"
 _UNEXPECTED_PENDING_PROBLEM: Final[str] = "unexpected organization batch pending entry"
@@ -174,6 +179,10 @@ _MAX_SCOPE_NOTE_PRECONDITIONS: Final[int] = 8192
 _MAX_IDENTITY_SIDECAR_CASE_CANONICALIZATIONS: Final[int] = 8192
 _STREAM_CHUNK_BYTES: Final[int] = 64 * 1024
 _REASON_CROSS_BATCH_EFFECT: Final[str] = "pending_batch_cross_effect"
+_REASON_READ_UNAVAILABLE: Final[str] = "pending_batch_read_unavailable"
+_STILL_PENDING: Final[str] = (
+    "the batch stays pending: the next write or the next start completes or refuses it"
+)
 _REASON_OPERATION_RECORD_MISMATCH: Final[str] = "pending_batch_operation_record_mismatch"
 _REASON_RECEIPT_MISMATCH: Final[str] = "pending_batch_receipt_mismatch"
 _REASON_SCOPE_VIOLATION: Final[str] = "pending_batch_scope_violation"
@@ -452,6 +461,68 @@ def _following_vault_case(
     return wrapper
 
 
+def _naming_unreadable_files(
+    method: Callable[Concatenate[OrganizationBatchTransaction, _Params], _Result],
+) -> Callable[Concatenate[OrganizationBatchTransaction, _Params], _Result]:
+    """Report an unreadable batch path as a conflict that names it."""
+
+    @wraps(method)
+    def wrapper(
+        self: OrganizationBatchTransaction, /, *args: _Params.args, **kwargs: _Params.kwargs
+    ) -> _Result:
+        try:
+            return method(self, *args, **kwargs)
+        except _BatchReadError as exc:
+            raise BatchConflictError(f"a batch file is unavailable: {exc}") from exc
+
+    return wrapper
+
+
+def _retried_by_the_next_write(
+    method: Callable[Concatenate[OrganizationBatchTransaction, _Params], _Result],
+) -> Callable[Concatenate[OrganizationBatchTransaction, _Params], _Result]:
+    """Note that ``method`` stopped on a held file and left a batch pending.
+
+    The next write of this instance then recovers it.
+    """
+
+    @wraps(method)
+    def wrapper(
+        self: OrganizationBatchTransaction, /, *args: _Params.args, **kwargs: _Params.kwargs
+    ) -> _Result:
+        try:
+            return method(self, *args, **kwargs)
+        except (OSError, OperationLogError) as exc:
+            if is_held_file_failure(exc) and self._receipt_remains():
+                self.recovery_deferred_by_read = True
+            raise
+
+    return wrapper
+
+
+def _reporting_a_pending_batch(
+    method: Callable[Concatenate[OrganizationBatchTransaction, _Params], _Result],
+) -> Callable[Concatenate[OrganizationBatchTransaction, _Params], _Result]:
+    """Tell the caller of a failed apply that its batch is still pending."""
+
+    @wraps(method)
+    def wrapper(
+        self: OrganizationBatchTransaction, /, *args: _Params.args, **kwargs: _Params.kwargs
+    ) -> _Result:
+        try:
+            return method(self, *args, **kwargs)
+        except RecoveryRequiredError as exc:
+            if not (self.recovery_deferred_by_read and self._receipt_remains()):
+                raise
+            raise RecoveryRequiredError(f"{exc}; {_STILL_PENDING}") from exc
+        except (OSError, OperationLogError) as exc:
+            if not (is_held_file_failure(exc) and self._receipt_remains()):
+                raise
+            raise BatchConflictError(f"{exc}: {exc.__cause__ or exc}; {_STILL_PENDING}") from exc
+
+    return wrapper
+
+
 @final
 class OrganizationBatchTransaction:
     """Apply and recover one validated organization manifest transaction."""
@@ -486,8 +557,11 @@ class OrganizationBatchTransaction:
         # The open pass, as (batch_id, inventories). One field, so the
         # batch a cache belongs to cannot drift from the cache itself.
         self._open_pass: tuple[str, dict[object, Any]] | None = None
-        self._batches_root = self._sidecar_root / ".datacron" / "oplog" / _BATCHES_DIR_NAME
-        self._pending_root = self._batches_root / _PENDING_DIR_NAME
+        # Set when a pending batch could not be read: the writer that owns this
+        # instance then retries recovery instead of waiting for a restart.
+        self.recovery_deferred_by_read = False
+        self._batches_root = self._sidecar_root / ".datacron" / "oplog" / BATCHES_DIR_NAME
+        self._pending_root = self._batches_root / BATCH_PENDING_DIR_NAME
         self._stage_root = self._batches_root / _STAGE_DIR_NAME
         self._committed_root = self._batches_root / _COMMITTED_DIR_NAME
 
@@ -547,6 +621,7 @@ class OrganizationBatchTransaction:
         return tuple(item.stale_id for item in result.identity_sidecar_case_canonicalizations)
 
     @_following_vault_case
+    @_naming_unreadable_files
     def validate_capacity(
         self,
         bundle: ValidatedOrganizationBundle,
@@ -559,7 +634,9 @@ class OrganizationBatchTransaction:
         _require_hash(confirmation_token, "confirmation_token")
         _require_hash(projected_report_sha256, "projected_report_sha256")
         self.validate_journal_roots()
-        if self.has_pending_batches():
+        if self.has_pending_batches() and self._unfinished(
+            self._read_pending_stable(path) for path in self._pending_paths()
+        ):
             raise BatchConflictError("pending organization batch requires recovery before preview")
         pending, _payloads = self._prepare_pending(
             bundle,
@@ -595,6 +672,9 @@ class OrganizationBatchTransaction:
         return bool(self._pending_paths())
 
     @_following_vault_case
+    @_naming_unreadable_files
+    @_reporting_a_pending_batch
+    @_retried_by_the_next_write
     def apply(
         self,
         bundle: ValidatedOrganizationBundle,
@@ -669,9 +749,8 @@ class OrganizationBatchTransaction:
                 result = pending.to_result(already_committed=False)
                 self._write_result(result)
                 _inject(fault_injector, "after_commit_marker")
-                self._remove_pending(pending.batch_id)
+                self._cleanup_committed(pending.batch_id)
                 _inject(fault_injector, "after_pending_cleanup")
-                self._remove_stage(pending.batch_id)
                 _inject(fault_injector, "after_stage_cleanup")
                 _LOGGER.info(
                     "organization batch committed batch_id=%s manifest_sha256=%s members=%d",
@@ -691,10 +770,79 @@ class OrganizationBatchTransaction:
                     self._remove_stage(pending.batch_id)
                 raise
 
+    def _cleanup_committed(self, batch_id: str) -> None:
+        """Delete a committed batch's receipt and stage without failing the commit.
+
+        The commit marker is durable, so a file another program still holds open
+        must not report the batch as failed. What stays is marked as debris and
+        removed by a later write.
+        """
+        marked = self._journal.is_committed_debris(batch_id)
+        try:
+            # A receipt already marked was held through a full retry once; waiting
+            # again on every write, under the writer lock, would add up.
+            self._remove_pending(batch_id, retry=not marked)
+        except OSError as exc:
+            _LOGGER.warning(
+                "organization batch committed but its pending receipt remains batch_id=%s: %s",
+                batch_id,
+                exc,
+            )
+            if not marked:
+                self._journal.mark_committed_debris(batch_id)
+            return
+        self._journal.forget_committed_debris(batch_id)
+        try:
+            self._remove_stage(batch_id)
+        except OSError as exc:
+            _LOGGER.warning(
+                "organization batch committed but its stage remains batch_id=%s: %s",
+                batch_id,
+                exc,
+            )
+
+    def _is_committed_debris(self, pending: _PendingBatch) -> bool:
+        """Return whether a marked receipt only awaits deletion.
+
+        The marker alone proves nothing, and neither does a commit receipt: the
+        journal must hold the record of every member.
+        """
+        if not self._journal.is_committed_debris(pending.batch_id):
+            return False
+        error, present = self._receipt_state(pending)
+        if not present or error is not None:
+            return False
+        try:
+            self._verify_result_records(pending.to_result(already_committed=False))
+        except RecoveryRequiredError:
+            return False
+        return True
+
+    def _unfinished(self, batches: Iterable[_PendingBatch]) -> tuple[_PendingBatch, ...]:
+        return tuple(item for item in batches if not self._is_committed_debris(item))
+
     @_following_vault_case
+    def finish_committed_cleanup(self) -> frozenset[str]:
+        """Retry leftover receipts; return the ids recognized as committed."""
+        committed: set[str] = set()
+        for path in self._pending_paths():
+            pending = self._read_pending_stable(path)
+            if self._is_committed_debris(pending):
+                self._cleanup_committed(pending.batch_id)
+                committed.add(pending.batch_id)
+        return frozenset(committed)
+
+    @_following_vault_case
+    @_retried_by_the_next_write
     def recover(self) -> BatchRecoveryOutcome:
         """Roll every safe pending batch forward, or return exact-hash blockers."""
-        snapshots = tuple(self._read_pending_snapshot(path) for path in self._pending_paths())
+        self.recovery_deferred_by_read = False
+        self.finish_committed_cleanup()
+        snapshots = tuple(
+            snapshot
+            for snapshot in (self._read_pending_snapshot(path) for path in self._pending_paths())
+            if not self._is_committed_debris(snapshot.pending)
+        )
         if not snapshots:
             self._cleanup_atomic_receipt_temps()
             self._remove_orphan_stages(set())
@@ -735,8 +883,7 @@ class OrganizationBatchTransaction:
                 snapshot_guard()
                 self._write_result(pending.to_result(already_committed=False))
             snapshot_guard()
-            self._remove_pending(pending.batch_id)
-            self._remove_stage(pending.batch_id)
+            self._cleanup_committed(pending.batch_id)
             recovered += 1
             _LOGGER.warning(
                 "recovered organization batch batch_id=%s members=%d",
@@ -757,7 +904,9 @@ class OrganizationBatchTransaction:
         stray_stages = self._unexpected_stage_root_entries()
         if stray_stages:
             raise UnexpectedRecoveryEntryError(stray_stages, _UNEXPECTED_STAGE_PROBLEM)
-        batches = tuple(self._read_pending_stable(path) for path in self._pending_paths())
+        batches = self._unfinished(
+            self._read_pending_stable(path) for path in self._pending_paths()
+        )
         records = {record.operation_id: record for record in self._read_records()}
         return (
             *self._cross_batch_blockers(batches),
@@ -1239,6 +1388,49 @@ class OrganizationBatchTransaction:
         *,
         records: Mapping[str, OperationRecord] | None = None,
     ) -> tuple[BlockedOperation, ...]:
+        try:
+            return self._classify_readable(pending, records=records)
+        except _NOT_READ_FAILURES:
+            raise
+        except (_BatchReadError, OSError) as exc:
+            # Nothing was compared, so this is not a mismatch: the next write
+            # that finds the batch still pending runs recovery again.
+            _LOGGER.warning(
+                "organization batch could not be read batch_id=%s: %s", pending.batch_id, exc
+            )
+            self.recovery_deferred_by_read = True
+            member = pending.members[0]
+            return (
+                BlockedOperation(
+                    operation_id=member.operation_id,
+                    rel_path=self._unreadable_rel_path(exc) or member.target_rel_path,
+                    reason=_REASON_READ_UNAVAILABLE,
+                    expected_before_hash=member.result_before_hash,
+                    expected_after_hash=member.after_hash,
+                    disk_hash=None,
+                    restore_before_available=False,
+                    adopt_disk_available=False,
+                ),
+            )
+
+    def _unreadable_rel_path(self, exc: BaseException) -> str | None:
+        """Name the file behind a read failure, relative to its root."""
+        cause = exc.__cause__ if isinstance(exc, _BatchReadError) else exc
+        filename = getattr(cause, "filename", None)
+        if not isinstance(filename, str):
+            return None
+        path = Path(filename)
+        for root in (self._vault_root, self._memory_root):
+            if root is not None and path.is_relative_to(root):
+                return path.relative_to(root).as_posix()
+        return path.name
+
+    def _classify_readable(
+        self,
+        pending: _PendingBatch,
+        *,
+        records: Mapping[str, OperationRecord] | None,
+    ) -> tuple[BlockedOperation, ...]:
         preflight_reason = self._recovery_preflight_reason(pending)
         if preflight_reason is not None:
             return (
@@ -1316,6 +1508,7 @@ class OrganizationBatchTransaction:
             ValueError,
             OperationLogError,
         ) as exc:
+            _raise_if_read_failure(exc)
             return f"active live organization scope is unavailable: {exc}"
         for member in pending.members:
             if member.kind in {
@@ -1461,6 +1654,7 @@ class OrganizationBatchTransaction:
             RecoveryRequiredError,
             ValueError,
         ) as exc:
+            _raise_if_read_failure(exc)
             return f"live organization scope inventory is unavailable: {exc}"
         baseline = {
             _path_identity(item.rel_path): item for item in pending.scope_note_preconditions
@@ -1731,6 +1925,7 @@ class OrganizationBatchTransaction:
                     label=f"staged payload {member.stage_name}",
                 )
             except OperationLogError as exc:
+                _raise_if_read_failure(exc)
                 return {}, str(exc)
             if sha256_bytes(after_bytes) != member.after_hash:
                 return {}, f"staged payload hash mismatch for {member.operation_id}"
@@ -1781,6 +1976,7 @@ class OrganizationBatchTransaction:
                 UnicodeDecodeError,
                 ValueError,
             ) as exc:
+                _raise_if_read_failure(exc)
                 return f"historical note identity is invalid for {member.operation_id}: {exc}"
             if aliases != member.before_aliases:
                 return f"historical note identity differs for {member.operation_id}"
@@ -1790,16 +1986,22 @@ class OrganizationBatchTransaction:
             if historical_id is None and member.kind == "replace_exact":
                 # Identity adoption: the validator bound a sidecar-only source to
                 # the manifest identity; the baseline sidecar must still say so.
-                try:
-                    baseline_id = self._baseline_sidecar_identity(pending, member.target_rel_path)
-                except (OperationLogError, OSError, ValueError) as exc:
-                    return (
-                        f"baseline sidecar identity is unreadable for {member.operation_id}: {exc}"
-                    )
-                if baseline_id == member.note_id:
+                adoption_error = self._sidecar_adoption_error(pending, member)
+                if adoption_error is None:
                     continue
+                return adoption_error
             return f"historical note identity differs for {member.operation_id}"
         return None
+
+    def _sidecar_adoption_error(self, pending: _PendingBatch, member: _PendingMember) -> str | None:
+        try:
+            baseline_id = self._baseline_sidecar_identity(pending, member.target_rel_path)
+        except (OSError, OperationLogError, ValueError) as exc:
+            _raise_if_read_failure(exc)
+            return f"baseline sidecar identity is unreadable for {member.operation_id}: {exc}"
+        if baseline_id == member.note_id:
+            return None
+        return f"historical note identity differs for {member.operation_id}"
 
     def _baseline_sidecar_identity(self, pending: _PendingBatch, rel_path: str) -> str | None:
         """Return the identity the baseline sidecars map to ``rel_path`` by exact key."""
@@ -1841,14 +2043,15 @@ class OrganizationBatchTransaction:
                 results,
             )
         except (
-            FrontmatterError,
             OSError,
+            FrontmatterError,
             OperationLogError,
             PathConfinementError,
             RecoveryRequiredError,
             UnicodeDecodeError,
             ValueError,
         ) as exc:
+            _raise_if_read_failure(exc)
             return f"projected note identity inventory is invalid: {exc}"
 
     def _recovery_identity_projection(
@@ -2133,6 +2336,7 @@ class OrganizationBatchTransaction:
             )
             changed = changed or canonical_before != before
         except (OperationLogError, UnicodeDecodeError, ValueError) as exc:
+            _raise_if_read_failure(exc)
             return str(exc)
         if sidecar_member is None:
             if changed:
@@ -2208,6 +2412,7 @@ class OrganizationBatchTransaction:
             ValueError,
             OperationLogError,
         ) as exc:
+            _raise_if_read_failure(exc)
             return f"active live organization scope is unavailable: {exc}"
         after_bytes = payloads[config_member.stage_name]
         before_hash = config_member.target_before_hash
@@ -2247,6 +2452,7 @@ class OrganizationBatchTransaction:
             ValueError,
             OperationLogError,
         ) as exc:
+            _raise_if_read_failure(exc)
             return None, str(exc)
         before_non_organization = {
             key: value for key, value in before_document.items() if key != "organization"
@@ -2291,6 +2497,7 @@ class OrganizationBatchTransaction:
         try:
             result = _read_result(path)
         except (BatchConflictError, OperationLogError) as exc:
+            _raise_if_read_failure(exc)
             return str(exc), True
         expected = pending.to_result(already_committed=False)
         if result != expected:
@@ -2535,6 +2742,11 @@ class OrganizationBatchTransaction:
                 label="pending organization batch",
             )
             pending = _parse_pending(raw_bytes)
+        except _BatchReadError as exc:
+            self.recovery_deferred_by_read = True
+            raise RecoveryRequiredError(
+                f"Recovery required: unreadable pending organization batch {safe_path.name}"
+            ) from exc
         except (BatchConflictError, OperationLogError) as exc:
             raise RecoveryRequiredError(
                 f"Recovery required: corrupt pending organization batch {safe_path.name}"
@@ -2652,11 +2864,24 @@ class OrganizationBatchTransaction:
                     )
                 self._delete_file_durable(safe_candidate)
 
-    def _remove_pending(self, batch_id: str) -> None:
+    def _receipt_remains(self) -> bool:
+        try:
+            return bool(self._pending_paths())
+        except (OSError, OperationLogError):
+            return True
+
+    def pending_batch_ids(self) -> frozenset[str]:
+        """Return the ids of the batch receipts still on disk."""
+        return frozenset(path.stem for path in self._pending_paths())
+
+    def _remove_pending(self, batch_id: str, *, retry: bool = True) -> None:
         path = self._assert_internal_path(self._pending_path(batch_id), allow_missing=True)
         if not path.exists():
             return
-        path.unlink()
+        if retry:
+            unlink_with_windows_retry(path)
+        else:
+            path.unlink()
         durable_flush_directory(path.parent)
 
     def _remove_stage(self, batch_id: str) -> None:
@@ -2673,9 +2898,9 @@ class OrganizationBatchTransaction:
                 )
             # Shell metadata inside a stage is deleted with the stage it sits in:
             # the directory is Datacron's own and is about to be removed.
-            safe_path.unlink()
+            unlink_with_windows_retry(safe_path)
         durable_flush_directory(stage_dir)
-        stage_dir.rmdir()
+        rmdir_with_windows_retry(stage_dir)
         durable_flush_directory(stage_dir.parent)
 
     def _remove_orphan_stages(self, pending_ids: set[str]) -> None:
@@ -2693,7 +2918,12 @@ class OrganizationBatchTransaction:
                 continue
             if not safe_stage_dir.is_dir() or safe_stage_dir.name in pending_ids:
                 continue
-            self._remove_stage(safe_stage_dir.name)
+            try:
+                self._remove_stage(safe_stage_dir.name)
+            except OSError as exc:
+                _LOGGER.warning(
+                    "Could not remove orphan batch stage %s: %s", safe_stage_dir.name, exc
+                )
 
     @staticmethod
     def _delete_file_durable(path: Path) -> None:
@@ -2701,7 +2931,7 @@ class OrganizationBatchTransaction:
             return
         if not path.is_file():
             raise OperationLogError(f"batch path is not a regular file: {path}")
-        path.unlink()
+        unlink_with_windows_retry(path)
         durable_flush_directory(path.parent)
 
     @staticmethod
@@ -2709,7 +2939,7 @@ class OrganizationBatchTransaction:
         if not path.is_dir():
             return
         try:
-            path.rmdir()
+            rmdir_with_windows_retry(path)
         except OSError:
             return
         durable_flush_directory(path.parent)
@@ -3025,10 +3255,11 @@ def _projected_sidecar_identity_error(
     projected: tuple[_RecoveryIdentity, ...],
     mappings: Mapping[str, str],
 ) -> str | None:
+    paths_by_note_id: dict[str, list[str]] = {}
+    for mapped_path, mapped_id in mappings.items():
+        paths_by_note_id.setdefault(mapped_id.casefold(), []).append(mapped_path)
     for result in projected:
-        for mapped_path, mapped_id in mappings.items():
-            if mapped_id.casefold() != result.note_id.casefold():
-                continue
+        for mapped_path in paths_by_note_id.get(result.note_id.casefold(), ()):
             if _path_identity(mapped_path) != _path_identity(result.rel_path):
                 return (
                     f"projected note id {result.note_id!r} is reserved by "
@@ -3922,26 +4153,61 @@ def _json_object(data: bytes, label: str) -> dict[str, object]:
     return payload
 
 
+class _BatchReadError(OperationLogError):
+    """A batch path could not be read, which says nothing about what it holds."""
+
+
+# ``OSError`` subclasses that are a verdict on the vault: a refused path, a
+# recovery refusal and a missing file do not clear by trying again.
+_NOT_READ_FAILURES: Final[tuple[type[OSError], ...]] = (
+    PathConfinementError,
+    RecoveryRequiredError,
+    FileNotFoundError,
+)
+
+
+def _raise_if_read_failure(exc: Exception) -> None:
+    """Re-raise ``exc`` when it reports a failed read rather than a wrong content."""
+    if isinstance(exc, _BatchReadError) or (
+        isinstance(exc, OSError) and not isinstance(exc, _NOT_READ_FAILURES)
+    ):
+        raise exc
+
+
+def _read_head(path: Path, size: int) -> bytes:
+    with path.open("rb") as stream:
+        return read_at_most(stream, size)
+
+
 def _read_bounded_file(path: Path, *, limit: int, label: str) -> bytes:
     try:
-        with path.open("rb") as stream:
-            data = stream.read(limit + 1)
-    except OSError as exc:
+        data = with_windows_retry(
+            lambda: _read_head(path, limit + 1), path=path, action="batch read"
+        )
+    except FileNotFoundError as exc:
         raise OperationLogError(f"failed to read {label}: {path}") from exc
+    except OSError as exc:
+        raise _BatchReadError(f"failed to read {label}: {path}") from exc
     if len(data) > limit:
         raise OperationLogError(f"{label} exceeds {limit} bytes")
     return data
 
 
-def _stream_sha256(path: Path) -> str:
+def _hash_file(path: Path) -> str:
     digest = hashlib.sha256()
-    try:
-        with path.open("rb") as stream:
-            while chunk := stream.read(_STREAM_CHUNK_BYTES):
-                digest.update(chunk)
-    except OSError as exc:
-        raise OperationLogError(f"failed to hash batch path: {path}") from exc
+    with path.open("rb") as stream:
+        while chunk := stream.read(_STREAM_CHUNK_BYTES):
+            digest.update(chunk)
     return digest.hexdigest()
+
+
+def _stream_sha256(path: Path) -> str:
+    try:
+        return with_windows_retry(lambda: _hash_file(path), path=path, action="batch hash")
+    except FileNotFoundError as exc:
+        raise OperationLogError(f"failed to hash batch path: {path}") from exc
+    except OSError as exc:
+        raise _BatchReadError(f"failed to hash batch path: {path}") from exc
 
 
 def _organization_scope_from_config(raw_bytes: bytes, *, label: str) -> str:
@@ -4091,6 +4357,11 @@ def _require_hash(value: str, label: str) -> None:
 
 def _recovery_required(blocked: tuple[BlockedOperation, ...]) -> RecoveryRequiredError:
     first = blocked[0]
+    if first.reason == _REASON_READ_UNAVAILABLE:
+        return RecoveryRequiredError(
+            f"Recovery required: organization batch could not read {first.rel_path}; "
+            f"first operation_id={first.operation_id}"
+        )
     return RecoveryRequiredError(
         "Recovery required: organization batch contains "
         f"{len(blocked)} divergent path(s); first operation_id={first.operation_id}"
