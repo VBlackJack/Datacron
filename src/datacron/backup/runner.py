@@ -44,6 +44,7 @@ from datacron.backup.settings import (
     MAX_INTERVAL_HOURS,
     ArchiveRecord,
     BackupProfile,
+    EmptiedRecord,
     hold_run_lock,
     key_digest,
     local_backups_dir,
@@ -93,6 +94,8 @@ class RunOutcome:
     held_folders: tuple[Path, ...] = ()
     held_mounts: tuple[Path, ...] = ()
     held_files: dict[str, int] = field(default_factory=dict)
+    held_since: dict[str, str] = field(default_factory=dict)
+    emptied: list[EmptiedRecord] = field(default_factory=list)
 
 
 def export_archive(
@@ -311,11 +314,13 @@ def run_backup(
                 current.last_error = None
                 current.last_error_params = {}
                 current.last_error_at = None
+                current.emptied = outcome.emptied
                 if not outcome.problems:
                     current.last_complete = current.last_success
                     current.held_folders = [str(folder) for folder in outcome.held_folders]
                     current.held_mounts = [str(folder) for folder in outcome.held_mounts]
                     current.held_files = outcome.held_files
+                    current.held_since = outcome.held_since
                 return current
 
             update_profile(key, succeeded)
@@ -346,6 +351,7 @@ def _run_locked(
         held=tuple(Path(folder) for folder in profile.held_folders),
         held_mounts=tuple(Path(folder) for folder in profile.held_mounts),
         held_files=profile.held_files,
+        held_since=profile.held_since,
     )
     destination = Path(profile.destination)
     check_destination(destination, [sources.vault_root, sources.memory_base])
@@ -393,6 +399,11 @@ def _run_locked(
         outcome.held_folders = snapshot.held_folders
         outcome.held_mounts = snapshot.held_mounts
         outcome.held_files = snapshot.held_files
+        outcome.held_since = snapshot.held_since
+        outcome.emptied = [
+            EmptiedRecord(str(folder), item.label, item.since, item.files)
+            for folder, item in zip(snapshot.emptied_folders, snapshot.emptied, strict=True)
+        ]
     if synced:
         outcome.notices.append(
             Notice("backup.notice.upload_unconfirmed", {"path": str(destination)})

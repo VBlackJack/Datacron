@@ -15,9 +15,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import html
 import json
+import logging
 import os
 import shutil
 import sys
@@ -52,10 +54,13 @@ from datacron.backup.settings import (
 from datacron.backup_health import configure_command
 from datacron.bootstrap import initialize_vault
 from datacron.cli import app
+from datacron.companion.api import get_companion_state
 from datacron.core.config import Settings, reset_settings_cache
 from datacron.core.policy import ENV_POLICY_FILE
+from datacron.doctor import build_support_bundle, run_doctor
 
 from .backup_vaults import Vaults, make_vaults
+from .test_audit_20261221_companion import _profile as _page_profile
 
 _INCOMPLETE_EXIT = 3
 
@@ -74,6 +79,15 @@ def vaults(tmp_path: Path) -> Vaults:
     made.write("_memory/alpha.md", "# Alpha\n\nfirst\n")
     made.write("_memory/alpha.md", "# Alpha\n\nsecond\n")
     return made
+
+
+@pytest.fixture
+def _quiet_busy_lock(caplog: pytest.LogCaptureFixture) -> None:
+    """Keep the expected busy-lock warning off the captured stream.
+
+    The log listener thread can write it after the command line runner closed it.
+    """
+    caplog.set_level(logging.ERROR, logger="datacron.core.durability")
 
 
 def _invoke(*arguments: object, expect: int = 0) -> Result:
@@ -137,6 +151,21 @@ def test_an_absent_documents_drive_refuses_the_run_and_keeps_the_archives(
     assert _profile().last_error is not None
 
 
+def _backup_check(vaults: Vaults) -> Any:
+    report = run_doctor(vaults.vault, settings=vaults.settings, clients=[])
+    (check,) = [item for item in report.checks if item.name == "backup"]
+    return check
+
+
+def _card_profile(vaults: Vaults, tmp_path: Path) -> Path:
+    return _page_profile(
+        tmp_path,
+        vault_path=str(vaults.vault),
+        memory_vault_path=str(vaults.base),
+        ui_language="en",
+    )
+
+
 def _mounted(monkeypatch: pytest.MonkeyPatch, *folders: Path) -> None:
     """Make exactly ``folders`` answer as mount points."""
     points = {os.path.normcase(folder.resolve()) for folder in folders}
@@ -171,7 +200,7 @@ def test_a_folder_the_last_complete_archive_held_makes_the_next_one_incomplete(
 
 
 @pytest.mark.parametrize("mounted", [False, True], ids=["ordinary", "still-mounted"])
-def test_an_emptied_folder_is_named_once_and_the_archive_is_complete(
+def test_an_emptied_folder_is_named_until_it_holds_files_again(
     vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mounted: bool
 ) -> None:
     destination = tmp_path / "backups"
@@ -181,24 +210,71 @@ def test_an_emptied_folder_is_named_once_and_the_archive_is_complete(
     for name in ("one.md", "two.md"):
         (drafts / name).write_text("# Draft\n", encoding="utf-8")
     _mounted(monkeypatch, *([drafts] if mounted else []))
-    _invoke("backup", "run")
+    _run(vaults, _day(0))
     (drafts / "one.md").unlink()
     (drafts / "two.md").unlink()
+    _run(vaults, _day(1))
     before = _archives(destination)
 
     emptied = json.loads(_invoke("backup", "run", "--json").output)
     (archive,) = _archives(destination) - before
     checked = _invoke("backup", "verify", destination / archive)
-    reread = json.loads(_invoke("backup", "verify", destination / archive, "--json").output)
-    later = _invoke("backup", "run")
+    listed = _invoke("backup", "list")
+    check = _backup_check(vaults)
+    bundle = json.dumps(build_support_bundle(vaults.vault, settings=vaults.settings, clients=[]))
+    view = asyncio.run(get_companion_state(_card_profile(vaults, tmp_path)))["backup"]
+    _configure(vaults, destination)
+    kept = _invoke("backup", "list")
 
-    sentence = "docs/_drafts is empty; it held 2 file(s) in the last complete archive."
+    sentence = "docs/_drafts has been empty since the archive of 2026-03-01 (2 file(s))."
     assert [n["message"] for n in emptied[0]["notices"]].count(sentence) == 1
     assert not emptied[0]["incomplete"]
     assert checked.output.count(sentence) == 1
-    assert [n["message"] for n in reread["notices"]] == [sentence]
-    assert "is empty" not in later.output
-    assert _profile().last_complete == _profile().last_success
+    assert sentence in listed.output
+    assert sentence in kept.output
+    assert (check.status, check.summary.count(sentence)) == ("ok", 1)
+    assert "_drafts" not in bundle
+    assert view["emptied"] == [sentence]
+    (drafts / "one.md").write_text("# Draft\n", encoding="utf-8")
+    assert "is empty" not in _invoke("backup", "run").output
+    assert "has been empty" not in _invoke("backup", "list").output
+
+
+def test_an_emptied_folder_that_leaves_the_configuration_is_forgotten(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, books = _with_runbooks(vaults)
+    monkeypatch.setenv("DATACRON_RUNBOOK_VAULT", str(books))
+    reset_settings_cache()
+    _configure(vaults, tmp_path / "backups")
+    _run(vaults, _day(0), settings=settings)
+    (books / "one.md").unlink()
+    _run(vaults, _day(1), settings=settings)
+    assert _profile().emptied
+    monkeypatch.delenv("DATACRON_RUNBOOK_VAULT")
+    reset_settings_cache()
+
+    _configure(vaults, tmp_path / "backups")
+
+    assert not _profile().emptied
+
+
+@pytest.mark.parametrize("name", ["_memory", "_runbooks"])
+def test_an_emptied_reserved_folder_makes_the_archive_incomplete(
+    vaults: Vaults, tmp_path: Path, name: str
+) -> None:
+    _configure(vaults, tmp_path / "backups")
+    folder = vaults.base / name
+    folder.mkdir(exist_ok=True)
+    (folder / "note.md").write_text("# Note\n", encoding="utf-8")
+    _run(vaults, _day(0))
+    for path in sorted(folder.rglob("*"), reverse=True):
+        path.rmdir() if path.is_dir() else path.unlink()
+
+    result = _invoke("backup", "run", expect=_INCOMPLETE_EXIT)
+
+    assert f"memory/{name}" in result.output
+    assert _profile().last_complete == _day(0).isoformat(timespec="seconds")
 
 
 def test_an_emptied_memory_vault_is_still_refused(vaults: Vaults, tmp_path: Path) -> None:
@@ -457,15 +533,109 @@ def test_an_impossible_date_is_clamped(vaults: Vaults, tmp_path: Path) -> None:
     assert datetime.fromtimestamp(row["mtime_ns"] / 1e9, UTC).year == 1980
 
 
+def _held_apart(folder: Path, first: str, second: str) -> bool:
+    """Probe whether the disk under ``folder`` keeps two names as two files."""
+    folder.mkdir()
+    for name in (first, second):
+        (folder / name).write_text(name, encoding="utf-8")
+    return len(list(folder.iterdir())) == 2
+
+
 def test_names_a_casefold_would_confuse_are_both_archived(vaults: Vaults, tmp_path: Path) -> None:
-    for name in ("Stra\u00dfe", "Strasse"):
-        (vaults.base / "_memory" / f"{name}.md").write_text(name, encoding="utf-8")
+    names = ("Stra\u00dfe.md", "Strasse.md")
+    if not _held_apart(tmp_path / "probe", *names):
+        pytest.skip("this disk holds the two names as one file, so no vault here has both")
+    for name in names:
+        (vaults.base / "_memory" / name).write_text(name, encoding="utf-8")
 
     _invoke("export", tmp_path / "a.zip", *_flags(vaults))
     import_archive(tmp_path / "a.zip", tmp_path / "d", tmp_path / "m", Settings())
 
     restored = {path.name for path in (tmp_path / "m" / "_memory").glob("Stra*")}
-    assert restored == {"Stra\u00dfe.md", "Strasse.md"}
+    assert restored == set(names)
+
+
+def _merge_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the import staging folders blind to case and Unicode form."""
+    real_open, real_mkdir, real_utime = Path.open, Path.mkdir, os.utime
+
+    def merged(path: Path) -> Path:
+        parts = path.parts
+        for index, part in enumerate(parts):
+            if part.startswith(".dc-import-"):
+                inside = (archive_module._folded(name) for name in parts[index + 1 :])
+                return Path(*parts[: index + 1], *inside)
+        return path
+
+    def opened(path: Path, *args: Any, **kwargs: Any) -> Any:
+        return real_open(merged(path), *args, **kwargs)
+
+    def made(path: Path, *args: Any, **kwargs: Any) -> None:
+        real_mkdir(merged(path), *args, **kwargs)
+
+    def dated(path: Path, *args: Any, **kwargs: Any) -> None:
+        real_utime(merged(Path(path)), *args, **kwargs)
+
+    monkeypatch.setattr(os, "utime", dated)
+    monkeypatch.setattr(Path, "open", opened)
+    monkeypatch.setattr(Path, "mkdir", made)
+
+
+def _archive_holding(vaults: Vaults, tmp_path: Path, *paths: str) -> Path:
+    """Export the vault and add ``paths`` to the archive, as another disk would hold them."""
+    archive = tmp_path / "base.zip"
+    _invoke("export", archive, *_flags(vaults))
+    for number, path in enumerate(paths):
+        if path != "_memory/alpha.md":  # the vault holds that one already
+            _add_entry(archive, tmp_path / f"{number}.zip", path, path.encode())
+            archive = tmp_path / f"{number}.zip"
+    return archive
+
+
+def _new_targets(tmp_path: Path) -> list[object]:
+    return ["--vault", tmp_path / "pc2" / "d", "--memory-vault", tmp_path / "pc2" / "m"]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "landed"),
+    [
+        ("_memory/alpha.md", "_memory/ALPHA.md", "_memory/ALPHA (2).md"),
+        ("_memory/caf\u00e9.md", "_memory/cafe\u0301.md", "_memory/cafe\u0301 (2).md"),
+        ("_memory/Stra\u00dfe.md", "_memory/Strasse.md", "_memory/Strasse (2).md"),
+    ],
+    ids=["case", "unicode-form", "full-case-folding"],
+)
+def test_names_the_disk_merges_are_both_restored_and_named(
+    vaults: Vaults,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    first: str,
+    second: str,
+    landed: str,
+) -> None:
+    archive = _archive_holding(vaults, tmp_path, first, second)
+    _merge_names(monkeypatch)
+
+    result = _invoke("import", archive, *_new_targets(tmp_path), "--json")
+
+    restored = json.loads(result.output)
+    assert restored["renamed"] == [{"name": f"memory/{second}", "restored_as": f"memory/{landed}"}]
+    kept = {path.read_bytes() for path in (tmp_path / "pc2" / "m" / "_memory").glob("*.md")}
+    assert second.encode() in kept
+    assert (b"# Alpha\n\nsecond\n" if first == "_memory/alpha.md" else first.encode()) in kept
+
+
+def test_folders_the_disk_merges_stay_merged_and_are_named(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = _archive_holding(vaults, tmp_path, "_memory/proj/one.md", "_memory/PROJ/two.md")
+    _merge_names(monkeypatch)
+
+    result = _invoke("import", archive, *_new_targets(tmp_path))
+
+    assert "memory/_memory/PROJ and memory/_memory/proj are one folder" in result.output
+    folder = tmp_path / "pc2" / "m" / "_memory" / "proj"
+    assert sorted(path.name for path in folder.iterdir()) == ["one.md", "two.md"]
 
 
 def _add_entry(archive: Path, output: Path, path: str, content: bytes) -> None:
@@ -609,6 +779,7 @@ def test_the_status_reads_only_the_settings(vaults: Vaults, tmp_path: Path) -> N
     assert backup_status(tmp_path / "other") is None
 
 
+@pytest.mark.usefixtures("_quiet_busy_lock")
 def test_a_busy_run_has_its_own_exit_code_and_is_not_a_success(
     vaults: Vaults, tmp_path: Path
 ) -> None:
@@ -1507,6 +1678,7 @@ def test_no_command_holds_a_folder_name_that_cannot_be_shown(
     assert "datacron setup --vault" not in result.output
 
 
+@pytest.mark.usefixtures("_quiet_busy_lock")
 def test_an_export_waits_for_no_run_and_says_it_did_nothing(vaults: Vaults, tmp_path: Path) -> None:
     with hold_run_lock(profile_key(vaults.base)):
         result = _invoke("export", tmp_path / "a.zip", *_flags(vaults), expect=4)

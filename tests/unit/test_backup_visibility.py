@@ -376,7 +376,8 @@ def test_the_home_card_puts_each_state_in_words(tmp_path: Path) -> None:
         """
 const views = {
   none: { state: "none", command: "datacron backup configure" },
-  ok: { state: "ok", last_complete: "2026-12-20T10:00:00+00:00" },
+  ok: { state: "ok", last_complete: "2026-12-20T10:00:00+00:00",
+        emptied: ["One is empty.", "Two is empty."] },
   late: { state: "late", last_complete: "2026-12-01T10:00:00+00:00" },
   failed: { state: "failed", reason: "The disk is <full>." },
   incomplete: { state: "incomplete", problems: 3 },
@@ -384,6 +385,7 @@ const views = {
 for (const [name, view] of Object.entries(views)) {
   renderBackup(view);
   out[name] = {
+    emptied: byId("backup-emptied").textContent,
     text: byId("backup-status").textContent,
     role: byId("backup-status").getAttribute("role"),
     button: !byId("btn-backup-run").hidden,
@@ -396,6 +398,8 @@ for (const [name, view] of Object.entries(views)) {
     assert out["none"]["command"] == "datacron backup configure"
     assert not out["none"]["button"]
     assert out["ok"]["button"]
+    assert out["ok"]["emptied"] == "One is empty. Two is empty."
+    assert out["late"]["emptied"] == ""
     assert out["ok"]["text"].startswith("Up to date.")
     assert out["late"]["text"].startswith("The backup is late.")
     assert "The disk is <full>." in out["failed"]["text"]

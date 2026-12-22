@@ -47,11 +47,18 @@ pour un fichier de configuration, d'identités ou de journal illisible.
 Un dossier attendu est un dossier d'écriture ou de runbooks que tu as configuré, ou dont la
 dernière sauvegarde complète contenait des fichiers. C'est un problème quand il est absent.
 
-Tu peux vider n'importe lequel de ces dossiers : l'archive est complète, et le passage, `--json`
-et `backup verify` nomment le dossier une fois, avec le nombre de fichiers qu'il contenait. Un seul
-cas est un problème : un volume était monté sur le dossier lors de la dernière sauvegarde complète,
-et le dossier est maintenant vide et n'est plus un point de montage. Remonte le volume. Un vault
-mémoire absent ou vide arrête le passage.
+`_memory` et `_runbooks`, dans le vault mémoire, sont réservés : une fois qu'ils ont contenu des
+fichiers, en trouver un vide rend l'archive incomplète. Un client de synchronisation ou un
+assistant peut les vider par erreur. Restaure leurs fichiers depuis la dernière archive complète.
+
+Tu peux vider n'importe quel autre de ces dossiers : l'archive est complète. Tant que le dossier ne
+contient pas de nouveau des fichiers et fait partie de ta configuration, le passage, `--json`,
+`backup verify`, `backup list`, `datacron doctor` et le Companion disent depuis quelle archive il
+est vide et combien de fichiers il contenait : c'est l'archive à ouvrir si tu veux les récupérer.
+
+Un autre cas est un problème : un volume était monté sur le dossier lors de la dernière sauvegarde
+complète, et le dossier est maintenant vide et n'est plus un point de montage. Remonte le volume.
+Un vault mémoire absent ou vide arrête le passage.
 
 `backup configure` relancé conserve ce qu'il sait de ces dossiers. Pour ne plus attendre un dossier
 d'écriture ou de runbooks, retire-le de tes réglages et relance `backup configure` : il nomme les
@@ -111,8 +118,10 @@ datacron backup schedule --remove
 ```
 
 L'import contrôle d'abord toute l'archive et n'écrase jamais rien. Il refuse une cible située
-dans un vault en service. Quand le disque ne peut pas contenir deux noms qui ne diffèrent que par
-la casse, le second reçoit un suffixe comme ` (2)` et il est listé. Aucun client n'est configuré
+dans un vault en service. Certains disques confondent en un seul nom deux noms qui ne diffèrent que par la casse ou
+par la façon de coder un accent. Le second fichier reçoit alors un suffixe comme ` (2)` et il est
+listé avec son nom d'origine, et deux dossiers de ce genre n'en font plus qu'un, ce que l'import
+signale en nommant les deux. Les liens vers un fichier renommé ne sont pas réécrits. Aucun client n'est configuré
 sans `--client`.
 
 ## Sauvegardes régulières
@@ -208,7 +217,7 @@ dans un dossier temporaire.
 
 | Dossier | Archives complètes conservées |
 |---|---|
-| destination | les 7 derniers jours qui en ont une, et 4 semaines |
+| destination | les 7 derniers jours qui en ont une, et 5 semaines (environ quatre semaines en arrière) |
 | copies locales sur cet ordinateur | 3 |
 
 Les archives incomplètes, et celles prises pendant qu'une écriture était en attente, sont comptées

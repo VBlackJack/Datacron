@@ -72,7 +72,13 @@ from datacron.backup.settings import (
     set_aside_unreadable_settings,
     update_profile,
 )
-from datacron.backup.status import BackupStatus, describe_last_error, failure_of, status_of
+from datacron.backup.status import (
+    BackupStatus,
+    describe_emptied,
+    describe_last_error,
+    failure_of,
+    status_of,
+)
 from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP
 from datacron.cli_locale import cli_locale
 from datacron.cli_locale import ct as t
@@ -363,6 +369,9 @@ def _show_import_warnings(result: ImportResult) -> None:
     for name, landed in result.renamed:
         params: dict[str, object] = {"name": printable(name), "restored": printable(landed)}
         _warn([Notice("backup.notice.renamed", params)])
+    for name, other in result.merged_folders:
+        params = {"name": printable(name), "other": printable(other)}
+        _warn([Notice("backup.notice.folders_merged", params)])
     if manifest.pending_operation:
         _warn([Notice("backup.notice.restored_pending")])
     if manifest.journal_torn_tail:
@@ -448,6 +457,7 @@ def import_command(
                     "incomplete": manifest.incomplete,
                     "problems": _problem_rows(manifest.problems),
                     "renamed": [{"name": a, "restored_as": b} for a, b in result.renamed],
+                    "merged_folders": [list(pair) for pair in result.merged_folders],
                     "indexed_notes": notes,
                     "index_error": index_error,
                     "client_messages": client_messages,
@@ -594,6 +604,7 @@ def _configured(
 ) -> BackupProfile:
     profile = current or BackupProfile(vault_root="", memory_root=None, destination="")
     profile.held_folders = _still_expected(profile, sources)
+    profile.emptied = [row for row in profile.emptied if row.folder in profile.held_folders]
     if profile.destination != str(chosen.folder):
         profile.last_success = None
         profile.last_complete = None
@@ -826,6 +837,8 @@ def _show_status(status: BackupStatus) -> None:
             success=status.last_success or never,
         )
     )
+    for sentence in describe_emptied(status, locale=cli_locale()):
+        typer.secho(sentence, fg=typer.colors.YELLOW)
     detail = describe_last_error(status, locale=cli_locale())
     if detail is not None:
         typer.secho(

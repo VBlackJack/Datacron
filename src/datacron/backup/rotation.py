@@ -24,7 +24,7 @@ from datacron.backup.settings import ArchiveRecord
 __all__ = ["DAILY_KEPT", "INCOMPLETE_KEPT", "LOCAL_KEPT", "WEEKLY_KEPT", "expired"]
 
 DAILY_KEPT: Final[int] = 7
-WEEKLY_KEPT: Final[int] = 4
+WEEKLY_KEPT: Final[int] = 5
 LOCAL_KEPT: Final[int] = 3
 INCOMPLETE_KEPT: Final[int] = 3
 
