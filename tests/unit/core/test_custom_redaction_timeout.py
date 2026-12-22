@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -25,6 +26,7 @@ from datacron.core import security
 from datacron.core.config import Settings
 from datacron.core.logger import _RedactingFormatter
 from datacron.core.operation_log import OperationContext
+from datacron.core.regex_runtime import UntrustedPattern
 from datacron.core.regex_safety import validate_secret_redaction_patterns
 from datacron.core.security import REDACTED, REDACTION_TIMEOUT_WITHHELD, SecretRedactor
 from datacron.core.vault_writer import FilesystemVaultWriter, SecretWriteBlockedError
@@ -185,12 +187,22 @@ def test_a_read_timeout_does_not_taint_a_later_genuine_write_refusal(tmp_path: P
     assert "secret redaction rule" in str(raised.value)
 
 
-def test_known_slow_text_is_not_rerun_within_the_redactor_lifetime() -> None:
+def test_known_slow_text_is_not_rerun_within_the_redactor_lifetime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Counting the calls proves the skip; a wall-clock bound only suggests it.
+    runs: list[str] = []
+    real_sub = UntrustedPattern.sub
+
+    def counting_sub(pattern: UntrustedPattern, *args: Any, **kwargs: Any) -> str:
+        runs.append(pattern.identity)
+        return real_sub(pattern, *args, **kwargs)
+
+    monkeypatch.setattr(UntrustedPattern, "sub", counting_sub)
     redactor = SecretRedactor((SLOW_PATTERN,))
     assert redactor.redact_text(SLOW_TEXT) == REDACTION_TIMEOUT_WITHHELD
-    started = time.monotonic()
     assert redactor.redact_text(SLOW_TEXT) == REDACTION_TIMEOUT_WITHHELD
-    assert time.monotonic() - started < TEST_TIMEOUT_SECONDS / 4
+    assert runs == ["custom[0]"]
 
 
 def test_timeout_memo_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:

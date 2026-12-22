@@ -18,6 +18,9 @@ from pathlib import Path
 from datacron.eval.conversation_trace import ConversationCase, TraceEvent, grade
 from datacron.mcp.guidance import health_guidance
 
+# The refusal itself is instant; starting an interpreter on a busy machine is not.
+_HARNESS_REFUSAL_TIMEOUT_SECONDS = 120
+
 
 def test_conversation_grade_rejects_unread_claims_and_unverified_writes() -> None:
     case = ConversationCase(
@@ -119,7 +122,7 @@ def test_installer_harness_refuses_non_disposable_host(tmp_path: Path) -> None:
         env=env,
         capture_output=True,
         text=True,
-        timeout=15,
+        timeout=_HARNESS_REFUSAL_TIMEOUT_SECONDS,
         check=False,
     )
     assert result.returncode != 0
