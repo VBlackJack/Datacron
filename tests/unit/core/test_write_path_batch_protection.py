@@ -204,3 +204,16 @@ def test_a_pending_batch_refusal_covers_each_way_out(
     positions = [message.index(step) for step in steps]
 
     assert positions == sorted(positions)
+
+
+async def test_init_force_is_refused_while_a_batch_is_pending(tmp_path: Path) -> None:
+    vault = await _pending_vault(tmp_path)
+    (vault / ".datacron" / "VAULT.yaml").write_bytes(b"version: kept\n")
+    before = _protected(vault)
+
+    code, output = await _run_cli(vault, tmp_path / "logs", "init", str(vault), "--force")
+
+    assert code != 0, output
+    assert "Traceback" not in output
+    assert "ops inspect" in output, output
+    assert _protected(vault) == before

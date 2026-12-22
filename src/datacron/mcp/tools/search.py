@@ -43,7 +43,7 @@ from datacron.core.paths import (
 )
 from datacron.core.scope import ScopedVaultReader
 from datacron.core.temporal import rerank_temporal
-from datacron.core.vault import DuplicateNoteIdentityError
+from datacron.core.vault import DuplicateNoteIdentityError, collect_unreadable_notes
 from datacron.indexing.fts5_store import fts5_query_terms
 from datacron.indexing.reconcile import ReconcileStats, reconcile
 from datacron.indexing.ripgrep import (
@@ -136,6 +136,7 @@ async def _search_text_impl(
                 timings_ms=timings_ms,
             )
         freshness_by_note = await _search_freshness_by_note(app, raw_results)
+        skipped |= unswept_notes(app, scope_folder)
     except (DuplicateNoteIdentityError, SearchIndexStaleError) as exc:
         return _error_response("search_text", exc, started, query=query)
     except Exception:
@@ -523,6 +524,7 @@ async def _get_backlinks_impl(
     sources: list[dict[str, Any]] = []
     truncated = False
     skipped: set[str] = set()
+    unnamed: list[str] = []
     try:
         # The repair comes first: resolving against the index and alias cache of a
         # moment ago answered "no backlinks" for a note another process just wrote.
@@ -530,13 +532,14 @@ async def _get_backlinks_impl(
             repair = await _repair_index_on_read(app)
         stage = "resolution"
         await _refresh_alias_cache(app)
-        resolved_id = await _resolve_backlink_target(app, cleaned)
-        if resolved_id is not None:
-            stage = "scan"
-            with collect_locked_notes() as skipped:
-                sources, truncated = await _find_backlink_sources(
-                    app, resolved_id, cleaned, bounded_limit, offset
-                )
+        with collect_unreadable_notes() as unnamed:
+            resolved_id = await _resolve_backlink_target(app, cleaned)
+            if resolved_id is not None:
+                stage = "scan"
+                with collect_locked_notes() as skipped:
+                    sources, truncated = await _find_backlink_sources(
+                        app, resolved_id, cleaned, bounded_limit, offset
+                    )
     except (DuplicateNoteIdentityError, SearchIndexStaleError) as exc:
         # A duplicate identity is a typed, actionable refusal; anything else is opaque.
         context = {} if resolved_id is None else {"resolved_note_id": resolved_id}
@@ -546,6 +549,8 @@ async def _get_backlinks_impl(
         return _internal_error_response(
             "get_backlinks", started, stage=stage, target=target, **context
         )
+
+    missed = skipped | unswept_notes(app) | await _unnamed_notes(app, unnamed)
 
     if resolved_id is None:
         payload_unresolved: dict[str, Any] = {
@@ -561,6 +566,8 @@ async def _get_backlinks_impl(
             payload_unresolved["index_repair"] = repair
         if stale_index:
             payload_unresolved["index_repair_skipped"] = True
+        if missed:
+            payload_unresolved["skipped_unreadable_notes"] = len(missed)
         _audit(
             "get_backlinks",
             started,
@@ -589,8 +596,8 @@ async def _get_backlinks_impl(
     }
     if stale_index:
         payload["index_repair_skipped"] = True
-    if skipped:
-        payload["skipped_unreadable_notes"] = len(skipped)
+    if missed:
+        payload["skipped_unreadable_notes"] = len(missed)
     if repair["reindexed_notes"] or repair["deleted_notes"]:
         payload["index_repair"] = repair
     _audit(
@@ -771,6 +778,7 @@ async def _sweep_index(app: DatacronApp, stale: frozenset[str]) -> ReconcileStat
             "skipped_notes": len(live),
         }
     else:
+        unreadable: set[str] = set()
         stats = await reconcile(
             app.store,
             app.vault_reader,
@@ -778,7 +786,9 @@ async def _sweep_index(app: DatacronApp, stale: frozenset[str]) -> ReconcileStat
             mtime_gate=True,
             live=live,
             rechunk_paths=stale,
+            unreadable_paths=unreadable,
         )
+        app.repair_state.unreadable_paths = frozenset(unreadable)
         app.repair_state.stale_note_paths.difference_update(stale)
     return stats
 
@@ -802,6 +812,7 @@ async def _reconcile_note_serialized(
                 deleted = 1
             # Do not attach an mtime observed after the read: it could hide a concurrent edit.
             await app.store.upsert_note(note, app.chunker.chunk(note))
+        app.repair_state.unreadable_paths -= {rel_path}
         return {
             "checked_notes": 1,
             "indexed_notes_before": int(old_id is not None),
@@ -814,9 +825,28 @@ async def _reconcile_note_serialized(
 async def _reconcile_serialized(app: DatacronApp) -> ReconcileStats:
     """Serialize a write-triggered reconcile and reset the repair interval."""
     async with app.reconcile_lock:
-        stats = await reconcile(app.store, app.vault_reader, app.chunker, mtime_gate=True)
+        unreadable: set[str] = set()
+        stats = await reconcile(
+            app.store,
+            app.vault_reader,
+            app.chunker,
+            mtime_gate=True,
+            unreadable_paths=unreadable,
+        )
+        app.repair_state.unreadable_paths = frozenset(unreadable)
         app.repair_state.last_sweep_completed_at = _repair_clock()
         return stats
+
+
+def unswept_notes(app: DatacronApp, folder: str | None = None) -> set[str]:
+    """Return the admitted notes under ``folder`` the last sweep could not read."""
+    prefix = (folder or "").strip().replace("\\", "/").strip("/")
+    return {
+        rel_path
+        for rel_path in app.repair_state.unreadable_paths
+        if (not prefix or rel_path.startswith(f"{prefix}/"))
+        and app.scope.allows_note_rel_path(rel_path)
+    }
 
 
 def _repair_clock() -> float:
@@ -838,6 +868,16 @@ def _throttled_repair_stats() -> ReconcileStats:
 async def _invalidate_alias_cache_if_index_changed(app: DatacronApp, stats: ReconcileStats) -> None:
     if stats["reindexed_notes"] or stats["deleted_notes"]:
         await app.vault_reader.invalidate_alias_cache()
+
+
+async def _unnamed_notes(app: DatacronApp, unnamed: list[str]) -> set[str]:
+    """Return the admitted notes the alias map was built without, and drop that map.
+
+    They were only held: the next call reads them again.
+    """
+    if unnamed:
+        await app.vault_reader.invalidate_alias_cache()
+    return {path for path in unnamed if app.scope.allows_note_rel_path(path)}
 
 
 async def _refresh_alias_cache(app: DatacronApp) -> None:

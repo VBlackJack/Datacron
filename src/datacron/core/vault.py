@@ -709,6 +709,8 @@ class FilesystemVaultReader:
         # is how a write is noticed, and re-reading the notes that did not move is
         # what made noticing it cost the whole vault.
         self._alias_records: dict[str, _AliasRecord] = {}
+        # Notes the cached alias map was built without: they were held just then.
+        self._alias_skipped: list[str] = []
         self._alias_lock = asyncio.Lock()
 
     @property
@@ -1100,7 +1102,8 @@ class FilesystemVaultReader:
         the mtime.
         """
         paths = await asyncio.to_thread(self._collect_markdown_paths, self._vault_root)
-        fingerprints = await asyncio.to_thread(self._fingerprint_notes, paths)
+        held: list[Path] = []
+        fingerprints = await asyncio.to_thread(self._fingerprint_notes, paths, held)
         reused = self._alias_records
         records: dict[str, _AliasRecord] = {}
         with single_attempt_reads():
@@ -1114,11 +1117,15 @@ class FilesystemVaultReader:
                     records[rel_path] = await self._read_alias_record(path, fingerprint)
                 except (OSError, ValueError) as exc:
                     _LOGGER.warning("Alias index: skipping %s: %s", path, exc)
+                    # A refusal may pass; undecodable bytes are the note's own.
+                    if isinstance(exc, OSError) and not isinstance(exc, FileNotFoundError):
+                        held.append(path)
         self._alias_records = records
+        self._alias_skipped = [self._rel_path_for_resolved(path) for path in held]
         return list(records.values())
 
     @staticmethod
-    def _fingerprint_notes(paths: list[Path]) -> dict[Path, tuple[int, int]]:
+    def _fingerprint_notes(paths: list[Path], held: list[Path]) -> dict[Path, tuple[int, int]]:
         """Stat every note once, dropping the ones that vanished mid-sweep."""
         fingerprints: dict[Path, tuple[int, int]] = {}
         for path in paths:
@@ -1126,6 +1133,8 @@ class FilesystemVaultReader:
                 stat = path.stat()
             except OSError as exc:
                 _LOGGER.warning("Alias index: skipping %s: %s", path, exc)
+                if not isinstance(exc, FileNotFoundError):
+                    held.append(path)
                 continue
             fingerprints[path] = (stat.st_mtime_ns, stat.st_size)
         return fingerprints
@@ -1133,6 +1142,7 @@ class FilesystemVaultReader:
     async def _build_alias_index(self) -> dict[str, str | None]:
         async with self._alias_lock:
             if self._alias_cache is not None:
+                self._report_alias_skips()
                 return self._alias_cache
 
             records = await self._collect_alias_records()
@@ -1160,7 +1170,18 @@ class FilesystemVaultReader:
                         "Alias %r ambiguous within priority tier; marking unresolved.",
                         key,
                     )
+            self._report_alias_skips()
             return self._alias_cache
+
+    def _report_alias_skips(self) -> None:
+        """Tell the caller's collector which notes the alias map is missing.
+
+        A caller that collects any drops the map once it has answered, so that a
+        note held for a moment is looked for again.
+        """
+        found = _UNREADABLE_NOTES.get()
+        if found is not None:
+            found.extend(self._alias_skipped)
 
 
 # ---------------------------------------------------------------------------
