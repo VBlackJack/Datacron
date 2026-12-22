@@ -160,6 +160,8 @@ requête et le jeton identiques selon la [documentation d'organisation](organiza
 L'historique permet de restaurer les notes remplacées ; l'aperçu ne constitue pas une
 sauvegarde vérifiée du vault et de son sidecar.
 
+[`datacron export`](backup-and-transfer.md) produit une archive vérifiée de la mémoire, de `.datacron` et des dossiers d'écriture.
+
 ## Recette hors ligne
 
 Couper le réseau, ouvrir `preview/` dans Obsidian et retrouver depuis l'accueil une

@@ -161,7 +161,7 @@ def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _should_skip_sidecar_file(rel_path: Path) -> bool:
+def should_skip_sidecar_file(rel_path: Path) -> bool:
     if rel_path.parts and rel_path.parts[0] in _EXCLUDED_SIDECAR_DIRS:
         return True
     if rel_path.parts and rel_path.parts[0].startswith(_TOMBSTONE_PREFIX):
@@ -295,7 +295,7 @@ def _collect_tree_pairs(
             if not stat.S_ISREG(file_stat.st_mode):
                 continue
             rel_in_dir = file_entry.relative_to(src_dir)
-            if skip_sidecar_excludes and _should_skip_sidecar_file(rel_in_dir):
+            if skip_sidecar_excludes and should_skip_sidecar_file(rel_in_dir):
                 continue
             rel_label = (Path(prefix_name) / rel_in_dir).as_posix()
             dst_file = dst_dir / rel_in_dir

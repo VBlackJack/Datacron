@@ -38,6 +38,7 @@ maintient un vault Markdown depuis Claude, sans envoyer le vault complet dans le
 | [Frontière de sécurité](security-boundary.md) | Confinement lecture/écriture, plafonds verrouillés `policy.yaml`, `block_secret_writes`, garanties, modèle de menace local. |
 | [Scrubber d'intégrité](integrity-scrubber.md) | Détection de corruption silencieuse, sentinelles, passes de scrub. |
 | [Santé opérationnelle et durabilité](operational-health.md) | Mode lecture seule certifié, politique de durabilité, `get_health`, `doctor`, `stats`, `scan-secrets`, `check`. |
+| [Sauvegarde, export et import](backup-and-transfer.md) | `datacron export`, `import` et `backup` : contenu des archives, destinations, planification, rétention et restauration. |
 | [Guide d'adoption en entreprise](enterprise-adoption.md) | Profils de déploiement (`enterprise-readonly`, `team-runbook`), `policy`/`template`, `doctor --support-bundle`, `stats`, `scan-secrets`, `check`, `audit export` et gabarit de gouvernance. |
 
 ## Travailler au quotidien

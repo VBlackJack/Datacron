@@ -149,6 +149,8 @@ verified backup of `.datacron` outside the vault, and run:
 datacron reindex --vault "VAULT_PATH"
 ```
 
+[`datacron export`](backup-and-transfer.md) makes a verified archive of the memory, `.datacron` and the write folders.
+
 `reindex` is offline maintenance. It validates and atomically publishes a complete replacement,
 and fails closed while live SQLite `-wal` or `-shm` sidecars exist.
 

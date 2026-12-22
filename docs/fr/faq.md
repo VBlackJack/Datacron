@@ -156,6 +156,8 @@ puis lance :
 datacron reindex --vault "CHEMIN_VAULT"
 ```
 
+[`datacron export`](backup-and-transfer.md) produit une archive vérifiée de la mémoire, de `.datacron` et des dossiers d'écriture.
+
 `reindex` est une maintenance hors ligne. Il valide et publie atomiquement un remplacement
 complet, et échoue de manière fermée tant que des sidecars SQLite `-wal` ou `-shm` actifs existent.
 
