@@ -387,3 +387,10 @@ def test_the_id_scan_accepts_the_opening_fence_the_reader_accepts(opening: str) 
     raw = f"{opening}\nid: 01J00000000000000000000604\n---\nbody\n"
     assert parse(raw)[0]["id"] == "01J00000000000000000000604"
     assert _frontmatter_block(raw) == "id: 01J00000000000000000000604"
+
+
+def test_the_id_scan_agrees_with_the_reader_on_an_indented_rule() -> None:
+    raw = "---\n  ---\nid: 01J00000000000000000000605\n---\nbody\n"
+    block = _frontmatter_block(raw)
+    assert block == strict_frontmatter_block(raw)
+    assert block == "  ---\nid: 01J00000000000000000000605"

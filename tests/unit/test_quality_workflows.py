@@ -485,6 +485,8 @@ def test_vulnerability_scan_covers_every_platform_in_the_lock() -> None:
     # pip-audit drops requirements whose marker does not match the host.
     assert "sed 's/ *;.*$//'" in commands
     assert '-r "$requirements" || status=1' in commands
+    # Without this line the loop ends on success whatever an audit returned.
+    assert steps[-1]["run"].rstrip().endswith('exit "$status"')
     assert "++seen[$1]" in commands
     assert "--ignore-vuln" not in commands
 
