@@ -39,7 +39,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import IO, Final, TypeVar
+from typing import IO, Final
 from uuid import uuid4
 
 from datacron import __version__
@@ -373,7 +373,7 @@ def _validate_inventory(entries: tuple[ArchiveEntry, ...]) -> None:
     """Refuse a name that is unsafe or listed twice, and a file that is also a folder.
 
     Names that differ only by case or Unicode form are legitimate: an import onto a
-    filesystem that cannot hold both is refused.
+    filesystem that cannot hold both gives the second a suffix.
     """
     files: set[tuple[str, str]] = set()
     folders: set[tuple[str, str]] = set()
@@ -1118,7 +1118,8 @@ def _copy_member(archive: zipfile.ZipFile, entry: ArchiveEntry, stream: IO[bytes
     return bytes(kept)
 
 
-_Created = TypeVar("_Created")
+def _suffixed(path: Path, number: int) -> Path:
+    return path.with_name(f"{path.stem} ({number}){path.suffix}")
 
 
 def _folded(name: str) -> str:
@@ -1126,47 +1127,62 @@ def _folded(name: str) -> str:
     return unicodedata.normalize("NFC", unicodedata.normalize("NFD", name).casefold())
 
 
-def _merged(role: str, made: Mapping[str, Path], wanted: str, taken: Path) -> BackupError:
-    """Refuse a name the disk holds as one with a name already written, naming both."""
-    other = next((name for name in made if _folded(name) == _folded(wanted)), None)
-    if other is None:
-        other = next((name for name, path in made.items() if os.path.samefile(path, taken)), wanted)
-    return BackupError(
-        "backup.error.names_merge",
-        first=printable(f"{role}/{other}"),
-        second=printable(f"{role}/{wanted}"),
-    )
+def _merged_with(made: Mapping[str, Path], wanted: str, taken: Path) -> str | None:
+    """Return the folder of this import that the disk holds as one with ``taken``."""
+    for name in made:
+        if _folded(name) == _folded(wanted):
+            return name
+    if not taken.exists():
+        return None
+    return next((name for name, folder in made.items() if os.path.samefile(folder, taken)), None)
 
 
-def _exclusive(
-    create: Callable[[Path], _Created], role: str, made: dict[str, Path], wanted: str, target: Path
-) -> _Created:
-    """Create ``target`` anew, refusing a name the disk merges with an earlier one."""
-    try:
-        result = create(target)
-    except OSError as exc:
-        if not isinstance(exc, FileExistsError) and not os.path.lexists(target):
-            raise
-        raise _merged(role, made, wanted, target) from exc
-    made[wanted] = target
-    return result
+def _free_folder(
+    root: Path, parts: list[str], made: dict[str, Path], merged: list[tuple[str, str]]
+) -> Path:
+    """Create the folders of one entry, stepping aside from a file holding a name.
 
-
-def _create(root: Path, role: str, relative: str, made: dict[str, Path]) -> tuple[Path, IO[bytes]]:
-    """Open a new file for ``relative`` under ``root``, creating its folders.
-
-    Everything is created exclusively: nothing is ever written over, or moved into
-    another folder. ``made`` holds what this import created under ``root``.
+    Two folders the disk holds as one stay merged, and the pair is added to
+    ``merged``. ``made`` holds the folders this import created under ``root``.
     """
-    parts = relative.split("/")
     folder = root
-    for depth, part in enumerate(parts[:-1], start=1):
-        folder = folder / part
+    for depth, part in enumerate(parts, start=1):
         wanted = "/".join(parts[:depth])
-        if wanted not in made:
-            _exclusive(lambda path: path.mkdir(), role, made, wanted, folder)
-    target = folder / parts[-1]
-    return target, _exclusive(lambda path: path.open("xb"), role, made, relative, target)
+        if wanted in made:
+            folder = made[wanted]
+            continue
+        candidate, number = folder / part, 1
+        while True:
+            try:
+                candidate.mkdir()
+            except FileExistsError:
+                other = _merged_with(made, wanted, candidate)
+                if other is None:
+                    number += 1
+                    candidate = _suffixed(folder / part, number)
+                    continue
+                merged.append((wanted, other))
+                candidate = made[other]
+            break
+        folder = made[wanted] = candidate
+    return folder
+
+
+def _create(
+    root: Path, relative: str, made: dict[str, Path], merged: list[tuple[str, str]]
+) -> tuple[Path, IO[bytes]]:
+    """Open a new file for ``relative``; a name the filesystem holds already gets a suffix."""
+    *parents, name = relative.split("/")
+    wanted = _free_folder(root, parents, made, merged) / name
+    candidate, number = wanted, 1
+    while True:
+        try:
+            return candidate, candidate.open("xb")
+        except OSError as exc:
+            if not isinstance(exc, FileExistsError) and not os.path.lexists(candidate):
+                raise
+            number += 1
+            candidate = _suffixed(wanted, number)
 
 
 @contextmanager
@@ -1189,13 +1205,16 @@ def _verify_members(
     archive: zipfile.ZipFile,
     manifest: Manifest,
     roots: Mapping[str, Path] | None,
-) -> dict[ArchiveEntry, Path]:
+) -> tuple[dict[ArchiveEntry, Path], list[tuple[str, str]], list[tuple[str, str]]]:
     """Check every member, writing it under ``roots`` when given.
 
-    Return where each file landed.
+    Return where each file landed, ``(name, restored name)`` for the files renamed,
+    and ``(folder, other folder)`` for the folders the disk merged.
     """
     sidecar: dict[str, Callable[[], bytes]] = {}
     written: dict[ArchiveEntry, Path] = {}
+    renamed: list[tuple[str, str]] = []
+    merged: list[tuple[str, str]] = []
     # Both roles share one folder in a single vault, hence one record per folder.
     made: dict[Path, dict[str, Path]] = {}
     for entry in manifest.files:
@@ -1203,10 +1222,15 @@ def _verify_members(
             content = _copy_member(archive, entry, None)
         else:
             root = roots[entry.role]
-            target, stream = _create(root, entry.role, entry.path, made.setdefault(root, {}))
+            pairs: list[tuple[str, str]] = []
+            target, stream = _create(root, entry.path, made.setdefault(root, {}), pairs)
+            merged.extend((f"{entry.role}/{a}", f"{entry.role}/{b}") for a, b in pairs)
             with stream:
                 content = _copy_member(archive, entry, stream)
             written[entry] = target
+            landed = target.relative_to(roots[entry.role]).as_posix()
+            if landed != entry.path:
+                renamed.append((entry.name, f"{entry.role}/{landed}"))
         if _is_checked_sidecar(entry):
             sidecar[entry.path] = _reader(content)
     with temporary_folder() as work:
@@ -1214,7 +1238,7 @@ def _verify_members(
     labelled = Problem(MEMORY_ROLE, _JOURNAL_PATH, REASON_DAMAGED_JOURNAL) in manifest.problems
     if damaged is not None and not labelled:
         raise BackupError("backup.error.journal_invalid", detail=damaged)
-    return written
+    return written, renamed, merged
 
 
 def archive_readable(path: Path) -> bool | None:
@@ -1243,18 +1267,20 @@ def verify_archive(path: Path) -> Manifest:
     return manifest
 
 
-def extract_archive(path: Path, roots: Mapping[str, Path]) -> Manifest:
+def extract_archive(
+    path: Path, roots: Mapping[str, Path]
+) -> tuple[Manifest, list[tuple[str, str]], list[tuple[str, str]]]:
     """Verify and write every file under the folder of its role, restoring its mtime.
 
     ``roots`` are empty folders the caller created: every file is opened exclusively.
-    Names the disk cannot hold apart are refused with :class:`BackupError`.
+    Return the manifest, the files that had to be renamed and the folders merged.
     """
     with _opened(path) as archive:
         manifest = _read_members(archive)
-        written = _verify_members(archive, manifest, roots)
+        written, renamed, merged = _verify_members(archive, manifest, roots)
     for entry, target in written.items():
         os.utime(target, ns=(entry.mtime_ns, entry.mtime_ns))
-    return manifest
+    return manifest, renamed, merged
 
 
 def _file_digest(path: Path) -> str:

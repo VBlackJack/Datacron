@@ -118,9 +118,9 @@ datacron backup schedule --remove
 
 Import checks the whole archive first and never overwrites anything. It refuses a target inside a
 vault in use. Some disks treat names that differ only by case or by the way an accent is encoded as
-one name. There the import is refused, names both and restores nothing: import onto a disk that
-keeps both, or open the archive as a ZIP file. `--dry-run` cannot foresee it. It configures no
-client unless you pass `--client`.
+one name. There the second file gets a suffix such as ` (2)` and is listed with its original name,
+and two such folders become one, which the import says, naming both. Links to a renamed file are not
+rewritten. It configures no client unless you pass `--client`.
 
 ## Regular backups
 

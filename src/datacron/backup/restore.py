@@ -65,6 +65,8 @@ class ImportResult:
     vault_root: Path
     memory_root: Path | None
     restored: bool
+    renamed: tuple[tuple[str, str], ...] = ()
+    merged_folders: tuple[tuple[str, str], ...] = ()
 
 
 def role_path(result: ImportResult, role: str, relative: str) -> Path:
@@ -173,6 +175,8 @@ def import_archive(
     created: list[Path] = []
     temporaries: list[Path] = []
     committed = False
+    renamed: list[tuple[str, str]] = []
+    merged: list[tuple[str, str]] = []
     try:
         for target in targets:
             _create_parents(target.parent, created)
@@ -181,7 +185,12 @@ def import_archive(
             temporary.mkdir()
             temporaries.append(temporary)
         docs, memory = temporaries[0], temporaries[-1]
-        manifest = extract_archive(source, {DOCS_ROLE: docs, MEMORY_ROLE: memory})
+        try:
+            manifest, renamed, merged = extract_archive(
+                source, {DOCS_ROLE: docs, MEMORY_ROLE: memory}
+            )
+        except FileExistsError as exc:
+            raise BackupError("backup.error.name_collision", path=str(exc.filename)) from exc
         initialize_vault(memory, force=False)
         (memory / MEMORY_SUBFOLDER_NAME).mkdir(exist_ok=True)
         _commit(list(zip(temporaries, targets, strict=True)))
@@ -193,4 +202,11 @@ def import_archive(
             for folder in reversed(created):
                 if folder.is_dir() and not any(folder.iterdir()):
                     folder.rmdir()
-    return ImportResult(manifest, vault_root, memory_root, restored=True)
+    return ImportResult(
+        manifest,
+        vault_root,
+        memory_root,
+        restored=True,
+        renamed=tuple(renamed),
+        merged_folders=tuple(merged),
+    )

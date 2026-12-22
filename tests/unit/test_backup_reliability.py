@@ -19,6 +19,7 @@ import asyncio
 import hashlib
 import html
 import json
+import logging
 import os
 import shutil
 import sys
@@ -78,6 +79,15 @@ def vaults(tmp_path: Path) -> Vaults:
     made.write("_memory/alpha.md", "# Alpha\n\nfirst\n")
     made.write("_memory/alpha.md", "# Alpha\n\nsecond\n")
     return made
+
+
+@pytest.fixture
+def _quiet_busy_lock(caplog: pytest.LogCaptureFixture) -> None:
+    """Keep the expected busy-lock warning off the captured stream.
+
+    The log listener thread can write it after the command line runner closed it.
+    """
+    caplog.set_level(logging.ERROR, logger="datacron.core.durability")
 
 
 def _invoke(*arguments: object, expect: int = 0) -> Result:
@@ -547,7 +557,7 @@ def test_names_a_casefold_would_confuse_are_both_archived(vaults: Vaults, tmp_pa
 
 def _merge_names(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the import staging folders blind to case and Unicode form."""
-    real_open, real_mkdir = Path.open, Path.mkdir
+    real_open, real_mkdir, real_utime = Path.open, Path.mkdir, os.utime
 
     def merged(path: Path) -> Path:
         parts = path.parts
@@ -563,46 +573,69 @@ def _merge_names(monkeypatch: pytest.MonkeyPatch) -> None:
     def made(path: Path, *args: Any, **kwargs: Any) -> None:
         real_mkdir(merged(path), *args, **kwargs)
 
+    def dated(path: Path, *args: Any, **kwargs: Any) -> None:
+        real_utime(merged(Path(path)), *args, **kwargs)
+
+    monkeypatch.setattr(os, "utime", dated)
     monkeypatch.setattr(Path, "open", opened)
     monkeypatch.setattr(Path, "mkdir", made)
 
 
+def _archive_holding(vaults: Vaults, tmp_path: Path, *paths: str) -> Path:
+    """Export the vault and add ``paths`` to the archive, as another disk would hold them."""
+    archive = tmp_path / "base.zip"
+    _invoke("export", archive, *_flags(vaults))
+    for number, path in enumerate(paths):
+        if path != "_memory/alpha.md":  # the vault holds that one already
+            _add_entry(archive, tmp_path / f"{number}.zip", path, path.encode())
+            archive = tmp_path / f"{number}.zip"
+    return archive
+
+
+def _new_targets(tmp_path: Path) -> list[object]:
+    return ["--vault", tmp_path / "pc2" / "d", "--memory-vault", tmp_path / "pc2" / "m"]
+
+
 @pytest.mark.parametrize(
-    ("first", "second"),
+    ("first", "second", "landed"),
     [
-        ("_memory/alpha.md", "_memory/ALPHA.md"),
-        ("_memory/caf\u00e9.md", "_memory/cafe\u0301.md"),
-        ("_memory/Stra\u00dfe.md", "_memory/Strasse.md"),
-        ("_memory/proj/one.md", "_memory/PROJ/two.md"),
+        ("_memory/alpha.md", "_memory/ALPHA.md", "_memory/ALPHA (2).md"),
+        ("_memory/caf\u00e9.md", "_memory/cafe\u0301.md", "_memory/cafe\u0301 (2).md"),
+        ("_memory/Stra\u00dfe.md", "_memory/Strasse.md", "_memory/Strasse (2).md"),
     ],
-    ids=["case", "unicode-form", "full-case-folding", "folders"],
+    ids=["case", "unicode-form", "full-case-folding"],
 )
-def test_names_the_disk_merges_are_refused_and_nothing_is_restored(
+def test_names_the_disk_merges_are_both_restored_and_named(
     vaults: Vaults,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     first: str,
     second: str,
+    landed: str,
 ) -> None:
-    _invoke("export", tmp_path / "base.zip", *_flags(vaults))
-    archive = tmp_path / "base.zip"
-    for number, path in enumerate((first, second)):
-        if path != "_memory/alpha.md":  # the vault holds that one already
-            _add_entry(archive, tmp_path / f"{number}.zip", path, path.encode())
-            archive = tmp_path / f"{number}.zip"
-    docs, memory = tmp_path / "pc2" / "d", tmp_path / "pc2" / "m"
-    docs.mkdir(parents=True)
+    archive = _archive_holding(vaults, tmp_path, first, second)
     _merge_names(monkeypatch)
 
-    result = _invoke("import", archive, "--vault", docs, "--memory-vault", memory, expect=1)
+    result = _invoke("import", archive, *_new_targets(tmp_path), "--json")
 
-    named = first.rsplit("/", 1)[0] if "proj" in first else first
-    other = second.rsplit("/", 1)[0] if "proj" in first else second
-    assert f"memory/{named}" in result.output
-    assert f"memory/{other}" in result.output
-    assert "Nothing was restored" in result.output
-    assert list((tmp_path / "pc2").iterdir()) == [docs]
-    assert not list(docs.iterdir())
+    restored = json.loads(result.output)
+    assert restored["renamed"] == [{"name": f"memory/{second}", "restored_as": f"memory/{landed}"}]
+    kept = {path.read_bytes() for path in (tmp_path / "pc2" / "m" / "_memory").glob("*.md")}
+    assert second.encode() in kept
+    assert (b"# Alpha\n\nsecond\n" if first == "_memory/alpha.md" else first.encode()) in kept
+
+
+def test_folders_the_disk_merges_stay_merged_and_are_named(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = _archive_holding(vaults, tmp_path, "_memory/proj/one.md", "_memory/PROJ/two.md")
+    _merge_names(monkeypatch)
+
+    result = _invoke("import", archive, *_new_targets(tmp_path))
+
+    assert "memory/_memory/PROJ and memory/_memory/proj are one folder" in result.output
+    folder = tmp_path / "pc2" / "m" / "_memory" / "proj"
+    assert sorted(path.name for path in folder.iterdir()) == ["one.md", "two.md"]
 
 
 def _add_entry(archive: Path, output: Path, path: str, content: bytes) -> None:
@@ -624,28 +657,17 @@ def _add_entry(archive: Path, output: Path, path: str, content: bytes) -> None:
         target.writestr("manifest.json", json.dumps(manifest))
 
 
-def test_a_name_that_differs_only_by_case_is_never_written_over(
-    vaults: Vaults, tmp_path: Path
-) -> None:
-    apart = _held_apart(tmp_path / "probe", "alpha.md", "ALPHA.md")
+def test_a_name_the_disk_already_holds_gets_a_suffix(vaults: Vaults, tmp_path: Path) -> None:
     _invoke("export", tmp_path / "a.zip", *_flags(vaults))
     _add_entry(tmp_path / "a.zip", tmp_path / "b.zip", "_memory/ALPHA.md", b"upper")
-    docs, memory = tmp_path / "pc2" / "d", tmp_path / "pc2" / "m"
 
-    if apart:
-        import_archive(tmp_path / "b.zip", docs, memory, Settings())
-        assert (memory / "_memory" / "ALPHA.md").read_bytes() == b"upper"
-        assert (memory / "_memory" / "alpha.md").read_bytes() == b"# Alpha\n\nsecond\n"
-        return
-    with pytest.raises(BackupError) as refused:
-        import_archive(tmp_path / "b.zip", docs, memory, Settings())
+    result = import_archive(tmp_path / "b.zip", tmp_path / "d", tmp_path / "m", Settings())
 
-    assert refused.value.key == "backup.error.names_merge"
-    assert refused.value.params == {
-        "first": "memory/_memory/alpha.md",
-        "second": "memory/_memory/ALPHA.md",
-    }
-    assert not (tmp_path / "pc2").exists()
+    restored = {path.name: path.read_bytes() for path in (tmp_path / "m" / "_memory").iterdir()}
+    assert b"upper" in restored.values()
+    assert b"# Alpha\n\nsecond\n" in restored.values()
+    if "alpha (2)" in " ".join(restored).casefold():  # a case-insensitive disk
+        assert result.renamed == (("memory/_memory/ALPHA.md", "memory/_memory/ALPHA (2).md"),)
 
 
 # Status
@@ -757,6 +779,7 @@ def test_the_status_reads_only_the_settings(vaults: Vaults, tmp_path: Path) -> N
     assert backup_status(tmp_path / "other") is None
 
 
+@pytest.mark.usefixtures("_quiet_busy_lock")
 def test_a_busy_run_has_its_own_exit_code_and_is_not_a_success(
     vaults: Vaults, tmp_path: Path
 ) -> None:
@@ -1655,6 +1678,7 @@ def test_no_command_holds_a_folder_name_that_cannot_be_shown(
     assert "datacron setup --vault" not in result.output
 
 
+@pytest.mark.usefixtures("_quiet_busy_lock")
 def test_an_export_waits_for_no_run_and_says_it_did_nothing(vaults: Vaults, tmp_path: Path) -> None:
     with hold_run_lock(profile_key(vaults.base)):
         result = _invoke("export", tmp_path / "a.zip", *_flags(vaults), expect=4)
