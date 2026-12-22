@@ -104,3 +104,14 @@ async def test_the_list_ceiling_is_higher_unless_the_operator_lowered_it(
     listed = await _list_notes_impl(app, folder=None, tags=None, limit=500)
 
     assert listed["limit_applied"] == applied
+
+
+async def test_backlink_pages_follow_the_paths_not_the_indexing_order(app: DatacronApp) -> None:
+    await _search_text_impl(app, query="quartz", limit=1)
+    first_source = app.vault_root / "source0.md"
+    note = await app.vault_reader.read_note(first_source)
+    await app.store.upsert_note(note, app.chunker.chunk(note))
+
+    page = await _get_backlinks_impl(app, target="Target", limit=2)
+
+    assert [row["source_note_rel_path"] for row in page["results"]] == ["source0.md", "source1.md"]

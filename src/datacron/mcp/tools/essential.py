@@ -90,7 +90,11 @@ from datacron.mcp.tools.read import (
     _serialized_chars,
 )
 from datacron.mcp.tools.retrieval import protect_note_title
-from datacron.mcp.tools.search import _repair_index_on_read, _search_text_impl
+from datacron.mcp.tools.search import (
+    _repair_index_on_read,
+    _search_text_impl,
+    collect_skipped_repairs,
+)
 from datacron.mcp.tools.subject_state import load_subject_notes
 from datacron.mcp.tools.write import _append_journal_impl, _create_note_ai_impl
 from datacron.mcp.tools.write_requests import (
@@ -701,12 +705,12 @@ async def _recall_freshness(
 
 
 def _match_terms(snippet: str, question: str) -> tuple[str, ...]:
-    """Words that locate a match: what the index highlighted, then the question's."""
-    return tuple(
-        dict.fromkeys(
-            [*_HIGHLIGHT_PATTERN.findall(snippet), *_QUESTION_WORD_PATTERN.findall(question)]
-        )
-    )
+    """Words that locate a match: what the index highlighted, else the question's.
+
+    The question's common words would otherwise outweigh the word that answers it.
+    """
+    highlighted = _HIGHLIGHT_PATTERN.findall(snippet)
+    return tuple(dict.fromkeys(highlighted or _QUESTION_WORD_PATTERN.findall(question)))
 
 
 async def _recall_item(
@@ -795,9 +799,12 @@ async def _recall_impl(
             return found
         items: list[dict[str, Any]] = []
         today = utc_today()
+        unreadable = int(found.get("skipped_unreadable_notes") or 0)
         for hit in found["results"][:bounded]:
             item = await _recall_item(app, hit, question=found["query"], today=today)
-            if item is not None:
+            if item is None:
+                unreadable += 1
+            else:
                 items.append(item)
     except Exception:
         return _internal_error_response(_TOOL_RECALL, started)
@@ -808,6 +815,11 @@ async def _recall_impl(
         "limit_applied": bounded,
         "truncated": False,
     }
+    # An empty answer must not read as absence when a match could not be served.
+    if unreadable:
+        payload["skipped_unreadable_notes"] = unreadable
+    if found.get("index_repair_skipped"):
+        payload["index_repair_skipped"] = True
     while items and _serialized_chars(payload) > app.settings.max_read_response_chars:
         items.pop()
         payload["returned"] = len(items)
@@ -1013,7 +1025,8 @@ async def _what_changed_impl(
         return _error_response(_TOOL_WHAT_CHANGED, exc, started)
     bounded = _bounded_count(limit, ESSENTIAL_WHAT_CHANGED_MAX_LIMIT)
     try:
-        refreshed = await _refresh_index(app)
+        with collect_skipped_repairs() as stale_index:
+            refreshed = await _refresh_index(app)
         folder, subject_paths = await _change_scope(app, scope)
         records = await asyncio.to_thread(
             _admitted_records, app, await app.vault_writer.list_operations()
@@ -1062,6 +1075,8 @@ async def _what_changed_impl(
         "out_of_band_truncated": len(shown_oob) < len(out_of_band),
         "coverage": {"index_refreshed": refreshed, "statement": _COVERAGE_STATEMENT},
     }
+    if stale_index:
+        payload["index_repair_skipped"] = True
     _audit(
         _TOOL_WHAT_CHANGED,
         started,

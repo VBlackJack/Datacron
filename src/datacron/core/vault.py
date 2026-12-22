@@ -28,8 +28,15 @@ import json
 import os
 import re
 import unicodedata
-from collections.abc import AsyncIterator, Mapping
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext, suppress
+from collections.abc import AsyncIterator, Iterator, Mapping
+from contextlib import (
+    AbstractAsyncContextManager,
+    asynccontextmanager,
+    contextmanager,
+    nullcontext,
+    suppress,
+)
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -129,6 +136,22 @@ class NoMemoryRoot(enum.Enum):
 
 
 NO_MEMORY_ROOT: Final = NoMemoryRoot.NO_MEMORY_ROOT
+
+
+_UNREADABLE_NOTES: ContextVar[list[str] | None] = ContextVar(
+    "datacron_unreadable_notes", default=None
+)
+
+
+@contextmanager
+def collect_unreadable_notes() -> Iterator[list[str]]:
+    """Collect the paths a listing inside this scope skipped as unreadable."""
+    found: list[str] = []
+    token = _UNREADABLE_NOTES.set(found)
+    try:
+        yield found
+    finally:
+        _UNREADABLE_NOTES.reset(token)
 
 
 def _admission_key(name: str) -> str:
@@ -781,6 +804,9 @@ class FilesystemVaultReader:
                 notes.append(await self.read_note(path))
             except (OSError, ValueError) as exc:
                 _LOGGER.warning("Skipping unreadable note %s: %s", path, exc)
+                collector = _UNREADABLE_NOTES.get()
+                if collector is not None:
+                    collector.append(self._rel_path_for_resolved(path))
         return notes
 
     async def note_paths(self) -> dict[str, Path]:

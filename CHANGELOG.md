@@ -14,6 +14,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - **Index repair no longer resolves every note**: the walk that precedes a search proves each folder once and asks the filesystem for the real path of a note only when the note is a link, a reparse point or reached through one. On a synthetic vault of 1,500 notes the walk and its admission went from about 2.1 s to 1.2 s. Confinement answers are unchanged, and reading a note still checks its full path.
 - **Result ceilings are announced**: `get_backlinks` takes an `offset` and returns `next_offset`, `search_text` and `search_regex` report `limit_reached`, and `list_notes` pages may hold up to 100 notes unless `DATACRON_MAX_RESULT_COUNT` is set below its default.
 - **Accepted values are in the schemas**: `remember` publishes its kinds, `runbook_capture` publishes its kinds and the fields each one takes.
+
 ### Fixed
 
 - **`get_backlinks` no longer answers "none" after another process or an editor writes**: the index is repaired before the target is resolved, and the alias cache is dropped when the index generation moved.
@@ -22,6 +23,9 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - **`recall` excerpts show the match**: the section is located from the matched chunk, so a heading holding " / " or repeated in a note no longer yields the opening page, and a match far into a section is paged to.
 - **One locked note no longer fails a whole call**: `list_notes`, the searches, `get_backlinks` and `session_context` skip a note the system refuses to open and report how many were skipped.
 - **English update blocks are recognized**: `contradiction_scan` now reads the dates of, and ignores in comparisons, update blocks labelled in English as well as in French. Proposed blocks are still written with French labels.
+- **A refused index write no longer wedges the server**: a write that another process blocks is rolled back, so the next sweep succeeds; a long index pass leaves a gap between batches for a waiting process and advances the generation with each batch.
+- **An incomplete answer says so**: `recall` reports the matches it could not read, `list_notes` keeps that count in its structured result, index-backed reads set `index_repair_skipped` when another process held the index, `limit_reached` is judged before hits are dropped, and backlink pages follow the note paths.
+- **`recall` excerpts and redaction**: a redacted multi-line secret no longer moves the excerpt past the match, and the question's common words no longer compete with the highlighted ones.
 
 ## [2026.1214.00] - 2026-12-14
 

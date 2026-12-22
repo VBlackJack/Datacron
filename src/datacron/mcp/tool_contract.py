@@ -126,6 +126,8 @@ class ListNotesOutput(TypedDict):
     next_offset: int | None
     truncated: bool
     limit_applied: int
+    skipped_unreadable_notes: NotRequired[int | None]
+    index_repair_skipped: NotRequired[bool | None]
 
 
 class HeadingOutput(TypedDict):
@@ -246,6 +248,7 @@ class SearchTextOutput(TypedDict, total=False):
     truncated_for_tokens: Required[bool]
     limit_reached: Required[bool]
     skipped_unreadable_notes: int | None
+    index_repair_skipped: bool | None
     filters: SearchFiltersOutput | None
     grouped_by_note: bool | None
     index_repair: ReconcileStatsOutput | None
@@ -378,6 +381,7 @@ class ContradictionScanOutput(TypedDict, total=False):
     limits: ContradictionLimitsOutput | None
     deterministic_order: str | None
     index_repair: ReconcileStatsOutput | None
+    index_repair_skipped: bool | None
     elicitation_action: Literal["accept", "decline", "cancel"] | None
     confirmation: ContradictionConfirmationOutput | None
 

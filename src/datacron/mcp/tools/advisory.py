@@ -32,7 +32,7 @@ from datacron.contradictions import (
 )
 from datacron.core.config import TOKEN_ESTIMATE_CHARS_PER_TOKEN
 from datacron.mcp.tools.payloads import _audit, _error_response, _internal_error_response
-from datacron.mcp.tools.search import _repair_index_on_read
+from datacron.mcp.tools.search import _repair_index_on_read, collect_skipped_repairs
 from datacron.mcp.tools.session import rendered_size
 
 if TYPE_CHECKING:
@@ -87,8 +87,11 @@ async def _contradiction_scan_impl(
         # Repair stats are intentionally not echoed in the payload: consecutive
         # scans on the same index must be byte-identical, and repair activity
         # is run-dependent state (the first call may repair, the second not).
-        await _repair_index_on_read(app)
+        with collect_skipped_repairs() as stale_index:
+            await _repair_index_on_read(app)
         payload, candidates = await build_scan_report(app, today=today, detail=detail)
+        if stale_index:
+            payload["index_repair_skipped"] = True
         if _client_supports_form_elicitation(ctx):
             elicited = await _elicit_first_candidate(
                 app,

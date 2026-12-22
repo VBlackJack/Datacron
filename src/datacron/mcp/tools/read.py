@@ -73,7 +73,7 @@ from datacron.core.scope import (
     admits_note_path,
     history_candidates,
 )
-from datacron.core.vault import ULID_SIDECAR_FILENAME
+from datacron.core.vault import ULID_SIDECAR_FILENAME, collect_unreadable_notes
 from datacron.indexing.chunker import content_line_offset
 from datacron.mcp.sandbox import (
     boundary_context,
@@ -99,7 +99,11 @@ from datacron.mcp.tools.retrieval import (
     protect_chunk_metadata,
     protect_note_title,
 )
-from datacron.mcp.tools.search import _repair_clock, _repair_index_on_read
+from datacron.mcp.tools.search import (
+    _repair_clock,
+    _repair_index_on_read,
+    collect_skipped_repairs,
+)
 from datacron.organization.freshness import freshness_payload, utc_today
 
 if TYPE_CHECKING:
@@ -229,18 +233,23 @@ async def _list_notes_impl(
             **context,
         )
     try:
-        indexed_page = await _list_notes_from_index(
-            app,
-            folder=folder,
-            tags=tags,
-            frontmatter=frontmatter,
-            limit=bounded_limit,
-            offset=offset,
-        )
+        with collect_skipped_repairs() as stale_index:
+            indexed_page = await _list_notes_from_index(
+                app,
+                folder=folder,
+                tags=tags,
+                frontmatter=frontmatter,
+                limit=bounded_limit,
+                offset=offset,
+            )
         skipped = 0
+        unlisted: list[str] = []
         consumed: list[int] | None = None
         if indexed_page is None:
-            notes = await app.vault_reader.list_notes(folder=folder)
+            with collect_unreadable_notes() as unreadable:
+                notes = await app.vault_reader.list_notes(folder=folder)
+            # A path this scope does not admit is not even counted.
+            unlisted = [path for path in unreadable if app.scope.allows_note_rel_path(path)]
             filtered = [
                 note
                 for note in _filter_by_tags(notes, tags)
@@ -280,8 +289,10 @@ async def _list_notes_impl(
         "truncated": start > 0 or next_offset is not None,
         "limit_applied": bounded_limit,
     }
-    if skipped:
-        payload["skipped_unreadable_notes"] = skipped
+    if skipped or unlisted:
+        payload["skipped_unreadable_notes"] = skipped + len(unlisted)
+    if stale_index:
+        payload["index_repair_skipped"] = True
     try:
         payload = _fit_list_page(app, payload, "notes", consumed=consumed)
     except ValueError as exc:
@@ -775,6 +786,7 @@ def _excerpt_offset(content: str, first: int, last: int, focus: ExcerptFocus, li
     none of them is spelled out in it.
     """
     lines = split_markdown_lines(content)
+    first = max(first, 0)
     position = sum(len(line) for line in lines[:first])
     match, best = position, 0
     terms = {_fold_in_place(term) for term in focus.terms}
@@ -1673,6 +1685,14 @@ def _build_full_payload(
     if focus is not None:
         # Measured on the text that is paged, which redaction may have changed.
         match, first, last = focus
+        source_lines = (
+            section["line_end"] - section["line_start"] + 1
+            if section is not None
+            else len(split_markdown_lines(note.content))
+        )
+        # The chunk's lines were counted before redaction, which folds a multi-line
+        # secret into one: the match may sit that many lines higher than counted.
+        first -= max(source_lines - len(split_markdown_lines(retrieval_content)), 0)
         offset = _excerpt_offset(retrieval_content, first, last, match, limit or max_chars)
     start = min(offset, total_chars)
     requested_limit = limit if limit is not None else max_chars
