@@ -103,6 +103,8 @@ FORMAT_VERSION: Final[int] = 1
 MANIFEST_NAME: Final[str] = "manifest.json"
 _PARTIAL_SUFFIX: Final[str] = ".partial"
 _STAGING_PREFIX: Final[str] = "datacron-backup-"
+# A manifest folder that is the root of its vault.
+_ROOT_FOLDER: Final[str] = "."
 # What mkdtemp appends to the prefix.
 _STAGING_NAME: Final[re.Pattern[str]] = re.compile(rf"{_STAGING_PREFIX}[a-z0-9_]{{8}}")
 
@@ -729,7 +731,7 @@ def _check_sidecar(
 def _relative_folder(sources: VaultSources, folder: Path) -> tuple[str, str] | None:
     """Describe a folder by role and relative path, so an import can name it again."""
     for role, root in ((MEMORY_ROLE, sources.memory_base), (DOCS_ROLE, sources.vault_root)):
-        if folder != root and folder.is_relative_to(root):
+        if folder.is_relative_to(root):
             return role, folder.relative_to(root).as_posix()
     return None
 
@@ -823,7 +825,8 @@ def _folder(value: object) -> tuple[str, str]:
         raise BackupError("backup.error.invalid_manifest", detail="folder")
     role, path = value.get("role"), value.get("path")
     _require(role in {MEMORY_ROLE, DOCS_ROLE} and isinstance(path, str), "folder")
-    validate_entry_path(str(path))
+    if path != _ROOT_FOLDER:
+        validate_entry_path(str(path))
     return str(role), str(path)
 
 

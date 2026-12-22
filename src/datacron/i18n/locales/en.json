@@ -687,7 +687,7 @@
       "unknown_client": "Unknown client '{client}'. Choose one of: {choices}.",
       "dry_run_help": "Check the archive and the targets without writing anything.",
       "destination_help": "Folder that receives the backups: any local folder, drive, network share or synced folder. 'onedrive' works when a single OneDrive account is present.",
-      "with_history_help": "Put the complete archive, with previous note versions, in a synced folder too.",
+      "with_history_help": "Put the complete archive, with previous note versions, in a synced folder too. --without-history undoes it.",
       "acknowledge_help": "Confirm that archives in a synced folder are not encrypted.",
       "yes_help": "Do not ask to confirm the chosen folder.",
       "interval_help": "Hours between two backups for 'run --if-due'.",
@@ -751,14 +751,15 @@
         "empty_folder": "expected folder is empty (if you emptied it on purpose, run configure again)"
       },
       "include_docs_help": "Also take every other file of the documents vault (.git excluded).",
-      "synced_help": "The destination is uploaded by a sync client: keep previous note versions local unless --with-history, and acknowledge it.",
+      "synced_help": "The destination is uploaded by a sync client: keep previous note versions local unless --with-history, and acknowledge it. --not-synced undoes it; a OneDrive folder is always synced.",
       "treated_as_ordinary": "{path} is treated as an ordinary folder. If a sync client uploads it, run configure again with --synced.",
       "other_write_folders": "setup cannot take these write folders as options; add them to DATACRON_WRITE_PATHS of the client entry:",
       "never": "never",
       "status": "{vault}: last complete backup {complete}, last success {success}",
       "status_error": "  last error ({date}): {detail}",
       "status_late": "  LATE: no complete backup within twice the interval.",
-      "not_scheduled": "There is no scheduled task named {name}."
+      "not_scheduled": "There is no scheduled task named {name}.",
+      "kept_options": "Kept from the previous configuration: {options}"
     }
   },
   "doctor_check": {
@@ -1420,7 +1421,8 @@
       "destination_unmarked": "{path} is not the folder 'backup configure' prepared (its marker file is missing or differs). Is the right disk mounted? To use this folder, run configure again.",
       "target_in_vault": "{path} is inside a vault in use ({vault}). Choose a folder outside every vault.",
       "client_setup": "The files are restored, but {client} could not be configured: {detail}",
-      "configuration": "The configuration or enterprise policy cannot be used: {detail}"
+      "configuration": "The configuration or enterprise policy cannot be used: {detail}",
+      "unschedule_failed": "The scheduled task '{name}' could not be removed ({detail}). It is still there: delete it in the Windows Task Scheduler."
     },
     "notice": {
       "client_config_unreadable": "{count} client configuration(s) could not be read: check that no write folder is missing from the archive.",
@@ -1439,7 +1441,8 @@
       "local_copy_refused": "The enterprise policy does not allow writing to {path}: no complete local copy is kept, so previous note versions are in no backup.",
       "local_kept": "A complete local copy was still written: {path}",
       "settings_set_aside": "The backup settings could not be read and were set aside as {path}. Every vault has to be configured again.",
-      "journal_torn": "The last record of the operation journal is incomplete: a write was interrupted. Run 'datacron ops inspect' on the vault."
+      "journal_torn": "The last record of the operation journal is incomplete: a write was interrupted. Run 'datacron ops inspect' on the vault.",
+      "missing_history": "{count} previous note versions are not in this archive: reverting to one of them will report that it is missing."
     },
     "advice": {
       "run_again": "Run 'datacron backup run' to try again."

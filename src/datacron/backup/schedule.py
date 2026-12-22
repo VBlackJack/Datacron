@@ -153,13 +153,17 @@ def _current_user() -> str:
     return f"{domain}\\{name}" if domain and name else name
 
 
-def _call(runner: Runner | None, arguments: list[str]) -> None:
+def _call(
+    runner: Runner | None,
+    arguments: list[str],
+    refused: Callable[[str], BackupError],
+) -> None:
     try:
         code, output = (runner or _run)(arguments)
     except (OSError, TimeoutError) as exc:
-        raise _refused(str(exc)) from exc
+        raise refused(str(exc)) from exc
     if code != 0:
-        raise _refused(output.strip())
+        raise refused(output.strip())
 
 
 def _refused(detail: str) -> BackupError:
@@ -170,13 +174,17 @@ def _refused(detail: str) -> BackupError:
     )
 
 
+def _not_removed(detail: str) -> BackupError:
+    return BackupError("backup.error.unschedule_failed", detail=detail, name=TASK_NAME)
+
+
 def register_task(at: str, *, runner: Runner | None = None) -> None:
     """Create or replace the Windows task of the current user."""
     definition = task_xml(at, _current_user())
     with tempfile.TemporaryDirectory(prefix="datacron-backup-") as work:
         path = Path(work) / "task.xml"
         path.write_text(definition, encoding="utf-16")
-        _call(runner, [_SCHTASKS, "/Create", "/TN", TASK_NAME, "/XML", str(path), "/F"])
+        _call(runner, [_SCHTASKS, "/Create", "/TN", TASK_NAME, "/XML", str(path), "/F"], _refused)
 
 
 def remove_task(*, runner: Runner | None = None) -> bool:
@@ -184,10 +192,10 @@ def remove_task(*, runner: Runner | None = None) -> bool:
     try:
         code, _output = (runner or _run)([_SCHTASKS, "/Query", "/TN", TASK_NAME])
     except (OSError, TimeoutError) as exc:
-        raise _refused(str(exc)) from exc
+        raise _not_removed(str(exc)) from exc
     if code != 0:
         return False
-    _call(runner, [_SCHTASKS, "/Delete", "/TN", TASK_NAME, "/F"])
+    _call(runner, [_SCHTASKS, "/Delete", "/TN", TASK_NAME, "/F"], _not_removed)
     return True
 
 

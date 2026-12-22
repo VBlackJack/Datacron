@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -257,7 +258,9 @@ def record_failure(key: str, moment: datetime, exc: Exception) -> None:
         current.last_error_at = moment.isoformat(timespec="seconds")
         return current
 
-    update_profile(key, failed)
+    # Failing to note a failure must not replace it, nor stop the other vaults.
+    with suppress(BackupError, OSError):
+        update_profile(key, failed)
 
 
 def run_backup(
@@ -279,7 +282,7 @@ def run_backup(
                 return RunOutcome(STATUS_NOT_DUE)
             try:
                 outcome = _run_locked(key, profile, settings, moment, on_phase)
-            except (BackupError, OSError) as exc:
+            except (OSError, ValueError) as exc:  # BackupError is a ValueError
                 record_failure(key, moment, exc)
                 raise
 
