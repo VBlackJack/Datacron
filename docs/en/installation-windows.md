@@ -140,7 +140,9 @@ Options:
 ## 6. Uninstall
 
 Uninstall from **Windows Settings > Apps**. In order, it: removes the `datacron` MCP
-entry from your clients, removes Datacron-managed instruction blocks, removes
+entry from your clients, removes the daily backup task that `datacron backup schedule`
+created (your archives and backup settings are kept), removes Datacron-managed instruction
+blocks, removes
 `datacron.exe` from your user PATH, removes the `DATACRON_WRITE_PATHS` user environment
 variable when this installer created it (`/MACHINEWIDEWRITE` or the second write box) and
 nobody changed it since, then removes the program. **Your vault and your notes

@@ -852,7 +852,23 @@
     "recovery_pending_summary": "{pending} pending write(s) and {batches} pending batch(es) require recovery inspection.",
     "recovery_unexpected_summary": "{count} unexpected entry(ies) in the recovery directory block writes.",
     "recovery_error_summary": "Unable to inspect recovery state: {detail}",
-    "recovery_fix": "Run `datacron ops inspect` to review pending or blocked operations before repairing."
+    "recovery_fix": "Run `datacron ops inspect` to review pending or blocked operations before repairing.",
+    "backup_never": "never",
+    "backup_none_summary": "No regular backup of this vault is configured.",
+    "backup_none_fix": "Run: {command}",
+    "backup_ok_summary": "Backup up to date: last complete backup {date}.",
+    "backup_waiting_summary": "A backup is configured and has not run yet.",
+    "backup_waiting_fix": "Run: datacron backup run",
+    "backup_late_summary": "The backup is late: last complete backup {date}.",
+    "backup_late_fix": "Run: datacron backup run. To have it run every day: datacron backup schedule",
+    "backup_failed_summary": "The last backup run failed ({date}): {reason}",
+    "backup_failed_fix": "Once the cause is corrected, run: datacron backup run",
+    "backup_failed_bundle": "The last backup run failed: {reason}",
+    "backup_incomplete_summary": "The last backup ({date}) is incomplete, entries missing: {count}. Last complete backup: {complete}.",
+    "backup_incomplete_fix": "Run: datacron backup run, which lists what is missing.",
+    "backup_unreadable_summary": "The backup settings of this computer cannot be read.",
+    "backup_unreadable_fix": "Run: {command}, which sets the unreadable file aside. Every vault then has to be configured again.",
+    "backup_also_late": "The backup is also late."
   },
   "companion": {
     "app": {
@@ -908,7 +924,26 @@
       "step1_title": "1. Configure Primary Documentation Vault",
       "step2_title": "2. Configure Dedicated Memory Vault (Optional Dual-Vault)",
       "step3_title": "3. Build & Verify FTS5 Index",
-      "step4_title": "4. Connect AI Assistants (MCP Clients)"
+      "step4_title": "4. Connect AI Assistants (MCP Clients)",
+      "backup_title": "Backup",
+      "backup_run": "Back up now",
+      "backup_none": "No backup is configured. To set one up, run this command:",
+      "backup_ok": "Up to date. Last complete backup: {date}.",
+      "backup_waiting": "A backup is configured and has not run yet.",
+      "backup_late": "The backup is late. Last complete backup: {date}.",
+      "backup_failed": "The last backup failed ({date}). {reason}",
+      "backup_incomplete_one": "The last backup ({date}) is incomplete: {count} entry is missing. Last complete backup: {complete}.",
+      "backup_incomplete_other": "The last backup ({date}) is incomplete: {count} entries are missing. Last complete backup: {complete}.",
+      "backup_unreadable": "The backup settings of this computer cannot be read. This command sets the unreadable file aside, and every vault then has to be configured again:",
+      "backup_cli_only": "Configuration and restore are done on the command line: see the documentation page \"Backup, export and import\".",
+      "backup_never": "never",
+      "backup_done": "Backup written.",
+      "backup_done_incomplete_one": "Backup written, but {count} entry is missing from it.",
+      "backup_done_incomplete_other": "Backup written, but {count} entries are missing from it.",
+      "backup_busy": "A backup is already running. Try again when it has finished.",
+      "backup_no_vault": "Choose a vault first to see the state of its backup.",
+      "backup_also_late": "The backup is also late.",
+      "backup_running": "Backup running, this may take several minutes."
     },
     "vaults": {
       "headline": "Vault Topology, Dual-Vault & Indexing",
@@ -999,6 +1034,8 @@
       "results_limited_other": "Showing the first {count} results; there may be more. Narrow the search.",
       "results_dropped_one": "{count} note changed since indexing was left out: synchronize the index.",
       "results_dropped_other": "{count} notes changed since indexing were left out: synchronize the index.",
+      "results_unreadable_one": "{count} locked or unreadable note was left out of the search.",
+      "results_unreadable_other": "{count} locked or unreadable notes were left out of the search.",
       "preview_title": "Chunk & Provenance Preview",
       "mode_label": "Search mode",
       "preview_chunk_id": "Chunk ID",
@@ -1032,6 +1069,8 @@
       "compaction_preview_done_other": "Compaction preview finished, {count} journal notes would be compacted.",
       "compaction_apply_done_one": "Compaction applied, {count} note compacted.",
       "compaction_apply_done_other": "Compaction applied, {count} notes compacted.",
+      "compaction_apply_partial_one": "Compaction done in part: {count} note compacted. See the skipped notes below.",
+      "compaction_apply_partial_other": "Compaction done in part: {count} notes compacted. See the skipped notes below.",
       "compaction_apply_confirm": "Apply the monthly compaction now? Old journal notes are rewritten into monthly digests.",
       "compact_field_dry_run": "Dry-run",
       "compact_field_older_than_days": "Older than (days)",
@@ -1159,7 +1198,8 @@
       "check_client_protocols": "Client memory protocols",
       "check_client_configs": "Client configurations",
       "check_health_scan": "Vault health scan",
-      "check_recovery": "Write recovery"
+      "check_recovery": "Write recovery",
+      "check_backup": "Backup"
     },
     "inbox": {
       "headline": "Memory Inbox: review what was written",
@@ -1499,6 +1539,11 @@
     },
     "advice": {
       "run_again": "Run 'datacron backup run' to try again."
+    },
+    "health": {
+      "never": "never",
+      "session_failed": "The backup of this vault failed ({date}, {error}). Tell the owner; `datacron doctor` explains it.",
+      "session_late": "The backup of this vault is late, last complete one: {date}. Tell the owner; `datacron doctor` explains it."
     }
   }
 }

@@ -852,7 +852,23 @@
     "recovery_pending_summary": "{pending} écriture(s) en attente et {batches} lot(s) en attente nécessitent une inspection de récupération.",
     "recovery_unexpected_summary": "{count} entrée(s) inattendue(s) dans le répertoire de récupération bloquent les écritures.",
     "recovery_error_summary": "Impossible d'inspecter l'état de récupération : {detail}",
-    "recovery_fix": "Exécutez `datacron ops inspect` pour examiner les opérations en attente ou bloquées avant réparation."
+    "recovery_fix": "Exécutez `datacron ops inspect` pour examiner les opérations en attente ou bloquées avant réparation.",
+    "backup_never": "jamais",
+    "backup_none_summary": "Aucune sauvegarde régulière de ce vault n'est configurée.",
+    "backup_none_fix": "Lancez : {command}",
+    "backup_ok_summary": "Sauvegarde à jour : dernière sauvegarde complète {date}.",
+    "backup_waiting_summary": "Une sauvegarde est configurée et n'a pas encore été lancée.",
+    "backup_waiting_fix": "Lancez : datacron backup run",
+    "backup_late_summary": "La sauvegarde est en retard : dernière sauvegarde complète {date}.",
+    "backup_late_fix": "Lancez : datacron backup run. Pour un passage chaque jour : datacron backup schedule",
+    "backup_failed_summary": "La dernière sauvegarde a échoué ({date}) : {reason}",
+    "backup_failed_fix": "Une fois la cause corrigée, lancez : datacron backup run",
+    "backup_failed_bundle": "La dernière sauvegarde a échoué : {reason}",
+    "backup_incomplete_summary": "La dernière sauvegarde ({date}) est incomplète, éléments absents : {count}. Dernière sauvegarde complète : {complete}.",
+    "backup_incomplete_fix": "Lancez : datacron backup run, qui liste ce qui manque.",
+    "backup_unreadable_summary": "Les réglages de sauvegarde de cet ordinateur sont illisibles.",
+    "backup_unreadable_fix": "Lancez : {command}, qui met de côté le fichier illisible. Chaque vault est ensuite à reconfigurer.",
+    "backup_also_late": "La sauvegarde est aussi en retard."
   },
   "companion": {
     "app": {
@@ -908,7 +924,26 @@
       "step1_title": "1. Configurer le vault de documentation principal",
       "step2_title": "2. Configurer le vault mémoire dédié (Dual-Vault optionnel)",
       "step3_title": "3. Construire et vérifier l'index FTS5",
-      "step4_title": "4. Connecter les assistants IA (Clients MCP)"
+      "step4_title": "4. Connecter les assistants IA (Clients MCP)",
+      "backup_title": "Sauvegarde",
+      "backup_run": "Sauvegarder maintenant",
+      "backup_none": "Aucune sauvegarde n'est configurée. Pour en mettre une en place, lancez cette commande :",
+      "backup_ok": "À jour. Dernière sauvegarde complète : {date}.",
+      "backup_waiting": "Une sauvegarde est configurée et n'a pas encore été lancée.",
+      "backup_late": "La sauvegarde est en retard. Dernière sauvegarde complète : {date}.",
+      "backup_failed": "La dernière sauvegarde a échoué ({date}). {reason}",
+      "backup_incomplete_one": "La dernière sauvegarde ({date}) est incomplète : {count} élément manque. Dernière sauvegarde complète : {complete}.",
+      "backup_incomplete_other": "La dernière sauvegarde ({date}) est incomplète : {count} éléments manquent. Dernière sauvegarde complète : {complete}.",
+      "backup_unreadable": "Les réglages de sauvegarde de cet ordinateur sont illisibles. Cette commande met de côté le fichier illisible, et chaque vault est ensuite à reconfigurer :",
+      "backup_cli_only": "La configuration et la restauration se font en ligne de commande : voir la page de documentation \"Sauvegarde, export et import\".",
+      "backup_never": "jamais",
+      "backup_done": "Sauvegarde écrite.",
+      "backup_done_incomplete_one": "Sauvegarde écrite, mais {count} élément y manque.",
+      "backup_done_incomplete_other": "Sauvegarde écrite, mais {count} éléments y manquent.",
+      "backup_busy": "Une sauvegarde est déjà en cours. Réessayez quand elle sera terminée.",
+      "backup_no_vault": "Choisissez d'abord un vault pour voir l'état de sa sauvegarde.",
+      "backup_also_late": "La sauvegarde est aussi en retard.",
+      "backup_running": "Sauvegarde en cours, cela peut prendre plusieurs minutes."
     },
     "vaults": {
       "headline": "Topologie des Vaults, Dual-Vault & Indexation",
@@ -999,6 +1034,8 @@
       "results_limited_other": "{count} premiers résultats affichés ; il peut y en avoir d'autres. Affinez la recherche.",
       "results_dropped_one": "{count} note modifiée depuis l'indexation a été écartée : synchronisez l'index.",
       "results_dropped_other": "{count} notes modifiées depuis l'indexation ont été écartées : synchronisez l'index.",
+      "results_unreadable_one": "{count} note verrouillée ou illisible a été laissée hors de la recherche.",
+      "results_unreadable_other": "{count} notes verrouillées ou illisibles ont été laissées hors de la recherche.",
       "preview_title": "Aperçu du fragment et provenance",
       "mode_label": "Mode de recherche",
       "preview_chunk_id": "ID de fragment",
@@ -1032,6 +1069,8 @@
       "compaction_preview_done_other": "Aperçu de la compaction terminé, {count} notes de journal seraient compactées.",
       "compaction_apply_done_one": "Compaction appliquée, {count} note compactée.",
       "compaction_apply_done_other": "Compaction appliquée, {count} notes compactées.",
+      "compaction_apply_partial_one": "Compaction faite en partie : {count} note compactée. Voir les notes ignorées ci-dessous.",
+      "compaction_apply_partial_other": "Compaction faite en partie : {count} notes compactées. Voir les notes ignorées ci-dessous.",
       "compaction_apply_confirm": "Appliquer la compaction mensuelle maintenant ? Les anciennes notes de journal sont réécrites en synthèses mensuelles.",
       "compact_field_dry_run": "Simulation (dry-run)",
       "compact_field_older_than_days": "Plus ancien que (jours)",
@@ -1159,7 +1198,8 @@
       "check_client_protocols": "Protocoles mémoire des clients",
       "check_client_configs": "Configurations des clients",
       "check_health_scan": "Analyse de santé du vault",
-      "check_recovery": "Récupération des écritures"
+      "check_recovery": "Récupération des écritures",
+      "check_backup": "Sauvegarde"
     },
     "inbox": {
       "headline": "Boîte de réception mémoire : relire ce qui a été écrit",
@@ -1499,6 +1539,11 @@
     },
     "advice": {
       "run_again": "Lancez 'datacron backup run' pour réessayer."
+    },
+    "health": {
+      "never": "jamais",
+      "session_failed": "La sauvegarde de ce vault a échoué ({date}, {error}). Prévenez le propriétaire ; `datacron doctor` l'explique.",
+      "session_late": "La sauvegarde de ce vault est en retard, dernière complète : {date}. Prévenez le propriétaire ; `datacron doctor` l'explique."
     }
   }
 }

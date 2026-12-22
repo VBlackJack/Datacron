@@ -375,6 +375,16 @@ _HTML_BODY: Final[str] = """
         </div>
       </div>
       <div class="card">
+        <h2 data-i18n="home.backup_title"></h2>
+        <p id="backup-status"></p>
+        <p class="mono-box" id="backup-command" hidden></p>
+        <div class="row">
+          <button class="btn" id="btn-backup-run" data-i18n="home.backup_run" hidden></button>
+        </div>
+        <p id="backup-result" role="status"></p>
+        <p class="hint" data-i18n="home.backup_cli_only"></p>
+      </div>
+      <div class="card">
         <h2 data-i18n="home.getting_started_title"></h2>
         <button type="button" class="list-item" data-jump="vaults"
           data-i18n="home.step1_title"></button>
@@ -839,7 +849,11 @@ async function runCompactionApply() {
   });
   await refreshState();
   renderCompaction(out);
-  setStatus(pluralText("graph.compaction_apply_done", out.compacted_count || 0, {}));
+  // A skipped month or note means the run did only part of what the preview offered.
+  const count = out.compacted_count || 0;
+  setStatus((out.skipped_notes || []).length
+    ? pluralText("graph.compaction_apply_partial", count, {})
+    : pluralText("graph.compaction_apply_done", count, {}));
 }
 
 function wireCompactionInputs() {
@@ -1872,6 +1886,59 @@ function renderProfileBanner(snapshot) {
   banner.hidden = !damaged;
 }
 
+function backupDate(value) {
+  if (!value) return i18nText("home.backup_never");
+  return new Date(value).toLocaleString(document.documentElement.lang || "en");
+}
+
+function renderBackup(backup, readOnly) {
+  const view = backup || { state: "none" };
+  const status = document.getElementById("backup-status");
+  // Only a failed run interrupts a screen reader; the other states are information.
+  if (view.state === "failed") status.setAttribute("role", "alert");
+  else status.removeAttribute("role");
+  let text;
+  if (view.state === "incomplete") {
+    text = pluralText("home.backup_incomplete", view.problems || 0, {
+      date: backupDate(view.last_success), complete: backupDate(view.last_complete) });
+    if (view.late) text += " " + i18nText("home.backup_also_late");
+  } else {
+    const date = view.state === "failed" ? view.last_error_at : view.last_complete;
+    text = formatText(i18nText("home.backup_" + view.state), {
+      date: backupDate(date), reason: view.reason || "" });
+  }
+  // Writing the same text again would make a screen reader repeat the alert.
+  if (status.textContent !== text) status.textContent = text;
+  const command = document.getElementById("backup-command");
+  command.textContent = view.command || "";
+  command.hidden = !view.command;
+  // The server refuses the run in read-only mode, and the banner says why.
+  document.getElementById("btn-backup-run").hidden = Boolean(
+    view.command || view.state === "no_vault" || readOnly);
+}
+
+async function runBackupNow() {
+  const result = document.getElementById("backup-result");
+  result.textContent = "";
+  let out;
+  try {
+    out = await apiCall("/api/backup", "POST", {});
+  } finally {
+    // A failed run is recorded too, and the card has to show it.
+    await refreshState();
+  }
+  let text;
+  if (out.status === "busy") {
+    text = i18nText("home.backup_busy");
+  } else if (out.problems) {
+    text = pluralText("home.backup_done_incomplete", out.problems, {});
+  } else {
+    text = i18nText("home.backup_done");
+  }
+  result.textContent = [text, ...(out.notices || [])].join(" ");
+  setStatus(text);
+}
+
 function renderState(state) {
   const kept = editedFieldValues();
   APP_STATE = state;
@@ -1893,6 +1960,7 @@ function renderState(state) {
       : (rdy.vault_ready ? "home.mode_single" : "home.mode_unconfigured")
   );
 
+  renderBackup(state.backup, state.read_only);
   renderProfileBanner(state.profile_snapshot);
   const badge = document.getElementById("home-status-badge");
   if (state.profile_snapshot.valid === false) {
@@ -1972,6 +2040,7 @@ function renderState(state) {
     clearInboxDetail();
     renderInboxList();
     [
+      "backup-result",
       "doctor-stats-output",
       "graph-output",
       "history-output",
@@ -2348,6 +2417,9 @@ function searchCaveats(res) {
   if (res && res.dropped_notes) {
     caveats.push(pluralText("search.results_dropped", res.dropped_notes, {}));
   }
+  if (res && res.skipped_unreadable_notes) {
+    caveats.push(pluralText("search.results_unreadable", res.skipped_unreadable_notes, {}));
+  }
   return caveats;
 }
 
@@ -2564,6 +2636,12 @@ window.addEventListener("DOMContentLoaded", () => {
     renderSync(out);
     announceSync(out);
   }));
+  const backupBtn = document.getElementById("btn-backup-run");
+  backupBtn.addEventListener("click", () => {
+    // Said before runAction disables the buttons; a busy page keeps its own message.
+    if (!BUSY) setStatus(i18nText("home.backup_running"));
+    runAction(backupBtn, runBackupNow);
+  });
   const globalRefreshBtn = document.getElementById("btn-global-refresh");
   globalRefreshBtn.addEventListener("click", () => runAction(globalRefreshBtn, refreshAndAnnounce));
   document.getElementById("lang-select").addEventListener("change", () =>
