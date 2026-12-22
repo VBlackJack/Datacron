@@ -717,8 +717,8 @@
       "at_help": "Heure quotidienne, HH:MM.",
       "remove_help": "Supprime la tâche planifiée.",
       "exported": "Archive écrite et vérifiée : {path} ({count} fichiers).",
-      "exported_without_history": "Les versions précédentes des notes ne sont pas dans cette archive : après import, un retour arrière les signalera absentes.",
-      "documents_left_out": "{count} fichier(s) Markdown du vault documents ne sont pas dans l'archive. 'datacron export --include-docs' les prend.",
+      "exported_without_history": "Les versions conservées des notes ne sont pas dans cette archive : après import, un retour arrière les signalera manquantes.",
+      "documents_left_out": "{count} fichier(s) du vault ne sont pas dans l'archive. Sauvegardes régulières : 'datacron backup configure --include-docs'. Export : 'datacron export --include-docs'.",
       "dry_run_ok": "L'archive est valide ({count} fichiers) et les cibles sont libres. Rien n'a été écrit.",
       "restored": "{count} fichiers restaurés dans {path}.",
       "restored_memory": "Vault mémoire restauré dans {path}.",
@@ -730,10 +730,10 @@
       "destination_prompt": "Numéro d'une suggestion, ou chemin complet d'un dossier",
       "confirm_prompt": "Envoyer les sauvegardes dans {path} ?",
       "cleartext": "{path} est un dossier synchronisé. Les archives ne sont pas chiffrées, et les personnes qui administrent ce compte peuvent les lire.",
-      "secret_count": "Le scan de secrets signale {count} secrets possibles dans les notes actuelles.",
+      "secret_count": "La recherche de secrets signale {count} secrets possibles dans les notes Markdown que l'archive prend. Seules les notes Markdown sont examinées ; les dépôts git partent avec tout leur historique.",
       "cleartext_prompt": "Y publier des archives non chiffrées ?",
       "configured": "Les sauvegardes de ce vault vont dans {path}.",
-      "light_destination": "Ce dossier reçoit des archives sans les versions précédentes des notes. Les archives complètes restent sur cet ordinateur, dans {path}.",
+      "light_destination": "Ce dossier reçoit des archives sans les versions conservées des notes ; les dépôts git y vont quand même avec tout leur historique. Les archives complètes sont gardées sur cet ordinateur dans {path}.",
       "old_archives_kept": "Les archives déjà présentes dans l'ancien dossier sont laissées telles quelles et ne sont jamais purgées :",
       "remove_help": "Retirer la sauvegarde de ce vault des réglages de cet ordinateur. Les archives sont conservées.",
       "remove_alone": "--remove n'accepte que --vault et --memory-vault.",
@@ -780,10 +780,10 @@
         "left_by_migration": "les notes qu'une migration de la mémoire a laissées ici ne sont pas dans cette archive : comparez-les avec votre vault mémoire et déplacez-y celles qui lui manquent, ou déplacez-les toutes dans un dossier hors du vault, puis relancez la sauvegarde",
         "pending_outside": "une opération d'écriture en attente touche cette note, que l'archive ne couvre pas : elle ne pourra pas être terminée depuis cette archive",
         "emptied_memory": "un dossier du vault mémoire qui contenait des fichiers est maintenant vide (restaurez ses fichiers depuis la dernière archive complète)",
-        "empty_folder": "un volume était monté sur ce dossier, qui est maintenant vide et non monté (remontez le volume)"
+        "empty_folder": "contenait des fichiers lors d'un passage précédent et n'en contient plus (vérifie que son volume est monté ; si les fichiers ont disparu, une archive antérieure les a encore, et 'datacron backup list' montre les archives ; si c'est voulu, vois la documentation de la sauvegarde)"
       },
-      "include_docs_help": "Prendre aussi tous les autres fichiers du vault documents (.git exclu).",
-      "synced_help": "La destination est envoyée par un client de synchronisation : garder les versions précédentes en local sauf avec --with-history, et le confirmer. --not-synced l'annule ; un dossier OneDrive est toujours synchronisé.",
+      "include_docs_help": "Prendre aussi tous les autres fichiers du vault.",
+      "synced_help": "La destination est envoyée en ligne par un client de synchronisation : garder les versions conservées des notes en local sauf avec --with-history, et le confirmer. --not-synced annule ; un dossier OneDrive est toujours synchronisé.",
       "treated_as_ordinary": "{path} est traité comme un dossier ordinaire. Si un client de synchronisation l'envoie, relancez configure avec --synced.",
       "next_step_invisible": "Aucun client n'a été configuré. Un nom de dossier contient un caractère invisible : aucune commande n'est affichée. Renommez ce dossier, puis lancez datacron setup.",
       "export_busy": "Une sauvegarde ou un autre export de ce vault est en cours. Rien n'a été fait ; relancez quand il est terminé.",
@@ -793,7 +793,21 @@
       "status_error": "  dernière erreur ({date}) : {detail}",
       "status_late": "  EN RETARD : aucune sauvegarde complète depuis plus de deux intervalles.",
       "not_scheduled": "Aucune tâche planifiée nommée {name}.",
-      "kept_options": "Repris de la configuration précédente : {options}"
+      "kept_options": "Repris de la configuration précédente : {options}",
+      "regular_include_docs_help": "Prendre tous les fichiers du vault dans les sauvegardes régulières. --without-docs annule.",
+      "documents_question": "{count} fichier(s) du vault ({size}) ne sont pas dans une sauvegarde régulière. Les prendre aussi ?",
+      "documents_not_taken": "{count} fichier(s) du vault ({size}) ne sont pas dans une sauvegarde régulière. Pour les prendre : 'datacron backup configure --include-docs'.",
+      "run_size": "Un passage prend {count} fichier(s), soit {size} avant compression.",
+      "archives_kept": "La destination garde jusqu'à {count} archives, et jusqu'à {incomplete} incomplètes.",
+      "local_copies_kept": "Cet ordinateur garde aussi jusqu'à {count} copies complètes.",
+      "cannot_take": "{count} élément(s) ne peuvent pas être pris. Chaque archive sera incomplète tant qu'ils sont là :",
+      "size_over_limit": "C'est plus que ce qu'une archive peut contenir ({limit}) : chaque passage échouerait. Prends moins de fichiers.",
+      "size": {
+        "bytes": "{value} o",
+        "kilobytes": "{value} Ko",
+        "megabytes": "{value} Mo",
+        "gigabytes": "{value} Go"
+      }
     }
   },
   "doctor_check": {
@@ -1538,7 +1552,9 @@
       "configuration": "La configuration ou la politique d'entreprise est inutilisable : {detail}",
       "unschedule_failed": "La tâche planifiée '{name}' n'a pas pu être supprimée ({detail}). Elle existe toujours : supprimez-la dans le Planificateur de tâches Windows.",
       "unexpected": "La sauvegarde a échoué de façon inattendue : {detail}",
-      "interval_too_long": "L'intervalle ne peut pas dépasser {maximum} heures, soit un an."
+      "interval_too_long": "L'intervalle ne peut pas dépasser {maximum} heures, soit un an.",
+      "runbooks_are_documents": "--without-docs est refusé : le vault des runbooks est le vault documents, des runbooks seraient laissés de côté. Rien n'a été enregistré.",
+      "scope_not_acknowledged": "Rien n'a été envoyé dans ce dossier synchronisé : il a été accepté avant que les sauvegardes prennent les historiques git. Pour accepter, lance 'datacron backup configure --acknowledge-cleartext' avec les options --vault de cette sauvegarde, et --destination sans terminal ; ou choisis un autre dossier."
     },
     "notice": {
       "invisible_name": "Un nom de dossier contient un caractère invisible : aucune commande n'est affichée. Renommez d'abord ce dossier.",
@@ -1555,15 +1571,18 @@
       "upload_unconfirmed": "Écrit dans le dossier synchronisé {path} ; envoi non confirmé.",
       "same_volume": "{path} est sur le même volume que le vault : une panne de disque emporterait les deux.",
       "restored_pending": "L'archive contient une opération en attente, restaurée telle quelle. Lancez 'datacron ops inspect' sur le vault restauré.",
-      "restored_without_history": "Cette archive ne contient pas les versions précédentes des notes : un retour arrière vers elles signalera un historique absent.",
+      "restored_without_history": "Cette archive ne contient pas les versions conservées des notes : un retour vers elles signalera un historique manquant.",
       "index_failed": "Les fichiers sont restaurés mais l'index n'a pas été construit ({detail}). Lancez 'datacron reindex'.",
       "folders_merged": "{name} et {other} sont un seul dossier sur ce disque : leurs fichiers ont été restaurés ensemble.",
       "renamed": "{name} a été restauré sous {restored} : ce disque ne peut pas contenir les deux noms.",
-      "local_copy_refused": "La politique d'entreprise interdit d'écrire dans {path} : aucune copie complète locale n'est gardée, les versions précédentes des notes ne sont donc dans aucune sauvegarde.",
+      "local_copy_refused": "La politique d'entreprise interdit d'écrire dans {path} : aucune copie locale complète n'est gardée, les versions conservées des notes ne sont donc dans aucune sauvegarde.",
       "local_kept": "Une copie complète locale a tout de même été écrite : {path}",
       "settings_set_aside": "Les réglages de sauvegarde étaient illisibles et ont été mis de côté sous {path}. Chaque vault est à configurer de nouveau.",
       "journal_torn": "Le dernier enregistrement du journal des opérations est incomplet : une écriture a été interrompue. Lancez 'datacron ops inspect' sur le vault.",
-      "missing_history": "{count} versions précédentes de notes ne sont pas dans cette archive : un retour vers l'une d'elles signalera qu'elle manque."
+      "missing_history": "{count} versions précédentes de notes ne sont pas dans cette archive : un retour vers l'une d'elles signalera qu'elle manque.",
+      "git_elsewhere": "{path} renvoie à un historique git conservé hors de ce que l'archive prend : cet historique n'est pas dans l'archive.",
+      "git_history_in": "Cette archive ne contient pas les versions conservées des notes, mais elle contient {count} dépôt(s) git avec tout leur historique.",
+      "git_repositories": "L'archive contient {count} dépôt(s) git. Ne les ouvrez que si vous faites confiance à l'auteur de cette archive : une configuration ou un hook git peut lancer un programme."
     },
     "advice": {
       "run_again": "Lancez 'datacron backup run' pour réessayer."

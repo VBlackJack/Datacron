@@ -11,17 +11,51 @@ liste chaque fichier, sa taille et son SHA-256.
 | Inclus | Non inclus |
 |---|---|
 | `_memory`, `_runbooks` | l'index de recherche (reconstruit à l'import) |
-| `.datacron` : configuration, identités des notes, journal des opérations, versions stockées | verrous, journaux, fichiers temporaires, état du scrubber |
-| les dossiers d'écriture et le dossier des runbooks du vault documents | les autres fichiers du vault documents, sauf si tu les demandes avec `export --include-docs` |
-| | les dossiers vides : ils ne sont pas restaurés |
+| `.datacron` : configuration, identités des notes, journal des opérations, versions stockées | verrous, journaux, fichiers temporaires, fichiers système comme `Thumbs.db`, état du scrubber |
+| les dossiers d'écriture et le dossier des runbooks du vault documents | les autres fichiers des deux vaults, sauf si tu les demandes (voir plus bas) |
+| les dépôts git trouvés dans ce que l'archive prend, avec leur historique | les fichiers `*.lock` d'un dossier `.git` et ses objets `tmp_*` inachevés |
+| | les dossiers vides : ils ne sont pas restaurés, sauf ceux dont un dépôt git a besoin |
 
-La troisième ligne compte. Les documents rangés dans le vault hors des dossiers d'écriture et de
-runbooks ne sont **pas** dans une sauvegarde régulière. La commande dit combien de fichiers
-Markdown elle a laissés de côté : sauvegarde-les avec ton outil habituel, ou exporte-les avec
-`--include-docs` (les dossiers de gestion de versions `.git` restent dehors).
+La troisième ligne compte. Les documents rangés hors des dossiers d'écriture et de runbooks ne sont
+**pas** dans une sauvegarde régulière tant que tu ne les demandes pas :
+
+```powershell
+datacron backup configure --include-docs --vault C:\Notes\docs --memory-vault C:\Notes\memory
+datacron export D:\datacron-move.zip --include-docs --vault C:\Notes\docs --memory-vault C:\Notes\memory
+```
+
+L'archive contient alors tous les fichiers du vault documents et du vault mémoire, quel que soit le
+nom des dossiers (`.obsidian`, `node_modules` et autres compris). Restent dehors : ce que nomme la
+colonne de droite du tableau, le dossier `.datacron` propre au vault documents quand le vault
+mémoire est séparé, et les liens, qui rendent l'archive incomplète. Quand ton vault de runbooks est
+le vault documents lui-même, tous les fichiers sont déjà pris, et `--without-docs` est refusé parce
+qu'il laisserait des runbooks de côté. `export` et `backup run` disent combien de fichiers ils ont
+laissés.
+
+### Dépôts git
+
+Un dossier `.git` est copié fichier par fichier, avec ses commits, ses branches, sa configuration et
+ses hooks. Aucun programme git n'est nécessaire. Cela vaut aussi pour les archives allégées et pour
+`export --no-history` : ce que tu as commité un jour, un secret retiré depuis compris, voyage avec
+le dépôt.
+
+Les fichiers sont listés, copiés, puis listés de nouveau jusqu'à ce que plus rien ne bouge, quatre
+listages au maximum à chaque tentative. Un dépôt qui change encore est alors signalé (il a changé pendant la lecture)
+et l'archive est incomplète : relance la sauvegarde quand le travail sur ce dépôt est arrêté. Ce que tu modifies après le dernier
+listage part dans la sauvegarde suivante.
+
+Un dépôt peut garder une partie de son historique ailleurs : un fichier `.git` qui renvoie vers un
+autre dossier (un worktree lié par exemple), ou un fichier `objects/info/alternates`. Quand cet
+endroit est hors de ce que l'archive prend, le passage le nomme : cet historique n'est **pas**
+sauvegardé.
+
+Un worktree lié restauré à un autre endroit pointe encore vers l'ancien. Lance
+`git worktree repair <nouveau dossier du worktree>` dans le dépôt principal restauré pour le
+corriger.
 
 Les archives ne sont **pas chiffrées**. Elles contiennent tes notes et, par défaut, leurs versions
-précédentes, qui peuvent porter des secrets que tu as retirés depuis.
+précédentes et l'historique de tes dépôts git, qui peuvent porter des secrets que tu as retirés
+depuis.
 
 L'export et la sauvegarde sont refusés en mode lecture seule : une copie cohérente a besoin du
 verrou d'écriture placé dans `.datacron`.
@@ -50,8 +84,15 @@ toutes dans un dossier hors du vault, puis relance la sauvegarde.
 Un dossier de vault absent, un disque débranché par exemple, fait échouer la sauvegarde. De même
 pour un fichier de configuration, d'identités ou de journal illisible.
 
-Un dossier attendu est un dossier d'écriture ou de runbooks que tu as configuré, ou dont la
-dernière sauvegarde complète contenait des fichiers. C'est un problème quand il est absent.
+Quand tous les fichiers sont pris, les deux dossiers de vault sont eux aussi attendus. Un dossier qui
+disparaît pendant le passage, ou trouvé vide alors qu'il contenait des fichiers, rend l'archive
+incomplète. Si tu as vidé le vault documents exprès, lance `backup configure --without-docs` ; quand
+il est aussi le vault de runbooks, lance `backup configure --remove`, puis de nouveau `configure`
+(les archives antérieures restent, sans plus être purgées).
+
+Un dossier attendu est un dossier d'écriture ou de runbooks que tu as configuré, ou dont une
+sauvegarde, même incomplète, contenait des fichiers. C'est un problème quand il est absent. Tant
+qu'il est vide ou absent, l'archive qui a contenu ses fichiers en dernier est gardée.
 
 `_memory` et `_runbooks`, dans le vault mémoire, sont réservés : une fois qu'ils ont contenu des
 fichiers, en trouver un vide rend l'archive incomplète. Un client de synchronisation ou un
@@ -62,8 +103,8 @@ contient pas de nouveau des fichiers et fait partie de ta configuration, le pass
 `backup verify`, `backup list`, `datacron doctor` et le Companion disent depuis quelle archive il
 est vide et combien de fichiers il contenait : c'est l'archive à ouvrir si tu veux les récupérer.
 
-Un autre cas est un problème : un volume était monté sur le dossier lors de la dernière sauvegarde
-complète, et le dossier est maintenant vide et n'est plus un point de montage. Remonte le volume.
+Un autre cas est un problème : un volume était monté sur le dossier lors d'une sauvegarde précédente,
+et le dossier est maintenant vide et n'est plus un point de montage. Remonte le volume.
 Un vault mémoire absent ou vide arrête le passage.
 
 `backup configure` relancé conserve ce qu'il sait de ces dossiers. Pour ne plus attendre un dossier
@@ -82,7 +123,8 @@ datacron export D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Not
 ```
 
 Sans vault mémoire séparé, retire `--memory-vault`. `--no-history` laisse de côté les versions
-précédentes : après l'import, un retour vers l'une d'elles signale un historique absent.
+conservées des notes : après l'import, un retour vers l'une d'elles signale un historique absent.
+Les dépôts git gardent quand même leur historique.
 
 Sur le nouvel ordinateur :
 
@@ -130,6 +172,13 @@ listé avec son nom d'origine, et deux dossiers de ce genre n'en font plus qu'un
 signale en nommant les deux. Les liens vers un fichier renommé ne sont pas réécrits. Aucun client n'est configuré
 sans `--client`.
 
+Une archive ne contient aucun dossier vide, et git refuse un dépôt sans ses dossiers `refs` et
+`objects` : l'import crée les deux pour chaque dépôt restauré.
+
+`import` et `import --dry-run` disent combien de dépôts git l'archive contient. **Ne les ouvre que
+si tu fais confiance à l'auteur de l'archive** : une configuration git ou un hook peut lancer un
+programme. Rien n'est refusé.
+
 ## Sauvegardes régulières
 
 ### 1. Choisir où elles vont
@@ -151,6 +200,16 @@ ou dossier synchronisé. `--destination onedrive` est un raccourci qui ne foncti
 compte OneDrive est présent. Un dossier situé dans un vault est refusé, et un dossier sur le même
 disque que le vault est accepté avec un avertissement.
 
+Dans un terminal, quand aucun choix n'est enregistré et que des fichiers resteraient dehors,
+`configure` demande s'il faut les prendre aussi, avec leur nombre et leur taille ; la réponse
+proposée est oui. Sans terminal, ils ne sont pas pris, et la commande dit ce qui reste dehors et
+nomme `--include-docs`. Le choix appartient au vault : il est conservé quand tu changes de
+destination, jusqu'à `--without-docs`. Avant de demander la moindre confirmation, `configure`
+affiche ce que prend un passage (nombre de fichiers et taille avant compression) et combien
+d'archives sont gardées. Il nomme aussi ce qu'il ne peut pas prendre (liens, dossiers qu'il ne
+peut pas ouvrir) : chaque archive est incomplète tant qu'ils sont là. Il avertit quand la taille
+dépasse ce qu'une archive peut contenir, 64 Go, car chaque passage échouerait alors.
+
 Seul `configure` crée la destination. Il y écrit un petit fichier,
 `.datacron-backup-destination`, et une sauvegarde refuse un dossier qui ne l'a pas : un disque non
 monté ou une lettre de lecteur réutilisée ne reçoit jamais une sauvegarde par erreur. Pour
@@ -165,11 +224,17 @@ ajoute `--synced`.
 Les archives ne sont pas chiffrées, et les personnes qui administrent le compte qui détient le
 dossier peuvent les lire. `configure` le dit une fois et demande une confirmation, ou accepte
 `--acknowledge-cleartext`. La commande affiche aussi le nombre de secrets possibles que le scan
-trouve dans tes notes actuelles.
+trouve dans les notes Markdown que l'archive prend. Seules les notes Markdown sont examinées, et les
+dépôts git partent avec tout leur historique. Les historiques git se confirment aussi :
+quand l'archive prend tous les fichiers ou contient un dépôt git et que le dossier a été accepté sans
+eux, `backup run` n'y envoie rien tant que `configure` ne l'a pas redemandé. La copie gardée sur cet
+ordinateur est quand même faite, sauf avec `--with-history`, qui n'en garde aucune : une telle
+destination ne reçoit rien tant qu'elle n'est pas acceptée.
 
 Dans un dossier synchronisé, Datacron écrit par défaut :
 
-- dans ce dossier, une archive **allégée**, sans les versions précédentes des notes ;
+- dans ce dossier, une archive **allégée**, sans les versions conservées des notes (les dépôts git
+  y sont quand même avec leur historique) ;
 - sur cet ordinateur seulement, une archive **complète**, dans le dossier `backups` voisin de
   `backup.json`.
 
@@ -179,8 +244,8 @@ quand la destination est indisponible. Datacron écrit dans le
 dossier mais ne peut pas confirmer l'envoi : vérifie ton client de synchronisation.
 
 Relancer `configure` sur le même dossier garde `--synced`, `--with-history` et l'intervalle tant
-que tu ne donnes pas d'option, et dit ce qui a été repris. `--not-synced` et `--without-history`
-les annulent.
+que tu ne donnes pas d'option, et dit ce qui a été repris (`--include-docs` aussi). `--not-synced`,
+`--without-history` et `--without-docs` les annulent.
 
 Un ancien vault mémoire n'est tenu pour abandonné que sur une preuve positive : les réglages ou
 une entrée de client de ce vault de documentation nomment un autre vault mémoire, aucun ne nomme
@@ -249,11 +314,47 @@ archives écrites et enregistrées par cet ordinateur sont supprimées, et uniqu
 fichier a le nom et la taille enregistrés. La plus récente complète n'est jamais supprimée. Après
 un changement de destination, les archives de l'ancien dossier y restent.
 
+## La place à prévoir
+
+Un passage copie d'abord tous les fichiers qu'il prend dans le dossier temporaire du système, puis y
+construit l'archive. Prévois la taille avant compression qu'affiche `configure`, plus une archive. À
+la destination, prévois le nombre d'archives gardées, plus celle en cours d'écriture. Chaque archive
+est complète à elle seule : rien n'est partagé entre deux. Les fichiers déjà compressés (images,
+documents bureautiques, archives, packs git) occupent à peu près leur propre taille.
+
+## Un disque externe comme destination
+
+Un disque réservé aux sauvegardes protège de la panne du disque qui porte le vault. Branche-le et
+donne un de ses dossiers à `configure`, par exemple `--destination E:\DatacronBackups`.
+
+**Formater un disque efface tout ce qu'il contient.** Ce n'est pas nécessaire pour un disque qui
+fonctionne déjà. Ne formate qu'un disque neuf ou vide, et vérifie avant son nom et sa taille.
+
+- Un passage refuse le dossier s'il ne contient pas le fichier témoin
+  `.datacron-backup-destination`. Disque débranché, ou autre disque sous cette lettre : le passage
+  échoue et n'y écrit rien.
+- Windows peut donner au disque une autre lettre. Le passage échoue alors : redonne au disque son
+  ancienne lettre, ou relance `configure --destination` avec le nouveau chemin. Les archives
+  enregistrées sous l'ancien chemin ne sont plus purgées.
+- Les archives ne sont pas chiffrées : chiffre le disque lui-même, avec BitLocker ou un autre
+  chiffrement de disque. Garde la clé de récupération ailleurs que sur cet ordinateur.
+
 ## Fichier des réglages
 
 `backup.json` se trouve à côté du profil Companion : `%LOCALAPPDATA%\Datacron\` sous Windows,
 `~/.config/datacron/` ailleurs. `DATACRON_BACKUP_CONFIG` désigne un autre fichier. Une tâche
 planifiée n'hérite pas des variables définies dans ton terminal.
+
+La version 2026.1222.00 ne sait pas lire un `backup.json` qui contient `include_documents`, ce
+qu'écrit `--include-docs`, ou `git_acknowledged`, ce qu'écrit la confirmation d'un dossier
+synchronisé. Pour revenir à cette version :
+
+1. Avec la version actuelle, lance `datacron backup configure --remove --vault <dossier>
+   --memory-vault <dossier>` pour chaque vault configuré (`--vault` seul pour un vault unique). Cela
+   retire son entrée de `backup.json`. Les archives, copies locales comprises, restent où elles sont.
+2. Installe l'ancienne version et relance `datacron backup configure`.
+
+L'ancienne version ne connaît pas les archives écrites avant : elle ne les purge ni ne les liste.
 
 ## Restaurer après une perte
 

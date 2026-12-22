@@ -21,7 +21,7 @@ import os
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Final, NoReturn
@@ -36,7 +36,14 @@ from datacron.backup import (
     shows_as_is,
 )
 from datacron.backup import schedule as scheduler
-from datacron.backup.archive import Manifest, Problem, archive_readable
+from datacron.backup.archive import (
+    MAX_TOTAL_BYTES,
+    Manifest,
+    Problem,
+    archive_readable,
+    git_repositories,
+    holds_git,
+)
 from datacron.backup.destinations import (
     Suggestion,
     check_destination,
@@ -51,10 +58,15 @@ from datacron.backup.layout import (
     VaultSources,
     discover_sources,
     ensure_writable,
+    iter_history,
+    iter_left_out,
+    iter_taken_files,
+    measure_files,
     memories_that_replaced,
     read_client_environments,
 )
 from datacron.backup.restore import ImportResult, import_archive, role_path
+from datacron.backup.rotation import DAILY_KEPT, INCOMPLETE_KEPT, LOCAL_KEPT, WEEKLY_KEPT
 from datacron.backup.runner import (
     STATUS_BUSY,
     STATUS_NOT_DUE,
@@ -89,6 +101,7 @@ from datacron.cli_locale import cli_locale
 from datacron.cli_locale import ct as t
 from datacron.cli_support import EXIT_FAILURE, EXIT_USAGE_ERROR, bind_cli_vault, fail
 from datacron.core.config import (
+    SIDECAR_DIR_NAME,
     Settings,
     VaultConfig,
     enforce_system_policy,
@@ -97,10 +110,11 @@ from datacron.core.config import (
 )
 from datacron.core.logger import get_logger
 from datacron.core.paths import is_within, sidecar_vault_config
+from datacron.core.security import SecretRedactor
 from datacron.core.vault_writer import VaultLockBusyError
 from datacron.indexing.rebuild import rebuild_index_atomic
 from datacron.installers.env_merge import ENV_MEMORY_ROOT, ENV_VAULT_ROOT
-from datacron.secret_scan import scan_vault_secrets
+from datacron.secret_scan import read_bounded_note_bytes, scan_note_bytes_for_secrets
 from datacron.setup_wizard import (
     CLIENT_CHOICES,
     CLIENT_NONE,
@@ -122,6 +136,11 @@ EXIT_BACKUP_INCOMPLETE: Final[int] = 3
 EXIT_BACKUP_BUSY: Final[int] = 4
 _PRINTED_CLIENT: Final[str] = "all"
 _PRINTED_SCOPE: Final[str] = "user"
+_SIZE_UNITS: Final[tuple[str, ...]] = ("bytes", "kilobytes", "megabytes", "gigabytes")
+_SIZE_STEP: Final[int] = 1024
+_NOTE_SUFFIX: Final[str] = ".md"
+# Markdown found in these folders is the tooling's, not a note.
+_NOT_NOTE_FOLDERS: Final[frozenset[str]] = frozenset({SIDECAR_DIR_NAME, ".git"})
 
 backup_app = typer.Typer(help=t("cli.backup.app_help"), no_args_is_help=True)
 
@@ -166,9 +185,28 @@ def _show_problems(problems: Sequence[Problem]) -> None:
     if not problems:
         return
     typer.secho(t("cli.backup.incomplete", count=len(problems)), fg=typer.colors.RED, err=True)
+    _show_problem_rows(problems)
+
+
+def _show_problem_rows(problems: Sequence[Problem]) -> None:
     for problem in problems:
         reason = t(f"cli.backup.reason.{problem.reason}")
         typer.secho(f"  {printable(f'{problem.role}/{problem.path}')}: {reason}", err=True)
+
+
+def _size(total: int) -> str:
+    """Render a number of bytes with the largest unit that keeps it above one."""
+    value = float(total)
+    unit = 0
+    while value >= _SIZE_STEP and unit < len(_SIZE_UNITS) - 1:
+        value /= _SIZE_STEP
+        unit += 1
+    number = f"{value:.1f}" if unit else f"{value:.0f}"
+    return t(f"cli.backup.size.{_SIZE_UNITS[unit]}", value=number)
+
+
+def _unreported(_role: str, _path: str, _reason: str) -> None:
+    """The listing that only measures or scans: the run itself reports what it cannot take."""
 
 
 def _echo_json(payload: object) -> None:
@@ -373,6 +411,9 @@ def _show_import_warnings(result: ImportResult) -> None:
     manifest = result.manifest
     _show_problems(manifest.problems)
     _show_missing_history(manifest)
+    repositories = len(git_repositories(manifest.files))
+    if repositories:
+        _warn([Notice("backup.notice.git_repositories", {"count": repositories})])
     for name, landed in result.renamed:
         params: dict[str, object] = {"name": printable(name), "restored": printable(landed)}
         _warn([Notice("backup.notice.renamed", params)])
@@ -461,6 +502,7 @@ def import_command(
                     "layout": manifest.layout,
                     "history_included": manifest.history_included,
                     "pending_operation": manifest.pending_operation,
+                    "git_repositories": len(git_repositories(manifest.files)),
                     "incomplete": manifest.incomplete,
                     "problems": _problem_rows(manifest.problems),
                     "renamed": [{"name": a, "restored_as": b} for a, b in result.renamed],
@@ -512,11 +554,109 @@ def _choose_destination(sources: VaultSources) -> Path:
     return resolve_destination(answer)
 
 
+def _count_secrets(sources: VaultSources, settings: Settings) -> int:
+    """Count the possible secrets in the Markdown notes an archive of these folders takes."""
+    redactor = SecretRedactor.from_settings(settings)
+    total = 0
+    for _role, relative, path, _status in iter_taken_files(sources, _unreported):
+        parts = relative.split("/")
+        if not parts[-1].casefold().endswith(_NOTE_SUFFIX) or _NOT_NOTE_FOLDERS & set(parts):
+            continue
+        try:
+            raw = read_bounded_note_bytes(path)
+        except OSError:
+            continue
+        if raw is not None:
+            found = scan_note_bytes_for_secrets(raw, emitted_rel=relative, redactor=redactor)
+            total += len(found)
+    return total
+
+
+def _say_what_a_run_takes(sources: VaultSources, *, history: bool, local_copies: bool) -> None:
+    """Print the size of one run and how many archives are kept, before anything is confirmed.
+
+    What the listing cannot take, and a size no archive may hold, are said here too.
+    """
+    # Keyed by entry: nested folders are listed once each, and see the same link.
+    problems: dict[tuple[str, str], Problem] = {}
+
+    def report(role: str, relative: str, reason: str) -> None:
+        problems[(role, relative)] = Problem(role, relative, reason)
+
+    count, total = measure_files(iter_taken_files(sources, report))
+    if history:
+        for _role, _relative, blob in iter_history(sources):
+            count += 1
+            total += blob.stat().st_size
+    typer.echo(t("cli.backup.run_size", count=count, size=_size(total)))
+    kept = DAILY_KEPT + WEEKLY_KEPT
+    typer.echo(t("cli.backup.archives_kept", count=kept, incomplete=INCOMPLETE_KEPT))
+    if local_copies:
+        typer.echo(t("cli.backup.local_copies_kept", count=LOCAL_KEPT))
+    if problems:
+        message = t("cli.backup.cannot_take", count=len(problems))
+        typer.secho(message, fg=typer.colors.YELLOW, err=True)
+        _show_problem_rows(list(problems.values()))
+    if total > MAX_TOTAL_BYTES:
+        message = t("cli.backup.size_over_limit", limit=_size(MAX_TOTAL_BYTES))
+        typer.secho(message, fg=typer.colors.YELLOW, err=True)
+
+
+def _ask_documents(sources: VaultSources) -> bool:
+    """Offer the files a regular backup would leave out; never take them unasked."""
+    restricted = replace(sources, include_documents=False)
+    if restricted.takes_everything:
+        return False
+    count, total = measure_files(iter_left_out(restricted))
+    if not count:
+        return False
+    params: dict[str, object] = {"count": count, "size": _size(total)}
+    if _interactive():
+        return typer.confirm(_text("cli.backup.documents_question", params), default=True)
+    typer.secho(_text("cli.backup.documents_not_taken", params), fg=typer.colors.YELLOW, err=True)
+    return False
+
+
+def _with_documents(sources: VaultSources, kept: bool, *, asked: bool | None) -> VaultSources:
+    """Apply the option or the stored choice; offer the documents when there is neither."""
+    documents = kept or (asked is None and _ask_documents(sources))
+    return replace(sources, include_documents=documents)
+
+
+def _holds_git(sources: VaultSources) -> bool:
+    listed = ((role, path) for role, path, *_rest in iter_taken_files(sources, _unreported))
+    return holds_git(listed)
+
+
+def _accept_synced(
+    folder: Path,
+    sources: VaultSources,
+    settings: Settings,
+    held: BackupProfile | None,
+    *,
+    known: bool,
+    given: bool,
+) -> bool:
+    """Require what a synced folder has not accepted yet; say if git histories are accepted.
+
+    Asked when it was never accepted, when documents are added, and when git
+    histories go there without having been accepted.
+    """
+    accepted = held is not None and known and held.cleartext_acknowledged
+    histories = held is not None and known and held.git_acknowledged
+    added = sources.include_documents and not (held is not None and held.include_documents)
+    unaccepted = not histories and (sources.takes_everything or _holds_git(sources))
+    if accepted and not added and not unaccepted:
+        return histories
+    _acknowledge_synced(folder, sources, settings, given)
+    return True
+
+
 def _acknowledge_synced(
     destination: Path, sources: VaultSources, settings: Settings, given: bool
 ) -> None:
     """Say once what publishing to a synced folder means, and require an explicit yes."""
-    findings = scan_vault_secrets(sources.vault_root, settings=settings).finding_count
+    findings = _count_secrets(sources, settings)
     typer.secho(t("cli.backup.cleartext", path=destination), fg=typer.colors.YELLOW, err=True)
     typer.secho(t("cli.backup.secret_count", count=findings), fg=typer.colors.YELLOW, err=True)
     if given:
@@ -537,6 +677,8 @@ class _Choice:
     acknowledged: bool
     interval_hours: int
     destination_id: str
+    include_documents: bool
+    git_acknowledged: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -546,6 +688,7 @@ class _Options:
     synced: bool
     with_history: bool
     interval_hours: int
+    include_documents: bool
     names: tuple[str, ...]
 
 
@@ -555,8 +698,12 @@ def _kept_options(
     synced: bool | None,
     with_history: bool | None,
     interval_hours: int | None,
+    include_documents: bool | None,
 ) -> _Options:
-    """Fill what was not given: the interval follows the vault, the rest its destination."""
+    """Fill what was not given.
+
+    The interval and the documents follow the vault, the rest its destination.
+    """
     held = previous if same_destination else None
     names: list[str] = []
     if synced is None:
@@ -572,7 +719,11 @@ def _kept_options(
         interval_hours = min(interval_hours, MAX_INTERVAL_HOURS)
         if interval_hours != DEFAULT_INTERVAL_HOURS:
             names.append(f"--interval-hours {interval_hours}")
-    return _Options(synced, with_history, interval_hours, tuple(names))
+    if include_documents is None:
+        include_documents = previous is not None and previous.include_documents
+        if include_documents:
+            names.append("--include-docs")
+    return _Options(synced, with_history, interval_hours, include_documents, tuple(names))
 
 
 def _listed_folders(profile: BackupProfile) -> list[Path]:
@@ -623,6 +774,8 @@ def _configured(
     profile.cleartext_acknowledged = chosen.acknowledged
     profile.interval_hours = chosen.interval_hours
     profile.destination_id = chosen.destination_id
+    profile.include_documents = chosen.include_documents
+    profile.git_acknowledged = chosen.git_acknowledged
     profile.configured_at = datetime.now(UTC).isoformat(timespec="seconds")
     profile.write_folders = [str(path) for path in sources.write_folders]
     profile.runbook_vault = None if sources.runbook_vault is None else str(sources.runbook_vault)
@@ -671,18 +824,24 @@ def configure_command(
     vault: VaultOption = None,
     memory_vault: MemoryOption = None,
     remove: Annotated[bool, typer.Option("--remove", help=t("cli.backup.remove_help"))] = False,
+    include_docs: Annotated[
+        bool | None,
+        typer.Option(
+            "--include-docs/--without-docs", help=t("cli.backup.regular_include_docs_help")
+        ),
+    ] = None,
 ) -> None:
     """Choose where the regular backups of this vault go."""
     with _reported():
         if remove:
-            given = (acknowledge, destination, with_history, force_synced, interval_hours)
+            docs = None if include_docs is None else "--include-docs"
+            given = (acknowledge, destination, with_history, force_synced, interval_hours, docs)
             _remove_backup(vault, memory_vault, options_given=given)
             return
         _check_interval(interval_hours)
         sources, notices, settings = _bound_sources(vault, memory_vault)
-        aside = set_aside_unreadable_settings(datetime.now(UTC))
-        if aside is not None:
-            _warn([Notice("backup.notice.settings_set_aside", {"path": str(aside)})])
+        _check_documents_option(include_docs, sources)
+        _set_aside_unreadable()
         profiles, read_hash = read_profiles()
         key = profile_key(sources.memory_base)
         previous = profiles.get(key)
@@ -691,25 +850,26 @@ def configure_command(
         held = previous or (replaced[-1][1] if replaced else None)
         if destination is None and previous is None and held is not None:
             destination = held.destination
-        folder = (
-            _choose_destination(sources)
-            if destination is None
-            else resolve_destination(destination)
-        )
         roots = [sources.vault_root, sources.memory_base]
-        check_destination(folder, roots)
-        if not is_network_path(folder) and folder.exists() and not folder.is_dir():
-            raise BackupError("backup.error.destination_unavailable", path=str(folder))
+        folder = _checked_folder(destination, sources, roots)
         known = held is not None and held.destination == str(folder)
-        kept = _kept_options(held, known, force_synced, with_history, interval_hours)
+        kept = _kept_options(held, known, force_synced, with_history, interval_hours, include_docs)
         with_history = kept.with_history
         interval_hours = kept.interval_hours
         synced = kept.synced or is_synced(folder)
-        acknowledged = held is not None and known and held.cleartext_acknowledged
-        if synced and not acknowledged:
-            _acknowledge_synced(folder, sources, settings, acknowledge)
-            acknowledged = True
+        sources = _with_documents(sources, kept.include_documents, asked=include_docs)
         local_refused = synced and not with_history and _local_copy_refused(key, roots)
+        _say_what_a_run_takes(
+            sources,
+            history=not local_refused,
+            local_copies=synced and not with_history and not local_refused,
+        )
+        histories = held is not None and known and held.git_acknowledged
+        if synced:
+            histories = _accept_synced(
+                folder, sources, settings, held, known=known, given=acknowledge
+            )
+        acknowledged = synced or (held is not None and known and held.cleartext_acknowledged)
         if local_refused:
             path = str(local_backups_dir(key))
             notices.append(Notice("backup.notice.local_copy_refused", {"path": path}))
@@ -717,7 +877,16 @@ def configure_command(
         _say_kind_of_folder(folder, sources, synced=synced)
         _confirm_picked(folder, picked=destination is None and not assume_yes)
         marker = mark_destination(folder)
-        chosen = _Choice(folder, with_history, synced, acknowledged, interval_hours, marker)
+        chosen = _Choice(
+            folder,
+            with_history,
+            synced,
+            acknowledged,
+            interval_hours,
+            marker,
+            sources.include_documents,
+            histories,
+        )
         profile = update_profile(
             key,
             lambda current: _configured(current, sources, chosen),
@@ -733,6 +902,29 @@ def configure_command(
             typer.echo(t("cli.backup.light_destination", path=local_backups_dir(key)))
         _show_left_behind(profile, folder)
         typer.echo(t("cli.backup.configure_next"))
+
+
+def _check_documents_option(include_docs: bool | None, sources: VaultSources) -> None:
+    """Refuse to leave documents out when the runbooks are the documents vault itself."""
+    if include_docs is False and replace(sources, include_documents=False).takes_everything:
+        fail(t("backup.error.runbooks_are_documents"), exit_code=EXIT_USAGE_ERROR)
+
+
+def _set_aside_unreadable() -> None:
+    aside = set_aside_unreadable_settings(datetime.now(UTC))
+    if aside is not None:
+        _warn([Notice("backup.notice.settings_set_aside", {"path": str(aside)})])
+
+
+def _checked_folder(destination: str | None, sources: VaultSources, roots: list[Path]) -> Path:
+    """Return the destination named or picked, refusing one that cannot receive backups."""
+    folder = (
+        _choose_destination(sources) if destination is None else resolve_destination(destination)
+    )
+    check_destination(folder, roots)
+    if not is_network_path(folder) and folder.exists() and not folder.is_dir():
+        raise BackupError("backup.error.destination_unavailable", path=str(folder))
+    return folder
 
 
 def _say_kind_of_folder(folder: Path, sources: VaultSources, *, synced: bool) -> None:

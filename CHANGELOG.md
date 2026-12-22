@@ -12,6 +12,21 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 ### Added
 
 - **Application icon**: `datacron.exe`, its Windows shortcuts, the uninstall entry, the installer and the Companion browser tab now show the Datacron icon.
+- **Documents in regular backups**: `datacron backup configure --include-docs` takes every file of the vaults, and `--without-docs` undoes it. In a terminal, `configure` asks when files would be left out. The choice follows the vault. **Upgrade**: version 2026.1222.00 cannot read the new settings. To go back to it, run `backup configure --remove` with the current version first, then `backup configure` with the old one; the archives stay.
+- **Git repositories are backed up with their history**, wherever they are inside what an archive takes, light archives and `export --no-history` included. The import recreates the empty folders git needs, says how many repositories the archive holds, and warns to open them only if its author is trusted. History a repository keeps outside the archive is named.
+- **Sizes before confirming**: `backup configure` prints the number of files and the size of one run and how many archives are kept, names what it cannot take, and warns when the size is above what one archive may hold. The secret count of a synced destination covers the Markdown notes the archive takes.
+
+### Changed
+
+- **Synced folders are confirmed again** before they receive git histories. **Upgrade**: every synced destination whose archives hold a git repository, or every file, gets nothing until `datacron backup configure` has asked again; the copy kept on this computer is still made, except with `--with-history`, which keeps none.
+- **The count of files left out** covers every file of both vaults, not only Markdown notes.
+- A repository that keeps changing while it is copied makes the archive incomplete.
+
+### Fixed
+
+- **Regular backup and export no longer fail on a large runbook vault** with `vault_too_busy`: only the managed folders and the sidecar are listed while writers wait, plus the files the journal says were just written.
+- **A problem found in the documents is no longer lost from the report**: an unreadable folder or a link no longer lets the archive be called complete.
+- **A folder renamed while its files were being copied is no longer left out**: files are listed again after copying.
 
 ## [2026.1222.00] - 2026-12-22
 

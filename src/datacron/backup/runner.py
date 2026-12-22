@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Collection
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -25,10 +26,13 @@ from typing import Final
 
 from datacron.backup import BackupError, Notice
 from datacron.backup.archive import (
+    ArchiveEntry,
     Manifest,
     PhaseHook,
     Problem,
     Snapshot,
+    git_repositories,
+    holds_git,
     publish_file,
     remove_partial_copies,
     snapshot_vault,
@@ -133,9 +137,17 @@ def export_archive(
             manifest = write_archive(snapshot, built, include_history=include_history)
             publish_file(built, target)
         notices = list(snapshot.notices)
+        if not include_history:
+            notices.extend(_git_history_notices(manifest.files))
         if include_history and is_synced(target):
             notices.append(Notice("backup.notice.export_synced", {"path": str(target)}))
         return manifest, notices, snapshot.documents_left_out
+
+
+def _git_history_notices(entries: tuple[ArchiveEntry, ...]) -> list[Notice]:
+    """Say that an archive without stored note versions still carries git histories."""
+    count = len(git_repositories(entries))
+    return [Notice("backup.notice.git_history_in", {"count": count})] if count else []
 
 
 def _existing(profile: BackupProfile | None) -> BackupProfile:
@@ -198,8 +210,12 @@ def _publish(
     return record
 
 
-def _rotate(key: str, directory: Path, kind: str, written: set[str]) -> list[Notice]:
+def _rotate(
+    key: str, directory: Path, kind: str, written: set[str], lacking: Collection[str] = ()
+) -> list[Notice]:
     """Delete the aged-out archives this catalog wrote into ``directory``.
+
+    Those of a ``lacking`` date stay: they last held a folder now empty or missing.
 
     A destination that lost its marker since the publication is a failure.
     """
@@ -229,7 +245,8 @@ def _rotate(key: str, directory: Path, kind: str, written: set[str]) -> list[Not
             forgotten.add(record.name)
             continue
         present.append(record)
-    for record in expired(present, local=kind == KIND_LOCAL, protected=written):
+    protected = written | {record.name for record in present if record.created in lacking}
+    for record in expired(present, local=kind == KIND_LOCAL, protected=protected):
         try:
             record.path.unlink()
         except OSError as exc:
@@ -267,6 +284,22 @@ def _local_folder(key: str, sources: VaultSources) -> tuple[Path | None, list[No
         return None, [Notice("backup.notice.local_copy_refused", {"path": str(local)})]
     local.mkdir(parents=True, exist_ok=True)
     return local, []
+
+
+def _remember_folders(profile: BackupProfile, outcome: RunOutcome) -> None:
+    """Refresh the folders an incomplete run found files in, forgetting none.
+
+    An emptied folder comes with the date and count already known of it.
+    """
+    known = set(profile.held_folders)
+    for folder in outcome.held_folders:
+        name = str(folder)
+        if name not in known:
+            profile.held_folders.append(name)
+        if folder in outcome.held_mounts and name not in profile.held_mounts:
+            profile.held_mounts.append(name)
+        profile.held_files[name] = outcome.held_files[name]
+        profile.held_since[name] = outcome.held_since[name]
 
 
 def record_failure(key: str, moment: datetime, exc: Exception) -> None:
@@ -321,6 +354,8 @@ def run_backup(
                     current.held_mounts = [str(folder) for folder in outcome.held_mounts]
                     current.held_files = outcome.held_files
                     current.held_since = outcome.held_since
+                else:
+                    _remember_folders(current, outcome)
                 return current
 
             update_profile(key, succeeded)
@@ -348,6 +383,7 @@ def _run_locked(
     )
     sources = replace(
         sources,
+        include_documents=profile.include_documents,
         held=tuple(Path(folder) for folder in profile.held_folders),
         held_mounts=tuple(Path(folder) for folder in profile.held_mounts),
         held_files=profile.held_files,
@@ -358,12 +394,16 @@ def _run_locked(
     synced = profile.synced or is_synced(destination)
     if synced and not profile.cleartext_acknowledged:
         raise BackupError("backup.error.acknowledge_required", path=str(destination))
+    # A synced folder accepted before backups took git histories receives nothing.
+    unaccepted = synced and not profile.git_acknowledged
     light = synced and not profile.with_history
     local: Path | None = None
     if light:
         local, refused = _local_folder(key, sources)
         notices.extend(refused)
     if local is None:
+        if unaccepted and sources.takes_everything:
+            raise BackupError("backup.error.scope_not_acknowledged")
         # Nothing to publish elsewhere: fail before the work of a snapshot.
         require_marked(destination, profile.destination_id)
     outcome = RunOutcome(STATUS_DONE, notices=notices)
@@ -379,10 +419,18 @@ def _run_locked(
             # nor lets the local folder grow.
             kept = _publish(key, snapshot, local, KIND_LOCAL, history=True)
             outcome.archives.append(kept)
-            outcome.notices.extend(_rotate(key, local, KIND_LOCAL, {kept.name}))
+            outcome.notices.extend(_rotate(key, local, KIND_LOCAL, {kept.name}, snapshot.lacking))
         try:
+            taken = tuple(item.entry for item in snapshot.files.values())
+            # What could not be read counts too: it may be all that names a repository.
+            if unaccepted and (
+                sources.takes_everything or holds_git((*snapshot.files, *snapshot.problems))
+            ):
+                raise BackupError("backup.error.scope_not_acknowledged")
             require_marked(destination, profile.destination_id)
             sent = _publish(key, snapshot, destination, KIND_DESTINATION, history=not light)
+            if light:
+                outcome.notices.extend(_git_history_notices(taken))
         except (BackupError, OSError) as exc:
             failure = (
                 exc
@@ -408,7 +456,9 @@ def _run_locked(
         outcome.notices.append(
             Notice("backup.notice.upload_unconfirmed", {"path": str(destination)})
         )
-    outcome.notices.extend(_rotate(key, destination, KIND_DESTINATION, {sent.name}))
+    outcome.notices.extend(
+        _rotate(key, destination, KIND_DESTINATION, {sent.name}, snapshot.lacking)
+    )
     return outcome
 
 

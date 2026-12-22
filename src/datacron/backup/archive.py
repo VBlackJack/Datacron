@@ -13,10 +13,12 @@
 # limitations under the License.
 """The archive format: a consistent copy of a live vault, written and verified as a ZIP.
 
-A backup is taken while clients keep writing. The bulk is copied without a lock; the
-writer locks are then held only long enough to stat every file again and recopy what
-moved, plus the journal and the recovery state. An archive is published only after it
-was reopened and proven restorable by the very checks ``import`` applies.
+A backup is taken while clients keep writing. Everything is listed and copied without a
+lock, again and again until nothing moves; the writer locks are then held only long
+enough to catch up on the managed folders, the journal, the recovery state and the files
+those name. What vanishes without a trace of why keeps the copy already taken. An
+archive is published only after it was reopened and proven restorable by the very checks
+``import`` applies.
 """
 
 from __future__ import annotations
@@ -34,11 +36,12 @@ import unicodedata
 import zipfile
 import zlib
 from collections import Counter
-from collections.abc import Callable, Collection, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from pathlib import Path
+from datetime import UTC, datetime, timedelta
+from functools import partial
+from pathlib import Path, PurePosixPath
 from typing import IO, Final
 from uuid import uuid4
 
@@ -55,17 +58,20 @@ from datacron.backup.layout import (
     REASON_EMPTIED_MEMORY,
     REASON_EMPTY_FOLDER,
     REASON_LEFT_BY_MIGRATION,
+    REASON_LINK,
     REASON_MISSING_FOLDER,
     REASON_PENDING_OUTSIDE,
     REASON_UNREADABLE,
     REASON_UNSAFE_NAME,
     REASONS,
     Listed,
+    TakenFile,
     VaultSources,
     count_documents_left_out,
-    iter_documents,
+    is_listed_under_locks,
     iter_history,
-    iter_vault_files,
+    iter_locked_files,
+    iter_taken_files,
     still_listed,
 )
 from datacron.backup.leftovers import (
@@ -91,7 +97,7 @@ from datacron.core.durability import (
     replace_with_windows_retry,
 )
 from datacron.core.operation_log import OperationJournal, OperationLogError
-from datacron.core.paths import read_ulid_mappings
+from datacron.core.paths import is_link_stat, read_ulid_mappings
 from datacron.core.vault import MIGRATED_ULID_SIDECAR_FILENAME, ULID_SIDECAR_FILENAME
 from datacron.core.vault_writer import VaultLockBusyError, hold_sidecar_lock
 from datacron.migration import TOMBSTONE_PREFIX, holds_notes
@@ -106,8 +112,11 @@ __all__ = [
     "Snapshot",
     "archive_readable",
     "extract_archive",
+    "git_repositories",
+    "holds_git",
     "publish_file",
     "remove_partial_copies",
+    "repositories_in",
     "snapshot_vault",
     "validate_entry_path",
     "verify_archive",
@@ -147,12 +156,28 @@ LOCKED_ATTEMPTS: Final[int] = 3
 LOCKED_LAST_FACTOR: Final[float] = 1.5
 # Longer than the pause of a waiting writer between two tries, so that it gets in.
 LOCKED_PAUSE_SECONDS: Final[float] = 0.25
+# Listings made without the locks before what still moves is said to keep changing.
+UNLOCKED_PASSES: Final[int] = 4
+# Journal records this much older than the snapshot name nothing left to copy again.
+JOURNAL_MARGIN: Final[timedelta] = timedelta(hours=1)
 _ZIP_ENCRYPTED_FLAG: Final[int] = 0x1
 # One journal record; the journal itself may grow as large as the vault needs.
 MAX_JOURNAL_LINE_BYTES: Final[int] = 16 * 1024**2
 # A cloud placeholder: opening it would download the whole archive.
 _CLOUD_ONLY_ATTRIBUTES: Final[int] = 0x1000 | 0x40000 | 0x400000
 _MAX_LISTED: Final[int] = 10
+# Fed to the compression probe at a time, so that it can stop early.
+_PROBE_SLICE_BYTES: Final[int] = 64 * 1024
+
+# What makes a folder a git repository, and what git refuses to open one without.
+_GIT_DIR: Final[str] = ".git"
+_GIT_HEAD: Final[str] = "HEAD"
+_GIT_CONFIG: Final[str] = "config"
+_GIT_REQUIRED_FOLDERS: Final[tuple[str, ...]] = ("refs", "objects")
+# The files that say history is kept elsewhere, and how much of one is read.
+_GIT_POINTER: Final[str] = "gitdir:"
+_GIT_ALTERNATES: Final[tuple[str, ...]] = ("objects", "info", "alternates")
+_GIT_POINTER_MAX_BYTES: Final[int] = 64 * 1024
 
 _WINDOWS_FORBIDDEN_CHARS: Final[frozenset[str]] = frozenset('<>:"\\|?*')
 _WINDOWS_RESERVED_NAMES: Final[frozenset[str]] = frozenset(
@@ -318,14 +343,24 @@ class Snapshot:
     created: datetime
     set_id: str
     spool: Path
-    # Taken outside the writer locks and never looked at again under them.
-    documents: set[tuple[str, str]] = field(default_factory=set)
+    # The real clock, as journal records use it; ``created`` may be given.
+    began: datetime = field(default_factory=lambda: datetime.now(UTC))
+    # What still moved at the last listing made without the locks.
+    unsettled: dict[tuple[str, str], str] = field(default_factory=dict)
+    # Copies kept although their file was no longer found.
+    kept: dict[tuple[str, str], _Staged] = field(default_factory=dict)
+    # Where the temporary copy ended when a file was first found gone.
+    gone_at: dict[tuple[str, str], int] = field(default_factory=dict)
+    # The vault roots that vanished or emptied during the run.
+    lost: dict[tuple[str, str], str] = field(default_factory=dict)
     files: dict[tuple[str, str], _Staged] = field(default_factory=dict)
     problems: dict[tuple[str, str], str] = field(default_factory=dict)
     held_folders: tuple[Path, ...] = ()
     held_mounts: tuple[Path, ...] = ()
     held_files: dict[str, int] = field(default_factory=dict)
     held_since: dict[str, str] = field(default_factory=dict)
+    # Dates of the archives that last held a folder now found empty or missing.
+    lacking: set[str] = field(default_factory=set)
     emptied: list[Emptied] = field(default_factory=list)
     emptied_folders: list[Path] = field(default_factory=list)
     pending_operation: bool = False
@@ -338,7 +373,8 @@ class Snapshot:
     def chunks(self, item: _Staged) -> Iterator[bytes]:
         """Yield the staged bytes of one file."""
         if self.reader is None:
-            self.reader = self.spool.open("rb")
+            # Unbuffered: the spool is read between two copies, which rewrite its end.
+            self.reader = self.spool.open("rb", buffering=0)
         offset, left = item.offset, item.entry.size
         while left:
             self.reader.seek(offset)
@@ -403,6 +439,32 @@ def _validate_inventory(entries: tuple[ArchiveEntry, ...]) -> None:
         raise BackupError("backup.error.name_collision", path=min(clashes)[1])
 
 
+def git_repositories(entries: tuple[ArchiveEntry, ...]) -> tuple[tuple[str, str], ...]:
+    """Return ``(role, folder)`` of every git repository among these entries."""
+    return repositories_in((entry.role, entry.path) for entry in entries)
+
+
+def repositories_in(names: Iterable[tuple[str, str]]) -> tuple[tuple[str, str], ...]:
+    """Return ``(role, folder)`` of every git repository: a ``HEAD`` beside a ``config``."""
+    names = set(names)
+    found: set[tuple[str, str]] = set()
+    for role, path in names:
+        file = PurePosixPath(path)
+        if file.name == _GIT_HEAD and (role, file.with_name(_GIT_CONFIG).as_posix()) in names:
+            found.add((role, file.parent.as_posix()))
+    return tuple(sorted(found))
+
+
+def holds_git(names: Iterable[tuple[str, str]]) -> bool:
+    """Return whether git data is among these ``(role, path)`` names, even in part.
+
+    Wider than :func:`repositories_in`, which needs ``HEAD`` and ``config``.
+    """
+    names = tuple(names)
+    below = any(_GIT_DIR in path.casefold().split("/") for _role, path in names)
+    return below or bool(repositories_in(names))
+
+
 def _file_chunks(path: Path, size: int) -> Iterator[bytes]:
     if size <= _STREAM_ABOVE_BYTES:
         yield read_bytes_with_windows_retry(path)
@@ -416,6 +478,15 @@ def _no_check() -> None:
     """Nobody is waiting: read on."""
 
 
+@contextmanager
+def _writing_spool() -> Iterator[None]:
+    """Tell a failure of the temporary copy from one of the file being read."""
+    try:
+        yield
+    except OSError as exc:
+        raise BackupError("backup.error.io", detail=str(exc)) from exc
+
+
 def _stable_read(
     path: Path, sink: IO[bytes], check: Callable[[], None] = _no_check
 ) -> tuple[int, str, os.stat_result] | None:
@@ -424,17 +495,20 @@ def _stable_read(
     Return their size, hash and the status of the file, or ``None`` if it vanished.
     Raises :class:`BlockingIOError` when it keeps changing.
     """
-    start = sink.seek(0, os.SEEK_END)
+    with _writing_spool():
+        start = sink.seek(0, os.SEEK_END)
     for _attempt in range(_STABLE_READ_ATTEMPTS):
-        sink.seek(start)
-        sink.truncate()
+        with _writing_spool():
+            sink.seek(start)
+            sink.truncate()
         digest = hashlib.sha256()
         size = 0
         try:
             before = os.stat(path)
             for chunk in _file_chunks(path, before.st_size):
                 check()
-                sink.write(chunk)
+                with _writing_spool():
+                    sink.write(chunk)
                 digest.update(chunk)
                 size += len(chunk)
             after = os.stat(path)
@@ -444,8 +518,9 @@ def _stable_read(
         if unchanged and size == after.st_size:
             return size, digest.hexdigest(), after
         time.sleep(_STABLE_READ_PAUSE_SECONDS)
-    sink.seek(start)
-    sink.truncate()
+    with _writing_spool():
+        sink.seek(start)
+        sink.truncate()
     raise BlockingIOError(str(path))
 
 
@@ -472,11 +547,16 @@ class _Stager:
         self.drop((role, relative))
         self._snapshot.problems[(role, relative)] = reason
 
+    def position(self) -> int:
+        """Return where the next copy will be staged."""
+        with _writing_spool():
+            return self._sink.seek(0, os.SEEK_END)
+
     def drop(self, key: tuple[str, str]) -> None:
         self._snapshot.files.pop(key, None)
 
-    def copy(self, role: str, relative: str, source: Path, listed: Listed | None = None) -> None:
-        """Take one file, or label why it could not be taken.
+    def copy(self, role: str, relative: str, source: Path, listed: Listed | None = None) -> bool:
+        """Take one file, or label why it could not be taken; return whether it was taken.
 
         With ``listed``, no writer can be replacing the file: one that cannot be
         found while its folder still lists it is labelled, not taken for deleted.
@@ -487,8 +567,9 @@ class _Stager:
             validate_entry_path(relative)
         except BackupError:
             self.report(role, relative, REASON_UNSAFE_NAME)
-            return
-        offset = self._sink.seek(0, os.SEEK_END)
+            return False
+        with _writing_spool():
+            offset = self._sink.seek(0, os.SEEK_END)
         try:
             read = _stable_read(source, self._sink, self.check)
         except BlockingIOError:
@@ -496,20 +577,22 @@ class _Stager:
             raise
         except OSError:
             self.report(role, relative, REASON_UNREADABLE)
-            return
-        self.drop(key)
+            return False
         self._snapshot.problems.pop(key, None)
         if read is None:
+            # A copy taken earlier stays: the next listing decides what became of it.
             if listed is not None and still_listed(source, listed):
                 self.report(role, relative, REASON_UNREADABLE)
-            return
+            return False
         size, digest, source_stat = read
-        self._sink.flush()
+        with _writing_spool():
+            self._sink.flush()
         mtime_ns = min(max(source_stat.st_mtime_ns, _MIN_MTIME_NS), _MAX_MTIME_NS)
         entry = ArchiveEntry(role, relative, size, digest, mtime_ns)
         self._snapshot.files[key] = _Staged(
             entry, offset, source, source_stat.st_size, source_stat.st_mtime_ns
         )
+        return True
 
     def copy_blob(self, relative: str, source: Path, listed: Listed | None = None) -> None:
         try:
@@ -553,21 +636,8 @@ class _OverBudgetError(Exception):
     """The locked pass took too long: release the writer and start it again."""
 
 
-def _forget_gone(
-    stager: _Stager,
-    snapshot: Snapshot,
-    present: set[tuple[str, str]],
-    odd: set[tuple[str, str]],
-) -> None:
-    """Drop the files and labels of entries that are no longer there."""
-    for key in list(snapshot.files):
-        outside = key in snapshot.documents or key[1].startswith(_HISTORY_PREFIX)
-        if key not in present and not outside:
-            stager.drop(key)
-    for key, reason in list(snapshot.problems.items()):
-        gone = key not in present and key not in odd and key not in snapshot.documents
-        if gone and not key[1].startswith(_HISTORY_PREFIX) and reason != REASON_DAMAGED_JOURNAL:
-            del snapshot.problems[key]
+class _MovedByHandError(Exception):
+    """A managed file moved by hand: find it again without holding the writer."""
 
 
 def _strings_under(value: object, key: str) -> Iterator[tuple[str, str]]:
@@ -604,19 +674,30 @@ def _pending_needs(snapshot: Snapshot) -> tuple[set[str], set[str]]:
     return blobs, paths
 
 
+def _covered(sources: VaultSources) -> list[Path]:
+    """Return the folders whose files the archive takes."""
+    covered = [*sources.tracked, sources.sidecar]
+    if sources.takes_everything:
+        covered.extend((sources.vault_root, sources.memory_base))
+    return covered
+
+
+def _place(sources: VaultSources, relative: str) -> tuple[str, Path]:
+    """Return the role and root of a path as receipts and the journal name it."""
+    reserved = {os.path.normcase(name) for name in (*MEMORY_ROOT_SUBFOLDERS, SIDECAR_DIR_NAME)}
+    if os.path.normcase(relative.split("/", 1)[0]) in reserved:
+        return MEMORY_ROLE, sources.memory_base
+    return DOCS_ROLE, sources.vault_root
+
+
 def _check_pending_reach(sources: VaultSources, snapshot: Snapshot) -> None:
     """Report the notes a pending operation touches that this archive does not cover.
 
     Restored elsewhere, the vault could not finish the operation.
     """
-    covered = [*sources.tracked, sources.sidecar]
-    if sources.include_documents:
-        covered.append(sources.vault_root)
+    covered = _covered(sources)
     for relative in sorted(_pending_needs(snapshot)[1]):
-        reserved = relative.split("/", 1)[0] in (*MEMORY_ROOT_SUBFOLDERS, SIDECAR_DIR_NAME)
-        role, root = (
-            (MEMORY_ROLE, sources.memory_base) if reserved else (DOCS_ROLE, sources.vault_root)
-        )
+        role, root = _place(sources, relative)
         target = root / relative
         if not any(target.is_relative_to(folder) for folder in covered):
             snapshot.problems[(role, relative)] = REASON_PENDING_OUTSIDE
@@ -650,78 +731,455 @@ def _needs_copy(
     return not (locked and key in snapshot.problems)
 
 
-def _synchronise(
+def _looked_at_without_locks(key: tuple[str, str], *, lost: set[str]) -> bool:
+    return key[0] not in lost and not key[1].startswith(_HISTORY_PREFIX)
+
+
+def _looked_at_under_locks(key: tuple[str, str], *, lost: set[str]) -> bool:
+    return is_listed_under_locks(*key) and _looked_at_without_locks(key, lost=lost)
+
+
+@dataclass(slots=True)
+class _Listing:
+    """What one listing found: the entries there, those labelled, those to copy."""
+
+    present: set[tuple[str, str]] = field(default_factory=set)
+    odd: set[tuple[str, str]] = field(default_factory=set)
+    changed: list[tuple[str, str, Path]] = field(default_factory=list)
+
+
+def _list(
+    files: Callable[[Callable[[str, str, str], None]], Iterator[TakenFile]],
+    stager: _Stager,
+    snapshot: Snapshot,
+    *,
+    locked: bool,
+) -> _Listing:
+    found = _Listing()
+
+    def report(role: str, relative: str, reason: str) -> None:
+        stager.report(role, relative, reason)
+        found.odd.add((role, relative))
+
+    for role, relative, source, status in files(report):
+        stager.check()
+        found.present.add((role, relative))
+        snapshot.kept.pop((role, relative), None)
+        snapshot.gone_at.pop((role, relative), None)
+        if _needs_copy(snapshot, (role, relative), status, locked=locked):
+            found.changed.append((role, relative, source))
+    return found
+
+
+def _below_labelled(key: tuple[str, str], labelled: set[tuple[str, str]]) -> bool:
+    """Whether a folder above this entry could not be listed, so nothing is known."""
+    role, parts = key[0], key[1].split("/")
+    return any(
+        (role, "/".join(parts[:depth]) or _ROOT_FOLDER) in labelled for depth in range(len(parts))
+    )
+
+
+def _gone(
+    snapshot: Snapshot, found: _Listing, looked: Callable[[tuple[str, str]], bool]
+) -> set[tuple[str, str]]:
+    """Return the files held that a listing of their folder no longer found."""
+    return {
+        key
+        for key in snapshot.files
+        if key not in found.present and looked(key) and not _below_labelled(key, found.odd)
+    }
+
+
+def _forget_labels(
+    snapshot: Snapshot, found: _Listing, looked: Callable[[tuple[str, str]], bool]
+) -> None:
+    """Drop the labels of entries that are gone from the folders listed."""
+    for key, reason in list(snapshot.problems.items()):
+        gone = key not in found.present and key not in found.odd
+        if not (gone and looked(key)) or reason == REASON_DAMAGED_JOURNAL:
+            continue
+        if not _below_labelled(key, found.odd):
+            del snapshot.problems[key]
+
+
+def _holds_nothing(folder: Path) -> bool:
+    try:
+        with os.scandir(folder) as scan:
+            return next(scan, None) is None
+    except OSError:
+        return False  # the listing says it could not be read
+
+
+def _lost_roots(
+    sources: VaultSources, snapshot: Snapshot, present: set[tuple[str, str]] | None
+) -> set[str]:
+    """Return the roles whose vault root vanished, and remember it for the archive.
+
+    What was copied from them stays: nothing says those files were deleted.
+    ``present`` is what a full listing found, when one was made.
+    """
+    lost: set[str] = set()
+    for role, root in ((DOCS_ROLE, sources.vault_root), (MEMORY_ROLE, sources.memory_base)):
+        reason = None
+        if not root.is_dir():
+            reason = REASON_MISSING_FOLDER
+        elif sources.takes_everything and any(
+            key[0] == role and not key[1].startswith(_HISTORY_PREFIX) for key in snapshot.files
+        ):
+            listed_none = present is not None and not any(key[0] == role for key in present)
+            if listed_none or _holds_nothing(root):
+                reason = REASON_EMPTY_FOLDER
+        if reason is not None:
+            lost.add(role)
+            # A single vault has one root: it is named once.
+            named = DOCS_ROLE if sources.memory_root is None else role
+            snapshot.lost.setdefault((named, _ROOT_FOLDER), reason)
+    return lost
+
+
+def _repository_of(key: tuple[str, str], repositories: Collection[tuple[str, str]]) -> str | None:
+    """Return the innermost git repository that holds this entry, or None."""
+    role, relative = key
+    parts = relative.split("/")
+    for depth in range(len(parts) - 1, -1, -1):
+        folder = "/".join(parts[:depth]) or _ROOT_FOLDER
+        if (role, folder) in repositories or (depth and parts[depth - 1] == _GIT_DIR):
+            return folder
+    return None
+
+
+def _keep(snapshot: Snapshot, keys: set[tuple[str, str]]) -> None:
+    """Remember the copies kept although their file was not found."""
+    snapshot.kept.update({key: snapshot.files[key] for key in keys if key in snapshot.files})
+
+
+def _folded_parts(key: tuple[str, str]) -> tuple[str, ...]:
+    return (key[0], *(os.path.normcase(part) for part in key[1].split("/")))
+
+
+def _drop_superseded(snapshot: Snapshot) -> None:
+    """Drop a kept copy that a restored vault could not hold beside what was taken.
+
+    The same bytes copied after the file was found gone mean it moved: two copies of
+    one note would break the index. A file cannot also be a folder.
+    """
+    kept = {key: item for key, item in snapshot.kept.items() if snapshot.files.get(key) is item}
+    if not kept:
+        return
+    newest: dict[str, int] = {}
+    files: set[tuple[str, ...]] = set()
+    folders: set[tuple[str, ...]] = set()
+    for key, item in snapshot.files.items():
+        # The sidecar holds copies of notes by design: history blobs and batch stages.
+        if key in kept or key[1].startswith(f"{SIDECAR_DIR_NAME}/"):
+            continue
+        newest[item.entry.sha256] = max(item.offset, newest.get(item.entry.sha256, 0))
+        parts = _folded_parts(key)
+        files.add(parts)
+        folders.update(parts[:depth] for depth in range(2, len(parts)))
+    for key, item in kept.items():
+        parts = _folded_parts(key)
+        # Empty files are all alike, and take no room in the temporary copy.
+        since = snapshot.gone_at.get(key) if item.entry.size else None
+        moved = since is not None and newest.get(item.entry.sha256, -1) >= since
+        above = any(parts[:depth] in files for depth in range(2, len(parts)))
+        if moved or above or parts in folders:
+            del snapshot.files[key]
+
+
+def _note_unsettled(
+    snapshot: Snapshot,
+    before: tuple[ArchiveEntry, ...],
+    touched: set[tuple[str, str]],
+    missed: set[tuple[str, str]],
+) -> None:
+    """Keep what the last listing allowed still found moving."""
+    entries = (*before, *(item.entry for item in snapshot.files.values()))
+    repositories = set(git_repositories(entries))
+    for key in touched:
+        folder = _repository_of(key, repositories)
+        if folder is not None:
+            snapshot.unsettled[(key[0], folder)] = REASON_CHANGING
+    snapshot.unsettled.update(dict.fromkeys(missed, REASON_CHANGING))
+
+
+def _settle(sources: VaultSources, stager: _Stager, snapshot: Snapshot) -> None:
+    """List, copy and list again without the locks, until nothing is left to do."""
+    stager.check = _no_check
+    snapshot.unsettled.clear()
+    for number in range(1, UNLOCKED_PASSES + 1):
+        since = stager.position()
+        found = _list(partial(iter_taken_files, sources), stager, snapshot, locked=False)
+        lost = _lost_roots(sources, snapshot, found.present)
+        looked = partial(_looked_at_without_locks, lost=lost)
+        gone = _gone(snapshot, found, looked)
+        # What already failed is no reason for one more listing.
+        work = {(role, path) for role, path, _source in found.changed} - set(snapshot.problems)
+        if not work and not gone:
+            _forget_labels(snapshot, found, looked)
+            return
+        last = number == UNLOCKED_PASSES
+        before = tuple(item.entry for item in snapshot.files.values()) if last else ()
+        listed: Listed = {}
+        missed: set[tuple[str, str]] = set()
+        for role, relative, source in found.changed:
+            key = (role, relative)
+            try:
+                taken = stager.copy(role, relative, source, listed)
+            except BlockingIOError:
+                missed.add(key)
+                continue
+            if not taken and key not in snapshot.problems:
+                missed.add(key)  # it vanished while it was being copied
+        for key in gone | missed:
+            snapshot.gone_at.setdefault(key, since)
+        # At the last listing, what is gone may have moved where it was already listed.
+        if last:
+            _keep(snapshot, gone | missed)
+        else:
+            for key in gone:
+                stager.drop(key)
+        _forget_labels(snapshot, found, looked)
+        if last:
+            _note_unsettled(snapshot, before, work | gone, missed)
+
+
+def _journal_paths(snapshot: Snapshot, check: Callable[[], None]) -> set[str]:
+    """Return the paths named by the journal records written since the snapshot began."""
+    item = snapshot.files.get((MEMORY_ROLE, _JOURNAL_PATH))
+    if item is None:
+        return set()
+    data = snapshot.read(item)
+    cutoff = snapshot.began - JOURNAL_MARGIN
+    paths: set[str] = set()
+    end = len(data)
+    # From the end: timestamps increase with position, so the first older record ends it.
+    while end > 0:
+        check()
+        start = data.rfind(b"\n", 0, end - 1) + 1
+        line, end = data[start:end], start
+        try:
+            record = json.loads(line)
+            if datetime.fromisoformat(record["timestamp"]) < cutoff:
+                break
+            found = list(_strings_under(record, ""))
+        except (ValueError, TypeError, KeyError, RecursionError):
+            continue  # a torn or damaged record names nothing that can be relied on
+        paths.update(value for name, value in found if name in _RECEIPT_PATH_KEYS)
+    return paths
+
+
+def _link_on_the_way(
+    root: Path, relative: str, plain: set[Path]
+) -> tuple[str | None, os.stat_result]:
+    """Return the first link from ``root`` to ``relative``, and the status of the last part.
+
+    ``plain`` holds the folders already seen not to be links: each is looked at once.
+    """
+    *folders, name = relative.split("/")
+    current = root
+    for depth, part in enumerate(folders, start=1):
+        current /= part
+        if current in plain:
+            continue
+        status = os.lstat(current)
+        if is_link_stat(status):
+            return "/".join(folders[:depth]), status
+        plain.add(current)
+    status = os.lstat(current / name)
+    return (relative if is_link_stat(status) else None), status
+
+
+def _copy_named(
+    sources: VaultSources,
+    stager: _Stager,
+    snapshot: Snapshot,
+    listed: Listed,
+    names: set[str],
+    lost: set[str],
+) -> None:
+    """Copy again the files that receipts and recent journal records name.
+
+    They are the only files outside the managed folders looked at while the writer waits.
+    """
+    if not names:
+        return
+    spelled: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for key in (*snapshot.files, *snapshot.problems):
+        spelled.setdefault((key[0], os.path.normcase(key[1])), []).append(key)
+    covered = _covered(sources)
+    plain: set[Path] = set()
+    for name in sorted(names):
+        stager.check()
+        role, root = _place(sources, name)
+        if role in lost or is_listed_under_locks(role, name):
+            continue
+        try:
+            validate_entry_path(name)
+        except BackupError:
+            stager.report(role, name, REASON_UNSAFE_NAME)
+            continue
+        target = root / name
+        if any(target.is_relative_to(folder) for folder in covered):
+            same = spelled.get((role, os.path.normcase(name)), [])
+            _copy_one_named(stager, snapshot, listed, (role, name), root, same, plain)
+
+
+def _copy_one_named(
+    stager: _Stager,
+    snapshot: Snapshot,
+    listed: Listed,
+    named: tuple[str, str],
+    root: Path,
+    same: list[tuple[str, str]],
+    plain: set[Path],
+) -> None:
+    """Bring the archive up to date with one named path.
+
+    ``same`` holds the entries already known under any spelling of it.
+    """
+
+    def forget(keys: list[tuple[str, str]]) -> None:
+        for key in keys:
+            stager.drop(key)
+            snapshot.problems.pop(key, None)
+
+    role, name = named
+    try:
+        link, status = _link_on_the_way(root, name, plain)
+        # Held under this very name and unchanged: nothing to open, the writer waits.
+        unchanged = same == [named] and not _needs_copy(snapshot, named, status, locked=False)
+        if link is None and unchanged:
+            return
+        real = Path(os.path.realpath(root / name))
+    except FileNotFoundError:
+        if still_listed(root / name, listed):
+            stager.report(role, name, REASON_UNREADABLE)
+        else:
+            forget(same)
+        return
+    except OSError:
+        stager.report(role, name, REASON_UNREADABLE)
+        return
+    if link is not None or not real.is_relative_to(root):
+        stager.report(role, link or name, REASON_LINK)
+        return
+    if not stat.S_ISREG(status.st_mode) or is_os_metadata_file(real):
+        return
+    # The spelling of the disk: Windows ignores case, and there is one entry per file.
+    relative = real.relative_to(root).as_posix()
+    if is_listed_under_locks(role, relative):
+        return
+    forget([key for key in same if key != (role, relative)])
+    snapshot.kept.pop((role, relative), None)
+    if _needs_copy(snapshot, (role, relative), status, locked=False):
+        try:
+            stager.copy(role, relative, root / relative, listed)
+        except BlockingIOError:
+            stager.report(role, relative, REASON_CHANGING)
+
+
+def _copy_history(
+    sources: VaultSources,
+    stager: _Stager,
+    snapshot: Snapshot,
+    listed: Listed | None,
+    wanted: set[str] | None = None,
+) -> None:
+    """Copy the history blobs not staged yet; only ``wanted`` ones when given."""
+    for _role, relative, source in iter_history(sources):
+        if wanted is not None and source.name not in wanted:
+            continue
+        stager.check()
+        key = (MEMORY_ROLE, relative)
+        if key not in snapshot.files and key not in snapshot.problems:
+            stager.copy_blob(relative, source, listed)
+
+
+def _catch_up(
     sources: VaultSources,
     stager: _Stager,
     snapshot: Snapshot,
     *,
     history: bool,
-    deadline: float | None,
+    deadline: float,
+    last: bool,
 ) -> None:
-    """Copy what moved, drop what vanished, add what appeared.
+    """With the writer locks held, copy what is being committed and what just moved.
 
-    With a ``deadline`` the writer locks are held: the state being committed is
-    copied too, and the pass stops as soon as the deadline is past.
+    Only the managed folders are listed, so that this stays short whatever the size
+    of the vault. Stops as soon as the deadline is past. Unless this is the ``last``
+    hold, stops too on a managed file that left without Datacron naming it.
     """
-    locked = deadline is not None
-    listed: Listed | None = {} if locked else None
+    listed: Listed = {}
 
     def check_budget() -> None:
-        if deadline is not None and time.monotonic() > deadline:
+        if time.monotonic() > deadline:
             raise _OverBudgetError
 
     stager.check = check_budget
-    present: set[tuple[str, str]] = set()
-    odd: set[tuple[str, str]] = set()
-
-    def report(role: str, relative: str, reason: str) -> None:
-        stager.report(role, relative, reason)
-        odd.add((role, relative))
-
-    changed: list[tuple[str, str, Path]] = []
-    for role, relative, source, status in iter_vault_files(sources, report):
-        check_budget()
-        present.add((role, relative))
-        if _needs_copy(snapshot, (role, relative), status, locked=locked):
-            changed.append((role, relative, source))
-    for role, relative, source in changed:
+    since = stager.position()
+    found = _list(partial(iter_locked_files, sources), stager, snapshot, locked=True)
+    lost = _lost_roots(sources, snapshot, None)
+    looked = partial(_looked_at_under_locks, lost=lost)
+    vanished: set[tuple[str, str]] = set()
+    for role, relative, source in found.changed:
         check_budget()
         try:
-            stager.copy(role, relative, source, listed)
-        except BlockingIOError:
-            if locked:
-                stager.report(role, relative, REASON_CHANGING)
-    _forget_gone(stager, snapshot, present, odd)
-    if locked:
-        snapshot.pending_operation = any(
-            relative.startswith(_PENDING_PREFIXES)
-            and not is_os_metadata_file(sources.memory_base / relative)
-            for _role, relative in present
-        )
-    # Without history, only the blobs a pending receipt names, read under the lock.
-    wanted = _pending_needs(snapshot)[0] if locked and not history else set()
-    if history or (locked and snapshot.pending_operation):
-        for _role, relative, source in iter_history(sources):
-            if not history and source.name not in wanted:
-                continue
-            check_budget()
-            key = (MEMORY_ROLE, relative)
-            if key not in snapshot.files and key not in snapshot.problems:
-                stager.copy_blob(relative, source, listed)
-
-
-def _copy_documents(sources: VaultSources, stager: _Stager, snapshot: Snapshot) -> None:
-    """Take the rest of the documents vault, without ever holding the writer for it."""
-    listed: Listed = {}  # documents are read once: a missing one is judged at once
-    for role, relative, source in iter_documents(sources, stager.report):
-        key = (role, relative)
-        if key in snapshot.files:
-            continue
-        snapshot.documents.add(key)
-        try:
-            stager.copy(role, relative, source, listed)
+            taken = stager.copy(role, relative, source, listed)
         except BlockingIOError:
             stager.report(role, relative, REASON_CHANGING)
+            continue
+        if not taken and (role, relative) not in snapshot.problems:
+            vanished.add((role, relative))
+    gone = _gone(snapshot, found, looked)
+    for key in gone | vanished:
+        snapshot.gone_at.setdefault(key, since)
+    names = _pending_needs(snapshot)[1] | _journal_paths(snapshot, check_budget)
+    # Neither Datacron nor the listing says why: moved or deleted by hand, maybe anywhere.
+    named = {os.path.normcase(name) for name in names}
+    unexplained = {
+        key
+        for key in gone | vanished
+        if key[1].split("/", 1)[0] in MEMORY_ROOT_SUBFOLDERS
+        and os.path.normcase(key[1]) not in named
+    }
+    if unexplained and not last:
+        raise _MovedByHandError
+    _keep(snapshot, unexplained)
+    for key in gone - unexplained:
+        stager.drop(key)
+    _forget_labels(snapshot, found, looked)
+    snapshot.pending_operation = any(
+        relative.startswith(_PENDING_PREFIXES)
+        and not is_os_metadata_file(sources.memory_base / relative)
+        for _role, relative in found.present
+    )
+    _copy_named(sources, stager, snapshot, listed, names, lost)
+    # Without history, only the blobs a pending receipt names, read under the lock.
+    wanted = None if history else _pending_needs(snapshot)[0]
+    if history or snapshot.pending_operation:
+        _copy_history(sources, stager, snapshot, listed, wanted)
+
+
+def _expected_roots(sources: VaultSources) -> dict[str, tuple[str, Path]]:
+    """Return the vault roots that must give documents: both of a dual vault taken whole.
+
+    A single vault has one root, which holds the memory too: it is judged like any
+    folder, on every file under it.
+    """
+    if not sources.takes_everything or sources.memory_root is None:
+        return {}
+    both = ((MEMORY_ROLE, sources.memory_base), (DOCS_ROLE, sources.vault_root))
+    return {os.path.normcase(root): (role, root) for role, root in both}
+
+
+def _judge_root(snapshot: Snapshot, role: str, root: Path, *, held: bool) -> None:
+    """Label a root that gave no file and is missing or gave some before: never a notice."""
+    if not root.is_dir():
+        snapshot.problems.setdefault((role, _ROOT_FOLDER), REASON_MISSING_FOLDER)
+    elif held:
+        snapshot.problems.setdefault((role, _ROOT_FOLDER), REASON_EMPTY_FOLDER)
 
 
 def _check_folders(sources: VaultSources, snapshot: Snapshot) -> None:
@@ -734,8 +1192,13 @@ def _check_folders(sources: VaultSources, snapshot: Snapshot) -> None:
     given: Counter[str] = Counter()
     for item in snapshot.files.values():
         given.update(os.path.normcase(parent) for parent in item.source.parents)
+    roots = _expected_roots(sources)
+    for name, (role, _root) in roots.items():
+        given[name] = sum(1 for key in snapshot.files if key[0] == role)
+    given = +given
+    expected = [*sources.tracked, *(root for _role, root in roots.values())]
     now = snapshot.created.isoformat(timespec="seconds")
-    with_files = [folder for folder in sources.tracked if os.path.normcase(folder) in given]
+    with_files = [folder for folder in dict.fromkeys(expected) if os.path.normcase(folder) in given]
     mounts = [folder for folder in with_files if os.path.ismount(folder)]
     files = {str(folder): given[os.path.normcase(folder)] for folder in with_files}
     since = dict.fromkeys(files, now)
@@ -744,9 +1207,18 @@ def _check_folders(sources: VaultSources, snapshot: Snapshot) -> None:
     mounted = {os.path.normcase(folder) for folder in sources.held_mounts}
     tracked = {os.path.normcase(folder) for folder in sources.tracked}
     reserved = {os.path.normcase(sources.memory_base / name) for name in MEMORY_ROOT_SUBFOLDERS}
-    for folder in dict.fromkeys((*sources.required, *sources.held)):
+    judged = (*sources.required, *sources.held, *(root for _role, root in roots.values()))
+    wanted = tracked | set(roots) | {os.path.normcase(folder) for folder in sources.required}
+    for folder in dict.fromkeys(judged):
         key = os.path.normcase(folder)
         if key in given:
+            continue
+        if key in held and key in wanted:
+            snapshot.lacking.update(
+                then for name, then in sources.held_since.items() if os.path.normcase(name) == key
+            )
+        if key in roots:
+            _judge_root(snapshot, *roots[key], held=key in held)
             continue
         role, relative = _relative_folder(sources, folder) or (DOCS_ROLE, str(folder))
         if not folder.is_dir():
@@ -784,23 +1256,72 @@ def _locked_phase(
     phase: PhaseHook,
 ) -> None:
     """Catch up on what moved while the writer waits, in short holds."""
-    for attempt in range(1, LOCKED_ATTEMPTS + 1):
+    held = "locked"
+    # Two counts: a file moved by hand never uses up an attempt of the budget.
+    too_slow = moves = 0
+    while True:
         budget = LOCKED_BUDGET_SECONDS
-        if attempt == LOCKED_ATTEMPTS:
+        if too_slow == LOCKED_ATTEMPTS - 1:
             budget *= LOCKED_LAST_FACTOR
         try:
             with _writer_locks(sources, timeout_seconds):
                 started = time.monotonic()
-                phase("locked")
-                _synchronise(sources, stager, snapshot, history=history, deadline=started + budget)
+                phase(held)
+                _catch_up(
+                    sources,
+                    stager,
+                    snapshot,
+                    history=history,
+                    deadline=started + budget,
+                    last=moves == LOCKED_ATTEMPTS - 1,
+                )
                 snapshot.locked_seconds = time.monotonic() - started
             return
         except _OverBudgetError:
             phase("released")
-            if attempt == LOCKED_ATTEMPTS:
+            too_slow += 1
+            if too_slow == LOCKED_ATTEMPTS:
                 raise BackupError("backup.error.vault_too_busy", seconds=budget) from None
-            time.sleep(LOCKED_PAUSE_SECONDS)
-            _synchronise(sources, stager, snapshot, history=history, deadline=None)
+        except _MovedByHandError:
+            phase("released")
+            moves += 1
+            held = "relocked"  # named apart: this hold follows a move by hand
+        time.sleep(LOCKED_PAUSE_SECONDS)
+        _settle(sources, stager, snapshot)
+        if history:
+            _copy_history(sources, stager, snapshot, None)
+
+
+def _check_git_elsewhere(snapshot: Snapshot) -> None:
+    """Say which repositories keep history outside what this archive holds."""
+    pointers: list[tuple[_Staged, Path, str]] = []
+    for (_role, relative), item in sorted(snapshot.files.items()):
+        parts = tuple(relative.split("/"))
+        if item.entry.size > _GIT_POINTER_MAX_BYTES:
+            continue
+        if parts[-1] == _GIT_DIR:
+            text = snapshot.read(item).decode("utf-8", "replace").strip()
+            if text.startswith(_GIT_POINTER):
+                pointers.append((item, item.source.parent, text[len(_GIT_POINTER) :].strip()))
+        elif parts[-len(_GIT_ALTERNATES) :] == _GIT_ALTERNATES:
+            # Each line names an object folder, relative to this repository's own.
+            objects = item.source.parent.parent
+            for line in snapshot.read(item).decode("utf-8", "replace").split("\n"):
+                if line.strip() and not line.startswith("#"):
+                    pointers.append((item, objects, line.strip()))
+    if not pointers:
+        return
+    held = {
+        os.path.normcase(folder)
+        for item in snapshot.files.values()
+        for folder in item.source.parents
+    }
+    for item, base, value in pointers:
+        if os.path.normcase(os.path.realpath(base / value)) in held:
+            continue
+        notice = Notice("backup.notice.git_elsewhere", {"path": item.entry.name})
+        if notice not in snapshot.notices:
+            snapshot.notices.append(notice)
 
 
 @contextmanager
@@ -814,7 +1335,8 @@ def snapshot_vault(
 ) -> Iterator[Snapshot]:
     """Copy a live vault into a staging folder that is removed on exit.
 
-    ``on_phase`` is told ``history``, ``copied``, ``locked`` and ``released``.
+    ``on_phase`` is told ``history``, ``copied``, ``locked`` and ``released``; a hold
+    taken again after a file moved by hand is ``relocked``.
     """
 
     def phase(name: str) -> None:
@@ -833,9 +1355,7 @@ def snapshot_vault(
             for _role, relative, source in iter_history(sources):
                 stager.copy_blob(relative, source)
         phase("history")
-        _synchronise(sources, stager, snapshot, history=False, deadline=None)
-        if sources.include_documents:
-            _copy_documents(sources, stager, snapshot)
+        _settle(sources, stager, snapshot)
         phase("copied")
         _locked_phase(
             sources,
@@ -846,9 +1366,15 @@ def snapshot_vault(
             phase=phase,
         )
         phase("released")
+        for key, reason in snapshot.unsettled.items():
+            if key not in snapshot.files:
+                snapshot.problems.setdefault(key, reason)
+        snapshot.problems.update(snapshot.lost)
+        _drop_superseded(snapshot)
         _check_folders(sources, snapshot)
         _check_pending_reach(sources, snapshot)
         _check_tombstones(sources, snapshot)
+        _check_git_elsewhere(snapshot)
         try:
             snapshot.documents_left_out = count_documents_left_out(sources, set(snapshot.files))
         except OSError:
@@ -856,14 +1382,16 @@ def snapshot_vault(
         if snapshot.pending_operation:
             kept: dict[str, object] = {"count": INCOMPLETE_KEPT}
             snapshot.notices.append(Notice("backup.notice.pending_operation", kept))
-        sink.close()
+        with _writing_spool():
+            sink.close()
         try:
             yield snapshot
         finally:
             snapshot.close()
     finally:
         if sink is not None:
-            sink.close()
+            with suppress(OSError):  # it must not hide what stopped the run
+                sink.close()
         shutil.rmtree(staging, ignore_errors=True)
 
 
@@ -963,13 +1491,21 @@ def _zip_info(entry: ArchiveEntry) -> zipfile.ZipInfo:
 
 def _compression(snapshot: Snapshot, item: _Staged) -> int:
     """Store a file that compresses past the ceiling, so that an import accepts it."""
-    if item.entry.size >= _RATIO_PROBE_MIN_BYTES:
-        probe = zlib.compressobj()
-        packed = sum(len(probe.compress(chunk)) for chunk in snapshot.chunks(item))
-        packed += len(probe.flush())
-        if item.entry.size > packed * MAX_COMPRESSION_RATIO // 2:
-            return zipfile.ZIP_STORED
-    return zipfile.ZIP_DEFLATED
+    size = item.entry.size
+    if size < _RATIO_PROBE_MIN_BYTES:
+        return zipfile.ZIP_DEFLATED
+    probe = zlib.compressobj()
+    packed = 0
+    for chunk in snapshot.chunks(item):
+        view = memoryview(chunk)
+        for start in range(0, len(view), _PROBE_SLICE_BYTES):
+            packed += len(probe.compress(view[start : start + _PROBE_SLICE_BYTES]))
+            # The packed size only grows: once it rules the ceiling out, stop there.
+            if size <= packed * MAX_COMPRESSION_RATIO // 2:
+                return zipfile.ZIP_DEFLATED
+    packed += len(probe.flush())
+    stored = size > packed * MAX_COMPRESSION_RATIO // 2
+    return zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED
 
 
 def write_archive(snapshot: Snapshot, target: Path, *, include_history: bool) -> Manifest:
@@ -1353,6 +1889,19 @@ def verify_archive(path: Path) -> Manifest:
     return manifest
 
 
+def _make_git_folders(
+    entries: tuple[ArchiveEntry, ...], written: Mapping[ArchiveEntry, Path]
+) -> None:
+    """Create the folders an archive cannot hold empty and git will not open without."""
+    repositories = set(git_repositories(entries))
+    for entry, target in written.items():
+        folder = PurePosixPath(entry.path).parent.as_posix()
+        if target.name == _GIT_HEAD and (entry.role, folder) in repositories:
+            for name in _GIT_REQUIRED_FOLDERS:
+                if not os.path.lexists(target.parent / name):
+                    (target.parent / name).mkdir()
+
+
 def extract_archive(
     path: Path, roots: Mapping[str, Path]
 ) -> tuple[Manifest, list[tuple[str, str]], list[tuple[str, str]]]:
@@ -1364,6 +1913,7 @@ def extract_archive(
     with _opened(path) as archive:
         manifest = _read_members(archive)
         written, renamed, merged = _verify_members(archive, manifest, roots)
+    _make_git_folders(manifest.files, written)
     for entry, target in written.items():
         os.utime(target, ns=(entry.mtime_ns, entry.mtime_ns))
     return manifest, renamed, merged
