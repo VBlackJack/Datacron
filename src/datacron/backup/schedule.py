@@ -28,7 +28,6 @@ import re
 import shlex
 import subprocess
 import sys
-import tempfile
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -36,6 +35,7 @@ from typing import Final
 from xml.sax.saxutils import escape
 
 from datacron.backup import BackupError
+from datacron.backup.leftovers import temporary_folder
 
 __all__ = [
     "DEFAULT_TIME",
@@ -181,8 +181,8 @@ def _not_removed(detail: str) -> BackupError:
 def register_task(at: str, *, runner: Runner | None = None) -> None:
     """Create or replace the Windows task of the current user."""
     definition = task_xml(at, _current_user())
-    with tempfile.TemporaryDirectory(prefix="datacron-backup-") as work:
-        path = Path(work) / "task.xml"
+    with temporary_folder() as work:
+        path = work / "task.xml"
         path.write_text(definition, encoding="utf-16")
         _call(runner, [_SCHTASKS, "/Create", "/TN", TASK_NAME, "/XML", str(path), "/F"], _refused)
 

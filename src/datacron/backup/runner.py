@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import os
 import re
-import tempfile
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -38,9 +37,11 @@ from datacron.backup.archive import (
 )
 from datacron.backup.destinations import check_destination, is_synced, require_marked
 from datacron.backup.layout import VaultSources, discover_sources, ensure_writable
+from datacron.backup.leftovers import temporary_folder
 from datacron.backup.rotation import expired
 from datacron.backup.settings import (
     DEFAULT_INTERVAL_HOURS,
+    MAX_INTERVAL_HOURS,
     ArchiveRecord,
     BackupProfile,
     hold_run_lock,
@@ -114,8 +115,8 @@ def export_archive(
         lock_timeout_seconds=settings.vault_lock_timeout_seconds,
         on_phase=on_phase,
     ) as snapshot:
-        with tempfile.TemporaryDirectory(prefix="datacron-backup-") as work:
-            built = Path(work) / "archive.zip"
+        with temporary_folder() as work:
+            built = work / "archive.zip"
             manifest = write_archive(snapshot, built, include_history=include_history)
             publish_file(built, target)
         notices = list(snapshot.notices)
@@ -139,7 +140,7 @@ def is_due(profile: BackupProfile, now: datetime) -> bool:
         return True  # the clock moved back: better one run too many
     if profile.interval_hours == DEFAULT_INTERVAL_HOURS:
         return last.astimezone().date() < now.astimezone().date()
-    interval = timedelta(hours=profile.interval_hours)
+    interval = timedelta(hours=min(profile.interval_hours, MAX_INTERVAL_HOURS))
     return now - last >= interval - min(DUE_SLACK, interval / DUE_SLACK_DIVISOR)
 
 
@@ -156,8 +157,8 @@ def _publish(
         f"{snapshot.set_id[:_SET_ID_CHARS]}-{'full' if history else 'light'}.zip"
     )
     remove_partial_copies(directory, _ANY_ARCHIVE)
-    with tempfile.TemporaryDirectory(prefix="datacron-backup-") as work:
-        built = Path(work) / name
+    with temporary_folder() as work:
+        built = work / name
         manifest = write_archive(snapshot, built, include_history=history)
         size = publish_file(built, directory / name)
     record = ArchiveRecord(
@@ -189,6 +190,11 @@ def _rotate(key: str, directory: Path, kind: str, written: set[str]) -> list[Not
     if not directory.is_dir():
         return []  # an absent drive or share says nothing about what it holds
     profile = read_profiles()[0][key]
+    if kind == KIND_DESTINATION:
+        try:
+            require_marked(directory, profile.destination_id)
+        except BackupError:
+            return []
     held = [r for r in profile.archives if r.kind == kind and r.directory == str(directory)]
     notices: list[Notice] = []
     forgotten: set[str] = set()
@@ -282,7 +288,7 @@ def run_backup(
                 return RunOutcome(STATUS_NOT_DUE)
             try:
                 outcome = _run_locked(key, profile, settings, moment, on_phase)
-            except (OSError, ValueError) as exc:  # BackupError is a ValueError
+            except Exception as exc:  # whatever stopped it, the owner must see it
                 record_failure(key, moment, exc)
                 raise
 

@@ -756,7 +756,8 @@
         "pending": "pending operation",
         "unverified": "failed verification",
         "missing": "file not found",
-        "incomplete": "INCOMPLETE, {count} missing"
+        "incomplete": "INCOMPLETE, {count} missing",
+        "unreadable": "CANNOT BE OPENED"
       },
       "incomplete": "INCOMPLETE archive: {count} item(s) are missing from it.",
       "reason": {
@@ -1515,7 +1516,10 @@
       "target_in_vault": "{path} is inside a vault in use ({vault}). Choose a folder outside every vault.",
       "client_setup": "The files are restored, but {client} could not be configured: {detail}",
       "configuration": "The configuration or enterprise policy cannot be used: {detail}",
-      "unschedule_failed": "The scheduled task '{name}' could not be removed ({detail}). It is still there: delete it in the Windows Task Scheduler."
+      "unschedule_failed": "The scheduled task '{name}' could not be removed ({detail}). It is still there: delete it in the Windows Task Scheduler.",
+      "unexpected": "The backup failed unexpectedly: {detail}",
+      "import_interrupted": "{filled} holds exactly what an earlier import of this archive put there before it was interrupted, and {missing} was never put in place. Delete {filled} (all of it is in the archive), and any .dc-import- folder beside {missing}, then run the same import again.",
+      "interval_too_long": "The interval cannot exceed {maximum} hours, which is one year."
     },
     "notice": {
       "client_config_unreadable": "{count} client configuration(s) could not be read: check that no write folder is missing from the archive.",

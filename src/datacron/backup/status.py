@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Final
 
 from datacron.backup import BackupError, printable
-from datacron.backup.settings import BackupProfile, read_profiles
+from datacron.backup.settings import MAX_INTERVAL_HOURS, BackupProfile, read_profiles
 from datacron.i18n import t
 
 __all__ = [
@@ -38,6 +38,7 @@ __all__ = [
 
 _IO_KEY: Final[str] = "backup.error.io"
 _CONFIGURATION_KEY: Final[str] = "backup.error.configuration"
+_UNEXPECTED_KEY: Final[str] = "backup.error.unexpected"
 _ADVICE_KEY: Final[str] = "backup.advice.run_again"
 _UNKNOWN_VALUE: Final[str] = "?"
 # Earlier builds stored the text of the exception: "<key> {params}", or a system message.
@@ -47,6 +48,8 @@ _STORED_KEY: Final[re.Pattern[str]] = re.compile(
 
 # A backup is late once this many intervals passed without a complete one.
 _LATE_INTERVALS: Final[int] = 2
+# Further ahead than this, the clock moved and the reference says nothing.
+_CLOCK_TOLERANCE: Final[timedelta] = timedelta(hours=1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,8 +70,11 @@ def failure_of(exc: Exception) -> tuple[str, dict[str, str]]:
     """Return the catalog key and parameters that describe a failed backup."""
     if isinstance(exc, BackupError):
         return exc.key, {name: str(value) for name, value in exc.params.items()}
-    key = _IO_KEY if isinstance(exc, OSError) else _CONFIGURATION_KEY
-    return key, {"detail": str(exc)}
+    if isinstance(exc, OSError):
+        return _IO_KEY, {"detail": str(exc)}
+    if isinstance(exc, ValueError):
+        return _CONFIGURATION_KEY, {"detail": str(exc)}
+    return _UNEXPECTED_KEY, {"detail": f"{type(exc).__name__}: {exc}"}
 
 
 def _stored_error(profile: BackupProfile) -> tuple[str | None, dict[str, str]]:
@@ -106,8 +112,10 @@ def describe_last_error(status: BackupStatus, *, locale: str) -> str | None:
 def status_of(profile: BackupProfile, now: datetime) -> BackupStatus:
     """Judge one profile. A backup never completed is measured from its configuration."""
     reference = profile.last_complete or profile.configured_at
-    allowed = timedelta(hours=_LATE_INTERVALS * profile.interval_hours)
-    late = reference is None or now - datetime.fromisoformat(reference) > allowed
+    hours = min(profile.interval_hours, MAX_INTERVAL_HOURS)  # an earlier build stored any
+    allowed = timedelta(hours=_LATE_INTERVALS * hours)
+    age = None if reference is None else now - datetime.fromisoformat(reference)
+    late = age is None or age > allowed or age < -_CLOCK_TOLERANCE
     error, params = _stored_error(profile)
     return BackupStatus(
         vault=profile.memory_root or profile.vault_root,

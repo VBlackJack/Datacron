@@ -39,6 +39,7 @@ from datacron.core.vault_writer import VaultLockBusyError, hold_sidecar_lock
 __all__ = [
     "DEFAULT_INTERVAL_HOURS",
     "ENV_BACKUP_CONFIG",
+    "MAX_INTERVAL_HOURS",
     "ArchiveRecord",
     "BackupProfile",
     "backup_config_path",
@@ -53,6 +54,8 @@ __all__ = [
 
 ENV_BACKUP_CONFIG: Final[str] = "DATACRON_BACKUP_CONFIG"
 DEFAULT_INTERVAL_HOURS: Final[int] = 24
+# One year: anything longer is not a regular backup, and a huge value overflows dates.
+MAX_INTERVAL_HOURS: Final[int] = 8760
 _FILENAME: Final[str] = "backup.json"
 _LOCAL_DIR_NAME: Final[str] = "backups"
 _SETTINGS_LOCK_KEY: Final[str] = "backup-settings"
