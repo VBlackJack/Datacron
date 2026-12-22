@@ -735,6 +735,12 @@
       "configured": "Les sauvegardes de ce vault vont dans {path}.",
       "light_destination": "Ce dossier reçoit des archives sans les versions précédentes des notes. Les archives complètes restent sur cet ordinateur, dans {path}.",
       "old_archives_kept": "Les archives déjà présentes dans l'ancien dossier sont laissées telles quelles et ne sont jamais purgées :",
+      "remove_help": "Retirer la sauvegarde de ce vault des réglages de cet ordinateur. Les archives sont conservées.",
+      "remove_alone": "--remove n'accepte que --vault et --memory-vault.",
+      "remove_unnamed": "Nommez le vault dont retirer la sauvegarde, avec --vault ou --memory-vault.",
+      "remove_ambiguous": "Plusieurs sauvegardes utilisent ce vault de documentation. Nommez-en une avec --memory-vault.",
+      "replaced": "Ceci remplace la sauvegarde de {vault}. Les archives déjà écrites sont conservées et ne sont plus purgées.",
+      "removed": "La sauvegarde de {vault} est retirée. Les archives déjà écrites sont conservées et ne sont plus purgées.",
       "configure_next": "Lancez 'datacron backup run' maintenant, puis 'datacron backup schedule' pour la rendre quotidienne.",
       "not_due": "{vault} : la dernière sauvegarde est assez récente, rien à faire.",
       "busy": "{vault} : une sauvegarde est déjà en cours.",
@@ -770,6 +776,7 @@
         "damaged_history": "version stockée d'une note endommagée",
         "damaged_journal": "journal des opérations endommagé ; ses octets sont conservés tels quels",
         "missing_folder": "dossier attendu absent (si c'est voulu : recréez-le vide, ou retirez-le de vos dossiers d'écriture ou de runbooks et relancez configure)",
+        "left_by_migration": "les notes laissées ici par une migration de la mémoire ne sont pas dans cette archive",
         "pending_outside": "une opération d'écriture en attente touche cette note, que l'archive ne couvre pas : elle ne pourra pas être terminée depuis cette archive",
         "emptied_memory": "un dossier du vault mémoire qui contenait des fichiers est maintenant vide (restaurez ses fichiers depuis la dernière archive complète)",
         "empty_folder": "un volume était monté sur ce dossier, qui est maintenant vide et non monté (remontez le volume)"
@@ -860,6 +867,9 @@
     "recovery_unexpected_summary": "{count} entrée(s) inattendue(s) dans le répertoire de récupération bloquent les écritures.",
     "recovery_error_summary": "Impossible d'inspecter l'état de récupération : {detail}",
     "recovery_fix": "Exécutez `datacron ops inspect` pour examiner les opérations en attente ou bloquées avant réparation.",
+    "backup_moved_summary": "La sauvegarde régulière enregistre encore {old}, pas le vault mémoire utilisé.",
+    "backup_moved_bundle": "La sauvegarde régulière enregistre encore un autre vault mémoire.",
+    "backup_moved_fix": "Lancez : {command}",
     "backup_never": "jamais",
     "backup_none_summary": "Aucune sauvegarde régulière de ce vault n'est configurée.",
     "backup_none_fix": "Lancez : {command}",
@@ -949,6 +959,7 @@
       "backup_done_incomplete_other": "Sauvegarde écrite, mais {count} éléments y manquent.",
       "backup_busy": "Une sauvegarde est déjà en cours. Réessayez quand elle sera terminée.",
       "backup_no_vault": "Choisissez d'abord un vault pour voir l'état de sa sauvegarde.",
+      "backup_moved": "La sauvegarde régulière enregistre encore {old}. Pour sauvegarder le vault mémoire utilisé, lancez cette commande :",
       "backup_also_late": "La sauvegarde est aussi en retard.",
       "backup_running": "Sauvegarde en cours, cela peut prendre plusieurs minutes."
     },
@@ -1530,12 +1541,13 @@
     },
     "notice": {
       "invisible_name": "Un nom de dossier contient un caractère invisible : aucune commande n'est affichée. Renommez d'abord ce dossier.",
+      "memory_moved": "La sauvegarde régulière enregistre encore {old}. Pour sauvegarder le vault mémoire utilisé, lancez : {command}",
       "folder_emptied": "{path} est vide depuis l'archive du {date} ({files} fichier(s)).",
       "folder_dropped": "Ne fait plus partie des dossiers d'écriture ou de runbooks de cette sauvegarde : {path}",
       "client_config_unreadable": "{count} configuration(s) de client illisible(s) : vérifiez qu'aucun dossier d'écriture ne manque dans l'archive.",
       "write_folder_outside": "Dossier d'écriture hors des deux vaults, non archivé : {path}",
       "corrupt_history": "Version stockée endommagée ignorée : {name}. Lancez 'datacron scrub'.",
-      "pending_operation": "Une écriture est en attente ou bloquée. L'archive la contient telle quelle et n'est jamais purgée. Lancez 'datacron ops inspect'.",
+      "pending_operation": "Une écriture est en attente ou bloquée. L'archive la contient telle quelle et ne remplace jamais une archive complète ; seules les {count} plus récentes de ce genre sont conservées. Lancez 'datacron ops inspect'.",
       "export_synced": "{path} est un dossier synchronisé : cette archive n'est pas chiffrée et contient les versions précédentes des notes.",
       "not_ours": "Laissé en place car ce n'est plus le fichier écrit : {path}",
       "rotation_failed": "Une ancienne archive n'a pas pu être supprimée : {path} ({detail})",
@@ -1558,6 +1570,7 @@
     "health": {
       "never": "jamais",
       "session_failed": "La sauvegarde de ce vault a échoué ({date}, {error}). Prévenez le propriétaire ; `datacron doctor` l'explique.",
+      "session_moved": "La sauvegarde régulière de la mémoire enregistre encore {old}, pas le vault mémoire utilisé. Demandez au propriétaire de lancer : {command}",
       "session_late": "La sauvegarde de ce vault est en retard, dernière complète : {date}. Prévenez le propriétaire ; `datacron doctor` l'explique."
     }
   }

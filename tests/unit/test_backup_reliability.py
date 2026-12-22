@@ -62,6 +62,7 @@ from datacron.doctor import build_support_bundle, run_doctor
 from .backup_vaults import Vaults, make_vaults
 from .test_audit_20261221_companion import _profile as _page_profile
 
+_USAGE_EXIT = 2
 _INCOMPLETE_EXIT = 3
 
 
@@ -1749,3 +1750,171 @@ def test_a_dotted_folder_beside_an_empty_one_is_listed(
         assert f"memory/_memory/proj{end}" in result.output
     finally:
         shutil.rmtree(odd)
+
+
+# The regular backup follows the memory vault
+
+_MOVED = "still saves"
+
+
+def _other_memory(tmp_path: Path) -> Path:
+    memory = (tmp_path / "memory2").resolve()
+    initialize_vault(memory)
+    (memory / "_memory").mkdir(exist_ok=True)
+    return memory
+
+
+def _declare(monkeypatch: pytest.MonkeyPatch, vaults: Vaults, memory: Path) -> None:
+    """Make the environment name ``memory`` as the memory vault of the documents vault."""
+    monkeypatch.setenv("DATACRON_VAULT_ROOT", str(vaults.vault))
+    monkeypatch.setenv("DATACRON_MEMORY_ROOT", str(memory))
+    reset_settings_cache()
+
+
+def test_doctor_and_the_card_say_the_backup_saves_another_memory_vault(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    _configure(vaults, tmp_path / "backups")
+    memory = _other_memory(tmp_path)
+    settings = vaults.settings.model_copy(update={"memory_root": memory})
+
+    report = run_doctor(vaults.vault, settings=settings, clients=[])
+    (check,) = [item for item in report.checks if item.name == "backup"]
+    (bundled,) = [
+        item
+        for item in build_support_bundle(vaults.vault, settings=settings, clients=[])["doctor"][
+            "checks"
+        ]
+        if item["name"] == "backup"
+    ]
+    profile = _page_profile(
+        tmp_path,
+        vault_path=str(vaults.vault),
+        memory_vault_path=str(memory),
+        ui_language="en",
+    )
+    card = asyncio.run(get_companion_state(profile))["backup"]
+
+    assert check.status == "warn"
+    assert _MOVED in check.summary
+    assert str(vaults.base) in check.summary
+    assert str(memory) in (check.remediation or "")
+    assert str(vaults.base) not in json.dumps(bundled)
+    assert str(memory) not in json.dumps(bundled)
+    assert card["state"] == "moved"
+    assert card["old"] == str(vaults.base)
+    assert str(memory) in card["command"]
+
+
+def test_a_run_for_a_memory_vault_no_longer_in_use_is_not_a_success(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure(vaults, tmp_path / "backups")
+    _invoke("backup", "run")
+    memory = _other_memory(tmp_path)
+    _declare(monkeypatch, vaults, memory)
+
+    result = _invoke("backup", "run", expect=_INCOMPLETE_EXIT)
+    (row,) = json.loads(_invoke("backup", "run", "--json", expect=_INCOMPLETE_EXIT).stdout)
+
+    assert _MOVED in result.output
+    assert row["memory_vault_changed"] == str(memory)
+    assert row["archives"]
+
+
+def test_configure_for_the_same_documents_vault_replaces_the_former_backup(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    destination = tmp_path / "backups"
+    _invoke(
+        "backup", "configure", "--destination", destination, "--interval-hours", "48",
+        *_flags(vaults),
+    )  # fmt: skip
+    _invoke("backup", "run")
+    kept = _archives(destination)
+    memory = _other_memory(tmp_path)
+
+    result = _invoke("backup", "configure", "--vault", vaults.vault, "--memory-vault", memory)
+    profile = _profile()
+
+    assert profile.memory_root == str(memory)
+    assert profile.destination == str(destination.resolve())
+    assert profile.interval_hours == 48
+    assert profile.archives == []
+    assert profile.last_complete is None
+    assert "no longer rotated" in result.output
+    assert all(name in result.output for name in kept)
+    assert _archives(destination) == kept
+
+
+def test_remove_forgets_a_backup_and_keeps_its_archives(vaults: Vaults, tmp_path: Path) -> None:
+    destination = tmp_path / "backups"
+    _configure(vaults, destination)
+    _invoke("backup", "run")
+    kept = _archives(destination)
+
+    _invoke("backup", "configure", "--remove", expect=_USAGE_EXIT)
+    _invoke(
+        "backup", "configure", "--remove", "--destination", destination, *_flags(vaults),
+        expect=_USAGE_EXIT,
+    )  # fmt: skip
+    result = _invoke("backup", "configure", "--remove", "--vault", vaults.vault)
+
+    assert read_profiles()[0] == {}
+    assert all(name in result.output for name in kept)
+    assert _archives(destination) == kept
+
+
+@pytest.mark.parametrize("command", ["setup", "migrate-memory"])
+def test_the_commands_that_move_the_memory_say_the_backup_did_not_follow(
+    tmp_path: Path, command: str
+) -> None:
+    single = make_vaults(tmp_path / "source")
+    single.write("_memory/alpha.md", "# Alpha\n")
+    _invoke("backup", "configure", "--destination", tmp_path / "backups", "--vault", single.vault)
+    before = backup_config_path().read_bytes()
+    memory = tmp_path / "memory2"
+    extra: list[object] = ["--yes"] if command == "setup" else []
+
+    result = _invoke(
+        command, "--vault", single.vault, "--memory-vault", memory, "--client", "none", *extra
+    )
+
+    assert _MOVED in result.output
+    assert "datacron backup configure" in result.output
+    assert backup_config_path().read_bytes() == before
+
+
+def test_verify_in_json_exits_like_the_plain_form(vaults: Vaults, tmp_path: Path) -> None:
+    (vaults.base / "_memory" / "gone").mkdir()
+    (vaults.base / ".datacron" / "migration-tombstone-1" / "_memory").mkdir(parents=True)
+    (vaults.base / ".datacron" / "migration-tombstone-1" / "_memory" / "a.md").write_text(
+        "# A\n", encoding="utf-8"
+    )
+    archive = tmp_path / "a.zip"
+    _invoke("export", archive, *_flags(vaults), expect=_INCOMPLETE_EXIT)
+
+    _invoke("backup", "verify", archive, expect=_INCOMPLETE_EXIT)
+    result = _invoke("backup", "verify", archive, "--json", expect=_INCOMPLETE_EXIT)
+
+    assert json.loads(result.stdout)["incomplete"] is True
+
+
+def test_notes_left_by_a_migration_are_reported_in_both_sidecars(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    for root in (vaults.vault, vaults.base):
+        left = root / ".datacron" / "migration-tombstone-1" / "_memory"
+        left.mkdir(parents=True)
+        (left / "a.md").write_text("# A\n", encoding="utf-8")
+    empty = vaults.base / ".datacron" / "migration-tombstone-2"
+    empty.mkdir()
+
+    manifest, _notices, _left = export_archive(
+        tmp_path / "a.zip", vaults.sources(), vaults.settings
+    )
+
+    assert sorted((item.role, item.path, item.reason) for item in manifest.problems) == [
+        ("docs", ".datacron/migration-tombstone-1", "left_by_migration"),
+        ("memory", ".datacron/migration-tombstone-1", "left_by_migration"),
+    ]

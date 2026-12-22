@@ -40,6 +40,7 @@ from datacron.core import durability
 from datacron.core.config import Settings
 from datacron.core.operation_log import OperationContext, OperationJournal, OperationRecord
 from datacron.core.vault_writer import FilesystemVaultWriter, VaultLockBusyError
+from datacron.i18n import t
 from datacron.organization.manifest import (
     MoveReplaceExactOperation,
     NoteIdentity,
@@ -209,7 +210,8 @@ def test_a_pending_operation_is_archived_labelled_and_restored(tmp_path: Path) -
 
     assert pending
     assert manifest.pending_operation
-    assert "backup.notice.pending_operation" in {notice.key for notice in notices}
+    (said,) = [item for item in notices if item.key == "backup.notice.pending_operation"]
+    assert "newest 3" in t(said.key, **said.params)
     assert tree(result.vault_root / ".datacron" / "oplog", "pending") == pending
 
 

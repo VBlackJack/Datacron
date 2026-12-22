@@ -1906,7 +1906,7 @@ function renderBackup(backup, readOnly) {
   } else {
     const date = view.state === "failed" ? view.last_error_at : view.last_complete;
     text = formatText(i18nText("home.backup_" + view.state), {
-      date: backupDate(date), reason: view.reason || "" });
+      date: backupDate(date), reason: view.reason || "", old: view.old || "" });
   }
   // Writing the same text again would make a screen reader repeat the alert.
   if (status.textContent !== text) status.textContent = text;

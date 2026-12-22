@@ -29,7 +29,7 @@ from datacron.audit_export import (
     export_audit_json,
     parse_audit_timestamp,
 )
-from datacron.backup import BackupError
+from datacron.backup import BackupError, printable
 from datacron.backup.runner import run_backup
 from datacron.backup.settings import BackupProfile
 from datacron.backup.status import describe_emptied, describe_last_error
@@ -1418,10 +1418,15 @@ def _backup_view(vault_root: Path | None, settings: Settings, lang: str) -> dict
     if vault_root is None:
         # Saying "none" here would be false when a backup exists for the vault to come.
         return {"state": _BACKUP_NO_VAULT, "problems": 0}
-    health = read_backup_health(settings.memory_root or vault_root)
+    health = read_backup_health(settings.memory_root or vault_root, vault_root)
     view: dict[str, Any] = {"state": health.state, "problems": health.problems}
     status = health.status
-    if status is not None:
+    if health.state == "moved" and status is not None:
+        view["old"] = printable(status.vault)
+        view["command"] = configure_command(vault_root, settings.memory_root) or t(
+            "backup.notice.invisible_name", locale=lang
+        )
+    elif status is not None:
         view["late"] = status.late
         view["last_complete"] = status.last_complete
         view["last_success"] = status.last_success

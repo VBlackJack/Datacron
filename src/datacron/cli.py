@@ -42,6 +42,7 @@ from rich.console import Console
 from rich.progress import Progress, TaskID, TextColumn
 
 from datacron import __version__, cli_support
+from datacron.backup_health import moved_notice
 from datacron.bootstrap import initialize_vault
 from datacron.cli_backup import register_backup_commands
 from datacron.cli_enterprise import register_enterprise_commands
@@ -2325,6 +2326,7 @@ def setup(
             project_dir=Path.cwd().resolve(),
         )
         protocol_failed = _render_protocol_outcomes(protocol_outcomes, operation="install")
+    _print_backup_moved(plan.vault_path, plan.memory_vault_path)
     _log_completion("setup", started)
     if protocol_failed or clients_failed:
         raise typer.Exit(code=1)
@@ -2447,6 +2449,7 @@ def migrate_memory(
         _print(t("cli.migrate_memory.follow_up_source"))
     _log_completion("migrate_memory", started)
     _render_migration_clients(outcome)
+    _print_backup_moved(outcome.vault_path, outcome.memory_vault_path)
     cleanup_failed = not keep_source and not outcome.source_cleaned
     if (
         cleanup_failed
@@ -2454,6 +2457,13 @@ def migrate_memory(
         or client_reconfiguration_failed(outcome.client_installs, outcome.client_errors)
     ):
         raise typer.Exit(code=1)
+
+
+def _print_backup_moved(vault: Path, memory_vault: Path | None) -> None:
+    """Say that the regular backup still saves the former memory vault; change nothing."""
+    line = moved_notice(vault, memory_vault)
+    if line is not None:
+        _print(line)
 
 
 def _migration_source_state(outcome: MigrationResult, *, keep_source: bool) -> str:

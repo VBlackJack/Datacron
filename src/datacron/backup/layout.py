@@ -68,6 +68,7 @@ __all__ = [
     "REASON_DAMAGED_JOURNAL",
     "REASON_EMPTIED_MEMORY",
     "REASON_EMPTY_FOLDER",
+    "REASON_LEFT_BY_MIGRATION",
     "REASON_LINK",
     "REASON_MISSING_FOLDER",
     "REASON_PENDING_OUTSIDE",
@@ -78,6 +79,7 @@ __all__ = [
     "ProblemReport",
     "VaultSources",
     "count_documents_left_out",
+    "declared_memory_change",
     "discover_sources",
     "ensure_allowed_path",
     "ensure_writable",
@@ -104,6 +106,7 @@ _MANAGED_TOP_NAMES: Final[tuple[str, ...]] = (*MEMORY_ROOT_SUBFOLDERS, SIDECAR_D
 REASON_UNSAFE_NAME: Final[str] = "unsafe_name"
 REASON_EMPTIED_MEMORY: Final[str] = "emptied_memory"
 REASON_PENDING_OUTSIDE: Final[str] = "pending_outside"
+REASON_LEFT_BY_MIGRATION: Final[str] = "left_by_migration"
 REASON_LINK: Final[str] = "link"
 REASON_UNREADABLE: Final[str] = "unreadable"
 REASON_CHANGING: Final[str] = "keeps_changing"
@@ -116,6 +119,7 @@ REASONS: Final[frozenset[str]] = frozenset(
         REASON_UNSAFE_NAME,
         REASON_EMPTIED_MEMORY,
         REASON_PENDING_OUTSIDE,
+        REASON_LEFT_BY_MIGRATION,
         REASON_LINK,
         REASON_UNREADABLE,
         REASON_CHANGING,
@@ -216,6 +220,27 @@ def read_client_environments(vault_root: Path) -> tuple[list[Mapping[str, object
         except (OSError, ValueError):
             unreadable += 1
     return environments, unreadable
+
+
+def declared_memory_change(vault_root: Path, memory_base: Path, settings: Settings) -> Path | None:
+    """Return the memory vault now declared for ``vault_root``, when it is not ``memory_base``.
+
+    Read from the settings and the client entries of that documents vault. ``None``
+    when nothing declares it, or when something still declares ``memory_base``.
+    """
+    vault = _resolved(vault_root)
+    environments, _unreadable = read_client_environments(vault)
+    declared = [
+        _resolved(_text(env, ENV_MEMORY_ROOT) or vault)
+        for env in environments
+        if env_names_vault(env, vault)
+    ]
+    if settings.vault_root is not None and _resolved(settings.vault_root) == vault:
+        declared.append(_resolved(settings.memory_root or vault))
+    held = os.path.normcase(_resolved(memory_base))
+    if not declared or held in {os.path.normcase(path) for path in declared}:
+        return None
+    return declared[0]
 
 
 def _text(env: Mapping[str, object], key: str) -> str | None:

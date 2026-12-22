@@ -54,6 +54,7 @@ from datacron.backup.layout import (
     REASON_DAMAGED_JOURNAL,
     REASON_EMPTIED_MEMORY,
     REASON_EMPTY_FOLDER,
+    REASON_LEFT_BY_MIGRATION,
     REASON_MISSING_FOLDER,
     REASON_PENDING_OUTSIDE,
     REASON_UNREADABLE,
@@ -73,6 +74,7 @@ from datacron.backup.leftovers import (
     remove_temporary_folders,
     temporary_folder,
 )
+from datacron.backup.rotation import INCOMPLETE_KEPT
 from datacron.core.config import (
     DEFAULT_HISTORY_RETENTION_DAYS,
     DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
@@ -92,6 +94,7 @@ from datacron.core.operation_log import OperationJournal, OperationLogError
 from datacron.core.paths import read_ulid_mappings
 from datacron.core.vault import MIGRATED_ULID_SIDECAR_FILENAME, ULID_SIDECAR_FILENAME
 from datacron.core.vault_writer import VaultLockBusyError, hold_sidecar_lock
+from datacron.migration import TOMBSTONE_PREFIX, holds_notes
 
 __all__ = [
     "FORMAT_NAME",
@@ -619,6 +622,22 @@ def _check_pending_reach(sources: VaultSources, snapshot: Snapshot) -> None:
             snapshot.problems[(role, relative)] = REASON_PENDING_OUTSIDE
 
 
+def _check_tombstones(sources: VaultSources, snapshot: Snapshot) -> None:
+    """Report the folders where a memory migration left notes: they are not archived."""
+    roots = {MEMORY_ROLE: sources.memory_base}
+    if sources.memory_root is not None:
+        roots[DOCS_ROLE] = sources.vault_root
+    for role, root in roots.items():
+        for folder in sorted((root / SIDECAR_DIR_NAME).glob(f"{TOMBSTONE_PREFIX}*")):
+            try:
+                left = folder.is_dir() and holds_notes(folder)
+            except OSError:
+                left = True
+            if left:
+                relative = folder.relative_to(root).as_posix()
+                snapshot.problems[(role, relative)] = REASON_LEFT_BY_MIGRATION
+
+
 def _needs_copy(
     snapshot: Snapshot, key: tuple[str, str], status: os.stat_result, *, locked: bool
 ) -> bool:
@@ -829,12 +848,14 @@ def snapshot_vault(
         phase("released")
         _check_folders(sources, snapshot)
         _check_pending_reach(sources, snapshot)
+        _check_tombstones(sources, snapshot)
         try:
             snapshot.documents_left_out = count_documents_left_out(sources, set(snapshot.files))
         except OSError:
             snapshot.documents_left_out = 0  # a courtesy count never fails a run
         if snapshot.pending_operation:
-            snapshot.notices.append(Notice("backup.notice.pending_operation"))
+            kept: dict[str, object] = {"count": INCOMPLETE_KEPT}
+            snapshot.notices.append(Notice("backup.notice.pending_operation", kept))
         sink.close()
         try:
             yield snapshot
