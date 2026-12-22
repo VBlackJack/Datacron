@@ -572,6 +572,15 @@ l'extrait rendu. Une coupe ou une omission active `truncated_for_tokens=true`. L
 conserve la zone correspondante si elle tient ; si les métadonnées seules dépassent le budget,
 moins de résultats sont retournés.
 
+Les réponses disent ce qu'elles laissent de côté. `limit_reached=true` signifie que la
+recherche s'est arrêtée à sa limite : d'autres correspondances peuvent exister.
+`get_backlinks` renvoie `next_offset` : répéter l'appel avec `offset=next_offset` jusqu'à null.
+`skipped_unreadable_notes` compte les notes que le système a refusé d'ouvrir (verrouillées par
+un autre programme, par exemple) : un résultat vide ne prouve alors pas une absence.
+`index_repair_skipped=true` signifie qu'un autre processus tenait l'index et que la réponse
+vient de l'index tel qu'il était avant les dernières modifications ; rappeler l'outil. Ces deux
+derniers champs n'apparaissent que lorsqu'ils s'appliquent.
+
 La limite regex compte les correspondances résolues et admises, pas les occurrences brutes du
 frontmatter ou des fichiers. Les trames ripgrep sont lues progressivement et bornées chacune
 par `DATACRON_REGEX_MAX_FRAME_BYTES` (8 Mio par défaut). Un dépassement termine le processus enfant

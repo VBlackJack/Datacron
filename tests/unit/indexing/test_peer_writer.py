@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from datacron.core.config import Settings, VaultConfig
+from datacron.core.models import Chunk, Note
 from datacron.core.vault import FilesystemVaultReader
 from datacron.indexing import fts5_store
 from datacron.indexing.chunker import MarkdownChunker
@@ -198,3 +199,81 @@ async def test_a_rebuild_in_several_batches_publishes_the_next_generation(
     stats = await rebuild_index_atomic(vault, settings, VaultConfig())
 
     assert stats["generation"] == 1
+
+
+_PATIENT_TIMEOUT_MS = 5000
+_QUEUE_SECONDS = 0.2
+
+
+async def _operation(store: SQLiteFTS5Store, note: Note, chunks: list[Chunk], name: str) -> None:
+    if name == "upsert":
+        await store.upsert_note(note, chunks)
+    elif name == "bulk":
+        async with store.bulk_writes():
+            await store.upsert_note(note, chunks)
+    elif name == "record_mtime":
+        await store.record_mtime(_ID, 1)
+    elif name == "delete":
+        await store.delete_note(_ID)
+    elif name == "set_generation":
+        await store.set_generation(7)
+    elif name == "set_chunker_version":
+        await store.set_chunker_version(7)
+    else:
+        await store.increment_generation()
+
+
+@pytest.mark.parametrize("cancellations", [1, 2])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "upsert",
+        "bulk",
+        "record_mtime",
+        "delete",
+        "set_generation",
+        "set_chunker_version",
+        "increment_generation",
+    ],
+)
+async def test_a_cancelled_wait_for_the_writer_leaves_no_transaction(
+    vault: Path, store: SQLiteFTS5Store, peer: sqlite3.Connection, name: str, cancellations: int
+) -> None:
+    # Read first: the cancellation must land on the wait for the writer, not on the file.
+    note = await FilesystemVaultReader(vault).read_note(_write_note(vault, "a.md"))
+    chunks = MarkdownChunker().chunk(note)
+    connection = store._require_connection()
+    await connection.execute(f"PRAGMA busy_timeout = {_PATIENT_TIMEOUT_MS};")
+    peer.execute("BEGIN IMMEDIATE")
+    call = asyncio.create_task(_operation(store, note, chunks, name))
+    await asyncio.sleep(_QUEUE_SECONDS)
+
+    for _ in range(cancellations):
+        call.cancel()
+        await asyncio.sleep(0)
+    peer.execute("COMMIT")
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    # Runs after everything the cancelled call had queued on the connection thread.
+    await connection.execute("SELECT 1")
+
+    assert not _in_transaction(store)
+    await _operation(store, note, chunks, name)
+    _peer_writes(peer)
+
+
+async def test_the_generation_is_not_reused_while_a_peer_advances_it(
+    store: SQLiteFTS5Store, peer: sqlite3.Connection
+) -> None:
+    await store._require_connection().execute(f"PRAGMA busy_timeout = {_PATIENT_TIMEOUT_MS};")
+    before = await store.get_generation()
+    peer.execute("BEGIN IMMEDIATE")
+    peer.execute(
+        "UPDATE index_meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'generation'"
+    )
+    call = asyncio.create_task(store.increment_generation())
+    await asyncio.sleep(_QUEUE_SECONDS)
+    peer.execute("COMMIT")
+
+    assert await call == before + 2
+    assert await store.get_generation() == before + 2

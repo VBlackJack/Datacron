@@ -770,7 +770,7 @@ class ExcerptFocus:
     terms: tuple[str, ...]
 
 
-def _fold_in_place(text: str) -> str:
+def fold_in_place(text: str) -> str:
     """Drop case and accents one character at a time, so offsets stay valid."""
     return "".join(
         unicodedata.normalize("NFKD", character)[:1].casefold()[:1] or character
@@ -789,9 +789,9 @@ def _excerpt_offset(content: str, first: int, last: int, focus: ExcerptFocus, li
     first = max(first, 0)
     position = sum(len(line) for line in lines[:first])
     match, best = position, 0
-    terms = {_fold_in_place(term) for term in focus.terms}
+    terms = {fold_in_place(term) for term in focus.terms}
     for line in lines[first:last]:
-        folded = _fold_in_place(line)
+        folded = fold_in_place(line)
         found = [term for term in terms if term in folded]
         score = sum(len(term) for term in found)
         if score > best:

@@ -26,6 +26,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - **A refused index write no longer wedges the server**: a write that another process blocks is rolled back, so the next sweep succeeds; a long index pass leaves a gap between batches for a waiting process and advances the generation with each batch.
 - **An incomplete answer says so**: `recall` reports the matches it could not read, `list_notes` keeps that count in its structured result, index-backed reads set `index_repair_skipped` when another process held the index, `limit_reached` is judged before hits are dropped, and backlink pages follow the note paths.
 - **`recall` excerpts and redaction**: a redacted multi-line secret no longer moves the excerpt past the match, and the question's common words no longer compete with the highlighted ones.
+- **A cancelled call no longer leaves the index write open**, and the index generation is advanced in one statement, so a number is never reused. A redacted section no longer takes its author's bold text as the search terms of an excerpt, and a confirmed `contradiction_scan` keeps `index_repair_skipped`.
 
 ## [2026.1214.00] - 2026-12-14
 

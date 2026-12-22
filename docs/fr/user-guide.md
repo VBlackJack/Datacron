@@ -364,6 +364,15 @@ avec l'estimation de quatre caractères par token ; les champs externes et la re
 sont séparés. `truncated_for_tokens=true` signale une coupe ou une omission. Les extraits regex
 conservent la zone correspondante si elle tient, et le frontmatter ne consomme plus leur limite.
 
+Les réponses disent ce qu'elles laissent de côté. `limit_reached=true` signifie que la
+recherche s'est arrêtée à sa limite : d'autres correspondances peuvent exister.
+`get_backlinks` renvoie `next_offset` : répéter l'appel avec `offset=next_offset` jusqu'à null.
+`skipped_unreadable_notes` compte les notes que le système a refusé d'ouvrir (verrouillées par
+un autre programme, par exemple) : un résultat vide ne prouve alors pas une absence.
+`index_repair_skipped=true` signifie qu'un autre processus tenait l'index et que la réponse
+vient de l'index tel qu'il était avant les dernières modifications ; rappeler l'outil. Ces deux
+derniers champs n'apparaissent que lorsqu'ils s'appliquent.
+
 Sur une ligne inhabituellement grande, `regex_frame_too_large` indique qu'une trame JSON ripgrep
 dépasse `DATACRON_REGEX_MAX_FRAME_BYTES` (8 Mio par défaut). Réduis le glob ou augmente ce paramètre
 délibérément pour une entrée de confiance. La recherche s'arrête proprement ; les appels suivants

@@ -109,6 +109,8 @@ async def _contradiction_scan_impl(
                     writes="none",
                 )
                 if elicited.get("mode") == "confirm":
+                    if stale_index:
+                        elicited["index_repair_skipped"] = True
                     return _within_budget(app, elicited)
                 payload["elicitation_action"] = elicited["elicitation_action"]
 

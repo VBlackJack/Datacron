@@ -19,7 +19,7 @@ import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import closing
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from mcp.types import CallToolResult
@@ -27,6 +27,7 @@ from mcp.types import CallToolResult
 from datacron.core.config import Settings
 from datacron.indexing import fts5_store
 from datacron.mcp.server import DatacronApp, build_app, create_server
+from datacron.mcp.tools import advisory, search
 from datacron.mcp.tools.essential import _match_terms
 from datacron.mcp.tools.read import ExcerptFocus, _get_note_impl
 from datacron.mcp.tools.search import _get_backlinks_impl, _search_text_impl
@@ -94,3 +95,29 @@ async def test_an_excerpt_finds_the_match_below_a_redacted_key(app: DatacronApp)
 def test_common_question_words_do_not_compete_with_the_highlighted_ones() -> None:
     assert _match_terms("the **quasar** runs", "pour quelle version est le quasar") == ("quasar",)
     assert _match_terms("no highlight", "quelle version") == ("quelle", "version")
+
+
+def test_an_author_bold_run_does_not_stand_for_the_search_highlight() -> None:
+    redacted = "see **Important** before the calibration"
+
+    assert _match_terms(redacted, "quasar calibration") == ("quasar", "calibration")
+
+
+async def test_a_confirmed_scan_keeps_the_skipped_repair(
+    app: DatacronApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def skipped(opened: DatacronApp) -> None:
+        collector = search._SKIPPED_REPAIRS.get()
+        assert collector is not None
+        collector.append("locked")
+
+    async def confirm(*args: object, **kwargs: object) -> dict[str, Any]:
+        return {"mode": "confirm"}
+
+    monkeypatch.setattr(advisory, "_repair_index_on_read", skipped)
+    monkeypatch.setattr(advisory, "_client_supports_form_elicitation", lambda ctx: True)
+    monkeypatch.setattr(advisory, "_elicit_first_candidate", confirm)
+
+    result = await advisory._contradiction_scan_impl(app)
+
+    assert result["index_repair_skipped"] is True

@@ -88,6 +88,7 @@ from datacron.mcp.tools.read import (
     _read_note_by_rel_path,
     _resolve_note,
     _serialized_chars,
+    fold_in_place,
 )
 from datacron.mcp.tools.retrieval import protect_note_title
 from datacron.mcp.tools.search import (
@@ -135,6 +136,7 @@ _MARKDOWN_SUFFIX: Final[str] = ".md"
 _POSIX_SEPARATOR: Final[str] = "/"
 _WINDOWS_SEPARATOR: Final[str] = "\\"
 _HIGHLIGHT_PATTERN: Final[re.Pattern[str]] = re.compile(r"\*\*([^*\n]+)\*\*")
+_WORD_PATTERN: Final[re.Pattern[str]] = re.compile(r"\w+")
 # Shorter words match inside too many others to say where the answer is.
 _QUESTION_WORD_PATTERN: Final[re.Pattern[str]] = re.compile(r"\w{3,}")
 _ENTRY_CONTINUATION_INDENT: Final[str] = "    "
@@ -708,8 +710,15 @@ def _match_terms(snippet: str, question: str) -> tuple[str, ...]:
     """Words that locate a match: what the index highlighted, else the question's.
 
     The question's common words would otherwise outweigh the word that answers it.
+    A redacted snippet carries no highlight, only the bold text of its author, so a
+    bold run counts only when the question holds its words.
     """
-    highlighted = _HIGHLIGHT_PATTERN.findall(snippet)
+    asked = set(_WORD_PATTERN.findall(fold_in_place(question)))
+    highlighted = [
+        run
+        for run in _HIGHLIGHT_PATTERN.findall(snippet)
+        if set(_WORD_PATTERN.findall(fold_in_place(run))) <= asked
+    ]
     return tuple(dict.fromkeys(highlighted or _QUESTION_WORD_PATTERN.findall(question)))
 
 

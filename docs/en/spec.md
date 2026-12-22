@@ -545,6 +545,14 @@ and echoed query are separate. `token_count` still describes the indexed chunk, 
 excerpt. Cropping or omitted results set `truncated_for_tokens=true`; cropped regex excerpts retain
 the matching region when it fits. If metadata alone does not fit, fewer results are returned.
 
+Answers say what they leave out. `limit_reached=true` means the search stopped at its limit,
+so other matches may exist. `get_backlinks` returns `next_offset`: repeat the call with
+`offset=next_offset` until it is null. `skipped_unreadable_notes` counts the notes the system
+refused to open (locked by another program, for instance), so an empty result is then not proof
+of absence. `index_repair_skipped=true` means another process held the index and the answer
+comes from the index as it was before the latest edits; call again. The last two fields appear
+only when they apply.
+
 Regex `limit` counts resolved, admitted matches rather than raw frontmatter/file occurrences.
 Large ripgrep frames are read progressively. `DATACRON_REGEX_MAX_FRAME_BYTES` (default 8 MiB)
 bounds each JSON frame; exceeding it returns `error.code="regex_frame_too_large"` and terminates
