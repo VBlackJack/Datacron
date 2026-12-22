@@ -34,6 +34,10 @@ jobs:
     needs: verify
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    # Without this, `uv run` follows .python-version and rebuilds the synced 3.12
+    # environment with another interpreter, which then ends up in the binaries.
+    env:
+      UV_PYTHON: "3.12"
     permissions:
       contents: read
     strategy:
@@ -62,6 +66,11 @@ jobs:
         run: |
           python -m pip install uv==0.11.3
           uv sync --frozen --extra build --python 3.12
+
+      - name: Require the release interpreter
+        shell: bash
+        run: |
+          uv run --frozen --extra build python -c 'import sys; v = sys.version_info[:2]; sys.exit(0 if v == (3, 12) else f"expected Python 3.12, got {v}")'
 
       - name: Clear the executable-stack request from the bundled interpreter
         if: runner.os == 'Linux'
