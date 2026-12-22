@@ -194,7 +194,7 @@ Name: "{group}\Datacron Setup"; Filename: "{cmd}"; Parameters: "{code:SetupShort
 
 [Run]
 ; Offered on the last page, unchecked, and only after a setup that succeeded.
-Filename: "{app}\datacron.exe"; Parameters: "{code:CompanionShortcutParameters}"; Description: "{cm:OpenCompanion}"; Flags: postinstall nowait skipifsilent unchecked; Check: CompanionCanBeOpened
+Filename: "{app}\datacron.exe"; Parameters: "{code:CompanionLastPageParameters}"; Description: "{cm:OpenCompanion}"; Flags: postinstall nowait skipifsilent unchecked; Check: CompanionCanBeOpened
 
 [Code]
 const
@@ -212,6 +212,7 @@ const
   PresetNameEnterpriseReadOnly = 'enterprise-readonly';
   PresetNameTeamRunbook = 'team-runbook';
   SetupOutputTailLines = 8;
+  SetupOutputLineChars = 200;
 
 var
   VaultPage: TInputDirWizardPage;
@@ -523,6 +524,21 @@ begin
     Result := Result + ' --memory-vault ' + QuotedArgument(EffectiveMemoryVaultPath);
 end;
 
+function CompanionLastPageParameters(Param: String): String;
+begin
+  { Right after installing on another vault than the recorded one, the preset
+    would open the old one: the vault was just chosen, so it is passed with
+    --vault. On the same vault the preset keeps what the Companion holds. }
+  if (Trim(PreviousVaultPath) = '') or
+     (CompareText(
+       NormalizePathEntry(PreviousVaultPath),
+       NormalizePathEntry(EffectiveVaultPath)
+     ) = 0) then
+    Result := CompanionShortcutParameters(Param)
+  else
+    Result := 'companion' + VaultArguments;
+end;
+
 function StatusShortcutParameters(Param: String): String;
 begin
   Result := ShortcutParameters('status');
@@ -800,7 +816,7 @@ begin
   Log('datacron: ' + S);
   if Trim(S) = '' then
     Exit;
-  SetupOutputTail.Add(S);
+  SetupOutputTail.Add(Copy(S, 1, SetupOutputLineChars));
   if SetupOutputTail.Count > SetupOutputTailLines then
     SetupOutputTail.Delete(0);
 end;

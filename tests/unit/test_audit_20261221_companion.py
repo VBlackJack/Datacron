@@ -36,12 +36,18 @@ from datacron import companion as companion_module
 from datacron.cli import app
 from datacron.companion import server as server_module
 from datacron.companion.api import (
+    _cap_search_payload,
     companion_i18n_bundle,
     get_companion_state,
+    run_companion_compaction,
+    run_companion_mcp_setup,
+    run_companion_migration,
     run_companion_search,
     run_companion_sync,
     save_companion_topology,
+    save_vault_config,
 )
+from datacron.companion.inbox import revert_companion_inbox, review_companion_inbox
 from datacron.companion.ui import render_companion_html
 from datacron.config_contract import ConfigValidationError
 from datacron.core.durability import VaultLockBusyError
@@ -154,8 +160,20 @@ def test_installer_offers_the_companion_unchecked_after_a_successful_setup() -> 
     entry = text[text.index("[Run]") : text.index("[Code]")]
     for flag in ("postinstall", "nowait", "skipifsilent", "unchecked"):
         assert flag in entry
-    assert 'Parameters: "{code:CompanionShortcutParameters}"' in entry
+    assert 'Parameters: "{code:CompanionLastPageParameters}"' in entry
     assert "Result := not SetupFailed;" in _routine("CompanionCanBeOpened")
+
+
+def test_installer_opens_a_newly_chosen_vault_from_the_last_page() -> None:
+    body = _routine("CompanionLastPageParameters")
+    assert "Trim(PreviousVaultPath) = ''" in body
+    assert "NormalizePathEntry(PreviousVaultPath)" in body
+    assert "Result := CompanionShortcutParameters(Param)" in body
+    assert "Result := 'companion' + VaultArguments;" in body
+
+
+def test_installer_caps_each_kept_output_line() -> None:
+    assert "Copy(S, 1, SetupOutputLineChars)" in _routine("CaptureSetupLine")
 
 
 def test_installer_shows_what_setup_reported() -> None:
@@ -275,6 +293,22 @@ def test_search_counts_the_notes_edited_since_indexing(tmp_path: Path) -> None:
     assert found["limit_reached"] is False
 
 
+@pytest.mark.usefixtures("idle_server")
+def test_an_unwritable_profile_without_a_vault_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError("locked-profile")
+
+    monkeypatch.setattr("datacron.config_contract.write_companion_profile_cas", refuse)
+
+    result = _launch("--memory-vault", str(tmp_path))
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "locked-profile" in result.output
+
+
 # --- topology refusals and the damaged profile -------------------------------------
 
 
@@ -315,6 +349,59 @@ def test_a_damaged_profile_is_reported_and_replaced_only_on_request(tmp_path: Pa
 
     _save(profile, snapshot["content_hash"], vault_path=str(vault), reset=True)
     assert _stored(tmp_path)["vault_path"] == str(vault)
+
+
+def test_a_damaged_profile_blocks_every_action_that_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "environment-vault"
+    vault.mkdir()
+    (vault / "note.md").write_text("# Note\n", encoding="utf-8")
+    monkeypatch.setenv("DATACRON_VAULT_ROOT", str(vault))
+    launched: list[object] = []
+
+    async def no_setup(plan: object, **_kwargs: object) -> object:
+        launched.append(plan)
+        raise AssertionError("setup must not run")
+
+    monkeypatch.setattr("datacron.companion.api.run_setup", no_setup)
+    profile = tmp_path / "companion.json"
+    profile.write_text("{damaged", encoding="utf-8")
+    note_hash = "0" * 64
+    actions: list[tuple[Any, dict[str, Any]]] = [
+        (run_companion_mcp_setup, {"client": "all"}),
+        (run_companion_sync, {}),
+        (save_vault_config, {}),
+        (run_companion_migration, {}),
+        (run_companion_compaction, {"dry_run": False}),
+        (review_companion_inbox, {"operation_id": "op", "reviewed": True}),
+        (revert_companion_inbox, {"operation_id": "op", "expected_hash": note_hash}),
+    ]
+
+    for action, payload in actions:
+        with pytest.raises(ConfigValidationError, match="damaged"):
+            asyncio.run(action(payload, profile_path=profile))
+
+    assert launched == []
+    assert sorted(path.name for path in vault.iterdir()) == ["note.md"]
+
+
+@pytest.mark.parametrize(
+    ("returned", "dropped", "truncated", "reached"),
+    [(3, 0, True, True), (10, 6, False, True), (10, 5, False, False), (10, 0, False, False)],
+)
+def test_search_count_is_partial_after_a_budget_cut_or_left_out_notes(
+    returned: int, dropped: int, truncated: bool, reached: bool
+) -> None:
+    payload = {
+        "results": [{}] * returned,
+        "limit_applied": 16,
+        "truncated_for_tokens": truncated,
+    }
+
+    capped = _cap_search_payload(payload, limit=15, dropped_notes=dropped)
+
+    assert capped["limit_reached"] is reached
 
 
 # --- the page ----------------------------------------------------------------------
@@ -450,6 +537,88 @@ out.hash = calls.filter((c) => c[0] === "/api/topology")[0][1].expected_hash;
     assert out["hash"] == "sha256:after"
     assert "Client X" in out["shown"]
     assert "Client X" in out["afterLanguage"]
+
+
+@needs_node
+def test_a_failed_configuration_keeps_write_access_unticked(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+STATE.profile_snapshot.profile.enable_write = true;
+await click("btn-global-refresh");
+byId("chk-mcp-write").checked = false;
+routes["/api/mcp-setup"] = () => [200, {
+  installed: [{ display_name: "Client X", scope: "user", installed: false }] }];
+await click("btn-mcp-configure");
+out.box = byId("chk-mcp-write").checked;
+await click("btn-mcp-configure");
+out.sent = calls.filter((c) => c[0] === "/api/mcp-setup").map((c) => c[1].enable_write);
+out.confirm = window.asked[window.asked.length - 1];
+byId("chk-mcp-write").checked = true;
+await click("btn-mcp-configure");
+out.confirmWrite = window.asked[window.asked.length - 1];
+""",
+    )
+
+    assert out["box"] is False
+    assert out["sent"] == [False, False]
+    assert "Write access will NOT be given" in out["confirm"]
+    assert "Write access WILL be given" in out["confirmWrite"]
+
+
+@needs_node
+def test_a_migration_keeps_the_unsaved_extra_vaults(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+byId("inp-extra-vaults").value = "ref=R";
+routes["/api/migrate"] = () => [200, { status: "success", source_removed: false }];
+await click("btn-cleanup-only");
+out.cleanup = byId("inp-extra-vaults").value;
+await click("btn-migrate-dual");
+out.migrate = byId("inp-extra-vaults").value;
+out.calls = calls.filter((c) => c[0] === "/api/migrate").length;
+""",
+    )
+
+    assert out == {"cleanup": "ref=R", "migrate": "ref=R", "calls": 2}
+
+
+@needs_node
+def test_saving_another_vault_asks_before_dropping_settings_edits(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+byId("txt-excluded").value = "typed/**";
+byId("inp-vault").value = "C:/elsewhere";
+window.answer = false;
+await click("btn-save-topology");
+out.saved = calls.filter((c) => c[0] === "/api/topology").length;
+out.kept = byId("txt-excluded").value;
+out.asked = window.asked.length;
+""",
+    )
+
+    assert out == {"saved": 0, "kept": "typed/**", "asked": 1}
+
+
+@needs_node
+def test_an_unchanged_error_is_not_announced_again(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const region = byId("status-error");
+let writes = 0;
+let text = "";
+Object.defineProperty(region, "textContent", {
+  get() { return text; }, set(v) { writes += 1; text = v; } });
+setStatus("boom", true);
+setStatus("boom", true);
+out.writes = writes;
+""",
+    )
+
+    assert out == {"writes": 1}
 
 
 @needs_node

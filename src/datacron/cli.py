@@ -3941,6 +3941,8 @@ def companion_cmd(
                 )
         except ConfigContractError as exc:
             _error(t("cli.companion.profile_not_saved", detail=str(exc)), exit_code=exc.exit_code)
+        except OSError as exc:
+            _error(t("cli.companion.profile_not_saved", detail=str(exc)), exit_code=1)
 
     server, url, _token = create_companion_server(port=port)
     _print(t("cli.companion.launching", url=url))

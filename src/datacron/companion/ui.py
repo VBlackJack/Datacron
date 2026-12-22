@@ -711,11 +711,8 @@ function setStatus(text, isError) {
   const statusEl = document.getElementById("status-message");
   const errorEl = document.getElementById("status-error");
   const failed = Boolean(isError && errorEl);
-  if (errorEl) {
-    errorEl.textContent = failed
-      ? formatText(i18nText("app.error_status"), { message: text })
-      : "";
-  }
+  const alertText = failed ? formatText(i18nText("app.error_status"), { message: text }) : "";
+  if (errorEl && errorEl.textContent !== alertText) errorEl.textContent = alertText;
   if (statusEl) statusEl.textContent = failed ? "" : text;
 }
 
@@ -1831,7 +1828,7 @@ const SAVED_SCOPES = {
   "topology": TOPOLOGY_FIELDS,
   "vault-config": VAULT_CFG_FIELDS,
   "settings": [...VAULT_CFG_FIELDS, ...PREFERENCE_FIELDS],
-  "write": ["chk-mcp-write"],
+  "vault-paths": ["inp-vault", "inp-mem-vault"],
   "all": STATE_FIELDS
 };
 
@@ -2040,8 +2037,19 @@ function collectProfileDraft() {
   return draft;
 }
 
+// VAULT.yaml belongs to one vault: moving to another one drops its unsaved edits.
+function confirmVaultChange(vaultPath, memoryPath) {
+  const snapshot = APP_STATE && APP_STATE.profile_snapshot;
+  const stored = snapshot && snapshot.profile;
+  if (!stored || (vaultPath === (stored.vault_path || "") &&
+      memoryPath === (stored.memory_vault_path || ""))) return true;
+  if (!VAULT_CFG_FIELDS.some(fieldEdited)) return true;
+  return window.confirm(i18nText("vaults.vault_change_discards_settings"));
+}
+
 async function saveTopology() {
   const draft = collectProfileDraft();
+  if (!confirmVaultChange(draft.vault_path, draft.memory_vault_path)) return;
   if (APP_STATE && APP_STATE.profile_snapshot && APP_STATE.profile_snapshot.profile) {
     const stored = APP_STATE.profile_snapshot.profile;
     draft.cli_timeout_seconds = stored.cli_timeout_seconds;
@@ -2319,7 +2327,7 @@ function renderSearchError(listEl, error) {
 // they changed since they were indexed.
 function searchCaveats(res) {
   const caveats = [];
-  if (res && res.limit_reached) {
+  if (res && res.limit_reached && (res.results || []).length) {
     caveats.push(pluralText("search.results_limited", (res.results || []).length, {}));
   }
   if (res && res.dropped_notes) {
@@ -2395,7 +2403,8 @@ async function executeSearch() {
   }
   const count = ((res && res.results) || []).length;
   const caveats = searchCaveats(res);
-  if (!(res && res.limit_reached)) {
+  // A cut list with nothing left to show has no "first results" to announce.
+  if (!(res && res.limit_reached && count)) {
     caveats.unshift(pluralText("search.results_found", count, {}));
   }
   setStatus(caveats.join(" "));
@@ -2445,6 +2454,10 @@ async function runMigration() {
   const keepSource = document.getElementById("chk-keep-source").checked;
   const reconfigure = document.getElementById("chk-migrate-clients").checked;
   if (!window.confirm(migrationConfirmText(keepSource, reconfigure))) return;
+  if (!confirmVaultChange(
+    document.getElementById("inp-vault").value.trim(),
+    document.getElementById("inp-mem-vault").value.trim()
+  )) return;
   const out = await apiCall("/api/migrate", "POST", {
     vault_path: document.getElementById("inp-vault").value.trim(),
     memory_vault_path: document.getElementById("inp-mem-vault").value.trim(),
@@ -2453,7 +2466,7 @@ async function runMigration() {
     client: reconfigure ? "all" : "none",
     install_scope: document.getElementById("sel-migrate-scope").value || "both"
   });
-  await refreshState("topology");
+  await refreshState("vault-paths");
   renderMigration(out.migration, reconfigure);
   announceMigration(out.migration);
 }
@@ -2466,7 +2479,7 @@ async function runCleanupOnly() {
     cleanup_only: true,
     confirm_cleanup: true
   });
-  await refreshState("topology");
+  await refreshState("vault-paths");
   renderMigration(out.migration, false);
   setStatus(formatText(i18nText("vaults.cleanup_done"), {
     source: i18nText(out.migration.source_cleaned
@@ -2596,14 +2609,20 @@ window.addEventListener("DOMContentLoaded", () => {
       client: translateChoice("client", client),
       scope: translateChoice("scope", scope)
     };
-    if (!window.confirm(formatText(i18nText("mcp.configure_confirm"), confirmVars))) return;
+    const enableWrite = document.getElementById("chk-mcp-write").checked;
+    const confirmText = [
+      formatText(i18nText("mcp.configure_confirm"), confirmVars),
+      i18nText(enableWrite ? "mcp.configure_confirm_write" : "mcp.configure_confirm_no_write")
+    ].join("\\n\\n");
+    if (!window.confirm(confirmText)) return;
     const out = await apiCall("/api/mcp-setup", "POST", {
       client,
       install_scope: scope,
-      enable_write: document.getElementById("chk-mcp-write").checked
+      enable_write: enableWrite
     });
     try {
-      await refreshState("write");
+      // The ticked box is kept: a run where every client failed saved nothing.
+      await refreshState();
     } finally {
       renderMcpSetup(out);
     }

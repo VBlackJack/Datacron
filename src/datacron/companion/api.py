@@ -281,6 +281,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "extra_vaults_label",
             "extra_line_invalid",
             "extra_line_duplicate",
+            "vault_change_discards_settings",
             "profile_reset_confirm",
             "save_topology",
             "sync_now",
@@ -451,6 +452,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "enable_write_label",
             "configure_button",
             "configure_confirm",
+            "configure_confirm_write",
+            "configure_confirm_no_write",
             "status_registered_this_vault",
             "status_registered_other_vault",
             "status_not_registered",
@@ -783,6 +786,9 @@ def _cap_search_payload(
     # A server cap at or under the limit leaves no room to probe: a full list may be cut.
     reached = len(results) > limit if applied > limit else len(results) >= applied
     shown = results[:limit]
+    reached = (
+        reached or bool(payload.get("truncated_for_tokens")) or len(shown) + dropped_notes > limit
+    )
     return {
         **payload,
         "results": shown,
@@ -1078,6 +1084,23 @@ def _policy_view(policy: EnterprisePolicy | None) -> dict[str, Any]:
     }
 
 
+def _require_valid_profile(snapshot: CompanionProfileSnapshot, locale: str) -> None:
+    """Refuse to act for a damaged profile.
+
+    Its snapshot holds the defaults, so an action would run on whatever vault the
+    environment names, with write access on.
+    """
+    if snapshot.present and not snapshot.valid:
+        raise ConfigValidationError(
+            t(
+                "companion.errors.profile_damaged_action",
+                locale=locale,
+                path=snapshot.config_path,
+                errors="; ".join(snapshot.errors),
+            )
+        )
+
+
 def _require_writable_companion(settings: Settings, locale: str) -> None:
     """Refuse mutating Companion operations while read-only mode or policy is active."""
     if settings.read_only:
@@ -1316,6 +1339,7 @@ async def save_vault_config(
     profile_snap = read_companion_profile(profile_path)
     locale = companion_locale(profile_path)
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
+    _require_valid_profile(profile_snap, locale)
     _require_writable_companion(settings, locale)
     resolved_root = _require_vault(vault_root, locale)
     expected_hash = payload.get("expected_hash")
@@ -1357,6 +1381,7 @@ async def run_companion_sync(
     profile_snap = read_companion_profile(profile_path)
     locale = companion_locale(profile_path)
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
+    _require_valid_profile(profile_snap, locale)
     _require_writable_companion(settings, locale)
     resolved_root = _require_vault(vault_root, locale)
     sidecar_target = settings.memory_root if settings.memory_root is not None else resolved_root
@@ -1605,6 +1630,7 @@ async def run_companion_migration(
     """
     profile_snap = read_companion_profile(profile_path)
     locale = companion_locale(profile_path)
+    _require_valid_profile(profile_snap, locale)
     _require_writable_companion(enforce_system_policy(get_settings()), locale)
     vault_str = str(payload.get("vault_path") or profile_snap.profile.vault_path).strip()
     mem_str = str(
@@ -1870,6 +1896,7 @@ async def run_companion_compaction(
     resolved_root = _require_vault(vault_root, locale)
     dry_run = bool(payload.get("dry_run", True))
     if not dry_run:
+        _require_valid_profile(profile_snap, locale)
         _require_writable_companion(settings, locale)
         if not profile_snap.profile.enable_write:
             raise ReadOnlyModeError(t("companion.errors.compaction_writes_disabled", locale=locale))
@@ -1900,6 +1927,7 @@ async def run_companion_mcp_setup(
     """Configure MCP client registrations using SetupPlan and run_setup."""
     profile_snap = read_companion_profile(profile_path)
     locale = companion_locale(profile_path)
+    _require_valid_profile(profile_snap, locale)
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
     resolved_root = _require_vault(vault_root, locale)
     client = str(payload.get("client", "all")).strip()

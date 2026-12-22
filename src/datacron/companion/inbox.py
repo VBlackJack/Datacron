@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Final
 from datacron.companion.api import (
     _build_runtime_settings,
     _parse_bounded_int,
+    _require_valid_profile,
     companion_locale,
 )
 from datacron.companion.review_state import (
@@ -560,6 +561,7 @@ async def review_companion_inbox(
         )
     raw_hash = payload.get("expected_state_hash")
     expected = raw_hash if isinstance(raw_hash, str) and raw_hash else None
+    _require_valid_profile(read_companion_profile(profile_path), locale)
     app, vault_root, settings = _open_required(profile_path, locale)
     if settings.read_only:
         raise _refuse(locale, "read_only_policy", HTTPStatus.FORBIDDEN)
@@ -641,6 +643,7 @@ async def revert_companion_inbox(
     raw_expected = payload.get("expected_hash")
     if not isinstance(raw_expected, str) or _HASH_PATTERN.fullmatch(raw_expected) is None:
         raise _refuse(locale, "inbox_expected_hash_required", HTTPStatus.BAD_REQUEST)
+    _require_valid_profile(read_companion_profile(profile_path), locale)
     app, vault_root, settings = _open_required(profile_path, locale)
     rec = await _find_record(app, operation_id, locale)
     if not app.write_policy.effective_writes_enabled:
