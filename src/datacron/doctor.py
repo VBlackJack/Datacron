@@ -77,7 +77,11 @@ from datacron.indexing.ripgrep import effective_ripgrep_path
 from datacron.installers.protocol import PROTOCOL_ALL, ProtocolInstallError
 from datacron.installers.protocol_status import protocol_status
 from datacron.reliability import scan_vault_read_only
-from datacron.setup_wizard import RegisteredClientEntry, registered_client_entries
+from datacron.setup_wizard import (
+    RegisteredClientEntries,
+    RegisteredClientEntry,
+    registered_client_entries,
+)
 from datacron.stats import compute_vault_stats_async
 
 __all__ = [
@@ -626,6 +630,26 @@ def _describe_entry_root(root: Path | None, *, locale: str) -> str:
     if not root.is_dir():
         return t("doctor_check.memory_root_entry_not_folder", locale=locale, memory_root=root)
     return str(root)
+
+
+def _client_config_check(
+    entries: Sequence[RegisteredClientEntry] | None, *, locale: str
+) -> DoctorCheck | None:
+    """Build the ``client_configs`` row, naming the client files that could not be read."""
+    if not isinstance(entries, RegisteredClientEntries) or not entries.unreadable:
+        return None
+    files = [str(path) for path in entries.unreadable]
+    return DoctorCheck(
+        name="client_configs",
+        status="warn",
+        summary=t(
+            "doctor_check.client_config_unreadable_summary",
+            locale=locale,
+            files=", ".join(files),
+        ),
+        remediation=t("doctor_check.client_config_unreadable_fix", locale=locale),
+        details={"files": files},
+    )
 
 
 def _memory_root_check(borrow: _MemoryBorrow, *, locale: str) -> DoctorCheck | None:
@@ -1438,6 +1462,7 @@ async def run_doctor_async(
     check_settings = _borrow_settings(active, borrow)
     check_memory = borrow.memory_root or memory_root
     memory_check = _memory_root_check(borrow, locale=active_locale)
+    client_config_check = _client_config_check(entries, locale=active_locale)
 
     vault_check = await _check_vault_directory(
         resolved_vault,
@@ -1478,6 +1503,7 @@ async def run_doctor_async(
     )
 
     checks = (
+        *((client_config_check,) if client_config_check is not None else ()),
         *((memory_check,) if memory_check is not None else ()),
         vault_check,
         cfg_check,

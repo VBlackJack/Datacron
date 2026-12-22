@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import functools
 import importlib
-import json
 import os
 import re
 import shlex
@@ -52,6 +51,7 @@ from datacron.core.config import (
     VALID_DURABILITY_MODES,
     VALID_TOOL_PROFILES,
     VAULT_CONFIG_FILENAME,
+    RootTopologyError,
     Settings,
     VaultConfig,
     enforce_system_policy,
@@ -59,6 +59,7 @@ from datacron.core.config import (
     load_vault_config,
     parse_extra_read_vaults,
     parse_extra_read_vaults_raw,
+    validate_root_topology,
 )
 from datacron.core.error_text import describe_config_error
 from datacron.core.logger import get_logger
@@ -83,6 +84,7 @@ from datacron.installers.claude_desktop import (
     MCPServerInvocation,
     config_path_for_platform,
     datacron_env_in_config,
+    encode_json_config,
     install_claude_desktop_config,
     resolve_mcp_invocation,
 )
@@ -90,10 +92,12 @@ from datacron.installers.env_merge import (
     ENV_MEMORY_ROOT,
     ENV_READ_ONLY,
     ENV_READ_PATHS,
+    ENV_RUNBOOK_VAULT,
     ENV_VAULT_ROOT,
     ENV_WRITE_PATHS,
     env_flag_enabled,
     env_names_vault,
+    merge_server_env,
     relocate_memory_write_paths,
     roots_overlap,
     split_env_paths,
@@ -131,6 +135,7 @@ __all__ = [
     "SOURCE_USE_UNDETERMINED",
     "SOURCE_USE_UNREADABLE",
     "MachineWriteEnvResult",
+    "RegisteredClientEntries",
     "RegisteredClientEntry",
     "ResetExecutionError",
     "ResetGuardError",
@@ -146,7 +151,6 @@ __all__ = [
     "existing_client_durabilities",
     "existing_client_durability",
     "existing_client_settings",
-    "existing_memory_vault",
     "get_user_write_env",
     "no_target_warning",
     "registered_client_entries",
@@ -326,6 +330,9 @@ class SetupPlan:
         default_durability: Durability mode given to an entry that holds none
             and when ``durability`` is ``None``; ``None`` means
             :data:`DEFAULT_DURABILITY_MODE`. An existing entry keeps its value.
+        keep_own_memory_vaults: Set by setup itself when the existing entries
+            disagree on the memory vault: each entry keeps its own, and a
+            client with no entry for this vault is not registered.
     """
 
     vault_path: Path
@@ -349,6 +356,7 @@ class SetupPlan:
     claude_clients_as_detected: bool = False
     keep_client_write: bool = False
     default_durability: str | None = None
+    keep_own_memory_vaults: bool = False
 
 
 @dataclass(frozen=True)
@@ -1127,6 +1135,8 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
     plan = _inherit_memory_vault(plan, warnings)
     _validate_plan(plan)
     plan = _enforce_setup_policy(plan, settings, active_policy, warnings)
+    _require_separate_roots(plan)
+    _warn_hidden_memory(plan, warnings)
 
     _LOGGER.info(
         "cli.setup started (vault=%s, memory_vault=%s, client=%s)",
@@ -1210,7 +1220,7 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
         durability=_effective_durability(written_envs, plan.durability),
         tool_profile=_effective_tool_profile(written_envs, plan.tool_profile),
         runbook_vault_path=_effective_runbook_vault(written_envs, plan.runbook_vault_path),
-        memory_vault_path=memory_root,
+        memory_vault_path=None if plan.keep_own_memory_vaults else memory_root,
         machine_write_env=machine_write_env,
         stdio_config=stdio_config,
         client_installs=client_installs,
@@ -1249,34 +1259,29 @@ def _register_setup_clients(
             policy=active_policy,
         )
     elif plan.client == CLIENT_CLAUDE_DESKTOP and not plan.claude_clients_as_detected:
-        try:
-            desktop_extra_env = _clamp_claude_desktop_tool_profile(
-                extra_env, active_policy, warnings, locale=plan.locale
-            )
-            client_config_path = _localized(install_claude_desktop_config, plan.locale)(
-                vault_root,
-                extra_env=desktop_extra_env,
-                removed_env=removed_env,
-                default_env={_ENV_DURABILITY: plan.default_durability or DEFAULT_DURABILITY_MODE},
-            )
-            written_envs.append(("Claude Desktop", datacron_env_in_config(client_config_path)))
-        except ClaudeDesktopConfigError as exc:
-            client_errors.append(
-                t("cli.setup.claude_desktop_not_written", locale=plan.locale, detail=exc)
-            )
-            _LOGGER.warning("cli.setup client config failed: %s", exc)
-    elif plan.client == CLIENT_CLAUDE_CODE and not plan.claude_clients_as_detected:
-        held_durability = (
-            None
-            if _ENV_DURABILITY in extra_env
-            else existing_client_durability(vault_root, CLIENT_CLAUDE_CODE, plan.install_scope)
+        client_config_path = _register_desktop_direct(
+            plan,
+            vault_root=vault_root,
+            memory_root=memory_root,
+            extra_env=extra_env,
+            removed_env=removed_env,
+            policy=active_policy,
+            warnings=warnings,
+            client_errors=client_errors,
+            written_envs=written_envs,
         )
-        snippet_extra_env = {
-            _ENV_DURABILITY: held_durability or plan.default_durability or DEFAULT_DURABILITY_MODE,
-            **extra_env,
-        }
-        stdio_config = claude_code_stdio_config(vault_root, snippet_extra_env)
-        written_envs.append(("Claude Code", _client_env(vault_root, snippet_extra_env)))
+    elif plan.client == CLIENT_CLAUDE_CODE and not plan.claude_clients_as_detected:
+        stdio_config = _register_code_snippet(
+            plan,
+            vault_root=vault_root,
+            memory_root=memory_root,
+            extra_env=extra_env,
+            removed_env=removed_env,
+            policy=active_policy,
+            warnings=warnings,
+            client_errors=client_errors,
+            written_envs=written_envs,
+        )
     elif plan.client != CLIENT_NONE:
         client_installs = _install_detected_clients(
             plan,
@@ -1295,23 +1300,108 @@ def _register_setup_clients(
             and not any(outcome.installed for outcome in client_installs)
         ):
             try:
-                held_cursor_durability = (
-                    None
-                    if _ENV_DURABILITY in extra_env
-                    else existing_client_durability(vault_root, CURSOR, plan.install_scope)
+                cursor_env = _snippet_env(
+                    plan,
+                    CURSOR,
+                    vault_root=vault_root,
+                    memory_root=memory_root,
+                    extra_env=extra_env,
+                    removed_env=removed_env,
+                    policy=active_policy,
+                    warnings=warnings,
                 )
-                stdio_config = claude_code_stdio_config(
-                    vault_root,
-                    {
-                        _ENV_DURABILITY: held_cursor_durability
-                        or plan.default_durability
-                        or DEFAULT_DURABILITY_MODE,
-                        **extra_env,
-                    },
-                )
+                if cursor_env is not None and not _topology_refusal(cursor_env, locale=plan.locale):
+                    stdio_config = claude_code_stdio_config(vault_root, cursor_env)
             except ClaudeDesktopConfigError:
                 stdio_config = None
     return client_config_path, stdio_config, client_installs
+
+
+def _register_desktop_direct(
+    plan: SetupPlan,
+    *,
+    vault_root: Path,
+    memory_root: Path | None,
+    extra_env: dict[str, str],
+    removed_env: tuple[str, ...],
+    policy: EnterprisePolicy | None,
+    warnings: list[str],
+    client_errors: list[str],
+    written_envs: list[tuple[str, Mapping[str, object]]],
+) -> Path | None:
+    """Write the Claude Desktop config directly; return its path when written."""
+    try:
+        desktop_env: Mapping[str, str] | None = extra_env
+        if plan.keep_own_memory_vaults:
+            desktop_env = _env_for_own_memory(
+                extra_env,
+                _existing_vault_envs(vault_root, plan.client, plan.install_scope),
+                vault_root,
+                memory_root,
+            )
+        if desktop_env is None:
+            warnings.append(_not_registered_warning(plan, ["Claude Desktop"]))
+            return None
+        refusal = _merged_env_refusal(
+            _held_desktop_env(),
+            _client_env(vault_root, desktop_env),
+            removed_env,
+            locale=plan.locale,
+        )
+        if refusal is not None:
+            raise ClaudeDesktopConfigError(refusal)
+        config_path = _localized(install_claude_desktop_config, plan.locale)(
+            vault_root,
+            extra_env=_clamp_claude_desktop_tool_profile(
+                dict(desktop_env), policy, warnings, locale=plan.locale
+            ),
+            removed_env=removed_env,
+            default_env={_ENV_DURABILITY: plan.default_durability or DEFAULT_DURABILITY_MODE},
+        )
+        written_envs.append(("Claude Desktop", datacron_env_in_config(config_path)))
+    except ClaudeDesktopConfigError as exc:
+        client_errors.append(
+            t("cli.setup.claude_desktop_not_written", locale=plan.locale, detail=exc)
+        )
+        _LOGGER.warning("cli.setup client config failed: %s", exc)
+        return None
+    return config_path
+
+
+def _register_code_snippet(
+    plan: SetupPlan,
+    *,
+    vault_root: Path,
+    memory_root: Path | None,
+    extra_env: dict[str, str],
+    removed_env: tuple[str, ...],
+    policy: EnterprisePolicy | None,
+    warnings: list[str],
+    client_errors: list[str],
+    written_envs: list[tuple[str, Mapping[str, object]]],
+) -> str | None:
+    """Return the Claude Code paste snippet, or ``None`` when none can be offered."""
+    env = _snippet_env(
+        plan,
+        CLIENT_CLAUDE_CODE,
+        vault_root=vault_root,
+        memory_root=memory_root,
+        extra_env=extra_env,
+        removed_env=removed_env,
+        policy=policy,
+        warnings=warnings,
+    )
+    if env is None:
+        warnings.append(_not_registered_warning(plan, ["Claude Code"]))
+        return None
+    refusal = _topology_refusal(env, locale=plan.locale)
+    if refusal is not None:
+        client_errors.append(
+            t("cli.setup.snippet_refused", locale=plan.locale, client="Claude Code", detail=refusal)
+        )
+        return None
+    written_envs.append(("Claude Code", env))
+    return claude_code_stdio_config(vault_root, env)
 
 
 def _require_loadable_vault_config(
@@ -1604,21 +1694,36 @@ def _entry_absolute_path(env: Mapping[str, object], key: str) -> Path | None:
     return candidate if candidate.is_absolute() else None
 
 
-def registered_client_entries(vault_root: Path) -> list[RegisteredClientEntry] | None:
+class RegisteredClientEntries(list[RegisteredClientEntry]):
+    """The readable client entries, plus the configuration files that could not be read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.unreadable: list[Path] = []
+
+
+def registered_client_entries(vault_root: Path) -> RegisteredClientEntries | None:
     """Return the Datacron entries every detected MCP client holds for ``vault_root``.
 
     Read-only: nothing is created or rewritten. ``doctor`` uses it because the MCP
     server takes its write boundary from the client entry, not from the shell that
-    runs the diagnostic. ``None`` means a client config could not be read.
+    runs the diagnostic. One unreadable config file is listed in ``unreadable``
+    and the others are still read; ``None`` means the configs could not be listed.
     """
-    entries: list[RegisteredClientEntry] = []
+    entries = RegisteredClientEntries()
     try:
         targets = discover_targets(
             scopes=_scopes_for(INSTALL_SCOPE_BOTH),
             project_dir=vault_root,
         )
         for target in targets:
-            env = read_datacron_env(target)
+            try:
+                env = read_datacron_env(target)
+            except (MCPClientError, OSError, ValueError, RuntimeError) as exc:
+                _LOGGER.warning("doctor could not read %s: %s", target.config_path, exc)
+                if target.config_path not in entries.unreadable:
+                    entries.unreadable.append(target.config_path)
+                continue
             if not env or not env_names_vault(env, vault_root):
                 continue
             write_paths, read_only = _env_settings(env)
@@ -1924,26 +2029,77 @@ def clients_using_source(vault_root: Path) -> list[SourceClientUse]:
     return uses
 
 
-def existing_memory_vault(
-    vault_root: Path,
-    client: str,
-    install_scope: str,
-) -> Path | None:
-    """Return the dedicated memory vault an existing entry for this vault names.
+def _keep_own_memory_vaults(
+    plan: SetupPlan,
+    memory_roots: Sequence[Path],
+    warnings: list[str],
+) -> SetupPlan:
+    """Flag the plan so that every entry keeps the memory vault it uses.
 
-    The first entry written for ``vault_root`` that holds a memory root other
-    than ``vault_root`` itself decides; ``None`` means Single-Vault, no entry,
-    or no readable config.
+    Picking the first one rewrote the other clients to it and hid their memory.
+    The first root still serves as the sidecar and index of this run, so a
+    sidecar is not created in the docs vault; anything that would change that
+    memory vault is refused.
     """
-    resolved_vault = Path(os.path.normcase(str(vault_root.expanduser().resolve())))
-    for env in _existing_vault_envs(vault_root, client, install_scope) or []:
-        value = env.get(_ENV_MEMORY_ROOT)
-        if not isinstance(value, str) or not value.strip():
+    paths = ", ".join(str(root) for root in memory_roots)
+    # One named root means the other entries are Single-Vault.
+    kind = "memory_vaults_differ" if len(memory_roots) > 1 else "memory_layouts_differ"
+    if plan.reset or plan.force or plan.vault_config_overrides:
+        raise ValueError(t(f"cli.setup.{kind}_destructive", locale=plan.locale, paths=paths))
+    warnings.append(t(f"cli.setup.{kind}", locale=plan.locale, paths=paths))
+    return replace(plan, keep_own_memory_vaults=True)
+
+
+def _memory_notes(root: Path) -> list[Path]:
+    """Return the notes under the memory folders of ``root``, relative to it."""
+    notes: list[Path] = []
+    for name in MEMORY_ROOT_SUBFOLDERS:
+        try:
+            notes.extend(
+                path.relative_to(root) for path in (root / name).rglob("*.md") if path.is_file()
+            )
+        except OSError as exc:
+            _LOGGER.warning("cli.setup could not list %s: %s", root / name, exc)
+    return notes
+
+
+def _warn_hidden_memory(plan: SetupPlan, warnings: list[str]) -> None:
+    """Warn when the layout this run writes stops showing existing memory notes."""
+    if plan.keep_own_memory_vaults:
+        return  # every entry keeps the layout it has
+    vault = plan.vault_path.expanduser().resolve()
+    memory = (
+        None if plan.memory_vault_path is None else plan.memory_vault_path.expanduser().resolve()
+    )
+    if memory is not None and _path_key(memory) != _path_key(vault):
+        hidden = [note for note in _memory_notes(vault) if not (memory / note).is_file()]
+        if hidden:
+            warnings.append(
+                t(
+                    "cli.setup.docs_memory_hidden",
+                    locale=plan.locale,
+                    count=len(hidden),
+                    vault=vault,
+                    memory_vault=memory,
+                )
+            )
+        return
+    if not plan.single_vault:
+        return
+    held = [_entry_memory_root(env, vault) for env in _known_vault_envs(vault)]
+    for old_root in _distinct_roots(held):
+        if old_root is None:
             continue
-        memory_root = Path(value.strip()).expanduser().resolve()
-        if Path(os.path.normcase(str(memory_root))) != resolved_vault:
-            return memory_root
-    return None
+        count = sum(1 for note in _memory_notes(old_root) if not (vault / note).is_file())
+        if count:
+            warnings.append(
+                t(
+                    "cli.setup.memory_vault_hidden",
+                    locale=plan.locale,
+                    count=count,
+                    memory_vault=old_root,
+                )
+            )
 
 
 def _inherit_memory_vault(plan: SetupPlan, warnings: list[str]) -> SetupPlan:
@@ -1958,11 +2114,28 @@ def _inherit_memory_vault(plan: SetupPlan, warnings: list[str]) -> SetupPlan:
     """
     if plan.memory_vault_path is not None or plan.single_vault:
         return plan
-    inherited = existing_memory_vault(plan.vault_path, plan.client, plan.install_scope)
-    if inherited is None:
+    resolved_docs_vault = plan.vault_path.expanduser().resolve()
+    envs = _existing_vault_envs(plan.vault_path, plan.client, plan.install_scope) or []
+    roots = _distinct_roots([_entry_memory_root(env, resolved_docs_vault) for env in envs])
+    named = [root for root in roots if root is not None]
+    message = "cli.setup.memory_vault_kept"
+    if not envs:
+        others = _known_vault_envs(resolved_docs_vault, installed_only=True) or _known_vault_envs(
+            resolved_docs_vault
+        )
+        roots = _distinct_roots([_entry_memory_root(env, resolved_docs_vault) for env in others])
+        named = [root for root in roots if root is not None]
+        message = "cli.setup.memory_vault_from_other_client"
+    # A Single-Vault entry beside a Dual-Vault one is a disagreement too.
+    differ = len(roots) > 1
+    if not named:
         return plan
-    warnings.append(t("cli.setup.memory_vault_kept", locale=plan.locale, path=str(inherited)))
-    _LOGGER.info("cli.setup kept the memory vault of the existing entry: %s", inherited)
+    inherited = named[0]
+    if differ:
+        plan = _keep_own_memory_vaults(plan, named, warnings)
+    else:
+        warnings.append(t(message, locale=plan.locale, path=str(inherited)))
+        _LOGGER.info("cli.setup kept the memory vault of the existing entry: %s", inherited)
     # The caller derived its default allowlist before the memory vault was
     # known, so it names the docs vault's _memory. The defaults are derived
     # again for the layout setup now keeps; an explicit allowlist is left as is.
@@ -2141,7 +2314,6 @@ def _install_detected_clients(
         _LOGGER.warning("cli.setup could not resolve MCP command: %s", exc)
         return []
 
-    install_clients = _localized(install_targets, plan.locale)
     env = _client_env(vault_root, extra_env)
     targets = discover_targets(
         scopes=_scopes_for(plan.install_scope),
@@ -2157,6 +2329,110 @@ def _install_detected_clients(
             )
         )
         return []
+    if not plan.keep_own_memory_vaults:
+        return _install_on_targets(
+            plan,
+            targets,
+            invocation=invocation,
+            env=env,
+            removed_env=removed_env,
+            vault_root=vault_root,
+            memory_root=memory_root,
+            policy=policy,
+            warnings=warnings,
+        )
+    results: list[InstallOutcome] = []
+    unregistered: list[str] = []
+    for target in targets:
+        try:
+            current = read_datacron_env(target)
+        except (MCPClientError, OSError, RuntimeError, ValueError) as exc:
+            results.append(_failed_outcome(target, str(exc)))
+            continue
+        # An entry bound to another vault is not this vault's: rewriting it would
+        # move that client here, with another vault's memory.
+        if current is not None and not env_names_vault(current, vault_root):
+            current = None
+        own_env = _env_for_own_memory(env, [current] if current else [], vault_root, memory_root)
+        if current is None or own_env is None:
+            unregistered.append(f"{target.display_name} ({target.scope})")
+            continue
+        own_memory = _entry_memory_root(current, vault_root)
+        results.extend(
+            _install_on_targets(
+                plan,
+                [target],
+                invocation=invocation,
+                env=own_env,
+                removed_env=removed_env,
+                vault_root=vault_root,
+                memory_root=own_memory,
+                policy=policy,
+                warnings=warnings,
+            )
+        )
+    if unregistered:
+        warnings.append(_not_registered_warning(plan, unregistered))
+    return results
+
+
+def _install_on_targets(
+    plan: SetupPlan,
+    targets: list[ClientTarget],
+    *,
+    invocation: MCPServerInvocation,
+    env: dict[str, str],
+    removed_env: tuple[str, ...],
+    vault_root: Path,
+    memory_root: Path | None,
+    policy: EnterprisePolicy | None,
+    warnings: list[str],
+) -> list[InstallOutcome]:
+    """Write ``env`` to ``targets``, keeping what each entry holds beyond it.
+
+    A target whose entry would no longer start the server is not written and is
+    returned as failed.
+    """
+    accepted: list[ClientTarget] = []
+    refused: list[InstallOutcome] = []
+    for target in targets:
+        try:
+            current = read_datacron_env(target)
+        except (MCPClientError, OSError, RuntimeError, ValueError):
+            current = None  # the writer reports the unreadable file
+        refusal = _merged_env_refusal(current, env, removed_env, locale=plan.locale)
+        if refusal is None:
+            accepted.append(target)
+        else:
+            refused.append(_failed_outcome(target, refusal))
+    if not accepted:
+        return refused
+    return refused + _write_entries(
+        plan,
+        accepted,
+        invocation=invocation,
+        env=env,
+        removed_env=removed_env,
+        vault_root=vault_root,
+        memory_root=memory_root,
+        policy=policy,
+        warnings=warnings,
+    )
+
+
+def _write_entries(
+    plan: SetupPlan,
+    targets: list[ClientTarget],
+    *,
+    invocation: MCPServerInvocation,
+    env: dict[str, str],
+    removed_env: tuple[str, ...],
+    vault_root: Path,
+    memory_root: Path | None,
+    policy: EnterprisePolicy | None,
+    warnings: list[str],
+) -> list[InstallOutcome]:
+    install_clients = _localized(install_targets, plan.locale)
     if plan.keep_client_write:
         return _install_keeping_write(
             plan,
@@ -2367,17 +2643,7 @@ def _install_keeping_write(
                 locale=plan.locale,
             )
         except (MCPClientError, OSError, RuntimeError, ValueError) as exc:
-            outcomes.append(
-                InstallOutcome(
-                    target.client_id,
-                    target.display_name,
-                    target.scope,
-                    target.config_path,
-                    installed=False,
-                    detail=str(exc),
-                )
-            )
-            _LOGGER.warning("cli.setup could not resolve %s: %s", target.config_path, exc)
+            outcomes.append(_failed_outcome(target, str(exc)))
             continue
         supplied = _with_default_durability_if_absent(
             current, dict(shared_env), plan.default_durability
@@ -2410,6 +2676,215 @@ def _install_keeping_write(
     return outcomes
 
 
+def _failed_outcome(target: ClientTarget, detail: str) -> InstallOutcome:
+    _LOGGER.warning("cli.setup could not resolve %s: %s", target.config_path, detail)
+    return InstallOutcome(
+        target.client_id,
+        target.display_name,
+        target.scope,
+        target.config_path,
+        installed=False,
+        detail=detail,
+    )
+
+
+def _topology_refusal(env: Mapping[str, object], *, locale: str) -> str | None:
+    """Return why the server would refuse to start from ``env``, or ``None``.
+
+    The merged environment is what gets judged: a mount the entry already held
+    can overlap a root this run introduces, and writing it registered a client
+    whose server exits at startup while setup reported success.
+    """
+    vault = _entry_absolute_path(env, _ENV_VAULT_ROOT)
+    if vault is None:
+        return None
+    vault = vault.resolve()
+    memory = _entry_absolute_path(env, _ENV_MEMORY_ROOT)
+    memory = None if memory is None else memory.resolve()
+    try:
+        validate_root_topology(vault, memory, {})
+    except RootTopologyError:
+        return t("cli.setup.overlapping_roots", locale=locale, vault=vault, memory_vault=memory)
+    mounts = dict(_entry_extra_read_vaults(env, vault)[0] or ())
+    for prefix, root in mounts.items():
+        try:
+            validate_root_topology(vault, memory, {prefix: root})
+        except RootTopologyError:
+            return t("cli.setup.mount_overlaps_vault", locale=locale, prefix=prefix, path=root)
+    try:
+        validate_root_topology(vault, memory, mounts)
+    except RootTopologyError as exc:
+        return t("cli.setup.mounts_overlap", locale=locale, detail=exc)
+    return None
+
+
+def _merged_env_refusal(
+    current: Mapping[str, object] | None,
+    supplied: Mapping[str, str],
+    removed_env: tuple[str, ...],
+    *,
+    locale: str,
+) -> str | None:
+    """Judge the environment the writer would produce, before it writes it."""
+    merged = merge_server_env(current or {}, supplied, removed=removed_env)
+    return _topology_refusal(merged, locale=locale)
+
+
+def _held_desktop_env() -> Mapping[str, object] | None:
+    try:
+        return datacron_env_in_config(config_path_for_platform())
+    except (ClaudeDesktopConfigError, OSError, ValueError):
+        return None  # the writer reports the unreadable file
+
+
+def _require_separate_roots(plan: SetupPlan) -> None:
+    """Refuse nested vault and memory roots before any folder is created."""
+    if plan.memory_vault_path is None:
+        return
+    vault = plan.vault_path.expanduser().resolve()
+    memory = plan.memory_vault_path.expanduser().resolve()
+    try:
+        validate_root_topology(vault, memory, {})
+    except RootTopologyError as exc:
+        raise ValueError(
+            t("cli.setup.overlapping_roots", locale=plan.locale, vault=vault, memory_vault=memory)
+        ) from exc
+
+
+def _entry_memory_root(env: Mapping[str, object], vault_root: Path) -> Path | None:
+    """Return the dedicated memory vault an entry names, ``None`` for Single-Vault."""
+    value = env.get(_ENV_MEMORY_ROOT)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    memory_root = Path(value.strip()).expanduser().resolve()
+    return None if _path_key(memory_root) == _path_key(vault_root) else memory_root
+
+
+def _distinct_roots(roots: Sequence[Path | None]) -> list[Path | None]:
+    unique: dict[Path | None, Path | None] = {}
+    for root in roots:
+        unique.setdefault(None if root is None else _path_key(root), root)
+    return list(unique.values())
+
+
+def _known_vault_envs(
+    vault_root: Path, *, installed_only: bool = False
+) -> list[Mapping[str, object]]:
+    """Return the entries every client configuration found here holds for ``vault_root``.
+
+    Wider than the clients being configured: a client added to a Dual-Vault
+    install has no entry yet, and only the others say where the memory lives.
+    ``installed_only`` leaves out what uninstalled clients left behind.
+    """
+    discover = discover_targets if installed_only else discover_unregistration_targets
+    try:
+        targets = discover(scopes=_scopes_for(INSTALL_SCOPE_BOTH), project_dir=vault_root)
+    except (ClaudeDesktopConfigError, MCPClientError, OSError, RuntimeError, ValueError) as exc:
+        _LOGGER.warning("cli.setup could not list the client configurations: %s", exc)
+        return []
+    envs: list[Mapping[str, object]] = []
+    for target in targets:
+        try:
+            env = read_datacron_env(target)
+        except (MCPClientError, OSError, RuntimeError, ValueError) as exc:
+            _LOGGER.warning("cli.setup could not read %s: %s", target.config_path, exc)
+            continue
+        if env and env_names_vault(env, vault_root):
+            envs.append(env)
+    return envs
+
+
+def _env_for_own_memory(
+    env: Mapping[str, str],
+    held: Sequence[Mapping[str, object]] | None,
+    vault_root: Path,
+    memory_root: Path | None,
+) -> dict[str, str] | None:
+    """Return ``env`` rewritten for the memory vault the entry already uses.
+
+    ``None`` when there is no entry: choosing a memory vault for a new client
+    would be a guess. ``memory_root`` is the root ``env`` was built for.
+    """
+    if not held:
+        return None
+    own = _entry_memory_root(held[0], vault_root)
+    result = {
+        key: value for key, value in env.items() if key not in (_ENV_MEMORY_ROOT, _ENV_READ_PATHS)
+    }
+    roots = [vault_root] if own is None else [vault_root, own]
+    if _ENV_VAULT_ROOT in env or own is not None:
+        result[_ENV_READ_PATHS] = _serialize_write_paths(roots)
+    if own is not None:
+        result[_ENV_MEMORY_ROOT] = str(own)
+    if memory_root is not None:
+        for key in (_ENV_WRITE_PATHS, ENV_RUNBOOK_VAULT):
+            if key in result:
+                result[key] = os.pathsep.join(
+                    relocate_memory_write_paths(
+                        split_env_paths(result[key]), str(memory_root), str(own or vault_root)
+                    )
+                )
+    return result
+
+
+def _not_registered_warning(plan: SetupPlan, clients: Sequence[str]) -> str:
+    return t(
+        "cli.setup.client_not_registered_memory_differs",
+        locale=plan.locale,
+        clients=", ".join(clients),
+    )
+
+
+def _snippet_env(
+    plan: SetupPlan,
+    client: str,
+    *,
+    vault_root: Path,
+    memory_root: Path | None,
+    extra_env: Mapping[str, str],
+    removed_env: tuple[str, ...],
+    policy: EnterprisePolicy | None,
+    warnings: list[str],
+) -> dict[str, str] | None:
+    """Return the environment of a paste snippet, laid over the entry already held.
+
+    The snippet replaces that entry when pasted. Built from the plan alone it
+    dropped the write folders, tool profile and read-only mode the entry held,
+    so "press Enter to keep it" removed them. ``None`` means there is no entry
+    and no memory vault can be chosen for it.
+    """
+    envs = _existing_vault_envs(vault_root, client, plan.install_scope) or []
+    supplied = _client_env(vault_root, extra_env)
+    if plan.keep_own_memory_vaults:
+        own_env = _env_for_own_memory(supplied, envs, vault_root, memory_root)
+        if own_env is None:
+            return None
+        supplied = own_env
+    held = dict(envs[0]) if envs else {}
+    supplied = _clamp_tool_profile_for_existing(
+        held or None, supplied, policy, warnings, locale=plan.locale
+    )
+    if _ENV_DURABILITY not in supplied:
+        # The mode every entry of this client holds; differing ones fall back to the default.
+        supplied = {
+            **supplied,
+            _ENV_DURABILITY: existing_client_durability(vault_root, client, plan.install_scope)
+            or plan.default_durability
+            or DEFAULT_DURABILITY_MODE,
+        }
+    merged = merge_server_env(held, supplied, removed=removed_env)
+    # Filtered after the merge, which moves held folders to the memory vault: an allowed
+    # destination was dropped for where the folder used to be.
+    held_write = merged.get(_ENV_WRITE_PATHS)
+    if isinstance(held_write, str) and _ENV_WRITE_PATHS not in supplied:
+        merged[_ENV_WRITE_PATHS] = os.pathsep.join(
+            _write_paths_within_policy(
+                split_env_paths(held_write), policy, warnings, locale=plan.locale
+            )
+        )
+    return {key: value for key, value in merged.items() if isinstance(value, str)}
+
+
 def claude_code_stdio_config(vault_root: Path, extra_env: dict[str, str]) -> str:
     """Return a ready-to-paste stdio MCP config snippet for Claude Code.
 
@@ -2436,7 +2911,7 @@ def claude_code_stdio_config(vault_root: Path, extra_env: dict[str, str]) -> str
             }
         }
     }
-    return json.dumps(snippet, indent=2, sort_keys=True, ensure_ascii=False)
+    return encode_json_config(snippet).decode("utf-8").rstrip("\n")
 
 
 def _build_extra_env(

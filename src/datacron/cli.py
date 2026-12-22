@@ -2434,8 +2434,11 @@ def migrate_memory(
         _print(t("cli.migrate_memory.follow_up_source"))
     _log_completion("migrate_memory", started)
     _render_migration_clients(outcome)
-    if outcome.cleanup_blocked_by_clients or client_reconfiguration_failed(
-        outcome.client_installs, outcome.client_errors
+    cleanup_failed = not keep_source and not outcome.source_cleaned
+    if (
+        cleanup_failed
+        or outcome.cleanup_blocked_by_clients
+        or client_reconfiguration_failed(outcome.client_installs, outcome.client_errors)
     ):
         raise typer.Exit(code=1)
 
@@ -2999,7 +3002,7 @@ def unregister(
         _log_completion("unregister", started)
         return
 
-    outcomes = unregister_targets(targets)
+    outcomes = _with_cli_locale(unregister_targets)(targets)
     _print(t("cli.unregister.header"))
     for outcome in outcomes:
         mark = "ok " if outcome.successful else "err"
@@ -3391,7 +3394,7 @@ def mcp_install(
             removed_env.append(ENV_WRITE_PATHS)
 
     try:
-        target = install_claude_desktop_config(
+        target = _with_cli_locale(install_claude_desktop_config)(
             vault_root,
             config_path=config_path,
             extra_env=extra_env or None,

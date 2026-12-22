@@ -294,7 +294,7 @@ def _apply_to_clients(
                 raise ValueError("A project directory is required for the project protocol target.")
             if client_id == CURSOR:
                 outcome = (
-                    _install_cursor_project_rule(project_dir, display_name)
+                    _install_cursor_project_rule(project_dir, display_name, locale=locale)
                     if operation == "install"
                     else _uninstall_cursor_project_rule(project_dir, display_name)
                 )
@@ -304,6 +304,7 @@ def _apply_to_clients(
                     display_name,
                     _antigravity_project_instruction_path(project_dir),
                     operation=operation,
+                    locale=locale,
                 )
             outcomes.append(outcome)
             continue
@@ -348,6 +349,7 @@ def _apply_to_clients(
                     _vscode_user_rule_path(),
                     _VSCODE_RULE_CONTENT,
                     operation=operation,
+                    locale=locale,
                 )
             )
             continue
@@ -355,7 +357,9 @@ def _apply_to_clients(
             (_install_path(client_id),) if operation == "install" else _uninstall_paths(client_id)
         )
         for path in paths:
-            outcomes.append(_apply_to_path(client_id, display_name, path, operation=operation))
+            outcomes.append(
+                _apply_to_path(client_id, display_name, path, operation=operation, locale=locale)
+            )
     return outcomes
 
 
@@ -416,7 +420,8 @@ def _install_cursor_protocol(
                 # and Cursor then applies an empty rule with alwaysApply: true. It
                 # is left alone: it is a rule this product wrote, not a leftover.
                 continue
-            changed = _remove_protocol_block(current_path, delete_if_empty=True) or changed
+            removed = _remove_protocol_block(current_path, delete_if_empty=True, locale=locale)
+            changed = removed or changed
     except (OSError, UnicodeError, ProtocolInstallError) as exc:
         _LOGGER.warning("Protocol install failed for %s: %s", display_name, exc)
         return ProtocolInstallOutcome(
@@ -456,6 +461,8 @@ def _antigravity_project_instruction_path(project_dir: Path) -> Path:
 def _install_cursor_project_rule(
     project_dir: Path,
     display_name: str,
+    *,
+    locale: str = DEFAULT_LOCALE,
 ) -> ProtocolInstallOutcome:
     """Create or canonically refresh Datacron's dedicated Cursor project rule."""
     path = _cursor_project_rule_path(project_dir)
@@ -467,7 +474,7 @@ def _install_cursor_project_rule(
             )
         changed = has_bom or text != _CURSOR_RULE_CONTENT
         if changed:
-            _atomic_write_text(path, _CURSOR_RULE_CONTENT, has_bom=False)
+            _atomic_write_text(path, _CURSOR_RULE_CONTENT, has_bom=False, locale=locale)
     except (OSError, UnicodeError, ProtocolInstallError) as exc:
         _LOGGER.warning("Cursor project protocol install failed for %s: %s", display_name, exc)
         return ProtocolInstallOutcome(
@@ -547,6 +554,7 @@ def _apply_to_path(
     path: Path,
     *,
     operation: _Operation,
+    locale: str = DEFAULT_LOCALE,
 ) -> ProtocolInstallOutcome:
     try:
         changed = (
@@ -554,9 +562,10 @@ def _apply_to_path(
                 path,
                 block=protocol_block_for_client(client_id),
                 max_chars=(_WINDSURF_GLOBAL_RULE_MAX_CHARS if client_id == WINDSURF else None),
+                locale=locale,
             )
             if operation == "install"
-            else _remove_protocol_block(path, delete_if_empty=client_id == CURSOR)
+            else _remove_protocol_block(path, delete_if_empty=client_id == CURSOR, locale=locale)
         )
     except (OSError, UnicodeError, ProtocolInstallError) as exc:
         _LOGGER.warning("Protocol %s failed for %s: %s", operation, display_name, exc)
@@ -631,6 +640,7 @@ def _apply_owned_rule_file(
     content: str,
     *,
     operation: _Operation,
+    locale: str = DEFAULT_LOCALE,
 ) -> ProtocolInstallOutcome:
     """Install or remove a dedicated rule file without touching foreign bytes."""
     try:
@@ -653,6 +663,7 @@ def _apply_owned_rule_file(
                     has_bom=False,
                     expected_bytes=raw_bytes,
                     expect_absent=raw_bytes is None,
+                    locale=locale,
                 )
             detail = DETAIL_INSTALLED if changed else DETAIL_ALREADY_INSTALLED
             skipped = False
@@ -699,7 +710,11 @@ def _apply_owned_rule_file(
 
 
 def _install_block(
-    path: Path, *, block: str = PROTOCOL_BLOCK, max_chars: int | None = None
+    path: Path,
+    *,
+    block: str = PROTOCOL_BLOCK,
+    max_chars: int | None = None,
+    locale: str = DEFAULT_LOCALE,
 ) -> bool:
     text, has_bom, raw_bytes = _read_text_with_bytes(path)
     newline = _detect_newline(text)
@@ -731,6 +746,7 @@ def _install_block(
         has_bom=has_bom,
         expected_bytes=raw_bytes,
         expect_absent=raw_bytes is None,
+        locale=locale,
     )
     return True
 
@@ -748,7 +764,9 @@ def _block_removal_text(text: str, span: tuple[int, int]) -> str:
     return f"{prefix}{suffix}"
 
 
-def _remove_protocol_block(path: Path, *, delete_if_empty: bool) -> bool:
+def _remove_protocol_block(
+    path: Path, *, delete_if_empty: bool, locale: str = DEFAULT_LOCALE
+) -> bool:
     """Remove only the marked block, optionally deleting an emptied file.
 
     Deleting a link with ``path.unlink()`` removes the link and leaves its target
@@ -771,6 +789,7 @@ def _remove_protocol_block(path: Path, *, delete_if_empty: bool) -> bool:
         has_bom=has_bom,
         expected_bytes=raw_bytes,
         expect_absent=raw_bytes is None,
+        locale=locale,
     )
     return True
 
@@ -851,6 +870,7 @@ def _atomic_write_text(
     has_bom: bool,
     expected_bytes: bytes | None = None,
     expect_absent: bool = False,
+    locale: str = DEFAULT_LOCALE,
 ) -> None:
     """Replace an instruction file durably, keeping the bytes it had.
 
@@ -867,4 +887,5 @@ def _atomic_write_text(
         error=ProtocolInstallError,
         expected_bytes=expected_bytes,
         expect_absent=expect_absent,
+        locale=locale,
     )
