@@ -22,7 +22,11 @@ import pytest
 
 from datacron import scrubber
 from datacron.companion.api import save_vault_config
-from datacron.config_contract import ConfigPendingBatchError, write_companion_profile_cas
+from datacron.config_contract import (
+    EXIT_CAS_CONFLICT,
+    ConfigPendingBatchError,
+    write_companion_profile_cas,
+)
 from datacron.core.config import Settings, VaultConfig
 from datacron.core.durability import (
     DurabilityStatus,
@@ -168,3 +172,86 @@ async def test_a_scrub_reads_a_briefly_held_note_again(
 
     assert timers
     assert [item for item in state.anomalies if item.source == "note"] == []
+
+
+async def test_glossary_import_is_refused_without_a_traceback(tmp_path: Path) -> None:
+    vault = await _pending_vault(tmp_path)
+    source = tmp_path / "terms.csv"
+    source.write_text("term,equivalents\nADR,architecture decision record\n", encoding="utf-8")
+    before = _protected(vault)
+
+    code, output = await _run_cli(
+        vault, tmp_path / "logs", "glossary", "import", str(source), "--vault", str(vault)
+    )
+
+    assert code == 1, output
+    assert "Traceback" not in output
+    assert "ops inspect" in output, output
+    assert _protected(vault) == before
+
+
+@pytest.mark.parametrize(
+    "key", ["config_contract.pending_batch", "cli.ops.id_repair_pending_batch"]
+)
+@pytest.mark.parametrize(
+    ("locale", "steps"),
+    [
+        ("en", ("Write a note or start", "`datacron ops inspect`", "close that program")),
+        ("fr", ("Écrire une note ou démarrer", "`datacron ops inspect`", "fermer ce programme")),
+    ],
+)
+def test_a_pending_batch_refusal_covers_each_way_out(
+    key: str, locale: str, steps: tuple[str, str, str]
+) -> None:
+    message = t(key, locale=locale)
+
+    positions = [message.index(step) for step in steps]
+
+    assert positions == sorted(positions)
+
+
+async def test_init_force_is_refused_while_a_batch_is_pending(tmp_path: Path) -> None:
+    vault = await _pending_vault(tmp_path)
+    (vault / ".datacron" / "VAULT.yaml").write_bytes(b"version: kept\n")
+    before = _protected(vault)
+
+    code, output = await _run_cli(vault, tmp_path / "logs", "init", str(vault), "--force")
+
+    assert code != 0, output
+    assert "Traceback" not in output
+    assert "ops inspect" in output, output
+    assert _protected(vault) == before
+
+
+@pytest.mark.parametrize("flag", ["--reset", "--force"])
+async def test_setup_deletes_nothing_while_a_batch_is_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    profile = tmp_path / "profile"
+    for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"):
+        monkeypatch.setenv(name, str(profile))
+    vault = await _pending_vault(tmp_path)
+    assert (vault / ".datacron" / "VAULT.yaml").is_file()
+    index = vault / ".datacron" / "index"
+    index.mkdir(exist_ok=True)
+    (index / "kept.db").write_bytes(b"kept")
+    before = _protected(vault)
+
+    code, output = await _run_cli(
+        vault,
+        tmp_path / "logs",
+        "setup",
+        "--vault",
+        str(vault),
+        "--client",
+        "claude-code",
+        "--no-index",
+        "--yes",
+        flag,
+    )
+
+    assert _protected(vault) == before, output
+    assert (index / "kept.db").read_bytes() == b"kept"
+    assert code == EXIT_CAS_CONFLICT, output
+    assert "ops inspect" in output, output
+    assert await _writer(vault).recover_operations() == 1

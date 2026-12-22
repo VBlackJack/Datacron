@@ -1,0 +1,193 @@
+# Copyright 2026 Julien Bombled
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""How the regular backup of a vault is doing, for any part of Datacron that asks."""
+
+from __future__ import annotations
+
+import ast
+import os
+import re
+from collections import defaultdict
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Final
+
+from datacron.backup import BackupError, printable
+from datacron.backup.settings import (
+    MAX_INTERVAL_HOURS,
+    BackupProfile,
+    EmptiedRecord,
+    read_profiles,
+)
+from datacron.i18n import t
+
+__all__ = [
+    "BackupStatus",
+    "backup_status",
+    "describe_emptied",
+    "describe_last_error",
+    "failure_of",
+    "profiles_of_documents",
+    "status_of",
+]
+
+_IO_KEY: Final[str] = "backup.error.io"
+_CONFIGURATION_KEY: Final[str] = "backup.error.configuration"
+_UNEXPECTED_KEY: Final[str] = "backup.error.unexpected"
+_ADVICE_KEY: Final[str] = "backup.advice.run_again"
+_UNKNOWN_VALUE: Final[str] = "?"
+# The day of an ISO 8601 timestamp.
+_DATE_CHARS: Final[int] = 10
+# Earlier builds stored the text of the exception: "<key> {params}", or a system message.
+_STORED_KEY: Final[re.Pattern[str]] = re.compile(
+    r"(backup\.error\.[a-z_]+)(?: (\{.*\}))?", re.DOTALL
+)
+
+# A backup is late once this many intervals passed without a complete one.
+_LATE_INTERVALS: Final[int] = 2
+# Further ahead than this, the clock moved and the reference says nothing.
+_CLOCK_TOLERANCE: Final[timedelta] = timedelta(hours=1)
+
+
+@dataclass(frozen=True, slots=True)
+class BackupStatus:
+    """The health of one vault's regular backup."""
+
+    vault: str
+    last_success: str | None
+    last_complete: str | None
+    # A catalog key: render it with describe_last_error.
+    last_error: str | None
+    last_error_params: dict[str, str]
+    last_error_at: str | None
+    late: bool
+    emptied: tuple[EmptiedRecord, ...] = ()
+
+
+def describe_emptied(status: BackupStatus, *, locale: str) -> list[str]:
+    """Return one sentence for each folder found empty, in the language ``locale``."""
+    return [
+        t(
+            "backup.notice.folder_emptied",
+            locale=locale,
+            path=printable(record.label),
+            date=record.since[:_DATE_CHARS],
+            files=record.files,
+        )
+        for record in status.emptied
+    ]
+
+
+def failure_of(exc: Exception) -> tuple[str, dict[str, str]]:
+    """Return the catalog key and parameters that describe a failed backup."""
+    if isinstance(exc, BackupError):
+        return exc.key, {name: str(value) for name, value in exc.params.items()}
+    if isinstance(exc, OSError):
+        return _IO_KEY, {"detail": str(exc)}
+    if isinstance(exc, ValueError):
+        return _CONFIGURATION_KEY, {"detail": str(exc)}
+    return _UNEXPECTED_KEY, {"detail": f"{type(exc).__name__}: {exc}"}
+
+
+def _stored_error(profile: BackupProfile) -> tuple[str | None, dict[str, str]]:
+    stored = profile.last_error
+    if stored is None:
+        return None, {}
+    match = _STORED_KEY.fullmatch(stored)
+    if match is None:
+        return _IO_KEY, {"detail": stored}
+    params = dict(profile.last_error_params)
+    if match.group(2) is not None:
+        try:
+            old = ast.literal_eval(match.group(2))
+        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+            old = {}
+        if isinstance(old, dict):
+            params = {str(name): str(value) for name, value in old.items()}
+    return match.group(1), params
+
+
+def describe_last_error(status: BackupStatus, *, locale: str) -> str | None:
+    """Return the last error as a sentence with advice, in the language ``locale``."""
+    if status.last_error is None:
+        return None
+    params = {name: printable(value) for name, value in status.last_error_params.items()}
+    try:
+        template = t(status.last_error, locale=locale)
+    except KeyError:  # a key another version of Datacron stored
+        template = t(_IO_KEY, locale=locale)
+        params = {"detail": printable(status.last_error)}
+    sentence = template.format_map(defaultdict(lambda: _UNKNOWN_VALUE, params))
+    return f"{sentence} {t(_ADVICE_KEY, locale=locale)}"
+
+
+def status_of(profile: BackupProfile, now: datetime) -> BackupStatus:
+    """Judge one profile. A backup never completed is measured from its configuration."""
+    reference = profile.last_complete or profile.configured_at
+    hours = min(profile.interval_hours, MAX_INTERVAL_HOURS)  # an earlier build stored any
+    allowed = timedelta(hours=_LATE_INTERVALS * hours)
+    age = None if reference is None else now - datetime.fromisoformat(reference)
+    late = age is None or age > allowed or age < -_CLOCK_TOLERANCE
+    error, params = _stored_error(profile)
+    return BackupStatus(
+        vault=profile.memory_root or profile.vault_root,
+        last_success=profile.last_success,
+        last_complete=profile.last_complete,
+        last_error=error,
+        last_error_params=params,
+        last_error_at=profile.last_error_at,
+        late=late,
+        emptied=tuple(profile.emptied),
+    )
+
+
+def _lexical(path: str | Path) -> str:
+    return os.path.normcase(os.path.abspath(os.path.expanduser(path)))
+
+
+def profiles_of_documents(
+    profiles: Mapping[str, BackupProfile], documents: Path, memory_base: Path
+) -> list[tuple[str, BackupProfile]]:
+    """Return the backups of the documents vault that save another memory vault.
+
+    Empty when ``memory_base`` has its own backup. The newest configuration comes last.
+    """
+    wanted = _lexical(memory_base)
+    if any(
+        wanted in {_lexical(key), _lexical(profile.memory_root or profile.vault_root)}
+        for key, profile in profiles.items()
+    ):
+        return []
+    found = [
+        (key, profile)
+        for key, profile in profiles.items()
+        if _lexical(profile.vault_root) == _lexical(documents)
+    ]
+    return sorted(found, key=lambda item: item[1].configured_at or "")
+
+
+def backup_status(memory_base: Path, *, now: datetime | None = None) -> BackupStatus | None:
+    """Return the backup health of a vault, or ``None`` when none is configured.
+
+    Reads the machine settings file only: no lock, and neither the vault nor the
+    destination is touched, so an absent drive or share cannot make it hang. An
+    unreadable settings file raises :class:`~datacron.backup.BackupError`.
+    """
+    wanted = _lexical(memory_base)
+    for key, profile in read_profiles()[0].items():
+        if wanted in {_lexical(key), _lexical(profile.memory_root or profile.vault_root)}:
+            return status_of(profile, now or datetime.now(UTC))
+    return None

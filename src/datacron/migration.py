@@ -109,7 +109,7 @@ _BACKUP_TIMESTAMP: Final[str] = "%Y%m%dT%H%M%S%fZ"
 # Enough to tell two backups apart, short enough to keep long note paths usable on Windows.
 _BACKUP_SUFFIX_LENGTH: Final[int] = 8
 # Source entries are renamed under this prefix inside the source sidecar before deletion.
-_TOMBSTONE_PREFIX: Final[str] = "migration-tombstone-"
+TOMBSTONE_PREFIX: Final[str] = "migration-tombstone-"
 # Sidecar entries whose source copy legitimately diverges from the memory vault once the
 # clients write there: a cleanup-only run does not compare them.
 _DIVERGING_SIDECAR_ENTRIES: Final[frozenset[str]] = frozenset(
@@ -161,17 +161,17 @@ def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _should_skip_sidecar_file(rel_path: Path) -> bool:
+def should_skip_sidecar_file(rel_path: Path) -> bool:
     if rel_path.parts and rel_path.parts[0] in _EXCLUDED_SIDECAR_DIRS:
         return True
-    if rel_path.parts and rel_path.parts[0].startswith(_TOMBSTONE_PREFIX):
+    if rel_path.parts and rel_path.parts[0].startswith(TOMBSTONE_PREFIX):
         return True
     if rel_path.as_posix() == COPY_MANIFEST_FILENAME:
         return True
     return any(rel_path.name.endswith(suffix) for suffix in _EXCLUDED_SIDECAR_SUFFIXES)
 
 
-def _holds_notes(tombstone: Path) -> bool:
+def holds_notes(tombstone: Path) -> bool:
     """Return whether a tombstone still holds at least one memory file.
 
     A tombstone swept into a later one is looked into as well. Note paths mirrored
@@ -181,7 +181,7 @@ def _holds_notes(tombstone: Path) -> bool:
         tombstone, onerror=_raise_walk_error, followlinks=False
     ):
         parts = list(Path(root_str).relative_to(tombstone).parts)
-        while parts and parts[0].startswith(_TOMBSTONE_PREFIX):
+        while parts and parts[0].startswith(TOMBSTONE_PREFIX):
             del parts[0]
         if filenames and parts and parts[0] in MEMORY_ROOT_SUBFOLDERS:
             return True
@@ -196,8 +196,8 @@ def _refuse_stranded_notes(resolved_vault: Path, *, locale: str = DEFAULT_LOCALE
     comparison, leaves the notes nowhere else.
     """
     sidecar = resolved_vault / SIDECAR_DIR_NAME
-    for tombstone in sorted(sidecar.glob(f"{_TOMBSTONE_PREFIX}*")):
-        if tombstone.is_dir() and _holds_notes(tombstone):
+    for tombstone in sorted(sidecar.glob(f"{TOMBSTONE_PREFIX}*")):
+        if tombstone.is_dir() and holds_notes(tombstone):
             raise MigrationError(
                 t(
                     "migration.error.stranded_notes",
@@ -295,7 +295,7 @@ def _collect_tree_pairs(
             if not stat.S_ISREG(file_stat.st_mode):
                 continue
             rel_in_dir = file_entry.relative_to(src_dir)
-            if skip_sidecar_excludes and _should_skip_sidecar_file(rel_in_dir):
+            if skip_sidecar_excludes and should_skip_sidecar_file(rel_in_dir):
                 continue
             rel_label = (Path(prefix_name) / rel_in_dir).as_posix()
             dst_file = dst_dir / rel_in_dir
@@ -674,7 +674,7 @@ def _quarantine_source(
     src_sidecar.mkdir(parents=True, exist_ok=True)
     # Again, under the write lock: a run that held it may have just stranded notes.
     _refuse_stranded_notes(resolved_vault, locale=locale)
-    tombstone = src_sidecar / f"{_TOMBSTONE_PREFIX}{uuid4().hex}"
+    tombstone = src_sidecar / f"{TOMBSTONE_PREFIX}{uuid4().hex}"
     tombstone.mkdir()
     entries = sorted(
         (

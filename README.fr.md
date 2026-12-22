@@ -341,6 +341,8 @@ même appel peut être rejoué avec le même token.
 Un blocage de batch d'organisation est rapporté par `datacron ops inspect` avec une raison
 `pending_batch_` et les deux réparations limitées à une note indisponibles ; applique alors le
 rollback hors ligne complet du guide de santé opérationnelle, sans réparer ni isoler un seul membre.
+La sauvegarde préalable décrite plus haut se fait avec
+[`datacron export`](docs/fr/backup-and-transfer.md).
 
 ## Fonctions disponibles
 
@@ -572,6 +574,7 @@ Références techniques :
 - [Frontière de sécurité](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/security-boundary.md)
 - [Scrubber d'intégrité](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/integrity-scrubber.md)
 - [Santé opérationnelle et durabilité](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/operational-health.md)
+- [Sauvegarde, export et import](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/backup-and-transfer.md)
 - [Guide d'adoption en entreprise](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/enterprise-adoption.md)
 - [Contrat de fraîcheur](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/freshness-contract-v1.md)
 

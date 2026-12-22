@@ -191,6 +191,8 @@ class RepairState:
     membership has to keep it up to date, because leaving it stale can only cost a
     check, never a note.
     """
+    unreadable_paths: frozenset[str] = frozenset()
+    """Notes the last sweep could not read, so the index misses or lags them."""
     alias_generation: int | None = None
     """Store generation the reader's alias cache was last known to be current for."""
     read_only_walk: int | None = None

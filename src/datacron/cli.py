@@ -42,7 +42,9 @@ from rich.console import Console
 from rich.progress import Progress, TaskID, TextColumn
 
 from datacron import __version__, cli_support
+from datacron.backup_health import moved_notice
 from datacron.bootstrap import initialize_vault
+from datacron.cli_backup import register_backup_commands
 from datacron.cli_enterprise import register_enterprise_commands
 from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP
 from datacron.cli_library import app as library_app
@@ -312,6 +314,7 @@ app.add_typer(protocol_app, name="protocol")
 app.add_typer(ops_app, name="ops")
 app.add_typer(library_app, name="library")
 register_enterprise_commands(app)
+register_backup_commands(app)
 
 
 def _version_callback(value: bool) -> None:
@@ -493,8 +496,12 @@ def init(
         elif settings.vault_root.expanduser().resolve() == vault_path.expanduser().resolve():
             sidecar_memory_root = env_memory
 
+    from datacron.config_contract import ConfigPendingBatchError  # noqa: PLC0415
+
     try:
         result = initialize_vault(vault_path, force=force, memory_root=sidecar_memory_root)
+    except ConfigPendingBatchError as exc:
+        _error(t("config_contract.pending_batch"), exit_code=exc.exit_code)
     except (NotADirectoryError, LinkedPathError, VaultLockBusyError) as exc:
         _error(str(exc))
 
@@ -2303,7 +2310,8 @@ def setup(
         LinkedPathError,
         SystemPolicyError,
     ) as exc:
-        _error(str(exc))
+        # A pending batch is refused with the exit code `config set` uses.
+        _error(str(exc), exit_code=getattr(exc, "exit_code", 1))
     except OSError as exc:
         _error(t("cli.setup.os_error", detail=exc))
     except ClaudeDesktopConfigError as exc:
@@ -2323,6 +2331,7 @@ def setup(
             project_dir=Path.cwd().resolve(),
         )
         protocol_failed = _render_protocol_outcomes(protocol_outcomes, operation="install")
+    _print_backup_moved(plan.vault_path, plan.memory_vault_path)
     _log_completion("setup", started)
     if protocol_failed or clients_failed:
         raise typer.Exit(code=1)
@@ -2445,6 +2454,7 @@ def migrate_memory(
         _print(t("cli.migrate_memory.follow_up_source"))
     _log_completion("migrate_memory", started)
     _render_migration_clients(outcome)
+    _print_backup_moved(outcome.vault_path, outcome.memory_vault_path)
     cleanup_failed = not keep_source and not outcome.source_cleaned
     if (
         cleanup_failed
@@ -2452,6 +2462,13 @@ def migrate_memory(
         or client_reconfiguration_failed(outcome.client_installs, outcome.client_errors)
     ):
         raise typer.Exit(code=1)
+
+
+def _print_backup_moved(vault: Path, memory_vault: Path | None) -> None:
+    """Say that the regular backup still saves the former memory vault; change nothing."""
+    line = moved_notice(vault, memory_vault)
+    if line is not None:
+        _print(line)
 
 
 def _migration_source_state(outcome: MigrationResult, *, keep_source: bool) -> str:

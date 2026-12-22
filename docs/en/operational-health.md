@@ -43,6 +43,11 @@ The response contains:
   share one operation journal. `datacron ops repair` runs in its own process: it rescans the
   journal so the operations and entries it did not resolve stay reported to it, and the server's
   `recovery` view updates at the server's next recovery scan (its next write, or a restart);
+- `backup`: the regular backup of the memory vault, read from the settings file of this computer
+  only: `configured`, `last_success`, `last_complete`, `late`, and `last_error` as a catalog key
+  such as `backup.error.destination_unavailable`, never a path. It does not change `status`.
+  `session_context` adds one line under `warnings` when a configured backup failed or is late, and
+  nothing otherwise;
 - `scrubber`: last completed scrub, current pass and index generation, coverage,
   checked bytes, canary state, and path/type anomaly evidence;
 - `invariants`: I1 through I15 from packaged `reliability_evidence.json`.
@@ -55,6 +60,8 @@ rows). Do not poll it as a high-frequency metrics endpoint.
 Before `apply_organization_manifest`, stop every Datacron client and server and make a verified,
 byte-exact backup outside the vault of the affected notes and the complete `.datacron` directory.
 Keep it until the apply response, index reconcile, planner oracle, and health checks are all green.
+
+[`datacron export`](backup-and-transfer.md) makes a verified archive of the memory, `.datacron` and the write folders.
 
 `datacron ops inspect --vault PATH` reports ordinary and organization-batch recovery blockers.
 A reason beginning with `pending_batch_` belongs to a whole transaction: both actions are reported
@@ -320,7 +327,7 @@ Full schema, naming templates, and report contract:
 Datacron exposes read-only operational diagnostics, sanitized compliance exports, and SARIF
 quality gates for workstation and repository pipelines:
 
-- **`datacron doctor`** (`--json`): checks that the vault is reachable, that `VAULT.yaml` is valid, the search index, the write boundaries, which regex backend is in use, the active `policy.yaml`, and the instructions installed in each client. An invalid `policy.yaml` is reported as an error instead of stopping the command. `--runbook-vault <path>` names the runbook vault doctor checks (its location and `runbooks.domains`) when `DATACRON_RUNBOOK_VAULT` is not set in the shell; the option wins over the environment, and a locked policy (`allowed_write_roots`) may still drop it.
+- **`datacron doctor`** (`--json`): checks that the vault is reachable, that `VAULT.yaml` is valid, the search index, the write boundaries, which regex backend is in use, the active `policy.yaml`, and the instructions installed in each client. An invalid `policy.yaml` is reported as an error instead of stopping the command. A `backup` row reports the [regular backup](backup-and-transfer.md) of the memory vault: none configured, up to date, late, failed, incomplete or unreadable settings. It warns at most and never changes the exit code. `--runbook-vault <path>` names the runbook vault doctor checks (its location and `runbooks.domains`) when `DATACRON_RUNBOOK_VAULT` is not set in the shell; the option wins over the environment, and a locked policy (`allowed_write_roots`) may still drop it.
   - `--support-bundle <file.json>` writes the same report as a file to attach to a support request. Secrets are redacted; local roots and the user name become placeholders; other paths and actor names become short hashes pseudonymized with a random per-bundle key (tags are comparable only inside one bundle, and one path can carry different tags depending on where and how it is written, for example as a whole `details` value or inside message text); no note content is included.
 - **`datacron stats`** (`--json`): local, read-only metrics: note counts per vault, freshness distribution, journaled operations, whether the audit chain verifies, and whether `VAULT.yaml` and the index are healthy. Nothing is sent anywhere.
 - **`datacron scan-secrets`** (`--format text|json|sarif`): lists the notes that hold likely secrets, without printing the secret values. Exit codes: `0` clean, `1` when a secret is found or a note cannot be read, `2` for a usage error (bad `--format` or vault path).

@@ -146,8 +146,9 @@ Options :
 ## 6. Désinstaller
 
 Désinstalle depuis **Paramètres Windows > Applications**. L'opération, dans l'ordre :
-retire l'entrée MCP `datacron` de tes clients, retire les blocs d'instructions gérés par
-Datacron, retire `datacron.exe` de ton PATH utilisateur, retire la variable
+retire l'entrée MCP `datacron` de tes clients, retire la tâche de sauvegarde quotidienne
+créée par `datacron backup schedule` (tes archives et les réglages de sauvegarde sont
+conservés), retire les blocs d'instructions gérés par Datacron, retire `datacron.exe` de ton PATH utilisateur, retire la variable
 d'environnement utilisateur `DATACRON_WRITE_PATHS` quand cet installeur l'a créée
 (`/MACHINEWIDEWRITE` ou la seconde case d'écriture) et que personne ne l'a modifiée
 depuis, puis supprime le programme.

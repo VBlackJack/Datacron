@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypedDict
 
@@ -76,6 +76,7 @@ async def reconcile(
     progress: IndexProgress | None = None,
     live: dict[str, tuple[Path, int]] | None = None,
     rechunk_paths: frozenset[str] = frozenset(),
+    unreadable_paths: set[str] | None = None,
 ) -> ReconcileStats:
     """Reconcile the FTS index in ``store`` with the live vault behind ``reader``.
 
@@ -97,6 +98,8 @@ async def reconcile(
             chunks differ from a fresh chunking passes it here: an edit can land
             without moving the mtime, and a chunker change leaves the hash equal
             while the stored chunks no longer match, which no sweep ever healed.
+        unreadable_paths: Filled with the notes this pass could not read, whose
+            index rows are therefore missing or older than the file.
 
     Returns:
         Per-pass counts. ``skipped_notes`` covers both mtime-gated skips and
@@ -165,6 +168,8 @@ async def reconcile(
                 advance=advance,
                 counts=counts,
             )
+    if unreadable_paths is not None:
+        unreadable_paths.update(unreadable, counts.held)
     deleted, reindexed, skipped = counts.deleted, counts.reindexed, counts.skipped
     if upgrade:
         await store.set_chunker_version(CHUNKER_VERSION)
@@ -206,6 +211,8 @@ class _PassCounts:
     deleted: int = 0
     reindexed: int = 0
     skipped: int = 0
+    held: set[str] = field(default_factory=set)
+    """Notes that could not be opened again to be committed."""
 
 
 async def _apply_pass(
@@ -267,6 +274,8 @@ async def _apply_pass(
                 note = await reader.read_note(path)
         except (OSError, ValueError) as exc:
             _LOGGER.warning("Skipping unreadable note %s: %s", path, exc)
+            if isinstance(exc, OSError):
+                counts.held.add(rel_path)
             counts.skipped += 1
             await advance()
             continue

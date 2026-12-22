@@ -1,0 +1,262 @@
+# Copyright 2026 Julien Bombled
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Machine-level backup settings and the catalog of the archives this computer wrote.
+
+``backup.json`` sits beside ``companion.json`` and is keyed by memory vault: the
+vault's own ``VAULT.yaml`` travels to other computers, and a client's environment
+would keep the old folder forever.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from collections.abc import Callable, Collection, Iterator
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Final
+
+from datacron.backup import BackupError
+from datacron.config_contract import HASH_ABSENT, companion_config_path
+from datacron.core.config import DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS
+from datacron.core.durability import atomic_durable_write
+from datacron.core.vault_writer import VaultLockBusyError, hold_sidecar_lock
+
+__all__ = [
+    "DEFAULT_INTERVAL_HOURS",
+    "ENV_BACKUP_CONFIG",
+    "MAX_INTERVAL_HOURS",
+    "ArchiveRecord",
+    "BackupProfile",
+    "EmptiedRecord",
+    "backup_config_path",
+    "hold_run_lock",
+    "key_digest",
+    "local_backups_dir",
+    "profile_key",
+    "read_profiles",
+    "remove_profile",
+    "set_aside_unreadable_settings",
+    "update_profile",
+]
+
+ENV_BACKUP_CONFIG: Final[str] = "DATACRON_BACKUP_CONFIG"
+DEFAULT_INTERVAL_HOURS: Final[int] = 24
+# One year: anything longer is not a regular backup, and a huge value overflows dates.
+MAX_INTERVAL_HOURS: Final[int] = 8760
+_FILENAME: Final[str] = "backup.json"
+_LOCAL_DIR_NAME: Final[str] = "backups"
+_SETTINGS_LOCK_KEY: Final[str] = "backup-settings"
+_RUN_LOCK_PREFIX: Final[str] = "backup-run:"
+_FORMAT_VERSION: Final[int] = 1
+_KEY_DIGEST_CHARS: Final[int] = 8
+_ASIDE_STAMP: Final[str] = "%Y%m%dT%H%M%S%fZ"
+
+
+@dataclass(slots=True)
+class ArchiveRecord:
+    """One archive this computer wrote; rotation touches nothing else."""
+
+    name: str
+    directory: str
+    size: int
+    created: str
+    set_id: str
+    kind: str
+    history: bool
+    pending: bool
+    verified: bool = True
+    # Catalog insertion order: retention never trusts the clock to tell which is newer.
+    sequence: int = 0
+    complete: bool = True
+    problems: int = 0
+
+    @property
+    def path(self) -> Path:
+        return Path(self.directory) / self.name
+
+
+@dataclass(frozen=True, slots=True)
+class EmptiedRecord:
+    """A folder found empty that held files in an earlier complete archive."""
+
+    folder: str
+    label: str
+    since: str
+    files: int
+
+
+@dataclass(slots=True)
+class BackupProfile:
+    """The regular backup of one memory vault."""
+
+    vault_root: str
+    memory_root: str | None
+    destination: str
+    with_history: bool = False
+    synced: bool = False
+    cleartext_acknowledged: bool = False
+    interval_hours: int = DEFAULT_INTERVAL_HOURS
+    write_folders: list[str] = field(default_factory=list)
+    runbook_vault: str | None = None
+    last_success: str | None = None
+    last_complete: str | None = None
+    # A catalog key and its parameters, never a rendered sentence.
+    last_error: str | None = None
+    last_error_params: dict[str, str] = field(default_factory=dict)
+    last_error_at: str | None = None
+    configured_at: str | None = None
+    destination_id: str = ""
+    held_folders: list[str] = field(default_factory=list)
+    held_mounts: list[str] = field(default_factory=list)
+    held_files: dict[str, int] = field(default_factory=dict)
+    held_since: dict[str, str] = field(default_factory=dict)
+    emptied: list[EmptiedRecord] = field(default_factory=list)
+    archives: list[ArchiveRecord] = field(default_factory=list)
+
+
+def backup_config_path() -> Path:
+    override = os.environ.get(ENV_BACKUP_CONFIG, "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    return companion_config_path().with_name(_FILENAME)
+
+
+def profile_key(memory_base: Path) -> str:
+    return os.path.normcase(str(memory_base.expanduser().resolve()))
+
+
+def key_digest(key: str) -> str:
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:_KEY_DIGEST_CHARS]
+
+
+def local_backups_dir(key: str) -> Path:
+    """Return the unsynced folder that keeps the complete archives of one vault."""
+    return backup_config_path().parent / _LOCAL_DIR_NAME / key_digest(key)
+
+
+def _read(path: Path) -> tuple[dict[str, BackupProfile], str]:
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return {}, HASH_ABSENT
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+        if payload["version"] != _FORMAT_VERSION:
+            raise BackupError("backup.error.settings_invalid", path=str(path))
+        profiles = {
+            key: BackupProfile(
+                **{
+                    **value,
+                    "archives": [ArchiveRecord(**row) for row in value["archives"]],
+                    "emptied": [EmptiedRecord(**row) for row in value.get("emptied", [])],
+                }
+            )
+            for key, value in payload["vaults"].items()
+        }
+    except (UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        if isinstance(exc, BackupError):
+            raise
+        raise BackupError("backup.error.settings_invalid", path=str(path)) from exc
+    return profiles, hashlib.sha256(raw).hexdigest()
+
+
+def read_profiles() -> tuple[dict[str, BackupProfile], str]:
+    """Return every configured vault and the hash of the file they were read from."""
+    return _read(backup_config_path())
+
+
+def set_aside_unreadable_settings(now: datetime) -> Path | None:
+    """Rename a settings file that cannot be read and return its new name."""
+    path = backup_config_path()
+    try:
+        _read(path)
+    except BackupError as exc:
+        if exc.key != "backup.error.settings_invalid":
+            raise
+        aside = path.with_name(f"{path.name}.unreadable-{now.strftime(_ASIDE_STAMP)}")
+        os.replace(path, aside)
+        return aside
+    return None
+
+
+def update_profile(
+    key: str,
+    change: Callable[[BackupProfile | None], BackupProfile],
+    *,
+    expected_hash: str | None = None,
+    replacing: Collection[str] = (),
+) -> BackupProfile:
+    """Read, change and atomically rewrite one profile under the settings lock.
+
+    ``expected_hash`` refuses the write when the file changed since it was shown.
+    The profiles named by ``replacing`` are removed in the same write.
+    """
+
+    def mutate(profiles: dict[str, BackupProfile]) -> None:
+        profiles[key] = change(profiles.get(key))
+        for old in replacing:
+            if old != key:
+                profiles.pop(old, None)
+
+    return _rewrite(mutate, expected_hash)[key]
+
+
+def remove_profile(key: str, *, expected_hash: str | None = None) -> None:
+    """Forget one profile. The archives it lists stay where they are."""
+    _rewrite(lambda profiles: profiles.pop(key, None), expected_hash)
+
+
+def _rewrite(
+    mutate: Callable[[dict[str, BackupProfile]], object], expected_hash: str | None
+) -> dict[str, BackupProfile]:
+    path = backup_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with hold_sidecar_lock(
+            path.parent,
+            anchor=path.parent,
+            key=_SETTINGS_LOCK_KEY,
+            timeout_seconds=DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
+        ):
+            profiles, current_hash = _read(path)
+            if expected_hash is not None and expected_hash != current_hash:
+                raise BackupError("backup.error.settings_changed", path=str(path))
+            mutate(profiles)
+            payload = {
+                "version": _FORMAT_VERSION,
+                "vaults": {name: asdict(value) for name, value in profiles.items()},
+            }
+            rendered = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+            atomic_durable_write(path, rendered.encode("utf-8"))
+    except VaultLockBusyError as exc:
+        raise BackupError("backup.error.settings_busy", path=str(path)) from exc
+    return profiles
+
+
+@contextmanager
+def hold_run_lock(key: str) -> Iterator[None]:
+    """Allow one backup run per vault at a time, through a lock file outside the vault.
+
+    Raises :class:`VaultLockBusyError` at once when a run is already going.
+    """
+    folder = backup_config_path().parent
+    folder.mkdir(parents=True, exist_ok=True)
+    with hold_sidecar_lock(
+        folder, anchor=folder, key=f"{_RUN_LOCK_PREFIX}{key}", timeout_seconds=0
+    ):
+        yield

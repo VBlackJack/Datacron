@@ -1343,6 +1343,25 @@ begin
           IntToStr(ResultCode) + ' during uninstall.'
         );
 
+      { The daily task would otherwise keep starting a program that is gone.
+        Only the task "datacron backup schedule" creates is removed; archives and
+        backup settings stay, and a failure only leaves a line in the log. }
+      Parameters := 'backup schedule --remove';
+      if not Exec(
+        ExecutablePath,
+        Parameters,
+        ExpandConstant('{app}'),
+        SW_HIDE,
+        ewWaitUntilTerminated,
+        ResultCode
+      ) then
+        Log('Datacron scheduled backup removal could not start during uninstall.')
+      else if ResultCode <> 0 then
+        Log(
+          'Datacron scheduled backup removal returned exit code ' +
+          IntToStr(ResultCode) + ' during uninstall.'
+        );
+
       Parameters := 'protocol uninstall --client all --scope user';
       if not Exec(
         ExecutablePath,
