@@ -56,6 +56,7 @@ from datacron.core.durability import (
     IDENTITY_LOCK_KEY,
     VAULT_CONFIG_LOCK_KEY,
     DurabilityStatus,
+    RecoveryDeferredError,
     RecoveryRequiredError,
     UnexpectedRecoveryEntryError,
     VaultLockBusyError,
@@ -1144,9 +1145,18 @@ class FilesystemVaultWriter:
             raise
         except (OSError, OperationLogError) as exc:
             # The scan may stop before batch recovery ran at all.
-            if recover_organization_batches and is_held_file_failure(exc):
+            if not is_held_file_failure(exc):
+                raise
+            if recover_organization_batches:
                 self._batch_transaction.recovery_deferred_by_read = True
-            raise
+            cause = exc.__cause__ if isinstance(exc, OperationLogError) else exc
+            if not isinstance(cause, PermissionError):
+                raise
+            _LOGGER.warning("Recovery deferred: %s: %s", exc, cause)
+            raise RecoveryDeferredError(
+                "recovery required: another program holds a file that recovery needs; "
+                "this call wrote nothing"
+            ) from exc
 
     def _sweep_stale_marks(self) -> None:
         with self._advisory_lock("oplog"):

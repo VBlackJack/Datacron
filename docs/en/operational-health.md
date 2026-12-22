@@ -34,7 +34,9 @@ The response contains:
   (`write_paths_configured`), and their conjunction (`effective_writes_enabled`). The conjunction
   is a policy/configuration precondition, not proof that ACLs, free space, recovery state, or a
   concrete I/O operation will allow a write;
-- `recovery`: whether blocked operations require explicit repair, their count, and bounded
+- `recovery`: `pending_batch`, present and true while an organization batch waits to be recovered (the next
+  write finishes it once no other program holds its files), whether blocked operations require
+  explicit repair, their count, and bounded
   content-free evidence in `detail=full` mode, plus `unexpected_entries`, the vault-relative
   paths of files in a recovery directory that recovery cannot classify (see below). It reflects
   the latest recovery scan by any writer of this server, runbook domain writers included: they

@@ -88,6 +88,7 @@ from datacron.core.vault import (
     MIGRATED_ULID_SIDECAR_FILENAME,
     ULID_SIDECAR_FILENAME,
     build_configured_reader,
+    has_pending_batch_receipt,
 )
 from datacron.core.vault_writer import (
     EXPECTED_ABSENT,
@@ -1165,6 +1166,9 @@ async def _repair_note_id(
     if cleaned_hash is None:
         raise ValueError(t("cli.ops.expected_hash_required"))
     rel_path = rel_path.strip().replace("\\", "/")
+    # The repair writes the identity sidecar, which a pending batch compares.
+    if has_pending_batch_receipt(sidecar_dir(vault_root, settings=settings)):
+        raise ValueError(t("cli.ops.id_repair_pending_batch"))
     scan = scan_vault_read_only(
         vault_root,
         memory_root=settings.memory_root,
@@ -3781,6 +3785,7 @@ def config_set_cmd(
     from datacron.config_contract import (  # noqa: PLC0415
         EXIT_VALIDATION_ERROR,
         ConfigContractError,
+        ConfigPendingBatchError,
         ConfigReadOnlyError,
         ConfigValuesFileError,
         merge_companion_profile_values,
@@ -3879,6 +3884,10 @@ def config_set_cmd(
             expect_absent=expect_absent,
             allow_reset=reset_invalid,
         )
+    except ConfigPendingBatchError as exc:
+        detail = say("config_contract.pending_batch")
+        typer.echo(say("cli.config.error_line", detail=detail), err=True)
+        raise typer.Exit(code=exc.exit_code) from exc
     except ConfigContractError as exc:
         typer.echo(say("cli.config.error_line", detail=exc), err=True)
         raise typer.Exit(code=exc.exit_code) from exc

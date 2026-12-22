@@ -53,6 +53,7 @@ __all__ = [
     "DurabilityUnavailableError",
     "ReadOnlyModeError",
     "ReadOnlyVaultError",
+    "RecoveryDeferredError",
     "RecoveryRequiredError",
     "UnexpectedRecoveryEntryError",
     "VaultLockBusyError",
@@ -115,6 +116,12 @@ class RecoveryRequiredError(PermissionError):
     """Raised when quarantined operation evidence blocks every mutation."""
 
     code: Final[str] = RECOVERY_REQUIRED_CODE
+
+
+class RecoveryDeferredError(RecoveryRequiredError):
+    """Raised when recovery must wait for a file another program holds."""
+
+    retryable: Final[bool] = True
 
 
 class UnexpectedRecoveryEntryError(RecoveryRequiredError):

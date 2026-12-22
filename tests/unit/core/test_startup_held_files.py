@@ -60,20 +60,30 @@ def _environment(vault: Path, log_dir: Path) -> dict[str, str]:
     return env
 
 
-async def _run_index(vault: Path, log_dir: Path) -> None:
+async def _run_cli(vault: Path, log_dir: Path, *arguments: str) -> tuple[int | None, str]:
+    """Run the real command and return its exit code and everything it printed."""
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-c",
         _CLI_COMMAND,
-        "index",
-        "--vault",
-        str(vault),
+        *arguments,
         env=_environment(vault, log_dir),
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
     )
-    # Its exit code is not checked: it rightly fails on a half-moved note.
-    await process.communicate()
+    output, _ = await process.communicate()
+    return process.returncode, output.decode("utf-8", errors="replace")
+
+
+def _new_note(rel_path: str) -> dict[str, Any]:
+    return {
+        "rel_path": rel_path,
+        "title": "New",
+        "body": "later",
+        "origin": "ai",
+        "confidence": "high",
+        "tags": ["test"],
+    }
 
 
 def _note_id(result: Any) -> str:
@@ -125,22 +135,19 @@ async def test_the_server_starts_and_recovers_once_the_file_is_free(
             sidecar_at_start = sidecar.read_bytes()
             read = await client.call_tool("get_note", {"id_or_path": "plain.md"})
             assert not read.is_error, read.content
-            # The server reads without writing identities; `datacron index` does not.
-            await _run_index(vault, tmp_path / "logs")
             assert sidecar.read_bytes() == sidecar_at_start
+            refused = await client.call_tool("create_note_ai", _new_note("during.md"))
+            assert "recovery_required" in str(refused.content), refused.content
+            assert "'retryable': True" in str(refused.content) or (
+                '"retryable": true' in str(refused.content)
+            ), refused.content
+            health = await client.call_tool("get_health", {})
+            assert '"pending_batch": true' in str(health.content).replace("\\n", " "), (
+                health.content
+            )
             close()
             released = True
-            written = await client.call_tool(
-                "create_note_ai",
-                {
-                    "rel_path": "after.md",
-                    "title": "After",
-                    "body": "later",
-                    "origin": "ai",
-                    "confidence": "high",
-                    "tags": ["test"],
-                },
-            )
+            written = await client.call_tool("create_note_ai", _new_note("after.md"))
             assert not written.is_error, written.content
             again = await client.call_tool("get_note", {"id_or_path": "plain.md"})
             assert _note_id(again) == _note_id(read) == derive_note_id("plain.md")

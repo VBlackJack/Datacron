@@ -534,7 +534,8 @@ async def _confirm_note_anomaly(
     entry = await store.indexed_note(anomaly.rel_path)
     if entry is None:
         return None, size_bytes
-    if entry[1] == expected_hash:
+    # A read error gets a second look that waits out a briefly held file.
+    if entry[1] == expected_hash and anomaly.kind != "read_error":
         return anomaly, size_bytes
     return await _check_note(anomaly.rel_path, entry[1], scope)
 

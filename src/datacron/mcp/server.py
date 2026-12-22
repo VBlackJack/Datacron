@@ -80,6 +80,7 @@ from datacron.core.config import (
 )
 from datacron.core.durability import (
     DurabilityStatus,
+    RecoveryDeferredError,
     RecoveryRequiredError,
     WritePolicy,
     probe_directory_durability,
@@ -784,6 +785,13 @@ async def _startup_recover_operations(app: DatacronApp) -> None:
         _LOGGER.error(
             "Startup operation-log recovery blocked by a residual recovery error: %s; "
             "tools will register and reads remain available",
+            exc,
+        )
+        return
+    except RecoveryDeferredError as exc:
+        _LOGGER.warning(
+            "Startup operation-log recovery deferred: %s; tools will register now "
+            "and recovery is retried on the next write",
             exc,
         )
         return
