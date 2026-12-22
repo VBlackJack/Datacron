@@ -85,11 +85,12 @@ vault on purpose, run `backup configure --without-docs`; when it is also the run
 
 An expected folder is a write or runbook folder you configured, or one that a backup held files
 from, an incomplete backup included. It is a problem when it is missing. While it is empty or missing,
-the archive that last held its files is kept.
+the archive that last held its files is kept at the destination, and also on this computer as long as
+runs reach the destination.
 
 `_memory` and `_runbooks` in the memory vault are reserved: once they held files, finding one empty
 makes the archive incomplete. A sync client or an assistant can empty them by mistake. Restore their
-files from the last complete archive.
+files from an earlier archive: `datacron backup list` shows them.
 
 You may empty any other of these folders: the archive is complete. Until the folder holds files
 again or leaves your configuration, the run, `--json`, `backup verify`, `backup list`,
@@ -295,7 +296,7 @@ archive into a temporary folder.
 | local copies on this computer | 3 |
 
 Incomplete archives, and those taken while a write operation was pending, are counted apart: the
-3 newest are kept and they never push a complete one out. "Newest" follows the order in which
+3 newest are kept and they never push a complete one out. An archive kept for an emptied folder comes on top. "Newest" follows the order in which
 archives were written, so a wrong clock does not delete them. Only archives this computer wrote
 and recorded are deleted, and only while the file still has the recorded name and size. The newest
 complete one is never deleted. After you change the destination, the archives in the old folder

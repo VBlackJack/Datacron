@@ -302,7 +302,8 @@ def test_a_link_and_an_unreadable_folder_stay_listed_after_the_locks(
     scandir = os.scandir
 
     def refusing(path: Any) -> Any:
-        if Path(path) == closed:
+        # ``shutil.rmtree`` passes an open descriptor on Linux and macOS.
+        if isinstance(path, (str, os.PathLike)) and Path(path) == closed:
             raise PermissionError("denied")
         return scandir(path)
 
@@ -793,7 +794,8 @@ def test_a_folder_that_stops_opening_keeps_the_copies_below_it(
     scandir = os.scandir
 
     def refusing(path: Any) -> Any:
-        if Path(path) == closed and state[0] >= at:
+        # ``shutil.rmtree`` passes an open descriptor on Linux and macOS.
+        if isinstance(path, (str, os.PathLike)) and Path(path) == closed and state[0] >= at:
             raise PermissionError("denied")
         return scandir(path)
 
@@ -1205,3 +1207,29 @@ def test_a_twin_copied_before_a_deletion_does_not_drop_the_kept_copy(
     _export(source, tmp_path / "a.zip")
 
     assert {"docs/gone/same.md", "docs/other/same.md"} <= set(_content(tmp_path / "a.zip"))
+
+
+def test_the_last_archive_of_a_folder_no_longer_wanted_and_gone_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _configured(tmp_path, monkeypatch, dual=True)
+    extra = source.vault / "extra"
+    _put(extra, "e.md")
+    named = source.settings.model_copy(
+        update={"write_paths": [*source.settings.write_paths, extra]}
+    )
+    _make_link(source.base / "_memory" / "link", tmp_path / "outside")  # never complete
+    for hour in (1, 2):
+        assert _run(source, named, hour).problems
+    shutil.rmtree(extra)
+
+    for hour in range(3, 3 + 2 * rotation.INCOMPLETE_KEPT):
+        _run(source, source.settings, hour)
+
+    (profile,) = read_profiles()[0].values()
+    holding = {
+        datetime.fromisoformat(record.created).hour
+        for record in profile.archives
+        if "docs/extra/e.md" in _content(record.path)
+    }
+    assert holding == {2}

@@ -779,7 +779,7 @@
         "missing_folder": "dossier attendu absent (si c'est voulu : recréez-le vide, ou retirez-le de vos dossiers d'écriture ou de runbooks et relancez configure)",
         "left_by_migration": "les notes qu'une migration de la mémoire a laissées ici ne sont pas dans cette archive : comparez-les avec votre vault mémoire et déplacez-y celles qui lui manquent, ou déplacez-les toutes dans un dossier hors du vault, puis relancez la sauvegarde",
         "pending_outside": "une opération d'écriture en attente touche cette note, que l'archive ne couvre pas : elle ne pourra pas être terminée depuis cette archive",
-        "emptied_memory": "un dossier du vault mémoire qui contenait des fichiers est maintenant vide (restaurez ses fichiers depuis la dernière archive complète)",
+        "emptied_memory": "un dossier du vault mémoire qui contenait des fichiers est maintenant vide (restaurez ses fichiers depuis une archive antérieure ; 'datacron backup list' les montre)",
         "empty_folder": "contenait des fichiers lors d'un passage précédent et n'en contient plus (vérifie que son volume est monté ; si les fichiers ont disparu, une archive antérieure les a encore, et 'datacron backup list' montre les archives ; si c'est voulu, vois la documentation de la sauvegarde)"
       },
       "include_docs_help": "Prendre aussi tous les autres fichiers du vault.",

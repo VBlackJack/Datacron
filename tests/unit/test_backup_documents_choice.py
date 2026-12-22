@@ -326,6 +326,38 @@ def test_a_repository_without_its_head_is_asked_about_too(
     assert "--acknowledge-cleartext" in refused.output
 
 
+def test_a_linked_git_folder_is_asked_about_and_the_command_lifts_the_refusal(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _onedrive(tmp_path, monkeypatch)
+    _configure(vaults, "onedrive", "--acknowledge-cleartext")
+    _as_written_by_the_former_version()
+    project = vaults.vault / "_drafts" / "project"
+    project.mkdir(parents=True)
+    _junction(project / ".git", tmp_path / "elsewhere")
+
+    refused = _invoke("backup", "run", expect=1)
+    asked = _configure(vaults, "onedrive", expect=1)
+
+    assert t("backup.error.scope_not_acknowledged") in refused.output
+    assert "--acknowledge-cleartext" in asked.output
+    _configure(vaults, "onedrive", "--acknowledge-cleartext")
+    # The link stays outside the archive, which is published and said incomplete.
+    _invoke("backup", "run", expect=3)
+
+
+def test_the_flag_accepts_git_histories_the_listing_does_not_see(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _onedrive(tmp_path, monkeypatch)
+    _configure(vaults, "onedrive", "--acknowledge-cleartext")
+    _as_written_by_the_former_version()
+
+    _configure(vaults, "onedrive", "--acknowledge-cleartext")
+
+    assert _stored()["git_acknowledged"] is True
+
+
 def test_without_a_repository_the_former_acknowledgement_still_holds(
     vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

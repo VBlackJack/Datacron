@@ -92,11 +92,13 @@ il est aussi le vault de runbooks, lance `backup configure --remove`, puis de no
 
 Un dossier attendu est un dossier d'écriture ou de runbooks que tu as configuré, ou dont une
 sauvegarde, même incomplète, contenait des fichiers. C'est un problème quand il est absent. Tant
-qu'il est vide ou absent, l'archive qui a contenu ses fichiers en dernier est gardée.
+qu'il est vide ou absent, l'archive qui a contenu ses fichiers en dernier est gardée à la destination, et aussi sur
+cet ordinateur tant que les passages atteignent la destination.
 
 `_memory` et `_runbooks`, dans le vault mémoire, sont réservés : une fois qu'ils ont contenu des
 fichiers, en trouver un vide rend l'archive incomplète. Un client de synchronisation ou un
-assistant peut les vider par erreur. Restaure leurs fichiers depuis la dernière archive complète.
+assistant peut les vider par erreur. Restaure leurs fichiers depuis une archive antérieure : `datacron backup list`
+les montre.
 
 Tu peux vider n'importe quel autre de ces dossiers : l'archive est complète. Tant que le dossier ne
 contient pas de nouveau des fichiers et fait partie de ta configuration, le passage, `--json`,
@@ -308,7 +310,7 @@ dans un dossier temporaire.
 | copies locales sur cet ordinateur | 3 |
 
 Les archives incomplètes, et celles prises pendant qu'une écriture était en attente, sont comptées
-à part : les 3 plus récentes sont gardées et elles ne chassent jamais une archive complète. "Plus
+à part : les 3 plus récentes sont gardées et elles ne chassent jamais une archive complète. Une archive gardée pour un dossier vidé vient en plus. "Plus
 récente" suit l'ordre d'écriture, une horloge fausse ne les fait donc pas supprimer. Seules les
 archives écrites et enregistrées par cet ordinateur sont supprimées, et uniquement tant que le
 fichier a le nom et la taille enregistrés. La plus récente complète n'est jamais supprimée. Après

@@ -1213,7 +1213,8 @@ def _check_folders(sources: VaultSources, snapshot: Snapshot) -> None:
         key = os.path.normcase(folder)
         if key in given:
             continue
-        if key in held and key in wanted:
+        # A folder no longer wanted but gone is still reported as missing.
+        if key in held and (key in wanted or not folder.is_dir()):
             snapshot.lacking.update(
                 then for name, then in sources.held_since.items() if os.path.normcase(name) == key
             )

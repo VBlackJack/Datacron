@@ -624,8 +624,14 @@ def _with_documents(sources: VaultSources, kept: bool, *, asked: bool | None) ->
 
 
 def _holds_git(sources: VaultSources) -> bool:
-    listed = ((role, path) for role, path, *_rest in iter_taken_files(sources, _unreported))
-    return holds_git(listed)
+    # Like the gate of a run, what cannot be taken counts too: a linked or closed ".git".
+    refused: list[tuple[str, str]] = []
+
+    def report(role: str, relative: str, _reason: str) -> None:
+        refused.append((role, relative))
+
+    listed = [(role, path) for role, path, *_rest in iter_taken_files(sources, report)]
+    return holds_git([*listed, *refused])
 
 
 def _accept_synced(
@@ -646,7 +652,8 @@ def _accept_synced(
     histories = held is not None and known and held.git_acknowledged
     added = sources.include_documents and not (held is not None and held.include_documents)
     unaccepted = not histories and (sources.takes_everything or _holds_git(sources))
-    if accepted and not added and not unaccepted:
+    # Accepting with the flag always counts: a run may see what this listing does not.
+    if accepted and not added and not unaccepted and (histories or not given):
         return histories
     _acknowledge_synced(folder, sources, settings, given)
     return True
