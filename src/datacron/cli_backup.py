@@ -64,7 +64,7 @@ from datacron.backup.settings import (
     set_aside_unreadable_settings,
     update_profile,
 )
-from datacron.backup.status import BackupStatus, status_of
+from datacron.backup.status import BackupStatus, describe_last_error, status_of
 from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP
 from datacron.cli_locale import cli_locale
 from datacron.cli_locale import ct as t
@@ -511,6 +511,7 @@ def _configured(
     profile.write_folders = [str(path) for path in sources.write_folders]
     profile.runbook_vault = None if sources.runbook_vault is None else str(sources.runbook_vault)
     profile.last_error = None
+    profile.last_error_params = {}
     profile.last_error_at = None
     profile.held_folders = []  # a new baseline for what a complete archive holds
     return profile
@@ -715,8 +716,8 @@ def _show_status(status: BackupStatus) -> None:
             success=status.last_success or never,
         )
     )
-    if status.last_error is not None:
-        detail = printable(status.last_error)
+    detail = describe_last_error(status, locale=cli_locale())
+    if detail is not None:
         typer.secho(
             t("cli.backup.status_error", date=status.last_error_at or never, detail=detail),
             fg=typer.colors.RED,
