@@ -371,7 +371,7 @@ vault synchronisé les emporte partout. Passer `--scope user` pour en garder le 
 | Mémoire quotidienne | `session_context`, `prepare_follow_up`, `get_follow_up` : contexte borné, suivis sourcés et états structurés |
 | Graphe & Compaction | `datacron graph-health` (liens cassés, orphelins, hubs, liens inter-vaults) et `datacron compact-memory` (digests mensuels du journal) |
 | Protocole mémoire | Contrat commun versionné pour le serveur et les clients ; `protocol status` vérifie sa distribution, pas le comportement du modèle |
-| Distribution | Installeur Windows (`Datacron-Setup.exe`), exécutable autonome (PyInstaller) sans Python requis, ou installation depuis les sources |
+| Distribution | Installeur Windows (`Datacron-Setup.exe`), exécutable autonome (PyInstaller) sans Python requis, paquet PyPI, ou installation depuis les sources |
 
 ## MCP Tools
 
@@ -577,7 +577,7 @@ Références techniques :
 
 ## Développement
 
-La CI exécute les invariants et toute la suite de régression sur Linux/Python 3.12 pour les changements limités aux README, au CHANGELOG et aux pages Markdown de `docs/fr/` ou `docs/en/`. Tout autre changement conserve les sept jambes de la matrice complète (Linux et Windows sur Python 3.11-3.13, plus macOS sur Python 3.12). Les publications imposent la matrice complète ; un diff vide ou invérifiable aussi. ShellCheck, l'audit des dépendances, la vérification du plancher des dépendances (`lowest-direct`) et le contrôle obligatoire `Quality gate` restent actifs dans les deux parcours. La première poussée d'une nouvelle branche utilise également la matrice complète, faute de point de comparaison précédent.
+La CI exécute les invariants et toute la suite de régression sur Linux/Python 3.12 pour les changements limités aux README, au CHANGELOG et aux pages Markdown de `docs/fr/` ou `docs/en/`. Une pull request qui ne change que les littéraux de version exécute six jambes (Linux et Windows sur Python 3.11-3.13). Tout autre changement conserve les sept jambes de la matrice complète (les six mêmes, plus macOS sur Python 3.12). Les publications imposent la matrice complète ; un diff vide ou invérifiable aussi. ShellCheck, l'audit des dépendances, la vérification du plancher des dépendances (`lowest-direct`) et le contrôle obligatoire `Quality gate` restent actifs dans les deux parcours. La première poussée d'une nouvelle branche utilise également la matrice complète, faute de point de comparaison précédent.
 
 ```bash
 python -m pip install -e ".[dev]"

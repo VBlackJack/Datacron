@@ -428,19 +428,19 @@ For the next steps, move on to the [user guide](user-guide.md).
   ```bash
   datacron config get --vault /path/to/vault --json
   datacron config set --vault /path/to/vault --expected-hash sha256:... --values-json '{"excluded_folders":[".git"]}'
-  datacron config set --target companion --values-json '{"cli_timeout_seconds":60}'
+  datacron config set --target companion --values-json '{"ui_language":"en"}'
   ```
   ```powershell
   Set-Content -Path values.json -Encoding utf8 -Value '{"excluded_folders":[".git"]}'
   datacron config set --vault C:\path\to\vault --values-file values.json
-  '{"cli_timeout_seconds":60}' > values.json
+  '{"ui_language":"en"}' > values.json
   datacron config set --target companion --values-file values.json
   ```
 - **Environment memory vault**: `DATACRON_MEMORY_ROOT` belongs to the vault named by `DATACRON_VAULT_ROOT`. A command run on another vault ignores it, together with `DATACRON_EXTRA_READ_VAULTS` and the `DATACRON_WRITE_PATHS` entries outside that vault (a warning names the memory root), and works in single-vault mode; pass `--memory-vault` to give it a dedicated memory vault. When `DATACRON_VAULT_ROOT` is unset, the memory root is still used for an explicit `--vault`, for `mcp serve`, `datacron-mcp` and for a vault found from the current folder, each time with a warning naming it; an explicit `--vault` (and `mcp serve --vault`) on a vault that holds its own `.datacron/VAULT.yaml` is refused (exit `2`) until you pass `--memory-vault` or set `DATACRON_VAULT_ROOT` (`datacron setup` also accepts `--single-vault`). `datacron setup` applies the same warning and refuses `--force` and `--reset` on a memory vault it inherited this way (exit `2`): pass `--memory-vault` explicitly, pass `--single-vault`, or unset the variable. Code that builds its settings from a vault root, such as vault initialization, never inherits the environment memory root. The Companion applies `DATACRON_MEMORY_ROOT` only when `DATACRON_VAULT_ROOT` names the profile vault; otherwise it runs that vault in single-vault mode and the Vaults tab says so. A memory vault set in the profile always wins.
 
 ## Build the standalone executable (optional)
 
-To ship Datacron to users without Python, a standalone single-file executable (~22 MB) can be
+To ship Datacron to users without Python, a standalone single-file executable can be
 built with PyInstaller:
 
 ```powershell

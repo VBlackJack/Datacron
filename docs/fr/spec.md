@@ -434,7 +434,7 @@ est exclu de `datacron protocol install`, car aucun fichier d'instructions globa
 ## 13. Transport stdio
 
 Le transport serveur exposé est MCP sur stdio. `datacron mcp serve` et le point d'entrée
-`datacron-mcp` lancent la boucle `MCPServer` du SDK Python MCP v2 (`mcp>=2,<3`) et s'arrêtent
+`datacron-mcp` lancent la boucle `MCPServer` du SDK Python MCP v2 (`mcp>=2.3.0,<3`) et s'arrêtent
 lorsque le client se déconnecte ou que le processus est interrompu.
 
 Le serveur n'ouvre aucun listener réseau et la CLI actuelle n'expose pas de transport HTTP.

@@ -440,12 +440,12 @@ Pour la suite, passe au [guide utilisateur](user-guide.md).
   ```bash
   datacron config get --vault /chemin/vers/vault --json
   datacron config set --vault /chemin/vers/vault --expected-hash sha256:... --values-json '{"excluded_folders":[".git"]}'
-  datacron config set --target companion --values-json '{"cli_timeout_seconds":60}'
+  datacron config set --target companion --values-json '{"ui_language":"en"}'
   ```
   ```powershell
   Set-Content -Path values.json -Encoding utf8 -Value '{"excluded_folders":[".git"]}'
   datacron config set --vault C:\chemin\vers\vault --values-file values.json
-  '{"cli_timeout_seconds":60}' > values.json
+  '{"ui_language":"en"}' > values.json
   datacron config set --target companion --values-file values.json
   ```
 - **Vault mémoire de l'environnement** : `DATACRON_MEMORY_ROOT` appartient au vault que nomme `DATACRON_VAULT_ROOT`. Une commande lancée sur un autre vault l'ignore, ainsi que `DATACRON_EXTRA_READ_VAULTS` et les entrées de `DATACRON_WRITE_PATHS` hors de ce vault (un avertissement nomme le vault mémoire), et travaille en vault unique ; passez `--memory-vault` pour lui donner un vault mémoire dédié. Quand `DATACRON_VAULT_ROOT` n'est pas défini, le vault mémoire reste utilisé pour un `--vault` explicite, pour `mcp serve`, `datacron-mcp` et pour un vault trouvé depuis le dossier courant, à chaque fois avec un avertissement qui le nomme ; un `--vault` explicite (et `mcp serve --vault`) sur un vault qui possède son propre `.datacron/VAULT.yaml` est refusé (code `2`) tant que vous ne passez pas `--memory-vault` ou ne définissez pas `DATACRON_VAULT_ROOT` (`datacron setup` accepte aussi `--single-vault`). `datacron setup` applique le même avertissement et refuse `--force` et `--reset` sur un vault mémoire hérité ainsi (code `2`) : passez `--memory-vault` explicitement, passez `--single-vault`, ou supprimez la variable. Le code qui construit ses réglages à partir d'une racine de vault, comme l'initialisation d'un vault, n'hérite jamais du vault mémoire de l'environnement. Le Companion applique `DATACRON_MEMORY_ROOT` uniquement quand `DATACRON_VAULT_ROOT` désigne le vault du profil ; sinon il travaille en vault unique sur ce vault et l'onglet Vaults l'indique. Un vault mémoire défini dans le profil l'emporte toujours.
@@ -453,7 +453,7 @@ Pour la suite, passe au [guide utilisateur](user-guide.md).
 ## Construire l'exécutable autonome (optionnel)
 
 Pour distribuer Datacron à des utilisateurs sans Python, un exécutable autonome (un seul
-fichier, ~22 Mo) se construit avec PyInstaller :
+fichier) se construit avec PyInstaller :
 
 ```powershell
 # Windows

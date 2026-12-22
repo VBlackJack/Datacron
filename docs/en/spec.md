@@ -414,7 +414,7 @@ excluded from `datacron protocol install` because no global instruction file is 
 ## 13. stdio transport
 
 The exposed server transport is MCP over stdio. `datacron mcp serve` and the `datacron-mcp`
-entry point start the Python MCP SDK v2 `MCPServer` loop (`mcp>=2,<3`) and stop when the client
+entry point start the Python MCP SDK v2 `MCPServer` loop (`mcp>=2.3.0,<3`) and stop when the client
 disconnects or the process is interrupted.
 
 The server opens no network listener, and the current CLI exposes no HTTP transport. A Python
