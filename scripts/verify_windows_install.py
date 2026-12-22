@@ -20,11 +20,16 @@ backslash or a double quote, a PATH entry the user wrote by hand, and a
 superseded vault whose unregistration fails. Each is a scenario here, run in
 its own installation, so the answer is a receipt rather than a recollection.
 
-One step of the plan is not here. Choosing "Keep my current configuration" on
-the reinstall page after passing ``/RESETCONFIG`` is a wizard interaction, and
-this script only drives silent installs; it is listed in the report as owed. It
-was run by hand in Windows Sandbox on 2026-09-21, together with the double quote
-the command line cannot carry, and both results are recorded in
+A silent run never shows a page, so it cannot see a page that refuses to be
+left. ``--interactive`` runs a second set of scenarios that click through the
+visible wizard by posting window messages to its own controls: no mouse, no
+keyboard, no screenshot.
+
+Choosing "Keep my current configuration" on the reinstall page after passing
+``/RESETCONFIG`` is one of those scenarios. The silent report still lists it as
+owed until the owner accepts the automated run in its place. It was run by hand
+in Windows Sandbox on 2026-09-21, together with the double quote the command
+line cannot carry, and both results are recorded in
 ``docs/en/daily-workflows.md``.
 
 Two more scenarios cover the installer that bundles ripgrep, and they need
@@ -53,7 +58,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 from mcp.client import Client
 from mcp.client.stdio import StdioServerParameters, stdio_client
@@ -63,6 +68,8 @@ _DEFAULT_TIMEOUT = 300
 _DISPOSABLE_FLAG = "DATACRON_DISPOSABLE_MACHINE"
 _STATE_KEY: Final[str] = r"Software\Datacron"
 _VAULT_VALUE: Final[str] = "VaultRoot"
+_MEMORY_VAULT_VALUE: Final[str] = "MemoryVaultRoot"
+_RUNBOOK_VAULT_VALUE: Final[str] = "RunbookVaultRoot"
 _PATH_RECEIPT_VALUE: Final[str] = "PathEntryAdded"
 _ENVIRONMENT_KEY: Final[str] = "Environment"
 _SILENT: Final[tuple[str, ...]] = ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
@@ -132,6 +139,21 @@ _MANUAL_STEP: Final[str] = (
     "page: a wizard interaction, not covered by this script. Run by hand in Windows "
     "Sandbox on 2026-09-21: the configuration was byte for byte unchanged"
 )
+# The wizard as a user reads it, in English (the run passes /LANG=english). Inno
+# names its window classes after its own control types.
+_WIZARD_CLASS: Final[str] = "TWizardForm"
+_DIALOG_CLASS: Final[str] = "#32770"
+_STATIC_CLASS: Final[str] = "TNewStaticText"
+_BUTTON_CLASS: Final[str] = "TNewButton"
+_EDIT_CLASS: Final[str] = "TNewEdit"
+_CHECKBOX_CLASS: Final[str] = "TNewCheckBox"
+_OPTION_LIST_CLASS: Final[str] = "TNewCheckListBox"
+_FORWARD_BUTTONS: Final[tuple[str, ...]] = ("Next", "Install", "Finish")
+_REINSTALL_PAGE_TITLE: Final[str] = "Existing Datacron configuration"
+_MEMORY_CHECKBOX_LABEL: Final[str] = "Keep the memory in a separate folder"
+_PAGE_STEP_SECONDS: Final[float] = 60
+_WIZARD_POLL_SECONDS: Final[float] = 0.2
+_LOG_TAIL_LINES: Final[int] = 80
 if sys.platform == "win32":
     _CREATION_FLAGS = subprocess.CREATE_NO_WINDOW
 else:
@@ -250,6 +272,19 @@ class Context:
     no_ripgrep_sha256: str | None = None
 
 
+def _run_command(context: Context, command: str) -> subprocess.CompletedProcess[str]:
+    """Run one command line of this check to its end, without raising on its code."""
+    return subprocess.run(  # noqa: S603 - hash-verified candidate on a disposable host
+        command,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=context.timeout,
+        env=context.env,
+        creationflags=_CREATION_FLAGS,
+    )
+
+
 def _install(
     context: Context,
     *,
@@ -272,15 +307,7 @@ def _install(
         vault_argument,
         *extra,
     ]
-    return subprocess.run(  # noqa: S603 - hash-verified candidate on a disposable host
-        " ".join(parts),
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=context.timeout,
-        env=context.env,
-        creationflags=_CREATION_FLAGS,
-    )
+    return _run_command(context, " ".join(parts))
 
 
 def _uninstall(context: Context, destination: Path) -> int:
@@ -305,15 +332,7 @@ def _uninstall_settled(context: Context, destination: Path) -> tuple[int, bool]:
     uninstaller = destination / "unins000.exe"
     if not uninstaller.is_file():
         return -1, False
-    completed = subprocess.run(  # noqa: S603 - the uninstaller this test just installed
-        [str(uninstaller), *_SILENT],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=context.timeout,
-        env=context.env,
-        creationflags=_CREATION_FLAGS,
-    )
+    completed = _run_command(context, " ".join([f'"{uninstaller}"', *_SILENT]))
     settled = _wait_until_removed(destination, min(context.timeout, _UNINSTALL_SETTLE_SECONDS))
     return completed.returncode, settled
 
@@ -596,15 +615,7 @@ def scenario_silent_without_vault(context: Context) -> dict[str, Any]:
     command = " ".join(
         [f'"{context.installer}"', *_SILENT, f'/LOG="{log}"', f'/DIR="{destination}"']
     )
-    completed = subprocess.run(  # noqa: S603 - hash-verified candidate, disposable host
-        command,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=context.timeout,
-        env=context.env,
-        creationflags=_CREATION_FLAGS,
-    )
+    completed = _run_command(context, command)
     footprint = _footprint(destination)
     if completed.returncode == 0:
         _uninstall(context, destination)
@@ -617,6 +628,512 @@ def scenario_silent_without_vault(context: Context) -> dict[str, Any]:
         "returned_within_timeout": True,
         "footprint": footprint,
     }
+
+
+@dataclass(frozen=True)
+class Control:
+    """One window of the running wizard, as read at the time of the call."""
+
+    handle: int
+    class_name: str
+    text: str
+    visible: bool = True
+    enabled: bool = True
+
+    @property
+    def label(self) -> str:
+        """Return the text without the accelerator marker."""
+        return self.text.replace("&", "").strip(" >")
+
+
+class Desktop(Protocol):
+    """The few window operations the wizard driver needs; tests supply a fake."""
+
+    def top_windows(self) -> list[tuple[Control, int]]:
+        """Return the visible top-level windows with the id of their process."""
+
+    def children(self, handle: int) -> list[Control]:
+        """Return every descendant window of ``handle``."""
+
+    def click(self, control: Control) -> None:
+        """Post the click notification of a button or check box."""
+
+    def set_text(self, control: Control, value: str) -> None:
+        """Replace the text of an edit field."""
+
+    def is_checked(self, control: Control) -> bool:
+        """Tell whether a check box is ticked."""
+
+    def choose_option(self, control: Control, index: int) -> None:
+        """Select one radio entry of an option list."""
+
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    _WM_SETTEXT: Final[int] = 0x000C
+    _WM_GETTEXT: Final[int] = 0x000D
+    _WM_KEYDOWN: Final[int] = 0x0100
+    _WM_KEYUP: Final[int] = 0x0101
+    _WM_COMMAND: Final[int] = 0x0111
+    _BM_GETCHECK: Final[int] = 0x00F0
+    _LB_SETCURSEL: Final[int] = 0x0186
+    _VK_SPACE: Final[int] = 0x20
+    _SMTO_ABORTIFHUNG: Final[int] = 0x0002
+    _MESSAGE_TIMEOUT_MS: Final[int] = 5000
+    _TEXT_CHARS: Final[int] = 4096
+
+    class _Win32Desktop:
+        """Standard library only: the wizard's controls are ordinary windows."""
+
+        def __init__(self) -> None:
+            self._user32 = ctypes.WinDLL("user32", use_last_error=True)
+            self._callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+            self._user32.EnumWindows.argtypes = [self._callback, wintypes.LPARAM]
+            self._user32.EnumChildWindows.argtypes = [
+                wintypes.HWND,
+                self._callback,
+                wintypes.LPARAM,
+            ]
+            self._user32.SendMessageTimeoutW.argtypes = [
+                wintypes.HWND,
+                wintypes.UINT,
+                wintypes.WPARAM,
+                ctypes.c_void_p,
+                wintypes.UINT,
+                wintypes.UINT,
+                ctypes.POINTER(ctypes.c_size_t),
+            ]
+            self._user32.PostMessageW.argtypes = [
+                wintypes.HWND,
+                wintypes.UINT,
+                wintypes.WPARAM,
+                wintypes.LPARAM,
+            ]
+            self._user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+            self._user32.IsWindowVisible.argtypes = [wintypes.HWND]
+            self._user32.IsWindowEnabled.argtypes = [wintypes.HWND]
+            self._user32.GetParent.argtypes = [wintypes.HWND]
+            self._user32.GetParent.restype = wintypes.HWND
+            self._user32.GetWindowThreadProcessId.argtypes = [
+                wintypes.HWND,
+                ctypes.POINTER(wintypes.DWORD),
+            ]
+
+        def _send(self, handle: int, message: int, wparam: int, lparam: object) -> int:
+            result = ctypes.c_size_t(0)
+            self._user32.SendMessageTimeoutW(
+                handle,
+                message,
+                wparam,
+                lparam,
+                _SMTO_ABORTIFHUNG,
+                _MESSAGE_TIMEOUT_MS,
+                ctypes.byref(result),
+            )
+            return int(result.value)
+
+        def _control(self, handle: int) -> Control:
+            name = ctypes.create_unicode_buffer(256)
+            self._user32.GetClassNameW(handle, name, len(name))
+            text = ctypes.create_unicode_buffer(_TEXT_CHARS)
+            self._send(handle, _WM_GETTEXT, len(text), ctypes.cast(text, ctypes.c_void_p))
+            return Control(
+                handle,
+                name.value,
+                text.value,
+                visible=bool(self._user32.IsWindowVisible(handle)),
+                enabled=bool(self._user32.IsWindowEnabled(handle)),
+            )
+
+        def _handles(self, parent: int | None) -> list[int]:
+            found: list[int] = []
+
+            def collect(handle: int, _parameter: int) -> bool:
+                found.append(handle)
+                return True
+
+            callback = self._callback(collect)
+            if parent is None:
+                self._user32.EnumWindows(callback, 0)
+            else:
+                self._user32.EnumChildWindows(parent, callback, 0)
+            return found
+
+        def top_windows(self) -> list[tuple[Control, int]]:
+            windows: list[tuple[Control, int]] = []
+            for handle in self._handles(None):
+                if not self._user32.IsWindowVisible(handle):
+                    continue
+                process = wintypes.DWORD(0)
+                self._user32.GetWindowThreadProcessId(handle, ctypes.byref(process))
+                windows.append((self._control(handle), int(process.value)))
+            return windows
+
+        def children(self, handle: int) -> list[Control]:
+            return [self._control(child) for child in self._handles(handle)]
+
+        def click(self, control: Control) -> None:
+            # Posted, never sent: a click can open a message box, and a sent
+            # message would not return before that box is closed.
+            parent = self._user32.GetParent(control.handle)
+            self._user32.PostMessageW(parent, _WM_COMMAND, 0, control.handle)
+
+        def set_text(self, control: Control, value: str) -> None:
+            buffer = ctypes.create_unicode_buffer(value)
+            self._send(control.handle, _WM_SETTEXT, 0, ctypes.cast(buffer, ctypes.c_void_p))
+
+        def is_checked(self, control: Control) -> bool:
+            return self._send(control.handle, _BM_GETCHECK, 0, None) == 1
+
+        def choose_option(self, control: Control, index: int) -> None:
+            self._send(control.handle, _LB_SETCURSEL, index, None)
+            self._user32.PostMessageW(control.handle, _WM_KEYDOWN, _VK_SPACE, 0)
+            self._user32.PostMessageW(control.handle, _WM_KEYUP, _VK_SPACE, 0)
+
+
+def _desktop() -> Desktop:
+    if sys.platform == "win32":
+        return _Win32Desktop()
+    raise RuntimeError(_WINDOWS_ONLY)
+
+
+class Wizard:
+    """Drive one visible setup, waiting on what it shows rather than on the clock."""
+
+    def __init__(
+        self,
+        desktop: Desktop,
+        running: Callable[[], bool],
+        *,
+        timeout: float,
+        step: float = _PAGE_STEP_SECONDS,
+        poll: float = _WIZARD_POLL_SECONDS,
+    ) -> None:
+        self._desktop = desktop
+        self._running = running
+        self._deadline = time.monotonic() + timeout
+        self._step = step
+        self._poll = poll
+        self._handle = 0
+        self._process = 0
+        self.pages: list[list[str]] = []
+
+    def _wait(self, condition: Callable[[], bool], what: str, seconds: float) -> None:
+        deadline = min(self._deadline, time.monotonic() + seconds)
+        while not condition():
+            if time.monotonic() >= deadline:
+                raise ScenarioError(f"timed out waiting for {what}", evidence=self.snapshot())
+            time.sleep(self._poll)
+
+    def _find_wizard(self) -> bool:
+        for window, process in self._desktop.top_windows():
+            if window.class_name == _WIZARD_CLASS:
+                self._handle, self._process = window.handle, process
+                return True
+        return False
+
+    def open(self) -> None:
+        self._wait(self._find_wizard, "the setup wizard", self._step)
+
+    def controls(self, class_name: str) -> list[Control]:
+        return [
+            control
+            for control in self._desktop.children(self._handle)
+            if control.class_name == class_name and control.visible
+        ]
+
+    def page(self) -> list[str]:
+        """Return the texts that tell one page from another."""
+        return sorted(control.text for control in self.controls(_STATIC_CLASS) if control.text)
+
+    def message_box(self) -> list[str] | None:
+        """Return the texts of a box the setup opened, or None."""
+        for window, process in self._desktop.top_windows():
+            if window.class_name == _DIALOG_CLASS and process == self._process:
+                inner = self._desktop.children(window.handle)
+                return [window.text, *(control.text for control in inner if control.text)]
+        return None
+
+    def _forward_button(self) -> Control | None:
+        buttons = self.controls(_BUTTON_CLASS)
+        for label in _FORWARD_BUTTONS:
+            for button in buttons:
+                if button.label == label and button.enabled:
+                    return button
+        return None
+
+    def forward(self) -> list[str] | None:
+        """Press Next, Install or Finish once; return a message box if one answers."""
+        self._wait(
+            lambda: (
+                not self._running()
+                or self.message_box() is not None
+                or self._forward_button() is not None
+            ),
+            "a Next, Install or Finish button",
+            self._deadline - time.monotonic(),
+        )
+        box = self.message_box()
+        if box is not None:
+            return box
+        button = self._forward_button()
+        if button is None:
+            if not self._running():
+                return None
+            raise ScenarioError("the forward button vanished", evidence=self.snapshot())
+        before = self.page()
+        self.pages.append(before)
+        self._desktop.click(button)
+        if button.label == _FORWARD_BUTTONS[-1]:
+            self._wait(lambda: not self._running(), "setup to exit", self._step)
+            return None
+        self._wait(
+            lambda: self.message_box() is not None or self.page() != before,
+            "the next page",
+            self._step,
+        )
+        return self.message_box()
+
+    def forward_until(self, title: str | None) -> None:
+        """Advance until ``title`` is shown, or until setup exits when None.
+
+        A message box on the way is a refusal the caller did not ask for.
+        """
+        while self._running():
+            if title is not None and title in self.page():
+                return
+            box = self.forward()
+            if box is not None:
+                raise ScenarioError(
+                    f"the wizard stopped on a message box: {box}", evidence=self.snapshot()
+                )
+        if title is not None:
+            raise ScenarioError(f"setup exited before the page {title!r}")
+
+    def checkbox(self, label: str) -> Control:
+        for control in self.controls(_CHECKBOX_CLASS):
+            if control.label == label:
+                return control
+        raise ScenarioError(f"no check box {label!r} on this page", evidence=self.snapshot())
+
+    def is_checked(self, control: Control) -> bool:
+        return self._desktop.is_checked(control)
+
+    def toggle(self, control: Control) -> None:
+        before = self._desktop.is_checked(control)
+        self._desktop.click(control)
+        self._wait(
+            lambda: self._desktop.is_checked(control) is not before,
+            f"the check box {control.label!r} to change",
+            self._step,
+        )
+
+    def empty_first_folder(self) -> None:
+        fields = self.controls(_EDIT_CLASS)
+        if not fields:
+            raise ScenarioError("this page has no folder field", evidence=self.snapshot())
+        self._desktop.set_text(fields[0], "")
+
+    def choose_option(self, index: int) -> None:
+        lists = self.controls(_OPTION_LIST_CLASS)
+        if not lists:
+            raise ScenarioError("this page has no option list", evidence=self.snapshot())
+        self._desktop.choose_option(lists[0], index)
+
+    def snapshot(self) -> dict[str, Any]:
+        """Keep every setup window and its texts: a failed run cannot be watched."""
+        windows = []
+        for window, process in self._desktop.top_windows():
+            if window.class_name not in (_WIZARD_CLASS, _DIALOG_CLASS):
+                continue
+            windows.append(
+                {
+                    "class": window.class_name,
+                    "title": window.text,
+                    "process": process,
+                    "texts": [
+                        f"{control.class_name}: {control.text}"
+                        for control in self._desktop.children(window.handle)
+                        if control.visible and control.text
+                    ],
+                }
+            )
+        return {"windows": windows, "pages_left": list(self.pages)}
+
+
+def _log_tail(log: Path) -> list[str]:
+    if not log.is_file():
+        return []
+    return log.read_text(encoding="utf-8", errors="replace").splitlines()[-_LOG_TAIL_LINES:]
+
+
+def _close_tree(context: Context, process: subprocess.Popen[bytes]) -> None:
+    """Close the setup this run started; it runs as two processes."""
+    if process.poll() is not None:
+        return
+    taskkill = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "taskkill.exe"
+    _run_command(context, f'"{taskkill}" /T /F /PID {process.pid}')
+    process.wait(timeout=_UNINSTALL_SETTLE_SECONDS)
+
+
+def _click_through(
+    context: Context,
+    destination: Path,
+    drive: Callable[[Wizard], None],
+    *,
+    extra: tuple[str, ...],
+    expect_exit: int | None = 0,
+) -> dict[str, Any]:
+    """Start the visible wizard, hand it to ``drive`` and always close it."""
+    log = destination.with_suffix(".interactive.log")
+    command = " ".join(
+        [
+            f'"{context.installer}"',
+            "/LANG=english",
+            "/SP-",
+            "/NORESTART",
+            f'/LOG="{log}"',
+            f'/DIR="{destination}"',
+            *extra,
+        ]
+    )
+    process = subprocess.Popen(  # noqa: S603 - hash-verified candidate on a disposable host
+        command, env=context.env
+    )
+    try:
+        wizard = Wizard(_desktop(), lambda: process.poll() is None, timeout=context.timeout)
+        try:
+            wizard.open()
+            drive(wizard)
+        except ScenarioError as exc:
+            evidence = {**(exc.evidence or {}), "installer_log_tail": _log_tail(log)}
+            raise ScenarioError(str(exc), evidence=evidence) from exc
+    finally:
+        _close_tree(context, process)
+    if expect_exit is not None and process.returncode != expect_exit:
+        raise ScenarioError(
+            f"setup exited with {process.returncode}",
+            evidence={"installer_log_tail": _log_tail(log)},
+        )
+    return {"pages_left": len(wizard.pages), "exit_code": process.returncode}
+
+
+def _vault_folder(context: Context, name: str) -> Path:
+    folder = context.root / name
+    folder.mkdir()
+    return folder
+
+
+def scenario_wizard_default_choices(context: Context) -> dict[str, Any]:
+    """A new user presses Next to the end without changing anything."""
+    vault = _vault_folder(context, "default-vault")
+    destination = context.root / "app-default"
+    try:
+        evidence = _click_through(
+            context,
+            destination,
+            lambda wizard: wizard.forward_until(None),
+            extra=(f'/VAULT="{vault}"',),
+        )
+        recorded = _registry_value(_STATE_KEY, _VAULT_VALUE)
+        if recorded is None or not _same_location(Path(recorded), vault):
+            raise ScenarioError(f"the recorded vault is {recorded!r}, expected {str(vault)!r}")
+        for name in (_MEMORY_VAULT_VALUE, _RUNBOOK_VAULT_VALUE):
+            value = _registry_value(_STATE_KEY, name)
+            if value is not None:
+                raise ScenarioError(f"default choices recorded {name} = {value!r}")
+    finally:
+        _uninstall(context, destination)
+    return evidence
+
+
+def scenario_wizard_unticked_memory_box(context: Context) -> dict[str, Any]:
+    """Unticking the separate memory folder is the way back to one folder."""
+    vault = _vault_folder(context, "docs-vault")
+    memory = _vault_folder(context, "memory-vault")
+    destination = context.root / "app-memory"
+    installed = _install(
+        context,
+        destination=destination,
+        vault_argument=f'/VAULT="{vault}"',
+        extra=(f'/MEMORYVAULT="{memory}"',),
+    )
+    try:
+        if installed.returncode != 0:
+            raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
+        if _registry_value(_STATE_KEY, _MEMORY_VAULT_VALUE) is None:
+            raise ScenarioError("the memory folder was not recorded, so nothing can be measured")
+
+        def untick(wizard: Wizard) -> None:
+            box = wizard.checkbox(_MEMORY_CHECKBOX_LABEL)
+            if not wizard.is_checked(box):
+                raise ScenarioError("the recorded memory folder did not tick its box")
+            wizard.toggle(box)
+            wizard.forward_until(None)
+
+        evidence = _click_through(context, destination, untick, extra=(f'/VAULT="{vault}"',))
+        left = _registry_value(_STATE_KEY, _MEMORY_VAULT_VALUE)
+        if left is not None:
+            raise ScenarioError(f"the memory folder is still recorded: {left!r}")
+    finally:
+        _uninstall(context, destination)
+    return evidence
+
+
+def scenario_wizard_empty_folder_refused(context: Context) -> dict[str, Any]:
+    """Negative control: proves that this check can see a refusal."""
+    vault = _vault_folder(context, "refused-vault")
+    destination = context.root / "app-refused"
+    refusal: list[str] = []
+
+    def empty(wizard: Wizard) -> None:
+        first = wizard.page()
+        wizard.empty_first_folder()
+        box = wizard.forward()
+        if box is None:
+            raise ScenarioError("an empty notes folder was accepted", evidence=wizard.snapshot())
+        refusal.extend(box)
+        if wizard.page() != first:
+            raise ScenarioError("the refusal left the page", evidence=wizard.snapshot())
+
+    # The wizard is closed by force while its box is open, so there is no exit code to hold.
+    evidence = _click_through(
+        context, destination, empty, extra=(f'/VAULT="{vault}"',), expect_exit=None
+    )
+    if (destination / "datacron.exe").exists():
+        _uninstall(context, destination)
+        raise ScenarioError("a refused page still installed the application")
+    return {**evidence, "refusal": refusal}
+
+
+def scenario_wizard_keep_after_resetconfig(context: Context) -> dict[str, Any]:
+    """/RESETCONFIG only preselects: choosing Keep must leave VAULT.yaml alone."""
+    vault = _vault_folder(context, "keep-vault")
+    destination = context.root / "app-keep"
+    installed = _install(context, destination=destination, vault_argument=f'/VAULT="{vault}"')
+    try:
+        if installed.returncode != 0:
+            raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
+        config = vault / ".datacron" / "VAULT.yaml"
+        # A reset writes the same default bytes: mark them so it cannot go unnoticed.
+        config.write_bytes(config.read_bytes() + b"# kept by the wizard check\n")
+        before = digest(config)
+
+        def keep(wizard: Wizard) -> None:
+            wizard.forward_until(_REINSTALL_PAGE_TITLE)
+            wizard.choose_option(0)
+            wizard.forward_until(None)
+
+        evidence = _click_through(
+            context, destination, keep, extra=(f'/VAULT="{vault}"', "/RESETCONFIG")
+        )
+        if digest(config) != before:
+            raise ScenarioError("choosing Keep did not keep the configuration")
+    finally:
+        _uninstall(context, destination)
+    return evidence
 
 
 async def smoke(executable: Path, vault: Path, env: dict[str, str]) -> dict[str, Any]:
@@ -1134,6 +1651,16 @@ _OPTIONAL_SCENARIOS: Final[
 )
 
 
+# Run by --interactive only: they show the wizard, so they are kept apart from the
+# silent round trip and report to their own file.
+_INTERACTIVE_SCENARIOS: Final[tuple[tuple[str, Callable[[Context], dict[str, Any]]], ...]] = (
+    ("wizard_default_choices_install", scenario_wizard_default_choices),
+    ("wizard_unticked_memory_box_returns_to_one_folder", scenario_wizard_unticked_memory_box),
+    ("wizard_empty_notes_folder_refused", scenario_wizard_empty_folder_refused),
+    ("wizard_keep_after_resetconfig", scenario_wizard_keep_after_resetconfig),
+)
+
+
 def _clean_environment() -> dict[str, str]:
     """Serve from a PATH that cannot reach a development Python or this checkout."""
     env = {
@@ -1152,6 +1679,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--report", required=True, type=Path)
     parser.add_argument("--allow-install", action="store_true")
+    parser.add_argument(
+        "--interactive",
+        action="store_true",
+        help="Click through the visible wizard instead of running the silent scenarios.",
+    )
     parser.add_argument("--timeout", type=int, default=_DEFAULT_TIMEOUT)
     parser.add_argument(
         "--only",
@@ -1217,6 +1749,9 @@ def _select_scenarios(
 ) -> tuple[list[tuple[str, Callable[[Context], dict[str, Any]]]], dict[str, list[str]]]:
     """Return the scenarios to run and, for those without inputs, the missing options."""
     wanted = set(arguments.only)
+    if arguments.interactive:
+        chosen = [(n, r) for n, r in _INTERACTIVE_SCENARIOS if not wanted or n in wanted]
+        return chosen, {}
     selected = [(name, run) for name, run in _SCENARIOS if not wanted or name in wanted]
     unavailable: dict[str, list[str]] = {}
     for name, run, required in _OPTIONAL_SCENARIOS:
@@ -1252,7 +1787,7 @@ def main() -> int:
     results: dict[str, Any] = {}
     failures: list[str] = []
     inconclusive: list[str] = []
-    not_covered: list[str] = [_MANUAL_STEP]
+    not_covered: list[str] = [] if arguments.interactive else [_MANUAL_STEP]
     for name, missing in unavailable.items():
         reason = f"{name}: not run, missing {', '.join(missing)}"
         if arguments.require_ripgrep_scenarios:
@@ -1300,7 +1835,11 @@ def main() -> int:
         "failed": failures,
         "inconclusive": inconclusive,
         "not_covered": not_covered,
-        "scope": "disposable_windows_silent_install_not_interactive_gui",
+        "scope": (
+            "disposable_windows_interactive_wizard"
+            if arguments.interactive
+            else "disposable_windows_silent_install_not_interactive_gui"
+        ),
     }
     arguments.report.parent.mkdir(parents=True, exist_ok=True)
     arguments.report.write_text(json.dumps(report, indent=2), encoding="utf-8")

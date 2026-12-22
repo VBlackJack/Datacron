@@ -99,6 +99,14 @@ jobs:
           $noticesHash = (Get-FileHash -LiteralPath packaging\windows\ripgrep-notices.txt -Algorithm SHA256).Hash.ToLowerInvariant()
           uv run --frozen --no-sync --extra build --extra dev python scripts/verify_windows_install.py --allow-install --installer dist-installer/Datacron-Setup.exe --sha256 $candidateHash --ripgrep-sha256 $lockExe --ripgrep-notices-sha256 $noticesHash --no-ripgrep-installer dist-installer/Datacron-Setup-no-ripgrep.exe --no-ripgrep-sha256 $noRipgrepHash --require-ripgrep-scenarios --report install-evidence.json
           if ($LASTEXITCODE -ne 0) { throw 'Installer verification failed.' }
+      - name: Verify the wizard can be clicked through
+        shell: pwsh
+        env:
+          DATACRON_DISPOSABLE_MACHINE: '1'
+        run: |
+          $candidateHash = (Get-FileHash -LiteralPath dist-installer/Datacron-Setup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          uv run --frozen --no-sync --extra build --extra dev python scripts/verify_windows_install.py --allow-install --interactive --installer dist-installer/Datacron-Setup.exe --sha256 $candidateHash --report install-interactive-evidence.json
+          if ($LASTEXITCODE -ne 0) { throw 'Interactive installer verification failed.' }
       - name: Measure concurrent sessions
         if: github.event_name != 'pull_request'
         run: uv run --frozen --no-sync --extra build --extra dev python scripts/benchmark_sessions.py --sizes 100 1000 5000 --clients 3 --repeats 10 > session-evidence.json
