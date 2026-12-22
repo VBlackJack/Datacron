@@ -710,15 +710,16 @@ def _match_terms(snippet: str, question: str) -> tuple[str, ...]:
     """Words that locate a match: what the index highlighted, else the question's.
 
     The question's common words would otherwise outweigh the word that answers it.
-    A redacted snippet carries no highlight, only the bold text of its author, so a
-    bold run counts only when the question holds its words.
+    A highlight may be a synonym the question does not hold. A redacted snippet
+    carries none, only the bold text of its author, so there a bold run counts only
+    when the question holds its words.
     """
-    asked = set(_WORD_PATTERN.findall(fold_in_place(question)))
-    highlighted = [
-        run
-        for run in _HIGHLIGHT_PATTERN.findall(snippet)
-        if set(_WORD_PATTERN.findall(fold_in_place(run))) <= asked
-    ]
+    highlighted = _HIGHLIGHT_PATTERN.findall(snippet)
+    if REDACTED in snippet:
+        asked = set(_WORD_PATTERN.findall(fold_in_place(question)))
+        highlighted = [
+            run for run in highlighted if set(_WORD_PATTERN.findall(fold_in_place(run))) <= asked
+        ]
     return tuple(dict.fromkeys(highlighted or _QUESTION_WORD_PATTERN.findall(question)))
 
 
