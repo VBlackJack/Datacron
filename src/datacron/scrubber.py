@@ -26,7 +26,11 @@ from typing import Any, Final, Literal, cast
 from uuid import uuid4
 
 from datacron.core.config import Settings
-from datacron.core.durability import WritePolicy, read_bytes_with_windows_retry
+from datacron.core.durability import (
+    WritePolicy,
+    read_bytes_with_windows_retry,
+    single_attempt_reads,
+)
 from datacron.core.hashing import index_generation_hash, sha256_bytes
 from datacron.core.link_guards import assert_unlinked_host_path
 from datacron.core.logger import get_logger
@@ -324,7 +328,8 @@ async def run_integrity_scrub(
             break
         rel_path = paths[position]
         expected_hash = indexed[rel_path][1]
-        note_anomaly, size_bytes = await _check_note(rel_path, expected_hash, scope)
+        with single_attempt_reads():
+            note_anomaly, size_bytes = await _check_note(rel_path, expected_hash, scope)
         if note_observer is not None:
             note_observer(rel_path)
         anomalies.pop(("note", rel_path), None)

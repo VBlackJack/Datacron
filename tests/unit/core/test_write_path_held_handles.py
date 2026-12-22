@@ -19,12 +19,15 @@ import asyncio
 import contextlib
 import io
 import os
+import stat
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -32,8 +35,15 @@ from typer.testing import CliRunner
 from datacron.cli import app
 from datacron.core import batch_transaction, durability
 from datacron.core.bounded_io import BOUNDED_READ_CHUNK_BYTES, read_at_most
+from datacron.core.config import Settings
 from datacron.core.durability import RecoveryRequiredError
-from datacron.core.vault_writer import EXPECTED_ABSENT, WriteConflictError
+from datacron.core.operation_log import OperationLogError
+from datacron.core.vault import build_configured_reader
+from datacron.core.vault_writer import (
+    EXPECTED_ABSENT,
+    FilesystemVaultWriter,
+    WriteConflictError,
+)
 
 from .test_batch_transaction import (
     _CONFIRMATION_TOKEN,
@@ -428,3 +438,251 @@ async def test_a_leftover_batch_receipt_does_not_block_the_next_preview(
         projected_report_sha256=_PROJECTED_REPORT_SHA256,
         operation=_context(bundle),
     )
+
+
+def _hold_at(point: str, path: Path, *, share: int = _SHARE_NOTHING) -> tuple[Any, Any]:
+    """Return a fault injector that takes ``path`` at ``point``, and its release."""
+    contexts: list[Any] = []
+
+    def inject(current: str) -> None:
+        if current == point and not contexts:
+            contexts.append(_held(path, share=share))
+            contexts[0].__enter__()
+
+    def release() -> None:
+        contexts.pop().__exit__(None, None, None)
+
+    return inject, release
+
+
+@windows_only
+async def test_a_journal_held_during_apply_is_recovered_by_the_next_write(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    writer = _writer(vault)
+    await writer.write_note_atomic(
+        "first.md", "first\n", overwrite=False, operation=_operation_context()
+    )
+    bundle = _move_bundle_with_sidecar(vault)
+    inject, release = _hold_at(
+        "after_source_delete", vault / ".datacron" / "oplog" / "operations.jsonl"
+    )
+
+    with pytest.raises(batch_transaction.BatchConflictError, match="stays pending"):
+        await _apply(writer, bundle, fault_injector=inject)
+    release()
+    await writer.write_note_atomic("after.md", "later\n", overwrite=False)
+
+    assert not _pending_path(vault, bundle).exists()
+    assert sorted(path.name for path in (vault / "notes").glob("*.md")) == ["new.md"]
+
+
+async def test_a_damaged_journal_still_refuses(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    writer = _writer(vault)
+    await writer.write_note_atomic(
+        "first.md", "first\n", overwrite=False, operation=_operation_context()
+    )
+    bundle = _create_bundle(vault, _note(_FIRST_ID, "After"))
+    await _leave_pending(writer, bundle)
+    journal = vault / ".datacron" / "oplog" / "operations.jsonl"
+    journal.write_bytes(b"not a record\n")
+    restarted = _writer(vault)
+
+    with pytest.raises(OperationLogError):
+        await restarted.recover_operations()
+
+    assert restarted._batch_transaction.recovery_deferred_by_read is False
+
+
+async def test_a_failure_that_leaves_nothing_pending_defers_nothing(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    writer = _writer(vault)
+
+    def refused() -> None:
+        raise PermissionError(13, "held")
+
+    with pytest.raises(PermissionError):
+        await _apply(writer, _create_bundle(vault, _note(_FIRST_ID, "After")), validator=refused)
+
+    assert writer._batch_transaction.recovery_deferred_by_read is False
+
+
+@windows_only
+async def test_an_unreadable_file_during_apply_is_named(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    other = vault / "notes" / "other.md"
+    other.parent.mkdir(parents=True)
+    other.write_bytes(_note(_SECOND_ID, "Other"))
+    bundle = _create_bundle(vault, _note(_FIRST_ID, "After"))
+    inject, release = _hold_at("after_pending_write", other)
+
+    try:
+        with pytest.raises(RecoveryRequiredError, match=r"could not read notes/other\.md"):
+            await _apply(_writer(vault), bundle, fault_injector=inject)
+    finally:
+        release()
+
+
+@windows_only
+async def test_marks_that_cannot_be_removed_never_slow_a_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    writer = _writer(vault)
+    journal = writer._operation_journal
+    cleanup = vault / ".datacron" / "oplog" / "cleanup"
+    for index in range(12):
+        journal.mark_committed_debris(f"held-{index}")
+    (cleanup / "a-folder").mkdir()
+    (cleanup / "read-only").write_bytes(b"")
+    os.chmod(cleanup / "read-only", stat.S_IREAD)
+    closers = [_open_handle(cleanup / f"held-{index}", _SHARE_READ_WRITE) for index in range(12)]
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+
+    try:
+        await writer.write_note_atomic("note.md", "text\n", overwrite=False)
+    finally:
+        for close in closers:
+            close()
+        os.chmod(cleanup / "read-only", stat.S_IWRITE)
+
+    assert sleeps == []
+
+
+async def test_the_shared_id_scan_never_fails_a_committed_repair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    operation_id = await _blocked_by_a_missing_note(vault, _note(_FIRST_ID, "Renamed"))
+
+    def fail(_self: object, _note_id: str) -> Iterator[Path]:
+        raise OSError("scan failed")
+
+    monkeypatch.setattr(FilesystemVaultWriter, "_notes_with_frontmatter_id", fail)
+
+    result = await _writer(vault).repair_recovery(
+        operation_id, "restore-before", expected_disk_hash=EXPECTED_ABSENT, actor="test"
+    )
+
+    assert result.shared_id_paths == ()
+    assert (vault / "gone" / "note.md").is_file()
+
+
+async def test_the_shared_id_scan_runs_outside_the_writer_lock_and_names_outside_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    extra = tmp_path / "extra"
+    extra.mkdir()
+    content = _note(_FIRST_ID, "Renamed")
+    (extra / "copy.md").write_bytes(content)
+    operation_id = await _blocked_by_a_missing_note(vault, content)
+    settings = Settings(write_paths=[vault], extra_read_vaults={"extra": extra})
+    real_scan = FilesystemVaultWriter._notes_with_frontmatter_id
+
+    def scan(self: FilesystemVaultWriter, note_id: str) -> Iterator[Path]:
+        # Another writer must be able to write while the scan runs.
+        asyncio.run(_writer(vault).write_note_atomic("meanwhile.md", "x\n", overwrite=False))
+        return real_scan(self, note_id)
+
+    monkeypatch.setattr(FilesystemVaultWriter, "_notes_with_frontmatter_id", scan)
+
+    result = await FilesystemVaultWriter(vault, settings).repair_recovery(
+        operation_id, "restore-before", expected_disk_hash=EXPECTED_ABSENT, actor="test"
+    )
+
+    assert result.shared_id_paths == (str((extra / "copy.md").resolve()),)
+    assert (vault / "meanwhile.md").is_file()
+
+
+@windows_only
+async def test_a_scan_tries_each_unreadable_note_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    for index in range(8):
+        (vault / f"held-{index}.md").write_bytes(b"x\n")
+    (vault / "free.md").write_bytes(b"free\n")
+    reader = build_configured_reader(vault, read_only=True, settings=Settings(write_paths=[vault]))
+    closers = [_open_handle(vault / f"held-{index}.md", _SHARE_NOTHING) for index in range(8)]
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+
+    try:
+        notes = await reader.list_notes()
+    finally:
+        for close in closers:
+            close()
+
+    assert [note.rel_path for note in notes] == ["free.md"]
+    assert sleeps == []
+
+
+async def _committed_batch_with_a_leftover(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[FilesystemVaultWriter, Path, str]:
+    writer = _writer(vault)
+    bundle = _create_bundle(vault, _note(_FIRST_ID, "After"))
+
+    def refuse(_batch_id: str, *, retry: bool = True) -> None:
+        raise PermissionError(13, "held")
+
+    with monkeypatch.context() as held:
+        held.setattr(_transaction(writer), "_remove_pending", refuse)
+        await _apply(writer, bundle)
+    return writer, _pending_path(vault, bundle), bundle.manifest_sha256
+
+
+async def test_a_receipt_arriving_during_the_cleanup_refuses_the_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    writer, leftover, _batch_id = await _committed_batch_with_a_leftover(vault, monkeypatch)
+    transaction = _transaction(writer)
+    arrived = leftover.with_name(f"{'b' * 64}.json")
+    real_cleanup = transaction.finish_committed_cleanup
+
+    def cleanup_then_sync_client() -> frozenset[str]:
+        content = leftover.read_bytes()
+        committed = real_cleanup()
+        leftover.write_bytes(content)
+        transaction._journal.mark_committed_debris(leftover.stem)
+        arrived.write_bytes(content)
+        return committed
+
+    monkeypatch.setattr(transaction, "finish_committed_cleanup", cleanup_then_sync_client)
+
+    with pytest.raises(RecoveryRequiredError, match="must be recovered explicitly"):
+        await writer.write_note_atomic("other.md", "later\n", overwrite=False)
+
+    assert not (vault / "other.md").exists()
+
+
+@windows_only
+async def test_a_leftover_held_with_its_commit_receipt_is_a_recovery_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    writer, leftover, batch_id = await _committed_batch_with_a_leftover(vault, monkeypatch)
+    receipt = vault / ".datacron" / "oplog" / "batches" / "committed" / f"{batch_id}.json"
+    assert receipt.is_file()
+
+    with (
+        _held(leftover, share=_SHARE_READ_WRITE),
+        _held(receipt),
+        pytest.raises(RecoveryRequiredError, match="must be recovered explicitly"),
+    ):
+        await writer.write_note_atomic("other.md", "later\n", overwrite=False)
+
+    await writer.write_note_atomic("other.md", "later\n", overwrite=False)
+    assert not leftover.exists()
