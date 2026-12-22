@@ -33,7 +33,6 @@ from datacron.core.memory_protocol import (
     SESSION_SUBJECT_CHARS,
 )
 from datacron.core.models import Note
-from datacron.core.paths import PathConfinementError
 from datacron.core.scope import NoteAdmissionError
 from datacron.core.temporal import rerank_temporal
 from datacron.indexing.ripgrep import effective_ripgrep_path, ripgrep_available
@@ -303,7 +302,8 @@ async def _load_sources(
             continue
         try:
             note = await app.vault_reader.read_note(app.scope.authorize_note_rel_path(path))
-        except (ValueError, FileNotFoundError, NoteAdmissionError, PathConfinementError):
+        except (ValueError, OSError, NoteAdmissionError):
+            # OSError also covers a locked file and a confinement refusal.
             result["unavailable"] += 1
             continue
         if path not in app.settings.session_context_paths and path not in (note_paths or []):

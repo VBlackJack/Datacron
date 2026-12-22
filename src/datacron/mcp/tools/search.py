@@ -16,8 +16,11 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import PurePath
 from typing import TYPE_CHECKING, Any, Final
 
@@ -66,7 +69,12 @@ from datacron.mcp.tools.payloads import (
     _sanitize_retrieval_metadata,
     _validate_frontmatter_filter,
 )
-from datacron.mcp.tools.retrieval import SearchIndexStaleError, bound_results, protect_results
+from datacron.mcp.tools.retrieval import (
+    SearchIndexStaleError,
+    bound_results,
+    collect_locked_notes,
+    protect_results,
+)
 from datacron.organization.freshness import declares_review_windows, freshness_payload, utc_today
 
 if TYPE_CHECKING:
@@ -115,17 +123,18 @@ async def _search_text_impl(
         return _error_response("search_text", exc, started, query=query, folder=folder)
     filters = _search_filters(folder=scope_folder, tags=tags, frontmatter=frontmatter)
     try:
-        raw_results, note_matches, repair = await _retrieve_ranked_results(
-            app,
-            query=cleaned,
-            bounded_limit=bounded_limit,
-            include_superseded=include_superseded,
-            folder=scope_folder,
-            tags=tags,
-            frontmatter=frontmatter,
-            group_by_note=group_by_note,
-            timings_ms=timings_ms,
-        )
+        with collect_locked_notes() as skipped, collect_skipped_repairs() as stale_index:
+            raw_results, note_matches, repair, limit_reached = await _retrieve_ranked_results(
+                app,
+                query=cleaned,
+                bounded_limit=bounded_limit,
+                include_superseded=include_superseded,
+                folder=scope_folder,
+                tags=tags,
+                frontmatter=frontmatter,
+                group_by_note=group_by_note,
+                timings_ms=timings_ms,
+            )
         freshness_by_note = await _search_freshness_by_note(app, raw_results)
     except (DuplicateNoteIdentityError, SearchIndexStaleError) as exc:
         return _error_response("search_text", exc, started, query=query)
@@ -154,7 +163,13 @@ async def _search_text_impl(
         "returned": len(results),
         "limit_applied": bounded_limit,
         "truncated_for_tokens": truncated_for_tokens,
+        # A full page says nothing about what was left out, so it is announced.
+        "limit_reached": limit_reached,
     }
+    if stale_index:
+        payload["index_repair_skipped"] = True
+    if skipped:
+        payload["skipped_unreadable_notes"] = len(skipped)
     if filters:
         payload["filters"] = filters
     if group_by_note:
@@ -255,7 +270,7 @@ async def _retrieve_ranked_results(
     frontmatter: dict[str, str] | None,
     group_by_note: bool,
     timings_ms: dict[str, float],
-) -> tuple[list[SearchResult], dict[str, int], ReconcileStats]:
+) -> tuple[list[SearchResult], dict[str, int], ReconcileStats, bool]:
     """Repair, search, re-rank, optionally collapse by note, and redact, with timings."""
     stage_started = time.perf_counter()
     repair = await _repair_index_on_read(app)
@@ -316,7 +331,9 @@ async def _retrieve_ranked_results(
         )
         timings_ms["note_matches"] = _elapsed_ms(stage_started)
 
-    return await protect_results(app, results), note_matches, repair
+    # Counted before protection drops hits: the limit was still what cut the list.
+    limit_reached = len(results) >= bounded_limit
+    return await protect_results(app, results), note_matches, repair, limit_reached
 
 
 def _collapse_by_note(results: list[SearchResult]) -> list[SearchResult]:
@@ -381,7 +398,8 @@ async def _search_regex_impl(
     # stderr, and the indexed fallback compiles with Python before any index read.
     bounded_limit = _bounded_count(limit, app.settings.max_result_count)
     try:
-        repair = await _repair_index_on_read(app)
+        with collect_skipped_repairs() as stale_index:
+            repair = await _repair_index_on_read(app)
         search_root = app.scope.authorize_path(app.vault_root, "read")
         if glob is not None:
             matches_vault_glob("", glob)  # Validate even when the index is empty.
@@ -411,8 +429,10 @@ async def _search_regex_impl(
             max_frame_bytes=app.settings.regex_max_frame_bytes,
             **rg_kwargs,
         )
+        limit_reached = len(raw_results) >= bounded_limit
         raw_results = _filter_admitted_results(app, raw_results)
-        raw_results = await protect_results(app, raw_results)
+        with collect_locked_notes() as skipped:
+            raw_results = await protect_results(app, raw_results)
     except (
         FileNotFoundError,
         RegexFallbackError,
@@ -450,7 +470,12 @@ async def _search_regex_impl(
         "returned": len(results),
         "limit_applied": bounded_limit,
         "truncated_for_tokens": truncated_for_tokens,
+        "limit_reached": limit_reached,
     }
+    if stale_index:
+        payload["index_repair_skipped"] = True
+    if skipped:
+        payload["skipped_unreadable_notes"] = len(skipped)
     if repair["reindexed_notes"] or repair["deleted_notes"]:
         payload["index_repair"] = repair
     _audit(
@@ -473,6 +498,7 @@ async def _get_backlinks_impl(
     *,
     target: str,
     limit: int,
+    offset: int = 0,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     bounded_limit = _bounded_count(limit, app.settings.max_result_count)
@@ -484,17 +510,41 @@ async def _get_backlinks_impl(
             started,
             target=target,
         )
+    if offset < 0:
+        return _error_response(
+            "get_backlinks",
+            ValueError("offset must be zero or positive"),
+            started,
+            target=target,
+        )
 
+    stage = "scan"
+    resolved_id: str | None = None
+    sources: list[dict[str, Any]] = []
+    truncated = False
+    skipped: set[str] = set()
     try:
+        # The repair comes first: resolving against the index and alias cache of a
+        # moment ago answered "no backlinks" for a note another process just wrote.
+        with collect_skipped_repairs() as stale_index:
+            repair = await _repair_index_on_read(app)
+        stage = "resolution"
+        await _refresh_alias_cache(app)
         resolved_id = await _resolve_backlink_target(app, cleaned)
-    except Exception as exc:
+        if resolved_id is not None:
+            stage = "scan"
+            with collect_locked_notes() as skipped:
+                sources, truncated = await _find_backlink_sources(
+                    app, resolved_id, cleaned, bounded_limit, offset
+                )
+    except (DuplicateNoteIdentityError, SearchIndexStaleError) as exc:
         # A duplicate identity is a typed, actionable refusal; anything else is opaque.
-        return (
-            _error_response("get_backlinks", exc, started, target=target)
-            if isinstance(exc, DuplicateNoteIdentityError)
-            else _internal_error_response(
-                "get_backlinks", started, stage="resolution", target=target
-            )
+        context = {} if resolved_id is None else {"resolved_note_id": resolved_id}
+        return _error_response("get_backlinks", exc, started, target=target, **context)
+    except Exception:
+        context = {} if resolved_id is None else {"resolved_note_id": resolved_id}
+        return _internal_error_response(
+            "get_backlinks", started, stage=stage, target=target, **context
         )
 
     if resolved_id is None:
@@ -504,7 +554,13 @@ async def _get_backlinks_impl(
             "results": [],
             "returned": 0,
             "limit_applied": bounded_limit,
+            "offset": offset,
+            "next_offset": None,
         }
+        if repair["reindexed_notes"] or repair["deleted_notes"]:
+            payload_unresolved["index_repair"] = repair
+        if stale_index:
+            payload_unresolved["index_repair_skipped"] = True
         _audit(
             "get_backlinks",
             started,
@@ -513,18 +569,6 @@ async def _get_backlinks_impl(
             returned=0,
         )
         return payload_unresolved
-
-    try:
-        repair = await _repair_index_on_read(app)
-        sources, truncated = await _find_backlink_sources(app, resolved_id, cleaned, bounded_limit)
-    except (DuplicateNoteIdentityError, SearchIndexStaleError) as exc:
-        return _error_response(
-            "get_backlinks", exc, started, target=target, resolved_note_id=resolved_id
-        )
-    except Exception:
-        return _internal_error_response(
-            "get_backlinks", started, stage="scan", target=target, resolved_note_id=resolved_id
-        )
 
     payload: dict[str, Any] = {
         "target": _redact_retrieval_text(app, cleaned),
@@ -540,7 +584,13 @@ async def _get_backlinks_impl(
         # looks for one source past the page, so exactly `limit` sources is not
         # reported as truncated.
         "truncated": truncated,
+        "offset": offset,
+        "next_offset": offset + bounded_limit if truncated else None,
     }
+    if stale_index:
+        payload["index_repair_skipped"] = True
+    if skipped:
+        payload["skipped_unreadable_notes"] = len(skipped)
     if repair["reindexed_notes"] or repair["deleted_notes"]:
         payload["index_repair"] = repair
     _audit(
@@ -634,6 +684,22 @@ def _search_result_summary(
     return summary
 
 
+_SKIPPED_REPAIRS: ContextVar[list[str] | None] = ContextVar(
+    "datacron_skipped_repairs", default=None
+)
+
+
+@contextmanager
+def collect_skipped_repairs() -> Iterator[list[str]]:
+    """Collect why a read repair inside this scope was skipped, if one was."""
+    skipped: list[str] = []
+    token = _SKIPPED_REPAIRS.set(skipped)
+    try:
+        yield skipped
+    finally:
+        _SKIPPED_REPAIRS.reset(token)
+
+
 async def _repair_index_on_read(app: DatacronApp) -> ReconcileStats:
     """Synchronize the FTS index with the live vault before index-backed reads.
 
@@ -657,34 +723,63 @@ async def _repair_index_on_read(app: DatacronApp) -> ReconcileStats:
             and not pending_stale
         ):
             return _throttled_repair_stats()
-
-        # One walk per sweep. Its keys are the paths this scope admits as live
-        # notes, which is the answer list_notes used to buy a second time, once
-        # per indexed note, right after this returns.
-        live = await app.vault_reader.stat_notes()
-        app.repair_state.live_note_paths = frozenset(live)
-        if not app.write_policy.writes_allowed:
-            indexed = await app.store.list_indexed_notes_with_mtime()
-            stats: ReconcileStats = {
-                "checked_notes": len(live),
-                "indexed_notes_before": len(indexed),
-                "reindexed_notes": 0,
-                "deleted_notes": 0,
-                "skipped_notes": len(live),
-            }
-        else:
-            stats = await reconcile(
-                app.store,
-                app.vault_reader,
-                app.chunker,
-                mtime_gate=True,
-                live=live,
-                rechunk_paths=stale,
-            )
-            app.repair_state.stale_note_paths.difference_update(stale)
+        try:
+            stats = await _sweep_index(app, stale)
+        except sqlite3.OperationalError as exc:
+            if not _is_database_locked(exc):
+                raise
+            # Another process holds the writer. A read has no reason to fail over
+            # that: it serves the index as it stands and the next read sweeps again.
+            _LOGGER.warning("Index repair skipped, the index is locked: %s", exc)
+            collector = _SKIPPED_REPAIRS.get()
+            if collector is not None:
+                collector.append(str(exc))
+            await app.vault_reader.invalidate_alias_cache()
+            return _throttled_repair_stats()
         app.repair_state.last_sweep_completed_at = _repair_clock()
 
     await _invalidate_alias_cache_if_index_changed(app, stats)
+    return stats
+
+
+def _is_database_locked(exc: sqlite3.OperationalError) -> bool:
+    """Return whether SQLite refused because another connection holds the lock."""
+    name = getattr(exc, "sqlite_errorname", "")
+    return name.startswith(("SQLITE_BUSY", "SQLITE_LOCKED"))
+
+
+async def _sweep_index(app: DatacronApp, stale: frozenset[str]) -> ReconcileStats:
+    """Walk the vault once and bring the index up to date, under the reconcile lock."""
+    # One walk per sweep. Its keys are the paths this scope admits as live
+    # notes, which is the answer list_notes used to buy a second time, once
+    # per indexed note, right after this returns.
+    live = await app.vault_reader.stat_notes()
+    app.repair_state.live_note_paths = frozenset(live)
+    if not app.write_policy.writes_allowed:
+        # Nothing reconciles here, so an external edit moves no generation:
+        # the walk itself is what says the alias cache is out of date.
+        walk = hash(frozenset((path, mtime) for path, (_, mtime) in live.items()))
+        if walk != app.repair_state.read_only_walk:
+            app.repair_state.read_only_walk = walk
+            await app.vault_reader.invalidate_alias_cache()
+        indexed = await app.store.list_indexed_notes_with_mtime()
+        stats: ReconcileStats = {
+            "checked_notes": len(live),
+            "indexed_notes_before": len(indexed),
+            "reindexed_notes": 0,
+            "deleted_notes": 0,
+            "skipped_notes": len(live),
+        }
+    else:
+        stats = await reconcile(
+            app.store,
+            app.vault_reader,
+            app.chunker,
+            mtime_gate=True,
+            live=live,
+            rechunk_paths=stale,
+        )
+        app.repair_state.stale_note_paths.difference_update(stale)
     return stats
 
 
@@ -743,6 +838,19 @@ async def _invalidate_alias_cache_if_index_changed(app: DatacronApp, stats: Reco
         await app.vault_reader.invalidate_alias_cache()
 
 
+async def _refresh_alias_cache(app: DatacronApp) -> None:
+    """Drop the alias cache when the index moved since it was built.
+
+    This process's own sweep only reports what it changed itself. Another process
+    that indexed a note first leaves nothing for that sweep to find, and only the
+    store generation says the vault is no longer what the cache was built from.
+    """
+    generation = await app.store.get_generation()
+    if generation != app.repair_state.alias_generation:
+        await app.vault_reader.invalidate_alias_cache()
+        app.repair_state.alias_generation = generation
+
+
 async def _resolve_backlink_target(app: DatacronApp, target: str) -> str | None:
     """Return a note_id from a ULID or an alias, or None if unresolved."""
     if _ULID_PATTERN.match(target):
@@ -757,6 +865,7 @@ async def _find_backlink_sources(
     target_note_id: str,
     target_alias: str,
     limit: int,
+    offset: int = 0,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Scan indexed wikilink metadata and return source chunks pointing at the target.
 
@@ -765,7 +874,7 @@ async def _find_backlink_sources(
     A small alias-resolution cache amortizes the per-link cost when multiple
     chunks reference the same target string.
 
-    Returns the page of sources and whether more sources exist past it.
+    Returns the page of sources past ``offset`` and whether more exist after it.
     """
     target_alias_lower = target_alias.strip().lower()
     alias_cache: dict[str, str | None] = {target_alias_lower: target_note_id}
@@ -785,6 +894,8 @@ async def _find_backlink_sources(
     # open across that rebuild held the database snapshot for seconds: writers in
     # another Datacron process then failed with "database is locked".
     candidates = [source async for source in app.store.iter_wikilink_sources()]
+    # Pages are cut from this order, so it must not move when a note is re-indexed.
+    candidates.sort(key=lambda source: (source.note_rel_path, source.chunk_id))
     for source in candidates:
         admitted = admission_cache.get(source.note_rel_path)
         if admitted is None:
@@ -800,10 +911,10 @@ async def _find_backlink_sources(
             continue
         seen_chunk_ids.add(source.chunk_id)
         matched_ids.append(source.chunk_id)
-        if len(matched_ids) > limit:
+        if len(matched_ids) > offset + limit:
             break
-    truncated = len(matched_ids) > limit
-    matched_ids = matched_ids[:limit]
+    truncated = len(matched_ids) > offset + limit
+    matched_ids = matched_ids[offset : offset + limit]
 
     by_id = await app.store.chunks_by_ids(matched_ids)
     # A chunk can vanish between the scan and this fetch if another request reindexed

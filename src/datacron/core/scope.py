@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import stat
 import unicodedata
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import AbstractAsyncContextManager
@@ -201,6 +202,37 @@ def _first_link_below(root: Path, parts: tuple[str, ...]) -> Path | None:
         if _is_link(component_stat):
             return current
     return None
+
+
+def _is_plain_walked_file(path: Path, directories: dict[str, bool]) -> bool:
+    """Return whether ``path`` is proven to be a regular file that resolves to itself.
+
+    ``directories`` remembers, for one walk, which parents resolve to their own
+    spelling: resolving a directory once replaces resolving every note in it. The
+    comparison is on the exact strings, so a parent reached through a link, or
+    spelled otherwise than the filesystem spells it, proves nothing. The entry
+    itself must then be an ordinary file: a symlink, a junction or any other
+    reparse point proves nothing either. ``False`` is never a refusal, only a
+    request for the full resolution.
+    """
+    parent = path.parent
+    key = str(parent)
+    own_resolution = directories.get(key)
+    if own_resolution is None:
+        try:
+            own_resolution = str(parent.resolve()) == key
+        except (OSError, RuntimeError, ValueError):
+            own_resolution = False
+        directories[key] = own_resolution
+    if not own_resolution:
+        return False
+    try:
+        leaf = os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    if not stat.S_ISREG(leaf.st_mode) or _is_link(leaf):
+        return False
+    return not getattr(leaf, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT
 
 
 class NoteAdmissionError(Exception):
@@ -573,6 +605,42 @@ class SingleTenantVaultScope:
             return False
         return resolved.is_file()
 
+    def walk_admission(self) -> Callable[[str, Path], bool]:
+        """Return the admission test for the pairs of one vault walk.
+
+        It answers as :meth:`admits_walked_note` does, without a realpath per note:
+        on a vault of thousands of notes that resolution was most of every sweep.
+        A note the walk cannot prove to be an ordinary file in an ordinary folder
+        goes through :meth:`admits_walked_note` unchanged. The returned test holds
+        what it learned about directories, so it must not outlive its walk.
+        """
+        directories: dict[str, bool] = {}
+
+        def admits(rel_path: str, path: Path) -> bool:
+            if not _is_plain_walked_file(path, directories):
+                return self.admits_walked_note(rel_path, path)
+            return self._admits_plain_file(rel_path, path)
+
+        return admits
+
+    def _admits_plain_file(self, rel_path: str, path: Path) -> bool:
+        """:meth:`admits_walked_note` for a regular file that resolves to itself."""
+        if not any(path.is_relative_to(root) for root in self._resolved_roots):
+            return False
+        try:
+            canonical_rel = self._canonical_rel_path_for_resolved(path)
+        except PathConfinementError:
+            return False
+        canonical = str(PurePosixPath(*canonical_rel.parts))
+        if canonical != rel_path:
+            return self._admits_resolved_pair(rel_path, path)
+        try:
+            assert_vault_rel_path(rel_path)
+            self._assert_admitted_parts(PurePosixPath(canonical).parts, rel_path=rel_path)
+        except (NoteAdmissionError, PathConfinementError):
+            return False
+        return True
+
     def _admits_resolved_pair(self, rel_path: str, resolved: Path) -> bool:
         """Admit a pair whose two sides have to be resolved separately to compare."""
         try:
@@ -771,20 +839,14 @@ class ScopedVaultReader:
     async def note_paths(self) -> dict[str, Path]:
         self._scope.authorize_rel_path("", "read")
         notes = await self._delegate.note_paths()
-        return {
-            rel_path: path
-            for rel_path, path in notes.items()
-            if self._matches_stat_admission(rel_path, path)
-        }
+        admits = self._walk_admission()
+        return {rel_path: path for rel_path, path in notes.items() if admits(rel_path, path)}
 
     async def stat_notes(self) -> dict[str, tuple[Path, int]]:
         self._scope.authorize_rel_path("", "read")
         notes = await self._delegate.stat_notes()
-        return {
-            rel_path: value
-            for rel_path, value in notes.items()
-            if self._matches_stat_admission(rel_path, value[0])
-        }
+        admits = self._walk_admission()
+        return {rel_path: value for rel_path, value in notes.items() if admits(rel_path, value[0])}
 
     async def resolve_alias(self, alias: str) -> str | None:
         resolved_id = await self._delegate.resolve_alias(alias)
@@ -832,8 +894,15 @@ class ScopedVaultReader:
             return False
         return returned == admitted and (expected_path is None or returned == expected_path)
 
-    def _matches_stat_admission(self, rel_path: str, path: Path) -> bool:
-        return self._scope.admits_walked_note(rel_path, path)
+    def _walk_admission(self) -> Callable[[str, Path], bool]:
+        """Return the admission test for one walk of the delegate.
+
+        Only the canonical scope knows how a walked note can be proven without
+        resolving it. An injected or composite scope is asked note by note.
+        """
+        if type(self._scope) is SingleTenantVaultScope:
+            return self._scope.walk_admission()
+        return self._scope.admits_walked_note
 
 
 @dataclass(frozen=True, slots=True)

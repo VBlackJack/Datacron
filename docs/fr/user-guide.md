@@ -50,7 +50,7 @@ il renvoie à Claude uniquement les notes ou fragments (chunks) pertinents. Conc
 | `get_note` | Lit une note précise par ULID, par identifiant de chunk ou par chemin relatif ; contenu paginé, chunk isolé, ou plan des titres. |
 | `search_text` | Recherche BM25 sur l'index FTS5 : snippets classés, notes obsolètes démotées par défaut. |
 | `search_regex` | Recherche littérale par expression régulière via ripgrep (syntaxe ripgrep), résolue vers les chunks indexés. Elle ne porte que sur le corps des notes : une correspondance dans le frontmatter n'est pas renvoyée. Sans ripgrep, le balayage porte sur les corps de chunks indexés, en syntaxe regex Python : plus lent. |
-| `get_backlinks` | Renvoie les chunks dont les wikilinks pointent vers un ULID ou un alias donné. |
+| `get_backlinks` | Renvoie les chunks dont les wikilinks pointent vers un ULID ou un alias donné ; paginer avec `offset`. |
 
 Par exemple, `list_notes(frontmatter={"confidence": "needs_verification", "origin": "ai"})`
 renvoie les notes qui correspondent aux deux paires. Les clés et les valeurs de frontmatter
@@ -363,6 +363,15 @@ Le budget de recherche comprend les résultats sérialisés, leurs métadonnées
 avec l'estimation de quatre caractères par token ; les champs externes et la requête répétée
 sont séparés. `truncated_for_tokens=true` signale une coupe ou une omission. Les extraits regex
 conservent la zone correspondante si elle tient, et le frontmatter ne consomme plus leur limite.
+
+Les réponses disent ce qu'elles laissent de côté. `limit_reached=true` signifie que la
+recherche s'est arrêtée à sa limite : d'autres correspondances peuvent exister.
+`get_backlinks` renvoie `next_offset` : répéter l'appel avec `offset=next_offset` jusqu'à null.
+`skipped_unreadable_notes` compte les notes que le système a refusé d'ouvrir (verrouillées par
+un autre programme, par exemple) : un résultat vide ne prouve alors pas une absence.
+`index_repair_skipped=true` signifie qu'un autre processus tenait l'index et que la réponse
+vient de l'index tel qu'il était avant les dernières modifications ; rappeler l'outil. Ces deux
+derniers champs n'apparaissent que lorsqu'ils s'appliquent.
 
 Sur une ligne inhabituellement grande, `regex_frame_too_large` indique qu'une trame JSON ripgrep
 dépasse `DATACRON_REGEX_MAX_FRAME_BYTES` (8 Mio par défaut). Réduis le glob ou augmente ce paramètre

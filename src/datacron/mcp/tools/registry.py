@@ -25,6 +25,7 @@ from pydantic import StrictBool, StrictInt
 from datacron.core.config import (
     DEFAULT_HISTORY_LIMIT,
     DEFAULT_MAX_RESULT_COUNT,
+    LIST_NOTES_MAX_RESULT_COUNT,
     TOOL_PROFILE_ESSENTIAL,
 )
 from datacron.core.scope import SingleTenantVaultScope
@@ -250,7 +251,8 @@ def register_tools(server: MCPServer[Any], app: Any) -> None:
             "offset/limit paginated list of notes in the vault, optionally scoped to "
             "a subfolder and/or filtered by tags or top-level frontmatter (for example, "
             "frontmatter={'confidence': 'needs_verification'}). Each entry includes the "
-            "stable ULID, title, tags, aliases, and timestamps."
+            f"stable ULID, title, tags, aliases, and timestamps. limit is at most "
+            f"{LIST_NOTES_MAX_RESULT_COUNT}; follow next_offset for the rest."
         ),
         annotations=_READ_ANNOTATIONS,
     )
@@ -364,7 +366,8 @@ def register_tools(server: MCPServer[Any], app: Any) -> None:
             "writable server refreshes changed notes automatically (at most once per "
             "repair interval); a read-only server needs `datacron index`. Searches "
             "note bodies only: a match inside frontmatter is not returned. The pattern "
-            "uses ripgrep syntax. Without `rg` on PATH it "
+            "uses ripgrep syntax. limit_reached=true means further matches may exist; "
+            "narrow the pattern or glob. Without `rg` on PATH it "
             "falls back to scanning indexed chunk bodies with Python regex syntax, "
             "which is slower and sees only indexed content."
         ),
@@ -386,12 +389,15 @@ def register_tools(server: MCPServer[Any], app: Any) -> None:
             "wikilink alias (resolved via title -> filename -> aliases). Empty list if "
             "unresolved or no incoming links. The scan stops at limit, so truncated=true "
             "means there are more incoming links than were returned and returned is not "
-            "a count of them; raise limit to see further."
+            "a count of them; call again with offset=next_offset to read them. limit "
+            "has a server ceiling."
         ),
         annotations=_READ_ANNOTATIONS,
     )
-    async def get_backlinks(target: str, limit: int = DEFAULT_MAX_RESULT_COUNT) -> dict[str, Any]:
-        return await _get_backlinks_impl(app, target=target, limit=limit)
+    async def get_backlinks(
+        target: str, limit: int = DEFAULT_MAX_RESULT_COUNT, offset: int = 0
+    ) -> dict[str, Any]:
+        return await _get_backlinks_impl(app, target=target, limit=limit, offset=offset)
 
     @server.tool(
         name="contradiction_scan",

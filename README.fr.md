@@ -257,7 +257,7 @@ Variables d'environnement utiles :
 | `DATACRON_WRITE_PATHS` | vide | allowlist d'écriture ; vide = write tools désactivés |
 | `DATACRON_POLICY_FILE` | non définie | complément explicite pour la politique verrouillée `policy.yaml` (fusionné au plafond le plus strict avec le chemin système de l'OS) |
 | `DATACRON_BLOCK_SECRET_WRITES` | `false` | garde d'écriture optionnelle qui refuse une écriture dont la note résultante contient un identifiant à haute confiance qu'elle ne contenait pas déjà (les charges de manifeste sont vérifiées en entier) |
-| `DATACRON_MAX_RESULT_COUNT` | `20` | nombre max de résultats retournés |
+| `DATACRON_MAX_RESULT_COUNT` | `20` | nombre max de résultats retournés (les pages de `list_notes` vont jusqu'à 100) |
 | `DATACRON_MAX_RESULT_TOKENS` | `8000` | budget token des résultats de recherche |
 | `DATACRON_REPAIR_MIN_INTERVAL_SECONDS` | `30` | intervalle minimal entre les sweeps repair-on-read ; `0` = chaque lecture |
 | `DATACRON_GET_NOTE_MAX_TOKENS` | `25000` | budget de `get_note(format="full")` |

@@ -37,6 +37,7 @@ __all__ = [
     "RUNBOOK_EVIDENCE",
     "RunbookEntry",
     "RunbookEntryError",
+    "capture_fields_summary",
     "entry_key",
     "provenance",
     "render_entry",
@@ -156,6 +157,22 @@ def _label(template: RunbookTemplate, name: str) -> str:
         return template.labels[name]
     except KeyError:
         raise RunbookEntryError(f"the template declares no label {name!r}") from None
+
+
+def capture_fields_summary() -> str:
+    """Return the fields each capture kind takes, optional ones in brackets.
+
+    Published in the tool schema from the same table the capture is checked
+    against, so a caller learns the names before a refusal teaches them.
+    """
+    summaries = []
+    for kind, (required_line, required_text, optional_line, optional_text) in _FIELDS.items():
+        summary = f"{kind}: {', '.join(sorted(required_line | required_text))}"
+        optional = sorted(optional_line | optional_text)
+        if optional:
+            summary = f"{summary} [{', '.join(optional)}]"
+        summaries.append(summary)
+    return "; ".join(summaries)
 
 
 def _clean_fields(kind: str, fields: Mapping[str, object]) -> dict[str, str]:

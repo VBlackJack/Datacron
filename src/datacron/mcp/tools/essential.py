@@ -28,11 +28,12 @@ import time
 import unicodedata
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Annotated, Any, Final
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from mcp.types import ToolAnnotations
+from pydantic import Field
 
 from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import (
@@ -82,13 +83,19 @@ from datacron.mcp.tools.payloads import (
     _sanitize_retrieval_metadata,
 )
 from datacron.mcp.tools.read import (
+    ExcerptFocus,
     _get_note_impl,
     _read_note_by_rel_path,
     _resolve_note,
     _serialized_chars,
+    fold_in_place,
 )
 from datacron.mcp.tools.retrieval import protect_note_title
-from datacron.mcp.tools.search import _repair_index_on_read, _search_text_impl
+from datacron.mcp.tools.search import (
+    _repair_index_on_read,
+    _search_text_impl,
+    collect_skipped_repairs,
+)
 from datacron.mcp.tools.subject_state import load_subject_notes
 from datacron.mcp.tools.write import _append_journal_impl, _create_note_ai_impl
 from datacron.mcp.tools.write_requests import (
@@ -128,7 +135,10 @@ _TOOL_WHAT_CHANGED: Final[str] = "what_changed"
 _MARKDOWN_SUFFIX: Final[str] = ".md"
 _POSIX_SEPARATOR: Final[str] = "/"
 _WINDOWS_SEPARATOR: Final[str] = "\\"
-_HEADING_TRAIL_SEPARATOR: Final[str] = " / "
+_HIGHLIGHT_PATTERN: Final[re.Pattern[str]] = re.compile(r"\*\*([^*\n]+)\*\*")
+_WORD_PATTERN: Final[re.Pattern[str]] = re.compile(r"\w+")
+# Shorter words match inside too many others to say where the answer is.
+_QUESTION_WORD_PATTERN: Final[re.Pattern[str]] = re.compile(r"\w{3,}")
 _ENTRY_CONTINUATION_INDENT: Final[str] = "    "
 _TITLE_LEADING_MARKERS: Final[re.Pattern[str]] = re.compile(r"^[#>*\-\s]+")
 _LINE_BREAK: Final[re.Pattern[str]] = re.compile(r"\r\n|\r|\n")
@@ -193,6 +203,14 @@ _REMEMBER_DESCRIPTION: Final[str] = (
     "make a retry safe: an identical retry replays the first receipt. The receipt "
     "carries indexed=true once the note is searchable."
 )
+# The enum is published only: remember keeps refusing an unknown kind itself.
+_RememberKind = Annotated[
+    str,
+    Field(
+        description="What content is. Defaults to " + ESSENTIAL_REMEMBER_DEFAULT_KIND + ".",
+        json_schema_extra={"enum": [*ESSENTIAL_REMEMBER_KINDS]},
+    ),
+]
 _RECALL_DESCRIPTION: Final[str] = (
     "Find what the vault already knows about a question, before answering or "
     "asking. Returns a few ranked notes, one excerpt each, sandbox-wrapped and to be "
@@ -628,12 +646,6 @@ async def _remember_impl(
         return _internal_error_response(_TOOL_REMEMBER, started)
 
 
-def _heading_trail(header_path: str) -> list[str]:
-    if not header_path:
-        return []
-    return [part for part in header_path.split(_HEADING_TRAIL_SEPARATOR) if part]
-
-
 def _recall_scope_filters(
     app: DatacronApp, scope: str | None
 ) -> tuple[str | None, list[str] | None]:
@@ -694,8 +706,24 @@ async def _recall_freshness(
     return verdict, resolved_frontmatter.get("last_verified")
 
 
+def _match_terms(snippet: str, question: str) -> tuple[str, ...]:
+    """Words that locate a match: what the index highlighted, else the question's.
+
+    The question's common words would otherwise outweigh the word that answers it.
+    A redacted snippet carries no highlight, only the bold text of its author, so a
+    bold run counts only when the question holds its words.
+    """
+    asked = set(_WORD_PATTERN.findall(fold_in_place(question)))
+    highlighted = [
+        run
+        for run in _HIGHLIGHT_PATTERN.findall(snippet)
+        if set(_WORD_PATTERN.findall(fold_in_place(run))) <= asked
+    ]
+    return tuple(dict.fromkeys(highlighted or _QUESTION_WORD_PATTERN.findall(question)))
+
+
 async def _recall_item(
-    app: DatacronApp, hit: dict[str, Any], *, today: date
+    app: DatacronApp, hit: dict[str, Any], *, question: str, today: date
 ) -> dict[str, Any] | None:
     note_id = str(hit.get("note_id") or "")
     shown_rel_path = str(hit["note_rel_path"])
@@ -703,39 +731,35 @@ async def _recall_item(
     read_more_id = (
         note_id if REDACTED in shown_rel_path and target_id == note_id else shown_rel_path
     )
-    trail = _heading_trail(str(hit.get("header_path") or ""))
-    payload: dict[str, Any] = {}
+    focus = ExcerptFocus(
+        line_start=int(hit["line_start"]),
+        line_end=int(hit["line_end"]),
+        terms=_match_terms(str(hit.get("snippet") or ""), question),
+    )
+    payload = await _get_note_impl(
+        app,
+        id_or_path=target_id,
+        fmt="full",
+        limit=ESSENTIAL_RECALL_EXCERPT_MAX_CHARS,
+        with_freshness=False,
+        focus=focus,
+    )
+    if "error" in payload:
+        return None
     read_more: dict[str, Any] = {
         "tool": "get_note",
         "id_or_path": read_more_id,
-        "heading_path": trail or None,
+        "heading_path": None,
     }
-    if trail:
-        payload = await _get_note_impl(
-            app,
-            id_or_path=target_id,
-            fmt="full",
-            limit=ESSENTIAL_RECALL_EXCERPT_MAX_CHARS,
-            heading_path=trail,
-            with_freshness=False,
-        )
-    if not trail or "error" in payload:
-        # No usable section: read the opening page of the note, capped like a section.
-        payload = await _get_note_impl(
-            app,
-            id_or_path=target_id,
-            fmt="full",
-            limit=ESSENTIAL_RECALL_EXCERPT_MAX_CHARS,
-            with_freshness=False,
-        )
-        read_more = {"tool": "get_note", "id_or_path": read_more_id, "heading_path": None}
-        trail = []
-        if "error" in payload:
-            return None
+    section = payload.get("section")
+    shown_trail: list[str] = []
+    if isinstance(section, dict):
+        shown_trail = section["heading_path"]
+        read_more["heading_path"] = shown_trail
+        if section["matching_headings"] > 1:
+            read_more["heading_occurrence"] = section["heading_occurrence"]
     frontmatter = payload.get("frontmatter")
     last_verified = frontmatter.get("last_verified") if isinstance(frontmatter, dict) else None
-    section = payload.get("section")
-    shown_trail = section["heading_path"] if isinstance(section, dict) else trail
     item: dict[str, Any] = {
         "rel_path": payload["rel_path"],
         "title": payload.get("title", ""),
@@ -784,9 +808,12 @@ async def _recall_impl(
             return found
         items: list[dict[str, Any]] = []
         today = utc_today()
+        unreadable = int(found.get("skipped_unreadable_notes") or 0)
         for hit in found["results"][:bounded]:
-            item = await _recall_item(app, hit, today=today)
-            if item is not None:
+            item = await _recall_item(app, hit, question=found["query"], today=today)
+            if item is None:
+                unreadable += 1
+            else:
                 items.append(item)
     except Exception:
         return _internal_error_response(_TOOL_RECALL, started)
@@ -797,6 +824,11 @@ async def _recall_impl(
         "limit_applied": bounded,
         "truncated": False,
     }
+    # An empty answer must not read as absence when a match could not be served.
+    if unreadable:
+        payload["skipped_unreadable_notes"] = unreadable
+    if found.get("index_repair_skipped"):
+        payload["index_repair_skipped"] = True
     while items and _serialized_chars(payload) > app.settings.max_read_response_chars:
         items.pop()
         payload["returned"] = len(items)
@@ -1002,7 +1034,8 @@ async def _what_changed_impl(
         return _error_response(_TOOL_WHAT_CHANGED, exc, started)
     bounded = _bounded_count(limit, ESSENTIAL_WHAT_CHANGED_MAX_LIMIT)
     try:
-        refreshed = await _refresh_index(app)
+        with collect_skipped_repairs() as stale_index:
+            refreshed = await _refresh_index(app)
         folder, subject_paths = await _change_scope(app, scope)
         records = await asyncio.to_thread(
             _admitted_records, app, await app.vault_writer.list_operations()
@@ -1051,6 +1084,8 @@ async def _what_changed_impl(
         "out_of_band_truncated": len(shown_oob) < len(out_of_band),
         "coverage": {"index_refreshed": refreshed, "statement": _COVERAGE_STATEMENT},
     }
+    if stale_index:
+        payload["index_repair_skipped"] = True
     _audit(
         _TOOL_WHAT_CHANGED,
         started,
@@ -1080,7 +1115,7 @@ def register_essential_tools(
         content: str,
         ctx: Context[Any, Any],
         about: str | None = None,
-        kind: str = ESSENTIAL_REMEMBER_DEFAULT_KIND,
+        kind: _RememberKind = ESSENTIAL_REMEMBER_DEFAULT_KIND,
         source: str | None = None,
         request_id: str | None = None,
     ) -> dict[str, Any]:

@@ -36,7 +36,7 @@ from datacron.core.markdown_sections import (
 )
 from datacron.core.models import Chunk, ChunkType, Note
 from datacron.core.sandbox import sanitize_metadata_value, wrap_vault_content
-from datacron.i18n import t
+from datacron.i18n import SUPPORTED_LOCALES, t
 
 if TYPE_CHECKING:
     from datacron.mcp.server import DatacronApp
@@ -64,8 +64,20 @@ _TOKEN_PATTERN: Final[re.Pattern[str]] = re.compile(
     rf"^{_PROPOSAL_PREFIX}:(\d{{4}}-\d{{2}}-\d{{2}}):([0-9a-f]{{64}})$"
 )
 _ISO_DATE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+# An update block is recognized in every catalog language, whatever language the
+# proposals are written in: a vault may hold blocks typed or produced in either.
 _PROVENANCE_LABELS: Final[list[str]] = sorted(
-    {_normalize_text(item) for item in core_config.DEFAULT_CONTRADICTION_PROVENANCE_LABELS.values()}
+    {
+        _normalize_text(item)
+        for item in (
+            *core_config.DEFAULT_CONTRADICTION_PROVENANCE_LABELS.values(),
+            *(
+                t(f"contradiction.provenance.{key}", locale=locale)
+                for locale in SUPPORTED_LOCALES
+                for key in core_config.DEFAULT_CONTRADICTION_PROVENANCE_LABELS
+            ),
+        )
+    }
 )
 _UPDATE_BLOCK_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"^>\s*(?:" + "|".join(re.escape(label) for label in _PROVENANCE_LABELS) + r")\s+"
