@@ -117,8 +117,10 @@ datacron backup schedule --remove
 ```
 
 Import checks the whole archive first and never overwrites anything. It refuses a target inside a
-vault in use. When the disk cannot hold two names that differ only by case, the second one gets a
-suffix such as ` (2)` and is listed. It configures no client unless you pass `--client`.
+vault in use. Some disks treat names that differ only by case or by the way an accent is encoded as
+one name. There the import is refused, names both and restores nothing: import onto a disk that
+keeps both, or open the archive as a ZIP file. `--dry-run` cannot foresee it. It configures no
+client unless you pass `--client`.
 
 ## Regular backups
 

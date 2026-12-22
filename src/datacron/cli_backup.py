@@ -366,9 +366,6 @@ def _show_import_warnings(result: ImportResult) -> None:
     manifest = result.manifest
     _show_problems(manifest.problems)
     _show_missing_history(manifest)
-    for name, landed in result.renamed:
-        params: dict[str, object] = {"name": printable(name), "restored": printable(landed)}
-        _warn([Notice("backup.notice.renamed", params)])
     if manifest.pending_operation:
         _warn([Notice("backup.notice.restored_pending")])
     if manifest.journal_torn_tail:
@@ -453,7 +450,6 @@ def import_command(
                     "pending_operation": manifest.pending_operation,
                     "incomplete": manifest.incomplete,
                     "problems": _problem_rows(manifest.problems),
-                    "renamed": [{"name": a, "restored_as": b} for a, b in result.renamed],
                     "indexed_notes": notes,
                     "index_error": index_error,
                     "client_messages": client_messages,

@@ -523,15 +523,86 @@ def test_an_impossible_date_is_clamped(vaults: Vaults, tmp_path: Path) -> None:
     assert datetime.fromtimestamp(row["mtime_ns"] / 1e9, UTC).year == 1980
 
 
+def _held_apart(folder: Path, first: str, second: str) -> bool:
+    """Probe whether the disk under ``folder`` keeps two names as two files."""
+    folder.mkdir()
+    for name in (first, second):
+        (folder / name).write_text(name, encoding="utf-8")
+    return len(list(folder.iterdir())) == 2
+
+
 def test_names_a_casefold_would_confuse_are_both_archived(vaults: Vaults, tmp_path: Path) -> None:
-    for name in ("Stra\u00dfe", "Strasse"):
-        (vaults.base / "_memory" / f"{name}.md").write_text(name, encoding="utf-8")
+    names = ("Stra\u00dfe.md", "Strasse.md")
+    if not _held_apart(tmp_path / "probe", *names):
+        pytest.skip("this disk holds the two names as one file, so no vault here has both")
+    for name in names:
+        (vaults.base / "_memory" / name).write_text(name, encoding="utf-8")
 
     _invoke("export", tmp_path / "a.zip", *_flags(vaults))
     import_archive(tmp_path / "a.zip", tmp_path / "d", tmp_path / "m", Settings())
 
     restored = {path.name for path in (tmp_path / "m" / "_memory").glob("Stra*")}
-    assert restored == {"Stra\u00dfe.md", "Strasse.md"}
+    assert restored == set(names)
+
+
+def _merge_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the import staging folders blind to case and Unicode form."""
+    real_open, real_mkdir = Path.open, Path.mkdir
+
+    def merged(path: Path) -> Path:
+        parts = path.parts
+        for index, part in enumerate(parts):
+            if part.startswith(".dc-import-"):
+                inside = (archive_module._folded(name) for name in parts[index + 1 :])
+                return Path(*parts[: index + 1], *inside)
+        return path
+
+    def opened(path: Path, *args: Any, **kwargs: Any) -> Any:
+        return real_open(merged(path), *args, **kwargs)
+
+    def made(path: Path, *args: Any, **kwargs: Any) -> None:
+        real_mkdir(merged(path), *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", opened)
+    monkeypatch.setattr(Path, "mkdir", made)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("_memory/alpha.md", "_memory/ALPHA.md"),
+        ("_memory/caf\u00e9.md", "_memory/cafe\u0301.md"),
+        ("_memory/Stra\u00dfe.md", "_memory/Strasse.md"),
+        ("_memory/proj/one.md", "_memory/PROJ/two.md"),
+    ],
+    ids=["case", "unicode-form", "full-case-folding", "folders"],
+)
+def test_names_the_disk_merges_are_refused_and_nothing_is_restored(
+    vaults: Vaults,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    first: str,
+    second: str,
+) -> None:
+    _invoke("export", tmp_path / "base.zip", *_flags(vaults))
+    archive = tmp_path / "base.zip"
+    for number, path in enumerate((first, second)):
+        if path != "_memory/alpha.md":  # the vault holds that one already
+            _add_entry(archive, tmp_path / f"{number}.zip", path, path.encode())
+            archive = tmp_path / f"{number}.zip"
+    docs, memory = tmp_path / "pc2" / "d", tmp_path / "pc2" / "m"
+    docs.mkdir(parents=True)
+    _merge_names(monkeypatch)
+
+    result = _invoke("import", archive, "--vault", docs, "--memory-vault", memory, expect=1)
+
+    named = first.rsplit("/", 1)[0] if "proj" in first else first
+    other = second.rsplit("/", 1)[0] if "proj" in first else second
+    assert f"memory/{named}" in result.output
+    assert f"memory/{other}" in result.output
+    assert "Nothing was restored" in result.output
+    assert list((tmp_path / "pc2").iterdir()) == [docs]
+    assert not list(docs.iterdir())
 
 
 def _add_entry(archive: Path, output: Path, path: str, content: bytes) -> None:
@@ -553,17 +624,28 @@ def _add_entry(archive: Path, output: Path, path: str, content: bytes) -> None:
         target.writestr("manifest.json", json.dumps(manifest))
 
 
-def test_a_name_the_disk_already_holds_gets_a_suffix(vaults: Vaults, tmp_path: Path) -> None:
+def test_a_name_that_differs_only_by_case_is_never_written_over(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    apart = _held_apart(tmp_path / "probe", "alpha.md", "ALPHA.md")
     _invoke("export", tmp_path / "a.zip", *_flags(vaults))
     _add_entry(tmp_path / "a.zip", tmp_path / "b.zip", "_memory/ALPHA.md", b"upper")
+    docs, memory = tmp_path / "pc2" / "d", tmp_path / "pc2" / "m"
 
-    result = import_archive(tmp_path / "b.zip", tmp_path / "d", tmp_path / "m", Settings())
+    if apart:
+        import_archive(tmp_path / "b.zip", docs, memory, Settings())
+        assert (memory / "_memory" / "ALPHA.md").read_bytes() == b"upper"
+        assert (memory / "_memory" / "alpha.md").read_bytes() == b"# Alpha\n\nsecond\n"
+        return
+    with pytest.raises(BackupError) as refused:
+        import_archive(tmp_path / "b.zip", docs, memory, Settings())
 
-    restored = {path.name: path.read_bytes() for path in (tmp_path / "m" / "_memory").iterdir()}
-    assert b"upper" in restored.values()
-    assert b"# Alpha\n\nsecond\n" in restored.values()
-    if "alpha (2)" in " ".join(restored).casefold():  # a case-insensitive disk
-        assert result.renamed == (("memory/_memory/ALPHA.md", "memory/_memory/ALPHA (2).md"),)
+    assert refused.value.key == "backup.error.names_merge"
+    assert refused.value.params == {
+        "first": "memory/_memory/alpha.md",
+        "second": "memory/_memory/ALPHA.md",
+    }
+    assert not (tmp_path / "pc2").exists()
 
 
 # Status

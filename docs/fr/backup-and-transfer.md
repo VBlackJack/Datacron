@@ -118,9 +118,10 @@ datacron backup schedule --remove
 ```
 
 L'import contrôle d'abord toute l'archive et n'écrase jamais rien. Il refuse une cible située
-dans un vault en service. Quand le disque ne peut pas contenir deux noms qui ne diffèrent que par
-la casse, le second reçoit un suffixe comme ` (2)` et il est listé. Aucun client n'est configuré
-sans `--client`.
+dans un vault en service. Certains disques confondent en un seul nom deux noms qui ne diffèrent
+que par la casse ou par la façon de coder un accent. L'import y est alors refusé, nomme les deux et
+ne restaure rien : importe sur un disque qui garde les deux, ou ouvre l'archive comme un fichier
+ZIP. `--dry-run` ne peut pas le prévoir. Aucun client n'est configuré sans `--client`.
 
 ## Sauvegardes régulières
 
