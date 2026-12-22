@@ -614,11 +614,14 @@ propriétaire décide.
 | Code | Signification |
 |---|---|
 | `0` | Aucun écart. |
-| `1` | Le rapport n'est pas vide. |
+| `1` | Au moins un écart. |
 | `2` | Le vault ou sa configuration n'a pas pu être lu. |
 
-**`1` n'est pas une erreur.** La séparation entre `1` et `2` existe pour qu'un rapport non
-vide reste détectable en intégration continue sans faire échouer le job pour une mauvaise
+Les entrées ignorées et les blocs informatifs ne comptent pas : un rapport peut en lister et
+sortir quand même à `0`.
+
+**`1` n'est pas une erreur.** La séparation entre `1` et `2` existe pour qu'un écart
+reste détectable en intégration continue sans faire échouer le job pour une mauvaise
 raison. Une configuration invalide, une portée absente ou un vault illisible donnent `2`.
 
 ### Sortie texte

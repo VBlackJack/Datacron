@@ -50,7 +50,7 @@ from datacron.core.paths import (
 )
 from datacron.core.scope import assert_path_chain_without_links
 from datacron.core.vault import build_configured_reader
-from datacron.core.vault_writer import FilesystemVaultWriter
+from datacron.core.vault_writer import FilesystemVaultWriter, SecretWriteBlockedError
 from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.indexing.reconcile import reconcile
@@ -553,10 +553,11 @@ async def compact_vault_memory(
                 bucket_notes,
                 now_iso,
             )
-        except FrontmatterEditRefusedError as exc:
-            # An existing digest whose frontmatter cannot be edited in place is
-            # left as it is, and so is every note of its month: marking them
-            # would point them at a digest that does not hold their sections.
+        except (FrontmatterEditRefusedError, SecretWriteBlockedError) as exc:
+            # A digest that cannot be written (frontmatter that cannot be edited
+            # in place, or a secret the write guard refuses) is left as it is,
+            # and so is every note of its month: marking them would point them
+            # at a digest that does not hold their sections. Later months go on.
             skipped_notes.append(SkippedCompactionNote(rel_path=digest_rel_path, reason=str(exc)))
             skipped_notes.extend(
                 SkippedCompactionNote(rel_path=note.rel_path, reason=str(exc))
@@ -574,7 +575,7 @@ async def compact_vault_memory(
                     digest_rel,
                     now_iso,
                 )
-            except FrontmatterEditRefusedError as exc:
+            except (FrontmatterEditRefusedError, SecretWriteBlockedError) as exc:
                 # The note changed on disk after the check above. The digest
                 # already holds its section; the report names it so the two
                 # can be told apart, and a rerun after a fix marks it.

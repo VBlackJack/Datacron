@@ -506,8 +506,15 @@ def _directory_is_excluded(
     return any(part.startswith(".") or policy.excludes_folder(part) for part in relative.parts)
 
 
-def _discover_note_paths(context: _OrganizationContext) -> list[Path]:
-    """Discover Markdown candidates without traversing an unauthorized target."""
+def _discover_note_paths(
+    context: _OrganizationContext,
+    unreadable: list[OrganizationNoteSnapshot] | None = None,
+) -> list[Path]:
+    """Discover Markdown candidates without traversing an unauthorized target.
+
+    A folder that cannot be listed is added to ``unreadable`` as a skipped entry,
+    so a report never passes over its notes in silence.
+    """
     discovered: list[Path] = []
     pending = [context.scope_root]
     visited: set[Path] = set()
@@ -534,7 +541,18 @@ def _discover_note_paths(context: _OrganizationContext) -> list[Path]:
 
         try:
             directory_entries = list(canonical_directory.iterdir())
-        except OSError:
+        except OSError as exc:
+            if unreadable is not None:
+                relative = canonical_directory.relative_to(context.effective_root)
+                unreadable.append(
+                    OrganizationNoteSnapshot(
+                        rel_path=f"{relative.as_posix()}/",
+                        size_bytes=0,
+                        tags=(),
+                        calendar_date=None,
+                        skipped_reason=type(exc).__name__,
+                    )
+                )
             continue
 
         for candidate in directory_entries:
@@ -1425,9 +1443,10 @@ def plan_organization(
         )
 
     context = _prepare_context(vault_root, config, settings or get_settings())
-    candidates = _discover_note_paths(context)
+    unreadable: list[OrganizationNoteSnapshot] = []
+    candidates = _discover_note_paths(context, unreadable)
     admitted_paths, skipped_snapshots = _authorize_note_paths_with_skips(candidates, context)
-    snapshots: list[OrganizationNoteSnapshot] = list(skipped_snapshots)
+    snapshots: list[OrganizationNoteSnapshot] = [*unreadable, *skipped_snapshots]
     for path in admitted_paths:
         relative = path.relative_to(context.effective_root)
         rel_path = relative.as_posix()

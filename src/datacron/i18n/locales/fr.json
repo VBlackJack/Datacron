@@ -459,7 +459,7 @@
       "bad_kind": "--kind '{value}' inconnu. Valeurs attendues : {allowed}.",
       "bad_vault": "La racine du vault n'est pas un répertoire lisible : {vault_root}.",
       "bad_config": "Configuration d'organisation invalide : {detail}",
-      "help": "Mesure l'écart entre le vault et l'organisation qu'il déclare.\n\nLecture seule par construction. Le code de sortie 0 signifie aucun écart, 1 que le rapport n'est pas vide, et 2 que le vault ou sa configuration n'a pas pu être lu -- un rapport non vide est donc détectable en CI sans être une erreur.",
+      "help": "Mesure l'écart entre le vault et l'organisation qu'il déclare.\n\nLecture seule par construction. Le code de sortie 0 signifie aucun écart, 1 qu'il y a au moins un écart, et 2 que le vault ou sa configuration n'a pas pu être lu -- un écart est donc détectable en CI sans être une erreur.",
       "report": {
         "heading": "Rapport d'organisation pour {vault_root}",
         "no_rules": "Aucune règle d'organisation déclarée dans .datacron/VAULT.yaml -- rien à mesurer.",

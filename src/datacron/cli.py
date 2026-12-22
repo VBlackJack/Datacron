@@ -493,7 +493,7 @@ def init(
 
     try:
         result = initialize_vault(vault_path, force=force, memory_root=sidecar_memory_root)
-    except (NotADirectoryError, LinkedPathError) as exc:
+    except (NotADirectoryError, LinkedPathError, VaultLockBusyError) as exc:
         _error(str(exc))
 
     if not result.created:
@@ -1426,9 +1426,9 @@ def reorganize(
 ) -> None:
     """Measure how far the vault has drifted from the organization it declares.
 
-    Read-only by construction. Exit code 0 means no deviation, 1 means the
-    report is not empty, and 2 means the vault or its configuration could not
-    be read -- so a non-empty report is detectable in CI without being an error.
+    Read-only by construction. Exit code 0 means no deviation, 1 means at
+    least one deviation, and 2 means the vault or its configuration could not
+    be read -- so a deviation is detectable in CI without being an error.
     """
     from datacron.organization.planner import (  # noqa: PLC0415
         DeviationKind,

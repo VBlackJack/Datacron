@@ -7,6 +7,22 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
+## [Unreleased]
+
+### Fixed
+
+- **Release binaries are built with Python 3.12**: `uv run` followed `.python-version` and rebuilt the synced 3.12 environment with 3.11, so the published executables bundled 3.11. The release and runtime validation jobs now pin `UV_PYTHON` and fail when the interpreter is not 3.12.
+- **The vulnerability scan covers Windows and macOS packages**: CI audits an export of the whole lock, without platform markers, instead of the Linux environment.
+- **Integrity scrub**: a note written while a pass runs is judged against the current index, not reported as a mismatch against the hash read at the start of the pass.
+- **Memory compaction goes on after a month the secret guard refuses**: that month is reported as skipped instead of stopping the run.
+- **Frontmatter**: a note with a `content` or `handler` key can be edited; a change from `1` to `true`, `0` to `false` or `1` to `1.0` is written; an indented `---` inside a block scalar no longer closes the block.
+- **`reorganize` lists a folder it cannot read** as a skipped entry (`folder/`, counted in `scanned`) instead of passing over its notes.
+- **`init --force` while another process holds the configuration lock** prints an error instead of a traceback.
+
+### Changed
+
+- **Documentation**: exit code `1` of `reorganize` is described as "at least one deviation"; the MCP dependency range, the distribution channels, the CI matrix and the Companion preference example are corrected.
+
 ## [2026.1214.00] - 2026-12-14
 
 ### Added
