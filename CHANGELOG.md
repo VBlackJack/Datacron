@@ -7,6 +7,12 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
+## [Unreleased]
+
+### Added
+
+- **Application icon**: `datacron.exe`, its Windows shortcuts, the uninstall entry, the installer and the Companion browser tab now show the Datacron icon.
+
 ## [2026.1222.00] - 2026-12-22
 
 ### Added

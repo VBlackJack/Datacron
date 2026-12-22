@@ -53,6 +53,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ChangesEnvironment=yes
 UninstallDisplayName=Datacron
 UninstallDisplayIcon={app}\datacron.exe
+SetupIconFile=datacron.ico
 OutputDir=..\..\dist-installer
 OutputBaseFilename=Datacron-Setup
 Compression=lzma2/max
@@ -189,8 +190,8 @@ Source: "{#RipgrepNoticesPath}"; DestDir: "{app}\ripgrep"; DestName: "THIRD-PART
 
 [Icons]
 Name: "{group}\Datacron Companion"; Filename: "{app}\datacron.exe"; Parameters: "{code:CompanionShortcutParameters}"
-Name: "{group}\Datacron Status"; Filename: "{cmd}"; Parameters: "{code:StatusShortcutParameters}"
-Name: "{group}\Datacron Setup"; Filename: "{cmd}"; Parameters: "{code:SetupShortcutParameters}"
+Name: "{group}\Datacron Status"; Filename: "{cmd}"; Parameters: "{code:StatusShortcutParameters}"; IconFilename: "{app}\datacron.exe"
+Name: "{group}\Datacron Setup"; Filename: "{cmd}"; Parameters: "{code:SetupShortcutParameters}"; IconFilename: "{app}\datacron.exe"
 
 [Run]
 ; Offered on the last page, unchecked, and only after a setup that succeeded.

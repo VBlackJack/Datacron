@@ -15,10 +15,12 @@
 
 from __future__ import annotations
 
+import base64
 import html
 import json
 import re
 from collections.abc import Mapping
+from importlib import resources
 from typing import Final
 
 from datacron.companion.theme import DARK_THEME_COLORS, LAYOUT_TOKENS
@@ -26,6 +28,8 @@ from datacron.companion.theme import DARK_THEME_COLORS, LAYOUT_TOKENS
 __all__ = ["render_companion_html"]
 
 _DEFAULT_HTML_LANG: Final[str] = "fr"
+_FAVICON_FILE: Final[str] = "favicon-32.png"
+_FAVICON_MIME_TYPE: Final[str] = "image/png"
 
 _CSS_TEMPLATE: Final[str] = """
 :root {
@@ -2856,6 +2860,21 @@ def _script_json(value: object) -> str:
     return json.dumps(value).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
+def _favicon_link() -> str:
+    """Return the favicon declaration, or nothing when the packaged image is unreadable.
+
+    The image is inlined as a data URL: the page policy allows it, and the server
+    needs no unauthenticated route for it.
+    """
+    try:
+        raw = resources.files(__package__).joinpath(_FAVICON_FILE).read_bytes()
+    except OSError:
+        return ""
+    encoded = base64.b64encode(raw).decode("ascii")
+    href = f"data:{_FAVICON_MIME_TYPE};base64,{encoded}"
+    return f'  <link rel="icon" type="{_FAVICON_MIME_TYPE}" href="{href}" />\n'
+
+
 def render_companion_html(
     session_token: str,
     *,
@@ -2880,6 +2899,7 @@ def render_companion_html(
         '  <meta charset="utf-8" />\n'
         '  <meta name="viewport" content="width=device-width, initial-scale=1" />\n'
         f"  <title>{html.escape(_lookup(bundle, 'app.title'))}</title>\n"
+        f"{_favicon_link()}"
         f"  <style{nonce_attr}>{css}</style>\n"
         "</head>\n"
         "<body>\n"
