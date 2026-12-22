@@ -38,7 +38,7 @@ from datacron.backup.settings import (
     read_profiles,
     update_profile,
 )
-from datacron.backup_health import configure_command
+from datacron.backup_health import configure_command, read_backup_health
 from datacron.cli import app
 from datacron.cli_backup import _run_settings
 from datacron.companion import server as server_module
@@ -598,9 +598,21 @@ def test_an_interval_too_large_for_a_duration_breaks_no_report(
     report = run_doctor(vaults.vault, settings=vaults.settings, clients=[])
 
     assert "error" not in context, context
-    assert health["backup"]["last_error"] == "backup.error.settings_invalid"
+    block = health["backup"]
+    assert (block["configured"], block["late"], block["last_error"]) == (True, False, None)
     (row,) = [check for check in report.checks if check.name == "backup"]
-    assert row.details["state"] == "unreadable"
+    assert row.details["state"] == "ok"
+
+
+def test_an_overflow_while_reading_the_backup_reads_as_unreadable(
+    vaults: Vaults, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _overflow(_memory_base: Path) -> None:
+        raise OverflowError
+
+    monkeypatch.setattr("datacron.backup_health.backup_status", _overflow)
+
+    assert read_backup_health(vaults.base).state == "unreadable"
 
 
 def test_the_backup_line_never_turns_an_answer_into_a_refusal(
