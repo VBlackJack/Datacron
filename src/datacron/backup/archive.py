@@ -55,13 +55,20 @@ from datacron.backup.layout import (
     REASON_UNREADABLE,
     REASON_UNSAFE_NAME,
     REASONS,
+    Listed,
     VaultSources,
     count_documents_left_out,
     iter_documents,
     iter_history,
     iter_vault_files,
+    still_listed,
 )
-from datacron.backup.leftovers import remove_leftovers
+from datacron.backup.leftovers import (
+    new_temporary_folder,
+    remove_leftovers,
+    remove_temporary_folders,
+    temporary_folder,
+)
 from datacron.core.config import (
     DEFAULT_HISTORY_RETENTION_DAYS,
     DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
@@ -102,11 +109,8 @@ FORMAT_NAME: Final[str] = "datacron-backup"
 FORMAT_VERSION: Final[int] = 1
 MANIFEST_NAME: Final[str] = "manifest.json"
 _PARTIAL_SUFFIX: Final[str] = ".partial"
-_STAGING_PREFIX: Final[str] = "datacron-backup-"
 # A manifest folder that is the root of its vault.
 _ROOT_FOLDER: Final[str] = "."
-# What mkdtemp appends to the prefix.
-_STAGING_NAME: Final[re.Pattern[str]] = re.compile(rf"{_STAGING_PREFIX}[a-z0-9_]{{8}}")
 
 # Ceilings an archive must stay within, applied when it is written and when it is read.
 MAX_ENTRIES: Final[int] = 1_000_000
@@ -405,9 +409,11 @@ class _Stager:
     def drop(self, key: tuple[str, str]) -> None:
         self._snapshot.files.pop(key, None)
 
-    def copy(self, role: str, relative: str, source: Path) -> None:
+    def copy(self, role: str, relative: str, source: Path, listed: Listed | None = None) -> None:
         """Take one file, or label why it could not be taken.
 
+        With ``listed``, no writer can be replacing the file: one that cannot be
+        found while its folder still lists it is labelled, not taken for deleted.
         Raises :class:`BlockingIOError` when it keeps changing.
         """
         key = (role, relative)
@@ -428,6 +434,8 @@ class _Stager:
         self.drop(key)
         self._snapshot.problems.pop(key, None)
         if read is None:
+            if listed is not None and still_listed(source, listed):
+                self.report(role, relative, REASON_UNREADABLE)
             return
         size, digest, source_stat = read
         self._sink.flush()
@@ -437,9 +445,9 @@ class _Stager:
             entry, offset, source, source_stat.st_size, source_stat.st_mtime_ns
         )
 
-    def copy_blob(self, relative: str, source: Path) -> None:
+    def copy_blob(self, relative: str, source: Path, listed: Listed | None = None) -> None:
         try:
-            self.copy(MEMORY_ROLE, relative, source)
+            self.copy(MEMORY_ROLE, relative, source, listed)
         except BlockingIOError:
             self.report(MEMORY_ROLE, relative, REASON_CHANGING)
             return
@@ -522,6 +530,7 @@ def _synchronise(
     copied too, and the pass stops as soon as the deadline is past.
     """
     locked = deadline is not None
+    listed: Listed | None = {} if locked else None
 
     def check_budget() -> None:
         if deadline is not None and time.monotonic() > deadline:
@@ -543,7 +552,7 @@ def _synchronise(
     for role, relative, source in changed:
         check_budget()
         try:
-            stager.copy(role, relative, source)
+            stager.copy(role, relative, source, listed)
         except BlockingIOError:
             if locked:
                 stager.report(role, relative, REASON_CHANGING)
@@ -559,18 +568,19 @@ def _synchronise(
             check_budget()
             key = (MEMORY_ROLE, relative)
             if key not in snapshot.files and key not in snapshot.problems:
-                stager.copy_blob(relative, source)
+                stager.copy_blob(relative, source, listed)
 
 
 def _copy_documents(sources: VaultSources, stager: _Stager, snapshot: Snapshot) -> None:
     """Take the rest of the documents vault, without ever holding the writer for it."""
+    listed: Listed = {}  # documents are read once: a missing one is judged at once
     for role, relative, source in iter_documents(sources, stager.report):
         key = (role, relative)
         if key in snapshot.files:
             continue
         snapshot.documents.add(key)
         try:
-            stager.copy(role, relative, source)
+            stager.copy(role, relative, source, listed)
         except BlockingIOError:
             stager.report(role, relative, REASON_CHANGING)
 
@@ -609,8 +619,8 @@ def snapshot_vault(
         if on_phase is not None:
             on_phase(name)
 
-    remove_leftovers(Path(tempfile.gettempdir()), _STAGING_NAME)
-    staging = Path(tempfile.mkdtemp(prefix=_STAGING_PREFIX)).resolve()
+    remove_temporary_folders(Path(tempfile.gettempdir()))
+    staging = new_temporary_folder()
     sink: IO[bytes] | None = None
     try:
         spool = staging / "spool"
@@ -776,8 +786,8 @@ def write_archive(snapshot: Snapshot, target: Path, *, include_history: bool) ->
         for item in staged
         if _is_checked_sidecar(item.entry)
     }
-    with tempfile.TemporaryDirectory(prefix=_STAGING_PREFIX) as work:
-        missing, torn, damaged = _check_sidecar(view, _memory_paths(entries), Path(work).resolve())
+    with temporary_folder() as work:
+        missing, torn, damaged = _check_sidecar(view, _memory_paths(entries), work)
     if damaged is not None:
         snapshot.problems[(MEMORY_ROLE, _JOURNAL_PATH)] = REASON_DAMAGED_JOURNAL
     notice = Notice("backup.notice.journal_torn")
@@ -1046,10 +1056,8 @@ def _verify_members(
                 renamed.append((entry.name, f"{entry.role}/{landed}"))
         if _is_checked_sidecar(entry):
             sidecar[entry.path] = _reader(content)
-    with tempfile.TemporaryDirectory(prefix=_STAGING_PREFIX) as work:
-        _missing, _torn, damaged = _check_sidecar(
-            sidecar, _memory_paths(manifest.files), Path(work).resolve()
-        )
+    with temporary_folder() as work:
+        _missing, _torn, damaged = _check_sidecar(sidecar, _memory_paths(manifest.files), work)
     labelled = Problem(MEMORY_ROLE, _JOURNAL_PATH, REASON_DAMAGED_JOURNAL) in manifest.problems
     if damaged is not None and not labelled:
         raise BackupError("backup.error.journal_invalid", detail=damaged)

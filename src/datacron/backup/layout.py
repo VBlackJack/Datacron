@@ -71,6 +71,7 @@ __all__ = [
     "REASON_UNREADABLE",
     "REASON_UNSAFE_NAME",
     "ClientEnvironments",
+    "Listed",
     "ProblemReport",
     "VaultSources",
     "count_documents_left_out",
@@ -81,6 +82,7 @@ __all__ = [
     "iter_history",
     "iter_vault_files",
     "read_client_environments",
+    "still_listed",
 ]
 
 MEMORY_ROLE: Final[str] = "memory"
@@ -308,12 +310,39 @@ def _is_ignored_name(name: str) -> bool:
     return name.casefold() in OS_METADATA_FILENAMES or name.startswith(OS_METADATA_FILENAME_PREFIX)
 
 
+# The names each folder lists, or None when it cannot be opened.
+Listed = dict[Path, frozenset[str] | None]
+
+
+def still_listed(path: Path, listed: Listed) -> bool:
+    """Return whether the folder of ``path`` still names it, or cannot say.
+
+    Windows answers "not found" for a path that is too long, or whose name ends
+    with a dot or a space: only the listing tells such an entry from a deleted one.
+    """
+    parent = path.parent
+    if parent == path:
+        return False
+    if parent not in listed:
+        try:
+            with os.scandir(parent) as scan:
+                listed[parent] = frozenset(entry.name for entry in scan)
+        except FileNotFoundError:
+            return still_listed(parent, listed)
+        except OSError:
+            listed[parent] = None
+    names = listed[parent]
+    return names is None or path.name in names
+
+
 def _listing(folder: Path, report: Report) -> Iterator[tuple[Path, str, os.stat_result]]:
     """Yield the entries of one folder in name order, with their status."""
     try:
         with os.scandir(folder) as scan:
             entries = sorted(scan, key=lambda entry: entry.name)
     except FileNotFoundError:
+        if still_listed(folder, {}):
+            report(folder, REASON_UNREADABLE)
         return
     except OSError:
         report(folder, REASON_UNREADABLE)
@@ -336,6 +365,8 @@ def _walk(
     try:
         root_stat = os.lstat(root)
     except FileNotFoundError:
+        if still_listed(root, {}):
+            report(root, REASON_UNREADABLE)
         return
     except OSError:
         report(root, REASON_UNREADABLE)

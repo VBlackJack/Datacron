@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import os
 import re
-import tempfile
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -38,6 +37,7 @@ from datacron.backup.archive import (
 )
 from datacron.backup.destinations import check_destination, is_synced, require_marked
 from datacron.backup.layout import VaultSources, discover_sources, ensure_writable
+from datacron.backup.leftovers import temporary_folder
 from datacron.backup.rotation import expired
 from datacron.backup.settings import (
     DEFAULT_INTERVAL_HOURS,
@@ -114,8 +114,8 @@ def export_archive(
         lock_timeout_seconds=settings.vault_lock_timeout_seconds,
         on_phase=on_phase,
     ) as snapshot:
-        with tempfile.TemporaryDirectory(prefix="datacron-backup-") as work:
-            built = Path(work) / "archive.zip"
+        with temporary_folder() as work:
+            built = work / "archive.zip"
             manifest = write_archive(snapshot, built, include_history=include_history)
             publish_file(built, target)
         notices = list(snapshot.notices)
@@ -156,8 +156,8 @@ def _publish(
         f"{snapshot.set_id[:_SET_ID_CHARS]}-{'full' if history else 'light'}.zip"
     )
     remove_partial_copies(directory, _ANY_ARCHIVE)
-    with tempfile.TemporaryDirectory(prefix="datacron-backup-") as work:
-        built = Path(work) / name
+    with temporary_folder() as work:
+        built = work / name
         manifest = write_archive(snapshot, built, include_history=history)
         size = publish_file(built, directory / name)
     record = ArchiveRecord(

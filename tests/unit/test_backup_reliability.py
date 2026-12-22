@@ -757,8 +757,8 @@ def test_the_printed_setup_command_is_complete(vaults: Vaults, tmp_path: Path) -
     result = _invoke("import", tmp_path / "a.zip", "--vault", docs, "--memory-vault", memory)
 
     expected = (
-        f'datacron setup --vault "{docs}" --memory-vault "{memory}" --enable-write '
-        f'--runbook-vault "{docs / "books"}" --client all --scope user --yes'
+        f"datacron setup --vault '{docs}' --memory-vault '{memory}' --enable-write "
+        f"--runbook-vault '{docs / 'books'}' --client all --scope user --yes"
     )
     assert expected in result.output
     assert str(docs / "inbox") in result.output.split("DATACRON_WRITE_PATHS")[1]
@@ -886,14 +886,26 @@ def test_what_a_killed_run_left_is_removed_after_a_day(
     _configure(vaults, destination)
     archive = f"datacron-{'a' * 8}-20200101T000000Z-{'b' * 8}-full.zip"
     stale = [
-        temporary / "datacron-backup-abcd1234",
+        temporary / f"datacron-backup-{'a' * 32}",
         destination / f".{archive}.{'c' * 32}.partial",
     ]
-    fresh = temporary / "datacron-backup-wxyz5678"
-    foreign = [temporary / "datacron-backup-mine", destination / "notes.partial"]
-    for folder in (stale[0], fresh, foreign[0]):
+    fresh = temporary / f"datacron-backup-{'b' * 32}"
+    # Names a person could have chosen, a plain file, and one of ours holding a stranger.
+    folders = [
+        temporary / name
+        for name in (
+            "datacron-backup-20261201",
+            "datacron-backup-personal",
+            "datacron-backup-my_notes",
+            f"datacron-backup-{'c' * 32}",
+        )
+    ]
+    foreign = [*folders, temporary / f"datacron-backup-{'d' * 32}", destination / "notes.partial"]
+    for folder in (stale[0], fresh, *folders):
         folder.mkdir()
-    for file in (stale[1], foreign[1]):
+    (stale[0] / "spool").write_bytes(b"half")
+    (folders[-1] / "my-notes.md").write_text("x", encoding="utf-8")
+    for file in (stale[1], *foreign[-2:]):
         file.write_bytes(b"half")
     for path in (*stale, *foreign):
         _age(path, 2)
@@ -1011,3 +1023,106 @@ def test_the_task_definition_survives_spaces_and_ampersands(
     assert "& " not in command
     assert html.unescape(command) == program
     assert html.unescape(user) == "R&D\\me"
+
+
+# Listed, yet not found
+
+
+def _refuse_names(monkeypatch: pytest.MonkeyPatch, function: str, name: str) -> None:
+    """Make ``os.<function>`` answer "not found" for ``name``, as Windows does for some."""
+    real = getattr(os, function)
+
+    def missing(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if Path(str(path)).name == name:
+            raise FileNotFoundError(2, "not found", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, function, missing)
+
+
+@pytest.mark.parametrize(
+    ("function", "name", "relative", "options"),
+    [
+        ("stat", "ghost.md", "memory/_memory/ghost.md", []),
+        ("scandir", "closed", "memory/_memory/closed", []),
+        ("stat", "ghost.txt", "docs/ghost.txt", ["--include-docs"]),
+    ],
+)
+def test_a_listed_entry_that_cannot_be_found_is_not_taken_for_deleted(
+    vaults: Vaults,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    function: str,
+    name: str,
+    relative: str,
+    options: list[str],
+) -> None:
+    (vaults.base / "_memory" / "ghost.md").write_text("x", encoding="utf-8")
+    (vaults.base / "_memory" / "closed").mkdir()
+    (vaults.base / "_memory" / "closed" / "inside.md").write_text("x", encoding="utf-8")
+    (vaults.vault / "ghost.txt").write_text("x", encoding="utf-8")
+    _refuse_names(monkeypatch, function, name)
+
+    result = _invoke(
+        "export", tmp_path / "a.zip", *_flags(vaults), *options, expect=_INCOMPLETE_EXIT
+    )
+
+    assert relative in result.output
+
+
+def test_a_file_really_deleted_meanwhile_says_nothing(vaults: Vaults, tmp_path: Path) -> None:
+    ghost = vaults.base / "_memory" / "ghost.md"
+    ghost.write_text("x", encoding="utf-8")
+    sources, _notices = discover_sources(vaults.vault, vaults.memory, vaults.settings)
+
+    def delete(phase: str) -> None:
+        if phase == "locked":
+            ghost.unlink()
+
+    manifest, _more, _left = export_archive(
+        tmp_path / "a.zip", sources, vaults.settings, on_phase=delete
+    )
+
+    assert not manifest.problems
+    assert "_memory/ghost.md" not in {entry.path for entry in manifest.files}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows cannot open such a name")
+def test_a_folder_whose_name_ends_with_a_dot_is_listed(vaults: Vaults, tmp_path: Path) -> None:
+    odd = f"\\\\?\\{vaults.base / '_memory' / 'proj.'}"
+    os.mkdir(odd)
+    try:
+        with open(f"{odd}\\note.md", "w", encoding="utf-8") as stream:
+            stream.write("x")
+
+        result = _invoke("export", tmp_path / "a.zip", *_flags(vaults), expect=_INCOMPLETE_EXIT)
+
+        assert "memory/_memory/proj." in result.output
+    finally:
+        shutil.rmtree(odd)
+
+
+# A printed command runs nothing
+
+
+def test_the_printed_command_quotes_every_path_for_powershell(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    books = vaults.vault / "it's $(calc) \u2019x"
+    books.mkdir()
+    (books / "b.md").write_text("b", encoding="utf-8")
+    hidden = vaults.vault / "in\u202ebox"
+    hidden.mkdir()
+    (hidden / "a.md").write_text("a", encoding="utf-8")
+    settings = vaults.settings.model_copy(
+        update={"write_paths": [*vaults.settings.write_paths, hidden], "runbook_vault": books}
+    )
+    sources, _notices = discover_sources(vaults.vault, vaults.memory, settings)
+    export_archive(tmp_path / "a.zip", sources, settings)
+    docs, memory = (tmp_path / "pc2" / "d").resolve(), (tmp_path / "pc2" / "m").resolve()
+
+    result = _invoke("import", tmp_path / "a.zip", "--vault", docs, "--memory-vault", memory)
+
+    assert f"--runbook-vault '{docs}{os.sep}it''s $(calc) \u2019\u2019x'" in result.output
+    assert "\u202e" not in result.output
+    assert "in\\u202ebox" in result.output

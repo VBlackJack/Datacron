@@ -99,6 +99,8 @@ _PLACEHOLDER_FOLDER: Final[str] = "<FOLDER>"
 EXIT_BACKUP_INCOMPLETE: Final[int] = 3
 # Another run held the vault: nothing was written, and nothing failed.
 EXIT_BACKUP_BUSY: Final[int] = 4
+# PowerShell reads each of these as a single quote.
+_POWERSHELL_QUOTES: Final[str] = "'\u2018\u2019\u201a\u201b"
 _PRINTED_CLIENT: Final[str] = "all"
 _PRINTED_SCOPE: Final[str] = "user"
 
@@ -117,8 +119,15 @@ def _platform() -> str:
     return sys.platform
 
 
+def _shown(value: object) -> object:
+    """Escape what a terminal would act on, keeping the line breaks of a message."""
+    if not isinstance(value, str | Path):
+        return value
+    return "\n".join(printable(line) for line in str(value).split("\n"))
+
+
 def _text(key: str, params: dict[str, object]) -> str:
-    return t(key, **params)
+    return t(key, **{name: _shown(value) for name, value in params.items()})
 
 
 def _warn(notices: Sequence[Notice]) -> None:
@@ -268,15 +277,21 @@ def _write_folders(result: ImportResult) -> list[Path]:
     return [role_path(result, role, path) for role, path in result.manifest.write_folders]
 
 
+def _quoted(path: Path) -> str:
+    """Return ``path`` as a PowerShell single-quoted literal, where nothing runs."""
+    doubled = "".join(c * 2 if c in _POWERSHELL_QUOTES else c for c in str(path))
+    return f"'{doubled}'"
+
+
 def _setup_command(result: ImportResult, client: str) -> tuple[str, list[Path]]:
     """Return the setup command for the restored vault, and what it cannot express."""
-    parts = ["datacron", "setup", "--vault", f'"{result.vault_root}"']
+    parts = ["datacron", "setup", "--vault", _quoted(result.vault_root)]
     if result.memory_root is not None:
-        parts += ["--memory-vault", f'"{result.memory_root}"']
+        parts += ["--memory-vault", _quoted(result.memory_root)]
     parts.append("--enable-write")
     runbooks = _runbooks(result)
     if runbooks is not None:
-        parts += ["--runbook-vault", f'"{runbooks}"']
+        parts += ["--runbook-vault", _quoted(runbooks)]
     parts += ["--client", client, "--scope", _PRINTED_SCOPE, "--yes"]
     defaults = set(default_write_paths(result.vault_root, result.memory_root))
     others = [folder for folder in _write_folders(result) if folder not in defaults]
@@ -368,11 +383,11 @@ def _show_restored(
 
 
 def _show_next_step(command: str, other_folders: Sequence[Path]) -> None:
-    typer.echo(t("cli.backup.next_step", command=command))
+    typer.echo(t("cli.backup.next_step", command=printable(command)))
     if other_folders:
         typer.echo(t("cli.backup.other_write_folders"))
         for folder in other_folders:
-            typer.echo(f"  {folder}")
+            typer.echo(f"  {printable(str(folder))}")
 
 
 def import_command(
