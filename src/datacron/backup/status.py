@@ -19,6 +19,7 @@ import ast
 import os
 import re
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -39,6 +40,7 @@ __all__ = [
     "describe_emptied",
     "describe_last_error",
     "failure_of",
+    "profiles_of_documents",
     "status_of",
 ]
 
@@ -154,6 +156,27 @@ def status_of(profile: BackupProfile, now: datetime) -> BackupStatus:
 
 def _lexical(path: str | Path) -> str:
     return os.path.normcase(os.path.abspath(os.path.expanduser(path)))
+
+
+def profiles_of_documents(
+    profiles: Mapping[str, BackupProfile], documents: Path, memory_base: Path
+) -> list[tuple[str, BackupProfile]]:
+    """Return the backups of the documents vault that save another memory vault.
+
+    Empty when ``memory_base`` has its own backup. The newest configuration comes last.
+    """
+    wanted = _lexical(memory_base)
+    if any(
+        wanted in {_lexical(key), _lexical(profile.memory_root or profile.vault_root)}
+        for key, profile in profiles.items()
+    ):
+        return []
+    found = [
+        (key, profile)
+        for key, profile in profiles.items()
+        if _lexical(profile.vault_root) == _lexical(documents)
+    ]
+    return sorted(found, key=lambda item: item[1].configured_at or "")
 
 
 def backup_status(memory_base: Path, *, now: datetime | None = None) -> BackupStatus | None:

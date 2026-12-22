@@ -33,6 +33,9 @@ Windows cannot hold, a damaged stored version or journal, or an expected folder 
 empty does not stop the archive: it is published, marked **incomplete**, with each path and reason
 in `manifest.json` and in the output, and the command exits with code `3`.
 
+Two more cases are problems: a write operation still pending that touches a note the archive does
+not cover, and notes a memory migration left in a `.datacron/migration-tombstone-*` folder.
+
 | Exit code | Meaning |
 |---|---|
 | `0` | done |
@@ -169,6 +172,13 @@ folder but cannot confirm that the upload happened: check your sync client.
 
 Running `configure` again on the same folder keeps `--synced`, `--with-history` and the interval
 unless you give an option, and says what it kept. `--not-synced` and `--without-history` undo them.
+
+`configure` for the same documents vault with another memory vault replaces the former backup: it
+takes its destination and options unless you give others, and says that the archives already
+written are kept and no longer rotated. Until then, `datacron doctor`, the Companion and
+`session_context` say that the regular backup still saves the former memory vault, and `setup` and
+`migrate-memory` print the command. `datacron backup configure --remove --vault <folder>` (and
+`--memory-vault`) removes a backup from this computer's settings; its archives are kept.
 
 ### 3. Run them
 

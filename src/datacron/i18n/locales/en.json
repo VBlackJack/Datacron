@@ -735,6 +735,12 @@
       "configured": "Backups of this vault go to {path}.",
       "light_destination": "That folder receives archives without previous note versions. Complete archives are kept on this computer in {path}.",
       "old_archives_kept": "Archives already in the previous folder are left untouched and are never rotated:",
+      "remove_help": "Remove the backup of this vault from this computer's settings. The archives are kept.",
+      "remove_alone": "--remove only takes --vault and --memory-vault.",
+      "remove_unnamed": "Name the vault whose backup to remove, with --vault or --memory-vault.",
+      "remove_ambiguous": "Several backups use this documents vault. Name one with --memory-vault.",
+      "replaced": "This replaces the backup of {vault}. The archives already written are kept and are no longer rotated.",
+      "removed": "The backup of {vault} is removed. The archives already written are kept and are no longer rotated.",
       "configure_next": "Run 'datacron backup run' now, then 'datacron backup schedule' to make it daily.",
       "not_due": "{vault}: the last backup is recent enough, nothing to do.",
       "busy": "{vault}: a backup is already running.",
@@ -770,6 +776,8 @@
         "damaged_history": "stored note version is damaged",
         "damaged_journal": "operation journal is damaged; its bytes are kept as they are",
         "missing_folder": "expected folder is missing (if on purpose: create it again, empty, or take it out of your write or runbook folders and run configure again)",
+        "left_by_migration": "notes left here by a memory migration are not in this archive",
+        "pending_outside": "a write operation still pending touches this note, which the archive does not cover: it cannot be finished from this archive",
         "emptied_memory": "a folder of the memory vault that held files is now empty (restore its files from the last complete archive)",
         "empty_folder": "a volume was mounted on this folder, which is now empty and not mounted (mount the volume again)"
       },
@@ -859,6 +867,9 @@
     "recovery_unexpected_summary": "{count} unexpected entry(ies) in the recovery directory block writes.",
     "recovery_error_summary": "Unable to inspect recovery state: {detail}",
     "recovery_fix": "Run `datacron ops inspect` to review pending or blocked operations before repairing.",
+    "backup_moved_summary": "The regular backup still saves {old}, not the memory vault in use.",
+    "backup_moved_bundle": "The regular backup still saves another memory vault.",
+    "backup_moved_fix": "Run: {command}",
     "backup_never": "never",
     "backup_none_summary": "No regular backup of this vault is configured.",
     "backup_none_fix": "Run: {command}",
@@ -948,6 +959,7 @@
       "backup_done_incomplete_other": "Backup written, but {count} entries are missing from it.",
       "backup_busy": "A backup is already running. Try again when it has finished.",
       "backup_no_vault": "Choose a vault first to see the state of its backup.",
+      "backup_moved": "The regular backup still saves {old}. To back up the memory vault in use, run this command:",
       "backup_also_late": "The backup is also late.",
       "backup_running": "Backup running, this may take several minutes."
     },
@@ -1529,12 +1541,13 @@
     },
     "notice": {
       "invisible_name": "A folder name holds an invisible character, so no command is shown. Rename that folder first.",
+      "memory_moved": "The regular backup still saves {old}. To back up the memory vault in use, run: {command}",
       "folder_emptied": "{path} has been empty since the archive of {date} ({files} file(s)).",
       "folder_dropped": "No longer one of the write or runbook folders of this backup: {path}",
       "client_config_unreadable": "{count} client configuration(s) could not be read: check that no write folder is missing from the archive.",
       "write_folder_outside": "Write folder outside both vaults, not archived: {path}",
       "corrupt_history": "Damaged stored version skipped: {name}. Run 'datacron scrub'.",
-      "pending_operation": "A write operation is pending or blocked. The archive holds it as is and is never rotated away. Run 'datacron ops inspect'.",
+      "pending_operation": "A write operation is pending or blocked. The archive holds it as is and never replaces a complete one; only the newest {count} such archives are kept. Run 'datacron ops inspect'.",
       "export_synced": "{path} is a synced folder: this archive is not encrypted and includes previous note versions.",
       "not_ours": "Left in place because it is no longer the file that was written: {path}",
       "rotation_failed": "An old archive could not be deleted: {path} ({detail})",
@@ -1557,6 +1570,7 @@
     "health": {
       "never": "never",
       "session_failed": "The backup of this vault failed ({date}, {error}). Tell the owner; `datacron doctor` explains it.",
+      "session_moved": "The regular backup of the memory still saves {old}, not the memory vault in use. Tell the owner to run: {command}",
       "session_late": "The backup of this vault is late, last complete one: {date}. Tell the owner; `datacron doctor` explains it."
     }
   }

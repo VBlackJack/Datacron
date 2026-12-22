@@ -58,6 +58,7 @@ from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.mcp.health import build_health
 from datacron.mcp.server import build_app
 from datacron.mcp.tools.session import session_context
+from datacron.setup_wizard import default_write_paths
 
 from .backup_vaults import Vaults, make_vaults
 from .test_audit_20261221_companion import _iss, _profile, _routine, _run_page, needs_node
@@ -721,3 +722,25 @@ def test_a_support_bundle_names_no_folder_in_the_configure_command(vaults: Vault
     bundle = json.dumps(build_support_bundle(vaults.vault, settings=vaults.settings, clients=[]))
 
     assert "backup configure --vault '<vault>' --memory-vault '<memory>'" in bundle
+
+
+def test_health_and_session_context_say_the_memory_vault_changed(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    destination = tmp_path / "destination"
+    _configure(vaults, destination)
+    former = vaults.base
+    moved = make_vaults(tmp_path / "moved", dual=True)
+    now_used = Vaults(vaults.vault, moved.base, vaults.settings.model_copy(
+        update={"memory_root": moved.base, "read_paths": [vaults.vault, moved.base],
+                "write_paths": default_write_paths(vaults.vault, moved.base)}
+    ))  # fmt: skip
+
+    health, context = _serve_tools(now_used)
+
+    assert health["backup"]["other_memory_vault"] is True
+    assert health["backup"]["configured"] is False
+    assert str(former) not in json.dumps(health["backup"])
+    (warning,) = context["warnings"]
+    assert str(former) in warning
+    assert "datacron backup configure" in warning

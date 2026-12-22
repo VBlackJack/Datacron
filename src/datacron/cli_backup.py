@@ -48,6 +48,7 @@ from datacron.backup.destinations import (
 )
 from datacron.backup.layout import (
     VaultSources,
+    declared_memory_change,
     discover_sources,
     ensure_writable,
     read_client_environments,
@@ -69,6 +70,7 @@ from datacron.backup.settings import (
     local_backups_dir,
     profile_key,
     read_profiles,
+    remove_profile,
     set_aside_unreadable_settings,
     update_profile,
 )
@@ -77,8 +79,10 @@ from datacron.backup.status import (
     describe_emptied,
     describe_last_error,
     failure_of,
+    profiles_of_documents,
     status_of,
 )
+from datacron.backup_health import configure_command as configure_backup_command
 from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP
 from datacron.cli_locale import cli_locale
 from datacron.cli_locale import ct as t
@@ -663,9 +667,14 @@ def configure_command(
     ] = None,
     vault: VaultOption = None,
     memory_vault: MemoryOption = None,
+    remove: Annotated[bool, typer.Option("--remove", help=t("cli.backup.remove_help"))] = False,
 ) -> None:
     """Choose where the regular backups of this vault go."""
     with _reported():
+        if remove:
+            given = (acknowledge, destination, with_history, force_synced, interval_hours)
+            _remove_backup(vault, memory_vault, options_given=given)
+            return
         _check_interval(interval_hours)
         sources, notices, settings = _bound_sources(vault, memory_vault)
         aside = set_aside_unreadable_settings(datetime.now(UTC))
@@ -674,6 +683,11 @@ def configure_command(
         profiles, read_hash = read_profiles()
         key = profile_key(sources.memory_base)
         previous = profiles.get(key)
+        replaced = profiles_of_documents(profiles, sources.vault_root, sources.memory_base)
+        # What is not given comes from the backup this one replaces.
+        held = previous or (replaced[-1][1] if replaced else None)
+        if destination is None and previous is None and held is not None:
+            destination = held.destination
         folder = (
             _choose_destination(sources)
             if destination is None
@@ -683,12 +697,12 @@ def configure_command(
         check_destination(folder, roots)
         if not is_network_path(folder) and folder.exists() and not folder.is_dir():
             raise BackupError("backup.error.destination_unavailable", path=str(folder))
-        known = previous is not None and previous.destination == str(folder)
-        kept = _kept_options(previous, known, force_synced, with_history, interval_hours)
+        known = held is not None and held.destination == str(folder)
+        kept = _kept_options(held, known, force_synced, with_history, interval_hours)
         with_history = kept.with_history
         interval_hours = kept.interval_hours
         synced = kept.synced or is_synced(folder)
-        acknowledged = previous is not None and known and previous.cleartext_acknowledged
+        acknowledged = held is not None and known and held.cleartext_acknowledged
         if synced and not acknowledged:
             _acknowledge_synced(folder, sources, settings, acknowledge)
             acknowledged = True
@@ -697,34 +711,87 @@ def configure_command(
             path = str(local_backups_dir(key))
             notices.append(Notice("backup.notice.local_copy_refused", {"path": path}))
         _warn(notices)
-        if not synced:
-            typer.echo(t("cli.backup.treated_as_ordinary", path=folder))
-        if same_volume(folder, sources.memory_base):
-            _warn([Notice("backup.notice.same_volume", {"path": str(folder)})])
-        picked = destination is None and not assume_yes
-        if picked and not typer.confirm(t("cli.backup.confirm_prompt", path=folder), default=True):
-            raise BackupError("backup.error.cancelled")
+        _say_kind_of_folder(folder, sources, synced=synced)
+        _confirm_picked(folder, picked=destination is None and not assume_yes)
         marker = mark_destination(folder)
         chosen = _Choice(folder, with_history, synced, acknowledged, interval_hours, marker)
         profile = update_profile(
-            key, lambda current: _configured(current, sources, chosen), expected_hash=read_hash
+            key,
+            lambda current: _configured(current, sources, chosen),
+            expected_hash=read_hash,
+            replacing=[old for old, _profile in replaced],
         )
         typer.echo(t("cli.backup.configured", path=folder))
         _warn_dropped_folders(previous, sources)
+        _show_replaced([former for _old, former in replaced])
         if kept.names:
             typer.echo(t("cli.backup.kept_options", options=" ".join(kept.names)))
         if synced and not with_history and not local_refused:
             typer.echo(t("cli.backup.light_destination", path=local_backups_dir(key)))
-        left = [
-            record
-            for record in profile.archives
-            if record.kind == "destination" and record.directory != str(folder)
-        ]
-        if left:
-            typer.echo(t("cli.backup.old_archives_kept"))
-            for record in left:
-                typer.echo(f"  {record.path}")
+        _show_left_behind(profile, folder)
         typer.echo(t("cli.backup.configure_next"))
+
+
+def _say_kind_of_folder(folder: Path, sources: VaultSources, *, synced: bool) -> None:
+    if not synced:
+        typer.echo(t("cli.backup.treated_as_ordinary", path=folder))
+    if same_volume(folder, sources.memory_base):
+        _warn([Notice("backup.notice.same_volume", {"path": str(folder)})])
+
+
+def _confirm_picked(folder: Path, *, picked: bool) -> None:
+    """Ask before taking a folder that was chosen from a list rather than named."""
+    if picked and not typer.confirm(t("cli.backup.confirm_prompt", path=folder), default=True):
+        raise BackupError("backup.error.cancelled")
+
+
+def _show_left_behind(profile: BackupProfile, folder: Path) -> None:
+    """List the archives a change of destination leaves in the former folder."""
+    left = [
+        record
+        for record in profile.archives
+        if record.kind == "destination" and record.directory != str(folder)
+    ]
+    if left:
+        typer.echo(t("cli.backup.old_archives_kept"))
+        for record in left:
+            typer.echo(f"  {record.path}")
+
+
+def _show_kept_archives(profile: BackupProfile) -> None:
+    for record in profile.archives:
+        typer.echo(f"  {printable(str(record.path))}")
+
+
+def _show_replaced(former_profiles: Sequence[BackupProfile]) -> None:
+    for former in former_profiles:
+        saved = printable(former.memory_root or former.vault_root)
+        typer.echo(t("cli.backup.replaced", vault=saved))
+        _show_kept_archives(former)
+
+
+def _remove_backup(
+    vault: Path | None, memory_vault: Path | None, *, options_given: Sequence[object]
+) -> None:
+    """Forget the backup of the named vault; the vault need not exist any more."""
+    # An option left alone is None, or False for the one plain flag.
+    if any(value is not None and value is not False for value in options_given):
+        fail(t("cli.backup.remove_alone"), exit_code=EXIT_USAGE_ERROR)
+    named = memory_vault or vault
+    if named is None:
+        fail(t("cli.backup.remove_unnamed"), exit_code=EXIT_USAGE_ERROR)
+    profiles, read_hash = read_profiles()
+    key = profile_key(named)
+    if key not in profiles:
+        matching = _selected(vault, memory_vault)
+        if len(matching) > 1:
+            fail(t("cli.backup.remove_ambiguous"), exit_code=EXIT_USAGE_ERROR)
+        key = next(iter(matching))
+    former = profiles[key]
+    remove_profile(key, expected_hash=read_hash)
+    saved = printable(former.memory_root or former.vault_root)
+    typer.echo(t("cli.backup.removed", vault=saved))
+    _show_kept_archives(former)
 
 
 def _selected(vault: Path | None, memory_vault: Path | None) -> dict[str, BackupProfile]:
@@ -758,6 +825,29 @@ def _run_settings(profile: BackupProfile) -> Settings:
     )
 
 
+def _memory_change(profile: BackupProfile) -> Path | None:
+    """Warn when the documents vault of a backup now uses another memory vault."""
+    vault = Path(profile.vault_root)
+    saved = profile.memory_root or profile.vault_root
+    try:
+        changed = declared_memory_change(vault, Path(saved), get_settings())
+    except (ValueError, OSError):  # settings that do not load: the run itself says it
+        return None
+    if changed is None:
+        return None
+    command = configure_backup_command(vault, changed)
+    params: dict[str, object] = {
+        "old": printable(saved),
+        "command": command or t("backup.notice.invisible_name"),
+    }
+    _warn([Notice("backup.notice.memory_moved", params)])
+    return changed
+
+
+def _change_row(changed: Path | None) -> dict[str, str]:
+    return {} if changed is None else {"memory_vault_changed": str(changed)}
+
+
 def _show_outcome(name: str, outcome: RunOutcome) -> None:
     _warn(outcome.notices)
     _show_problems(outcome.problems)
@@ -788,6 +878,9 @@ def run_command(
         selected = _selected(vault, memory_vault)
     for key, profile in selected.items():
         name = profile.memory_root or profile.vault_root
+        changed = _memory_change(profile)
+        if changed is not None:
+            incomplete = True
         try:
             outcome = run_backup(key, _run_settings(profile), if_due=if_due)
         except Exception as exc:  # one vault must not stop the next ones
@@ -796,7 +889,9 @@ def run_command(
             error, params = failure_of(exc)
             shown = {param: printable(value) for param, value in params.items()}
             message = t(error, **shown)
-            rows.append({"vault": name, "status": "failed", "error": message})
+            rows.append(
+                {"vault": name, "status": "failed", "error": message, **_change_row(changed)}
+            )
             typer.secho(message, fg=typer.colors.RED, err=True)
             if isinstance(exc, BackupError):
                 _warn(exc.notices)
@@ -810,6 +905,7 @@ def run_command(
                 "incomplete": bool(outcome.problems),
                 "problems": _problem_rows(outcome.problems),
                 "notices": _notice_rows(outcome.notices),
+                **_change_row(changed),
             }
         )
         incomplete = incomplete or bool(outcome.problems)
@@ -922,6 +1018,8 @@ def verify_command(
                     "notices": _notice_rows(notices),
                 }
             )
+            if manifest.incomplete:
+                raise typer.Exit(EXIT_BACKUP_INCOMPLETE)
             return
         _warn(notices)
         typer.echo(t("cli.backup.verified", path=path, count=len(manifest.files)))

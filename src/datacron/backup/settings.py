@@ -23,7 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -49,6 +49,7 @@ __all__ = [
     "local_backups_dir",
     "profile_key",
     "read_profiles",
+    "remove_profile",
     "set_aside_unreadable_settings",
     "update_profile",
 ]
@@ -198,11 +199,31 @@ def update_profile(
     change: Callable[[BackupProfile | None], BackupProfile],
     *,
     expected_hash: str | None = None,
+    replacing: Collection[str] = (),
 ) -> BackupProfile:
     """Read, change and atomically rewrite one profile under the settings lock.
 
     ``expected_hash`` refuses the write when the file changed since it was shown.
+    The profiles named by ``replacing`` are removed in the same write.
     """
+
+    def mutate(profiles: dict[str, BackupProfile]) -> None:
+        profiles[key] = change(profiles.get(key))
+        for old in replacing:
+            if old != key:
+                profiles.pop(old, None)
+
+    return _rewrite(mutate, expected_hash)[key]
+
+
+def remove_profile(key: str, *, expected_hash: str | None = None) -> None:
+    """Forget one profile. The archives it lists stay where they are."""
+    _rewrite(lambda profiles: profiles.pop(key, None), expected_hash)
+
+
+def _rewrite(
+    mutate: Callable[[dict[str, BackupProfile]], object], expected_hash: str | None
+) -> dict[str, BackupProfile]:
     path = backup_config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -215,7 +236,7 @@ def update_profile(
             profiles, current_hash = _read(path)
             if expected_hash is not None and expected_hash != current_hash:
                 raise BackupError("backup.error.settings_changed", path=str(path))
-            profiles[key] = change(profiles.get(key))
+            mutate(profiles)
             payload = {
                 "version": _FORMAT_VERSION,
                 "vaults": {name: asdict(value) for name, value in profiles.items()},
@@ -224,7 +245,7 @@ def update_profile(
             atomic_durable_write(path, rendered.encode("utf-8"))
     except VaultLockBusyError as exc:
         raise BackupError("backup.error.settings_busy", path=str(path)) from exc
-    return profiles[key]
+    return profiles
 
 
 @contextmanager

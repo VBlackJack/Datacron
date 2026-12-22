@@ -33,6 +33,10 @@ Windows ne peut pas porter, une version stockée ou un journal endommagé, ou un
 absent ou vide n'arrête pas l'archive : elle est publiée, marquée **incomplète**, avec chaque
 chemin et sa raison dans `manifest.json` et à l'écran, et la commande sort avec le code `3`.
 
+Deux autres cas sont des problèmes : une écriture encore en attente qui touche une note que
+l'archive ne couvre pas, et des notes qu'une migration de la mémoire a laissées dans un dossier
+`.datacron/migration-tombstone-*`.
+
 | Code de sortie | Sens |
 |---|---|
 | `0` | terminé |
@@ -175,6 +179,14 @@ dossier mais ne peut pas confirmer l'envoi : vérifie ton client de synchronisat
 Relancer `configure` sur le même dossier garde `--synced`, `--with-history` et l'intervalle tant
 que tu ne donnes pas d'option, et dit ce qui a été repris. `--not-synced` et `--without-history`
 les annulent.
+
+`configure` pour le même vault de documentation avec un autre vault mémoire remplace l'ancienne
+sauvegarde : il reprend sa destination et ses options, sauf si tu en donnes d'autres, et dit que
+les archives déjà écrites sont conservées et ne sont plus purgées. En attendant, `datacron doctor`,
+le Companion et `session_context` disent que la sauvegarde régulière enregistre encore l'ancien
+vault mémoire, et `setup` et `migrate-memory` affichent la commande.
+`datacron backup configure --remove --vault <dossier>` (et `--memory-vault`) retire une sauvegarde
+des réglages de cet ordinateur ; ses archives sont conservées.
 
 ### 3. Les lancer
 

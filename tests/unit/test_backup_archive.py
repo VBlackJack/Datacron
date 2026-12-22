@@ -33,14 +33,30 @@ import pytest
 from datacron.backup import BackupError, Notice
 from datacron.backup import archive as archive_module
 from datacron.backup.archive import Manifest, snapshot_vault, verify_archive, write_archive
+from datacron.backup.layout import discover_sources
 from datacron.backup.restore import import_archive
 from datacron.backup.runner import export_archive
 from datacron.core import durability
 from datacron.core.config import Settings
-from datacron.core.operation_log import OperationJournal, OperationRecord
-from datacron.core.vault_writer import VaultLockBusyError
+from datacron.core.operation_log import OperationContext, OperationJournal, OperationRecord
+from datacron.core.vault_writer import FilesystemVaultWriter, VaultLockBusyError
+from datacron.i18n import t
+from datacron.organization.manifest import (
+    MoveReplaceExactOperation,
+    NoteIdentity,
+    ResolvedOrganizationOperation,
+    ValidatedOrganizationBundle,
+)
 
 from .backup_vaults import Vaults, make_vaults, tree
+from .core.test_batch_transaction import (
+    _ACTIVE_CONFIG,
+    _apply,
+    _note,
+    _payload,
+    _SimulatedProcessCrash,
+    _validated_bundle,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -194,7 +210,8 @@ def test_a_pending_operation_is_archived_labelled_and_restored(tmp_path: Path) -
 
     assert pending
     assert manifest.pending_operation
-    assert "backup.notice.pending_operation" in {notice.key for notice in notices}
+    (said,) = [item for item in notices if item.key == "backup.notice.pending_operation"]
+    assert "newest 3" in t(said.key, **said.params)
     assert tree(result.vault_root / ".datacron" / "oplog", "pending") == pending
 
 
@@ -517,3 +534,124 @@ def test_an_archive_is_written_from_one_snapshot_twice(tmp_path: Path) -> None:
     assert not light.history_included
     assert light.missing_history > 0 == full.missing_history
     assert not [entry for entry in light.files if "/history/" in entry.path]
+
+
+# A light archive keeps what recovery needs
+
+_NOTE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+_BEFORE = _note(_NOTE_ID, "Before")
+_AFTER = _note(_NOTE_ID, "After")
+
+
+def _move_batch(vault: Path, source: str, target: str) -> ValidatedOrganizationBundle:
+    config = vault / ".datacron" / "VAULT.yaml"
+    if "organization:" not in config.read_text(encoding="utf-8"):
+        with config.open("a", encoding="utf-8", newline="\n") as stream:
+            stream.write("\n" + _ACTIVE_CONFIG)
+    path = vault / source
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(_BEFORE)
+    payload = _payload(vault, 0, _AFTER)
+    identity = NoteIdentity(id=_NOTE_ID)
+    operation = MoveReplaceExactOperation(
+        kind="move_replace_exact",
+        source=source,
+        target=target,
+        expected_sha256=hashlib.sha256(_BEFORE).hexdigest(),
+        expected=identity,
+        payload_sha256=payload.sha256,
+        result=identity,
+    )
+    return _validated_bundle(
+        vault,
+        (ResolvedOrganizationOperation(operation, path, vault / target, payload),),
+    )
+
+
+def _crash_at(wanted: str) -> Callable[[str], None]:
+    def inject(point: str) -> None:
+        if point == wanted:
+            raise _SimulatedProcessCrash
+
+    return inject
+
+
+def _light_copy(vault: Path, tmp_path: Path, settings: Settings) -> tuple[Manifest, Path]:
+    notes = vault / "notes"
+    extra = (notes,) if notes.is_dir() else ()
+    sources, _notices = discover_sources(vault, None, settings, extra_write_folders=extra)
+    archive = tmp_path / "light.zip"
+    manifest, _more, _left = export_archive(archive, sources, settings, include_history=False)
+    imported = import_archive(archive, tmp_path / "restored", None, Settings())
+    return manifest, imported.vault_root
+
+
+@pytest.mark.parametrize(
+    "point",
+    [
+        "after_pending_write",
+        "after_member_write",
+        "after_source_delete",
+        "after_operation_record",
+        "after_commit_marker",
+    ],
+)
+async def test_a_light_archive_lets_a_pending_batch_finish(tmp_path: Path, point: str) -> None:
+    source = make_vaults(tmp_path / "source")
+    old, new = "notes/old/note.md", "notes/new/note.md"
+    bundle = _move_batch(source.vault, old, new)
+    writer = FilesystemVaultWriter(source.vault, Settings(write_paths=[source.vault]))
+    with pytest.raises(_SimulatedProcessCrash):
+        await _apply(writer, bundle, fault_injector=_crash_at(point))
+
+    manifest, restored = _light_copy(source.vault, tmp_path, source.settings)
+    after_restore = FilesystemVaultWriter(restored, Settings(write_paths=[restored]))
+    await after_restore.recover_operations()
+
+    assert not manifest.incomplete
+    assert after_restore.recovery_blocked == ()
+    assert (restored / new).read_bytes() == _AFTER
+    assert not (restored / old).exists()
+
+
+@pytest.mark.parametrize("point", ["after_pending_write", "after_note_write"])
+async def test_a_light_archive_lets_a_pending_single_write_finish(
+    tmp_path: Path, point: str
+) -> None:
+    source = make_vaults(tmp_path / "source")
+    source.vault.joinpath("_memory", "alpha.md").write_bytes(b"# Alpha\n\nbefore\n")
+    writer = FilesystemVaultWriter(
+        source.vault,
+        Settings(write_paths=[source.vault]),
+        operation_fault_injector=_crash_at(point),
+    )
+    with pytest.raises(_SimulatedProcessCrash):
+        await writer.write_note_atomic(
+            "_memory/alpha.md",
+            "# Alpha\n\nafter\n",
+            overwrite=True,
+            operation=OperationContext("replace", "replace", "test", {}),
+        )
+
+    _manifest, restored = _light_copy(source.vault, tmp_path, source.settings)
+    after_restore = FilesystemVaultWriter(restored, Settings(write_paths=[restored]))
+    await after_restore.recover_operations()
+
+    assert after_restore.recovery_blocked == ()
+    await after_restore.write_note_atomic("_memory/beta.md", "# Beta\n", overwrite=False)
+
+
+def test_a_pending_batch_outside_the_archived_folders_is_said(tmp_path: Path) -> None:
+    source = make_vaults(tmp_path / "source")
+    bundle = _move_batch(source.vault, "notes/old.md", "notes/new.md")
+    writer = FilesystemVaultWriter(source.vault, Settings(write_paths=[source.vault]))
+    with pytest.raises(_SimulatedProcessCrash):
+        asyncio.run(_apply(writer, bundle, fault_injector=_crash_at("after_pending_write")))
+
+    sources, _notices = discover_sources(source.vault, None, source.settings)
+    manifest, _more, _left = export_archive(tmp_path / "a.zip", sources, source.settings)
+
+    assert {(problem.path, problem.reason) for problem in manifest.problems} == {
+        ("notes/old.md", "pending_outside"),
+        ("notes/new.md", "pending_outside"),
+    }

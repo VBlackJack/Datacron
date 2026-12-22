@@ -25,19 +25,28 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, Literal
 
-from datacron.backup import BackupError, powershell_quoted, shows_as_is
+from datacron.backup import BackupError, powershell_quoted, printable, shows_as_is
 from datacron.backup.settings import BackupProfile, read_profiles
-from datacron.backup.status import BackupStatus, backup_status, status_of
+from datacron.backup.status import (
+    BackupStatus,
+    backup_status,
+    profiles_of_documents,
+    status_of,
+)
+from datacron.i18n import t
 
 __all__ = [
     "UNREADABLE_KEY",
     "BackupHealth",
     "BackupState",
     "find_profile",
+    "moved_notice",
     "read_backup_health",
 ]
 
-BackupState = Literal["none", "unreadable", "failed", "incomplete", "late", "waiting", "ok"]
+BackupState = Literal[
+    "none", "moved", "unreadable", "failed", "incomplete", "late", "waiting", "ok"
+]
 UNREADABLE_KEY: Final[str] = "backup.error.settings_invalid"
 # What a damaged or locked settings file can raise, including a timestamp nobody
 # can compare: a report about backups must never break the report that holds it.
@@ -57,15 +66,19 @@ class BackupHealth:
 
     @property
     def needs_attention(self) -> bool:
-        """Whether a configured backup failed or is late."""
+        """Whether a configured backup failed, is late or saves another memory vault."""
+        if self.state == "moved":
+            return True
         status = self.status
         return status is not None and (status.late or status.last_error is not None)
 
     def report(self) -> dict[str, object]:
         """Return the content-free block of ``get_health``: no path, no vault value."""
         status = self.status
-        if status is None:
+        if status is None or self.state == "moved":
+            moved: dict[str, object] = {"other_memory_vault": True} if self.state == "moved" else {}
             return {
+                **moved,
                 "configured": False,
                 "last_success": None,
                 "last_complete": None,
@@ -90,6 +103,18 @@ def configure_command(vault: Path | str, memory: Path | str | None) -> str | Non
     if memory is not None and str(memory) != str(vault):
         command += f" --memory-vault {powershell_quoted(memory)}"
     return command if shows_as_is(command) else None
+
+
+def moved_notice(vault: Path, memory: Path | None) -> str | None:
+    """Return the line to print when the regular backup saves another memory vault."""
+    health = read_backup_health(memory or vault, vault)
+    if health.state != "moved" or health.status is None:
+        return None
+    return t(
+        "backup.notice.memory_moved",
+        old=printable(health.status.vault),
+        command=configure_command(vault, memory) or t("backup.notice.invisible_name"),
+    )
 
 
 def find_profile(memory_base: Path) -> tuple[str, BackupProfile] | None:
@@ -122,11 +147,19 @@ def _newest_problems(memory_base: Path) -> int:
     return max(found[1].archives, key=lambda record: record.sequence).problems
 
 
-def read_backup_health(memory_base: Path) -> BackupHealth:
-    """Judge the backup of the memory vault ``memory_base``; never raises."""
+def read_backup_health(memory_base: Path, documents: Path | None = None) -> BackupHealth:
+    """Judge the backup of the memory vault ``memory_base``; never raises.
+
+    With the ``documents`` vault given, a backup of it that saves another memory
+    vault is told apart from no backup at all.
+    """
     try:
         status = backup_status(memory_base)
         if status is None:
+            if documents is not None:
+                others = profiles_of_documents(read_profiles()[0], documents, memory_base)
+                if others:
+                    return BackupHealth("moved", status_of(others[-1][1], datetime.now(UTC)))
             return BackupHealth("none")
         state = _state(status)
         problems = _newest_problems(memory_base) if state == "incomplete" else 0

@@ -35,6 +35,7 @@ import yaml
 from pydantic import ValidationError
 
 from datacron import __version__
+from datacron.backup import printable
 from datacron.backup.status import describe_emptied, describe_last_error
 from datacron.backup_health import configure_command, read_backup_health
 from datacron.core.config import (
@@ -1428,7 +1429,7 @@ def _check_recovery(
 _BACKUP_CHECK: Final[str] = "backup"
 _BACKUP_UNCONFIGURED_STATES: Final[frozenset[str]] = frozenset({"none", "unreadable"})
 _BACKUP_WARNING_STATES: Final[frozenset[str]] = frozenset(
-    {"unreadable", "failed", "incomplete", "late"}
+    {"moved", "unreadable", "failed", "incomplete", "late"}
 )
 
 
@@ -1440,14 +1441,16 @@ def _check_backup(
     A backup says nothing about whether the vault can be served, so it must not
     change the exit code of ``doctor``.
     """
-    health = read_backup_health(memory_root or vault_root)
+    health = read_backup_health(memory_root or vault_root, vault_root)
     status = health.status
     details: dict[str, Any] = {"state": health.state}
     dual = memory_root is not None and memory_root != vault_root
-    if health.state in _BACKUP_UNCONFIGURED_STATES:
+    if health.state in {*_BACKUP_UNCONFIGURED_STATES, "moved"}:
         details["dual"] = dual
     values: dict[str, object] = {}
-    if status is not None:
+    if status is not None and health.state == "moved":
+        values = {"old": printable(status.vault)}
+    elif status is not None:
         never = t("doctor_check.backup_never", locale=locale)
         details.update(
             last_success=status.last_success,
@@ -1470,7 +1473,7 @@ def _check_backup(
     # An incomplete backup can also be late, and each needs saying.
     if state == "incomplete" and status is not None and status.late:
         summary += " " + t("doctor_check.backup_also_late", locale=locale)
-    if status is not None and status.emptied:
+    if health.state != "moved" and status is not None and status.emptied:
         sentences = describe_emptied(status, locale=locale or DEFAULT_LOCALE)
         details["emptied"] = sentences
         summary = " ".join([summary, *sentences])
@@ -1845,8 +1848,18 @@ def _without_backup_paths(report: DoctorReport, *, locale: str | None) -> Doctor
                     reason=check.details["last_error"],
                 ),
             )
+        memory = "<memory>" if check.details.get("dual") else None
+        if state == "moved":
+            return replace(
+                check,
+                summary=t("doctor_check.backup_moved_bundle", locale=active_locale),
+                remediation=t(
+                    "doctor_check.backup_moved_fix",
+                    locale=active_locale,
+                    command=configure_command("<vault>", memory),
+                ),
+            )
         if state in _BACKUP_UNCONFIGURED_STATES:
-            memory = "<memory>" if check.details.get("dual") else None
             return replace(
                 check,
                 remediation=t(

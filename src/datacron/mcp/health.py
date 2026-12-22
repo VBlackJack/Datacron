@@ -194,7 +194,7 @@ async def build_health(
     )
     integrity = _build_integrity(scan, detail=detail, limit=bounded_limit)
     # Reported beside the status, never inside it: a late backup is not a sick vault.
-    backup = await asyncio.to_thread(read_backup_health, app.settings.memory_root or root)
+    backup = await asyncio.to_thread(read_backup_health, app.settings.memory_root or root, root)
     payload: dict[str, Any] = {
         "status": "critical" if scrubber_critical else ("healthy" if healthy else "degraded"),
         "server_version": __version__,
