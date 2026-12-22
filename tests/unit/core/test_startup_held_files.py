@@ -16,16 +16,22 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import re
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 from mcp.client import Client
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.types import Implementation
 
+from datacron.core.hashing import derive_note_id
+
 from .test_batch_transaction import (
+    _FIRST_ID,
     _SECOND_ID,
     _leave_pending,
     _move_bundle_with_sidecar,
@@ -39,6 +45,7 @@ pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows file sh
 
 _STARTUP_TIMEOUT_SECONDS = 60
 _ENTRY_COMMAND = "from datacron.cli import mcp_entry; mcp_entry()"
+_CLI_COMMAND = "from datacron.cli import app; app()"
 
 
 def _environment(vault: Path, log_dir: Path) -> dict[str, str]:
@@ -51,6 +58,28 @@ def _environment(vault: Path, log_dir: Path) -> dict[str, str]:
     env.pop("DATACRON_TOOL_PROFILE", None)
     env.pop("DATACRON_RUNBOOK_VAULT", None)
     return env
+
+
+async def _run_index(vault: Path, log_dir: Path) -> None:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        _CLI_COMMAND,
+        "index",
+        "--vault",
+        str(vault),
+        env=_environment(vault, log_dir),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    # Its exit code is not checked: it rightly fails on a half-moved note.
+    await process.communicate()
+
+
+def _note_id(result: Any) -> str:
+    match = re.search(r"[0-9A-HJKMNP-TV-Z]{26}", str(result.content))
+    assert match is not None, result.content
+    return match.group(0)
 
 
 @pytest.mark.parametrize("held", ["journal", "move-source"])
@@ -68,7 +97,10 @@ async def test_the_server_starts_and_recovers_once_the_file_is_free(
         overwrite=False,
         operation=_operation_context(),
     )
+    # No frontmatter id and no sidecar entry: reading it gives it one.
+    (vault / "plain.md").write_bytes(b"# Plain\n")
     bundle = _move_bundle_with_sidecar(vault)
+    sidecar = vault / ".datacron" / "ulids.json"
     await _leave_pending(writer, bundle)
     if held == "journal":
         close = _open_handle(vault / ".datacron" / "oplog" / "operations.jsonl", _SHARE_NOTHING)
@@ -89,8 +121,13 @@ async def test_the_server_starts_and_recovers_once_the_file_is_free(
     async def talk() -> None:
         nonlocal released
         async with client:
-            read = await client.call_tool("get_note", {"id_or_path": "first.md"})
-            assert not read.is_error
+            # Recovery may already have rolled part of the batch forward.
+            sidecar_at_start = sidecar.read_bytes()
+            read = await client.call_tool("get_note", {"id_or_path": "plain.md"})
+            assert not read.is_error, read.content
+            # The server reads without writing identities; `datacron index` does not.
+            await _run_index(vault, tmp_path / "logs")
+            assert sidecar.read_bytes() == sidecar_at_start
             close()
             released = True
             written = await client.call_tool(
@@ -105,6 +142,8 @@ async def test_the_server_starts_and_recovers_once_the_file_is_free(
                 },
             )
             assert not written.is_error, written.content
+            again = await client.call_tool("get_note", {"id_or_path": "plain.md"})
+            assert _note_id(again) == _note_id(read) == derive_note_id("plain.md")
 
     try:
         await asyncio.wait_for(talk(), _STARTUP_TIMEOUT_SECONDS)
@@ -113,4 +152,7 @@ async def test_the_server_starts_and_recovers_once_the_file_is_free(
             close()
 
     assert not _pending_path(vault, bundle).exists()
+    mappings = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert mappings["notes/new.md"] == _FIRST_ID
+    assert "notes/old.md" not in mappings
     assert sorted(path.name for path in (vault / "notes").glob("*.md")) == ["new.md"]

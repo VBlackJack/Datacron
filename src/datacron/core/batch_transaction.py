@@ -45,6 +45,8 @@ from typing import (
 from datacron.core.bounded_io import read_at_most
 from datacron.core.case_folding import case_folding_for, fold_path_key
 from datacron.core.config import (
+    BATCH_PENDING_DIR_NAME,
+    BATCHES_DIR_NAME,
     CANONICAL_ULID_PATTERN,
     LEGACY_NOTE_ID_PATTERN,
     MEMORY_ROOT_SUBFOLDERS,
@@ -151,8 +153,6 @@ _RESULT_SCHEMA: Final[str] = "organization-batch-result-v1"
 _LIVE_ADMITTED_KEY: Final[str] = "live_admitted_note_paths"
 _SCOPE_HASHES_KEY: Final[str] = "live_scope_note_hashes"
 _CANONICALIZATION_KEY: Final[str] = "case_canonicalization_inventory"
-_BATCHES_DIR_NAME: Final[str] = "batches"
-_PENDING_DIR_NAME: Final[str] = "pending"
 _STAGE_DIR_NAME: Final[str] = "stage"
 _COMMITTED_DIR_NAME: Final[str] = "committed"
 _UNEXPECTED_PENDING_PROBLEM: Final[str] = "unexpected organization batch pending entry"
@@ -560,8 +560,8 @@ class OrganizationBatchTransaction:
         # Set when a pending batch could not be read: the writer that owns this
         # instance then retries recovery instead of waiting for a restart.
         self.recovery_deferred_by_read = False
-        self._batches_root = self._sidecar_root / ".datacron" / "oplog" / _BATCHES_DIR_NAME
-        self._pending_root = self._batches_root / _PENDING_DIR_NAME
+        self._batches_root = self._sidecar_root / ".datacron" / "oplog" / BATCHES_DIR_NAME
+        self._pending_root = self._batches_root / BATCH_PENDING_DIR_NAME
         self._stage_root = self._batches_root / _STAGE_DIR_NAME
         self._committed_root = self._batches_root / _COMMITTED_DIR_NAME
 

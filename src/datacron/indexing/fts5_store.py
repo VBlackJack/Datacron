@@ -67,6 +67,7 @@ from datacron.core.vault import (
     MIGRATED_ULID_SIDECAR_FILENAME,
     ULID_SIDECAR_FILENAME,
     DuplicateNoteIdentityError,
+    has_pending_batch_receipt,
 )
 
 __all__ = ["SQLiteFTS5Store", "fts5_query_terms"]
@@ -2082,6 +2083,8 @@ class SQLiteFTS5Store:
                     else nullcontext()
                 )
                 with lock:
+                    if has_pending_batch_receipt(sidecar_dir):
+                        return
                     if not ulids_path.exists():
                         _write_ulid_mappings(ulids_path, mappings)
                     if not migrated_path.exists():

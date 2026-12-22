@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import io
+import json
 import os
 import stat
 import sys
@@ -44,6 +45,7 @@ from datacron.core.vault_writer import (
     FilesystemVaultWriter,
     WriteConflictError,
 )
+from datacron.indexing.fts5_store import SQLiteFTS5Store
 
 from .test_batch_transaction import (
     _CONFIRMATION_TOKEN,
@@ -686,3 +688,32 @@ async def test_a_leftover_held_with_its_commit_receipt_is_a_recovery_refusal(
 
     await writer.write_note_atomic("other.md", "later\n", overwrite=False)
     assert not leftover.exists()
+
+
+async def test_a_read_never_rewrites_the_identity_sidecar_while_a_batch_is_pending(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "plain.md").write_bytes(b"# Plain\n")
+    bundle = _move_bundle_with_sidecar(vault)
+    sidecar = vault / ".datacron" / "ulids.json"
+    before = sidecar.read_bytes()
+    reader = build_configured_reader(vault, settings=Settings(write_paths=[vault]))
+    await _leave_pending(_writer(vault), bundle)
+
+    note = await reader.read_note(vault / "plain.md")
+    listed = await reader.list_notes()
+    store = SQLiteFTS5Store()
+    await store.open(vault / ".datacron" / "index" / "datacron.db")
+    await store.close()
+
+    assert sidecar.read_bytes() == before
+    assert not sidecar.with_name("ulids.json.migrated").exists()
+    assert {item.id for item in listed if item.rel_path == "plain.md"} == {note.id}
+    assert await _writer(vault).recover_operations() == 1
+    (vault / "later.md").write_bytes(b"# Later\n")
+    await reader.read_note(vault / "later.md")
+    mappings = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert mappings["plain.md"] == note.id
+    assert mappings["notes/new.md"] == _FIRST_ID

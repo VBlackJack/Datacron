@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 from functools import wraps
 from inspect import isawaitable
 from pathlib import Path
-from typing import Any, Final, TypeVar, cast, final
+from typing import Any, Final, TypeVar, final
 
 from mcp import MCPError
 from mcp.server import MCPServer
@@ -114,7 +114,6 @@ from datacron.core.runbook_scope import (
 from datacron.core.scope import (
     ConjunctiveVaultScope,
     NoteAdmissionPolicy,
-    OrganizationBatchWriter,
     ScopedVaultReader,
     ScopedVaultWriter,
     SingleTenantVaultScope,
@@ -820,20 +819,6 @@ async def _startup_recover_operations(app: DatacronApp) -> None:
         )
 
 
-async def _startup_batch_pending(app: DatacronApp) -> bool:
-    """Return whether an organization batch still awaits recovery after startup.
-
-    Its receipt holds the identity sidecars as they were, so nothing may rewrite
-    them before it is recovered. Unknown counts as pending.
-    """
-    writer = cast("OrganizationBatchWriter", app.vault_writer)
-    try:
-        return await writer.has_pending_organization_batches()
-    except (OSError, VaultLockBusyError) as exc:
-        _LOGGER.warning("Could not look for pending organization batches: %s", exc)
-        return True
-
-
 def server_instructions(app: DatacronApp) -> str:
     """Return the instructions this server sends at initialization.
 
@@ -877,10 +862,8 @@ def create_server(app: DatacronApp) -> MCPServer[DatacronApp]:
                 raise FileNotFoundError(f"Memory root not found: {memory_root}")
             if app.write_policy.writes_allowed:
                 (memory_root / MEMORY_SUBFOLDER_NAME).mkdir(parents=True, exist_ok=True)
-        batch_pending = False
         if app.write_policy.writes_allowed:
             await _startup_recover_operations(app)
-            batch_pending = await _startup_batch_pending(app)
         else:
             _LOGGER.info("Writable startup recovery skipped by active write policy")
         db_path = sidecar_index_db(
@@ -889,9 +872,7 @@ def create_server(app: DatacronApp) -> MCPServer[DatacronApp]:
             settings=app.settings,
         )
         index_read_only = not app.write_policy.writes_allowed
-        await app.store.open(
-            db_path, read_only=index_read_only, sidecar_writeback=not batch_pending
-        )
+        await app.store.open(db_path, read_only=index_read_only)
         _LOGGER.info(
             "FTS5 store opened at %s (read_only=%s)",
             db_path,
