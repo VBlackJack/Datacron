@@ -697,7 +697,7 @@
       "remove_help": "Supprime la tâche planifiée.",
       "exported": "Archive écrite et vérifiée : {path} ({count} fichiers).",
       "exported_without_history": "Les versions précédentes des notes ne sont pas dans cette archive : après import, un retour arrière les signalera absentes.",
-      "documents_left_out": "{count} fichiers Markdown du vault documents sont hors des dossiers d'écriture et de runbooks et ne sont PAS dans l'archive. Sauvegardez-les séparément.",
+      "documents_left_out": "{count} fichier(s) Markdown du vault documents ne sont pas dans l'archive. 'datacron export --include-docs' les prend.",
       "dry_run_ok": "L'archive est valide ({count} fichiers) et les cibles sont libres. Rien n'a été écrit.",
       "restored": "{count} fichiers restaurés dans {path}.",
       "restored_memory": "Vault mémoire restauré dans {path}.",
@@ -737,7 +737,7 @@
         "pending": "opération en attente",
         "unverified": "vérification échouée",
         "missing": "fichier introuvable",
-        "incomplete": "INCOMPLÈTE"
+        "incomplete": "INCOMPLÈTE, {count} manquant(s)"
       },
       "incomplete": "Archive INCOMPLÈTE : il lui manque {count} élément(s).",
       "reason": {
@@ -749,7 +749,16 @@
         "damaged_journal": "journal des opérations endommagé ; ses octets sont conservés tels quels",
         "missing_folder": "dossier attendu absent (s'il a été supprimé volontairement, relance configure)",
         "empty_folder": "dossier attendu vide (s'il a été vidé volontairement, relance configure)"
-      }
+      },
+      "include_docs_help": "Prendre aussi tous les autres fichiers du vault documents (.git exclu).",
+      "synced_help": "La destination est envoyée par un client de synchronisation : garder les versions précédentes en local sauf avec --with-history, et le confirmer.",
+      "treated_as_ordinary": "{path} est traité comme un dossier ordinaire. Si un client de synchronisation l'envoie, relance configure avec --synced.",
+      "other_write_folders": "setup n'accepte pas ces dossiers d'écriture en option ; ajoute-les à DATACRON_WRITE_PATHS dans l'entrée du client :",
+      "never": "jamais",
+      "status": "{vault} : dernière sauvegarde complète {complete}, dernier succès {success}",
+      "status_error": "  dernière erreur ({date}) : {detail}",
+      "status_late": "  EN RETARD : aucune sauvegarde complète depuis plus de deux intervalles.",
+      "not_scheduled": "Aucune tâche planifiée nommée {name}."
     }
   },
   "doctor_check": {
@@ -1407,7 +1416,11 @@
       "schedule_failed": "La tâche n'a pas pu être enregistrée ({detail}). Vos réglages de sauvegarde sont conservés. Lancez ceci autrement, par exemple une fois par jour :\n  {command}",
       "vault_missing": "Le dossier du vault {path} est introuvable. Rien n'a été sauvegardé. Son disque est-il branché ?",
       "essential_unreadable": "{path} n'a pas pu être pris ({reason}). Aucune archive n'est restaurable sans ce fichier.",
-      "vault_too_busy": "Le vault aurait fait attendre les écritures plus de {seconds} s ; aucune archive n'a été écrite. Réessayez quand il y a moins de modifications."
+      "vault_too_busy": "Le vault aurait fait attendre les écritures plus de {seconds} s ; aucune archive n'a été écrite. Réessayez quand il y a moins de modifications.",
+      "destination_unmarked": "{path} n'est pas le dossier préparé par 'backup configure' (son fichier témoin manque ou diffère). Le bon disque est-il monté ? Pour utiliser ce dossier, relance configure.",
+      "target_in_vault": "{path} est à l'intérieur d'un vault en service ({vault}). Choisis un dossier hors de tout vault.",
+      "client_setup": "Les fichiers sont restaurés, mais {client} n'a pas pu être configuré : {detail}",
+      "configuration": "La configuration ou la politique d'entreprise est inutilisable : {detail}"
     },
     "notice": {
       "client_config_unreadable": "{count} configuration(s) de client illisible(s) : vérifiez qu'aucun dossier d'écriture ne manque dans l'archive.",
@@ -1422,7 +1435,9 @@
       "restored_pending": "L'archive contient une opération en attente, restaurée telle quelle. Lancez 'datacron ops inspect' sur le vault restauré.",
       "restored_without_history": "Cette archive ne contient pas les versions précédentes des notes : un retour arrière vers elles signalera un historique absent.",
       "index_failed": "Les fichiers sont restaurés mais l'index n'a pas été construit ({detail}). Lancez 'datacron reindex'.",
-      "renamed": "{name} a été restauré sous {restored} : ce disque ne peut pas contenir les deux noms."
+      "renamed": "{name} a été restauré sous {restored} : ce disque ne peut pas contenir les deux noms.",
+      "local_copy_refused": "La politique d'entreprise interdit d'écrire dans {path} : aucune copie complète locale n'est gardée, les versions précédentes des notes ne sont donc dans aucune sauvegarde.",
+      "local_kept": "Une copie complète locale a tout de même été écrite : {path}"
     }
   }
 }

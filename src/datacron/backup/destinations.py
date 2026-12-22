@@ -21,11 +21,13 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Final
+from uuid import uuid4
 
 from datacron.backup import BackupError
 from datacron.backup.layout import ensure_allowed_path
@@ -33,13 +35,16 @@ from datacron.core.paths import is_within
 
 __all__ = [
     "BACKUPS_SUBFOLDER",
+    "MARKER_NAME",
     "ONEDRIVE_SHORTCUT",
     "Suggestion",
     "check_destination",
     "fixed_drives",
     "is_network_path",
     "is_synced",
+    "mark_destination",
     "onedrive_accounts",
+    "require_marked",
     "resolve_destination",
     "same_volume",
     "suggestions",
@@ -66,6 +71,8 @@ _ONEDRIVE_FOLDER: Final[str] = "onedrive"
 _ONEDRIVE_FOLDER_PREFIX: Final[str] = "onedrive - "
 _NETWORK_PREFIXES: Final[tuple[str, ...]] = ("\\\\", "//")
 _DRIVE_FIXED: Final[int] = 3
+MARKER_NAME: Final[str] = ".datacron-backup-destination"
+_MARKER_PATTERN: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{32}")
 _DRIVE_LETTERS: Final[str] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 DriveLister = Callable[[], Sequence[Path]]
@@ -179,6 +186,39 @@ def resolve_destination(raw: str, *, environ: Mapping[str, str] | None = None) -
     if is_network_path(text):
         return Path(os.path.normpath(text))
     return Path(text).expanduser().resolve()
+
+
+def _read_marker(folder: Path) -> str | None:
+    try:
+        text = (folder / MARKER_NAME).read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return text if _MARKER_PATTERN.fullmatch(text) else None
+
+
+def mark_destination(folder: Path) -> str:
+    """Create the destination if needed and return the id it carries, writing one if none."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        identifier = _read_marker(folder)
+        if identifier is None:
+            identifier = uuid4().hex
+            (folder / MARKER_NAME).write_text(f"{identifier}\n", encoding="ascii")
+    except OSError as exc:
+        raise BackupError("backup.error.destination_unavailable", path=str(folder)) from exc
+    return identifier
+
+
+def require_marked(folder: Path, identifier: str) -> None:
+    """Refuse a folder that is not the one ``configure`` prepared.
+
+    An unmounted disk leaves an empty mount point and a drive letter gets reused:
+    neither must receive a backup in silence.
+    """
+    if not folder.is_dir():
+        raise BackupError("backup.error.destination_unavailable", path=str(folder))
+    if _read_marker(folder) != identifier:
+        raise BackupError("backup.error.destination_unmarked", path=str(folder))
 
 
 def check_destination(path: Path, vault_roots: Sequence[Path]) -> None:

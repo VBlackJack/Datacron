@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -31,7 +32,12 @@ from datacron.backup import BackupError
 from datacron.backup.archive import Manifest, extract_archive, verify_archive
 from datacron.backup.layout import DOCS_ROLE, MEMORY_ROLE, ensure_allowed_path, ensure_writable
 from datacron.bootstrap import initialize_vault
-from datacron.core.config import MEMORY_SUBFOLDER_NAME, Settings
+from datacron.core.config import (
+    MEMORY_SUBFOLDER_NAME,
+    SIDECAR_DIR_NAME,
+    VAULT_CONFIG_FILENAME,
+    Settings,
+)
 from datacron.core.durability import replace_with_windows_retry
 from datacron.core.paths import is_link_stat, is_within
 
@@ -57,7 +63,7 @@ def role_path(result: ImportResult, role: str, relative: str) -> Path:
     return root.joinpath(*relative.split("/"))
 
 
-def _checked_target(target: Path) -> Path:
+def _checked_target(target: Path, live_roots: Sequence[Path]) -> Path:
     raw = target.expanduser()
     try:
         raw_stat = os.lstat(raw)
@@ -70,6 +76,18 @@ def _checked_target(target: Path) -> Path:
         raise BackupError("backup.error.target_unsafe", path=str(resolved))
     if resolved.exists() and (not resolved.is_dir() or any(resolved.iterdir())):
         raise BackupError("backup.error.target_not_empty", path=str(resolved))
+    live = next((root for root in live_roots if is_within(resolved, root)), None)
+    if live is None:
+        live = next(
+            (
+                folder
+                for folder in resolved.parents
+                if (folder / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).is_file()
+            ),
+            None,
+        )
+    if live is not None:
+        raise BackupError("backup.error.target_in_vault", path=str(resolved), vault=str(live))
     ensure_allowed_path(resolved)
     return resolved
 
@@ -111,6 +129,7 @@ def import_archive(
     settings: Settings,
     *,
     dry_run: bool = False,
+    live_roots: Sequence[Path] = (),
 ) -> ImportResult:
     """Verify ``archive`` and restore it into empty or missing folders."""
     ensure_writable(settings)
@@ -120,8 +139,8 @@ def import_archive(
         raise BackupError("backup.error.memory_target_required")
     if manifest.layout == "single" and memory_vault is not None:
         raise BackupError("backup.error.memory_target_refused")
-    vault_root = _checked_target(vault)
-    memory_root = None if memory_vault is None else _checked_target(memory_vault)
+    vault_root = _checked_target(vault, live_roots)
+    memory_root = None if memory_vault is None else _checked_target(memory_vault, live_roots)
     if memory_root is not None and (
         is_within(memory_root, vault_root) or is_within(vault_root, memory_root)
     ):

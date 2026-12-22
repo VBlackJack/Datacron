@@ -20,6 +20,7 @@ nothing is changed. No thread or timer runs inside the MCP server.
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import locale
 import os
 import plistlib
@@ -60,6 +61,14 @@ _SCHEDULER_TIMEOUT_SECONDS: Final[int] = 60
 Runner = Callable[[list[str]], tuple[int, str]]
 
 
+def _console_encoding() -> str:
+    """Return the encoding console programs write in: the OEM code page on Windows."""
+    encoding = locale.getpreferredencoding(False)
+    if sys.platform == "win32":
+        encoding = f"cp{ctypes.windll.kernel32.GetOEMCP()}"
+    return encoding
+
+
 async def _execute(arguments: list[str]) -> tuple[int, str]:
     process = await asyncio.create_subprocess_exec(
         *arguments,
@@ -72,7 +81,7 @@ async def _execute(arguments: list[str]) -> tuple[int, str]:
         process.kill()
         await process.wait()
         raise
-    return process.returncode or 0, output.decode(locale.getpreferredencoding(False), "replace")
+    return process.returncode or 0, output.decode(_console_encoding(), "replace")
 
 
 def _run(arguments: list[str]) -> tuple[int, str]:
@@ -81,10 +90,19 @@ def _run(arguments: list[str]) -> tuple[int, str]:
 
 def backup_command() -> list[str]:
     """Return the command a scheduler runs, for this installation."""
-    head = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m"]
-    if len(head) > 1:
-        head.append("datacron.cli")
-    return [*head, "backup", "run", "--if-due"]
+    arguments = ["backup", "run", "--if-due"]
+    if getattr(sys, "frozen", False):
+        return [sys.executable, *arguments]
+    return [_windowless(sys.executable), "-m", "datacron.cli", *arguments]
+
+
+def _windowless(interpreter: str) -> str:
+    """Return ``pythonw.exe`` beside a Windows interpreter, so that no console opens."""
+    if sys.platform == "win32":
+        candidate = Path(interpreter).with_name("pythonw.exe")
+        if candidate.is_file():
+            return str(candidate)
+    return interpreter
 
 
 def parse_time(at: str) -> tuple[int, int]:
@@ -161,8 +179,16 @@ def register_task(at: str, *, runner: Runner | None = None) -> None:
         _call(runner, [_SCHTASKS, "/Create", "/TN", TASK_NAME, "/XML", str(path), "/F"])
 
 
-def remove_task(*, runner: Runner | None = None) -> None:
+def remove_task(*, runner: Runner | None = None) -> bool:
+    """Delete the task; return ``False`` when there was none to delete."""
+    try:
+        code, _output = (runner or _run)([_SCHTASKS, "/Query", "/TN", TASK_NAME])
+    except (OSError, TimeoutError) as exc:
+        raise _refused(str(exc)) from exc
+    if code != 0:
+        return False
     _call(runner, [_SCHTASKS, "/Delete", "/TN", TASK_NAME, "/F"])
+    return True
 
 
 def manual_entry(at: str, platform: str) -> str:

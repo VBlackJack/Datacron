@@ -697,7 +697,7 @@
       "remove_help": "Remove the scheduled task.",
       "exported": "Archive written and verified: {path} ({count} files).",
       "exported_without_history": "Previous versions of notes are not in this archive: reverts will report them missing after import.",
-      "documents_left_out": "{count} Markdown files of the documents vault are outside the write and runbook folders and are NOT in the archive. Back them up separately.",
+      "documents_left_out": "{count} Markdown file(s) of the documents vault are not in the archive. 'datacron export --include-docs' takes them.",
       "dry_run_ok": "The archive is valid ({count} files) and the targets are free. Nothing was written.",
       "restored": "Restored {count} files into {path}.",
       "restored_memory": "Memory vault restored into {path}.",
@@ -737,7 +737,7 @@
         "pending": "pending operation",
         "unverified": "failed verification",
         "missing": "file not found",
-        "incomplete": "INCOMPLETE"
+        "incomplete": "INCOMPLETE, {count} missing"
       },
       "incomplete": "INCOMPLETE archive: {count} item(s) are missing from it.",
       "reason": {
@@ -749,7 +749,16 @@
         "damaged_journal": "operation journal is damaged; its bytes are kept as they are",
         "missing_folder": "expected folder is missing (if you removed it on purpose, run configure again)",
         "empty_folder": "expected folder is empty (if you emptied it on purpose, run configure again)"
-      }
+      },
+      "include_docs_help": "Also take every other file of the documents vault (.git excluded).",
+      "synced_help": "The destination is uploaded by a sync client: keep previous note versions local unless --with-history, and acknowledge it.",
+      "treated_as_ordinary": "{path} is treated as an ordinary folder. If a sync client uploads it, run configure again with --synced.",
+      "other_write_folders": "setup cannot take these write folders as options; add them to DATACRON_WRITE_PATHS of the client entry:",
+      "never": "never",
+      "status": "{vault}: last complete backup {complete}, last success {success}",
+      "status_error": "  last error ({date}): {detail}",
+      "status_late": "  LATE: no complete backup within twice the interval.",
+      "not_scheduled": "There is no scheduled task named {name}."
     }
   },
   "doctor_check": {
@@ -1407,7 +1416,11 @@
       "schedule_failed": "The task could not be registered ({detail}). Your backup settings are kept. Run this by other means, for example once a day:\n  {command}",
       "vault_missing": "The vault folder {path} is not there. Nothing was backed up. Is its drive connected?",
       "essential_unreadable": "{path} could not be taken ({reason}). No archive can be restored without it.",
-      "vault_too_busy": "The vault kept writers waiting beyond {seconds} s; no archive was written. Try again when fewer changes are being made."
+      "vault_too_busy": "The vault kept writers waiting beyond {seconds} s; no archive was written. Try again when fewer changes are being made.",
+      "destination_unmarked": "{path} is not the folder 'backup configure' prepared (its marker file is missing or differs). Is the right disk mounted? To use this folder, run configure again.",
+      "target_in_vault": "{path} is inside a vault in use ({vault}). Choose a folder outside every vault.",
+      "client_setup": "The files are restored, but {client} could not be configured: {detail}",
+      "configuration": "The configuration or enterprise policy cannot be used: {detail}"
     },
     "notice": {
       "client_config_unreadable": "{count} client configuration(s) could not be read: check that no write folder is missing from the archive.",
@@ -1422,7 +1435,9 @@
       "restored_pending": "The archive holds a pending operation, restored as is. Run 'datacron ops inspect' on the restored vault.",
       "restored_without_history": "This archive has no previous note versions: reverts to them will report missing history.",
       "index_failed": "Files are restored but the index was not built ({detail}). Run 'datacron reindex'.",
-      "renamed": "{name} was restored as {restored}: this disk cannot hold both names."
+      "renamed": "{name} was restored as {restored}: this disk cannot hold both names.",
+      "local_copy_refused": "The enterprise policy does not allow writing to {path}: no complete local copy is kept, so previous note versions are in no backup.",
+      "local_kept": "A complete local copy was still written: {path}"
     }
   }
 }

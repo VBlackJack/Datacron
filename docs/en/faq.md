@@ -145,11 +145,11 @@ results look inconsistent. It performs an exact live scan: inspect `consistent_w
 `stale_entries`, and `hash_divergences`. If the index is inconsistent, stop all writers, make a
 verified backup of `.datacron` outside the vault, and run:
 
-[`datacron export`](backup-and-transfer.md) makes a verified archive of the memory, `.datacron` and the write folders.
-
 ```bash
 datacron reindex --vault "VAULT_PATH"
 ```
+
+[`datacron export`](backup-and-transfer.md) makes a verified archive of the memory, `.datacron` and the write folders.
 
 `reindex` is offline maintenance. It validates and atomically publishes a complete replacement,
 and fails closed while live SQLite `-wal` or `-shm` sidecars exist.

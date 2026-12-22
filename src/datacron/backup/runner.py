@@ -34,7 +34,7 @@ from datacron.backup.archive import (
     verify_archive,
     write_archive,
 )
-from datacron.backup.destinations import check_destination, is_synced
+from datacron.backup.destinations import check_destination, is_synced, require_marked
 from datacron.backup.layout import VaultSources, discover_sources, ensure_writable
 from datacron.backup.rotation import expired
 from datacron.backup.settings import (
@@ -90,6 +90,7 @@ def export_archive(
     settings: Settings,
     *,
     include_history: bool = True,
+    include_documents: bool = False,
     on_phase: PhaseHook | None = None,
 ) -> tuple[Manifest, list[Notice], int]:
     """Write one verified archive at ``output``; return it, the notices, the notes left out."""
@@ -99,6 +100,7 @@ def export_archive(
     if os.path.lexists(target):
         raise BackupError("backup.error.output_exists", path=str(target))
     target.parent.mkdir(parents=True, exist_ok=True)
+    sources = replace(sources, include_documents=include_documents)
     with snapshot_vault(
         sources,
         include_history=include_history,
@@ -224,15 +226,17 @@ def _rotate(key: str, directory: Path, kind: str, written: set[str]) -> list[Not
     return notices
 
 
-def _destination_folder(profile: BackupProfile, sources: VaultSources) -> Path:
-    destination = Path(profile.destination)
-    check_destination(destination, [sources.vault_root, sources.memory_base])
-    if not destination.is_dir():
-        # Never rebuild a whole path: an unplugged drive or share must be reported.
-        if not destination.parent.is_dir():
-            raise BackupError("backup.error.destination_unavailable", path=str(destination))
-        destination.mkdir()
-    return destination
+def _local_folder(key: str, sources: VaultSources) -> tuple[Path | None, list[Notice]]:
+    """Return the folder of the complete local copies, or why there will be none."""
+    local = local_backups_dir(key)
+    try:
+        check_destination(local, [sources.vault_root, sources.memory_base])
+    except BackupError as exc:
+        if exc.key != "backup.error.outside_allowed_roots":
+            raise
+        return None, [Notice("backup.notice.local_copy_refused", {"path": str(local)})]
+    local.mkdir(parents=True, exist_ok=True)
+    return local, []
 
 
 def run_backup(
@@ -260,6 +264,7 @@ def run_backup(
                 def failed(held: BackupProfile | None) -> BackupProfile:
                     current = _existing(held)
                     current.last_error = detail
+                    current.last_error_at = moment.isoformat(timespec="seconds")
                     return current
 
                 update_profile(key, failed)
@@ -269,6 +274,7 @@ def run_backup(
                 current = _existing(held)
                 current.last_success = moment.isoformat(timespec="seconds")
                 current.last_error = None
+                current.last_error_at = None
                 if not outcome.problems:
                     current.last_complete = current.last_success
                     current.held_folders = [str(folder) for folder in outcome.held_folders]
@@ -298,16 +304,19 @@ def _run_locked(
         ),
     )
     sources = replace(sources, held=tuple(Path(folder) for folder in profile.held_folders))
-    destination = _destination_folder(profile, sources)
+    destination = Path(profile.destination)
+    check_destination(destination, [sources.vault_root, sources.memory_base])
     synced = profile.synced or is_synced(destination)
     if synced and not profile.cleartext_acknowledged:
         raise BackupError("backup.error.acknowledge_required", path=str(destination))
     light = synced and not profile.with_history
     local: Path | None = None
     if light:
-        local = local_backups_dir(key)
-        check_destination(local, [sources.vault_root, sources.memory_base])
-        local.mkdir(parents=True, exist_ok=True)
+        local, refused = _local_folder(key, sources)
+        notices.extend(refused)
+    if local is None:
+        # Nothing to publish elsewhere: fail before the work of a snapshot.
+        require_marked(destination, profile.destination_id)
     outcome = RunOutcome(STATUS_DONE, notices=notices)
     with snapshot_vault(
         sources,
@@ -315,12 +324,26 @@ def _run_locked(
         now=moment,
         on_phase=on_phase,
     ) as snapshot:
-        # The complete copy first: it survives a destination that fails.
+        kept: ArchiveRecord | None = None
         if local is not None:
-            outcome.archives.append(_publish(key, snapshot, local, KIND_LOCAL, history=True))
-        outcome.archives.append(
-            _publish(key, snapshot, destination, KIND_DESTINATION, history=not light)
-        )
+            # The complete copy first: a failing destination neither prevents it
+            # nor lets the local folder grow.
+            kept = _publish(key, snapshot, local, KIND_LOCAL, history=True)
+            outcome.archives.append(kept)
+            outcome.notices.extend(_rotate(key, local, KIND_LOCAL, {kept.name}))
+        try:
+            require_marked(destination, profile.destination_id)
+            sent = _publish(key, snapshot, destination, KIND_DESTINATION, history=not light)
+        except (BackupError, OSError) as exc:
+            failure = (
+                exc
+                if isinstance(exc, BackupError)
+                else BackupError("backup.error.io", detail=str(exc))
+            )
+            if kept is not None:
+                failure.notices = (Notice("backup.notice.local_kept", {"path": str(kept.path)}),)
+            raise failure from exc
+        outcome.archives.append(sent)
         outcome.notices.extend(snapshot.notices)
         outcome.documents_left_out = snapshot.documents_left_out
         outcome.problems = snapshot.listed_problems()
@@ -329,10 +352,7 @@ def _run_locked(
         outcome.notices.append(
             Notice("backup.notice.upload_unconfirmed", {"path": str(destination)})
         )
-    written = {record.name for record in outcome.archives}
-    for folder, kind in ((destination, KIND_DESTINATION), (local, KIND_LOCAL)):
-        if folder is not None:
-            outcome.notices.extend(_rotate(key, folder, kind, written))
+    outcome.notices.extend(_rotate(key, destination, KIND_DESTINATION, {sent.name}))
     return outcome
 
 

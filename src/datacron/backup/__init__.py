@@ -17,7 +17,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-__all__ = ["BackupError", "Notice"]
+__all__ = ["BackupError", "Notice", "printable"]
+
+
+def printable(text: str) -> str:
+    """Escape what a terminal would act on rather than show."""
+    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in text)
 
 
 class BackupError(ValueError):
@@ -27,6 +32,8 @@ class BackupError(ValueError):
         super().__init__(f"{key} {params}" if params else key)
         self.key = key
         self.params = params
+        # What was still achieved, to be said along with the failure.
+        self.notices: tuple[Notice, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

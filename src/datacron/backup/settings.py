@@ -98,6 +98,9 @@ class BackupProfile:
     last_success: str | None = None
     last_complete: str | None = None
     last_error: str | None = None
+    last_error_at: str | None = None
+    configured_at: str | None = None
+    destination_id: str = ""
     held_folders: list[str] = field(default_factory=list)
     archives: list[ArchiveRecord] = field(default_factory=list)
 

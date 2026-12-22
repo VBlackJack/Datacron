@@ -59,6 +59,7 @@ from datacron.setup_wizard import default_write_paths
 __all__ = [
     "DOCS_ROLE",
     "MEMORY_ROLE",
+    "REASONS",
     "REASON_CHANGING",
     "REASON_DAMAGED_HISTORY",
     "REASON_DAMAGED_JOURNAL",
@@ -74,6 +75,7 @@ __all__ = [
     "discover_sources",
     "ensure_allowed_path",
     "ensure_writable",
+    "iter_documents",
     "iter_history",
     "iter_vault_files",
     "read_client_environments",
@@ -98,6 +100,19 @@ REASON_DAMAGED_HISTORY: Final[str] = "damaged_history"
 REASON_DAMAGED_JOURNAL: Final[str] = "damaged_journal"
 REASON_MISSING_FOLDER: Final[str] = "missing_folder"
 REASON_EMPTY_FOLDER: Final[str] = "empty_folder"
+REASONS: Final[frozenset[str]] = frozenset(
+    {
+        REASON_UNSAFE_NAME,
+        REASON_LINK,
+        REASON_UNREADABLE,
+        REASON_CHANGING,
+        REASON_DAMAGED_HISTORY,
+        REASON_DAMAGED_JOURNAL,
+        REASON_MISSING_FOLDER,
+        REASON_EMPTY_FOLDER,
+    }
+)
+_VERSION_CONTROL_DIR: Final[str] = ".git"
 
 ClientEnvironments = Callable[[Path], tuple[list[Mapping[str, object]], int]]
 Report = Callable[[Path, str], None]
@@ -116,6 +131,8 @@ class VaultSources:
     required: tuple[Path, ...] = ()
     # Folders the last complete archive held files from, judged the same way.
     held: tuple[Path, ...] = ()
+    # Also take every other file of the documents vault.
+    include_documents: bool = False
 
     @property
     def memory_base(self) -> Path:
@@ -404,6 +421,24 @@ def iter_vault_files(
             excluded = SKIPPED_FOLDERS | frozenset(_MANAGED_TOP_NAMES)
             skip = _skip_vault_top(sources.vault_root, excluded)
             yield from walk(DOCS_ROLE, sources.vault_root, folder, skip)
+
+
+def iter_documents(sources: VaultSources, report: ProblemReport) -> Iterator[tuple[str, str, Path]]:
+    """Yield every file of the documents vault but version control and managed folders."""
+    root = sources.vault_root
+
+    def skip(path: Path, is_dir: bool) -> bool:
+        if is_dir and path.name == _VERSION_CONTROL_DIR:
+            return True
+        if path.parent == root and path.name in _MANAGED_TOP_NAMES:
+            return True
+        return path == sources.memory_root
+
+    def odd(path: Path, reason: str) -> None:
+        report(DOCS_ROLE, path.relative_to(root).as_posix(), reason)
+
+    for path, _status in _walk(root, skip, odd):
+        yield DOCS_ROLE, path.relative_to(root).as_posix(), path
 
 
 def iter_history(sources: VaultSources) -> Iterator[tuple[str, str, Path]]:

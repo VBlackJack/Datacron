@@ -341,7 +341,8 @@ même appel peut être rejoué avec le même token.
 Un blocage de batch d'organisation est rapporté par `datacron ops inspect` avec une raison
 `pending_batch_` et les deux réparations limitées à une note indisponibles ; applique alors le
 rollback hors ligne complet du guide de santé opérationnelle, sans réparer ni isoler un seul membre.
-La commande [`datacron export`](docs/fr/backup-and-transfer.md) produit cette sauvegarde.
+La sauvegarde préalable décrite plus haut se fait avec
+[`datacron export`](docs/fr/backup-and-transfer.md).
 
 ## Fonctions disponibles
 

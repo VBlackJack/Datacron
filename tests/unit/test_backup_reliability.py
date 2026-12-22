@@ -28,14 +28,24 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner, Result
 
+from datacron import cli_backup
 from datacron.backup import BackupError
 from datacron.backup import archive as archive_module
 from datacron.backup import destinations as destinations_module
 from datacron.backup import runner as runner_module
+from datacron.backup.layout import discover_sources
 from datacron.backup.restore import import_archive
-from datacron.backup.settings import ENV_BACKUP_CONFIG, BackupProfile, read_profiles
+from datacron.backup.runner import export_archive
+from datacron.backup.schedule import backup_command
+from datacron.backup.settings import (
+    ENV_BACKUP_CONFIG,
+    BackupProfile,
+    hold_run_lock,
+    read_profiles,
+)
 from datacron.cli import app
-from datacron.core.config import Settings
+from datacron.core.config import Settings, reset_settings_cache
+from datacron.core.policy import ENV_POLICY_FILE
 
 from .backup_vaults import Vaults, make_vaults
 
@@ -136,7 +146,7 @@ def test_a_folder_the_last_complete_archive_held_makes_the_next_one_incomplete(
     listed = json.loads(_invoke("backup", "list", "--json").output)
 
     assert "_drafts" in result.output
-    assert sorted(row["complete"] for row in listed) == [False, True]
+    assert sorted(row["complete"] for row in listed["archives"]) == [False, True]
     assert _profile().last_complete == _day(0).isoformat(timespec="seconds")
     _configure(vaults, destination)
     _invoke("backup", "run")
@@ -291,10 +301,10 @@ def test_a_single_slow_pass_is_retried(vaults: Vaults, monkeypatch: pytest.Monke
 def _unreadable(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     real = archive_module._stable_read
 
-    def refusing(path: Path) -> Any:
+    def refusing(path: Path, *sink: Any) -> Any:
         if path.name == name:
             raise PermissionError(13, "locked", str(path))
-        return real(path)
+        return real(path, *sink)
 
     monkeypatch.setattr(archive_module, "_stable_read", refusing)
 
@@ -308,7 +318,13 @@ def test_a_locked_file_is_listed_and_the_rest_is_archived(
 
     result = _invoke("export", archive, *_flags(vaults), expect=_INCOMPLETE_EXIT)
     imported = _invoke(
-        "import", archive, "--vault", tmp_path / "d", "--memory-vault", tmp_path / "m"
+        "import",
+        archive,
+        "--vault",
+        tmp_path / "d",
+        "--memory-vault",
+        tmp_path / "m",
+        expect=_INCOMPLETE_EXIT,
     )
 
     assert "_memory/held.md" in result.output
@@ -421,3 +437,308 @@ def test_a_name_the_disk_already_holds_gets_a_suffix(vaults: Vaults, tmp_path: P
     assert b"# Alpha\n\nsecond\n" in restored.values()
     if "alpha (2)" in " ".join(restored).casefold():  # a case-insensitive disk
         assert result.renamed == (("memory/_memory/ALPHA.md", "memory/_memory/ALPHA (2).md"),)
+
+
+# Status
+
+
+def test_list_says_late_and_shows_the_last_error(vaults: Vaults, tmp_path: Path) -> None:
+    destination = tmp_path / "backups"
+    _configure(vaults, destination)
+    _run(vaults, datetime.now(UTC) - timedelta(days=9))
+    shutil.rmtree(destination)
+    with pytest.raises(BackupError):
+        _run(vaults, datetime.now(UTC))
+
+    text = _invoke("backup", "list").output
+    (health,) = json.loads(_invoke("backup", "list", "--json").output)["vaults"]
+
+    assert "LATE" in text
+    assert "last error" in text
+    assert health["late"] is True
+    assert health["last_error_at"]
+
+
+def test_the_status_reads_only_the_settings(vaults: Vaults, tmp_path: Path) -> None:
+    from datacron.backup.status import backup_status
+
+    _configure(vaults, tmp_path / "backups")
+    _run(vaults, _day(0))
+    shutil.rmtree(vaults.base)
+    shutil.rmtree(tmp_path / "backups")
+
+    status = backup_status(vaults.base, now=_day(1))
+    later = backup_status(vaults.base, now=_day(3))
+
+    assert status is not None
+    assert later is not None
+    assert status.last_complete == _day(0).isoformat(timespec="seconds")
+    assert (status.late, later.late) == (False, True)
+    assert backup_status(tmp_path / "other") is None
+
+
+def test_a_busy_run_has_its_own_exit_code_and_is_not_a_success(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    _configure(vaults, tmp_path / "backups")
+    (key,) = read_profiles()[0]
+
+    with hold_run_lock(key):
+        _invoke("backup", "run", expect=4)
+
+    assert _profile().last_success is None
+
+
+# The local copy and the destination
+
+
+def _synced(vaults: Vaults, destination: Path) -> None:
+    _invoke(
+        "backup",
+        "configure",
+        "--destination",
+        destination,
+        "--synced",
+        "--acknowledge-cleartext",
+        *_flags(vaults),
+    )
+
+
+def test_an_absent_destination_neither_skips_nor_piles_up_local_copies(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    destination = tmp_path / "cloud"
+    _synced(vaults, destination)
+    shutil.rmtree(destination)
+
+    for number in range(5):
+        with pytest.raises(BackupError) as refused:
+            _run(vaults, _day(number))
+
+    assert refused.value.key == "backup.error.destination_unavailable"
+    assert [record.kind for record in _profile().archives] == ["local"] * 3
+    assert not destination.exists()
+
+
+def test_a_destination_without_its_marker_receives_nothing(vaults: Vaults, tmp_path: Path) -> None:
+    destination = tmp_path / "backups"
+    _configure(vaults, destination)
+    shutil.rmtree(destination)
+    destination.mkdir()
+
+    with pytest.raises(BackupError) as refused:
+        _run(vaults, _day(0))
+
+    assert refused.value.key == "backup.error.destination_unmarked"
+    assert not list(destination.iterdir())
+    _configure(vaults, destination)
+    assert _run(vaults, _day(0)).status == "done"
+
+
+def test_a_policy_without_the_local_folder_skips_the_local_copy(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    policy = tmp_path / "policy.yaml"
+    destination = tmp_path / "source" / "cloud"
+    policy.write_text(
+        f"policy_version: 1\nallowed_write_roots: ['{tmp_path / 'source'}']\n", encoding="utf-8"
+    )
+    monkeypatch.setenv(ENV_POLICY_FILE, str(policy))
+    reset_settings_cache()
+    _synced(vaults, destination)
+
+    result = _invoke("backup", "run")
+
+    assert "no complete local copy" in result.output
+    assert [record.kind for record in _profile().archives] == ["destination"]
+
+
+def test_a_stale_stored_runbook_folder_does_not_win(vaults: Vaults, tmp_path: Path) -> None:
+    settings, _old = _with_runbooks(vaults)
+    stored = vaults.vault / "books"
+    new = vaults.vault / "new-books"
+    new.mkdir()
+    (new / "two.md").write_text("# Two\n", encoding="utf-8")
+
+    sources, _notices = discover_sources(
+        vaults.vault,
+        vaults.memory,
+        settings.model_copy(update={"runbook_vault": new}),
+        stored_runbook_vault=stored,
+    )
+
+    assert sources.runbook_vault == new
+
+
+# Untrusted archives
+
+
+def _rewrite_manifest(archive: Path, output: Path, **changes: Any) -> None:
+    with zipfile.ZipFile(archive) as source, zipfile.ZipFile(output, "w") as target:
+        manifest = json.loads(source.read("manifest.json"))
+        padding = changes.pop("padding", b"")
+        for info in source.infolist():
+            if info.filename != "manifest.json":
+                target.writestr(info, source.read(info))
+        manifest.update(changes)
+        target.writestr(
+            "manifest.json",
+            json.dumps(manifest).encode() + padding,
+            compress_type=zipfile.ZIP_DEFLATED,
+        )
+
+
+def test_a_manifest_that_unpacks_hugely_is_refused_before_it_is_read(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    _invoke("export", tmp_path / "a.zip", *_flags(vaults))
+    _rewrite_manifest(tmp_path / "a.zip", tmp_path / "b.zip", padding=b" " * (8 * 1024**2))
+
+    with pytest.raises(BackupError) as refused:
+        import_archive(tmp_path / "b.zip", tmp_path / "d", tmp_path / "m", Settings())
+
+    assert refused.value.key == "backup.error.too_large"
+
+
+def test_control_characters_of_a_manifest_are_not_printed(vaults: Vaults, tmp_path: Path) -> None:
+    _invoke("export", tmp_path / "a.zip", *_flags(vaults))
+    _rewrite_manifest(
+        tmp_path / "a.zip", tmp_path / "b.zip", format_version=99, datacron_version="\x1b[2Jx"
+    )
+
+    result = _invoke("backup", "verify", tmp_path / "b.zip", expect=1)
+
+    assert "\x1b" not in result.output
+    assert "\\x1b" in result.output
+
+
+# Another computer
+
+
+def test_the_printed_setup_command_is_complete(vaults: Vaults, tmp_path: Path) -> None:
+    (vaults.vault / "inbox").mkdir()
+    (vaults.vault / "inbox" / "a.md").write_text("a", encoding="utf-8")
+    (vaults.vault / "books").mkdir()
+    (vaults.vault / "books" / "b.md").write_text("b", encoding="utf-8")
+    settings = vaults.settings.model_copy(
+        update={
+            "write_paths": [*vaults.settings.write_paths, vaults.vault / "inbox"],
+            "runbook_vault": vaults.vault / "books",
+        }
+    )
+    sources, _notices = discover_sources(vaults.vault, vaults.memory, settings)
+    export_archive(tmp_path / "a.zip", sources, settings)
+    docs, memory = (tmp_path / "pc2" / "d").resolve(), (tmp_path / "pc2" / "m").resolve()
+
+    result = _invoke("import", tmp_path / "a.zip", "--vault", docs, "--memory-vault", memory)
+
+    expected = (
+        f'datacron setup --vault "{docs}" --memory-vault "{memory}" --enable-write '
+        f'--runbook-vault "{docs / "books"}" --client all --scope user --yes'
+    )
+    assert expected in result.output
+    assert str(docs / "inbox") in result.output.split("DATACRON_WRITE_PATHS")[1]
+
+
+@pytest.mark.parametrize("include", [False, True])
+def test_the_whole_documents_vault_on_request(
+    vaults: Vaults, tmp_path: Path, include: bool
+) -> None:
+    (vaults.vault / "handbook.md").write_text("mine", encoding="utf-8")
+    (vaults.vault / "sheets").mkdir()
+    (vaults.vault / "sheets" / "data.bin").write_bytes(b"\x01" * (9 * 1024**2))
+    (vaults.vault / ".git").mkdir()
+    (vaults.vault / ".git" / "config").write_text("x", encoding="utf-8")
+    options = ["--include-docs"] if include else []
+
+    result = _invoke("export", tmp_path / "a.zip", *_flags(vaults), *options)
+    import_archive(tmp_path / "a.zip", tmp_path / "d", tmp_path / "m", Settings())
+
+    assert (tmp_path / "d" / "handbook.md").is_file() is include
+    assert (tmp_path / "d" / "sheets" / "data.bin").is_file() is include
+    assert not (tmp_path / "d" / ".git").exists()
+    assert ("--include-docs" in result.output) is not include
+
+
+def test_a_failing_client_setup_after_a_restore_is_a_message(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(_plan: Any) -> Any:
+        raise RuntimeError("datacron-mcp is missing")
+
+    monkeypatch.setattr(cli_backup, "run_setup", broken)
+    _invoke("export", tmp_path / "a.zip", *_flags(vaults))
+
+    result = _invoke(
+        "import",
+        tmp_path / "a.zip",
+        "--vault",
+        tmp_path / "d",
+        "--memory-vault",
+        tmp_path / "m",
+        "--client",
+        "cursor",
+        expect=1,
+    )
+
+    assert "datacron-mcp is missing" in result.output
+    assert "datacron setup --vault" in result.output
+    assert (tmp_path / "m" / "_memory" / "alpha.md").is_file()
+
+
+def test_an_invalid_policy_is_a_message(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _invoke("export", tmp_path / "a.zip", *_flags(vaults))
+    policy = tmp_path / "policy.yaml"
+    policy.write_text("policy_version: nonsense\n", encoding="utf-8")
+    monkeypatch.setenv(ENV_POLICY_FILE, str(policy))
+    reset_settings_cache()
+
+    result = _invoke("import", tmp_path / "a.zip", "--vault", tmp_path / "d", expect=1)
+
+    assert isinstance(result.exception, SystemExit)
+
+
+@pytest.mark.parametrize("target", ["inside-memory", "inside-documents"])
+def test_import_refuses_a_target_inside_a_live_vault(
+    vaults: Vaults, tmp_path: Path, target: str
+) -> None:
+    _configure(vaults, tmp_path / "backups")
+    _invoke("export", tmp_path / "a.zip", *_flags(vaults))
+    root = vaults.base if target == "inside-memory" else vaults.vault
+
+    result = _invoke(
+        "import",
+        tmp_path / "a.zip",
+        "--vault",
+        root / "restored",
+        "--memory-vault",
+        tmp_path / "m",
+        expect=1,
+    )
+
+    assert "inside a vault" in result.output
+    assert not (root / "restored").exists()
+
+
+# Scheduling
+
+
+def test_removing_a_task_that_does_not_exist(
+    vaults: Vaults, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli_backup, "_platform", lambda: "win32")
+    monkeypatch.setattr(cli_backup, "_SCHEDULE_RUNNER", lambda _arguments: (1, "not found"))
+
+    assert "no scheduled task" in _invoke("backup", "schedule", "--remove").output
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="pythonw.exe exists on Windows only")
+def test_the_task_of_a_source_install_opens_no_console(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "pythonw.exe").write_bytes(b"")
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "python.exe"))
+
+    assert backup_command()[0] == str(tmp_path / "pythonw.exe")

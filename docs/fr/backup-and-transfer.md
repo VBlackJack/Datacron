@@ -12,35 +12,94 @@ liste chaque fichier, sa taille et son SHA-256.
 |---|---|
 | `_memory`, `_runbooks` | l'index de recherche (reconstruit à l'import) |
 | `.datacron` : configuration, identités des notes, journal des opérations, versions stockées | verrous, journaux, fichiers temporaires, état du scrubber |
-| les dossiers d'écriture et le dossier des runbooks du vault documents | tout autre fichier du vault documents |
+| les dossiers d'écriture et le dossier des runbooks du vault documents | les autres fichiers du vault documents, sauf si tu les demandes avec `export --include-docs` |
+| | les dossiers vides : ils ne sont pas restaurés |
 
-La dernière ligne compte. Les documents rangés dans le vault hors des dossiers d'écriture et de
-runbooks ne sont **pas** dans l'archive. La commande dit combien de fichiers Markdown elle a
-laissés de côté : sauvegardez-les avec votre outil habituel.
+La troisième ligne compte. Les documents rangés dans le vault hors des dossiers d'écriture et de
+runbooks ne sont **pas** dans une sauvegarde régulière. La commande dit combien de fichiers
+Markdown elle a laissés de côté : sauvegarde-les avec ton outil habituel, ou exporte-les avec
+`--include-docs` (les dossiers de gestion de versions `.git` restent dehors).
 
-Les archives ne sont **pas chiffrées**. Elles contiennent vos notes et, par défaut, leurs versions
-précédentes, qui peuvent porter des secrets que vous avez retirés depuis.
+Les archives ne sont **pas chiffrées**. Elles contiennent tes notes et, par défaut, leurs versions
+précédentes, qui peuvent porter des secrets que tu as retirés depuis.
+
+L'export et la sauvegarde sont refusés en mode lecture seule : une copie cohérente a besoin du
+verrou d'écriture placé dans `.datacron`.
+
+## Quand une archive est incomplète
+
+Datacron ne cache jamais qu'il manque quelque chose. Un fichier illisible, un lien, un nom que
+Windows ne peut pas porter, une version stockée ou un journal endommagé, ou un dossier attendu
+absent ou vide n'arrête pas l'archive : elle est publiée, marquée **incomplète**, avec chaque
+chemin et sa raison dans `manifest.json` et à l'écran, et la commande sort avec le code `3`.
+
+| Code de sortie | Sens |
+|---|---|
+| `0` | terminé |
+| `1` | échec : aucune nouvelle archive sur laquelle compter |
+| `3` | une archive a été écrite ou restaurée, et il lui manque quelque chose |
+| `4` | rien n'a été fait : une autre sauvegarde de ce vault était en cours |
+
+Un dossier de vault absent, un disque débranché par exemple, fait échouer la sauvegarde. De même
+pour un fichier de configuration, d'identités ou de journal illisible.
+
+Un dossier attendu est un dossier d'écriture ou de runbooks que tu as configuré, ou dont la
+dernière sauvegarde complète contenait des fichiers. Si tu l'as supprimé ou vidé volontairement,
+relance `backup configure`.
 
 ## Changer d'ordinateur
 
 Sur l'ancien ordinateur :
 
+1. Arrête tes clients IA, pour que rien ne change après la copie.
+2. Exporte vers une clé USB ou un partage :
+
 ```powershell
-datacron export D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Notes\memory
+datacron export D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Notes\memory --include-docs
 ```
 
-Sans vault mémoire séparé, omettez `--memory-vault`. `--no-history` laisse de côté les versions
+Sans vault mémoire séparé, retire `--memory-vault`. `--no-history` laisse de côté les versions
 précédentes : après l'import, un retour vers l'une d'elles signale un historique absent.
 
-Sur le nouvel ordinateur, dans des dossiers vides ou inexistants :
+Sur le nouvel ordinateur :
+
+3. Installe Datacron. Dans l'installeur Windows, donne-lui un dossier vide temporaire comme vault
+   et laisse décochée la case qui autorise tes assistants IA à écrire des notes.
+4. Contrôle l'archive, puis importe-la dans de nouveaux dossiers vides ou inexistants :
 
 ```powershell
 datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Notes\memory --dry-run
 datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Notes\memory
 ```
 
-L'import contrôle d'abord toute l'archive, n'écrase jamais rien, reconstruit l'index et affiche la
-commande `datacron setup` qui enregistre vos clients. Il ne configure aucun client sans `--client`.
+5. Fais pointer tes clients sur les dossiers restaurés, d'une des deux façons :
+   - relance l'installeur, choisis les dossiers restaurés, garde la configuration actuelle
+     (choix recommandé) et coche l'autorisation d'écriture ;
+   - ou lance la commande `datacron setup` affichée par l'import.
+6. Si l'import a listé d'autres dossiers d'écriture, ajoute-les à `DATACRON_WRITE_PATHS` dans
+   l'entrée du client.
+7. Ouvre ton client IA et demande-lui de chercher une note que tu connais.
+8. Supprime le dossier temporaire de l'étape 3.
+9. Configure de nouveau les sauvegardes : leurs réglages ne voyagent pas.
+
+```powershell
+datacron backup configure --vault C:\Notes\docs --memory-vault C:\Notes\memory
+datacron backup run
+datacron backup schedule
+```
+
+Sur l'ancien ordinateur :
+
+10. Arrête sa sauvegarde planifiée :
+
+```powershell
+datacron backup schedule --remove
+```
+
+L'import contrôle d'abord toute l'archive et n'écrase jamais rien. Il refuse une cible située
+dans un vault en service. Quand le disque ne peut pas contenir deux noms qui ne diffèrent que par
+la casse, le second reçoit un suffixe comme ` (2)` et il est listé. Aucun client n'est configuré
+sans `--client`.
 
 ## Sauvegardes régulières
 
@@ -50,9 +109,9 @@ commande `datacron setup` qui enregistre vos clients. Il ne configure aucun clie
 datacron backup configure --vault C:\Notes\docs --memory-vault C:\Notes\memory
 ```
 
-La destination est toujours votre choix. Dans un terminal, la commande propose les dossiers
-trouvés (OneDrive d'entreprise, OneDrive personnel, autres disques fixes) et accepte tout chemin
-saisi. Il peut aussi être donné directement :
+La destination est toujours ton choix. Dans un terminal, la commande propose les dossiers trouvés
+(OneDrive d'entreprise, OneDrive personnel, autres disques fixes) et accepte tout chemin saisi. Il
+peut aussi être donné directement :
 
 ```powershell
 datacron backup configure --destination E:\Backups --vault C:\Notes\docs --memory-vault C:\Notes\memory
@@ -63,12 +122,21 @@ ou dossier synchronisé. `--destination onedrive` est un raccourci qui ne foncti
 compte OneDrive est présent. Un dossier situé dans un vault est refusé, et un dossier sur le même
 disque que le vault est accepté avec un avertissement.
 
-### 2. Dossiers synchronisés (OneDrive d'entreprise ou personnel)
+Seul `configure` crée la destination. Il y écrit un petit fichier,
+`.datacron-backup-destination`, et une sauvegarde refuse un dossier qui ne l'a pas : un disque non
+monté ou une lettre de lecteur réutilisée ne reçoit jamais une sauvegarde par erreur. Pour
+utiliser un dossier qui a perdu ce fichier, relance `configure`.
+
+### 2. Dossiers synchronisés
+
+Datacron ne reconnaît que les dossiers **OneDrive**. Pour tout autre dossier synchronisé (autre
+client cloud, dossier redirigé), `configure` indique qu'il le traite comme un dossier ordinaire :
+ajoute `--synced`.
 
 Les archives ne sont pas chiffrées, et les personnes qui administrent le compte qui détient le
 dossier peuvent les lire. `configure` le dit une fois et demande une confirmation, ou accepte
 `--acknowledge-cleartext`. La commande affiche aussi le nombre de secrets possibles que le scan
-trouve dans vos notes actuelles.
+trouve dans tes notes actuelles.
 
 Dans un dossier synchronisé, Datacron écrit par défaut :
 
@@ -76,8 +144,9 @@ Dans un dossier synchronisé, Datacron écrit par défaut :
 - sur cet ordinateur seulement, une archive **complète**, dans le dossier `backups` voisin de
   `backup.json`.
 
-Avec `--with-history`, l'archive complète va dans le dossier synchronisé. Datacron écrit dans le
-dossier mais ne peut pas confirmer l'envoi : vérifiez votre client de synchronisation.
+Avec `--with-history`, l'archive complète va dans le dossier synchronisé. La copie locale est
+écrite en premier : elle existe même quand la destination est indisponible. Datacron écrit dans le
+dossier mais ne peut pas confirmer l'envoi : vérifie ton client de synchronisation.
 
 ### 3. Les lancer
 
@@ -86,17 +155,19 @@ datacron backup run
 datacron backup schedule --at 12:30
 ```
 
-`schedule` enregistre pour votre utilisateur une tâche Windows qui lance chaque jour
+`schedule` enregistre pour ton utilisateur une tâche Windows qui lance chaque jour
 `datacron backup run --if-due`. Elle se rattrape après une mise en veille et tourne aussi sur
-batterie. Sous Linux et macOS, la commande affiche la ligne cron ou l'entrée launchd à installer
-et ne modifie rien. `--remove` supprime la tâche Windows.
+batterie. Avec le `datacron.exe` installé, une fenêtre de console peut apparaître pendant
+l'exécution : ne la ferme pas. Sous Linux et macOS, la commande affiche la ligne cron ou l'entrée
+launchd à installer et ne modifie rien. `--remove` supprime la tâche Windows.
 
-Si votre poste est administré et que la tâche ne peut pas être enregistrée, vos réglages sont
+Si ton poste est administré et que la tâche ne peut pas être enregistrée, tes réglages sont
 conservés et la commande à lancer autrement est affichée. Une politique d'entreprise qui restreint
 `allowed_write_roots` refuse une destination située ailleurs : un administrateur doit l'ajouter.
+Si elle n'exclut que la copie locale, celle-ci est omise et c'est signalé.
 
-`--if-due` ne fait rien tant que 24 heures (`--interval-hours`) ne sont pas écoulées depuis la
-dernière sauvegarde réussie.
+Avec l'intervalle par défaut, `--if-due` lance une sauvegarde par jour calendaire. Avec un autre
+`--interval-hours`, il attend ce nombre d'heures depuis le dernier succès.
 
 ### 4. Les contrôler
 
@@ -105,30 +176,34 @@ datacron backup list
 datacron backup verify datacron-1a2b3c4d-20261221T123000Z-5e6f7a8b-full.zip
 ```
 
-`list` n'ouvre jamais les archives, donc les fichiers disponibles uniquement dans le cloud ne sont
-pas téléchargés. `verify` en ouvre une. Testez une restauration de temps en temps : importez une
-archive dans un dossier temporaire.
+`list` montre, par vault, la dernière sauvegarde complète, le dernier succès, la dernière erreur,
+et **EN RETARD** quand aucune sauvegarde complète n'a eu lieu depuis deux intervalles. Il n'ouvre
+jamais les archives, donc les fichiers disponibles uniquement dans le cloud ne sont pas
+téléchargés. `verify` en ouvre une. Teste une restauration de temps en temps : importe une archive
+dans un dossier temporaire.
 
 ## Combien sont conservées
 
-| Dossier | Conservées |
+| Dossier | Archives complètes conservées |
 |---|---|
-| destination | les 7 derniers jours qui ont une archive, et 4 semaines |
-| archives complètes sur cet ordinateur | 3 |
+| destination | les 7 derniers jours qui en ont une, et 4 semaines |
+| copies locales sur cet ordinateur | 3 |
 
-Seules les archives écrites et enregistrées par cet ordinateur sont supprimées, et uniquement tant
-que le fichier a le nom et la taille enregistrés. La plus récente vérifiée n'est jamais supprimée.
-Une archive prise pendant qu'une écriture était en attente ou bloquée n'est jamais supprimée. Après
+Les archives incomplètes, et celles prises pendant qu'une écriture était en attente, sont comptées
+à part : les 3 plus récentes sont gardées et elles ne chassent jamais une archive complète. "Plus
+récente" suit l'ordre d'écriture, une horloge fausse ne les fait donc pas supprimer. Seules les
+archives écrites et enregistrées par cet ordinateur sont supprimées, et uniquement tant que le
+fichier a le nom et la taille enregistrés. La plus récente complète n'est jamais supprimée. Après
 un changement de destination, les archives de l'ancien dossier y restent.
 
 ## Fichier des réglages
 
 `backup.json` se trouve à côté du profil Companion : `%LOCALAPPDATA%\Datacron\` sous Windows,
 `~/.config/datacron/` ailleurs. `DATACRON_BACKUP_CONFIG` désigne un autre fichier. Une tâche
-planifiée n'hérite pas des variables définies dans votre terminal.
+planifiée n'hérite pas des variables définies dans ton terminal.
 
 ## Restaurer après une perte
 
-1. Arrêtez vos clients MCP.
-2. Importez l'archive dans de nouveaux dossiers vides.
-3. Lancez la commande `datacron setup` affichée pour pointer les clients vers eux.
+1. Arrête tes clients IA.
+2. Importe l'archive complète la plus récente dans de nouveaux dossiers vides.
+3. Fais pointer les clients sur eux, comme à l'étape 5 du changement d'ordinateur.

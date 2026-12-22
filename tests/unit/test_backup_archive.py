@@ -154,9 +154,9 @@ def test_locked_phase_does_not_reread_unchanged_notes(
     reads: Counter[str] = Counter()
     real = archive_module._stable_read
 
-    def counting(path: Path) -> Any:
+    def counting(path: Path, *sink: Any) -> Any:
         reads[path.name] += 1
-        return real(path)
+        return real(path, *sink)
 
     monkeypatch.setattr(archive_module, "_stable_read", counting)
 

@@ -19,6 +19,7 @@ import asyncio
 import json
 import os
 import plistlib
+import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -227,7 +228,7 @@ def test_import_registers_a_client_only_when_asked(
 
     async def fake_setup(plan: Any) -> Any:
         plans.append(plan)
-        return SimpleNamespace(client_errors=[], warnings=["registered"])
+        return SimpleNamespace(client_errors=[], warnings=["registered"], client_installs=[])
 
     monkeypatch.setattr(cli_backup, "run_setup", fake_setup)
     archive = tmp_path / "move.zip"
@@ -464,7 +465,7 @@ def test_changing_the_destination_leaves_the_old_archives_alone(
     _configure(vaults, first)
     for day in range(3):
         assert _run(vaults, _NOW + timedelta(days=day)) == "done"
-    old = sorted(path.name for path in first.iterdir())
+    old = sorted(path.name for path in first.glob("*.zip"))
 
     result = _configure(vaults, second)
 
@@ -472,8 +473,8 @@ def test_changing_the_destination_leaves_the_old_archives_alone(
     for day in range(3, 40):
         if day % 6 == 0:
             _run(vaults, _NOW + timedelta(days=day))
-    assert sorted(path.name for path in first.iterdir()) == old
-    assert list(second.iterdir())
+    assert sorted(path.name for path in first.glob("*.zip")) == old
+    assert list(second.glob("*.zip"))
 
 
 # Regular runs
@@ -510,7 +511,7 @@ def test_an_altered_file_is_never_deleted(vaults: Vaults, tmp_path: Path) -> Non
     destination = tmp_path / "dest"
     _configure(vaults, destination)
     _run(vaults, _NOW - timedelta(weeks=20))
-    (old,) = destination.iterdir()
+    (old,) = destination.glob("*.zip")
     old.write_bytes(b"replaced by the owner")
 
     for day in range(9):
@@ -576,8 +577,7 @@ def test_one_run_at_a_time_and_a_missing_drive(vaults: Vaults, tmp_path: Path) -
 
     with hold_run_lock(key):
         assert _run(vaults, _NOW) == "busy"
-    (drive / "backups").rmdir()
-    drive.rmdir()
+    shutil.rmtree(drive)
     result = _invoke("backup", "run", expect=1)
 
     assert "not available" in result.output
@@ -589,7 +589,7 @@ def test_one_run_at_a_time_and_a_missing_drive(vaults: Vaults, tmp_path: Path) -
 def test_list_and_verify(vaults: Vaults, tmp_path: Path) -> None:
     _configure(vaults, tmp_path / "dest")
     _invoke("backup", "run")
-    (row,) = json.loads(_invoke("backup", "list", "--json").output)
+    (row,) = json.loads(_invoke("backup", "list", "--json").output)["archives"]
     assert row["present"]
     assert row["age_days"] == 0
 
@@ -651,7 +651,8 @@ def test_windows_schedule_and_removal(
     _invoke("backup", "schedule", "--at", "07:05")
     _invoke("backup", "schedule", "--remove")
 
-    create, delete = scheduler.calls
+    create, query, delete = scheduler.calls
+    assert query == ["schtasks", "/Query", "/TN", "Datacron Backup"]
     assert create[:4] == ["schtasks", "/Create", "/TN", "Datacron Backup"]
     assert delete == ["schtasks", "/Delete", "/TN", "Datacron Backup", "/F"]
     definition = scheduler.definition
