@@ -200,7 +200,7 @@ l'application n'en déduit jamais un. Voir
 ### 5.4 Matrice de compatibilité protocolaire MCP
 
 État vérifié le 2026-08-11 sur le vrai transport stdio avec le SDK Python MCP v2
-(`mcp>=2,<3`). Le serveur n'expose aucun listener HTTP.
+(`mcp>=2.3.0,<3`). Le serveur n'expose aucun listener HTTP.
 
 | Révision | Statut Datacron | Vérification |
 |---|---|---|
@@ -356,7 +356,7 @@ init + index + config client, avec choix d'emplacements) reste le point d'entré
 le binaire l'embarque. Build reproductible via `scripts/build_installer.ps1` (Windows) et
 `scripts/build_installer.sh` (Unix), derrière la dépendance optionnelle `[build]`. La preuve de
 fiabilité packagée (`reliability_evidence.json`) est incluse via `--collect-data`. Coût assumé :
-build multi-OS et taille (~22 Mo). `dist/` et `build/` restent
+build multi-OS et binaire de quelques dizaines de Mo. `dist/` et `build/` restent
 hors versionnement.
 Écarté : distribution pipx seule (exclut les utilisateurs sans Python) ; Docker comme canal
 utilisateur final (friction uid/gid pour un outil file-local).

@@ -61,6 +61,7 @@ LAYOUT_TOKENS: Final[MappingProxyType[str, str]] = MappingProxyType(
         "control_radius": "8px",
         "card_padding": "20px",
         "page_padding": "24px 28px",
+        "status_bar_clearance": "72px",
         "control_min_height": "44px",
         "font_sans": "'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif",
         "font_mono": "Consolas, 'Cascadia Mono', monospace",

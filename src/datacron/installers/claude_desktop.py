@@ -48,6 +48,7 @@ __all__ = [
     "MCPServerInvocation",
     "config_path_for_platform",
     "datacron_env_in_config",
+    "encode_json_config",
     "install_claude_desktop_config",
     "resolve_mcp_command",
     "resolve_mcp_invocation",
@@ -323,6 +324,19 @@ def _load_existing_config(path: Path) -> dict[str, Any]:
     return loaded
 
 
+def encode_json_config(payload: Mapping[str, Any]) -> bytes:
+    """Serialize a client config the way every JSON writer stores it.
+
+    A file may hold a lone surrogate escape, which parses but cannot be encoded
+    as UTF-8: such a file is written with ASCII escapes instead of failing.
+    """
+    text = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError:
+        return (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("ascii")
+
+
 def _write_atomically(
     path: Path,
     payload: dict[str, Any],
@@ -341,10 +355,9 @@ def _write_atomically(
     installer module takes a copy before replacing a file it does not own; this
     one does the same, for the same reason.
     """
-    serialized = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
     replace_foreign_file(
         path,
-        serialized.encode("utf-8"),
+        encode_json_config(payload),
         error=ClaudeDesktopConfigError,
         expected_bytes=expected_bytes,
         expect_absent=expect_absent,

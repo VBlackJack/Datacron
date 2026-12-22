@@ -293,10 +293,11 @@ a note. `--dry-run` is required and must never become implicit.
 | Exit code | Meaning |
 |---|---|
 | `0` | No deviation |
-| `1` | The report is not empty |
+| `1` | At least one deviation |
 | `2` | The vault or its configuration could not be read |
 
-`1` is not an error. The split between `1` and `2` exists precisely so a non-empty report stays
+Skipped entries and the informative blocks do not count: a report can list some and still exit
+`0`. `1` is not an error. The split between `1` and `2` exists precisely so a deviation stays
 detectable in continuous integration without failing the job for the wrong reason: a job tells
 organization drift from a broken configuration by the exit code alone.
 

@@ -97,6 +97,9 @@ english.VaultRequiredSilent=/VAULT=<path> is required for a silent Datacron inst
 english.VaultQuoteRejected=The vault path must not contain a double quote character; such a path cannot be passed safely to a command line.
 english.SetupFailed=Datacron was installed, but automatic setup failed. Review the installer log below, correct the problem, then run Datacron Setup from the Start menu. Setup will return a failure exit code.
 english.SetupLogLocation=Installer log: %1
+english.SetupRefused=Nothing was installed. Correct the problem above, then run the installer again.
+english.SetupOutputTail=Last lines reported by datacron:
+english.OpenCompanion=Open Datacron Companion
 english.PathFailed=Datacron could not add its application folder to your user PATH.
 english.DirectoryFailed=Datacron could not create the selected vault folder:
 english.RegistryFailed=Datacron could not save the selected vault for reinstall and uninstall. Automatic setup was not started.
@@ -140,6 +143,9 @@ french.VaultRequiredSilent=/VAULT=<chemin> est obligatoire pour une installation
 french.VaultQuoteRejected=Le chemin du vault ne doit pas contenir de guillemet double ; un tel chemin ne peut pas etre transmis sans risque a une ligne de commande.
 french.SetupFailed=Datacron a ete installe, mais la configuration automatique a echoue. Consultez le journal d'installation ci-dessous, corrigez le probleme, puis lancez Datacron Setup depuis le menu Demarrer. Le setup retournera un code d'echec.
 french.SetupLogLocation=Journal d'installation : %1
+french.SetupRefused=Rien n'a ete installe. Corrigez le probleme ci-dessus, puis relancez l'installeur.
+french.SetupOutputTail=Dernieres lignes rapportees par datacron :
+french.OpenCompanion=Ouvrir Datacron Companion
 french.PathFailed=Datacron n'a pas pu ajouter son dossier d'application au PATH utilisateur.
 french.DirectoryFailed=Datacron n'a pas pu creer le dossier de vault selectionne :
 french.RegistryFailed=Datacron n'a pas pu memoriser le vault pour la reinstallation et la desinstallation. Le setup automatique n'a pas ete lance.
@@ -186,6 +192,10 @@ Name: "{group}\Datacron Companion"; Filename: "{app}\datacron.exe"; Parameters: 
 Name: "{group}\Datacron Status"; Filename: "{cmd}"; Parameters: "{code:StatusShortcutParameters}"
 Name: "{group}\Datacron Setup"; Filename: "{cmd}"; Parameters: "{code:SetupShortcutParameters}"
 
+[Run]
+; Offered on the last page, unchecked, and only after a setup that succeeded.
+Filename: "{app}\datacron.exe"; Parameters: "{code:CompanionShortcutParameters} --switch-to-preset"; Description: "{cm:OpenCompanion}"; Flags: postinstall nowait skipifsilent unchecked; Check: CompanionCanBeOpened
+
 [Code]
 const
   InstallerStateKey = 'Software\Datacron';
@@ -201,6 +211,8 @@ const
   WriteChoiceDisable = 2;
   PresetNameEnterpriseReadOnly = 'enterprise-readonly';
   PresetNameTeamRunbook = 'team-runbook';
+  SetupOutputTailLines = 8;
+  SetupOutputLineChars = 200;
 
 var
   VaultPage: TInputDirWizardPage;
@@ -222,6 +234,7 @@ var
   UnregisterWarning: Boolean;
   ResetSwitchDefault: Integer;
   InitialWriteEnabled: Boolean;
+  SetupOutputTail: TStringList;
 
 function CommandLineSwitchPresent(const Name: String): Boolean;
 var
@@ -503,8 +516,12 @@ function CompanionShortcutParameters(Param: String): String;
 begin
   { The Companion shortcut launched without a vault, so it opened whatever
     DATACRON_VAULT_ROOT or the working directory pointed at, not the vault this
-    installer configured. It starts datacron.exe directly, without cmd. }
-  Result := 'companion' + VaultArguments;
+    installer configured. It starts datacron.exe directly, without cmd.
+    --preset-vault, not --vault: a shortcut runs at every launch, and --vault
+    would each time replace the vaults the user chose in the Companion. }
+  Result := 'companion --preset-vault ' + QuotedArgument(EffectiveVaultPath);
+  if EffectiveMemoryVaultPath <> '' then
+    Result := Result + ' --memory-vault ' + QuotedArgument(EffectiveMemoryVaultPath);
 end;
 
 function StatusShortcutParameters(Param: String): String;
@@ -531,6 +548,7 @@ var
   InitialRunbookPath: String;
   PreviousWriteChoice: String;
 begin
+  SetupOutputTail := TStringList.Create;
   { The switch chooses which option the page opens on; the operator still decides. }
   if CommandLineSwitchPresent('RESETCONFIG') then
     ResetSwitchDefault := 1
@@ -736,6 +754,25 @@ begin
     Result := False;
 end;
 
+procedure ShowSetupError(const MessageText, Consequence: String);
+var
+  LogPath: String;
+  DetailText: String;
+begin
+  SetupFailed := True;
+  Log('Datacron setup failed: ' + MessageText);
+  DetailText := MessageText + #13#10#13#10 + Consequence;
+  LogPath := ExpandConstant('{log}');
+  if LogPath <> '' then
+    DetailText := DetailText + #13#10#13#10 + FmtMessage(CustomMessage('SetupLogLocation'), [LogPath]);
+  SuppressibleMsgBox(
+    DetailText,
+    mbError,
+    MB_OK,
+    IDOK
+  );
+end;
+
 procedure MarkSetupWarning(const MessageText: String);
 begin
   { A step that failed without leaving the product unconfigured. It is reported
@@ -748,22 +785,63 @@ begin
 end;
 
 procedure MarkSetupFailure(const MessageText: String);
-var
-  LogPath: String;
-  DetailText: String;
 begin
-  SetupFailed := True;
-  Log('Datacron post-install setup failed: ' + MessageText);
-  DetailText := MessageText + #13#10#13#10 + CustomMessage('SetupFailed');
-  LogPath := ExpandConstant('{log}');
-  if LogPath <> '' then
-    DetailText := DetailText + #13#10#13#10 + FmtMessage(CustomMessage('SetupLogLocation'), [LogPath]);
-  SuppressibleMsgBox(
-    DetailText,
-    mbError,
-    MB_OK,
-    IDOK
-  );
+  ShowSetupError(MessageText, CustomMessage('SetupFailed'));
+end;
+
+procedure MarkSetupRefusal(const MessageText: String);
+begin
+  { PrepareToInstall refuses before any file is copied: saying that Datacron was
+    installed would send the operator looking for an install that is not there. }
+  ShowSetupError(MessageText, CustomMessage('SetupRefused'));
+end;
+
+procedure CaptureSetupLine(const S: String; const Error, FirstLine: Boolean);
+begin
+  Log('datacron: ' + S);
+  if Trim(S) = '' then
+    Exit;
+  SetupOutputTail.Add(Copy(S, 1, SetupOutputLineChars));
+  if SetupOutputTail.Count > SetupOutputTailLines then
+    SetupOutputTail.Delete(0);
+end;
+
+{ Runs datacron hidden. Everything it prints goes to the installer log, which
+  otherwise named no reason, and the last lines are kept for the failure box. }
+function RunDatacronCaptured(
+  const ExecutablePath, Parameters: String;
+  var ResultCode: Integer
+): Boolean;
+begin
+  SetupOutputTail.Clear;
+  try
+    Result := ExecAndLogOutput(
+      ExecutablePath,
+      Parameters,
+      ExpandConstant('{app}'),
+      SW_HIDE,
+      ewWaitUntilTerminated,
+      ResultCode,
+      @CaptureSetupLine
+    );
+  except
+    { Raised when the output cannot be redirected: report it as a start failure. }
+    Log(GetExceptionMessage);
+    Result := False;
+  end;
+end;
+
+function WithOutputTail(const MessageText: String): String;
+begin
+  Result := MessageText;
+  if SetupOutputTail.Count > 0 then
+    Result := Result + #13#10#13#10 + CustomMessage('SetupOutputTail') + #13#10 +
+      Trim(SetupOutputTail.Text);
+end;
+
+function CompanionCanBeOpened: Boolean;
+begin
+  Result := not SetupFailed;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -772,14 +850,14 @@ begin
   if WizardSilent and CommandLineSwitchPresent('ENABLEWRITE') and
      CommandLineSwitchPresent('DISABLEWRITE') then
   begin
-    MarkSetupFailure(CustomMessage('WriteSwitchConflict'));
+    MarkSetupRefusal(CustomMessage('WriteSwitchConflict'));
     Result := CustomMessage('WriteSwitchConflict');
     Exit;
   end;
   if WizardSilent and CommandLineSwitchPresent('SINGLEVAULT') and
      (CommandLineValue('MEMORYVAULT') <> '') then
   begin
-    MarkSetupFailure(CustomMessage('SingleVaultConflict'));
+    MarkSetupRefusal(CustomMessage('SingleVaultConflict'));
     Result := CustomMessage('SingleVaultConflict');
     Exit;
   end;
@@ -787,7 +865,7 @@ begin
   if (CommandLineValue('PRESET') <> '') and
      (NormalizePreset(CommandLineValue('PRESET')) = '') then
   begin
-    MarkSetupFailure(CustomMessage('PresetInvalidSilent'));
+    MarkSetupRefusal(CustomMessage('PresetInvalidSilent'));
     Result := CustomMessage('PresetInvalidSilent');
     Exit;
   end;
@@ -796,7 +874,7 @@ begin
      (CommandLineSwitchPresent('ENABLEWRITE') or
       CommandLineSwitchPresent('MACHINEWIDEWRITE')) then
   begin
-    MarkSetupFailure(CustomMessage('PresetWriteConflict'));
+    MarkSetupRefusal(CustomMessage('PresetWriteConflict'));
     Result := CustomMessage('PresetWriteConflict');
     Exit;
   end;
@@ -806,7 +884,7 @@ begin
      (NormalizePreset(CommandLineValue('PRESET')) = PresetNameEnterpriseReadOnly) and
      (CommandLineValue('RUNBOOKVAULT') <> '') then
   begin
-    MarkSetupFailure(CustomMessage('PresetReadOnlyRunbookConflict'));
+    MarkSetupRefusal(CustomMessage('PresetReadOnlyRunbookConflict'));
     Result := CustomMessage('PresetReadOnlyRunbookConflict');
     Exit;
   end;
@@ -814,7 +892,7 @@ begin
      (SelectedPresetValue = PresetNameTeamRunbook) and
      CommandLineSwitchPresent('DISABLEWRITE') then
   begin
-    MarkSetupFailure(CustomMessage('PresetRunbookWriteConflict'));
+    MarkSetupRefusal(CustomMessage('PresetRunbookWriteConflict'));
     Result := CustomMessage('PresetRunbookWriteConflict');
     Exit;
   end;
@@ -835,7 +913,7 @@ begin
   if VaultPath = '' then
   begin
     if WizardSilent then
-      MarkSetupFailure(CustomMessage('VaultRequiredSilent'));
+      MarkSetupRefusal(CustomMessage('VaultRequiredSilent'));
     Result := CustomMessage('VaultRequiredSilent');
     Exit;
   end;
@@ -1141,23 +1219,16 @@ begin
     Parameters := Parameters + ' --machine-wide-write';
   HadWriteEnv := RegValueExists(HKCU, UserEnvironmentKey, WriteEnvName);
 
-  if not Exec(
-    ExecutablePath,
-    Parameters,
-    ExpandConstant('{app}'),
-    SW_HIDE,
-    ewWaitUntilTerminated,
-    ResultCode
-  ) then
+  if not RunDatacronCaptured(ExecutablePath, Parameters, ResultCode) then
     MarkSetupFailure(CustomMessage('SetupStartFailed'))
   else if ResultCode <> 0 then
   begin
     if ResetConfiguration then
-      MarkSetupFailure(CustomMessage('ResetFailed'))
+      MarkSetupFailure(WithOutputTail(CustomMessage('ResetFailed')))
     else
-      MarkSetupFailure(
+      MarkSetupFailure(WithOutputTail(
         FmtMessage(CustomMessage('SetupExitCode'), [IntToStr(ResultCode)])
-      );
+      ));
   end
   else
   begin
@@ -1178,14 +1249,7 @@ begin
     if MachineWide then
       RecordWriteEnvReceipt(HadWriteEnv);
     Parameters := 'protocol install --client all --scope user';
-    if not Exec(
-      ExecutablePath,
-      Parameters,
-      ExpandConstant('{app}'),
-      SW_HIDE,
-      ewWaitUntilTerminated,
-      ResultCode
-    ) then
+    if not RunDatacronCaptured(ExecutablePath, Parameters, ResultCode) then
       MarkSetupFailure(CustomMessage('ProtocolFailed'))
     else if ResultCode <> 0 then
     begin
@@ -1193,7 +1257,7 @@ begin
         'Datacron protocol installation returned exit code ' +
         IntToStr(ResultCode) + '.'
       );
-      MarkSetupFailure(CustomMessage('ProtocolFailed'));
+      MarkSetupFailure(WithOutputTail(CustomMessage('ProtocolFailed')));
     end;
   end;
 end;

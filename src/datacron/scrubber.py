@@ -330,6 +330,10 @@ async def run_integrity_scrub(
         expected_hash = indexed[rel_path][1]
         with single_attempt_reads():
             note_anomaly, size_bytes = await _check_note(rel_path, expected_hash, scope)
+        if note_anomaly is not None:
+            note_anomaly, size_bytes = await _confirm_note_anomaly(
+                note_anomaly, size_bytes, expected_hash, scope, store
+            )
         if note_observer is not None:
             note_observer(rel_path)
         anomalies.pop(("note", rel_path), None)
@@ -513,6 +517,26 @@ async def _check_note(
         ),
         len(raw),
     )
+
+
+async def _confirm_note_anomaly(
+    anomaly: ScrubAnomaly,
+    size_bytes: int,
+    expected_hash: str,
+    scope: VaultScope,
+    store: FTS5Store,
+) -> tuple[ScrubAnomaly | None, int]:
+    """Judge ``anomaly`` against the index as it is now, not as the pass found it.
+
+    A journaled write that lands during the pass changes the note and its indexed
+    hash, and the hash read at the start would report it as corruption.
+    """
+    entry = await store.indexed_note(anomaly.rel_path)
+    if entry is None:
+        return None, size_bytes
+    if entry[1] == expected_hash:
+        return anomaly, size_bytes
+    return await _check_note(anomaly.rel_path, entry[1], scope)
 
 
 async def _check_canaries(

@@ -19,7 +19,9 @@ import asyncio
 import json
 import re
 import time
+import unicodedata
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -30,6 +32,9 @@ from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import (
     CANONICAL_ULID_PATTERN,
     CHUNK_CONTEXT_SEPARATOR,
+    DEFAULT_MAX_RESULT_COUNT,
+    ESSENTIAL_RECALL_MATCH_LEAD_CHARS,
+    LIST_NOTES_MAX_RESULT_COUNT,
     TOKEN_ESTIMATE_CHARS_PER_TOKEN,
 )
 from datacron.core.durability import single_attempt_reads
@@ -69,7 +74,7 @@ from datacron.core.scope import (
     admits_note_path,
     history_candidates,
 )
-from datacron.core.vault import ULID_SIDECAR_FILENAME
+from datacron.core.vault import ULID_SIDECAR_FILENAME, collect_unreadable_notes
 from datacron.indexing.chunker import content_line_offset
 from datacron.mcp.sandbox import (
     boundary_context,
@@ -78,6 +83,7 @@ from datacron.mcp.sandbox import (
 )
 from datacron.mcp.tool_contract import GetNoteOutput
 from datacron.mcp.tools.payloads import (
+    _LOGGER,
     _audit,
     _bounded_count,
     _error_response,
@@ -94,7 +100,11 @@ from datacron.mcp.tools.retrieval import (
     protect_chunk_metadata,
     protect_note_title,
 )
-from datacron.mcp.tools.search import _repair_clock, _repair_index_on_read
+from datacron.mcp.tools.search import (
+    _repair_clock,
+    _repair_index_on_read,
+    collect_skipped_repairs,
+)
 from datacron.organization.freshness import freshness_payload, utc_today
 
 if TYPE_CHECKING:
@@ -207,7 +217,11 @@ async def _list_notes_impl(
     frontmatter: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
-    bounded_limit = _bounded_count(limit, app.settings.max_result_count)
+    # A ceiling lowered below the default was lowered on purpose and still holds.
+    ceiling = app.settings.max_result_count
+    if ceiling >= DEFAULT_MAX_RESULT_COUNT:
+        ceiling = max(ceiling, LIST_NOTES_MAX_RESULT_COUNT)
+    bounded_limit = _bounded_count(limit, ceiling)
     validation_error = _validate_list_notes_request(offset=offset, frontmatter=frontmatter)
     if validation_error is not None:
         exc, context = validation_error
@@ -220,16 +234,23 @@ async def _list_notes_impl(
             **context,
         )
     try:
-        indexed_page = await _list_notes_from_index(
-            app,
-            folder=folder,
-            tags=tags,
-            frontmatter=frontmatter,
-            limit=bounded_limit,
-            offset=offset,
-        )
+        with collect_skipped_repairs() as stale_index:
+            indexed_page = await _list_notes_from_index(
+                app,
+                folder=folder,
+                tags=tags,
+                frontmatter=frontmatter,
+                limit=bounded_limit,
+                offset=offset,
+            )
+        skipped = 0
+        unlisted: list[str] = []
+        consumed: list[int] | None = None
         if indexed_page is None:
-            notes = await app.vault_reader.list_notes(folder=folder)
+            with collect_unreadable_notes() as unreadable:
+                notes = await app.vault_reader.list_notes(folder=folder)
+            # A path this scope does not admit is not even counted.
+            unlisted = [path for path in unreadable if app.scope.allows_note_rel_path(path)]
             filtered = [
                 note
                 for note in _filter_by_tags(notes, tags)
@@ -239,8 +260,9 @@ async def _list_notes_impl(
             start = min(offset, total)
             returned = filtered[start : start + bounded_limit]
         else:
-            returned, total = indexed_page
+            returned, total, consumed = indexed_page
             start = min(offset, total)
+            skipped = consumed[-1] - len(returned)
     except (FileNotFoundError, ValueError, PathConfinementError) as exc:
         return _error_response(
             "list_notes",
@@ -257,7 +279,7 @@ async def _list_notes_impl(
             "list_notes", started, folder=folder, tags=tags, frontmatter=frontmatter
         )
 
-    end = min(start + len(returned), total)
+    end = min(start + len(returned) + skipped, total)
     next_offset = end if end < total else None
     payload = {
         "notes": [_note_summary(app, note) for note in returned],
@@ -268,8 +290,12 @@ async def _list_notes_impl(
         "truncated": start > 0 or next_offset is not None,
         "limit_applied": bounded_limit,
     }
+    if skipped or unlisted:
+        payload["skipped_unreadable_notes"] = skipped + len(unlisted)
+    if stale_index:
+        payload["index_repair_skipped"] = True
     try:
-        payload = _fit_list_page(app, payload, "notes")
+        payload = _fit_list_page(app, payload, "notes", consumed=consumed)
     except ValueError as exc:
         return _error_response("list_notes", exc, started)
     _audit(
@@ -298,7 +324,7 @@ async def _list_notes_from_index(
     frontmatter: dict[str, str] | None,
     limit: int,
     offset: int,
-) -> tuple[list[Note], int] | None:
+) -> tuple[list[Note], int, list[int]] | None:
     """Return an index-selected note page, or ``None`` for filesystem fallback."""
     app.scope.authorize_rel_path(folder or "", "read")
     cleaned_folder = (folder or "").strip().replace("\\", "/").strip("/")
@@ -331,14 +357,23 @@ async def _list_notes_from_index(
     page_paths = admitted_paths[start : start + limit]
 
     notes: list[Note] = []
-    try:
-        for rel_path in page_paths:
+    consumed = [0]
+    for position, rel_path in enumerate(page_paths, start=1):
+        try:
             notes.append(await _read_note_by_rel_path(app, rel_path))
-    except (FileNotFoundError, NoteAdmissionError, UnicodeDecodeError):
-        # A note re-saved in a legacy encoding between the repair and this read
-        # must not fail the whole listing; the walk below skips it.
-        return None
-    return notes, total
+        except (FileNotFoundError, NoteAdmissionError, UnicodeDecodeError):
+            # A note re-saved in a legacy encoding between the repair and this read
+            # must not fail the whole listing; the walk below skips it.
+            return None
+        except PathConfinementError:
+            raise
+        except OSError as exc:
+            _LOGGER.warning("list_notes: skipping unreadable note %s: %s", rel_path, exc)
+            continue
+        consumed.append(position)
+    # The last entry covers the whole page, skipped notes included.
+    consumed[-1] = len(page_paths)
+    return notes, total, consumed
 
 
 _BATCH_MEMBER_KIND_KEY: Final = "batch_member_kind"
@@ -723,6 +758,101 @@ async def _resolve_historical_note(
     return note, extra
 
 
+@dataclass(frozen=True, slots=True)
+class ExcerptFocus:
+    """Where a search matched a note, so its excerpt can be cut around the match.
+
+    The lines are those of the matched chunk, counted in the whole file. ``terms``
+    are the words to look for inside them.
+    """
+
+    line_start: int
+    line_end: int
+    terms: tuple[str, ...]
+
+
+def fold_in_place(text: str) -> str:
+    """Drop case and accents one character at a time, so offsets stay valid."""
+    return "".join(
+        unicodedata.normalize("NFKD", character)[:1].casefold()[:1] or character
+        for character in text
+    )
+
+
+def _excerpt_offset(content: str, first: int, last: int, focus: ExcerptFocus, limit: int) -> int:
+    """Return the page offset that shows the match found in ``content[first:last]``.
+
+    Zero when the first page already holds it. Otherwise the page starts a little
+    before the line that carries the most of the terms, or before the chunk when
+    none of them is spelled out in it.
+    """
+    lines = split_markdown_lines(content)
+    first = max(first, 0)
+    position = sum(len(line) for line in lines[:first])
+    match, best = position, 0
+    terms = {fold_in_place(term) for term in focus.terms}
+    for line in lines[first:last]:
+        folded = fold_in_place(line)
+        found = [term for term in terms if term in folded]
+        score = sum(len(term) for term in found)
+        if score > best:
+            match, best = position + min(folded.find(term) for term in found), score
+        position += len(line)
+    if match + ESSENTIAL_RECALL_MATCH_LEAD_CHARS <= limit:
+        return 0
+    start = match - ESSENTIAL_RECALL_MATCH_LEAD_CHARS
+    line_start = content.rfind("\n", 0, start) + 1
+    return line_start if match - line_start < limit // 2 else max(start, 0)
+
+
+def _build_focused_payload(
+    app: DatacronApp,
+    note: Note,
+    focus: ExcerptFocus,
+    *,
+    limit: int,
+    freshness: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Page the section that holds the matched chunk, at the match.
+
+    The section is found by the chunk's line, not by its heading trail: the trail
+    is a joined string that a heading containing the separator splits wrongly, and
+    that a repeated heading leaves ambiguous.
+    """
+    lines = split_markdown_lines(note.content)
+    offset = content_line_offset(note)
+    first = min(max(focus.line_start - offset - 1, 0), max(len(lines) - 1, 0))
+    last = max(focus.line_end - offset, first + 1)
+    headings = markdown_headings(lines)
+    enclosing = [index for index, item in enumerate(headings) if item.start <= first]
+    if not enclosing:
+        return _build_full_payload(
+            app,
+            note,
+            offset=0,
+            limit=limit,
+            freshness=freshness,
+            focus=(focus, first, last),
+        )
+    ancestries = heading_ancestry(headings)
+    index = enclosing[-1]
+    trail = [ancestor.text for ancestor in ancestries[index]]
+    occurrence = sum(
+        [ancestor.text for ancestor in ancestors] == trail for ancestors in ancestries[: index + 1]
+    )
+    start = headings[index].start
+    return _build_section_payload(
+        app,
+        note,
+        trail,
+        occurrence,
+        offset=0,
+        limit=limit,
+        freshness=freshness,
+        focus=(focus, first - start, last - start),
+    )
+
+
 async def _get_note_impl(
     app: DatacronApp,
     *,
@@ -734,6 +864,7 @@ async def _get_note_impl(
     heading_occurrence: int | None = None,
     with_freshness: bool = True,
     as_of: str | None = None,
+    focus: ExcerptFocus | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     validation_error = _validate_get_note_request(fmt=fmt, offset=offset, limit=limit)
@@ -796,7 +927,15 @@ async def _get_note_impl(
         # One verdict per read, computed before any builder fits the page to the budget.
         freshness = _note_freshness(app, note) if with_freshness else None
         payload = (
-            _build_section_payload(
+            _build_focused_payload(
+                app,
+                note,
+                focus,
+                limit=limit or app.settings.get_note_max_tokens * TOKEN_ESTIMATE_CHARS_PER_TOKEN,
+                freshness=freshness,
+            )
+            if focus is not None
+            else _build_section_payload(
                 app,
                 note,
                 heading_path,
@@ -988,6 +1127,7 @@ def _build_section_payload(
     limit: int | None,
     freshness: dict[str, Any] | None = None,
     extra: Mapping[str, Any] | None = None,
+    focus: tuple[ExcerptFocus, int, int] | None = None,
 ) -> dict[str, Any]:
     lines = split_markdown_lines(note.content)
     headings = markdown_headings(lines)
@@ -1060,6 +1200,7 @@ def _build_section_payload(
         section=section,
         freshness=freshness,
         extra=extra,
+        focus=focus,
     )
 
 
@@ -1176,13 +1317,24 @@ def _require_response_budget(app: DatacronApp, payload: dict[str, Any]) -> None:
         )
 
 
-def _fit_list_page(app: DatacronApp, payload: dict[str, Any], key: str) -> dict[str, Any]:
+def _fit_list_page(
+    app: DatacronApp,
+    payload: dict[str, Any],
+    key: str,
+    *,
+    consumed: list[int] | None = None,
+) -> dict[str, Any]:
+    """Fit a page of rows into the response budget.
+
+    ``consumed[count]`` is how far past the page offset the first ``count`` rows
+    reach, when that is more than ``count`` because entries were skipped.
+    """
     rows = payload[key]
     total = payload["total"]
     start = payload["offset"]
 
     def candidate(count: int) -> dict[str, Any]:
-        end = start + count
+        end = start + (count if consumed is None else consumed[count])
         return {
             **payload,
             key: rows[:count],
@@ -1521,6 +1673,7 @@ def _build_full_payload(
     section: dict[str, Any] | None = None,
     freshness: dict[str, Any] | None = None,
     extra: Mapping[str, Any] | None = None,
+    focus: tuple[ExcerptFocus, int, int] | None = None,
 ) -> dict[str, Any]:
     max_tokens = app.settings.get_note_max_tokens
     max_chars = max_tokens * TOKEN_ESTIMATE_CHARS_PER_TOKEN
@@ -1531,6 +1684,18 @@ def _build_full_payload(
             else note.content
         )
     total_chars = len(retrieval_content)
+    if focus is not None:
+        # Measured on the text that is paged, which redaction may have changed.
+        match, first, last = focus
+        source_lines = (
+            section["line_end"] - section["line_start"] + 1
+            if section is not None
+            else len(split_markdown_lines(note.content))
+        )
+        # The chunk's lines were counted before redaction, which folds a multi-line
+        # secret into one: the match may sit that many lines higher than counted.
+        first -= max(source_lines - len(split_markdown_lines(retrieval_content)), 0)
+        offset = _excerpt_offset(retrieval_content, first, last, match, limit or max_chars)
     start = min(offset, total_chars)
     requested_limit = limit if limit is not None else max_chars
     limit_applied = min(requested_limit, max_chars)

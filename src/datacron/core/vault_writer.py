@@ -68,7 +68,7 @@ from datacron.core.durability import (
     read_bytes_with_windows_retry,
     unlock_advisory_handle,
 )
-from datacron.core.frontmatter import is_frontmatter_fence_line
+from datacron.core.frontmatter import strict_frontmatter_block
 from datacron.core.hashing import sha256_bytes
 from datacron.core.logger import get_logger
 from datacron.core.manifest_types import ValidatedOrganizationBundle
@@ -2189,14 +2189,8 @@ def _check_expected_hash(expected_hash: str | None, current_bytes: bytes | None)
 
 
 def _frontmatter_block(raw: str) -> str | None:
-    text = raw[1:] if raw.startswith("\ufeff") else raw
-    lines = text.splitlines()
-    if not lines or not is_frontmatter_fence_line(lines[0]):
-        return None
-    for index, line in enumerate(lines[1:], start=1):
-        if is_frontmatter_fence_line(line):
-            return "\n".join(lines[1:index])
-    return None
+    # The reader's own rule, so the duplicate-id scan and the reader agree.
+    return strict_frontmatter_block(raw)
 
 
 @contextmanager

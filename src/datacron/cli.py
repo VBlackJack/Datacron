@@ -494,7 +494,7 @@ def init(
 
     try:
         result = initialize_vault(vault_path, force=force, memory_root=sidecar_memory_root)
-    except (NotADirectoryError, LinkedPathError) as exc:
+    except (NotADirectoryError, LinkedPathError, VaultLockBusyError) as exc:
         _error(str(exc))
 
     if not result.created:
@@ -1370,6 +1370,8 @@ _EXIT_DEVIATIONS_FOUND: Final[int] = 1
 _EXIT_CONFIGURATION_ERROR: Final[int] = 2
 _PARAMETER_SOURCE_COMMAND_LINE: Final[str] = "COMMANDLINE"
 _EXIT_SCRUB_ANOMALIES: Final[int] = 2
+# compact-memory --apply ran to the end but left notes uncompacted; 1 stays "failed".
+_EXIT_COMPACTION_INCOMPLETE: Final[int] = 3
 
 
 def _check_accumulation_folders(
@@ -1431,9 +1433,9 @@ def reorganize(
 ) -> None:
     """Measure how far the vault has drifted from the organization it declares.
 
-    Read-only by construction. Exit code 0 means no deviation, 1 means the
-    report is not empty, and 2 means the vault or its configuration could not
-    be read -- so a non-empty report is detectable in CI without being an error.
+    Read-only by construction. Exit code 0 means no deviation, 1 means at
+    least one deviation, and 2 means the vault or its configuration could not
+    be read -- so a deviation is detectable in CI without being an error.
     """
     from datacron.organization.planner import (  # noqa: PLC0415
         DeviationKind,
@@ -2439,8 +2441,11 @@ def migrate_memory(
         _print(t("cli.migrate_memory.follow_up_source"))
     _log_completion("migrate_memory", started)
     _render_migration_clients(outcome)
-    if outcome.cleanup_blocked_by_clients or client_reconfiguration_failed(
-        outcome.client_installs, outcome.client_errors
+    cleanup_failed = not keep_source and not outcome.source_cleaned
+    if (
+        cleanup_failed
+        or outcome.cleanup_blocked_by_clients
+        or client_reconfiguration_failed(outcome.client_installs, outcome.client_errors)
     ):
         raise typer.Exit(code=1)
 
@@ -3004,7 +3009,7 @@ def unregister(
         _log_completion("unregister", started)
         return
 
-    outcomes = unregister_targets(targets)
+    outcomes = _with_cli_locale(unregister_targets)(targets)
     _print(t("cli.unregister.header"))
     for outcome in outcomes:
         mark = "ok " if outcome.successful else "err"
@@ -3396,7 +3401,7 @@ def mcp_install(
             removed_env.append(ENV_WRITE_PATHS)
 
     try:
-        target = install_claude_desktop_config(
+        target = _with_cli_locale(install_claude_desktop_config)(
             vault_root,
             config_path=config_path,
             extra_env=extra_env or None,
@@ -3551,8 +3556,11 @@ def compact_memory_cmd(
     except (FileNotFoundError, NotADirectoryError, PermissionError, ValueError) as exc:
         _error(str(exc))
 
+    incomplete = not report.dry_run and bool(report.skipped_notes)
     if as_json:
         _print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+        if incomplete:
+            raise typer.Exit(code=_EXIT_COMPACTION_INCOMPLETE)
         return
 
     if report.dry_run:
@@ -3568,7 +3576,10 @@ def compact_memory_cmd(
     else:
         _print(
             t(
-                "cli.compact_memory.applied_summary",
+                "cli.compact_memory.incomplete_summary"
+                if incomplete
+                else "cli.compact_memory.applied_summary",
+                skipped_count=len(report.skipped_notes),
                 compacted_count=report.compacted_count,
                 digests_written=report.digests_written,
             )
@@ -3581,6 +3592,16 @@ def compact_memory_cmd(
                 source_note_count=digest.source_note_count,
             )
         )
+    for skipped in report.skipped_notes:
+        _print(
+            t(
+                "cli.compact_memory.skipped_item",
+                rel_path=skipped.rel_path,
+                reason=skipped.reason,
+            )
+        )
+    if incomplete:
+        raise typer.Exit(code=_EXIT_COMPACTION_INCOMPLETE)
 
 
 config_app = typer.Typer(
@@ -3874,6 +3895,56 @@ def config_set_cmd(
     )
 
 
+def _save_launch_vaults(
+    vault: Path | None,
+    memory_vault: Path | None,
+    preset_vault: Path | None,
+    switch_to_preset: bool,
+) -> None:
+    """Save the vaults given on the ``companion`` command line into its profile."""
+    from datacron.config_contract import (  # noqa: PLC0415
+        ConfigContractError,
+        merge_companion_profile_values,
+        read_companion_profile,
+        write_companion_profile_cas,
+    )
+
+    current = read_companion_profile()
+    # A preset is what a shortcut passes at every launch: it only fills a profile
+    # that names no vault yet, so it never undoes a choice made in the Companion.
+    # --switch-to-preset is for a vault the user has just chosen: it replaces another
+    # stored vault, and leaves a profile already on that one as it is.
+    # A damaged profile is left for the page to report.
+    if preset_vault is not None:
+        stored = current.profile.vault_path
+        keep = bool(stored) and (
+            not switch_to_preset
+            or Path(stored).expanduser().resolve() == preset_vault.expanduser().resolve()
+        )
+        if keep or not current.valid:
+            vault = memory_vault = preset_vault = None
+    changes: dict[str, str] = {}
+    if preset_vault is not None:
+        vault = preset_vault
+    if vault is not None:
+        changes["vault_path"] = str(_guard_vault_target(vault.expanduser().resolve()))
+        # An explicit vault without --memory-vault is a single-vault choice: keeping
+        # the stored memory vault would go on syncing into it.
+        changes["memory_vault_path"] = ""
+    if memory_vault is not None:
+        changes["memory_vault_path"] = str(_guard_vault_target(memory_vault.expanduser().resolve()))
+    try:
+        if changes:
+            write_companion_profile_cas(
+                merge_companion_profile_values(current, changes),
+                expected_hash=current.content_hash,
+            )
+    except ConfigContractError as exc:
+        _error(t("cli.companion.profile_not_saved", detail=str(exc)), exit_code=exc.exit_code)
+    except OSError as exc:
+        _error(t("cli.companion.profile_not_saved", detail=str(exc)), exit_code=1)
+
+
 @app.command("companion", help=t("cli.companion.help"))
 def companion_cmd(
     vault: Path | None = typer.Option(
@@ -3886,6 +3957,16 @@ def companion_cmd(
         None,
         "--memory-vault",
         help=MEMORY_VAULT_HELP,
+    ),
+    preset_vault: Path | None = typer.Option(
+        None,
+        "--preset-vault",
+        help=t("cli.companion.preset_vault_help"),
+    ),
+    switch_to_preset: bool = typer.Option(
+        False,
+        "--switch-to-preset",
+        help=t("cli.companion.switch_to_preset_help"),
     ),
     port: int = typer.Option(
         0,
@@ -3905,32 +3986,13 @@ def companion_cmd(
         create_companion_server,
         launch_companion_window,
     )
-    from datacron.config_contract import (  # noqa: PLC0415
-        ConfigContractError,
-        merge_companion_profile_values,
-        read_companion_profile,
-        write_companion_profile_cas,
-    )
 
-    if vault is not None or memory_vault is not None:
-        current = read_companion_profile()
-        changes: dict[str, str] = {}
-        if vault is not None:
-            changes["vault_path"] = str(_guard_vault_target(vault.expanduser().resolve()))
-            # An explicit vault without --memory-vault is a single-vault choice: keeping
-            # the stored memory vault would go on syncing into it.
-            changes["memory_vault_path"] = ""
-        if memory_vault is not None:
-            changes["memory_vault_path"] = str(
-                _guard_vault_target(memory_vault.expanduser().resolve())
-            )
-        try:
-            write_companion_profile_cas(
-                merge_companion_profile_values(current, changes),
-                expected_hash=current.content_hash,
-            )
-        except ConfigContractError as exc:
-            _error(t("cli.companion.profile_not_saved", detail=str(exc)), exit_code=exc.exit_code)
+    if vault is not None and preset_vault is not None:
+        _error(t("cli.companion.preset_conflict"), exit_code=2)
+    if switch_to_preset and preset_vault is None:
+        _error(t("cli.companion.switch_requires_preset"), exit_code=2)
+    if vault is not None or memory_vault is not None or preset_vault is not None:
+        _save_launch_vaults(vault, memory_vault, preset_vault, switch_to_preset)
 
     server, url, _token = create_companion_server(port=port)
     _print(t("cli.companion.launching", url=url))

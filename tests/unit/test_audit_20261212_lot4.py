@@ -113,6 +113,9 @@ def test_companion_single_vault_mcp_setup_preserves_client_memory_inheritance_co
     assert res["installed"]
     assert res["installed"][0]["installed"] is True
     assert res["warnings"]
+    written = json.loads(cursor_cfg.read_text(encoding="utf-8"))
+    entry_env = written["mcpServers"]["datacron"]["env"]
+    assert entry_env["DATACRON_MEMORY_ROOT"] == str(old_mem.resolve())
 
 
 def test_operation_journal_stat_cache_avoids_redundant_parses_and_invalidates_on_append(

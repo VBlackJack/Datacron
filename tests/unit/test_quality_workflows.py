@@ -447,3 +447,57 @@ def test_linux_build_clears_and_verifies_the_executable_stack_around_pyinstaller
     assert "sys.base_prefix" in steps[clear]["run"]
     assert ".venv" in steps[clear]["run"]
     assert "build/datacron/PKG-00.toc" in steps[check]["run"]
+
+
+_RELEASE_PYTHON = (3, 12)
+
+
+@pytest.mark.parametrize(
+    ("name", "job"), [("release.yml", "build"), ("runtime-validation.yml", "windows-install")]
+)
+def test_frozen_binaries_are_built_with_the_release_interpreter(name: str, job: str) -> None:
+    """`uv run` follows .python-version unless the job pins UV_PYTHON."""
+    definition = _workflow(name)["jobs"][job]
+    assert definition["env"]["UV_PYTHON"] == "3.12"
+    steps = definition["steps"]
+    names = [step.get("name") for step in steps]
+    guard = names.index("Require the release interpreter")
+    build = next(i for i, step in enumerate(steps) if "-m PyInstaller" in step.get("run", ""))
+    assert guard < build
+
+    command = shlex.split(steps[guard]["run"])
+    assert command[:2] == ["uv", "run"]
+    process = subprocess.run(
+        [sys.executable, *command[command.index("python") + 1 :]],
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    assert (process.returncode == 0) is (sys.version_info[:2] == _RELEASE_PYTHON)
+
+
+def test_vulnerability_scan_covers_every_platform_in_the_lock() -> None:
+    """A scan of the runner's environment never sees pywin32 or macholib."""
+    steps = _workflow("ci.yml")["jobs"]["dependency-audit"]["steps"]
+    commands = "\n".join(step.get("run", "") for step in steps)
+    for flag in ("uv export --frozen", "--all-extras", "--all-groups", "--no-emit-project"):
+        assert flag in commands
+    # pip-audit drops requirements whose marker does not match the host.
+    assert "sed 's/ *;.*$//'" in commands
+    assert '-r "$requirements" || status=1' in commands
+    # Without this line the loop ends on success whatever an audit returned.
+    assert steps[-1]["run"].rstrip().endswith('exit "$status"')
+    assert "++seen[$1]" in commands
+    assert "--ignore-vuln" not in commands
+
+
+def test_one_ci_leg_runs_the_executable_stack_tests_with_pyinstaller() -> None:
+    """Without the build extra, the table-of-contents layout test is only skipped."""
+    steps = _workflow("ci.yml")["jobs"]["lint-type-test"]["steps"]
+    step = next(s for s in steps if "tests/unit/test_clear_execstack.py" in s.get("run", ""))
+    assert "--extra build" in step["run"]
+    assert step["if"] == "runner.os == 'Linux' && matrix.python-version == '3.12'"
+    scope = _scope_module()
+    for matrix in (scope._FULL_MATRIX, scope._VERSION_MATRIX, scope._DOC_MATRIX):
+        assert "ubuntu-latest" in matrix["os"]
+        assert "3.12" in matrix["python-version"]

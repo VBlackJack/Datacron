@@ -54,6 +54,7 @@ _CSS_TEMPLATE: Final[str] = """
   --card-padding: __card_padding__;
   --page-padding: __page_padding__;
   --control-height: __control_min_height__;
+  --status-bar-clearance: __status_bar_clearance__;
   --font-sans: __font_sans__;
   --font-mono: __font_mono__;
 }
@@ -214,6 +215,10 @@ textarea { font-family: var(--font-mono); min-height: 90px; resize: vertical; }
   white-space: pre-wrap;
 }
 .status-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  gap: 12px;
   background: var(--surface);
   border-top: 1px solid var(--card);
   padding: 8px 20px;
@@ -223,6 +228,17 @@ textarea { font-family: var(--font-mono); min-height: 90px; resize: vertical; }
   font-size: 12px;
   color: var(--text-secondary);
 }
+.status-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.status-error:not(:empty) {
+  display: inline-block;
+  color: var(--text-primary);
+  font-weight: 700;
+  border: 1px solid var(--error);
+  border-left-width: 6px;
+  border-radius: var(--control-radius);
+  padding: 4px 8px;
+}
+html { scroll-padding-bottom: var(--status-bar-clearance); }
 .list-item {
   width: 100%;
   min-height: var(--control-height);
@@ -329,6 +345,7 @@ _HTML_BODY: Final[str] = """
       <p id="banner-read-only-policy" data-i18n="app.banner_read_only_policy" hidden></p>
       <p id="banner-policy-active" data-i18n="app.banner_policy_active" hidden></p>
     </div>
+    <div id="profile-banner" class="banner" role="alert" hidden></div>
     <section id="tab-home" class="page active">
       <h1 class="headline" tabindex="-1" data-i18n="home.headline"></h1>
       <div class="card">
@@ -652,7 +669,10 @@ _HTML_BODY: Final[str] = """
   </main>
 </div>
 <footer class="status-bar">
-  <span id="status-message" role="status" aria-live="polite"></span>
+  <div class="status-text">
+    <span id="status-message" role="status" aria-live="polite"></span>
+    <span id="status-error" class="status-error" role="alert"></span>
+  </div>
   <button class="btn" id="btn-global-refresh" data-i18n="app.refresh"></button>
 </footer>
 """
@@ -669,6 +689,9 @@ let GRAPH_CACHE = null;
 let HISTORY_CACHE = null;
 let STATS_CACHE = null;
 let SYNC_CACHE = null;
+let MIGRATION_CACHE = null;
+let MCP_SETUP_CACHE = null;
+let LAST_SEARCH_REQUEST = null;
 let COMPACT_CACHE = null;
 let LAST_SEARCH_RES = null;
 let SELECTED_SEARCH_INDEX = 0;
@@ -684,9 +707,22 @@ function formatText(template, params) {
   );
 }
 
-function setStatus(text) {
+function setStatus(text, isError) {
   const statusEl = document.getElementById("status-message");
-  if (statusEl) statusEl.textContent = text;
+  const errorEl = document.getElementById("status-error");
+  const failed = Boolean(isError && errorEl);
+  if (errorEl) {
+    errorEl.textContent = failed
+      ? formatText(i18nText("app.error_status"), { message: text })
+      : "";
+  }
+  if (statusEl) statusEl.textContent = failed ? "" : text;
+}
+
+// Moves the message just set to the alert region.
+function markStatusAsError() {
+  const statusEl = document.getElementById("status-message");
+  if (statusEl) setStatus(statusEl.textContent, true);
 }
 
 async function apiCall(path, method = "GET", body = null) {
@@ -954,7 +990,7 @@ async function runAction(btn, fn) {
   try {
     await fn();
   } catch (err) {
-    setStatus(err && err.message ? err.message : String(err));
+    setStatus(err && err.message ? err.message : String(err), true);
   } finally {
     buttons.forEach((b) => { b.disabled = false; });
     extraControls.forEach((el) => { el.disabled = false; });
@@ -1153,6 +1189,7 @@ function mcpRegistrationLabel(state) {
 }
 
 function renderMcpTargets(targets) {
+  MCP_SETUP_CACHE = null;
   const box = document.getElementById("mcp-targets-box");
   box.replaceChildren();
   appendList(box, null, (targets || []).map((tgt) =>
@@ -1162,6 +1199,7 @@ function renderMcpTargets(targets) {
 }
 
 function renderMcpSetup(out) {
+  MCP_SETUP_CACHE = out;
   const box = document.getElementById("mcp-targets-box");
   box.replaceChildren();
   appendList(box, null, (out.installed || []).map((item) =>
@@ -1198,6 +1236,7 @@ function announceSync(out) {
 
 function renderSync(out) {
   SYNC_CACHE = out;
+  MIGRATION_CACHE = null;
   const box = document.getElementById("vaults-output");
   box.replaceChildren();
   appendRows(box, null, [[i18nText("vaults.result_mode"), syncModeLabel(out.mode)]]);
@@ -1209,6 +1248,8 @@ function renderSync(out) {
 }
 
 function renderMigration(mig, clientsRequested) {
+  MIGRATION_CACHE = { mig: mig, clientsRequested: clientsRequested };
+  SYNC_CACHE = null;
   const box = document.getElementById("vaults-output");
   box.replaceChildren();
   appendRows(box, null, [
@@ -1565,8 +1606,15 @@ function renderInboxActions(diffStatus) {
 async function openInboxRow(operationId) {
   INBOX.selected = operationId;
   renderInboxList();
-  const result = await apiCall(
-    "/api/inbox/diff?operation_id=" + encodeURIComponent(operationId));
+  let result = null;
+  try {
+    result = await apiCall(
+      "/api/inbox/diff?operation_id=" + encodeURIComponent(operationId));
+  } catch (err) {
+    clearInboxDetail();
+    renderInboxList();
+    throw err;
+  }
   INBOX.diff = result;
   renderInboxDiff(result);
   renderInboxActions(result.status);
@@ -1644,11 +1692,11 @@ async function revertInboxRow() {
     await loadInbox(false);
     if (INBOX.selected) await openInboxRow(INBOX.selected);
     if (err.status === 409 && err.payload && err.payload.status === "conflict") {
-      setStatus(i18nText("inbox.revert_conflict"));
+      setStatus(i18nText("inbox.revert_conflict"), true);
     } else if (err.status === 503) {
-      setStatus(i18nText("inbox.revert_busy"));
+      setStatus(i18nText("inbox.revert_busy"), true);
     } else {
-      setStatus(err.message);
+      setStatus(err.message, true);
     }
     return;
   }
@@ -1755,7 +1803,77 @@ function renderVaultCfg(vcfg) {
   updateVaultCfgSaveState();
 }
 
+// Fields filled from the server state. Each remembers the value it was given, so that
+// a later state never replaces what the user has typed since.
+const VAULT_CFG_FIELDS = ["txt-excluded", "txt-archive-tags", "txt-query-exp"];
+const PREFERENCE_FIELDS = ["sel-durability", "sel-timeout"];
+const TOPOLOGY_FIELDS = ["inp-vault", "inp-mem-vault", "inp-extra-vaults"];
+const STATE_FIELDS = [
+  ...TOPOLOGY_FIELDS, ...VAULT_CFG_FIELDS, ...PREFERENCE_FIELDS, "chk-mcp-write"
+];
+
+function fieldValue(el) {
+  return el.type === "checkbox" ? String(el.checked) : String(el.value);
+}
+
+function setFieldValue(el, value) {
+  if (el.type === "checkbox") el.checked = value === "true";
+  else el.value = value;
+}
+
+function fieldEdited(id) {
+  const el = document.getElementById(id);
+  return Boolean(el && el.dataset && el.dataset.serverValue !== undefined &&
+    fieldValue(el) !== el.dataset.serverValue);
+}
+
+const SAVED_SCOPES = {
+  "topology": TOPOLOGY_FIELDS,
+  "vault-config": VAULT_CFG_FIELDS,
+  "settings": [...VAULT_CFG_FIELDS, ...PREFERENCE_FIELDS],
+  "vault-paths": ["inp-vault", "inp-mem-vault"],
+  "all": STATE_FIELDS
+};
+
+// Called for what was just saved or given up: the next state replaces those fields.
+function forgetEdits(scope) {
+  (SAVED_SCOPES[scope] || []).forEach((id) => {
+    const el = document.getElementById(id);
+    if (el && el.dataset) delete el.dataset.serverValue;
+  });
+}
+
+function editedFieldValues() {
+  const kept = {};
+  STATE_FIELDS.forEach((id) => {
+    if (fieldEdited(id)) kept[id] = fieldValue(document.getElementById(id));
+  });
+  return kept;
+}
+
+function rememberServerValues(skipped) {
+  STATE_FIELDS.forEach((id) => {
+    const el = document.getElementById(id);
+    if (el && el.dataset && !skipped.includes(id)) el.dataset.serverValue = fieldValue(el);
+  });
+}
+
+function renderProfileBanner(snapshot) {
+  const banner = document.getElementById("profile-banner");
+  const damaged = snapshot.valid === false;
+  const notice = damaged
+    ? formatText(i18nText("app.banner_profile_invalid"), {
+      path: snapshot.config_path,
+      errors: (snapshot.errors || []).join("; ")
+    })
+    : "";
+  // An alert region announces each write: a refresh must not repeat the same notice.
+  if (banner.textContent !== notice) banner.textContent = notice;
+  banner.hidden = !damaged;
+}
+
 function renderState(state) {
+  const kept = editedFieldValues();
   APP_STATE = state;
   const prof = state.profile_snapshot.profile;
   applyTranslations(state.i18n, prof.ui_language);
@@ -1775,8 +1893,12 @@ function renderState(state) {
       : (rdy.vault_ready ? "home.mode_single" : "home.mode_unconfigured")
   );
 
+  renderProfileBanner(state.profile_snapshot);
   const badge = document.getElementById("home-status-badge");
-  if (rdy.vault_mode === "dual") {
+  if (state.profile_snapshot.valid === false) {
+    badge.textContent = state.i18n.home.status_profile_invalid;
+    badge.className = "badge badge-err";
+  } else if (rdy.vault_mode === "dual") {
     badge.textContent = state.i18n.home.status_dual;
     badge.className = "badge badge-ok";
   } else if (rdy.vault_ready) {
@@ -1811,12 +1933,26 @@ function renderState(state) {
   const extraLines = Object.entries(prof.extra_read_vaults || {}).map(([k, v]) => k + "=" + v);
   document.getElementById("inp-extra-vaults").value = extraLines.join("\\n");
 
-  renderVaultCfg(state.vault_config_snapshot);
+  const vaultKey = pathKey(prof.vault_path) + "|" + pathKey(prof.memory_vault_path);
+  const vaultChanged = Boolean(LAST_VAULT_KEY && vaultKey !== LAST_VAULT_KEY);
+  // Another vault has another VAULT.yaml: edits of the previous one do not follow.
+  if (vaultChanged) VAULT_CFG_FIELDS.forEach((id) => { delete kept[id]; });
+  // A file changed on disk under unsaved edits is not loaded over them: the view keeps
+  // its old hash, so saving reports the conflict instead of overwriting the file.
+  const keepVaultCfg = Boolean(VAULT_CFG_BASE &&
+    VAULT_CFG_BASE.hash !== state.vault_config_snapshot.content_hash &&
+    VAULT_CFG_FIELDS.some((id) => id in kept));
+  if (!keepVaultCfg) renderVaultCfg(state.vault_config_snapshot);
 
+  // The client and scope lists are choices of the user, not server values: keep them.
+  const choices = ["sel-mcp-client", "sel-mcp-scope", "sel-migrate-scope"]
+    .map((id) => [id, document.getElementById(id).value]);
   populateAllChoiceSelects(state, false);
+  choices.forEach(([id, value]) => {
+    if (value) document.getElementById(id).value = value;
+  });
   document.getElementById("chk-mcp-write").checked = Boolean(prof.enable_write);
   renderMcpTargets(state.mcp_targets);
-  const vaultKey = (prof.vault_path || "") + "|" + (prof.memory_vault_path || "");
   if (LAST_VAULT_KEY && vaultKey !== LAST_VAULT_KEY) {
     DOCTOR_LOADED = false;
     DOCTOR_CACHE = null;
@@ -1824,6 +1960,7 @@ function renderState(state) {
     GRAPH_CACHE = null;
     HISTORY_CACHE = null;
     SYNC_CACHE = null;
+    MIGRATION_CACHE = null;
     COMPACT_CACHE = null;
     forgetCompactionPreview();
     LAST_SEARCH_RES = null;
@@ -1849,6 +1986,13 @@ function renderState(state) {
   }
   LAST_VAULT_KEY = vaultKey;
   refreshActionAvailability();
+  rememberServerValues(keepVaultCfg ? VAULT_CFG_FIELDS : []);
+  Object.entries(kept).forEach(([id, value]) => {
+    if (!(keepVaultCfg && VAULT_CFG_FIELDS.includes(id))) {
+      setFieldValue(document.getElementById(id), value);
+    }
+  });
+  refreshActionAvailability();
   renderInboxAll();
   if (DOCTOR_LOADED && DOCTOR_CACHE) {
     renderDoctor(DOCTOR_CACHE);
@@ -1857,20 +2001,27 @@ function renderState(state) {
   }
 }
 
-async function refreshState() {
+async function refreshState(saved) {
   const st = await apiCall("/api/state");
+  forgetEdits(saved);
   renderState(st);
 }
 
 function collectProfileDraft() {
   const extraRaw = document.getElementById("inp-extra-vaults").value.split("\\n");
   const extraMap = {};
-  extraRaw.forEach((line) => {
+  extraRaw.forEach((line, index) => {
     const t = line.trim();
-    if (t && t.includes("=")) {
-      const idx = t.indexOf("=");
-      extraMap[t.slice(0, idx).trim()] = t.slice(idx + 1).trim();
+    if (!t) return;
+    const idx = t.indexOf("=");
+    const prefix = idx < 0 ? "" : t.slice(0, idx).trim();
+    const refusal = idx < 0 ? "vaults.extra_line_invalid"
+      : (Object.prototype.hasOwnProperty.call(extraMap, prefix)
+        ? "vaults.extra_line_duplicate" : "");
+    if (refusal) {
+      throw new Error(formatText(i18nText(refusal), { line: index + 1, text: t }));
     }
+    extraMap[prefix] = t.slice(idx + 1).trim();
   });
   const draft = {
     vault_path: document.getElementById("inp-vault").value.trim(),
@@ -1891,8 +2042,29 @@ function collectProfileDraft() {
   return draft;
 }
 
+// Two spellings of one folder give one key: separators, trailing slash, Windows case.
+function pathKey(path) {
+  const unified = (path || "").trim().split("\\\\").join("/");
+  const unc = unified.startsWith("//");
+  const key = unified.split("/").filter(
+    (part, index) => part !== "." && (part !== "" || index === 0 || (unc && index === 1))
+  ).join("/");
+  return unc || key.charAt(1) === ":" ? key.toLowerCase() : key;
+}
+
+// VAULT.yaml belongs to one vault: moving to another one drops its unsaved edits.
+function confirmVaultChange(vaultPath, memoryPath) {
+  const snapshot = APP_STATE && APP_STATE.profile_snapshot;
+  const stored = snapshot && snapshot.profile;
+  if (!stored || (pathKey(vaultPath) === pathKey(stored.vault_path) &&
+      pathKey(memoryPath) === pathKey(stored.memory_vault_path))) return true;
+  if (!VAULT_CFG_FIELDS.some(fieldEdited)) return true;
+  return window.confirm(i18nText("vaults.vault_change_discards_settings"));
+}
+
 async function saveTopology() {
   const draft = collectProfileDraft();
+  if (!confirmVaultChange(draft.vault_path, draft.memory_vault_path)) return;
   if (APP_STATE && APP_STATE.profile_snapshot && APP_STATE.profile_snapshot.profile) {
     const stored = APP_STATE.profile_snapshot.profile;
     draft.cli_timeout_seconds = stored.cli_timeout_seconds;
@@ -1905,16 +2077,43 @@ async function saveTopology() {
       delete draft.durability;
     }
   }
-  const st = await apiCall("/api/topology", "POST", {
+  const body = {
     expected_hash: APP_STATE ? APP_STATE.profile_snapshot.content_hash : null,
     profile: draft
-  });
+  };
+  if (APP_STATE && APP_STATE.profile_snapshot.valid === false) {
+    if (!window.confirm(i18nText("vaults.profile_reset_confirm"))) return;
+    body.reset_profile = true;
+  }
+  const st = await apiCall("/api/topology", "POST", body);
+  forgetEdits("topology");
   renderState(st);
   setStatus(i18nText("vaults.topology_saved"));
 }
 
+async function reloadActiveTab() {
+  const page = document.querySelector(".page.active");
+  const tab = page && page.id ? page.id.replace("tab-", "") : "";
+  if (tab === "inbox" && INBOX.loaded) {
+    await loadInbox(false);
+    if (INBOX.selected) await openInboxRow(INBOX.selected);
+  } else if (tab === "doctor" && DOCTOR_LOADED) {
+    await loadDoctor();
+    await loadStats();
+  } else if (tab === "history" && HISTORY_CACHE) {
+    renderHistory(await apiCall("/api/history", "POST", {}));
+  } else if (tab === "graph" && GRAPH_CACHE) {
+    renderGraph(await apiCall("/api/graph-health", "POST", {}));
+  } else if (tab === "search" && LAST_SEARCH_RES && LAST_SEARCH_REQUEST) {
+    renderSearchResults(await apiCall("/api/search", "POST", LAST_SEARCH_REQUEST));
+  }
+}
+
 async function refreshAndAnnounce() {
-  await refreshState();
+  const discard = STATE_FIELDS.some(fieldEdited) &&
+    window.confirm(i18nText("app.discard_edits_confirm"));
+  await refreshState(discard ? "all" : "");
+  await reloadActiveTab();
   setStatus(i18nText("app.refreshed"));
 }
 
@@ -1964,7 +2163,8 @@ async function saveLanguage() {
     else badge.textContent = res.i18n.home.status_unconfigured;
     populateAllChoiceSelects(APP_STATE, true);
     applyDurabilityLocks(serverGates());
-    renderMcpTargets(APP_STATE.mcp_targets);
+    if (MCP_SETUP_CACHE) renderMcpSetup(MCP_SETUP_CACHE);
+    else renderMcpTargets(APP_STATE.mcp_targets);
     const cfgStatus = document.getElementById("lbl-vault-cfg-status");
     const vcfg = APP_STATE.vault_config_snapshot;
     if (cfgStatus && vcfg) {
@@ -1978,6 +2178,9 @@ async function saveLanguage() {
   }
   renderInboxAll();
   if (SYNC_CACHE) renderSync(SYNC_CACHE);
+  if (MIGRATION_CACHE) {
+    renderMigration(MIGRATION_CACHE.mig, MIGRATION_CACHE.clientsRequested);
+  }
   if (LAST_SEARCH_RES) renderSearchResults(LAST_SEARCH_RES);
   if (GRAPH_CACHE) renderGraph(GRAPH_CACHE);
   if (COMPACT_CACHE) renderCompaction(COMPACT_CACHE);
@@ -2034,15 +2237,15 @@ async function saveVaultConfig() {
         error: err && err.message ? err.message : String(err)
       });
       try {
-        await refreshState();
+        await refreshState("vault-config");
       } catch (refreshErr) {
         // The partial-save message matters more than a failed refresh.
       }
-      setStatus(partial);
+      setStatus(partial, true);
       return;
     }
   }
-  await refreshState();
+  await refreshState("settings");
   setStatus(i18nText("settings.saved"));
 }
 
@@ -2135,6 +2338,19 @@ function renderSearchError(listEl, error) {
   }
 }
 
+// What a result list does not show: matches past the cap, and notes left out because
+// they changed since they were indexed.
+function searchCaveats(res) {
+  const caveats = [];
+  if (res && res.limit_reached && (res.results || []).length) {
+    caveats.push(pluralText("search.results_limited", (res.results || []).length, {}));
+  }
+  if (res && res.dropped_notes) {
+    caveats.push(pluralText("search.results_dropped", res.dropped_notes, {}));
+  }
+  return caveats;
+}
+
 function renderSearchResults(res) {
   LAST_SEARCH_RES = res;
   const listEl = document.getElementById("search-results-list");
@@ -2148,13 +2364,19 @@ function renderSearchResults(res) {
   const items = (res && res.results) || [];
   if (!items.length) {
     SELECTED_SEARCH_INDEX = 0;
-    listEl.textContent = i18nText("search.empty_state");
+    listEl.textContent = [i18nText("search.empty_state"), ...searchCaveats(res)].join(" ");
     renderSearchPreview(null);
     return;
   }
   if (SELECTED_SEARCH_INDEX < 0 || SELECTED_SEARCH_INDEX >= items.length) {
     SELECTED_SEARCH_INDEX = 0;
   }
+  searchCaveats(res).forEach((text) => {
+    const note = document.createElement("p");
+    note.className = "hint";
+    note.textContent = text;
+    listEl.appendChild(note);
+  });
   const buttons = [];
   items.forEach((item, index) => {
     const btn = document.createElement("button");
@@ -2182,17 +2404,25 @@ function renderSearchResults(res) {
 
 async function executeSearch() {
   SELECTED_SEARCH_INDEX = 0;
-  const res = await apiCall("/api/search", "POST", {
+  LAST_SEARCH_REQUEST = {
     query: document.getElementById("inp-search-query").value,
     folder: document.getElementById("inp-search-folder").value,
     mode: document.getElementById("sel-search-mode").value
-  });
+  };
+  const res = await apiCall("/api/search", "POST", LAST_SEARCH_REQUEST);
   renderSearchResults(res);
   if (res && res.error) {
     setStatus(searchErrorParts(res.error).headline);
+    markStatusAsError();
     return;
   }
-  setStatus(pluralText("search.results_found", ((res && res.results) || []).length, {}));
+  const count = ((res && res.results) || []).length;
+  const caveats = searchCaveats(res);
+  // A cut list with nothing left to show has no "first results" to announce.
+  if (!(res && res.limit_reached && count)) {
+    caveats.unshift(pluralText("search.results_found", count, {}));
+  }
+  setStatus(caveats.join(" "));
 }
 
 function clearSearch() {
@@ -2239,6 +2469,10 @@ async function runMigration() {
   const keepSource = document.getElementById("chk-keep-source").checked;
   const reconfigure = document.getElementById("chk-migrate-clients").checked;
   if (!window.confirm(migrationConfirmText(keepSource, reconfigure))) return;
+  if (!confirmVaultChange(
+    document.getElementById("inp-vault").value.trim(),
+    document.getElementById("inp-mem-vault").value.trim()
+  )) return;
   const out = await apiCall("/api/migrate", "POST", {
     vault_path: document.getElementById("inp-vault").value.trim(),
     memory_vault_path: document.getElementById("inp-mem-vault").value.trim(),
@@ -2247,7 +2481,7 @@ async function runMigration() {
     client: reconfigure ? "all" : "none",
     install_scope: document.getElementById("sel-migrate-scope").value || "both"
   });
-  await refreshState();
+  await refreshState("vault-paths");
   renderMigration(out.migration, reconfigure);
   announceMigration(out.migration);
 }
@@ -2390,17 +2624,28 @@ window.addEventListener("DOMContentLoaded", () => {
       client: translateChoice("client", client),
       scope: translateChoice("scope", scope)
     };
-    if (!window.confirm(formatText(i18nText("mcp.configure_confirm"), confirmVars))) return;
+    const enableWrite = document.getElementById("chk-mcp-write").checked;
+    const confirmText = [
+      formatText(i18nText("mcp.configure_confirm"), confirmVars),
+      i18nText(enableWrite ? "mcp.configure_confirm_write" : "mcp.configure_confirm_no_write")
+    ].join("\\n\\n");
+    if (!window.confirm(confirmText)) return;
     const out = await apiCall("/api/mcp-setup", "POST", {
       client,
       install_scope: scope,
-      enable_write: document.getElementById("chk-mcp-write").checked
+      enable_write: enableWrite
     });
-    renderMcpSetup(out);
+    try {
+      // The ticked box is kept: a run where every client failed saved nothing.
+      await refreshState();
+    } finally {
+      renderMcpSetup(out);
+    }
     const results = out.installed || [];
     const installedCount = results.filter((item) => item.installed).length;
-    setStatus(pluralText("mcp.configure_done", installedCount,
-      { failed: results.length - installedCount }));
+    const failed = results.length - installedCount;
+    setStatus(pluralText("mcp.configure_done", installedCount, { failed: failed }),
+      failed > 0);
   }));
   const historyBtn = document.getElementById("btn-history-reload");
   historyBtn.addEventListener("click", () => runAction(historyBtn, async () => {

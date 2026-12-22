@@ -414,7 +414,7 @@ excluded from `datacron protocol install` because no global instruction file is 
 ## 13. stdio transport
 
 The exposed server transport is MCP over stdio. `datacron mcp serve` and the `datacron-mcp`
-entry point start the Python MCP SDK v2 `MCPServer` loop (`mcp>=2,<3`) and stop when the client
+entry point start the Python MCP SDK v2 `MCPServer` loop (`mcp>=2.3.0,<3`) and stop when the client
 disconnects or the process is interrupted.
 
 The server opens no network listener, and the current CLI exposes no HTTP transport. A Python
@@ -544,6 +544,14 @@ estimate, including JSON escaping, result metadata and sandbox envelopes. The ou
 and echoed query are separate. `token_count` still describes the indexed chunk, not the rendered
 excerpt. Cropping or omitted results set `truncated_for_tokens=true`; cropped regex excerpts retain
 the matching region when it fits. If metadata alone does not fit, fewer results are returned.
+
+Answers say what they leave out. `limit_reached=true` means the search stopped at its limit,
+so other matches may exist. `get_backlinks` returns `next_offset`: repeat the call with
+`offset=next_offset` until it is null. `skipped_unreadable_notes` counts the notes the system
+refused to open (locked by another program, for instance), so an empty result is then not proof
+of absence. `index_repair_skipped=true` means another process held the index and the answer
+comes from the index as it was before the latest edits; call again. The last two fields appear
+only when they apply.
 
 Regex `limit` counts resolved, admitted matches rather than raw frontmatter/file occurrences.
 Large ripgrep frames are read progressively. `DATACRON_REGEX_MAX_FRAME_BYTES` (default 8 MiB)

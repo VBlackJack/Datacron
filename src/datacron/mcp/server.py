@@ -190,6 +190,10 @@ class RepairState:
     membership has to keep it up to date, because leaving it stale can only cost a
     check, never a note.
     """
+    alias_generation: int | None = None
+    """Store generation the reader's alias cache was last known to be current for."""
+    read_only_walk: int | None = None
+    """Signature of the last walk a server that cannot write reconciled nothing from."""
     missing_note_ids: dict[str, float] = field(default_factory=dict)
     """Note IDs a full walk just failed to find, with when, on the repair clock.
 

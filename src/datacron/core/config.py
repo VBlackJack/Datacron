@@ -91,6 +91,9 @@ DEFAULT_LOG_LEVEL: Final[str] = "INFO"
 DEFAULT_LOG_DIR: Final[Path] = Path.home() / ".datacron" / "logs"
 DEFAULT_MAX_RESULT_TOKENS: Final[int] = 8000
 DEFAULT_MAX_RESULT_COUNT: Final[int] = 20
+# list_notes pages are also bounded by the response character budget, so they can
+# be longer than a ranked result list.
+LIST_NOTES_MAX_RESULT_COUNT: Final[int] = 100
 DEFAULT_HISTORY_LIMIT: Final[int] = 100
 RETRIEVAL_CHUNK_MEMO_MAX_BYTES: Final[int] = 32 * 1024 * 1024
 RETRIEVAL_CHUNK_MEMO_MAX_ENTRIES: Final[int] = 128
@@ -343,6 +346,8 @@ ESSENTIAL_REMEMBER_MAX_CANDIDATES: Final[int] = 10
 ESSENTIAL_RECALL_DEFAULT_LIMIT: Final[int] = 5
 ESSENTIAL_RECALL_MAX_LIMIT: Final[int] = 10
 ESSENTIAL_RECALL_EXCERPT_MAX_CHARS: Final[int] = 1500
+# Context kept before a match too far into its section to show from the start.
+ESSENTIAL_RECALL_MATCH_LEAD_CHARS: Final[int] = 300
 ESSENTIAL_WHAT_CHANGED_DEFAULT_LIMIT: Final[int] = 50
 ESSENTIAL_WHAT_CHANGED_MAX_LIMIT: Final[int] = 200
 ESSENTIAL_WHAT_CHANGED_MAX_OUT_OF_BAND: Final[int] = 50

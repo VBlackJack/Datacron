@@ -117,35 +117,28 @@ def parse(raw: str, *, strict_keys: bool = False) -> tuple[dict[str, Any], str]:
     parseable = raw[1:] if raw.startswith(_BOM) else raw
     if not parseable.lstrip().startswith("---"):
         return {}, raw
-    metadata: dict[str, Any]
     try:
-        post = frontmatter.loads(parseable)
+        # Not ``frontmatter.loads``: it passes the mapping on as keyword
+        # arguments, so a note with a ``content`` or ``handler`` key, or a key
+        # that is not a string, raised TypeError.
+        loaded, content = frontmatter.parse(parseable)
     except (yaml.YAMLError, ValueError) as exc:
         # PyYAML builds dates itself and lets the constructor's ValueError out
         # for an impossible one such as ``2024-02-30``. It is malformed
         # frontmatter like any other, and must degrade the same way.
         raise FrontmatterError(str(exc)) from exc
-    except TypeError as exc:
-        # ``python-frontmatter`` passes the loaded mapping on as keyword
-        # arguments, so a top-level key that YAML reads as anything but a string
-        # (``2026:``, a date, ``true``, ``null``, ``1.5``) raises TypeError. It
-        # escaped every caller, and one such note failed search and listing for
-        # the whole vault.
-        if strict_keys:
-            # A rewrite would serialize the mapping back without those keys, so a
-            # caller that writes the note refuses it instead of losing data.
-            raise FrontmatterError(f"{_NON_STRING_KEY_MESSAGE}: {exc}") from exc
-        # A reader keeps every string key. Degrading to empty metadata dropped
-        # the note's frontmatter id as well, and the reader then derived and
-        # stored a second identity that the writer, which finds the id by its
-        # own pattern, never agreed with.
-        loaded, content = frontmatter.parse(parseable)
-        metadata = {key: value for key, value in loaded.items() if isinstance(key, str)}
-        _normalize_lifecycle_scalars(metadata)
-        return metadata, content
-    metadata = dict(post.metadata)
+    # A reader keeps every string key. Degrading to empty metadata dropped the
+    # note's frontmatter id as well, and the reader then derived and stored a
+    # second identity that the writer, which finds the id by its own pattern,
+    # never agreed with.
+    metadata: dict[str, Any] = {key: value for key, value in loaded.items() if isinstance(key, str)}
+    if strict_keys and len(metadata) != len(loaded):
+        # A rewrite would serialize the mapping back without those keys, so a
+        # caller that writes the note refuses it instead of losing data.
+        dropped = ", ".join(repr(key) for key in loaded if not isinstance(key, str))
+        raise FrontmatterError(f"{_NON_STRING_KEY_MESSAGE}: {dropped}")
     _normalize_lifecycle_scalars(metadata)
-    return metadata, post.content
+    return metadata, content
 
 
 def _normalize_lifecycle_scalars(metadata: dict[str, Any]) -> None:
@@ -516,6 +509,8 @@ def strict_frontmatter_block(text: str) -> str | None:
     if not lines or not is_frontmatter_fence_line(lines[0]):
         return None
     for index, line in enumerate(lines[1:], start=1):
-        if is_frontmatter_fence_line(line):
+        # The closing fence is not indented, as for the real parser: an indented
+        # ``---`` is content of a block scalar.
+        if is_frontmatter_fence_line(line) and not line[0].isspace():
             return "\n".join(lines[1:index])
     return None

@@ -35,6 +35,7 @@ from datacron.core.frontmatter import (
     has_ambiguous_leading_delimiter_block,
     serialize,
 )
+from datacron.core.frontmatter_edit import same_frontmatter_value
 from datacron.core.markdown_headings import (
     heading_before,
     heading_identity,
@@ -715,7 +716,7 @@ def _set_changed_frontmatter_field(
     field: str,
     value: Any,
 ) -> None:
-    if metadata.get(field) != value:
+    if not same_frontmatter_value(metadata.get(field), value):
         changed_fields.append(field)
     metadata[field] = value
 
