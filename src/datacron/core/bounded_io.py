@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import BinaryIO, Final
 
 __all__ = ["BOUNDED_READ_CHUNK_BYTES", "read_at_most"]
@@ -23,19 +24,23 @@ BOUNDED_READ_CHUNK_BYTES: Final[int] = 64 * 1024
 
 
 def read_at_most(stream: BinaryIO, size: int) -> bytes:
-    """Return up to ``size`` bytes of ``stream``, asking for one chunk at a time.
+    """Return up to ``size`` bytes of ``stream``, asking for the whole file at once.
 
     ``stream.read(size)`` allocates ``size`` bytes before it reads anything, so a
-    64 MiB safety limit cost 64 MiB of allocation for every 4 KB note. Sizing the
-    request from the file instead would cut a file that grows during the read,
-    so the caller passes its limit plus one and compares the length.
+    64 MiB safety limit cost 64 MiB of allocation for every 4 KB note. The first
+    request is therefore sized from the file, as one call: reading a file another
+    program rewrites in place in small pieces mixes its old and new content far
+    more often. One byte more than the file holds is asked for, so a short answer
+    means the end; a file that grew meanwhile is read on up to ``size``.
     """
-    chunks: list[bytes] = []
-    remaining = size
-    while remaining > 0:
-        chunk = stream.read(min(remaining, BOUNDED_READ_CHUNK_BYTES))
-        if not chunk:
-            break
-        chunks.append(chunk)
-        remaining -= len(chunk)
+    request = min(size, os.fstat(stream.fileno()).st_size + 1)
+    chunks = [stream.read(request)]
+    remaining = size - len(chunks[0])
+    if len(chunks[0]) == request:
+        while remaining > 0:
+            chunk = stream.read(min(remaining, BOUNDED_READ_CHUNK_BYTES))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
     return b"".join(chunks)

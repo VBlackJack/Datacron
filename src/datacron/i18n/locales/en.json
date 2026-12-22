@@ -556,6 +556,7 @@
       "reason_line": "  reason: {reason}",
       "repair_not_confirmed": "Repair not confirmed. Pass --confirm {value}",
       "repair_refused": "Recovery repair refused: {detail}",
+      "restored_id_shared": "Warning: the restored note has the same id as: {paths}. If the note was renamed, keep one of them.",
       "repair_restored": "Repair complete: restored exact before bytes.",
       "repair_adopted": "Repair complete: adopted current disk bytes.",
       "inspect_id_failed": "Identity inspection failed: {detail}",

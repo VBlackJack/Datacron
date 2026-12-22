@@ -62,6 +62,10 @@ class _SizeRecorder:
     def __exit__(self, *_exc: object) -> None:
         self._stream.close()
 
+    def fileno(self) -> int:
+        descriptor: int = self._stream.fileno()
+        return descriptor
+
     def read(self, size: int = -1) -> bytes:
         self._sizes.append(size)
         data: bytes = self._stream.read(size)
@@ -129,7 +133,7 @@ def test_a_bounded_read_never_asks_for_its_whole_limit(
 
     assert reader(target, limit=MAX_INVENTORY_NOTE_BYTES, label="note") == content
     assert sizes
-    assert max(sizes) <= BOUNDED_READ_CHUNK_BYTES
+    assert max(sizes) <= len(content) + 1
 
 
 @pytest.mark.parametrize(

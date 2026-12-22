@@ -727,6 +727,8 @@ def ops_repair(
     _print(f"  rel_path: {repaired.rel_path}")
     _print(f"  before_hash: {repaired.before_hash or t('cli.common.absent')}")
     _print(f"  after_hash: {repaired.after_hash}")
+    if repaired.shared_id_paths:
+        _print(t("cli.ops.restored_id_shared", paths=", ".join(repaired.shared_id_paths)))
     _log_completion("ops.repair", started)
 
 

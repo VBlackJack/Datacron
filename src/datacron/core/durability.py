@@ -56,6 +56,7 @@ __all__ = [
     "UnexpectedRecoveryEntryError",
     "VaultLockBusyError",
     "WritePolicy",
+    "atomic_durable_create",
     "atomic_durable_write",
     "durable_flush_directory",
     "flush_directory_entry",
@@ -201,6 +202,33 @@ def atomic_durable_write(
     return sha256_bytes(data)
 
 
+def atomic_durable_create(path: Path, data: bytes) -> str:
+    """Atomically publish ``data`` at ``path`` only if nothing is there.
+
+    Windows ``rename`` refuses an existing destination. POSIX ``rename``
+    replaces it, so a hard link is used there; a filesystem without hard links
+    refuses the publication rather than risk overwriting a file.
+
+    Raises:
+        FileExistsError: If ``path`` already exists.
+    """
+    temp_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        with temp_path.open("xb") as temp_file:
+            temp_file.write(data)
+            temp_file.flush()
+            os.fsync(temp_file.fileno())
+        publish = os.rename if sys.platform == "win32" else os.link
+        with_windows_retry(
+            lambda: publish(temp_path, path), path=path, action="exclusive publication"
+        )
+        if not _flush_directory_or_false(path.parent):
+            _fsync_file(path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+    return sha256_bytes(data)
+
+
 def _copy_permission_bits(original: Path, replacement: Path) -> None:
     """Give ``replacement`` the permission bits of the file it is about to replace.
 
@@ -223,6 +251,26 @@ def _copy_permission_bits(original: Path, replacement: Path) -> None:
     os.chmod(replacement, mode)
 
 
+def _is_transient_sharing_error(exc: OSError) -> bool:
+    """Return whether ``exc`` may be another program briefly holding the path.
+
+    The Win32 calls behind ``os.replace`` and ``unlink`` report winerror 5, 32
+    or 33. ``open()`` goes through the C runtime, which reports the same sharing
+    violation as ``EACCES`` with no winerror at all. That form cannot be told
+    from a real permission refusal, which therefore also costs the bounded
+    delay before it is raised.
+    """
+    transient = False
+    if sys.platform == "win32":
+        winerror = getattr(exc, "winerror", None)
+        transient = (
+            exc.errno == errno.EACCES
+            if winerror is None
+            else winerror in _WINDOWS_TRANSIENT_SHARING_ERRORS
+        )
+    return transient
+
+
 def _replace_with_windows_retry(source: Path, destination: Path) -> None:
     """Atomically replace a path, retrying only transient Windows sharing errors."""
     sleep_seconds = _REPLACE_RETRY_INITIAL_SLEEP_SECONDS
@@ -233,9 +281,7 @@ def _replace_with_windows_retry(source: Path, destination: Path) -> None:
         except OSError as exc:
             winerror = getattr(exc, "winerror", None)
             should_retry = (
-                sys.platform == "win32"
-                and winerror in _WINDOWS_TRANSIENT_SHARING_ERRORS
-                and attempt < _REPLACE_RETRY_MAX_ATTEMPTS
+                _is_transient_sharing_error(exc) and attempt < _REPLACE_RETRY_MAX_ATTEMPTS
             )
             if not should_retry:
                 raise
@@ -255,11 +301,11 @@ def _replace_with_windows_retry(source: Path, destination: Path) -> None:
 def with_windows_retry(operation: Callable[[], _T], *, path: Path, action: str) -> _T:
     """Run ``operation``, retrying only transient Windows sharing errors.
 
-    ``winerror`` 5, 32 and 33 are what a sync client, an indexer or a scanner
-    holding ``path`` for a few milliseconds looks like. A durable permission
-    failure, a non-transient code and every non-Windows platform are re-raised
-    on the first attempt, so a genuinely unreadable file never looks like a slow
-    one.
+    A sync client, an indexer or a scanner holding ``path`` for a few
+    milliseconds is what :func:`_is_transient_sharing_error` recognizes. The
+    attempts are bounded: the sleeps add up to 0.555 seconds at most, after
+    which the last error is raised. Other codes and every non-Windows platform
+    are re-raised on the first attempt.
     """
     sleep_seconds = _READ_RETRY_INITIAL_SLEEP_SECONDS
     for attempt in range(1, _READ_RETRY_MAX_ATTEMPTS + 1):
@@ -267,11 +313,7 @@ def with_windows_retry(operation: Callable[[], _T], *, path: Path, action: str) 
             return operation()
         except OSError as exc:
             winerror = getattr(exc, "winerror", None)
-            should_retry = (
-                sys.platform == "win32"
-                and winerror in _WINDOWS_TRANSIENT_SHARING_ERRORS
-                and attempt < _READ_RETRY_MAX_ATTEMPTS
-            )
+            should_retry = _is_transient_sharing_error(exc) and attempt < _READ_RETRY_MAX_ATTEMPTS
             if not should_retry:
                 raise
             _LOGGER.debug(
@@ -344,9 +386,7 @@ def _fsync_file(path: Path) -> None:
         except OSError as exc:
             winerror = getattr(exc, "winerror", None)
             should_retry = (
-                sys.platform == "win32"
-                and winerror in _WINDOWS_TRANSIENT_SHARING_ERRORS
-                and attempt < _REPLACE_RETRY_MAX_ATTEMPTS
+                _is_transient_sharing_error(exc) and attempt < _REPLACE_RETRY_MAX_ATTEMPTS
             )
             if not should_retry:
                 raise

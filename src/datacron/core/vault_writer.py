@@ -60,6 +60,7 @@ from datacron.core.durability import (
     UnexpectedRecoveryEntryError,
     VaultLockBusyError,
     WritePolicy,
+    atomic_durable_create,
     atomic_durable_write,
     durable_flush_directory,
     lock_advisory_handle,
@@ -1117,13 +1118,22 @@ class FilesystemVaultWriter:
         try:
             with self._advisory_lock("oplog"):
                 self._operation_journal.repair_torn_tail()
-            return self._recover_operations_scan_sync(
+            outcome = self._recover_operations_scan_sync(
                 purge_history=purge_history,
                 recover_organization_batches=recover_organization_batches,
             )
+            self._sweep_stale_marks()
+            return outcome
         except UnexpectedRecoveryEntryError as exc:
             self._recovery_state.outcome = RecoveryOutcome(unexpected_entries=exc.entries)
             raise
+
+    def _sweep_stale_marks(self) -> None:
+        with self._advisory_lock("oplog"):
+            if self._operation_journal.committed_marks():
+                self._operation_journal.sweep_committed_marks(
+                    self._batch_transaction.pending_batch_ids()
+                )
 
     def _recover_operations_scan_sync(
         self,
@@ -1245,8 +1255,9 @@ class FilesystemVaultWriter:
         with self._advisory_lock("oplog"):
             if not self._batch_transaction.has_pending_batches():
                 return BatchRecoveryOutcome()
-            # Only this instance's own canonical recovery sets the flag, so the
-            # retry below keeps the scope that recovery already ran under.
+            # Set by whatever on this instance could not read or finish a batch:
+            # its recovery or apply, and also an inspection that never ran
+            # recovery. Retrying then is harmless, the mutation lock is held.
             deferred = self._batch_transaction.recovery_deferred_by_read
             if not deferred:
                 if not self._batch_transaction.finish_committed_cleanup():
@@ -1425,6 +1436,9 @@ class FilesystemVaultWriter:
             action=action,
             before_hash=current_hash,
             after_hash=repair.after_hash,
+            shared_id_paths=(
+                self._shared_id_paths(candidate, after_bytes) if current_hash is None else ()
+            ),
         )
 
     def _refresh_recovery_outcome_after_repair(self, repaired_operation_id: str) -> None:
@@ -1588,17 +1602,32 @@ class FilesystemVaultWriter:
         self._operation_journal.write_pending(repair)
         if action == "restore-before":
             if current_bytes is None:
-                # The folder may have been renamed away with the note.
-                candidate.parent.mkdir(parents=True, exist_ok=True)
-                if candidate.exists():
-                    self._operation_journal.remove_pending(repair.operation_id)
-                    raise WriteConflictError("repair target appeared since inspection")
-            written_hash = atomic_durable_write(candidate, after_bytes)
+                written_hash = self._create_repaired_note(candidate, after_bytes, repair)
+            else:
+                written_hash = atomic_durable_write(candidate, after_bytes)
             if written_hash != repair.after_hash:
                 raise OperationLogError("repair note hash differs from prepared after_hash")
         self._operation_journal.append_record(repair)
         self._drop_committed_pending(repair.operation_id)
         self._drop_committed_pending(original_operation_id)
+
+    def _create_repaired_note(
+        self,
+        candidate: Path,
+        after_bytes: bytes,
+        repair: OperationRecord,
+    ) -> str:
+        """Publish a restored note without ever replacing a file that appeared."""
+        # The folder may have been renamed away with the note.
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            return atomic_durable_create(candidate, after_bytes)
+        except FileExistsError as exc:
+            self._operation_journal.remove_pending(repair.operation_id)
+            raise WriteConflictError("repair target appeared since inspection") from exc
+        except OSError:
+            self._discard_unstarted_pending(repair, candidate, repair.after_hash)
+            raise
 
     def _latest_record_for_request_sync(self, key_hash: str) -> OperationRecord | None:
         with self._advisory_lock("oplog"):
@@ -1792,15 +1821,19 @@ class FilesystemVaultWriter:
         The note and its record are durable, so a receipt another program still
         holds open is debris: it is marked and a later write removes it.
         """
+        marked = self._operation_journal.is_committed_debris(operation_id)
         try:
-            self._operation_journal.remove_pending(operation_id)
+            # Held through a full retry once already: one attempt per write, or
+            # several held receipts would keep the writer lock for seconds.
+            self._operation_journal.remove_pending(operation_id, retry=not marked)
         except OSError as exc:
             _LOGGER.warning(
                 "operation committed but its pending receipt remains id=%s: %s",
                 operation_id,
                 exc,
             )
-            self._operation_journal.mark_committed_debris(operation_id)
+            if not marked:
+                self._operation_journal.mark_committed_debris(operation_id)
             return
         self._operation_journal.forget_committed_debris(operation_id)
 
@@ -2027,6 +2060,9 @@ class FilesystemVaultWriter:
         return note_id in payload.values()
 
     def _ulid_exists_in_frontmatter(self, note_id: str) -> bool:
+        return next(self._notes_with_frontmatter_id(note_id), None) is not None
+
+    def _notes_with_frontmatter_id(self, note_id: str) -> Iterator[Path]:
         roots: list[Path] = [self._vault_root]
         if self._memory_root is not None:
             for subfolder in MEMORY_ROOT_SUBFOLDERS:
@@ -2070,8 +2106,19 @@ class FilesystemVaultWriter:
                         continue
                     match = _FRONTMATTER_ID_PATTERN.search(frontmatter_block)
                     if match is not None and match.group(1) == note_id:
-                        return True
-        return False
+                        yield path
+
+    def _shared_id_paths(self, restored: Path, raw_bytes: bytes) -> tuple[str, ...]:
+        block = _frontmatter_block(raw_bytes.decode("utf-8", errors="replace"))
+        match = _FRONTMATTER_ID_PATTERN.search(block) if block is not None else None
+        if match is None:
+            return ()
+        note_id = match.group(1)
+        return tuple(
+            self._safe_relative_path(path).as_posix()
+            for path in self._notes_with_frontmatter_id(note_id)
+            if not path.samefile(restored)
+        )
 
 
 def _configured_eol(policy: str) -> str:

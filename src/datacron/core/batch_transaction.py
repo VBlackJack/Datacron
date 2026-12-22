@@ -457,6 +457,46 @@ def _following_vault_case(
     return wrapper
 
 
+def _naming_unreadable_files(
+    method: Callable[Concatenate[OrganizationBatchTransaction, _Params], _Result],
+) -> Callable[Concatenate[OrganizationBatchTransaction, _Params], _Result]:
+    """Report an unreadable batch path as a conflict that names it."""
+
+    @wraps(method)
+    def wrapper(
+        self: OrganizationBatchTransaction, /, *args: _Params.args, **kwargs: _Params.kwargs
+    ) -> _Result:
+        try:
+            return method(self, *args, **kwargs)
+        except _BatchReadError as exc:
+            raise BatchConflictError(f"a batch file is unavailable: {exc}") from exc
+
+    return wrapper
+
+
+def _retried_by_the_next_write(
+    method: Callable[Concatenate[OrganizationBatchTransaction, _Params], _Result],
+) -> Callable[Concatenate[OrganizationBatchTransaction, _Params], _Result]:
+    """Note that ``method`` stopped on a file it could not read, write or delete.
+
+    What it left pending is then recovered by the next write of this instance.
+    """
+
+    @wraps(method)
+    def wrapper(
+        self: OrganizationBatchTransaction, /, *args: _Params.args, **kwargs: _Params.kwargs
+    ) -> _Result:
+        try:
+            return method(self, *args, **kwargs)
+        except _NOT_READ_FAILURES:
+            raise
+        except (_BatchReadError, OSError):
+            self.recovery_deferred_by_read = True
+            raise
+
+    return wrapper
+
+
 @final
 class OrganizationBatchTransaction:
     """Apply and recover one validated organization manifest transaction."""
@@ -555,6 +595,7 @@ class OrganizationBatchTransaction:
         return tuple(item.stale_id for item in result.identity_sidecar_case_canonicalizations)
 
     @_following_vault_case
+    @_naming_unreadable_files
     def validate_capacity(
         self,
         bundle: ValidatedOrganizationBundle,
@@ -567,7 +608,9 @@ class OrganizationBatchTransaction:
         _require_hash(confirmation_token, "confirmation_token")
         _require_hash(projected_report_sha256, "projected_report_sha256")
         self.validate_journal_roots()
-        if self.has_pending_batches():
+        if self.has_pending_batches() and self._unfinished(
+            self._read_pending_stable(path) for path in self._pending_paths()
+        ):
             raise BatchConflictError("pending organization batch requires recovery before preview")
         pending, _payloads = self._prepare_pending(
             bundle,
@@ -603,6 +646,8 @@ class OrganizationBatchTransaction:
         return bool(self._pending_paths())
 
     @_following_vault_case
+    @_naming_unreadable_files
+    @_retried_by_the_next_write
     def apply(
         self,
         bundle: ValidatedOrganizationBundle,
@@ -705,15 +750,19 @@ class OrganizationBatchTransaction:
         must not report the batch as failed. What stays is marked as debris and
         removed by a later write.
         """
+        marked = self._journal.is_committed_debris(batch_id)
         try:
-            self._remove_pending(batch_id)
+            # A receipt already marked was held through a full retry once; waiting
+            # again on every write, under the writer lock, would add up.
+            self._remove_pending(batch_id, retry=not marked)
         except OSError as exc:
             _LOGGER.warning(
                 "organization batch committed but its pending receipt remains batch_id=%s: %s",
                 batch_id,
                 exc,
             )
-            self._journal.mark_committed_debris(batch_id)
+            if not marked:
+                self._journal.mark_committed_debris(batch_id)
             return
         self._journal.forget_committed_debris(batch_id)
         try:
@@ -728,12 +777,19 @@ class OrganizationBatchTransaction:
     def _is_committed_debris(self, pending: _PendingBatch) -> bool:
         """Return whether a marked receipt only awaits deletion.
 
-        The marker alone proves nothing: the durable commit receipt must match.
+        The marker alone proves nothing, and neither does a commit receipt: the
+        journal must hold the record of every member.
         """
         if not self._journal.is_committed_debris(pending.batch_id):
             return False
         error, present = self._receipt_state(pending)
-        return present and error is None
+        if not present or error is not None:
+            return False
+        try:
+            self._verify_result_records(pending.to_result(already_committed=False))
+        except RecoveryRequiredError:
+            return False
+        return True
 
     def _unfinished(self, batches: Iterable[_PendingBatch]) -> tuple[_PendingBatch, ...]:
         return tuple(item for item in batches if not self._is_committed_debris(item))
@@ -751,6 +807,7 @@ class OrganizationBatchTransaction:
         return unfinished
 
     @_following_vault_case
+    @_retried_by_the_next_write
     def recover(self) -> BatchRecoveryOutcome:
         """Roll every safe pending batch forward, or return exact-hash blockers."""
         self.recovery_deferred_by_read = False
@@ -1307,7 +1364,7 @@ class OrganizationBatchTransaction:
     ) -> tuple[BlockedOperation, ...]:
         try:
             return self._classify_readable(pending, records=records)
-        except PathConfinementError:
+        except _NOT_READ_FAILURES:
             raise
         except (_BatchReadError, OSError) as exc:
             # Nothing was compared, so this is not a mismatch: the next write
@@ -2769,11 +2826,18 @@ class OrganizationBatchTransaction:
                     )
                 self._delete_file_durable(safe_candidate)
 
-    def _remove_pending(self, batch_id: str) -> None:
+    def pending_batch_ids(self) -> frozenset[str]:
+        """Return the ids of the batch receipts still on disk."""
+        return frozenset(path.stem for path in self._pending_paths())
+
+    def _remove_pending(self, batch_id: str, *, retry: bool = True) -> None:
         path = self._assert_internal_path(self._pending_path(batch_id), allow_missing=True)
         if not path.exists():
             return
-        unlink_with_windows_retry(path)
+        if retry:
+            unlink_with_windows_retry(path)
+        else:
+            path.unlink()
         durable_flush_directory(path.parent)
 
     def _remove_stage(self, batch_id: str) -> None:
@@ -4049,14 +4113,19 @@ class _BatchReadError(OperationLogError):
     """A batch path could not be read, which says nothing about what it holds."""
 
 
-def _raise_if_read_failure(exc: Exception) -> None:
-    """Re-raise ``exc`` when it reports a failed read rather than a wrong content.
+# ``OSError`` subclasses that are a verdict on the vault: a refused path, a
+# recovery refusal and a missing file do not clear by trying again.
+_NOT_READ_FAILURES: Final[tuple[type[OSError], ...]] = (
+    PathConfinementError,
+    RecoveryRequiredError,
+    FileNotFoundError,
+)
 
-    A confinement refusal is a ``PermissionError`` by inheritance and stays a
-    verdict.
-    """
+
+def _raise_if_read_failure(exc: Exception) -> None:
+    """Re-raise ``exc`` when it reports a failed read rather than a wrong content."""
     if isinstance(exc, _BatchReadError) or (
-        isinstance(exc, OSError) and not isinstance(exc, PathConfinementError)
+        isinstance(exc, OSError) and not isinstance(exc, _NOT_READ_FAILURES)
     ):
         raise exc
 
@@ -4071,6 +4140,8 @@ def _read_bounded_file(path: Path, *, limit: int, label: str) -> bytes:
         data = with_windows_retry(
             lambda: _read_head(path, limit + 1), path=path, action="batch read"
         )
+    except FileNotFoundError as exc:
+        raise OperationLogError(f"failed to read {label}: {path}") from exc
     except OSError as exc:
         raise _BatchReadError(f"failed to read {label}: {path}") from exc
     if len(data) > limit:
@@ -4089,6 +4160,8 @@ def _hash_file(path: Path) -> str:
 def _stream_sha256(path: Path) -> str:
     try:
         return with_windows_retry(lambda: _hash_file(path), path=path, action="batch hash")
+    except FileNotFoundError as exc:
+        raise OperationLogError(f"failed to hash batch path: {path}") from exc
     except OSError as exc:
         raise _BatchReadError(f"failed to hash batch path: {path}") from exc
 
