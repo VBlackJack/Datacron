@@ -115,6 +115,9 @@ english.OpenCompanion=Open Datacron Companion
 english.PathFailed=Datacron could not add its application folder to your user PATH.
 english.DirectoryFailed=Datacron could not create the selected vault folder:
 english.RegistryFailed=Datacron could not save the selected vault for reinstall and uninstall.
+english.ProbeCaption=Checking which folder your AI apps use
+english.ProbeDescription=Datacron only reads their configuration.
+english.ProbeQuestion=Your AI apps use %1, not %2.%n%nKeep %1?
 english.WriteEnvRemoved=The permission to write that was remembered for AI assistants installed later named the previous notes folder, so it was removed.
 english.ResetFailed=Datacron could not reset its configuration and generated index. Close every AI application using Datacron, then run the installer again.
 english.UnregisterFailed=Datacron could not remove every MCP client entry. The operation will continue; review the client configurations manually.
@@ -191,6 +194,9 @@ var
   VaultPage: TInputDirWizardPage;
   MemoryPage: TInputDirWizardPage;
   RunbookPage: TInputDirWizardPage;
+  ProbePage: TOutputMarqueeProgressWizardPage;
+  AssistantsProbed: Boolean;
+  AssistantVaultPath: String;
   MemoryCheckBox: TNewCheckBox;
   RunbookCheckBox: TNewCheckBox;
   ReinstallPage: TInputOptionWizardPage;
@@ -714,6 +720,13 @@ begin
   WritePage.Values[1] := False;
   WritePage.CheckListBox.OnClickCheck := @WritePageClickCheck;
 
+  ProbePage := CreateOutputMarqueeProgressPage(
+    CustomMessage('ProbeCaption'),
+    CustomMessage('ProbeDescription')
+  );
+  AssistantsProbed := False;
+  AssistantVaultPath := '';
+
   ExistingConfigDetected := False;
   LastDetectedVaultPath := '';
   VaultPath := '';
@@ -784,6 +797,120 @@ begin
     ]));
 end;
 
+{ One "key=value" line of the answer of datacron installer-probe. }
+function ProbeValue(const Lines: TArrayOfString; const Key: String): String;
+var
+  Index: Integer;
+begin
+  Result := '';
+  for Index := 0 to GetArrayLength(Lines) - 1 do
+    if Pos(Key + '=', Lines[Index]) = 1 then
+      Result := Trim(Copy(Lines[Index], Length(Key) + 2, Length(Lines[Index])));
+end;
+
+{ Ask the payload, before anything is installed, which folders the assistants
+  use. It reads and creates nothing. Any failure, an older program included,
+  leaves the wizard as it was. }
+function ReadAssistantFolders(var Folder, Memory, Writable: String): Boolean;
+var
+  Answer: TExecOutput;
+  ResultCode: Integer;
+begin
+  Result := False;
+  ProbePage.Show;
+  try
+    try
+      ProbePage.Animate;
+      ExtractTemporaryFile('datacron.exe');
+      if not ExecAndCaptureOutput(
+        ExpandConstant('{tmp}\datacron.exe'),
+        'installer-probe',
+        ExpandConstant('{tmp}'),
+        SW_HIDE,
+        ewWaitUntilTerminated,
+        ResultCode,
+        Answer
+      ) then
+        Log('Datacron folder probe could not start.')
+      else if ResultCode <> 0 then
+        Log('Datacron folder probe returned exit code ' + IntToStr(ResultCode) + '.')
+      else
+      begin
+        Log('Datacron folder probe state: ' + ProbeValue(Answer.StdOut, 'state'));
+        if ProbeValue(Answer.StdOut, 'state') = 'agreed' then
+        begin
+          Folder := ProbeValue(Answer.StdOut, 'vault');
+          Memory := ProbeValue(Answer.StdOut, 'memory');
+          Writable := ProbeValue(Answer.StdOut, 'write');
+          Result := Folder <> '';
+        end;
+      end;
+    except
+      Log('Datacron folder probe failed: ' + GetExceptionMessage);
+    end;
+  finally
+    ProbePage.Hide;
+  end;
+end;
+
+procedure UseAssistantFolders(const Folder, Memory, Writable: String);
+var
+  Runbook: String;
+begin
+  AssistantVaultPath := Folder;
+  VaultPage.Values[0] := Folder;
+  MemoryCheckBox.Checked := (Memory <> '') and
+    (CompareText(NormalizePathEntry(Memory), NormalizePathEntry(Folder)) <> 0);
+  if MemoryCheckBox.Checked then
+    MemoryPage.Values[0] := Memory
+  else
+    MemoryPage.Values[0] := '';
+  { A runbooks folder remembered for the previous folder may lie outside these. }
+  Runbook := WantedRunbookVaultPath;
+  if Runbook <> '' then
+    if not PathIsInside(Runbook, Folder) then
+      if not PathIsInside(Runbook, WantedMemoryVaultPath) then
+        RunbookCheckBox.Checked := False;
+  { The box shows what the assistants can do there today, so leaving it alone
+    changes nothing for them. }
+  InitialWriteEnabled := Writable = 'yes';
+  WritePage.Values[0] := InitialWriteEnabled;
+end;
+
+{ An update offers the folder this installer last recorded. The Companion and
+  "datacron setup" may have moved the assistants since: ask before moving them
+  back. Once, and only while the recorded folder is still the one shown. }
+function AssistantFoldersAccepted: Boolean;
+var
+  Shown: String;
+  Folder: String;
+  Memory: String;
+  Writable: String;
+begin
+  Result := True;
+  Shown := Trim(VaultPage.Values[0]);
+  if AssistantsProbed or (CommandLineValue('VAULT') <> '') or
+     (Trim(PreviousVaultPath) = '') then
+    Exit;
+  if CompareText(NormalizePathEntry(Shown), NormalizePathEntry(PreviousVaultPath)) <> 0 then
+    Exit;
+  AssistantsProbed := True;
+  if not ReadAssistantFolders(Folder, Memory, Writable) then
+    Exit;
+  if CompareText(NormalizePathEntry(Folder), NormalizePathEntry(Shown)) = 0 then
+    Exit;
+  if SuppressibleMsgBox(
+    FmtMessage(CustomMessage('ProbeQuestion'), [Folder, Shown]),
+    mbConfirmation,
+    MB_YESNO,
+    IDYES
+  ) <> IDYES then
+    Exit;
+  UseAssistantFolders(Folder, Memory, Writable);
+  { Stay on the page, so the folder that will be used is seen. }
+  Result := False;
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
@@ -804,7 +931,11 @@ begin
   if WizardSilent then
     Exit;
   if CurPageID = VaultPage.ID then
-    Result := NotesFolderAccepted
+  begin
+    Result := NotesFolderAccepted;
+    if Result then
+      Result := AssistantFoldersAccepted;
+  end
   else if CurPageID = MemoryPage.ID then
     Result := MemoryFolderAccepted
   else if CurPageID = RunbookPage.ID then

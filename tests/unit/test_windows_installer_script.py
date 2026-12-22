@@ -418,7 +418,7 @@ def test_folder_combinations_setup_refuses_are_refused_on_their_page() -> None:
         ("MemoryPage", "MemoryFolderAccepted"),
         ("RunbookPage", "RunbookFolderAccepted"),
     ):
-        assert re.search(rf"CurPageID = {page}\.ID then\s+Result := {check}", nxt), page
+        assert re.search(rf"CurPageID = {page}\.ID then\s+(begin\s+)?Result := {check}", nxt), page
     assert nxt.index("if WizardSilent then") < nxt.index("Result := NotesFolderAccepted")
 
 
@@ -457,6 +457,45 @@ def test_a_write_allowlist_of_the_previous_folder_is_taken_back_and_restorable()
     assert setup.index("if FolderChanged then") < removal
     assert removal < setup.index("HadWriteEnv := RegValueExists") < setup.index("RunSetupCommand(")
     assert "RestoreWriteEnv(StaleWriteEnv)" in setup
+
+
+def test_an_update_asks_before_moving_the_assistants_back_to_an_older_folder() -> None:
+    guard = _routine_text("AssistantFoldersAccepted")
+
+    for condition in (
+        "AssistantsProbed",
+        "CommandLineValue('VAULT') <> ''",
+        "Trim(PreviousVaultPath) = ''",
+        "NormalizePathEntry(Shown), NormalizePathEntry(PreviousVaultPath)",
+    ):
+        assert guard.index(condition) < guard.index("ReadAssistantFolders("), condition
+    assert "CustomMessage('ProbeQuestion')" in guard
+    assert "MB_YESNO" in guard
+    assert "IDYES" in guard
+    assert guard.index("UseAssistantFolders(") < guard.index("Result := False;")
+    nxt = _routine_text("NextButtonClick")
+    assert nxt.index("if WizardSilent then") < nxt.index("AssistantFoldersAccepted")
+
+
+def test_the_folder_probe_changes_nothing_when_it_cannot_answer() -> None:
+    probe = _routine_text("ReadAssistantFolders")
+
+    assert "ExtractTemporaryFile('datacron.exe')" in probe
+    assert "'installer-probe'" in probe
+    assert "ResultCode <> 0" in probe
+    assert "except" in probe
+    assert "= 'agreed' then" in probe
+    assert "RunDatacronCaptured" not in probe
+    assert "Mark" not in probe, "a failed probe is not a failed or warned setup"
+
+
+def test_the_write_box_shows_what_the_adopted_assistants_can_do() -> None:
+    adopt = _routine_text("UseAssistantFolders")
+
+    assert "AssistantVaultPath := Folder;" in adopt
+    assert "InitialWriteEnabled := Writable = 'yes';" in adopt
+    assert "WritePage.Values[0] := InitialWriteEnabled;" in adopt
+    assert "RunbookCheckBox.Checked := False;" in adopt
 
 
 _BASE_ARGUMENTS: Final[list[str]] = [
