@@ -18,7 +18,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final
@@ -27,6 +27,7 @@ from datacron.backup import BackupError, Notice
 from datacron.backup.archive import (
     Manifest,
     PhaseHook,
+    Problem,
     Snapshot,
     publish_file,
     snapshot_vault,
@@ -37,6 +38,7 @@ from datacron.backup.destinations import check_destination, is_synced
 from datacron.backup.layout import VaultSources, discover_sources, ensure_writable
 from datacron.backup.rotation import expired
 from datacron.backup.settings import (
+    DEFAULT_INTERVAL_HOURS,
     ArchiveRecord,
     BackupProfile,
     hold_run_lock,
@@ -61,8 +63,9 @@ KIND_LOCAL: Final[str] = "local"
 STATUS_DONE: Final[str] = "done"
 STATUS_NOT_DUE: Final[str] = "not_due"
 STATUS_BUSY: Final[str] = "busy"
-# A daily task finishes a little less than 24 hours before its next start.
+# A periodic task finishes a little less than one interval before its next start.
 DUE_SLACK: Final[timedelta] = timedelta(hours=1)
+DUE_SLACK_DIVISOR: Final[int] = 12
 _STAMP: Final[str] = "%Y%m%dT%H%M%SZ"
 _ARCHIVE_NAME: Final[re.Pattern[str]] = re.compile(
     r"^datacron-[0-9a-f]{8}-\d{8}T\d{6}Z-[0-9a-f]{8}-(full|light)\.zip$"
@@ -77,6 +80,8 @@ class RunOutcome:
     archives: list[ArchiveRecord] = field(default_factory=list)
     notices: list[Notice] = field(default_factory=list)
     documents_left_out: int = 0
+    problems: tuple[Problem, ...] = ()
+    held_folders: tuple[Path, ...] = ()
 
 
 def export_archive(
@@ -117,10 +122,16 @@ def _existing(profile: BackupProfile | None) -> BackupProfile:
 
 
 def is_due(profile: BackupProfile, now: datetime) -> bool:
+    """Return whether a run is due; the daily interval follows the local calendar."""
     if profile.last_success is None:
         return True
-    elapsed = now - datetime.fromisoformat(profile.last_success)
-    return elapsed >= timedelta(hours=profile.interval_hours) - DUE_SLACK
+    last = datetime.fromisoformat(profile.last_success)
+    if last > now:
+        return True  # the clock moved back: better one run too many
+    if profile.interval_hours == DEFAULT_INTERVAL_HOURS:
+        return last.astimezone().date() < now.astimezone().date()
+    interval = timedelta(hours=profile.interval_hours)
+    return now - last >= interval - min(DUE_SLACK, interval / DUE_SLACK_DIVISOR)
 
 
 def _publish(
@@ -148,10 +159,13 @@ def _publish(
         kind=kind,
         history=history,
         pending=manifest.pending_operation,
+        complete=not manifest.incomplete,
+        problems=len(manifest.problems),
     )
 
     def add(current: BackupProfile | None) -> BackupProfile:
         profile = _existing(current)
+        record.sequence = 1 + max((held.sequence for held in profile.archives), default=0)
         profile.archives.append(record)
         return profile
 
@@ -160,8 +174,10 @@ def _publish(
     return record
 
 
-def _rotate(key: str, directory: Path, kind: str) -> list[Notice]:
+def _rotate(key: str, directory: Path, kind: str, written: set[str]) -> list[Notice]:
     """Delete the aged-out archives this catalog wrote into ``directory``."""
+    if not directory.is_dir():
+        return []  # an absent drive or share says nothing about what it holds
     profile = read_profiles()[0][key]
     held = [r for r in profile.archives if r.kind == kind and r.directory == str(directory)]
     notices: list[Notice] = []
@@ -181,7 +197,7 @@ def _rotate(key: str, directory: Path, kind: str) -> list[Notice]:
             forgotten.add(record.name)
             continue
         present.append(record)
-    for record in expired(present, local=kind == KIND_LOCAL):
+    for record in expired(present, local=kind == KIND_LOCAL, protected=written):
         try:
             record.path.unlink()
         except OSError as exc:
@@ -253,6 +269,9 @@ def run_backup(
                 current = _existing(held)
                 current.last_success = moment.isoformat(timespec="seconds")
                 current.last_error = None
+                if not outcome.problems:
+                    current.last_complete = current.last_success
+                    current.held_folders = [str(folder) for folder in outcome.held_folders]
                 return current
 
             update_profile(key, succeeded)
@@ -274,8 +293,11 @@ def _run_locked(
         None if profile.memory_root is None else Path(profile.memory_root),
         settings,
         extra_write_folders=tuple(Path(folder) for folder in profile.write_folders),
-        runbook_vault=None if profile.runbook_vault is None else Path(profile.runbook_vault),
+        stored_runbook_vault=(
+            None if profile.runbook_vault is None else Path(profile.runbook_vault)
+        ),
     )
+    sources = replace(sources, held=tuple(Path(folder) for folder in profile.held_folders))
     destination = _destination_folder(profile, sources)
     synced = profile.synced or is_synced(destination)
     if synced and not profile.cleartext_acknowledged:
@@ -301,13 +323,16 @@ def _run_locked(
         )
         outcome.notices.extend(snapshot.notices)
         outcome.documents_left_out = snapshot.documents_left_out
+        outcome.problems = snapshot.listed_problems()
+        outcome.held_folders = snapshot.held_folders
     if synced:
         outcome.notices.append(
             Notice("backup.notice.upload_unconfirmed", {"path": str(destination)})
         )
+    written = {record.name for record in outcome.archives}
     for folder, kind in ((destination, KIND_DESTINATION), (local, KIND_LOCAL)):
         if folder is not None:
-            outcome.notices.extend(_rotate(key, folder, kind))
+            outcome.notices.extend(_rotate(key, folder, kind, written))
     return outcome
 
 

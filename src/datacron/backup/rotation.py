@@ -15,17 +15,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Sequence
+from collections.abc import Collection, Hashable, Sequence
 from datetime import datetime
 from typing import Final
 
 from datacron.backup.settings import ArchiveRecord
 
-__all__ = ["DAILY_KEPT", "LOCAL_KEPT", "WEEKLY_KEPT", "expired"]
+__all__ = ["DAILY_KEPT", "INCOMPLETE_KEPT", "LOCAL_KEPT", "WEEKLY_KEPT", "expired"]
 
 DAILY_KEPT: Final[int] = 7
 WEEKLY_KEPT: Final[int] = 4
 LOCAL_KEPT: Final[int] = 3
+INCOMPLETE_KEPT: Final[int] = 3
 
 
 def _newest_per(
@@ -39,24 +40,30 @@ def _newest_per(
     return set(kept.values())
 
 
-def expired(records: Sequence[ArchiveRecord], *, local: bool) -> list[ArchiveRecord]:
+def expired(
+    records: Sequence[ArchiveRecord], *, local: bool, protected: Collection[str] = ()
+) -> list[ArchiveRecord]:
     """Return the archives of one folder that retention no longer keeps.
 
-    Archives holding a pending operation or not verified are neither counted nor
-    returned, and the newest verified one is always kept.
+    Order is that of the catalog, not of the clock. Archives that are incomplete or
+    hold a pending operation have their own small allowance and never push a complete
+    one out. Neither ``protected`` names, the newest complete archive, nor an archive
+    that failed verification is ever returned.
     """
-    counted = sorted(
-        (record for record in records if record.verified and not record.pending),
-        key=lambda record: (datetime.fromisoformat(record.created), record.name),
+    ordered = sorted(
+        (record for record in records if record.verified),
+        key=lambda record: record.sequence,
         reverse=True,
     )
-    if not counted:
-        return []
+    good = [record for record in ordered if record.complete and not record.pending]
+    apart = [record for record in ordered if not record.complete or record.pending]
     if local:
-        kept = {record.name for record in counted[:LOCAL_KEPT]}
+        kept = {record.name for record in good[:LOCAL_KEPT]}
     else:
-        dates = [datetime.fromisoformat(record.created).date() for record in counted]
+        dates = [datetime.fromisoformat(record.created).date() for record in good]
         weeks = [date.isocalendar()[:2] for date in dates]
-        kept = _newest_per(counted, dates, DAILY_KEPT) | _newest_per(counted, weeks, WEEKLY_KEPT)
-    kept.add(counted[0].name)
-    return [record for record in counted if record.name not in kept]
+        kept = _newest_per(good, dates, DAILY_KEPT) | _newest_per(good, weeks, WEEKLY_KEPT)
+    kept.update(record.name for record in good[:1])
+    kept.update(record.name for record in apart[:INCOMPLETE_KEPT])
+    kept.update(protected)
+    return [record for record in ordered if record.name not in kept]

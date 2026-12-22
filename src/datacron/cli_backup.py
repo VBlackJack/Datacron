@@ -20,7 +20,7 @@ import json
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Final
@@ -29,6 +29,7 @@ import typer
 
 from datacron.backup import BackupError, Notice
 from datacron.backup import schedule as scheduler
+from datacron.backup.archive import Problem
 from datacron.backup.destinations import (
     Suggestion,
     check_destination,
@@ -83,6 +84,8 @@ __all__ = ["register_backup_commands"]
 # Replaced by tests so that no command ever reaches the real task scheduler.
 _SCHEDULE_RUNNER: scheduler.Runner | None = None
 _PLACEHOLDER_FOLDER: Final[str] = "<FOLDER>"
+# Distinct from a failure: an archive exists, and something is missing from it.
+EXIT_BACKUP_INCOMPLETE: Final[int] = 3
 
 backup_app = typer.Typer(help=t("cli.backup.app_help"), no_args_is_help=True)
 
@@ -110,6 +113,24 @@ def _warn(notices: Sequence[Notice]) -> None:
 
 def _notice_rows(notices: Sequence[Notice]) -> list[dict[str, str]]:
     return [{"key": n.key, "message": _text(n.key, n.params)} for n in notices]
+
+
+def _printable(text: str) -> str:
+    """Escape what a terminal would act on rather than show."""
+    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in text)
+
+
+def _problem_rows(problems: Sequence[Problem]) -> list[dict[str, str]]:
+    return [{"path": f"{p.role}/{p.path}", "reason": p.reason} for p in problems]
+
+
+def _show_problems(problems: Sequence[Problem]) -> None:
+    if not problems:
+        return
+    typer.secho(t("cli.backup.incomplete", count=len(problems)), fg=typer.colors.RED, err=True)
+    for problem in problems:
+        reason = t(f"cli.backup.reason.{problem.reason}")
+        typer.secho(f"  {_printable(f'{problem.role}/{problem.path}')}: {reason}", err=True)
 
 
 def _echo_json(payload: object) -> None:
@@ -169,9 +190,13 @@ def export_command(
                     "pending_operation": manifest.pending_operation,
                     "missing_history": manifest.missing_history,
                     "documents_left_out": left_out,
+                    "incomplete": manifest.incomplete,
+                    "problems": _problem_rows(manifest.problems),
                     "notices": _notice_rows(notices),
                 }
             )
+            if manifest.incomplete:
+                raise typer.Exit(EXIT_BACKUP_INCOMPLETE)
             return
         _warn(notices)
         typer.echo(t("cli.backup.exported", path=str(target), count=len(manifest.files)))
@@ -179,6 +204,9 @@ def export_command(
             typer.echo(t("cli.backup.exported_without_history"))
         if left_out:
             typer.echo(t("cli.backup.documents_left_out", count=left_out))
+        _show_problems(manifest.problems)
+        if manifest.incomplete:
+            raise typer.Exit(EXIT_BACKUP_INCOMPLETE)
 
 
 def _restored_settings(result: ImportResult) -> Settings:
@@ -242,6 +270,17 @@ def _configure_client(result: ImportResult, client: str) -> list[str]:
     return [*setup.client_errors, *setup.warnings]
 
 
+def _show_import_warnings(result: ImportResult) -> None:
+    manifest = result.manifest
+    _show_problems(manifest.problems)
+    for name, landed in result.renamed:
+        _warn([Notice("backup.notice.renamed", {"name": name, "restored": landed})])
+    if manifest.pending_operation:
+        _warn([Notice("backup.notice.restored_pending")])
+    if not manifest.history_included:
+        _warn([Notice("backup.notice.restored_without_history")])
+
+
 def import_command(
     archive: Annotated[Path, typer.Argument(help=t("cli.backup.archive_help"))],
     vault: Annotated[Path, typer.Option("--vault", "-v", help=t("cli.backup.target_help"))],
@@ -283,6 +322,9 @@ def import_command(
                     "layout": manifest.layout,
                     "history_included": manifest.history_included,
                     "pending_operation": manifest.pending_operation,
+                    "incomplete": manifest.incomplete,
+                    "problems": _problem_rows(manifest.problems),
+                    "renamed": [{"name": a, "restored_as": b} for a, b in result.renamed],
                     "indexed_notes": notes,
                     "index_error": index_error,
                     "client_messages": client_messages,
@@ -290,10 +332,7 @@ def import_command(
                 }
             )
             return
-        if manifest.pending_operation:
-            _warn([Notice("backup.notice.restored_pending")])
-        if not manifest.history_included:
-            _warn([Notice("backup.notice.restored_without_history")])
+        _show_import_warnings(result)
         if not result.restored:
             typer.echo(t("cli.backup.dry_run_ok", count=len(manifest.files)))
             return
@@ -353,6 +392,38 @@ def _acknowledge_synced(
         raise BackupError("backup.error.cancelled")
 
 
+@dataclass(frozen=True, slots=True)
+class _Choice:
+    """What ``backup configure`` was told."""
+
+    folder: Path
+    with_history: bool
+    synced: bool
+    acknowledged: bool
+    interval_hours: int
+
+
+def _configured(
+    current: BackupProfile | None, sources: VaultSources, chosen: _Choice
+) -> BackupProfile:
+    profile = current or BackupProfile(vault_root="", memory_root=None, destination="")
+    if profile.destination != str(chosen.folder):
+        profile.last_success = None
+        profile.last_complete = None
+    profile.vault_root = str(sources.vault_root)
+    profile.memory_root = None if sources.memory_root is None else str(sources.memory_root)
+    profile.destination = str(chosen.folder)
+    profile.with_history = chosen.with_history
+    profile.synced = chosen.synced
+    profile.cleartext_acknowledged = chosen.acknowledged
+    profile.interval_hours = chosen.interval_hours
+    profile.write_folders = [str(path) for path in sources.write_folders]
+    profile.runbook_vault = None if sources.runbook_vault is None else str(sources.runbook_vault)
+    profile.last_error = None
+    profile.held_folders = []  # a new baseline for what a complete archive holds
+    return profile
+
+
 @backup_app.command("configure", help=t("cli.backup.configure_help"))
 def configure_command(
     destination: Annotated[
@@ -402,25 +473,10 @@ def configure_command(
             raise BackupError("backup.error.cancelled")
         folder.mkdir(parents=True, exist_ok=True)
 
-        def change(current: BackupProfile | None) -> BackupProfile:
-            base = current or BackupProfile(vault_root="", memory_root=None, destination="")
-            if base.destination != str(folder):
-                base.last_success = None
-            base.vault_root = str(sources.vault_root)
-            base.memory_root = None if sources.memory_root is None else str(sources.memory_root)
-            base.destination = str(folder)
-            base.with_history = with_history
-            base.synced = synced
-            base.cleartext_acknowledged = acknowledged
-            base.interval_hours = interval_hours
-            base.write_folders = [str(path) for path in sources.write_folders]
-            base.runbook_vault = (
-                None if sources.runbook_vault is None else str(sources.runbook_vault)
-            )
-            base.last_error = None
-            return base
-
-        profile = update_profile(key, change, expected_hash=read_hash)
+        chosen = _Choice(folder, with_history, synced, acknowledged, interval_hours)
+        profile = update_profile(
+            key, lambda current: _configured(current, sources, chosen), expected_hash=read_hash
+        )
         typer.echo(t("cli.backup.configured", path=folder))
         if synced and not with_history:
             typer.echo(t("cli.backup.light_destination", path=local_backups_dir(key)))
@@ -476,6 +532,7 @@ def run_command(
 ) -> None:
     """Back up every configured vault, or the one named."""
     failed = False
+    incomplete = False
     rows: list[dict[str, Any]] = []
     with _reported():
         selected = _selected(vault, memory_vault)
@@ -499,12 +556,16 @@ def run_command(
                 "status": outcome.status,
                 "archives": [str(record.path) for record in outcome.archives],
                 "documents_left_out": outcome.documents_left_out,
+                "incomplete": bool(outcome.problems),
+                "problems": _problem_rows(outcome.problems),
                 "notices": _notice_rows(outcome.notices),
             }
         )
+        incomplete = incomplete or bool(outcome.problems)
         if as_json:
             continue
         _warn(outcome.notices)
+        _show_problems(outcome.problems)
         if outcome.status == STATUS_NOT_DUE:
             typer.echo(t("cli.backup.not_due", vault=name))
         elif outcome.status == STATUS_BUSY:
@@ -518,6 +579,8 @@ def run_command(
         _echo_json(rows)
     if failed:
         raise typer.Exit(EXIT_FAILURE)
+    if incomplete:
+        raise typer.Exit(EXIT_BACKUP_INCOMPLETE)
 
 
 @backup_app.command("list", help=t("cli.backup.list_help"))
@@ -551,6 +614,7 @@ def list_command(
                 t(f"cli.backup.flag.{flag}")
                 for flag, shown in (
                     ("light", not row["history"]),
+                    ("incomplete", not row["complete"]),
                     ("pending", row["pending"]),
                     ("unverified", not row["verified"]),
                     ("missing", not row["present"]),
@@ -579,10 +643,13 @@ def verify_command(
                     "created": manifest.created,
                     "history_included": manifest.history_included,
                     "pending_operation": manifest.pending_operation,
+                    "incomplete": manifest.incomplete,
+                    "problems": _problem_rows(manifest.problems),
                 }
             )
             return
         typer.echo(t("cli.backup.verified", path=path, count=len(manifest.files)))
+        _show_problems(manifest.problems)
 
 
 @backup_app.command("schedule", help=t("cli.backup.schedule_help"))

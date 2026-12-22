@@ -59,7 +59,16 @@ from datacron.setup_wizard import default_write_paths
 __all__ = [
     "DOCS_ROLE",
     "MEMORY_ROLE",
+    "REASON_CHANGING",
+    "REASON_DAMAGED_HISTORY",
+    "REASON_DAMAGED_JOURNAL",
+    "REASON_EMPTY_FOLDER",
+    "REASON_LINK",
+    "REASON_MISSING_FOLDER",
+    "REASON_UNREADABLE",
+    "REASON_UNSAFE_NAME",
     "ClientEnvironments",
+    "ProblemReport",
     "VaultSources",
     "count_documents_left_out",
     "discover_sources",
@@ -81,7 +90,18 @@ _HISTORY_NAME_LENGTH: Final[int] = 64
 _HEX_DIGITS: Final[frozenset[str]] = frozenset("0123456789abcdef")
 _MANAGED_TOP_NAMES: Final[tuple[str, ...]] = (*MEMORY_ROOT_SUBFOLDERS, SIDECAR_DIR_NAME)
 
+REASON_UNSAFE_NAME: Final[str] = "unsafe_name"
+REASON_LINK: Final[str] = "link"
+REASON_UNREADABLE: Final[str] = "unreadable"
+REASON_CHANGING: Final[str] = "keeps_changing"
+REASON_DAMAGED_HISTORY: Final[str] = "damaged_history"
+REASON_DAMAGED_JOURNAL: Final[str] = "damaged_journal"
+REASON_MISSING_FOLDER: Final[str] = "missing_folder"
+REASON_EMPTY_FOLDER: Final[str] = "empty_folder"
+
 ClientEnvironments = Callable[[Path], tuple[list[Mapping[str, object]], int]]
+Report = Callable[[Path, str], None]
+ProblemReport = Callable[[str, str, str], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +112,10 @@ class VaultSources:
     memory_root: Path | None
     write_folders: tuple[Path, ...]
     runbook_vault: Path | None
+    # Folders that were asked for by name: missing or empty, the archive is incomplete.
+    required: tuple[Path, ...] = ()
+    # Folders the last complete archive held files from, judged the same way.
+    held: tuple[Path, ...] = ()
 
     @property
     def memory_base(self) -> Path:
@@ -104,6 +128,15 @@ class VaultSources:
     @property
     def sidecar(self) -> Path:
         return self.memory_base / SIDECAR_DIR_NAME
+
+    @property
+    def tracked(self) -> tuple[Path, ...]:
+        """Every folder whose disappearance would make a later archive incomplete."""
+        folders = [self.memory_base / name for name in MEMORY_ROOT_SUBFOLDERS]
+        folders.extend(self.write_folders)
+        if self.runbook_vault is not None:
+            folders.append(self.runbook_vault)
+        return tuple(dict.fromkeys(folders))
 
 
 def ensure_writable(settings: Settings) -> None:
@@ -176,6 +209,22 @@ def _refuse_half_of_a_dual_vault(
             raise BackupError("backup.error.docs_vault_missing", path=str(_resolved(docs)))
 
 
+def _declared(
+    settings: Settings, matching: list[Mapping[str, object]]
+) -> tuple[list[Path], list[Path | None]]:
+    """Return the write folders and runbook vaults named by settings, then by clients."""
+    folders: list[Path] = [*settings.write_paths]
+    runbooks: list[Path | None] = [settings.runbook_vault]
+    for env in matching:
+        declared = _text(env, ENV_WRITE_PATHS)
+        if declared is not None:
+            folders.extend(Path(part) for part in split_env_paths(declared))
+        named_runbooks = _text(env, ENV_RUNBOOK_VAULT)
+        if named_runbooks is not None:
+            runbooks.append(Path(named_runbooks))
+    return folders, runbooks
+
+
 def discover_sources(
     vault_root: Path,
     memory_root: Path | None,
@@ -183,6 +232,7 @@ def discover_sources(
     *,
     extra_write_folders: tuple[Path, ...] = (),
     runbook_vault: Path | None = None,
+    stored_runbook_vault: Path | None = None,
     environments: ClientEnvironments | None = None,
 ) -> tuple[VaultSources, list[Notice]]:
     """Resolve every folder to archive, refusing a layout that would leave the memory out."""
@@ -197,37 +247,38 @@ def discover_sources(
     matching = [env for env in client_envs if env_names_vault(env, vault)]
     if memory is None:
         _refuse_half_of_a_dual_vault(vault, client_envs, matching)
+    for root in (vault, memory):
+        if root is not None and not root.is_dir():
+            raise BackupError("backup.error.vault_missing", path=str(root))
     base = memory or vault
     if not (base / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).is_file():
         raise BackupError("backup.error.not_a_vault", path=str(base))
 
-    folders: list[Path] = [*default_write_paths(vault, memory), *extra_write_folders]
-    folders.extend(settings.write_paths)
-    runbooks = [runbook_vault, settings.runbook_vault]
-    for env in matching:
-        declared = _text(env, ENV_WRITE_PATHS)
-        if declared is not None:
-            folders.extend(Path(part) for part in split_env_paths(declared))
-        named_runbooks = _text(env, ENV_RUNBOOK_VAULT)
-        if named_runbooks is not None:
-            runbooks.append(Path(named_runbooks))
-    chosen_runbooks = next((_resolved(path) for path in runbooks if path is not None), None)
+    defaults = default_write_paths(vault, memory)
+    declared_folders, runbooks = _declared(settings, matching)
+    # An explicit choice first, then what settings and clients say now, then what was stored.
+    ordered_runbooks = [runbook_vault, *runbooks, stored_runbook_vault]
+    chosen_runbooks = next((_resolved(path) for path in ordered_runbooks if path is not None), None)
 
     kept: dict[str, Path] = {}
-    for folder in folders:
+    for folder in (*defaults, *declared_folders, *extra_write_folders):
         resolved = _resolved(folder)
         if is_within(resolved, vault) or is_within(resolved, base):
             kept.setdefault(os.path.normcase(resolved), resolved)
         elif resolved.is_dir():
             notices.append(Notice("backup.notice.write_folder_outside", {"path": str(resolved)}))
-    return VaultSources(vault, memory, tuple(sorted(kept.values())), chosen_runbooks), notices
-
-
-def _lstat(path: Path) -> os.stat_result | None:
-    try:
-        return os.lstat(path)
-    except FileNotFoundError:
-        return None
+    by_default = {os.path.normcase(_resolved(path)) for path in defaults}
+    required = [path for name, path in sorted(kept.items()) if name not in by_default]
+    if chosen_runbooks is not None:
+        required.append(chosen_runbooks)
+    sources = VaultSources(
+        vault,
+        memory,
+        tuple(sorted(kept.values())),
+        chosen_runbooks,
+        required=tuple(dict.fromkeys(required)),
+    )
+    return sources, notices
 
 
 def _is_ignored_name(name: str) -> bool:
@@ -236,40 +287,56 @@ def _is_ignored_name(name: str) -> bool:
     return name.casefold() in OS_METADATA_FILENAMES or name.startswith(OS_METADATA_FILENAME_PREFIX)
 
 
-def _refuse_link(path: Path, entry_stat: os.stat_result) -> None:
-    if is_link_stat(entry_stat):
-        raise BackupError("backup.error.link", path=str(path))
-
-
-def _walk(root: Path, skip: Callable[[Path, bool], bool]) -> Iterator[Path]:
-    """Yield the regular files under ``root``; a link anywhere is refused, never followed."""
-    root_stat = _lstat(root)
-    if root_stat is None:
+def _listing(folder: Path, report: Report) -> Iterator[tuple[Path, str, os.stat_result]]:
+    """Yield the entries of one folder in name order, with their status."""
+    try:
+        with os.scandir(folder) as scan:
+            entries = sorted(scan, key=lambda entry: entry.name)
+    except FileNotFoundError:
         return
-    _refuse_link(root, root_stat)
+    except OSError:
+        report(folder, REASON_UNREADABLE)
+        return
+    for entry in entries:
+        path = folder / entry.name
+        try:
+            # Comes with the listing on Windows, so it costs no extra file access.
+            yield path, entry.name, entry.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            report(path, REASON_UNREADABLE)
+
+
+def _walk(
+    root: Path, skip: Callable[[Path, bool], bool], report: Report
+) -> Iterator[tuple[Path, os.stat_result]]:
+    """Yield the regular files under ``root`` with their status; a link is never followed."""
+    try:
+        root_stat = os.lstat(root)
+    except FileNotFoundError:
+        return
+    except OSError:
+        report(root, REASON_UNREADABLE)
+        return
+    if is_link_stat(root_stat):
+        report(root, REASON_LINK)
+        return
     if not stat.S_ISDIR(root_stat.st_mode):
         return
     pending = [root]
     while pending:
         current = pending.pop()
-        try:
-            with os.scandir(current) as scan:
-                names = sorted(entry.name for entry in scan)
-        except FileNotFoundError:
-            continue
-        for name in names:
-            path = current / name
-            entry_stat = _lstat(path)
-            if entry_stat is None:
-                continue
+        for path, name, entry_stat in _listing(current, report):
             is_dir = stat.S_ISDIR(entry_stat.st_mode)
             if skip(path, is_dir):
                 continue
-            _refuse_link(path, entry_stat)
-            if is_dir:
+            if is_link_stat(entry_stat):
+                report(path, REASON_LINK)
+            elif is_dir:
                 pending.append(path)
             elif stat.S_ISREG(entry_stat.st_mode) and not _is_ignored_name(name):
-                yield path
+                yield path, entry_stat
 
 
 def _skip_nothing(_path: Path, _is_dir: bool) -> bool:
@@ -294,23 +361,32 @@ def _skip_vault_top(vault_root: Path, excluded: frozenset[str]) -> Callable[[Pat
     return skip
 
 
-def iter_vault_files(sources: VaultSources) -> Iterator[tuple[str, str, Path]]:
-    """Yield ``(role, relative posix path, file)`` for every file but the history blobs."""
+def iter_vault_files(
+    sources: VaultSources, report: ProblemReport
+) -> Iterator[tuple[str, str, Path, os.stat_result]]:
+    """Yield ``(role, relative posix path, file, status)`` for every file but history blobs.
+
+    ``report`` is told the role, relative path and reason of every entry left aside.
+    """
     base = sources.memory_base
     seen: set[tuple[str, str]] = set()
     managed = [base / name for name in _MANAGED_TOP_NAMES]
 
-    def emit(role: str, root: Path, path: Path) -> Iterator[tuple[str, str, Path]]:
-        relative = path.relative_to(root).as_posix()
-        if (role, relative) not in seen:
-            seen.add((role, relative))
-            yield role, relative, path
+    def walk(
+        role: str, root: Path, start: Path, skip: Callable[[Path, bool], bool]
+    ) -> Iterator[tuple[str, str, Path, os.stat_result]]:
+        def odd(path: Path, reason: str) -> None:
+            report(role, path.relative_to(root).as_posix(), reason)
+
+        for path, entry_stat in _walk(start, skip, odd):
+            relative = path.relative_to(root).as_posix()
+            if (role, relative) not in seen:
+                seen.add((role, relative))
+                yield role, relative, path, entry_stat
 
     for name in MEMORY_ROOT_SUBFOLDERS:
-        for path in _walk(base / name, _skip_nothing):
-            yield from emit(MEMORY_ROLE, base, path)
-    for path in _walk(sources.sidecar, _skip_sidecar(sources.sidecar)):
-        yield from emit(MEMORY_ROLE, base, path)
+        yield from walk(MEMORY_ROLE, base, base / name, _skip_nothing)
+    yield from walk(MEMORY_ROLE, base, sources.sidecar, _skip_sidecar(sources.sidecar))
 
     extras = list(sources.write_folders)
     if sources.runbook_vault is not None:
@@ -320,23 +396,25 @@ def iter_vault_files(sources: VaultSources) -> Iterator[tuple[str, str, Path]]:
             continue
         if sources.memory_root is not None and is_within(folder, base):
             # A write folder elsewhere in the memory vault; the managed folders were walked.
-            for path in _walk(folder, _skip_vault_top(base, frozenset(_MANAGED_TOP_NAMES))):
-                yield from emit(MEMORY_ROLE, base, path)
+            skip = _skip_vault_top(base, frozenset(_MANAGED_TOP_NAMES))
+            yield from walk(MEMORY_ROLE, base, folder, skip)
         elif is_within(folder, sources.vault_root):
             # In a Dual-Vault layout the docs vault's managed names are shadowed by
             # the memory vault; in a Single-Vault one they were walked above.
             excluded = SKIPPED_FOLDERS | frozenset(_MANAGED_TOP_NAMES)
-            for path in _walk(folder, _skip_vault_top(sources.vault_root, excluded)):
-                yield from emit(DOCS_ROLE, sources.vault_root, path)
+            skip = _skip_vault_top(sources.vault_root, excluded)
+            yield from walk(DOCS_ROLE, sources.vault_root, folder, skip)
 
 
 def iter_history(sources: VaultSources) -> Iterator[tuple[str, str, Path]]:
     """Yield the content-addressed history blobs, which never change once written."""
     history = sources.sidecar / HISTORY_DIR_NAME
-    history_stat = _lstat(history)
-    if history_stat is None:
+    try:
+        history_stat = os.lstat(history)
+    except FileNotFoundError:
         return
-    _refuse_link(history, history_stat)
+    if is_link_stat(history_stat):
+        raise BackupError("backup.error.link", path=str(history))
     with os.scandir(history) as scan:
         names = sorted(entry.name for entry in scan)
     for name in names:
@@ -349,12 +427,8 @@ def count_documents_left_out(sources: VaultSources, included: set[tuple[str, str
     excluded = SKIPPED_FOLDERS | frozenset(_MANAGED_TOP_NAMES)
     skip_top = _skip_vault_top(sources.vault_root, excluded)
 
-    def skip(path: Path, is_dir: bool) -> bool:
-        entry_stat = _lstat(path)
-        return entry_stat is None or is_link_stat(entry_stat) or skip_top(path, is_dir)
-
     count = 0
-    for path in _walk(sources.vault_root, skip):
+    for path, _status in _walk(sources.vault_root, skip_top, lambda _path, _reason: None):
         if path.suffix.casefold() != ".md":
             continue
         if (DOCS_ROLE, path.relative_to(sources.vault_root).as_posix()) not in included:

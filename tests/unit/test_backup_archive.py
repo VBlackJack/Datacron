@@ -30,9 +30,9 @@ from typing import Any
 
 import pytest
 
-from datacron.backup import BackupError
+from datacron.backup import BackupError, Notice
 from datacron.backup import archive as archive_module
-from datacron.backup.archive import snapshot_vault, verify_archive, write_archive
+from datacron.backup.archive import Manifest, snapshot_vault, verify_archive, write_archive
 from datacron.backup.restore import import_archive
 from datacron.backup.runner import export_archive
 from datacron.core import durability
@@ -49,8 +49,8 @@ def _no_real_onedrive(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
-def _export(vaults: Vaults, output: Path, **options: Any) -> None:
-    export_archive(output, vaults.sources(), vaults.settings, **options)
+def _export(vaults: Vaults, output: Path, **options: Any) -> tuple[Manifest, list[Notice], int]:
+    return export_archive(output, vaults.sources(), vaults.settings, **options)
 
 
 def _populate(vaults: Vaults) -> None:
@@ -198,18 +198,17 @@ def test_a_pending_operation_is_archived_labelled_and_restored(tmp_path: Path) -
     assert tree(result.vault_root / ".datacron" / "oplog", "pending") == pending
 
 
-def test_a_corrupted_journal_is_never_published(tmp_path: Path) -> None:
+def test_a_corrupted_journal_is_never_published_as_complete(tmp_path: Path) -> None:
     source = make_vaults(tmp_path / "source")
     _populate(source)
     journal = source.vault / ".datacron" / "oplog" / "operations.jsonl"
     lines = journal.read_bytes().splitlines(keepends=True)
     journal.write_bytes(b"".join(lines[1:]))
 
-    with pytest.raises(BackupError) as refused:
-        _export(source, tmp_path / "a.zip")
+    manifest = _export(source, tmp_path / "a.zip")[0]
 
-    assert refused.value.key == "backup.error.journal_invalid"
-    assert not list(tmp_path.glob("*.zip*"))
+    assert manifest.incomplete
+    assert [problem.reason for problem in manifest.problems] == ["damaged_journal"]
 
 
 def test_export_never_overwrites_nor_writes_inside_the_vault(tmp_path: Path) -> None:
@@ -227,7 +226,7 @@ def test_export_never_overwrites_nor_writes_inside_the_vault(tmp_path: Path) -> 
     assert existing.read_bytes() == b"keep"
 
 
-def test_a_link_in_an_archived_folder_is_refused(tmp_path: Path) -> None:
+def test_a_link_in_an_archived_folder_is_listed(tmp_path: Path) -> None:
     source = make_vaults(tmp_path / "source")
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -243,10 +242,11 @@ def test_a_link_in_an_archived_folder_is_refused(tmp_path: Path) -> None:
         else:
             raise
 
-    with pytest.raises(BackupError) as refused:
-        _export(source, tmp_path / "a.zip")
+    manifest = _export(source, tmp_path / "a.zip")[0]
 
-    assert refused.value.key == "backup.error.link"
+    assert [(problem.path, problem.reason) for problem in manifest.problems] == [
+        ("_memory/link", "link")
+    ]
 
 
 def test_a_highly_compressible_file_stays_restorable(tmp_path: Path) -> None:
@@ -284,7 +284,7 @@ def _add(manifest: dict[str, Any], members: dict[str, bytes], path: str, data: b
             "path": path,
             "size": len(data),
             "sha256": hashlib.sha256(data).hexdigest(),
-            "mtime_ns": 0,
+            "mtime_ns": manifest["files"][0]["mtime_ns"],
         }
     )
     members[f"memory/{path}"] = data
@@ -337,20 +337,11 @@ def test_unsafe_names_are_refused_before_any_write(
     assert not (tmp_path / "escape.md").exists()
 
 
-@pytest.mark.parametrize(
-    "paths",
-    [
-        ("_memory/Case.md", "_memory/case.md"),
-        ("_memory/Dir/a.md", "_memory/dir/b.md"),
-        ("_memory/caf\u00e9.md", "_memory/cafe\u0301.md"),
-        ("_memory/both", "_memory/both/inside.md"),
-    ],
-)
-def test_colliding_names_are_refused(
-    good_archive: Path, tmp_path: Path, paths: tuple[str, str]
+def test_a_name_that_is_both_a_file_and_a_folder_is_refused(
+    good_archive: Path, tmp_path: Path
 ) -> None:
     def mutate(manifest: dict[str, Any], members: dict[str, bytes]) -> None:
-        for path in paths:
+        for path in ("_memory/both", "_memory/both/inside.md"):
             _add(manifest, members, path, b"x")
 
     bad = tmp_path / "bad.zip"

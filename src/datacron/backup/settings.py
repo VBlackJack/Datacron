@@ -72,6 +72,10 @@ class ArchiveRecord:
     history: bool
     pending: bool
     verified: bool = True
+    # Catalog insertion order: retention never trusts the clock to tell which is newer.
+    sequence: int = 0
+    complete: bool = True
+    problems: int = 0
 
     @property
     def path(self) -> Path:
@@ -92,7 +96,9 @@ class BackupProfile:
     write_folders: list[str] = field(default_factory=list)
     runbook_vault: str | None = None
     last_success: str | None = None
+    last_complete: str | None = None
     last_error: str | None = None
+    held_folders: list[str] = field(default_factory=list)
     archives: list[ArchiveRecord] = field(default_factory=list)
 
 

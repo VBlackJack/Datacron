@@ -736,7 +736,19 @@
         "light": "without history",
         "pending": "pending operation",
         "unverified": "failed verification",
-        "missing": "file not found"
+        "missing": "file not found",
+        "incomplete": "INCOMPLETE"
+      },
+      "incomplete": "INCOMPLETE archive: {count} item(s) are missing from it.",
+      "reason": {
+        "unsafe_name": "name that cannot be restored on Windows",
+        "link": "link, not followed",
+        "unreadable": "could not be read (locked or no permission)",
+        "keeps_changing": "kept changing while being read",
+        "damaged_history": "stored note version is damaged",
+        "damaged_journal": "operation journal is damaged; its bytes are kept as they are",
+        "missing_folder": "expected folder is missing (if you removed it on purpose, run configure again)",
+        "empty_folder": "expected folder is empty (if you emptied it on purpose, run configure again)"
       }
     }
   },
@@ -1392,7 +1404,10 @@
       "target_not_empty": "The target is not an empty folder: {path}. Import never overwrites.",
       "targets_overlap": "The two targets must not contain each other: {vault} and {memory}.",
       "bad_time": "'{value}' is not a time in HH:MM form.",
-      "schedule_failed": "The task could not be registered ({detail}). Your backup settings are kept. Run this by other means, for example once a day:\n  {command}"
+      "schedule_failed": "The task could not be registered ({detail}). Your backup settings are kept. Run this by other means, for example once a day:\n  {command}",
+      "vault_missing": "The vault folder {path} is not there. Nothing was backed up. Is its drive connected?",
+      "essential_unreadable": "{path} could not be taken ({reason}). No archive can be restored without it.",
+      "vault_too_busy": "The vault kept writers waiting beyond {seconds} s; no archive was written. Try again when fewer changes are being made."
     },
     "notice": {
       "client_config_unreadable": "{count} client configuration(s) could not be read: check that no write folder is missing from the archive.",
@@ -1406,7 +1421,8 @@
       "same_volume": "{path} is on the same volume as the vault: a disk failure would take both.",
       "restored_pending": "The archive holds a pending operation, restored as is. Run 'datacron ops inspect' on the restored vault.",
       "restored_without_history": "This archive has no previous note versions: reverts to them will report missing history.",
-      "index_failed": "Files are restored but the index was not built ({detail}). Run 'datacron reindex'."
+      "index_failed": "Files are restored but the index was not built ({detail}). Run 'datacron reindex'.",
+      "renamed": "{name} was restored as {restored}: this disk cannot hold both names."
     }
   }
 }

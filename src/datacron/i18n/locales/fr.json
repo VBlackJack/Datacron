@@ -736,7 +736,19 @@
         "light": "sans historique",
         "pending": "opération en attente",
         "unverified": "vérification échouée",
-        "missing": "fichier introuvable"
+        "missing": "fichier introuvable",
+        "incomplete": "INCOMPLÈTE"
+      },
+      "incomplete": "Archive INCOMPLÈTE : il lui manque {count} élément(s).",
+      "reason": {
+        "unsafe_name": "nom impossible à restaurer sous Windows",
+        "link": "lien, non suivi",
+        "unreadable": "lecture impossible (verrouillé ou accès refusé)",
+        "keeps_changing": "modifié sans cesse pendant la lecture",
+        "damaged_history": "version stockée d'une note endommagée",
+        "damaged_journal": "journal des opérations endommagé ; ses octets sont conservés tels quels",
+        "missing_folder": "dossier attendu absent (s'il a été supprimé volontairement, relance configure)",
+        "empty_folder": "dossier attendu vide (s'il a été vidé volontairement, relance configure)"
       }
     }
   },
@@ -1392,7 +1404,10 @@
       "target_not_empty": "La cible n'est pas un dossier vide : {path}. L'import n'écrase jamais.",
       "targets_overlap": "Les deux cibles ne doivent pas se contenir : {vault} et {memory}.",
       "bad_time": "'{value}' n'est pas une heure au format HH:MM.",
-      "schedule_failed": "La tâche n'a pas pu être enregistrée ({detail}). Vos réglages de sauvegarde sont conservés. Lancez ceci autrement, par exemple une fois par jour :\n  {command}"
+      "schedule_failed": "La tâche n'a pas pu être enregistrée ({detail}). Vos réglages de sauvegarde sont conservés. Lancez ceci autrement, par exemple une fois par jour :\n  {command}",
+      "vault_missing": "Le dossier du vault {path} est introuvable. Rien n'a été sauvegardé. Son disque est-il branché ?",
+      "essential_unreadable": "{path} n'a pas pu être pris ({reason}). Aucune archive n'est restaurable sans ce fichier.",
+      "vault_too_busy": "Le vault aurait fait attendre les écritures plus de {seconds} s ; aucune archive n'a été écrite. Réessayez quand il y a moins de modifications."
     },
     "notice": {
       "client_config_unreadable": "{count} configuration(s) de client illisible(s) : vérifiez qu'aucun dossier d'écriture ne manque dans l'archive.",
@@ -1406,7 +1421,8 @@
       "same_volume": "{path} est sur le même volume que le vault : une panne de disque emporterait les deux.",
       "restored_pending": "L'archive contient une opération en attente, restaurée telle quelle. Lancez 'datacron ops inspect' sur le vault restauré.",
       "restored_without_history": "Cette archive ne contient pas les versions précédentes des notes : un retour arrière vers elles signalera un historique absent.",
-      "index_failed": "Les fichiers sont restaurés mais l'index n'a pas été construit ({detail}). Lancez 'datacron reindex'."
+      "index_failed": "Les fichiers sont restaurés mais l'index n'a pas été construit ({detail}). Lancez 'datacron reindex'.",
+      "renamed": "{name} a été restauré sous {restored} : ce disque ne peut pas contenir les deux noms."
     }
   }
 }

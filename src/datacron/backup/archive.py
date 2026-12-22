@@ -36,7 +36,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final
+from typing import IO, Final
 from uuid import uuid4
 
 from datacron import __version__
@@ -44,6 +44,13 @@ from datacron.backup import BackupError, Notice
 from datacron.backup.layout import (
     DOCS_ROLE,
     MEMORY_ROLE,
+    REASON_CHANGING,
+    REASON_DAMAGED_HISTORY,
+    REASON_DAMAGED_JOURNAL,
+    REASON_EMPTY_FOLDER,
+    REASON_MISSING_FOLDER,
+    REASON_UNREADABLE,
+    REASON_UNSAFE_NAME,
     VaultSources,
     count_documents_left_out,
     iter_history,
@@ -74,6 +81,7 @@ __all__ = [
     "MANIFEST_NAME",
     "ArchiveEntry",
     "Manifest",
+    "Problem",
     "Snapshot",
     "extract_archive",
     "publish_file",
@@ -101,8 +109,12 @@ _MAX_NAME_PART_BYTES: Final[int] = 255
 _CHUNK_BYTES: Final[int] = 1024 * 1024
 _STABLE_READ_ATTEMPTS: Final[int] = 5
 _STABLE_READ_PAUSE_SECONDS: Final[float] = 0.05
-_ZIP_EPOCH: Final[tuple[int, int, int, int, int, int]] = (1980, 1, 1, 0, 0, 0)
-_ZIP_MAX_YEAR: Final[int] = 2107
+# Modification times are kept inside what a ZIP date can hold: 1980 to 2107.
+_MIN_MTIME_NS: Final[int] = 315_619_200 * 10**9
+_MAX_MTIME_NS: Final[int] = 4_354_732_800 * 10**9
+# How long the writer locks may be held. A writer gives up after its own five seconds.
+LOCKED_BUDGET_SECONDS: Final[float] = 2.0
+LOCKED_ATTEMPTS: Final[int] = 3
 _ZIP_ENCRYPTED_FLAG: Final[int] = 0x1
 _MAX_LISTED: Final[int] = 10
 
@@ -120,6 +132,8 @@ _ULID_PATHS: Final[tuple[str, ...]] = (
     f"{SIDECAR_DIR_NAME}/{ULID_SIDECAR_FILENAME}",
     f"{SIDECAR_DIR_NAME}/{MIGRATED_ULID_SIDECAR_FILENAME}",
 )
+# Never skipped: without one of these an archive cannot be restored faithfully.
+_ESSENTIAL_PATHS: Final[tuple[str, ...]] = (_CONFIG_PATH, _JOURNAL_PATH, *_ULID_PATHS)
 _PENDING_PREFIXES: Final[tuple[str, ...]] = (
     f"{_OPLOG_PREFIX}pending/",
     f"{_OPLOG_PREFIX}batches/pending/",
@@ -153,6 +167,15 @@ class ArchiveEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class Problem:
+    """One file or folder an archive could not hold, and why."""
+
+    role: str
+    path: str
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
 class Manifest:
     """The description every archive carries, readable without Datacron."""
 
@@ -168,6 +191,11 @@ class Manifest:
     write_folders: tuple[tuple[str, str], ...]
     runbook_vault: tuple[str, str] | None
     files: tuple[ArchiveEntry, ...]
+    problems: tuple[Problem, ...] = ()
+
+    @property
+    def incomplete(self) -> bool:
+        return bool(self.problems)
 
     def to_bytes(self) -> bytes:
         payload = {
@@ -181,6 +209,11 @@ class Manifest:
             "pending_operation": self.pending_operation,
             "journal_torn_tail": self.journal_torn_tail,
             "missing_history": self.missing_history,
+            "incomplete": self.incomplete,
+            "problems": [
+                {"role": item.role, "path": item.path, "reason": item.reason}
+                for item in self.problems
+            ],
             "write_folders": [{"role": role, "path": path} for role, path in self.write_folders],
             "runbook_vault": None
             if self.runbook_vault is None
@@ -203,7 +236,9 @@ class Manifest:
 class _Staged:
     entry: ArchiveEntry
     staged: Path
+    source: Path
     source_size: int
+    source_mtime_ns: int
 
 
 @dataclass(slots=True)
@@ -214,10 +249,17 @@ class Snapshot:
     created: datetime
     set_id: str
     files: dict[tuple[str, str], _Staged] = field(default_factory=dict)
+    problems: dict[tuple[str, str], str] = field(default_factory=dict)
+    held_folders: tuple[Path, ...] = ()
     pending_operation: bool = False
     notices: list[Notice] = field(default_factory=list)
     documents_left_out: int = 0
     locked_seconds: float = 0.0
+
+    def listed_problems(self) -> tuple[Problem, ...]:
+        return tuple(
+            Problem(role, path, reason) for (role, path), reason in sorted(self.problems.items())
+        )
 
 
 def validate_entry_path(path: str) -> None:
@@ -237,8 +279,11 @@ def validate_entry_path(path: str) -> None:
 
 
 def _validate_inventory(entries: tuple[ArchiveEntry, ...]) -> None:
-    """Refuse two names that would land on one file of a case-insensitive filesystem."""
-    spellings: dict[tuple[str, str], str] = {}
+    """Refuse a name that is unsafe or listed twice, and a file that is also a folder.
+
+    Names that differ only by case or Unicode form are legitimate: an import onto a
+    filesystem that cannot hold both gives the second a suffix.
+    """
     files: set[tuple[str, str]] = set()
     folders: set[tuple[str, str]] = set()
     for entry in entries:
@@ -248,20 +293,13 @@ def _validate_inventory(entries: tuple[ArchiveEntry, ...]) -> None:
         parts = entry.path.split("/")
         if entry.role == DOCS_ROLE and parts[0].casefold() == SIDECAR_DIR_NAME:
             raise BackupError("backup.error.unsafe_name", path=entry.name)
-        for depth in range(1, len(parts) + 1):
-            prefix = "/".join(parts[:depth])
-            key = (entry.role, unicodedata.normalize("NFC", prefix).casefold())
-            if spellings.setdefault(key, prefix) != prefix:
-                raise BackupError("backup.error.name_collision", path=entry.name)
-            if depth < len(parts):
-                folders.add(key)
-            elif key in files:
-                raise BackupError("backup.error.name_collision", path=entry.name)
-            else:
-                files.add(key)
+        folders.update((entry.role, "/".join(parts[:depth])) for depth in range(1, len(parts)))
+        if (entry.role, entry.path) in files:
+            raise BackupError("backup.error.name_collision", path=entry.name)
+        files.add((entry.role, entry.path))
     clashes = files & folders
     if clashes:
-        raise BackupError("backup.error.name_collision", path=spellings[min(clashes)])
+        raise BackupError("backup.error.name_collision", path=min(clashes)[1])
 
 
 def _stable_read(path: Path) -> tuple[bytes, os.stat_result] | None:
@@ -283,6 +321,13 @@ def _stable_read(path: Path) -> tuple[bytes, os.stat_result] | None:
     raise BlockingIOError(str(path))
 
 
+def _is_essential(role: str, relative: str) -> bool:
+    """Return whether ``relative`` is, or contains, a file no archive may lack."""
+    return role == MEMORY_ROLE and any(
+        path == relative or path.startswith(f"{relative}/") for path in _ESSENTIAL_PATHS
+    )
+
+
 class _Stager:
     """Copy source files into numbered staging files, short enough for any filesystem."""
 
@@ -291,12 +336,39 @@ class _Stager:
         self._snapshot = snapshot
         self._count = 0
 
-    def copy(self, role: str, relative: str, source: Path) -> None:
-        key = (role, relative)
-        read = _stable_read(source)
+    def report(self, role: str, relative: str, reason: str) -> None:
+        """Label one entry left aside; refuse when the archive cannot do without it."""
+        if _is_essential(role, relative):
+            raise BackupError("backup.error.essential_unreadable", path=relative, reason=reason)
+        self.drop((role, relative))
+        self._snapshot.problems[(role, relative)] = reason
+
+    def drop(self, key: tuple[str, str]) -> None:
         previous = self._snapshot.files.pop(key, None)
         if previous is not None:
             previous.staged.unlink(missing_ok=True)
+
+    def copy(self, role: str, relative: str, source: Path) -> None:
+        """Take one file, or label why it could not be taken.
+
+        Raises :class:`BlockingIOError` when it keeps changing.
+        """
+        key = (role, relative)
+        try:
+            validate_entry_path(relative)
+        except BackupError:
+            self.report(role, relative, REASON_UNSAFE_NAME)
+            return
+        try:
+            read = _stable_read(source)
+        except BlockingIOError:
+            self.drop(key)
+            raise
+        except OSError:
+            self.report(role, relative, REASON_UNREADABLE)
+            return
+        self.drop(key)
+        self._snapshot.problems.pop(key, None)
         if read is None:
             return
         data, source_stat = read
@@ -304,18 +376,22 @@ class _Stager:
         staged = self._staging / f"{self._count:08d}"
         staged.write_bytes(data)
         digest = hashlib.sha256(data).hexdigest()
-        entry = ArchiveEntry(role, relative, len(data), digest, source_stat.st_mtime_ns)
-        self._snapshot.files[key] = _Staged(entry, staged, source_stat.st_size)
+        mtime_ns = min(max(source_stat.st_mtime_ns, _MIN_MTIME_NS), _MAX_MTIME_NS)
+        entry = ArchiveEntry(role, relative, len(data), digest, mtime_ns)
+        self._snapshot.files[key] = _Staged(
+            entry, staged, source, source_stat.st_size, source_stat.st_mtime_ns
+        )
 
     def copy_blob(self, relative: str, source: Path) -> None:
         try:
             self.copy(MEMORY_ROLE, relative, source)
         except BlockingIOError:
+            self.report(MEMORY_ROLE, relative, REASON_CHANGING)
             return
         held = self._snapshot.files.get((MEMORY_ROLE, relative))
         if held is not None and held.entry.sha256 != source.name:
-            # Keeping a damaged blob would make every later backup unpublishable.
-            del self._snapshot.files[(MEMORY_ROLE, relative)]
+            # A damaged blob is left out, so that the rest stays restorable.
+            self.report(MEMORY_ROLE, relative, REASON_DAMAGED_HISTORY)
             notice = Notice("backup.notice.corrupt_history", {"name": source.name})
             if notice not in self._snapshot.notices:
                 self._snapshot.notices.append(notice)
@@ -344,36 +420,106 @@ def _writer_locks(sources: VaultSources, timeout_seconds: float) -> Iterator[Non
         raise BackupError("backup.error.lock_busy", path=str(sources.memory_base)) from exc
 
 
-def _catch_up(sources: VaultSources, stager: _Stager, snapshot: Snapshot, history: bool) -> None:
-    """Under the writer locks: recopy what moved, drop what vanished, add what appeared."""
-    present: set[tuple[str, str]] = set()
-    for role, relative, source in iter_vault_files(sources):
-        present.add((role, relative))
-        held = snapshot.files.get((role, relative))
-        if held is not None and not relative.startswith(_LOCKED_ONLY):
-            try:
-                current = os.stat(source)
-            except FileNotFoundError:
-                present.discard((role, relative))
-                continue
-            if (current.st_size, current.st_mtime_ns) == (held.source_size, held.entry.mtime_ns):
-                continue
-        try:
-            stager.copy(role, relative, source)
-        except BlockingIOError as exc:
-            raise BackupError("backup.error.file_keeps_changing", path=str(source)) from exc
+class _OverBudgetError(Exception):
+    """The locked pass took too long: release the writer and start it again."""
+
+
+def _forget_gone(
+    stager: _Stager,
+    snapshot: Snapshot,
+    present: set[tuple[str, str]],
+    odd: set[tuple[str, str]],
+) -> None:
+    """Drop the files and labels of entries that are no longer there."""
     for key in list(snapshot.files):
         if key not in present and not key[1].startswith(_HISTORY_PREFIX):
-            del snapshot.files[key]
-    snapshot.pending_operation = any(
-        relative.startswith(_PENDING_PREFIXES)
-        and not is_os_metadata_file(sources.memory_base / relative)
-        for _role, relative in present
-    )
+            stager.drop(key)
+    for key, reason in list(snapshot.problems.items()):
+        gone = key not in present and key not in odd
+        if gone and not key[1].startswith(_HISTORY_PREFIX) and reason != REASON_DAMAGED_JOURNAL:
+            del snapshot.problems[key]
+
+
+def _needs_copy(
+    snapshot: Snapshot, key: tuple[str, str], status: os.stat_result, *, locked: bool
+) -> bool:
+    if key[1].startswith(_LOCKED_ONLY):
+        return locked
+    held = snapshot.files.get(key)
+    if held is not None:
+        return (status.st_size, status.st_mtime_ns) != (held.source_size, held.source_mtime_ns)
+    # Under the lock, what already failed without it is not retried: the writer waits.
+    return not (locked and key in snapshot.problems)
+
+
+def _synchronise(
+    sources: VaultSources,
+    stager: _Stager,
+    snapshot: Snapshot,
+    *,
+    history: bool,
+    deadline: float | None,
+) -> None:
+    """Copy what moved, drop what vanished, add what appeared.
+
+    With a ``deadline`` the writer locks are held: the state being committed is
+    copied too, and the pass stops as soon as the deadline is past.
+    """
+    locked = deadline is not None
+
+    def check_budget() -> None:
+        if deadline is not None and time.monotonic() > deadline:
+            raise _OverBudgetError
+
+    present: set[tuple[str, str]] = set()
+    odd: set[tuple[str, str]] = set()
+
+    def report(role: str, relative: str, reason: str) -> None:
+        stager.report(role, relative, reason)
+        odd.add((role, relative))
+
+    changed: list[tuple[str, str, Path]] = []
+    for role, relative, source, status in iter_vault_files(sources, report):
+        check_budget()
+        present.add((role, relative))
+        if _needs_copy(snapshot, (role, relative), status, locked=locked):
+            changed.append((role, relative, source))
+    for role, relative, source in changed:
+        check_budget()
+        try:
+            stager.copy(role, relative, source)
+        except BlockingIOError:
+            if locked:
+                stager.report(role, relative, REASON_CHANGING)
+    _forget_gone(stager, snapshot, present, odd)
+    if locked:
+        snapshot.pending_operation = any(
+            relative.startswith(_PENDING_PREFIXES)
+            and not is_os_metadata_file(sources.memory_base / relative)
+            for _role, relative in present
+        )
     if history:
         for _role, relative, source in iter_history(sources):
-            if (MEMORY_ROLE, relative) not in snapshot.files:
+            check_budget()
+            key = (MEMORY_ROLE, relative)
+            if key not in snapshot.files and key not in snapshot.problems:
                 stager.copy_blob(relative, source)
+
+
+def _check_folders(sources: VaultSources, snapshot: Snapshot) -> None:
+    """Label every expected folder that gave no file, and remember those that did."""
+    parents: set[str] = set()
+    for item in snapshot.files.values():
+        parents.update(os.path.normcase(parent) for parent in item.source.parents)
+    snapshot.held_folders = tuple(
+        folder for folder in sources.tracked if os.path.normcase(folder) in parents
+    )
+    for folder in dict.fromkeys((*sources.required, *sources.held)):
+        if os.path.normcase(folder) in parents:
+            continue
+        role, relative = _relative_folder(sources, folder) or (DOCS_ROLE, str(folder))
+        reason = REASON_EMPTY_FOLDER if folder.is_dir() else REASON_MISSING_FOLDER
+        snapshot.problems.setdefault((role, relative), reason)
 
 
 @contextmanager
@@ -402,21 +548,35 @@ def snapshot_vault(
             for _role, relative, source in iter_history(sources):
                 stager.copy_blob(relative, source)
         phase("history")
-        for role, relative, source in iter_vault_files(sources):
-            if relative.startswith(_LOCKED_ONLY):
-                continue
-            try:
-                stager.copy(role, relative, source)
-            except BlockingIOError:
-                continue  # taken again under the locks
+        _synchronise(sources, stager, snapshot, history=False, deadline=None)
         phase("copied")
-        started = time.monotonic()
-        with _writer_locks(sources, lock_timeout_seconds):
-            phase("locked")
-            _catch_up(sources, stager, snapshot, include_history)
-        snapshot.locked_seconds = time.monotonic() - started
+        for attempt in range(1, LOCKED_ATTEMPTS + 1):
+            try:
+                with _writer_locks(sources, lock_timeout_seconds):
+                    started = time.monotonic()
+                    phase("locked")
+                    _synchronise(
+                        sources,
+                        stager,
+                        snapshot,
+                        history=include_history,
+                        deadline=started + LOCKED_BUDGET_SECONDS,
+                    )
+                    snapshot.locked_seconds = time.monotonic() - started
+                break
+            except _OverBudgetError:
+                phase("released")
+                if attempt == LOCKED_ATTEMPTS:
+                    raise BackupError(
+                        "backup.error.vault_too_busy", seconds=LOCKED_BUDGET_SECONDS
+                    ) from None
+                _synchronise(sources, stager, snapshot, history=include_history, deadline=None)
         phase("released")
-        snapshot.documents_left_out = count_documents_left_out(sources, set(snapshot.files))
+        _check_folders(sources, snapshot)
+        try:
+            snapshot.documents_left_out = count_documents_left_out(sources, set(snapshot.files))
+        except OSError:
+            snapshot.documents_left_out = 0  # a courtesy count never fails a run
         if snapshot.pending_operation:
             snapshot.notices.append(Notice("backup.notice.pending_operation"))
         yield snapshot
@@ -446,10 +606,13 @@ def _journal_records(data: bytes, work: Path) -> tuple[list[tuple[str | None, bo
     raise BackupError("backup.error.journal_invalid", detail=str(failure)) from failure
 
 
-def _check_sidecar(files: Mapping[str, Callable[[], bytes]], work: Path) -> tuple[int, bool]:
-    """Load the configuration, identities and journal; return missing history and torn tail.
+def _check_sidecar(
+    files: Mapping[str, Callable[[], bytes]], work: Path
+) -> tuple[int, bool, str | None]:
+    """Load the configuration, identities and journal.
 
-    ``files`` maps memory-relative sidecar paths to readers of their bytes.
+    ``files`` maps memory-relative sidecar paths to readers of their bytes. Return the
+    missing history, whether the tail is torn, and why the journal cannot be read.
     """
     config = work / VAULT_CONFIG_FILENAME
     if _CONFIG_PATH not in files:
@@ -468,10 +631,13 @@ def _check_sidecar(files: Mapping[str, Callable[[], bytes]], work: Path) -> tupl
             except ValueError as exc:
                 raise BackupError("backup.error.identities_invalid", detail=str(exc)) from exc
     journal = files[_JOURNAL_PATH]() if _JOURNAL_PATH in files else b""
-    records, torn = _journal_records(journal, work)
+    try:
+        records, torn = _journal_records(journal, work)
+    except BackupError as exc:
+        return 0, False, str(exc.params.get("detail"))
     wanted = {before for before, stored in records if stored and before is not None}
     missing = sum(1 for digest in wanted if f"{_HISTORY_PREFIX}{digest}" not in files)
-    return missing, torn
+    return missing, torn, None
 
 
 def _relative_folder(sources: VaultSources, folder: Path) -> tuple[str, str] | None:
@@ -483,7 +649,7 @@ def _relative_folder(sources: VaultSources, folder: Path) -> tuple[str, str] | N
 
 
 def _zip_info(entry: ArchiveEntry) -> zipfile.ZipInfo:
-    moment = time.localtime(max(entry.mtime_ns, 0) / 1e9)
+    moment = time.localtime(entry.mtime_ns / 1e9)
     date_time = (
         moment.tm_year,
         moment.tm_mon,
@@ -492,8 +658,6 @@ def _zip_info(entry: ArchiveEntry) -> zipfile.ZipInfo:
         moment.tm_min,
         moment.tm_sec,
     )
-    if not _ZIP_EPOCH[0] <= moment.tm_year <= _ZIP_MAX_YEAR:
-        date_time = _ZIP_EPOCH
     info = zipfile.ZipInfo(entry.name, date_time=date_time)
     info.external_attr = (stat.S_IFREG | 0o600) << 16
     return info
@@ -514,7 +678,9 @@ def write_archive(snapshot: Snapshot, target: Path, *, include_history: bool) ->
         if item.entry.role == MEMORY_ROLE and item.entry.path.startswith(SIDECAR_DIR_NAME)
     }
     with tempfile.TemporaryDirectory(prefix=_STAGING_PREFIX) as work:
-        missing, torn = _check_sidecar(view, Path(work).resolve())
+        missing, torn, damaged = _check_sidecar(view, Path(work).resolve())
+    if damaged is not None:
+        snapshot.problems[(MEMORY_ROLE, _JOURNAL_PATH)] = REASON_DAMAGED_JOURNAL
     sources = snapshot.sources
     folders = [_relative_folder(sources, folder) for folder in sources.write_folders]
     manifest = Manifest(
@@ -532,6 +698,7 @@ def write_archive(snapshot: Snapshot, target: Path, *, include_history: bool) ->
         if sources.runbook_vault is None
         else _relative_folder(sources, sources.runbook_vault),
         files=entries,
+        problems=snapshot.listed_problems(),
     )
     with zipfile.ZipFile(target, "x", compression=zipfile.ZIP_DEFLATED) as archive:
         for item in staged:
@@ -574,9 +741,19 @@ def _entry(row: object) -> ArchiveEntry:
         and size >= 0
         and isinstance(digest, str)
         and type(mtime_ns) is int
+        and _MIN_MTIME_NS <= mtime_ns <= _MAX_MTIME_NS
     ):
         raise BackupError("backup.error.invalid_manifest", detail="files")
     return ArchiveEntry(role, path, size, digest, mtime_ns)
+
+
+def _problem(row: object) -> Problem:
+    if not isinstance(row, dict):
+        raise BackupError("backup.error.invalid_manifest", detail="problems")
+    role, path, reason = row.get("role"), row.get("path"), row.get("reason")
+    if not (isinstance(role, str) and isinstance(path, str) and isinstance(reason, str)):
+        raise BackupError("backup.error.invalid_manifest", detail="problems")
+    return Problem(role, path, reason)
 
 
 def _parse_manifest(raw: bytes) -> Manifest:
@@ -598,11 +775,13 @@ def _parse_manifest(raw: bytes) -> Manifest:
     rows, layout = payload.get("files"), payload.get("layout")
     folders, runbooks = payload.get("write_folders"), payload.get("runbook_vault")
     missing = payload.get("missing_history")
+    problems = payload.get("problems", [])
     if not (
         isinstance(rows, list)
         and layout in {"single", "dual"}
         and isinstance(folders, list)
         and type(missing) is int
+        and isinstance(problems, list)
     ):
         raise BackupError("backup.error.invalid_manifest", detail="layout")
     return Manifest(
@@ -618,6 +797,7 @@ def _parse_manifest(raw: bytes) -> Manifest:
         write_folders=tuple(_folder(folder) for folder in folders),
         runbook_vault=None if runbooks is None else _folder(runbooks),
         files=tuple(_entry(row) for row in rows),
+        problems=tuple(_problem(row) for row in problems),
     )
 
 
@@ -657,39 +837,67 @@ def _read_members(archive: zipfile.ZipFile) -> Manifest:
 
 
 def _is_checked_sidecar(entry: ArchiveEntry) -> bool:
-    return entry.role == MEMORY_ROLE and entry.path.startswith(f"{SIDECAR_DIR_NAME}/")
+    """Only the configuration, identities and journal are ever held in memory."""
+    return entry.role == MEMORY_ROLE and entry.path in _ESSENTIAL_PATHS
 
 
-def _copy_member(archive: zipfile.ZipFile, entry: ArchiveEntry, target: Path | None) -> bytes:
-    """Stream one member, verifying size and hash, into ``target`` when given.
+def _copy_member(archive: zipfile.ZipFile, entry: ArchiveEntry, stream: IO[bytes] | None) -> bytes:
+    """Stream one member, verifying size and hash, into ``stream`` when given.
 
-    Return the bytes of a sidecar file that is checked afterwards, else nothing.
+    Return the bytes of a file that is checked afterwards, else nothing.
     """
     digest = hashlib.sha256()
     size = 0
     kept = bytearray()
     is_blob = entry.path.startswith(_HISTORY_PREFIX)
-    keep = _is_checked_sidecar(entry) and not is_blob
+    keep = _is_checked_sidecar(entry)
     with archive.open(entry.name) as source:
-        stream = None if target is None else target.open("xb")
-        try:
-            while chunk := source.read(_CHUNK_BYTES):
-                size += len(chunk)
-                if size > entry.size:
-                    break
-                digest.update(chunk)
-                if keep:
-                    kept.extend(chunk)
-                if stream is not None:
-                    stream.write(chunk)
-        finally:
+        while chunk := source.read(_CHUNK_BYTES):
+            size += len(chunk)
+            if size > entry.size:
+                break
+            digest.update(chunk)
+            if keep:
+                kept.extend(chunk)
             if stream is not None:
-                stream.close()
+                stream.write(chunk)
     if size != entry.size or digest.hexdigest() != entry.sha256:
         raise BackupError("backup.error.content_differs", path=entry.name)
     if is_blob and entry.path != f"{_HISTORY_PREFIX}{entry.sha256}":
         raise BackupError("backup.error.content_differs", path=entry.name)
     return bytes(kept)
+
+
+def _suffixed(path: Path, number: int) -> Path:
+    return path.with_name(f"{path.stem} ({number}){path.suffix}")
+
+
+def _free_folder(root: Path, parts: list[str]) -> Path:
+    """Create the folders of one entry, stepping aside from a file holding a name."""
+    folder = root
+    for part in parts:
+        candidate, number = folder / part, 1
+        while candidate.exists() and not candidate.is_dir():
+            number += 1
+            candidate = _suffixed(folder / part, number)
+        candidate.mkdir(exist_ok=True)
+        folder = candidate
+    return folder
+
+
+def _create(root: Path, relative: str) -> tuple[Path, IO[bytes]]:
+    """Open a new file for ``relative``; a name the filesystem holds already gets a suffix."""
+    *parents, name = relative.split("/")
+    wanted = _free_folder(root, parents) / name
+    candidate, number = wanted, 1
+    while True:
+        try:
+            return candidate, candidate.open("xb")
+        except OSError:
+            if not os.path.lexists(candidate):
+                raise
+            number += 1
+            candidate = _suffixed(wanted, number)
 
 
 @contextmanager
@@ -711,22 +919,41 @@ def _reader(content: bytes) -> Callable[[], bytes]:
 def _verify_members(
     archive: zipfile.ZipFile,
     manifest: Manifest,
-    target_of: Callable[[ArchiveEntry], Path | None],
-) -> None:
+    roots: Mapping[str, Path] | None,
+) -> tuple[dict[ArchiveEntry, Path], list[tuple[str, str]]]:
+    """Check every member, writing it under ``roots`` when given.
+
+    Return where each file landed, and ``(name, restored name)`` for those renamed.
+    """
     sidecar: dict[str, Callable[[], bytes]] = {}
+    written: dict[ArchiveEntry, Path] = {}
+    renamed: list[tuple[str, str]] = []
     for entry in manifest.files:
-        content = _copy_member(archive, entry, target_of(entry))
+        if roots is None:
+            content = _copy_member(archive, entry, None)
+        else:
+            target, stream = _create(roots[entry.role], entry.path)
+            with stream:
+                content = _copy_member(archive, entry, stream)
+            written[entry] = target
+            landed = target.relative_to(roots[entry.role]).as_posix()
+            if landed != entry.path:
+                renamed.append((entry.name, f"{entry.role}/{landed}"))
         if _is_checked_sidecar(entry):
             sidecar[entry.path] = _reader(content)
     with tempfile.TemporaryDirectory(prefix=_STAGING_PREFIX) as work:
-        _check_sidecar(sidecar, Path(work).resolve())
+        _missing, _torn, damaged = _check_sidecar(sidecar, Path(work).resolve())
+    labelled = Problem(MEMORY_ROLE, _JOURNAL_PATH, REASON_DAMAGED_JOURNAL) in manifest.problems
+    if damaged is not None and not labelled:
+        raise BackupError("backup.error.journal_invalid", detail=damaged)
+    return written, renamed
 
 
 def verify_archive(path: Path) -> Manifest:
     """Prove every file, name, hash, and the journal, configuration and identities."""
     with _opened(path) as archive:
         manifest = _read_members(archive)
-        _verify_members(archive, manifest, lambda _entry: None)
+        _verify_members(archive, manifest, None)
     return manifest
 
 
@@ -736,24 +963,20 @@ def read_manifest(path: Path) -> Manifest:
         return _read_members(archive)
 
 
-def extract_archive(path: Path, roots: Mapping[str, Path]) -> Manifest:
+def extract_archive(
+    path: Path, roots: Mapping[str, Path]
+) -> tuple[Manifest, list[tuple[str, str]]]:
     """Verify and write every file under the folder of its role, restoring its mtime.
 
     ``roots`` are empty folders the caller created: every file is opened exclusively.
+    Return the manifest and the files that had to be renamed.
     """
-
-    def target_of(entry: ArchiveEntry) -> Path:
-        target = roots[entry.role].joinpath(*entry.path.split("/"))
-        target.parent.mkdir(parents=True, exist_ok=True)
-        return target
-
     with _opened(path) as archive:
         manifest = _read_members(archive)
-        _verify_members(archive, manifest, target_of)
-    for entry in manifest.files:
-        target = roots[entry.role].joinpath(*entry.path.split("/"))
+        written, renamed = _verify_members(archive, manifest, roots)
+    for entry, target in written.items():
         os.utime(target, ns=(entry.mtime_ns, entry.mtime_ns))
-    return manifest
+    return manifest, renamed
 
 
 def _file_digest(path: Path) -> str:
