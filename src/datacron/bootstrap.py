@@ -32,6 +32,7 @@ import yaml
 from ulid import ULID
 
 from datacron import __version__
+from datacron.config_contract import ConfigPendingBatchError
 from datacron.core.config import (
     DEFAULT_ENCODING,
     DEFAULT_EXCLUDED_FILES,
@@ -58,6 +59,8 @@ from datacron.core.paths import (
 )
 from datacron.core.query_expansion import query_expansion_seed
 from datacron.core.scope import assert_path_chain_without_links
+from datacron.core.vault import has_pending_batch_receipt
+from datacron.i18n import t
 
 __all__ = ["DEFAULT_DRAFTS_FOLDER", "DEFAULT_JOURNAL_FOLDER", "BootstrapResult", "initialize_vault"]
 
@@ -181,6 +184,9 @@ def initialize_vault(
         else nullcontext()
     )
     with lock:
+        # Recovery compares VAULT.yaml with the pending receipt.
+        if has_pending_batch_receipt(sidecar):
+            raise ConfigPendingBatchError(t("config_contract.pending_batch"))
         assert_path_chain_without_links(config_path, anchor=sidecar_host, allow_missing=True)
         atomic_durable_write(
             config_path,

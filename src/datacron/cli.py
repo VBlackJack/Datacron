@@ -495,8 +495,12 @@ def init(
         elif settings.vault_root.expanduser().resolve() == vault_path.expanduser().resolve():
             sidecar_memory_root = env_memory
 
+    from datacron.config_contract import ConfigPendingBatchError  # noqa: PLC0415
+
     try:
         result = initialize_vault(vault_path, force=force, memory_root=sidecar_memory_root)
+    except ConfigPendingBatchError as exc:
+        _error(t("config_contract.pending_batch"), exit_code=exc.exit_code)
     except (NotADirectoryError, LinkedPathError, VaultLockBusyError) as exc:
         _error(str(exc))
 

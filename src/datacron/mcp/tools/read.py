@@ -104,6 +104,7 @@ from datacron.mcp.tools.search import (
     _repair_clock,
     _repair_index_on_read,
     collect_skipped_repairs,
+    unswept_notes,
 )
 from datacron.organization.freshness import freshness_payload, utc_today
 
@@ -263,6 +264,12 @@ async def _list_notes_impl(
             returned, total, consumed = indexed_page
             start = min(offset, total)
             skipped = consumed[-1] - len(returned)
+            # A new note the sweep could not read has no row to be listed from.
+            unlisted = [
+                path
+                for path in unswept_notes(app, folder)
+                if await app.store.get_note_id(path) is None
+            ]
     except (FileNotFoundError, ValueError, PathConfinementError) as exc:
         return _error_response(
             "list_notes",
