@@ -140,8 +140,12 @@ class FTS5Store(Protocol):
         """
         ...
 
-    async def delete_note(self, note_id: str) -> None:
-        """Remove a Note and all its Chunks. No error if absent."""
+    async def delete_note(self, note_id: str, *, rel_path: str | None = None) -> bool:
+        """Remove a Note and all its Chunks. No error if absent.
+
+        With ``rel_path`` the Note is removed only while it is still indexed there.
+        Returns whether the removal ran.
+        """
         ...
 
     async def record_mtime(self, note_id: str, fs_mtime_ns: int) -> None:
