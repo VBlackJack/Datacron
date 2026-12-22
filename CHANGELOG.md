@@ -7,27 +7,28 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
-## [Unreleased]
+## [2026.1222.01] - 2026-12-22
 
 ### Added
 
 - **Application icon**: `datacron.exe`, its Windows shortcuts, the uninstall entry, the installer and the Companion browser tab now show the Datacron icon.
-- **Documents in regular backups**: `datacron backup configure --include-docs` takes every file of the vaults, and `--without-docs` undoes it. In a terminal, `configure` asks when files would be left out. The choice follows the vault. **Upgrade**: version 2026.1222.00 cannot read the new settings. To go back to it, run `backup configure --remove` with the current version first, then `backup configure` with the old one; the archives stay.
-- **Git repositories are backed up with their history**, wherever they are inside what an archive takes, light archives and `export --no-history` included. The import recreates the empty folders git needs, says how many repositories the archive holds, and warns to open them only if its author is trusted. History a repository keeps outside the archive is named.
+- **Documents in regular backups**: `datacron backup configure --include-docs` takes every file of the vaults, and `--without-docs` undoes it. In a terminal, `configure` asks when files would be left out. The choice follows the vault. **Upgrade**: version 2026.1222.00 cannot read the new settings. To go back to it, first run `datacron backup configure --remove --vault <folder> --memory-vault <folder>` with the current version for each configured vault (`--vault` alone for a single vault), then `backup configure` with the old one. The archives stay, but the old version neither lists nor rotates them. A script that runs `configure` in a terminal must now pass `--include-docs` or `--without-docs`, even with `--yes`.
+- **Git repositories are backed up with their history**, wherever they are inside what an archive takes, light archives and `export --no-history` included. The import recreates the empty folders git needs, says how many repositories the archive holds, and warns to open them only if its author is trusted. When a repository keeps history outside the archive, the output of the run names the file that points to it; the archive still counts as complete.
 - **Sizes before confirming**: `backup configure` prints the number of files and the size of one run and how many archives are kept, names what it cannot take, and warns when the size is above what one archive may hold. The secret count of a synced destination covers the Markdown notes the archive takes.
 
 ### Changed
 
-- **Synced folders are confirmed again** before they receive git histories. **Upgrade**: every synced destination whose archives hold a git repository, or every file, gets nothing until `datacron backup configure` has asked again; the copy kept on this computer is still made, except with `--with-history`, which keeps none.
-- **The count of files left out** covers every file of both vaults, not only Markdown notes.
+- **When the runbook vault is the documents vault itself, regular backups and exports take every file of both vaults**, `.git`, `.obsidian` and `node_modules` included. **Upgrade**: archives can become much larger and hold git histories from the first run, without a question when the destination is not a synced folder. Run `datacron backup configure` again to see the size of one run first.
+- **Synced folders are confirmed again** before they receive git histories. **Upgrade**: every synced destination whose archives hold a git repository, or every file, gets nothing until `datacron backup configure` has asked again; the copy kept on this computer is still made, except with `--with-history`, which keeps none. Until then each run fails with exit code `1`, and a scheduled run shows nothing on screen. Run `datacron backup configure` with the same `--destination`, `--vault` and `--memory-vault`.
+- **The count of files left out** covers every file of both vaults, not only Markdown notes. The number can be much larger than before although nothing more is left out.
 - A repository that keeps changing while it is copied makes the archive incomplete.
 - **Incomplete archives keep days and weeks** at the destination while they are newer than the last complete one, instead of only the 3 newest.
+- **The archive that last held the files of an emptied or missing folder is kept** beyond the usual days and weeks, until the folder holds files again or leaves your configuration. A folder first seen in an incomplete backup is now expected too.
 
 ### Fixed
 
-- **Regular backup and export no longer fail on a large runbook vault** with `vault_too_busy`: only the managed folders and the sidecar are listed while writers wait, plus the files the journal says were just written.
-- **A problem found in the documents is no longer lost from the report**: an unreadable folder or a link no longer lets the archive be called complete.
-- **A folder renamed while its files were being copied is no longer left out**: files are listed again after copying.
+- **Regular backup and export no longer fail because the runbook vault is large** ("The vault kept writers waiting beyond ... s"): while writers wait, only `_memory`, `_runbooks` and `.datacron` are listed, plus the files named by the journal or by a pending operation. It can still happen when those three folders are very large.
+- **`export --include-docs` no longer loses a problem found in the documents**: an unreadable folder or a link now makes the archive incomplete (exit code `3`), and a folder renamed during the copy is no longer left out. **Upgrade**: an archive made with `export --include-docs` by 2026.1222.00 can lack files and still be called complete. Make it again.
 
 ## [2026.1222.00] - 2026-12-22
 

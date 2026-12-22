@@ -217,6 +217,17 @@ Les identifiants stockés, les octets des notes et leurs hashes restent inchang�
 Les snippets construits par la recherche ne peuvent pas réintroduire le titre
 protégé dans leurs libellés de contexte.
 
+## Archives de sauvegarde
+
+`datacron export` et `datacron backup` écrivent des archives ZIP **non chiffrées**. Elles
+contiennent tes notes, l'historique des dépôts git qu'elles prennent et, sauf archive allégée ou
+créée avec `--no-history`, les versions précédentes de tes notes. Avec `--include-docs`, ou
+quand le vault de runbooks est le vault de documentation, elles contiennent aussi tes documents
+privés. Des secrets que tu as retirés depuis peuvent rester dans ces historiques, et
+l'expurgation des secrets ne s'applique pas aux archives. Une destination synchronisée envoie en
+ligne ce qu'elle reçoit : n'en choisis une que si cela te convient. Voir
+[Sauvegarde, export et import](backup-and-transfer.md).
+
 ## Sortie du hash de contenu
 
 `get_note` renvoie aussi le hash de note exact aux octets sous `content_hash` et

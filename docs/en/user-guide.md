@@ -287,6 +287,7 @@ examples:
 ## Best practices
 
 - **Keep a single writer** on the vault: concurrent multi-machine writing is not supported.
+- **Back up your vault**: see [Backup, export and import](backup-and-transfer.md).
 - **Close every other client and server** before applying an organization manifest; never confirm
   a token produced for another hash or another vault state.
 - **Leave writing disabled** until you need it; enable it on a targeted subfolder (`_memory`,

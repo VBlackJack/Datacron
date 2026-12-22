@@ -33,18 +33,21 @@ runbooks out. `export` and `backup run` say how many files they left out.
 
 ### Git repositories
 
-A `.git` folder is copied file by file, with its commits, branches, configuration and hooks. No git
-program is needed. That holds for light archives and for `export --no-history` too: what you once
-committed, a removed secret included, travels with the repository.
+A `.git` folder is copied file by file, with its commits, branches, configuration and hooks. On
+Linux and macOS, make the hooks executable again after an import. No git program is needed. That
+holds for light archives and for `export --no-history` too: what you once committed, a removed
+secret included, travels with the repository.
 
 Files are listed, copied and listed again until nothing has moved, at most four listings
-in each attempt. A repository that still changes then is reported as `keeps changing` and the
-archive is incomplete: run the backup again when the work on it has stopped. What you change after
-the last listing goes into the next backup.
+in each attempt. A repository that still changes then is reported as "kept changing while being
+read" (`keeps_changing` in the manifest) and the archive is incomplete: run the backup again when
+the work on it has stopped. What you change after the last listing goes into the next backup.
 
 A repository can keep part of its history elsewhere: a `.git` file that points to another folder (a
 linked worktree for example), or an `objects/info/alternates` file. When that place is outside what
-the archive takes, the run names it: that history is **not** backed up.
+the archive takes, the output of the run names the file that points to it: that history is **not**
+backed up. The archive still counts as complete, and `backup verify` and `backup list` do not repeat
+the warning: run `datacron backup run` by hand once to see it.
 
 A linked worktree restored to another place still points to the old one. Run
 `git worktree repair <new worktree folder>` in the restored main repository to fix it.
@@ -81,8 +84,8 @@ identity or journal file that cannot be read.
 When every file is taken, both vault folders are expected too. One that disappears during the run,
 or that is found empty after it held files, makes the archive incomplete. If you emptied the
 documents vault on purpose, run `backup configure --without-docs`; when it is also the runbook
-vault, run `backup configure --remove`, then `configure` again (earlier archives stay, no longer
-rotated).
+vault, run `backup configure --remove` with the `--vault` and `--memory-vault` of this backup, then
+`configure` again (earlier archives stay, no longer rotated).
 
 An expected folder is a write or runbook folder you configured, or one that a backup held files
 from, an incomplete backup included. It is a problem when it is missing. While it is empty or
@@ -195,12 +198,15 @@ vault is accepted with a warning.
 
 In a terminal, when no choice is stored and some files would be left out, `configure` asks whether
 to take them too, with their number and size; the proposed answer is yes. Without a terminal, they
-are not taken, and the command says what is left out and names `--include-docs`. The choice belongs
-to the vault: it is kept when you change the destination, until `--without-docs`. Before it asks you
-to confirm anything, `configure` prints what one run takes (number of files and size before
-compression) and how many archives are kept. It also names what it cannot take (links, folders it
-cannot open): each archive is incomplete while they are there. It warns when the size is above what
-one archive may hold, 64 GB, since every run would then fail.
+are not taken, and the command says what is left out and names `--include-docs`. A yes belongs to
+the vault: it is kept when you change the destination, until `--without-docs`. A no is not
+remembered: `configure` asks again each time it runs in a terminal without `--include-docs` or
+`--without-docs`, even with `--yes`. After that question, and before it asks you to accept the
+folder, `configure` prints what one run takes (number of files and size before compression) and how
+many archives are kept. It also names what it cannot take (links, folders it cannot open): each
+archive is incomplete while they are there. It warns when the size is above what one archive may
+hold, 64 GB, since every run would then fail. One archive also holds at most one million files;
+`configure` does not warn about that limit.
 
 Only `configure` creates the destination. It writes a small file there,
 `.datacron-backup-destination`, and a run refuses a folder without it: an unmounted disk or a
@@ -261,8 +267,10 @@ datacron backup schedule --at 12:30
 
 `schedule` registers a Windows task for your user that runs `datacron backup run --if-due` every
 day. It catches up after sleep and also runs on battery. With the installed `datacron.exe`, a
-console window may appear while it runs: do not close it. On Linux and macOS, the command prints
-the cron line or launchd entry to install and changes nothing. `--remove` deletes the Windows task.
+console window may appear while it runs: do not close it. On Linux and macOS, the command prints the
+cron line or launchd entry to install and changes nothing. `--remove` deletes the Windows task.
+Windows stops a run that lasts more than two hours, and no error is recorded: `backup list` then
+only shows **LATE**. Do the first run of a large vault by hand.
 
 If your computer is managed and the task cannot be registered, your settings are kept and the
 command to run by other means is printed. An enterprise policy that restricts
@@ -311,7 +319,9 @@ archive there. Plan for the size before compression that `configure` prints, plu
 the destination, plan for the number of archives kept, plus the one being written; up to twice as
 many archives when no backup is complete for weeks. Each archive is complete in itself: nothing is
 shared between two of them. Files that are already compressed (images, office documents, archives,
-git packs) take about their own size.
+git packs) take about their own size. With a synced folder, plan on this computer too for the copies
+in the `backups` folder, which hold the previous note versions: 3 complete ones, up to 3 incomplete
+ones, and the one being written.
 
 ## An external disk as destination
 
@@ -336,8 +346,8 @@ format a new or empty disk, and check its name and size before you do.
 not inherit variables set in your terminal.
 
 Version 2026.1222.00 cannot read a `backup.json` that holds `include_documents`, which
-`--include-docs` writes, or `git_acknowledged`, which the confirmation of a synced folder writes. To
-go back to that version:
+`--include-docs` or a yes to the question writes, or `git_acknowledged`, which the confirmation of a
+synced folder writes. To go back to that version:
 
 1. With the current version, run
    `datacron backup configure --remove --vault <folder> --memory-vault <folder>` for each configured
