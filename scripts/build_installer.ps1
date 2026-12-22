@@ -51,6 +51,7 @@ $ErrorActionPreference = "Stop"
 # Resolve paths relative to the repository root (this script lives in scripts/).
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 $Entry = Join-Path $RepoRoot "packaging\datacron_launcher.py"
+$IconPath = Join-Path $RepoRoot "packaging\windows\datacron.ico"
 $WorkPath = Join-Path $RepoRoot "build\pyinstaller"
 $DistPath = if ([System.IO.Path]::IsPathRooted($OutputDir)) {
     $OutputDir
@@ -100,6 +101,8 @@ try {
         "--noconfirm",
         "--onefile",
         "--name", $ExeName,
+        # Absolute: PyInstaller resolves a relative icon against --specpath.
+        "--icon", $IconPath,
         "--collect-data", "datacron",
         "--collect-submodules", "datacron",
         "--collect-submodules", "pydantic",

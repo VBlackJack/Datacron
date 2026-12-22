@@ -84,6 +84,7 @@ jobs:
         run: |
           uv run --frozen --extra build python -m PyInstaller \
             --noconfirm --onefile --name datacron \
+            --icon packaging/windows/datacron.ico \
             --collect-data datacron \
             --collect-submodules datacron \
             --collect-submodules pydantic \
