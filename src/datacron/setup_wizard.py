@@ -39,7 +39,11 @@ from typing import Any, Final, Literal, Protocol, TypeVar, cast
 import yaml
 
 from datacron.bootstrap import BootstrapResult, initialize_vault
-from datacron.config_contract import read_vault_config_snapshot, write_vault_config_cas
+from datacron.config_contract import (
+    ConfigPendingBatchError,
+    read_vault_config_snapshot,
+    write_vault_config_cas,
+)
 from datacron.core.config import (
     DEFAULT_DURABILITY_MODE,
     DEFAULT_TOOL_PROFILE,
@@ -74,7 +78,7 @@ from datacron.core.paths import (
 )
 from datacron.core.policy import EnterprisePolicy, load_system_policy
 from datacron.core.runbook_scope import RunbookScopeError, runbook_vault_folder
-from datacron.core.vault import build_configured_reader
+from datacron.core.vault import build_configured_reader, has_pending_batch_receipt
 from datacron.i18n import DEFAULT_LOCALE, t
 from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
@@ -675,6 +679,7 @@ def reset_user_state(
         sidecar_index_dir(vault_root, memory_root=vault_root) if index_dir is None else index_dir
     )
     config, index = _guard_reset_paths(vault_root, config_candidate, index_candidate, locale=locale)
+    _require_no_pending_batch(config.parent, locale)
 
     index_removed = False
     if index.exists():
@@ -929,6 +934,15 @@ def _ensure_docs_vault_dir(vault_path: Path, *, locale: str = DEFAULT_LOCALE) ->
         raise NotADirectoryError(t("cli.setup.not_a_directory", locale=locale, path=resolved))
     resolved.mkdir(parents=True, exist_ok=True)
     return resolved
+
+
+def _require_no_pending_batch(sidecar: Path, locale: str) -> None:
+    """Refuse to delete or rewrite VAULT.yaml while a batch waits to be recovered.
+
+    Recovery compares the file with the pending receipt: losing it loses the batch.
+    """
+    if has_pending_batch_receipt(sidecar):
+        raise ConfigPendingBatchError(t("config_contract.pending_batch", locale=locale))
 
 
 def _reset_for_setup(vault_root: Path, locale: str) -> ResetResult:

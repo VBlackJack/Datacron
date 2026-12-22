@@ -2310,7 +2310,8 @@ def setup(
         LinkedPathError,
         SystemPolicyError,
     ) as exc:
-        _error(str(exc))
+        # A pending batch is refused with the exit code `config set` uses.
+        _error(str(exc), exit_code=getattr(exc, "exit_code", 1))
     except OSError as exc:
         _error(t("cli.setup.os_error", detail=exc))
     except ClaudeDesktopConfigError as exc:
