@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -43,6 +44,8 @@ from datacron import __version__
 from datacron.backup import BackupError, Notice, printable
 from datacron.backup.layout import (
     DOCS_ROLE,
+    LAYOUT_DUAL,
+    LAYOUT_SINGLE,
     MEMORY_ROLE,
     REASON_CHANGING,
     REASON_DAMAGED_HISTORY,
@@ -58,6 +61,7 @@ from datacron.backup.layout import (
     iter_history,
     iter_vault_files,
 )
+from datacron.backup.leftovers import remove_leftovers
 from datacron.core.config import (
     DEFAULT_HISTORY_RETENTION_DAYS,
     DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
@@ -87,7 +91,7 @@ __all__ = [
     "Snapshot",
     "extract_archive",
     "publish_file",
-    "read_manifest",
+    "remove_partial_copies",
     "snapshot_vault",
     "validate_entry_path",
     "verify_archive",
@@ -99,6 +103,8 @@ FORMAT_VERSION: Final[int] = 1
 MANIFEST_NAME: Final[str] = "manifest.json"
 _PARTIAL_SUFFIX: Final[str] = ".partial"
 _STAGING_PREFIX: Final[str] = "datacron-backup-"
+# What mkdtemp appends to the prefix.
+_STAGING_NAME: Final[re.Pattern[str]] = re.compile(rf"{_STAGING_PREFIX}[a-z0-9_]{{8}}")
 
 # Ceilings an archive must stay within, applied when it is written and when it is read.
 MAX_ENTRIES: Final[int] = 1_000_000
@@ -601,6 +607,7 @@ def snapshot_vault(
         if on_phase is not None:
             on_phase(name)
 
+    remove_leftovers(Path(tempfile.gettempdir()), _STAGING_NAME)
     staging = Path(tempfile.mkdtemp(prefix=_STAGING_PREFIX)).resolve()
     sink: IO[bytes] | None = None
     try:
@@ -660,8 +667,10 @@ def _journal_records(data: bytes, work: Path) -> tuple[list[tuple[str | None, bo
     """Return ``(before_hash, history_stored)`` per record and whether the tail is torn."""
     oplog = work / SIDECAR_DIR_NAME / OPLOG_DIR_NAME
     oplog.mkdir(parents=True, exist_ok=True)
-    attempts = [(data, False)]
-    if data and not data.endswith(b"\n"):
+    # A last record without its newline is an interrupted write even when it parses.
+    unterminated = bool(data) and not data.endswith(b"\n")
+    attempts = [(data, unterminated)]
+    if unterminated:
         attempts.append((data[: data.rfind(b"\n") + 1], True))
     failure: Exception | None = None
     for payload, torn in attempts:
@@ -769,6 +778,9 @@ def write_archive(snapshot: Snapshot, target: Path, *, include_history: bool) ->
         missing, torn, damaged = _check_sidecar(view, _memory_paths(entries), Path(work).resolve())
     if damaged is not None:
         snapshot.problems[(MEMORY_ROLE, _JOURNAL_PATH)] = REASON_DAMAGED_JOURNAL
+    notice = Notice("backup.notice.journal_torn")
+    if torn and notice not in snapshot.notices:
+        snapshot.notices.append(notice)
     sources = snapshot.sources
     folders = [_relative_folder(sources, folder) for folder in sources.write_folders]
     manifest = Manifest(
@@ -864,7 +876,7 @@ def _parse_manifest(raw: bytes) -> Manifest:
     problems = payload.get("problems", [])
     if not (
         isinstance(rows, list)
-        and layout in {"single", "dual"}
+        and layout in {LAYOUT_SINGLE, LAYOUT_DUAL}
         and isinstance(folders, list)
         and type(missing) is int
         and isinstance(problems, list)
@@ -1049,12 +1061,6 @@ def verify_archive(path: Path) -> Manifest:
     return manifest
 
 
-def read_manifest(path: Path) -> Manifest:
-    """Return the checked manifest of an archive without reading its files."""
-    with _opened(path) as archive:
-        return _read_members(archive)
-
-
 def extract_archive(
     path: Path, roots: Mapping[str, Path]
 ) -> tuple[Manifest, list[tuple[str, str]]]:
@@ -1079,6 +1085,16 @@ def _file_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _partial_name(target: str) -> re.Pattern[str]:
+    """Match the temporary names of the files whose name matches ``target``."""
+    return re.compile(rf"\.{target}\.[0-9a-f]{{32}}{re.escape(_PARTIAL_SUFFIX)}")
+
+
+def remove_partial_copies(folder: Path, target: str) -> None:
+    """Delete the stale half-written copies of the archives matching ``target``."""
+    remove_leftovers(folder, _partial_name(target))
+
+
 def publish_file(local: Path, target: Path) -> int:
     """Copy a verified archive to ``target`` through a temporary name; return its size.
 
@@ -1087,6 +1103,7 @@ def publish_file(local: Path, target: Path) -> int:
     """
     if os.path.lexists(target):
         raise BackupError("backup.error.output_exists", path=str(target))
+    remove_leftovers(target.parent, _partial_name(re.escape(target.name)))
     partial = target.with_name(f".{target.name}.{uuid4().hex}{_PARTIAL_SUFFIX}")
     try:
         shutil.copyfile(local, partial)

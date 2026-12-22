@@ -20,6 +20,7 @@ import json
 import os
 import plistlib
 import shutil
+import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -285,6 +286,8 @@ def test_write_folders_of_client_entries_are_archived(
     result = _invoke("export", tmp_path / "a.zip", *_flags(vaults), "--json")
 
     assert json.loads(result.output)["documents_left_out"] == 0
+    with zipfile.ZipFile(tmp_path / "a.zip") as archive:
+        assert "docs/inbox/client.md" in archive.namelist()
 
 
 @pytest.mark.parametrize("command", ["export", "import", "configure"])
@@ -356,6 +359,14 @@ def test_a_network_path_is_checked_without_reaching_it(
 
     monkeypatch.setattr(os, "stat", no_network)
     monkeypatch.setattr(os, "lstat", no_network)
+    for name in ("mkdir", "scandir", "listdir", "open"):
+        real = getattr(os, name)
+
+        def guarded(path: Any, *args: Any, _real: Any = real, **kwargs: Any) -> Any:
+            assert "nas-invalid" not in str(path), "the server was contacted"
+            return _real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, name, guarded)
 
     folder = resolve_destination("//nas-invalid/share/Datacron")
     check_destination(folder, [vaults.vault, vaults.base])
@@ -606,12 +617,14 @@ def test_run_without_configuration_says_what_to_do() -> None:
     assert "backup configure" in _invoke("backup", "run", expect=1).output
 
 
-def test_an_unreadable_settings_file_is_left_alone(vaults: Vaults, tmp_path: Path) -> None:
+def test_only_configure_replaces_an_unreadable_settings_file(
+    vaults: Vaults, tmp_path: Path
+) -> None:
     settings_file = tmp_path / "machine" / "backup.json"
     settings_file.parent.mkdir()
     settings_file.write_text("{broken", encoding="utf-8")
 
-    _configure(vaults, tmp_path / "dest", expect=1)
+    _invoke("backup", "run", expect=1)
 
     assert settings_file.read_text(encoding="utf-8") == "{broken"
 

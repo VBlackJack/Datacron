@@ -16,10 +16,12 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import os
 import shutil
 import sys
+import tempfile
 import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -36,13 +38,15 @@ from datacron.backup import runner as runner_module
 from datacron.backup.layout import discover_sources
 from datacron.backup.restore import import_archive
 from datacron.backup.runner import export_archive
-from datacron.backup.schedule import backup_command
+from datacron.backup.schedule import backup_command, task_xml
 from datacron.backup.settings import (
     ENV_BACKUP_CONFIG,
     BackupProfile,
+    backup_config_path,
     hold_run_lock,
     read_profiles,
 )
+from datacron.bootstrap import initialize_vault
 from datacron.cli import app
 from datacron.core.config import Settings, reset_settings_cache
 from datacron.core.policy import ENV_POLICY_FILE
@@ -742,3 +746,147 @@ def test_the_task_of_a_source_install_opens_no_console(
     monkeypatch.setattr(sys, "executable", str(tmp_path / "python.exe"))
 
     assert backup_command()[0] == str(tmp_path / "pythonw.exe")
+
+
+# Leftovers, damaged files and refusals
+
+
+def _age(path: Path, days: float) -> None:
+    moment = datetime.now(UTC).timestamp() - days * 86400
+    os.utime(path, (moment, moment))
+
+
+def test_what_a_killed_run_left_is_removed_after_a_day(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    temporary = tmp_path / "temp"
+    temporary.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temporary))
+    destination = tmp_path / "backups"
+    _configure(vaults, destination)
+    archive = f"datacron-{'a' * 8}-20200101T000000Z-{'b' * 8}-full.zip"
+    stale = [
+        temporary / "datacron-backup-abcd1234",
+        destination / f".{archive}.{'c' * 32}.partial",
+    ]
+    fresh = temporary / "datacron-backup-wxyz5678"
+    foreign = [temporary / "datacron-backup-mine", destination / "notes.partial"]
+    for folder in (stale[0], fresh, foreign[0]):
+        folder.mkdir()
+    for file in (stale[1], foreign[1]):
+        file.write_bytes(b"half")
+    for path in (*stale, *foreign):
+        _age(path, 2)
+
+    assert _run(vaults, datetime.now(UTC)).status == "done"
+
+    assert not any(path.exists() for path in stale)
+    assert all(path.exists() for path in (fresh, *foreign))
+
+
+def test_an_import_removes_the_folder_an_earlier_one_left(vaults: Vaults, tmp_path: Path) -> None:
+    _invoke("export", tmp_path / "a.zip", *_flags(vaults))
+    target = tmp_path / "pc2"
+    target.mkdir()
+    stale = target / ".dc-import-0123abcd"
+    stale.mkdir()
+    (stale / "note.md").write_text("x", encoding="utf-8")
+    _age(stale, 2)
+
+    import_archive(tmp_path / "a.zip", target / "d", target / "m", Settings())
+
+    assert not stale.exists()
+
+
+def test_configure_sets_unreadable_settings_aside(vaults: Vaults, tmp_path: Path) -> None:
+    config = backup_config_path()
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_bytes(b"{ not json")
+
+    result = _invoke("backup", "configure", "--destination", tmp_path / "backups", *_flags(vaults))
+
+    (aside,) = config.parent.glob(f"{config.name}.unreadable-*")
+    assert aside.read_bytes() == b"{ not json"
+    assert "set aside" in result.output
+    assert _profile().destination
+
+
+def test_a_last_record_without_its_newline_is_pending_and_said_so(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    journal = vaults.base / ".datacron" / "oplog" / "operations.jsonl"
+    data = journal.read_bytes()
+    assert data.endswith(b"\n")
+    journal.write_bytes(data[:-1])
+
+    exported = _invoke("export", tmp_path / "a.zip", *_flags(vaults))
+    imported = _invoke(
+        "import", tmp_path / "a.zip", "--vault", tmp_path / "d", "--memory-vault", tmp_path / "m"
+    )
+
+    with zipfile.ZipFile(tmp_path / "a.zip") as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+    assert manifest["pending_operation"]
+    assert manifest["journal_torn_tail"]
+    assert "journal is incomplete" in exported.output
+    assert "journal is incomplete" in imported.output
+
+
+def test_backup_run_refuses_read_only_mode(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    destination = tmp_path / "backups"
+    _configure(vaults, destination)
+    monkeypatch.setenv("DATACRON_READ_ONLY", "true")
+    reset_settings_cache()
+
+    result = _invoke("backup", "run", expect=1)
+
+    assert "ead-only" in result.output
+    assert not list(destination.glob("*.zip"))
+
+
+def test_one_failing_vault_does_not_stop_the_others(vaults: Vaults, tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    initialize_vault(other)
+    (other / "_memory").mkdir(exist_ok=True)
+    (other / "_memory" / "one.md").write_text("# One\n", encoding="utf-8")
+    _invoke("backup", "configure", "--destination", tmp_path / "b1", "--vault", other)
+    _configure(vaults, tmp_path / "b2")
+    shutil.rmtree(tmp_path / "b1")
+
+    result = _invoke("backup", "run", expect=1)
+
+    assert "not available" in result.output
+    assert list((tmp_path / "b2").glob("*.zip"))
+
+
+def test_a_task_that_cannot_be_removed_is_an_error(
+    vaults: Vaults, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def scheduler(arguments: list[str]) -> tuple[int, str]:
+        return (0, "") if "/Query" in arguments else (1, "Access is denied")
+
+    monkeypatch.setattr(cli_backup, "_platform", lambda: "win32")
+    monkeypatch.setattr(cli_backup, "_SCHEDULE_RUNNER", scheduler)
+
+    result = _invoke("backup", "schedule", "--remove", expect=1)
+
+    assert "Access is denied" in result.output
+
+
+def test_the_task_definition_survives_spaces_and_ampersands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    program = "C:\\Tools & Apps\\data cron\\datacron.exe"
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", program)
+
+    definition = task_xml("07:05", "R&D\\me")
+
+    command = definition.split("<Command>")[1].split("</Command>")[0]
+    user = definition.split("<UserId>")[1].split("</UserId>")[0]
+    assert "&amp;" in command
+    assert "& " not in command
+    assert html.unescape(command) == program
+    assert html.unescape(user) == "R&D\\me"

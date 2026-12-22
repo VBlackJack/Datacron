@@ -58,6 +58,8 @@ from datacron.setup_wizard import default_write_paths
 
 __all__ = [
     "DOCS_ROLE",
+    "LAYOUT_DUAL",
+    "LAYOUT_SINGLE",
     "MEMORY_ROLE",
     "REASONS",
     "REASON_CHANGING",
@@ -88,6 +90,8 @@ DOCS_ROLE: Final[str] = "docs"
 _MACHINE_SIDECAR_DIRS: Final[frozenset[str]] = frozenset({"logs", "scrubber"})
 # Siblings left by an interrupted atomic write (see durability.atomic_durable_write).
 _TEMPORARY_SUFFIX: Final[str] = ".tmp"
+LAYOUT_SINGLE: Final[str] = "single"
+LAYOUT_DUAL: Final[str] = "dual"
 _HISTORY_NAME_LENGTH: Final[int] = 64
 _HEX_DIGITS: Final[frozenset[str]] = frozenset("0123456789abcdef")
 _MANAGED_TOP_NAMES: Final[tuple[str, ...]] = (*MEMORY_ROOT_SUBFOLDERS, SIDECAR_DIR_NAME)
@@ -140,7 +144,7 @@ class VaultSources:
 
     @property
     def layout(self) -> str:
-        return "single" if self.memory_root is None else "dual"
+        return LAYOUT_SINGLE if self.memory_root is None else LAYOUT_DUAL
 
     @property
     def sidecar(self) -> Path:

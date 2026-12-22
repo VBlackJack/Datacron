@@ -1437,7 +1437,9 @@
       "index_failed": "Les fichiers sont restaurés mais l'index n'a pas été construit ({detail}). Lancez 'datacron reindex'.",
       "renamed": "{name} a été restauré sous {restored} : ce disque ne peut pas contenir les deux noms.",
       "local_copy_refused": "La politique d'entreprise interdit d'écrire dans {path} : aucune copie complète locale n'est gardée, les versions précédentes des notes ne sont donc dans aucune sauvegarde.",
-      "local_kept": "Une copie complète locale a tout de même été écrite : {path}"
+      "local_kept": "Une copie complète locale a tout de même été écrite : {path}",
+      "settings_set_aside": "Les réglages de sauvegarde étaient illisibles et ont été mis de côté sous {path}. Chaque vault est à configurer de nouveau.",
+      "journal_torn": "Le dernier enregistrement du journal des opérations est incomplet : une écriture a été interrompue. Lancez 'datacron ops inspect' sur le vault."
     }
   }
 }

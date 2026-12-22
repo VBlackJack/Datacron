@@ -26,6 +26,7 @@ import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Final
 
@@ -46,6 +47,7 @@ __all__ = [
     "local_backups_dir",
     "profile_key",
     "read_profiles",
+    "set_aside_unreadable_settings",
     "update_profile",
 ]
 
@@ -57,6 +59,7 @@ _SETTINGS_LOCK_KEY: Final[str] = "backup-settings"
 _RUN_LOCK_PREFIX: Final[str] = "backup-run:"
 _FORMAT_VERSION: Final[int] = 1
 _KEY_DIGEST_CHARS: Final[int] = 8
+_ASIDE_STAMP: Final[str] = "%Y%m%dT%H%M%S%fZ"
 
 
 @dataclass(slots=True)
@@ -150,6 +153,20 @@ def _read(path: Path) -> tuple[dict[str, BackupProfile], str]:
 def read_profiles() -> tuple[dict[str, BackupProfile], str]:
     """Return every configured vault and the hash of the file they were read from."""
     return _read(backup_config_path())
+
+
+def set_aside_unreadable_settings(now: datetime) -> Path | None:
+    """Rename a settings file that cannot be read and return its new name."""
+    path = backup_config_path()
+    try:
+        _read(path)
+    except BackupError as exc:
+        if exc.key != "backup.error.settings_invalid":
+            raise
+        aside = path.with_name(f"{path.name}.unreadable-{now.strftime(_ASIDE_STAMP)}")
+        os.replace(path, aside)
+        return aside
+    return None
 
 
 def update_profile(

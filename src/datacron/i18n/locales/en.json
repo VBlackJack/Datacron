@@ -1437,7 +1437,9 @@
       "index_failed": "Files are restored but the index was not built ({detail}). Run 'datacron reindex'.",
       "renamed": "{name} was restored as {restored}: this disk cannot hold both names.",
       "local_copy_refused": "The enterprise policy does not allow writing to {path}: no complete local copy is kept, so previous note versions are in no backup.",
-      "local_kept": "A complete local copy was still written: {path}"
+      "local_kept": "A complete local copy was still written: {path}",
+      "settings_set_aside": "The backup settings could not be read and were set aside as {path}. Every vault has to be configured again.",
+      "journal_torn": "The last record of the operation journal is incomplete: a write was interrupted. Run 'datacron ops inspect' on the vault."
     }
   }
 }

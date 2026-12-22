@@ -30,6 +30,7 @@ from datacron.backup.archive import (
     Problem,
     Snapshot,
     publish_file,
+    remove_partial_copies,
     snapshot_vault,
     verify_archive,
     write_archive,
@@ -67,6 +68,9 @@ STATUS_BUSY: Final[str] = "busy"
 DUE_SLACK: Final[timedelta] = timedelta(hours=1)
 DUE_SLACK_DIVISOR: Final[int] = 12
 _STAMP: Final[str] = "%Y%m%dT%H%M%SZ"
+_SET_ID_CHARS: Final[int] = 8
+# Any archive this program names, to recognise what an interrupted copy left.
+_ANY_ARCHIVE: Final[str] = r"datacron-[0-9a-f]{8}-\d{8}T\d{6}Z-[0-9a-f]{8}-(?:full|light)\.zip"
 _ARCHIVE_NAME: Final[re.Pattern[str]] = re.compile(
     r"^datacron-[0-9a-f]{8}-\d{8}T\d{6}Z-[0-9a-f]{8}-(full|light)\.zip$"
 )
@@ -146,8 +150,9 @@ def _publish(
 ) -> ArchiveRecord:
     name = (
         f"datacron-{key_digest(key)}-{snapshot.created.strftime(_STAMP)}-"
-        f"{snapshot.set_id[:8]}-{'full' if history else 'light'}.zip"
+        f"{snapshot.set_id[:_SET_ID_CHARS]}-{'full' if history else 'light'}.zip"
     )
+    remove_partial_copies(directory, _ANY_ARCHIVE)
     with tempfile.TemporaryDirectory(prefix="datacron-backup-") as work:
         built = Path(work) / name
         manifest = write_archive(snapshot, built, include_history=history)

@@ -21,6 +21,7 @@ this run created.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -30,7 +31,15 @@ from uuid import uuid4
 
 from datacron.backup import BackupError
 from datacron.backup.archive import Manifest, extract_archive, verify_archive
-from datacron.backup.layout import DOCS_ROLE, MEMORY_ROLE, ensure_allowed_path, ensure_writable
+from datacron.backup.layout import (
+    DOCS_ROLE,
+    LAYOUT_DUAL,
+    LAYOUT_SINGLE,
+    MEMORY_ROLE,
+    ensure_allowed_path,
+    ensure_writable,
+)
+from datacron.backup.leftovers import remove_leftovers
 from datacron.bootstrap import initialize_vault
 from datacron.core.config import (
     MEMORY_SUBFOLDER_NAME,
@@ -45,6 +54,9 @@ __all__ = ["ImportResult", "import_archive", "role_path"]
 
 _TEMPORARY_PREFIX: Final[str] = ".dc-import-"
 _TEMPORARY_ID_CHARS: Final[int] = 8
+_TEMPORARY_NAME: Final[re.Pattern[str]] = re.compile(
+    rf"{re.escape(_TEMPORARY_PREFIX)}[0-9a-f]{{{_TEMPORARY_ID_CHARS}}}"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,9 +147,9 @@ def import_archive(
     ensure_writable(settings)
     source = archive.expanduser().resolve()
     manifest = verify_archive(source)
-    if manifest.layout == "dual" and memory_vault is None:
+    if manifest.layout == LAYOUT_DUAL and memory_vault is None:
         raise BackupError("backup.error.memory_target_required")
-    if manifest.layout == "single" and memory_vault is not None:
+    if manifest.layout == LAYOUT_SINGLE and memory_vault is not None:
         raise BackupError("backup.error.memory_target_refused")
     vault_root = _checked_target(vault, live_roots)
     memory_root = None if memory_vault is None else _checked_target(memory_vault, live_roots)
@@ -158,6 +170,7 @@ def import_archive(
     try:
         for target in targets:
             _create_parents(target.parent, created)
+            remove_leftovers(target.parent, _TEMPORARY_NAME)
             temporary = target.parent / (f"{_TEMPORARY_PREFIX}{uuid4().hex[:_TEMPORARY_ID_CHARS]}")
             temporary.mkdir()
             temporaries.append(temporary)

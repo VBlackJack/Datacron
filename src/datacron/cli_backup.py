@@ -61,6 +61,7 @@ from datacron.backup.settings import (
     local_backups_dir,
     profile_key,
     read_profiles,
+    set_aside_unreadable_settings,
     update_profile,
 )
 from datacron.backup.status import BackupStatus, status_of
@@ -337,6 +338,8 @@ def _show_import_warnings(result: ImportResult) -> None:
         _warn([Notice("backup.notice.renamed", params)])
     if manifest.pending_operation:
         _warn([Notice("backup.notice.restored_pending")])
+    if manifest.journal_torn_tail:
+        _warn([Notice("backup.notice.journal_torn")])
     if not manifest.history_included:
         _warn([Notice("backup.notice.restored_without_history")])
 
@@ -513,6 +516,17 @@ def _configured(
     return profile
 
 
+def _local_copy_refused(key: str, roots: list[Path]) -> bool:
+    """Return whether the enterprise policy leaves no folder for the local copy."""
+    try:
+        check_destination(local_backups_dir(key), roots)
+    except BackupError as exc:
+        if exc.key != "backup.error.outside_allowed_roots":
+            raise
+        return True
+    return False
+
+
 @backup_app.command("configure", help=t("cli.backup.configure_help"))
 def configure_command(
     destination: Annotated[
@@ -537,6 +551,9 @@ def configure_command(
     """Choose where the regular backups of this vault go."""
     with _reported():
         sources, notices, settings = _bound_sources(vault, memory_vault)
+        aside = set_aside_unreadable_settings(datetime.now(UTC))
+        if aside is not None:
+            _warn([Notice("backup.notice.settings_set_aside", {"path": str(aside)})])
         profiles, read_hash = read_profiles()
         key = profile_key(sources.memory_base)
         previous = profiles.get(key)
@@ -555,14 +572,7 @@ def configure_command(
         if synced and not acknowledged:
             _acknowledge_synced(folder, sources, settings, acknowledge)
             acknowledged = True
-        local_refused = False
-        if synced and not with_history:
-            try:
-                check_destination(local_backups_dir(key), roots)
-            except BackupError as exc:
-                if exc.key != "backup.error.outside_allowed_roots":
-                    raise
-                local_refused = True
+        local_refused = synced and not with_history and _local_copy_refused(key, roots)
         if local_refused:
             path = str(local_backups_dir(key))
             notices.append(Notice("backup.notice.local_copy_refused", {"path": path}))
