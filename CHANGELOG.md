@@ -21,6 +21,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - **Index repair no longer resolves every note**: the walk that precedes a search proves each folder once and asks the filesystem for the real path of a note only when the note is a link, a reparse point or reached through one. On a synthetic vault of 1,500 notes the walk and its admission went from about 2.1 s to 1.2 s. Confinement answers are unchanged, and reading a note still checks its full path.
 - **Result ceilings are announced**: `get_backlinks` takes an `offset` and returns `next_offset`, `search_text` and `search_regex` report `limit_reached`, and `list_notes` pages may hold up to 100 notes unless `DATACRON_MAX_RESULT_COUNT` is set below its default.
 - **Accepted values are in the schemas**: `remember` publishes its kinds, `runbook_capture` publishes its kinds and the fields each one takes.
+- **Much faster organization manifests**: bounded reads are sized from the file instead of allocating their whole limit for every note (64 MiB per note during the identity inventory), and the projected identity check no longer compares every note with every sidecar entry.
 
 ### Fixed
 
@@ -54,6 +55,9 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - **An incomplete answer says so**: `recall` reports the matches it could not read, `list_notes` keeps that count in its structured result, index-backed reads set `index_repair_skipped` when another process held the index, `limit_reached` is judged before hits are dropped, and backlink pages follow the note paths.
 - **`recall` excerpts and redaction**: a redacted multi-line secret no longer moves the excerpt past the match, and the question's common words no longer compete with the highlighted ones.
 - **A cancelled call no longer leaves the index write open**, and the index generation is advanced in one statement, so a number is never reused. A redacted section no longer takes its author's bold text as the search terms of an excerpt, and a confirmed `contradiction_scan` keeps `index_repair_skipped`.
+- **A file briefly held by another program no longer blocks writes**: reads now retry the sharing violation Windows reports to `open()`, as replacements and deletes of batch files and receipts do, for at most 0.555 seconds per call (a real permission refusal costs the same delay before it is reported). `apply_organization_manifest` names the file it could not read. A batch that cannot be read during recovery is reported as `pending_batch_read_unavailable`, not as a precondition mismatch, and a recovery or apply stopped by a held file is retried by the next write of the same server instead of waiting for a restart. Several receipts still held are each tried once per write.
+- **A committed write is no longer reported as failed** when its pending receipt cannot be deleted. The leftover is marked under `.datacron/oplog/cleanup` and removed by a later write, even if the note has been edited meanwhile; a batch leftover also needs its commit receipt and journal records, and no longer blocks the next manifest preview. Marks without a receipt are swept at recovery.
+- **`datacron ops repair` can act on a renamed or deleted note**: `--expected-disk-hash absent` with `--action restore-before` restores it from history, never replaces a file that reappeared, and warns when another note carries the same frontmatter id.
 
 ## [2026.1214.00] - 2026-12-14
 

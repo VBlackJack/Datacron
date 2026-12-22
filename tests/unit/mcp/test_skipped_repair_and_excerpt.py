@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import closing
@@ -25,10 +26,11 @@ import pytest
 from mcp.types import CallToolResult
 
 from datacron.core.config import Settings
+from datacron.core.security import REDACTED
 from datacron.indexing import fts5_store
 from datacron.mcp.server import DatacronApp, build_app, create_server
 from datacron.mcp.tools import advisory, search
-from datacron.mcp.tools.essential import _match_terms
+from datacron.mcp.tools.essential import _match_terms, _recall_impl
 from datacron.mcp.tools.read import ExcerptFocus, _get_note_impl
 from datacron.mcp.tools.search import _get_backlinks_impl, _search_text_impl
 
@@ -98,7 +100,7 @@ def test_common_question_words_do_not_compete_with_the_highlighted_ones() -> Non
 
 
 def test_an_author_bold_run_does_not_stand_for_the_search_highlight() -> None:
-    redacted = "see **Important** before the calibration"
+    redacted = f"see **Important** before the calibration of {REDACTED}"
 
     assert _match_terms(redacted, "quasar calibration") == ("quasar", "calibration")
 
@@ -121,3 +123,38 @@ async def test_a_confirmed_scan_keeps_the_skipped_repair(
     result = await advisory._contradiction_scan_impl(app)
 
     assert result["index_repair_skipped"] is True
+
+
+async def test_recall_pages_to_a_highlighted_synonym(app: DatacronApp) -> None:
+    text = "# Ops\n\n" + _FILLER * 90 + "the monitoring probe is green\n" + _FILLER * 10
+    (app.vault_root / "ops.md").write_text(text, encoding="utf-8")
+
+    found = await _recall_impl(app, question="supervision")
+
+    assert "monitoring probe is green" in found["results"][0]["excerpt"]
+
+
+async def test_a_committed_write_and_its_generation_move_together(
+    app: DatacronApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = app.vault_root / "target.md"
+    path.write_text("# Target\n\nrewritten\n", encoding="utf-8")
+    note = await app.vault_reader.read_note(path)
+    before = await app.store.get_generation()
+    upsert = app.store.upsert_note
+
+    async def upsert_then_cancel(*args: Any, **kwargs: Any) -> None:
+        await upsert(*args, **kwargs)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(app.store, "upsert_note", upsert_then_cancel)
+
+    with pytest.raises(asyncio.CancelledError):
+        await search._reconcile_note_serialized(app, "target.md", note.content_hash)
+
+    # Nothing of the write was published, so no cache was left behind it.
+    assert await app.store.search("rewritten") == []
+    assert await app.store.get_generation() == before
+    monkeypatch.setattr(app.store, "upsert_note", upsert)
+    await search._reconcile_note_serialized(app, "target.md", note.content_hash)
+    assert await app.store.get_generation() == before + 1

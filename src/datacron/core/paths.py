@@ -27,6 +27,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Final, Literal, NoReturn
 
+from datacron.core.bounded_io import read_at_most
 from datacron.core.config import (
     INDEX_DB_FILENAME,
     INDEX_DIR_NAME,
@@ -309,7 +310,7 @@ def read_ulid_sidecar_strict(path: Path, *, max_bytes: int) -> tuple[bytes, dict
     if size > max_bytes:
         raise ValueError(f"ULID sidecar {path.name} is {size} bytes; limit is {max_bytes}")
     with path.open("rb") as stream:
-        raw_bytes = stream.read(max_bytes + 1)
+        raw_bytes = read_at_most(stream, max_bytes + 1)
     if len(raw_bytes) > max_bytes:
         raise ValueError(
             f"ULID sidecar {path.name} exceeds the {max_bytes}-byte bounded-read limit"

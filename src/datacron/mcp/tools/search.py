@@ -794,12 +794,14 @@ async def _reconcile_note_serialized(
             raise ValueError("committed note changed before targeted index refresh")
         old_id = await app.store.get_note_id(rel_path)
         deleted = 0
-        if old_id is not None and old_id != note.id:
-            await app.store.delete_note(old_id)
-            deleted = 1
-        # Do not attach an mtime observed after the read: it could hide a concurrent edit.
-        await app.store.upsert_note(note, app.chunker.chunk(note))
-        await app.store.increment_generation()
+        # One transaction for the rows and the generation: a call cancelled between
+        # the two would leave every cache trusting what it held before the write.
+        async with app.store.bulk_writes():
+            if old_id is not None and old_id != note.id:
+                await app.store.delete_note(old_id)
+                deleted = 1
+            # Do not attach an mtime observed after the read: it could hide a concurrent edit.
+            await app.store.upsert_note(note, app.chunker.chunk(note))
         return {
             "checked_notes": 1,
             "indexed_notes_before": int(old_id is not None),

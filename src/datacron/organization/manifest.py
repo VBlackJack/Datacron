@@ -32,6 +32,7 @@ from typing import Final, Literal, final
 
 from pydantic import ValidationError
 
+from datacron.core.bounded_io import read_at_most
 from datacron.core.case_folding import case_folding_for, fold_path_key
 from datacron.core.config import (
     MEMORY_ROOT_SUBFOLDERS,
@@ -39,6 +40,7 @@ from datacron.core.config import (
     OrganizationConfig,
     VaultConfig,
 )
+from datacron.core.durability import with_windows_retry
 from datacron.core.error_text import describe_validation_error
 from datacron.core.frontmatter import (
     FrontmatterError,
@@ -186,6 +188,11 @@ class _ProjectedIdentity:
         return self.snapshot.size_bytes
 
 
+def _read_head(path: Path, size: int) -> bytes:
+    with path.open("rb") as stream:
+        return read_at_most(stream, size)
+
+
 def _read_bounded_bytes(path: Path, *, limit: int, label: str) -> bytes:
     try:
         size = path.stat().st_size
@@ -200,8 +207,9 @@ def _read_bounded_bytes(path: Path, *, limit: int, label: str) -> bytes:
             f"{label} is {size} bytes; limit is {limit}",
         )
     try:
-        with path.open("rb") as stream:
-            content = stream.read(limit + 1)
+        content = with_windows_retry(
+            lambda: _read_head(path, limit + 1), path=path, action="bounded read"
+        )
     except OSError as exc:
         raise OrganizationManifestError(
             "bundle_path_invalid",
