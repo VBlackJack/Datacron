@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import lzma
 import os
 import re
 import shutil
@@ -96,6 +97,7 @@ __all__ = [
     "Manifest",
     "Problem",
     "Snapshot",
+    "archive_readable",
     "extract_archive",
     "publish_file",
     "remove_partial_copies",
@@ -132,7 +134,15 @@ _MAX_MTIME_NS: Final[int] = 4_354_732_800 * 10**9
 # How long the writer locks may be held. A writer gives up after its own five seconds.
 LOCKED_BUDGET_SECONDS: Final[float] = 2.0
 LOCKED_ATTEMPTS: Final[int] = 3
+# The last attempt may hold longer, still under what a writer waits.
+LOCKED_LAST_FACTOR: Final[float] = 2.0
+# Longer than the pause of a waiting writer between two tries, so that it gets in.
+LOCKED_PAUSE_SECONDS: Final[float] = 0.25
 _ZIP_ENCRYPTED_FLAG: Final[int] = 0x1
+# One journal record; the journal itself may grow as large as the vault needs.
+MAX_JOURNAL_LINE_BYTES: Final[int] = 16 * 1024**2
+# A cloud placeholder: opening it would download the whole archive.
+_CLOUD_ONLY_ATTRIBUTES: Final[int] = 0x1000 | 0x40000 | 0x400000
 _MAX_LISTED: Final[int] = 10
 
 _WINDOWS_FORBIDDEN_CHARS: Final[frozenset[str]] = frozenset('<>:"\\|?*')
@@ -355,7 +365,13 @@ def _file_chunks(path: Path, size: int) -> Iterator[bytes]:
             yield chunk
 
 
-def _stable_read(path: Path, sink: IO[bytes]) -> tuple[int, str, os.stat_result] | None:
+def _no_check() -> None:
+    """Nobody is waiting: read on."""
+
+
+def _stable_read(
+    path: Path, sink: IO[bytes], check: Callable[[], None] = _no_check
+) -> tuple[int, str, os.stat_result] | None:
     """Append to ``sink`` the bytes of a file that did not change while read.
 
     Return their size, hash and the status of the file, or ``None`` if it vanished.
@@ -370,6 +386,7 @@ def _stable_read(path: Path, sink: IO[bytes]) -> tuple[int, str, os.stat_result]
         try:
             before = os.stat(path)
             for chunk in _file_chunks(path, before.st_size):
+                check()
                 sink.write(chunk)
                 digest.update(chunk)
                 size += len(chunk)
@@ -398,6 +415,8 @@ class _Stager:
     def __init__(self, sink: IO[bytes], snapshot: Snapshot) -> None:
         self._sink = sink
         self._snapshot = snapshot
+        # Called between chunks, so that one large file cannot keep the writer locks.
+        self.check: Callable[[], None] = _no_check
 
     def report(self, role: str, relative: str, reason: str) -> None:
         """Label one entry left aside; refuse when the archive cannot do without it."""
@@ -424,7 +443,7 @@ class _Stager:
             return
         offset = self._sink.seek(0, os.SEEK_END)
         try:
-            read = _stable_read(source, self._sink)
+            read = _stable_read(source, self._sink, self.check)
         except BlockingIOError:
             self.drop(key)
             raise
@@ -536,6 +555,7 @@ def _synchronise(
         if deadline is not None and time.monotonic() > deadline:
             raise _OverBudgetError
 
+    stager.check = check_budget
     present: set[tuple[str, str]] = set()
     odd: set[tuple[str, str]] = set()
 
@@ -593,12 +613,48 @@ def _check_folders(sources: VaultSources, snapshot: Snapshot) -> None:
     snapshot.held_folders = tuple(
         folder for folder in sources.tracked if os.path.normcase(folder) in parents
     )
+    held = {os.path.normcase(folder) for folder in sources.held}
     for folder in dict.fromkeys((*sources.required, *sources.held)):
-        if os.path.normcase(folder) in parents:
+        key = os.path.normcase(folder)
+        if key in parents:
+            continue
+        if not folder.is_dir():
+            reason = REASON_MISSING_FOLDER
+        elif key in held:  # it held files in the last complete archive
+            reason = REASON_EMPTY_FOLDER
+        else:
             continue
         role, relative = _relative_folder(sources, folder) or (DOCS_ROLE, str(folder))
-        reason = REASON_EMPTY_FOLDER if folder.is_dir() else REASON_MISSING_FOLDER
         snapshot.problems.setdefault((role, relative), reason)
+
+
+def _locked_phase(
+    sources: VaultSources,
+    stager: _Stager,
+    snapshot: Snapshot,
+    *,
+    history: bool,
+    timeout_seconds: float,
+    phase: PhaseHook,
+) -> None:
+    """Catch up on what moved while the writer waits, in short holds."""
+    for attempt in range(1, LOCKED_ATTEMPTS + 1):
+        budget = LOCKED_BUDGET_SECONDS
+        if attempt == LOCKED_ATTEMPTS:
+            budget *= LOCKED_LAST_FACTOR
+        try:
+            with _writer_locks(sources, timeout_seconds):
+                started = time.monotonic()
+                phase("locked")
+                _synchronise(sources, stager, snapshot, history=history, deadline=started + budget)
+                snapshot.locked_seconds = time.monotonic() - started
+            return
+        except _OverBudgetError:
+            phase("released")
+            if attempt == LOCKED_ATTEMPTS:
+                raise BackupError("backup.error.vault_too_busy", seconds=budget) from None
+            time.sleep(LOCKED_PAUSE_SECONDS)
+            _synchronise(sources, stager, snapshot, history=history, deadline=None)
 
 
 @contextmanager
@@ -635,27 +691,14 @@ def snapshot_vault(
         if sources.include_documents:
             _copy_documents(sources, stager, snapshot)
         phase("copied")
-        for attempt in range(1, LOCKED_ATTEMPTS + 1):
-            try:
-                with _writer_locks(sources, lock_timeout_seconds):
-                    started = time.monotonic()
-                    phase("locked")
-                    _synchronise(
-                        sources,
-                        stager,
-                        snapshot,
-                        history=include_history,
-                        deadline=started + LOCKED_BUDGET_SECONDS,
-                    )
-                    snapshot.locked_seconds = time.monotonic() - started
-                break
-            except _OverBudgetError:
-                phase("released")
-                if attempt == LOCKED_ATTEMPTS:
-                    raise BackupError(
-                        "backup.error.vault_too_busy", seconds=LOCKED_BUDGET_SECONDS
-                    ) from None
-                _synchronise(sources, stager, snapshot, history=include_history, deadline=None)
+        _locked_phase(
+            sources,
+            stager,
+            snapshot,
+            history=include_history,
+            timeout_seconds=lock_timeout_seconds,
+            phase=phase,
+        )
         phase("released")
         _check_folders(sources, snapshot)
         try:
@@ -684,6 +727,14 @@ def _journal_records(data: bytes, work: Path) -> tuple[list[tuple[str | None, bo
     attempts = [(data, unterminated)]
     if unterminated:
         attempts.append((data[: data.rfind(b"\n") + 1], True))
+    start = 0
+    while start < len(data):
+        end = data.find(b"\n", start)
+        end = len(data) if end < 0 else end
+        if end - start > MAX_JOURNAL_LINE_BYTES:
+            detail = f"a record is longer than {MAX_JOURNAL_LINE_BYTES} bytes"
+            raise BackupError("backup.error.journal_invalid", detail=detail)
+        start = end + 1
     failure: Exception | None = None
     for payload, torn in attempts:
         (oplog / "operations.jsonl").write_bytes(payload)
@@ -692,7 +743,7 @@ def _journal_records(data: bytes, work: Path) -> tuple[list[tuple[str | None, bo
         )
         try:
             records = journal.read_records(allow_migration=False)
-        except OperationLogError as exc:
+        except (OperationLogError, RecursionError, ValueError, TypeError, KeyError) as exc:
             failure = failure or exc
             continue
         return [(record.before_hash, record.history_stored) for record in records], torn
@@ -726,7 +777,7 @@ def _check_sidecar(
             identities.write_bytes(files[path]())
             try:
                 read_ulid_mappings(identities)
-            except ValueError as exc:
+            except (ValueError, RecursionError) as exc:
                 raise BackupError("backup.error.identities_invalid", detail=str(exc)) from exc
     journal = files[_JOURNAL_PATH]() if _JOURNAL_PATH in files else b""
     try:
@@ -933,6 +984,8 @@ def _read_members(archive: zipfile.ZipFile) -> Manifest:
         unpacked, sum(info.compress_size for info in members.values())
     ):
         raise BackupError("backup.error.too_large", detail=str(unpacked))
+    if header.flag_bits & _ZIP_ENCRYPTED_FLAG:
+        raise BackupError("backup.error.invalid_manifest", detail="encrypted")
     manifest = _parse_manifest(archive.read(header))
     _validate_inventory(manifest.files)
     expected = {entry.name: entry for entry in manifest.files}
@@ -1023,7 +1076,7 @@ def _opened(path: Path) -> Iterator[zipfile.ZipFile]:
             yield archive
     except FileNotFoundError as exc:
         raise BackupError("backup.error.archive_missing", path=str(path)) from exc
-    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError) as exc:
+    except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, RuntimeError) as exc:
         raise BackupError("backup.error.corrupt", path=str(path), detail=str(exc)) from exc
 
 
@@ -1062,6 +1115,24 @@ def _verify_members(
     if damaged is not None and not labelled:
         raise BackupError("backup.error.journal_invalid", detail=damaged)
     return written, renamed
+
+
+def archive_readable(path: Path) -> bool | None:
+    """Return whether the directory of an archive opens, without checking its files.
+
+    ``None`` when it cannot be told without downloading it, or it is not there.
+    """
+    try:
+        status = os.stat(path)
+    except OSError:
+        return None
+    if getattr(status, "st_file_attributes", 0) & _CLOUD_ONLY_ATTRIBUTES:
+        return None
+    try:
+        with zipfile.ZipFile(path):
+            return True
+    except (OSError, ValueError, RuntimeError, EOFError, zipfile.BadZipFile, zlib.error):
+        return False
 
 
 def verify_archive(path: Path) -> Manifest:

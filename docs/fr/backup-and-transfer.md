@@ -45,8 +45,9 @@ Un dossier de vault absent, un disque débranché par exemple, fait échouer la 
 pour un fichier de configuration, d'identités ou de journal illisible.
 
 Un dossier attendu est un dossier d'écriture ou de runbooks que tu as configuré, ou dont la
-dernière sauvegarde complète contenait des fichiers. Si tu l'as supprimé ou vidé volontairement,
-relance `backup configure`.
+dernière sauvegarde complète contenait des fichiers. C'est un problème quand il est absent, ou vide
+alors que la dernière sauvegarde complète en contenait des fichiers. Si tu l'as supprimé ou vidé
+volontairement, relance `backup configure`.
 
 ## Changer d'ordinateur
 
@@ -187,9 +188,9 @@ datacron backup verify datacron-1a2b3c4d-20261221T123000Z-5e6f7a8b-full.zip
 ```
 
 `list` montre, par vault, la dernière sauvegarde complète, le dernier succès, la dernière erreur,
-et **EN RETARD** quand aucune sauvegarde complète n'a eu lieu depuis deux intervalles. Il n'ouvre
-jamais les archives, donc les fichiers disponibles uniquement dans le cloud ne sont pas
-téléchargés. `verify NOM` en ouvre une et montre ce qui manque à une archive incomplète. Teste une restauration de temps en temps : importe une archive
+et **EN RETARD** quand aucune sauvegarde complète n'a eu lieu depuis deux intervalles. Il lit
+seulement la table des matières de chaque archive, pour signaler celle qui ne s'ouvre pas, et laisse
+de côté les fichiers disponibles uniquement dans le cloud : rien n'est téléchargé. `verify NOM` en ouvre une et montre ce qui manque à une archive incomplète. Teste une restauration de temps en temps : importe une archive
 dans un dossier temporaire.
 
 **Une sauvegarde planifiée qui échoue n'affiche rien à l'écran.** Consulte `datacron backup list`

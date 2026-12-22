@@ -37,10 +37,12 @@ from datacron.backup import destinations as destinations_module
 from datacron.backup import runner as runner_module
 from datacron.backup.layout import discover_sources
 from datacron.backup.restore import import_archive
+from datacron.backup.rotation import expired
 from datacron.backup.runner import export_archive
 from datacron.backup.schedule import backup_command, task_xml
 from datacron.backup.settings import (
     ENV_BACKUP_CONFIG,
+    ArchiveRecord,
     BackupProfile,
     backup_config_path,
     hold_run_lock,
@@ -1126,3 +1128,253 @@ def test_the_printed_command_quotes_every_path_for_powershell(
     assert f"--runbook-vault '{docs}{os.sep}it''s $(calc) \u2019\u2019x'" in result.output
     assert "\u202e" not in result.output
     assert "in\\u202ebox" in result.output
+
+
+# What a second data loss test found beyond silent loss
+
+
+def test_the_whole_documents_of_a_dual_vault_include_its_own_managed_names(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    for name in ("_memory", "_runbooks"):
+        (vaults.vault / name).mkdir(exist_ok=True)
+        (vaults.vault / name / "own.md").write_text("mine", encoding="utf-8")
+
+    left = _invoke("export", tmp_path / "light.zip", *_flags(vaults), "--json")
+    _invoke("export", tmp_path / "a.zip", *_flags(vaults), "--include-docs")
+    import_archive(tmp_path / "a.zip", tmp_path / "d", tmp_path / "m", Settings())
+
+    assert json.loads(left.output)["documents_left_out"] >= 2
+    assert (tmp_path / "d" / "_memory" / "own.md").is_file()
+    assert (tmp_path / "d" / "_runbooks" / "own.md").is_file()
+
+
+@pytest.mark.parametrize(("ahead", "late"), [(0.5, False), (48.0, True)])
+def test_a_reference_in_the_future_does_not_hide_lateness(ahead: float, late: bool) -> None:
+    from datacron.backup.status import status_of
+
+    reference = (_day(0) + timedelta(hours=ahead)).isoformat()
+    profile = BackupProfile(
+        vault_root="v", memory_root=None, destination="d", last_complete=reference
+    )
+
+    assert status_of(profile, _day(0)).late is late
+
+
+def test_an_empty_mount_point_keeps_the_catalog(vaults: Vaults, tmp_path: Path) -> None:
+    destination = tmp_path / "backups"
+    _configure(vaults, destination)
+    for number in range(3):
+        _run(vaults, _day(number))
+    before = [record.name for record in _profile().archives]
+    shutil.rmtree(destination)
+    destination.mkdir()
+    (key,) = read_profiles()[0]
+
+    assert runner_module._rotate(key, destination, "destination", set()) == []
+
+    assert [record.name for record in _profile().archives] == before
+
+
+def test_a_folder_empty_from_the_start_is_not_a_loss(vaults: Vaults, tmp_path: Path) -> None:
+    books = vaults.vault / "books"
+    books.mkdir()
+    settings = vaults.settings.model_copy(update={"runbook_vault": books})
+    sources, _notices = discover_sources(vaults.vault, vaults.memory, settings)
+
+    manifest, _more, _left = export_archive(tmp_path / "a.zip", sources, settings)
+
+    assert not manifest.problems
+
+
+def test_any_failure_of_one_vault_is_recorded_and_the_next_one_runs(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = tmp_path / "other"
+    initialize_vault(other)
+    (other / "_memory").mkdir(exist_ok=True)
+    (other / "_memory" / "one.md").write_text("# One\n", encoding="utf-8")
+    _invoke("backup", "configure", "--destination", tmp_path / "b1", "--vault", other)
+    _configure(vaults, tmp_path / "b2")
+
+    def recursing(vault: Path, *args: Any, **kwargs: Any) -> Any:
+        if vault == other.resolve():
+            raise RecursionError("nested too deeply")
+        return discover_sources(vault, *args, **kwargs)
+
+    monkeypatch.setattr("datacron.backup.runner.discover_sources", recursing)
+
+    result = _invoke("backup", "run", expect=1)
+
+    assert "RecursionError" in result.output
+    assert list((tmp_path / "b2").glob("*.zip"))
+    errors = {p.last_error for p in read_profiles()[0].values()}
+    assert errors == {None, "backup.error.unexpected"}
+
+
+def test_days_of_retention_are_local_ones() -> None:
+    # Early and late on one local day, which are two days in UTC away from Greenwich.
+    records = [
+        ArchiveRecord(
+            name=f"{number}.zip",
+            directory="d",
+            size=1,
+            created=datetime(2026, 11, 4, hour, 30).astimezone().astimezone(UTC).isoformat(),
+            set_id=str(number),
+            kind="destination",
+            history=True,
+            pending=False,
+            sequence=number,
+        )
+        for number, hour in enumerate((0, 23))
+    ]
+
+    assert [record.name for record in expired(records, local=False)] == ["0.zip"]
+
+
+def test_locked_attempts_pause_and_end_with_a_longer_one(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pauses: list[float] = []
+    monkeypatch.setattr(archive_module, "LOCKED_BUDGET_SECONDS", -1.0)
+    monkeypatch.setattr("datacron.backup.archive.time.sleep", pauses.append)
+    sources, _notices = discover_sources(vaults.vault, vaults.memory, vaults.settings)
+
+    with pytest.raises(BackupError) as refused:
+        export_archive(tmp_path / "a.zip", sources, vaults.settings)
+
+    assert refused.value.params["seconds"] == -2.0
+    assert pauses.count(archive_module.LOCKED_PAUSE_SECONDS) == 2
+    assert archive_module.LOCKED_PAUSE_SECONDS >= 0.25
+
+
+def test_one_large_file_is_left_as_soon_as_the_budget_is_spent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(archive_module, "_STREAM_ABOVE_BYTES", 0)
+    monkeypatch.setattr(archive_module, "_CHUNK_BYTES", 4)
+    large = tmp_path / "large.md"
+    large.write_bytes(b"0123456789abcdef")
+    calls: list[int] = []
+
+    def spent() -> None:
+        calls.append(1)
+        if len(calls) > 1:
+            raise TimeoutError
+
+    with (tmp_path / "spool").open("x+b") as sink:
+        with pytest.raises(TimeoutError):
+            archive_module._stable_read(large, sink, spent)
+        assert sink.tell() == 4
+
+
+@pytest.mark.parametrize("damage", ["encrypted", "nested-journal", "long-line"])
+def test_a_hostile_archive_is_refused_in_one_sentence(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    _invoke("export", tmp_path / "a.zip", *_flags(vaults))
+    archive = tmp_path / "b.zip"
+    if damage == "encrypted":
+        data = bytearray((tmp_path / "a.zip").read_bytes())
+        for signature, offset in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+            data[data.rfind(signature) + offset] |= 1
+        archive.write_bytes(bytes(data))
+    else:
+        journal = b"[" * 200_000 + b"\n"
+        if damage == "long-line":
+            monkeypatch.setattr(archive_module, "MAX_JOURNAL_LINE_BYTES", 8)
+        _replace_journal(tmp_path / "a.zip", archive, journal)
+
+    result = _invoke("backup", "verify", archive, expect=1)
+
+    assert isinstance(result.exception, SystemExit)
+    assert result.output.strip().count("\n") == 0
+
+
+def _replace_journal(source: Path, output: Path, content: bytes) -> None:
+    name = "memory/.datacron/oplog/operations.jsonl"
+    with zipfile.ZipFile(source) as original, zipfile.ZipFile(output, "w") as target:
+        manifest = json.loads(original.read("manifest.json"))
+        for row in manifest["files"]:
+            if f"{row['role']}/{row['path']}" == name:
+                row["size"] = len(content)
+                row["sha256"] = hashlib.sha256(content).hexdigest()
+        for info in original.infolist():
+            if info.filename == name:
+                target.writestr(info.filename, content)
+            elif info.filename != "manifest.json":
+                target.writestr(info, original.read(info))
+        target.writestr("manifest.json", json.dumps(manifest))
+
+
+def test_list_marks_an_archive_that_cannot_be_opened(vaults: Vaults, tmp_path: Path) -> None:
+    destination = tmp_path / "backups"
+    _configure(vaults, destination)
+    _run(vaults, _day(0))
+    (archive,) = destination.glob("*.zip")
+    archive.write_bytes(b"\0" * archive.stat().st_size)
+
+    assert "CANNOT BE OPENED" in _invoke("backup", "list").output
+
+
+@pytest.mark.parametrize("extra", [False, True])
+def test_a_half_done_dual_import_is_named(vaults: Vaults, tmp_path: Path, extra: bool) -> None:
+    (vaults.vault / "_drafts").mkdir(exist_ok=True)
+    (vaults.vault / "_drafts" / "draft.md").write_text("d", encoding="utf-8")
+    _invoke("export", tmp_path / "a.zip", *_flags(vaults))
+    docs, memory = tmp_path / "pc2" / "d", tmp_path / "pc2" / "m"
+    import_archive(tmp_path / "a.zip", docs, memory, Settings())
+    shutil.rmtree(memory)  # as if the second move never happened
+    if extra:
+        (docs / "mine.md").write_text("x", encoding="utf-8")
+
+    with pytest.raises(BackupError) as refused:
+        import_archive(tmp_path / "a.zip", docs, memory, Settings())
+
+    expected = "target_not_empty" if extra else "import_interrupted"
+    assert refused.value.key == f"backup.error.{expected}"
+
+
+@pytest.mark.parametrize(
+    ("language", "message"), [("en", "cannot exceed 8760 hours"), ("fr", "8760 heures")]
+)
+def test_an_interval_above_one_year_is_refused(
+    vaults: Vaults,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    language: str,
+    message: str,
+) -> None:
+    monkeypatch.setenv("DATACRON_LANG", language)
+
+    result = _invoke(
+        "backup",
+        "configure",
+        "--destination",
+        tmp_path / "backups",
+        *_flags(vaults),
+        "--interval-hours",
+        "99999999999",
+        expect=1,
+    )
+
+    assert message in result.output
+    assert not read_profiles()[0]
+
+
+def test_a_huge_interval_already_stored_is_read_as_the_maximum() -> None:
+    from datacron.backup.status import status_of
+
+    profile = BackupProfile(
+        vault_root="v",
+        memory_root=None,
+        destination="d",
+        interval_hours=99_999_999_999,
+        last_success=_day(0).isoformat(),
+        last_complete=_day(0).isoformat(),
+    )
+
+    assert status_of(profile, _day(700)).late is False
+    assert status_of(profile, _day(800)).late is True
+    assert runner_module.is_due(profile, _day(300)) is False
+    assert runner_module.is_due(profile, _day(400)) is True

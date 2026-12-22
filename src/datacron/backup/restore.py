@@ -20,6 +20,7 @@ this run created.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -134,6 +135,54 @@ def _commit(moves: list[tuple[Path, Path]]) -> None:
         raise
 
 
+def _explain_interrupted(manifest: Manifest, vault: Path, memory_vault: Path) -> None:
+    """Refuse by name when a dual import was stopped between its two moves.
+
+    The documents folder is moved first. It is recognised only when it holds exactly
+    the documents of this archive, so that deleting it can lose nothing.
+    """
+    filled = vault.expanduser().resolve()
+    missing = memory_vault.expanduser().resolve()
+    if missing.exists() and (not missing.is_dir() or any(missing.iterdir())):
+        return
+    expected = {entry.path: entry for entry in manifest.files if entry.role == DOCS_ROLE}
+    found = 0
+    for path in filled.rglob("*"):
+        if path.is_dir():
+            continue
+        entry = expected.get(path.relative_to(filled).as_posix())
+        if entry is None or path.stat().st_size != entry.size:
+            return
+        with path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != entry.sha256:
+                return
+        found += 1
+    if expected and found == len(expected):
+        raise BackupError(
+            "backup.error.import_interrupted", filled=str(filled), missing=str(missing)
+        )
+
+
+def _checked_targets(
+    manifest: Manifest, vault: Path, memory_vault: Path | None, live_roots: Sequence[Path]
+) -> tuple[Path, Path | None]:
+    """Return where to restore, refusing targets that hold something or overlap."""
+    try:
+        vault_root = _checked_target(vault, live_roots)
+    except BackupError as exc:
+        if exc.key == "backup.error.target_not_empty" and memory_vault is not None:
+            _explain_interrupted(manifest, vault, memory_vault)
+        raise
+    memory_root = None if memory_vault is None else _checked_target(memory_vault, live_roots)
+    if memory_root is not None and (
+        is_within(memory_root, vault_root) or is_within(vault_root, memory_root)
+    ):
+        raise BackupError(
+            "backup.error.targets_overlap", vault=str(vault_root), memory=str(memory_root)
+        )
+    return vault_root, memory_root
+
+
 def import_archive(
     archive: Path,
     vault: Path,
@@ -151,14 +200,7 @@ def import_archive(
         raise BackupError("backup.error.memory_target_required")
     if manifest.layout == LAYOUT_SINGLE and memory_vault is not None:
         raise BackupError("backup.error.memory_target_refused")
-    vault_root = _checked_target(vault, live_roots)
-    memory_root = None if memory_vault is None else _checked_target(memory_vault, live_roots)
-    if memory_root is not None and (
-        is_within(memory_root, vault_root) or is_within(vault_root, memory_root)
-    ):
-        raise BackupError(
-            "backup.error.targets_overlap", vault=str(vault_root), memory=str(memory_root)
-        )
+    vault_root, memory_root = _checked_targets(manifest, vault, memory_vault, live_roots)
     if dry_run:
         return ImportResult(manifest, vault_root, memory_root, restored=False)
 

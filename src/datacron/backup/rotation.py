@@ -60,7 +60,7 @@ def expired(
     if local:
         kept = {record.name for record in good[:LOCAL_KEPT]}
     else:
-        dates = [datetime.fromisoformat(record.created).date() for record in good]
+        dates = [datetime.fromisoformat(record.created).astimezone().date() for record in good]
         weeks = [date.isocalendar()[:2] for date in dates]
         kept = _newest_per(good, dates, DAILY_KEPT) | _newest_per(good, weeks, WEEKLY_KEPT)
     kept.update(record.name for record in good[:1])

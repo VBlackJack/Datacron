@@ -29,7 +29,7 @@ import typer
 
 from datacron.backup import BackupError, Notice, printable
 from datacron.backup import schedule as scheduler
-from datacron.backup.archive import Manifest, Problem
+from datacron.backup.archive import Manifest, Problem, archive_readable
 from datacron.backup.destinations import (
     Suggestion,
     check_destination,
@@ -58,6 +58,7 @@ from datacron.backup.runner import (
 )
 from datacron.backup.settings import (
     DEFAULT_INTERVAL_HOURS,
+    MAX_INTERVAL_HOURS,
     BackupProfile,
     local_backups_dir,
     profile_key,
@@ -545,6 +546,7 @@ def _kept_options(
             names.append("--with-history")
     if interval_hours is None:
         interval_hours = previous.interval_hours if previous else DEFAULT_INTERVAL_HOURS
+        interval_hours = min(interval_hours, MAX_INTERVAL_HOURS)
         if interval_hours != DEFAULT_INTERVAL_HOURS:
             names.append(f"--interval-hours {interval_hours}")
     return _Options(synced, with_history, interval_hours, tuple(names))
@@ -586,6 +588,11 @@ def _local_copy_refused(key: str, roots: list[Path]) -> bool:
     return False
 
 
+def _check_interval(hours: int | None) -> None:
+    if hours is not None and hours > MAX_INTERVAL_HOURS:
+        raise BackupError("backup.error.interval_too_long", maximum=MAX_INTERVAL_HOURS)
+
+
 @backup_app.command("configure", help=t("cli.backup.configure_help"))
 def configure_command(
     destination: Annotated[
@@ -611,6 +618,7 @@ def configure_command(
 ) -> None:
     """Choose where the regular backups of this vault go."""
     with _reported():
+        _check_interval(interval_hours)
         sources, notices, settings = _bound_sources(vault, memory_vault)
         aside = set_aside_unreadable_settings(datetime.now(UTC))
         if aside is not None:
@@ -734,7 +742,7 @@ def run_command(
         name = profile.memory_root or profile.vault_root
         try:
             outcome = run_backup(key, _run_settings(profile), if_due=if_due)
-        except (OSError, ValueError) as exc:  # BackupError is a ValueError
+        except Exception as exc:  # one vault must not stop the next ones
             failed = True
             record_failure(key, datetime.now(UTC), exc)
             error, params = failure_of(exc)
@@ -812,6 +820,7 @@ def list_command(
                         "vault": profile.memory_root or profile.vault_root,
                         "age_days": max(age.days, 0),
                         "present": record.path.is_file(),
+                        "readable": archive_readable(record.path),
                     }
                 )
         if as_json:
@@ -829,6 +838,7 @@ def list_command(
                     ("pending", row["pending"]),
                     ("unverified", not row["verified"]),
                     ("missing", not row["present"]),
+                    ("unreadable", row["readable"] is False),
                 )
                 if shown
             ]

@@ -45,7 +45,8 @@ A missing vault folder, an unplugged drive for example, fails the run. So does a
 identity or journal file that cannot be read.
 
 An expected folder is a write or runbook folder you configured, or one that the last complete
-backup held files from. If you removed or emptied it on purpose, run `backup configure` again.
+backup held files from. It is a problem when it is missing, or empty although the last complete
+backup held files from it. If you removed or emptied it on purpose, run `backup configure` again.
 
 ## Move to another computer
 
@@ -179,8 +180,9 @@ datacron backup verify datacron-1a2b3c4d-20261221T123000Z-5e6f7a8b-full.zip
 ```
 
 `list` shows, per vault, the last complete backup, the last success, the last error, and **LATE**
-when no complete backup happened within twice the interval. It never opens the archives, so
-cloud-only files are not downloaded. `verify NAME` opens one, and shows what an incomplete archive
+when no complete backup happened within twice the interval. It reads only the table of contents
+of each archive, to mark one that cannot be opened, and leaves cloud-only files alone so that
+nothing is downloaded. `verify NAME` opens one, and shows what an incomplete archive
 lacks. Test a restore now and then: import an
 archive into a temporary folder.
 

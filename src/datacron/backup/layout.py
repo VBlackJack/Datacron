@@ -458,14 +458,26 @@ def iter_vault_files(
             yield from walk(DOCS_ROLE, sources.vault_root, folder, skip)
 
 
+def _shadowed_top_names(sources: VaultSources) -> frozenset[str]:
+    """Name the top folders of the documents vault that are not documents.
+
+    In a single vault the managed folders are the memory, walked as such; in a dual
+    one only the documents sidecar, its index and locks, stays out.
+    """
+    if sources.memory_root is None:
+        return frozenset(_MANAGED_TOP_NAMES)
+    return frozenset({SIDECAR_DIR_NAME})
+
+
 def iter_documents(sources: VaultSources, report: ProblemReport) -> Iterator[tuple[str, str, Path]]:
     """Yield every file of the documents vault but version control and managed folders."""
     root = sources.vault_root
+    shadowed = _shadowed_top_names(sources)
 
     def skip(path: Path, is_dir: bool) -> bool:
         if is_dir and path.name == _VERSION_CONTROL_DIR:
             return True
-        if path.parent == root and path.name in _MANAGED_TOP_NAMES:
+        if path.parent == root and path.name.casefold() in shadowed:
             return True
         return path == sources.memory_root
 
@@ -494,8 +506,10 @@ def iter_history(sources: VaultSources) -> Iterator[tuple[str, str, Path]]:
 
 def count_documents_left_out(sources: VaultSources, included: set[tuple[str, str]]) -> int:
     """Count the documents-vault notes the archive does not hold, to say so out loud."""
-    excluded = SKIPPED_FOLDERS | frozenset(_MANAGED_TOP_NAMES)
-    skip_top = _skip_vault_top(sources.vault_root, excluded)
+    skip_named = _skip_vault_top(sources.vault_root, SKIPPED_FOLDERS | _shadowed_top_names(sources))
+
+    def skip_top(path: Path, is_dir: bool) -> bool:
+        return path == sources.memory_root or skip_named(path, is_dir)
 
     count = 0
     for path, _status in _walk(sources.vault_root, skip_top, lambda _path, _reason: None):
