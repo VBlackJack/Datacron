@@ -34,14 +34,16 @@ empty does not stop the archive: it is published, marked **incomplete**, with ea
 in `manifest.json` and in the output, and the command exits with code `3`.
 
 Two more cases are problems: a write operation still pending that touches a note the archive does
-not cover, and notes a memory migration left in a `.datacron/migration-tombstone-*` folder.
+not cover, and notes a memory migration left in a `.datacron/migration-tombstone-*` folder. For
+those, compare the folder with your memory vault and move the notes it lacks into it, or move them
+all to a folder outside the vault, then run the backup again.
 
 | Exit code | Meaning |
 |---|---|
 | `0` | done |
 | `1` | failed: no new archive you can count on. Also: an import restored the vault but the client asked for with `--client` could not be configured |
 | `2` | the command was not understood: a wrong or missing option, or a vault that does not exist |
-| `3` | an archive was written or restored, and something is missing from it |
+| `3` | an archive was written or restored, and something is missing from it. Also: `backup run` saved a memory vault that its documents vault no longer uses |
 | `4` | nothing was done: another backup or export of this vault was running |
 
 A missing vault folder, an unplugged drive for example, fails the run. So does a configuration,
@@ -173,7 +175,10 @@ folder but cannot confirm that the upload happened: check your sync client.
 Running `configure` again on the same folder keeps `--synced`, `--with-history` and the interval
 unless you give an option, and says what it kept. `--not-synced` and `--without-history` undo them.
 
-`configure` for the same documents vault with another memory vault replaces the former backup: it
+A former memory vault counts as abandoned only when nothing declares it any more: neither the
+settings nor any client entry of that documents vault, all of them readable. Two clients may use
+two memory vaults: `configure` then adds a second backup and both run. For an abandoned one,
+`configure` for the same documents vault replaces the former backup: it
 takes its destination and options unless you give others, and says that the archives already
 written are kept and no longer rotated. Until then, `datacron doctor`, the Companion and
 `session_context` say that the regular backup still saves the former memory vault, and `setup` and

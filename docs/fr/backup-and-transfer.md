@@ -35,14 +35,16 @@ chemin et sa raison dans `manifest.json` et à l'écran, et la commande sort ave
 
 Deux autres cas sont des problèmes : une écriture encore en attente qui touche une note que
 l'archive ne couvre pas, et des notes qu'une migration de la mémoire a laissées dans un dossier
-`.datacron/migration-tombstone-*`.
+`.datacron/migration-tombstone-*`. Pour celles-ci,
+compare le dossier avec ton vault mémoire et déplaces-y les notes qui lui manquent, ou déplace-les
+toutes dans un dossier hors du vault, puis relance la sauvegarde.
 
 | Code de sortie | Sens |
 |---|---|
 | `0` | terminé |
 | `1` | échec : aucune nouvelle archive sur laquelle compter. Aussi : un import a restauré le vault mais le client demandé avec `--client` n'a pas pu être configuré |
 | `2` | la commande n'a pas été comprise : option fausse ou manquante, ou vault inexistant |
-| `3` | une archive a été écrite ou restaurée, et il lui manque quelque chose |
+| `3` | une archive a été écrite ou restaurée, et il lui manque quelque chose. Aussi : `backup run` a sauvegardé un vault mémoire que son vault de documentation n'utilise plus |
 | `4` | rien n'a été fait : une autre sauvegarde ou un export de ce vault était en cours |
 
 Un dossier de vault absent, un disque débranché par exemple, fait échouer la sauvegarde. De même
@@ -180,8 +182,11 @@ Relancer `configure` sur le même dossier garde `--synced`, `--with-history` et 
 que tu ne donnes pas d'option, et dit ce qui a été repris. `--not-synced` et `--without-history`
 les annulent.
 
-`configure` pour le même vault de documentation avec un autre vault mémoire remplace l'ancienne
-sauvegarde : il reprend sa destination et ses options, sauf si tu en donnes d'autres, et dit que
+Un ancien vault mémoire n'est tenu pour abandonné que si plus rien ne le déclare : ni les
+réglages ni aucune entrée de client de ce vault de documentation, tous lisibles. Deux clients
+peuvent utiliser deux vaults mémoire : `configure` ajoute alors une seconde sauvegarde et les deux
+tournent. Pour un vault abandonné, `configure` pour le même vault de documentation remplace
+l'ancienne sauvegarde : il reprend sa destination et ses options, sauf si tu en donnes d'autres, et dit que
 les archives déjà écrites sont conservées et ne sont plus purgées. En attendant, `datacron doctor`,
 le Companion et `session_context` disent que la sauvegarde régulière enregistre encore l'ancien
 vault mémoire, et `setup` et `migrate-memory` affichent la commande.

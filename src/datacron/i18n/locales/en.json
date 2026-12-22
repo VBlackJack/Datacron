@@ -776,7 +776,7 @@
         "damaged_history": "stored note version is damaged",
         "damaged_journal": "operation journal is damaged; its bytes are kept as they are",
         "missing_folder": "expected folder is missing (if on purpose: create it again, empty, or take it out of your write or runbook folders and run configure again)",
-        "left_by_migration": "notes left here by a memory migration are not in this archive",
+        "left_by_migration": "notes a memory migration left here are not in this archive: compare them with your memory vault and move those it lacks into it, or move them all to a folder outside the vault, then run the backup again",
         "pending_outside": "a write operation still pending touches this note, which the archive does not cover: it cannot be finished from this archive",
         "emptied_memory": "a folder of the memory vault that held files is now empty (restore its files from the last complete archive)",
         "empty_folder": "a volume was mounted on this folder, which is now empty and not mounted (mount the volume again)"

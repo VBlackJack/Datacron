@@ -20,12 +20,14 @@ this computer is read: no lock, and neither the vault nor the destination.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, Literal
 
 from datacron.backup import BackupError, powershell_quoted, printable, shows_as_is
+from datacron.backup.layout import memory_that_replaced
 from datacron.backup.settings import BackupProfile, read_profiles
 from datacron.backup.status import (
     BackupStatus,
@@ -40,6 +42,7 @@ __all__ = [
     "BackupHealth",
     "BackupState",
     "find_profile",
+    "former_backups",
     "moved_notice",
     "read_backup_health",
 ]
@@ -106,7 +109,7 @@ def configure_command(vault: Path | str, memory: Path | str | None) -> str | Non
 
 
 def moved_notice(vault: Path, memory: Path | None) -> str | None:
-    """Return the line to print when the regular backup saves another memory vault."""
+    """Return the line to print when the regular backup saves an abandoned memory vault."""
     health = read_backup_health(memory or vault, vault)
     if health.state != "moved" or health.status is None:
         return None
@@ -147,6 +150,24 @@ def _newest_problems(memory_base: Path) -> int:
     return max(found[1].archives, key=lambda record: record.sequence).problems
 
 
+def former_backups(
+    profiles: Mapping[str, BackupProfile], documents: Path, memory_base: Path
+) -> list[tuple[str, BackupProfile]]:
+    """Return the backups of ``documents`` whose memory vault was abandoned for ``memory_base``.
+
+    A backup whose memory vault something still declares is not one of them. The
+    newest configuration comes last.
+    """
+    return [
+        (key, profile)
+        for key, profile in profiles_of_documents(profiles, documents, memory_base)
+        if memory_that_replaced(
+            documents, Path(profile.memory_root or profile.vault_root), current=memory_base
+        )
+        is not None
+    ]
+
+
 def read_backup_health(memory_base: Path, documents: Path | None = None) -> BackupHealth:
     """Judge the backup of the memory vault ``memory_base``; never raises.
 
@@ -157,7 +178,7 @@ def read_backup_health(memory_base: Path, documents: Path | None = None) -> Back
         status = backup_status(memory_base)
         if status is None:
             if documents is not None:
-                others = profiles_of_documents(read_profiles()[0], documents, memory_base)
+                others = former_backups(read_profiles()[0], documents, memory_base)
                 if others:
                     return BackupHealth("moved", status_of(others[-1][1], datetime.now(UTC)))
             return BackupHealth("none")
