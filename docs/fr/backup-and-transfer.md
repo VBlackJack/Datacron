@@ -39,7 +39,7 @@ chemin et sa raison dans `manifest.json` et à l'écran, et la commande sort ave
 | `1` | échec : aucune nouvelle archive sur laquelle compter. Aussi : un import a restauré le vault mais le client demandé avec `--client` n'a pas pu être configuré |
 | `2` | la commande n'a pas été comprise : option fausse ou manquante, ou vault inexistant |
 | `3` | une archive a été écrite ou restaurée, et il lui manque quelque chose |
-| `4` | rien n'a été fait : une autre sauvegarde de ce vault était en cours |
+| `4` | rien n'a été fait : une autre sauvegarde ou un export de ce vault était en cours |
 
 Un dossier de vault absent, un disque débranché par exemple, fait échouer la sauvegarde. De même
 pour un fichier de configuration, d'identités ou de journal illisible.
@@ -47,7 +47,9 @@ pour un fichier de configuration, d'identités ou de journal illisible.
 Un dossier attendu est un dossier d'écriture ou de runbooks que tu as configuré, ou dont la
 dernière sauvegarde complète contenait des fichiers. C'est un problème quand il est absent, ou vide
 alors que la dernière sauvegarde complète en contenait des fichiers. Si tu l'as supprimé ou vidé
-volontairement, relance `backup configure`.
+volontairement, remets-y un fichier, ou retire-le de tes dossiers d'écriture (ou du dossier de
+runbooks) et relance `backup configure` : il nomme les dossiers qu'il n'attend plus. Relancer
+`backup configure` conserve par ailleurs la mémoire des dossiers qui contenaient des fichiers.
 
 ## Changer d'ordinateur
 
@@ -85,7 +87,7 @@ datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Not
 6. Si l'import a listé d'autres dossiers d'écriture, ajoute-les à `DATACRON_WRITE_PATHS` dans
    l'entrée du client.
 7. Ouvre ton client IA et demande-lui de chercher une note que tu connais.
-8. Supprime le dossier temporaire de l'étape 3.
+8. Le dossier temporaire de l'étape 3 ne sert plus.
 9. Configure de nouveau les sauvegardes : leurs réglages ne voyagent pas.
 
 ```powershell

@@ -1424,7 +1424,9 @@ def _backup_view(vault_root: Path | None, settings: Settings, lang: str) -> dict
         view["last_error_at"] = status.last_error_at
         view["reason"] = describe_last_error(status, locale=lang)
     else:
-        view["command"] = configure_command(vault_root, settings.memory_root)
+        view["command"] = configure_command(vault_root, settings.memory_root) or t(
+            "backup.notice.invisible_name", locale=lang
+        )
     return view
 
 

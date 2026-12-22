@@ -1471,15 +1471,14 @@ def _check_backup(
     if state == "incomplete" and status is not None and status.late:
         summary += " " + t("doctor_check.backup_also_late", locale=locale)
     command = configure_command(vault_root, memory_root)
+    fix_key = f"doctor_check.backup_{state}_fix"
+    if command is None and state in _BACKUP_UNCONFIGURED_STATES:
+        fix_key = "backup.notice.invisible_name"
     return DoctorCheck(
         name=_BACKUP_CHECK,
         status="warn" if state in _BACKUP_WARNING_STATES else "ok",
         summary=summary,
-        remediation=(
-            None
-            if state == "ok"
-            else t(f"doctor_check.backup_{state}_fix", locale=locale, command=command)
-        ),
+        remediation=(None if state == "ok" else t(fix_key, locale=locale, command=command)),
         details=details,
     )
 

@@ -27,7 +27,13 @@ from typing import Annotated, Any, Final
 
 import typer
 
-from datacron.backup import BackupError, Notice, printable
+from datacron.backup import (
+    BackupError,
+    Notice,
+    powershell_quoted,
+    printable,
+    shows_as_is,
+)
 from datacron.backup import schedule as scheduler
 from datacron.backup.archive import Manifest, Problem, archive_readable
 from datacron.backup.destinations import (
@@ -78,7 +84,8 @@ from datacron.core.config import (
     get_settings,
     load_vault_config,
 )
-from datacron.core.paths import sidecar_vault_config
+from datacron.core.paths import is_within, sidecar_vault_config
+from datacron.core.vault_writer import VaultLockBusyError
 from datacron.indexing.rebuild import rebuild_index_atomic
 from datacron.installers.env_merge import ENV_MEMORY_ROOT, ENV_VAULT_ROOT
 from datacron.secret_scan import scan_vault_secrets
@@ -100,8 +107,6 @@ _PLACEHOLDER_FOLDER: Final[str] = "<FOLDER>"
 EXIT_BACKUP_INCOMPLETE: Final[int] = 3
 # Another run held the vault: nothing was written, and nothing failed.
 EXIT_BACKUP_BUSY: Final[int] = 4
-# PowerShell reads each of these as a single quote.
-_POWERSHELL_QUOTES: Final[str] = "'\u2018\u2019\u201a\u201b"
 _PRINTED_CLIENT: Final[str] = "all"
 _PRINTED_SCOPE: Final[str] = "user"
 
@@ -200,13 +205,17 @@ def export_command(
     """Write one verified archive holding everything Datacron needs on another computer."""
     with _reported():
         sources, notices, settings = _bound_sources(vault, memory_vault)
-        manifest, more, left_out = export_archive(
-            output,
-            sources,
-            settings,
-            include_history=not no_history,
-            include_documents=include_docs,
-        )
+        try:
+            manifest, more, left_out = export_archive(
+                output,
+                sources,
+                settings,
+                include_history=not no_history,
+                include_documents=include_docs,
+            )
+        except VaultLockBusyError:
+            typer.secho(t("cli.backup.export_busy"), fg=typer.colors.YELLOW, err=True)
+            raise typer.Exit(EXIT_BACKUP_BUSY) from None
         notices = [*notices, *more]
         target = output.expanduser().resolve()
         if as_json:
@@ -278,21 +287,15 @@ def _write_folders(result: ImportResult) -> list[Path]:
     return [role_path(result, role, path) for role, path in result.manifest.write_folders]
 
 
-def _quoted(path: Path) -> str:
-    """Return ``path`` as a PowerShell single-quoted literal, where nothing runs."""
-    doubled = "".join(c * 2 if c in _POWERSHELL_QUOTES else c for c in str(path))
-    return f"'{doubled}'"
-
-
 def _setup_command(result: ImportResult, client: str) -> tuple[str, list[Path]]:
     """Return the setup command for the restored vault, and what it cannot express."""
-    parts = ["datacron", "setup", "--vault", _quoted(result.vault_root)]
+    parts = ["datacron", "setup", "--vault", powershell_quoted(result.vault_root)]
     if result.memory_root is not None:
-        parts += ["--memory-vault", _quoted(result.memory_root)]
+        parts += ["--memory-vault", powershell_quoted(result.memory_root)]
     parts.append("--enable-write")
     runbooks = _runbooks(result)
     if runbooks is not None:
-        parts += ["--runbook-vault", _quoted(runbooks)]
+        parts += ["--runbook-vault", powershell_quoted(runbooks)]
     parts += ["--client", client, "--scope", _PRINTED_SCOPE, "--yes"]
     defaults = set(default_write_paths(result.vault_root, result.memory_root))
     others = [folder for folder in _write_folders(result) if folder not in defaults]
@@ -384,7 +387,10 @@ def _show_restored(
 
 
 def _show_next_step(command: str, other_folders: Sequence[Path]) -> None:
-    typer.echo(t("cli.backup.next_step", command=printable(command)))
+    if shows_as_is(command):
+        typer.echo(t("cli.backup.next_step", command=command))
+    else:
+        typer.echo(t("cli.backup.next_step_invisible"))
     if other_folders:
         typer.echo(t("cli.backup.other_write_folders"))
         for folder in other_folders:
@@ -552,10 +558,42 @@ def _kept_options(
     return _Options(synced, with_history, interval_hours, tuple(names))
 
 
+def _listed_folders(profile: BackupProfile) -> list[Path]:
+    """Return the write and runbook folders a profile was configured with."""
+    folders = [*profile.write_folders, profile.runbook_vault]
+    return [Path(folder) for folder in dict.fromkeys(folders) if folder is not None]
+
+
+def _still_expected(profile: BackupProfile, sources: VaultSources) -> list[str]:
+    """Keep what is known to hold files, for the same vault and the folders still listed."""
+    memory = None if sources.memory_root is None else str(sources.memory_root)
+    if (profile.vault_root, profile.memory_root) != (str(sources.vault_root), memory):
+        return []
+    tracked = set(sources.tracked)
+    taken_out = {folder for folder in _listed_folders(profile) if folder not in tracked}
+    return [folder for folder in profile.held_folders if Path(folder) not in taken_out]
+
+
+def _warn_dropped_folders(previous: BackupProfile | None, sources: VaultSources) -> None:
+    """Name the folders the former configuration listed and nothing covers any more."""
+    if previous is None:
+        return
+    listed = [*sources.write_folders, sources.runbook_vault]
+    kept = [folder for folder in listed if folder is not None]
+    _warn(
+        [
+            Notice("backup.notice.folder_dropped", {"path": str(folder)})
+            for folder in _listed_folders(previous)
+            if not any(is_within(folder, other) for other in kept)
+        ]
+    )
+
+
 def _configured(
     current: BackupProfile | None, sources: VaultSources, chosen: _Choice
 ) -> BackupProfile:
     profile = current or BackupProfile(vault_root="", memory_root=None, destination="")
+    profile.held_folders = _still_expected(profile, sources)
     if profile.destination != str(chosen.folder):
         profile.last_success = None
         profile.last_complete = None
@@ -573,7 +611,6 @@ def _configured(
     profile.last_error = None
     profile.last_error_params = {}
     profile.last_error_at = None
-    profile.held_folders = []  # a new baseline for what a complete archive holds
     return profile
 
 
@@ -637,10 +674,9 @@ def configure_command(
             raise BackupError("backup.error.destination_unavailable", path=str(folder))
         known = previous is not None and previous.destination == str(folder)
         kept = _kept_options(previous, known, force_synced, with_history, interval_hours)
-        force_synced = kept.synced
         with_history = kept.with_history
         interval_hours = kept.interval_hours
-        synced = force_synced or is_synced(folder)
+        synced = kept.synced or is_synced(folder)
         acknowledged = previous is not None and known and previous.cleartext_acknowledged
         if synced and not acknowledged:
             _acknowledge_synced(folder, sources, settings, acknowledge)
@@ -663,6 +699,7 @@ def configure_command(
             key, lambda current: _configured(current, sources, chosen), expected_hash=read_hash
         )
         typer.echo(t("cli.backup.configured", path=folder))
+        _warn_dropped_folders(previous, sources)
         if kept.names:
             typer.echo(t("cli.backup.kept_options", options=" ".join(kept.names)))
         if synced and not with_history and not local_refused:

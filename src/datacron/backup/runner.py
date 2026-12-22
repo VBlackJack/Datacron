@@ -47,6 +47,7 @@ from datacron.backup.settings import (
     hold_run_lock,
     key_digest,
     local_backups_dir,
+    profile_key,
     read_profiles,
     update_profile,
 )
@@ -101,7 +102,11 @@ def export_archive(
     include_documents: bool = False,
     on_phase: PhaseHook | None = None,
 ) -> tuple[Manifest, list[Notice], int]:
-    """Write one verified archive at ``output``; return it, the notices, the notes left out."""
+    """Write one verified archive at ``output``; return it, the notices, the notes left out.
+
+    Raises :class:`VaultLockBusyError` when a run or another export of this vault is going:
+    one after the other, they would leave a waiting writer no room.
+    """
     ensure_writable(settings)
     target = output.expanduser().resolve()
     check_destination(target, [sources.vault_root, sources.memory_base])
@@ -109,12 +114,15 @@ def export_archive(
         raise BackupError("backup.error.output_exists", path=str(target))
     target.parent.mkdir(parents=True, exist_ok=True)
     sources = replace(sources, include_documents=include_documents)
-    with snapshot_vault(
-        sources,
-        include_history=include_history,
-        lock_timeout_seconds=settings.vault_lock_timeout_seconds,
-        on_phase=on_phase,
-    ) as snapshot:
+    with (
+        hold_run_lock(profile_key(sources.memory_base)),
+        snapshot_vault(
+            sources,
+            include_history=include_history,
+            lock_timeout_seconds=settings.vault_lock_timeout_seconds,
+            on_phase=on_phase,
+        ) as snapshot,
+    ):
         with temporary_folder() as work:
             built = work / "archive.zip"
             manifest = write_archive(snapshot, built, include_history=include_history)
@@ -186,15 +194,18 @@ def _publish(
 
 
 def _rotate(key: str, directory: Path, kind: str, written: set[str]) -> list[Notice]:
-    """Delete the aged-out archives this catalog wrote into ``directory``."""
-    if not directory.is_dir():
-        return []  # an absent drive or share says nothing about what it holds
+    """Delete the aged-out archives this catalog wrote into ``directory``.
+
+    A destination that lost its marker since the publication is a failure.
+    """
     profile = read_profiles()[0][key]
     if kind == KIND_DESTINATION:
         try:
             require_marked(directory, profile.destination_id)
-        except BackupError:
-            return []
+        except BackupError as exc:
+            raise BackupError("backup.error.destination_lost", path=str(directory)) from exc
+    elif not directory.is_dir():
+        return []  # an absent folder says nothing about what it holds
     held = [r for r in profile.archives if r.kind == kind and r.directory == str(directory)]
     notices: list[Notice] = []
     forgotten: set[str] = set()

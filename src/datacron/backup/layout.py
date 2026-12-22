@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -358,6 +359,11 @@ def _listing(folder: Path, report: Report) -> Iterator[tuple[Path, str, os.stat_
             report(path, REASON_UNREADABLE)
 
 
+def _opened_as_another(name: str) -> bool:
+    """Whether Windows drops the end of this folder name and opens a neighbour instead."""
+    return sys.platform == "win32" and name.endswith((".", " "))
+
+
 def _walk(
     root: Path, skip: Callable[[Path, bool], bool], report: Report
 ) -> Iterator[tuple[Path, os.stat_result]]:
@@ -385,6 +391,8 @@ def _walk(
                 continue
             if is_link_stat(entry_stat):
                 report(path, REASON_LINK)
+            elif is_dir and _opened_as_another(name):
+                report(path, REASON_UNSAFE_NAME)
             elif is_dir:
                 pending.append(path)
             elif stat.S_ISREG(entry_stat.st_mode) and not _is_ignored_name(name):

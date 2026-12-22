@@ -46,8 +46,10 @@ from datacron.backup.settings import (
     BackupProfile,
     backup_config_path,
     hold_run_lock,
+    profile_key,
     read_profiles,
 )
+from datacron.backup_health import configure_command
 from datacron.bootstrap import initialize_vault
 from datacron.cli import app
 from datacron.core.config import Settings, reset_settings_cache
@@ -155,6 +157,10 @@ def test_a_folder_the_last_complete_archive_held_makes_the_next_one_incomplete(
     assert sorted(row["complete"] for row in listed["archives"]) == [False, True]
     assert _profile().last_complete == _day(0).isoformat(timespec="seconds")
     _configure(vaults, destination)
+    again = _invoke("backup", "run", expect=_INCOMPLETE_EXIT)
+    assert "_drafts" in again.output
+    (vaults.vault / "_drafts").mkdir(exist_ok=True)
+    (vaults.vault / "_drafts" / "note.md").write_text("# Draft\n", encoding="utf-8")
     _invoke("backup", "run")
 
 
@@ -236,7 +242,8 @@ def test_a_destination_that_vanishes_before_rotation_keeps_its_catalog(
         return record
 
     monkeypatch.setattr(runner_module, "_publish", publish_then_unplug)
-    _run(vaults, _day(1))
+    with pytest.raises(BackupError, match=r"backup\.error\.destination_lost"):
+        _run(vaults, _day(1))
 
     assert len(_profile().archives) == 2
 
@@ -1171,7 +1178,10 @@ def test_an_empty_mount_point_keeps_the_catalog(vaults: Vaults, tmp_path: Path) 
     destination.mkdir()
     (key,) = read_profiles()[0]
 
-    assert runner_module._rotate(key, destination, "destination", set()) == []
+    with pytest.raises(BackupError) as refused:
+        runner_module._rotate(key, destination, "destination", set())
+
+    assert refused.value.key == "backup.error.destination_lost"
 
     assert [record.name for record in _profile().archives] == before
 
@@ -1243,7 +1253,7 @@ def test_locked_attempts_pause_and_end_with_a_longer_one(
     with pytest.raises(BackupError) as refused:
         export_archive(tmp_path / "a.zip", sources, vaults.settings)
 
-    assert refused.value.params["seconds"] == -2.0
+    assert refused.value.params["seconds"] == -1.5
     assert pauses.count(archive_module.LOCKED_PAUSE_SECONDS) == 2
     assert archive_module.LOCKED_PAUSE_SECONDS >= 0.25
 
@@ -1317,22 +1327,43 @@ def test_list_marks_an_archive_that_cannot_be_opened(vaults: Vaults, tmp_path: P
     assert "CANNOT BE OPENED" in _invoke("backup", "list").output
 
 
-@pytest.mark.parametrize("extra", [False, True])
-def test_a_half_done_dual_import_is_named(vaults: Vaults, tmp_path: Path, extra: bool) -> None:
+@pytest.mark.parametrize(
+    ("language", "expected", "advice"),
+    [
+        ("en", "Nothing was changed", "delete"),
+        ("fr", "Rien n'a \u00e9t\u00e9 modifi\u00e9", "supprim"),
+    ],
+)
+def test_a_filled_target_is_named_and_no_deletion_is_advised(
+    vaults: Vaults,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    language: str,
+    expected: str,
+    advice: str,
+) -> None:
     (vaults.vault / "_drafts").mkdir(exist_ok=True)
     (vaults.vault / "_drafts" / "draft.md").write_text("d", encoding="utf-8")
     _invoke("export", tmp_path / "a.zip", *_flags(vaults))
-    docs, memory = tmp_path / "pc2" / "d", tmp_path / "pc2" / "m"
-    import_archive(tmp_path / "a.zip", docs, memory, Settings())
-    shutil.rmtree(memory)  # as if the second move never happened
-    if extra:
-        (docs / "mine.md").write_text("x", encoding="utf-8")
+    docs = (tmp_path / "pc2" / "d").resolve()
+    # Real documents, unchanged since the archive, and a new memory target.
+    shutil.copytree(vaults.vault / "_drafts", docs / "_drafts")
+    monkeypatch.setenv("DATACRON_LANG", language)
 
-    with pytest.raises(BackupError) as refused:
-        import_archive(tmp_path / "a.zip", docs, memory, Settings())
+    result = _invoke(
+        "import",
+        tmp_path / "a.zip",
+        "--vault",
+        docs,
+        "--memory-vault",
+        tmp_path / "pc2" / "m",
+        expect=1,
+    )
 
-    expected = "target_not_empty" if extra else "import_interrupted"
-    assert refused.value.key == f"backup.error.{expected}"
+    assert str(docs) in result.output
+    assert expected in result.output
+    assert advice not in result.output.casefold()
+    assert (docs / "_drafts" / "draft.md").is_file()
 
 
 @pytest.mark.parametrize(
@@ -1378,3 +1409,112 @@ def test_a_huge_interval_already_stored_is_read_as_the_maximum() -> None:
     assert status_of(profile, _day(800)).late is True
     assert runner_module.is_due(profile, _day(300)) is False
     assert runner_module.is_due(profile, _day(400)) is True
+
+
+# The last pass
+
+
+@pytest.mark.parametrize("gone", ["marker", "folder"])
+def test_a_destination_lost_after_the_publication_fails_the_run(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gone: str
+) -> None:
+    destination = tmp_path / "backups"
+    _configure(vaults, destination)
+    _run(vaults, _day(0))
+    real = runner_module._publish
+
+    def publish(*args: Any, **kwargs: Any) -> Any:
+        record = real(*args, **kwargs)
+        if gone == "folder":
+            shutil.rmtree(destination)
+        else:
+            (destination / destinations_module.MARKER_NAME).unlink()
+        return record
+
+    monkeypatch.setattr(runner_module, "_publish", publish)
+
+    result = _invoke("backup", "run", expect=1)
+
+    assert "went away" in result.output
+    assert _profile().last_error == "backup.error.destination_lost"
+    assert len(_profile().archives) == 2
+
+
+def test_the_card_command_quotes_every_single_quote_of_powershell() -> None:
+    command = configure_command("C:\\it\u2019s", None)
+
+    assert command == "datacron backup configure --vault 'C:\\it\u2019\u2019s'"
+
+
+def test_no_command_holds_a_folder_name_that_cannot_be_shown(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    assert configure_command(tmp_path / "in\u202ebox", None) is None
+    _invoke("export", tmp_path / "a.zip", *_flags(vaults))
+    docs, memory = tmp_path / "pc2" / "d\u202e", tmp_path / "pc2" / "m"
+
+    result = _invoke("import", tmp_path / "a.zip", "--vault", docs, "--memory-vault", memory)
+
+    assert "invisible character" in result.output
+    assert "datacron setup --vault" not in result.output
+
+
+def test_an_export_waits_for_no_run_and_says_it_did_nothing(vaults: Vaults, tmp_path: Path) -> None:
+    with hold_run_lock(profile_key(vaults.base)):
+        result = _invoke("export", tmp_path / "a.zip", *_flags(vaults), expect=4)
+
+    assert "Nothing was done" in result.output
+    assert not (tmp_path / "a.zip").exists()
+
+
+def test_configure_again_still_reports_a_folder_emptied_since(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, books = _with_runbooks(vaults)
+    monkeypatch.setenv("DATACRON_RUNBOOK_VAULT", str(books))
+    reset_settings_cache()
+    _configure(vaults, tmp_path / "backups")
+    _run(vaults, _day(0), settings=settings)
+    (books / "one.md").unlink()
+
+    _configure(vaults, tmp_path / "backups")
+    outcome = _run(vaults, _day(1), settings=settings)
+
+    assert [problem.reason for problem in outcome.problems] == ["empty_folder"]
+
+
+def test_configure_again_names_the_folder_it_no_longer_expects(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, books = _with_runbooks(vaults)
+    monkeypatch.setenv("DATACRON_RUNBOOK_VAULT", str(books))
+    reset_settings_cache()
+    _configure(vaults, tmp_path / "backups")
+    _run(vaults, _day(0), settings=settings)
+    monkeypatch.delenv("DATACRON_RUNBOOK_VAULT")
+    reset_settings_cache()
+
+    result = _invoke("backup", "configure", "--destination", tmp_path / "backups", *_flags(vaults))
+
+    assert str(books.resolve()) in result.output
+    assert str(books.resolve()) not in _profile().held_folders
+    assert _profile().held_folders
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows cannot open such a name")
+@pytest.mark.parametrize("end", [".", " "])
+def test_a_dotted_folder_beside_an_empty_one_is_listed(
+    vaults: Vaults, tmp_path: Path, end: str
+) -> None:
+    (vaults.base / "_memory" / "proj").mkdir()
+    odd = f"\\\\?\\{vaults.base / '_memory' / 'proj'}{end}"
+    os.mkdir(odd)
+    try:
+        with open(f"{odd}\\note.md", "w", encoding="utf-8") as stream:
+            stream.write("x")
+
+        result = _invoke("export", tmp_path / "a.zip", *_flags(vaults), expect=_INCOMPLETE_EXIT)
+
+        assert f"memory/_memory/proj{end}" in result.output
+    finally:
+        shutil.rmtree(odd)

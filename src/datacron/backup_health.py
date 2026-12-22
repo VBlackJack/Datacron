@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, Literal
 
-from datacron.backup import BackupError
+from datacron.backup import BackupError, powershell_quoted, shows_as_is
 from datacron.backup.settings import BackupProfile, read_profiles
 from datacron.backup.status import BackupStatus, backup_status, status_of
 
@@ -81,18 +81,15 @@ class BackupHealth:
         }
 
 
-def _powershell_quoted(path: Path | str) -> str:
-    """Quote a folder so that PowerShell expands nothing in it."""
-    escaped = str(path).replace("'", "''")
-    return f"'{escaped}'"
+def configure_command(vault: Path | str, memory: Path | str | None) -> str | None:
+    """Return the command that configures the backup of one vault, ready to paste.
 
-
-def configure_command(vault: Path | str, memory: Path | str | None) -> str:
-    """Return the command that configures the backup of one vault, ready to paste."""
-    command = f"{_CONFIGURE_COMMAND} --vault {_powershell_quoted(vault)}"
+    ``None`` when a folder name holds a character that cannot be shown as it is.
+    """
+    command = f"{_CONFIGURE_COMMAND} --vault {powershell_quoted(vault)}"
     if memory is not None and str(memory) != str(vault):
-        command += f" --memory-vault {_powershell_quoted(memory)}"
-    return command
+        command += f" --memory-vault {powershell_quoted(memory)}"
+    return command if shows_as_is(command) else None
 
 
 def find_profile(memory_base: Path) -> tuple[str, BackupProfile] | None:

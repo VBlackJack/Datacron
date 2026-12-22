@@ -39,14 +39,16 @@ in `manifest.json` and in the output, and the command exits with code `3`.
 | `1` | failed: no new archive you can count on. Also: an import restored the vault but the client asked for with `--client` could not be configured |
 | `2` | the command was not understood: a wrong or missing option, or a vault that does not exist |
 | `3` | an archive was written or restored, and something is missing from it |
-| `4` | nothing was done: another backup of this vault was running |
+| `4` | nothing was done: another backup or export of this vault was running |
 
 A missing vault folder, an unplugged drive for example, fails the run. So does a configuration,
 identity or journal file that cannot be read.
 
 An expected folder is a write or runbook folder you configured, or one that the last complete
 backup held files from. It is a problem when it is missing, or empty although the last complete
-backup held files from it. If you removed or emptied it on purpose, run `backup configure` again.
+backup held files from it. `backup configure` run again keeps that memory. If you removed or emptied
+such a folder on purpose, put a file back in it, or take it out of your write folders (or runbook
+folder) and run `backup configure` again: it names the folders it no longer expects.
 
 ## Move to another computer
 
@@ -83,7 +85,7 @@ datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Not
 6. If the import listed other write folders, add them to `DATACRON_WRITE_PATHS` in the client
    entry.
 7. Open your AI client and ask it to search for a note you know.
-8. Delete the temporary folder of step 3.
+8. The temporary folder of step 3 is no longer used.
 9. Configure the backups again: their settings do not travel.
 
 ```powershell

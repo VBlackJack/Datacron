@@ -135,7 +135,7 @@ _MAX_MTIME_NS: Final[int] = 4_354_732_800 * 10**9
 LOCKED_BUDGET_SECONDS: Final[float] = 2.0
 LOCKED_ATTEMPTS: Final[int] = 3
 # The last attempt may hold longer, still under what a writer waits.
-LOCKED_LAST_FACTOR: Final[float] = 2.0
+LOCKED_LAST_FACTOR: Final[float] = 1.5
 # Longer than the pause of a waiting writer between two tries, so that it gets in.
 LOCKED_PAUSE_SECONDS: Final[float] = 0.25
 _ZIP_ENCRYPTED_FLAG: Final[int] = 0x1
