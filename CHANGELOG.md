@@ -21,6 +21,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - **Synced folders are confirmed again** before they receive git histories. **Upgrade**: every synced destination whose archives hold a git repository, or every file, gets nothing until `datacron backup configure` has asked again; the copy kept on this computer is still made, except with `--with-history`, which keeps none.
 - **The count of files left out** covers every file of both vaults, not only Markdown notes.
 - A repository that keeps changing while it is copied makes the archive incomplete.
+- **Incomplete archives keep days and weeks** at the destination while they are newer than the last complete one, instead of only the 3 newest.
 
 ### Fixed
 

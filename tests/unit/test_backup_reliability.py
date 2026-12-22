@@ -357,7 +357,7 @@ def test_incomplete_archives_never_push_a_complete_one_out(vaults: Vaults, tmp_p
         _run(vaults, _day(number), settings=settings)
 
     assert complete.is_file()
-    assert len(_archives(destination)) == 4
+    assert len(_archives(destination)) == 11
 
 
 def test_a_destination_that_vanishes_before_rotation_keeps_its_catalog(

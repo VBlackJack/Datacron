@@ -27,7 +27,7 @@ import zipfile
 import zlib
 from collections.abc import Callable, Iterator
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -44,6 +44,7 @@ from datacron.backup.restore import import_archive
 from datacron.backup.runner import export_archive
 from datacron.backup.settings import (
     ENV_BACKUP_CONFIG,
+    ArchiveRecord,
     BackupProfile,
     read_profiles,
     update_profile,
@@ -1207,6 +1208,45 @@ def test_a_twin_copied_before_a_deletion_does_not_drop_the_kept_copy(
     _export(source, tmp_path / "a.zip")
 
     assert {"docs/gone/same.md", "docs/other/same.md"} <= set(_content(tmp_path / "a.zip"))
+
+
+# Incomplete archives while they are all there is
+
+
+def _dated_record(number: int, *, complete: bool) -> ArchiveRecord:
+    return ArchiveRecord(
+        name=f"{number}.zip",
+        directory="d",
+        size=1,
+        created=(datetime(2026, 3, 1, 12, tzinfo=UTC) + timedelta(days=number)).isoformat(),
+        set_id=str(number),
+        kind="destination",
+        history=True,
+        pending=False,
+        complete=complete,
+        sequence=number,
+    )
+
+
+@pytest.mark.parametrize("complete", [True, False], ids=["after-a-complete-one", "none-complete"])
+def test_incomplete_archives_keep_days_while_nothing_newer_is_complete(complete: bool) -> None:
+    records = [_dated_record(0, complete=complete)]
+    records += [_dated_record(number, complete=False) for number in range(1, 7)]
+
+    assert rotation.expired(records, local=False) == []
+    # The copies on this computer keep their small allowance.
+    assert len(rotation.expired(records, local=True)) == 6 - rotation.INCOMPLETE_KEPT + (
+        0 if complete else 1
+    )
+
+
+def test_incomplete_archives_older_than_a_complete_one_keep_the_small_allowance() -> None:
+    records = [_dated_record(number, complete=False) for number in range(6)]
+    records.append(_dated_record(6, complete=True))
+
+    gone = {record.name for record in rotation.expired(records, local=False)}
+
+    assert gone == {"0.zip", "1.zip", "2.zip"}
 
 
 def test_the_last_archive_of_a_folder_no_longer_wanted_and_gone_stays(
