@@ -168,3 +168,39 @@ async def test_a_scrub_reads_a_briefly_held_note_again(
 
     assert timers
     assert [item for item in state.anomalies if item.source == "note"] == []
+
+
+async def test_glossary_import_is_refused_without_a_traceback(tmp_path: Path) -> None:
+    vault = await _pending_vault(tmp_path)
+    source = tmp_path / "terms.csv"
+    source.write_text("term,equivalents\nADR,architecture decision record\n", encoding="utf-8")
+    before = _protected(vault)
+
+    code, output = await _run_cli(
+        vault, tmp_path / "logs", "glossary", "import", str(source), "--vault", str(vault)
+    )
+
+    assert code == 1, output
+    assert "Traceback" not in output
+    assert "ops inspect" in output, output
+    assert _protected(vault) == before
+
+
+@pytest.mark.parametrize(
+    "key", ["config_contract.pending_batch", "cli.ops.id_repair_pending_batch"]
+)
+@pytest.mark.parametrize(
+    ("locale", "steps"),
+    [
+        ("en", ("Write a note or start", "`datacron ops inspect`", "close that program")),
+        ("fr", ("Écrire une note ou démarrer", "`datacron ops inspect`", "fermer ce programme")),
+    ],
+)
+def test_a_pending_batch_refusal_covers_each_way_out(
+    key: str, locale: str, steps: tuple[str, str, str]
+) -> None:
+    message = t(key, locale=locale)
+
+    positions = [message.index(step) for step in steps]
+
+    assert positions == sorted(positions)

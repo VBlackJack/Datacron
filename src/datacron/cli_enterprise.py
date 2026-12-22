@@ -39,7 +39,11 @@ from datacron.cli_support import (
     log_completion,
     log_invocation,
 )
-from datacron.config_contract import ConfigCasConflictError, ConfigValidationError
+from datacron.config_contract import (
+    ConfigCasConflictError,
+    ConfigPendingBatchError,
+    ConfigValidationError,
+)
 from datacron.core.operation_log import OperationLogError
 from datacron.core.policy import EnterprisePolicy, SystemPolicyError, load_system_policy
 from datacron.core.regex_safety import validate_secret_redaction_patterns
@@ -354,6 +358,9 @@ def glossary_import(
             settings=settings,
             locale=DEFAULT_LOCALE if as_json else cli_locale(),
         )
+    except ConfigPendingBatchError as exc:
+        # The writer words it in the default language, which --json keeps.
+        fail(str(exc) if as_json else t("config_contract.pending_batch"))
     except (GlossaryImportError, ConfigCasConflictError, ConfigValidationError, OSError) as exc:
         fail(str(exc))
 

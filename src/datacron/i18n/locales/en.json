@@ -552,7 +552,7 @@
       "vault_id_line": "  vault_id:   {vault_id}"
     },
     "ops": {
-      "id_repair_pending_batch": "An organization batch is waiting to be recovered. Start the Datacron server or write a note to recover it, then repair the identity.",
+      "id_repair_pending_batch": "An organization batch is still pending, so the identity was not repaired. Write a note or start the Datacron server to recover it; if it stays pending, run `datacron ops inspect` and undo the change it names; if a program holds a file the batch left behind, close that program, then write a note. Then repair the identity.",
       "inspect_help": "Inspect blocked operation manifests without changing durable state.",
       "repair_help": "Repair one blocked operation under exact ID and disk-hash confirmation.",
       "inspect_id_help": "Inspect note-identity divergences without changing durable state.",
@@ -1425,7 +1425,7 @@
     "outside_allowed_write_roots": "Cannot import glossary into VAULT.yaml outside enterprise policy allowed_write_roots."
   },
   "config_contract": {
-    "pending_batch": "An organization batch is waiting to be recovered, so VAULT.yaml was not changed. Start the Datacron server or write a note to recover it, then try again.",
+    "pending_batch": "An organization batch is still pending, so VAULT.yaml was not changed. Write a note or start the Datacron server to recover it; if it stays pending, run `datacron ops inspect` and undo the change it names; if a program holds a file the batch left behind, close that program, then write a note. Then try again.",
     "outside_allowed_write_roots": "Refusing to modify VAULT.yaml outside enterprise policy allowed_write_roots.",
     "vault_yaml_too_large": "VAULT.yaml exceeds the {limit}-byte limit the server loads.",
     "vault_yaml_write_too_large": "Refusing to write VAULT.yaml: the result would be {size} bytes, above the {limit}-byte limit the server loads."

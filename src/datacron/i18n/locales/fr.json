@@ -552,7 +552,7 @@
       "vault_id_line": "  vault_id:   {vault_id}"
     },
     "ops": {
-      "id_repair_pending_batch": "Un lot d'organisation attend sa récupération. Démarrer le serveur Datacron ou écrire une note pour le récupérer, puis réparer l'identité.",
+      "id_repair_pending_batch": "Un lot d'organisation est toujours en attente : l'identité n'a pas été réparée. Écrire une note ou démarrer le serveur Datacron pour le récupérer ; s'il reste en attente, exécuter `datacron ops inspect` et annuler la modification qu'il nomme ; si un programme tient un fichier laissé par le lot, fermer ce programme, puis écrire une note. Réparer ensuite l'identité.",
       "inspect_help": "Inspecte les manifestes d'opérations bloquées sans modifier l'état durable.",
       "repair_help": "Répare une opération bloquée, sous confirmation de l'ID exact et du hash du disque.",
       "inspect_id_help": "Inspecte les divergences d'identité des notes sans modifier l'état durable.",
@@ -1425,7 +1425,7 @@
     "outside_allowed_write_roots": "Impossible d'importer le glossaire dans VAULT.yaml hors de allowed_write_roots de la stratégie d'entreprise."
   },
   "config_contract": {
-    "pending_batch": "Un lot d'organisation attend sa récupération : VAULT.yaml n'a pas été modifié. Démarrer le serveur Datacron ou écrire une note pour le récupérer, puis réessayer.",
+    "pending_batch": "Un lot d'organisation est toujours en attente : VAULT.yaml n'a pas été modifié. Écrire une note ou démarrer le serveur Datacron pour le récupérer ; s'il reste en attente, exécuter `datacron ops inspect` et annuler la modification qu'il nomme ; si un programme tient un fichier laissé par le lot, fermer ce programme, puis écrire une note. Réessayer ensuite.",
     "outside_allowed_write_roots": "Refus de modifier VAULT.yaml hors de allowed_write_roots de la stratégie d'entreprise.",
     "vault_yaml_too_large": "VAULT.yaml dépasse la limite de {limit} octets que le serveur accepte de charger.",
     "vault_yaml_write_too_large": "Écriture de VAULT.yaml refusée : le résultat ferait {size} octets, au-delà de la limite de {limit} octets que le serveur accepte de charger."
