@@ -18,12 +18,13 @@ from __future__ import annotations
 import asyncio
 import http.client
 import json
+import re
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, get_args
 from urllib.parse import urlparse
 
 import pytest
@@ -38,12 +39,14 @@ from datacron.backup.settings import (
     read_profiles,
     update_profile,
 )
-from datacron.backup_health import configure_command, read_backup_health
+from datacron.backup_health import BackupState, configure_command, read_backup_health
 from datacron.cli import app
 from datacron.cli_backup import _run_settings
 from datacron.companion import server as server_module
+from datacron.companion import ui as ui_module
 from datacron.companion.api import (
     _backup_settings,
+    companion_i18n_bundle,
     get_companion_state,
     run_companion_backup,
 )
@@ -744,3 +747,40 @@ def test_health_and_session_context_say_the_memory_vault_changed(
     (warning,) = context["warnings"]
     assert str(former) in warning
     assert "datacron backup configure" in warning
+
+
+# The browser bundle holds every text the page asks for
+
+# A key prefix the page completes with "_one" or "_other".
+_PLURAL_CALL = r'(?:pluralText|inboxPlural)\(\s*"([^"]+)"'
+
+
+@pytest.mark.parametrize("locale", ["en", "fr"])
+def test_the_bundle_holds_a_text_for_every_backup_state(locale: str) -> None:
+    home = companion_i18n_bundle(locale)["home"]
+    keys = {"backup_also_late"}
+    # renderBackup builds "home.backup_" + state, and counts the entries of an incomplete one.
+    for state in (*get_args(BackupState), "no_vault"):
+        if state == "incomplete":
+            keys |= {"backup_incomplete_one", "backup_incomplete_other"}
+        else:
+            keys.add(f"backup_{state}")
+
+    assert not {key for key in keys if not home.get(key)}
+
+
+@pytest.mark.parametrize("locale", ["en", "fr"])
+def test_the_bundle_holds_a_text_for_every_key_written_in_the_page(locale: str) -> None:
+    source = Path(ui_module.__file__).read_text(encoding="utf-8")
+    bundle = companion_i18n_bundle(locale)
+    plural = set(re.findall(_PLURAL_CALL, source))
+    # Any quoted "section.key", so that a key picked by a condition counts too.
+    written = set(re.findall(rf'["\']((?:{"|".join(bundle)})\.[a-z0-9_]+)["\']', source))
+    wanted = {key for key in written - plural if not key.endswith("_")}
+    wanted |= {prefix + suffix for prefix in plural for suffix in ("_one", "_other")}
+
+    missing = {key for key in wanted if not bundle[key.split(".")[0]].get(key.split(".", 1)[1])}
+
+    assert "home.backup_done" in wanted
+    assert "home.backup_done_incomplete_other" in wanted
+    assert not missing

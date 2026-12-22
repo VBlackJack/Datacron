@@ -280,6 +280,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_title",
             "backup_run",
             "backup_none",
+            "backup_moved",
             "backup_ok",
             "backup_waiting",
             "backup_late",
