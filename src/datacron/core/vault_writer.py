@@ -1260,13 +1260,25 @@ class FilesystemVaultWriter:
             # recovery. Retrying then is harmless, the mutation lock is held.
             deferred = self._batch_transaction.recovery_deferred_by_read
             if not deferred:
-                if not self._batch_transaction.finish_committed_cleanup():
+                if self._only_committed_leftovers_remain():
                     return BatchRecoveryOutcome()
                 raise RecoveryRequiredError(
                     "Recovery required: pending organization batches must be recovered "
                     "explicitly through the canonical single-tenant vault scope"
                 )
         return self._recover_organization_batches_sync(allowed=True)
+
+    def _only_committed_leftovers_remain(self) -> bool:
+        """Clean up committed receipts and report whether a write may go on.
+
+        Pending batches are asked for again afterwards. A receipt still held is
+        let through only when the cleanup saw it and recognized it as committed;
+        a pending batch nothing accounts for refuses the write.
+        """
+        unfinished = self._batch_transaction.finish_committed_cleanup()
+        if not self._batch_transaction.has_pending_batches():
+            return True
+        return not unfinished and bool(self._batch_transaction.pending_batch_ids())
 
     def _inspect_recovery_sync(self) -> tuple[BlockedOperation, ...]:
         """Report blocked operations without changing durable state.
