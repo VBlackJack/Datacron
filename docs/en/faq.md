@@ -219,7 +219,10 @@ environment unchanged.
 The uninstaller attempts to remove Datacron's MCP entries from user configs and from the project
 config under the vault stored by the installer. It removes Datacron-managed user-scope memory
 protocol blocks, the application directory and shortcuts, Datacron's user `PATH` entry, and the
-installer's registry state. Other MCP servers in shared config files are preserved.
+installer's registry state. It also removes the daily backup task created by
+`datacron backup schedule`. Other MCP servers in shared config files are preserved.
+
+Backup archives and the backup settings file are never deleted.
 
 It never deletes the vault, Markdown notes, or the `.datacron` sidecar, including the config,
 index, identities, history, operation journal, audit data, and logs. It removes `DATACRON_WRITE_PATHS`

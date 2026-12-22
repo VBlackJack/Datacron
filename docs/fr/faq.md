@@ -229,7 +229,10 @@ Le désinstalleur tente de retirer les entrées MCP de Datacron des configuratio
 de la configuration projet sous le vault mémorisé par l'installeur. Il retire les blocs du
 protocole mémoire Datacron au scope utilisateur, le dossier de l'application et les raccourcis,
 l'entrée Datacron du `PATH` utilisateur et l'état de l'installeur dans le registre. Les autres
-serveurs MCP des fichiers de configuration partagés sont préservés.
+serveurs MCP des fichiers de configuration partagés sont préservés. Il retire aussi la tâche de
+sauvegarde quotidienne créée par `datacron backup schedule`.
+
+Les archives de sauvegarde et le fichier de réglages de sauvegarde ne sont jamais supprimés.
 
 Il ne supprime jamais le vault, les notes Markdown ni le sidecar `.datacron`, y compris la
 configuration, l'index, les identités, l'historique, le journal d'opérations, les données d'audit
