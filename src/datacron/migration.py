@@ -100,6 +100,8 @@ _COPY_COMPLETE_KEY: Final[str] = "complete"
 _BACKUPS_DIR_NAME: Final[str] = "backups"
 _VANISHED_BACKUP_PREFIX: Final[str] = "vanished-"
 _BACKUP_TIMESTAMP: Final[str] = "%Y%m%dT%H%M%S%fZ"
+# Enough to tell two backups apart, short enough to keep long note paths usable on Windows.
+_BACKUP_SUFFIX_LENGTH: Final[int] = 8
 # Source entries are renamed under this prefix inside the source sidecar before deletion.
 _TOMBSTONE_PREFIX: Final[str] = "migration-tombstone-"
 # Sidecar entries whose source copy legitimately diverges from the memory vault once the
@@ -376,15 +378,17 @@ def _copy_and_verify_pairs(
     the exact bytes a previous run recorded in the copy manifest. Anything else was
     written by somebody else and stops the migration before a single byte is copied.
     The manifest is written before the copy, so a run interrupted mid-copy can resume,
-    and is marked complete only once every file has reached the destination.
+    and is marked complete only once every file has reached the destination. A file
+    about to be overwritten keeps its recorded digest until the new bytes are verified:
+    the manifest never vouches for bytes the destination has not held.
     """
     previous = _read_copy_manifest(resolved_memory)
     planned: dict[str, str] = dict(previous)
     resumed = 0
     for src_file, dst_file, rel_label in pairs:
         source_digest = _sha256_file(src_file)
-        planned[rel_label] = source_digest
         if not dst_file.exists():
+            planned[rel_label] = source_digest
             continue
         if not dst_file.is_file():
             raise MigrationError(
@@ -392,6 +396,7 @@ def _copy_and_verify_pairs(
             )
         dest_digest = _sha256_file(dst_file)
         if dest_digest == source_digest:
+            planned[rel_label] = source_digest
             resumed += 1
             continue
         if previous.get(rel_label) != dest_digest:
@@ -401,17 +406,25 @@ def _copy_and_verify_pairs(
     if pairs:
         _write_copy_manifest(resolved_memory, planned, complete=False)
     verified = 0
-    for src_file, dst_file, rel_label in pairs:
-        raw_bytes = src_file.read_bytes()
-        expected_digest = hashlib.sha256(raw_bytes).hexdigest()
-        dst_file.parent.mkdir(parents=True, exist_ok=True)
-        if not dst_file.is_file() or _sha256_file(dst_file) != expected_digest:
-            atomic_durable_write(dst_file, raw_bytes)
-        if _sha256_file(dst_file) != expected_digest:
-            raise MigrationError(
-                t("cli.migrate_memory.hash_mismatch", locale=locale, rel_path=rel_label)
-            )
-        verified += 1
+    try:
+        for src_file, dst_file, rel_label in pairs:
+            raw_bytes = src_file.read_bytes()
+            expected_digest = hashlib.sha256(raw_bytes).hexdigest()
+            dst_file.parent.mkdir(parents=True, exist_ok=True)
+            if not dst_file.is_file() or _sha256_file(dst_file) != expected_digest:
+                atomic_durable_write(dst_file, raw_bytes)
+            if _sha256_file(dst_file) != expected_digest:
+                raise MigrationError(
+                    t("cli.migrate_memory.hash_mismatch", locale=locale, rel_path=rel_label)
+                )
+            planned[rel_label] = expected_digest
+            verified += 1
+    except BaseException:
+        # Keep what was verified, so a rerun still recognizes those files as ours.
+        if pairs:
+            with suppress(OSError):
+                _write_copy_manifest(resolved_memory, planned, complete=False)
+        raise
     if pairs:
         # A label with no destination file was never copied by this pass: forget it, so
         # the mark never vouches for a file an interrupted run only planned.
@@ -503,7 +516,7 @@ def _remove_vanished_copies(
         resolved_memory
         / SIDECAR_DIR_NAME
         / _BACKUPS_DIR_NAME
-        / f"{_VANISHED_BACKUP_PREFIX}{stamp}-{uuid4().hex}"
+        / f"{_VANISHED_BACKUP_PREFIX}{stamp}-{uuid4().hex[:_BACKUP_SUFFIX_LENGTH]}"
     )
     for rel_label in vanished:
         target = backup / rel_label
@@ -644,6 +657,8 @@ def _quarantine_source(
     """
     src_sidecar = resolved_vault / SIDECAR_DIR_NAME
     src_sidecar.mkdir(parents=True, exist_ok=True)
+    # Again, under the write lock: a run that held it may have just stranded notes.
+    _refuse_stranded_notes(resolved_vault, locale=locale)
     tombstone = src_sidecar / f"{_TOMBSTONE_PREFIX}{uuid4().hex}"
     tombstone.mkdir()
     entries = sorted(
@@ -876,8 +891,12 @@ def _verify_cleanup_matches_destination(
     resolved_memory: Path,
     *,
     locale: str = DEFAULT_LOCALE,
-) -> None:
+) -> list[str]:
     """Refuse a cleanup-only run unless deleting the source loses nothing.
+
+    Returns the source memory files the memory vault no longer has, renamed or deleted
+    there since a finished copy. A memory vault with no memory file left at all is
+    refused: that is a lost or unsynced folder rather than editing.
 
     Every source `_memory/` file must be byte-identical to its destination copy, or still
     hold the exact bytes a previous run copied (the destination copy may have been edited
@@ -914,6 +933,25 @@ def _verify_cleanup_matches_destination(
                 paths=shown,
             )
         )
+    if memory_pairs and not _holds_memory_files(resolved_memory):
+        raise MigrationError(
+            t(
+                "migration.error.cleanup_memory_vault_empty",
+                locale=locale,
+                memory_vault=resolved_memory,
+                count=len(memory_pairs),
+            )
+        )
+    return [rel_label for _src_file, dst_file, rel_label in memory_pairs if not dst_file.is_file()]
+
+
+def _holds_memory_files(resolved_memory: Path) -> bool:
+    """Return whether any file is left under the memory folders of the memory vault."""
+    return any(
+        filenames
+        for subfolder in MEMORY_ROOT_SUBFOLDERS
+        for _root, _dirnames, filenames in os.walk(resolved_memory / subfolder, followlinks=False)
+    )
 
 
 def _clients_on_source_message(
@@ -957,11 +995,20 @@ async def _cleanup_source_only(
 ) -> MigrationResult:
     warnings: list[str] = []
     async with _source_write_lock(resolved_vault, base, locale=locale):
-        _verify_cleanup_matches_destination(resolved_vault, resolved_memory, locale=locale)
+        absent = _verify_cleanup_matches_destination(resolved_vault, resolved_memory, locale=locale)
         blocked = _clients_on_source_message(resolved_vault, resolved_memory, locale=locale)
         if blocked is not None:
             raise MigrationError(blocked)
         cleaned = _clean_source(resolved_vault, resolved_memory, warnings, locale=locale)
+    if cleaned and absent:
+        warnings.append(
+            t(
+                "migration.warning.cleanup_absent_in_memory",
+                locale=locale,
+                count=len(absent),
+                paths=", ".join(absent[:_MAX_LISTED_PATHS]),
+            )
+        )
     if cleaned:
         _remove_lock_leftovers(resolved_vault)
     return MigrationResult(

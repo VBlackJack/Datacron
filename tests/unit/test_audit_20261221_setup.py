@@ -586,7 +586,7 @@ def test_cleanup_after_an_interrupted_copy_keeps_the_only_copy(
 def test_cleanup_still_runs_after_the_memory_vault_was_worked_in(
     tmp_path: Path, change: str
 ) -> None:
-    docs = _vault(tmp_path / "docs", "fact.md")
+    docs = _vault(tmp_path / "docs", "fact.md", "other.md")
     memory = tmp_path / "mem"
     asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
     note = memory / _MEMORY / "fact.md"
@@ -698,3 +698,131 @@ def test_the_snippet_filters_write_folders_where_they_move_to(tmp_path: Path) ->
 
     assert env is not None
     assert env[_ENV_WRITE_PATHS] == str(memory / _MEMORY)
+
+
+def _migrate_interrupted_on(
+    docs: Path, memory: Path, name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _killed(path: Path, payload: bytes) -> None:
+        if path.name == name:
+            raise KeyboardInterrupt
+        atomic_durable_write(path, payload)
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(migration_mod, "atomic_durable_write", _killed)
+        with pytest.raises(KeyboardInterrupt):
+            asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+
+
+@pytest.mark.parametrize("then", ["cleanup", "rerun_without_the_note", "resume"])
+def test_an_interrupted_update_never_vouches_for_bytes_not_copied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, then: str
+) -> None:
+    docs = _vault(tmp_path / "docs", "fact.md", "other.md")
+    memory = tmp_path / "mem"
+    asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+    source = docs / _MEMORY / "fact.md"
+    copy = memory / _MEMORY / "fact.md"
+    first = copy.read_bytes()
+    edited = source.read_bytes() + b"second version\n"
+    source.write_bytes(edited)
+    _migrate_interrupted_on(docs, memory, "fact.md", monkeypatch)
+
+    if then == "resume":
+        asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+        assert copy.read_bytes() == edited
+        return
+    if then == "rerun_without_the_note":
+        source.unlink()  # not synchronized while the rerun happens
+        with monkeypatch.context() as kept:
+            # A source that lost a note sets its copy aside; keep it for this sequence.
+            kept.setattr(migration_mod, "_remove_vanished_copies", lambda *a, **k: None)
+            asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+        source.write_bytes(edited)
+
+    with pytest.raises(migration_mod.MigrationError):
+        asyncio.run(migrate_vault_to_dual(docs, memory, cleanup_only=True))
+
+    assert source.read_bytes() == edited
+    assert copy.read_bytes() == first
+
+
+def test_notes_stranded_while_waiting_for_the_lock_are_not_swept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs = _vault(tmp_path / "docs", "fact.md")
+    memory = tmp_path / "mem"
+    asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+    stranded = docs / ".datacron" / "migration-tombstone-other-run" / _MEMORY / "only-copy.md"
+
+    def _other_run(*_args: object, **_kwargs: object) -> None:
+        stranded.parent.mkdir(parents=True)
+        stranded.write_bytes(b"the only copy")
+
+    monkeypatch.setattr(migration_mod, "_clients_on_source_message", _other_run)
+
+    result = asyncio.run(migrate_vault_to_dual(docs, memory, cleanup_only=True))
+
+    assert not result.source_cleaned
+    assert stranded.read_bytes() == b"the only copy"
+    assert (docs / _MEMORY / "fact.md").is_file()
+
+
+def test_cleanup_refuses_a_memory_vault_that_lost_every_note(tmp_path: Path) -> None:
+    docs = _vault(tmp_path / "docs", "fact.md", "other.md")
+    memory = tmp_path / "mem"
+    asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+    before = _bytes_of(docs)
+    for note in (memory / _MEMORY).rglob("*"):
+        if note.is_file():
+            note.unlink()
+
+    with pytest.raises(migration_mod.MigrationError):
+        asyncio.run(migrate_vault_to_dual(docs, memory, cleanup_only=True))
+
+    assert _bytes_of(docs) == before
+
+
+def test_cleanup_names_the_notes_the_memory_vault_no_longer_has(tmp_path: Path) -> None:
+    docs = _vault(tmp_path / "docs", "fact.md", "other.md")
+    memory = tmp_path / "mem"
+    asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+    kept = (memory / _MEMORY / "other.md").read_bytes()
+    (memory / _MEMORY / "fact.md").unlink()
+
+    result = asyncio.run(migrate_vault_to_dual(docs, memory, cleanup_only=True))
+
+    assert result.source_cleaned
+    assert any(f"{_MEMORY}/fact.md" in warning for warning in result.warnings)
+    assert (memory / _MEMORY / "other.md").read_bytes() == kept
+
+
+def test_an_unmarked_manifest_needs_the_note_in_the_memory_vault(tmp_path: Path) -> None:
+    docs = _vault(tmp_path / "docs", "fact.md", "other.md")
+    memory = tmp_path / "mem"
+    asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+    manifest = migration_mod._copy_manifest_path(memory)
+    decoded = json.loads(manifest.read_bytes())
+    del decoded["complete"]
+    manifest.write_text(json.dumps(decoded), encoding="utf-8")
+    before = _bytes_of(docs)
+    (memory / _MEMORY / "fact.md").unlink()
+
+    with pytest.raises(migration_mod.MigrationError):
+        asyncio.run(migrate_vault_to_dual(docs, memory, cleanup_only=True))
+
+    assert _bytes_of(docs) == before
+
+
+def test_the_vanished_backup_folder_name_stays_short(tmp_path: Path) -> None:
+    docs = _vault(tmp_path / "docs", "fact.md", "other.md")
+    memory = tmp_path / "mem"
+    asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+    original = (memory / _MEMORY / "fact.md").read_bytes()
+    (docs / _MEMORY / "fact.md").unlink()
+
+    asyncio.run(migrate_vault_to_dual(docs, memory, keep_source=True))
+
+    (folder,) = (memory / ".datacron" / "backups").iterdir()
+    assert len(folder.name) <= len("vanished-20261222T000000000000Z-12345678")
+    assert (folder / _MEMORY / "fact.md").read_bytes() == original
