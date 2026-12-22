@@ -29,7 +29,7 @@ import json
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
@@ -414,6 +414,8 @@ class _OrganizationContext:
     scope_rel_path: str
     guard: SingleTenantVaultScope
     target_folders: Mapping[str, str]
+    # Folders discovery could not list, reported as skipped entries.
+    unreadable: list[OrganizationNoteSnapshot] = field(default_factory=list)
 
 
 def _prepare_context(
@@ -506,14 +508,11 @@ def _directory_is_excluded(
     return any(part.startswith(".") or policy.excludes_folder(part) for part in relative.parts)
 
 
-def _discover_note_paths(
-    context: _OrganizationContext,
-    unreadable: list[OrganizationNoteSnapshot] | None = None,
-) -> list[Path]:
+def _discover_note_paths(context: _OrganizationContext) -> list[Path]:
     """Discover Markdown candidates without traversing an unauthorized target.
 
-    A folder that cannot be listed is added to ``unreadable`` as a skipped entry,
-    so a report never passes over its notes in silence.
+    A folder that cannot be listed is added to ``context.unreadable``, so a report
+    never passes over its notes in silence.
     """
     discovered: list[Path] = []
     pending = [context.scope_root]
@@ -542,17 +541,16 @@ def _discover_note_paths(
         try:
             directory_entries = list(canonical_directory.iterdir())
         except OSError as exc:
-            if unreadable is not None:
-                relative = canonical_directory.relative_to(context.effective_root)
-                unreadable.append(
-                    OrganizationNoteSnapshot(
-                        rel_path=f"{relative.as_posix()}/",
-                        size_bytes=0,
-                        tags=(),
-                        calendar_date=None,
-                        skipped_reason=type(exc).__name__,
-                    )
+            relative = canonical_directory.relative_to(context.effective_root)
+            context.unreadable.append(
+                OrganizationNoteSnapshot(
+                    rel_path=f"{relative.as_posix()}/",
+                    size_bytes=0,
+                    tags=(),
+                    calendar_date=None,
+                    skipped_reason=type(exc).__name__,
                 )
+            )
             continue
 
         for candidate in directory_entries:
@@ -1443,10 +1441,9 @@ def plan_organization(
         )
 
     context = _prepare_context(vault_root, config, settings or get_settings())
-    unreadable: list[OrganizationNoteSnapshot] = []
-    candidates = _discover_note_paths(context, unreadable)
+    candidates = _discover_note_paths(context)
     admitted_paths, skipped_snapshots = _authorize_note_paths_with_skips(candidates, context)
-    snapshots: list[OrganizationNoteSnapshot] = [*unreadable, *skipped_snapshots]
+    snapshots: list[OrganizationNoteSnapshot] = [*context.unreadable, *skipped_snapshots]
     for path in admitted_paths:
         relative = path.relative_to(context.effective_root)
         rel_path = relative.as_posix()
