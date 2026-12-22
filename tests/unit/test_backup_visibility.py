@@ -324,12 +324,12 @@ def test_back_up_now_is_refused_when_nothing_is_configured_or_writes_are_off(
 
 
 @contextmanager
-def _server(profile: Path) -> Iterator[str]:
-    server, url, _token = server_module.create_companion_server(profile_path=profile)
+def _server(profile: Path) -> Iterator[tuple[str, str]]:
+    server, url, token = server_module.create_companion_server(profile_path=profile)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield url
+        yield url, token
     finally:
         server.shutdown()
         server.server_close()
@@ -341,18 +341,24 @@ def test_the_backup_route_refuses_a_request_without_the_token(
     destination = tmp_path / "destination"
     _configure(vaults, destination)
 
-    with _server(_companion_profile(vaults, tmp_path)) as url:
-        connection = http.client.HTTPConnection(urlparse(url).netloc, timeout=30)
-        try:
-            connection.request(
-                "POST", "/api/backup", body=b"{}", headers={"Content-Type": "application/json"}
-            )
-            status = connection.getresponse().status
-        finally:
-            connection.close()
+    with _server(_companion_profile(vaults, tmp_path)) as (url, token):
 
-    assert status == 403
-    assert not list(destination.glob("datacron-*.zip"))
+        def post(headers: dict[str, str]) -> int:
+            connection = http.client.HTTPConnection(urlparse(url).netloc, timeout=60)
+            try:
+                headers = {"Content-Type": "application/json", **headers}
+                connection.request("POST", "/api/backup", body=b"{}", headers=headers)
+                response = connection.getresponse()
+                response.read()
+                return response.status
+            finally:
+                connection.close()
+
+        assert post({}) == 403
+        assert not list(destination.glob("datacron-*.zip"))
+        # The same request with the token is served, so the refusal is the token's.
+        assert post({server_module.TOKEN_HEADER_NAME: token}) == 200
+        assert list(destination.glob("datacron-*.zip"))
 
 
 @needs_node
