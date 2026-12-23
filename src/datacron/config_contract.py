@@ -343,8 +343,8 @@ def read_vault_config_snapshot(
         text = raw_bytes.decode("utf-8")
         # Same refusals as the server loader: duplicate keys, aliases, non-string keys.
         assert_unique_yaml_mapping_keys(text)
-        decoded = yaml.safe_load(text)
-        payload = {} if decoded is None else decoded
+        # An empty file is refused like any non-mapping: the server does not start on it.
+        payload = yaml.safe_load(text)
         if not isinstance(payload, dict):
             return VaultConfigSnapshot(
                 contract_version=CONFIG_CONTRACT_VERSION,
