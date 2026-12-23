@@ -136,6 +136,8 @@ english.ReadyReset=Your synonyms and folder rules will be erased. Your notes sta
 english.WriteEnvRemoved=The permission to write that was remembered for AI assistants installed later named the previous notes folder, so it was removed.
 english.ResetFailed=Datacron could not reset its configuration and generated index. Close every AI application using Datacron, then run the installer again.
 english.UnregisterFailed=Datacron reported an error while removing MCP client entries. The operation will continue; check the client configurations manually.
+english.UnregisterNotRun=Datacron could not be started to remove its entries from your AI assistants, so they were not removed. The operation will continue; check the client configurations manually.
+english.ProtocolRemoveNotRun=Datacron could not be started to remove its memory-instruction blocks, so they were not removed. The operation will continue; check the client instruction files manually.
 english.ProtocolFailed=Datacron was registered, but its memory instructions could not be installed in every detected AI client. Run Datacron Setup again or use "datacron protocol install --client all".
 english.ProtocolRemoveFailed=Datacron reported an error while removing the memory-instruction blocks. The operation will continue; check the client instruction files manually.
 english.SetupStartFailed=Could not start datacron.exe.
@@ -310,27 +312,6 @@ begin
     Delete(Result, Length(Result), 1);
 end;
 
-function PathIsInside(const Candidate, Root: String): Boolean;
-var
-  NormCandidate: String;
-  NormRoot: String;
-begin
-  Result := False;
-  NormCandidate := NormalizePathEntry(Candidate);
-  NormRoot := NormalizePathEntry(Root);
-  if (NormCandidate = '') or (NormRoot = '') then
-    Exit;
-  if CompareText(NormCandidate, NormRoot) = 0 then
-  begin
-    Result := True;
-    Exit;
-  end;
-  if (Length(NormRoot) > 0) and (NormRoot[Length(NormRoot)] <> '\') then
-    NormRoot := NormRoot + '\';
-  if Length(NormCandidate) >= Length(NormRoot) then
-    Result := CompareText(Copy(NormCandidate, 1, Length(NormRoot)), NormRoot) = 0;
-end;
-
 { The name Windows gives an existing folder: short names, junctions and mapped
   drives all lead to it, as they do in the paths setup writes. A folder that
   cannot be opened keeps its normalized text. }
@@ -365,6 +346,60 @@ end;
 function SameFolder(const First, Second: String): Boolean;
 begin
   Result := CompareText(FolderIdentity(First), FolderIdentity(Second)) = 0;
+end;
+
+{ The same name for a folder that may not exist yet: its nearest existing parent
+  is resolved and the rest is appended, as setup resolves a path. The long path
+  prefix is dropped, so a parent that cannot be opened still compares. }
+function ResolvedFolder(const Path: String): String;
+var
+  Existing: String;
+  Parent: String;
+  Missing: String;
+begin
+  Result := '';
+  Existing := NormalizePathEntry(Path);
+  if Existing = '' then
+    Exit;
+  Missing := '';
+  while not DirExists(Existing) do
+  begin
+    Parent := ExtractFileDir(Existing);
+    if (Parent = '') or (Parent = Existing) then
+      Break;
+    Missing := '\' + ExtractFileName(Existing) + Missing;
+    Existing := Parent;
+  end;
+  Result := NormalizePathEntry(
+    AddBackslash(FolderIdentity(Existing)) + Copy(Missing, 2, Length(Missing))
+  );
+  if Pos('\\?\UNC\', Result) = 1 then
+    Result := '\\' + Copy(Result, Length('\\?\UNC\') + 1, Length(Result))
+  else if Pos('\\?\', Result) = 1 then
+    Delete(Result, 1, Length('\\?\'));
+end;
+
+{ Compared by what the folders are, as setup does: a mapped drive, a junction or
+  a short name does not move a folder in or out of another. }
+function PathIsInside(const Candidate, Root: String): Boolean;
+var
+  NormCandidate: String;
+  NormRoot: String;
+begin
+  Result := False;
+  NormCandidate := ResolvedFolder(Candidate);
+  NormRoot := ResolvedFolder(Root);
+  if (NormCandidate = '') or (NormRoot = '') then
+    Exit;
+  if CompareText(NormCandidate, NormRoot) = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
+  if NormRoot[Length(NormRoot)] <> '\' then
+    NormRoot := NormRoot + '\';
+  if Length(NormCandidate) >= Length(NormRoot) then
+    Result := CompareText(Copy(NormCandidate, 1, Length(NormRoot)), NormRoot) = 0;
 end;
 
 function NormalizePreset(const Value: String): String;
@@ -919,8 +954,6 @@ begin
        SameFolder(VaultOfEnvironment, VaultPage.Values[0]) then
       Result := Trim(GetEnv(MemoryRootVariable));
   end;
-  if (Result <> '') and SameFolder(Result, VaultPage.Values[0]) then
-    Result := '';
 end;
 
 { Folders runbooks are never written into, and, beside a separate memory, the
@@ -929,19 +962,21 @@ function RunbookFolderReserved(const Folder, Notes, Memory: String): Boolean;
 var
   Root: String;
   Below: String;
+  InMemory: Boolean;
 begin
+  InMemory := (Memory <> '') and PathIsInside(Folder, Memory);
   Root := Notes;
-  if (Memory <> '') and PathIsInside(Folder, Memory) then
+  if InMemory then
     Root := Memory;
   Below := Lowercase('\' + Copy(
-    NormalizePathEntry(Folder),
-    Length(NormalizePathEntry(Root)) + 1,
-    Length(Folder)
+    ResolvedFolder(Folder),
+    Length(ResolvedFolder(Root)) + 1,
+    Length(ResolvedFolder(Folder))
   ) + '\');
   Result := (Pos('\.git\', Below) > 0) or
     (Pos('\confluence-source\', Below) > 0) or
     (Pos('\confluence-updates\', Below) > 0);
-  if (not Result) and (Memory <> '') and (Root = Notes) then
+  if (not Result) and (Memory <> '') and (not InMemory) then
     Result := PathIsInside(Folder, AddBackslash(Notes) + MemorySubfolder) or
       PathIsInside(Folder, AddBackslash(Notes) + RunbooksSubfolder);
 end;
@@ -1253,6 +1288,10 @@ begin
     Exit;
   if CurPageID = WritePage.ID then
     AskToLiftReadOnly;
+  { The runbooks page is skipped while Enterprise Read-Only is selected: a folder
+    kept from that time has not been judged against the folders chosen since. }
+  if (CurPageID = PresetPage.ID) and (WantedRunbookVaultPath <> '') then
+    Result := RunbookFolderAccepted;
   if CurPageID = VaultPage.ID then
   begin
     Result := NotesFolderAccepted;
@@ -1485,6 +1524,19 @@ begin
     Result := Title + NewLine + Space + Path + NewLine;
 end;
 
+{ The memory folder setup will use, which the memory box alone does not say: the
+  user variable may name one. }
+function ReadyMemoryFolder(const Selected: String): String;
+begin
+  Result := Selected;
+  if (Result = '') and (not WizardSilent) then
+  begin
+    Result := MemoryFolderSetupWillUse;
+    if SameFolder(Result, SelectedVaultPath) then
+      Result := '';
+  end;
+end;
+
 { The last page before anything changes. It runs in silent mode too, where the
   paths are not prepared yet: only the Selected... answers are read here. }
 function UpdateReadyMemo(
@@ -1494,7 +1546,9 @@ function UpdateReadyMemo(
 begin
   Result :=
     ReadyFolder(CustomMessage('ReadyNotes'), SelectedVaultPath, Space, NewLine) +
-    ReadyFolder(CustomMessage('ReadyMemory'), SelectedMemoryVaultPath, Space, NewLine) +
+    ReadyFolder(
+      CustomMessage('ReadyMemory'), ReadyMemoryFolder(SelectedMemoryVaultPath), Space, NewLine
+    ) +
     ReadyFolder(CustomMessage('ReadyRunbooks'), SelectedRunbookVaultPath, Space, NewLine) +
     NewLine + ReadyWriteLine + NewLine;
   if SelectedPreset = PresetNameEnterpriseReadOnly then
@@ -1841,9 +1895,15 @@ begin
 end;
 
 function DefaultRunbookVaultPath: String;
+var
+  Memory: String;
 begin
-  if MemoryVaultPath <> '' then
-    Result := AddBackslash(MemoryVaultPath) + RunbooksSubfolder
+  { Beside the memory setup will use, or setup refuses it as masked. }
+  Memory := MemoryVaultPath;
+  if Memory = '' then
+    Memory := MemoryFolderSetupWillUse;
+  if Memory <> '' then
+    Result := AddBackslash(Memory) + RunbooksSubfolder
   else
     Result := AddBackslash(VaultPath) + RunbooksSubfolder;
 end;
@@ -1982,7 +2042,7 @@ begin
         'unregister --yes --client all --scope project --vault ' +
         QuotedArgument(NormalizePathEntry(PreviousVaultPath));
       if not RunDatacronLogged(ExecutablePath, Parameters, ResultCode) then
-        MarkSetupWarning(CustomMessage('UnregisterFailed'))
+        MarkSetupWarning(CustomMessage('UnregisterNotRun'))
       else if ResultCode <> 0 then
       begin
         Log(
@@ -2079,24 +2139,24 @@ begin
     Result := 0;
 end;
 
-procedure ShowUnregisterFailure(const LogMessage: String);
+{ A warning. After an exit code, nobody knows whether the removal was done; a
+  program that never started removed nothing. The message says which. }
+procedure ShowUnregisterFailure(const MessageName, LogMessage: String);
 begin
-  { A warning: the exit code does not say whether the removal itself was done. }
   Log(LogMessage);
   SuppressibleMsgBox(
-    CustomMessage('UnregisterFailed'),
+    CustomMessage(MessageName),
     mbInformation,
     MB_OK,
     IDOK
   );
 end;
 
-procedure ShowProtocolRemoveFailure(const LogMessage: String);
+procedure ShowProtocolRemoveFailure(const MessageName, LogMessage: String);
 begin
-  { A warning: the exit code does not say whether the removal itself was done. }
   Log(LogMessage);
   SuppressibleMsgBox(
-    CustomMessage('ProtocolRemoveFailed'),
+    CustomMessage(MessageName),
     mbInformation,
     MB_OK,
     IDOK
@@ -2133,10 +2193,12 @@ begin
 
       if not RunDatacronLogged(ExecutablePath, Parameters, ResultCode) then
         ShowUnregisterFailure(
+          'UnregisterNotRun',
           'Datacron client unregistration could not start during uninstall.'
         )
       else if ResultCode <> 0 then
         ShowUnregisterFailure(
+          'UnregisterFailed',
           'Datacron client unregistration returned exit code ' +
           IntToStr(ResultCode) + ' during uninstall.'
         );
@@ -2156,10 +2218,12 @@ begin
       Parameters := 'protocol uninstall --client all --scope user';
       if not RunDatacronLogged(ExecutablePath, Parameters, ResultCode) then
         ShowProtocolRemoveFailure(
+          'ProtocolRemoveNotRun',
           'Datacron protocol removal could not start during uninstall.'
         )
       else if ResultCode <> 0 then
         ShowProtocolRemoveFailure(
+          'ProtocolRemoveFailed',
           'Datacron protocol removal returned exit code ' +
           IntToStr(ResultCode) + ' during uninstall.'
         );

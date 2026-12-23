@@ -188,6 +188,23 @@ def test_a_removal_that_reported_an_error_is_not_announced_as_lost() -> None:
         assert "mbInformation" in box, name
         assert "mbError" not in box, name
     french = _FRENCH.read_text(encoding="utf-8")
+    # A program that never started reported nothing and removed nothing.
+    uninstall = _routine_text("CurUninstallStepChanged")
+    for failed, not_run in (
+        ("UnregisterFailed", "UnregisterNotRun"),
+        ("ProtocolRemoveFailed", "ProtocolRemoveNotRun"),
+    ):
+        assert re.search(rf"'{not_run}',\s+'Datacron [^']+ could not start", uninstall), not_run
+        assert re.search(rf"'{failed}',\s+'Datacron [^']+ returned exit code", uninstall), failed
+        (english,) = re.findall(rf"^english\.{not_run}=(.+)$", _source(), re.M)
+        (translated,) = re.findall(rf"^{not_run}=(.+)$", french, re.M)
+        assert "were not removed" in english, not_run
+        assert "reported" not in english, not_run
+        assert "n'ont pas été retiré" in translated, not_run
+    setup = _routine_text("RunDatacronSetup")
+    assert re.search(
+        r"ResultCode\) then\s+MarkSetupWarning\(CustomMessage\('UnregisterNotRun'\)\)", setup
+    )
     for key in ("UnregisterFailed", "ProtocolRemoveFailed"):
         (english,) = re.findall(rf"^english\.{key}=(.+)$", _source(), re.M)
         (translated,) = re.findall(rf"^{key}=(.+)$", french, re.M)
@@ -835,3 +852,38 @@ def test_the_regex_probe_folds_a_client_failure_into_a_runtime_error(
 
     with pytest.raises(RuntimeError, match="search_regex probe failed"):
         module._run_regex_probe(tmp_path, tmp_path, {}, tmp_path, 5)
+
+
+def test_a_runbooks_folder_is_judged_again_after_the_preset_page() -> None:
+    """Its own page is skipped while Enterprise Read-Only is selected."""
+    nxt = _routine_text("NextButtonClick")
+    assert re.search(
+        r"if \(CurPageID = PresetPage\.ID\) and \(WantedRunbookVaultPath <> ''\) then\s+"
+        r"Result := RunbookFolderAccepted;",
+        nxt,
+    )
+    assert nxt.index("if WizardSilent then") < nxt.index("Result := RunbookFolderAccepted;")
+
+
+def test_folders_are_nested_by_what_they_are_not_by_their_spelling() -> None:
+    """Setup compares resolved paths: a mapped drive or a junction must not differ."""
+    inside = _routine_text("PathIsInside")
+    assert "ResolvedFolder(Candidate)" in inside
+    assert "ResolvedFolder(Root)" in inside
+    resolved = _routine_text("ResolvedFolder")
+    assert "while not DirExists(Existing) do" in resolved
+    assert "FolderIdentity(Existing)" in resolved
+    reserved = _routine_text("RunbookFolderReserved")
+    assert "NormalizePathEntry" not in reserved
+    assert "ResolvedFolder(Root)" in reserved
+
+
+def test_the_memory_folder_of_the_user_variable_is_used_everywhere() -> None:
+    """Setup adopts DATACRON_MEMORY_ROOT even when it is the notes folder."""
+    will_use = _routine_text("MemoryFolderSetupWillUse")
+    assert "Result := ''" not in will_use.split("GetEnv(MemoryRootVariable)")[1]
+    reserved = _routine_text("RunbookFolderReserved")
+    assert "(Memory <> '') and (not InMemory)" in reserved
+    assert "ReadyMemoryFolder" in _routine_text("UpdateReadyMemo")
+    assert "MemoryFolderSetupWillUse" in _routine_text("ReadyMemoryFolder")
+    assert "Memory := MemoryFolderSetupWillUse;" in _routine_text("DefaultRunbookVaultPath")
