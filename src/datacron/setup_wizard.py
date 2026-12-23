@@ -80,7 +80,7 @@ from datacron.core.runbook_scope import RunbookScopeError, runbook_vault_folder
 from datacron.core.vault import build_configured_reader, has_pending_batch_receipt
 from datacron.i18n import DEFAULT_LOCALE, t
 from datacron.indexing.chunker import MarkdownChunker
-from datacron.indexing.fts5_store import SQLiteFTS5Store
+from datacron.indexing.fts5_store import SQLiteFTS5Store, is_index_damaged
 from datacron.indexing.reconcile import reconcile
 from datacron.installer_state import (
     AssistantEntries,
@@ -376,6 +376,8 @@ class SetupResult:
         bootstrap: The vault initialization result.
         indexed_notes: Notes indexed during setup, or ``None`` if skipped.
         index_error: Index failure details, or ``None`` when built or intentionally skipped.
+        index_damaged: Whether that failure is a damaged index file, which only a
+            rebuild repairs.
         client_config_path: Written MCP client config, or ``None`` when no
             file was written (``claude-code`` and ``none``).
         stdio_config: A ready-to-paste stdio MCP config snippet for clients that
@@ -410,6 +412,8 @@ class SetupResult:
         installer_record_moved: Which folder the Windows installer remembered
             was replaced (``"vault"`` or ``"memory"``), or ``None``.
         created_folders: The runbooks and write folders this run created.
+        previous_copy: Full path of the copy kept of VAULT.yaml before this run
+            changed it, or ``None``.
     """
 
     bootstrap: BootstrapResult
@@ -419,6 +423,8 @@ class SetupResult:
     write_paths: list[Path]
     read_only: bool
     durability: str
+    index_damaged: bool = False
+    previous_copy: str | None = None
     memory_vault_path: Path | None = None
     tool_profile: str | None = None
     runbook_vault_path: Path | None = None
@@ -1244,6 +1250,25 @@ def record_installer_folders(vault_root: Path) -> str | None:
     return record_folders(_load_winreg, Path(sys.executable), assistant_entries(vault_root))
 
 
+def _apply_vault_overrides(
+    plan: SetupPlan, settings: Settings, vault_root: Path, memory_root: Path | None
+) -> str | None:
+    """Write the template's ``VAULT.yaml`` values and return the path of any copy kept."""
+    if not plan.vault_config_overrides:
+        return None
+    override_settings = settings.model_copy(
+        update={"vault_root": vault_root, "memory_root": memory_root}
+    )
+    snap = read_vault_config_snapshot(vault_root, settings=override_settings)
+    return write_vault_config_cas(
+        vault_root,
+        plan.vault_config_overrides,
+        settings=override_settings,
+        expected_hash=snap.content_hash if snap.present else None,
+        expect_absent=not snap.present,
+    ).previous_copy
+
+
 async def run_setup(plan: SetupPlan) -> SetupResult:
     """Run the full setup sequence for ``plan`` and return a summary.
 
@@ -1290,18 +1315,7 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
     _require_loadable_vault_config(
         vault_root, memory_root=memory_root or vault_root, locale=plan.locale
     )
-    if plan.vault_config_overrides:
-        override_settings = settings.model_copy(
-            update={"vault_root": vault_root, "memory_root": memory_root}
-        )
-        snap = read_vault_config_snapshot(vault_root, settings=override_settings)
-        write_vault_config_cas(
-            vault_root,
-            plan.vault_config_overrides,
-            settings=override_settings,
-            expected_hash=snap.content_hash if snap.present else None,
-            expect_absent=not snap.present,
-        )
+    previous_copy = _apply_vault_overrides(plan, settings, vault_root, memory_root)
 
     write_paths, machine_write_env = _prepare_write_setup(plan, vault_root, memory_root, warnings)
 
@@ -1339,6 +1353,7 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
 
     indexed_notes: int | None = None
     index_error: str | None = None
+    index_damaged = False
     if plan.build_index:
         try:
             indexed_notes = await (
@@ -1349,6 +1364,7 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
             _LOGGER.info("cli.setup indexed %d notes for %s", indexed_notes, vault_root)
         except Exception as exc:
             _LOGGER.warning("cli.setup indexing failed for %s: %s", vault_root, exc)
+            index_damaged = is_index_damaged(exc)
             index_error = f"{type(exc).__name__}: {exc}"
 
     entries_written = client_config_path is not None or any(
@@ -1390,6 +1406,8 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
         bootstrap=bootstrap,
         indexed_notes=indexed_notes,
         index_error=index_error,
+        index_damaged=index_damaged,
+        previous_copy=previous_copy,
         client_config_path=client_config_path,
         write_paths=effective_write_paths,
         read_only=effective_read_only,

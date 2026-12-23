@@ -208,6 +208,7 @@
       "summary_indexed": "  indexed:    {count} notes",
       "summary_index_deferred": "  index:      deferred - {error}",
       "summary_index_action": "  action:     run `datacron index` when indexing is available",
+      "summary_index_damaged": "  action:     the search index is damaged; close your AI assistants, then run `datacron reindex`",
       "summary_index_skipped": "  index:      skipped (--no-index)",
       "summary_writing_enabled": "  writing:    enabled -> {paths}{suffix}",
       "summary_writing_disabled": "  writing:    disabled",
@@ -385,6 +386,8 @@
     },
     "config": {
       "saved": "Configuration saved ({config_path}, hash={content_hash}).",
+      "previous_copy": "The previous file is kept as {name}.",
+      "previous_copy_comments": "The comments of VAULT.yaml are not kept in the new file. The previous file is kept as {name}.",
       "invalid": "Invalid Datacron configuration: {detail}",
       "home_unresolved": "{variable} starts with '~' and that home directory cannot be found: {value}",
       "read_only_refused": "Refusing to write VAULT.yaml: read-only mode is active (DATACRON_READ_ONLY or the enterprise policy force_read_only).",
@@ -682,11 +685,13 @@
     "index": {
       "help": "Build or refresh the FTS5 index for the vault.",
       "progress": "indexed {task.completed:.0f}/{task.total:.0f} notes",
-      "done": "Indexed {reindexed} notes ({skipped} unchanged, {deleted} removed) into {db_path} ({duration_ms:.0f} ms)"
+      "done": "Indexed {reindexed} notes ({skipped} unchanged, {deleted} removed) into {db_path} ({duration_ms:.0f} ms)",
+      "damaged": "The search index is damaged. It is made from your notes: rebuilding it changes none of them. Close your AI assistants, then run `datacron reindex`."
     },
     "reindex": {
       "help": "Build, validate, and atomically publish a complete FTS5 replacement.",
-      "done": "Reindexed {reindexed} notes into generation {generation} at {db_path} ({duration_ms:.0f} ms)"
+      "done": "Reindexed {reindexed} notes into generation {generation} at {db_path} ({duration_ms:.0f} ms)",
+      "failed": "The index could not be rebuilt: {detail}"
     },
     "unregister": {
       "help": "Remove Datacron's MCP entry from existing client configs.",
@@ -1002,6 +1007,8 @@
     "index_absent_fix": "Run `datacron index` to create the FTS5 index.",
     "index_invalid_summary": "Search index could not be read: {detail}",
     "index_invalid_fix": "Run `datacron reindex` to rebuild the SQLite index.",
+    "index_busy_summary": "Search index is busy: another program is using it.",
+    "index_busy_fix": "Run the check again in a moment.",
     "index_ok_summary": "Search index readable ({count} indexed notes).",
     "write_readonly_summary": "Certified read-only mode is active.",
     "write_runbook_bad_summary": "Runbook write boundary is misconfigured: {detail}",

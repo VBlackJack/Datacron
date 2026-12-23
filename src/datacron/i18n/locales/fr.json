@@ -208,6 +208,7 @@
       "summary_indexed": "  indexées:      {count} notes",
       "summary_index_deferred": "  index:         différé - {error}",
       "summary_index_action": "  action:        exécutez `datacron index` quand l'indexation sera disponible",
+      "summary_index_damaged": "  action:        l'index de recherche est endommagé ; fermez vos assistants IA, puis exécutez `datacron reindex`",
       "summary_index_skipped": "  index:         ignoré (--no-index)",
       "summary_writing_enabled": "  écriture:      activée -> {paths}{suffix}",
       "summary_writing_disabled": "  écriture:      désactivée",
@@ -385,6 +386,8 @@
     },
     "config": {
       "saved": "Configuration enregistrée ({config_path}, hash={content_hash}).",
+      "previous_copy": "Le fichier précédent est conservé sous le nom {name}.",
+      "previous_copy_comments": "Les commentaires de VAULT.yaml ne sont pas repris dans le nouveau fichier. Le fichier précédent est conservé sous le nom {name}.",
       "invalid": "Configuration Datacron invalide : {detail}",
       "home_unresolved": "{variable} commence par '~' et ce dossier personnel est introuvable : {value}",
       "read_only_refused": "Écriture de VAULT.yaml refusée : le mode lecture seule est actif (DATACRON_READ_ONLY ou force_read_only de la politique système).",
@@ -682,11 +685,13 @@
     "index": {
       "help": "Construit ou rafraîchit l'index FTS5 du vault.",
       "progress": "{task.completed:.0f}/{task.total:.0f} notes indexées",
-      "done": "{reindexed} notes indexées ({skipped} inchangées, {deleted} supprimées) dans {db_path} ({duration_ms:.0f} ms)"
+      "done": "{reindexed} notes indexées ({skipped} inchangées, {deleted} supprimées) dans {db_path} ({duration_ms:.0f} ms)",
+      "damaged": "L'index de recherche est endommagé. Il est fabriqué à partir de vos notes : le reconstruire n'en change aucune. Fermez vos assistants IA, puis exécutez `datacron reindex`."
     },
     "reindex": {
       "help": "Construit, valide et publie atomiquement un index FTS5 de remplacement complet.",
-      "done": "{reindexed} notes réindexées dans la génération {generation} à {db_path} ({duration_ms:.0f} ms)"
+      "done": "{reindexed} notes réindexées dans la génération {generation} à {db_path} ({duration_ms:.0f} ms)",
+      "failed": "L'index n'a pas pu être reconstruit : {detail}"
     },
     "unregister": {
       "help": "Retire l'entrée MCP de Datacron des configurations client existantes.",
@@ -1002,6 +1007,8 @@
     "index_absent_fix": "Lancez `datacron index` pour créer l'index FTS5.",
     "index_invalid_summary": "L'index de recherche n'a pas pu être lu : {detail}",
     "index_invalid_fix": "Lancez `datacron reindex` pour reconstruire l'index SQLite.",
+    "index_busy_summary": "L'index de recherche est occupé : un autre programme l'utilise.",
+    "index_busy_fix": "Relancez la vérification dans un instant.",
     "index_ok_summary": "Index de recherche lisible ({count} notes indexées).",
     "write_readonly_summary": "Le mode lecture seule certifié est actif.",
     "write_runbook_bad_summary": "La frontière d'écriture des runbooks est mal configurée : {detail}",

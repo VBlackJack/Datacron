@@ -40,6 +40,7 @@ from datacron.core.durability import VAULT_CONFIG_LOCK_KEY, atomic_durable_write
 from datacron.core.error_text import describe_config_error
 from datacron.core.frontmatter import assert_unique_yaml_mapping_keys
 from datacron.core.link_guards import inspect_unlinked_host_path
+from datacron.core.logger import get_logger
 from datacron.core.paths import (
     is_link_stat,
     is_within,
@@ -51,9 +52,12 @@ from datacron.core.scope import LinkedPathError, assert_path_chain_without_links
 from datacron.core.vault import has_pending_batch_receipt
 from datacron.core.vault_writer import VaultLockBusyError, hold_sidecar_lock
 from datacron.i18n import DEFAULT_LOCALE, SUPPORTED_LOCALES, t
+from datacron.installers.foreign_files import replace_foreign_file
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+_LOGGER = get_logger(__name__)
 
 SymlinkDetectedError = LinkedPathError
 
@@ -168,10 +172,15 @@ class VaultConfigSnapshot:
     valid: bool
     values: dict[str, Any]
     errors: list[str] = field(default_factory=list)
+    previous_copy: str | None = None
+    """Full path of the copy a write kept of the previous file, when it made one."""
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize snapshot to a JSON-compatible dictionary."""
-        return asdict(self)
+        payload = asdict(self)
+        if self.previous_copy is None:
+            del payload["previous_copy"]
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -413,6 +422,59 @@ def _load_existing_vault_yaml_dict(cfg_path: Path) -> dict[str, Any]:
     return dict(loaded) if isinstance(loaded, dict) else {}
 
 
+def _holds_comment(raw: bytes) -> bool:
+    """Say whether the YAML text holds a comment, which a rewrite would drop.
+
+    A ``#`` counts only between tokens, or on the header line of a block scalar; inside
+    a quoted or plain value it is part of the value. A text that cannot be scanned is
+    taken to hold one.
+    """
+    try:
+        text = raw.decode("utf-8-sig")
+        tokens = list(yaml.scan(text, Loader=yaml.SafeLoader))
+    except (UnicodeDecodeError, yaml.YAMLError):
+        return True
+    end = 0
+    for token in tokens:
+        start = token.start_mark.index
+        if "#" in text[end:start]:
+            return True
+        block = isinstance(token, yaml.ScalarToken) and token.style in ("|", ">")
+        if block and "#" in text[start:].split("\n", 1)[0]:
+            return True
+        end = max(end, token.end_mark.index)
+    return "#" in text[end:]
+
+
+def _replace_config(cfg_path: Path, payload: bytes, current: VaultConfigSnapshot) -> str | None:
+    """Write VAULT.yaml, keeping the previous file aside when something in it goes.
+
+    Comments are lost by any rewrite, and a reset drops the whole content.
+
+    Returns:
+        The full path of the copy, or ``None`` when none was needed.
+    """
+    raw = cfg_path.read_bytes() if current.present else b""
+    if not raw or (current.valid and not _holds_comment(raw)):
+        atomic_durable_write(cfg_path, payload)
+        return None
+    # The copy must be of the file this write was prepared from.
+    if _sha256_prefixed(raw) != current.content_hash:
+        raise ConfigCasConflictError(t("installers.foreign_files.changed", path=cfg_path))
+    copies: list[Path] = []
+    replace_foreign_file(
+        cfg_path,
+        payload,
+        error=ConfigValidationError,
+        expected_bytes=raw,
+        on_backup=copies.append,
+    )
+    if not copies:
+        return None
+    _LOGGER.info("VAULT.yaml replaced; the previous file is kept as %s", copies[0])
+    return str(copies[0])
+
+
 def _sync_archive_tags_into_organization(
     merged_raw: dict[str, Any],
     custom_archive: list[str] | None,
@@ -583,6 +645,10 @@ def _write_vault_config_locked(
         detail = describe_config_error(exc) if isinstance(exc, ValueError) else str(exc)
         raise ConfigValidationError(detail) from exc
 
+    # Rewriting a file that already says this would only strip its comments.
+    if current.present and current.valid and merged_raw == existing_raw:
+        return current
+
     rendered = yaml.safe_dump(
         merged_raw,
         sort_keys=False,
@@ -597,9 +663,10 @@ def _write_vault_config_locked(
                 limit=VAULT_CONFIG_MAX_BYTES,
             )
         )
+    previous_copy: str | None = None
     if not dry_run:
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_durable_write(cfg_path, raw_bytes)
+        previous_copy = _replace_config(cfg_path, raw_bytes, current)
     return VaultConfigSnapshot(
         contract_version=CONFIG_CONTRACT_VERSION,
         config_path=str(cfg_path),
@@ -612,6 +679,7 @@ def _write_vault_config_locked(
             preserved_raw=merged_raw,
         ),
         errors=[],
+        previous_copy=previous_copy,
     )
 
 
@@ -628,7 +696,9 @@ def write_vault_config_cas(
     """Validate and atomically write `.datacron/VAULT.yaml` under CAS protection.
 
     Only the keys whose value differs from the current effective configuration are
-    written, on top of the file's existing raw content. A present file that does not
+    written, on top of the file's existing raw content; when nothing differs, nothing is
+    written. A file with comments, or one being reset, is copied beside itself first
+    (``previous_copy``). A present file that does not
     parse or validate is refused: its snapshot carries defaults, and writing them back
     would silently replace the vault identity and settings. ``allow_reset`` is the
     explicit opt-in that discards the stored content and starts again from defaults.
