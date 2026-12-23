@@ -144,7 +144,9 @@ changements qui t'attendent.
   **Fait par vous**...), ce qui a été fait (**Création**, **Ajout**, **Modification**,
   **Restauration**, **Marquage d'archivage**...), quand en heure locale, qui a écrit, et le chemin
   de la note.
-- Par défaut, **Afficher seulement les changements non relus** est cochée. La liste laisse alors de
+- Un changement qu'un assistant a retiré par une restauration affiche **Annulé, à relire** tant que
+  tu ne l'as pas marqué.
+- Par défaut, la case **Afficher seulement les changements non relus** est cochée. La liste laisse alors de
   côté ce que tu as marqué, tes propres restaurations faites dans le Companion, et les changements
   que ces restaurations ont retirés.
 - **Charger plus de changements** affiche les lignes plus anciennes.
@@ -181,7 +183,8 @@ Pour marquer plusieurs changements d'un coup :
 
 1. Lis les lignes.
 2. Clique sur le bouton au-dessus de la liste, par exemple **Marquer ces 50 comme relus**.
-3. Lis la question : elle dit combien de changements restent à relire.
+3. Lis la question : s'il reste des changements à relire, elle dit combien, ou que les changements
+   non chargés ne sont pas marqués.
 4. Confirme.
 
 Le bouton ne marque que des changements affichés sur la page, 200 au plus, et attend tant qu'un
@@ -249,8 +252,8 @@ les changements, la liste dit qu'aucun changement ne leur correspond.
 #### Notes de journal archivées
 
 L'archivage des anciennes notes de journal (page **Graphe & Mémoire**, ou `datacron compact-memory`)
-écrit par le même journal. Ses écritures apparaissent comme **Synthèse mensuelle** et
-**Marquage d'archivage**, par **Archivage des notes de journal**.
+modifie aussi des notes : ses écritures apparaissent donc dans cette liste, comme
+**Synthèse mensuelle** et **Marquage d'archivage**, par **Archivage des notes de journal**.
 
 ## Comment fonctionne la recherche
 

@@ -350,7 +350,7 @@ long time, and closing the panel stops it. The button is unavailable in read-onl
 To prepare a restore:
 
 1. Click **Copy** under the restore command.
-2. Paste the line in a terminal.
+2. Paste the line in a terminal (on Windows: PowerShell, from the Start menu).
 3. Replace each folder name in capitals with an empty folder.
 4. Press Enter.
 

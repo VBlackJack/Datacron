@@ -138,6 +138,7 @@ page, the **Review** button opens it on the changes that wait for you.
 - One row per write: the title of the note, its state (**To review**, **Reviewed**, **Undone**,
   **Done by you**...), what was done (**Creation**, **Addition**, **Edit**, **Restore**,
   **Archive mark**...), when in local time, who wrote it, and the path of the note.
+- A change that an assistant took back with a restore shows **Undone, to review** until you mark it.
 - By default **Show only changes not yet reviewed** is ticked. The list then leaves out what you
   marked, your own restores made in the Companion, and the changes those restores took back.
 - **Load more changes** shows the older rows.
@@ -172,7 +173,8 @@ To mark several changes at once:
 
 1. Read the rows.
 2. Click the button above the list, for example **Mark these 50 as reviewed**.
-3. Read the question: it says how many changes stay to be reviewed.
+3. Read the question: when changes stay to be reviewed, it says how many, or that the changes not
+   loaded are not marked.
 4. Confirm.
 
 The button marks only changes shown on the page, 200 at most, and waits while a filter you typed is
@@ -236,8 +238,8 @@ change matches them.
 
 #### Archived journal notes
 
-Archiving old journal notes (the **Graph & Memory** page, or `datacron compact-memory`) writes
-through the same journal. Its writes show as **Monthly summary** and **Archive mark**, by
+Archiving old journal notes (the **Graph & Memory** page, or `datacron compact-memory`) also changes
+notes, so its writes appear in this list: **Monthly summary** and **Archive mark**, by
 **Archiving of journal notes**.
 
 ## How search works

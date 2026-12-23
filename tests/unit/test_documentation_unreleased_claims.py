@@ -96,6 +96,24 @@ def _flat(relative: str) -> str:
             "Changes that your own restore took back are no longer to review",
             "A restore made by an assistant never hides a change",
         ),
+        (
+            "A note is marked as archived only when its digest really holds its text.",
+            "`compact-memory --apply` now exits `3` (done in part) when an old journal note "
+            "or a monthly digest cannot be read; an unreadable note used to be ignored "
+            "with exit code `0`",
+        ),
+        (
+            "other `status` labels are translated in French",
+            "with `DATACRON_LANG=fr`, `vault_id` and `regex` are now `id vault` and `recherche`",
+        ),
+        (
+            "names the note and moves on, or offers",
+            "when the change leaves the list, the inbox moves to the next one and offers",
+        ),
+        (
+            "load when you open them",
+            "ask for the current list each time you open them",
+        ),
     ],
 )
 def test_a_changelog_promise_keeps_its_limit(too_wide: str, limited: str) -> None:

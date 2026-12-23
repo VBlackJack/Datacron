@@ -373,7 +373,7 @@ lecture seule.
 Pour préparer une restauration :
 
 1. Clique sur **Copier** sous la commande de restauration.
-2. Colle la ligne dans un terminal.
+2. Colle la ligne dans un terminal (sous Windows : PowerShell, depuis le menu Démarrer).
 3. Remplace chaque nom de dossier en majuscules par un dossier vide.
 4. Appuie sur Entrée.
 
