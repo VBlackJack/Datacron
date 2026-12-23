@@ -59,12 +59,14 @@ _NEW_APP_KEYS: Final[tuple[str, ...]] = (
 _LOCKED_IDS: Final[tuple[str, ...]] = (
     "btn-save-topology",
     "btn-save-vault-cfg",
+    "chk-vault-cfg-reset",
     "btn-sync-inc",
     "btn-sync-rebuild",
     "home-cta-sync",
     "btn-migrate-dual",
     "btn-cleanup-only",
     "btn-compact-apply",
+    "btn-backup-verify",
     "btn-inbox-review",
     "btn-inbox-review-all",
 )

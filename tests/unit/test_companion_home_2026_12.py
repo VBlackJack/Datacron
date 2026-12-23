@@ -105,7 +105,8 @@ out.gone = draw(home(2, [entry("A", "registered_this_vault")],
     assert out["ready"]["open"] is False
     assert out["clients"] == "2"
     assert out["unnamed"]["verdict"] == (
-        "The entry of your AI assistant does not name its folder, so it may serve another one."
+        "A does not say which notes folder it uses, so it may use another one. "
+        'Click "Configure" on the MCP Clients page.'
     )
     assert out["unnamed"]["primary"] == ["home-cta-connect"]
     assert out["unnamedKind"] == "badge badge-warn"

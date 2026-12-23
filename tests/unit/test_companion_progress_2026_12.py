@@ -336,7 +336,7 @@ out.said = byId("{box}").textContent;
 """,
     )
 
-    assert out["said"] == "Choose a notes folder first."
+    assert out["said"] == "Choose a notes folder first.\nChoose the folders"
 
 
 @needs_node

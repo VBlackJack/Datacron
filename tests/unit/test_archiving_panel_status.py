@@ -15,7 +15,10 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
+
+import pytest
 
 from .test_audit_20261221_companion import _run_page, needs_node
 
@@ -41,3 +44,36 @@ out.said = said;
     )
 
     assert out["said"] == "Preview finished, 2 journal notes would be archived."
+
+
+@needs_node
+@pytest.mark.parametrize(
+    ("candidates", "locked", "said"),
+    [
+        (["j/one.md"], False, "Preview finished, 1 journal note would be archived."),
+        ([], True, "Preview finished, 0 journal notes would be archived."),
+    ],
+)
+def test_a_left_aside_note_neither_lowers_the_count_nor_locks_the_apply(
+    tmp_path: Path, candidates: list[str], locked: bool, said: str
+) -> None:
+    listed = json.dumps([{"rel_path": path} for path in candidates])
+    out = _run_page(
+        tmp_path,
+        f"""
+routes["/api/compact-memory"] = () => [200, {{ dry_run: true, older_than_days: 30,
+  candidate_journals: {listed},
+  skipped_notes: [{{ rel_path: "j/two.md", reason: "locked" }}] }}];
+APP_STATE.read_only = false;
+APP_STATE.profile_write_enabled = true;
+byId("inp-compact-days").value = "30";
+await runAction(null, runCompactionPreview);
+const apply = byId("btn-compact-apply");
+out.locked = Boolean(apply.dataset.locked);
+out.why = apply.getAttribute("aria-describedby") || null;
+out.said = byId("status-message").textContent;
+""",
+    )
+
+    why = "compact-nothing" if locked else None
+    assert out == {"locked": locked, "why": why, "said": said}

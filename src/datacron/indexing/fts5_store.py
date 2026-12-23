@@ -422,6 +422,11 @@ _COUNT_BY_NOTE_TAIL_SQL: Final[str] = (
     "\n  AND chunks_fts.note_id IN (SELECT value FROM json_each(?))\nGROUP BY chunks_fts.note_id;"
 )
 
+_CONTENT_MATCH_SQL: Final[str] = (
+    "SELECT chunks_fts.note_id AS note_id, chunks_fts.chunk_id AS chunk_id\nFROM chunks_fts\n"
+    "WHERE chunks_fts MATCH ?\n  AND chunks_fts.note_id IN (SELECT value FROM json_each(?));"
+)
+
 # One clause per requested frontmatter pair; every pair must match (AND semantics).
 _SEARCH_FRONTMATTER_PAIR_SQL: Final[str] = """
   AND EXISTS (
@@ -1447,6 +1452,45 @@ class SQLiteFTS5Store:
             or_query = _join_fts5_terms(fallback_terms, operator=" OR ")
             counts.update(await _fetch_note_match_counts(connection, or_query, missing, scope))
         return counts
+
+    async def matching_chunks_by_note(
+        self, query: str, note_ids: Sequence[str]
+    ) -> dict[str, set[str]]:
+        """Return, per named note, the chunks whose own text matches ``query``.
+
+        :meth:`count_matches_by_note` also counts a chunk whose note title or heading
+        trail matches. This one reads the body alone, under the same AND/OR tiers.
+        """
+        wanted = [str(note_id) for note_id in dict.fromkeys(note_ids) if note_id]
+        terms = _fts5_terms(query)
+        if not wanted or not terms:
+            return {}
+        if self._compiled_term_map is not None:
+            groups = expand_terms(terms, self._compiled_term_map)
+            and_query = _join_fts5_groups(groups)
+            fallback_terms = _flatten_fts5_groups(groups)
+            allow_or_fallback = len(groups) > 1
+        else:
+            and_query = _join_fts5_terms(terms, operator=" ")
+            fallback_terms = terms
+            allow_or_fallback = len(terms) > 1
+
+        connection = self._require_connection()
+        found: dict[str, set[str]] = {}
+        tiers = [and_query]
+        if allow_or_fallback:
+            tiers.append(_join_fts5_terms(fallback_terms, operator=" OR "))
+        for tier in tiers:
+            missing = [note_id for note_id in wanted if note_id not in found]
+            if not missing:
+                break
+            async with connection.execute(
+                _CONTENT_MATCH_SQL, (f"content : ({tier})", json.dumps(missing))
+            ) as cursor:
+                rows = cast("list[sqlite3.Row]", await cursor.fetchall())
+            for row in rows:
+                found.setdefault(str(row["note_id"]), set()).add(str(row["chunk_id"]))
+        return found
 
     async def get_chunk(self, chunk_id: str) -> Chunk | None:
         """Return one chunk by ID, or ``None`` if absent."""
