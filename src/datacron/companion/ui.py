@@ -1594,9 +1594,6 @@ function syncModeLabel(mode) {
 
 // The notes the pass could not take, by kind, with the names the server sent.
 const SYNC_LEFT_OUT = ["unreadable", "undecodable"];
-const SYNC_LEFT_OUT_SENTENCES = {
-  unreadable: "vaults.sync_unreadable", undecodable: "vaults.sync_undecodable"
-};
 const SYNC_STATUS_NAMES = 3;
 // Rows that say nothing to the person, or nothing when zero.
 const SYNC_HIDDEN_STATS = ["db_path", "generation"];
@@ -1613,7 +1610,9 @@ function leftOutSentences(out) {
   return leftOutNotes(out).map(({ kind, report }) => {
     const names = report.paths.slice(0, SYNC_STATUS_NAMES).join(", ") +
       (report.count > SYNC_STATUS_NAMES ? ", ..." : "");
-    return pluralText(SYNC_LEFT_OUT_SENTENCES[kind], report.count, { names: names });
+    return kind === "unreadable"
+      ? pluralText("vaults.sync_unreadable", report.count, { names: names })
+      : pluralText("vaults.sync_undecodable", report.count, { names: names });
   });
 }
 
