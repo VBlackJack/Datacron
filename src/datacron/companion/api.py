@@ -24,7 +24,7 @@ import time
 import zipfile
 import zlib
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
@@ -65,6 +65,7 @@ from datacron.companion.folders import (
 from datacron.companion.wording import folded_text
 from datacron.config_contract import (
     ALLOWED_CLI_TIMEOUTS,
+    VAULT_CONFIG_MAX_BYTES,
     CompanionProfile,
     CompanionProfileSnapshot,
     ConfigCasConflictError,
@@ -106,7 +107,7 @@ from datacron.core.policy import EnterprisePolicy, SystemPolicyError, load_syste
 from datacron.core.sandbox import unwrap_vault_content
 from datacron.core.scope import NoteAdmissionError, admits_note_path
 from datacron.core.security import SecretRedactor
-from datacron.core.vault import build_configured_reader
+from datacron.core.vault import NoteAdmissionPolicy, build_configured_reader
 from datacron.doctor import run_doctor_async
 from datacron.graph_health import analyze_vault_graph
 from datacron.i18n import DEFAULT_LOCALE, SUPPORTED_LOCALES, t
@@ -287,6 +288,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "title",
             "subtitle",
             "connected",
+            "labelled",
             "refresh",
             "language_label",
             "busy",
@@ -543,6 +545,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "check_denied",
             "presence_denied",
             "checked_local",
+            "checked_row",
             "checked_at",
             "verified_partial",
             "verified_emptied_one",
@@ -552,9 +555,12 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "restore_hint_two",
             "hide",
             "offered",
-            "notes_left_out",
-            "notes_by_settings",
+            "notes_held_one",
+            "notes_held_other",
+            "notes_none",
             "notes_unknown",
+            "notes_left_out_one",
+            "notes_left_out_other",
             "why_incomplete",
             "why_failed_check",
             "why_missing",
@@ -570,10 +576,17 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "verify_offered",
             "verified_offered_one",
             "verified_offered_other",
-            "verified_left_out",
-            "verified_by_settings",
+            "verified_held_one",
+            "verified_held_other",
+            "verified_none",
+            "verified_left_out_one",
+            "verified_left_out_other",
             "verified_unknown",
-            "damaged",
+            "other_holds_one",
+            "other_holds_other",
+            "other_holds_incomplete_one",
+            "other_holds_incomplete_other",
+            "other_compared",
             "details",
             "check_see_list",
             "check_see_list_failed",
@@ -590,6 +603,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
         (
             "headline",
             "docs_vault_label",
+            "result_docs_label",
+            "result_memory_label",
             "memory_vault_label",
             "memory_from_env_hint",
             "memory_env_not_applied_hint",
@@ -610,7 +625,6 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "migrate_reconfigure_clients",
             "install_scope_label",
             "migrate_button",
-            "migrate_cleanup_confirm",
             "migrate_confirm_keep",
             "migrate_confirm_remove",
             "migrate_confirm_clients_named",
@@ -627,6 +641,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "memory_required",
             "migrate_clients_reminder",
             "cleanup_only_button",
+            "cleanup_refused_see",
             "cleanup_only_confirm",
             "result_verified",
             "result_resumed",
@@ -945,6 +960,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "configure_partial_other",
             "configure_none",
             "configure_none_named",
+            "configure_none_folder",
             "configure_none_all",
             "configure_none_failed",
             "errors_title",
@@ -995,6 +1011,14 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "status_error",
             "remediation_label",
             "empty_hint",
+            "verdict_todo",
+            "verdict_clean",
+            "problems_title",
+            "version",
+            "update_hint",
+            "releases_link",
+            "passed_one",
+            "passed_other",
             "check_memory_root",
             "check_vault_directory",
             "check_vault_config",
@@ -1035,7 +1059,6 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "checking",
             "checks_title",
             "status_todo",
-            "todo_count",
         ),
     ),
     (
@@ -1193,7 +1216,6 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "durability_label",
             "durability_reconnect",
             "durability_stays_strict",
-            "timeout_label",
             "save_vault_config_btn",
             "cas_hash_label",
             "config_valid",
@@ -1204,11 +1226,19 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "errors_title",
             "reset_label",
             "reset_confirm",
+            "reset_empty_confirm",
+            "advanced",
+            "errors_intro",
+            "errors_details",
+            "excluded_folders_hint",
+            "excluded_folders_path",
+            "query_expansion_lists",
             "query_expansion_invalid",
             "saved",
             "partial_saved",
             "partial_conflict_reason",
             "nothing_to_save",
+            "folder_not_found",
             "values_not_from_vault",
             "vault_title",
         ),
@@ -1837,6 +1867,19 @@ def _discover_mcp_targets(
     return [_target_row(target, vault_root, memory_root, policy) for target in targets]
 
 
+def _holds_no_setting(snapshot: VaultConfigSnapshot) -> bool:
+    """Whether a refused VAULT.yaml is empty or holds only comments."""
+    if not snapshot.present or snapshot.valid:
+        return False
+    path = Path(snapshot.config_path)
+    try:
+        if path.stat().st_size > VAULT_CONFIG_MAX_BYTES:
+            return False
+        return yaml.safe_load(path.read_bytes().decode("utf-8")) is None
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError):
+        return False
+
+
 async def get_companion_state(profile_override: Path | None = None) -> dict[str, Any]:
     """Assemble the complete initial state for the Companion frontend."""
     profile_snap = read_companion_profile(profile_override)
@@ -1861,7 +1904,7 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
     is_folder = cache(_is_folder)
     vault_ready = vault_root is not None and is_folder(vault_root)
     vault_cfg_snap = (
-        read_vault_config_snapshot(vault_root, settings=settings)
+        read_vault_config_snapshot(vault_root, settings=settings, locale=profile.ui_language)
         if vault_root is not None and vault_ready
         else VaultConfigSnapshot(
             contract_version=1,
@@ -1889,7 +1932,10 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
             **profile_snap.to_dict(),
             "profile": asdict(effective_profile),
         },
-        "vault_config_snapshot": vault_cfg_snap.to_dict(),
+        "vault_config_snapshot": {
+            **vault_cfg_snap.to_dict(),
+            "empty": _holds_no_setting(vault_cfg_snap),
+        },
         "readiness": {
             "vault_ready": vault_ready,
             "vault_mode": "dual" if is_dual else ("single" if vault_ready else "unconfigured"),
@@ -1913,6 +1959,7 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
         "machine_write": _machine_grants_write(),
         "machine_write_in_account": _machine_write_in_account(),
         "manual_steps": _manual_steps(),
+        "log_folder": str(env_settings.log_dir),
         "choices": {
             "clients": list(CLIENT_CHOICES),
             "client_names": {
@@ -2588,6 +2635,31 @@ def _write_vault_config(
     )
 
 
+def _folders_found_nowhere(vault_root: Path, names: Sequence[str]) -> list[str]:
+    """Return the names no folder of the vault bears, compared as admission compares them.
+
+    Nothing is said when a part of the vault cannot be read: the folder may be there.
+    """
+    missing = {
+        name: NoteAdmissionPolicy(excluded_folders=frozenset({name}), excluded_files=frozenset())
+        for name in names
+    }
+
+    def _unread(exc: OSError) -> None:
+        raise exc
+
+    try:
+        for _current, folders, _files in os.walk(vault_root, onerror=_unread):
+            for folder in folders:
+                for name in [n for n, policy in missing.items() if policy.excludes_folder(folder)]:
+                    del missing[name]
+            if not missing:
+                break
+    except OSError:
+        return []
+    return list(missing)
+
+
 async def save_vault_config(
     payload: Mapping[str, Any],
     *,
@@ -2615,7 +2687,7 @@ async def save_vault_config(
     if not isinstance(values, Mapping):
         raise ValueError(t("companion.errors.values_mapping_missing", locale=locale))
     reset = payload.get("reset") is True
-    current = read_vault_config_snapshot(resolved_root, settings=settings)
+    current = read_vault_config_snapshot(resolved_root, settings=settings, locale=locale)
     if current.present and not current.valid and not reset:
         raise ConfigValidationError(
             t(
@@ -2647,7 +2719,19 @@ async def save_vault_config(
         if field is None:
             raise
         raise CompanionRefusalError(str(exc), code="invalid_value", field=field) from exc
-    return {"vault_config_snapshot": vault_snap.to_dict()}
+    saved: dict[str, Any] = {"vault_config_snapshot": vault_snap.to_dict()}
+    listed = current.values.get("excluded_folders") or []
+    added = [
+        name
+        for name in vault_snap.values.get("excluded_folders") or []
+        if "excluded_folders" in to_write and name not in listed
+    ]
+    if added:
+        # A note, never a refusal: the folder may be created later.
+        nowhere = await asyncio.to_thread(_folders_found_nowhere, resolved_root, added)
+        if nowhere:
+            saved["folders_not_found"] = nowhere
+    return saved
 
 
 def _backup_view(
@@ -2671,7 +2755,7 @@ def _backup_view(
         view["emptied"] = describe_emptied(status, locale=lang)
         profile = _backup_profile(settings.memory_root or vault_root)
         if profile is not None:
-            view["last_copy"] = backups.card_copy(profile, status.last_complete, settings)
+            view["last_copy"] = backups.card_copy(profile, status.last_complete)
             view["new_destination"] = _nothing_in_destination(profile)
             view["documents_excluded"] = _documents_excluded(profile, settings)
             # The settings now take every note, and no run has said what it took since.
@@ -3095,6 +3179,102 @@ def _word_manual_protocols(report: dict[str, Any], locale: str) -> None:
             check["summary"] = f"{check['summary']} {step}" if details.get("current") else step
         elif not details.get("current"):
             check["summary"] = t("doctor_check.protocols_none_summary", locale=locale)
+
+
+# Advice of a check that names a command, and what the panel offers for it instead.
+_PANEL_DOCTOR_FIXES: Final[Mapping[str, str]] = {
+    "write_empty_fix": "companion.doctor.fix_write_empty",
+    "health_failed_fix": "companion.doctor.fix_health_failed",
+    "health_issues_fix": "companion.doctor.fix_health_issues",
+    "client_config_unreadable_fix": "companion.doctor.fix_client_config",
+}
+# Advice that points to a button the panel refuses or hides in read-only mode: the command
+# line stays the only way there.
+_PANEL_DOCTOR_BUTTON_FIXES: Final[Mapping[str, str]] = {
+    "config_invalid_fix": "companion.doctor.fix_config_invalid",
+    "index_absent_fix": "companion.doctor.fix_index_absent",
+    "index_invalid_fix": "companion.doctor.fix_index_invalid",
+    "memory_root_clients_disagree_fix": "companion.doctor.fix_memory_disagree",
+    "memory_root_client_missing_fix": "companion.doctor.fix_memory_missing",
+    "backup_waiting_fix": "companion.doctor.fix_backup_waiting",
+    "backup_late_fix": "companion.doctor.fix_backup_late",
+    "backup_failed_fix": "companion.doctor.fix_backup_failed",
+    "backup_incomplete_fix": "companion.doctor.fix_backup_incomplete",
+}
+# Sentences of passed checks written for a shell or for a developer.
+_PANEL_DOCTOR_SUMMARIES: Final[Mapping[str, str]] = {
+    "config_absent_summary": "companion.doctor.summary_config_absent",
+    "config_ok_summary": "companion.doctor.summary_config_ok",
+    "write_empty_summary": "companion.doctor.summary_write_empty",
+}
+
+
+def _word_checks_for_panel(report: dict[str, Any], locale: str, *, read_only: bool) -> None:
+    """Reword for the panel the checks that speak of a shell or give a command.
+
+    Only the words change: the name, the state and the details of a check are those of
+    the command line.
+    """
+    offered = dict(_PANEL_DOCTOR_FIXES)
+    if not read_only:
+        offered.update(_PANEL_DOCTOR_BUTTON_FIXES)
+    fixes = {t(f"doctor_check.{key}", locale=locale): value for key, value in offered.items()}
+    summaries = {
+        t(f"doctor_check.{key}", locale=locale): value
+        for key, value in _PANEL_DOCTOR_SUMMARIES.items()
+    }
+    no_folder = t("doctor_check.write_empty_summary", locale=locale)
+    no_settings_file = t("doctor_check.config_absent_fix", locale=locale)
+    for check in report.get("checks", []):
+        if check.get("summary") == no_folder and _machine_grants_write():
+            _word_machine_write(check, locale)
+            continue
+        summary = summaries.get(check.get("summary"))
+        if summary is not None:
+            check["summary"] = t(summary, locale=locale)
+        if check.get("remediation") == no_settings_file:
+            # A vault without VAULT.yaml works: nothing is left to do, whatever the state.
+            check["optional"] = True
+            del check["remediation"]
+        remediation = fixes.get(check.get("remediation"))
+        if remediation is not None:
+            # Only the sentences that name a button of the panel hold these places.
+            check["remediation"] = t(
+                remediation,
+                locale=locale,
+                run=t("companion.home.backup_run", locale=locale),
+                retry=t("companion.home.backup_retry", locale=locale),
+            )
+        if check.get("name") == "write_boundary" and check.get("status") == "ok":
+            _word_write_folders(check, locale)
+
+
+def _word_machine_write(check: dict[str, Any], locale: str) -> None:
+    """Say that no folder is open in the settings, yet the computer may let assistants write.
+
+    The entries and the profile were read; the permission of the whole computer reaches
+    past both, so "nobody can write" would be false. The way to remove it is the one the
+    MCP Clients page gives.
+    """
+    where = "" if _machine_write_in_account() else "_other"
+    check["summary"] = t("companion.doctor.summary_write_empty_machine", locale=locale)
+    check["remediation"] = t(f"companion.mcp.confirm_machine_keep{where}", locale=locale)
+
+
+def _word_write_folders(check: dict[str, Any], locale: str) -> None:
+    details = check.get("details") or {}
+    count = len(details.get("write_paths") or [])
+    if not count:
+        return
+    names = ", ".join(sorted({client_display_name(c) for c in details.get("clients") or []}))
+    if check.get("summary") == t("doctor_check.write_ok_summary", locale=locale, count=count):
+        check["summary"] = t("companion.doctor.summary_write_ok", locale=locale, count=count)
+    elif check.get("summary") == t(
+        "doctor_check.write_client_summary", locale=locale, count=count, clients=names
+    ):
+        check["summary"] = t(
+            "companion.doctor.summary_write_client", locale=locale, count=count, clients=names
+        )
 
 
 def _scopes_of(install_scope: str) -> tuple[str, ...]:
@@ -4190,6 +4370,7 @@ async def get_companion_doctor(
     report = await run_doctor_async(resolved_root, settings=settings, locale=locale)
     payload_dict = report.to_dict()
     _word_manual_protocols(payload_dict, locale)
+    _word_checks_for_panel(payload_dict, locale, read_only=settings.read_only)
     if SecretRedactor.retrieval_enabled(settings):
         redactor = SecretRedactor.from_settings(settings)
         payload_dict = redactor.redact_value(payload_dict)

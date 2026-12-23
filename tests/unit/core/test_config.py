@@ -347,6 +347,22 @@ excluded_files:
         with pytest.raises(ValidationError, match=re.escape(repr(entry))):
             VaultConfig.model_validate({field: [entry]})
 
+    @pytest.mark.parametrize(
+        ("field", "kind", "other"),
+        [("excluded_folders", "folder", "file"), ("excluded_files", "file", "folder")],
+    )
+    def test_the_refusal_of_a_path_speaks_of_one_kind_of_name(
+        self, field: str, kind: str, other: str
+    ) -> None:
+        """A folder entry never leaves a note out: the refusal must not suggest it does."""
+        with pytest.raises(ValidationError) as refused:
+            VaultConfig.model_validate({field: ["Projects/old"]})
+
+        said = refused.value.errors()[0]["msg"]
+        assert f"single {kind} name" in said
+        assert f"{other} name" not in said
+        assert f"or {other}" not in said
+
     def test_load_vault_config_symmetrizes_query_expansion(self, tmp_path: Path) -> None:
         path = tmp_path / "VAULT.yaml"
         path.write_text(

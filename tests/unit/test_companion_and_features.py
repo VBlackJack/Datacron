@@ -508,8 +508,8 @@ def test_companion_wcag_aa_i18n_stats_and_force_read_only_enforcement(
     assert ratios["badge_err_on_card"] >= WCAG_AA_TEXT_RATIO
 
     html = render_companion_html("test-session-token")
-    assert 'i18nText("doctor.stats_field_docs")' in html
-    assert 'i18nText("doctor.stats_field_policy")' in html
+    assert '["doctor.stats_field_docs", stats.docs_notes]' in html
+    assert '["doctor.stats_field_policy", policyLabel]' in html
 
     vault = tmp_path / "ro-vault"
     initialize_vault(vault)
