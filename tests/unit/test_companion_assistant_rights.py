@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
@@ -919,7 +920,10 @@ out.before = hint();
 touch(true);
 touch(false);
 out.touched = hint();
+let focused = 0;
+chk.focus = () => { focused += 1; };
 await click("btn-mcp-write-keep");
+out.focused = focused;
 out.back = hint();
 await ask();
 out.body = body;
@@ -931,6 +935,26 @@ out.body = body;
     assert "will remove the write permission" in out["touched"][1]
     assert out["back"] == out["before"]
     assert out["body"]["keep_write"] is True
+    assert out["focused"] == 1
+
+
+@needs_node
+def test_read_only_turned_on_after_a_touch_leaves_no_way_back_beside_a_locked_box(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + """
+await show([row("a", "Cursor", true)]);
+touch(false);
+STATE.read_only = true;
+await click("btn-global-refresh");
+out.state = [chk.disabled, byId("btn-mcp-write-keep").hidden, byId("mcp-write-hint").hidden];
+""",
+    )
+
+    assert out["state"] == [True, True, True]
 
 
 # -- the settings question -------------------------------------------------------------
@@ -1015,44 +1039,82 @@ def test_an_entry_of_an_absent_assistant_is_named_in_words(tmp_path: Path, opera
     assert not any("'project'" in item or "claude-code" in item for item in warnings)
 
 
-@pytest.mark.parametrize(
-    ("source", "field", "value"),
-    [
-        ("cli.setup.client_not_registered_memory_differs", "clients", "Claude Desktop"),
-        ("cli.setup.memory_vaults_differ", "paths", "D:/a, D:/b"),
-        ("cli.setup.memory_layouts_differ", "paths", "D:/a"),
-    ],
+# Setup texts with an option that are refusals of an argument the panel never sends.
+_OPTION_REFUSALS = frozenset(
+    {
+        "help",
+        "machine_wide_requires_write",
+        "memory_layouts_differ_destructive",
+        "memory_vaults_differ_destructive",
+        "preset_ro_no_mutable",
+        "preset_ro_no_runbook",
+        "preset_ro_no_write_paths",
+        "preset_team_no_disable_write",
+        "profile_root_refused",
+        "single_vault_conflict",
+        "summary_index_skipped",
+        "vault_required_non_interactive",
+        "write_path_help",
+        "write_path_no_write",
+    }
 )
+
+
+def _option_texts() -> list[str]:
+    catalog = json.loads(
+        (Path(companion_api.__file__).parents[1] / "i18n" / "locales" / "en.json").read_text(
+            "utf-8"
+        )
+    )
+    return sorted(
+        key
+        for key, text in catalog["cli"]["setup"].items()
+        if isinstance(text, str) and "--" in text and key not in _OPTION_REFUSALS
+    )
+
+
+@pytest.mark.parametrize("key", _option_texts())
 @pytest.mark.parametrize("lang", ["en", "fr"])
-def test_a_panel_user_is_never_told_to_pass_an_option(
-    source: str, field: str, value: str, lang: str
-) -> None:
-    message = t(source, locale=lang, **{field: value})
+def test_a_panel_user_is_never_told_to_pass_an_option(key: str, lang: str) -> None:
+    template = t(f"cli.setup.{key}", locale="en")
+    values = {field: f"<{field}>" for field in re.findall(r"{(\w+)}", template)}
+    message = t(f"cli.setup.{key}", locale=lang, **values)
 
     (worded,) = companion_api._companion_messages([message], client="all", locale=lang)
 
-    assert value in worded
+    assert all(value in worded for value in values.values()), worded
     assert "--" not in worded
 
 
-@pytest.mark.parametrize("keep", [True, False])
+@pytest.mark.parametrize("limited", [False, True])
+@pytest.mark.parametrize("operation", ["keep", "refuse", "migrate"])
 def test_no_write_folder_of_an_entry_leaves_the_server_in_a_warning(
-    tmp_path: Path, keep: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str, limited: bool
 ) -> None:
     vault = _vault(tmp_path)
     profile = _profile(tmp_path, vault)
-    drafts = vault / "_drafts"
-    _entry(_config("cursor"), vault, {_WRITE: str(drafts)})
+    drafts, outside = vault / "_drafts", (vault / "_journal", vault / "_memory")
+    held = os.pathsep.join(map(str, (drafts, *outside)))
+    _entry(_config("cursor"), vault, {_WRITE: held})
     _entry(_config("gemini-cli"), vault, {"DATACRON_READ_ONLY": "true"})
+    if limited:
+        policy = EnterprisePolicy(allowed_write_roots=(drafts,))
+        for module in (companion_api, setup_wizard):
+            monkeypatch.setattr(module, "load_system_policy", lambda: (Path("p.yaml"), policy))
 
-    out = _configure(profile, **({"keep_write": True} if keep else {"enable_write": False}))
-
-    assert not any(str(drafts) in item for item in out["warnings"])
-    differ = [item for item in out["warnings"] if "do not all hold" in item]
-    if keep:
-        assert differ == []
+    if operation == "migrate":
+        warnings = _migrate(profile, vault, tmp_path / "memory")["migration"]["warnings"]
     else:
-        assert len(differ) == 1
+        payload = {"keep_write": True} if operation == "keep" else {"enable_write": False}
+        warnings = _configure(profile, **payload)["warnings"]
+
+    for folder in (drafts, *outside, tmp_path / "memory" / "_memory"):
+        assert not any(str(folder) in item for item in warnings), folder
+    differ = [item for item in warnings if "do not all hold" in item]
+    assert len(differ) == (1 if operation == "refuse" else 0)
+    said = t("companion.mcp.warn_folders_outside_policy", locale="en")
+    # An untouched box and a migration drop the folders the policy refuses; said once.
+    assert warnings.count(said) == (1 if limited and operation != "refuse" else 0)
 
 
 def test_the_warning_of_mixed_settings_is_replaced_by_names() -> None:
@@ -1076,3 +1138,175 @@ def test_the_french_words_of_the_assistants_page_are_consistent() -> None:
     assert "Relier" not in t("companion.mcp.headline", locale="fr")
     assert "Relier" not in t("companion.mcp.configure_confirm", locale="fr")
     assert "restaurer" in t("companion.mcp.confirm_undo_lost", locale="fr")
+
+
+# -- the entries of a folder that was renamed ------------------------------------------
+
+
+def _renamed(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """Return a vault whose entries, in both places, still name its previous folder."""
+    vault, old = _vault(tmp_path), tmp_path / "previous-name"
+    env = {_WRITE: str(old / "_drafts"), "DATACRON_READ_PATHS": str(old)}
+    project = vault / ".cursor" / "mcp.json"
+    _entry(_config("cursor"), old, env)
+    _entry(project, old, env)
+    return vault, old, project
+
+
+def _sentence(key: str, lang: str = "en") -> str:
+    return t(
+        f"companion.mcp.{key}",
+        locale=lang,
+        names="Cursor",
+        choice=t("companion.choices.scope_project", locale=lang),
+        section=t("companion.mcp.advanced", locale=lang),
+        page=t("companion.nav.mcp", locale=lang),
+        button=t("companion.mcp.configure_button", locale=lang),
+    )
+
+
+@pytest.mark.parametrize("operation", ["configure", "migrate"])
+def test_an_entry_of_the_folder_that_names_another_one_is_said_with_the_way_out(
+    tmp_path: Path, operation: str
+) -> None:
+    vault, old, project = _renamed(tmp_path)
+    profile = _profile(tmp_path, vault)
+    before = project.read_bytes()
+
+    if operation == "configure":
+        warnings = _configure(profile, keep_write=True)["warnings"]
+        expected = _sentence("folder_elsewhere")
+    else:
+        memory = tmp_path / "memory"
+        warnings = _migrate(profile, vault, memory)["migration"]["warnings"]
+        expected = _sentence("folder_elsewhere_after_migration")
+        stored = read_companion_profile(profile).profile
+        assert stored.memory_vault_path == str(memory.resolve())
+
+    assert expected in warnings
+    assert project.read_bytes() == before
+
+    out = _configure(profile, install_scope="project", keep_write=True)
+    rows = asyncio.run(get_companion_state(profile))["mcp_targets"]
+
+    assert out["errors"] == []
+    assert all(row["installed"] for row in out["installed"])
+    assert not any("name another folder" in item for item in out["warnings"])
+    assert str(old) not in project.read_text("utf-8").replace("\\\\", "\\")
+    assert {row["registration"] for row in rows if row["client_id"] == "cursor"} == {
+        "registered_this_vault"
+    }
+    assert not any(row["registration"] == "registered_other_vault" for row in rows)
+
+
+@needs_node
+def test_after_the_way_out_no_line_and_no_badge_is_left(tmp_path: Path) -> None:
+    vault, _old, _project = _renamed(tmp_path)
+    profile = _profile(tmp_path, vault)
+    _configure(profile, keep_write=True)
+    left = asyncio.run(get_companion_state(profile))["mcp_targets"]
+    _configure(profile, install_scope="project", keep_write=True)
+    done = asyncio.run(get_companion_state(profile))["mcp_targets"]
+
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + f"""
+const shown = async (rows) => {{
+  await show(rows);
+  return [byId("mcp-assistants-text").textContent, byId("home-status-badge").textContent];
+}};
+STATE.readiness.index_stats.note_count = 3;
+out.left = await shown({json.dumps(left)});
+out.done = await shown({json.dumps(done)});
+""",
+    )
+
+    assert "use other folders than this panel: Cursor." in out["left"][0]
+    assert out["done"][0] == ""
+    assert out["done"][1] != out["left"][1]
+
+
+@needs_node
+def test_both_questions_name_the_entry_of_the_folder_that_is_not_changed(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + """
+const project = (entry) => Object.assign(entry, { scope: "project" });
+await show([row("cursor", "Cursor", true), project(row("cursor", "Cursor", true, false))]);
+out.configure = await ask();
+routes["/api/migrate"] = () => [200, { preview: { memory_missing: false } }];
+byId("inp-mem-vault").value = "D:/new-memory";
+byId("chk-migrate-clients").checked = true;
+window.answer = false;
+await click("btn-migrate-dual");
+out.migrate = window.asked[window.asked.length - 1];
+byId("sel-mcp-scope").value = "project";
+out.way = await ask();
+byId("sel-mcp-scope").value = "user";
+await show([row("cursor", "Cursor", true), project(row("cursor", "Cursor", true))]);
+out.same = await ask();
+""",
+    )
+
+    assert _sentence("folder_elsewhere") in out["configure"], out["configure"]
+    assert _sentence("folder_elsewhere_after_migration") in out["migrate"]
+    assert "name another folder" not in out["way"]
+    assert "name another folder" not in out["same"]
+
+
+# -- a later run that is refused -------------------------------------------------------
+
+
+@pytest.mark.parametrize("broken", ["overlap", "invalid_settings"])
+def test_a_refused_entry_of_the_folder_keeps_what_the_first_run_wrote(
+    tmp_path: Path, broken: str
+) -> None:
+    vault = _vault(tmp_path)
+    profile = _profile(tmp_path, vault, enable_write=False)
+    if broken == "overlap":
+        memory = vault / "inner"
+        memory.mkdir()
+    else:
+        memory = _vault(tmp_path, "memory")
+        (memory / ".datacron" / "VAULT.yaml").write_text("- not a mapping\n", encoding="utf-8")
+    project = vault / ".cursor" / "mcp.json"
+    _entry(_config("cursor"), vault)
+    _entry(project, vault, {"DATACRON_MEMORY_ROOT": str(memory)})
+    before = project.read_bytes()
+
+    out = _configure(profile, enable_write=True)
+
+    assert project.read_bytes() == before
+    assert {(row["scope"], row["installed"], row["write"]) for row in out["installed"]} == {
+        ("user", True, True),
+        ("project", False, None),
+    }
+    (detail,) = [row["detail"] for row in out["installed"] if row["scope"] == "project"]
+    assert str(memory.resolve()) in detail
+    assert "--" not in detail
+    assert read_companion_profile(profile).profile.enable_write is True
+
+
+def test_a_refused_run_of_a_migration_keeps_the_result(tmp_path: Path) -> None:
+    vault, memory = _vault(tmp_path), tmp_path / "memory"
+    profile = _profile(tmp_path, vault)
+    project = vault / ".cursor" / "mcp.json"
+    _entry(_config("cursor"), vault)
+    _entry(project, vault)
+
+    real = setup_wizard.run_setup
+
+    async def refusing(plan: Any) -> Any:
+        if plan.install_scope == "project":
+            raise ValueError("REFUSED")
+        return await real(plan)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(companion_api, "run_setup", refusing)
+        out = _migrate(profile, vault, memory)["migration"]
+
+    failed = [row for row in out["client_installs"] if not row["installed"]]
+    assert [(row["scope"], row["detail"]) for row in failed] == [("project", "REFUSED")]
+    assert out["profile_updated"] is True

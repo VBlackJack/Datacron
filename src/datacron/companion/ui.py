@@ -1099,6 +1099,8 @@ function onWriteBoxChanged() {
 function keepEachRight() {
   WRITE_TOUCHED = false;
   renderWriteBox(APP_STATE && APP_STATE.mcp_targets);
+  // The button has just hidden itself: the focus goes back to the box it was about.
+  document.getElementById("chk-mcp-write").focus();
 }
 
 function joinNames(targets) {
@@ -1144,6 +1146,22 @@ function keptRightSentences(targets) {
   ]);
 }
 
+// The entries of the vault folder that name another folder: a configuration of the whole
+// computer leaves them as they are, so the question says it and gives the way out.
+function folderElsewhereSentence(client, scope, key) {
+  if (scope !== "user") return "";
+  const elsewhere = ((APP_STATE && APP_STATE.mcp_targets) || []).filter((target) =>
+    (client === "all" || target.client_id === client) && target.scope === "project" &&
+    target.registration === "registered_other_vault" && !target.same_vault);
+  return elsewhere.length ? formatText(i18nText(key), {
+    names: joinNames(elsewhere),
+    choice: translateChoice("scope", "project"),
+    section: i18nText("mcp.advanced"),
+    page: i18nText("nav.mcp"),
+    button: i18nText("mcp.configure_button")
+  }) : "";
+}
+
 // What the question of a migration adds: the folder it creates and who can write after it.
 function migrationSentences(reconfigure, memory, memoryMissing) {
   const lines = [memoryMissing
@@ -1152,8 +1170,12 @@ function migrationSentences(reconfigure, memory, memoryMissing) {
     const targets = affectedTargets();
     lines.push(...(targets.length ? keptRightSentences(targets)
       : [i18nText("vaults.migrate_confirm_rights_generic"), newEntrySentence()]));
-    if (document.getElementById("sel-migrate-scope").value !== "user") {
-      lines.push(i18nText("mcp.confirm_project_files"));
+    const scope = document.getElementById("sel-migrate-scope").value;
+    if (scope !== "user") lines.push(i18nText("mcp.confirm_project_files"));
+    // The rows of the state are those of the saved vault: none when another one is typed.
+    if (targets.length) {
+      lines.push(folderElsewhereSentence(
+        "all", scope, "mcp.folder_elsewhere_after_migration"));
     }
   }
   return lines.filter(Boolean);
@@ -1200,7 +1222,8 @@ function configureConfirmText(client, scope, body) {
   const files = scope === "user"
     ? namedSentence("mcp.confirm_also_folder", rows.filter((target) => target.scope !== scope))
     : i18nText("mcp.confirm_project_files");
-  return [intro].concat(writeSentences(rows, body, others), [files])
+  const elsewhere = folderElsewhereSentence(client, scope, "mcp.folder_elsewhere");
+  return [intro].concat(writeSentences(rows, body, others), [files, elsewhere])
     .filter(Boolean).join("\\n\\n");
 }
 
@@ -1232,6 +1255,9 @@ function applyWriteCheckbox(gates) {
   if (gates.readOnly) {
     chk.checked = false;
     WRITE_TOUCHED = false;
+    // Nothing is left to undo, and the line under the box spoke of the touched one.
+    document.getElementById("btn-mcp-write-keep").hidden = true;
+    document.getElementById("mcp-write-hint").hidden = true;
     chk.dataset.locked = "1";
     setLockExplanation(chk, READ_ONLY_REASON_KEY);
   } else if (chk.dataset.locked) {
