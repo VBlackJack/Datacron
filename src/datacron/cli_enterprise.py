@@ -47,6 +47,7 @@ from datacron.config_contract import (
     ConfigPendingBatchError,
     ConfigValidationError,
 )
+from datacron.core.config import SIDECAR_DIR_NAME, VAULT_CONFIG_FILENAME
 from datacron.core.operation_log import OperationLogError
 from datacron.core.policy import EnterprisePolicy, SystemPolicyError, load_system_policy
 from datacron.core.regex_safety import validate_secret_redaction_patterns
@@ -228,6 +229,21 @@ def _doctor_label_key(item: DoctorCheck) -> str:
     return f"cli.doctor.status_{item.status}"
 
 
+def _would_start_an_empty_vault(vault: Path, dedicated: Path | None) -> bool:
+    """Whether a command naming these folders would start a memory vault nobody uses.
+
+    Notes without a configuration of their own may belong to a memory vault the
+    report did not borrow: the shell names another vault, or the notes as their
+    own memory vault.
+    """
+    if dedicated is not None:
+        return not dedicated.is_dir()
+    if (vault / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).is_file():
+        return False
+    assistants = assistant_memory(vault)
+    return bool(assistants.uncertain or assistants.roots)
+
+
 def _doctor_command(
     remediation: str, vault: Path, memory: Path | None, checks: Sequence[DoctorCheck]
 ) -> list[str]:
@@ -248,7 +264,7 @@ def _doctor_command(
                 return []
             memory = Path(str(row.details["memory_root"]))
     dedicated = memory if memory is not None and memory != vault else None
-    if dedicated is not None and not dedicated.is_dir():
+    if _would_start_an_empty_vault(vault, dedicated):
         return []
     options: list[tuple[str, Path | str]] = [("--vault", vault)]
     if dedicated is not None:
@@ -263,11 +279,7 @@ def _doctor_command(
             return command_lines(command, options)
     # init takes no memory vault, so a dual layout gets no init command.
     if dedicated is None and remediation == t("doctor_check.config_absent_fix"):
-        # The entries are read again: they can name a memory vault the report
-        # did not borrow, when the shell names another vault.
-        assistants = assistant_memory(vault)
-        if not assistants.uncertain and not assistants.roots:
-            return command_lines(("datacron", "init"), [("", vault)])
+        return command_lines(("datacron", "init"), [("", vault)])
     return []
 
 

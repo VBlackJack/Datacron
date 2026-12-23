@@ -9,7 +9,9 @@ Ces réponses décrivent le comportement actuel de Datacron. Pour les procédure
 
 ## Datacron a configuré le mauvais dossier - ou mon profil utilisateur - comme vault. Pourquoi et comment le réparer ?
 
-Le setup interactif utilise le chemin de vault sélectionné ; son défaut est le dossier courant.
+Le setup interactif utilise le chemin de vault sélectionné ; son défaut est le dossier courant,
+sauf quand tu le lances depuis ton dossier utilisateur : il propose alors un dossier `Datacron` dans
+tes Documents, et il redemande si tu saisis ton dossier utilisateur lui-même ou un fichier.
 Les versions actuelles expliquent ce choix avant de poser la question. Le mode non interactif
 `setup --yes` n'adopte plus un dossier arbitraire : il exige `--vault`,
 `DATACRON_VAULT_ROOT` ou un `.datacron/VAULT.yaml` existant dans le dossier courant. La racine du
@@ -38,14 +40,16 @@ l'index Datacron du vault sélectionné, pas sur les enregistrements clients.
 ## Pourquoi mon assistant IA ne peut-il pas écrire de notes ?
 
 Par défaut, les assistants IA peuvent lire tes notes mais jamais les modifier. Pour leur permettre
-de créer et mettre à jour des notes, active **Autoriser mes assistants IA à écrire des notes**
-dans Datacron Setup. L'autorisation par défaut couvre uniquement trois sous-dossiers dédiés :
+de créer et mettre à jour des notes, coche **Autoriser mes assistants IA à écrire des notes**
+dans l'installeur Windows (`Datacron-Setup.exe`). L'autorisation par défaut couvre uniquement trois sous-dossiers dédiés :
 `<vault>/_memory`, `<vault>/_drafts` et `<vault>/_journal`. Tout le reste reste intouchable. Le mode
 certifié `--read-only` et une politique entreprise verrouillée `policy.yaml` (`force_read_only`,
 `allowed_write_roots`) bloquent l'écriture même quand cette autorisation est activée.
 
-Par la voie graphique, ouvre Datacron Companion > Clients MCP, coche **Activer les outils
-d'écriture confinés**, clique sur **Configurer le client sélectionné**, puis redémarre le client IA.
+Par la voie graphique, ouvre Datacron Companion > Clients MCP, choisis l'assistant sous
+**Assistant à configurer**, coche **Autoriser ces assistants à écrire des notes (seulement dans
+_memory, _drafts et _journal)**, clique sur **Configurer**, confirme, puis redémarre l'assistant IA.
+Si la case est déjà cochée, l'assistant choisi peut déjà écrire.
 
 Tu peux aussi activer l'écriture plus tard en relançant le setup, puis redémarrer l'assistant IA
 pour qu'il recharge la configuration :
@@ -267,7 +271,8 @@ ripgrep, il se rabat sur un balayage intégré, qui :
 
 L'installeur Windows inclut ripgrep : les étapes ci-dessous ne servent donc qu'avec une
 installation PyPI (ou si la copie de l'installeur a été retirée). `datacron status` indique le
-backend utilisé sur sa ligne `regex:`. Pour ajouter ripgrep :
+backend utilisé sur sa ligne `regex:`
+(`recherche:` avec `DATACRON_LANG=fr`). Pour ajouter ripgrep :
 
 1. Installe-le : `winget install BurntSushi.ripgrep.MSVC` sous Windows, `apt install ripgrep`
    ou `brew install ripgrep` ailleurs.

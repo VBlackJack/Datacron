@@ -198,6 +198,13 @@ def _fr_refusal(docs: Path, memory: Path) -> str:
     return refusal
 
 
+def _as_the_panel_words_it(refusal: str) -> str:
+    """The engine names a scope by its code; the panel says it in the words of its list."""
+    assert "(user)" in refusal
+    scope = t("companion.choices.scope_short_user", locale="fr")
+    return refusal.replace("(user)", f"({scope})")
+
+
 def test_companion_cleanup_only_refusal_is_french(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -211,7 +218,7 @@ def test_companion_cleanup_only_refusal_is_french(
     payload = {**payload, "cleanup_only": True, "confirm_cleanup": True}
     with pytest.raises(MigrationError) as raised:
         asyncio.run(run_companion_migration(payload, profile_path=profile))
-    assert str(raised.value) == _fr_refusal(docs, memory)
+    assert str(raised.value) == _as_the_panel_words_it(_fr_refusal(docs, memory))
 
 
 def test_companion_full_migration_cleanup_warning_is_french(
@@ -227,7 +234,7 @@ def test_companion_full_migration_cleanup_warning_is_french(
         "confirm_cleanup": True,
     }
     out = asyncio.run(run_companion_migration(payload, profile_path=profile))
-    assert _fr_refusal(docs, memory) in out["migration"]["warnings"]
+    assert _as_the_panel_words_it(_fr_refusal(docs, memory)) in out["migration"]["warnings"]
     assert out["migration"]["source_cleaned"] is False
 
 

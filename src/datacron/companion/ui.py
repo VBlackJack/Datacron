@@ -204,12 +204,25 @@ textarea { font-family: var(--font-mono); min-height: 90px; resize: vertical; }
   background: var(--highlight);
   color: var(--info);
 }
+input:disabled, textarea:disabled, select:disabled {
+  opacity: 0.55;
+  border-style: dashed;
+  cursor: not-allowed;
+}
+#mcp-manual-steps textarea { margin: 6px 0; }
+#mcp-targets-box li > * { margin-right: 8px; }
+#mcp-targets-box details { margin: 4px 0 8px; overflow-wrap: anywhere; }
 .badge-ok { color: var(--success); }
 .badge-warn { color: var(--warning); }
 .badge-err { color: var(--error); }
 .field-error { color: var(--error); overflow-wrap: anywhere; }
 .banner p { overflow-wrap: anywhere; }
 #folder-banner { border-color: var(--error); }
+#backup-card[data-state="failed"] { border-left: 4px solid var(--error); }
+#backup-card[data-state="late"], #backup-card[data-state="incomplete"] {
+  border-left: 4px solid var(--warning);
+}
+#backup-last, #backup-scope { overflow-wrap: anywhere; }
 .mono-box {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -245,6 +258,7 @@ textarea { font-family: var(--font-mono); min-height: 90px; resize: vertical; }
   border-radius: var(--control-radius);
   padding: 4px 8px;
 }
+.status-error[data-kind="warn"]:not(:empty) { border-color: var(--warning); }
 html { scroll-padding-bottom: var(--status-bar-clearance); }
 .list-item {
   width: 100%;
@@ -355,6 +369,7 @@ _HTML_BODY: Final[str] = """
     <div id="policy-banner" class="banner" role="note" hidden>
       <p id="banner-read-only-settings" data-i18n="app.banner_read_only_settings" hidden></p>
       <p id="banner-read-only-policy" data-i18n="app.banner_read_only_policy" hidden></p>
+      <p id="banner-read-only-configure" data-i18n="app.banner_read_only_configure" hidden></p>
       <p id="banner-policy-active" data-i18n="app.banner_policy_active" hidden></p>
     </div>
     <div id="profile-banner" class="banner" role="alert" hidden></div>
@@ -365,6 +380,10 @@ _HTML_BODY: Final[str] = """
     </div>
     <section id="tab-home" class="page active">
       <h1 class="headline" tabindex="-1" data-i18n="home.headline"></h1>
+      <div class="row" id="home-assistants" hidden>
+        <p id="home-assistants-text"></p>
+        <button class="btn" data-jump="mcp" data-i18n="mcp.open_page"></button>
+      </div>
       <div class="card">
         <div class="row">
           <span id="home-status-badge" class="badge badge-ok"></span>
@@ -391,9 +410,15 @@ _HTML_BODY: Final[str] = """
           </div>
         </div>
       </div>
-      <div class="card">
-        <h2 data-i18n="home.backup_title"></h2>
+      <div class="card" id="backup-card">
+        <div class="row">
+          <h2 data-i18n="home.backup_title"></h2>
+          <span id="backup-badge" class="badge" hidden></span>
+        </div>
         <p id="backup-status"></p>
+        <p id="backup-last" hidden></p>
+        <p id="backup-scope" hidden></p>
+        <p class="mono-box" id="backup-docs-command" hidden></p>
         <p class="hint" id="backup-emptied" hidden></p>
         <p class="mono-box" id="backup-command" hidden></p>
         <div class="row">
@@ -434,6 +459,11 @@ _HTML_BODY: Final[str] = """
             data-i18n="vaults.save_topology"></button>
           <button class="btn" id="btn-sync-inc" data-i18n="vaults.sync_now"></button>
           <button class="btn" id="btn-sync-rebuild" data-i18n="vaults.rebuild_now"></button>
+          <span class="hint" id="topology-unsaved" data-i18n="vaults.unsaved" hidden></span>
+        </div>
+        <div class="row" id="vaults-assistants" hidden>
+          <p id="vaults-assistants-text"></p>
+          <button class="btn" data-jump="mcp" data-i18n="mcp.open_page"></button>
         </div>
       </div>
       <div class="card">
@@ -447,12 +477,11 @@ _HTML_BODY: Final[str] = """
           <input type="checkbox" id="chk-migrate-clients" checked />
           <span data-i18n="vaults.migrate_reconfigure_clients"></span>
         </label>
-        <div class="row">
-          <div>
-            <label for="sel-migrate-scope" data-i18n="vaults.install_scope_label"></label>
-            <select id="sel-migrate-scope" class="input-compact"></select>
-          </div>
-        </div>
+        <details>
+          <summary data-i18n="mcp.advanced"></summary>
+          <label for="sel-migrate-scope" data-i18n="vaults.install_scope_label"></label>
+          <select id="sel-migrate-scope"></select>
+        </details>
         <div class="row">
           <button class="btn btn-primary" id="btn-migrate-dual"
             data-i18n="vaults.migrate_button"></button>
@@ -530,27 +559,35 @@ _HTML_BODY: Final[str] = """
 
     <section id="tab-mcp" class="page">
       <h1 class="headline" tabindex="-1" data-i18n="mcp.headline"></h1>
+      <p id="mcp-assistants-text" hidden></p>
       <div class="card">
         <div class="grid-2">
           <div>
             <label for="sel-mcp-client" data-i18n="mcp.client_label"></label>
             <select id="sel-mcp-client"></select>
           </div>
-          <div>
+          <details>
+            <summary data-i18n="mcp.advanced"></summary>
             <label for="sel-mcp-scope" data-i18n="mcp.scope_label"></label>
             <select id="sel-mcp-scope"></select>
-          </div>
+          </details>
         </div>
         <label class="row check-row">
-          <input type="checkbox" id="chk-mcp-write" checked />
+          <input type="checkbox" id="chk-mcp-write" />
           <span data-i18n="mcp.enable_write_label"></span>
         </label>
+        <p class="hint" id="mcp-write-hint" role="status" hidden></p>
+        <div class="row">
+          <button type="button" class="btn" id="btn-mcp-write-keep"
+            data-i18n="mcp.write_keep_button" hidden></button>
+        </div>
         <div class="row">
           <button class="btn btn-primary" id="btn-mcp-configure"
             data-i18n="mcp.configure_button"></button>
         </div>
         <div tabindex="0" role="region" aria-label="" data-i18n-aria="mcp.targets_label"
-          id="mcp-targets-box" class="mono-box panel"></div>
+          id="mcp-targets-box" class="panel"></div>
+        <div id="mcp-manual-steps"></div>
       </div>
     </section>
 
@@ -676,6 +713,8 @@ _HTML_BODY: Final[str] = """
           <input type="checkbox" id="chk-vault-cfg-reset" />
           <span data-i18n="settings.reset_label"></span>
         </label>
+        <p class="hint" id="vault-cfg-unreadable" data-i18n="settings.folder_unreadable"
+          hidden></p>
         <label for="txt-excluded" data-i18n="settings.excluded_folders_label"></label>
         <textarea id="txt-excluded" aria-describedby="err-txt-excluded"></textarea>
         <p class="field-error" id="err-txt-excluded" hidden></p>
@@ -693,6 +732,10 @@ _HTML_BODY: Final[str] = """
             <label for="sel-timeout" data-i18n="settings.timeout_label"></label>
             <select id="sel-timeout"></select>
           </div>
+        </div>
+        <div class="row" id="row-durability-hint" hidden>
+          <p class="hint" id="durability-hint" role="status"></p>
+          <button class="btn" data-jump="mcp" data-i18n="mcp.open_page"></button>
         </div>
         <div class="row">
           <button class="btn btn-primary" id="btn-save-vault-cfg"
@@ -726,7 +769,9 @@ let HISTORY_CACHE = null;
 let STATS_CACHE = null;
 let SYNC_CACHE = null;
 let MIGRATION_CACHE = null;
+let MIGRATION_LANG = "";
 let MCP_SETUP_CACHE = null;
+let MCP_SETUP_LANG = "";
 let LAST_SEARCH_REQUEST = null;
 let COMPACT_CACHE = null;
 let LAST_SEARCH_RES = null;
@@ -743,13 +788,16 @@ function formatText(template, params) {
   );
 }
 
+// "warn" is for an action that worked with a reserve: announced, but not called an error.
 function setStatus(text, isError) {
   const statusEl = document.getElementById("status-message");
   const errorEl = document.getElementById("status-error");
   const failed = Boolean(isError && errorEl);
   if (errorEl) {
+    const warned = isError === "warn";
+    errorEl.setAttribute("data-kind", warned ? "warn" : "error");
     errorEl.textContent = failed
-      ? formatText(i18nText("app.error_status"), { message: text })
+      ? formatText(i18nText(warned ? "app.warning_status" : "app.error_status"), { message: text })
       : "";
   }
   if (statusEl) statusEl.textContent = failed ? "" : text;
@@ -809,16 +857,24 @@ const READ_ONLY_LOCKED_IDS = [
   "btn-compact-apply",
   "btn-inbox-review"
 ];
-// Controls that write to a vault the server refuses while one of its folders is gone. Save
-// stays open: it is the way to correct the path.
+// Controls the server refuses, or that would show or write what cannot be read, while a vault
+// folder is gone. Saving the folders stays open: it is the way to correct the path.
 const FOLDER_LOCKED_IDS = [
   "btn-sync-inc",
   "btn-sync-rebuild",
   "home-cta-sync",
   "btn-migrate-dual",
   "btn-cleanup-only",
-  "btn-compact-apply"
+  "btn-compact-apply",
+  "btn-save-vault-cfg",
+  "btn-mcp-configure"
 ];
+// Lists whose value could not be saved while a folder is gone: locked like the buttons.
+const FOLDER_LOCKED_CHOICES = ["sel-durability", "sel-timeout"];
+// An index update takes the saved folders: it is locked while the fields show others.
+const UNSAVED_LOCKED_IDS = ["btn-sync-inc", "btn-sync-rebuild"];
+const PATH_INPUT_IDS = ["inp-vault", "inp-mem-vault", "inp-extra-vaults"];
+const UNSAVED_REASON_KEY = "app.disabled_unsaved";
 const POLICY_BANNER_ID = "policy-banner";
 const FOLDER_BANNER_ID = "folder-banner";
 const FOLDER_MISSING_REASON_KEY = "app.disabled_folder_missing";
@@ -838,6 +894,24 @@ function normalizeVaultPath(raw) {
     path = path.slice(0, -1);
   }
   return /^[a-z]:/i.test(path) ? path.toLowerCase() : path;
+}
+
+// One key for two spellings of the same folders, one per line, "name=path" or a path.
+function pathLines(text) {
+  return String(text || "").split("\\n").map((line) => {
+    const cut = line.indexOf("=");
+    return cut < 0 ? normalizeVaultPath(line)
+      : line.slice(0, cut).trim() + "=" + normalizeVaultPath(line.slice(cut + 1));
+  }).filter(Boolean).join("\\n");
+}
+
+// Fails open on purpose: without a remembered value nothing is known to be unsaved.
+function pathsUnsaved() {
+  return PATH_INPUT_IDS.some((id) => {
+    const el = document.getElementById(id);
+    if (!el || !el.dataset || el.dataset.serverValue === undefined) return false;
+    return pathLines(el.value) !== pathLines(el.dataset.serverValue);
+  });
 }
 
 function compactionDays() {
@@ -917,14 +991,18 @@ function serverGates() {
     strictDurability: Boolean(policy.require_strict_durability),
     profileWrite: st.profile_write_enabled !== false,
     folderMissing: Boolean(st.readiness && st.readiness.folder_missing),
-    previewMissing: compactionPreviewMissing()
+    previewMissing: compactionPreviewMissing(),
+    pathsUnsaved: pathsUnsaved()
   };
 }
 
 function lockReasonKey(id, gates) {
-  if (!READ_ONLY_LOCKED_IDS.includes(id)) return "";
-  if (gates.readOnly) return READ_ONLY_REASON_KEY;
-  if (gates.folderMissing && FOLDER_LOCKED_IDS.includes(id)) return FOLDER_MISSING_REASON_KEY;
+  if (gates.readOnly && READ_ONLY_LOCKED_IDS.includes(id)) return READ_ONLY_REASON_KEY;
+  if (gates.folderMissing &&
+      (FOLDER_LOCKED_IDS.includes(id) || FOLDER_LOCKED_CHOICES.includes(id))) {
+    return FOLDER_MISSING_REASON_KEY;
+  }
+  if (gates.pathsUnsaved && UNSAVED_LOCKED_IDS.includes(id)) return UNSAVED_REASON_KEY;
   if (id === "btn-compact-apply" && !gates.profileWrite) return "app.disabled_write_off";
   if (id === "btn-compact-apply" && gates.previewMissing) return PREVIEW_REQUIRED_REASON_KEY;
   return "";
@@ -971,7 +1049,331 @@ function applyBanner(gates) {
   document.getElementById("banner-read-only-settings").hidden = !bySettings;
   document.getElementById("banner-read-only-policy").hidden = !byPolicy;
   document.getElementById("banner-policy-active").hidden = !gates.policyActive;
+  // A missing folder locks Configure too: nothing then says that it stays available.
+  const configure = document.getElementById("banner-read-only-configure");
+  if (configure) configure.hidden = !gates.readOnly || gates.folderMissing;
   banner.hidden = !(gates.readOnly || gates.policyActive);
+}
+
+// Until the person touches the write box, it shows what the entries of this vault allow and
+// a configuration keeps the right of each one. A touched box is a choice for all of them.
+let WRITE_TOUCHED = false;
+// Set when another choice of assistants dropped a touch, so the line under the box says it.
+let WRITE_DROPPED = false;
+
+function writeBoxState(targets) {
+  const client = document.getElementById("sel-mcp-client").value;
+  const one = Boolean(client) && client !== "all";
+  const values = (targets || [])
+    .filter((target) => target.registration === "registered_this_vault" &&
+      (!one || target.client_id === client))
+    .map((target) => target.write);
+  let hint = "";
+  if (values.some((value) => value !== true && value !== false)) {
+    hint = "mcp.write_unknown_hint";
+  } else if (values.includes(true) && values.includes(false)) {
+    hint = one ? "mcp.write_mixed_one_hint" : "mcp.write_mixed_hint";
+  }
+  // Unticking removes the key of an entry, so a permission of the whole computer then applies.
+  if (hint && machineGrantsWrite()) hint += "_machine";
+  return { checked: values.length > 0 && values.every((value) => value === true), hint: hint };
+}
+
+// Under the box: what a touched box will do, or why an untouched one needs attention.
+function writeHintKey(shown) {
+  if (serverGates().readOnly) return "";
+  if (WRITE_TOUCHED) {
+    if (document.getElementById("chk-mcp-write").checked) return "mcp.write_touched_on";
+    return machineGrantsWrite() ? "mcp.write_touched_off_machine" : "mcp.write_touched_off";
+  }
+  const profile = APP_STATE && APP_STATE.profile_snapshot && APP_STATE.profile_snapshot.profile;
+  // The box shows the entries; undo in the inbox follows the profile.
+  if (shown.checked && profile && profile.enable_write === false) return "mcp.write_undo_off_hint";
+  return shown.hint;
+}
+
+// An untouched box can be ticked from the whole computer while the vault folder would get an
+// entry that can only read: the way to change that is not obvious.
+function folderReadsHint() {
+  if (WRITE_TOUCHED || serverGates().readOnly || machineGrantsWrite()) return "";
+  const client = document.getElementById("sel-mcp-client").value;
+  const readers = folderReaders(client, document.getElementById("sel-mcp-scope").value);
+  if (!readers.length) return "";
+  const way = document.getElementById("chk-mcp-write").checked
+    ? "mcp.write_folder_reads_untick" : "mcp.write_folder_reads_tick";
+  // The box is one choice for every chosen assistant, not only for those named here.
+  const reach = client === "all" ? i18nText("mcp.write_folder_reads_all") : "";
+  return [namedSentence("mcp.confirm_folder_reads", readers), i18nText(way), reach]
+    .filter(Boolean).join(" ");
+}
+
+function renderWriteHint(shown) {
+  const hint = document.getElementById("mcp-write-hint");
+  const key = writeHintKey(shown);
+  const reads = folderReadsHint();
+  // "Nothing changes unless you touch this box" would contradict the sentence about the folder.
+  const stated = key && !(reads && key === shown.hint) ? i18nText(key) : "";
+  const content = [WRITE_DROPPED ? i18nText("mcp.write_touch_dropped") : "", stated, reads]
+    .filter(Boolean).join(" ");
+  if (hint.textContent !== content) hint.textContent = content;
+  hint.hidden = !content;
+  document.getElementById("btn-mcp-write-keep").hidden = !WRITE_TOUCHED;
+}
+
+function renderWriteBox(targets) {
+  const shown = writeBoxState(targets);
+  if (!WRITE_TOUCHED) {
+    document.getElementById("chk-mcp-write").checked = !serverGates().readOnly && shown.checked;
+  }
+  renderWriteHint(shown);
+}
+
+// A choice made while the box showed one assistant is not a choice for another.
+function onClientChanged() {
+  WRITE_DROPPED = WRITE_TOUCHED;
+  WRITE_TOUCHED = false;
+  renderWriteBox(APP_STATE && APP_STATE.mcp_targets);
+}
+
+function onWriteBoxChanged() {
+  WRITE_DROPPED = false;
+  WRITE_TOUCHED = true;
+  renderWriteBox(APP_STATE && APP_STATE.mcp_targets);
+}
+
+function keepEachRight() {
+  WRITE_TOUCHED = false;
+  renderWriteBox(APP_STATE && APP_STATE.mcp_targets);
+  // The button has just hidden itself: the focus goes back to the box it was about.
+  document.getElementById("chk-mcp-write").focus();
+}
+
+function joinNames(targets) {
+  return new Intl.ListFormat(document.documentElement.lang || "en", {
+    style: "long", type: "conjunction"
+  }).format(assistantNames(targets).sort());
+}
+
+// One sentence about the assistants it names, or nothing when it names none.
+function namedSentence(key, targets) {
+  return targets.length ? formatText(i18nText(key), { names: joinNames(targets) }) : "";
+}
+
+function policyLimitsWrites() {
+  const policy = (APP_STATE && APP_STATE.policy) || {};
+  return Boolean((policy.allowed_write_roots || []).length);
+}
+
+function machineGrantsWrite() {
+  return Boolean(APP_STATE && APP_STATE.machine_write);
+}
+
+// An assistant with no entry of its own can only read, unless the computer says otherwise.
+function newEntrySentence() {
+  return machineGrantsWrite()
+    ? machineSentence("mcp.confirm_machine_keep") : i18nText("mcp.confirm_new_reads");
+}
+
+// The steps of Windows lead to the variables of the account: they are given only when the
+// variable is there.
+function machineSentence(key) {
+  return i18nText(APP_STATE && APP_STATE.machine_write_in_account ? key : key + "_other");
+}
+
+const NO_ENTRY_REGISTRATIONS = ["not_registered", "no_config_file"];
+
+// Setup gives a new entry of the vault folder no write folders, and it overrides the entry of
+// the whole computer there: these assistants lose writing in that folder.
+function folderReaders(client, scope) {
+  if (scope === "user") return [];
+  const rows = (APP_STATE && APP_STATE.mcp_targets) || [];
+  return rows.filter((target) => (client === "all" || target.client_id === client) &&
+    target.scope === "project" && NO_ENTRY_REGISTRATIONS.includes(target.registration) &&
+    rows.some((other) => other.client_id === target.client_id && other.scope === "user" &&
+      other.same_vault && other.write === true));
+}
+
+// One sentence for each assistant that loses writing in one place and keeps it in another:
+// naming it in both lists would not say what the click does.
+function splitSentences(losers) {
+  const rows = (APP_STATE && APP_STATE.mcp_targets) || [];
+  const places = (entries) => entries.map((entry) => i18nText("mcp.place_" + entry.scope))
+    .join(", ");
+  const lines = new Map();
+  losers.forEach((loser) => {
+    const kept = rows.filter((row) => row.client_id === loser.client_id &&
+      row.write === true && row.same_vault);
+    if (!kept.length) return;
+    lines.set(loser.client_id, formatText(i18nText("mcp.confirm_keep_split"), {
+      name: loser.display_name,
+      kept: places(kept),
+      lost: places(losers.filter((other) => other.client_id === loser.client_id))
+    }));
+  });
+  return lines;
+}
+
+// What a configuration that keeps each right does, from what the entries hold today.
+function keptRightSentences(targets, readers) {
+  const named = (target) => target.registration !== "not_registered" &&
+    target.registration !== "no_config_file" && target.registration !== "unreadable";
+  const losers = targets.filter((target) => target.write === true && !target.same_vault);
+  const narrowed = new Set(readers.map((target) => target.client_id));
+  const split = splitSentences(losers);
+  const lost = namedSentence("mcp.confirm_keep_lose",
+    losers.filter((target) => !split.has(target.client_id)));
+  // A loss comes first: "does not change" would be false beside it.
+  let head = [i18nText("mcp.confirm_keep")];
+  if (readers.length) {
+    // A permission of the whole computer may still let them write: the last line says it.
+    head = [lost, ...split.values(),
+      machineGrantsWrite() ? "" : namedSentence("mcp.confirm_folder_reads", readers)];
+  } else if (losers.length) {
+    head = [lost, ...split.values(), i18nText("mcp.confirm_keep_others")];
+  }
+  return head.concat([
+    namedSentence("mcp.confirm_keep_writers", targets.filter((target) =>
+      target.write === true && target.same_vault && !narrowed.has(target.client_id) &&
+      !split.has(target.client_id))),
+    namedSentence("mcp.confirm_keep_unknown",
+      targets.filter((target) => named(target) && target.write === null)),
+    newEntrySentence()
+  ]);
+}
+
+// The entries of the vault folder that name another folder: a configuration of the whole
+// computer leaves them as they are, so the question says it and gives the way out.
+function folderElsewhereSentence(client, scope, key) {
+  if (scope !== "user") return "";
+  const elsewhere = ((APP_STATE && APP_STATE.mcp_targets) || []).filter((target) =>
+    (client === "all" || target.client_id === client) && target.scope === "project" &&
+    target.registration === "registered_other_vault" && !target.same_vault);
+  // Choosing the folder for every assistant would also create entries that can only read.
+  const several = assistantNames(elsewhere).length > 1 ? "_several" : "";
+  return elsewhere.length ? formatText(i18nText(key + several), {
+    names: joinNames(elsewhere),
+    choice: translateChoice("scope", "project"),
+    section: i18nText("mcp.advanced"),
+    page: i18nText("nav.mcp"),
+    button: i18nText("mcp.configure_button")
+  }) : "";
+}
+
+// Which settings files of the vault folder are new and which are only updated. An assistant
+// with no row for that folder has no settings file for a single one. `unread` says that the
+// rows are not those of this vault, typed and not saved: files may then be added.
+function folderFileSentences(rows, unread) {
+  const folder = rows.filter((target) => target.scope === "project");
+  const added = unread || folder.some((target) => target.registration === "no_config_file");
+  const updated = folder.filter((target) =>
+    target.registration !== "no_config_file" && target.registration !== "unreadable");
+  return [added ? i18nText("mcp.confirm_project_files") : "",
+    namedSentence("mcp.confirm_folder_updated", updated)].filter(Boolean);
+}
+
+// What the question of a migration adds: the folder it creates and who can write after it.
+function migrationSentences(reconfigure, memory, memoryMissing) {
+  const lines = [memoryMissing
+    ? formatText(i18nText("vaults.migrate_confirm_creates"), { path: memory }) : ""];
+  if (reconfigure) {
+    const targets = affectedTargets();
+    const scope = document.getElementById("sel-migrate-scope").value;
+    // Under the computer's permission only an entry with write folders of its own is blocked.
+    let generic = (scope === "user" ? "vaults.migrate_confirm_rights_generic"
+      : "vaults.migrate_confirm_rights_generic_folder") +
+      (machineGrantsWrite() ? "_machine" : "");
+    // Both places are written: the sentence that names the vault folder alone would not do.
+    if (scope === "both") {
+      generic = "vaults.migrate_confirm_rights_generic_both" +
+        (machineGrantsWrite() ? "_machine" : "");
+    }
+    lines.push(...(targets.length ? keptRightSentences(targets, folderReaders("all", scope))
+      : [i18nText(generic), newEntrySentence()]));
+    if (scope !== "user") lines.push(...folderFileSentences(targets, !savedVaultTyped()));
+    // The rows of the state are those of the saved vault: none when another one is typed.
+    if (targets.length) {
+      lines.push(folderElsewhereSentence(
+        "all", scope, "mcp.folder_elsewhere_after_migration"));
+    }
+  }
+  return lines.filter(Boolean);
+}
+
+// Built from the request that will be sent, never from the box alone. `others` are the
+// entries of the chosen assistants that the request does not write.
+function writeSentences(targets, body, others, readers) {
+  const writers = targets.filter((target) => target.write === true);
+  if (serverGates().readOnly) {
+    return [i18nText("mcp.confirm_read_only"), namedSentence("mcp.confirm_lose", writers)];
+  }
+  if (body.keep_write) return keptRightSentences(targets, readers);
+  if (body.enable_write) {
+    return [i18nText("mcp.configure_confirm_write"),
+      namedSentence("mcp.confirm_gain", targets.filter((target) => target.write !== true)),
+      namedSentence("mcp.confirm_lift_read_only", targets.filter((target) => target.read_only)),
+      policyLimitsWrites() ? i18nText("mcp.confirm_policy_roots") : ""];
+  }
+  // Without the computer's permission the losers are named. With it, an entry loses its own
+  // folders, and one that was blocked by an empty value is no longer blocked.
+  const rights = machineGrantsWrite()
+    ? [namedSentence("mcp.confirm_lose_own_folders", writers),
+      machineSentence("mcp.confirm_machine_refuse"),
+      namedSentence("mcp.confirm_machine_gain",
+        targets.filter((target) => target.write === false && !target.read_only))]
+    : [namedSentence("mcp.confirm_lose", writers)];
+  return [i18nText("mcp.configure_confirm_no_write"),
+    ...rights,
+    namedSentence("mcp.confirm_other_writers",
+      others.filter((target) => target.write === true && target.same_vault)),
+    i18nText("mcp.confirm_undo_lost")];
+}
+
+// The rows a configuration writes: the chosen assistants in the chosen scope and, when it
+// covers the whole computer, their entries of this vault in its folder.
+function chosenTargets(client, scope) {
+  return ((APP_STATE && APP_STATE.mcp_targets) || []).filter((target) =>
+    (client === "all" || target.client_id === client) &&
+    (scope === "both" || target.scope === scope || (scope === "user" && target.same_vault)));
+}
+
+function configureConfirmText(client, scope, body) {
+  const intro = formatText(i18nText("mcp.configure_confirm"), {
+    client: client === "all" ? i18nText("mcp.all_inline") : translateChoice("client", client),
+    scope: translateChoice("scope", scope)
+  });
+  const rows = chosenTargets(client, scope);
+  const others = ((APP_STATE && APP_STATE.mcp_targets) || []).filter((target) =>
+    (client === "all" || target.client_id === client) && !rows.includes(target));
+  const files = scope === "user"
+    ? [namedSentence("mcp.confirm_also_folder", rows.filter((target) => target.scope !== scope))]
+    : folderFileSentences(rows);
+  const elsewhere = folderElsewhereSentence(client, scope, "mcp.folder_elsewhere");
+  const readers = folderReaders(client, scope);
+  return [intro].concat(writeSentences(rows, body, others, readers), files, [elsewhere])
+    .filter(Boolean).join("\\n\\n");
+}
+
+async function runMcpSetup() {
+  const client = document.getElementById("sel-mcp-client").value;
+  const scope = document.getElementById("sel-mcp-scope").value;
+  const body = { client: client, install_scope: scope };
+  if (WRITE_TOUCHED && !serverGates().readOnly) {
+    body.enable_write = document.getElementById("chk-mcp-write").checked;
+  } else {
+    body.keep_write = true;
+  }
+  if (!window.confirm(configureConfirmText(client, scope, body))) return;
+  WRITE_DROPPED = false;
+  const out = await apiCall("/api/mcp-setup", "POST", body);
+  const rows = out.installed || [];
+  // A run that did not write everything keeps the choice, for the retry.
+  if (rows.length && rows.every((row) => row.installed)) WRITE_TOUCHED = false;
+  try {
+    await refreshState();
+  } finally {
+    renderMcpSetup(out);
+  }
+  announceMcpSetup(out, client, scope);
 }
 
 function applyWriteCheckbox(gates) {
@@ -979,6 +1381,12 @@ function applyWriteCheckbox(gates) {
   if (!chk) return;
   if (gates.readOnly) {
     chk.checked = false;
+    WRITE_TOUCHED = false;
+    // Nothing is left to undo, and the line under the box spoke of the touched one.
+    ["btn-mcp-write-keep", "mcp-write-hint"].forEach((id) => {
+      const stale = document.getElementById(id);
+      if (stale) stale.hidden = true;
+    });
     chk.dataset.locked = "1";
     setLockExplanation(chk, READ_ONLY_REASON_KEY);
   } else if (chk.dataset.locked) {
@@ -1007,9 +1415,13 @@ function applyDurabilityLocks(gates) {
 function applyServerGates() {
   const gates = serverGates();
   applyBanner(gates);
-  READ_ONLY_LOCKED_IDS.forEach((id) => applyControlLock(id, gates));
+  FOLDER_LOCKED_CHOICES.forEach((id) => applyControlLock(id, gates));
+  new Set(READ_ONLY_LOCKED_IDS.concat(FOLDER_LOCKED_IDS))
+    .forEach((id) => applyControlLock(id, gates));
   applyWriteCheckbox(gates);
   applyDurabilityLocks(gates);
+  const unsaved = document.getElementById("topology-unsaved");
+  if (unsaved) unsaved.hidden = !gates.pathsUnsaved;
 }
 
 function refreshActionAvailability() {
@@ -1061,6 +1473,17 @@ function isFocusable(el) {
   return Boolean(el && el.isConnected && !el.disabled && !el.hidden);
 }
 
+// A refusal for a folder that is gone brings the state that shows it: badge, notice and
+// locks. Typed fields are kept, and a question about a new folder (409) is not one.
+async function reloadIfFolderMissing(err) {
+  if (!err || err.code !== "folder_missing" || err.status === 409) return;
+  try {
+    await refreshState("");
+  } catch (refreshErr) {
+    // The refusal matters more than a failed refresh.
+  }
+}
+
 async function runAction(btn, fn) {
   if (BUSY) {
     setStatus(i18nText("app.busy"));
@@ -1089,7 +1512,9 @@ async function runAction(btn, fn) {
   try {
     await fn();
   } catch (err) {
-    setStatus(err && err.message ? err.message : String(err), true);
+    await reloadIfFolderMissing(err);
+    const kind = err && err.declined ? false : (err && err.warn ? "warn" : true);
+    setStatus(err && err.message ? err.message : String(err), kind);
     if (err && err.field) setFieldError(FIELD_INPUTS[err.field], err.message);
   } finally {
     buttons.forEach((b) => { b.disabled = false; });
@@ -1102,8 +1527,15 @@ async function runAction(btn, fn) {
     refreshActionAvailability();
     const pendingFocus = PENDING_FOCUS;
     PENDING_FOCUS = null;
+    const lockedOut = activeEl && activeEl.disabled && activeEl.dataset &&
+      activeEl.dataset.locked && serverGates().folderMissing &&
+      (document.activeElement === activeEl || document.activeElement === document.body ||
+        !document.activeElement);
     if (isFocusable(pendingFocus)) {
       pendingFocus.focus({ preventScroll: true });
+    } else if (lockedOut) {
+      // The pressed button is now locked: the notice says why and holds the way on.
+      document.getElementById("btn-folder-recheck").focus({ preventScroll: true });
     } else if (
       activeEl &&
       activeEl.isConnected &&
@@ -1168,6 +1600,10 @@ function homeStatus(state) {
     }
     return status("warn", "home.status_no_assistant");
   }
+  // One assistant set right does not settle the ones the notice still names.
+  if (registrations.includes("registered_other_vault") || STALE_ASSISTANTS.length) {
+    return status("warn", "home.status_assistant_other_folders");
+  }
   return status("ok", dual ? "home.status_dual" : "home.status_single");
 }
 
@@ -1191,6 +1627,105 @@ function renderFolderBanner(readiness) {
   banner.hidden = !missing;
 }
 
+// Assistants that were on the saved folders before a change made here and are not yet back.
+// Each is one entry: its name alone would outlive the entry that proves the claim.
+let STALE_ASSISTANTS = [];
+
+function assistantNames(targets) {
+  return Array.from(new Set(targets.map((target) => target.display_name)));
+}
+
+// Whether what was on the previous folders still is, as far as the entries tell. A project
+// entry of the previous vault leaves the list with it: it then counts while its assistant
+// is listed and not configured again.
+function stillOnPrevious(old, targets) {
+  const mine = targets.filter((target) => target.display_name === old.display_name);
+  const same = mine.find((target) => target.config_path === old.config_path);
+  if (same) return same.registration === "registered_other_vault";
+  if (old.scope !== "project" || !mine.length) return false;
+  const states = mine.map((target) => target.registration);
+  return !states.includes("registered_this_vault") || states.includes("registered_other_vault");
+}
+
+// Read from the state before the save and the one it answered: an entry counts when it
+// named the previous folders and is proved not to name the ones of the panel.
+function assistantsLeftBehind(before, after) {
+  return (before.mcp_targets || []).filter((target) =>
+    target.registration === "registered_this_vault" &&
+    stillOnPrevious(target, after.mcp_targets || []));
+}
+
+function savedFoldersChanged(before, after) {
+  const profileOf = (state) => (state.profile_snapshot && state.profile_snapshot.profile) || {};
+  const old = profileOf(before);
+  const now = profileOf(after);
+  return pathKey(old.vault_path) !== pathKey(now.vault_path) ||
+    pathKey(old.memory_vault_path) !== pathKey(now.memory_vault_path);
+}
+
+// Forgets what the entries no longer prove: configured again, removed or uninstalled.
+function forgetReconnected(targets) {
+  STALE_ASSISTANTS = STALE_ASSISTANTS.filter((old) => stillOnPrevious(old, targets));
+}
+
+// Every assistant whose entry is not for these folders: first those a change made here left
+// behind, then the ones that were already elsewhere.
+function assistantSentences(targets) {
+  const previous = assistantNames(STALE_ASSISTANTS);
+  const others = assistantNames(
+    targets.filter((target) => target.registration === "registered_other_vault"))
+    .filter((name) => !previous.includes(name));
+  return [["mcp.still_previous", previous], ["mcp.use_other", others]]
+    .filter(([_key, names]) => names.length)
+    .map(([key, names]) => formatText(i18nText(key), { names: names.join(", ") }))
+    .join(" ");
+}
+
+// What to do about those lines on the page that holds the button. An entry of the vault
+// folder that names another folder has its own way out.
+function connectSentences(state) {
+  if ((state.readiness || {}).folder_missing) return [];
+  const profile = (state.profile_snapshot && state.profile_snapshot.profile) || {};
+  const reachable = (state.mcp_targets || []).some((target) =>
+    target.registration === "registered_other_vault" &&
+    (target.same_vault ? Boolean(profile.memory_vault_path) : target.scope === "user"));
+  return [reachable ? formatText(i18nText("mcp.press_configure"), {
+    all: translateChoice("client", "all"), choice: translateChoice("scope", "user"),
+    section: i18nText("mcp.advanced"), button: i18nText("mcp.configure_button")
+  }) : "", folderElsewhereSentence("all", "user", "mcp.folder_elsewhere")];
+}
+
+// The persistent line of the assistants that are elsewhere.
+function renderAssistantLines(state) {
+  const line = assistantSentences(state.mcp_targets || []);
+  [["home-assistants", "home-assistants-text", line],
+    ["vaults-assistants", "vaults-assistants-text", line],
+    ["mcp-assistants-text", "mcp-assistants-text",
+      line && [line, ...connectSentences(state)].filter(Boolean).join(" ")]
+  ].forEach(([boxId, textId, content]) => {
+    document.getElementById(textId).textContent = content;
+    document.getElementById(boxId).hidden = !content;
+  });
+}
+
+// Where the memory folder of an empty field comes from, or why the variable is not used.
+function renderMemoryHint(state) {
+  const rdy = state.readiness || {};
+  const input = document.getElementById("inp-mem-vault");
+  const hint = document.getElementById("mem-env-hint");
+  let content = "";
+  input.removeAttribute("placeholder");
+  if (rdy.memory_source === "environment" && rdy.memory_root) {
+    input.setAttribute("placeholder", rdy.memory_root);
+    content = formatText(state.i18n.vaults.memory_from_env_hint, { path: rdy.memory_root });
+  } else if (rdy.memory_env_unused_root) {
+    content = formatText(state.i18n.vaults.memory_env_not_applied_hint,
+      { path: rdy.memory_env_unused_root });
+  }
+  hint.textContent = content;
+  hint.hidden = !content;
+}
+
 // Counts, mode, badge and banner of the current state. A vault that cannot be found has
 // no count and no mode: zero and "Unconfigured" would read as lost or never set up.
 function renderHome(state) {
@@ -1206,10 +1741,12 @@ function renderHome(state) {
       ? "home.mode_dual"
       : (rdy.vault_ready ? "home.mode_single" : "home.mode_unconfigured")
   );
+  forgetReconnected(state.mcp_targets || []);
   const status = homeStatus(state);
   setBadge(document.getElementById("home-status-badge"), status.kind,
     formatText(i18nText(status.key), status.params));
   renderFolderBanner(rdy);
+  renderAssistantLines(state);
 }
 
 function vaultCfgStatus(vcfg) {
@@ -1218,6 +1755,10 @@ function vaultCfgStatus(vcfg) {
   if (APP_STATE && APP_STATE.readiness && APP_STATE.readiness.folder_missing) {
     return { kind: "error", key: "home.status_folder_missing" };
   }
+  // Saving is refused without a vault: nothing promises that it creates the file.
+  if (APP_STATE && APP_STATE.readiness && APP_STATE.readiness.vault_ready === false) {
+    return { kind: "info", key: "settings.choose_vault_first" };
+  }
   // Nothing was checked: neutral, never the green of a valid file.
   return { kind: "info", key: "settings.config_absent" };
 }
@@ -1225,7 +1766,10 @@ function vaultCfgStatus(vcfg) {
 // Sends a request that names folders, asking once for each folder the server is unsure of.
 // The same body goes again with the same hash, so the conflict check still holds.
 async function postWithFolderAnswer(path, body) {
-  const answers = { folder_missing: "create_missing", extra_missing: "keep_missing" };
+  const answers = {
+    folder_missing: "create_missing", extra_missing: "keep_missing",
+    settings_change: "accept_settings"
+  };
   for (;;) {
     try {
       return await apiCall(path, "POST", body);
@@ -1234,7 +1778,10 @@ async function postWithFolderAnswer(path, body) {
       const asked = err.payload && err.payload.path;
       if (!list || !asked || (body[list] || []).includes(asked)) throw err;
       if (!window.confirm(err.message)) {
-        err.message = i18nText("vaults.not_saved");
+        // Keeping the previous settings is a choice, not a path to correct.
+        err.declined = err.code === "settings_change";
+        if (err.declined) delete err.field;
+        err.message = i18nText(err.declined ? "vaults.kept_previous" : "vaults.not_saved");
         throw err;
       }
       body[list] = (body[list] || []).concat([asked]);
@@ -1295,6 +1842,8 @@ function populateSelect(id, items, selectedVal, labelFn) {
 function translateChoice(prefix, value) {
   const raw = String(value || "");
   const norm = raw.replace(/-/g, "_");
+  const names = APP_STATE && APP_STATE.choices && APP_STATE.choices.client_names;
+  if (prefix === "client" && names && names[raw]) return names[raw];
   return i18nText("choices." + prefix + "_" + norm) || raw;
 }
 
@@ -1308,20 +1857,21 @@ function populateAllChoiceSelects(state, preserveSelection) {
   };
   populateSelect(
     "sel-mcp-client",
-    choices.clients || [],
+    // Choosing no client configures nothing: the page does not offer it.
+    (choices.clients || []).filter((client) => client !== "none"),
     readVal("sel-mcp-client", "all"),
     (val) => translateChoice("client", val)
   );
   populateSelect(
     "sel-mcp-scope",
     choices.scopes || [],
-    readVal("sel-mcp-scope", "both"),
+    readVal("sel-mcp-scope", "user"),
     (val) => translateChoice("scope", val)
   );
   populateSelect(
     "sel-migrate-scope",
     choices.scopes || [],
-    readVal("sel-migrate-scope", "both"),
+    readVal("sel-migrate-scope", "user"),
     (val) => translateChoice("scope", val)
   );
   populateSelect(
@@ -1404,28 +1954,168 @@ function mcpRegistrationLabel(state) {
   return label ? label() : i18nText("mcp.status_unknown");
 }
 
+// Worst first: what an assistant is told as a whole when its two places differ.
+const REGISTRATION_ORDER = [
+  "unreadable", "registered_other_vault", "registered_vault_unspecified",
+  "registered_this_vault", "not_registered", "no_config_file"
+];
+const REGISTRATION_BADGES = {
+  unreadable: "error", registered_other_vault: "warn", registered_vault_unspecified: "warn",
+  registered_this_vault: "ok"
+};
+const ENTRY_REGISTRATIONS = [
+  "registered_other_vault", "registered_vault_unspecified", "registered_this_vault"
+];
+
+function assistantRows(targets) {
+  const rows = new Map();
+  targets.forEach((target) => {
+    const key = target.client_id || target.display_name;
+    if (!rows.has(key)) rows.set(key, { name: target.display_name, entries: [] });
+    rows.get(key).entries.push(target);
+  });
+  const rank = (entry) => REGISTRATION_ORDER.indexOf(entry.registration);
+  return Array.from(rows.values()).map((row) => ({
+    name: row.name,
+    entries: row.entries,
+    state: row.entries.slice().sort((left, right) => rank(left) - rank(right))[0].registration
+  }));
+}
+
+// What the entries of one assistant allow, or nothing when it has no entry.
+function rowWriteText(entries) {
+  const values = entries
+    .filter((entry) => ENTRY_REGISTRATIONS.includes(entry.registration))
+    .map((entry) => entry.write);
+  if (!values.length) return "";
+  if (values.some((value) => value !== true && value !== false)) {
+    return i18nText("mcp.row_write_unknown");
+  }
+  if (values.every((value) => value === true)) return i18nText("mcp.row_can_write");
+  return i18nText(values.includes(true) ? "mcp.row_write_mixed" : "mcp.row_read_only");
+}
+
+function scopeName(scope) {
+  return translateChoice("scope_short", scope);
+}
+
+function assistantItem(row) {
+  const item = document.createElement("li");
+  const name = document.createElement("strong");
+  name.textContent = row.name;
+  item.appendChild(name);
+  // An installed assistant without a settings file is simply not connected yet.
+  const shown = row.state === "no_config_file" ? "not_registered" : row.state;
+  item.appendChild(createBadge(REGISTRATION_BADGES[shown] || "info", mcpRegistrationLabel(shown)));
+  const write = document.createElement("span");
+  write.textContent = rowWriteText(row.entries);
+  item.appendChild(write);
+  const details = document.createElement("details");
+  const summary = document.createElement("summary");
+  summary.textContent = i18nText("mcp.details");
+  details.appendChild(summary);
+  appendList(details, null, row.entries.map((entry) => [
+    formatText(i18nText("mcp.detail_line"), {
+      scope: scopeName(entry.scope), state: mcpRegistrationLabel(entry.registration)
+    }),
+    rowWriteText([entry]), entry.config_path
+  ].filter(Boolean).join(" - ")));
+  item.appendChild(details);
+  return item;
+}
+
+// A browser that refuses the clipboard leaves the text selected, to be copied by hand.
+async function copyText(field) {
+  try {
+    await navigator.clipboard.writeText(field.value);
+    setStatus(i18nText("mcp.copied"));
+  } catch (err) {
+    field.focus();
+    field.select();
+    setStatus(i18nText("mcp.copy_failed"), "warn");
+  }
+}
+
+// The steps no configuration can do: the line to paste is shown to be copied.
+function renderManualSteps(steps) {
+  const box = document.getElementById("mcp-manual-steps");
+  box.replaceChildren();
+  if (!steps.length) return;
+  const heading = document.createElement("h2");
+  heading.textContent = i18nText("mcp.manual_title");
+  box.appendChild(heading);
+  steps.forEach((step) => {
+    const text = i18nText("mcp.manual_" + step.client_id.replace(/-/g, "_"));
+    const label = document.createElement("p");
+    label.textContent = text;
+    const line = document.createElement("textarea");
+    line.readOnly = true;
+    line.rows = step.line.includes("\\n") ? 8 : 2;
+    line.value = step.line;
+    line.setAttribute("aria-label", text);
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "btn";
+    copy.textContent = i18nText("mcp.copy_button");
+    copy.setAttribute("aria-label",
+      formatText(i18nText("mcp.copy_label"), { name: step.display_name }));
+    copy.addEventListener("click", () => copyText(line));
+    box.appendChild(label);
+    box.appendChild(line);
+    box.appendChild(copy);
+  });
+}
+
 function renderMcpTargets(targets) {
   MCP_SETUP_CACHE = null;
   const box = document.getElementById("mcp-targets-box");
   box.replaceChildren();
-  appendList(box, null, (targets || []).map((tgt) =>
-    tgt.display_name + " (" + translateChoice("scope", tgt.scope) + "): " +
-    mcpRegistrationLabel(tgt.registration) +
-    " - " + tgt.config_path));
+  const rows = assistantRows(targets || []);
+  if (rows.length) {
+    const list = document.createElement("ul");
+    rows.forEach((row) => list.appendChild(assistantItem(row)));
+    box.appendChild(list);
+    return;
+  }
+  const note = document.createElement("p");
+  note.className = "hint";
+  note.textContent = i18nText("graph.none_found");
+  box.appendChild(note);
+}
+
+const WRITE_LABELS = new Map([
+  [true, "mcp.row_can_write"], [false, "mcp.row_read_only"], [null, "mcp.row_write_unknown"]
+]);
+
+// The right of an entry that was just written, after its result.
+function writeSuffix(item) {
+  const key = item.installed ? WRITE_LABELS.get(item.write) : "";
+  return key ? ", " + i18nText(key) : "";
 }
 
 function renderMcpSetup(out) {
+  if (out !== MCP_SETUP_CACHE) MCP_SETUP_LANG = document.documentElement.lang;
   MCP_SETUP_CACHE = out;
+  // The server wrote its sentences once: after a change of language they are left out.
+  const worded = MCP_SETUP_LANG === document.documentElement.lang;
   const box = document.getElementById("mcp-targets-box");
   box.replaceChildren();
   appendList(box, null, (out.installed || []).map((item) =>
-    item.display_name + " (" + translateChoice("scope", item.scope) + "): " +
-    i18nText(item.installed ? "mcp.status_installed" : "mcp.status_failed") +
-    (item.detail ? formatText(i18nText("mcp.target_detail"), { detail: item.detail }) : "")));
-  if (out.warnings && out.warnings.length) {
+    formatText(i18nText("mcp.result_line"), {
+      name: item.display_name,
+      scope: scopeName(item.scope),
+      status: i18nText(item.installed ? "mcp.status_installed" : "mcp.status_failed")
+    }) +
+    writeSuffix(item) +
+    (worded && item.detail
+      ? formatText(i18nText("mcp.target_detail"), { detail: item.detail }) : "")));
+  const sentences = (out.warnings || []).length + (out.errors || []).length +
+    (out.installed || []).filter((item) => item.detail).length;
+  if (!worded && sentences) appendList(box, null, [i18nText("mcp.messages_left_out")]);
+  if (worded && out.warnings && out.warnings.length) {
     appendList(box, i18nText("mcp.warnings_title"), out.warnings);
   }
-  if (out.errors && out.errors.length) {
+  if (worded && out.errors && out.errors.length) {
     appendList(box, i18nText("mcp.errors_title"), out.errors);
   }
   if (out.stdio_config) {
@@ -1441,13 +2131,87 @@ function renderMcpSetup(out) {
   }
 }
 
+// Assistants are counted, not rows: one has a row for each scope. An assistant has failed
+// only when none of its rows was written.
+function announceMcpSetup(out, client, scope) {
+  const results = out.installed || [];
+  const assistants = (installed) => new Set(results
+    .filter((item) => Boolean(item.installed) === installed)
+    .map((item) => item.client_id || item.display_name));
+  const written = assistants(true);
+  const unwritten = Array.from(assistants(false));
+  const failed = unwritten.filter((id) => !written.has(id)).length;
+  const partial = unwritten.length - failed;
+  if (written.size) {
+    const done = [pluralText("mcp.configure_done", written.size, { failed: failed }),
+      partial ? pluralText("mcp.configure_partial", partial, {}) : ""];
+    setStatus(done.filter(Boolean).join(" "), unwritten.length > 0);
+  } else if (results.length || (out.errors || []).length) {
+    setStatus(i18nText("mcp.configure_none_failed"), true);
+  } else if (mayBeInstalled(client, scope)) {
+    // An installed assistant may have no configuration for the scope: see the warnings.
+    setStatus(i18nText("mcp.configure_none"), true);
+  } else if (client === "all") {
+    setStatus(i18nText("mcp.configure_none_all"), true);
+  } else {
+    setStatus(formatText(i18nText("mcp.configure_none_named"),
+      { client: translateChoice("client", client) }), true);
+  }
+}
+
+// An empty answer proves an absence only for the user scope and an assistant not listed.
+function mayBeInstalled(client, scope) {
+  return scope === "project" || ((APP_STATE && APP_STATE.mcp_targets) || []).some(
+    (target) => client === "all" || target.client_id === client);
+}
+
 function syncModeLabel(mode) {
   return i18nText(mode === "rebuild" ? "vaults.sync_mode_rebuild" : "vaults.sync_mode_incremental");
 }
 
-function announceSync(out) {
+// The notes the pass could not take, by kind, with the names the server sent.
+const SYNC_LEFT_OUT = ["unreadable", "undecodable"];
+const SYNC_STATUS_NAMES = 3;
+// Rows that say nothing to the person, or nothing when zero.
+const SYNC_HIDDEN_STATS = ["db_path", "generation"];
+const SYNC_HIDDEN_WHEN_ZERO = ["deleted_notes"];
+
+function leftOutNotes(out) {
+  return SYNC_LEFT_OUT
+    .map((kind) => ({ kind: kind, report: out[kind] || { count: 0, paths: [] } }))
+    .filter((item) => item.report.count > 0);
+}
+
+// The sentences naming the notes left out, empty when the pass took every note.
+function leftOutSentences(out) {
+  return leftOutNotes(out).map(({ kind, report }) => {
+    const shown = report.paths.slice(0, SYNC_STATUS_NAMES);
+    const hidden = report.count - shown.length;
+    const names = shown.join(", ") +
+      (hidden > 0 ? " " + pluralText("vaults.sync_more", hidden, {}) : "");
+    return kind === "unreadable"
+      ? pluralText("vaults.sync_unreadable", report.count, { names: names })
+      : pluralText("vaults.sync_undecodable", report.count, { names: names });
+  });
+}
+
+function announceSync(out, stale) {
   const reindexed = Number((out.stats || {}).reindexed_notes || 0);
-  setStatus(pluralText("vaults.sync_done", reindexed, { mode: syncModeLabel(out.mode) }));
+  const problems = leftOutSentences(out);
+  setStatus([pluralText("vaults.sync_done", reindexed, { mode: syncModeLabel(out.mode) }),
+    ...problems, stale].filter(Boolean).join(" "), problems.length > 0 && "warn");
+}
+
+// The server counts an unreadable note among the unchanged ones.
+function syncStatRows(out) {
+  const unread = (out.unreadable && out.unreadable.count) || 0;
+  return Object.entries(out.stats || {})
+    .filter(([key, value]) => !SYNC_HIDDEN_STATS.includes(key) &&
+      !(SYNC_HIDDEN_WHEN_ZERO.includes(key) && !value))
+    .map(([key, value]) => [
+      i18nText("vaults.sync_stat_" + key) || key,
+      key === "skipped_notes" ? value - unread : value
+    ]);
 }
 
 function renderSync(out) {
@@ -1456,18 +2220,39 @@ function renderSync(out) {
   const box = document.getElementById("vaults-output");
   box.replaceChildren();
   appendRows(box, null, [[i18nText("vaults.result_mode"), syncModeLabel(out.mode)]]);
-  appendRows(box, i18nText("vaults.result_stats"),
-    Object.entries(out.stats || {}).map(([key, value]) => [
-      i18nText("vaults.sync_stat_" + key) || key,
-      value
-    ]));
+  appendRows(box, i18nText("vaults.result_stats"), syncStatRows(out));
+  leftOutNotes(out).forEach(({ kind, report }) => {
+    const hidden = report.count - report.paths.length;
+    appendList(box, i18nText("vaults.sync_" + kind + "_title"),
+      hidden > 0 ? report.paths.concat(pluralText("vaults.sync_more", hidden, {})) : report.paths);
+  });
 }
 
-function renderMigration(mig, clientsRequested) {
-  MIGRATION_CACHE = { mig: mig, clientsRequested: clientsRequested };
+// A cleanup copies nothing and configures no assistant: it has its own, shorter result.
+function renderCleanup(box, mig, worded) {
+  const outcome = document.createElement("h2");
+  outcome.textContent = formatText(i18nText(mig.source_cleaned
+    ? "vaults.cleanup_removed" : "vaults.cleanup_not_removed"),
+  { memory: mig.memory_vault_path });
+  box.appendChild(outcome);
+  const sent = mig.warnings || [];
+  const warnings = worded || !sent.length ? sent : [i18nText("mcp.messages_left_out")];
+  if (warnings.length) appendList(box, i18nText("vaults.result_warnings"), warnings);
+}
+
+function renderMigration(mig, clientsRequested, cleanup) {
+  if (!MIGRATION_CACHE || MIGRATION_CACHE.mig !== mig) {
+    MIGRATION_LANG = document.documentElement.lang;
+  }
+  const worded = MIGRATION_LANG === document.documentElement.lang;
+  MIGRATION_CACHE = { mig: mig, clientsRequested: clientsRequested, cleanup: cleanup };
   SYNC_CACHE = null;
   const box = document.getElementById("vaults-output");
   box.replaceChildren();
+  if (cleanup) {
+    renderCleanup(box, mig, worded);
+    return;
+  }
   appendRows(box, null, [
     [i18nText("vaults.docs_vault_label"), mig.vault_path],
     [i18nText("vaults.memory_vault_label"), mig.memory_vault_path],
@@ -1481,13 +2266,15 @@ function renderMigration(mig, clientsRequested) {
   box.appendChild(sourceState);
   if (clientsRequested) {
     appendList(box, i18nText("vaults.result_clients"), (mig.client_installs || []).map((item) => {
-      const detail = !item.installed && item.detail
+      const detail = worded && !item.installed && item.detail
         ? formatText(i18nText("vaults.result_client_detail"), { detail: item.detail }) : "";
-      return item.display_name + " (" + translateChoice("scope", item.scope) + "): " +
-        i18nText(item.installed ? "mcp.status_installed" : "mcp.status_failed") + detail;
+      return item.display_name + " (" + scopeName(item.scope) + "): " +
+        i18nText(item.installed ? "mcp.status_installed" : "mcp.status_failed") +
+        writeSuffix(item) + detail;
     }));
   }
-  const warnings = [...(mig.warnings || []), ...(mig.client_errors || [])];
+  const sent = [...(mig.warnings || []), ...(mig.client_errors || [])];
+  const warnings = worded ? sent : (sent.length ? [i18nText("mcp.messages_left_out")] : []);
   if (!clientsRequested) warnings.push(i18nText("vaults.migrate_clients_reminder"));
   if (warnings.length) appendList(box, i18nText("vaults.result_warnings"), warnings);
 }
@@ -1530,6 +2317,10 @@ function renderDoctorEmptyHint(refused) {
 function forgetDiagnosis() {
   DOCTOR_LOADED = false;
   DOCTOR_CACHE = null;
+  forgetStats();
+}
+
+function forgetStats() {
   STATS_CACHE = null;
   const stats = document.getElementById("doctor-stats-output");
   if (stats) stats.replaceChildren();
@@ -1542,8 +2333,13 @@ async function fetchDiagnosis(path) {
   try {
     return await apiCall(path);
   } catch (err) {
-    forgetDiagnosis();
-    renderDoctorEmptyHint(FOLDER_REFUSAL_CODES.includes(err.code));
+    const folderRefused = FOLDER_REFUSAL_CODES.includes(err.code);
+    if (path === "/api/stats" && !folderRefused) {
+      forgetStats();
+    } else {
+      forgetDiagnosis();
+      renderDoctorEmptyHint(folderRefused);
+    }
     throw err;
   }
 }
@@ -1565,7 +2361,9 @@ function renderDoctor(report) {
   (report.checks || []).forEach((check) => {
     const item = document.createElement("li");
     const checkName = i18nText("doctor.check_" + check.name) || check.name;
-    let text = "[" + doctorStatusLabel(check.status) + "] " + checkName + ": " + check.summary;
+    const status = check.manual_step
+      ? i18nText("doctor.status_manual") : doctorStatusLabel(check.status);
+    let text = "[" + status + "] " + checkName + ": " + check.summary;
     if (check.remediation) {
       text += " (" + i18nText("doctor.remediation_label") + ": " + check.remediation + ")";
     }
@@ -1993,7 +2791,30 @@ function settingsPreferencesDirty() {
   );
 }
 
+// An assistant keeps the durability mode written in its entry: say what the entries hold.
+function renderDurabilityHint() {
+  const hint = document.getElementById("durability-hint");
+  const select = document.getElementById("sel-durability");
+  if (!hint || !select) return;
+  const connected = ((APP_STATE && APP_STATE.mcp_targets) || []).filter((target) =>
+    target.registration === "registered_this_vault" ||
+    target.registration === "registered_vault_unspecified");
+  let key = "";
+  // A policy that imposes strict binds every assistant, whatever its entry says.
+  if (!serverGates().strictDurability) {
+    if (select.value === "strict") {
+      if (connected.some((target) => !target.strict)) key = "settings.durability_reconnect";
+    } else if (connected.some((target) => target.strict)) {
+      key = "settings.durability_stays_strict";
+    }
+  }
+  const content = key ? i18nText(key) : "";
+  if (hint.textContent !== content) hint.textContent = content;
+  document.getElementById("row-durability-hint").hidden = !key;
+}
+
 function updateVaultCfgSaveState() {
+  renderDurabilityHint();
   const btn = document.getElementById("btn-save-vault-cfg");
   if (!btn || BUSY) return;
   const invalidConfig = Boolean(
@@ -2001,6 +2822,37 @@ function updateVaultCfgSaveState() {
     !settingsPreferencesDirty()
   );
   btn.disabled = invalidConfig || Boolean(btn.dataset.locked);
+}
+
+// What a settings field shows for the loaded VAULT.yaml.
+function vaultCfgText(id) {
+  const base = VAULT_CFG_BASE.values;
+  if (id === "txt-excluded") return base.excluded_folders.join("\\n");
+  if (id === "txt-archive-tags") return base.archive_tags.join("\\n");
+  return JSON.stringify(base.query_expansion, null, 2);
+}
+
+// With a folder gone the settings cannot be read: defaults must not pass for those of the
+// vault. Fields are emptied and locked, except what the person typed; once readable again, a
+// field not reloaded from the file gets its loaded value back.
+function showVaultCfgReadable(missing, kept) {
+  VAULT_CFG_FIELDS.forEach((id) => {
+    const el = document.getElementById(id);
+    el.disabled = missing;
+    if (missing && !(id in kept)) {
+      el.value = "";
+      delete el.dataset.serverValue;
+      el.dataset.emptied = "1";
+    } else if (!missing && el.dataset.emptied) {
+      delete el.dataset.emptied;
+      if (!el.value) {
+        el.value = vaultCfgText(id);
+        el.dataset.serverValue = el.value;
+      }
+    }
+  });
+  if (missing) document.getElementById("lbl-cas-hash").textContent = "";
+  document.getElementById("vault-cfg-unreadable").hidden = !missing;
 }
 
 function renderVaultCfg(vcfg) {
@@ -2014,12 +2866,9 @@ function renderVaultCfg(vcfg) {
       query_expansion: values.query_expansion || {}
     }
   };
-  const base = VAULT_CFG_BASE.values;
-  document.getElementById("txt-excluded").value = base.excluded_folders.join("\\n");
-  document.getElementById("txt-archive-tags").value = base.archive_tags.join("\\n");
-  document.getElementById("txt-query-exp").value = JSON.stringify(
-    VAULT_CFG_BASE.values.query_expansion, null, 2
-  );
+  VAULT_CFG_FIELDS.forEach((id) => {
+    document.getElementById(id).value = vaultCfgText(id);
+  });
   document.getElementById("lbl-cas-hash").textContent = vcfg.content_hash;
   const status = document.getElementById("lbl-vault-cfg-status");
   const errorsBox = document.getElementById("vault-cfg-errors");
@@ -2050,7 +2899,7 @@ const VAULT_CFG_FIELDS = ["txt-excluded", "txt-archive-tags", "txt-query-exp"];
 const PREFERENCE_FIELDS = ["sel-durability", "sel-timeout"];
 const TOPOLOGY_FIELDS = ["inp-vault", "inp-mem-vault", "inp-extra-vaults"];
 const STATE_FIELDS = [
-  ...TOPOLOGY_FIELDS, ...VAULT_CFG_FIELDS, ...PREFERENCE_FIELDS, "chk-mcp-write"
+  ...TOPOLOGY_FIELDS, ...VAULT_CFG_FIELDS, ...PREFERENCE_FIELDS
 ];
 
 function fieldValue(el) {
@@ -2118,6 +2967,56 @@ function backupDate(value) {
   return new Date(value).toLocaleString(document.documentElement.lang || "en");
 }
 
+const BACKUP_BADGES = {
+  ok: "ok", late: "warn", failed: "error", incomplete: "warn", waiting: "warn",
+  none: "info", moved: "warn", unreadable: "error"
+};
+const BACKUP_ATTENTION = ["failed", "incomplete", "late"];
+const BACKUP_COPY_STATES = ["ok", "late", "failed", "incomplete"];
+const BACKUP_NAMES_SHOWN = 3;
+
+// The last complete copy, with its folder only when the server proves it for that copy.
+function backupLastCopy(view) {
+  const copy = view.last_copy;
+  // A new destination that holds nothing yet still has the copies of the earlier one.
+  const elsewhere = view.state === "waiting" && view.new_destination && copy;
+  if (!elsewhere && !BACKUP_COPY_STATES.includes(view.state)) return "";
+  if (copy && copy.missing) {
+    return formatText(i18nText("home.backup_last_missing"),
+      { date: backupDate(copy.date), folder: copy.folder });
+  }
+  if (copy && copy.without_history) {
+    const key = copy.full_folder ? "home.backup_last_light_full" : "home.backup_last_light";
+    return formatText(i18nText(key),
+      { date: backupDate(copy.date), folder: copy.folder, full: copy.full_folder });
+  }
+  if (copy) {
+    return formatText(
+      i18nText(copy.only_local ? "home.backup_last_local" : "home.backup_last_in"),
+      { date: backupDate(copy.date), folder: copy.folder });
+  }
+  if (view.last_complete) {
+    return formatText(i18nText("home.backup_last"), { date: backupDate(view.last_complete) });
+  }
+  return i18nText("home.backup_last_none");
+}
+
+function setLine(id, text) {
+  const line = document.getElementById(id);
+  line.textContent = text;
+  line.hidden = !text;
+}
+
+// The files an incomplete archive lacks, the first of them by name.
+function backupMissingNames(missing) {
+  if (!missing) return "";
+  const shown = missing.paths.slice(0, BACKUP_NAMES_SHOWN);
+  const hidden = missing.count - shown.length;
+  const names = shown.join(", ") +
+    (hidden > 0 ? " " + pluralText("vaults.sync_more", hidden, {}) : "");
+  return formatText(i18nText("home.backup_missing_names"), { names: names });
+}
+
 function renderBackup(backup, readOnly) {
   const view = backup || { state: "none" };
   const status = document.getElementById("backup-status");
@@ -2127,24 +3026,43 @@ function renderBackup(backup, readOnly) {
   let text;
   if (view.state === "incomplete") {
     text = pluralText("home.backup_incomplete", view.problems || 0, {
-      date: backupDate(view.last_success), complete: backupDate(view.last_complete) });
+      date: backupDate(view.last_success) });
     if (view.late) text += " " + i18nText("home.backup_also_late");
+    if (view.missing) text += " " + backupMissingNames(view.missing);
+  } else if (view.state === "waiting" && view.new_destination && view.last_copy) {
+    text = i18nText("home.backup_new_destination");
   } else {
-    const date = view.state === "failed" ? view.last_error_at : view.last_complete;
-    text = formatText(i18nText("home.backup_" + view.state), {
-      date: backupDate(date), reason: view.reason || "", old: view.old || "" });
+    // The badge already says that a backup is up to date.
+    const key = view.command_hidden ? view.state + "_no_command" : view.state;
+    text = view.state === "ok" ? "" : formatText(i18nText("home.backup_" + key), {
+      date: backupDate(view.last_error_at), reason: view.reason || "", old: view.old || "" });
   }
   // Writing the same text again would make a screen reader repeat the alert.
   if (status.textContent !== text) status.textContent = text;
+  // "Up to date" over a copy that cannot be found would say the opposite of the line below.
+  const lost = view.state === "ok" && view.last_copy && view.last_copy.missing;
+  const badge = lost ? "warn" : BACKUP_BADGES[view.state];
+  setBadge(document.getElementById("backup-badge"), badge || "info",
+    badge ? i18nText("home.backup_badge_" + (lost ? "missing" : view.state)) : "");
+  document.getElementById("backup-card").setAttribute("data-state", view.state);
+  setLine("backup-last", backupLastCopy(view));
+  setLine("backup-scope", view.documents_excluded
+    ? [i18nText("home.backup_docs_excluded"),
+      view.docs_command ? i18nText("home.backup_docs_run") : ""].filter(Boolean).join(" ")
+    : "");
+  setLine("backup-docs-command", view.docs_command || "");
   const emptied = document.getElementById("backup-emptied");
   emptied.textContent = (view.emptied || []).join(" ");
   emptied.hidden = !emptied.textContent;
   const command = document.getElementById("backup-command");
   command.textContent = view.command || "";
   command.hidden = !view.command;
+  const run = document.getElementById("btn-backup-run");
   // The server refuses the run in read-only mode, and the banner says why.
-  document.getElementById("btn-backup-run").hidden = Boolean(
-    view.command || view.state === "no_vault" || readOnly);
+  run.hidden = Boolean(
+    view.command || view.command_hidden || view.state === "no_vault" || readOnly);
+  run.textContent = i18nText(view.state === "failed" ? "home.backup_retry" : "home.backup_run");
+  run.className = BACKUP_ATTENTION.includes(view.state) ? "btn btn-primary" : "btn";
 }
 
 async function runBackupNow() {
@@ -2183,6 +3101,8 @@ function renderState(state) {
     CONNECTED_ANNOUNCED = true;
     setStatus(state.i18n.app.connected);
   }
+  // The line of an earlier run can contradict the card that was just read again.
+  document.getElementById("backup-result").textContent = "";
   renderBackup(state.backup, state.read_only);
   renderProfileBanner(state.profile_snapshot);
   renderHome(state);
@@ -2190,24 +3110,7 @@ function renderState(state) {
   document.getElementById("inp-vault").value = prof.vault_path || "";
   const memInput = document.getElementById("inp-mem-vault");
   memInput.value = prof.memory_vault_path || "";
-  const memHint = document.getElementById("mem-env-hint");
-  if (rdy.memory_source === "environment" && rdy.memory_root) {
-    memInput.setAttribute("placeholder", rdy.memory_root);
-    memHint.textContent = formatText(state.i18n.vaults.memory_from_env_hint, {
-      path: rdy.memory_root
-    });
-    memHint.hidden = false;
-  } else if (rdy.memory_env_unused_root) {
-    memInput.removeAttribute("placeholder");
-    memHint.textContent = formatText(state.i18n.vaults.memory_env_not_applied_hint, {
-      path: rdy.memory_env_unused_root
-    });
-    memHint.hidden = false;
-  } else {
-    memInput.removeAttribute("placeholder");
-    memHint.textContent = "";
-    memHint.hidden = true;
-  }
+  renderMemoryHint(state);
   const extraLines = Object.entries(prof.extra_read_vaults || {}).map(([k, v]) => k + "=" + v);
   document.getElementById("inp-extra-vaults").value = extraLines.join("\\n");
 
@@ -2229,6 +3132,7 @@ function renderState(state) {
   } else {
     renderVaultCfg(state.vault_config_snapshot);
   }
+  showVaultCfgReadable(Boolean(rdy.folder_missing), kept);
   // With a folder gone the badge and the notice already say why.
   document.getElementById("vault-cfg-stale").hidden = !keepVaultCfg ||
     Boolean(rdy.folder_missing);
@@ -2240,7 +3144,10 @@ function renderState(state) {
   choices.forEach(([id, value]) => {
     if (value) document.getElementById(id).value = value;
   });
-  document.getElementById("chk-mcp-write").checked = Boolean(prof.enable_write);
+  // A choice made for one vault is not one for another.
+  if (LAST_VAULT_KEY && vaultKey !== LAST_VAULT_KEY) WRITE_TOUCHED = WRITE_DROPPED = false;
+  renderWriteBox(state.mcp_targets);
+  renderManualSteps(state.manual_steps || []);
   renderMcpTargets(state.mcp_targets);
   if (LAST_VAULT_KEY && vaultKey !== LAST_VAULT_KEY) {
     DOCTOR_LOADED = false;
@@ -2322,8 +3229,7 @@ function collectProfileDraft() {
     memory_vault_path: document.getElementById("inp-mem-vault").value.trim(),
     extra_read_vaults: extraMap,
     ui_language: document.getElementById("lang-select").value,
-    cli_timeout_seconds: parseInt(document.getElementById("sel-timeout").value || "30", 10),
-    enable_write: document.getElementById("chk-mcp-write").checked
+    cli_timeout_seconds: parseInt(document.getElementById("sel-timeout").value || "30", 10)
   };
   // Under a strict policy the select shows the forced value, not the user's choice: keep a stored
   // strict, and otherwise leave the key out so the stored (default) mode survives the policy.
@@ -2359,6 +3265,22 @@ function confirmVaultChange(vaultPath, memoryPath) {
 // Folders the user accepted to create in a save that failed. The profile may already store
 // them, so the server would neither ask again nor create them without this list.
 let ACCEPTED_FOLDERS = [];
+// A failed save left another vault stored: the save that succeeds still has to index it.
+let INDEX_PENDING = false;
+
+// The server stored the folders and could not describe them: they are the saved ones now.
+function acceptSavedTopology(draft) {
+  const snapshot = APP_STATE && APP_STATE.profile_snapshot;
+  if (!snapshot || !snapshot.profile) return;
+  const before = { profile_snapshot: { profile: snapshot.profile } };
+  snapshot.profile = Object.assign({}, snapshot.profile, draft);
+  TOPOLOGY_FIELDS.forEach((id) => {
+    const el = document.getElementById(id);
+    el.dataset.serverValue = fieldValue(el);
+  });
+  ACCEPTED_FOLDERS = [];
+  if (savedFoldersChanged(before, APP_STATE)) INDEX_PENDING = true;
+}
 
 async function saveTopology() {
   const draft = collectProfileDraft();
@@ -2388,7 +3310,18 @@ async function saveTopology() {
   try {
     st = await postWithFolderAnswer("/api/topology", body);
   } catch (err) {
+    if (err.declined) {
+      ["inp-vault", "inp-mem-vault"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el.dataset.serverValue !== undefined) el.value = el.dataset.serverValue;
+      });
+    }
+    if (err.code === "saved_reload_failed") {
+      acceptSavedTopology(draft);
+      err.warn = true;
+    }
     if (err.code === "folder_failed") {
+      const prior = APP_STATE;
       // Show what the server kept, under the fields still being edited.
       try {
         await refreshState("");
@@ -2397,13 +3330,108 @@ async function saveTopology() {
       }
       // Kept after the refresh, which empties the list when it finds no folder missing.
       ACCEPTED_FOLDERS = body.create_missing || [];
+      if (prior && savedFoldersChanged(prior, APP_STATE)) INDEX_PENDING = true;
     }
     throw err;
   }
   ACCEPTED_FOLDERS = [];
+  const before = APP_STATE || {};
+  const changed = Boolean(APP_STATE) && (INDEX_PENDING || savedFoldersChanged(before, st));
+  INDEX_PENDING = false;
+  if (changed) {
+    // Before the state is rendered: the lines of this change are drawn from the list.
+    STALE_ASSISTANTS = STALE_ASSISTANTS.concat(assistantsLeftBehind(before, st));
+  }
   forgetEdits("topology");
   renderState(st);
   setStatus(i18nText("vaults.topology_saved"));
+  const stored = (st.profile_snapshot && st.profile_snapshot.profile) || {};
+  const created = (body.create_missing || []).some(
+    (path) => pathKey(path) === pathKey(stored.vault_path));
+  const result = changed && canIndexAfterSave(st) ? await indexSavedVault(created)
+    : { text: i18nText("vaults.topology_saved"), failed: false };
+  setStatus([result.text, assistantSentences(st.mcp_targets || [])].filter(Boolean).join(" "),
+    result.failed);
+}
+
+// Never on a folder the server would refuse, nor where a policy confines the writes.
+function canIndexAfterSave(state) {
+  const readiness = state.readiness || {};
+  const roots = (state.policy && state.policy.allowed_write_roots) || [];
+  return Boolean(readiness.vault_ready && !readiness.folder_missing && !state.read_only &&
+    !roots.length);
+}
+
+// A failed reload of the page is not a failed update: it is told apart.
+async function updateIndex(rebuild) {
+  const out = await apiCall("/api/sync", "POST", { rebuild: Boolean(rebuild) });
+  let stale = "";
+  try {
+    await refreshState();
+  } catch (err) {
+    stale = i18nText("vaults.page_not_reloaded");
+  }
+  renderSync(out);
+  return { out: out, stale: stale };
+}
+
+async function updateIndexAndAnnounce(rebuild) {
+  const { out, stale } = await updateIndex(rebuild);
+  announceSync(out, stale);
+}
+
+// A message put before another sentence has to end its own.
+function asSentence(text) {
+  return /[.!?]$/.test(text) ? text : text + ".";
+}
+
+// The save is done: a failed update is told after it, never as a failed save. A note left
+// out of the update, or a VAULT.yaml that stops it, is a warning.
+async function indexSavedVault(created) {
+  setStatus(i18nText("vaults.saved_indexing"));
+  try {
+    const { out, stale } = await updateIndex();
+    const notes = APP_STATE.readiness.index_stats.note_count;
+    let first = i18nText("vaults.saved_index_updated");
+    if (!stale && notes === 0 && !(out.stats || {}).checked_notes) {
+      first = i18nText(created ? "vaults.saved_new_folder" : "vaults.saved_no_note");
+    } else if (!stale) {
+      first = pluralText("vaults.saved_indexed", notes, {});
+    }
+    const problems = leftOutSentences(out);
+    return { text: [first, ...problems, stale].filter(Boolean).join(" "),
+      failed: problems.length > 0 && "warn" };
+  } catch (err) {
+    await reloadIfFolderMissing(err);
+    return { text: formatText(i18nText("vaults.saved_not_indexed"),
+      { message: asSentence(err.message) }),
+    failed: err.code === "vault_config_invalid" && "warn" };
+  }
+}
+
+// Excluded folders are applied by an index update: it follows a save that changed them.
+async function saveSettings() {
+  const excluded = () => JSON.stringify(
+    (VAULT_CFG_BASE && VAULT_CFG_BASE.values.excluded_folders) || []);
+  const before = excluded();
+  const saved = await saveVaultConfig();
+  if (!saved || excluded() === before || !canIndexAfterSave(APP_STATE || {})) return;
+  let update;
+  let failed = saved.failed;
+  try {
+    const { out, stale } = await updateIndex();
+    const first = stale ? i18nText("vaults.index_updated_uncounted")
+      : pluralText("vaults.index_updated", APP_STATE.readiness.index_stats.note_count, {});
+    const problems = leftOutSentences(out);
+    failed = failed || (problems.length > 0 && "warn");
+    update = [first, ...problems, stale].filter(Boolean).join(" ");
+  } catch (err) {
+    await reloadIfFolderMissing(err);
+    if (err.code === "vault_config_invalid") failed = failed || "warn";
+    update = formatText(i18nText("vaults.index_not_updated"),
+      { message: asSentence(err.message) });
+  }
+  setStatus(saved.text + " " + update, failed);
 }
 
 async function reloadActiveTab() {
@@ -2460,6 +3488,18 @@ async function savePreferences(preferences) {
   return res;
 }
 
+// The card mixes catalog sentences with ones the server wrote: it is asked for them again.
+async function redrawBackup() {
+  try {
+    APP_STATE.backup = (await apiCall("/api/state")).backup;
+  } catch (err) {
+    // The card keeps what it had: the language is saved either way.
+  }
+  // Written in the previous language.
+  document.getElementById("backup-result").textContent = "";
+  renderBackup(APP_STATE.backup, APP_STATE.read_only);
+}
+
 async function saveLanguage() {
   const selectEl = document.getElementById("lang-select");
   const prevLang = APP_STATE && APP_STATE.profile_snapshot && APP_STATE.profile_snapshot.profile
@@ -2479,10 +3519,14 @@ async function saveLanguage() {
     applyTranslations(res.i18n, lang);
     setStatus(res.i18n.app.connected);
     renderHome(APP_STATE);
+    renderMemoryHint(APP_STATE);
+    await redrawBackup();
     populateAllChoiceSelects(APP_STATE, true);
     applyDurabilityLocks(serverGates());
     if (MCP_SETUP_CACHE) renderMcpSetup(MCP_SETUP_CACHE);
     else renderMcpTargets(APP_STATE.mcp_targets);
+    renderWriteBox(APP_STATE.mcp_targets);
+    renderManualSteps(APP_STATE.manual_steps || []);
     const cfgStatus = document.getElementById("lbl-vault-cfg-status");
     const vcfg = APP_STATE.vault_config_snapshot;
     if (cfgStatus && vcfg) {
@@ -2495,7 +3539,8 @@ async function saveLanguage() {
   renderInboxAll();
   if (SYNC_CACHE) renderSync(SYNC_CACHE);
   if (MIGRATION_CACHE) {
-    renderMigration(MIGRATION_CACHE.mig, MIGRATION_CACHE.clientsRequested);
+    renderMigration(MIGRATION_CACHE.mig, MIGRATION_CACHE.clientsRequested,
+      MIGRATION_CACHE.cleanup);
   }
   if (LAST_SEARCH_RES) renderSearchResults(LAST_SEARCH_RES);
   if (GRAPH_CACHE) renderGraph(GRAPH_CACHE);
@@ -2560,11 +3605,12 @@ async function saveVaultConfig() {
         // The partial-save message matters more than a failed refresh.
       }
       setStatus(partial, true);
-      return;
+      return { text: partial, failed: true };
     }
   }
   await refreshState("settings");
   setStatus(i18nText("settings.saved"));
+  return { text: i18nText("settings.saved"), failed: false };
 }
 
 function translateSourceVault(rawSource) {
@@ -2755,17 +3801,26 @@ function clearSearch() {
   renderSearchPreview(null);
 }
 
-// Client names are listed only when the form still holds the saved vault: the targets in the
-// state were discovered for that vault, not for another one typed in the field.
-function affectedClientNames() {
+// The rows of the state are read for the saved vault only.
+function savedVaultTyped() {
   const profile = APP_STATE && APP_STATE.profile_snapshot && APP_STATE.profile_snapshot.profile;
   const typed = normalizeVaultPath(document.getElementById("inp-vault").value);
-  if (!profile || !typed || typed !== normalizeVaultPath(profile.vault_path)) return [];
+  return Boolean(profile && typed && typed === normalizeVaultPath(profile.vault_path));
+}
+
+// Client names are listed only when the form still holds the saved vault: the targets in the
+// state were discovered for that vault, not for another one typed in the field.
+// The rows a migration rewrites: the chosen scope, and every entry already on this vault.
+function affectedTargets() {
+  if (!savedVaultTyped()) return [];
   const scope = document.getElementById("sel-migrate-scope").value;
-  const names = ((APP_STATE && APP_STATE.mcp_targets) || [])
-    .filter((target) => (scope !== "user" && scope !== "project") || target.scope === scope)
-    .map((target) => target.display_name);
-  return Array.from(new Set(names)).sort();
+  return ((APP_STATE && APP_STATE.mcp_targets) || []).filter((target) =>
+    (scope !== "user" && scope !== "project") || target.scope === scope ||
+    target.same_vault || target.registration === "registered_this_vault");
+}
+
+function affectedClientNames() {
+  return Array.from(new Set(affectedTargets().map((target) => target.display_name))).sort();
 }
 
 function migrationConfirmText(keepSource, reconfigure) {
@@ -2786,21 +3841,37 @@ function migrationConfirmText(keepSource, reconfigure) {
   return paragraphs.join("\\n\\n");
 }
 
+// An empty folder field is said under it, before any question.
+function requireFolderText(inputId, key) {
+  const value = document.getElementById(inputId).value.trim();
+  if (!value) {
+    setFieldError(inputId, i18nText(key));
+    setStatus(i18nText(key), true);
+  }
+  return value;
+}
+
 async function runMigration() {
   const keepSource = document.getElementById("chk-keep-source").checked;
   const reconfigure = document.getElementById("chk-migrate-clients").checked;
-  if (!window.confirm(migrationConfirmText(keepSource, reconfigure))) return;
-  if (!confirmVaultChange(
-    document.getElementById("inp-vault").value.trim(),
-    document.getElementById("inp-mem-vault").value.trim()
-  )) return;
+  const vault = requireFolderText("inp-vault", "vaults.vault_required");
+  if (!vault) return;
+  const memory = requireFolderText("inp-mem-vault", "vaults.memory_required");
+  if (!memory) return;
+  const check = await apiCall("/api/migrate", "POST",
+    { vault_path: vault, memory_vault_path: memory, preview: true });
+  const missing = Boolean(check.preview && check.preview.memory_missing);
+  const question = [migrationConfirmText(keepSource, reconfigure)]
+    .concat(migrationSentences(reconfigure, memory, missing)).join("\\n\\n");
+  if (!window.confirm(question)) return;
+  if (!confirmVaultChange(vault, memory)) return;
   const out = await apiCall("/api/migrate", "POST", {
-    vault_path: document.getElementById("inp-vault").value.trim(),
-    memory_vault_path: document.getElementById("inp-mem-vault").value.trim(),
+    vault_path: vault,
+    memory_vault_path: memory,
     keep_source: keepSource,
     confirm_cleanup: !keepSource,
     client: reconfigure ? "all" : "none",
-    install_scope: document.getElementById("sel-migrate-scope").value || "both"
+    install_scope: document.getElementById("sel-migrate-scope").value || "user"
   });
   await refreshState("vault-paths");
   renderMigration(out.migration, reconfigure);
@@ -2816,7 +3887,7 @@ async function runCleanupOnly() {
     confirm_cleanup: true
   });
   await refreshState();
-  renderMigration(out.migration, false);
+  renderMigration(out.migration, false, true);
   setStatus(formatText(i18nText("vaults.cleanup_done"), {
     source: i18nText(out.migration.source_cleaned
       ? "vaults.result_source_cleaned" : "vaults.result_source_kept")
@@ -2879,12 +3950,8 @@ window.addEventListener("DOMContentLoaded", () => {
   document.getElementById("home-cta-search").addEventListener("click",
     () => activateTab("search", true));
   const homeSyncBtn = document.getElementById("home-cta-sync");
-  homeSyncBtn.addEventListener("click", () => runAction(homeSyncBtn, async () => {
-    const out = await apiCall("/api/sync", "POST", { rebuild: false });
-    await refreshState();
-    renderSync(out);
-    announceSync(out);
-  }));
+  homeSyncBtn.addEventListener("click",
+    () => runAction(homeSyncBtn, () => updateIndexAndAnnounce(false)));
   const backupBtn = document.getElementById("btn-backup-run");
   backupBtn.addEventListener("click", () => {
     // Said before runAction disables the buttons; a busy page keeps its own message.
@@ -2904,19 +3971,12 @@ window.addEventListener("DOMContentLoaded", () => {
   const saveTopoBtn = document.getElementById("btn-save-topology");
   saveTopoBtn.addEventListener("click", () => runAction(saveTopoBtn, saveTopology));
   const syncIncBtn = document.getElementById("btn-sync-inc");
-  syncIncBtn.addEventListener("click", () => runAction(syncIncBtn, async () => {
-    const out = await apiCall("/api/sync", "POST", { rebuild: false });
-    await refreshState();
-    renderSync(out);
-    announceSync(out);
-  }));
+  syncIncBtn.addEventListener("click",
+    () => runAction(syncIncBtn, () => updateIndexAndAnnounce(false)));
   const syncRebuildBtn = document.getElementById("btn-sync-rebuild");
   syncRebuildBtn.addEventListener("click", () => runAction(syncRebuildBtn, async () => {
     if (!window.confirm(i18nText("vaults.rebuild_confirm"))) return;
-    const out = await apiCall("/api/sync", "POST", { rebuild: true });
-    await refreshState();
-    renderSync(out);
-    announceSync(out);
+    await updateIndexAndAnnounce(true);
   }));
   const migrateBtn = document.getElementById("btn-migrate-dual");
   migrateBtn.addEventListener("click", () => runAction(migrateBtn, runMigration));
@@ -2946,39 +4006,19 @@ window.addEventListener("DOMContentLoaded", () => {
   const compactPrevBtn = document.getElementById("btn-compact-preview");
   compactPrevBtn.addEventListener("click", () => runAction(compactPrevBtn, runCompactionPreview));
   wireCompactionInputs();
+  document.getElementById("inp-extra-vaults").addEventListener("input", refreshActionAvailability);
   const compactApplyBtn = document.getElementById("btn-compact-apply");
   compactApplyBtn.addEventListener("click", () => runAction(compactApplyBtn, runCompactionApply));
   const mcpBtn = document.getElementById("btn-mcp-configure");
-  mcpBtn.addEventListener("click", () => runAction(mcpBtn, async () => {
-    const client = document.getElementById("sel-mcp-client").value;
-    const scope = document.getElementById("sel-mcp-scope").value;
-    const confirmVars = {
-      client: translateChoice("client", client),
-      scope: translateChoice("scope", scope)
-    };
-    const enableWrite = document.getElementById("chk-mcp-write").checked;
-    const confirmText = [
-      formatText(i18nText("mcp.configure_confirm"), confirmVars),
-      i18nText(enableWrite ? "mcp.configure_confirm_write" : "mcp.configure_confirm_no_write")
-    ].join("\\n\\n");
-    if (!window.confirm(confirmText)) return;
-    const out = await apiCall("/api/mcp-setup", "POST", {
-      client,
-      install_scope: scope,
-      enable_write: enableWrite
-    });
-    try {
-      // The ticked box is kept: a run where every client failed saved nothing.
-      await refreshState();
-    } finally {
-      renderMcpSetup(out);
-    }
-    const results = out.installed || [];
-    const installedCount = results.filter((item) => item.installed).length;
-    const failed = results.length - installedCount;
-    setStatus(pluralText("mcp.configure_done", installedCount, { failed: failed }),
-      failed > 0);
-  }));
+  mcpBtn.addEventListener("click", () => runAction(mcpBtn, runMcpSetup));
+  document.getElementById("sel-mcp-client").addEventListener("change", () => {
+    if (APP_STATE) onClientChanged();
+  });
+  document.getElementById("sel-mcp-scope").addEventListener("change", () => {
+    if (APP_STATE) renderWriteBox(APP_STATE.mcp_targets);
+  });
+  document.getElementById("chk-mcp-write").addEventListener("change", onWriteBoxChanged);
+  document.getElementById("btn-mcp-write-keep").addEventListener("click", keepEachRight);
   const historyBtn = document.getElementById("btn-history-reload");
   historyBtn.addEventListener("click", () => runAction(historyBtn, async () => {
     const out = await apiCall("/api/history", "POST", {});
@@ -3026,7 +4066,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const inboxRevertBtn = document.getElementById("btn-inbox-revert");
   inboxRevertBtn.addEventListener("click", () => runAction(inboxRevertBtn, revertInboxRow));
   const saveVaultCfgBtn = document.getElementById("btn-save-vault-cfg");
-  saveVaultCfgBtn.addEventListener("click", () => runAction(saveVaultCfgBtn, saveVaultConfig));
+  saveVaultCfgBtn.addEventListener("click", () => runAction(saveVaultCfgBtn, saveSettings));
   document.getElementById("chk-vault-cfg-reset").addEventListener("change",
     updateVaultCfgSaveState);
   ["sel-durability", "sel-timeout"].forEach((controlId) => {
@@ -3041,7 +4081,7 @@ window.addEventListener("DOMContentLoaded", () => {
       if (activePage && activePage.id === "tab-vaults" && !saveTopoBtn.disabled) {
         runAction(saveTopoBtn, saveTopology);
       } else if (activePage && activePage.id === "tab-settings" && !saveVaultCfgBtn.disabled) {
-        runAction(saveVaultCfgBtn, saveVaultConfig);
+        runAction(saveVaultCfgBtn, saveSettings);
       }
     }
   });

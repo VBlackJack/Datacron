@@ -216,13 +216,17 @@ Datacron 2026.0714.00
   log file:   ~/.datacron/logs/datacron_20260714.log
 ```
 
-Si `initialized: no` apparaît, lance la commande que `status` affiche sous cette ligne :
+Avec `DATACRON_LANG=fr`, les libellés sont en français (`initialisé`, `id vault`, `créé`,
+`recherche`, `journal`) ; `vault_root` ne change pas.
+
+Si `initialized: no` (`initialisé: non`) apparaît, lance la commande que `status` affiche sous cette ligne :
 `datacron init`, ou `datacron setup` avec un vault mémoire séparé. Quand elle n'affiche aucune
 commande, ne lance pas `init` : le vault mémoire est absent ou tes assistants IA le gardent ailleurs,
 ou le fichier de réglages d'un assistant est illisible (répare d'abord le fichier qu'elle nomme). Un
 dossier qui n'existe pas est signalé absent, avec le code de sortie `2`. Si `index: not built` ou `empty`,
 relance `datacron index`. Quand ripgrep est introuvable, la ligne `regex:` affiche
-`indexed fallback - ripgrep not found (rg)` et indique comment corriger.
+`indexed fallback - ripgrep not found (rg)` (`recherche:` suivi de `repli sur l'index - ripgrep
+introuvable (rg)` en français) et indique comment corriger.
 
 ## 6. Brancher un client MCP
 

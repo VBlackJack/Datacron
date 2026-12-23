@@ -254,8 +254,7 @@ def test_availability_is_reapplied_after_every_action_and_render(html: str) -> N
     render_state = render_state[: render_state.index("\nasync function refreshState")]
     reapply_in_render = render_state.index("refreshActionAvailability();")
     assert render_state.index("populateAllChoiceSelects(state, false);") < reapply_in_render
-    checkbox_set = 'document.getElementById("chk-mcp-write").checked = Boolean(prof.enable_write);'
-    assert render_state.index(checkbox_set) < reapply_in_render
+    assert render_state.index("renderWriteBox(state.mcp_targets);") < reapply_in_render
 
 
 def test_banner_css_uses_theme_tokens_only(html: str) -> None:

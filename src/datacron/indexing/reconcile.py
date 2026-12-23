@@ -77,6 +77,7 @@ async def reconcile(
     live: dict[str, tuple[Path, int]] | None = None,
     rechunk_paths: frozenset[str] = frozenset(),
     unreadable_paths: set[str] | None = None,
+    undecodable_paths: set[str] | None = None,
 ) -> ReconcileStats:
     """Reconcile the FTS index in ``store`` with the live vault behind ``reader``.
 
@@ -100,6 +101,8 @@ async def reconcile(
             while the stored chunks no longer match, which no sweep ever healed.
         unreadable_paths: Filled with the notes this pass could not read, whose
             index rows are therefore missing or older than the file.
+        undecodable_paths: Filled with the notes whose bytes could not be decoded,
+            which this pass drops from the index.
 
     Returns:
         Per-pass counts. ``skipped_notes`` covers both mtime-gated skips and
@@ -170,6 +173,8 @@ async def reconcile(
             )
     if unreadable_paths is not None:
         unreadable_paths.update(unreadable, counts.held)
+    if undecodable_paths is not None:
+        undecodable_paths.update(undecodable)
     deleted, reindexed, skipped = counts.deleted, counts.reindexed, counts.skipped
     if upgrade:
         await store.set_chunker_version(CHUNKER_VERSION)

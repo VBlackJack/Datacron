@@ -257,4 +257,5 @@ def test_companion_theme_wcag_aa_i18n_fields_and_ui_a11y_hooks(tmp_path: Path) -
     html = render_companion_html("tok", i18n=companion_i18n_bundle("en"), lang="en")
     assert ".list-item.selected:focus-visible" in html
     assert "function settingsPreferencesDirty()" in html
-    assert 'translateChoice("scope", item.scope)' in html
+    assert "scopeName(item.scope)" in html
+    assert 'return translateChoice("scope_short", scope);' in html

@@ -9,7 +9,9 @@ These answers describe the current Datacron behavior. For the complete workflows
 
 ## Datacron configured the wrong folder - or my user profile - as the vault. Why, and how do I fix it?
 
-Interactive setup uses the vault path you select; its default is the current directory. Current
+Interactive setup uses the vault path you select; its default is the current directory, except when
+you start it from your user folder: it then proposes a `Datacron` folder in your Documents, and it
+asks again if you type your user folder itself or a file. Current
 releases explain that choice before prompting. Non-interactive `setup --yes` no longer adopts an
 arbitrary directory: it requires `--vault`, `DATACRON_VAULT_ROOT`, or an existing
 `.datacron/VAULT.yaml` in the current directory. The root of your user profile folder itself is
@@ -37,14 +39,16 @@ index, not client registrations.
 ## Why can't my AI assistant write notes?
 
 By default, AI assistants can read your notes but never change them. To let them create and
-update notes, enable **Let my AI assistants write notes** in Datacron Setup. The default
+update notes, tick **Let my AI assistants write notes** in the Windows installer (`Datacron-Setup.exe`). The default
 permission covers only three dedicated subfolders: `<vault>/_memory`, `<vault>/_drafts`, and
 `<vault>/_journal`. Everything else stays untouched. Certified `--read-only` mode and locked
 enterprise `policy.yaml` ceilings (`force_read_only`, `allowed_write_roots`) block writing even
 when this permission is enabled.
 
-From the graphical route, open Datacron Companion > MCP Clients, tick **Enable confined write
-tools**, click **Configure Selected Client**, then restart the AI client.
+From the graphical route, open Datacron Companion > MCP Clients, choose the assistant under
+**Assistant to configure**, tick **Let these assistants write notes (only in _memory, _drafts and
+_journal)**, click **Configure**, confirm, then restart the AI assistant. If the box is already
+ticked, the assistant you chose can already write.
 
 You can also enable writing later by running setup again, then restarting the AI assistant so it
 reloads the configuration:

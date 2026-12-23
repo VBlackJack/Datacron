@@ -41,6 +41,7 @@ from _env_guard import (
 from datacron import doctor as doctor_mod
 from datacron import setup_wizard
 from datacron.cli_locale import ENV_CLI_LANG
+from datacron.companion import api as companion_api
 from datacron.config_contract import ENV_COMPANION_CONFIG
 from datacron.core import policy as policy_mod
 from datacron.core.config import Settings, reset_settings_cache
@@ -123,6 +124,22 @@ def _refuse_real_registry() -> NoReturn:
 def _no_real_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep every test out of the developer's registry; a test that needs one fakes it."""
     monkeypatch.setattr(setup_wizard, "_load_winreg", _refuse_real_registry)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_documents_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test proposes, and so writes into, the Documents folder of the developer."""
+    monkeypatch.setattr("datacron.cli_support._windows_documents", lambda: None, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test asks or changes the task scheduler of the machine that runs it."""
+
+    async def refuse(arguments: list[str], seconds: float) -> tuple[int, str]:
+        raise OSError("tests never reach the real scheduler")
+
+    monkeypatch.setattr("datacron.backup.schedule._execute", refuse)
 
 
 @pytest.fixture(autouse=True)
@@ -358,3 +375,13 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         say("Nothing was restored; compare and restore by hand if needed.")
         if session.exitstatus in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED):
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+@pytest.fixture(autouse=True)
+def _no_machine_write_permission(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the panel from reading the developer's permission for the whole computer.
+
+    It lives in the user's registry key on Windows, which no test may read. A test
+    about that permission replaces this value itself.
+    """
+    monkeypatch.setattr(companion_api, "get_user_write_env", lambda: None)

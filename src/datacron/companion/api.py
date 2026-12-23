@@ -16,14 +16,23 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import re
+import threading
 import time
+import zipfile
+import zlib
 from collections.abc import Callable, Mapping
 from contextlib import suppress
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
+from datetime import UTC, datetime
 from functools import cache
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, TypeVar
+
+import yaml
 
 from datacron import __version__
 from datacron.audit_export import (
@@ -33,11 +42,12 @@ from datacron.audit_export import (
     parse_audit_timestamp,
 )
 from datacron.backup import BackupError, printable
-from datacron.backup.runner import run_backup
-from datacron.backup.settings import BackupProfile
-from datacron.backup.status import describe_emptied, describe_last_error
+from datacron.backup.archive import MANIFEST_NAME
+from datacron.backup.runner import KIND_DESTINATION, KIND_LOCAL, run_backup
+from datacron.backup.settings import ArchiveRecord, BackupProfile
+from datacron.backup.status import BackupStatus, describe_emptied, describe_last_error
 from datacron.backup_health import configure_command, find_profile, read_backup_health
-from datacron.bootstrap import initialize_vault
+from datacron.bootstrap import _format_vault_yaml, initialize_vault
 from datacron.companion.folders import (
     CompanionRefusalError,
     FolderState,
@@ -74,6 +84,7 @@ from datacron.core.config import (
 )
 from datacron.core.durability import ReadOnlyModeError
 from datacron.core.logger import get_logger
+from datacron.core.memory_protocol import PROTOCOL_BLOCK, SESSION_START_INSTRUCTION
 from datacron.core.paths import (
     PathConfinementError,
     effective_memory_root,
@@ -93,14 +104,28 @@ from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.indexing.rebuild import rebuild_index_atomic
 from datacron.indexing.reconcile import reconcile
-from datacron.installers.env_merge import ENV_MEMORY_ROOT, ENV_VAULT_ROOT, env_names_vault
+from datacron.installers.env_merge import (
+    ENV_MEMORY_ROOT,
+    ENV_READ_ONLY,
+    ENV_VAULT_ROOT,
+    ENV_WRITE_PATHS,
+    env_flag_enabled,
+    env_names_vault,
+    split_env_paths,
+)
 from datacron.installers.mcp_clients import (
+    ALL_CLIENT_IDS,
+    CLAUDE_DESKTOP,
+    CURSOR,
     SCOPE_PROJECT,
     SCOPE_USER,
     ClientTarget,
     InstallOutcome,
     MCPClientError,
+    client_display_name,
+    detect_clients,
     discover_targets,
+    discover_unregistration_targets,
     read_datacron_env,
 )
 from datacron.mcp.server import build_app
@@ -117,13 +142,16 @@ from datacron.setup_wizard import (
     CLIENT_ALL,
     CLIENT_CHOICES,
     CLIENT_NONE,
+    INSTALL_SCOPE_BOTH,
     INSTALL_SCOPE_CHOICES,
     INSTALL_SCOPE_PROJECT,
     INSTALL_SCOPE_USER,
     SetupPlan,
+    SetupResult,
     _inherit_memory_vault,
     default_write_paths,
     existing_client_settings,
+    get_user_write_env,
     no_target_warning,
     resolve_policy_tool_profile,
     run_setup,
@@ -234,6 +262,7 @@ def _parse_bounded_int(
 
 
 _LOGGER = get_logger("datacron.companion")
+_LEFT_OUT_NOTES_SHOWN: Final[int] = 20
 
 _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
     (
@@ -250,14 +279,17 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "bool_false",
             "banner_read_only_settings",
             "banner_read_only_policy",
+            "banner_read_only_configure",
             "banner_policy_active",
             "banner_profile_invalid",
             "error_status",
+            "warning_status",
             "discard_edits_confirm",
             "disabled_read_only",
             "disabled_write_off",
             "disabled_preview_required",
             "disabled_folder_missing",
+            "disabled_unsaved",
             "locked_by_policy",
             "folder_banner",
             "folder_banner_both",
@@ -330,6 +362,30 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_no_vault",
             "backup_also_late",
             "backup_running",
+            "backup_badge_ok",
+            "backup_badge_late",
+            "backup_badge_failed",
+            "backup_badge_incomplete",
+            "backup_badge_waiting",
+            "backup_badge_none",
+            "backup_badge_moved",
+            "backup_badge_unreadable",
+            "backup_retry",
+            "backup_last",
+            "backup_last_in",
+            "backup_last_local",
+            "backup_last_light",
+            "backup_last_light_full",
+            "backup_last_none",
+            "backup_docs_excluded",
+            "backup_docs_run",
+            "backup_new_destination",
+            "backup_last_missing",
+            "backup_badge_missing",
+            "backup_missing_names",
+            "backup_none_no_command",
+            "backup_moved_no_command",
+            "backup_unreadable_no_command",
         ),
     ),
     (
@@ -346,6 +402,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "vault_change_discards_settings",
             "profile_reset_confirm",
             "not_saved",
+            "kept_previous",
             "save_topology",
             "sync_now",
             "rebuild_now",
@@ -362,6 +419,15 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "migrate_confirm_clients_named",
             "migrate_confirm_clients_generic",
             "migrate_confirm_stop_clients",
+            "migrate_confirm_creates",
+            "migrate_confirm_rights_generic",
+            "migrate_confirm_rights_generic_folder",
+            "migrate_confirm_rights_generic_machine",
+            "migrate_confirm_rights_generic_folder_machine",
+            "migrate_confirm_rights_generic_both",
+            "migrate_confirm_rights_generic_both_machine",
+            "vault_required",
+            "memory_required",
             "migrate_clients_reminder",
             "cleanup_only_button",
             "cleanup_only_confirm",
@@ -380,7 +446,30 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "output_label",
             "sync_done_one",
             "sync_done_other",
+            "sync_unreadable_one",
+            "sync_unreadable_other",
+            "sync_undecodable_one",
+            "sync_undecodable_other",
+            "sync_unreadable_title",
+            "sync_undecodable_title",
+            "sync_more_one",
+            "sync_more_other",
+            "cleanup_removed",
+            "cleanup_not_removed",
             "topology_saved",
+            "unsaved",
+            "saved_indexing",
+            "saved_indexed_one",
+            "saved_indexed_other",
+            "saved_no_note",
+            "saved_not_indexed",
+            "saved_new_folder",
+            "saved_index_updated",
+            "index_updated_uncounted",
+            "index_not_updated",
+            "page_not_reloaded",
+            "index_updated_one",
+            "index_updated_other",
             "migration_done_one",
             "migration_done_other",
             "cleanup_done",
@@ -502,6 +591,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "scope_both",
             "scope_user",
             "scope_project",
+            "scope_short_user",
+            "scope_short_project",
             "durability_best_effort",
             "durability_strict",
             "redaction_all",
@@ -521,6 +612,69 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "configure_confirm",
             "configure_confirm_write",
             "configure_confirm_no_write",
+            "confirm_gain",
+            "confirm_lose",
+            "confirm_undo_lost",
+            "confirm_keep",
+            "confirm_keep_writers",
+            "confirm_keep_lose",
+            "confirm_keep_unknown",
+            "confirm_keep_others",
+            "confirm_folder_reads",
+            "confirm_new_reads",
+            "confirm_machine_keep",
+            "confirm_machine_refuse",
+            "confirm_machine_keep_other",
+            "confirm_machine_refuse_other",
+            "confirm_machine_gain",
+            "confirm_lose_own_folders",
+            "confirm_folder_updated",
+            "write_folder_reads_untick",
+            "write_folder_reads_tick",
+            "write_folder_reads_all",
+            "write_touch_dropped",
+            "write_touched_off_machine",
+            "write_mixed_hint_machine",
+            "write_mixed_one_hint_machine",
+            "write_unknown_hint_machine",
+            "messages_left_out",
+            "confirm_lift_read_only",
+            "confirm_other_writers",
+            "confirm_also_folder",
+            "folder_elsewhere",
+            "folder_elsewhere_after_migration",
+            "folder_elsewhere_several",
+            "folder_elsewhere_after_migration_several",
+            "write_touched_on",
+            "write_touched_off",
+            "write_undo_off_hint",
+            "write_keep_button",
+            "confirm_policy_roots",
+            "confirm_read_only",
+            "confirm_project_files",
+            "advanced",
+            "row_can_write",
+            "row_read_only",
+            "row_write_unknown",
+            "row_write_mixed",
+            "details",
+            "press_configure",
+            "confirm_keep_split",
+            "place_user",
+            "place_project",
+            "write_mixed_one_hint",
+            "copy_button",
+            "copy_label",
+            "copied",
+            "copy_failed",
+            "result_line",
+            "detail_line",
+            "all_inline",
+            "manual_title",
+            "manual_claude_desktop",
+            "manual_cursor",
+            "write_mixed_hint",
+            "write_unknown_hint",
             "status_registered_this_vault",
             "status_registered_other_vault",
             "status_not_registered",
@@ -532,8 +686,17 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "status_failed",
             "target_detail",
             "targets_label",
+            "still_previous",
+            "use_other",
+            "open_page",
             "configure_done_one",
             "configure_done_other",
+            "configure_partial_one",
+            "configure_partial_other",
+            "configure_none",
+            "configure_none_named",
+            "configure_none_all",
+            "configure_none_failed",
             "errors_title",
             "warnings_title",
             "stdio_config_title",
@@ -581,6 +744,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "check_client_protocols",
             "check_backup",
             "check_client_configs",
+            "status_manual",
             "check_health_scan",
             "check_recovery",
             "stats_title",
@@ -670,12 +834,16 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "archive_tags_label",
             "query_expansion_label",
             "durability_label",
+            "durability_reconnect",
+            "durability_stays_strict",
             "timeout_label",
             "save_vault_config_btn",
             "cas_hash_label",
             "config_valid",
             "config_invalid",
             "config_absent",
+            "choose_vault_first",
+            "folder_unreadable",
             "errors_title",
             "reset_label",
             "reset_confirm",
@@ -825,6 +993,10 @@ def _build_runtime_settings(profile: CompanionProfile) -> tuple[Path | None, Set
 
 
 _SEARCH_SWEEP_CACHE_MAX: Final[int] = 16
+# A share that is off can keep a look at a file waiting far longer than a page can.
+_ARCHIVE_PROBE_SECONDS: Final[float] = 3.0
+_MANIFEST_PROBE_BYTES: Final[int] = 16 * 1024**2
+_Probed = TypeVar("_Probed")
 _SEARCH_SWEEP_CACHE: dict[tuple[str, str], tuple[int, float]] = {}
 
 
@@ -1046,6 +1218,7 @@ async def _read_index_stats(vault_root: Path | None, settings: Settings) -> dict
 
 
 REGISTRATION_THIS_VAULT: Final[str] = "registered_this_vault"
+_ENV_DURABILITY: Final[str] = "DATACRON_DURABILITY"
 REGISTRATION_OTHER_VAULT: Final[str] = "registered_other_vault"
 REGISTRATION_NONE: Final[str] = "not_registered"
 REGISTRATION_NO_FILE: Final[str] = "no_config_file"
@@ -1094,49 +1267,138 @@ def _entry_registration(
     return REGISTRATION_OTHER_VAULT
 
 
-def _mcp_registration_state(
-    target: ClientTarget, vault_root: Path | None, memory_root: Path | None = None
-) -> str:
-    """Say what a client config really registers, never just that the file exists.
+def _read_registration(
+    target: ClientTarget, vault_root: Path | None, memory_root: Path | None
+) -> tuple[str, dict[str, object] | None]:
+    """Read one client config once: what it registers and the environment of the entry.
 
-    The environment of the entry is read here and never leaves this function: only
-    the resulting state goes to the UI. Whatever goes wrong with one client is
-    confined to its own row, so one bad file never breaks the whole state.
+    Whatever goes wrong with one client is confined to its own row, so one bad file
+    never breaks the whole state.
     """
     try:
         if not target.config_path.is_file():
-            return REGISTRATION_NO_FILE
+            # A missing file reads as no entry; anything else at that path is not read.
+            absent = not target.config_path.exists()
+            return REGISTRATION_NO_FILE, read_datacron_env(target) if absent else None
         env = read_datacron_env(target)
         if env is None:
-            return REGISTRATION_NONE
-        return _entry_registration(env, vault_root, memory_root)
+            return REGISTRATION_NONE, None
+        return _entry_registration(env, vault_root, memory_root), env
     except (MCPClientError, OSError, ValueError, RuntimeError, RecursionError) as exc:
         _LOGGER.warning(
             "MCP registration state unavailable client=%s error=%s",
             target.client_id,
             type(exc).__name__,
         )
-        return REGISTRATION_UNREADABLE
+        return REGISTRATION_UNREADABLE, None
+
+
+def _mcp_registration_state(
+    target: ClientTarget, vault_root: Path | None, memory_root: Path | None = None
+) -> str:
+    """Say what a client config really registers, never just that the file exists.
+
+    The environment of the entry never leaves this function: only the resulting state.
+    """
+    return _read_registration(target, vault_root, memory_root)[0]
+
+
+def _entry_is_strict(env: Mapping[str, object] | None) -> bool:
+    """Say whether an entry asks for strict durability; only this leaves the file."""
+    return str((env or {}).get(_ENV_DURABILITY, "")).strip().lower() == "strict"
+
+
+def _machine_grants_write() -> bool:
+    """Say whether a write permission of the whole computer reaches an entry that has none."""
+    # A system-wide variable is not in the user's own key; this process inherited it.
+    if os.environ.get(ENV_WRITE_PATHS, "").strip():
+        return True
+    try:
+        return bool((get_user_write_env() or "").strip())
+    except OSError:
+        return True  # It cannot be read: no entry is then told it can only read.
+
+
+def _machine_write_in_account() -> bool:
+    """Say whether that permission can be removed from the variables of this account."""
+    try:
+        return bool((get_user_write_env() or "").strip())
+    except OSError:
+        return True  # It cannot be read: the list of the account is the place to look.
+
+
+def _within_roots(text: str, roots: tuple[Path, ...]) -> bool:
+    candidate = Path(text).expanduser()
+    try:
+        return candidate.is_absolute() and any(
+            is_within(candidate.resolve(), root) for root in roots
+        )
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _entry_write(env: Mapping[str, object] | None, policy: EnterprisePolicy | None) -> bool | None:
+    """Say whether the server of an entry may write; ``None`` when that cannot be told.
+
+    Only this answer leaves the server, never a value of the entry or of the computer.
+    """
+    if env is None:
+        return None
+    if env_flag_enabled(env.get(ENV_READ_ONLY)) or (policy is not None and policy.force_read_only):
+        return False
+    if ENV_WRITE_PATHS not in env:
+        return None if _machine_grants_write() else False
+    value = env[ENV_WRITE_PATHS]
+    if not isinstance(value, str):
+        return None
+    paths = split_env_paths(value)
+    if policy is not None and policy.allowed_write_roots:
+        paths = [path for path in paths if _within_roots(path, policy.allowed_write_roots)]
+    return bool(paths)
+
+
+def _target_row(
+    target: ClientTarget,
+    vault_root: Path | None,
+    memory_root: Path | None,
+    policy: EnterprisePolicy | None,
+) -> dict[str, Any]:
+    registration, env = _read_registration(target, vault_root, memory_root)
+    return {
+        "client_id": target.client_id,
+        "display_name": target.display_name,
+        "scope": target.scope,
+        "config_path": str(target.config_path),
+        "registration": registration,
+        "strict": _entry_is_strict(env),
+        "write": _entry_write(env, policy),
+        "read_only": env is not None and env_flag_enabled(env.get(ENV_READ_ONLY)),
+        # Setup keeps the write folders of an entry that names this vault, and of no other.
+        "same_vault": bool(
+            env is not None and vault_root is not None and env_names_vault(env, vault_root)
+        ),
+    }
+
+
+# The order of the list on the page: the default first, and the choice naming both last.
+_PANEL_SCOPE_ORDER: Final[tuple[str, ...]] = (
+    INSTALL_SCOPE_USER,
+    INSTALL_SCOPE_PROJECT,
+    INSTALL_SCOPE_BOTH,
+)
 
 
 def _discover_mcp_targets(
-    vault_root: Path | None, memory_root: Path | None = None
+    vault_root: Path | None,
+    memory_root: Path | None = None,
+    policy: EnterprisePolicy | None = None,
 ) -> list[dict[str, Any]]:
     scopes = (SCOPE_USER, SCOPE_PROJECT) if vault_root is not None else (SCOPE_USER,)
     targets = discover_targets(
         scopes=scopes,
         project_dir=vault_root if vault_root is not None else Path.cwd(),
     )
-    return [
-        {
-            "client_id": target.client_id,
-            "display_name": target.display_name,
-            "scope": target.scope,
-            "config_path": str(target.config_path),
-            "registration": _mcp_registration_state(target, vault_root, memory_root),
-        }
-        for target in targets
-    ]
+    return [_target_row(target, vault_root, memory_root, policy) for target in targets]
 
 
 async def get_companion_state(profile_override: Path | None = None) -> dict[str, Any]:
@@ -1209,10 +1471,18 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
                 vault_root,
             ),
         },
-        "mcp_targets": _discover_mcp_targets(vault_root, settings.memory_root if is_dual else None),
+        "mcp_targets": _discover_mcp_targets(
+            vault_root, settings.memory_root if is_dual else None, active_policy
+        ),
+        "machine_write": _machine_grants_write(),
+        "machine_write_in_account": _machine_write_in_account(),
+        "manual_steps": _manual_steps(),
         "choices": {
             "clients": list(CLIENT_CHOICES),
-            "scopes": list(INSTALL_SCOPE_CHOICES),
+            "client_names": {
+                client_id: client_display_name(client_id) for client_id in ALL_CLIENT_IDS
+            },
+            "scopes": list(_PANEL_SCOPE_ORDER),
             "durability_modes": sorted(VALID_DURABILITY_MODES),
             "timeouts": list(ALLOWED_CLI_TIMEOUTS),
         },
@@ -1221,6 +1491,7 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
             None if profile_snap.present and not profile_snap.valid else vault_root,
             settings,
             effective_profile.ui_language,
+            folder_gone=bool(absent),
         ),
     }
 
@@ -1367,6 +1638,17 @@ class _NamedFolder:
     changed: bool
 
 
+def _refuse_home_folder(path: Path, field: str, locale: str) -> None:
+    """Refuse the whole personal folder in the words of the panel."""
+    if path == Path.home().expanduser().resolve():
+        raise CompanionRefusalError(
+            t("companion.errors.home_folder", locale=locale),
+            code="home_folder",
+            field=field,
+            path=str(path),
+        )
+
+
 def _named_folders(
     values: Mapping[str, Any], current: CompanionProfileSnapshot, locale: str
 ) -> list[_NamedFolder]:
@@ -1381,7 +1663,6 @@ def _named_folders(
         _FOLDER_FIELDS[0]: {clean_folder_text(stored.vault_path), shown_vault},
         _FOLDER_FIELDS[1]: {clean_folder_text(stored.memory_vault_path)},
     }
-    home_root = Path.home().expanduser().resolve()
     folders: list[_NamedFolder] = []
     for field in _FOLDER_FIELDS:
         text = values.get(field)
@@ -1395,13 +1676,7 @@ def _named_folders(
         state = check_folder(candidate)
         if changed and state in ("not_folder", "unreachable"):
             raise _folder_refusal(state, candidate, field, locale)
-        if candidate == home_root:
-            raise CompanionRefusalError(
-                t("cli.migrate_memory.error.unsafe_home_root", locale=locale),
-                code="home_folder",
-                field=field,
-                path=str(candidate),
-            )
+        _refuse_home_folder(candidate, field, locale)
         folders.append(_NamedFolder(field, candidate, state, changed))
     return folders
 
@@ -1468,6 +1743,96 @@ def _require_folder_answers(
                 path=str(path),
                 http_status=HTTPStatus.CONFLICT,
             )
+
+
+def _settings_of(host: Path) -> dict[str, Any]:
+    """Return what the settings file of ``host`` sets, or what a new one would."""
+    config = load_vault_config(host / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME)
+    if config is None:
+        seeded = _format_vault_yaml("", datetime.now(tz=UTC))
+        config = VaultConfig.model_validate(yaml.safe_load(seeded))
+    settings = config.model_dump(mode="json", exclude={"datacron_version", "vault_id", "created"})
+    settings["archive_tags"] = config.top_level_archive_tags
+    return settings
+
+
+def _readable_settings_of(host: Path) -> dict[str, Any] | None:
+    """Return the settings of ``host``; ``None`` when they cannot be read, never a guess."""
+    with suppress(OSError, ValueError, TypeError, yaml.YAMLError):
+        return _settings_of(host)
+    return None
+
+
+def _settings_question(
+    before: Mapping[str, Any] | None,
+    after: Mapping[str, Any] | None,
+    *,
+    old_host: Path,
+    new_host: Path,
+    locale: str,
+) -> str:
+    """Word what changes with the settings file, naming only what could be read."""
+    folders = {"old": str(old_host), "new": str(new_host)}
+    if (
+        before is not None
+        and after is not None
+        and before["excluded_folders"] == after["excluded_folders"]
+    ):
+        differing = sorted(key for key in before if before[key] != after.get(key))
+        return t(
+            "companion.errors.settings_change_other",
+            locale=locale,
+            names=", ".join(differing),
+            **folders,
+        )
+
+    def _left_out(settings: Mapping[str, Any] | None) -> str:
+        if settings is None:
+            return t("companion.errors.settings_unreadable", locale=locale)
+        names = ", ".join(settings["excluded_folders"])
+        return names or t("companion.errors.settings_none", locale=locale)
+
+    return t(
+        "companion.errors.settings_change_question",
+        locale=locale,
+        before=_left_out(before),
+        after=_left_out(after),
+        **folders,
+    )
+
+
+def _require_settings_answer(
+    values: Mapping[str, Any],
+    stored: CompanionProfile,
+    resolved: Mapping[str, Path],
+    *,
+    accepted: frozenset[str],
+    locale: str,
+) -> None:
+    """Ask before a save makes another settings file apply, excluded folders included."""
+    if not stored.vault_path:
+        return
+    memory = str(values.get("memory_vault_path", stored.memory_vault_path) or "")
+    field = "memory_vault_path" if memory else "vault_path"
+    typed = memory or str(values.get("vault_path", stored.vault_path) or "")
+    if not typed:
+        return
+    old_host = Path(stored.memory_vault_path or stored.vault_path).expanduser().resolve()
+    new_host = resolved.get(field) or Path(typed).expanduser().resolve()
+    # A folder that is gone holds no setting to compare with.
+    if old_host == new_host or not old_host.is_dir() or str(new_host) in accepted:
+        return
+    before = _readable_settings_of(old_host)
+    after = _readable_settings_of(new_host)
+    if before is not None and before == after:
+        return
+    raise CompanionRefusalError(
+        _settings_question(before, after, old_host=old_host, new_host=new_host, locale=locale),
+        code="settings_change",
+        field=field,
+        path=str(new_host),
+        http_status=HTTPStatus.CONFLICT,
+    )
 
 
 def _make_folder(path: Path, created: list[Path]) -> None:
@@ -1621,9 +1986,10 @@ async def save_companion_topology(
         "vault_path" in values
         and isinstance(values["vault_path"], str)
         and not values["vault_path"]
-        and current.profile.vault_path
+        and (current.profile.vault_path or get_settings().vault_root is None)
     ):
-        # Saving it would disconnect the panel while the assistants keep the vault.
+        # Saving it would disconnect the panel while the assistants keep the vault, or
+        # announce a saved topology when nothing names a vault.
         raise CompanionRefusalError(
             t("companion.errors.vault_path_required", locale=locale),
             code="vault_path_required",
@@ -1670,6 +2036,13 @@ async def save_companion_topology(
         extras,
         create_missing=create_missing,
         keep_missing=_requested_paths(payload, "keep_missing"),
+        locale=locale,
+    )
+    _require_settings_answer(
+        values,
+        current.profile,
+        resolved_fields,
+        accepted=_requested_paths(payload, "accept_settings"),
         locale=locale,
     )
     snap = write_companion_profile_cas(
@@ -1841,7 +2214,9 @@ async def save_vault_config(
     return {"vault_config_snapshot": vault_snap.to_dict()}
 
 
-def _backup_view(vault_root: Path | None, settings: Settings, lang: str) -> dict[str, Any]:
+def _backup_view(
+    vault_root: Path | None, settings: Settings, lang: str, *, folder_gone: bool = False
+) -> dict[str, Any]:
     """Describe the regular backup of the vault for the Home page card."""
     if vault_root is None:
         # Saying "none" here would be false when a backup exists for the vault to come.
@@ -1851,21 +2226,165 @@ def _backup_view(vault_root: Path | None, settings: Settings, lang: str) -> dict
     status = health.status
     if health.state == "moved" and status is not None:
         view["old"] = printable(status.vault)
-        view["command"] = configure_command(vault_root, settings.memory_root) or t(
-            "backup.notice.invisible_name", locale=lang
-        )
     elif status is not None:
         view["late"] = status.late
         view["last_complete"] = status.last_complete
         view["last_success"] = status.last_success
         view["last_error_at"] = status.last_error_at
-        view["reason"] = describe_last_error(status, locale=lang)
+        view["reason"] = _panel_reason(status, lang)
         view["emptied"] = describe_emptied(status, locale=lang)
-    else:
-        view["command"] = configure_command(vault_root, settings.memory_root) or t(
-            "backup.notice.invisible_name", locale=lang
-        )
+        profile = _backup_profile(settings.memory_root or vault_root)
+        if profile is not None:
+            view["last_copy"] = _last_complete_copy(profile, status.last_complete)
+            view["new_destination"] = _nothing_in_destination(profile)
+            view["documents_excluded"] = _documents_excluded(profile, settings)
+            # A command naming a folder that is gone would configure the wrong thing.
+            if view["documents_excluded"] and not folder_gone:
+                view["docs_command"] = _include_documents_command(profile, lang)
+            if health.state == "incomplete":
+                view["missing"] = _missing_names(profile, settings)
+    if status is None or health.state == "moved":
+        if folder_gone:
+            view["command_hidden"] = True
+        else:
+            view["command"] = configure_command(vault_root, settings.memory_root) or t(
+                "backup.notice.invisible_name", locale=lang
+            )
     return view
+
+
+def _include_documents_command(profile: BackupProfile, lang: str) -> str:
+    """Return the whole command that adds the person's own notes to this backup."""
+    command = configure_command(profile.vault_root, profile.memory_root)
+    if command is None:
+        return t("backup.notice.invisible_name", locale=lang)
+    return f"{command} --include-docs"
+
+
+def _nothing_in_destination(profile: BackupProfile) -> bool:
+    """Whether no archive is recorded in the folder the backup now goes to."""
+    current = os.path.normcase(profile.destination)
+    return not any(
+        record.kind == KIND_DESTINATION and os.path.normcase(record.directory) == current
+        for record in profile.archives
+    )
+
+
+def _bounded(probe: Callable[[], _Probed], fallback: _Probed) -> _Probed:
+    """Run a look at an archive folder, giving up on a share that does not answer."""
+    found: list[_Probed] = []
+    thread = threading.Thread(target=lambda: found.append(probe()), daemon=True)
+    thread.start()
+    thread.join(_ARCHIVE_PROBE_SECONDS)
+    return found[0] if found else fallback
+
+
+def _is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def _archived_problems(records: list[ArchiveRecord]) -> set[str]:
+    """Return what the first readable copy of an incomplete archive could not hold."""
+    for record in records:
+        try:
+            with zipfile.ZipFile(record.path) as archive:
+                if archive.getinfo(MANIFEST_NAME).file_size > _MANIFEST_PROBE_BYTES:
+                    continue
+                payload = json.loads(archive.read(MANIFEST_NAME).decode("utf-8"))
+            return {printable(f"{row['role']}/{row['path']}") for row in payload["problems"]}
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            RuntimeError,
+            NotImplementedError,
+            zipfile.BadZipFile,
+            zlib.error,
+        ):
+            continue
+    return set()
+
+
+def _missing_names(profile: BackupProfile, settings: Settings) -> dict[str, Any] | None:
+    """Name the files the newest archive lacks, when a copy of it can still be read."""
+    if not profile.archives:
+        return None
+    newest = max(profile.archives, key=lambda record: record.sequence)
+    copies = [record for record in profile.archives if record.set_id == newest.set_id]
+    names = _bounded(lambda: _archived_problems(copies), set[str]())
+    return _left_out_notes(names, settings) if names else None
+
+
+def _backup_profile(memory_base: Path) -> BackupProfile | None:
+    """Return the backup settings of a vault, or nothing when they cannot be read."""
+    try:
+        found = find_profile(memory_base)
+    except (BackupError, OSError, ValueError, TypeError, OverflowError):
+        return None
+    return None if found is None else found[1]
+
+
+def _panel_reason(status: BackupStatus, lang: str) -> str | None:
+    """Return the last error without the command advice: the card has a button for that."""
+    sentence = describe_last_error(status, locale=lang)
+    if sentence is None:
+        return None
+    return sentence.removesuffix(" " + t("backup.advice.run_again", locale=lang))
+
+
+def _last_complete_copy(profile: BackupProfile, known: str | None) -> dict[str, Any] | None:
+    """Say where the newest complete archive of the catalog was written.
+
+    Nothing when no record proves it: an empty catalog, or a newest record older than
+    ``known``, the last complete backup the settings remember. A copy whose file is not
+    there any more is said to be missing.
+    """
+    complete = [record for record in profile.archives if record.complete]
+    if not complete:
+        return None
+    newest = max(complete, key=lambda record: record.sequence)
+    copies = [record for record in complete if record.set_id == newest.set_id]
+    copies.sort(key=lambda item: item.kind != KIND_DESTINATION)
+    present = _bounded(
+        lambda: [item for item in copies if _is_file(item.path)], list[ArchiveRecord]()
+    )
+    record = present[0] if present else copies[0]
+    try:
+        if known and datetime.fromisoformat(record.created) < datetime.fromisoformat(known):
+            return None
+    except (TypeError, ValueError):
+        return None
+    view = {
+        "date": record.created,
+        "folder": printable(record.directory),
+        "only_local": record.kind == KIND_LOCAL,
+    }
+    if not present:
+        view["missing"] = True
+    if record.kind == KIND_DESTINATION and not record.history:
+        # A synced destination takes an archive without the stored change history.
+        view["without_history"] = True
+        full = next((item for item in present if item.kind == KIND_LOCAL and item.history), None)
+        if full is not None:
+            view["full_folder"] = printable(full.directory)
+    return view
+
+
+def _documents_excluded(profile: BackupProfile, settings: Settings) -> bool:
+    """Whether the archives leave out the person's own notes; no folder is walked.
+
+    The runbook vault of the settings wins over the stored one, as in a run. One declared
+    only by a client config is not read here.
+    """
+    if profile.include_documents:
+        return False
+    vault = os.path.normcase(os.path.abspath(profile.vault_root))
+    named = [*profile.write_folders, settings.runbook_vault or profile.runbook_vault]
+    return all(os.path.normcase(os.path.abspath(path)) != vault for path in named if path)
 
 
 def _backup_settings(profile: BackupProfile) -> Settings:
@@ -1916,8 +2435,15 @@ async def run_companion_backup(
         raise ValueError(_message("backup.error.io", {"detail": str(exc)})) from exc
     notices = [_message(notice.key, notice.params) for notice in outcome.notices]
     if outcome.documents_left_out:
+        form = "one" if outcome.documents_left_out == 1 else "other"
         notices.append(
-            _message("cli.backup.documents_left_out", {"count": outcome.documents_left_out})
+            _message(
+                f"companion.home.backup_documents_left_out_{form}",
+                {
+                    "count": outcome.documents_left_out,
+                    "command": _include_documents_command(profile, locale),
+                },
+            )
         )
     return {
         "status": outcome.status,
@@ -1925,6 +2451,14 @@ async def run_companion_backup(
         "documents_left_out": outcome.documents_left_out,
         "notices": notices,
     }
+
+
+def _left_out_notes(paths: set[str], settings: Settings) -> dict[str, Any]:
+    """Count the notes an index pass could not take, and name the first of them."""
+    shown = sorted(paths)[:_LEFT_OUT_NOTES_SHOWN]
+    if SecretRedactor.retrieval_enabled(settings):
+        shown = SecretRedactor.from_settings(settings).redact_value(shown)
+    return {"count": len(paths), "paths": shown}
 
 
 async def run_companion_sync(
@@ -1940,14 +2474,33 @@ async def run_companion_sync(
     _require_writable_companion(settings, locale)
     _require_folders_present(settings, vault_root, locale)
     resolved_root = _require_vault(vault_root, locale)
+    stored_config = read_vault_config_snapshot(resolved_root, settings=settings)
+    if stored_config.present and not stored_config.valid:
+        raise CompanionRefusalError(
+            t("companion.errors.vault_config_unusable", locale=locale),
+            code="vault_config_invalid",
+        )
     sidecar_target = settings.memory_root if settings.memory_root is not None else resolved_root
     initialize_vault(sidecar_target)
     cfg_path = sidecar_vault_config(resolved_root, settings=settings)
     vault_cfg = load_vault_config(cfg_path) or VaultConfig()
     full_rebuild = bool(payload.get("rebuild", False))
+    unreadable: set[str] = set()
+    undecodable: set[str] = set()
     if full_rebuild:
-        rebuild_stats = await rebuild_index_atomic(resolved_root, settings, vault_cfg)
-        return {"mode": "rebuild", "stats": dict(rebuild_stats)}
+        rebuild_stats = await rebuild_index_atomic(
+            resolved_root,
+            settings,
+            vault_cfg,
+            unreadable_paths=unreadable,
+            undecodable_paths=undecodable,
+        )
+        return {
+            "mode": "rebuild",
+            "stats": dict(rebuild_stats),
+            "unreadable": _left_out_notes(unreadable, settings),
+            "undecodable": _left_out_notes(undecodable, settings),
+        }
     db_path = sidecar_index_db(resolved_root, settings=settings)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     reader = build_configured_reader(
@@ -1962,8 +2515,20 @@ async def run_companion_sync(
     )
     await store.open(db_path)
     try:
-        rec_stats = await reconcile(store, reader, chunker, mtime_gate=False)
-        return {"mode": "incremental", "stats": dict(rec_stats)}
+        rec_stats = await reconcile(
+            store,
+            reader,
+            chunker,
+            mtime_gate=False,
+            unreadable_paths=unreadable,
+            undecodable_paths=undecodable,
+        )
+        return {
+            "mode": "incremental",
+            "stats": dict(rec_stats),
+            "unreadable": _left_out_notes(unreadable, settings),
+            "undecodable": _left_out_notes(undecodable, settings),
+        }
     finally:
         await store.close()
 
@@ -2034,15 +2599,194 @@ def _migration_options(payload: Mapping[str, Any], locale: str) -> _MigrationOpt
     return _MigrationOptions(keep_source, cleanup_only, client, install_scope)
 
 
-def _client_ids_to_reconfigure(vault_root: Path, client: str, install_scope: str) -> list[str]:
+def _client_ids_to_reconfigure(vault_root: Path, client: str, scope: str) -> list[str]:
     if client != CLIENT_ALL:
         return [client]
-    scopes = {
+    targets = discover_targets(scopes=(scope,), project_dir=vault_root)
+    return sorted({target.client_id for target in targets})
+
+
+# What each assistant without a rules file of its own is told to hold, pasted by hand.
+_MANUAL_PROTOCOL_LINES: Final[dict[str, str]] = {
+    CLAUDE_DESKTOP: SESSION_START_INSTRUCTION,
+    CURSOR: PROTOCOL_BLOCK,
+}
+
+
+def _manual_steps() -> list[dict[str, str]]:
+    """Return the line to paste for each detected assistant that needs it done by hand."""
+    return [
+        {
+            "client_id": client_id,
+            "display_name": client_display_name(client_id),
+            "line": _MANUAL_PROTOCOL_LINES[client_id],
+        }
+        for client_id in detect_clients(include=tuple(_MANUAL_PROTOCOL_LINES))
+    ]
+
+
+def _word_manual_protocols(report: dict[str, Any], locale: str) -> None:
+    """Say on screen that a step by hand is not a passed check, and only when it applies."""
+    for check in report.get("checks", []):
+        details = check.get("details") or {}
+        if check.get("name") != "client_protocols" or check.get("status") != "ok":
+            continue
+        manual = details.get("manual") or []
+        if not manual:
+            continue
+        detected = detect_clients()
+        mine = [client_id for client_id in manual if client_id in detected]
+        details["manual"] = mine
+        if mine:
+            check["manual_step"] = True
+            step = t(
+                "companion.doctor.manual_step_summary",
+                locale=locale,
+                names=", ".join(client_display_name(client_id) for client_id in mine),
+            )
+            check["summary"] = f"{check['summary']} {step}" if details.get("current") else step
+        elif not details.get("current"):
+            check["summary"] = t("doctor_check.protocols_none_summary", locale=locale)
+
+
+def _scopes_of(install_scope: str) -> tuple[str, ...]:
+    return {
         INSTALL_SCOPE_USER: (SCOPE_USER,),
         INSTALL_SCOPE_PROJECT: (SCOPE_PROJECT,),
     }.get(install_scope, (SCOPE_USER, SCOPE_PROJECT))
-    targets = discover_targets(scopes=scopes, project_dir=vault_root)
-    return sorted({target.client_id for target in targets})
+
+
+def _pairs_holding_the_vault(
+    vault_root: Path, client: str, scopes: tuple[str, ...]
+) -> list[tuple[str, str]]:
+    """Return the (client, scope) pairs among ``scopes`` whose entry names ``vault_root``.
+
+    Only a config file that already exists is looked at, so nothing here can lead to
+    a new entry.
+    """
+    if not scopes:
+        return []
+    include = None if client == CLIENT_ALL else (client,)
+    pairs: list[tuple[str, str]] = []
+    for target in discover_unregistration_targets(
+        scopes=scopes, project_dir=vault_root, include=include
+    ):
+        try:
+            env = read_datacron_env(target)
+        except (MCPClientError, OSError, ValueError, RuntimeError, RecursionError):
+            continue  # The cleanup of the source still refuses what it cannot check.
+        if env is not None and env_names_vault(env, vault_root):
+            pairs.append((target.client_id, target.scope))
+    return pairs
+
+
+def _folder_entries_elsewhere(vault_root: Path, client: str) -> list[str]:
+    """Name the assistants whose entry in the vault folder names another folder.
+
+    A renamed or moved notes folder takes these settings files with it. They are never
+    rewritten without being asked: a synced folder can hold the path of another computer,
+    and an unplugged disk looks the same.
+    """
+    include = None if client == CLIENT_ALL else (client,)
+    names: list[str] = []
+    for target in discover_unregistration_targets(
+        scopes=(SCOPE_PROJECT,), project_dir=vault_root, include=include
+    ):
+        env = _read_registration(target, vault_root, None)[1] or {}
+        named = env.get(ENV_VAULT_ROOT)
+        if not isinstance(named, str) or not named.strip() or env_names_vault(env, vault_root):
+            continue
+        # The way out only writes for a program that is here.
+        if _is_installed(vault_root, target.client_id, target.scope):
+            names.append(target.display_name)
+    return names
+
+
+def _folder_elsewhere_warnings(
+    vault_root: Path, client: str, key: str, *, locale: str
+) -> list[str]:
+    """Say which entries of the vault folder are not changed, and how to update them."""
+    names = _folder_entries_elsewhere(vault_root, client)
+    if not names:
+        return []
+    return [
+        t(
+            f"{key}_several" if len(names) > 1 else key,
+            locale=locale,
+            names=", ".join(names),
+            choice=t("companion.choices.scope_project", locale=locale),
+            section=t("companion.mcp.advanced", locale=locale),
+            page=t("companion.nav.mcp", locale=locale),
+            button=t("companion.mcp.configure_button", locale=locale),
+        )
+    ]
+
+
+def _is_installed(vault_root: Path, client_id: str, scope: str) -> bool:
+    return bool(discover_targets(scopes=(scope,), project_dir=vault_root, include=(client_id,)))
+
+
+def _left_alone_warnings(vault_root: Path, client: str, *, locale: str) -> list[str]:
+    """Say which entries of this vault no run can write: their program is not here."""
+    names = [
+        f"{client_display_name(client_id)} "
+        f"({t(f'companion.choices.scope_short_{scope}', locale=locale)})"
+        for client_id, scope in _pairs_holding_the_vault(
+            vault_root, client, (SCOPE_USER, SCOPE_PROJECT)
+        )
+        if not _is_installed(vault_root, client_id, scope)
+    ]
+    if not names:
+        return []
+    return [t("companion.mcp.warn_not_updated", locale=locale, names=", ".join(names))]
+
+
+def _held_setting(vault_root: Path, client_id: str, scope: str) -> tuple[bool, bool]:
+    current = existing_client_settings(vault_root, client_id, scope)
+    return (bool(current[0]), bool(current[1])) if current is not None else (False, False)
+
+
+def _reconfiguration_runs(
+    vault_root: Path, client: str, install_scope: str
+) -> list[tuple[str, str, bool, bool]]:
+    """Return the setup runs of a migration as (client, scope, write, read_only).
+
+    The chosen scopes come first, then the pairs of another scope that already hold an
+    entry for this vault. Each run covers one scope, never both at once.
+    """
+    chosen = _scopes_of(install_scope)
+    runs: list[tuple[str, str, bool, bool]] = []
+    for scope in chosen:
+        groups: dict[tuple[bool, bool], list[str]] = {}
+        for client_id in _client_ids_to_reconfigure(vault_root, client, scope):
+            # A named assistant without a settings file in one of two scopes is left out
+            # of that scope, as one run over both did.
+            if (
+                client != CLIENT_ALL
+                and len(chosen) > 1
+                and scope == SCOPE_PROJECT
+                and not discover_targets(
+                    scopes=(scope,), project_dir=vault_root, include=(client_id,)
+                )
+            ):
+                continue
+            groups.setdefault(_held_setting(vault_root, client_id, scope), []).append(client_id)
+        if client == CLIENT_ALL and len(groups) == 1:
+            (write, read_only), _ids = next(iter(groups.items()))
+            runs.append((CLIENT_ALL, scope, write, read_only))
+        else:
+            runs.extend(
+                (client_id, scope, write, read_only)
+                for (write, read_only), ids in groups.items()
+                for client_id in ids
+            )
+    others = tuple(scope for scope in (SCOPE_USER, SCOPE_PROJECT) if scope not in chosen)
+    runs.extend(
+        (client_id, scope, *_held_setting(vault_root, client_id, scope))
+        for client_id, scope in _pairs_holding_the_vault(vault_root, client, others)
+        if _is_installed(vault_root, client_id, scope)
+    )
+    return runs
 
 
 async def _reconfigure_clients(
@@ -2059,57 +2803,181 @@ async def _reconfigure_clients(
     vault: rewriting an entry must neither grant write access to a read-only client nor
     take it from a writable one. The plan asks setup to keep them (``keep_client_write``),
     which resolves every config file, so every scope of a client, on its own; the grouping
-    below only decides how many runs there are. A client with no entry for the vault is
+    only decides how many runs there are. A client with no entry for the vault is
     registered without write folders, and a config that cannot be read is reported as
-    failed. Clients sharing one setting are written in one run; otherwise each client
-    gets its own run.
+    failed. Clients of one scope sharing one setting are written in one run; otherwise
+    each client gets its own run.
 
     Returns the installs, the client errors and the setup warnings (deduplicated, in
     order). When ``client`` is ``all`` and no client is found, nothing is written and
     the warning says why.
     """
-    groups: dict[tuple[bool, bool], list[str]] = {}
-    for client_id in _client_ids_to_reconfigure(vault_root, client, install_scope):
-        current = existing_client_settings(vault_root, client_id, install_scope)
-        key = (bool(current[0]), bool(current[1])) if current is not None else (False, False)
-        groups.setdefault(key, []).append(client_id)
-    if client == CLIENT_ALL and not groups:
-        return [], [], [no_target_warning(client, install_scope, locale=locale)]
-    runs: list[tuple[str, bool, bool]] = []
-    if client == CLIENT_ALL and len(groups) == 1:
-        (write, read_only), _ids = next(iter(groups.items()))
-        runs.append((CLIENT_ALL, write, read_only))
-    else:
-        runs.extend(
-            (client_id, write, read_only)
-            for (write, read_only), ids in groups.items()
-            for client_id in ids
-        )
+    runs = _reconfiguration_runs(vault_root, client, install_scope)
+    left_alone = _left_alone_warnings(vault_root, client, locale=locale)
+    if client == CLIENT_ALL and not runs:
+        return [], [], [no_target_warning(client, install_scope, locale=locale), *left_alone]
     installs: list[InstallOutcome] = []
     errors: list[str] = []
-    warnings: list[str] = []
-    for run_client, write, read_only in runs:
-        result = await run_setup(
-            SetupPlan(
-                vault_path=vault_root,
-                memory_vault_path=memory_root,
-                build_index=False,
-                enable_write=write,
-                write_paths=default_write_paths(vault_root, memory_root=memory_root)
-                if write
-                else [],
-                client=run_client,
-                install_scope=install_scope,
-                read_only=True if read_only else None,
-                locale=locale,
-                claude_clients_as_detected=True,
-                keep_client_write=True,
-            )
+    warnings: list[str] = list(left_alone)
+    for position, (run_client, run_scope, write, read_only) in enumerate(runs):
+        plan = SetupPlan(
+            vault_path=vault_root,
+            memory_vault_path=memory_root,
+            build_index=False,
+            enable_write=write,
+            write_paths=default_write_paths(vault_root, memory_root=memory_root) if write else [],
+            client=run_client,
+            install_scope=run_scope,
+            read_only=True if read_only else None,
+            locale=locale,
+            claude_clients_as_detected=True,
+            keep_client_write=True,
         )
+        try:
+            result = await run_setup(plan)
+        except (ValueError, OSError) as exc:
+            if not position:
+                raise
+            # Entries are already written: the refusal is a failed row, not a lost result.
+            installs.extend(_refused_rows(plan, exc, locale=locale))
+            continue
         installs.extend(result.client_installs)
         errors.extend(result.client_errors)
         warnings.extend(result.warnings)
     return installs, errors, list(dict.fromkeys(warnings))
+
+
+def _refused_rows(plan: SetupPlan, refusal: Exception, *, locale: str) -> list[InstallOutcome]:
+    """Report a run that setup refused as one failed row per entry it was to write."""
+    detail = _without_command_line_advice(str(refusal), locale)
+    include = None if plan.client == CLIENT_ALL else (plan.client,)
+    return [
+        InstallOutcome(
+            target.client_id,
+            target.display_name,
+            target.scope,
+            target.config_path,
+            installed=False,
+            detail=detail,
+        )
+        for target in discover_targets(
+            scopes=_scopes_of(plan.install_scope), project_dir=plan.vault_path, include=include
+        )
+    ]
+
+
+def _name_scopes(text: str, locale: str) -> str:
+    """Replace "Name (user)" and "Name (project)" with the words of the panel."""
+    for client_id in ALL_CLIENT_IDS:
+        name = client_display_name(client_id)
+        for scope in (SCOPE_USER, SCOPE_PROJECT):
+            readable = t(f"companion.choices.scope_short_{scope}", locale=locale)
+            text = text.replace(f"{name} ({scope})", f"{name} ({readable})")
+    return text
+
+
+def _filled_values(
+    message: str, key: str, fields: tuple[str, ...], locale: str
+) -> dict[str, str] | None:
+    """Return what ``message`` holds in ``fields`` when it is the catalog text ``key``."""
+    template = t(key, locale=locale, **{field: f"\0{field}\0" for field in fields})
+    parts = re.split("\0(\\w+)\0", template)
+    pattern = re.escape(parts[0])
+    seen: set[str] = set()
+    for field, text in zip(parts[1::2], parts[2::2], strict=True):
+        pattern += f"(?P={field})" if field in seen else f"(?P<{field}>.*?)"
+        seen.add(field)
+        pattern += re.escape(text)
+    found = re.fullmatch(pattern, message, re.DOTALL)
+    return None if found is None else found.groupdict()
+
+
+# Setup messages whose text or advice belongs to the command line, which the panel is not.
+_COMMAND_LINE_ADVICE: Final[tuple[tuple[str, tuple[str, ...], str], ...]] = (
+    (
+        "cli.setup.client_not_registered_memory_differs",
+        ("clients",),
+        "companion.mcp.warn_not_connected_memory",
+    ),
+    ("cli.setup.memory_vaults_differ", ("paths",), "companion.mcp.warn_memory_differs"),
+    ("cli.setup.memory_layouts_differ", ("paths",), "companion.mcp.warn_memory_differs"),
+    ("cli.setup.memory_vault_kept", ("path",), "companion.mcp.warn_memory_kept"),
+    (
+        "cli.setup.docs_memory_hidden",
+        ("count", "vault", "memory_vault"),
+        "companion.mcp.warn_docs_memory_hidden",
+    ),
+    (
+        "cli.setup.memory_vault_hidden",
+        ("count", "memory_vault"),
+        "companion.mcp.warn_memory_vault_hidden",
+    ),
+    ("cli.setup.config_does_not_load", ("path", "detail"), "companion.mcp.warn_config_not_loaded"),
+)
+
+
+def _without_command_line_advice(message: str, locale: str) -> str:
+    for source, fields, replacement in _COMMAND_LINE_ADVICE:
+        values = _filled_values(message, source, fields, locale)
+        if values is not None:
+            page = t("companion.nav.vaults", locale=locale)
+            if "paths" in values or "clients" in values:
+                values = {"value": values.get("paths", values.get("clients", ""))}
+            return t(replacement, locale=locale, page=page, **values)
+    return message
+
+
+def _panel_warnings(warnings: list[str], *, differ: str | None, locale: str) -> list[str]:
+    """Reword the warnings that carry write folders of the entries.
+
+    Those folders are values of the entries, which do not leave the server. ``differ``
+    is the sentence that stands for their list; ``None`` when mixed rights were asked for.
+    A folder a policy removed is said once, without its path.
+    """
+    worded: list[str] = []
+    outside_said = False
+    for message in warnings:
+        if _filled_values(message, "cli.setup.settings_differ", ("details",), locale) is not None:
+            if differ is not None:
+                worded.append(differ)
+        elif (
+            _filled_values(message, "cli.setup.write_path_outside_allowed_roots", ("path",), locale)
+            is not None
+        ):
+            if not outside_said:
+                worded.append(t("companion.mcp.warn_folders_outside_policy", locale=locale))
+            outside_said = True
+        else:
+            worded.append(message)
+    return worded
+
+
+def _companion_messages(messages: list[str], *, client: str, locale: str) -> list[str]:
+    """Word the setup messages with the names the panel shows, not ids or scope codes."""
+    known: dict[str, str] = {}
+    if client == CLIENT_NONE:
+        detected: tuple[str, ...] = ()
+    else:
+        detected = detect_clients(include=None if client == CLIENT_ALL else (client,))
+    if detected:
+        names = ", ".join(client_display_name(client_id) for client_id in detected)
+        known[no_target_warning(client, INSTALL_SCOPE_PROJECT, locale=locale)] = t(
+            "companion.mcp.warn_no_project_settings", locale=locale, names=names
+        )
+    if client not in (CLIENT_ALL, CLIENT_NONE):
+        for scope in INSTALL_SCOPE_CHOICES:
+            known.setdefault(
+                no_target_warning(client, scope, locale=locale),
+                t(
+                    "companion.mcp.warn_not_found",
+                    locale=locale,
+                    names=client_display_name(client),
+                ),
+            )
+    return [
+        _name_scopes(_without_command_line_advice(known.get(message, message), locale), locale)
+        for message in messages
+    ]
 
 
 def _migration_payload(
@@ -2121,6 +2989,7 @@ def _migration_payload(
     client_errors: list[str],
     profile_updated: bool,
     warnings: list[str],
+    policy: EnterprisePolicy | None = None,
 ) -> dict[str, Any]:
     return {
         "migration": {
@@ -2141,6 +3010,7 @@ def _migration_payload(
                     "scope": item.scope,
                     "installed": item.installed,
                     "detail": item.detail,
+                    "write": _entry_write(item.env, policy),
                 }
                 for item in installs
             ],
@@ -2163,8 +3033,11 @@ async def _run_engine(
         kwargs["locale"] = locale
     try:
         return await migrate_vault_to_dual(vault_path, memory_path, **kwargs)
-    except MigrationError:
-        raise
+    except MigrationError as exc:
+        worded = _name_scopes(str(exc), locale)
+        if worded == str(exc):
+            raise
+        raise type(exc)(worded) from exc
     except OSError as exc:
         raise MigrationError(
             t("companion.errors.migration_os_error", locale=locale, detail=str(exc))
@@ -2187,10 +3060,12 @@ def _require_migration_folders(
     _require_absolute(vault_str, "vault_path", locale)
     _require_absolute(memory_str, "memory_vault_path", locale)
     vault_path = Path(vault_str).expanduser().resolve()
+    memory_path = Path(memory_str).expanduser().resolve()
+    _refuse_home_folder(vault_path, "vault_path", locale)
+    _refuse_home_folder(memory_path, "memory_vault_path", locale)
     vault_state = check_folder(vault_path)
     if vault_state != "ready":
         raise _folder_refusal(vault_state, vault_path, "vault_path", locale)
-    memory_path = Path(memory_str).expanduser().resolve()
     state = check_folder(memory_path)
     if state == "ready":
         return
@@ -2213,6 +3088,8 @@ async def run_companion_migration(
     when the request confirms it, is the source removed through the engine's
     cleanup-only mode. A cleanup refused at that point is a warning on the successful
     migration. ``cleanup_only`` alone finishes an earlier migration whose source was kept.
+    ``preview`` writes nothing: it checks the two folders and says whether the memory
+    folder would be created, for the question the page asks before the run.
     """
     profile_snap = read_companion_profile(profile_path)
     locale = companion_locale(profile_path)
@@ -2224,6 +3101,16 @@ async def run_companion_migration(
     )
     if not vault_str or not mem_str:
         raise ValueError(t("companion.errors.migration_paths_required", locale=locale))
+    if payload.get("preview") is True:
+        _require_migration_folders(
+            vault_str,
+            mem_str,
+            profile=profile_snap.profile,
+            cleanup_only=False,
+            locale=locale,
+        )
+        state = check_folder(Path(mem_str).expanduser().resolve())
+        return {"preview": {"memory_missing": state == "missing"}}
     options = _migration_options(payload, locale)
     vault_path, memory_path = Path(vault_str), Path(mem_str)
     _require_migration_folders(
@@ -2242,7 +3129,7 @@ async def run_companion_migration(
             installs=[],
             client_errors=[],
             profile_updated=False,
-            warnings=list(cleaned.warnings),
+            warnings=[_name_scopes(item, locale) for item in cleaned.warnings],
         )
     result = await _run_engine(
         vault_path,
@@ -2263,7 +3150,22 @@ async def run_companion_migration(
             install_scope=options.install_scope,
             locale=locale,
         )
-        warnings.extend(client_warnings)
+        warnings.extend(
+            _companion_messages(
+                _panel_warnings(client_warnings, differ=None, locale=locale),
+                client=options.client,
+                locale=locale,
+            )
+        )
+        if SCOPE_PROJECT not in _scopes_of(options.install_scope):
+            warnings.extend(
+                _folder_elsewhere_warnings(
+                    result.vault_path,
+                    options.client,
+                    "companion.mcp.folder_elsewhere_after_migration",
+                    locale=locale,
+                )
+            )
     source_cleaned = False
     if not options.keep_source and client_reconfiguration_failed(installs, client_errors):
         warnings.append(t("migration.warning.cleanup_skipped_client_errors", locale=locale))
@@ -2293,7 +3195,8 @@ async def run_companion_migration(
         installs=installs,
         client_errors=client_errors,
         profile_updated=profile_updated,
-        warnings=[*warnings, *profile_warnings],
+        warnings=[_name_scopes(item, locale) for item in [*warnings, *profile_warnings]],
+        policy=load_system_policy()[1],
     )
 
 
@@ -2530,8 +3433,15 @@ async def run_companion_mcp_setup(
     _require_folders_present(settings, vault_root, locale)
     resolved_root = _require_vault(vault_root, locale)
     client = str(payload.get("client", "all")).strip()
-    scope = str(payload.get("install_scope", "both")).strip()
-    requested_write = bool(payload.get("enable_write", profile_snap.profile.enable_write))
+    scope = str(payload.get("install_scope", INSTALL_SCOPE_USER)).strip()
+    # "keep_write" is the untouched box of the page: each entry keeps the right it has, and
+    # nothing is stored in the profile, whose value also drives undo in the inbox.
+    keep_write = "keep_write" in payload
+    if keep_write and ("enable_write" in payload or payload["keep_write"] is not True):
+        raise ValueError(t("companion.errors.write_choice_conflict", locale=locale))
+    requested_write = not keep_write and bool(
+        payload.get("enable_write", profile_snap.profile.enable_write)
+    )
     if settings.read_only and requested_write:
         raise ReadOnlyModeError(t("companion.errors.read_only_policy", locale=locale))
     _, active_policy = load_system_policy()
@@ -2567,25 +3477,59 @@ async def run_companion_mcp_setup(
         vault_path=resolved_root,
         memory_vault_path=settings.memory_root,
         build_index=False,
-        enable_write=enable_write,
+        enable_write=None if keep_write else enable_write,
         write_paths=write_roots,
+        keep_client_write=keep_write,
         client=client,
         install_scope=scope,
         durability=durability,
         default_durability=profile_snap.profile.durability,
         tool_profile=tool_profile,
-        read_only=True if settings.read_only else None,
+        # A ticked box lifts the read-only mode an entry holds, or it would give nothing.
+        read_only=True
+        if settings.read_only
+        else (False if "enable_write" in payload and enable_write else None),
         locale=locale,
         claude_clients_as_detected=True,
     )
+    plans = [plan]
+    if client != CLIENT_NONE and scope == INSTALL_SCOPE_USER:
+        # The whole-computer scope covers the entries of this vault that sit in its
+        # folder: they override the others there. Only existing ones, one at a time.
+        plans.extend(
+            replace(plan, client=client_id, install_scope=entry_scope)
+            for client_id, entry_scope in _pairs_holding_the_vault(
+                resolved_root, client, (SCOPE_PROJECT,)
+            )
+            if _is_installed(resolved_root, client_id, entry_scope)
+        )
     # A Single-Vault panel lets setup keep the memory vault of an existing entry, which
-    # it would create when that folder is gone.
-    inherited = _inherit_memory_vault(plan, []).memory_vault_path
-    if inherited is not None and check_folder(inherited) != "ready":
-        raise _folder_unavailable(inherited, None, locale)
-    res = await run_setup(plan)
-    warnings = list(res.warnings)
-    if "enable_write" in payload and any(item.installed for item in res.client_installs):
+    # it would create when that folder is gone. That folder is checked for every run before
+    # the first one writes; setup can still refuse a later run for another reason.
+    for each in plans:
+        inherited = _inherit_memory_vault(each, []).memory_vault_path
+        if inherited is not None and check_folder(inherited) != "ready":
+            raise _folder_unavailable(inherited, None, locale)
+    try:
+        results, refused = await _run_in_turn(plans, locale=locale)
+    except ValueError as exc:
+        # The first run refuses in the words of the command line, which the page is not.
+        worded = _without_command_line_advice(str(exc), locale)
+        if worded == str(exc):
+            raise
+        raise type(exc)(worded) from exc
+    installs = [item for res in results for item in res.client_installs] + refused
+    differ = None
+    if not keep_write:
+        names = {item.display_name for item in installs if item.installed}
+        differ = t(
+            "companion.mcp.warn_settings_differ", locale=locale, names=", ".join(sorted(names))
+        )
+    warnings = _panel_warnings(
+        [warning for res in results for warning in res.warnings], differ=differ, locale=locale
+    )
+    warnings.extend(_unwritten_warnings(resolved_root, client, scope, locale=locale))
+    if "enable_write" in payload and any(item.installed for item in installs):
         warnings.extend(
             _persist_enable_write(enable_write, profile_path=profile_path, locale=locale)
         )
@@ -2598,13 +3542,49 @@ async def run_companion_mcp_setup(
                 "config_path": str(item.config_path),
                 "installed": item.installed,
                 "detail": item.detail,
+                "write": _entry_write(item.env, active_policy),
             }
-            for item in res.client_installs
+            for item in installs
         ],
-        "errors": list(res.client_errors),
-        "warnings": warnings,
-        "stdio_config": res.stdio_config,
+        "errors": _companion_messages(
+            [error for res in results for error in res.client_errors],
+            client=client,
+            locale=locale,
+        ),
+        "warnings": _companion_messages(
+            list(dict.fromkeys(warnings)), client=client, locale=locale
+        ),
+        "stdio_config": results[0].stdio_config,
     }
+
+
+async def _run_in_turn(
+    plans: list[SetupPlan], *, locale: str
+) -> tuple[list[SetupResult], list[InstallOutcome]]:
+    """Run the plans one by one; a refusal after the first one is a failed row.
+
+    The first run has written by then: its result and the stored choice are kept.
+    """
+    results = [await run_setup(plans[0])]
+    refused: list[InstallOutcome] = []
+    for plan in plans[1:]:
+        try:
+            results.append(await run_setup(plan))
+        except (ValueError, OSError) as exc:
+            refused.extend(_refused_rows(plan, exc, locale=locale))
+    return results, refused
+
+
+def _unwritten_warnings(vault_root: Path, client: str, scope: str, *, locale: str) -> list[str]:
+    """Say which entries a configuration of ``scope`` did not write."""
+    if client == CLIENT_NONE:
+        return []
+    warnings = _left_alone_warnings(vault_root, client, locale=locale)
+    if scope == INSTALL_SCOPE_USER:
+        warnings += _folder_elsewhere_warnings(
+            vault_root, client, "companion.mcp.folder_elsewhere", locale=locale
+        )
+    return warnings
 
 
 def _persist_enable_write(
@@ -2711,6 +3691,7 @@ async def get_companion_doctor(
     resolved_root = _require_vault(vault_root, locale)
     report = await run_doctor_async(resolved_root, settings=settings, locale=locale)
     payload_dict = report.to_dict()
+    _word_manual_protocols(payload_dict, locale)
     if SecretRedactor.retrieval_enabled(settings):
         redactor = SecretRedactor.from_settings(settings)
         payload_dict = redactor.redact_value(payload_dict)

@@ -159,7 +159,8 @@ Both wizard-only checks were run by hand in Windows Sandbox on 2026-09-21, again
 the installer built from `ec25335`.
 
 - `/RESETCONFIG`, then "Keep my current Datacron configuration" on the reinstall
-  page: the page opens with Reset pre-selected, which is the switch seeding the
+  page: the page opens with "Reset configuration and rebuild the generated index" (now
+  **Reset these settings to the default ones**) pre-selected, which is the switch seeding the
   choice rather than making it, and `VAULT.yaml` came out byte for byte identical
   (`88f8f004...`, before and after).
 - A vault path containing a double quote, delivered through the recorded vault of a

@@ -47,7 +47,7 @@ from datacron.backup_health import moved_notice
 from datacron.bootstrap import initialize_vault
 from datacron.cli_backup import register_backup_commands
 from datacron.cli_enterprise import register_enterprise_commands
-from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP
+from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP, apply_help_layout
 from datacron.cli_library import app as library_app
 from datacron.cli_locale import ENV_CLI_LANG, cli_locale, resolve_cli_locale
 from datacron.cli_locale import ct as t
@@ -340,6 +340,8 @@ register_backup_commands(app)
 # A word typed by habit gets its answer, whatever follows it.
 _ANSWER_ONLY: Final[dict[str, bool]] = {"allow_extra_args": True, "ignore_unknown_options": True}
 _QUIET_COMMANDS: Final[frozenset[str]] = frozenset({"reorganize", "library", "installer-probe"})
+# The folder proposed, under Documents, when setup is started from the user folder.
+_PROPOSED_VAULT_FOLDER: Final[str] = "Datacron"
 # Command words, not prose: they are typed, so they are never translated.
 _INIT_COMMAND: Final[tuple[str, ...]] = ("datacron", "init")
 _SETUP_COMMAND: Final[tuple[str, ...]] = ("datacron", "setup")
@@ -402,6 +404,11 @@ def _unknown_scope_text(scope: str) -> str:
 def _machine_text(key: str, **values: object) -> str:
     """Return catalog text in the default locale, for output a program may parse."""
     return catalog_t(key, locale=DEFAULT_LOCALE, **values)
+
+
+def _mark(succeeded: bool) -> str:
+    """Say in a word what became of one client file."""
+    return t("cli.common.mark_ok") if succeeded else t("cli.common.mark_failed")
 
 
 def _yes_no(value: bool) -> str:
@@ -600,17 +607,17 @@ def status(
         _print(t("cli.status.extra_vaults", extra_vaults=extra_str))
     _print_initialized(vault_root, dedicated, assistants, initialized=config is not None)
     if config is not None:
-        _print(f"  vault_id:   {config.vault_id or t('cli.common.unknown')}")
+        _print(t("cli.status.vault_id_line", vault_id=config.vault_id or t("cli.common.unknown")))
         _print(t("cli.status.created_line", created=config.created or t("cli.common.unknown")))
-    _print(f"  notes:      {note_count}")
-    _print(f"  index:      {index_status} ({db_path})")
+    _print(t("cli.status.notes_line", count=note_count))
+    _print(t("cli.status.index_line", state=index_status, path=db_path))
     repair = {
         t("cli.status.index_empty"): _INDEX_COMMAND,
         t("cli.status.index_corrupt"): _REINDEX_COMMAND,
     }.get(index_status)
     if repair is not None:
         _print_command(repair, _vault_options(vault_root, dedicated))
-    _print(f"  regex:      {_regex_backend_label(settings)}")
+    _print(t("cli.status.search_line", state=_regex_backend_label(settings)))
     _print(t("cli.status.log_line", path=log_dir / today_log))
     _log_completion("status", started)
 
@@ -2498,19 +2505,28 @@ def _print_switch_back(left: Sequence[AssistantEntry], client: str) -> None:
         return
     settings = {(e.vault, e.memory, e.runbook, e.can_write, e.write_paths) for e in left}
     together = client == CLIENT_ALL and len(settings) == 1
-    _print(t("cli.setup.switch_back"))
+    printable_commands: list[tuple[AssistantEntry, list[str]]] = []
     for entry in reachable[:1] if together else reachable:
         command = [*_SETUP_COMMAND, "--client", CLIENT_ALL if together else entry.client_id]
         command += ["--scope", INSTALL_SCOPE_USER]
-        # Setup only prints a snippet for Claude Code alone: running it moves nothing.
-        if entry.client_id == CLIENT_CLAUDE_CODE and not together:
-            _print(t("cli.setup.switch_back_snippet", old=entry.vault))
         if entry.can_write:
             command.append("--enable-write")
         options = _vault_options(entry.vault, entry.memory)
         if entry.runbook is not None:
             options.append(("--runbook-vault", entry.runbook))
-        _print_command(command, options)
+        lines = cli_support.command_lines(command, options)
+        # A folder a terminal cannot show as it is gets no command, so no sentence about one.
+        if lines:
+            printable_commands.append((entry, lines))
+    if not printable_commands:
+        return
+    _print(t("cli.setup.switch_back"))
+    for entry, lines in printable_commands:
+        # Setup only prints a snippet for Claude Code alone: running it moves nothing.
+        if entry.client_id == CLIENT_CLAUDE_CODE and not together:
+            _print(t("cli.setup.switch_back_snippet", old=entry.vault))
+        for line in lines:
+            _print(line)
         if entry.can_write:
             _print_write_differences(entry)
 
@@ -2707,7 +2723,7 @@ def _render_migration_clients(outcome: MigrationResult) -> None:
         _print("")
         _print(t("cli.setup.clients_registered"))
         for install in outcome.client_installs:
-            mark = "ok " if install.installed else "err"
+            mark = _mark(install.installed)
             detail = "" if install.installed else f" - {install.detail}"
             _print(
                 f"  [{mark}] {install.display_name} ({install.scope}): "
@@ -2829,10 +2845,24 @@ def _prompt_memory_vault(
     if not dual_vault or assume_yes:
         return None
     _explain(_SetupPrompt.MEMORY_VAULT)
-    answer = typer.prompt(t("cli.setup.memory_vault_prompt"), default="").strip()
-    if not answer:
-        return None
-    return _guard_vault_target(Path(answer).expanduser().resolve())
+    while True:
+        answer = typer.prompt(t("cli.setup.memory_vault_prompt"), default="").strip()
+        if not answer:
+            return None
+        chosen = Path(answer).expanduser().resolve()
+        if _accepted_folder(chosen):
+            return chosen
+
+
+def _accepted_folder(folder: Path) -> bool:
+    """Say why a typed folder cannot be a vault, so that the question is asked again."""
+    if folder == Path.home().resolve():
+        _print(t("cli.setup.folder_is_profile", path=folder))
+    elif folder.is_file():
+        _print(t("cli.setup.folder_is_file", path=folder))
+    else:
+        return True
+    return False
 
 
 def _prompt_runbook_vault(runbook_vault: Path | None, *, assume_yes: bool) -> Path | None:
@@ -2867,9 +2897,19 @@ def _prompt_vault(vault: Path | None, assume_yes: bool) -> Path:
         if sidecar_vault_config(cwd, memory_root=settings.memory_root).exists():
             return _guard_vault_target(cwd)
         _error(t("cli.setup.vault_required_non_interactive"))
-    _explain(_SetupPrompt.VAULT)
-    answer = typer.prompt(t("cli.setup.vault_prompt"), default=str(Path.cwd()))
-    return _guard_vault_target(Path(answer).expanduser().resolve())
+    proposed = Path.cwd()
+    explanations = list(_SETUP_PROMPT_EXPLANATIONS[_SetupPrompt.VAULT])
+    # A new terminal opens in the user folder, which cannot be a vault itself.
+    if proposed.resolve() == Path.home().resolve():
+        proposed = cli_support.documents_folder() / _PROPOSED_VAULT_FOLDER
+        explanations[1] = "cli.setup.vault_explain_2_profile"
+    for key in explanations:
+        _print(f"  {t(key)}")
+    while True:
+        answer = typer.prompt(t("cli.setup.vault_prompt"), default=str(proposed))
+        chosen = Path(answer).expanduser().resolve()
+        if _accepted_folder(chosen):
+            return chosen
 
 
 def _prompt_client(client: str | None, assume_yes: bool) -> str:
@@ -3235,7 +3275,7 @@ def _render_setup_result(result: SetupResult, *, failed: bool = False) -> None:
         _print("")
         _print(t("cli.setup.clients_registered"))
         for outcome in result.client_installs:
-            mark = "ok " if outcome.installed else "err"
+            mark = _mark(outcome.installed)
             detail = "" if outcome.installed else f" - {outcome.detail}"
             _print(
                 f"  [{mark}] {outcome.display_name} ({outcome.scope}): "
@@ -3365,7 +3405,7 @@ def unregister(
     outcomes = _with_cli_locale(unregister_targets)(targets)
     _print(t("cli.unregister.header"))
     for outcome in outcomes:
-        mark = "ok " if outcome.successful else "err"
+        mark = _mark(outcome.successful)
         state = (
             t("cli.unregister.state_removed")
             if outcome.changed
@@ -3621,7 +3661,7 @@ def _render_protocol_outcomes(
             )
             _print_protocol_manual_instructions(outcome)
             continue
-        mark = "ok " if outcome.successful else "err"
+        mark = _mark(outcome.successful)
         path = outcome.instruction_path or t("cli.common.not_applicable")
         message = (
             f"  [{mark}] {outcome.display_name}: {path} - {_protocol_detail_text(outcome.detail)}"
@@ -3693,10 +3733,10 @@ def mcp_install(
     """Write the Datacron MCP server entry into a target client's config."""
     settings = enforce_system_policy(get_settings())
     _, active_policy = load_system_policy()
-    vault_root = _resolve_vault_root(vault, settings)
-
+    # Before the vault is looked for: the advice given then is about Claude Desktop.
     if client != "claude-desktop":
         _error(t("cli.mcp.unknown_client", client=repr(client)))
+    vault_root = _resolve_vault_root(vault, settings)
 
     from datacron.core.paths import is_within  # noqa: PLC0415
     from datacron.installers.claude_desktop import (  # noqa: PLC0415
@@ -4456,6 +4496,9 @@ def mcp_entry() -> None:
         raise SystemExit(1) from None
     except KeyboardInterrupt:
         _LOGGER.info("datacron-mcp received KeyboardInterrupt; exiting cleanly")
+
+
+apply_help_layout(app)
 
 
 if __name__ == "__main__":  # pragma: no cover

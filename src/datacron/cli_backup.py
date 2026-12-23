@@ -20,12 +20,12 @@ import ctypes
 import json
 import os
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Final, NoReturn
+from typing import Annotated, Any, Final, NoReturn, TextIO
 
 import typer
 
@@ -69,7 +69,7 @@ from datacron.backup.layout import (
     read_client_environments,
 )
 from datacron.backup.restore import ImportResult, import_archive, role_path
-from datacron.backup.rotation import DAILY_KEPT, INCOMPLETE_KEPT, LOCAL_KEPT, WEEKLY_KEPT
+from datacron.backup.rotation import DAILY_KEPT, LOCAL_KEPT, WEEKLY_KEPT
 from datacron.backup.runner import (
     KIND_DESTINATION,
     KIND_LOCAL,
@@ -99,6 +99,7 @@ from datacron.backup.status import (
     describe_emptied,
     describe_last_error,
     failure_of,
+    late_after_hours,
     status_of,
 )
 from datacron.backup_health import configure_command as configure_backup_command
@@ -166,6 +167,18 @@ _SIZE_STEP: Final[int] = 1024
 _NOTE_SUFFIX: Final[str] = ".md"
 # Markdown found in these folders is the tooling's, not a note.
 _NOT_NOTE_FOLDERS: Final[frozenset[str]] = frozenset({SIDECAR_DIR_NAME, ".git"})
+_SCAN_COMMAND: Final[tuple[str, ...]] = ("datacron", "scan-secrets")
+_RUN_COMMAND: Final[tuple[str, ...]] = ("datacron", "backup", "run")
+# The steps of a run that get a line; the others are moments tests and locks need.
+_PROGRESS_KEYS: Final[dict[str, str]] = {
+    "reading": "cli.backup.progress.reading",
+    "writing": "cli.backup.progress.writing",
+    "checking": "cli.backup.progress.checking",
+    "restoring": "cli.backup.progress.restoring",
+    "rebuilding": "cli.backup.progress.rebuilding",
+}
+# Said first by the run a scheduler starts, in a window nobody expected.
+_KEEP_OPEN_KEY: Final[str] = "cli.backup.progress.keep_open"
 
 backup_app = typer.Typer(help=t("cli.backup.app_help"), no_args_is_help=True)
 
@@ -174,18 +187,75 @@ MemoryOption = Annotated[Path | None, typer.Option("--memory-vault", help=MEMORY
 JsonOption = Annotated[bool, typer.Option("--json", help=t("cli.backup.json_help"))]
 
 
-def _interactive() -> bool:
-    """Whether somebody can answer: Windows calls the null device a terminal too."""
-    answers = sys.stdin.isatty()
+def _is_console(stream: TextIO) -> bool:
+    """Whether somebody sits at ``stream``: Windows calls the null device a terminal too."""
+    answers = stream.isatty()
     if answers and sys.platform == "win32":
         try:
-            handle = msvcrt.get_osfhandle(sys.stdin.fileno())
+            handle = msvcrt.get_osfhandle(stream.fileno())
         except (OSError, ValueError):
             return False
         mode = ctypes.c_uint32()
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         answers = bool(kernel32.GetConsoleMode(ctypes.c_void_p(handle), ctypes.byref(mode)))
     return answers
+
+
+def _interactive() -> bool:
+    """Whether somebody can answer."""
+    return _is_console(sys.stdin)
+
+
+def _watched() -> bool:
+    """Whether somebody reads the error stream, where progress goes."""
+    return _is_console(sys.stderr)
+
+
+def _progress(*, quiet: bool, first: str | None = None) -> Callable[[str], None]:
+    """Return a hook that says each step once, on the error stream of a real terminal.
+
+    ``quiet`` is set for ``--json``. The hook swallows every failure: a closed or
+    narrow console must never stop a backup.
+    """
+    said: set[str] = set()
+
+    def report(phase: str) -> None:
+        key = _PROGRESS_KEYS.get(phase)
+        if quiet or key is None or key in said:
+            return
+        try:
+            if not _watched():
+                return
+            if not said and first is not None:
+                typer.echo(t(first), err=True)
+            said.add(key)
+            typer.echo(t(key), err=True)
+        except Exception:
+            _LOGGER.debug("A progress line could not be written", exc_info=True)
+
+    return report
+
+
+def _local_moment(stamp: str) -> str:
+    """Show a stored timestamp as the local day and time; keep what cannot be read."""
+    try:
+        moment = datetime.fromisoformat(stamp).astimezone()
+    except (ValueError, OverflowError, OSError):
+        return stamp
+    day = moment.strftime(t("cli.date.day"))
+    return t("cli.date.moment", day=day, time=moment.strftime("%H:%M"))
+
+
+def _schedule_state() -> bool | None:
+    """Return whether a daily run is scheduled; only Windows can be asked."""
+    if _platform() != "win32":
+        return None
+    return scheduler.is_scheduled(runner=_SCHEDULE_RUNNER)
+
+
+def _show_schedule(state: bool | None) -> None:
+    name = "unknown" if state is None else ("on" if state else "off")
+    typer.echo(t(f"cli.backup.daily_{name}"))
 
 
 def _platform() -> str:
@@ -319,6 +389,7 @@ def export_command(
                 settings,
                 include_history=not no_history,
                 include_documents=bool(include_docs),
+                on_phase=_progress(quiet=as_json),
             )
         except VaultLockBusyError:
             typer.secho(t("cli.backup.export_busy"), fg=typer.colors.YELLOW, err=True)
@@ -555,6 +626,8 @@ def import_command(
         )
     with _reported():
         settings = enforce_system_policy(get_settings())
+        progress = _progress(quiet=as_json)
+        progress("checking" if dry_run else "restoring")
         result = import_archive(
             archive, vault, memory_vault, settings, dry_run=dry_run, live_roots=_live_roots()
         )
@@ -564,6 +637,7 @@ def import_command(
         client_messages: list[str] = []
         client_failed = False
         if result.restored:
+            progress("rebuilding")
             notes, index_error = _rebuild(result)
             if client != CLIENT_NONE:
                 client_messages, client_failed = _configure_client(result, client)
@@ -703,7 +777,7 @@ def _say_what_a_run_takes(sources: VaultSources, *, history: bool, local_copies:
             total += blob.stat().st_size
     typer.echo(t("cli.backup.run_size", count=count, size=_size(total)))
     kept = DAILY_KEPT + WEEKLY_KEPT
-    typer.echo(t("cli.backup.archives_kept", count=kept, incomplete=INCOMPLETE_KEPT))
+    typer.echo(t("cli.backup.archives_kept", count=kept, days=DAILY_KEPT, weeks=WEEKLY_KEPT))
     if local_copies:
         typer.echo(t("cli.backup.local_copies_kept", count=LOCAL_KEPT))
     if problems:
@@ -793,16 +867,32 @@ def _acknowledge_synced(
     findings = _count_secrets(sources, settings)
     typer.secho(t("cli.backup.cleartext", path=destination), fg=typer.colors.YELLOW, err=True)
     typer.secho(t("cli.backup.secret_count", count=findings), fg=typer.colors.YELLOW, err=True)
+    if findings:
+        _show_how_to_find_secrets(sources)
     if given:
         return
     if not _interactive():
         added = command_lines(
             ["--acknowledge-cleartext"], _vault_args(sources.vault_root, sources.memory_base)
         )
-        refusal = _text("backup.error.acknowledge_required", {"path": str(destination)})
+        refusal = t("cli.backup.nothing_saved")
         fail("\n".join([refusal, *([t("cli.command.add_this"), *added] if added else [])]))
     if not confirm(t("cli.backup.cleartext_prompt"), default=False):
         raise BackupError("backup.error.cancelled")
+
+
+def _show_how_to_find_secrets(sources: VaultSources) -> None:
+    """Print the commands that name the notes; the scan reads one folder at a time."""
+    folders = [sources.vault_root]
+    if sources.memory_root is not None and sources.memory_root != sources.vault_root:
+        folders.append(sources.memory_root)
+    lines = [
+        line for folder in folders for line in command_lines(_SCAN_COMMAND, [("--vault", folder)])
+    ]
+    if lines:
+        typer.echo(t("cli.backup.secret_where"), err=True)
+        for line in lines:
+            typer.echo(line, err=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1051,7 +1141,16 @@ def configure_command(
         if synced and not with_history and not local_refused:
             typer.echo(t("cli.backup.light_destination", path=local_backups_dir(key)))
         _show_left_behind(profile, folder)
-        typer.echo(t("cli.backup.configure_next"))
+        _show_what_comes_next()
+
+
+def _show_what_comes_next() -> None:
+    """Say what to run now, and whether the daily run is there already."""
+    state = _schedule_state()
+    # Scheduling again replaces the task and its time: advise it only when the state
+    # is unknown, and once, since the line of an absent task already names it.
+    typer.echo(t("cli.backup.configure_next" if state is None else "cli.backup.configure_run_now"))
+    _show_schedule(state)
 
 
 def _check_documents_option(include_docs: bool | None, sources: VaultSources) -> None:
@@ -1226,6 +1325,13 @@ def _remove_backup(
     saved = printable(former.memory_root or former.vault_root)
     typer.echo(t("cli.backup.removed", vault=saved))
     _show_kept_archives(former)
+    # The task of a removed last backup would go on failing every day.
+    if (
+        not read_profiles()[0]
+        and _platform() == "win32"
+        and scheduler.is_scheduled(runner=_SCHEDULE_RUNNER)
+    ):
+        typer.echo(t("cli.backup.task_left"))
 
 
 def _is_named(profile: BackupProfile, vault: Path | None, memory_vault: Path | None) -> bool:
@@ -1358,8 +1464,9 @@ def run_command(
         changed = _memory_change(profile)
         if changed is not None:
             incomplete = True
+        progress = _progress(quiet=as_json, first=_KEEP_OPEN_KEY if if_due else None)
         try:
-            outcome = run_backup(key, _run_settings(profile), if_due=if_due)
+            outcome = run_backup(key, _run_settings(profile), if_due=if_due, on_phase=progress)
         except Exception as exc:  # one vault must not stop the next ones
             failed = True
             record_failure(key, datetime.now(UTC), exc)
@@ -1494,14 +1601,17 @@ def _what_remains(
         if copy is not None and not current:
             lines = [_text("cli.backup.local_copy_present", {"path": copy.path})]
             if here is not None:
-                lines.append(_text("cli.backup.newest_missing", {"date": here.created}))
+                moment = _local_moment(here.created)
+                lines.append(_text("cli.backup.newest_missing", {"date": moment}))
             else:
                 lines.append(_text(nothing, {"path": destination}))
             return "\n".join(lines)
         # A former folder holds it: say where, so nobody looks at the destination.
         if former:
             return _text("cli.backup.in_former_folder", {"path": destination, "archive": best.path})
-        return None if current else _text("cli.backup.newest_missing", {"date": best.created})
+        if current:
+            return None
+        return _text("cli.backup.newest_missing", {"date": _local_moment(best.created)})
     if local is not None:
         return _text("cli.backup.only_local", {"path": destination, "copy": local.path})
     return _text(nothing, {"path": destination})
@@ -1514,8 +1624,8 @@ def _show_status(status: BackupStatus, profile: BackupProfile) -> None:
         t(
             headline,
             vault=status.vault,
-            complete=status.last_complete or never,
-            success=status.last_success or never,
+            complete=_local_moment(status.last_complete) if status.last_complete else never,
+            success=_local_moment(status.last_success) if status.last_success else never,
         )
     )
     if against is not None:
@@ -1524,12 +1634,15 @@ def _show_status(status: BackupStatus, profile: BackupProfile) -> None:
         typer.secho(sentence, fg=typer.colors.YELLOW)
     detail = describe_last_error(status, locale=cli_locale())
     if detail is not None:
+        failed_at = _local_moment(status.last_error_at) if status.last_error_at else never
         typer.secho(
-            t("cli.backup.status_error", date=status.last_error_at or never, detail=detail),
+            t("cli.backup.status_error", date=failed_at, detail=detail),
             fg=typer.colors.RED,
         )
     if status.late:
-        typer.secho(t("cli.backup.status_late"), fg=typer.colors.RED)
+        hours = late_after_hours(profile)
+        typer.secho(t("cli.backup.status_late", hours=hours), fg=typer.colors.RED)
+        _show_command(_RUN_COMMAND, profile.vault_root, profile.memory_root, err=False)
 
 
 @backup_app.command("list", help=t("cli.backup.list_help"))
@@ -1590,7 +1703,9 @@ def list_command(
             if not row["complete"]:
                 flags.append(t("cli.backup.flag.incomplete", count=row["problems"]))
             suffix = f" [{', '.join(flags)}]" if flags else ""
-            typer.echo(t("cli.backup.list_row", days=row["age_days"], path=path) + suffix)
+            date = _local_moment(str(row["created"]))
+            typer.echo(t("cli.backup.list_row", date=date, path=path) + suffix)
+        _show_schedule(_schedule_state())
 
 
 @backup_app.command("verify", help=t("cli.backup.verify_help"))
@@ -1600,6 +1715,7 @@ def verify_command(
 ) -> None:
     """Reopen one archive and prove every file in it."""
     with _reported():
+        _progress(quiet=as_json)("checking")
         path, manifest = verify_named_archive(archive)
         if as_json:
             notices = [item.notice for item in manifest.emptied]

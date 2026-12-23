@@ -480,7 +480,7 @@ def test_doctor_and_status_print_no_init_when_a_client_file_is_unreadable(
     doctor_run = _invoke("doctor", "--vault", vault)
     status_run = _invoke("status", "--vault", vault)
 
-    assert not _init_commands(doctor_run.output)
+    assert not _doctor_commands(doctor_run.output)
     assert "    datacron " not in status_run.output
     assert "`datacron init`" not in status_run.output
     assert t("cli.status.settings_unreadable", files=config) in status_run.output
@@ -505,7 +505,7 @@ def test_doctor_reads_the_entries_when_the_report_borrowed_no_memory_vault(
     monkeypatch.setenv("DATACRON_VAULT_ROOT", str(vault))
     monkeypatch.setenv("DATACRON_MEMORY_ROOT", str(vault))
 
-    assert not _init_commands(_invoke("doctor", "--vault", vault).output)
+    assert not _doctor_commands(_invoke("doctor", "--vault", vault).output)
 
 
 # The installer's markers and probe

@@ -345,7 +345,9 @@ qui reste, ou que la destination n'est pas branchée ou n'est pas le dossier pr�
 complète plus récente présente sur cet ordinateur est nommée en premier. La date seule n'est que
 celle qui a été enregistrée. Il lit
 seulement la table des matières de chaque archive, pour signaler celle qui ne s'ouvre pas, et laisse
-de côté les fichiers disponibles uniquement dans le cloud : rien n'est téléchargé. `verify NOM` en ouvre une et montre ce qui manque à une archive incomplète. Teste une restauration de temps en temps : importe une archive
+de côté les fichiers disponibles uniquement dans le cloud : rien n'est téléchargé. Les dates sont affichées en heure locale. `list` dit aussi si la sauvegarde
+quotidienne est planifiée (inconnu hors de Windows) et, pour une sauvegarde en retard, affiche la
+commande à lancer. `verify NOM` en ouvre une et montre ce qui manque à une archive incomplète. Teste une restauration de temps en temps : importe une archive
 dans un dossier temporaire.
 
 **Une sauvegarde planifiée qui échoue n'affiche rien à l'écran.** Consulte `datacron backup list`

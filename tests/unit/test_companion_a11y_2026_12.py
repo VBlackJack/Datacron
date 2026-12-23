@@ -147,7 +147,8 @@ def test_panel_labels_use_the_new_catalogue_keys(html: str) -> None:
 
 def test_titles_are_no_longer_duplicated_inside_the_panels(html: str) -> None:
     assert "if (title) {" in _function_body(html, "appendList")
-    assert "appendList(box, null, (targets || [])" in html
+    assert "assistantRows(targets || [])" in html
+    assert 'createElement("h2")' not in _function_body(html, "renderMcpTargets")
     assert "appendList(box, null, (out.installed || [])" in html
     assert 'appendList(box, i18nText("history.headline")' not in html
     assert 'appendList(box, i18nText("mcp.headline")' not in html

@@ -168,7 +168,9 @@ Le bouton Restaurer l'état antérieur est masqué, et la demande refusée, quan
 profil Companion les coupe, `DATACRON_READ_ONLY` est défini, une politique `policy.yaml` impose
 `force_read_only` ou restreint `allowed_write_roots`, ou la durabilité stricte ne peut pas
 être assurée) ; quand le changement vise un runbook non réversible ou une création (pas de texte
-antérieur à restaurer) ; et quand le texte antérieur n'est plus conservé. Si la note a changé après le
+antérieur à restaurer) ; et quand le texte antérieur n'est plus conservé. Si tu as coupé l'écriture sur la page **Clients MCP**,
+coche à nouveau la case d'écriture (si elle est déjà cochée, décoche-la d'abord), puis configure tes
+assistants. Si la note a changé après le
 chargement de la liste, rien n'est écrit : le Companion signale un conflit et te demande de
 recharger et de relire le changement, sans jamais réessayer de lui-même avec un nouveau hash. Si
 un autre écrivain Datacron tient le verrou du vault, rien n'est modifié et le message te demande

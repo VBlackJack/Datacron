@@ -181,5 +181,5 @@ def test_setup_fails_when_a_requested_client_could_not_be_registered(
 
     assert result.exit_code == 1, result.output
     assert isinstance(result.exception, SystemExit)
-    assert "[err] Cursor (user)" in result.output
+    assert "[FAILED] Cursor (user)" in result.output
     assert " - bad" in result.output

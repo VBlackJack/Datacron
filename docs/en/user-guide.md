@@ -160,7 +160,9 @@ The Revert button is hidden, and the request is refused, when writes are disable
 profile has writes off, `DATACRON_READ_ONLY` is set, locked enterprise `policy.yaml` enforces
 `force_read_only` or restricts `allowed_write_roots`, or strict durability cannot be provided);
 when the change targets a non-revertable runbook entry or a creation (no earlier text to restore);
-and when the earlier text is no longer stored. If the note changed after the list was loaded, nothing is written: the
+and when the earlier text is no longer stored. If you turned writing off on the **MCP Clients** page,
+tick the write box there again (if it is already ticked, untick it first), then configure your
+assistants. If the note changed after the list was loaded, nothing is written: the
 Companion reports a conflict and asks you to reload and look at the change again, and it never
 retries with a fresh hash on its own. If another Datacron writer holds the vault lock, nothing is
 changed and the message asks you to try again in a moment.

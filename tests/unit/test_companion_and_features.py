@@ -579,7 +579,8 @@ def test_companion_ui_i18n_export_wcag_headings_and_home_root_refusal(
     assert "border: 1px solid var(--border);" in ui_source
 
     profile_path = tmp_path / "companion.json"
-    with pytest.raises(ValueError, match=r"user profile|racine du profil"):
+    home_refusal = "C'est votre dossier personnel entier. Choisissez ou créez un dossier dedans"
+    with pytest.raises(ValueError, match=re.escape(home_refusal)):
         asyncio.run(
             save_companion_topology(
                 {"profile": {"vault_path": str(Path.home())}},

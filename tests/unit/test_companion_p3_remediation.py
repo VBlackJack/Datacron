@@ -94,8 +94,9 @@ def test_every_doctor_check_has_a_translated_label(tmp_path: Path) -> None:
 def test_companion_ui_translates_scopes_check_names_and_reports_partial_saves() -> None:
     html = render_companion_html("t" * 32, nonce="n" * 32)
 
-    assert 'translateChoice("scope", tgt.scope)' in html
-    assert 'translateChoice("scope", item.scope)' in html
+    assert "scopeName(entry.scope)" in html
+    assert "scopeName(item.scope)" in html
+    assert 'return translateChoice("scope_short", scope);' in html
     assert 'i18nText("doctor.check_" + check.name) || check.name' in html
     assert 'i18nText("settings.partial_saved")' in html
     for lang in ("en", "fr"):
