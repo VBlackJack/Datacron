@@ -1088,7 +1088,24 @@
       "disabled_folder_missing": "Unavailable: a vault folder cannot be found. See the notice at the top of the page.",
       "disabled_unsaved": "Unavailable: save the folders first.",
       "locked_by_policy": "{label} (locked by policy)",
-      "banner_read_only_configure": "One exception: Configure on the MCP Clients page stays available, and leaves the assistants able only to read."
+      "banner_read_only_configure": "One exception: Configure on the MCP Clients page stays available, and leaves the assistants able only to read.",
+      "panel_stopped": "The panel has stopped. Open Datacron Companion again (from the Start menu on Windows, or with the command datacron companion) and use the new window. If an action was running, check its result there.",
+      "no_answer": "The panel no longer answers.",
+      "disconnected": "Disconnected",
+      "progress_sync": "Updating the index...",
+      "progress_rebuild": "Rebuilding the whole index, this can take several minutes. Keep this window open.",
+      "progress_migration": "Copying and checking your memory. Keep this window open.",
+      "progress_cleanup": "Checking the memory vault, then removing the source. Keep this window open.",
+      "progress_compaction": "Compacting the journal notes. Keep this window open.",
+      "progress_named": "In progress: {action}.",
+      "progress": "In progress...",
+      "loading": "Loading...",
+      "load_failed": "This could not be loaded.",
+      "retry": "Try again",
+      "lang_fr": "Français",
+      "lang_en": "English",
+      "document_title": "{page} - Datacron",
+      "choose_folder_first": "Choose a notes folder first."
     },
     "nav": {
       "primary_aria": "Primary navigation",
@@ -1103,7 +1120,7 @@
       "settings": "Settings"
     },
     "home": {
-      "headline": "Vault Readiness & Overview",
+      "headline": "Datacron lets your AI assistants read your notes and remember.",
       "status_unconfigured": "Vault Not Configured",
       "status_dual": "Dual-Vault Active (Docs + Memory)",
       "status_single": "Single-Vault Mode",
@@ -1112,22 +1129,23 @@
       "status_no_assistant": "No AI Assistant Configured",
       "status_assistant_other_folders": "AI Assistant Set Up for Other Folders",
       "status_assistant_unreadable": "AI Assistant Setup Unreadable",
+      "status_assistant_unnamed": "AI Assistant Folder Not Named",
       "status_profile_invalid": "Damaged Profile",
+      "status_config_invalid": "Invalid VAULT.yaml",
       "mode_dual": "Dual",
       "mode_single": "Single",
       "mode_unconfigured": "Unconfigured",
-      "cta_configure": "Configure Vault",
-      "cta_sync": "Synchronize & Verify Index",
+      "cta_configure": "Choose the folders",
+      "cta_sync": "Update the index",
       "cta_search": "Search your notes",
-      "card_notes": "Indexed Notes",
-      "card_chunks": "Indexed Chunks",
-      "card_generation": "Index Generation",
+      "card_notes": "Notes in the index",
+      "card_chunks": "Passages in the index",
       "card_mode": "Topology Mode",
-      "getting_started_title": "4-Step Getting Started Guide",
+      "getting_started_title": "Get started in 4 steps",
       "step1_title": "1. Configure Primary Documentation Vault",
       "step2_title": "2. Configure Dedicated Memory Vault (Optional Dual-Vault)",
-      "step3_title": "3. Build & Verify FTS5 Index",
-      "step4_title": "4. Connect AI Assistants (MCP Clients)",
+      "step3_title": "3. Update the index",
+      "step4_title": "4. Set up your AI assistants",
       "backup_title": "Backup",
       "backup_run": "Back up now",
       "backup_none": "No backup is configured. To set one up, run this command:",
@@ -1173,7 +1191,38 @@
       "backup_moved_no_command": "The regular backup still saves {old}. The command to change it will be shown once the folder is found.",
       "backup_unreadable_no_command": "The backup settings of this computer cannot be read. The command to repair them will be shown once the folder is found.",
       "backup_documents_left_out_one": "{count} file of the vault is not in the archive. To take it in the regular backups, run: {command}",
-      "backup_documents_left_out_other": "{count} files of the vault are not in the archive. To take them in the regular backups, run: {command}"
+      "backup_documents_left_out_other": "{count} files of the vault are not in the archive. To take them in the regular backups, run: {command}",
+      "state_not_loaded": "State not loaded",
+      "cta_connect": "Set up an assistant",
+      "cta_settings": "Open Settings",
+      "card_clients": "Assistants configured",
+      "step_done": "Done",
+      "step_optional": "Optional",
+      "verdict_profile_invalid": "The profile of this panel is damaged. Save the vaults again to replace it.",
+      "verdict_folder_missing": "A vault folder cannot be found.",
+      "verdict_config_invalid": "VAULT.yaml is invalid: your AI assistants cannot start Datacron on this vault.",
+      "verdict_unconfigured": "Choose the folder that holds your notes.",
+      "verdict_no_note": "No note is in the index yet.",
+      "verdict_no_note_read_only": "No note is in the index, and it cannot be updated while read-only mode is on.",
+      "verdict_no_assistant": "No AI assistant is configured for this vault yet.",
+      "verdict_other_folders": "An AI assistant is set up for other folders than these.",
+      "verdict_unreadable": "The setup of an AI assistant cannot be read.",
+      "verdict_ready": "Ready: {notes}, {assistants}.",
+      "verdict_unnamed": "The entry of your AI assistant does not name its folder, so it may serve another one.",
+      "verdict_notes_one": "{count} note in the index",
+      "verdict_notes_other": "{count} notes in the index",
+      "verdict_assistants_one": "{count} AI assistant configured",
+      "verdict_assistants_other": "{count} AI assistants configured",
+      "verdict_not_loaded": "The state of Datacron could not be read.",
+      "review_waiting_one": "{count} change to review.",
+      "review_waiting_other": "{count} changes to review.",
+      "review_none": "Nothing to review.",
+      "review_open": "Review",
+      "backup_copy": "Copy",
+      "backup_copy_label": "Copy the backup command",
+      "backup_copy_docs_label": "Copy the command that adds your notes",
+      "backup_where": "Copy this line, paste it in a terminal window (on Windows: PowerShell, from the Start menu), then press Enter.",
+      "backup_help_link": "Open the help page"
     },
     "vaults": {
       "headline": "Vault Topology, Dual-Vault & Indexing",
@@ -1265,7 +1314,9 @@
       "migrate_confirm_rights_generic_machine": "Write access does not change for an assistant whose entry names this documentation vault. One whose entry sets write folders for another folder can no longer write.",
       "migrate_confirm_rights_generic_folder_machine": "In your vault folder, an assistant whose entry sets write folders for another folder can no longer write.",
       "migrate_confirm_rights_generic_both": "In your vault folder, an assistant that has no setting there yet will only be able to read. An assistant whose entry names another folder can no longer write.",
-      "migrate_confirm_rights_generic_both_machine": "An assistant whose entry sets write folders for another folder can no longer write."
+      "migrate_confirm_rights_generic_both_machine": "An assistant whose entry sets write folders for another folder can no longer write.",
+      "folders_title": "Your folders",
+      "output_hint": "The result of the last action appears here."
     },
     "search": {
       "headline": "Interactive Vault Search",
@@ -1308,7 +1359,10 @@
       "preview_score": "Score",
       "source_docs": "docs",
       "source_memory": "memory",
-      "source_extra": "extra"
+      "source_extra": "extra",
+      "results_label": "Results",
+      "results_hint": "The results appear here.",
+      "preview_hint": "Type a few words, then press Enter."
     },
     "graph": {
       "headline": "Knowledge Graph Integrity & Smart Memory Compaction",
@@ -1359,7 +1413,10 @@
       "compact_field_month_bucket": "Month bucket",
       "compact_field_byte_size": "Size (bytes)",
       "compact_field_source_note_count": "Source notes",
-      "compact_field_source_rel_paths": "Source paths"
+      "compact_field_source_rel_paths": "Source paths",
+      "check_title": "Link check",
+      "output_hint": "Run the analysis to see broken links and isolated notes.",
+      "compaction_hint": "Run a preview to see which journal notes would be compacted."
     },
     "choices": {
       "client_all": "All detected assistants",
@@ -1484,7 +1541,8 @@
       "write_mixed_one_hint_machine": "This assistant can write in one place and not in another. Nothing changes unless you touch this box. A write permission set for the whole computer (DATACRON_WRITE_PATHS) applies, so unticking this box does not remove it: the variable has to be removed from the computer, and the question of Configure says how.",
       "write_unknown_hint_machine": "Datacron cannot tell whether every assistant can write. Nothing changes unless you touch this box. A write permission set for the whole computer (DATACRON_WRITE_PATHS) applies, so unticking this box does not remove it: the variable has to be removed from the computer, and the question of Configure says how.",
       "confirm_machine_keep_other": "A write permission is set for the whole computer (DATACRON_WRITE_PATHS): an assistant whose entry sets no write folders of its own, such as one connected for the first time, can still write where it allows. This variable is not in the variables of your account: it is set for all users of this computer, or by the program that started this panel, and removing it may need an administrator. Then restart this panel and your assistants. If you have just removed it from your account, first restart this panel and your assistants: there may be nothing else to remove.",
-      "confirm_machine_refuse_other": "A write permission is set for the whole computer (DATACRON_WRITE_PATHS): after this, these assistants can still write where it allows. This variable is not in the variables of your account: it is set for all users of this computer, or by the program that started this panel, and removing it may need an administrator. Then restart this panel and your assistants. If you have just removed it from your account, first restart this panel and your assistants: there may be nothing else to remove."
+      "confirm_machine_refuse_other": "A write permission is set for the whole computer (DATACRON_WRITE_PATHS): after this, these assistants can still write where it allows. This variable is not in the variables of your account: it is set for all users of this computer, or by the program that started this panel, and removing it may need an administrator. Then restart this panel and your assistants. If you have just removed it from your account, first restart this panel and your assistants: there may be nothing else to remove.",
+      "setup_title": "Set up an assistant"
     },
     "history": {
       "headline": "Operation Log & Reliability Audit",
@@ -1499,7 +1557,9 @@
       "export_done_other": "Exported {count} audit records as {format}.",
       "export_chain_broken": "Warning: the audit chain could not be verified. Treat this export as unverified.",
       "export_omitted_one": "{count} record was omitted from this export.",
-      "export_omitted_other": "{count} records were omitted from this export."
+      "export_omitted_other": "{count} records were omitted from this export.",
+      "recent_title": "Recent operations",
+      "output_hint": "Reload the history to see the recent operations."
     },
     "doctor": {
       "headline": "Vault & Policy Diagnostics (Doctor)",
@@ -1550,7 +1610,11 @@
       "check_recovery": "Write recovery",
       "check_backup": "Backup",
       "status_manual": "To do by hand",
-      "manual_step_summary": "Manual step for {names}: Datacron cannot check that it was done. See the MCP Clients page."
+      "manual_step_summary": "Manual step for {names}: Datacron cannot check that it was done. See the MCP Clients page.",
+      "checking": "Checking...",
+      "checks_title": "Checks",
+      "status_todo": "TO DO",
+      "todo_count": "To do: {count}"
     },
     "inbox": {
       "headline": "Memory Inbox: review what was written",
@@ -1626,7 +1690,8 @@
       "partial_conflict_reason": "they were changed elsewhere; check them, then save again",
       "nothing_to_save": "Nothing to save.",
       "values_not_from_vault": "The settings file has changed: the values shown are not those of the vault. Refresh and accept to discard your edits to load them.",
-      "partial_saved": "Partially saved: the vault configuration was saved, the preferences were not ({error})."
+      "partial_saved": "Partially saved: the vault configuration was saved, the preferences were not ({error}).",
+      "vault_title": "Vault settings"
     },
     "migration": {
       "profile_not_updated": "The migration succeeded but the Companion profile could not be updated; set the docs vault to {vault} and the memory vault to {memory_vault}, then save the topology."
@@ -1650,7 +1715,7 @@
       "integer_range": "{field} must be between {minimum} and {maximum}.",
       "invalid_host": "Invalid Host header.",
       "invalid_host_or_origin": "Invalid Host or Origin header.",
-      "invalid_token": "Invalid session token.",
+      "invalid_token": "This page belongs to an earlier Companion. Close it and use the newest window.",
       "not_found": "Not found.",
       "internal": "Internal server error",
       "index_rebuild_refused": "The index rebuild was not published. Close your AI clients, then retry; if none is open, run a synchronization first. The existing index is untouched.",

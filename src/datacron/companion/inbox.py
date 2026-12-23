@@ -46,6 +46,8 @@ from datacron.config_contract import read_companion_profile
 from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import (
     COMPANION_REVERT_ACTOR,
+    DEFAULT_HISTORY_MODE,
+    DEFAULT_HISTORY_RETENTION_DAYS,
     INBOX_DEFAULT_LIMIT,
     INBOX_DEFAULT_SINCE,
     INBOX_DIFF_CONTEXT_LINES,
@@ -67,10 +69,16 @@ from datacron.core.hashing import sha256_bytes
 from datacron.core.markdown_headings import split_markdown_lines
 from datacron.core.operation_log import (
     HistoryUnavailableError,
+    OperationJournal,
     OperationLogError,
     OperationRecord,
 )
-from datacron.core.paths import PathConfinementError, normalize_rel_path_key, sidecar_index_db
+from datacron.core.paths import (
+    PathConfinementError,
+    effective_memory_root,
+    normalize_rel_path_key,
+    sidecar_index_db,
+)
 from datacron.core.scope import (
     NoteAdmissionError,
     ScopedVaultWriter,
@@ -236,8 +244,25 @@ def _parse_timestamp(value: str) -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
 
-async def _admitted_records(app: DatacronApp) -> list[OperationRecord]:
-    records = await app.vault_writer.list_operations()
+def _peek_records(vault_root: Path, settings: Settings) -> list[OperationRecord]:
+    """Read the journal writing nothing in the vault, for a read nobody asked for.
+
+    Unlike the writer's listing, no lock file is created and a legacy journal is left as
+    it is. A record still being appended makes the read fail.
+    """
+    journal = OperationJournal(
+        effective_memory_root(vault_root, settings=settings) or vault_root,
+        retention_days=DEFAULT_HISTORY_RETENTION_DAYS,
+        history_mode=DEFAULT_HISTORY_MODE,
+    )
+    return journal.read_records(allow_migration=False)
+
+
+async def _admitted_records(
+    app: DatacronApp, records: list[OperationRecord] | None = None
+) -> list[OperationRecord]:
+    if records is None:
+        records = await app.vault_writer.list_operations()
     admitted_cache: dict[str, bool] = {}
     admitted: list[OperationRecord] = []
     for rec in records:
@@ -324,7 +349,11 @@ async def list_companion_inbox(
     *,
     profile_path: Path | None = None,
 ) -> dict[str, Any]:
-    """List journaled operations, newest first, with their review marks."""
+    """List journaled operations, newest first, with their review marks.
+
+    The review filter leaves out the person's own undos: they are not to review. With
+    ``count_only`` only the total is answered, by a read that writes nothing.
+    """
     locale = companion_locale(profile_path)
     limit = _parse_bounded_int(
         query.get("limit"),
@@ -346,6 +375,7 @@ async def list_companion_inbox(
     if since != INBOX_SINCE_ALL and since not in INBOX_SINCE_WINDOWS_SECONDS:
         raise _refuse(locale, "inbox_invalid_since", HTTPStatus.BAD_REQUEST)
     unreviewed_only = _bool_param(query, "unreviewed", True, locale)
+    count_only = _bool_param(query, "count_only", False, locale)
     note_filter = _text_param(query, "note", locale)
     tool_filter = _text_param(query, "tool", locale)
     actor_filter = _text_param(query, "actor", locale)
@@ -370,8 +400,12 @@ async def list_companion_inbox(
 
     matching: list[tuple[OperationRecord, str, str]] = []
     redact = SecretRedactor.retrieval_enabled(app.settings)
-    for rec in reversed(await _admitted_records(app)):
-        if unreviewed_only and rec.operation_id in state.reviewed:
+    peeked = await asyncio.to_thread(_peek_records, vault_root, settings) if count_only else None
+    for rec in reversed(await _admitted_records(app, peeked)):
+        # The raw actor, not the displayed one: redaction must not hide a change.
+        if unreviewed_only and (
+            rec.operation_id in state.reviewed or rec.actor == COMPANION_REVERT_ACTOR
+        ):
             continue
         if tool_filter is not None and rec.tool != tool_filter:
             continue
@@ -387,6 +421,8 @@ async def list_companion_inbox(
                 continue
         matching.append((rec, safe_path, safe_actor))
 
+    if count_only:
+        return {"total": len(matching)}
     page = matching[offset : offset + limit]
     writes_enabled = app.write_policy.effective_writes_enabled
     rows = await _build_inbox_rows(

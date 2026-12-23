@@ -297,6 +297,23 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "folder_still_missing",
             "folder_still_missing_both",
             "folder_check_again",
+            "panel_stopped",
+            "no_answer",
+            "disconnected",
+            "progress_sync",
+            "progress_rebuild",
+            "progress_migration",
+            "progress_cleanup",
+            "progress_compaction",
+            "progress_named",
+            "progress",
+            "loading",
+            "load_failed",
+            "retry",
+            "lang_fr",
+            "lang_en",
+            "document_title",
+            "choose_folder_first",
         ),
     ),
     (
@@ -322,6 +339,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "status_dual",
             "status_single",
             "status_profile_invalid",
+            "status_config_invalid",
+            "status_assistant_unnamed",
             "status_folder_missing",
             "status_no_note",
             "status_no_assistant",
@@ -335,7 +354,6 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "cta_search",
             "card_notes",
             "card_chunks",
-            "card_generation",
             "card_mode",
             "getting_started_title",
             "step1_title",
@@ -386,6 +404,37 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_none_no_command",
             "backup_moved_no_command",
             "backup_unreadable_no_command",
+            "state_not_loaded",
+            "cta_connect",
+            "card_clients",
+            "step_done",
+            "step_optional",
+            "verdict_profile_invalid",
+            "verdict_folder_missing",
+            "verdict_unconfigured",
+            "verdict_no_note",
+            "verdict_no_note_read_only",
+            "verdict_no_assistant",
+            "verdict_other_folders",
+            "verdict_unreadable",
+            "verdict_ready",
+            "verdict_unnamed",
+            "verdict_config_invalid",
+            "cta_settings",
+            "verdict_notes_one",
+            "verdict_notes_other",
+            "verdict_assistants_one",
+            "verdict_assistants_other",
+            "verdict_not_loaded",
+            "review_waiting_one",
+            "review_waiting_other",
+            "review_none",
+            "review_open",
+            "backup_copy",
+            "backup_copy_label",
+            "backup_copy_docs_label",
+            "backup_where",
+            "backup_help_link",
         ),
     ),
     (
@@ -481,6 +530,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "sync_stat_chunk_count",
             "sync_stat_generation",
             "sync_stat_db_path",
+            "folders_title",
+            "output_hint",
         ),
     ),
     (
@@ -527,6 +578,9 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "source_docs",
             "source_memory",
             "source_extra",
+            "results_label",
+            "results_hint",
+            "preview_hint",
         ),
     ),
     (
@@ -581,6 +635,9 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "compact_field_byte_size",
             "compact_field_source_note_count",
             "compact_field_source_rel_paths",
+            "check_title",
+            "output_hint",
+            "compaction_hint",
         ),
     ),
     (
@@ -700,6 +757,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "errors_title",
             "warnings_title",
             "stdio_config_title",
+            "setup_title",
         ),
     ),
     (
@@ -718,6 +776,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "output_label",
             "reloaded_one",
             "reloaded_other",
+            "recent_title",
+            "output_hint",
         ),
     ),
     (
@@ -771,6 +831,10 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "stats_field_policy",
             "policy_active",
             "policy_inactive",
+            "checking",
+            "checks_title",
+            "status_todo",
+            "todo_count",
         ),
     ),
     (
@@ -853,6 +917,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "partial_conflict_reason",
             "nothing_to_save",
             "values_not_from_vault",
+            "vault_title",
         ),
     ),
 )
@@ -2241,15 +2306,18 @@ def _backup_view(
             # A command naming a folder that is gone would configure the wrong thing.
             if view["documents_excluded"] and not folder_gone:
                 view["docs_command"] = _include_documents_command(profile, lang)
+                if configure_command(profile.vault_root, profile.memory_root) is None:
+                    view["docs_command_is_notice"] = True
             if health.state == "incomplete":
                 view["missing"] = _missing_names(profile, settings)
     if status is None or health.state == "moved":
         if folder_gone:
             view["command_hidden"] = True
         else:
-            view["command"] = configure_command(vault_root, settings.memory_root) or t(
-                "backup.notice.invisible_name", locale=lang
-            )
+            command = configure_command(vault_root, settings.memory_root)
+            view["command"] = command or t("backup.notice.invisible_name", locale=lang)
+            if command is None:
+                view["command_is_notice"] = True
     return view
 
 

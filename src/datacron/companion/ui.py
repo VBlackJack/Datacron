@@ -30,6 +30,11 @@ __all__ = ["render_companion_html"]
 _DEFAULT_HTML_LANG: Final[str] = "fr"
 _FAVICON_FILE: Final[str] = "favicon-32.png"
 _FAVICON_MIME_TYPE: Final[str] = "image/png"
+_BRAND_ICON_SLOT: Final[str] = "__brand_icon__"
+# The help page of the backup, in the language of the panel.
+_BACKUP_HELP_URL: Final[str] = (
+    "https://github.com/VBlackJack/Datacron/blob/main/docs/{lang}/backup-and-transfer.md"
+)
 
 _CSS_TEMPLATE: Final[str] = """
 :root {
@@ -85,6 +90,7 @@ body {
   padding: 20px 12px;
   gap: 6px;
 }
+.brand-icon { width: 32px; height: 32px; margin: 0 8px; flex-shrink: 0; }
 .brand-title { font-size: 18px; font-weight: 700; color: var(--text-primary); padding: 0 8px; }
 .brand-sub {
   font-size: 11px;
@@ -107,6 +113,7 @@ body {
   transition: background 0.15s, color 0.15s;
 }
 .nav-btn:hover { background: var(--highlight); color: var(--text-primary); }
+.nav-btn:disabled, .list-item:disabled { opacity: 0.6; cursor: progress; }
 .nav-btn.active {
   background: var(--highlight);
   color: var(--text-primary);
@@ -140,7 +147,8 @@ select:focus-visible, textarea:focus-visible, .list-item:focus-visible,
 }
 .page { display: none; flex-direction: column; gap: 18px; }
 .page.active { display: flex; }
-.headline { font-size: 22px; font-weight: 700; color: var(--text-primary); }
+.card > h2, .card > .row > h2, summary h2 { font-size: 18px; }
+.headline { font-size: 24px; font-weight: 700; color: var(--text-primary); }
 .card {
   background: var(--card);
   border-radius: var(--card-radius);
@@ -218,6 +226,7 @@ input:disabled, textarea:disabled, select:disabled {
 .field-error { color: var(--error); overflow-wrap: anywhere; }
 .banner p { overflow-wrap: anywhere; }
 #folder-banner { border-color: var(--error); }
+#stopped-banner { border-color: var(--error); }
 #backup-card[data-state="failed"] { border-left: 4px solid var(--error); }
 #backup-card[data-state="late"], #backup-card[data-state="incomplete"] {
   border-left: 4px solid var(--warning);
@@ -225,7 +234,7 @@ input:disabled, textarea:disabled, select:disabled {
 #backup-last, #backup-scope { overflow-wrap: anywhere; }
 .mono-box {
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--control-radius);
   padding: 12px;
   font-family: var(--font-mono);
@@ -277,6 +286,9 @@ html { scroll-padding-bottom: var(--status-bar-clearance); }
 .list-item:hover { border-color: var(--focus); }
 .headline:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .hint { font-size: 12px; color: var(--text-secondary); }
+.link { color: var(--info); }
+.verdict { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+summary h2 { display: inline; }
 .panel h2 { font-size: 14px; font-weight: 700; margin: 10px 0 6px 0; color: var(--text-primary); }
 .panel h3 { font-size: 13px; margin: 10px 0 6px 0; color: var(--text-primary); }
 .panel ul { list-style: none; display: flex; flex-direction: column; gap: 4px; }
@@ -344,6 +356,7 @@ html { scroll-padding-bottom: var(--status-bar-clearance); }
 _HTML_BODY: Final[str] = """
 <div class="shell">
   <nav class="nav-rail" aria-label="Primary" data-i18n-aria="nav.primary_aria">
+    __brand_icon__
     <div class="brand-title" data-i18n="app.title"></div>
     <div class="brand-sub" data-i18n="app.subtitle"></div>
     <button class="nav-btn active" aria-current="page" data-tab="home"
@@ -359,8 +372,8 @@ _HTML_BODY: Final[str] = """
     <div class="rail-footer">
       <label for="lang-select" data-i18n="app.language_label"></label>
       <select id="lang-select">
-        <option value="fr">FR</option>
-        <option value="en">EN</option>
+        <option value="fr" lang="fr" data-i18n="app.lang_fr"></option>
+        <option value="en" lang="en" data-i18n="app.lang_en"></option>
       </select>
     </div>
   </nav>
@@ -372,6 +385,7 @@ _HTML_BODY: Final[str] = """
       <p id="banner-read-only-configure" data-i18n="app.banner_read_only_configure" hidden></p>
       <p id="banner-policy-active" data-i18n="app.banner_policy_active" hidden></p>
     </div>
+    <div id="stopped-banner" class="banner" role="alert" hidden></div>
     <div id="profile-banner" class="banner" role="alert" hidden></div>
     <div id="folder-banner" class="banner" hidden>
       <p id="folder-banner-text" role="alert"></p>
@@ -379,30 +393,41 @@ _HTML_BODY: Final[str] = """
       <button class="btn" id="btn-folder-recheck" data-i18n="app.folder_check_again"></button>
     </div>
     <section id="tab-home" class="page active">
-      <h1 class="headline" tabindex="-1" data-i18n="home.headline"></h1>
+      <h1 class="headline" tabindex="-1" data-i18n="nav.home"></h1>
+      <p class="hint" data-i18n="home.headline"></p>
       <div class="row" id="home-assistants" hidden>
         <p id="home-assistants-text"></p>
         <button class="btn" data-jump="mcp" data-i18n="mcp.open_page"></button>
       </div>
       <div class="card">
         <div class="row">
-          <span id="home-status-badge" class="badge badge-ok"></span>
-          <button class="btn btn-primary" id="home-cta-sync" data-i18n="home.cta_sync"></button>
+          <span id="home-status-badge" class="badge" hidden></span>
+        </div>
+        <p class="verdict" id="home-verdict"></p>
+        <div class="row">
+          <button class="btn" id="home-cta-retry" data-i18n="app.retry" hidden></button>
           <button class="btn" id="home-cta-vaults" data-i18n="home.cta_configure"></button>
+          <button class="btn" id="home-cta-sync" data-i18n="home.cta_sync"></button>
+          <button class="btn" id="home-cta-connect" data-i18n="home.cta_connect"></button>
           <button class="btn" id="home-cta-search" data-i18n="home.cta_search"></button>
+          <button class="btn" id="home-cta-settings" data-i18n="home.cta_settings"></button>
+        </div>
+        <div class="row" id="home-review" hidden>
+          <p id="home-review-text"></p>
+          <button class="btn" id="home-cta-inbox" data-i18n="home.review_open"></button>
         </div>
         <div class="grid-4">
           <div class="stat-box">
             <div class="stat-label" data-i18n="home.card_notes"></div>
-            <div class="stat-value" id="stat-notes">0</div>
+            <div class="stat-value" id="stat-notes">-</div>
           </div>
           <div class="stat-box">
             <div class="stat-label" data-i18n="home.card_chunks"></div>
-            <div class="stat-value" id="stat-chunks">0</div>
+            <div class="stat-value" id="stat-chunks">-</div>
           </div>
           <div class="stat-box">
-            <div class="stat-label" data-i18n="home.card_generation"></div>
-            <div class="stat-value" id="stat-gen">0</div>
+            <div class="stat-label" data-i18n="home.card_clients"></div>
+            <div class="stat-value" id="stat-clients">-</div>
           </div>
           <div class="stat-box">
             <div class="stat-label" data-i18n="home.card_mode"></div>
@@ -419,30 +444,51 @@ _HTML_BODY: Final[str] = """
         <p id="backup-last" hidden></p>
         <p id="backup-scope" hidden></p>
         <p class="mono-box" id="backup-docs-command" hidden></p>
+        <div class="row">
+          <button class="btn" id="btn-copy-docs-command" data-i18n="home.backup_copy"
+            data-i18n-aria="home.backup_copy_docs_label" aria-label="" hidden></button>
+        </div>
         <p class="hint" id="backup-emptied" hidden></p>
         <p class="mono-box" id="backup-command" hidden></p>
+        <p class="hint" id="backup-command-where" data-i18n="home.backup_where" hidden></p>
+        <div class="row">
+          <button class="btn" id="btn-copy-backup-command" data-i18n="home.backup_copy"
+            data-i18n-aria="home.backup_copy_label" aria-label="" hidden></button>
+        </div>
         <div class="row">
           <button class="btn" id="btn-backup-run" data-i18n="home.backup_run" hidden></button>
         </div>
         <p id="backup-result" role="status"></p>
         <p class="hint" data-i18n="home.backup_cli_only"></p>
+        <p><a class="link" id="backup-help-link" target="_blank" rel="noopener noreferrer"
+          data-i18n="home.backup_help_link"></a></p>
       </div>
-      <div class="card">
-        <h2 data-i18n="home.getting_started_title"></h2>
-        <button type="button" class="list-item" data-jump="vaults"
-          data-i18n="home.step1_title"></button>
-        <button type="button" class="list-item" data-jump="vaults"
-          data-i18n="home.step2_title"></button>
-        <button type="button" class="list-item" data-jump="vaults"
-          data-i18n="home.step3_title"></button>
-        <button type="button" class="list-item" data-jump="mcp"
-          data-i18n="home.step4_title"></button>
-      </div>
+      <details class="card" id="home-guide" open>
+        <summary><h2 data-i18n="home.getting_started_title"></h2></summary>
+        <button type="button" class="list-item" data-jump="vaults">
+          <span data-i18n="home.step1_title"></span>
+          <span class="list-meta" id="home-step1-state"></span>
+        </button>
+        <button type="button" class="list-item" data-jump="vaults">
+          <span data-i18n="home.step2_title"></span>
+          <span class="list-meta" id="home-step2-state"></span>
+        </button>
+        <button type="button" class="list-item" data-jump="vaults">
+          <span data-i18n="home.step3_title"></span>
+          <span class="list-meta" id="home-step3-state"></span>
+        </button>
+        <button type="button" class="list-item" data-jump="mcp">
+          <span data-i18n="home.step4_title"></span>
+          <span class="list-meta" id="home-step4-state"></span>
+        </button>
+      </details>
     </section>
 
     <section id="tab-vaults" class="page">
-      <h1 class="headline" tabindex="-1" data-i18n="vaults.headline"></h1>
+      <h1 class="headline" tabindex="-1" data-i18n="nav.vaults"></h1>
+      <p class="hint" data-i18n="vaults.headline"></p>
       <div class="card">
+        <h2 data-i18n="vaults.folders_title"></h2>
         <label for="inp-vault" data-i18n="vaults.docs_vault_label"></label>
         <input type="text" id="inp-vault" aria-describedby="err-inp-vault" />
         <p class="field-error" id="err-inp-vault" hidden></p>
@@ -461,6 +507,9 @@ _HTML_BODY: Final[str] = """
           <button class="btn" id="btn-sync-rebuild" data-i18n="vaults.rebuild_now"></button>
           <span class="hint" id="topology-unsaved" data-i18n="vaults.unsaved" hidden></span>
         </div>
+        <p class="hint" id="vaults-output-hint" data-i18n="vaults.output_hint"></p>
+        <div tabindex="0" role="region" aria-label="" data-i18n-aria="vaults.output_label"
+          id="vaults-output" class="mono-box panel" hidden></div>
         <div class="row" id="vaults-assistants" hidden>
           <p id="vaults-assistants-text"></p>
           <button class="btn" data-jump="mcp" data-i18n="mcp.open_page"></button>
@@ -488,13 +537,12 @@ _HTML_BODY: Final[str] = """
           <button class="btn btn-danger" id="btn-cleanup-only"
             data-i18n="vaults.cleanup_only_button"></button>
         </div>
-        <div tabindex="0" role="region" aria-label="" data-i18n-aria="vaults.output_label"
-          id="vaults-output" class="mono-box panel"></div>
       </div>
     </section>
 
     <section id="tab-search" class="page">
-      <h1 class="headline" tabindex="-1" data-i18n="search.headline"></h1>
+      <h1 class="headline" tabindex="-1" data-i18n="nav.search"></h1>
+      <p class="hint" data-i18n="search.headline"></p>
       <div class="card">
         <div class="grid-2">
           <div>
@@ -523,24 +571,31 @@ _HTML_BODY: Final[str] = """
         </div>
       </div>
       <div class="grid-2">
-        <div class="card" id="search-results-list"></div>
+        <div class="card" id="search-results-list" tabindex="-1" role="group" aria-label=""
+          data-i18n-aria="search.results_label">
+          <p class="hint" data-i18n="search.results_hint"></p>
+        </div>
         <div class="card">
           <h2 id="search-preview-title" data-i18n="search.preview_title"></h2>
+          <p class="hint" id="search-preview-box-hint" data-i18n="search.preview_hint"></p>
           <div id="search-preview-box" tabindex="0" role="region"
-            aria-labelledby="search-preview-title" class="mono-box panel"></div>
+            aria-labelledby="search-preview-title" class="mono-box panel" hidden></div>
         </div>
       </div>
     </section>
 
     <section id="tab-graph" class="page">
-      <h1 class="headline" tabindex="-1" data-i18n="graph.headline"></h1>
+      <h1 class="headline" tabindex="-1" data-i18n="nav.graph"></h1>
+      <p class="hint" data-i18n="graph.headline"></p>
       <div class="card">
+        <h2 data-i18n="graph.check_title"></h2>
         <div class="row">
           <button class="btn btn-primary" id="btn-graph-analyze"
             data-i18n="graph.analyze_button"></button>
         </div>
+        <p class="hint" id="graph-output-hint" data-i18n="graph.output_hint"></p>
         <div tabindex="0" role="region" aria-label="" data-i18n-aria="graph.output_label"
-          id="graph-output" class="mono-box panel"></div>
+          id="graph-output" class="mono-box panel" hidden></div>
       </div>
       <div class="card">
         <h2 id="compact-title" data-i18n="graph.compaction_title"></h2>
@@ -552,15 +607,18 @@ _HTML_BODY: Final[str] = """
           <button class="btn btn-danger" id="btn-compact-apply"
             data-i18n="graph.compaction_apply_btn"></button>
         </div>
+        <p class="hint" id="compact-output-hint" data-i18n="graph.compaction_hint"></p>
         <div id="compact-output" tabindex="0" role="region" aria-labelledby="compact-title"
-          class="mono-box panel"></div>
+          class="mono-box panel" hidden></div>
       </div>
     </section>
 
     <section id="tab-mcp" class="page">
-      <h1 class="headline" tabindex="-1" data-i18n="mcp.headline"></h1>
+      <h1 class="headline" tabindex="-1" data-i18n="nav.mcp"></h1>
+      <p class="hint" data-i18n="mcp.headline"></p>
       <p id="mcp-assistants-text" hidden></p>
       <div class="card">
+        <h2 data-i18n="mcp.setup_title"></h2>
         <div class="grid-2">
           <div>
             <label for="sel-mcp-client" data-i18n="mcp.client_label"></label>
@@ -592,8 +650,10 @@ _HTML_BODY: Final[str] = """
     </section>
 
     <section id="tab-history" class="page">
-      <h1 class="headline" tabindex="-1" data-i18n="history.headline"></h1>
+      <h1 class="headline" tabindex="-1" data-i18n="nav.history"></h1>
+      <p class="hint" data-i18n="history.headline"></p>
       <div class="card">
+        <h2 data-i18n="history.recent_title"></h2>
         <div class="row">
           <button class="btn btn-primary" id="btn-history-reload"
             data-i18n="history.reload_button"></button>
@@ -602,13 +662,15 @@ _HTML_BODY: Final[str] = """
           <button class="btn" id="btn-audit-export-csv"
             data-i18n="history.export_csv"></button>
         </div>
+        <p class="hint" id="history-output-hint" data-i18n="history.output_hint"></p>
         <div tabindex="0" role="region" aria-label="" data-i18n-aria="history.output_label"
-          id="history-output" class="mono-box panel"></div>
+          id="history-output" class="mono-box panel" hidden></div>
       </div>
     </section>
 
     <section id="tab-inbox" class="page">
-      <h1 class="headline" tabindex="-1" data-i18n="inbox.headline"></h1>
+      <h1 class="headline" tabindex="-1" data-i18n="nav.inbox"></h1>
+      <p class="hint" data-i18n="inbox.headline"></p>
       <div class="card" role="group" aria-label="Inbox filters"
         data-i18n-aria="inbox.filters_label">
         <label class="row check-row">
@@ -675,12 +737,15 @@ _HTML_BODY: Final[str] = """
     </section>
 
     <section id="tab-doctor" class="page">
-      <h1 class="headline" tabindex="-1" data-i18n="doctor.headline"></h1>
+      <h1 class="headline" tabindex="-1" data-i18n="nav.doctor"></h1>
+      <p class="hint" data-i18n="doctor.headline"></p>
       <div class="card">
+        <h2 data-i18n="doctor.checks_title"></h2>
         <div class="row">
           <button class="btn btn-primary" id="btn-doctor-run"
             data-i18n="doctor.run_button"></button>
           <span id="doctor-overall-badge" class="badge" role="status"></span>
+          <span id="doctor-todo" class="badge badge-warn" hidden></span>
         </div>
         <div tabindex="0" role="region" aria-label="" data-i18n-aria="doctor.output_label"
           id="doctor-output" class="mono-box panel" aria-live="polite"></div>
@@ -697,8 +762,10 @@ _HTML_BODY: Final[str] = """
     </section>
 
     <section id="tab-settings" class="page">
-      <h1 class="headline" tabindex="-1" data-i18n="settings.headline"></h1>
+      <h1 class="headline" tabindex="-1" data-i18n="nav.settings"></h1>
+      <p class="hint" data-i18n="settings.headline"></p>
       <div class="card">
+        <h2 data-i18n="settings.vault_title"></h2>
         <div class="row">
           <span class="badge" id="lbl-vault-cfg-status" role="status"></span>
         </div>
@@ -749,6 +816,7 @@ _HTML_BODY: Final[str] = """
 </div>
 <footer class="status-bar">
   <div class="status-text">
+    <span id="status-progress" role="status"></span>
     <span id="status-message" role="status" aria-live="polite"></span>
     <span id="status-error" class="status-error" role="alert"></span>
   </div>
@@ -762,6 +830,11 @@ let APP_STATE = null;
 // the fields edited since, and fails with a conflict if the file changed meanwhile.
 let VAULT_CFG_BASE = null;
 let BUSY = false;
+// The panel process no longer answers: said once in a banner until a request succeeds.
+let PANEL_STOPPED = false;
+// The label of the running action, and whether it has said something of its own.
+let ACTION_LABEL = "";
+let ACTION_SAID = false;
 let PENDING_FOCUS = null;
 let CONNECTED_ANNOUNCED = false;
 let GRAPH_CACHE = null;
@@ -790,6 +863,7 @@ function formatText(template, params) {
 
 // "warn" is for an action that worked with a reserve: announced, but not called an error.
 function setStatus(text, isError) {
+  if (BUSY) ACTION_SAID = true;
   const statusEl = document.getElementById("status-message");
   const errorEl = document.getElementById("status-error");
   const failed = Boolean(isError && errorEl);
@@ -809,15 +883,83 @@ function markStatusAsError() {
   if (statusEl) setStatus(statusEl.textContent, true);
 }
 
-async function apiCall(path, method = "GET", body = null) {
+// Requests sent with POST that only read.
+const READING_PATHS = ["/api/history", "/api/graph-health", "/api/search"];
+
+// What a request is doing, in words. A migration preview says nothing: a question follows it.
+function progressText(path, method, body) {
+  const data = body || {};
+  if (path === "/api/sync") {
+    return i18nText(data.rebuild ? "app.progress_rebuild" : "app.progress_sync");
+  }
+  if (path === "/api/migrate") {
+    if (data.preview) return "";
+    return i18nText(data.cleanup_only ? "app.progress_cleanup" : "app.progress_migration");
+  }
+  // The backup button has said its own sentence before the request.
+  if (path === "/api/backup") return "";
+  if (path === "/api/compact-memory" && !data.dry_run) return i18nText("app.progress_compaction");
+  if (method === "GET" || READING_PATHS.includes(path)) return i18nText("app.loading");
+  return ACTION_LABEL
+    ? formatText(i18nText("app.progress_named"), { action: ACTION_LABEL })
+    : i18nText("app.progress");
+}
+
+// Said when a request leaves, so never while a question is still open or after a Cancel. A
+// plain reload that follows the action keeps the sentence of the action itself.
+function showProgress(path, method, body) {
+  const line = document.getElementById("status-progress");
+  const text = progressText(path, method, body);
+  if (!line || !text || (method === "GET" && line.textContent)) return;
+  if (line.textContent !== text) line.textContent = text;
+  // The sentence of an earlier action would read as the answer to this one.
+  const said = document.getElementById("status-message");
+  if (!ACTION_SAID && said) said.textContent = "";
+}
+
+function showPanelStopped() {
+  PANEL_STOPPED = true;
+  const banner = document.getElementById("stopped-banner");
+  if (!banner) return;
+  const notice = i18nText("app.panel_stopped");
+  if (banner.textContent !== notice) banner.textContent = notice;
+  banner.hidden = false;
+  setBadge(document.getElementById("home-status-badge"), "error",
+    i18nText("app.disconnected"));
+  // The sentence of the last state would read as the present one.
+  const verdict = document.getElementById("home-verdict");
+  if (verdict) verdict.textContent = "";
+}
+
+function hidePanelStopped() {
+  PANEL_STOPPED = false;
+  const banner = document.getElementById("stopped-banner");
+  if (banner) banner.hidden = true;
+  if (APP_STATE) renderHome(APP_STATE);
+}
+
+// "quiet" is for a request nobody asked for: its failure stays out of the status bar, but a
+// panel that no longer answers is still said in the banner.
+async function apiCall(path, method = "GET", body = null, quiet = false) {
   const headers = { "X-Datacron-Token": SESSION_TOKEN };
   if (body !== null) headers["Content-Type"] = "application/json";
-  const res = await fetch(path, {
-    method,
-    headers,
-    body: body !== null ? JSON.stringify(body) : null
-  });
-  const rawText = await res.text();
+  if (BUSY && !quiet) showProgress(path, method, body);
+  let res = null;
+  let rawText = "";
+  try {
+    res = await fetch(path, {
+      method,
+      headers,
+      body: body !== null ? JSON.stringify(body) : null
+    });
+    rawText = await res.text();
+  } catch (networkErr) {
+    showPanelStopped();
+    if (quiet) throw networkErr;
+    throw new Error(i18nText("app.no_answer"));
+  }
+  // A 403 can be another panel on the same port refusing this page: the notice stays.
+  if (PANEL_STOPPED && res.status !== 403) hidePanelStopped();
   let data = {};
   if (rawText) {
     try {
@@ -1490,6 +1632,8 @@ async function runAction(btn, fn) {
     return;
   }
   BUSY = true;
+  ACTION_SAID = false;
+  ACTION_LABEL = (btn && btn.textContent) || "";
   PENDING_FOCUS = null;
   // A new action supersedes the refusal an earlier one left under a field.
   clearFieldErrors();
@@ -1523,6 +1667,8 @@ async function runAction(btn, fn) {
       btn.textContent = origText;
     }
     document.body.removeAttribute("aria-busy");
+    const progress = document.getElementById("status-progress");
+    if (progress) progress.textContent = "";
     BUSY = false;
     refreshActionAvailability();
     const pendingFocus = PENDING_FOCUS;
@@ -1574,37 +1720,68 @@ function createBadge(kind, text) {
   return el;
 }
 
-const CONFIGURED_REGISTRATIONS = ["registered_this_vault", "registered_vault_unspecified"];
+// The assistants whose entry names these folders, each counted once however many entries.
+function configuredAssistants(targets) {
+  return new Set((targets || [])
+    .filter((target) => target.registration === "registered_this_vault")
+    .map((target) => target.display_name)).size;
+}
 
-// The Home badge, worst state first.
+// The Home answer, worst state first: the badge, one sentence, and the id of the button of
+// the next step. It reads files only, so it speaks of what is configured, never of a live
+// connection.
 function homeStatus(state) {
   const rdy = state.readiness || {};
-  const status = (kind, key) => ({ kind: kind, key: key, params: {} });
+  const status = (kind, key, verdict, next) =>
+    ({ kind: kind, key: key, params: {}, verdict: "home." + verdict, next: next });
   if (state.profile_snapshot && state.profile_snapshot.valid === false) {
-    return status("error", "home.status_profile_invalid");
+    return status("error", "home.status_profile_invalid", "verdict_profile_invalid",
+      "home-cta-vaults");
   }
-  if (rdy.folder_missing) return status("error", "home.status_folder_missing");
+  if (rdy.folder_missing) {
+    return status("error", "home.status_folder_missing", "verdict_folder_missing",
+      "home-cta-vaults");
+  }
+  // The server of an assistant does not start on such a file.
+  if (state.vault_config_snapshot && state.vault_config_snapshot.valid === false) {
+    return status("error", "home.status_config_invalid", "verdict_config_invalid",
+      "home-cta-settings");
+  }
   const dual = rdy.vault_mode === "dual";
-  if (!dual && !rdy.vault_ready) return status("info", "home.status_unconfigured");
+  if (!dual && !rdy.vault_ready) {
+    return status("info", "home.status_unconfigured", "verdict_unconfigured",
+      "home-cta-vaults");
+  }
   if (rdy.index_stats && rdy.index_stats.note_count === 0) {
-    return status("warn", "home.status_no_note");
+    // In read-only mode nothing on this page can index: no button is offered as the step.
+    return state.read_only
+      ? status("warn", "home.status_no_note", "verdict_no_note_read_only", "")
+      : status("warn", "home.status_no_note", "verdict_no_note", "home-cta-sync");
   }
   const registrations = (state.mcp_targets || []).map((target) => target.registration);
-  if (!registrations.some((value) => CONFIGURED_REGISTRATIONS.includes(value))) {
+  const elsewhere = status("warn", "home.status_assistant_other_folders",
+    "verdict_other_folders", "home-cta-connect");
+  if (!registrations.includes("registered_this_vault")) {
     // An entry that exists is never reported as no assistant at all.
-    if (registrations.includes("registered_other_vault")) {
-      return status("warn", "home.status_assistant_other_folders");
+    if (registrations.includes("registered_other_vault")) return elsewhere;
+    // Such an entry alone cannot say which folder it serves.
+    if (registrations.includes("registered_vault_unspecified")) {
+      return status("warn", "home.status_assistant_unnamed", "verdict_unnamed",
+        "home-cta-connect");
     }
     if (registrations.includes("unreadable")) {
-      return status("warn", "home.status_assistant_unreadable");
+      return status("warn", "home.status_assistant_unreadable", "verdict_unreadable",
+        "home-cta-connect");
     }
-    return status("warn", "home.status_no_assistant");
+    return status("warn", "home.status_no_assistant", "verdict_no_assistant",
+      "home-cta-connect");
   }
   // One assistant set right does not settle the ones the notice still names.
   if (registrations.includes("registered_other_vault") || STALE_ASSISTANTS.length) {
-    return status("warn", "home.status_assistant_other_folders");
+    return elsewhere;
   }
-  return status("ok", dual ? "home.status_dual" : "home.status_single");
+  return status("ok", dual ? "home.status_dual" : "home.status_single", "verdict_ready",
+    "home-cta-search");
 }
 
 // The notice naming every folder that is gone, one or both.
@@ -1726,16 +1903,107 @@ function renderMemoryHint(state) {
   hint.hidden = !content;
 }
 
+const HOME_STEP_BUTTONS = [
+  "home-cta-vaults", "home-cta-sync", "home-cta-connect", "home-cta-search", "home-cta-retry",
+  "home-cta-settings"
+];
+// Whether every step needed was done when the guide was last drawn: it is folded or opened
+// only when that changes, so a choice made by hand stays.
+let GUIDE_DONE = null;
+
+// Each button keeps its own action and lock: only the main look moves to the next step.
+function showNextStep(next) {
+  HOME_STEP_BUTTONS.forEach((id) => {
+    document.getElementById(id).className = id === next ? "btn btn-primary" : "btn";
+  });
+}
+
+function renderVerdict(state, status) {
+  const stats = state.readiness.index_stats || {};
+  document.getElementById("home-verdict").textContent = formatText(i18nText(status.verdict), {
+    notes: pluralText("home.verdict_notes", stats.note_count || 0, {}),
+    assistants: pluralText("home.verdict_assistants",
+      configuredAssistants(state.mcp_targets), {})
+  });
+  document.getElementById("home-cta-retry").hidden = true;
+  showNextStep(status.next);
+}
+
+// The steps of the guide, ticked from the facts of the badge. Nothing is ticked while a
+// folder is gone.
+function renderGuide(state) {
+  const rdy = state.readiness;
+  const known = !rdy.folder_missing;
+  const done = [
+    known && Boolean(rdy.vault_ready),
+    known && rdy.vault_mode === "dual",
+    known && Boolean(rdy.index_stats && rdy.index_stats.note_count > 0),
+    known && configuredAssistants(state.mcp_targets) > 0
+  ];
+  done.forEach((ticked, index) => {
+    const optional = index === 1 ? i18nText("home.step_optional") : "";
+    document.getElementById("home-step" + (index + 1) + "-state").textContent =
+      ticked ? i18nText("home.step_done") : optional;
+  });
+  const allDone = done[0] && done[2] && done[3];
+  if (allDone !== GUIDE_DONE) {
+    document.getElementById("home-guide").open = !allDone;
+    GUIDE_DONE = allDone;
+  }
+}
+
+// How many changes wait for review; null while it is not known, which shows nothing.
+let REVIEW_COUNT = null;
+let REVIEW_REQUEST = 0;
+
+function renderReviewCount() {
+  const box = document.getElementById("home-review");
+  if (!box) return;
+  // With a folder gone, nothing can be said about what there is to review.
+  const rdy = APP_STATE && APP_STATE.readiness;
+  const known = REVIEW_COUNT !== null && Boolean(rdy && rdy.vault_ready && !rdy.folder_missing);
+  box.hidden = !known;
+  let content = "";
+  if (known) {
+    content = REVIEW_COUNT === 0
+      ? i18nText("home.review_none") : pluralText("home.review_waiting", REVIEW_COUNT, {});
+  }
+  document.getElementById("home-review-text").textContent = content;
+}
+
+// Asked on its own, after the page is drawn, and by the same request as the inbox: a long
+// journal never delays the page, and both pages count by the same rule.
+async function loadReviewCount() {
+  REVIEW_REQUEST += 1;
+  const request = REVIEW_REQUEST;
+  REVIEW_COUNT = null;
+  renderReviewCount();
+  const rdy = APP_STATE && APP_STATE.readiness;
+  if (!rdy || !rdy.vault_ready || rdy.folder_missing) return;
+  try {
+    const res = await apiCall(
+      "/api/inbox?unreviewed=true&since=all&count_only=true", "GET", null, true);
+    if (request !== REVIEW_REQUEST || typeof res.total !== "number") return;
+    REVIEW_COUNT = res.total;
+  } catch (err) {
+    // No count is better than a zero nothing proves.
+    return;
+  }
+  renderReviewCount();
+}
+
 // Counts, mode, badge and banner of the current state. A vault that cannot be found has
 // no count and no mode: zero and "Unconfigured" would read as lost or never set up.
 function renderHome(state) {
   const rdy = state.readiness;
   const missing = rdy.folder_missing || null;
-  [["stat-notes", "note_count"], ["stat-chunks", "chunk_count"], ["stat-gen", "generation"]]
+  [["stat-notes", "note_count"], ["stat-chunks", "chunk_count"]]
     .forEach(([id, name]) => {
       document.getElementById(id).textContent =
         missing ? "-" : String(rdy.index_stats[name]);
     });
+  document.getElementById("stat-clients").textContent =
+    missing ? "-" : String(configuredAssistants(state.mcp_targets));
   document.getElementById("stat-mode").textContent = missing ? "-" : i18nText(
     rdy.vault_mode === "dual"
       ? "home.mode_dual"
@@ -1745,6 +2013,9 @@ function renderHome(state) {
   const status = homeStatus(state);
   setBadge(document.getElementById("home-status-badge"), status.kind,
     formatText(i18nText(status.key), status.params));
+  renderVerdict(state, status);
+  renderGuide(state);
+  renderReviewCount();
   renderFolderBanner(rdy);
   renderAssistantLines(state);
 }
@@ -1803,11 +2074,25 @@ function applyTranslations(i18n, currentLang) {
     const val = resolveI18n(i18n, el.getAttribute("data-i18n-aria"));
     if (val) el.setAttribute("aria-label", val);
   });
-  const titleVal = resolveI18n(i18n, "app.title");
-  if (titleVal) document.title = titleVal;
+  setDocumentTitle(i18n);
+}
+
+// The window is named after the page shown, as the menu names it.
+function setDocumentTitle(i18n) {
+  const shown = document.querySelector(".nav-btn.active");
+  const page = shown
+    ? resolveI18n(i18n, shown.getAttribute("data-i18n") || "") : "";
+  const format = resolveI18n(i18n, "app.document_title");
+  const title = page && format ? formatText(format, { page: page })
+    : resolveI18n(i18n, "app.title");
+  if (title) document.title = title;
 }
 
 function activateTab(tabName, moveFocus) {
+  // A message belongs to the page it was said on. Without a first state it explains every
+  // empty page, so it stays.
+  const shown = document.querySelector(".page.active");
+  if (!BUSY && APP_STATE && shown && shown.id !== "tab-" + tabName) setStatus("");
   document.querySelectorAll(".nav-btn").forEach((btn) => {
     const isActive = btn.getAttribute("data-tab") === tabName;
     btn.classList.toggle("active", isActive);
@@ -1820,6 +2105,7 @@ function activateTab(tabName, moveFocus) {
   document.querySelectorAll(".page").forEach((sec) => {
     sec.classList.toggle("active", sec.id === "tab-" + tabName);
   });
+  setDocumentTitle((APP_STATE && APP_STATE.i18n) || FALLBACK_I18N);
   if (moveFocus) {
     const page = document.getElementById("tab-" + tabName);
     const heading = page ? page.querySelector(".headline") : null;
@@ -1920,6 +2206,7 @@ function appendList(container, title, lines) {
 
 function renderGraph(out) {
   GRAPH_CACHE = out;
+  showPanel("graph-output", true);
   const box = document.getElementById("graph-output");
   box.replaceChildren();
   appendRows(box, i18nText("graph.summary_title"), [
@@ -2032,6 +2319,22 @@ async function copyText(field) {
   } catch (err) {
     field.focus();
     field.select();
+    setStatus(i18nText("mcp.copy_failed"), "warn");
+  }
+}
+
+// A browser that refuses the clipboard leaves the line selected, to be copied by hand.
+async function copyCommand(lineId) {
+  const line = document.getElementById(lineId);
+  try {
+    await navigator.clipboard.writeText(line.textContent);
+    setStatus(i18nText("mcp.copied"));
+  } catch (err) {
+    const range = document.createRange();
+    range.selectNodeContents(line);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
     setStatus(i18nText("mcp.copy_failed"), "warn");
   }
 }
@@ -2217,6 +2520,7 @@ function syncStatRows(out) {
 function renderSync(out) {
   SYNC_CACHE = out;
   MIGRATION_CACHE = null;
+  showPanel("vaults-output", true);
   const box = document.getElementById("vaults-output");
   box.replaceChildren();
   appendRows(box, null, [[i18nText("vaults.result_mode"), syncModeLabel(out.mode)]]);
@@ -2247,6 +2551,7 @@ function renderMigration(mig, clientsRequested, cleanup) {
   const worded = MIGRATION_LANG === document.documentElement.lang;
   MIGRATION_CACHE = { mig: mig, clientsRequested: clientsRequested, cleanup: cleanup };
   SYNC_CACHE = null;
+  showPanel("vaults-output", true);
   const box = document.getElementById("vaults-output");
   box.replaceChildren();
   if (cleanup) {
@@ -2284,19 +2589,56 @@ function renderHistory(out) {
   const box = document.getElementById("history-output");
   box.replaceChildren();
   const ops = out.operations || [];
+  // With a folder gone, nothing can be said about what was written.
+  const missing = Boolean(APP_STATE && APP_STATE.readiness && APP_STATE.readiness.folder_missing);
+  showPanel("history-output", Boolean(ops.length) || !missing);
   if (!ops.length) {
-    // With a folder gone, nothing can be said about what was written.
-    const missing = Boolean(APP_STATE && APP_STATE.readiness && APP_STATE.readiness.folder_missing);
-    box.textContent = missing ? "" : i18nText("history.empty_log");
+    const empty = i18nText(noVault() ? "app.choose_folder_first" : "history.empty_log");
+    box.textContent = missing ? "" : empty;
     return;
   }
   appendList(box, null,
     ops.map((op) => op.timestamp + "  " + op.tool + "  " + op.rel_path));
 }
 
+// The result boxes are empty until an action fills them: meanwhile a sentence says what
+// will appear, and nothing that looks like a field takes the keyboard.
+const RESULT_PANELS = [
+  "vaults-output", "search-preview-box", "graph-output", "compact-output", "history-output"
+];
+
+function showPanel(boxId, filled) {
+  if (!RESULT_PANELS.includes(boxId)) return;
+  document.getElementById(boxId).hidden = !filled;
+  document.getElementById(boxId + "-hint").hidden = filled;
+}
+
+// The empty result card of a search still says what it is for.
+function emptyResultsList() {
+  const hint = document.createElement("p");
+  hint.className = "hint";
+  hint.setAttribute("data-i18n", "search.results_hint");
+  hint.textContent = i18nText("search.results_hint");
+  document.getElementById("search-results-list").replaceChildren(hint);
+}
+
 let DOCTOR_LOADED = false;
 let DOCTOR_CACHE = null;
 let LAST_VAULT_KEY = "";
+
+// No backup is not a fault of the installation, but it is something left to do.
+const DOCTOR_TODO_STATES = ["none", "waiting"];
+
+function isToDo(check) {
+  return check.name === "backup" && check.status === "ok" &&
+    DOCTOR_TODO_STATES.includes((check.details || {}).state);
+}
+
+function renderToDo(count) {
+  const line = document.getElementById("doctor-todo");
+  line.textContent = count ? formatText(i18nText("doctor.todo_count"), { count: count }) : "";
+  line.hidden = !count;
+}
 
 function doctorStatusLabel(status) {
   if (status === "error") return i18nText("doctor.status_error") || "ERROR";
@@ -2310,6 +2652,7 @@ function renderDoctorEmptyHint(refused) {
     APP_STATE && APP_STATE.readiness && APP_STATE.readiness.folder_missing);
   setBadge(document.getElementById("doctor-overall-badge"), missing ? "error" : "info",
     missing ? i18nText("home.status_folder_missing") : "");
+  renderToDo(0);
   const box = document.getElementById("doctor-output");
   if (box) box.textContent = missing ? "" : i18nText("doctor.empty_hint");
 }
@@ -2324,6 +2667,68 @@ function forgetStats() {
   STATS_CACHE = null;
   const stats = document.getElementById("doctor-stats-output");
   if (stats) stats.replaceChildren();
+}
+
+// The box of a list that could not be loaded says so and holds the way to try again: an
+// empty box would read as "nothing there".
+function renderLoadFailure(box, retry) {
+  const line = document.createElement("p");
+  line.setAttribute("data-i18n", "app.load_failed");
+  line.textContent = i18nText("app.load_failed");
+  const again = document.createElement("button");
+  again.type = "button";
+  again.className = "btn";
+  again.setAttribute("data-i18n", "app.retry");
+  again.textContent = i18nText("app.retry");
+  again.addEventListener("click", () => runAction(again, async () => {
+    try {
+      await retry();
+    } finally {
+      // The pressed button is gone, whether the retry succeeded or not.
+      focusAfterAction(box);
+    }
+  }));
+  box.replaceChildren(line, again);
+}
+
+async function loadInto(boxId, retry, load) {
+  const box = document.getElementById(boxId);
+  const waiting = i18nText(boxId === "doctor-output" ? "doctor.checking" : "app.loading");
+  box.textContent = waiting;
+  showPanel(boxId, true);
+  try {
+    await load();
+  } catch (err) {
+    forgetResult(boxId);
+    // With no folder chosen, and with a folder gone, which has its own notice, trying
+    // again would not answer.
+    if (noVault()) sayChooseFolder(box);
+    else if (!FOLDER_REFUSAL_CODES.includes(err.code)) renderLoadFailure(box, retry);
+    else if (boxId === "search-results-list") emptyResultsList();
+    else if (box.textContent === waiting) {
+      box.textContent = "";
+      showPanel(boxId, false);
+    }
+    throw err;
+  }
+}
+
+// Marked for translation: a language switch redraws it.
+function sayChooseFolder(box) {
+  const line = document.createElement("p");
+  line.setAttribute("data-i18n", "app.choose_folder_first");
+  line.textContent = i18nText("app.choose_folder_first");
+  box.replaceChildren(line);
+}
+
+// What an earlier load left in memory or beside the box would read as the answer.
+function forgetResult(boxId) {
+  if (boxId === "history-output") HISTORY_CACHE = null;
+  if (boxId === "graph-output") GRAPH_CACHE = null;
+  if (boxId === "search-results-list") {
+    LAST_SEARCH_RES = null;
+    renderSearchPreview(null);
+  }
 }
 
 // A diagnosis or metrics the server refuses leave no earlier result on screen.
@@ -2358,11 +2763,18 @@ function renderDoctor(report) {
   const box = document.getElementById("doctor-output");
   box.replaceChildren();
   const list = document.createElement("ul");
-  (report.checks || []).forEach((check) => {
+  const checks = report.checks || [];
+  const toDo = checks.filter(isToDo);
+  renderToDo(toDo.length);
+  toDo.concat(checks.filter((check) => !isToDo(check))).forEach((check) => {
     const item = document.createElement("li");
     const checkName = i18nText("doctor.check_" + check.name) || check.name;
-    const status = check.manual_step
+    let status = check.manual_step
       ? i18nText("doctor.status_manual") : doctorStatusLabel(check.status);
+    if (isToDo(check)) {
+      status = i18nText("doctor.status_todo");
+      item.className = "badge-warn";
+    }
     let text = "[" + status + "] " + checkName + ": " + check.summary;
     if (check.remediation) {
       text += " (" + i18nText("doctor.remediation_label") + ": " + check.remediation + ")";
@@ -2374,7 +2786,13 @@ function renderDoctor(report) {
 }
 
 async function loadDoctor() {
-  renderDoctor(await fetchDiagnosis("/api/doctor"));
+  await loadInto("doctor-output", loadDiagnostics,
+    async () => renderDoctor(await fetchDiagnosis("/api/doctor")));
+}
+
+async function loadDiagnostics() {
+  await loadDoctor();
+  await loadStats();
 }
 
 function renderStats(stats) {
@@ -2429,7 +2847,8 @@ function renderStats(stats) {
 }
 
 async function loadStats() {
-  renderStats(await fetchDiagnosis("/api/stats"));
+  await loadInto("doctor-stats-output", loadStats,
+    async () => renderStats(await fetchDiagnosis("/api/stats")));
 }
 
 async function downloadAuditExport(fmt) {
@@ -2463,6 +2882,15 @@ const INBOX = {
   diff: null
 };
 
+// The filters of the count shown on Home.
+function resetInboxFilters() {
+  document.getElementById("chk-inbox-unreviewed").checked = true;
+  document.getElementById("sel-inbox-since").value = "all";
+  ["inp-inbox-note", "inp-inbox-tool", "inp-inbox-actor"].forEach((id) => {
+    document.getElementById(id).value = "";
+  });
+}
+
 function inboxFilterParams(offset) {
   const params = new URLSearchParams();
   params.set("unreviewed", document.getElementById("chk-inbox-unreviewed").checked
@@ -2493,12 +2921,25 @@ function focusInboxRow(operationId) {
   target.focus({ preventScroll: true });
 }
 
+// No folder was chosen yet: a list then has nothing to be empty about.
+function noVault() {
+  const rdy = APP_STATE && APP_STATE.readiness;
+  return Boolean(rdy && rdy.vault_ready === false && !rdy.folder_missing);
+}
+
 function renderInboxList() {
   const list = document.getElementById("inbox-list");
   const active = document.activeElement;
   const focusedId = active && active !== list && list.contains(active)
     ? active.getAttribute("data-operation-id") : null;
   list.replaceChildren();
+  if (noVault()) {
+    list.textContent = i18nText("app.choose_folder_first");
+    document.getElementById("inbox-summary").textContent = "";
+    document.getElementById("btn-inbox-more").hidden = true;
+    document.getElementById("inbox-writes-hint").hidden = true;
+    return;
+  }
   // With a folder gone, nothing can be said about what there is to review.
   const missing = Boolean(APP_STATE && APP_STATE.readiness && APP_STATE.readiness.folder_missing);
   if (!INBOX.rows.length) {
@@ -2604,6 +3045,17 @@ function clearInboxDetail() {
   renderInboxActions("");
 }
 
+function forgetInbox() {
+  INBOX.loaded = false;
+  INBOX.rows = [];
+  INBOX.total = 0;
+  INBOX.stateHash = null;
+  clearInboxDetail();
+  document.getElementById("inbox-summary").textContent = "";
+  document.getElementById("btn-inbox-more").hidden = true;
+  document.getElementById("inbox-writes-hint").hidden = true;
+}
+
 // Redraws what the inbox shows from its held state, so a language switch retranslates it.
 function renderInboxAll() {
   if (!INBOX.loaded) return;
@@ -2662,7 +3114,20 @@ async function openInboxRow(operationId) {
 
 async function loadInbox(append) {
   const offset = append ? INBOX.rows.length : 0;
-  const res = await apiCall("/api/inbox?" + inboxFilterParams(offset).toString());
+  const list = document.getElementById("inbox-list");
+  if (!append && !INBOX.rows.length) list.textContent = i18nText("app.loading");
+  let res = null;
+  try {
+    res = await apiCall("/api/inbox?" + inboxFilterParams(offset).toString());
+  } catch (err) {
+    // Rows already shown stay when only the next ones fail.
+    if (!append) {
+      forgetInbox();
+      if (FOLDER_REFUSAL_CODES.includes(err.code)) list.textContent = "";
+      else renderLoadFailure(list, () => loadInbox(false));
+    }
+    throw err;
+  }
   const firstAppended = append && res.operations.length ? res.operations[0].operation_id : null;
   INBOX.rows = append ? INBOX.rows.concat(res.operations) : res.operations;
   INBOX.total = res.total;
@@ -2699,6 +3164,7 @@ async function toggleInboxReview() {
   const res = await postInboxReview(row);
   INBOX.stateHash = res.state_hash;
   row.reviewed = res.reviewed;
+  loadReviewCount();
   setStatus(i18nText(res.reviewed ? "inbox.marked_reviewed" : "inbox.marked_unreviewed"));
   if (res.reviewed && document.getElementById("chk-inbox-unreviewed").checked) {
     const removedIndex = INBOX.rows.findIndex((item) => item.operation_id === row.operation_id);
@@ -2744,6 +3210,7 @@ async function revertInboxRow() {
   if (res.replayed) key = "inbox.revert_replayed";
   else if (!res.indexed) key = "inbox.revert_index_incomplete";
   await loadInbox(false);
+  loadReviewCount();
   if (INBOX.selected) await openInboxRow(INBOX.selected);
   focusAfterAction(inboxSelectedRow()
     ? document.getElementById("btn-inbox-review")
@@ -3057,6 +3524,14 @@ function renderBackup(backup, readOnly) {
   const command = document.getElementById("backup-command");
   command.textContent = view.command || "";
   command.hidden = !view.command;
+  // A folder name that cannot be shown gives a notice in place of the command.
+  const copyable = Boolean(view.command) && !view.command_is_notice;
+  const docsCopyable = Boolean(view.docs_command) && !view.docs_command_is_notice;
+  document.getElementById("btn-copy-backup-command").hidden = !copyable;
+  document.getElementById("btn-copy-docs-command").hidden = !docsCopyable;
+  document.getElementById("backup-command-where").hidden = !(copyable || docsCopyable);
+  document.getElementById("backup-help-link").setAttribute("href", BACKUP_HELP_URL.replace(
+    "{lang}", document.documentElement.lang === "fr" ? "fr" : "en"));
   const run = document.getElementById("btn-backup-run");
   // The server refuses the run in read-only mode, and the banner says why.
   run.hidden = Boolean(
@@ -3161,11 +3636,7 @@ function renderState(state) {
     forgetCompactionPreview();
     LAST_SEARCH_RES = null;
     SELECTED_SEARCH_INDEX = 0;
-    INBOX.loaded = false;
-    INBOX.rows = [];
-    INBOX.total = 0;
-    INBOX.stateHash = null;
-    clearInboxDetail();
+    forgetInbox();
     renderInboxList();
     [
       "backup-result",
@@ -3179,8 +3650,12 @@ function renderState(state) {
     ].forEach((boxId) => {
       const box = document.getElementById(boxId);
       if (box) box.replaceChildren();
+      showPanel(boxId, false);
     });
+    emptyResultsList();
   }
+  // Another vault has another journal: the count of the previous one does not follow.
+  if (LAST_VAULT_KEY && vaultKey !== LAST_VAULT_KEY) loadReviewCount();
   LAST_VAULT_KEY = vaultKey;
   refreshActionAvailability();
   rememberServerValues(keepVaultCfg ? VAULT_CFG_FIELDS : []);
@@ -3204,6 +3679,24 @@ async function refreshState(saved) {
   const st = await apiCall("/api/state");
   forgetEdits(saved);
   renderState(st);
+}
+
+// Without a first state the page holds no fact: it says so instead of showing zeros.
+async function loadFirstState() {
+  try {
+    await refreshState();
+  } catch (err) {
+    if (!APP_STATE && !PANEL_STOPPED) {
+      setBadge(document.getElementById("home-status-badge"), "error",
+        i18nText("home.state_not_loaded"));
+      document.getElementById("home-verdict").textContent =
+        i18nText("home.verdict_not_loaded");
+      document.getElementById("home-cta-retry").hidden = false;
+      showNextStep("home-cta-retry");
+    }
+    throw err;
+  }
+  loadReviewCount();
 }
 
 function collectProfileDraft() {
@@ -3444,12 +3937,18 @@ async function reloadActiveTab() {
     await loadDoctor();
     await loadStats();
   } else if (tab === "history" && HISTORY_CACHE) {
-    renderHistory(await apiCall("/api/history", "POST", {}));
+    await loadHistory();
   } else if (tab === "graph" && GRAPH_CACHE) {
-    renderGraph(await apiCall("/api/graph-health", "POST", {}));
+    await loadGraph();
   } else if (tab === "search" && LAST_SEARCH_RES && LAST_SEARCH_REQUEST) {
-    renderSearchResults(await apiCall("/api/search", "POST", LAST_SEARCH_REQUEST));
+    await reloadSearch();
   }
+}
+
+// The last search again, as it was sent: the fields may hold another one by now.
+async function reloadSearch() {
+  await loadInto("search-results-list", executeSearch, async () => renderSearchResults(
+    await apiCall("/api/search", "POST", LAST_SEARCH_REQUEST)));
 }
 
 async function refreshAndAnnounce(recheck) {
@@ -3463,6 +3962,7 @@ async function refreshAndAnnounce(recheck) {
     return;
   }
   await reloadActiveTab();
+  loadReviewCount();
   setStatus(i18nText("app.refreshed"));
   if (recheck) {
     // The button leaves with the notice: the focus goes to the title of the page shown.
@@ -3518,6 +4018,7 @@ async function saveLanguage() {
     APP_STATE.profile_snapshot = res.profile_snapshot;
     applyTranslations(res.i18n, lang);
     setStatus(res.i18n.app.connected);
+    renderProfileBanner(APP_STATE.profile_snapshot);
     renderHome(APP_STATE);
     renderMemoryHint(APP_STATE);
     await redrawBackup();
@@ -3626,6 +4127,7 @@ function translateSourceVault(rawSource) {
 function renderSearchPreview(item) {
   const box = document.getElementById("search-preview-box");
   box.replaceChildren();
+  showPanel("search-preview-box", Boolean(item));
   if (!item) return;
   appendRows(box, item.note_rel_path || "", [
     [i18nText("search.preview_chunk_id") || "chunk_id", item.chunk_id || "-"],
@@ -3769,6 +4271,16 @@ function renderSearchResults(res) {
   renderSearchPreview(items[SELECTED_SEARCH_INDEX]);
 }
 
+async function loadHistory() {
+  await loadInto("history-output", loadHistory,
+    async () => renderHistory(await apiCall("/api/history", "POST", {})));
+}
+
+async function loadGraph() {
+  await loadInto("graph-output", loadGraph,
+    async () => renderGraph(await apiCall("/api/graph-health", "POST", {})));
+}
+
 async function executeSearch() {
   SELECTED_SEARCH_INDEX = 0;
   LAST_SEARCH_REQUEST = {
@@ -3776,8 +4288,11 @@ async function executeSearch() {
     folder: document.getElementById("inp-search-folder").value,
     mode: document.getElementById("sel-search-mode").value
   };
-  const res = await apiCall("/api/search", "POST", LAST_SEARCH_REQUEST);
-  renderSearchResults(res);
+  let res = null;
+  await loadInto("search-results-list", executeSearch, async () => {
+    res = await apiCall("/api/search", "POST", LAST_SEARCH_REQUEST);
+    renderSearchResults(res);
+  });
   if (res && res.error) {
     setStatus(searchErrorParts(res.error).headline);
     markStatusAsError();
@@ -3797,7 +4312,7 @@ function clearSearch() {
   SELECTED_SEARCH_INDEX = 0;
   document.getElementById("inp-search-query").value = "";
   document.getElementById("inp-search-folder").value = "";
-  document.getElementById("search-results-list").replaceChildren();
+  emptyResultsList();
   renderSearchPreview(null);
 }
 
@@ -3910,6 +4425,7 @@ function translateCompactionField(key) {
 
 function renderCompaction(out) {
   COMPACT_CACHE = out;
+  showPanel("compact-output", true);
   const box = document.getElementById("compact-output");
   box.replaceChildren();
   const rows = Object.entries(out || {})
@@ -3935,9 +4451,11 @@ window.addEventListener("DOMContentLoaded", () => {
     btn.addEventListener("click", () => {
       const tabName = btn.getAttribute("data-tab");
       activateTab(tabName, true);
+      // Assistants write while the panel is open: coming back Home counts again.
+      if (tabName === "home" && APP_STATE) loadReviewCount();
       if (tabName === "inbox" && !INBOX.loaded) runAction(null, () => loadInbox(false));
       if (tabName === "doctor" && !DOCTOR_LOADED) {
-        runAction(null, async () => { await loadDoctor(); await loadStats(); });
+        runAction(null, loadDiagnostics);
       }
     });
   });
@@ -3949,6 +4467,17 @@ window.addEventListener("DOMContentLoaded", () => {
     () => activateTab("vaults", true));
   document.getElementById("home-cta-search").addEventListener("click",
     () => activateTab("search", true));
+  document.getElementById("home-cta-connect").addEventListener("click",
+    () => activateTab("mcp", true));
+  document.getElementById("home-cta-settings").addEventListener("click",
+    () => activateTab("settings", true));
+  const retryBtn = document.getElementById("home-cta-retry");
+  retryBtn.addEventListener("click", () => runAction(retryBtn, loadFirstState));
+  document.getElementById("home-cta-inbox").addEventListener("click", () => {
+    activateTab("inbox", true);
+    if (!BUSY) resetInboxFilters();
+    runAction(null, () => loadInbox(false));
+  });
   const homeSyncBtn = document.getElementById("home-cta-sync");
   homeSyncBtn.addEventListener("click",
     () => runAction(homeSyncBtn, () => updateIndexAndAnnounce(false)));
@@ -3957,6 +4486,10 @@ window.addEventListener("DOMContentLoaded", () => {
     // Said before runAction disables the buttons; a busy page keeps its own message.
     if (!BUSY) setStatus(i18nText("home.backup_running"));
     runAction(backupBtn, runBackupNow);
+  });
+  [["btn-copy-backup-command", "backup-command"],
+    ["btn-copy-docs-command", "backup-docs-command"]].forEach(([buttonId, lineId]) => {
+    document.getElementById(buttonId).addEventListener("click", () => copyCommand(lineId));
   });
   const globalRefreshBtn = document.getElementById("btn-global-refresh");
   globalRefreshBtn.addEventListener("click", () => runAction(globalRefreshBtn, refreshAndAnnounce));
@@ -3999,8 +4532,8 @@ window.addEventListener("DOMContentLoaded", () => {
   });
   const graphBtn = document.getElementById("btn-graph-analyze");
   graphBtn.addEventListener("click", () => runAction(graphBtn, async () => {
-    const out = await apiCall("/api/graph-health", "POST", {});
-    renderGraph(out);
+    await loadGraph();
+    const out = GRAPH_CACHE;
     setStatus(pluralText("graph.analysis_done", out.broken_link_count, { notes: out.total_notes }));
   }));
   const compactPrevBtn = document.getElementById("btn-compact-preview");
@@ -4021,9 +4554,8 @@ window.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btn-mcp-write-keep").addEventListener("click", keepEachRight);
   const historyBtn = document.getElementById("btn-history-reload");
   historyBtn.addEventListener("click", () => runAction(historyBtn, async () => {
-    const out = await apiCall("/api/history", "POST", {});
-    renderHistory(out);
-    setStatus(pluralText("history.reloaded", (out.operations || []).length, {}));
+    await loadHistory();
+    setStatus(pluralText("history.reloaded", (HISTORY_CACHE.operations || []).length, {}));
   }));
   const auditJsonBtn = document.getElementById("btn-audit-export-json");
   auditJsonBtn.addEventListener("click", () => runAction(auditJsonBtn, () =>
@@ -4085,7 +4617,7 @@ window.addEventListener("DOMContentLoaded", () => {
       }
     }
   });
-  runAction(null, refreshState);
+  runAction(null, loadFirstState);
 });
 """
 
@@ -4146,19 +4678,32 @@ def _script_json(value: object) -> str:
     return json.dumps(value).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
-def _favicon_link() -> str:
-    """Return the favicon declaration, or nothing when the packaged image is unreadable.
+def _icon_data_url() -> str:
+    """Return the application icon as a data URL, or nothing when it cannot be read.
 
-    The image is inlined as a data URL: the page policy allows it, and the server
-    needs no unauthenticated route for it.
+    Inlined so that the page policy allows it and the server needs no unauthenticated
+    route for it.
     """
     try:
         raw = resources.files(__package__).joinpath(_FAVICON_FILE).read_bytes()
     except OSError:
         return ""
     encoded = base64.b64encode(raw).decode("ascii")
-    href = f"data:{_FAVICON_MIME_TYPE};base64,{encoded}"
+    return f"data:{_FAVICON_MIME_TYPE};base64,{encoded}"
+
+
+def _favicon_link() -> str:
+    """Return the favicon declaration, or nothing without the image."""
+    href = _icon_data_url()
+    if not href:
+        return ""
     return f'  <link rel="icon" type="{_FAVICON_MIME_TYPE}" href="{href}" />\n'
+
+
+def _brand_image() -> str:
+    """Return the icon shown beside the name; its alternative text is empty on purpose."""
+    href = _icon_data_url()
+    return f'<img class="brand-icon" alt="" src="{href}" />' if href else ""
 
 
 def render_companion_html(
@@ -4177,6 +4722,7 @@ def render_companion_html(
     css = _render_css()
     bundle: Mapping[str, Mapping[str, str]] = i18n or {}
     body = _fill_fallback_labels(_HTML_BODY, bundle) if bundle else _HTML_BODY
+    body = body.replace(_BRAND_ICON_SLOT, _brand_image())
     nonce_attr = f' nonce="{html.escape(nonce)}"' if nonce else ""
     return (
         "<!DOCTYPE html>\n"
@@ -4191,7 +4737,8 @@ def render_companion_html(
         "<body>\n"
         f"{body}\n"
         f"  <script{nonce_attr}>const SESSION_TOKEN = {_script_json(session_token)};\n"
-        f"const FALLBACK_I18N = {_script_json(dict(bundle))};\n{_JS_APP}</script>\n"
+        f"const FALLBACK_I18N = {_script_json(dict(bundle))};\n"
+        f"const BACKUP_HELP_URL = {_script_json(_BACKUP_HELP_URL)};\n{_JS_APP}</script>\n"
         "</body>\n"
         "</html>\n"
     )
