@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
@@ -34,7 +35,9 @@ class FakeRegistry:
 
     def install(self, program_folder: Path, **recorded: str) -> None:
         """Describe a copy the installer put in ``program_folder``."""
-        self.keys[installer_state.UNINSTALL_KEY] = {"InstallLocation": f"{program_folder}\\"}
+        # Inno Setup ends the folder with a separator. The running system's own one:
+        # off Windows a backslash is an ordinary character of the folder name.
+        self.keys[installer_state.UNINSTALL_KEY] = {"InstallLocation": f"{program_folder}{os.sep}"}
         self.keys[installer_state.STATE_KEY] = dict(recorded)
 
     @property
