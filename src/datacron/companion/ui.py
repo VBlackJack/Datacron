@@ -23,8 +23,9 @@ from collections.abc import Mapping
 from importlib import resources
 from typing import Final
 
+from datacron.companion.authors import ACTOR_CLIENT_NAMES, ACTOR_WORD_KEYS
 from datacron.companion.theme import DARK_THEME_COLORS, LAYOUT_TOKENS
-from datacron.core.config import INBOX_MAX_LIMIT
+from datacron.core.config import INBOX_DEFAULT_LIMIT, INBOX_MAX_LIMIT
 
 __all__ = ["render_companion_html"]
 
@@ -764,7 +765,7 @@ _HTML_BODY: Final[str] = """
           <span data-i18n="inbox.filter_unreviewed"></span>
         </label>
         <details id="inbox-filters">
-        <summary data-i18n="inbox.filters_more"></summary>
+        <summary id="inbox-filters-summary" data-i18n="inbox.filters_more"></summary>
         <datalist id="inbox-tool-options"></datalist>
         <datalist id="inbox-actor-options"></datalist>
         <div class="grid-2">
@@ -797,6 +798,8 @@ _HTML_BODY: Final[str] = """
         <div class="row">
           <button class="btn btn-primary" id="btn-inbox-reload" aria-label="Reload the inbox"
             data-i18n-aria="inbox.reload_button" data-i18n="inbox.reload_button"></button>
+          <button type="button" class="btn" id="btn-inbox-clear" aria-label=""
+            data-i18n-aria="inbox.clear_filters" data-i18n="inbox.clear_filters"></button>
           <span class="hint" id="inbox-summary" role="status"></span>
         </div>
         <p class="hint" id="inbox-writes-hint" data-i18n="inbox.writes_disabled_hint"
@@ -806,6 +809,7 @@ _HTML_BODY: Final[str] = """
         <div class="card">
           <button type="button" class="btn" id="btn-inbox-review-all"
             data-i18n-aria="inbox.review_all_aria" hidden></button>
+          <p class="hint" id="inbox-filter-pending" role="status" hidden></p>
           <div id="inbox-list" tabindex="-1" role="group" aria-label="Journaled changes"
             data-i18n-aria="inbox.list_label"></div>
           <button class="btn" id="btn-inbox-more" aria-label="Load more"
@@ -820,6 +824,7 @@ _HTML_BODY: Final[str] = """
           <p class="hint" id="inbox-detail-note" role="status" data-i18n="inbox.diff_hint"></p>
           <div class="mono-box diff-box" id="inbox-diff" tabindex="0" role="region"
             aria-label="Change" data-i18n-aria="inbox.diff_title" hidden></div>
+          <p class="hint" id="inbox-diff-after" hidden></p>
           <details id="inbox-technical" hidden>
             <summary data-i18n="inbox.technical_detail"></summary>
             <p class="hint" id="inbox-technical-meta"></p>
@@ -832,6 +837,10 @@ _HTML_BODY: Final[str] = """
             <button class="btn" id="btn-inbox-revert"
               aria-label="Revert this change" data-i18n-aria="inbox.revert_aria"
               data-i18n="inbox.revert_button" hidden></button>
+          </div>
+          <div class="row">
+            <button type="button" class="btn" id="btn-inbox-see-restore" aria-label=""
+              data-i18n-aria="inbox.see_restore" data-i18n="inbox.see_restore" hidden></button>
           </div>
           <p class="hint" id="inbox-revert-hint" hidden></p>
           <p class="mono-box" id="inbox-file-path" hidden></p>
@@ -1146,6 +1155,8 @@ const READ_ONLY_LOCKED_IDS = [
   "btn-inbox-review",
   "btn-inbox-review-all"
 ];
+// Set by the inbox while a typed filter is not applied.
+let FILTERS_PENDING = false;
 // Controls the server refuses, or that would show or write what cannot be read, while a vault
 // folder is gone. Saving the folders stays open: it is the way to correct the path.
 const FOLDER_LOCKED_IDS = [
@@ -1281,6 +1292,7 @@ function serverGates() {
     profileWrite: st.profile_write_enabled !== false,
     folderMissing: Boolean(st.readiness && st.readiness.folder_missing),
     previewMissing: compactionPreviewMissing(),
+    filtersPending: FILTERS_PENDING,
     pathsUnsaved: pathsUnsaved()
   };
 }
@@ -1292,6 +1304,7 @@ function lockReasonKey(id, gates) {
     return FOLDER_MISSING_REASON_KEY;
   }
   if (gates.pathsUnsaved && UNSAVED_LOCKED_IDS.includes(id)) return UNSAVED_REASON_KEY;
+  if (id === "btn-inbox-review-all" && gates.filtersPending) return "app.disabled_filter_pending";
   if (id === "btn-compact-apply" && !gates.profileWrite) return "app.disabled_write_off";
   if (id === "btn-compact-apply" && gates.previewMissing) return PREVIEW_REQUIRED_REASON_KEY;
   return "";
@@ -2220,11 +2233,24 @@ function toolWord(tool) {
   return word ? word() : formatText(i18nText("inbox.op_other"), { tool: tool || "" });
 }
 
+// The name of an author; a code nothing here knows is shown as it is written.
+function actorWord(actor) {
+  if (ACTOR_WORD_KEYS[actor]) return i18nText(ACTOR_WORD_KEYS[actor]);
+  const client = /^mcp-client:([^/]+)(?:\\/.*)?$/.exec(actor || "");
+  return (client && ACTOR_CLIENT_NAMES[client[1]]) || actor;
+}
+
+// Marking a journal note as archived is the same tool as writing the monthly summary.
+function changeWord(change) {
+  return change.op === "compact_memory_source"
+    ? i18nText("inbox.op_archive_mark") : toolWord(change.tool);
+}
+
 // One line of the inbox or the history: what was done, when, by whom, to which note.
 function changeLine(change, own) {
-  const actor = own ? i18nText("inbox.by_you") : change.actor;
+  const actor = own ? i18nText("inbox.by_you") : actorWord(change.actor);
   return formatText(i18nText(actor ? "inbox.row_meta" : "inbox.row_meta_no_actor"), {
-    op: toolWord(change.tool), when: formatWhen(change.timestamp), actor: actor,
+    op: changeWord(change), when: formatWhen(change.timestamp), actor: actor,
     path: change.rel_path
   });
 }
@@ -3237,8 +3263,26 @@ async function downloadAuditExport(fmt) {
 const INBOX_ROW_ID_PREFIX = "inbox-row-";
 const INBOX = {
   rows: [], total: 0, stateHash: null, writesEnabled: false, selected: null, loaded: false,
-  diff: null, filtered: false, unreviewedOnly: true, tools: [], actors: []
+  diff: null, filtered: false, unreviewedOnly: true, tools: [], actors: [],
+  // The typed filters the rows were asked with, and the note a restore just put back.
+  applied: null, activeFilters: 0, restored: ""
 };
+const INBOX_TEXT_FILTERS = ["inp-inbox-note", "inp-inbox-tool", "inp-inbox-actor"];
+
+function typedFilters() {
+  return JSON.stringify(INBOX_TEXT_FILTERS.map(
+    (id) => document.getElementById(id).value.trim()));
+}
+
+// A filter typed and not applied yet: the rows on screen are not those it names.
+function notePendingFilters() {
+  FILTERS_PENDING = INBOX.loaded && INBOX.applied !== null && typedFilters() !== INBOX.applied;
+}
+
+// Words are compared without case nor accents, as the server compares them.
+function foldText(text) {
+  return String(text || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
 
 // Clears every filter but the one that shows what is left to review.
 function clearInboxFilters() {
@@ -3266,9 +3310,9 @@ function inboxFilterParams(offset) {
     });
   if (offset) params.set("offset", String(offset));
   // The rows show words: a typed word stands for the tools it names.
-  const typed = (params.get("tool") || "").toLowerCase();
+  const typed = foldText(params.get("tool"));
   const named = typed ? INBOX.tools.filter((tool) =>
-    tool.toLowerCase().includes(typed) || toolWord(tool).toLowerCase().includes(typed)) : [];
+    foldText(tool).includes(typed) || foldText(toolWord(tool)).includes(typed)) : [];
   if (named.length) {
     params.delete("tool");
     params.set("tools", named.join(","));
@@ -3316,23 +3360,38 @@ function skipLink(key, targetId) {
 function inboxRowStateKey(row) {
   // The person's own restores are never to review, taken back or not.
   if (row.own) return row.undone ? "inbox.row_undone" : "inbox.row_own";
-  if (row.undone) return row.reviewed ? "inbox.row_undone" : "inbox.row_undone_unreviewed";
+  if (row.undone) {
+    return row.reviewed || row.taken_back ? "inbox.row_undone" : "inbox.row_undone_unreviewed";
+  }
   return row.reviewed ? "inbox.row_reviewed" : "inbox.row_unreviewed";
 }
 
 // The changes on screen still to review: the only ones a bulk mark names.
 function shownToReview() {
-  return INBOX.rows.filter((row) => !row.reviewed && !row.own)
+  return INBOX.rows.filter((row) => !row.reviewed && !row.own && !row.taken_back)
     .map((row) => row.operation_id).slice(0, INBOX_MARK_MAX);
 }
 
 function renderReviewAll() {
   const button = document.getElementById("btn-inbox-review-all");
   const count = shownToReview().length;
-  const label = formatText(i18nText("inbox.review_all"), { count: count });
+  const label = pluralText("inbox.review_all", count, {});
   button.textContent = label;
   button.setAttribute("aria-label", label);
   button.hidden = !count;
+  renderFilterState();
+}
+
+// What the filters are doing, said while their fields are folded away.
+function renderFilterState() {
+  notePendingFilters();
+  const active = INBOX.loaded ? INBOX.activeFilters : 0;
+  document.getElementById("inbox-filters-summary").textContent = active
+    ? pluralText("inbox.filters_active", active, {}) : i18nText("inbox.filters_more");
+  const hint = document.getElementById("inbox-filter-pending");
+  const pending = FILTERS_PENDING && !document.getElementById("btn-inbox-review-all").hidden;
+  hint.textContent = pending ? i18nText("app.disabled_filter_pending") : "";
+  hint.hidden = !pending;
 }
 
 function fillOptions(listId, values) {
@@ -3341,7 +3400,7 @@ function fillOptions(listId, values) {
   values.forEach((value) => {
     const option = document.createElement("option");
     option.value = value;
-    if (listId === "inbox-tool-options") option.label = toolWord(value);
+    option.label = listId === "inbox-tool-options" ? toolWord(value) : actorWord(value);
     list.appendChild(option);
   });
 }
@@ -3441,6 +3500,9 @@ function renderInboxDiff(result) {
   box.replaceChildren();
   box.hidden = true;
   note.textContent = "";
+  const after = document.getElementById("inbox-diff-after");
+  after.textContent = "";
+  after.hidden = true;
   renderTechnical(result);
   if (result.status === "unavailable") {
     note.textContent = i18nText("inbox.diff_unavailable");
@@ -3452,8 +3514,20 @@ function renderInboxDiff(result) {
   }
   if (result.status === "created") {
     box.hidden = !result.text;
-    note.textContent = i18nText(result.text ? "inbox.diff_created" : "inbox.diff_created_empty");
-    if (result.has_header) note.textContent += " " + i18nText("inbox.diff_created_header");
+    let key = result.text ? "inbox.diff_created" : "inbox.diff_created_empty";
+    if (result.text_lost) {
+      key = result.edited_since ? "inbox.diff_created_edited" : "inbox.diff_created_lost";
+    }
+    note.textContent = i18nText(key);
+    // Said after the text: two sentences glued after a colon read as one.
+    if (result.has_header) {
+      after.textContent = i18nText("inbox.diff_created_header");
+      after.hidden = false;
+    }
+    box.textContent = result.text;
+  } else if (result.status === "earlier") {
+    box.hidden = !result.text;
+    note.textContent = i18nText("inbox.diff_earlier");
     box.textContent = result.text;
   } else {
     // The text first; the header lines are announced below, never silently left out.
@@ -3461,20 +3535,27 @@ function renderInboxDiff(result) {
     box.hidden = !blocks.length;
     blocks.forEach((block) => {
       const kind = "diff-line " + (block.kind === "added" ? "diff-add" : "diff-del");
-      appendDiffLine(box, kind, i18nText("inbox.text_block_" + block.kind));
+      appendDiffLine(box, kind, block.section
+        ? formatText(i18nText("inbox.text_block_" + block.kind + "_in"),
+          { section: block.section })
+        : i18nText("inbox.text_block_" + block.kind));
       block.text.split("\\n").forEach((line) => appendDiffLine(box, kind, line));
     });
     if (result.redacted_change_only) {
       note.textContent = i18nText("inbox.diff_redacted_change_only");
     } else if (result.line_endings_only) {
       note.textContent = i18nText("inbox.diff_line_endings_only");
+    } else if (result.blank_lines_only) {
+      note.textContent = [i18nText("inbox.diff_blank_only"),
+        result.technical_changed ? changeSummary(result) : ""].filter(Boolean).join(" ");
     } else if (!result.diff) {
       note.textContent = i18nText("inbox.diff_empty");
     } else {
       note.textContent = changeSummary(result);
     }
   }
-  const cut = result.status === "created" ? result.text_truncated
+  const cut = result.status === "created" || result.status === "earlier"
+    ? result.text_truncated
     : (result.truncated || result.text_truncated);
   if (cut) note.textContent += " " + i18nText("inbox.diff_truncated");
 }
@@ -3496,13 +3577,31 @@ function changeSummary(result) {
   }
   if (result.technical_changed) {
     parts.push(i18nText(textChanged ? "inbox.technical_too" : "inbox.technical_only"));
-    const fields = (result.technical_fields || []).join(", ") ||
+    const values = (result.technical_values || []).map(headerChange).join("; ");
+    const fields = values || (result.technical_fields || []).join(", ") ||
       (result.technical_date_only ? i18nText("inbox.technical_date") : "");
     if (fields) parts.push(formatText(i18nText("inbox.technical_fields"), { fields: fields }));
   }
   // A diff with no line counted, such as a byte order mark removed before the header.
   if (!parts.length) return i18nText("inbox.technical_only");
   return parts.join(" ");
+}
+
+// One header value in words.
+function headerValue(value) {
+  if (value === null || (Array.isArray(value) && !value.length) || value === "") {
+    return i18nText("inbox.value_none");
+  }
+  if (typeof value === "boolean") return i18nText(value ? "inbox.value_yes" : "inbox.value_no");
+  return Array.isArray(value) ? value.map(headerValue).join(", ") : String(value);
+}
+
+// A header field by its plain name, with what it held before and holds now.
+function headerChange(change) {
+  return formatText(i18nText("inbox.technical_change"), {
+    name: i18nText("inbox.field_" + change.field) || change.field,
+    old: headerValue(change.old), new: headerValue(change.new)
+  });
 }
 
 // The exact facts and the whole diff, header included, folded away.
@@ -3565,6 +3664,8 @@ function forgetInbox() {
   INBOX.rows = [];
   INBOX.total = 0;
   INBOX.stateHash = null;
+  INBOX.applied = null;
+  INBOX.restored = "";
   clearInboxDetail();
   document.getElementById("inbox-summary").textContent = "";
   document.getElementById("btn-inbox-more").hidden = true;
@@ -3597,6 +3698,9 @@ function renderInboxActions(diffStatus) {
   path.textContent = "";
   copyBtn.hidden = true;
   document.getElementById("btn-inbox-back").hidden = !row;
+  document.getElementById("inbox-detail-title").textContent = row
+    ? (row.title || row.rel_path) : i18nText("inbox.diff_title");
+  document.getElementById("btn-inbox-see-restore").hidden = Boolean(row) || !INBOX.restored;
   if (!row) {
     reviewBtn.hidden = true;
     revertBtn.hidden = true;
@@ -3605,15 +3709,17 @@ function renderInboxActions(diffStatus) {
   const reviewKey = row.reviewed ? "inbox.mark_unreviewed" : "inbox.mark_reviewed";
   reviewBtn.textContent = i18nText(reviewKey);
   reviewBtn.setAttribute("aria-label", i18nText(reviewKey + "_aria"));
-  reviewBtn.hidden = false;
+  // The person's own restores, and what they took back, are never to review.
+  reviewBtn.hidden = Boolean(row.own || row.taken_back) && !row.reviewed;
   revertBtn.hidden = !row.can_revert;
   let key = "";
   if (row.undone) key = "inbox.undone_hint";
   else if (row.content_hash === null) key = "inbox.revert_missing";
   else if (diffStatus === "created") key = "inbox.revert_unavailable_creation";
+  else if (row.at_earlier_text) key = "inbox.revert_already";
   else if (diffStatus === "unavailable" && !row.can_revert && INBOX.writesEnabled) {
     key = "inbox.revert_unavailable_history";
-  } else if (row.at_earlier_text) key = "inbox.revert_already";
+  }
   if (key) {
     hint.textContent = i18nText(key);
     hint.hidden = false;
@@ -3629,6 +3735,7 @@ function renderInboxActions(diffStatus) {
 
 async function openInboxRow(operationId) {
   INBOX.selected = operationId;
+  INBOX.restored = "";
   renderInboxList();
   let result = null;
   try {
@@ -3649,6 +3756,7 @@ async function loadInbox(append) {
   const list = document.getElementById("inbox-list");
   if (!append && !INBOX.rows.length) list.textContent = i18nText("app.loading");
   const params = inboxFilterParams(offset);
+  const asked = typedFilters();
   let res = null;
   try {
     res = await apiCall("/api/inbox?" + params.toString());
@@ -3667,22 +3775,71 @@ async function loadInbox(append) {
   }
   delete LOAD_FAILED["inbox-list"];
   const firstAppended = append && res.operations.length ? res.operations[0].operation_id : null;
+  takeInbox(res, params, asked, append);
+  if (firstAppended && INBOX.rows.length >= INBOX.total) focusInboxRow(firstAppended);
+}
+
+// Holds what the server answered and draws it.
+function takeInbox(res, params, asked, append) {
   INBOX.rows = append ? INBOX.rows.concat(res.operations) : res.operations;
+  INBOX.applied = asked;
+  INBOX.activeFilters = ["note", "actor"].filter((name) => params.has(name)).length +
+    (params.has("tool") || params.has("tools") ? 1 : 0) +
+    ((params.get("since") || "all") !== "all" ? 1 : 0);
   INBOX.total = res.total;
   INBOX.stateHash = res.state_hash;
   INBOX.writesEnabled = Boolean(res.writes_enabled);
   INBOX.loaded = true;
   // What the rows were asked with: the fields may be edited before the next load.
   INBOX.unreviewedOnly = params.get("unreviewed") === "true";
-  INBOX.filtered = (params.get("since") || "all") !== "all" ||
-    ["note", "tool", "tools", "actor"].some((name) => params.has(name));
+  INBOX.filtered = INBOX.activeFilters > 0;
   INBOX.tools = res.tools || [];
   INBOX.actors = res.actors || [];
   fillOptions("inbox-tool-options", INBOX.tools);
   fillOptions("inbox-actor-options", INBOX.actors);
   if (!inboxSelectedRow()) clearInboxDetail();
   renderInboxList();
-  if (firstAppended && INBOX.rows.length >= INBOX.total) focusInboxRow(firstAppended);
+  refreshActionAvailability();
+}
+
+// The page opened again: the journal is asked again, and a list that did not change keeps
+// its selection, its scroll and what is open. The filter fields are never written.
+async function refreshInbox() {
+  const params = inboxFilterParams(0);
+  const asked = typedFilters();
+  params.set("limit",
+    String(Math.min(Math.max(INBOX.rows.length, INBOX_PAGE_SIZE), INBOX_MARK_MAX)));
+  let res = null;
+  try {
+    res = await apiCall("/api/inbox?" + params.toString());
+  } catch (err) {
+    // The load says the failure in the list: the old rows must not pass for current ones.
+    await loadInbox(false);
+    return;
+  }
+  const shown = INBOX.rows.slice(0, res.operations.length);
+  const beyond = INBOX.rows.length > res.operations.length &&
+    res.operations.length < INBOX_MARK_MAX;
+  if (asked === INBOX.applied && res.total === INBOX.total && !beyond &&
+      JSON.stringify(shown) === JSON.stringify(res.operations)) {
+    INBOX.stateHash = res.state_hash;
+    return;
+  }
+  takeInbox(res, params, asked, false);
+  if (INBOX.selected) await openInboxRow(INBOX.selected);
+}
+
+// The restore just made is the newest one of its note.
+async function seeRestore() {
+  const path = INBOX.restored;
+  document.getElementById("chk-inbox-unreviewed").checked = false;
+  clearInboxFilters();
+  await loadInbox(false);
+  const row = INBOX.rows.find((item) => item.own && item.rel_path === path);
+  if (!row) return;
+  await openInboxRow(row.operation_id);
+  bringIntoView("inbox-detail");
+  focusAfterAction(document.getElementById("inbox-detail-title"));
 }
 
 async function postInboxReview(row) {
@@ -3729,8 +3886,16 @@ async function toggleInboxReview() {
 // Exactly the ids on screen: a change written meanwhile has not been seen.
 async function reviewShownChanges() {
   const ids = shownToReview();
-  if (!ids.length) return;
-  if (!window.confirm(pluralText("inbox.review_all_confirm", ids.length, {}))) return;
+  notePendingFilters();
+  if (!ids.length || FILTERS_PENDING) return;
+  // Changes not on screen are not marked: the question says so.
+  let question = pluralText("inbox.review_all_confirm", ids.length, {});
+  if (INBOX.rows.length < INBOX.total) {
+    question += " " + (INBOX.unreviewedOnly
+      ? pluralText("inbox.review_all_left", INBOX.total - ids.length, {})
+      : i18nText("inbox.review_all_left_unknown"));
+  }
+  if (!window.confirm(question)) return;
   const res = await postReviewMarks({ operation_ids: ids, reviewed: true });
   clearInboxDetail();
   await loadInbox(false);
@@ -3757,6 +3922,7 @@ async function revertInboxRow() {
       { path: row.rel_path, warning: revertWarning(row) }))) {
     return;
   }
+  const position = INBOX.rows.findIndex((item) => item.operation_id === row.operation_id);
   // The hash the person saw is sent as it is. A conflict ends the attempt: the list is
   // reloaded for the person to look again, never retried with a fresh hash.
   let res = null;
@@ -3799,10 +3965,19 @@ async function revertInboxRow() {
   } catch (refreshErr) {
     // The restore is what is announced.
   }
+  if (!inboxSelectedRow()) {
+    INBOX.restored = row.rel_path;
+    renderInboxActions("");
+  }
+  // The detail keeps the change when it is still listed; otherwise the next row is reached.
+  const next = INBOX.rows[position] || INBOX.rows[position - 1];
+  const review = document.getElementById("btn-inbox-review");
   focusAfterAction(inboxSelectedRow()
-    ? document.getElementById("btn-inbox-review")
-    : document.getElementById("inbox-list"));
-  setStatus(i18nText(key));
+    ? (review.hidden ? document.getElementById("inbox-detail-title") : review)
+    : (next && inboxRowElement(next.operation_id)) || document.getElementById("inbox-list"));
+  setStatus(key === "inbox.revert_done"
+    ? formatText(i18nText("inbox.revert_done_named"), { title: row.title || row.rel_path })
+    : i18nText(key));
 }
 
 function vaultCfgFieldValues() {
@@ -5152,6 +5327,26 @@ async function loadHistory() {
     async () => renderHistory(await apiCall("/api/history", "POST", {})));
 }
 
+// The page opened again: an old list must not pass for the current one.
+async function reopenHistory() {
+  let out = null;
+  try {
+    out = await apiCall("/api/history", "POST", {});
+  } catch (err) {
+    await loadHistory();
+    return;
+  }
+  if (JSON.stringify(out) !== JSON.stringify(HISTORY_CACHE)) renderHistory(out);
+}
+
+// Assistants write while the panel is open: both lists are asked again at each opening.
+function loadTabData(tabName) {
+  if (tabName === "inbox" && !INBOX.loaded) runAction(null, () => loadInbox(false));
+  else if (tabName === "inbox" && !BUSY) runAction(null, refreshInbox);
+  if (tabName === "history" && !HISTORY_CACHE) runAction(null, loadHistory);
+  else if (tabName === "history" && !BUSY) runAction(null, reopenHistory);
+}
+
 async function loadGraph() {
   await loadInto("graph-output", loadGraph,
     async () => renderGraph(await apiCall("/api/graph-health", "POST", {})));
@@ -5370,8 +5565,7 @@ window.addEventListener("DOMContentLoaded", () => {
       activateTab(tabName, true);
       // Assistants write while the panel is open: coming back Home counts again.
       if (tabName === "home" && APP_STATE) loadReviewCount();
-      if (tabName === "inbox" && !INBOX.loaded) runAction(null, () => loadInbox(false));
-      if (tabName === "history" && !HISTORY_CACHE) runAction(null, loadHistory);
+      loadTabData(tabName);
       if (tabName === "doctor" && !DOCTOR_LOADED) {
         runAction(null, loadDiagnostics);
       }
@@ -5538,14 +5732,31 @@ window.addEventListener("DOMContentLoaded", () => {
   ["chk-inbox-unreviewed", "sel-inbox-since"].forEach((controlId) => {
     document.getElementById(controlId).addEventListener("change", reloadInbox);
   });
-  ["inp-inbox-note", "inp-inbox-tool", "inp-inbox-actor"].forEach((inputId) => {
-    document.getElementById(inputId).addEventListener("keydown", (ev) => {
+  INBOX_TEXT_FILTERS.forEach((inputId) => {
+    const input = document.getElementById(inputId);
+    input.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") {
         ev.preventDefault();
         reloadInbox();
       }
     });
+    input.addEventListener("input", () => {
+      renderFilterState();
+      refreshActionAvailability();
+    });
+    // Leaving the field applies it, as choosing a period does.
+    input.addEventListener("change", () => {
+      notePendingFilters();
+      if (!BUSY && FILTERS_PENDING) reloadInbox();
+    });
   });
+  const clearBtn = document.getElementById("btn-inbox-clear");
+  clearBtn.addEventListener("click", () => runAction(clearBtn, async () => {
+    clearInboxFilters();
+    await loadInbox(false);
+  }));
+  const seeBtn = document.getElementById("btn-inbox-see-restore");
+  seeBtn.addEventListener("click", () => runAction(seeBtn, seeRestore));
   const inboxMoreBtn = document.getElementById("btn-inbox-more");
   inboxMoreBtn.addEventListener("click", () => runAction(inboxMoreBtn, () => loadInbox(true)));
   const inboxReviewBtn = document.getElementById("btn-inbox-review");
@@ -5713,7 +5924,11 @@ def render_companion_html(
         f"  <script{nonce_attr}>const SESSION_TOKEN = {_script_json(session_token)};\n"
         f"const FALLBACK_I18N = {_script_json(dict(bundle))};\n"
         f"const BACKUP_HELP_URL = {_script_json(_BACKUP_HELP_URL)};\n"
-        f"const INBOX_MARK_MAX = {INBOX_MAX_LIMIT};\n{_JS_APP}</script>\n"
+        f"const INBOX_MARK_MAX = {INBOX_MAX_LIMIT};\n"
+        f"const INBOX_PAGE_SIZE = {INBOX_DEFAULT_LIMIT};\n"
+        f"const ACTOR_CLIENT_NAMES = {json.dumps(ACTOR_CLIENT_NAMES)};\n"
+        f"const ACTOR_WORD_KEYS = {json.dumps(ACTOR_WORD_KEYS)};\n"
+        f"{_JS_APP}</script>\n"
         "</body>\n"
         "</html>\n"
     )

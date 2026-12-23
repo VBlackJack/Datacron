@@ -23,7 +23,9 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import json
 import re
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -40,6 +42,7 @@ from datacron.companion.api import (
     _require_valid_profile,
     companion_locale,
 )
+from datacron.companion.authors import actor_word
 from datacron.companion.review_state import (
     ReviewState,
     ReviewStateConflictError,
@@ -70,7 +73,7 @@ from datacron.core.config import (
 )
 from datacron.core.durability import DurabilityUnavailableError, ReadOnlyModeError
 from datacron.core.hashing import sha256_bytes
-from datacron.core.markdown_headings import split_markdown_lines
+from datacron.core.markdown_headings import markdown_headings, split_markdown_lines
 from datacron.core.operation_log import (
     HistoryUnavailableError,
     OperationJournal,
@@ -121,6 +124,9 @@ _STATUS_CREATED: Final[str] = "created"
 _STATUS_UNAVAILABLE: Final[str] = "unavailable"
 _STATUS_TOO_LARGE: Final[str] = "too_large"
 _STATUS_REVERTED: Final[str] = "reverted"
+_STATUS_EARLIER: Final[str] = "earlier"
+# Characters of one header value shown with a change.
+_HEADER_VALUE_MAX_CHARS: Final[int] = 200
 _STATUS_CONFLICT: Final[str] = "conflict"
 _COMMITTED_INDEX_INCOMPLETE: Final[str] = "committed_index_incomplete"
 _REVERT_OP: Final[str] = "revert"
@@ -242,9 +248,15 @@ def _operation_id(payload: Mapping[str, Any], locale: str) -> str:
     return value
 
 
+def _folded(value: str) -> str:
+    """Return the value without case nor accents, as a person types a filter."""
+    split = unicodedata.normalize("NFKD", value)
+    return "".join(char for char in split if not unicodedata.combining(char)).casefold()
+
+
 def _contains(value: str | None, part: str | None) -> bool:
-    """Whether a filter is empty or names a part of the value, whatever the case."""
-    return part is None or part.casefold() in (value or "").casefold()
+    """Whether a filter is empty or names a part of the value, whatever case and accents."""
+    return part is None or _folded(part) in _folded(value or "")
 
 
 def _tool_filter(query: Mapping[str, Any], locale: str) -> Callable[[str], bool]:
@@ -338,6 +350,8 @@ class _Timeline:
     latest_hash: Mapping[str, str]
     # Changes after which the note was edited outside the journal, the edit still in it.
     outside: frozenset[str]
+    # Undone by a restore the person made from the panel: no longer to review.
+    taken_back: frozenset[str]
 
 
 def _timeline(records: list[OperationRecord]) -> _Timeline:
@@ -358,6 +372,7 @@ def _timeline(records: list[OperationRecord]) -> _Timeline:
     newer: dict[str, int] = {}
     latest_hash: dict[str, str] = {}
     outside: set[str] = set()
+    taken_back: set[str] = set()
     for rel_path, history in by_path.items():
         in_effect: _State = None
         at_content: dict[str, _State] = {}
@@ -369,6 +384,13 @@ def _timeline(records: list[OperationRecord]) -> _Timeline:
             base = in_effect
             if rec.op == _REVERT_OP:
                 base = at_content.get(rec.after_hash, in_effect)
+                removed = _removed(in_effect, base)
+                # The last restore that removed a change decides: one made by an
+                # assistant never hides a change from the review.
+                if rec.actor == COMPANION_REVERT_ACTOR:
+                    taken_back.update(removed)
+                else:
+                    taken_back.difference_update(removed)
             in_effect = (base, rec.operation_id)
             at_content[rec.after_hash] = in_effect
             latest_hash[rel_path] = rec.after_hash
@@ -382,7 +404,23 @@ def _timeline(records: list[OperationRecord]) -> _Timeline:
                 undone.add(rec.operation_id)
             elif rec.op != _REVERT_OP:
                 later += 1
-    return _Timeline(frozenset(undone), newer, latest_hash, frozenset(outside))
+    return _Timeline(
+        frozenset(undone), newer, latest_hash, frozenset(outside), frozenset(taken_back & undone)
+    )
+
+
+def _removed(state: _State, base: _State) -> list[str]:
+    """Return the changes in ``state`` that going back to ``base`` removes.
+
+    ``base`` may hold some of them still; they stay in effect, so the caller's final
+    filter on what is undone leaves them out.
+    """
+    found: list[str] = []
+    while state is not None and state is not base:
+        state, mark = state
+        if isinstance(mark, str):
+            found.append(mark)
+    return found
 
 
 async def _build_inbox_rows(
@@ -438,6 +476,7 @@ async def _build_inbox_rows(
                 "content_hash": content_hash,
                 "own": rec.actor == COMPANION_REVERT_ACTOR,
                 "undone": rec.operation_id in timeline.undone,
+                "taken_back": rec.operation_id in timeline.taken_back,
                 "newer_changes": timeline.newer[rec.operation_id],
                 # What a restore would also replace: an edit the journal never saw.
                 "edited_outside": content_hash is not None
@@ -450,6 +489,34 @@ async def _build_inbox_rows(
             }
         )
     return rows
+
+
+class _TextFilters:
+    """The path and author filters, read against what the rows show."""
+
+    def __init__(self, app: DatacronApp, locale: str, note: str | None, actor: str | None) -> None:
+        self.app = app
+        self.locale = locale
+        self.note = note
+        self.actor = actor
+        self.titles: dict[str, str | None] = {}
+
+    async def match(self, rec: OperationRecord, safe_path: str, safe_actor: str) -> bool:
+        if self.actor is not None:
+            # The rows show a name, "you" for the person's own: each is found too.
+            shown = (
+                t("companion.inbox.by_you", locale=self.locale)
+                if rec.actor == COMPANION_REVERT_ACTOR
+                else actor_word(safe_actor, self.locale)
+            )
+            if not (_contains(shown, self.actor) or _contains(safe_actor, self.actor)):
+                return False
+        if self.note is None or _contains(safe_path, self.note):
+            return True
+        # The rows are headed by the title: it is searched too.
+        if rec.rel_path not in self.titles:
+            self.titles[rec.rel_path] = (await _current_note(self.app, rec.rel_path))[0]
+        return _contains(self.titles[rec.rel_path], self.note)
 
 
 async def list_companion_inbox(
@@ -503,15 +570,17 @@ async def list_companion_inbox(
         }
     app, vault_root, settings = opened
     state = await asyncio.to_thread(read_review_state, vault_root, settings)
+    filters = _TextFilters(app, locale, note_filter, actor_filter)
     cutoff: datetime | None = None
     if since != INBOX_SINCE_ALL:
         cutoff = datetime.now(tz=UTC) - timedelta(seconds=INBOX_SINCE_WINDOWS_SECONDS[since])
-    needle = note_filter.casefold() if note_filter else None
-
-    matching: list[tuple[OperationRecord, str, str]] = []
-    redact = SecretRedactor.retrieval_enabled(app.settings)
     peeked = await asyncio.to_thread(_peek_records, vault_root, settings) if count_only else None
     admitted = await _admitted_records(app, peeked)
+    timeline = _timeline(admitted)
+    # What the review filter leaves out, the person's own undos among them.
+    settled = set(state.reviewed) | timeline.taken_back if unreviewed_only else frozenset()
+    matching: list[tuple[OperationRecord, str, str]] = []
+    redact = SecretRedactor.retrieval_enabled(app.settings)
     # What the filter lists offer: the values the journal holds, as they are displayed.
     tools: set[str] = set()
     actors: set[str] = set()
@@ -522,20 +591,15 @@ async def list_companion_inbox(
         if safe_actor:
             actors.add(safe_actor)
         # The raw actor, not the displayed one: redaction must not hide a change.
-        if unreviewed_only and (
-            rec.operation_id in state.reviewed or rec.actor == COMPANION_REVERT_ACTOR
-        ):
-            continue
-        if not (tool_asked(rec.tool) and _contains(safe_actor, actor_filter)):
-            continue
-        safe_path = _redact_path(app, rec.rel_path)
-        if needle is not None and needle not in safe_path.casefold():
+        if unreviewed_only and (rec.operation_id in settled or rec.actor == COMPANION_REVERT_ACTOR):
             continue
         if cutoff is not None:
             stamp = _parse_timestamp(rec.timestamp)
             if stamp is None or stamp < cutoff:
                 continue
-        matching.append((rec, safe_path, safe_actor))
+        safe_path = _redact_path(app, rec.rel_path)
+        if tool_asked(rec.tool) and await filters.match(rec, safe_path, safe_actor or ""):
+            matching.append((rec, safe_path, safe_actor))
 
     if count_only:
         return {"total": len(matching)}
@@ -546,7 +610,7 @@ async def list_companion_inbox(
         page,
         reviewed_ids=state.reviewed,
         writes_enabled=writes_enabled,
-        timeline=_timeline(admitted),
+        timeline=timeline,
     )
     return {
         "operations": rows,
@@ -623,14 +687,33 @@ def _header_fields(lines: list[str]) -> dict[str, Any]:
     return {str(key): value for key, value in loaded.items()} if isinstance(loaded, dict) else {}
 
 
+def _header_value(value: Any) -> Any:
+    """Return a header value as the page shows it: a word, a list of words, or nothing."""
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, list):
+        return [_header_value(item) for item in value]
+    text = json.dumps(value, ensure_ascii=False) if isinstance(value, dict) else str(value)
+    return text[:_HEADER_VALUE_MAX_CHARS]
+
+
 def _technical_changes(before: list[str], after: list[str]) -> dict[str, Any]:
     """Say what changed in the header, so a text view never hides a change of it."""
     old, new = _header_fields(before), _header_fields(after)
     absent = object()
     changed = {key for key in {*old, *new} if old.get(key, absent) != new.get(key, absent)}
+    fields = sorted(changed - {_UPDATED_FIELD})
     return {
         "technical_changed": before != after,
-        "technical_fields": sorted(changed - {_UPDATED_FIELD}),
+        "technical_fields": fields,
+        "technical_values": [
+            {
+                "field": key,
+                "old": _header_value(old.get(key)),
+                "new": _header_value(new.get(key)),
+            }
+            for key in fields
+        ],
         "technical_date_only": changed == {_UPDATED_FIELD},
     }
 
@@ -660,31 +743,60 @@ def _changed_ranges(before: list[str], after: list[str]) -> list[tuple[int, int,
     ]
 
 
+def _sections(lines: list[str]) -> list[tuple[int, str]]:
+    """Return where each heading of a text starts, and what it says."""
+    return [(item.start, item.text) for item in markdown_headings([f"{line}\n" for line in lines])]
+
+
+def _section_at(sections: list[tuple[int, str]], index: int) -> str:
+    """Return the heading a line stands under, or nothing above the first one."""
+    found = ""
+    for start, text in sections:
+        if start > index:
+            break
+        found = text
+    return found
+
+
 def _text_changes(before: list[str], after: list[str]) -> dict[str, Any]:
-    """Return the removed and added lines of the text, in reading order."""
+    """Return the removed and added lines of the text, in reading order.
+
+    Blank lines are shown but not counted: nobody reads one as a line of text.
+    """
     blocks: list[dict[str, Any]] = []
     added = removed = 0
     room = INBOX_DIFF_MAX_CHARS
     truncated = False
-    for old_start, old_end, new_start, new_end in _changed_ranges(before, after):
-        removed += old_end - old_start
-        added += new_end - new_start
-        for kind, lines in (
-            ("removed", before[old_start:old_end]),
-            ("added", after[new_start:new_end]),
+    ranges = _changed_ranges(before, after)
+    old_sections = _sections(before) if ranges else []
+    new_sections = _sections(after) if ranges else []
+    for old_start, old_end, new_start, new_end in ranges:
+        for kind, lines, sections, at in (
+            ("removed", before[old_start:old_end], old_sections, old_start),
+            ("added", after[new_start:new_end], new_sections, new_start),
         ):
             if not lines:
                 continue
+            counted = sum(1 for line in lines if line.strip())
+            added += counted if kind == "added" else 0
+            removed += counted if kind == "removed" else 0
             text, cut = _limit_text("\n".join(lines), room)
             truncated = truncated or cut
             room -= len(text)
+            if not counted:
+                continue
             if text or not cut:
-                blocks.append({"kind": kind, "text": text})
+                # The block may start with the blank line that precedes its heading.
+                first = next((i for i, line in enumerate(lines) if line.strip()), 0)
+                blocks.append(
+                    {"kind": kind, "text": text, "section": _section_at(sections, at + first)}
+                )
     return {
         "text_changes": blocks,
         "text_added": added,
         "text_removed": removed,
         "text_truncated": truncated,
+        "blank_lines_only": bool(ranges) and not (added or removed),
     }
 
 
@@ -752,7 +864,9 @@ async def get_companion_inbox_diff(
     before: bytes | None = None
     if rec.before_hash is not None:
         before = await _history(app, rec.before_hash)
-    if after is None or (rec.before_hash is not None and before is None):
+    if after is None:
+        return await _without_result(app, rec, before)
+    if rec.before_hash is not None and before is None:
         return {"status": _STATUS_UNAVAILABLE}
     if (len(before) if before is not None else 0) + len(after) > INBOX_DIFF_MAX_SOURCE_BYTES:
         return {"status": _STATUS_TOO_LARGE}
@@ -810,6 +924,50 @@ async def get_companion_inbox_diff(
         # Same lines, different line ends: nothing a line diff can show.
         "line_endings_only": before_text != after_text and before_lines == after_lines,
     }
+
+
+async def _edited_since(app: DatacronApp, rec: OperationRecord) -> bool:
+    """Whether the note was changed outside the journal after this change."""
+    later = [item for item in await _admitted_records(app) if item.rel_path == rec.rel_path]
+    position = next(i for i, item in enumerate(later) if item.operation_id == rec.operation_id)
+    following = later[position + 1 :]
+    expected = (
+        following[0].before_hash if following else (await _current_note(app, rec.rel_path))[1]
+    )
+    return expected is not None and expected != rec.after_hash
+
+
+async def _without_result(
+    app: DatacronApp, rec: OperationRecord, before: bytes | None
+) -> dict[str, Any]:
+    """Answer for a change whose result is kept nowhere any more.
+
+    A creation is still said to be one, with the path of its file. An edit that the
+    person then corrected by hand shows the text the note had before it.
+    """
+    edited = await _edited_since(app, rec)
+    if rec.before_hash is None:
+        return {
+            "status": _STATUS_CREATED,
+            "text": "",
+            "content": "",
+            "text_lost": True,
+            "edited_since": edited,
+            "truncated": False,
+            "text_truncated": False,
+            "has_header": False,
+            "file_path": _file_path(app, rec.rel_path),
+        }
+    if before is None or not edited:
+        return {"status": _STATUS_UNAVAILABLE}
+    if len(before) > INBOX_DIFF_MAX_SOURCE_BYTES:
+        return {"status": _STATUS_TOO_LARGE}
+    text = _decode(before)
+    if SecretRedactor.retrieval_enabled(app.settings):
+        text = app.secret_redactor.redact_text(text)
+    body = _split_header(_diff_lines(text))[1]
+    shown, truncated = _limit_text("\n".join(body).strip("\n"))
+    return {"status": _STATUS_EARLIER, "text": shown, "text_truncated": truncated}
 
 
 def _operation_ids(payload: Mapping[str, Any], locale: str) -> list[str]:

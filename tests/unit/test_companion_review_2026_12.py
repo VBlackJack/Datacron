@@ -309,7 +309,8 @@ def test_a_change_already_undone_cannot_be_reverted_and_an_earlier_text_is_said(
         )
     )
 
-    rows = {row["operation_id"]: row for row in _list(profile)["operations"]}
+    # What the person's own restore took back is listed only without the review filter.
+    rows = {row["operation_id"]: row for row in _list(profile, unreviewed="false")["operations"]}
 
     assert rows[second["operation_id"]]["undone"] is True
     assert rows[second["operation_id"]]["can_revert"] is False
@@ -476,10 +477,10 @@ out.asked = window.asked;
     end = "The revert is itself recorded and can be reverted."
     assert plain == start + end
     assert "this also removes 2 newer changes to this note" in newer
-    assert "edited outside Datacron" in outside
+    assert "also changed outside Datacron: the lines you wrote in it yourself" in outside
     assert "including edits made outside Datacron" in unsure
     assert "removes 1 newer change" in both
-    assert "edited outside Datacron" in both
+    assert "also changed outside Datacron: the lines you wrote in it yourself" in both
 
 
 @needs_node
@@ -529,7 +530,7 @@ out.said = byId("status-message").textContent;
 """,
     )
 
-    assert out["label"] == "Mark all as reviewed (2)"
+    assert out["label"] == "Mark these 2 as reviewed"
     assert out["refused"] == 0
     assert out["sent"] == [[["op-1", "op-3"], True, "s"]]
     assert out["said"] == "2 changes marked as reviewed."
@@ -1060,7 +1061,7 @@ out.missing = byId("inbox-revert-hint").textContent;
                 "has_header": True,
             },
             False,
-            'Note created with this text: Its technical information is under "Technical details".',
+            "Note created with this text:",
         ),
         (
             {"status": "created", "text": "", "content": "", "has_header": False},
@@ -1081,11 +1082,15 @@ INBOX.selected = "op-1";
 renderInboxDiff({json.dumps(result)});
 out.hidden = byId("inbox-diff").hidden;
 out.said = byId("inbox-detail-note").textContent;
+out.after = [byId("inbox-diff-after").hidden, byId("inbox-diff-after").textContent];
 """,
     )
 
     assert out["hidden"] is shown
     assert out["said"] == said
+    # The sentence on the header is said after the text, never glued to the one before it.
+    header = 'Its technical information is under "Technical details".'
+    assert out["after"] == ([False, header] if result["has_header"] else [True, ""])
 
 
 @needs_node
