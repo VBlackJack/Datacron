@@ -112,6 +112,7 @@ from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.indexing.rebuild import rebuild_index_atomic
 from datacron.indexing.reconcile import reconcile
+from datacron.indexing.ripgrep import RipgrepWrapper
 from datacron.installers.env_merge import (
     ENV_MEMORY_ROOT,
     ENV_READ_ONLY,
@@ -3709,7 +3710,11 @@ async def run_companion_search(
         )
         overrides["max_result_tokens"] = max(settings.max_result_tokens, _SEARCH_PATTERN_MAX_TOKENS)
     search_settings = settings.model_copy(update=overrides)
-    app = build_app(settings=search_settings, vault_root=resolved_root)
+    app = build_app(
+        settings=search_settings,
+        vault_root=resolved_root,
+        ripgrep=RipgrepWrapper(per_note_limit=_SEARCH_PATTERN_LINES_PER_NOTE),
+    )
     db_path = sidecar_index_db(resolved_root, settings=search_settings)
     if not db_path.is_file():
         raise ValueError(t("companion.errors.index_missing", locale=locale))
@@ -3734,7 +3739,6 @@ async def run_companion_search(
                 glob=_folder_to_regex_glob(_typed_folder(folder)),
                 # Grouping by note needs the passages, not only the notes shown.
                 limit=probe_limit * _SEARCH_PATTERN_LINES_PER_NOTE,
-                per_note_limit=_SEARCH_PATTERN_LINES_PER_NOTE,
             )
         else:
             raw_result = await search_text_impl(

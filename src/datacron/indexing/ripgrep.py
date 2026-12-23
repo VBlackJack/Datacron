@@ -216,6 +216,14 @@ class _RipgrepUnavailableError(OSError):
 class RipgrepWrapper:
     """Run ``rg --json`` and resolve matches to indexed chunks."""
 
+    def __init__(self, *, per_note_limit: int | None = None) -> None:
+        """Keep at most ``per_note_limit`` matches of one note; every match by default.
+
+        A caller that shows one row per note sets it, so that one long note cannot fill
+        the whole answer. The search tool does not.
+        """
+        self.per_note_limit = per_note_limit
+
     async def search(
         self,
         pattern: str,
@@ -230,7 +238,6 @@ class RipgrepWrapper:
         max_frame_bytes: int | None = None,
         extra_roots: Mapping[str, Path] | None = None,
         settings: Settings | None = None,
-        per_note_limit: int | None = None,
     ) -> list[SearchResult]:
         """Search with ripgrep, falling back to indexed chunks if the binary is absent.
 
@@ -248,8 +255,6 @@ class RipgrepWrapper:
         """
         if limit <= 0:
             return []
-        # Matches kept per note, so one long note cannot fill the whole answer.
-        per_note = {} if per_note_limit is None else {"per_note_limit": per_note_limit}
         if store is None:
             _LOGGER.info("ripgrep search skipped: no FTS5Store supplied for chunk resolution")
             return []
@@ -295,7 +300,7 @@ class RipgrepWrapper:
                     admit=admit,
                     max_frame_bytes=max_frame_bytes or DEFAULT_REGEX_MAX_FRAME_BYTES,
                     shadowed_prefixes=shadowed_prefixes if root_prefix is None else (),
-                    **per_note,
+                    per_note_limit=self.per_note_limit,
                 )
             except _RipgrepUnavailableError:
                 return await _fallback_indexed_regex_search(
@@ -310,7 +315,7 @@ class RipgrepWrapper:
                     ),
                     timeout_seconds=max(deadline - _now(), _MIN_FALLBACK_BUDGET_SECONDS),
                     admit=admit,
-                    **per_note,
+                    per_note_limit=self.per_note_limit,
                 )
             except RipgrepError as exc:
                 last_error = exc

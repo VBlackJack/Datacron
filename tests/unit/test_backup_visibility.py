@@ -506,7 +506,7 @@ out.complete = byId("status-message").textContent;
     )
 
     assert out["partial"] == (
-        "Done in part: 1 journal note archived. See the notes left aside below."
+        "Done in part: 1 journal note archived. The report lists the notes left aside."
     )
     assert out["complete"] == "Monthly summaries written, 1 journal note archived."
 

@@ -5194,8 +5194,9 @@ function previewNotes(item, pattern) {
   if (pattern !== undefined) {
     const rest = (item.note_matches || 0) - 1;
     if (rest < 1) return [];
-    return [pluralText(pattern || item.matches_floor
-      ? "search.others_first_floor" : "search.others_first", rest, {})];
+    return [pattern || item.matches_floor
+      ? pluralText("search.others_first_floor", rest, {})
+      : pluralText("search.others_first", rest, {})];
   }
   if (item.note_matches === 0) return [i18nText("search.title_only_preview")];
   if (item.shown_matches === false) {
@@ -5347,8 +5348,9 @@ function searchRowLines(item, floor) {
   const source = translateSourceVault(item.source_vault);
   const lines = [item.note_title || item.note_rel_path, `[${source}] ${item.note_rel_path}`];
   if (item.note_matches) {
-    lines.push(pluralText(floor || item.matches_floor
-      ? "search.passages_floor" : "search.passages", item.note_matches, {}));
+    lines.push(floor || item.matches_floor
+      ? pluralText("search.passages_floor", item.note_matches, {})
+      : pluralText("search.passages", item.note_matches, {}));
   } else if (item.note_matches === 0) {
     lines.push(i18nText("search.title_only"));
   }

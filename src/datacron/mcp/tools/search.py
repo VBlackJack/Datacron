@@ -384,7 +384,6 @@ async def _search_regex_impl(
     pattern: str,
     glob: str | None,
     limit: int,
-    per_note_limit: int | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     if not pattern:
@@ -418,9 +417,6 @@ async def _search_regex_impl(
         rg_kwargs: dict[str, Any] = {}
         if extra_roots:
             rg_kwargs["extra_roots"] = extra_roots
-        # Asked by the panel only: the tool answers every matching line, as before.
-        if per_note_limit is not None:
-            rg_kwargs["per_note_limit"] = per_note_limit
         raw_results = await app.ripgrep.search(
             pattern=pattern,
             vault_root=search_root,
