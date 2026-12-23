@@ -128,7 +128,7 @@ _HEADER_FENCE: Final[str] = "---"
 # Rewritten by every edit: it says nothing about what an edit changed.
 _UPDATED_FIELD: Final[str] = "updated"
 # Lines, both sides together, up to which the text comparison looks at every line.
-_EXACT_DIFF_MAX_LINES: Final[int] = 2000
+_EXACT_DIFF_MAX_LINES: Final[int] = 800
 # The tool names a word of the page stands for are sent together.
 _TOOL_NAMES_MAX_CHARS: Final[int] = 1024
 _WRITE_CONFLICT_ERROR_TYPE: Final[str] = WriteConflictError.__name__
@@ -316,6 +316,19 @@ async def _current_note(app: DatacronApp, rel_path: str) -> tuple[str | None, st
     return protect_note_title(app, note), note.content_hash
 
 
+# A set of the changes in effect, held as a chain: (the set before, the added mark).
+# States share their past, so keeping one for every record costs one link each.
+_State = tuple["_State", str | int] | None
+
+
+def _marks(state: _State) -> set[str | int]:
+    found: set[str | int] = set()
+    while state is not None:
+        state, mark = state
+        found.add(mark)
+    return found
+
+
 @dataclass(frozen=True)
 class _Timeline:
     """What the journal says happened to each change after it was made."""
@@ -346,25 +359,26 @@ def _timeline(records: list[OperationRecord]) -> _Timeline:
     latest_hash: dict[str, str] = {}
     outside: set[str] = set()
     for rel_path, history in by_path.items():
-        in_effect: frozenset[str | int] = frozenset()
-        at_content: dict[str, frozenset[str | int]] = {}
+        in_effect: _State = None
+        at_content: dict[str, _State] = {}
         for position, rec in enumerate(history):
             if position and rec.before_hash != history[position - 1].after_hash:
-                in_effect = in_effect | {position}
+                in_effect = (in_effect, position)
             if rec.before_hash is not None:
                 at_content[rec.before_hash] = in_effect
             base = in_effect
             if rec.op == _REVERT_OP:
                 base = at_content.get(rec.after_hash, in_effect)
-            in_effect = base | {rec.operation_id}
+            in_effect = (base, rec.operation_id)
             at_content[rec.after_hash] = in_effect
             latest_hash[rel_path] = rec.after_hash
-        last_outside = max((mark for mark in in_effect if isinstance(mark, int)), default=0)
+        marks = _marks(in_effect)
+        last_outside = max((mark for mark in marks if isinstance(mark, int)), default=0)
         outside.update(rec.operation_id for rec in history[:last_outside])
         later = 0
         for rec in reversed(history):
             newer[rec.operation_id] = later
-            if rec.operation_id not in in_effect:
+            if rec.operation_id not in marks:
                 undone.add(rec.operation_id)
             elif rec.op != _REVERT_OP:
                 later += 1

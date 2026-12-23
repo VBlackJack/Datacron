@@ -3314,6 +3314,8 @@ function changeSummary(result) {
       (result.technical_date_only ? i18nText("inbox.technical_date") : "");
     if (fields) parts.push(formatText(i18nText("inbox.technical_fields"), { fields: fields }));
   }
+  // A diff with no line counted, such as a byte order mark removed before the header.
+  if (!parts.length) return i18nText("inbox.technical_only");
   return parts.join(" ");
 }
 

@@ -190,6 +190,8 @@ _NOTES_MAX_LIMIT: Final[int] = 200
 _NOTES_MAX_OFFSET: Final[int] = 100_000
 _SEARCH_DEFAULT_LIMIT: Final[int] = 15
 _SEARCH_MAX_LIMIT: Final[int] = 100
+# Room for that many matching lines: the usual budget cuts them far sooner.
+_SEARCH_PATTERN_MAX_TOKENS: Final[int] = 100_000
 _HISTORY_MAX_LIMIT: Final[int] = 200
 _COMPACTION_MAX_DAYS: Final[int] = 3650
 # A profile written by somebody else while a migration ran is re-read and merged once more
@@ -3535,8 +3537,11 @@ async def run_companion_search(
     mode = str(payload.get("mode") or "fts").strip().lower()
     overrides: dict[str, Any] = {"read_only": True, "write_paths": []}
     if mode == "regex":
-        # One result per matching line: the usual cap lets one long note hide the rest.
+        # One result per matching line: the usual caps let one long note hide the rest.
         overrides["max_result_count"] = max(settings.max_result_count, _SEARCH_MAX_LIMIT)
+        overrides["max_result_tokens"] = max(
+            settings.max_result_tokens, _SEARCH_PATTERN_MAX_TOKENS
+        )
     search_settings = settings.model_copy(update=overrides)
     app = build_app(settings=search_settings, vault_root=resolved_root)
     db_path = sidecar_index_db(resolved_root, settings=search_settings)

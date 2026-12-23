@@ -37,6 +37,8 @@ _FR_REVERT_COMPANION_KEYS = (
     "revert_replayed",
     "revert_conflict",
     "revert_unavailable_creation",
+    "revert_already",
+    "revert_missing",
     "revert_unavailable_history",
 )
 _FR_REVERT_ERROR_KEYS = (

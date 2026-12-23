@@ -1741,8 +1741,8 @@
       "technical_date": "la date de dernière mise à jour",
       "diff_created_empty": "Note créée sans texte.",
       "diff_created_header": "Ses informations techniques sont sous \"Détails techniques\".",
-      "revert_already": "La note contient déjà le texte d'avant ce changement : il n'y a rien à annuler.",
-      "revert_missing": "La note n'est plus lisible à cet endroit (déplacée, supprimée ou verrouillée) : ce changement ne peut pas être annulé ici."
+      "revert_already": "La note contient déjà le texte d'avant ce changement : il n'y a rien à restaurer.",
+      "revert_missing": "La note n'est plus lisible à cet endroit (déplacée, supprimée ou verrouillée) : son état antérieur ne peut pas être restauré ici."
     },
     "settings": {
       "headline": "Configuration du Vault (.datacron/VAULT.yaml) & Préférences",

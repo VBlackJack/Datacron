@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import tracemalloc
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Final
@@ -26,6 +27,7 @@ import pytest
 
 from datacron.backup.settings import ENV_BACKUP_CONFIG, BackupProfile, profile_key, update_profile
 from datacron.companion import api as companion_api
+from datacron.companion import inbox
 from datacron.companion.inbox import (
     InboxError,
     _text_changes,
@@ -36,6 +38,7 @@ from datacron.companion.inbox import (
 )
 from datacron.companion.ui import render_companion_html
 from datacron.core.config import INBOX_MAX_LIMIT, Settings, reset_settings_cache
+from datacron.core.operation_log import OperationRecord
 
 from .test_audit_20261221_companion import _run_page, needs_node
 from .test_companion_inbox import (
@@ -1115,3 +1118,107 @@ def test_the_named_tools_are_matched_exactly(tmp_path: Path) -> None:
 
     assert _list(profile, tools="append_journal,revert_note")["total"] == 2
     assert _list(profile, tools="append")["total"] == 0
+
+
+# --- left by the review of the inbox and search -----------------------------------------
+
+
+def test_a_fully_rewritten_note_near_the_limit_is_still_compared_exactly() -> None:
+    lines = inbox._EXACT_DIFF_MAX_LINES // 2
+    before = [f"old line {index}" for index in range(lines)]
+    after = [f"new line {index}" for index in range(lines)]
+
+    changes = _text_changes(before, after)
+
+    assert (changes["text_removed"], changes["text_added"]) == (lines, lines)
+    assert [block["kind"] for block in changes["text_changes"]] == ["removed", "added"]
+    # Past this size a fully rewritten note takes seconds to compare line by line.
+    assert inbox._EXACT_DIFF_MAX_LINES <= 800
+
+
+def _record(number: int, before: str, after: str, op: str = "patch") -> OperationRecord:
+    return OperationRecord(
+        operation_id=f"op-{number}",
+        timestamp="2026-12-22T10:00:00+00:00",
+        op=op,
+        tool="patch_note_section",
+        note_id=None,
+        rel_path="Notes/plan.md",
+        before_hash=before,
+        after_hash=after,
+        actor="assistant",
+        parameters={},
+        history_stored=True,
+    )
+
+
+def test_a_long_history_of_one_note_is_replayed_without_copying_its_changes() -> None:
+    count = 3000
+    records = [_record(n, f"h{n}", f"h{n + 1}") for n in range(count)]
+    # Back to the text before change 2000: that one and all after it are undone.
+    records.append(_record(count, f"h{count}", "h2000", op="revert"))
+    # An edit outside the journal, then one more change.
+    records.append(_record(count + 1, "elsewhere", "last"))
+
+    tracemalloc.start()
+    try:
+        timeline = inbox._timeline(records)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert timeline.undone == {f"op-{n}" for n in range(2000, count)}
+    assert timeline.newer["op-0"] == 2000
+    assert timeline.newer["op-1999"] == 1
+    assert timeline.newer[f"op-{count + 1}"] == 0
+    assert timeline.outside == {f"op-{n}" for n in range(count + 1)}
+    assert timeline.latest_hash == {"Notes/plan.md": "last"}
+    # One link for each state: a copy of the set for each would take hundreds of megabytes.
+    assert peak < 20_000_000
+
+
+def test_long_matching_lines_do_not_hide_another_note_from_a_pattern_search(
+    tmp_path: Path,
+) -> None:
+    profile = _search_vault(tmp_path)
+    vault = tmp_path / "searched"
+    line = "A server line " + "with a long tail " * 30 + ".\n"
+    for name in ("long", "short"):
+        (vault / "Notes" / f"{name}.md").write_text(
+            f"# {name}\n\n" + line * 45, encoding="utf-8", newline="\n"
+        )
+    asyncio.run(companion_api.run_companion_sync({}, profile_path=profile))
+
+    result = _search(profile, query="server", mode="regex")
+
+    assert {row["note_rel_path"] for row in result["results"]} == {
+        "Notes/long.md",
+        "Notes/short.md",
+    }
+
+
+@needs_node
+def test_a_change_that_counts_no_line_is_still_named(tmp_path: Path) -> None:
+    result = {
+        "status": "diff",
+        "diff": "--- before\n+++ after\n@@ -1 +1 @@\n----\n+---",
+        "text_changes": [],
+        "text_added": 0,
+        "text_removed": 0,
+        "technical_changed": False,
+        "technical_fields": [],
+        "technical_date_only": False,
+    }
+    out = _run_page(
+        tmp_path,
+        _ROW
+        + f"""
+INBOX.rows = [row()];
+INBOX.selected = "op-1";
+INBOX.diff = {json.dumps(result)};
+renderInboxDiff(INBOX.diff);
+out.note = byId("inbox-detail-note").textContent;
+""",
+    )
+
+    assert out["note"] == "Only the note's technical information changed."
