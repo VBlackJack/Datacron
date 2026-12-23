@@ -2181,11 +2181,15 @@ def test_configure_announces_no_new_file_for_an_assistant_without_a_folder_setti
         + _ASK_JS
         + """
 await show([row("windsurf", "Windsurf", true)]);
-out.question = await askFor("windsurf", "project");
+await askFor("windsurf", "project");
+out.questions = window.asked.length;
+out.bar = byId("status-error").textContent;
 """,
     )
 
-    assert "Settings files will be added" not in out["question"], out["question"]
+    # Nothing would be written, so no question is asked at all and the bar says why.
+    assert out["questions"] == 0
+    assert "no setting inside a single folder for Windsurf" in out["bar"]
 
 
 @pytest.mark.parametrize("key", ["confirm_machine_keep_other", "confirm_machine_refuse_other"])

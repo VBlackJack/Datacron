@@ -1651,7 +1651,8 @@
       "unreadable_here_other": "Les fichiers de réglages de {names} sont illisibles : {paths}. Réparez-les, ou renommez-les pour en garder une copie, puis cliquez sur \"{button}\".",
       "unnamed_here_one": "{names} n'indique pas quel dossier de notes il utilise : il peut en utiliser un autre. Cliquez sur \"{button}\".",
       "unnamed_here_other": "{names} n'indiquent pas quel dossier de notes ils utilisent : ils peuvent en utiliser un autre. Cliquez sur \"{button}\".",
-      "press_configure_one": "Pour le connecter à ce vault, choisissez \"{all}\" dans la liste des assistants, puis \"{choice}\" dans \"{section}\", puis cliquez sur {button}."
+      "press_configure_one": "Pour le connecter à ce vault, choisissez \"{all}\" dans la liste des assistants, puis \"{choice}\" dans \"{section}\", puis cliquez sur {button}.",
+      "configure_none_folder": "Rien n'a été configuré : il n'existe pas de réglage propre à un dossier pour {names}. Dans {section}, choisissez \"{choice}\"."
     },
     "history": {
       "headline": "Ce qui a été écrit dans ce vault, et l'export d'audit",
@@ -1726,7 +1727,17 @@
       "checking": "Vérification en cours...",
       "checks_title": "Vérifications",
       "status_todo": "À FAIRE",
-      "todo_count": "À faire : {count}"
+      "todo_count": "À faire : {count}",
+      "fix_config_invalid": "Réparez le fichier .datacron/VAULT.yaml. La page Réglages peut aussi le remplacer par les réglages par défaut, ce qui perd ce qu'il contenait.",
+      "fix_index_absent": "Ouvrez la page Vaults & Index, puis cliquez sur Mettre l'index à jour.",
+      "fix_index_invalid": "Ouvrez la page Vaults & Index, puis cliquez sur Reconstruire tout l'index.",
+      "fix_write_empty": "Si vos assistants IA doivent écrire : ouvrez la page Clients MCP, cochez la case d'écriture, puis cliquez sur Configurer. S'ils doivent seulement lire, il n'y a rien à faire.",
+      "summary_config_absent": "Pas de fichier VAULT.yaml : les réglages par défaut s'appliquent.",
+      "summary_config_ok": "VAULT.yaml est lu sans erreur.",
+      "summary_write_empty": "Aucun dossier n'est ouvert à l'écriture : ni ce panneau ni un assistant IA réglé pour ce vault ne peut écrire.",
+      "summary_write_ok": "L'écriture est limitée à ces dossiers : {count}.",
+      "summary_write_client": "L'écriture est limitée à ces dossiers : {count}, d'après les réglages de {clients}.",
+      "fix_config_absent": "Rien à faire : ce fichier est facultatif."
     },
     "inbox": {
       "headline": "Relire ce qui a été écrit",
@@ -1895,7 +1906,8 @@
       "nothing_to_save": "Rien à enregistrer.",
       "values_not_from_vault": "Le fichier de réglages a changé : les valeurs affichées ne sont pas celles du vault. Actualisez et acceptez d'abandonner vos modifications pour les charger.",
       "partial_saved": "Enregistrement partiel : la configuration du vault est enregistrée, les préférences ne le sont pas ({error}).",
-      "vault_title": "Réglages du vault"
+      "vault_title": "Réglages du vault",
+      "reset_empty_confirm": "VAULT.yaml ne contient aucun réglage. Écrire les réglages affichés ici ? Les commentaires du fichier seront perdus."
     },
     "migration": {
       "profile_not_updated": "La migration a réussi mais le profil Companion n'a pas pu être mis à jour ; indiquez {vault} comme vault de documentation et {memory_vault} comme vault mémoire, puis enregistrez la topologie."
@@ -2069,7 +2081,8 @@
       "check_see_list_failed": "La vérification a échoué : ne restaurez pas cette copie. Le détail est sous la liste des sauvegardes, à la page Accueil.",
       "check_see_list_reserves": "La vérification est terminée, avec des réserves. Le détail est sous la liste des sauvegardes, à la page Accueil.",
       "check_see_list_unread": "Rien n'a été vérifié. Le détail est sous la liste des sauvegardes, à la page Accueil.",
-      "check_none": "Le résultat de la vérification n'est plus connu : vérifiez à nouveau."
+      "check_none": "Le résultat de la vérification n'est plus connu : vérifiez à nouveau.",
+      "checked_row": "Copie du {date}, dans {folder}."
     }
   },
   "eval": {

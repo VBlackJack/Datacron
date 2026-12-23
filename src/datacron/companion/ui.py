@@ -1751,9 +1751,33 @@ function configureConfirmText(client, scope, body) {
     .filter(Boolean).join("\\n\\n");
 }
 
+// Some assistants keep no settings file inside a folder: for those alone, the folder scope
+// writes nothing, and no question is worth asking.
+function folderlessTargets(client, scope) {
+  if (scope !== "project") return [];
+  const mine = ((APP_STATE && APP_STATE.mcp_targets) || []).filter((target) =>
+    client === "all" || target.client_id === client);
+  return mine.some((target) => target.scope === "project") ? [] : mine;
+}
+
 async function runMcpSetup() {
+  // Said before any question: the server refuses without a vault, whatever is answered.
+  if (noVault()) {
+    MCP_SETUP_CACHE = null;
+    sayChooseFolder(document.getElementById("mcp-targets-box"));
+    setStatus(i18nText("app.choose_folder_first"), "warn");
+    return;
+  }
   const client = document.getElementById("sel-mcp-client").value;
   const scope = document.getElementById("sel-mcp-scope").value;
+  const folderless = folderlessTargets(client, scope);
+  if (folderless.length) {
+    setStatus(formatText(i18nText("mcp.configure_none_folder"), {
+      names: joinNames(folderless), section: i18nText("mcp.advanced"),
+      choice: translateChoice("scope", "user")
+    }), true);
+    return;
+  }
   const body = { client: client, install_scope: scope };
   if (WRITE_TOUCHED && !serverGates().readOnly) {
     body.enable_write = document.getElementById("chk-mcp-write").checked;
@@ -1894,8 +1918,10 @@ async function runAction(btn, fn) {
   ACTION_SAID = false;
   ACTION_LABEL = (btn && btn.textContent) || "";
   PENDING_FOCUS = null;
-  // A new action supersedes the refusal an earlier one left under a field.
+  // A new action supersedes the refusal an earlier one left under a field and in the bar.
   clearFieldErrors();
+  const staleError = document.getElementById("status-error");
+  if (staleError) staleError.textContent = "";
   const activeEl = document.activeElement;
   const buttons = Array.from(document.querySelectorAll("button.btn"));
   buttons.forEach((b) => { b.disabled = true; });
@@ -4316,6 +4342,7 @@ function renderVaultCfg(vcfg) {
   VAULT_CFG_BASE = {
     hash: vcfg.content_hash,
     valid: Boolean(vcfg.valid),
+    empty: Boolean(vcfg.empty),
     values: {
       excluded_folders: values.excluded_folders || [],
       archive_tags: values.archive_tags || [],
@@ -4782,6 +4809,8 @@ function verifiedSentence(out) {
 
 function verifyText(out) {
   if (!out) return "";
+  const asked = out.row && out.status !== "verified" ? formatText(i18nText("backups.checked_row"),
+    { date: formatWhen(out.row.date), folder: out.row.folder }) : "";
   const which = out.only_local
     ? formatText(i18nText("backups.checked_local"), { folder: out.folder }) : "";
   // A result read again from the list says when it was found: it is not one just made.
@@ -4799,7 +4828,7 @@ function verifyText(out) {
     BACKUP_LIST.offered.name !== out.name && BACKUP_LIST.offered;
   const instead = offered ? formatText(i18nText("backups.offered_now"),
     { date: formatWhen(offered.date), folder: offered.folder }) : "";
-  return [text, which, when, instead].filter(Boolean).join(" ");
+  return [asked, text, which, when, instead].filter(Boolean).join(" ");
 }
 
 function verifyKind(out) {
@@ -4939,7 +4968,7 @@ async function verifyBackup(name, only) {
   if (BACKUP_CHECKING || !name) return;
   await followBackupCheck(name,
     () => apiCall("/api/backup/verify", "POST",
-      only ? { name: name, only: true } : { name: name }, true));
+      only ? { name: name, only: true } : { name: name }, true), only);
   // The lock took the focus from the pressed button, and a row that passed has none left.
   const focused = document.activeElement;
   if (focused && focused !== document.body) return;
@@ -4965,7 +4994,7 @@ function sayBackupCheck(result) {
 
 // A check reads a whole archive, which can take minutes: only the backup buttons wait for
 // it, and its end is said in the status bar wherever the person is by then.
-async function followBackupCheck(name, ask) {
+async function followBackupCheck(name, ask, fromRow) {
   const vault = LAST_VAULT_KEY;
   const row = (BACKUP_LIST.rows || []).find((item) => item.name === name) || {};
   BACKUP_CHECKING = true;
@@ -4993,7 +5022,9 @@ async function followBackupCheck(name, ask) {
     // The server names the copy it read, which may be the other copy of the run.
     const read = (BACKUP_LIST && (BACKUP_LIST.rows || [])
       .find((item) => item.name === out.name)) || row;
-    const result = Object.assign({ notes: read.notes, name: name }, out);
+    // A check asked from a row is about that copy: some answers name none.
+    const result = Object.assign({ notes: read.notes, name: name }, out,
+      fromRow ? { row: { date: row.created, folder: row.folder } } : {});
     // Written before anything else is asked: a list that fails to reload must not lose it.
     BACKUP_VERIFIED = result;
     renderBackupList();
@@ -5008,7 +5039,8 @@ async function followBackupCheck(name, ask) {
   } catch (err) {
     BACKUP_VERIFIED = null;
     // These requests are quiet: a panel that no longer answers gives the browser's words.
-    setStatus(PANEL_STOPPED ? i18nText("app.no_answer") : err.message, true);
+    // An answer with a status came from a panel: its own sentence says what is wrong.
+    setStatus(PANEL_STOPPED && !err.status ? i18nText("app.no_answer") : err.message, true);
   } finally {
     BACKUP_CHECKING = false;
     refreshActionAvailability();
@@ -5618,7 +5650,8 @@ async function saveVaultConfig() {
     setStatus(i18nText("settings.nothing_to_save"));
     return;
   }
-  if (reset && !window.confirm(i18nText("settings.reset_confirm"))) return;
+  if (reset && !window.confirm(i18nText(VAULT_CFG_BASE.empty
+    ? "settings.reset_empty_confirm" : "settings.reset_confirm"))) return;
   let vaultConfigSaved = false;
   if (Object.keys(edited).length) {
     await apiCall("/api/vault-config", "POST", {

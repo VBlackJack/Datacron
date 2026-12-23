@@ -65,6 +65,7 @@ from datacron.companion.folders import (
 from datacron.companion.wording import folded_text
 from datacron.config_contract import (
     ALLOWED_CLI_TIMEOUTS,
+    VAULT_CONFIG_MAX_BYTES,
     CompanionProfile,
     CompanionProfileSnapshot,
     ConfigCasConflictError,
@@ -543,6 +544,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "check_denied",
             "presence_denied",
             "checked_local",
+            "checked_row",
             "checked_at",
             "verified_partial",
             "verified_emptied_one",
@@ -945,6 +947,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "configure_partial_other",
             "configure_none",
             "configure_none_named",
+            "configure_none_folder",
             "configure_none_all",
             "configure_none_failed",
             "errors_title",
@@ -1204,6 +1207,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "errors_title",
             "reset_label",
             "reset_confirm",
+            "reset_empty_confirm",
             "query_expansion_invalid",
             "saved",
             "partial_saved",
@@ -1837,6 +1841,19 @@ def _discover_mcp_targets(
     return [_target_row(target, vault_root, memory_root, policy) for target in targets]
 
 
+def _holds_no_setting(snapshot: VaultConfigSnapshot) -> bool:
+    """Whether a refused VAULT.yaml is empty or holds only comments."""
+    if not snapshot.present or snapshot.valid:
+        return False
+    path = Path(snapshot.config_path)
+    try:
+        if path.stat().st_size > VAULT_CONFIG_MAX_BYTES:
+            return False
+        return yaml.safe_load(path.read_bytes().decode("utf-8")) is None
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError):
+        return False
+
+
 async def get_companion_state(profile_override: Path | None = None) -> dict[str, Any]:
     """Assemble the complete initial state for the Companion frontend."""
     profile_snap = read_companion_profile(profile_override)
@@ -1889,7 +1906,10 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
             **profile_snap.to_dict(),
             "profile": asdict(effective_profile),
         },
-        "vault_config_snapshot": vault_cfg_snap.to_dict(),
+        "vault_config_snapshot": {
+            **vault_cfg_snap.to_dict(),
+            "empty": _holds_no_setting(vault_cfg_snap),
+        },
         "readiness": {
             "vault_ready": vault_ready,
             "vault_mode": "dual" if is_dual else ("single" if vault_ready else "unconfigured"),
@@ -3097,6 +3117,62 @@ def _word_manual_protocols(report: dict[str, Any], locale: str) -> None:
             check["summary"] = t("doctor_check.protocols_none_summary", locale=locale)
 
 
+# Advice of a check that names a command, and what the panel offers for it instead.
+_PANEL_DOCTOR_FIXES: Final[Mapping[str, str]] = {
+    "config_absent_fix": "companion.doctor.fix_config_absent",
+    "config_invalid_fix": "companion.doctor.fix_config_invalid",
+    "index_absent_fix": "companion.doctor.fix_index_absent",
+    "index_invalid_fix": "companion.doctor.fix_index_invalid",
+    "write_empty_fix": "companion.doctor.fix_write_empty",
+}
+# Sentences of passed checks written for a shell or for a developer.
+_PANEL_DOCTOR_SUMMARIES: Final[Mapping[str, str]] = {
+    "config_absent_summary": "companion.doctor.summary_config_absent",
+    "config_ok_summary": "companion.doctor.summary_config_ok",
+    "write_empty_summary": "companion.doctor.summary_write_empty",
+}
+
+
+def _word_checks_for_panel(report: dict[str, Any], locale: str) -> None:
+    """Reword for the panel the checks that speak of a shell or give a command.
+
+    Only the words change: the name, the state and the details of a check are those of
+    the command line.
+    """
+    fixes = {
+        t(f"doctor_check.{key}", locale=locale): value for key, value in _PANEL_DOCTOR_FIXES.items()
+    }
+    summaries = {
+        t(f"doctor_check.{key}", locale=locale): value
+        for key, value in _PANEL_DOCTOR_SUMMARIES.items()
+    }
+    for check in report.get("checks", []):
+        summary = summaries.get(check.get("summary"))
+        if summary is not None:
+            check["summary"] = t(summary, locale=locale)
+        remediation = fixes.get(check.get("remediation"))
+        if remediation is not None:
+            check["remediation"] = t(remediation, locale=locale)
+        if check.get("name") == "write_boundary" and check.get("status") == "ok":
+            _word_write_folders(check, locale)
+
+
+def _word_write_folders(check: dict[str, Any], locale: str) -> None:
+    details = check.get("details") or {}
+    count = len(details.get("write_paths") or [])
+    if not count:
+        return
+    names = ", ".join(sorted({client_display_name(c) for c in details.get("clients") or []}))
+    if check.get("summary") == t("doctor_check.write_ok_summary", locale=locale, count=count):
+        check["summary"] = t("companion.doctor.summary_write_ok", locale=locale, count=count)
+    elif check.get("summary") == t(
+        "doctor_check.write_client_summary", locale=locale, count=count, clients=names
+    ):
+        check["summary"] = t(
+            "companion.doctor.summary_write_client", locale=locale, count=count, clients=names
+        )
+
+
 def _scopes_of(install_scope: str) -> tuple[str, ...]:
     return {
         INSTALL_SCOPE_USER: (SCOPE_USER,),
@@ -4190,6 +4266,7 @@ async def get_companion_doctor(
     report = await run_doctor_async(resolved_root, settings=settings, locale=locale)
     payload_dict = report.to_dict()
     _word_manual_protocols(payload_dict, locale)
+    _word_checks_for_panel(payload_dict, locale)
     if SecretRedactor.retrieval_enabled(settings):
         redactor = SecretRedactor.from_settings(settings)
         payload_dict = redactor.redact_value(payload_dict)

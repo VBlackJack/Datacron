@@ -131,6 +131,8 @@ _HEADER_VALUE_MAX_DEPTH: Final[int] = 8
 _HEADER_DEPTH_MARK: Final[str] = "..."
 # Items of one header list shown with a change; the others are counted.
 _HEADER_LIST_MAX_ITEMS: Final[int] = 10
+# Values read from one header value, groups and their members together.
+_HEADER_VALUE_MAX_COUNT: Final[int] = 10_000
 # The journal operation the page names apart from the other writes of its tool.
 _ARCHIVE_MARK_OP: Final[str] = "compact_memory_source"
 _STATUS_CONFLICT: Final[str] = "conflict"
@@ -699,29 +701,57 @@ def _header_fields(lines: list[str]) -> dict[str, Any]:
     return {str(key): value for key, value in loaded.items()} if isinstance(loaded, dict) else {}
 
 
-def _plain_header(value: Any, depth: int = 0) -> Any:
+def _plain_header(value: Any, depth: int = 0, room: list[int] | None = None) -> Any:
     """Return a header value made of groups, lists, words and numbers only.
 
     YAML reads dates, as values and as keys, sets and binary data, none of which JSON
-    takes; a self-referencing anchor would never end, so the depth is bounded.
+    takes; a self-referencing anchor would never end, so the depth is bounded. Aliases
+    can repeat one group millions of times, so the number of values is bounded too.
     """
     if value is None or isinstance(value, bool | int | float | str):
-        return value
+        # One more than what is shown, so that a cut text is still seen as cut.
+        return value[: _HEADER_VALUE_MAX_CHARS + 1] if isinstance(value, str) else value
     if depth >= _HEADER_VALUE_MAX_DEPTH:
         return _HEADER_DEPTH_MARK
+    room = [_HEADER_VALUE_MAX_COUNT] if room is None else room
+    if isinstance(value, dict | list | tuple):
+        room[0] -= len(value)
+        if room[0] < 0:
+            return _HEADER_DEPTH_MARK
     if isinstance(value, dict):
-        return {str(key): _plain_header(item, depth + 1) for key, item in value.items()}
+        return {str(key): _plain_header(item, depth + 1, room) for key, item in value.items()}
     if isinstance(value, list | tuple):
-        return [_plain_header(item, depth + 1) for item in value]
+        return [_plain_header(item, depth + 1, room) for item in value]
     return str(value)
 
 
 def _header_differs(old: Any, new: Any) -> bool:
     """Compare two header values; two self-referencing ones are said to differ."""
     try:
-        return bool(old != new)
+        return _groups_differ(old, new, {})
     except RecursionError:
         return True
+
+
+def _groups_differ(old: Any, new: Any, seen: dict[tuple[int, int], bool]) -> bool:
+    """Compare two values, each pair of groups once: aliases repeat them without end."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        if old.keys() != new.keys():
+            return True
+        pairs = [(old[key], new[key]) for key in old]
+    elif isinstance(old, list) and isinstance(new, list):
+        if len(old) != len(new):
+            return True
+        pairs = list(zip(old, new, strict=True))
+    else:
+        return bool(old != new)
+    mark = (id(old), id(new))
+    if mark in seen:
+        # Met again before its end: the group holds itself.
+        return seen[mark]
+    seen[mark] = True
+    seen[mark] = any(_groups_differ(first, second, seen) for first, second in pairs)
+    return seen[mark]
 
 
 def _header_value(value: Any) -> Any:

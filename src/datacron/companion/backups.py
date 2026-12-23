@@ -613,8 +613,10 @@ async def verify_companion_backup(
             check.passed()
             and (await asyncio.to_thread(_presence, [check.record])).get(check.path) != _PRESENT
         )
-        # A result about the other copy of the run does not answer for the one asked for.
-        if check.told or gone or check.record.name != asked.name:
+        # A result about the other copy of the run does not answer for the one asked for,
+        # and a press on a row reads the archive: the list may never have shown the result.
+        only = payload.get("only") is True
+        if only or check.told or gone or check.record.name != asked.name:
             _CHECKING.pop(set_id, None)
             check = None
     # A result that ended before this request is dated: it is not one just made.

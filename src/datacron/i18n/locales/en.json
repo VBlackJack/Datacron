@@ -1651,7 +1651,8 @@
       "unreadable_here_other": "The settings files of {names} cannot be read: {paths}. Repair them, or rename them to keep a copy, then click \"{button}\".",
       "unnamed_here_one": "{names} does not say which notes folder it uses, so it may use another one. Click \"{button}\".",
       "unnamed_here_other": "{names} do not say which notes folder they use, so they may use another one. Click \"{button}\".",
-      "press_configure_one": "To connect it to this vault, choose \"{all}\" in the assistant list, then \"{choice}\" in \"{section}\", then click {button}."
+      "press_configure_one": "To connect it to this vault, choose \"{all}\" in the assistant list, then \"{choice}\" in \"{section}\", then click {button}.",
+      "configure_none_folder": "Nothing was configured: there is no setting inside a single folder for {names}. Under {section}, choose \"{choice}\"."
     },
     "history": {
       "headline": "What was written in this vault, and the audit export",
@@ -1726,7 +1727,17 @@
       "checking": "Checking...",
       "checks_title": "Checks",
       "status_todo": "TO DO",
-      "todo_count": "To do: {count}"
+      "todo_count": "To do: {count}",
+      "fix_config_invalid": "Repair the file .datacron/VAULT.yaml. The Settings page can also replace it with the default settings, which loses what the file held.",
+      "fix_index_absent": "Open the Vaults & Index page, then click Update the index.",
+      "fix_index_invalid": "Open the Vaults & Index page, then click Rebuild the whole index.",
+      "fix_write_empty": "If your AI assistants must write: open the MCP Clients page, tick the writing box, then click Configure. If they must only read, there is nothing to do.",
+      "summary_config_absent": "No VAULT.yaml file: the default settings apply.",
+      "summary_config_ok": "VAULT.yaml is read without error.",
+      "summary_write_empty": "No folder is open to writing: neither this panel nor an AI assistant set up for this vault can write.",
+      "summary_write_ok": "Writing is limited to these folders: {count}.",
+      "summary_write_client": "Writing is limited to these folders: {count}, as set for {clients}.",
+      "fix_config_absent": "Nothing to do: this file is optional."
     },
     "inbox": {
       "headline": "Review what was written",
@@ -1895,7 +1906,8 @@
       "nothing_to_save": "Nothing to save.",
       "values_not_from_vault": "The settings file has changed: the values shown are not those of the vault. Refresh and accept to discard your edits to load them.",
       "partial_saved": "Partially saved: the vault configuration was saved, the preferences were not ({error}).",
-      "vault_title": "Vault settings"
+      "vault_title": "Vault settings",
+      "reset_empty_confirm": "VAULT.yaml holds no setting. Write the settings shown here? Comments in the file are lost."
     },
     "migration": {
       "profile_not_updated": "The migration succeeded but the Companion profile could not be updated; set the docs vault to {vault} and the memory vault to {memory_vault}, then save the topology."
@@ -2069,7 +2081,8 @@
       "check_see_list_failed": "The check failed: do not restore that copy. Details are under the list of backups, on the Home page.",
       "check_see_list_reserves": "The check has ended, with reservations. Details are under the list of backups, on the Home page.",
       "check_see_list_unread": "Nothing was checked. Details are under the list of backups, on the Home page.",
-      "check_none": "The result of the check is no longer known: check again."
+      "check_none": "The result of the check is no longer known: check again.",
+      "checked_row": "The copy of {date}, in {folder}."
     }
   },
   "eval": {
