@@ -34,6 +34,7 @@ from pydantic import ValidationError
 from datacron.companion.api import (
     companion_i18n_bundle,
     companion_locale,
+    companion_read_only,
     export_companion_audit,
     get_companion_doctor,
     get_companion_history,
@@ -445,7 +446,14 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, self._error("vault_busy"))
         elif is_index_damaged(exc):
             _LOGGER.warning("Companion found the index damaged on %s: %s", path, exc)
-            payload = {**self._error("index_damaged"), "code": "index_damaged"}
+            payload = self._error("index_damaged")
+            if companion_read_only(self._companion_server.profile_path):
+                payload = {
+                    "error": t(
+                        "companion.home.verdict_index_damaged_read_only", locale=self._locale()
+                    )
+                }
+            payload = {**payload, "code": "index_damaged"}
             self._send_json(HTTPStatus.CONFLICT, payload)
         else:
             self._send_internal_error(path)

@@ -19,6 +19,8 @@ import asyncio
 import http.client
 import json
 import sqlite3
+import subprocess
+import sys
 import threading
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -28,9 +30,11 @@ from urllib.parse import urlparse
 
 import pytest
 
+from datacron import doctor
 from datacron.companion import api as companion_api
 from datacron.companion import server as server_module
 from datacron.companion.api import (
+    companion_i18n_bundle,
     get_companion_doctor,
     get_companion_state,
     run_companion_sync,
@@ -40,6 +44,7 @@ from datacron.config_contract import read_vault_config_snapshot
 from datacron.core.config import reset_settings_cache
 from datacron.core.paths import sidecar_index_db, sidecar_vault_config
 from datacron.i18n import t
+from datacron.indexing import fts5_store
 from datacron.indexing.rebuild import IndexRebuildError
 
 from .test_audit_20261221_companion import _run_page, needs_node
@@ -353,3 +358,314 @@ def test_no_panel_text_says_that_a_replaced_vault_yaml_is_lost(lang: str) -> Non
         text = t(key, locale=lang)
         assert copied in text, key
         assert not any(word in text for word in ("are lost", "loses", "perdu", "perd ")), key
+
+
+# --- a journal left by a killed program ------------------------------------------
+
+_KILLED_WRITER: Final[str] = """
+import os, sqlite3, sys
+connection = sqlite3.connect(sys.argv[1], isolation_level=None)
+connection.execute("PRAGMA cache_size=1;")
+connection.execute("BEGIN IMMEDIATE;")
+connection.execute("UPDATE notes SET title = title || hex(randomblob(2000));")
+os._exit(0)
+"""
+
+
+def _hot_journal(db_path: Path) -> Path:
+    """Stop a writer in the middle of its transaction: its rollback journal stays."""
+    subprocess.run([sys.executable, "-c", _KILLED_WRITER, str(db_path)], check=True, timeout=60)
+    journal = db_path.with_name(f"{db_path.name}-journal")
+    assert journal.stat().st_size
+    return journal
+
+
+def test_update_still_repairs_an_index_left_with_a_journal(tmp_path: Path) -> None:
+    _vault, profile, db_path = _indexed(tmp_path)
+    journal = _hot_journal(db_path)
+
+    with _serve(profile) as post:
+        refused = post("/api/sync", {"rebuild": True})
+        updated, _body = post("/api/sync", {})
+        rebuilt, _stats = post("/api/sync", {"rebuild": True})
+
+    assert (refused[0], refused[1]["error"]) == (
+        409,
+        t("companion.errors.index_rebuild_refused", locale="en"),
+    )
+    assert (updated, rebuilt) == (200, 200)
+    assert not journal.exists()
+
+
+def test_a_damaged_index_with_a_journal_can_still_be_repaired(tmp_path: Path) -> None:
+    _vault, profile, db_path = _indexed(tmp_path)
+    journal = _hot_journal(db_path)
+    _random_bytes(db_path)
+
+    with _serve(profile) as post:
+        first = post("/api/sync", {"rebuild": True})
+        updated = post("/api/sync", {})
+        rebuilt, _body = post("/api/sync", {"rebuild": True})
+
+    # The rebuild cannot pass the journal: it advises the update, which takes it away.
+    assert first[1]["error"] == t("companion.errors.index_rebuild_refused", locale="en")
+    assert _cause(updated) == _damaged_answer()
+    assert rebuilt == 200
+    assert not journal.exists()
+
+
+def test_a_really_locked_index_answers_busy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _vault, profile, db_path = _indexed(tmp_path)
+    monkeypatch.setattr(fts5_store, "DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(doctor, "DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS", 0.1)
+    holder = sqlite3.connect(db_path)
+    try:
+        holder.execute("BEGIN EXCLUSIVE;")
+        with _serve(profile) as post:
+            status, body = post("/api/sync", {})
+    finally:
+        holder.close()
+
+    assert (status, body["error"]) == (503, t("companion.errors.vault_busy", locale="en"))
+
+
+# --- damage a count does not meet, and damage without a corrupt code --------------
+
+
+def _break_full_text(db_path: Path) -> None:
+    """Overwrite the word lists of the full-text index; every page stays well formed."""
+    connection = sqlite3.connect(db_path)
+    try:
+        query = "SELECT id, length(block) FROM chunks_fts_data WHERE id > 10;"
+        for row_id, length in connection.execute(query).fetchall():
+            update = "UPDATE chunks_fts_data SET block = ? WHERE id = ?;"
+            connection.execute(update, (b"\xff" * length, row_id))
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def test_a_search_names_damage_the_check_of_the_pages_passes(tmp_path: Path) -> None:
+    _vault, profile, db_path = _indexed(tmp_path)
+    _break_full_text(db_path)
+
+    with _serve(profile) as post:
+        searched = post("/api/search", {"query": "supervision"})
+
+    assert _cause(searched) == _damaged_answer()
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "UPDATE notes SET indexed_at = CAST(X'FFFE' AS TEXT) "
+        "WHERE rowid = (SELECT MIN(rowid) FROM notes);",
+        "UPDATE chunks_fts_config SET v = 99 WHERE k = 'version';",
+    ],
+    ids=["date", "full-text-format"],
+)
+def test_the_state_loads_over_damage_without_a_corrupt_code(tmp_path: Path, statement: str) -> None:
+    _vault, profile, db_path = _indexed(tmp_path)
+    connection = sqlite3.connect(db_path)
+    connection.execute(statement)
+    connection.commit()
+    connection.close()
+
+    state = asyncio.run(get_companion_state(profile))
+
+    assert state["readiness"]["index_stats"]["problem"] == "damaged"
+
+
+# --- read-only mode ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lang", ["en", "fr"])
+def test_read_only_mode_never_advises_a_rebuild(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str
+) -> None:
+    _vault, profile, db_path = _indexed(tmp_path)
+    values = json.loads(profile.read_text(encoding="utf-8"))
+    profile.write_text(json.dumps({**values, "ui_language": lang}), encoding="utf-8")
+    _random_bytes(db_path)
+
+    async def handler(_payload: Mapping[str, Any], *, profile_path: Path | None) -> None:
+        raise _sqlite_error(sqlite3.SQLITE_NOTADB)
+
+    monkeypatch.setitem(server_module._POST_ROUTES, "/api/compact-memory", handler)
+    monkeypatch.setenv("DATACRON_READ_ONLY", "true")
+    reset_settings_cache()
+
+    with _serve(profile) as post:
+        searched = post("/api/search", {"query": "supervision"})
+        other = post("/api/compact-memory", {})
+    report = asyncio.run(get_companion_doctor({}, profile_path=profile))
+
+    sentence = t("companion.home.verdict_index_damaged_read_only", locale=lang)
+    assert _cause(searched) == (409, "index_damaged", sentence)
+    assert _cause(other) == (409, "index_damaged", sentence)
+    check = next(item for item in report["checks"] if item["name"] == "search_index")
+    assert check["remediation"] == t("companion.doctor.fix_index_invalid_read_only", locale=lang)
+
+
+# --- the page -----------------------------------------------------------------------
+
+
+@needs_node
+@pytest.mark.parametrize("lang", ["en", "fr"])
+@pytest.mark.parametrize("read_only", [False, True])
+def test_the_search_box_names_the_damage_until_it_is_repaired(
+    tmp_path: Path, lang: str, read_only: bool
+) -> None:
+    key = "verdict_index_damaged_read_only" if read_only else "verdict_index_damaged"
+    sentence = t(f"companion.home.{key}", locale=lang)
+    out = _run_page(
+        tmp_path,
+        rf"""
+STATE.i18n = {json.dumps(companion_i18n_bundle(lang))};
+STATE.profile_snapshot.profile.ui_language = "{lang}";
+STATE.read_only = {"true" if read_only else "false"};
+STATE.readiness.index_stats.problem = "damaged";
+await click("btn-global-refresh");
+routes["/api/search"] = () => [409, {{ error: {json.dumps(sentence)}, code: "index_damaged" }}];
+byId("inp-search-query").value = "q";
+await click("btn-search-run");
+const box = byId("search-results-list");
+out.box = box.children.map((child) => child.textContent);
+delete STATE.readiness.index_stats.problem;
+await click("btn-global-refresh");
+out.after = box.textContent.includes(out.box[0]);
+""",
+    )
+
+    button = [] if read_only else [t("companion.nav.vaults", locale=lang)]
+    assert out == {"box": [sentence, *button], "after": False}
+
+
+_STATE_FAILS_AFTER_THE_WRITE: Final[str] = r"""
+routes["/api/vault-config"] = () => {
+  routes["/api/state"] = () => [503, { error: "busy" }];
+  return [200, { vault_config_snapshot: {}, previous_copy_name: "VAULT.yaml.datacron-backup" }];
+};
+byId("txt-excluded").value = "private";
+await click("btn-save-vault-cfg");
+out.said = byId("status-error").textContent;
+out.kind = byId("status-error").getAttribute("data-kind");
+"""
+
+
+@needs_node
+def test_a_save_is_still_announced_when_the_page_cannot_be_reloaded(tmp_path: Path) -> None:
+    out = _run_page(tmp_path, _STATE_FAILS_AFTER_THE_WRITE)
+
+    copied = t(
+        "companion.settings.previous_copy_comments",
+        locale="en",
+        name="VAULT.yaml.datacron-backup",
+    )
+    reloaded = t("companion.vaults.page_not_reloaded", locale="en")
+    assert out["kind"] == "warn"
+    assert out["said"].endswith(f"Settings saved. {copied} {reloaded}")
+
+
+@needs_node
+def test_a_save_that_wrote_nothing_is_not_called_saved(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        r"""
+routes["/api/vault-config"] = () => [200, { vault_config_snapshot: {}, unchanged: true }];
+byId("txt-excluded").value = "private";
+await click("btn-save-vault-cfg");
+out.said = byId("status-error").textContent;
+out.message = byId("status-message").textContent;
+""",
+    )
+
+    assert out["said"].endswith(t("companion.settings.nothing_written", locale="en"))
+    assert "Settings saved" not in out["said"] + out["message"]
+
+
+def test_the_panel_says_that_a_save_wrote_nothing(tmp_path: Path) -> None:
+    vault, profile, _db_path = _indexed(tmp_path)
+
+    def save(values: dict[str, Any]) -> dict[str, Any]:
+        payload = {
+            "values": values,
+            "expected_hash": read_vault_config_snapshot(vault).content_hash,
+        }
+        return asyncio.run(save_vault_config(payload, profile_path=profile))
+
+    assert "unchanged" not in save({"query_expansion": {"car": ["auto"]}})
+    # The reverse pair is derived: taking it away alone changes nothing in the file.
+    assert save({"query_expansion": {"car": ["auto"]}})["unchanged"] is True
+
+
+_BROKEN_FILE_AND_A_NEW_MODE: Final[str] = r"""
+STATE.vault_config_snapshot = { valid: false, present: true, content_hash: "broken",
+  errors: ["bad"], values: {} };
+await click("btn-global-refresh");
+routes["/api/preferences"] = () => [200, {
+  i18n: STATE.i18n, profile_snapshot: STATE.profile_snapshot }];
+let focused = "";
+["chk-vault-cfg-reset", "btn-save-vault-cfg"].forEach((id) => {
+  byId(id).focus = () => { focused = id; };
+});
+const fields = () => ["txt-excluded", "txt-archive-tags", "txt-query-exp"].map(
+  (id) => byId(id).disabled);
+"""
+
+
+@needs_node
+@pytest.mark.parametrize("typed", [False, True], ids=["mode-only", "typed-too"])
+def test_the_focus_goes_to_the_reset_box_after_the_mode_is_saved_alone(
+    tmp_path: Path, typed: bool
+) -> None:
+    setup = 'byId("chk-vault-cfg-reset").checked = true;\n' if typed else ""
+    out = _run_page(
+        tmp_path,
+        _BROKEN_FILE_AND_A_NEW_MODE
+        + setup
+        + ('byId("txt-excluded").value = "private";\n' if typed else "")
+        + r"""
+byId("chk-vault-cfg-reset").checked = false;
+byId("sel-durability").value = "strict";
+await click("btn-save-vault-cfg");
+out.focused = focused;
+""",
+    )
+
+    assert out["focused"] == "chk-vault-cfg-reset"
+
+
+@needs_node
+def test_a_file_repaired_outside_is_no_longer_called_unusable(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _BROKEN_FILE_AND_A_NEW_MODE
+        + r"""
+byId("chk-vault-cfg-reset").checked = true;
+byId("txt-excluded").value = "private";
+byId("chk-vault-cfg-reset").checked = false;
+STATE.vault_config_snapshot = { valid: true, present: true, content_hash: "repaired",
+  values: {} };
+window.answer = false;
+await click("btn-global-refresh");
+out.fields = fields();
+out.kept = byId("txt-excluded").value;
+out.hidden = [byId("vault-cfg-errors").hidden, byId("row-vault-cfg-reset").hidden];
+out.save = byId("btn-save-vault-cfg").disabled;
+await click("btn-save-vault-cfg");
+out.refused = byId("status-error").textContent;
+byId("sel-durability").value = "strict";
+await click("btn-save-vault-cfg");
+out.said = byId("status-message").textContent + byId("status-error").textContent;
+""",
+    )
+
+    assert out["fields"] == [False, False, False]
+    assert out["kept"] == "private"
+    assert out["hidden"] == [True, True]
+    assert out["save"] is False
+    assert t("companion.settings.values_not_from_vault", locale="en") in out["refused"]
+    assert t("companion.settings.vault_config_repaired_not_saved", locale="en") in out["said"]

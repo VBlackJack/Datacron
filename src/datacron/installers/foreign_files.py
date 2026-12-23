@@ -45,6 +45,7 @@ __all__ = [
     "ForeignFileRefusal",
     "foreign_file_check",
     "foreign_file_refusal",
+    "keep_backup",
     "replace_foreign_file",
 ]
 
@@ -139,13 +140,14 @@ def _dated_backups(first: Path) -> list[Path]:
     )
 
 
-def _keep_backup(path: Path, first: Path) -> Path:
-    """Copy ``path`` aside before it is replaced, and return the copy that holds it.
+def keep_backup(path: Path, first: Path | None = None) -> Path:
+    """Copy ``path`` aside before it is replaced or removed, and return the copy.
 
     The first backup holds the file as the user wrote it, so it is never
     overwritten: a second real change used to replace it with Datacron's own
     rewrite. Later versions get a dated name, and only the newest ones are kept.
     """
+    first = first or path.with_name(f"{path.name}{BACKUP_SUFFIX}")
     target = first
     if os.path.lexists(first):
         content = path.read_bytes()
@@ -161,7 +163,13 @@ def _keep_backup(path: Path, first: Path) -> Path:
         while os.path.lexists(target):
             attempt += 1
             target = first.with_name(f"{first.name}.{stamp}-{attempt}")
-    shutil.copy2(path, target)
+    try:
+        shutil.copy2(path, target)
+    except OSError:
+        # A cut copy under the name of the original would be kept for good.
+        with suppress(OSError):
+            target.unlink(missing_ok=True)
+        raise
     # The copy inherits a read-only attribute, which would block pruning it later.
     os.chmod(target, stat.S_IMODE(os.stat(target).st_mode) | stat.S_IWRITE)
     for outdated in _dated_backups(first)[:-DATED_BACKUPS_KEPT]:
@@ -219,11 +227,11 @@ def replace_foreign_file(
             raise error(t("installers.foreign_files.changed", locale=locale, path=path))
         if current_bytes == payload:
             return False
-        previous = _keep_backup(path, backup_path)
+        previous = keep_backup(path, backup_path)
     elif exists:
         if path.read_bytes() == payload:
             return False
-        previous = _keep_backup(path, backup_path)
+        previous = keep_backup(path, backup_path)
     if previous is not None and on_backup is not None:
         on_backup(previous)
     atomic_durable_write(path, payload)

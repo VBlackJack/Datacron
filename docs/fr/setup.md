@@ -64,6 +64,7 @@ Options utiles :
   - Des racines vault et mémoire imbriquées sont refusées avant toute création de dossier. Un client dont l'entrée contiendrait un montage `DATACRON_EXTRA_READ_VAULTS` qui les recouvre n'est pas écrit et est signalé en échec.
   - L'extrait Claude Code (et le repli Cursor) est construit par-dessus l'entrée déjà présente : le coller conserve ses dossiers d'écriture, son profil d'outils et son mode lecture seule.
   - Avant de modifier un fichier client, setup le copie dans `<nom>.datacron-backup`. Cette première copie n'est jamais écrasée ; les versions suivantes prennent un nom daté, et les cinq plus récentes sont conservées.
+  - `.datacron/VAULT.yaml` est copié de la même façon à côté de lui-même avant une modification qui ferait perdre ses commentaires, et avant que `--reset` ne le supprime.
 - `datacron setup --enable-write --machine-wide-write` - active aussi explicitement l'allowlist dans l'environnement utilisateur pour les futurs clients.
 - `datacron setup --durability strict --read-only` - mode durabilité strict et lecture seule certifiée.
 - `datacron setup --preset enterprise-readonly` / `--preset team-runbook` - applique un profil d'entreprise préconfiguré :

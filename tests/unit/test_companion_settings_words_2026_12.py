@@ -742,7 +742,7 @@ out.announced = panelOverall(DOCTOR_CACHE);
     [
         ("config_invalid_fix", "The Settings page", True),
         ("index_absent_fix", "click Update the index", True),
-        ("index_invalid_fix", "click Rebuild the whole index", True),
+        ("index_invalid_fix", "click Rebuild the whole index", False),
         ("health_failed_fix", "Run Diagnostics", False),
         ("health_issues_fix", "Graph & Memory page", False),
         ("client_config_unreadable_fix", "Run Diagnostics", False),
@@ -766,6 +766,10 @@ def test_advice_names_a_button_of_the_panel_only_where_it_can_be_pressed(
 
     assert button in said[False]
     assert (said[True] == command_line) is read_only_keeps_the_command
+    if fix == "index_invalid_fix":
+        # Its command is refused while read-only: the mode has to come off first.
+        assert said[True] == t("companion.doctor.fix_index_invalid_read_only", locale="en")
+        assert said[True].startswith("Turn read-only mode off")
 
 
 @needs_node
@@ -1264,12 +1268,14 @@ out.figures = figures;
     [
         (
             "en",
-            "The assistants and the search do not see these folders; a backup can still take them.",
+            "The search no longer shows these folders after the save. An AI assistant that is "
+            "open still sees them until you restart it. A backup can still take them.",
         ),
         (
             "fr",
-            "Les assistants et la recherche ne voient pas ces dossiers ; une sauvegarde peut "
-            "quand même les prendre.",
+            "La recherche ne montre plus ces dossiers après l'enregistrement. Un assistant IA "
+            "déjà ouvert les voit encore jusqu'à son redémarrage. Une sauvegarde peut quand "
+            "même les prendre.",
         ),
     ],
 )
@@ -1277,3 +1283,22 @@ def test_the_hint_of_the_left_out_folders_says_that_backups_can_take_them(
     lang: str, warning: str
 ) -> None:
     assert t("companion.settings.excluded_folders_hint", locale=lang).endswith(warning)
+
+
+@pytest.mark.parametrize("dual", [False, True], ids=["single", "dual"])
+def test_the_diagnosis_itself_names_the_folders_of_this_panel(tmp_path: Path, dual: bool) -> None:
+    vault, memory = tmp_path / "vault", tmp_path / "memory"
+    vault.mkdir()
+    memory.mkdir()
+    values: dict[str, Any] = {"vault_path": str(vault), "enable_write": True, "ui_language": "en"}
+    if dual:
+        values["memory_vault_path"] = str(memory)
+
+    report = asyncio.run(get_companion_doctor({}, profile_path=_profile(tmp_path, **values)))
+
+    check = next(item for item in report["checks"] if item["name"] == "write_boundary")
+    paths = check["details"]["write_paths"]
+    assert paths
+    assert ", ".join(paths) in check["summary"]
+    assert check["summary"].startswith("This panel can change notes only in: ")
+    assert any(str(memory.resolve()) in path for path in paths) is dual

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import codecs
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -240,4 +241,55 @@ def test_setup_names_the_copy(tmp_path: Path) -> None:
     )  # fmt: skip
 
     assert result.exit_code == 0, result.output
+    assert t("cli.config.previous_copy_comments", name=_COPY) in result.stdout
+
+
+def test_an_edit_without_a_comment_made_meanwhile_is_not_overwritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, cfg = _vault(tmp_path)
+    edited = b"vault_id: typed-by-hand\n"
+    load = config_contract._load_existing_vault_yaml_dict
+
+    def load_then_edit(path: Path) -> dict[str, object]:
+        loaded = load(path)
+        cfg.write_bytes(edited)
+        return loaded
+
+    monkeypatch.setattr(config_contract, "_load_existing_vault_yaml_dict", load_then_edit)
+
+    with pytest.raises(ConfigCasConflictError):
+        _save(vault, "private")
+    assert cfg.read_bytes() == edited
+    assert _copies(cfg) == []
+
+
+def test_a_copy_that_fails_half_way_leaves_nothing_and_no_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, cfg = _vault(tmp_path)
+    content = _commented(cfg)
+
+    def cut(_source: Path, target: Path) -> None:
+        Path(target).write_bytes(b"# ke")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(shutil, "copy2", cut)
+    values = json.dumps({"excluded_folders": ["private"]})
+
+    result = _invoke("config", "set", "--vault", vault, "--values-json", values)
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "disk full" in result.stderr
+    assert cfg.read_bytes() == content
+    assert _copies(cfg) == []
+
+
+def test_reset_invalid_on_a_valid_file_still_says_that_the_comments_go(tmp_path: Path) -> None:
+    vault, cfg = _vault(tmp_path)
+    _commented(cfg)
+
+    result = _set(vault, "private", "--reset-invalid")
+
     assert t("cli.config.previous_copy_comments", name=_COPY) in result.stdout

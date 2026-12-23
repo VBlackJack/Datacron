@@ -43,6 +43,7 @@ __all__ = [
     "REBUILD_FAULT_POINTS",
     "IndexRebuildError",
     "RebuildStats",
+    "has_sqlite_sidecars",
     "rebuild_index_atomic",
 ]
 
@@ -373,6 +374,11 @@ def _assert_no_sqlite_sidecars(db_path: Path) -> None:
         raise IndexRebuildError(
             f"atomic reindex requires an offline index without sidecars; found {rendered}"
         )
+
+
+def has_sqlite_sidecars(db_path: Path) -> bool:
+    """Say whether SQLite left a file beside the index, which refuses a rebuild."""
+    return any(path.exists() for path in _sqlite_sidecars(db_path))
 
 
 def _sqlite_sidecars(db_path: Path) -> tuple[Path, ...]:

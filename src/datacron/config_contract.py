@@ -455,12 +455,12 @@ def _replace_config(cfg_path: Path, payload: bytes, current: VaultConfigSnapshot
         The full path of the copy, or ``None`` when none was needed.
     """
     raw = cfg_path.read_bytes() if current.present else b""
+    # Whatever is written, and copied, must replace the file it was prepared from.
+    if current.present and _sha256_prefixed(raw) != current.content_hash:
+        raise ConfigCasConflictError(t("installers.foreign_files.changed", path=cfg_path))
     if not raw or (current.valid and not _holds_comment(raw)):
         atomic_durable_write(cfg_path, payload)
         return None
-    # The copy must be of the file this write was prepared from.
-    if _sha256_prefixed(raw) != current.content_hash:
-        raise ConfigCasConflictError(t("installers.foreign_files.changed", path=cfg_path))
     copies: list[Path] = []
     replace_foreign_file(
         cfg_path,

@@ -102,6 +102,12 @@ __all__ = [
 SUPPORT_BUNDLE_SCHEMA: Final[str] = "datacron-support-bundle-v1"
 # First SQLite version whose quick_check takes a table name.
 _QUICK_CHECK_TABLE_VERSION: Final[tuple[int, int, int]] = (3, 33, 0)
+# From this version on, quick_check also checks the content of a full-text table.
+_QUICK_CHECK_FTS_VERSION: Final[tuple[int, int, int]] = (3, 44, 0)
+_WALK_FTS_CREATE_SQL: Final[str] = (
+    "CREATE VIRTUAL TABLE temp.fts_walk USING fts5vocab('main', 'chunks_fts', 'row');"
+)
+_WALK_FTS_READ_SQL: Final[str] = "SELECT COUNT(*) FROM temp.fts_walk;"
 _WRITE_SOURCE_ENVIRONMENT: Final[str] = "environment"
 _WRITE_SOURCE_CLIENT_CONFIG: Final[str] = "client_config"
 _PATH_HASH_KEYS: Final[frozenset[str]] = frozenset(
@@ -301,16 +307,19 @@ async def _read_index_count(db_path: Path) -> int:
     await store.open(db_path, read_only=True)
     try:
         rows = await store.list_indexed_notes_with_mtime()
+        # The reads of the panel state: what stops them must not pass for healthy here.
+        await store.stats()
         return len(rows)
     finally:
         await store.close()
 
 
-def quick_check_index(db_path: Path) -> str | None:
+def quick_check_index(db_path: Path, *, thorough: bool = False) -> str | None:
     """Return the first problem SQLite finds in the pages of the index, or ``None``.
 
     Counting the notes reads one table, so damage anywhere else passed as healthy.
-    Table by table leaves out the full-text content check, which costs most of the time.
+    Table by table leaves out the full-text content and the list of free pages, which
+    cost most of the time: ``thorough`` reads them too, for a diagnosis.
     """
     connection = sqlite3.connect(
         f"{db_path.resolve().as_uri()}?mode=ro",
@@ -320,7 +329,7 @@ def quick_check_index(db_path: Path) -> str | None:
     try:
         pragmas = ["PRAGMA quick_check;"]
         # An older SQLite takes no table name: one check of the whole file.
-        if sqlite3.sqlite_version_info >= _QUICK_CHECK_TABLE_VERSION:
+        if not thorough and sqlite3.sqlite_version_info >= _QUICK_CHECK_TABLE_VERSION:
             tables = connection.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND rootpage > 0;"
             ).fetchall()
@@ -332,6 +341,10 @@ def quick_check_index(db_path: Path) -> str | None:
             for (finding,) in connection.execute(pragma).fetchall():
                 if finding != "ok":
                     return str(finding)
+        if thorough and sqlite3.sqlite_version_info < _QUICK_CHECK_FTS_VERSION:
+            # An older SQLite does not look inside the full-text index: walk its words.
+            connection.execute(_WALK_FTS_CREATE_SQL)
+            connection.execute(_WALK_FTS_READ_SQL).fetchall()
         return None
     finally:
         connection.close()
@@ -361,7 +374,7 @@ async def _check_search_index(
         )
     try:
         count = await _read_index_count(db_path)
-        finding = await asyncio.to_thread(quick_check_index, db_path)
+        finding = await asyncio.to_thread(quick_check_index, db_path, thorough=True)
     except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
         if is_index_busy(exc):
             return DoctorCheck(

@@ -113,6 +113,7 @@ from datacron.installers.env_merge import (
     roots_overlap,
     split_env_paths,
 )
+from datacron.installers.foreign_files import keep_backup
 from datacron.installers.mcp_clients import (
     ALL_CLIENT_IDS,
     CURSOR,
@@ -265,6 +266,7 @@ class ResetResult:
 
     config_removed: bool
     index_removed: bool
+    previous_copy: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -710,6 +712,16 @@ def reset_user_state(
     config, index = _guard_reset_paths(vault_root, config_candidate, index_candidate, locale=locale)
     _require_no_pending_batch(config.parent, locale)
 
+    # Before anything is removed: a configuration that cannot be copied stays.
+    previous_copy: Path | None = None
+    if config.is_file() and config.stat().st_size:
+        try:
+            previous_copy = keep_backup(config)
+        except OSError as exc:
+            raise ResetExecutionError(
+                t("cli.setup.reset_failed", locale=locale, path=config)
+            ) from exc
+
     index_removed = False
     if index.exists():
         try:
@@ -736,7 +748,11 @@ def reset_user_state(
         config_removed,
         index_removed,
     )
-    return ResetResult(config_removed=config_removed, index_removed=index_removed)
+    return ResetResult(
+        config_removed=config_removed,
+        index_removed=index_removed,
+        previous_copy=previous_copy,
+    )
 
 
 async def _build_index(

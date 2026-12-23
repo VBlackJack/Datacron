@@ -67,6 +67,7 @@ from datacron.core.vault import (
     MIGRATED_ULID_SIDECAR_FILENAME,
     ULID_SIDECAR_FILENAME,
     DuplicateNoteIdentityError,
+    IdentitySidecarError,
     has_pending_batch_receipt,
 )
 
@@ -970,6 +971,50 @@ def is_index_busy(exc: BaseException) -> bool:
     }
 
 
+_REFUSED_ACCESS_CODES: Final[frozenset[int]] = frozenset(
+    {
+        sqlite3.SQLITE_PERM,
+        sqlite3.SQLITE_NOMEM,
+        sqlite3.SQLITE_READONLY,
+        sqlite3.SQLITE_INTERRUPT,
+        sqlite3.SQLITE_IOERR,
+        sqlite3.SQLITE_FULL,
+        sqlite3.SQLITE_CANTOPEN,
+    }
+)
+# Raised without a code by some paths, or by a SQLite that lacks the module.
+_NOT_THE_FILE_MARKERS: Final[tuple[str, ...]] = ("is locked", "is busy", "no such module")
+
+
+def is_index_unreadable(exc: BaseException) -> bool:
+    """Say whether reading the index failed because of what the file holds.
+
+    Wider than :func:`is_index_damaged`: some damage reaches Python with a generic
+    code or none (a text that is not UTF-8, an unknown full-text format). Only for a
+    read of the index, where nothing but the file can be at fault once a lock, a
+    refused access and an empty file are set aside.
+    """
+    if not isinstance(exc, sqlite3.DatabaseError):
+        return False
+    if is_index_busy(exc) or is_index_without_tables(exc):
+        return False
+    if any(marker in str(exc) for marker in _NOT_THE_FILE_MARKERS):
+        return False
+    code = getattr(exc, "sqlite_errorcode", None) or 0
+    return (code & 0xFF) not in _REFUSED_ACCESS_CODES
+
+
+class IndexMetaError(ValueError):
+    """Raised when a value the index keeps about itself no longer reads."""
+
+
+def _meta_int(key: str, value: object) -> int:
+    try:
+        return int(str(value))
+    except ValueError as exc:
+        raise IndexMetaError(f"index_meta value {key!r} does not read: {value!r}") from exc
+
+
 def is_index_without_tables(exc: BaseException) -> bool:
     """Say whether the file holds no index at all, as an empty one does."""
     return isinstance(exc, sqlite3.OperationalError) and "no such table" in str(exc)
@@ -1844,7 +1889,7 @@ class SQLiteFTS5Store:
                 row = await cursor.fetchone()
         except sqlite3.OperationalError:
             return 0
-        return int(row[0]) if row is not None else 0
+        return _meta_int("generation", row[0]) if row is not None else 0
 
     async def set_generation(self, generation: int) -> None:
         """Set the generation seed on a writable offline index."""
@@ -1864,7 +1909,7 @@ class SQLiteFTS5Store:
                 row = await cursor.fetchone()
         except sqlite3.OperationalError:
             return None
-        return int(row[0]) if row is not None else None
+        return _meta_int(_CHUNKER_VERSION_KEY, row[0]) if row is not None else None
 
     async def set_chunker_version(self, version: int) -> None:
         """Record the chunker version every indexed note is now chunked with."""
@@ -2217,7 +2262,11 @@ class SQLiteFTS5Store:
         if not source_path.exists():
             return
 
-        mappings = await asyncio.to_thread(read_ulid_mappings, source_path)
+        try:
+            mappings = await asyncio.to_thread(read_ulid_mappings, source_path)
+        except ValueError as exc:
+            # The identity file, not the index: a rebuild would fail on it too.
+            raise IdentitySidecarError(f"ULID sidecar {source_path} is damaged: {exc}") from exc
         rows = list(mappings.items())
         await connection.executemany(
             "INSERT OR IGNORE INTO ulid_paths(rel_path, note_id) VALUES (?, ?)",
