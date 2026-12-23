@@ -1096,21 +1096,31 @@ out.gone = [after.hidden, after.textContent];
 
 @needs_node
 @pytest.mark.parametrize(
-    ("aside", "locked", "said"),
+    ("candidates", "locked", "said"),
     [
-        ("j/two.md", False, "Preview finished, 1 journal note would be archived."),
-        ("j/one.md", True, "Preview finished, 0 journal notes would be archived."),
+        (
+            '[{ rel_path: "j/one.md" }]',
+            False,
+            "Preview finished, 1 journal note would be archived.",
+        ),
+        ("[]", True, "Preview finished, 0 journal notes would be archived."),
+        # The same path in both lists: the old subtraction said 0 and locked.
+        (
+            '[{ rel_path: "j/two.md" }]',
+            False,
+            "Preview finished, 1 journal note would be archived.",
+        ),
     ],
 )
-def test_a_note_left_aside_is_counted_once_in_both_shapes(
-    tmp_path: Path, aside: str, locked: bool, said: str
+def test_a_note_left_aside_is_never_taken_off_the_candidates(
+    tmp_path: Path, candidates: str, locked: bool, said: str
 ) -> None:
     out = _run_page(
         tmp_path,
         f"""
 routes["/api/compact-memory"] = () => [200, {{ dry_run: true, older_than_days: 30,
-  candidate_journals: [{{ rel_path: "j/one.md" }}],
-  skipped_notes: [{{ rel_path: "{aside}", reason: "x" }}] }}];
+  candidate_journals: {candidates},
+  skipped_notes: [{{ rel_path: "j/two.md", reason: "x" }}] }}];
 APP_STATE.read_only = false;
 APP_STATE.profile_write_enabled = true;
 byId("inp-compact-days").value = "30";

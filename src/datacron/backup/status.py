@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import os
 import re
 from collections import defaultdict
@@ -35,16 +36,33 @@ from datacron.backup.settings import (
 from datacron.i18n import t
 
 __all__ = [
+    "BEFORE_START_PARAM",
     "BackupStatus",
     "backup_status",
     "describe_emptied",
     "describe_last_error",
     "failure_of",
+    "forget_refusal",
     "last_run_left_documents_out",
     "late_after_hours",
+    "note_error",
     "profiles_of_documents",
     "status_of",
 ]
+
+# Marks, in a stored error, a run that the configuration stopped before it began.
+# It is not a word of the sentence, so no status shows it.
+BEFORE_START_PARAM: Final[str] = "before_start"
+# Under a refused start, the error of a backup that it hides until it is lifted.
+_HIDDEN_ERROR_PARAM: Final[str] = "hidden_error"
+_HIDDEN_PARAMS_PARAM: Final[str] = "hidden_params"
+_HIDDEN_AT_PARAM: Final[str] = "hidden_at"
+_PRIVATE_PARAMS: Final[tuple[str, ...]] = (
+    BEFORE_START_PARAM,
+    _HIDDEN_ERROR_PARAM,
+    _HIDDEN_PARAMS_PARAM,
+    _HIDDEN_AT_PARAM,
+)
 
 _IO_KEY: Final[str] = "backup.error.io"
 _CONFIGURATION_KEY: Final[str] = "backup.error.configuration"
@@ -106,6 +124,46 @@ def failure_of(exc: Exception) -> tuple[str, dict[str, str]]:
     return _UNEXPECTED_KEY, {"detail": f"{type(exc).__name__}: {exc}"}
 
 
+def note_error(profile: BackupProfile, error: str, params: dict[str, str], at: str) -> None:
+    """Make this the last error of ``profile``.
+
+    A refused start takes the place of the error a backup met, and keeps it aside:
+    only a successful backup settles that one.
+    """
+    hidden: dict[str, str] = {}
+    held = profile.last_error_params
+    if BEFORE_START_PARAM in params and profile.last_error is not None:
+        if BEFORE_START_PARAM in held:
+            hidden = {name: held[name] for name in _PRIVATE_PARAMS[1:] if name in held}
+        else:
+            hidden = {
+                _HIDDEN_ERROR_PARAM: profile.last_error,
+                _HIDDEN_PARAMS_PARAM: json.dumps(held),
+                _HIDDEN_AT_PARAM: profile.last_error_at or "",
+            }
+    profile.last_error = error
+    profile.last_error_params = {**params, **hidden}
+    profile.last_error_at = at
+
+
+def forget_refusal(profile: BackupProfile) -> None:
+    """Lift the note of a refused start, and show again the error it had hidden."""
+    held = profile.last_error_params
+    if BEFORE_START_PARAM not in held:
+        return
+    try:
+        params = json.loads(held.get(_HIDDEN_PARAMS_PARAM, "{}"))
+    except (ValueError, RecursionError):
+        params = {}
+    profile.last_error = held.get(_HIDDEN_ERROR_PARAM)
+    profile.last_error_params = (
+        {str(name): str(value) for name, value in params.items()}
+        if isinstance(params, dict)
+        else {}
+    )
+    profile.last_error_at = held.get(_HIDDEN_AT_PARAM) or None
+
+
 def _stored_error(profile: BackupProfile) -> tuple[str | None, dict[str, str]]:
     stored = profile.last_error
     if stored is None:
@@ -114,6 +172,8 @@ def _stored_error(profile: BackupProfile) -> tuple[str | None, dict[str, str]]:
     if match is None:
         return _IO_KEY, {"detail": stored}
     params = dict(profile.last_error_params)
+    for private in _PRIVATE_PARAMS:
+        params.pop(private, None)
     if match.group(2) is not None:
         try:
             old = ast.literal_eval(match.group(2))

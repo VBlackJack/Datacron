@@ -82,6 +82,23 @@ from datacron.i18n import t
 
 # Pydantic's prefix on a ValueError raised by a validator; dropped from CLI messages.
 _PYDANTIC_VALUE_ERROR_PREFIX: Final[str] = "Value error, "
+# How pydantic-settings names the field whose environment value it cannot decode.
+_SETTINGS_FIELD_RE: Final[re.Pattern[str]] = re.compile(r'field "(\w+)"')
+# What the settings source adds to its sentence, which repeats the variable.
+_SETTINGS_SOURCE_RE: Final[re.Pattern[str]] = re.compile(r' for field "\w+" from source "\w+"')
+# The variables whose value names folders or files, so that ``~`` is expanded in it.
+_PATH_VARIABLES: Final[frozenset[str]] = frozenset(
+    {
+        "DATACRON_EXTRA_READ_VAULTS",
+        "DATACRON_LOG_DIR",
+        "DATACRON_MEMORY_ROOT",
+        "DATACRON_POLICY_FILE",
+        "DATACRON_READ_PATHS",
+        "DATACRON_RUNBOOK_VAULT",
+        "DATACRON_VAULT_ROOT",
+        "DATACRON_WRITE_PATHS",
+    }
+)
 
 ULID_LENGTH: Final[int] = 26
 CANONICAL_ULID_REGEX: Final[str] = rf"^[0-9A-HJKMNP-TV-Z]{{{ULID_LENGTH}}}$"
@@ -1883,6 +1900,78 @@ def configuration_error_detail(error: ValidationError) -> str:
         message = str(item.get("msg", ""))
         details.append(message.removeprefix(_PYDANTIC_VALUE_ERROR_PREFIX))
     return "; ".join(details) or str(error)
+
+
+def _path_values(name: str, raw: str) -> list[str]:
+    """Return the paths one variable names, in any of the forms the settings accept."""
+    try:
+        decoded = json.loads(raw)
+    except (ValueError, RecursionError):
+        decoded = None
+    mounts = name == "DATACRON_EXTRA_READ_VAULTS"
+    if isinstance(decoded, dict):
+        values = [str(value) for value in decoded.values()]
+    elif isinstance(decoded, list):
+        values = [str(value) for value in decoded]
+    else:
+        values = raw.split(os.pathsep)
+        if mounts:  # ``prefix=path``; elsewhere ``=`` is part of the path
+            values = [part.split("=", 1)[-1] for part in values]
+    # Only the mounts are stripped by the settings themselves.
+    return [value.strip() for value in values] if mounts else values
+
+
+def unresolved_home_setting(error: Exception) -> tuple[str, str] | None:
+    """Return the variable and the path whose ``~`` home folder cannot be found.
+
+    ``expanduser`` says neither of them in the ``RuntimeError`` it gives up with.
+    """
+    if not isinstance(error, RuntimeError):
+        return None
+    for name, raw in sorted(os.environ.items()):
+        variable = name.upper()
+        if variable not in _PATH_VARIABLES:
+            continue
+        for value in _path_values(variable, raw):
+            if not value.startswith("~"):
+                continue
+            try:
+                Path(value).expanduser()
+            except RuntimeError:
+                return variable, value
+    return None
+
+
+def named_configuration_error_detail(error: Exception) -> str:
+    """Like ``configuration_error_detail``, with the variable that carries each value.
+
+    For a run nobody watches: its owner reads the sentence later and has to know
+    which setting to correct. Each variable is written once, and no final period:
+    the sentence around it brings one.
+    """
+    prefix = str(Settings.model_config.get("env_prefix", ""))
+
+    def named(field: object, messages: list[str]) -> str:
+        sentence = "; ".join(messages)
+        if field not in Settings.model_fields:
+            return sentence
+        variable = f"{prefix}{str(field).upper()}"
+        # Some validators name their own variable.
+        return sentence if variable in sentence else f"{variable}: {sentence}"
+
+    if isinstance(error, ValidationError):
+        # One error for each wrong item of a list or a mapping: group them by setting.
+        by_field: dict[object, dict[str, None]] = {}
+        for item in error.errors():
+            field = item["loc"][0] if item.get("loc") else None
+            message = str(item.get("msg", "")).removeprefix(_PYDANTIC_VALUE_ERROR_PREFIX)
+            by_field.setdefault(field, {})[message.rstrip(".")] = None
+        details = [named(field, list(messages)) for field, messages in by_field.items()]
+        return "; ".join(details) or str(error)
+    # The settings source names the field in its sentence only.
+    match = _SETTINGS_FIELD_RE.search(str(error))
+    message = _SETTINGS_SOURCE_RE.sub("", str(error)).rstrip(".")
+    return named(match.group(1) if match else None, [message])
 
 
 def validate_root_topology(

@@ -45,9 +45,14 @@ from rich.progress import Progress, TaskID, TextColumn
 from datacron import __version__, cli_support
 from datacron.backup_health import moved_notice
 from datacron.bootstrap import initialize_vault
-from datacron.cli_backup import register_backup_commands
+from datacron.cli_backup import refuse_backup_run, register_backup_commands
 from datacron.cli_enterprise import register_enterprise_commands
-from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP, apply_help_layout
+from datacron.cli_help import (
+    MEMORY_VAULT_HELP,
+    REMAINING_WORDS,
+    VAULT_ROOT_HELP,
+    apply_help_layout,
+)
 from datacron.cli_library import app as library_app
 from datacron.cli_locale import ENV_CLI_LANG, cli_locale, resolve_cli_locale
 from datacron.cli_locale import ct as t
@@ -379,7 +384,14 @@ def main(
     if ctx.invoked_subcommand not in _QUIET_COMMANDS:
         try:
             configure_logging()
-        except (ValidationError, SystemPolicyError) as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
+            # A scheduled backup stopped here would leave its owner with no trace of it,
+            # whatever the configuration fault is. Other commands answer as before.
+            refused_run = _is_backup_run(ctx)
+            if not refused_run and not isinstance(exc, (ValidationError, SystemPolicyError)):
+                raise
+            if refused_run:
+                refuse_backup_run(exc)
             if ctx.invoked_subcommand not in {
                 "doctor",
                 "policy",
@@ -391,6 +403,12 @@ def main(
                     else str(exc)
                 )
                 _error(t("cli.config.invalid", detail=detail))
+
+
+def _is_backup_run(ctx: typer.Context) -> bool:
+    """Return whether the command line asks for a backup to be made, not for its help."""
+    words = ctx.meta.get(REMAINING_WORDS, [])
+    return ctx.invoked_subcommand == "backup" and words[:1] == ["run"] and "--help" not in words
 
 
 def _unknown_client_text(client: str) -> str:
@@ -3944,9 +3962,11 @@ def compact_memory_cmd(
                 settings=settings,
                 older_than_days=older_than_days,
                 dry_run=not apply,
+                # JSON output is for programs and stays in English.
+                locale=DEFAULT_LOCALE if as_json else cli_locale(),
             )
         )
-    except (FileNotFoundError, NotADirectoryError, PermissionError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         _error(str(exc))
 
     incomplete = not report.dry_run and bool(report.skipped_notes)
@@ -3966,13 +3986,18 @@ def compact_memory_cmd(
                 superseded_count=len(report.superseded_notes),
             )
         )
+        if report.left_aside_count:
+            _print(t("cli.compact_memory.left_aside", skipped_count=report.left_aside_count))
     else:
+        summary = "applied_summary"
+        if incomplete:
+            # Only a digest can be listed with every note archived: no "0 left aside".
+            summary = "incomplete_summary" if report.left_aside_count else "digest_summary"
         _print(
             t(
-                "cli.compact_memory.incomplete_summary"
-                if incomplete
-                else "cli.compact_memory.applied_summary",
-                skipped_count=len(report.skipped_notes),
+                f"cli.compact_memory.{summary}",
+                skipped_count=report.left_aside_count,
+                digest_count=len(report.skipped_notes) - report.left_aside_count,
                 compacted_count=report.compacted_count,
                 digests_written=report.digests_written,
             )
