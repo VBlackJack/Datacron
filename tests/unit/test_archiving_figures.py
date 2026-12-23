@@ -122,18 +122,19 @@ async def test_a_note_left_aside_is_in_no_count_before_during_and_after(tmp_path
     assert later.compacted_count == 1
 
 
-@pytest.mark.parametrize("cause", ["frontmatter", "secret"])
+@pytest.mark.parametrize("cause", ["frontmatter", "secret", "encoding"])
 async def test_a_preview_leaves_aside_the_month_an_apply_refuses(
     tmp_path: Path, cause: str
 ) -> None:
     memory = _vault(tmp_path)
     digest = memory / "_memory" / "archive" / "journal-2026-01.md"
-    if cause == "frontmatter":
-        digest.parent.mkdir(parents=True, exist_ok=True)
-        digest.write_bytes(_FLOW_DIGEST)
-        _journal(memory, "2026-01-10", 1)
-    else:
+    unwritable = {"frontmatter": _FLOW_DIGEST, "encoding": b"# Digest \xff\n"}.get(cause)
+    if unwritable is None:
         _journal(memory, "2026-01-10", 1, _SECRET)
+    else:
+        digest.parent.mkdir(parents=True, exist_ok=True)
+        digest.write_bytes(unwritable)
+        _journal(memory, "2026-01-10", 1)
     _journal(memory, "2026-02-10", 2)
     block = cause == "secret"
     expected = (1, [("2026-02", 1)], ["journal-2026-01.md", "2026-01-10.md"])
@@ -142,7 +143,7 @@ async def test_a_preview_leaves_aside_the_month_an_apply_refuses(
     untouched = digest.read_bytes() if digest.exists() else None
     applied = await _run(memory, dry_run=False, block=block)
 
-    assert untouched == (_FLOW_DIGEST if cause == "frontmatter" else None)
+    assert untouched == unwritable
     assert _figures(preview) == expected
     assert _figures(applied) == expected
     assert [item.reason for item in preview.skipped_notes] == [

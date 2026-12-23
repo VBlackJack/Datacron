@@ -358,13 +358,13 @@ def _digest_refusal(
     target_path = resolve_vault_rel_target(
         vault_root, f"{_ARCHIVE_REL_DIR}/journal-{month_bucket}.md", settings=settings
     )
-    before = target_path.read_bytes().decode("utf-8") if target_path.is_file() else None
     try:
+        before = target_path.read_bytes().decode("utf-8") if target_path.is_file() else None
         if before is None:
             after = _render_new_digest(month_bucket, bucket_notes, now_iso)[1]
         else:
             after = _render_existing_digest(before, month_bucket, bucket_notes, now_iso)
-    except FrontmatterEditRefusedError as exc:
+    except (FrontmatterEditRefusedError, UnicodeDecodeError) as exc:
         return str(exc)
     if not settings.block_secret_writes:
         return None
@@ -547,9 +547,9 @@ async def _apply_month(
         digest_rel = await _write_monthly_digest(
             vault_root, settings, writer, month_bucket, bucket_notes, now_iso
         )
-    except (FrontmatterEditRefusedError, SecretWriteBlockedError) as exc:
+    except (FrontmatterEditRefusedError, SecretWriteBlockedError, UnicodeDecodeError) as exc:
         # A digest that cannot be written (frontmatter that cannot be edited
-        # in place, or a secret the write guard refuses) is left as it is,
+        # in place, bytes that are not UTF-8, or a secret the guard refuses) is left as it is,
         # and so is every note of its month: marking them would point them
         # at a digest that does not hold their sections. Later months go on.
         return None, skipped + _skipped_month(digest_rel_path, bucket_notes, str(exc))
