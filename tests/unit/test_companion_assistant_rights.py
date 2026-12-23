@@ -1550,7 +1550,7 @@ def test_a_settings_file_that_does_not_load_is_refused_in_the_words_of_the_panel
     (vault / ".datacron" / "VAULT.yaml").write_text("- not a mapping\n", encoding="utf-8")
     before = _config("cursor").read_bytes()
 
-    with pytest.raises(ValueError) as refusal:
+    with pytest.raises(ValueError, match="does not load") as refusal:
         _configure(profile, keep_write=True)
 
     text = str(refusal.value)
