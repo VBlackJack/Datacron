@@ -561,8 +561,18 @@ def test_only_the_passages_that_hold_the_word_are_counted(tmp_path: Path) -> Non
     assert (held["note_matches"], held["shown_matches"]) == (3, True)
 
 
-def test_a_long_note_keeps_its_share_of_the_lines_and_says_so(tmp_path: Path) -> None:
-    profile = _indexed(tmp_path, "flood", "# Flood\n\n" + "A server line.\n" * 300)
+@pytest.mark.parametrize("engine", ["ripgrep_as_found", "ripgrep_missing"])
+def test_a_long_note_keeps_its_share_of_the_lines_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, engine: str
+) -> None:
+    # Ripgrep counts lines, the indexed fallback counts passages: the note has
+    # enough of both to reach the share of one note with either.
+    sections = (f"## Part {index}\n\n" + "A server line.\n" * 10 for index in range(30))
+    profile = _indexed(tmp_path, "flood", "# Flood\n\n" + "\n".join(sections))
+    if engine == "ripgrep_missing":
+        monkeypatch.setattr(
+            "datacron.indexing.ripgrep._resolve_ripgrep_path", lambda _: "missing-rg"
+        )
 
     result = _search(profile, query="server", mode="regex")
 
