@@ -140,10 +140,14 @@ class GlossaryImportResult:
     total_terms: int
     dry_run: bool
     content_hash: str
+    previous_copy: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the result into a JSON-compatible dictionary."""
-        return asdict(self)
+        payload = asdict(self)
+        if self.previous_copy is None:
+            del payload["previous_copy"]
+        return payload
 
 
 def _detect_format(path: Path, fmt: str | None, locale: str) -> str:
@@ -435,4 +439,5 @@ def import_glossary(
         total_terms=len(final_map),
         dry_run=dry_run,
         content_hash=content_hash,
+        previous_copy=None if dry_run else written.previous_copy,
     )

@@ -3295,6 +3295,9 @@ def _render_setup_result(result: SetupResult, *, failed: bool = False) -> None:
             else t("cli.setup.reset_index_absent")
         )
         _print(t("cli.setup.summary_reset", config=config_status, index=index_status))
+    if result.previous_copy is not None:
+        name = Path(result.previous_copy).name
+        _print(t("cli.config.previous_copy_comments", name=name))
     _render_setup_index(result)
     suffix = _unapplied_suffix(result)
     if result.write_paths:
@@ -4351,6 +4354,10 @@ def config_set_cmd(
             content_hash=snap.content_hash,
         )
     )
+    if snap.previous_copy is not None:
+        # A reset says by itself that the content goes; an ordinary write does not.
+        key = "previous_copy" if reset_invalid else "previous_copy_comments"
+        _print(t(f"cli.config.{key}", name=Path(snap.previous_copy).name))
 
 
 def _save_launch_vaults(

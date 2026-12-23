@@ -386,6 +386,8 @@
     },
     "config": {
       "saved": "Configuration saved ({config_path}, hash={content_hash}).",
+      "previous_copy": "The previous file is kept as {name}.",
+      "previous_copy_comments": "The comments of VAULT.yaml are not kept in the new file. The previous file is kept as {name}.",
       "invalid": "Invalid Datacron configuration: {detail}",
       "home_unresolved": "{variable} starts with '~' and that home directory cannot be found: {value}",
       "read_only_refused": "Refusing to write VAULT.yaml: read-only mode is active (DATACRON_READ_ONLY or the enterprise policy force_read_only).",

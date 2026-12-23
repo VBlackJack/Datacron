@@ -449,6 +449,9 @@ def glossary_import(
                 total=result.total_terms,
             )
         )
+        if result.previous_copy is not None:
+            name = Path(result.previous_copy).name
+            echo_line(t("cli.config.previous_copy_comments", name=name))
     log_completion("glossary.import", started)
 
 

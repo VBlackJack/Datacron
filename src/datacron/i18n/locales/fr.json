@@ -386,6 +386,8 @@
     },
     "config": {
       "saved": "Configuration enregistrée ({config_path}, hash={content_hash}).",
+      "previous_copy": "Le fichier précédent est conservé sous le nom {name}.",
+      "previous_copy_comments": "Les commentaires de VAULT.yaml ne sont pas repris dans le nouveau fichier. Le fichier précédent est conservé sous le nom {name}.",
       "invalid": "Configuration Datacron invalide : {detail}",
       "home_unresolved": "{variable} commence par '~' et ce dossier personnel est introuvable : {value}",
       "read_only_refused": "Écriture de VAULT.yaml refusée : le mode lecture seule est actif (DATACRON_READ_ONLY ou force_read_only de la politique système).",
