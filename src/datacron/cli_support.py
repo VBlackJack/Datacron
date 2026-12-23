@@ -21,12 +21,14 @@ which the enterprise module reached through lazy imports of the root CLI.
 from __future__ import annotations
 
 import codecs
+import ctypes
 import importlib
 import io
 import os
 import shlex
 import sys
 import time
+import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -632,3 +634,31 @@ def tolerate_unwritable_output() -> None:
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(errors=_ESCAPE_HANDLER)
+
+
+# The identifier Windows gives the Documents folder of the current user.
+_DOCUMENTS_ID: Final[str] = "FDD39AD0-238F-46AF-ADB4-6C85480369C7"
+# KF_FLAG_DONT_VERIFY: the path is wanted even while the folder is missing or offline.
+_DOCUMENTS_FLAGS: Final[int] = 0x4000
+
+
+def _windows_documents() -> Path | None:
+    """Ask Windows where Documents is: OneDrive or a company policy can move it."""
+    documents: Path | None = None
+    if sys.platform == "win32":
+        folder_id = ctypes.create_string_buffer(uuid.UUID(_DOCUMENTS_ID).bytes_le)
+        found = ctypes.c_wchar_p()
+        shell32 = ctypes.windll.shell32
+        if (
+            shell32.SHGetKnownFolderPath(folder_id, _DOCUMENTS_FLAGS, None, ctypes.byref(found))
+            == 0
+        ):
+            documents = Path(found.value) if found.value else None
+        # The caller frees the text, whether or not the folder was found.
+        ctypes.windll.ole32.CoTaskMemFree(found)
+    return documents
+
+
+def documents_folder() -> Path:
+    """Return the Documents folder of the current user."""
+    return _windows_documents() or Path.home() / "Documents"

@@ -126,6 +126,17 @@ def test_no_french_command_line_sentence_names_a_writer_nobody_knows() -> None:
     assert not found
 
 
+def test_no_french_sentence_has_a_verb_broken_by_a_vous_replacement() -> None:
+    broken = re.compile(r"\w+ez(?:ait|aient|a|ont)\b")
+    found = [key for key, value in _catalog("fr").items() if broken.search(value)]
+
+    assert not found
+
+
+def test_the_french_glossary_line_speaks_of_synonyms_not_of_mistakes() -> None:
+    assert "confond" not in _catalog("fr")["cli.command_line.glossary"]
+
+
 def test_setup_explanations_name_the_default_in_full() -> None:
     found = [
         key

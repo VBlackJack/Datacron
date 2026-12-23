@@ -321,3 +321,48 @@ def test_a_registration_is_marked_in_the_language_of_the_session(
 
     assert word in output
     assert "[ok ]" not in output
+
+
+@pytest.mark.parametrize("columns", [60, 80, 120])
+def test_a_group_called_alone_prints_its_commands(
+    columns: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", str(columns))
+    groups = [(path, command) for path, command in _commands() if command.__dict__.get("commands")]
+
+    assert {"", "backup", "mcp", "ops", "config"} <= {" ".join(path) for path, _ in groups}
+    for path, command in groups:
+        if not command.no_args_is_help:
+            continue
+        result = CliRunner().invoke(app, path, terminal_width=columns)
+        assert result.exit_code == 2, (path, result.output)
+        words = set(result.output.split())
+        for name, child in command.commands.items():
+            assert child.hidden or name in words, (path, name, result.output)
+
+
+@pytest.mark.parametrize("columns", [60, 80])
+def test_a_narrow_window_never_cuts_the_line_of_a_command(
+    columns: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for path, command in _commands():
+        if not command.__dict__.get("commands"):
+            continue
+        listed = _help(path, columns, monkeypatch).partition("Commands:")[2]
+        assert listed, path
+        assert not [line for line in listed.splitlines() if line.rstrip().endswith("...")], (
+            path,
+            listed,
+        )
+
+
+def test_setup_proposes_the_documents_folder_the_system_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _profile_folder(tmp_path, monkeypatch)
+    redirected = _folder(_folder(tmp_path, "synced"), "Documents")
+    monkeypatch.setattr(cli_support, "_windows_documents", lambda: redirected)
+
+    _invoke("setup", "--client", "none", "--no-index", keys="\nyes\n\n\nno\nno\nno\n")
+
+    assert (redirected / "Datacron" / ".datacron" / "VAULT.yaml").is_file()

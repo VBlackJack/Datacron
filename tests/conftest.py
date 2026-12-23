@@ -126,6 +126,12 @@ def _no_real_registry(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_documents_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test proposes, and so writes into, the Documents folder of the developer."""
+    monkeypatch.setattr("datacron.cli_support._windows_documents", lambda: None, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
     """No test asks or changes the task scheduler of the machine that runs it."""
 

@@ -340,8 +340,7 @@ register_backup_commands(app)
 # A word typed by habit gets its answer, whatever follows it.
 _ANSWER_ONLY: Final[dict[str, bool]] = {"allow_extra_args": True, "ignore_unknown_options": True}
 _QUIET_COMMANDS: Final[frozenset[str]] = frozenset({"reorganize", "library", "installer-probe"})
-# The folder proposed when setup is started from the user folder, as the installer does.
-_DOCUMENTS_FOLDER: Final[str] = "Documents"
+# The folder proposed, under Documents, when setup is started from the user folder.
 _PROPOSED_VAULT_FOLDER: Final[str] = "Datacron"
 # Command words, not prose: they are typed, so they are never translated.
 _INIT_COMMAND: Final[tuple[str, ...]] = ("datacron", "init")
@@ -2902,7 +2901,7 @@ def _prompt_vault(vault: Path | None, assume_yes: bool) -> Path:
     explanations = list(_SETUP_PROMPT_EXPLANATIONS[_SetupPrompt.VAULT])
     # A new terminal opens in the user folder, which cannot be a vault itself.
     if proposed.resolve() == Path.home().resolve():
-        proposed = Path.home() / _DOCUMENTS_FOLDER / _PROPOSED_VAULT_FOLDER
+        proposed = cli_support.documents_folder() / _PROPOSED_VAULT_FOLDER
         explanations[1] = "cli.setup.vault_explain_2_profile"
     for key in explanations:
         _print(f"  {t(key)}")

@@ -25,6 +25,7 @@ each, and a narrow window gets the help without tables, which cut option names.
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any, Final
@@ -55,14 +56,16 @@ COMMAND_GROUPS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
 )
 
 
+def _is_narrow() -> bool:
+    # Read at each call: ``COLUMNS`` or a resized window counts at once.
+    return (rich_utils.MAX_WIDTH or Console().width) < _TABLE_COLUMNS
+
+
 @contextmanager
 def _without_tables_when_narrow(command: TyperCommand | TyperGroup) -> Iterator[None]:
-    """Print the plain help, which never cuts a name, while the window is narrow.
-
-    Read at each call: ``COLUMNS`` or a resized window counts at once.
-    """
+    """Print the plain help, which never cuts a name, while the window is narrow."""
     mode = command.rich_markup_mode
-    if (rich_utils.MAX_WIDTH or Console().width) < _TABLE_COLUMNS:
+    if _is_narrow():
         command.rich_markup_mode = None
     try:
         yield
@@ -77,6 +80,14 @@ class _ReadableCommand(TyperCommand):
 
 
 class _ReadableGroup(TyperGroup):
+    def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
+        # Called alone, the help is handed to an error that typer expects rich to
+        # have printed already: the plain help would be lost, so print it here.
+        if not args and self.no_args_is_help and not ctx.resilient_parsing and _is_narrow():
+            typer.echo(ctx.get_help(), color=ctx.color)
+            ctx.exit(2)
+        return super().parse_args(ctx, args)
+
     def format_help(self, ctx: Any, formatter: Any) -> None:
         with _without_tables_when_narrow(self):
             super().format_help(ctx, formatter)
@@ -96,12 +107,27 @@ def _group_of(name: str) -> str:
     return next((group for group, names in COMMAND_GROUPS if name in names), _LAST_GROUP)
 
 
+def _first_paragraph(*texts: object) -> str | None:
+    """Return the first paragraph of the first text given, on one line."""
+    for text in texts:
+        if isinstance(text, str) and text.strip():
+            return " ".join(inspect.cleandoc(text).split("\n\n")[0].split())
+    return None
+
+
 def _read_well(app: typer.Typer) -> None:
+    # A list of commands cuts a description with "..." unless it is given as the short one.
     for command in app.registered_commands:
         command.cls = _ReadableCommand
+        if command.short_help is None:
+            command.short_help = _first_paragraph(command.help, inspect.getdoc(command.callback))
     for group in app.registered_groups:
         group.cls = _ReadableGroup
         if group.typer_instance is not None:
+            if not isinstance(group.short_help, str):
+                described = _first_paragraph(group.help, group.typer_instance.info.help)
+                if described is not None:
+                    group.short_help = described
             _read_well(group.typer_instance)
 
 

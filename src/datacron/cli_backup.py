@@ -246,11 +246,14 @@ def _local_moment(stamp: str) -> str:
     return t("cli.date.moment", day=day, time=moment.strftime("%H:%M"))
 
 
-def _show_schedule() -> None:
-    """Say whether a daily run is scheduled; only Windows can be asked."""
-    state = None
-    if _platform() == "win32":
-        state = scheduler.is_scheduled(runner=_SCHEDULE_RUNNER)
+def _schedule_state() -> bool | None:
+    """Return whether a daily run is scheduled; only Windows can be asked."""
+    if _platform() != "win32":
+        return None
+    return scheduler.is_scheduled(runner=_SCHEDULE_RUNNER)
+
+
+def _show_schedule(state: bool | None) -> None:
     name = "unknown" if state is None else ("on" if state else "off")
     typer.echo(t(f"cli.backup.daily_{name}"))
 
@@ -1143,8 +1146,11 @@ def configure_command(
 
 def _show_what_comes_next() -> None:
     """Say what to run now, and whether the daily run is there already."""
-    typer.echo(t("cli.backup.configure_next"))
-    _show_schedule()
+    state = _schedule_state()
+    # Scheduling again replaces the task and its time: advise it only when the state
+    # is unknown, and once, since the line of an absent task already names it.
+    typer.echo(t("cli.backup.configure_next" if state is None else "cli.backup.configure_run_now"))
+    _show_schedule(state)
 
 
 def _check_documents_option(include_docs: bool | None, sources: VaultSources) -> None:
@@ -1699,7 +1705,7 @@ def list_command(
             suffix = f" [{', '.join(flags)}]" if flags else ""
             date = _local_moment(str(row["created"]))
             typer.echo(t("cli.backup.list_row", date=date, path=path) + suffix)
-        _show_schedule()
+        _show_schedule(_schedule_state())
 
 
 @backup_app.command("verify", help=t("cli.backup.verify_help"))

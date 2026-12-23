@@ -18,6 +18,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import time
 from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Self
@@ -26,7 +27,8 @@ import pytest
 
 from datacron import cli_backup
 from datacron.backup import schedule as scheduler
-from datacron.backup.settings import read_profiles
+from datacron.backup.rotation import DAILY_KEPT, WEEKLY_KEPT, expired
+from datacron.backup.settings import ArchiveRecord, read_profiles
 from datacron.cli_locale import ENV_CLI_LANG
 from datacron.i18n import t
 
@@ -42,6 +44,8 @@ from .test_backup_commands import (
 __all__ = ["_private_backup_settings", "vaults"]
 
 _NOW = datetime(2026, 3, 2, 12, 0, tzinfo=UTC)
+# A scheduler that answers 1 to everything: a failure, not an absent task.
+_FAILING = "failing"
 
 
 def _steps(language: str = "en") -> list[str]:
@@ -53,7 +57,7 @@ def _watched(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli_backup, "_watched", lambda: True)
 
 
-def _windows(monkeypatch: pytest.MonkeyPatch, answer: int | Exception) -> list[list[str]]:
+def _windows(monkeypatch: pytest.MonkeyPatch, answer: int | str | Exception) -> list[list[str]]:
     """Stand in for Windows and its scheduler; return the calls made to it."""
     calls: list[list[str]] = []
 
@@ -61,7 +65,10 @@ def _windows(monkeypatch: pytest.MonkeyPatch, answer: int | Exception) -> list[l
         calls.append(arguments)
         if isinstance(answer, Exception):
             raise answer
-        return answer, "localized words"
+        if isinstance(answer, str):
+            return 1, "localized words"
+        # The probe succeeds on a scheduler that works.
+        return (answer if "Datacron Backup" in arguments else 0), "localized words"
 
     monkeypatch.setattr(cli_backup, "_platform", lambda: "win32")
     monkeypatch.setattr(cli_backup, "_SCHEDULE_RUNNER", runner)
@@ -159,13 +166,20 @@ def test_a_pipe_is_not_a_console() -> None:
 @pytest.mark.parametrize("language", ["en", "fr"])
 @pytest.mark.parametrize(
     ("answer", "state"),
-    [(0, "on"), (1, "off"), (5, "unknown"), (TimeoutError(), "unknown"), (OSError(), "unknown")],
+    [
+        (0, "on"),
+        (1, "off"),
+        (5, "unknown"),
+        (_FAILING, "unknown"),
+        (TimeoutError(), "unknown"),
+        (OSError(), "unknown"),
+    ],
 )
 def test_the_list_says_whether_the_daily_run_is_scheduled(
     vaults: Vaults,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    answer: int | Exception,
+    answer: int | str | Exception,
     state: str,
     language: str,
 ) -> None:
@@ -176,7 +190,11 @@ def test_the_list_says_whether_the_daily_run_is_scheduled(
     result = _invoke("backup", "list")
 
     assert t(f"cli.backup.daily_{state}", locale=language) in result.stdout.splitlines()
-    assert calls == [["schtasks", "/Query", "/TN", "Datacron Backup"]]
+    asked = [["schtasks", "/Query", "/TN", "Datacron Backup"]]
+    # Code 1 does not say why, so the scheduler is then asked something that must succeed.
+    if answer in (1, _FAILING):
+        asked.append(["schtasks", "/Query", "/TN", "\\Microsoft\\Windows\\Defrag\\"])
+    assert calls == asked
 
 
 def test_other_systems_say_unknown_and_ask_nothing(
@@ -198,11 +216,13 @@ def test_configure_says_it_and_json_and_run_ask_nothing(
     configured = _configure(vaults, tmp_path / "dest")
 
     assert t("cli.backup.daily_off") in configured.stdout
-    assert len(calls) == 1
+    # The task, then the question that tells an absent task from a failed query.
+    assert [call[-1] for call in calls] == ["Datacron Backup", "\\Microsoft\\Windows\\Defrag\\"]
     _invoke("backup", "run")
     report = json.loads(_invoke("backup", "list", "--json").stdout)
     assert set(report) == {"vaults", "archives"}
-    assert len(calls) == 1
+    # Nothing more was asked since `configure`.
+    assert len(calls) == 2
 
 
 def test_the_query_is_given_a_few_seconds_only(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -217,6 +237,21 @@ def test_the_query_is_given_a_few_seconds_only(monkeypatch: pytest.MonkeyPatch) 
     assert scheduler.is_scheduled() is None
     assert len(given) == 1
     assert given[0] <= 5
+
+
+def test_both_questions_share_the_same_few_seconds(monkeypatch: pytest.MonkeyPatch) -> None:
+    given: list[float] = []
+
+    def run(arguments: list[str], timeout: float) -> tuple[int, str]:
+        given.append(timeout)
+        time.sleep(0.05)
+        return 1, ""
+
+    monkeypatch.setattr(scheduler, "_run", run)
+
+    assert scheduler.is_scheduled() is None
+    assert len(given) == 2
+    assert given[1] < given[0] <= 5
 
 
 @pytest.mark.parametrize(("answer", "said"), [(0, True), (1, False), (OSError(), False)])
@@ -313,3 +348,68 @@ def test_the_size_and_the_kept_archives_are_short_and_true(vaults: Vaults, tmp_p
     assert t("cli.backup.archives_kept", count=12, days=7, weeks=5) in output
     assert "up to 12 archives" in output
     assert "incomplete" in output
+
+
+@pytest.mark.parametrize(("language", "overlap"), [("en", "overlap"), ("fr", "se recoupent")])
+def test_the_kept_sentence_promises_no_more_than_retention_keeps(
+    language: str, overlap: str
+) -> None:
+    said = t(
+        "cli.backup.archives_kept",
+        locale=language,
+        count=DAILY_KEPT + WEEKLY_KEPT,
+        days=DAILY_KEPT,
+        weeks=WEEKLY_KEPT,
+    )
+    for last in range(7):
+        newest = datetime(2026, 6, 1, 12, 0, tzinfo=UTC) + timedelta(days=last)
+        records = [
+            ArchiveRecord(
+                name=str(age),
+                directory="dest",
+                size=1,
+                set_id="set",
+                kind="regular",
+                history=False,
+                sequence=1000 - age,
+                created=(newest - timedelta(days=age)).isoformat(),
+                complete=True,
+                verified=True,
+                pending=False,
+            )
+            for age in range(91)
+        ]
+        gone = {record.name for record in expired(records, local=False)}
+        oldest = max(int(record.name) for record in records if record.name not in gone)
+        # The weeks run from this one backwards: they are not added after the days.
+        assert 7 * (WEEKLY_KEPT - 1) <= oldest + (6 - last) < 7 * WEEKLY_KEPT + 6
+        assert oldest < DAILY_KEPT + 7 * (WEEKLY_KEPT - 1)
+    assert overlap in said
+
+
+def test_the_count_says_it_speaks_of_the_notes_the_archive_takes(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    vaults.write("_memory/key.md", "# Key\n\n" + "AKIA" + "Q7WXZ4RTBN2KMPLD" + "\n")
+
+    refused = _configure(vaults, tmp_path / "dest", "--synced", expect=1)
+
+    assert "in the Markdown notes the archive takes" in refused.stderr
+    assert "reads the whole vault" in refused.stderr
+
+
+@pytest.mark.parametrize(("answer", "state"), [(0, "on"), (1, "off"), (5, "unknown")])
+def test_configure_never_advises_a_task_it_just_found(
+    vaults: Vaults,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: int,
+    state: str,
+) -> None:
+    _windows(monkeypatch, answer)
+
+    output = _configure(vaults, tmp_path / "dest").stdout
+
+    key = "configure_next" if state == "unknown" else "configure_run_now"
+    assert t(f"cli.backup.{key}") in output.splitlines()
+    assert output.count("datacron backup schedule") == (0 if state == "on" else 1)
