@@ -18,11 +18,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from collections.abc import Callable
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import yaml
 
 from datacron import setup_wizard
 from datacron.bootstrap import initialize_vault
@@ -256,7 +259,27 @@ out.body = body;
     assert out["body"] == {"client": "all", "install_scope": "user", "keep_write": True}
     assert "Can write today and still will: Cursor." in out["confirm"]
     assert "their entry names another folder: Windsurf." in out["confirm"]
+    # "does not change" beside a loss would be false, and it is the line people read.
+    assert "Write access does not change." not in out["confirm"]
+    assert out["confirm"].index("their entry names another folder: Windsurf.") < out[
+        "confirm"
+    ].index("The other assistants keep the access they have.")
+
+
+@needs_node
+def test_with_no_loss_the_question_says_that_access_does_not_change(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + """
+await show([row("a", "Cursor", true), row("b", "Codex CLI", false)]);
+out.confirm = await ask();
+""",
+    )
+
     assert "Write access does not change." in out["confirm"]
+    assert "connected for the first time can only read." in out["confirm"]
+    assert "The other assistants keep" not in out["confirm"]
 
 
 @needs_node
@@ -288,7 +311,7 @@ out.loseBody = body;
 
 
 @needs_node
-def test_read_only_keeps_the_entries_and_says_they_can_only_read(tmp_path: Path) -> None:
+def test_read_only_sends_no_choice_and_names_who_loses_writing(tmp_path: Path) -> None:
     out = _run_page(
         tmp_path,
         _ROWS_JS
@@ -430,7 +453,7 @@ def test_the_list_has_one_row_per_assistant_with_the_worst_state(tmp_path: Path)
 const project = (entry) => Object.assign(entry, { scope: "project" });
 await show([row("cursor", "Cursor", true), project(row("cursor", "Cursor", false, false)),
   { client_id: "codex", display_name: "Codex CLI", scope: "user", config_path: "c",
-    registration: "no_config_file", write: false, same_vault: false }]);
+    registration: "no_config_file", write: null, same_vault: false }]);
 const box = byId("mcp-targets-box");
 const items = box.children[0].children;
 out.count = items.length;
@@ -442,7 +465,11 @@ out.details = items[0].children[3].textContent;
     )
 
     assert out["count"] == 1
-    assert out["head"] == ["Cursor", "connected to another vault", "can write in some places only"]
+    assert out["head"] == [
+        "Cursor",
+        "connected to another vault",
+        "can write, but not everywhere it is set up: see Details",
+    ]
     assert out["closed"] is True
     assert out["note"] == "No settings file found for: Codex CLI."
     assert "this computer: connected to this vault - can read and write - cursor" in out["details"]
@@ -648,3 +675,404 @@ out.all = await shown([entry("a", true), entry("b", true)]);
     )
 
     assert out == {"one": False, "all": True}
+
+
+# -- the entries in the vault folder ---------------------------------------------------
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_a_refusal_also_reaches_the_entry_in_the_vault_folder(tmp_path: Path, stored: bool) -> None:
+    vault = _vault(tmp_path)
+    profile = _profile(tmp_path, vault, enable_write=stored)
+    drafts = str(vault / "_drafts")
+    project = vault / ".cursor" / "mcp.json"
+    _entry(_config("cursor"), vault, {_WRITE: drafts})
+    _entry(project, vault, {_WRITE: drafts})
+
+    out = _configure(profile, enable_write=False)
+
+    assert out["errors"] == []
+    assert not _env(_config("cursor")).get(_WRITE)
+    assert not _env(project).get(_WRITE)
+    assert {(row["scope"], row["write"]) for row in out["installed"]} == {
+        ("user", False),
+        ("project", False),
+    }
+    assert not (vault / ".mcp.json").exists()
+
+
+def test_the_default_configuration_repairs_the_entries_of_the_previous_memory_folder(
+    tmp_path: Path,
+) -> None:
+    vault, old, new = _vault(tmp_path), _vault(tmp_path, "old"), _vault(tmp_path, "new")
+    profile = _profile(tmp_path, vault, memory_vault_path=str(new))
+    project = vault / ".cursor" / "mcp.json"
+    previous = {"DATACRON_MEMORY_ROOT": str(old)}
+    _entry(_config("cursor"), vault, previous)
+    _entry(project, vault, {**previous, _WRITE: str(vault / "_drafts")})
+
+    out = _configure(profile, keep_write=True)
+    state = asyncio.run(get_companion_state(profile))
+
+    assert out["errors"] == []
+    assert _env(project)["DATACRON_MEMORY_ROOT"] == str(new)
+    assert _env(project)[_WRITE] == str(vault / "_drafts")
+    assert {
+        row["registration"] for row in state["mcp_targets"] if row["client_id"] == "cursor"
+    } == {"registered_this_vault"}
+
+
+def test_the_vault_folder_choice_leaves_the_other_entries_alone(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    profile = _profile(tmp_path, vault)
+    drafts = str(vault / "_drafts")
+    _entry(_config("cursor"), vault, {_WRITE: drafts})
+    _entry(vault / ".cursor" / "mcp.json", vault, {_WRITE: drafts})
+
+    _configure(profile, install_scope="project", enable_write=False)
+
+    assert _env(_config("cursor"))[_WRITE] == drafts
+
+
+@needs_node
+def test_the_question_names_the_entries_of_the_vault_folder(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + """
+const project = (entry) => Object.assign(entry, { scope: "project" });
+await show([row("cursor", "Cursor", true), project(row("cursor", "Cursor", true))]);
+touch(false);
+out.all = await ask();
+byId("sel-mcp-scope").value = "project";
+await show([row("cursor", "Cursor", true), project(row("cursor", "Cursor", false))]);
+touch(false);
+out.folder = await ask();
+""",
+    )
+
+    assert "The settings already in your vault folder are updated too: Cursor." in out["all"]
+    assert "Losing write access: Cursor." in out["all"]
+    assert "not changed and can still write: Cursor." not in out["all"]
+    assert "not changed and can still write: Cursor." in out["folder"]
+    assert "Losing write access" not in out["folder"]
+
+
+# -- the permission of the whole computer ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("user", "system", "expected"),
+    [(None, None, False), ("D:/machine", None, True), (None, "D:/machine", True)],
+)
+def test_the_state_says_that_the_computer_grants_writing_and_not_where(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    user: str | None,
+    system: str | None,
+    expected: bool,
+) -> None:
+    vault = _vault(tmp_path)
+    profile = _profile(tmp_path, vault)
+    _entry(_config("cursor"), vault)
+    monkeypatch.setattr(companion_api, "get_user_write_env", lambda: user)
+    if system:
+        monkeypatch.setenv(_WRITE, system)
+
+    state = asyncio.run(get_companion_state(profile))
+
+    assert state["machine_write"] is expected
+    assert state["mcp_targets"][0]["write"] is (None if expected else False)
+    assert "D:/machine" not in json.dumps(state["mcp_targets"])
+
+
+@needs_node
+def test_no_question_promises_a_block_that_the_computer_permission_lifts(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + """
+STATE.machine_write = true;
+await show([row("a", "Cursor", true), row("b", "Codex CLI", null)]);
+out.keep = await ask();
+touch(false);
+out.refuse = await ask();
+routes["/api/migrate"] = () => [200, { preview: { memory_missing: false } }];
+byId("inp-mem-vault").value = "D:/new-memory";
+byId("chk-migrate-clients").checked = true;
+window.answer = false;
+await click("btn-migrate-dual");
+out.migrate = window.asked[window.asked.length - 1];
+byId("inp-vault").value = "D:/typed-and-not-saved";
+await click("btn-migrate-dual");
+out.generic = window.asked[window.asked.length - 1];
+""",
+    )
+
+    for key in ("keep", "migrate", "generic"):
+        assert "set for the whole computer" in out[key], key
+        assert "can only read" not in out[key], key
+    assert "these assistants can still write where it allows" in out["refuse"]
+    assert "Losing write access" not in out["refuse"]
+
+
+# -- read-only -------------------------------------------------------------------------
+
+
+def test_a_ticked_box_lifts_the_read_only_mode_of_an_entry(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    profile = _profile(tmp_path, vault)
+    _entry(_config("cursor"), vault, {"DATACRON_READ_ONLY": "true"})
+    state = asyncio.run(get_companion_state(profile))
+
+    out = _configure(profile, enable_write=True)
+
+    assert state["mcp_targets"][0]["read_only"] is True
+    assert "DATACRON_READ_ONLY" not in _env(_config("cursor"))
+    assert [row["write"] for row in out["installed"]] == [True]
+
+
+def test_an_untouched_box_keeps_the_read_only_mode_of_an_entry(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    profile = _profile(tmp_path, vault)
+    _entry(_config("cursor"), vault, {"DATACRON_READ_ONLY": "true"})
+
+    _configure(profile, keep_write=True)
+
+    assert _env(_config("cursor"))["DATACRON_READ_ONLY"] == "true"
+
+
+def test_read_only_mode_takes_the_write_access_the_question_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = _vault(tmp_path)
+    profile = _profile(tmp_path, vault, enable_write=True)
+    _entry(_config("cursor"), vault, {_WRITE: str(vault / "_drafts")})
+    monkeypatch.setenv("DATACRON_READ_ONLY", "true")
+    reset_settings_cache()
+
+    out = _configure(profile, keep_write=True)
+
+    assert [row["write"] for row in out["installed"]] == [False]
+    assert _env(_config("cursor"))["DATACRON_READ_ONLY"] == "true"
+    assert read_companion_profile(profile).profile.enable_write is True
+
+
+@needs_node
+def test_a_ticked_box_says_that_it_lifts_read_only(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + """
+await show([Object.assign(row("a", "Cursor", false), { read_only: true })]);
+touch(true);
+out.confirm = await ask();
+""",
+    )
+
+    assert "The read-only mode set in their entry is removed: Cursor." in out["confirm"]
+
+
+# -- the box and undo ------------------------------------------------------------------
+
+
+@needs_node
+def test_the_way_back_to_undo_can_be_followed_when_the_box_is_ticked(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + """
+STATE.profile_snapshot.profile.enable_write = false;
+out.box = await show([row("a", "Cursor", true)]);
+touch(false);
+touch(true);
+await ask();
+out.body = body;
+""",
+    )
+
+    assert out["box"][:2] == [True, False]
+    assert "untick this box, tick it again, then click Configure" in out["box"][2]
+    assert out["body"]["enable_write"] is True
+
+
+def test_ticking_again_stores_the_choice_that_gives_undo_back(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    profile = _profile(tmp_path, vault, enable_write=False)
+    _entry(_config("cursor"), vault, {_WRITE: str(vault / "_drafts")})
+
+    _configure(profile, enable_write=True)
+
+    assert read_companion_profile(profile).profile.enable_write is True
+
+
+@needs_node
+def test_a_touched_box_says_what_will_be_sent_and_offers_the_way_back(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + """
+const keep = byId("btn-mcp-write-keep");
+const hint = () => [keep.hidden, byId("mcp-write-hint").textContent];
+await show([row("a", "Cursor", true), row("b", "Codex CLI", false)]);
+out.before = hint();
+touch(true);
+touch(false);
+out.touched = hint();
+await click("btn-mcp-write-keep");
+out.back = hint();
+await ask();
+out.body = body;
+""",
+    )
+
+    assert out["before"][0] is True
+    assert out["touched"][0] is False
+    assert "will remove the write permission" in out["touched"][1]
+    assert out["back"] == out["before"]
+    assert out["body"]["keep_write"] is True
+
+
+# -- the settings question -------------------------------------------------------------
+
+
+def _question(profile: Path, memory: Path, lang: str) -> str:
+    stored = read_companion_profile(profile)
+    values = {**asdict(stored.profile), "ui_language": lang}
+    write_companion_profile_cas(values, path=profile, expected_hash=stored.content_hash)
+    with pytest.raises(CompanionRefusalError) as refused:
+        _save(profile, memory)
+    return str(refused.value)
+
+
+def _vault_yaml(folder: Path, edit: Callable[[dict[str, Any]], None]) -> None:
+    config = folder / ".datacron" / "VAULT.yaml"
+    data = yaml.safe_load(config.read_text("utf-8"))
+    edit(data)
+    config.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+@pytest.mark.parametrize("lang", ["en", "fr"])
+def test_an_unreadable_old_file_does_not_make_the_new_one_unreadable(
+    tmp_path: Path, lang: str
+) -> None:
+    vault, memory = _vault(tmp_path), _vault(tmp_path, "memory")
+    profile = _profile(tmp_path, vault)
+    (vault / ".datacron" / "VAULT.yaml").write_text("- not a mapping\n", encoding="utf-8")
+    _vault_yaml(memory, lambda data: data.update(excluded_folders=["Private"]))
+
+    question = _question(profile, memory, lang)
+
+    assert question.count(t("companion.errors.settings_unreadable", locale=lang)) == 1
+    assert "Private." in question
+
+
+@pytest.mark.parametrize("lang", ["en", "fr"])
+def test_an_empty_list_of_folders_is_said_in_a_word(tmp_path: Path, lang: str) -> None:
+    vault, memory = _vault(tmp_path), _vault(tmp_path, "memory")
+    profile = _profile(tmp_path, vault)
+    _vault_yaml(vault, lambda data: data.update(excluded_folders=[]))
+
+    question = _question(profile, memory, lang)
+
+    none = t("companion.errors.settings_none", locale=lang)
+    assert none in ("none", "aucun")
+    assert f": {none}. " in question
+
+
+@pytest.mark.parametrize("lang", ["en", "fr"])
+def test_the_question_names_the_setting_that_differs(tmp_path: Path, lang: str) -> None:
+    vault, memory = _vault(tmp_path), _vault(tmp_path, "memory")
+    profile = _profile(tmp_path, vault)
+    _vault_yaml(memory, lambda data: data.update(archive_tags=["old"]))
+
+    question = _question(profile, memory, lang)
+
+    assert "archive_tags" in question
+    assert ".git" not in question
+
+
+# -- what a setup run says -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("operation", ["configure", "migrate"])
+def test_an_entry_of_an_absent_assistant_is_named_in_words(tmp_path: Path, operation: str) -> None:
+    vault = _vault(tmp_path)
+    profile = _profile(tmp_path, vault, ui_language="en")
+    project = vault / ".mcp.json"
+    _entry(project, vault)
+    _entry(_config("cursor"), vault)
+    before = project.read_bytes()
+
+    if operation == "configure":
+        warnings = _configure(profile, keep_write=True)["warnings"]
+    else:
+        warnings = _migrate(profile, vault, tmp_path / "memory")["migration"]["warnings"]
+
+    assert project.read_bytes() == before
+    expected = t("companion.mcp.warn_not_updated", locale="en", names="Claude Code (vault folder)")
+    assert expected in warnings
+    assert not any("'project'" in item or "claude-code" in item for item in warnings)
+
+
+@pytest.mark.parametrize(
+    ("source", "field", "value"),
+    [
+        ("cli.setup.client_not_registered_memory_differs", "clients", "Claude Desktop"),
+        ("cli.setup.memory_vaults_differ", "paths", "D:/a, D:/b"),
+        ("cli.setup.memory_layouts_differ", "paths", "D:/a"),
+    ],
+)
+@pytest.mark.parametrize("lang", ["en", "fr"])
+def test_a_panel_user_is_never_told_to_pass_an_option(
+    source: str, field: str, value: str, lang: str
+) -> None:
+    message = t(source, locale=lang, **{field: value})
+
+    (worded,) = companion_api._companion_messages([message], client="all", locale=lang)
+
+    assert value in worded
+    assert "--" not in worded
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_no_write_folder_of_an_entry_leaves_the_server_in_a_warning(
+    tmp_path: Path, keep: bool
+) -> None:
+    vault = _vault(tmp_path)
+    profile = _profile(tmp_path, vault)
+    drafts = vault / "_drafts"
+    _entry(_config("cursor"), vault, {_WRITE: str(drafts)})
+    _entry(_config("gemini-cli"), vault, {"DATACRON_READ_ONLY": "true"})
+
+    out = _configure(profile, **({"keep_write": True} if keep else {"enable_write": False}))
+
+    assert not any(str(drafts) in item for item in out["warnings"])
+    differ = [item for item in out["warnings"] if "do not all hold" in item]
+    if keep:
+        assert differ == []
+    else:
+        assert len(differ) == 1
+
+
+def test_the_warning_of_mixed_settings_is_replaced_by_names() -> None:
+    message = t("cli.setup.settings_differ", locale="en", details="Cursor (user): write D:/x")
+
+    assert companion_api._panel_warnings([message], differ=None, locale="en") == []
+    assert companion_api._panel_warnings([message], differ="NAMES", locale="en") == ["NAMES"]
+
+
+def test_a_refusal_of_the_migration_names_the_scope_in_words() -> None:
+    text = 'used by Cursor (user) "other": C:/x; Claude Code (project): C:/y'
+
+    worded = companion_api._name_scopes(text, "fr")
+
+    assert worded == (
+        'used by Cursor (tout l\'ordinateur) "other": C:/x; Claude Code (le dossier du vault): C:/y'
+    )
+
+
+def test_the_french_words_of_the_assistants_page_are_consistent() -> None:
+    assert "Relier" not in t("companion.mcp.headline", locale="fr")
+    assert "Relier" not in t("companion.mcp.configure_confirm", locale="fr")
+    assert "restaurer" in t("companion.mcp.confirm_undo_lost", locale="fr")

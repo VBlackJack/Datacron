@@ -24,7 +24,7 @@ import zipfile
 import zlib
 from collections.abc import Callable, Mapping
 from contextlib import suppress
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from functools import cache
 from http import HTTPStatus
@@ -609,6 +609,17 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "confirm_keep_writers",
             "confirm_keep_lose",
             "confirm_keep_unknown",
+            "confirm_keep_others",
+            "confirm_new_reads",
+            "confirm_machine_keep",
+            "confirm_machine_refuse",
+            "confirm_lift_read_only",
+            "confirm_other_writers",
+            "confirm_also_folder",
+            "write_touched_on",
+            "write_touched_off",
+            "write_undo_off_hint",
+            "write_keep_button",
             "confirm_policy_roots",
             "confirm_read_only",
             "confirm_project_files",
@@ -1260,6 +1271,9 @@ def _entry_is_strict(env: Mapping[str, object] | None) -> bool:
 
 def _machine_grants_write() -> bool:
     """Say whether a write permission of the whole computer reaches an entry that has none."""
+    # A system-wide variable is not in the user's own key; this process inherited it.
+    if os.environ.get(ENV_WRITE_PATHS, "").strip():
+        return True
     try:
         return bool((get_user_write_env() or "").strip())
     except OSError:
@@ -1311,6 +1325,7 @@ def _target_row(
         "registration": registration,
         "strict": _entry_is_strict(env),
         "write": _entry_write(env, policy),
+        "read_only": env is not None and env_flag_enabled(env.get(ENV_READ_ONLY)),
         # Setup keeps the write folders of an entry that names this vault, and of no other.
         "same_vault": bool(
             env is not None and vault_root is not None and env_names_vault(env, vault_root)
@@ -1404,6 +1419,7 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
         "mcp_targets": _discover_mcp_targets(
             vault_root, settings.memory_root if is_dual else None, active_policy
         ),
+        "machine_write": _machine_grants_write(),
         "manual_steps": _manual_steps(),
         "choices": {
             "clients": list(CLIENT_CHOICES),
@@ -1684,6 +1700,51 @@ def _settings_of(host: Path) -> dict[str, Any]:
     return settings
 
 
+def _readable_settings_of(host: Path) -> dict[str, Any] | None:
+    """Return the settings of ``host``; ``None`` when they cannot be read, never a guess."""
+    with suppress(OSError, ValueError, TypeError, yaml.YAMLError):
+        return _settings_of(host)
+    return None
+
+
+def _settings_question(
+    before: Mapping[str, Any] | None,
+    after: Mapping[str, Any] | None,
+    *,
+    old_host: Path,
+    new_host: Path,
+    locale: str,
+) -> str:
+    """Word what changes with the settings file, naming only what could be read."""
+    folders = {"old": str(old_host), "new": str(new_host)}
+    if (
+        before is not None
+        and after is not None
+        and before["excluded_folders"] == after["excluded_folders"]
+    ):
+        differing = sorted(key for key in before if before[key] != after.get(key))
+        return t(
+            "companion.errors.settings_change_other",
+            locale=locale,
+            names=", ".join(differing),
+            **folders,
+        )
+
+    def _left_out(settings: Mapping[str, Any] | None) -> str:
+        if settings is None:
+            return t("companion.errors.settings_unreadable", locale=locale)
+        names = ", ".join(settings["excluded_folders"])
+        return names or t("companion.errors.settings_none", locale=locale)
+
+    return t(
+        "companion.errors.settings_change_question",
+        locale=locale,
+        before=_left_out(before),
+        after=_left_out(after),
+        **folders,
+    )
+
+
 def _require_settings_answer(
     values: Mapping[str, Any],
     stored: CompanionProfile,
@@ -1705,24 +1766,12 @@ def _require_settings_answer(
     # A folder that is gone holds no setting to compare with.
     if old_host == new_host or not old_host.is_dir() or str(new_host) in accepted:
         return
-    before: dict[str, Any] | None = None
-    after: dict[str, Any] | None = None
-    # A settings file that cannot be read is asked about, never taken for the same.
-    with suppress(OSError, ValueError, TypeError, yaml.YAMLError):
-        before = _settings_of(old_host)
-        after = _settings_of(new_host)
+    before = _readable_settings_of(old_host)
+    after = _readable_settings_of(new_host)
     if before is not None and before == after:
         return
-    unknown = t("companion.errors.settings_unreadable", locale=locale)
     raise CompanionRefusalError(
-        t(
-            "companion.errors.settings_change_question",
-            locale=locale,
-            old=str(old_host),
-            new=str(new_host),
-            before=", ".join(before["excluded_folders"]) if before else unknown,
-            after=", ".join(after["excluded_folders"]) if after else unknown,
-        ),
+        _settings_question(before, after, old_host=old_host, new_host=new_host, locale=locale),
         code="settings_change",
         field=field,
         path=str(new_host),
@@ -2575,6 +2624,25 @@ def _pairs_holding_the_vault(
     return pairs
 
 
+def _is_installed(vault_root: Path, client_id: str, scope: str) -> bool:
+    return bool(discover_targets(scopes=(scope,), project_dir=vault_root, include=(client_id,)))
+
+
+def _left_alone_warnings(vault_root: Path, client: str, *, locale: str) -> list[str]:
+    """Say which entries of this vault no run can write: their program is not here."""
+    names = [
+        f"{client_display_name(client_id)} "
+        f"({t(f'companion.choices.scope_short_{scope}', locale=locale)})"
+        for client_id, scope in _pairs_holding_the_vault(
+            vault_root, client, (SCOPE_USER, SCOPE_PROJECT)
+        )
+        if not _is_installed(vault_root, client_id, scope)
+    ]
+    if not names:
+        return []
+    return [t("companion.mcp.warn_not_updated", locale=locale, names=", ".join(names))]
+
+
 def _held_setting(vault_root: Path, client_id: str, scope: str) -> tuple[bool, bool]:
     current = existing_client_settings(vault_root, client_id, scope)
     return (bool(current[0]), bool(current[1])) if current is not None else (False, False)
@@ -2618,6 +2686,7 @@ def _reconfiguration_runs(
     runs.extend(
         (client_id, scope, *_held_setting(vault_root, client_id, scope))
         for client_id, scope in _pairs_holding_the_vault(vault_root, client, others)
+        if _is_installed(vault_root, client_id, scope)
     )
     return runs
 
@@ -2646,11 +2715,12 @@ async def _reconfigure_clients(
     the warning says why.
     """
     runs = _reconfiguration_runs(vault_root, client, install_scope)
+    left_alone = _left_alone_warnings(vault_root, client, locale=locale)
     if client == CLIENT_ALL and not runs:
-        return [], [], [no_target_warning(client, install_scope, locale=locale)]
+        return [], [], [no_target_warning(client, install_scope, locale=locale), *left_alone]
     installs: list[InstallOutcome] = []
     errors: list[str] = []
-    warnings: list[str] = []
+    warnings: list[str] = list(left_alone)
     for run_client, run_scope, write, read_only in runs:
         result = await run_setup(
             SetupPlan(
@@ -2675,6 +2745,59 @@ async def _reconfigure_clients(
     return installs, errors, list(dict.fromkeys(warnings))
 
 
+def _name_scopes(text: str, locale: str) -> str:
+    """Replace "Name (user)" and "Name (project)" with the words of the panel."""
+    for client_id in ALL_CLIENT_IDS:
+        name = client_display_name(client_id)
+        for scope in (SCOPE_USER, SCOPE_PROJECT):
+            readable = t(f"companion.choices.scope_short_{scope}", locale=locale)
+            text = text.replace(f"{name} ({scope})", f"{name} ({readable})")
+    return text
+
+
+def _filled_value(message: str, key: str, field: str, locale: str) -> str | None:
+    """Return what ``message`` holds in ``field`` when it is the catalog text ``key``."""
+    prefix, _mark, suffix = t(key, locale=locale, **{field: "\0"}).partition("\0")
+    if message.startswith(prefix) and message.endswith(suffix):
+        return message[len(prefix) : len(message) - len(suffix)]
+    return None
+
+
+# Setup warnings whose advice is a command-line option, which the panel has none of.
+_COMMAND_LINE_ADVICE: Final[tuple[tuple[str, str, str], ...]] = (
+    (
+        "cli.setup.client_not_registered_memory_differs",
+        "clients",
+        "companion.mcp.warn_not_connected_memory",
+    ),
+    ("cli.setup.memory_vaults_differ", "paths", "companion.mcp.warn_memory_differs"),
+    ("cli.setup.memory_layouts_differ", "paths", "companion.mcp.warn_memory_differs"),
+)
+
+
+def _without_command_line_advice(message: str, locale: str) -> str:
+    for source, field, replacement in _COMMAND_LINE_ADVICE:
+        value = _filled_value(message, source, field, locale)
+        if value is not None:
+            return t(replacement, locale=locale, value=value)
+    return message
+
+
+def _panel_warnings(warnings: list[str], *, differ: str | None, locale: str) -> list[str]:
+    """Drop or shorten the warning that lists the write folders of the entries.
+
+    Those folders are values of the entries, which do not leave the server. ``differ``
+    is the sentence that stands for it; ``None`` when mixed rights were asked for.
+    """
+    worded: list[str] = []
+    for message in warnings:
+        if _filled_value(message, "cli.setup.settings_differ", "details", locale) is None:
+            worded.append(message)
+        elif differ is not None:
+            worded.append(differ)
+    return worded
+
+
 def _companion_messages(messages: list[str], *, client: str, locale: str) -> list[str]:
     """Word the setup messages with the names the panel shows, not ids or scope codes."""
     known: dict[str, str] = {}
@@ -2697,21 +2820,10 @@ def _companion_messages(messages: list[str], *, client: str, locale: str) -> lis
                     names=client_display_name(client),
                 ),
             )
-    scoped = {
-        f"{client_display_name(client_id)} ({scope})": (
-            f"{client_display_name(client_id)} "
-            f"({t(f'companion.choices.scope_short_{scope}', locale=locale)})"
-        )
-        for client_id in ALL_CLIENT_IDS
-        for scope in (SCOPE_USER, SCOPE_PROJECT)
-    }
-    worded: list[str] = []
-    for message in messages:
-        text = known.get(message, message)
-        for raw, readable in scoped.items():
-            text = text.replace(raw, readable)
-        worded.append(text)
-    return worded
+    return [
+        _name_scopes(_without_command_line_advice(known.get(message, message), locale), locale)
+        for message in messages
+    ]
 
 
 def _migration_payload(
@@ -2767,8 +2879,11 @@ async def _run_engine(
         kwargs["locale"] = locale
     try:
         return await migrate_vault_to_dual(vault_path, memory_path, **kwargs)
-    except MigrationError:
-        raise
+    except MigrationError as exc:
+        worded = _name_scopes(str(exc), locale)
+        if worded == str(exc):
+            raise
+        raise type(exc)(worded) from exc
     except OSError as exc:
         raise MigrationError(
             t("companion.errors.migration_os_error", locale=locale, detail=str(exc))
@@ -2860,7 +2975,7 @@ async def run_companion_migration(
             installs=[],
             client_errors=[],
             profile_updated=False,
-            warnings=list(cleaned.warnings),
+            warnings=[_name_scopes(item, locale) for item in cleaned.warnings],
         )
     result = await _run_engine(
         vault_path,
@@ -2881,7 +2996,13 @@ async def run_companion_migration(
             install_scope=options.install_scope,
             locale=locale,
         )
-        warnings.extend(_companion_messages(client_warnings, client=options.client, locale=locale))
+        warnings.extend(
+            _companion_messages(
+                _panel_warnings(client_warnings, differ=None, locale=locale),
+                client=options.client,
+                locale=locale,
+            )
+        )
     source_cleaned = False
     if not options.keep_source and client_reconfiguration_failed(installs, client_errors):
         warnings.append(t("migration.warning.cleanup_skipped_client_errors", locale=locale))
@@ -2911,7 +3032,7 @@ async def run_companion_migration(
         installs=installs,
         client_errors=client_errors,
         profile_updated=profile_updated,
-        warnings=[*warnings, *profile_warnings],
+        warnings=[_name_scopes(item, locale) for item in [*warnings, *profile_warnings]],
         policy=load_system_policy()[1],
     )
 
@@ -3201,18 +3322,44 @@ async def run_companion_mcp_setup(
         durability=durability,
         default_durability=profile_snap.profile.durability,
         tool_profile=tool_profile,
-        read_only=True if settings.read_only else None,
+        # A ticked box lifts the read-only mode an entry holds, or it would give nothing.
+        read_only=True
+        if settings.read_only
+        else (False if "enable_write" in payload and enable_write else None),
         locale=locale,
         claude_clients_as_detected=True,
     )
+    plans = [plan]
+    if client != CLIENT_NONE and scope == INSTALL_SCOPE_USER:
+        # "Everywhere on this computer" covers the entries of this vault that sit in its
+        # folder: they override the others there. Only existing ones, one at a time.
+        plans.extend(
+            replace(plan, client=client_id, install_scope=entry_scope)
+            for client_id, entry_scope in _pairs_holding_the_vault(
+                resolved_root, client, (SCOPE_PROJECT,)
+            )
+            if _is_installed(resolved_root, client_id, entry_scope)
+        )
     # A Single-Vault panel lets setup keep the memory vault of an existing entry, which
-    # it would create when that folder is gone.
-    inherited = _inherit_memory_vault(plan, []).memory_vault_path
-    if inherited is not None and check_folder(inherited) != "ready":
-        raise _folder_unavailable(inherited, None, locale)
-    res = await run_setup(plan)
-    warnings = list(res.warnings)
-    if "enable_write" in payload and any(item.installed for item in res.client_installs):
+    # it would create when that folder is gone. Every run is checked before any writes.
+    for each in plans:
+        inherited = _inherit_memory_vault(each, []).memory_vault_path
+        if inherited is not None and check_folder(inherited) != "ready":
+            raise _folder_unavailable(inherited, None, locale)
+    results = [await run_setup(each) for each in plans]
+    installs = [item for res in results for item in res.client_installs]
+    differ = None
+    if not keep_write:
+        names = {item.display_name for item in installs if item.installed}
+        differ = t(
+            "companion.mcp.warn_settings_differ", locale=locale, names=", ".join(sorted(names))
+        )
+    warnings = _panel_warnings(
+        [warning for res in results for warning in res.warnings], differ=differ, locale=locale
+    )
+    if client != CLIENT_NONE:
+        warnings.extend(_left_alone_warnings(resolved_root, client, locale=locale))
+    if "enable_write" in payload and any(item.installed for item in installs):
         warnings.extend(
             _persist_enable_write(enable_write, profile_path=profile_path, locale=locale)
         )
@@ -3227,11 +3374,17 @@ async def run_companion_mcp_setup(
                 "detail": item.detail,
                 "write": _entry_write(item.env, active_policy),
             }
-            for item in res.client_installs
+            for item in installs
         ],
-        "errors": _companion_messages(list(res.client_errors), client=client, locale=locale),
-        "warnings": _companion_messages(warnings, client=client, locale=locale),
-        "stdio_config": res.stdio_config,
+        "errors": _companion_messages(
+            [error for res in results for error in res.client_errors],
+            client=client,
+            locale=locale,
+        ),
+        "warnings": _companion_messages(
+            list(dict.fromkeys(warnings)), client=client, locale=locale
+        ),
+        "stdio_config": results[0].stdio_config,
     }
 
 

@@ -575,6 +575,8 @@ _HTML_BODY: Final[str] = """
           <span data-i18n="mcp.enable_write_label"></span>
         </label>
         <p class="hint" id="mcp-write-hint" role="status" hidden></p>
+        <button type="button" class="btn" id="btn-mcp-write-keep"
+          data-i18n="mcp.write_keep_button" hidden></button>
         <div class="row">
           <button class="btn btn-primary" id="btn-mcp-configure"
             data-i18n="mcp.configure_button"></button>
@@ -1061,22 +1063,42 @@ function writeBoxState(targets) {
   return { checked: values.length > 0 && values.every((value) => value === true), hint: hint };
 }
 
-function renderWriteHint(key) {
+// Under the box: what a touched box will do, or why an untouched one needs attention.
+function writeHintKey(shown) {
+  if (serverGates().readOnly) return "";
+  if (WRITE_TOUCHED) {
+    return document.getElementById("chk-mcp-write").checked
+      ? "mcp.write_touched_on" : "mcp.write_touched_off";
+  }
+  const profile = APP_STATE && APP_STATE.profile_snapshot && APP_STATE.profile_snapshot.profile;
+  // The box shows the entries; undo in the inbox follows the profile.
+  if (shown.checked && profile && profile.enable_write === false) return "mcp.write_undo_off_hint";
+  return shown.hint;
+}
+
+function renderWriteHint(shown) {
   const hint = document.getElementById("mcp-write-hint");
-  const content = key && !WRITE_TOUCHED ? i18nText(key) : "";
+  const key = writeHintKey(shown);
+  const content = key ? i18nText(key) : "";
   if (hint.textContent !== content) hint.textContent = content;
   hint.hidden = !content;
+  document.getElementById("btn-mcp-write-keep").hidden = !WRITE_TOUCHED;
 }
 
 function renderWriteBox(targets) {
   const shown = writeBoxState(targets);
   if (!WRITE_TOUCHED) document.getElementById("chk-mcp-write").checked = shown.checked;
-  renderWriteHint(shown.hint);
+  renderWriteHint(shown);
 }
 
 function onWriteBoxChanged() {
   WRITE_TOUCHED = true;
-  renderWriteHint("");
+  renderWriteBox(APP_STATE && APP_STATE.mcp_targets);
+}
+
+function keepEachRight() {
+  WRITE_TOUCHED = false;
+  renderWriteBox(APP_STATE && APP_STATE.mcp_targets);
 }
 
 function joinNames(targets) {
@@ -1095,19 +1117,31 @@ function policyLimitsWrites() {
   return Boolean((policy.allowed_write_roots || []).length);
 }
 
+function machineGrantsWrite() {
+  return Boolean(APP_STATE && APP_STATE.machine_write);
+}
+
+// An assistant with no entry of its own can only read, unless the computer says otherwise.
+function newEntrySentence() {
+  return i18nText(machineGrantsWrite() ? "mcp.confirm_machine_keep" : "mcp.confirm_new_reads");
+}
+
 // What a configuration that keeps each right does, from what the entries hold today.
 function keptRightSentences(targets) {
   const named = (target) => target.registration !== "not_registered" &&
     target.registration !== "no_config_file" && target.registration !== "unreadable";
-  return [
-    i18nText("mcp.confirm_keep"),
+  const losers = targets.filter((target) => target.write === true && !target.same_vault);
+  // A loss comes first: "does not change" would be false beside it.
+  const head = losers.length
+    ? [namedSentence("mcp.confirm_keep_lose", losers), i18nText("mcp.confirm_keep_others")]
+    : [i18nText("mcp.confirm_keep")];
+  return head.concat([
     namedSentence("mcp.confirm_keep_writers",
       targets.filter((target) => target.write === true && target.same_vault)),
-    namedSentence("mcp.confirm_keep_lose",
-      targets.filter((target) => target.write === true && !target.same_vault)),
     namedSentence("mcp.confirm_keep_unknown",
-      targets.filter((target) => named(target) && target.write === null))
-  ];
+      targets.filter((target) => named(target) && target.write === null)),
+    newEntrySentence()
+  ]);
 }
 
 // What the question of a migration adds: the folder it creates and who can write after it.
@@ -1117,7 +1151,7 @@ function migrationSentences(reconfigure, memory, memoryMissing) {
   if (reconfigure) {
     const targets = affectedTargets();
     lines.push(...(targets.length ? keptRightSentences(targets)
-      : [i18nText("vaults.migrate_confirm_rights_generic")]));
+      : [i18nText("vaults.migrate_confirm_rights_generic"), newEntrySentence()]));
     if (document.getElementById("sel-migrate-scope").value !== "user") {
       lines.push(i18nText("mcp.confirm_project_files"));
     }
@@ -1125,29 +1159,34 @@ function migrationSentences(reconfigure, memory, memoryMissing) {
   return lines.filter(Boolean);
 }
 
-// Built from the request that will be sent, never from the box alone.
-function writeSentences(targets, body) {
-  const gates = serverGates();
-  if (gates.readOnly) {
-    return [i18nText("mcp.confirm_read_only"),
-      namedSentence("mcp.confirm_lose", targets.filter((target) => target.write === true))];
+// Built from the request that will be sent, never from the box alone. `others` are the
+// entries of the chosen assistants that the request does not write.
+function writeSentences(targets, body, others) {
+  const writers = targets.filter((target) => target.write === true);
+  if (serverGates().readOnly) {
+    return [i18nText("mcp.confirm_read_only"), namedSentence("mcp.confirm_lose", writers)];
   }
   if (body.keep_write) return keptRightSentences(targets);
   if (body.enable_write) {
     return [i18nText("mcp.configure_confirm_write"),
       namedSentence("mcp.confirm_gain", targets.filter((target) => target.write !== true)),
+      namedSentence("mcp.confirm_lift_read_only", targets.filter((target) => target.read_only)),
       policyLimitsWrites() ? i18nText("mcp.confirm_policy_roots") : ""];
   }
   return [i18nText("mcp.configure_confirm_no_write"),
-    namedSentence("mcp.confirm_lose", targets.filter((target) => target.write === true)),
+    machineGrantsWrite() ? i18nText("mcp.confirm_machine_refuse")
+      : namedSentence("mcp.confirm_lose", writers),
+    namedSentence("mcp.confirm_other_writers",
+      others.filter((target) => target.write === true && target.same_vault)),
     i18nText("mcp.confirm_undo_lost")];
 }
 
-// The rows a configuration writes: the assistants and the scopes that were chosen.
+// The rows a configuration writes: the chosen assistants in the chosen scope and, when it
+// covers the whole computer, their entries of this vault in its folder.
 function chosenTargets(client, scope) {
   return ((APP_STATE && APP_STATE.mcp_targets) || []).filter((target) =>
     (client === "all" || target.client_id === client) &&
-    (scope === "both" || target.scope === scope));
+    (scope === "both" || target.scope === scope || (scope === "user" && target.same_vault)));
 }
 
 function configureConfirmText(client, scope, body) {
@@ -1155,8 +1194,13 @@ function configureConfirmText(client, scope, body) {
     client: client === "all" ? i18nText("mcp.all_inline") : translateChoice("client", client),
     scope: translateChoice("scope", scope)
   });
-  const files = scope === "user" ? "" : i18nText("mcp.confirm_project_files");
-  return [intro].concat(writeSentences(chosenTargets(client, scope), body), [files])
+  const rows = chosenTargets(client, scope);
+  const others = ((APP_STATE && APP_STATE.mcp_targets) || []).filter((target) =>
+    (client === "all" || target.client_id === client) && !rows.includes(target));
+  const files = scope === "user"
+    ? namedSentence("mcp.confirm_also_folder", rows.filter((target) => target.scope !== scope))
+    : i18nText("mcp.confirm_project_files");
+  return [intro].concat(writeSentences(rows, body, others), [files])
     .filter(Boolean).join("\\n\\n");
 }
 
@@ -3744,6 +3788,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const mcpBtn = document.getElementById("btn-mcp-configure");
   mcpBtn.addEventListener("click", () => runAction(mcpBtn, runMcpSetup));
   document.getElementById("chk-mcp-write").addEventListener("change", onWriteBoxChanged);
+  document.getElementById("btn-mcp-write-keep").addEventListener("click", keepEachRight);
   const historyBtn = document.getElementById("btn-history-reload");
   historyBtn.addEventListener("click", () => runAction(historyBtn, async () => {
     const out = await apiCall("/api/history", "POST", {});

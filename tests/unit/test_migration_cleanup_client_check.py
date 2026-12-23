@@ -432,12 +432,12 @@ def test_companion_full_flow_warns_and_keeps_the_source_and_the_button_refuses(
 
     migration = out["migration"]
     assert migration["source_cleaned"] is False
-    assert any(
-        _row("Gemini CLI", _gemini_user(), _REASON_EN_SOURCE) in w for w in migration["warnings"]
-    )
+    scope = t("companion.choices.scope_short_user", locale="en")
+    row = _row("Gemini CLI", _gemini_user(), _REASON_EN_SOURCE, scope)
+    assert any(row in w for w in migration["warnings"])
     assert (docs / _MEMORY_FOLDER / "fact.md").exists()
 
-    with pytest.raises(MigrationError, match="Gemini CLI"):
+    with pytest.raises(MigrationError, match=rf"Gemini CLI \({scope}\)"):
         asyncio.run(
             run_companion_migration(
                 {
