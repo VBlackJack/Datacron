@@ -570,6 +570,25 @@ def test_two_memory_vaults_leave_the_record_alone(tmp_path: Path, installed: _In
     assert installed.registry.state == {"MemoryVaultRoot": str(first)}
 
 
+def test_differing_runbook_vaults_leave_that_folder_alone(
+    tmp_path: Path, installed: _Installed
+) -> None:
+    vault = _folder(tmp_path, "notes")
+    installed.registry.state.update(VaultRoot=str(vault), RunbookVaultRoot="kept")
+    _register(vault)
+    second = _register(vault, name="gemini")
+    data = json.loads(second.read_text(encoding="utf-8"))
+    data["mcpServers"]["datacron"]["env"]["DATACRON_RUNBOOK_VAULT"] = str(tmp_path)
+    second.write_text(json.dumps(data), encoding="utf-8")
+
+    _invoke(
+        "setup", "--vault", vault, "--client", "cursor", "--scope", "user", "--yes", "--no-index"
+    )
+
+    assert installed.registry.writes == [("WriteToolsEnabled", "0")]
+    assert installed.registry.state["RunbookVaultRoot"] == "kept"
+
+
 def test_a_registry_refusal_is_a_warning_only(tmp_path: Path, installed: _Installed) -> None:
     installed.registry.fail_on_write = True
     _register(tmp_path)
