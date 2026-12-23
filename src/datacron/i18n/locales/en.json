@@ -1509,7 +1509,7 @@
       "compaction_hint": "The notes stay in their folder and their text does not change. A monthly summary note is written, and the archived notes come later in word searches. Run a preview first.",
       "orphan_hint": "This is not an error.",
       "hub_counts": "links to it: {incoming}, from it: {outgoing}",
-      "compaction_nothing": "Nothing to archive: every journal note older than {days} days is already archived, or there is none.",
+      "compaction_nothing": "Nothing to archive in _memory/journal, the only folder looked at: its notes older than {days} days are already archived, or there are none.",
       "compact_planned_item_one": "{month}: {count} note into {path}",
       "compact_planned_item_other": "{month}: {count} notes into {path}",
       "compact_skipped_item": "{path}: {reason}",

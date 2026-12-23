@@ -1509,7 +1509,7 @@
       "compaction_hint": "Les notes restent dans leur dossier et leur texte ne change pas. Une note de synthèse mensuelle est écrite, et les notes archivées passent après les autres dans la recherche par mots. Lancez d'abord un aperçu.",
       "orphan_hint": "Ce n'est pas une erreur.",
       "hub_counts": "liens vers elle : {incoming}, depuis elle : {outgoing}",
-      "compaction_nothing": "Rien à archiver : les notes de journal de plus de {days} jours sont déjà archivées, ou il n'y en a pas.",
+      "compaction_nothing": "Rien à archiver dans _memory/journal, le seul dossier examiné : ses notes de plus de {days} jours sont déjà archivées, ou il n'y en a pas.",
       "compact_planned_item_one": "{month} : {count} note dans {path}",
       "compact_planned_item_other": "{month} : {count} notes dans {path}",
       "compact_skipped_item": "{path} : {reason}",
