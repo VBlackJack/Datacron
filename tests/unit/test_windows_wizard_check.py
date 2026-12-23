@@ -22,11 +22,15 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import threading
+import time
+import zlib
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any, Final
 
 import pytest
+import yaml
 
 _REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 _VALIDATOR: Final[Path] = _REPO_ROOT / "scripts" / "verify_windows_install.py"
@@ -182,6 +186,7 @@ def test_interactive_runs_its_own_scenarios_and_leaves_the_silent_ones_alone() -
         "wizard_unrecorded_memory_box_is_a_choice",
         "wizard_runbooks_outside_the_notes_refused",
         "wizard_write_request_waits_for_an_assistant",
+        "wizard_french_pages",
     ]
     assert not unavailable
     assert not {name for name, _run in silent} & {name for name, _run in selected}
@@ -382,3 +387,220 @@ def test_the_check_reads_what_the_installer_records_of_a_waiting_request(tmp_pat
     assert module._entry_writes(config) is None
     module._edit_entry(config, module._ENV_WRITE_PATHS, "C:/a/_memory")
     assert module._entry_writes(config) == "C:/a/_memory"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="opens a real Win32 message box")
+def test_the_driver_closes_a_real_box_that_offers_ok_alone(tmp_path: Path) -> None:
+    """The only button of such a box is IDCANCEL to Windows: IDOK is ignored.
+
+    The same box shows that a real window can be drawn into a picture.
+
+    The box lives on a desktop of its own, which is never the one displayed.
+    """
+    if sys.platform == "win32":
+        import ctypes
+        import os
+        import threading
+        from ctypes import wintypes
+
+        module = _module()
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.CreateDesktopW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+        ]
+        user32.CreateDesktopW.restype = wintypes.HANDLE
+        user32.SetThreadDesktop.argtypes = [wintypes.HANDLE]
+        user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+        user32.MessageBoxW.argtypes = [
+            wintypes.HWND,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.UINT,
+        ]
+        user32.PostMessageW.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+        ]
+        all_access = 0x000F01FF
+        wm_close = 0x0010
+        desktop = user32.CreateDesktopW(
+            f"datacron-test-{os.getpid()}", None, None, 0, all_access, None
+        )
+        assert desktop, ctypes.get_last_error()
+        camera = module.Camera(tmp_path, "real", seconds=10)
+        results: list[int] = []
+        problems: list[BaseException] = []
+
+        def show() -> None:
+            if user32.SetThreadDesktop(desktop):
+                results.append(user32.MessageBoxW(None, "Folder refused", "Setup", 0))
+
+        def drive() -> None:
+            # Windows are listed and messages posted within one desktop only.
+            if not user32.SetThreadDesktop(desktop):
+                problems.append(OSError("the thread could not join the desktop"))
+                return
+            wizard = module.Wizard(
+                module._desktop(), lambda: True, timeout=10, step=5, poll=0.05, camera=camera
+            )
+            wizard._process = os.getpid()
+            box = threading.Thread(target=show, daemon=True)
+            box.start()
+            try:
+                wizard._wait(lambda: wizard._box() is not None, "a message box", 5)
+                wizard.answer(module._ANSWER_OK)
+            except BaseException as exc:
+                problems.append(exc)
+            finally:
+                window = wizard._box()
+                if window is not None:
+                    user32.PostMessageW(window.handle, wm_close, 0, 0)
+                box.join(timeout=5)
+                if box.is_alive():
+                    problems.append(AssertionError("the box is still open"))
+
+        driver = threading.Thread(target=drive, daemon=True)
+        try:
+            driver.start()
+            driver.join(timeout=30)
+            assert not driver.is_alive()
+        finally:
+            user32.CloseDesktop(desktop)
+
+        assert not problems, problems
+        assert results, "the box never returned"
+        (record,) = camera.records
+        assert set(record) == {"picture"}, record
+        picture = (tmp_path / record["picture"]).read_bytes()
+        width = int.from_bytes(picture[16:20], "big")
+        height = int.from_bytes(picture[20:24], "big")
+        assert width > 100
+        assert height > 50
+        length = int.from_bytes(picture[33:37], "big")
+        rows = zlib.decompress(picture[41 : 41 + length])
+        assert len(set(rows)) > 2, "the picture holds one flat colour"
+
+
+def test_a_picture_is_a_png_of_the_pixels_of_the_window() -> None:
+    module = _module()
+    # Two rows of two pixels, blue green red and an unused byte each.
+    pixels = bytes((1, 2, 3, 0, 4, 5, 6, 0, 7, 8, 9, 0, 10, 11, 12, 0))
+
+    picture = module._png(2, 2, pixels)
+
+    assert picture[:8] == b"\x89PNG\r\n\x1a\n"
+    chunks: dict[bytes, bytes] = {}
+    offset = 8
+    while offset < len(picture):
+        length = int.from_bytes(picture[offset : offset + 4], "big")
+        checked = picture[offset + 4 : offset + 8 + length]
+        stored = picture[offset + 8 + length : offset + 12 + length]
+        assert int.from_bytes(stored, "big") == zlib.crc32(checked)
+        chunks[checked[:4]] = checked[4:]
+        offset += 12 + length
+    assert list(chunks) == [b"IHDR", b"IDAT", b"IEND"]
+    assert chunks[b"IHDR"] == bytes((0, 0, 0, 2, 0, 0, 0, 2, 8, 2, 0, 0, 0))
+    assert zlib.decompress(chunks[b"IDAT"]) == bytes((0, 3, 2, 1, 6, 5, 4, 0, 9, 8, 7, 12, 11, 10))
+    with pytest.raises(ValueError, match="pixels"):
+        module._png(3, 2, pixels)
+
+
+def test_every_page_and_answered_box_is_kept_as_a_picture(tmp_path: Path) -> None:
+    module = _module()
+    setup = _FakeSetup(module, refusing=(1,))
+    camera = module.Camera(tmp_path / "pictures", "demo", grab=lambda _h: (1, 1, bytes(4)))
+    wizard = module.Wizard(
+        setup, lambda: setup.running, timeout=2, step=0.2, poll=0.01, camera=camera
+    )
+    wizard.open()
+
+    wizard.forward()
+    wizard.ask()
+    wizard.answer(module._ANSWER_OK)
+    wizard.back()
+
+    names = [record["picture"] for record in camera.records]
+    assert names == [
+        "demo-01-folders.png",
+        "demo-02-ready.png",
+        "demo-03-box-you-must-enter-a-full-path.png",
+        "demo-04-ready.png",
+    ]
+    assert sorted(path.name for path in (tmp_path / "pictures").iterdir()) == sorted(names)
+    assert all(set(record) == {"picture"} for record in camera.records)
+
+
+def test_a_picture_that_cannot_be_taken_is_noted_and_costs_no_more_than_its_budget(
+    tmp_path: Path,
+) -> None:
+    module = _module()
+
+    def refuse(_handle: int) -> tuple[int, int, bytes]:
+        raise OSError("the window could not be drawn")
+
+    failing = module.Camera(tmp_path, "demo", grab=refuse)
+    failing.shoot(1, "Dossier de la mémoire")
+    assert failing.records == [
+        {
+            "picture": "demo-01-dossier-de-la-memoire.png",
+            "error": "OSError: the window could not be drawn",
+        }
+    ]
+
+    release = threading.Event()
+    asked: list[int] = []
+
+    def hang(handle: int) -> tuple[int, int, bytes]:
+        asked.append(handle)
+        release.wait(30)
+        return 1, 1, bytes(4)
+
+    stuck = module.Camera(tmp_path, "stuck", grab=hang, seconds=0.2)
+    started = time.monotonic()
+    try:
+        stuck.shoot(1, "first")
+        stuck.shoot(2, "second")
+        spent = time.monotonic() - started
+    finally:
+        release.set()
+
+    assert spent < 5
+    assert asked == [1], "once the budget is spent nothing more is asked of the window"
+    assert [record["error"] for record in stuck.records] == [
+        "not taken in time",
+        "not taken: the time for pictures is spent",
+    ]
+    assert module._PICTURE_SECONDS <= 1.0
+
+
+def test_the_pictures_are_uploaded_with_the_evidence_of_the_wizard() -> None:
+    steps = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["windows-install"][
+        "steps"
+    ]
+    (upload,) = [step for step in steps if step.get("with", {}).get("name") == "runtime-evidence"]
+
+    assert upload["if"] == "always()"
+    assert upload["with"]["path"].split() == [
+        "*-evidence.json",
+        "install-interactive-evidence-pictures/",
+    ]
+
+
+def test_the_french_scenario_reads_the_french_words_of_the_installer() -> None:
+    module = _module()
+    french = (_REPO_ROOT / "packaging" / "windows" / "datacron-french.isl").read_text(
+        encoding="utf-8"
+    )
+
+    for label in (module._FRENCH_MEMORY_CHECKBOX_LABEL, module._FRENCH_RUNBOOK_CHECKBOX_LABEL):
+        assert f"={label}\n" in french
+    # The buttons of the French wizard, as the driver reads them without "&" and ">".
+    for label in ("Suivant", "Installer", "Terminer"):
+        assert label in module._FORWARD_BUTTONS

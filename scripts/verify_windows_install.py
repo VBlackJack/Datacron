@@ -70,6 +70,8 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
+import zlib
 from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -184,7 +186,15 @@ _BUTTON_CLASS: Final[str] = "TNewButton"
 _EDIT_CLASSES: Final[tuple[str, ...]] = ("TNewPathEdit", "TNewEdit")
 _CHECKBOX_CLASS: Final[str] = "TNewCheckBox"
 _OPTION_LIST_CLASS: Final[str] = "TNewCheckListBox"
-_FORWARD_BUTTONS: Final[tuple[str, ...]] = ("Next", "Install", "Finish")
+# In English and in French: one scenario reads the wizard in French.
+_FINISH_BUTTONS: Final[tuple[str, ...]] = ("Finish", "Terminer")
+_FORWARD_BUTTONS: Final[tuple[str, ...]] = (
+    "Next",
+    "Install",
+    "Suivant",
+    "Installer",
+    *_FINISH_BUTTONS,
+)
 _REINSTALL_PAGE_TITLE: Final[str] = "Existing Datacron configuration"
 _MEMORY_CHECKBOX_LABEL: Final[str] = "Keep the memory in a separate folder"
 _RUNBOOK_CHECKBOX_LABEL: Final[str] = "Use a dedicated runbooks folder"
@@ -194,6 +204,14 @@ _BACK_BUTTON: Final[str] = "Back"
 # Identifiers of the buttons of a Windows message box.
 _ANSWER_OK: Final[int] = 1
 _ANSWER_YES: Final[int] = 6
+# The identifier Windows gives the only button of a box that offers OK alone.
+_IDCANCEL: Final[int] = 2
+# How long the pictures of one scenario may take altogether.
+_PICTURE_SECONDS: Final[float] = 1.0
+_PICTURE_NAME_CHARS: Final[int] = 48
+_PICTURE_FRENCH_LANGUAGE: Final[str] = "french"
+_FRENCH_MEMORY_CHECKBOX_LABEL: Final[str] = "Garder la mémoire dans un dossier séparé"
+_FRENCH_RUNBOOK_CHECKBOX_LABEL: Final[str] = "Utiliser un dossier de runbooks dédié"
 # What the Setup shortcut runs before the folders.
 _SETUP_SHORTCUT: Final[str] = "setup --client all --scope user --protocol"
 _ENV_VAULT_ROOT: Final[str] = "DATACRON_VAULT_ROOT"
@@ -335,6 +353,8 @@ class Context:
     scenario: str = ""
     # Keeps the report current while a program runs.
     progress: Callable[[dict[str, Any]], None] | None = None
+    # Where the pictures of the wizard go; none are taken without it.
+    pictures: Path | None = None
 
     def note_progress(self, command: str, log_tail: list[str]) -> None:
         """Hand the report what runs now and the last lines of its log."""
@@ -1067,6 +1087,8 @@ class Control:
     text: str
     visible: bool = True
     enabled: bool = True
+    # Distance from the top of the screen: the heading of a page is the highest text.
+    top: int = 0
 
     @property
     def label(self) -> str:
@@ -1147,6 +1169,9 @@ if sys.platform == "win32":
             self._user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
             self._user32.IsWindowVisible.argtypes = [wintypes.HWND]
             self._user32.IsWindowEnabled.argtypes = [wintypes.HWND]
+            self._user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+            self._user32.GetDlgItem.argtypes = [wintypes.HWND, ctypes.c_int]
+            self._user32.GetDlgItem.restype = wintypes.HWND
             self._user32.GetParent.argtypes = [wintypes.HWND]
             self._user32.GetParent.restype = wintypes.HWND
             self._user32.GetWindowThreadProcessId.argtypes = [
@@ -1172,12 +1197,15 @@ if sys.platform == "win32":
             self._user32.GetClassNameW(handle, name, len(name))
             text = ctypes.create_unicode_buffer(_TEXT_CHARS)
             self._send(handle, _WM_GETTEXT, len(text), ctypes.cast(text, ctypes.c_void_p))
+            area = wintypes.RECT()
+            self._user32.GetWindowRect(handle, ctypes.byref(area))
             return Control(
                 handle,
                 name.value,
                 text.value,
                 visible=bool(self._user32.IsWindowVisible(handle)),
                 enabled=bool(self._user32.IsWindowEnabled(handle)),
+                top=int(area.top),
             )
 
         def _handles(self, parent: int | None) -> list[int]:
@@ -1214,9 +1242,13 @@ if sys.platform == "win32":
             self._user32.PostMessageW(parent, _WM_COMMAND, 0, control.handle)
 
         def answer(self, box: Control, choice: int) -> None:
+            # A box with OK alone gives that button IDCANCEL and ignores IDOK.
+            command = choice
+            if choice == _ANSWER_OK and not self._user32.GetDlgItem(box.handle, choice):
+                command = _IDCANCEL
             # A plain message box ignores the first, a task dialog closes on it.
             self._user32.PostMessageW(box.handle, _TDM_CLICK_BUTTON, choice, 0)
-            self._user32.PostMessageW(box.handle, _WM_COMMAND, choice, 0)
+            self._user32.PostMessageW(box.handle, _WM_COMMAND, command, 0)
 
         def set_text(self, control: Control, value: str) -> None:
             buffer = ctypes.create_unicode_buffer(value)
@@ -1237,6 +1269,172 @@ def _desktop() -> Desktop:
     raise RuntimeError(_WINDOWS_ONLY)
 
 
+if sys.platform == "win32":
+    # PrintWindow draws what the window composes itself, not only its GDI parts.
+    _PW_RENDERFULLCONTENT: Final[int] = 2
+    _BITMAP_HEADER_BYTES: Final[int] = 40
+
+    class _BitmapInfo(ctypes.Structure):
+        _fields_ = (
+            ("size", wintypes.DWORD),
+            ("width", wintypes.LONG),
+            ("height", wintypes.LONG),
+            ("planes", wintypes.WORD),
+            ("bits", wintypes.WORD),
+            ("compression", wintypes.DWORD),
+            ("image_bytes", wintypes.DWORD),
+            ("x_per_metre", wintypes.LONG),
+            ("y_per_metre", wintypes.LONG),
+            ("colours", wintypes.DWORD),
+            ("important", wintypes.DWORD),
+        )
+
+    def _window_pixels(handle: int) -> tuple[int, int, bytes]:
+        """Return the size of a window and its pixels, top row first, as BGRA."""
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.GetDC.argtypes = [wintypes.HWND]
+        user32.GetDC.restype = wintypes.HDC
+        user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+        gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+        gdi32.CreateCompatibleDC.restype = wintypes.HDC
+        gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+        gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+        gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+        gdi32.SelectObject.restype = wintypes.HGDIOBJ
+        gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+        gdi32.DeleteDC.argtypes = [wintypes.HDC]
+        gdi32.GetDIBits.argtypes = [
+            wintypes.HDC,
+            wintypes.HBITMAP,
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            wintypes.UINT,
+        ]
+        area = wintypes.RECT()
+        if not user32.GetWindowRect(handle, ctypes.byref(area)):
+            raise OSError("the window has no rectangle")
+        width, height = area.right - area.left, area.bottom - area.top
+        if width <= 0 or height <= 0:
+            raise OSError(f"the window measures {width} x {height}")
+        screen = user32.GetDC(None)
+        memory = gdi32.CreateCompatibleDC(screen)
+        bitmap = gdi32.CreateCompatibleBitmap(screen, width, height)
+        try:
+            before = gdi32.SelectObject(memory, bitmap)
+            drawn = user32.PrintWindow(handle, memory, _PW_RENDERFULLCONTENT)
+            # A bitmap is read once no device context holds it.
+            gdi32.SelectObject(memory, before)
+            if not drawn:
+                raise OSError("the window could not be drawn")
+            # A negative height asks for the top row first.
+            info = _BitmapInfo(_BITMAP_HEADER_BYTES, width, -height, 1, 32)
+            pixels = ctypes.create_string_buffer(width * height * 4)
+            if gdi32.GetDIBits(memory, bitmap, 0, height, pixels, ctypes.byref(info), 0) != height:
+                raise OSError("the pixels of the window could not be read")
+            return width, height, pixels.raw
+        finally:
+            gdi32.DeleteObject(bitmap)
+            gdi32.DeleteDC(memory)
+            user32.ReleaseDC(None, screen)
+
+
+def _grab_window(handle: int) -> tuple[int, int, bytes]:
+    if sys.platform == "win32":
+        return _window_pixels(handle)
+    raise RuntimeError(_WINDOWS_ONLY)
+
+
+def _png(width: int, height: int, pixels: bytes) -> bytes:
+    """Write BGRA rows, top first, as a PNG picture without transparency."""
+    if len(pixels) != width * height * 4:
+        raise ValueError(f"{len(pixels)} bytes do not make {width} x {height} pixels")
+    colours = bytearray(width * height * 3)
+    colours[0::3] = pixels[2::4]
+    colours[1::3] = pixels[1::4]
+    colours[2::3] = pixels[0::4]
+    stride = width * 3
+    # Each row of a PNG starts with the filter it was written with: none here.
+    rows = b"".join(b"\x00" + colours[top : top + stride] for top in range(0, len(colours), stride))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        checked = kind + data
+        return len(data).to_bytes(4, "big") + checked + zlib.crc32(checked).to_bytes(4, "big")
+
+    header = width.to_bytes(4, "big") + height.to_bytes(4, "big") + bytes((8, 2, 0, 0, 0))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(rows, 1))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _picture_slug(text: str) -> str:
+    """Turn a heading into a part of a file name."""
+    plain = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    slug = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")
+    return slug[:_PICTURE_NAME_CHARS].rstrip("-") or "untitled"
+
+
+class Camera:
+    """Keep a picture of the windows a scenario goes through.
+
+    A picture is a convenience: one that cannot be taken is noted, and all of
+    them together never cost a scenario more than their budget.
+    """
+
+    def __init__(
+        self,
+        folder: Path,
+        scenario: str,
+        *,
+        grab: Callable[[int], tuple[int, int, bytes]] = _grab_window,
+        seconds: float = _PICTURE_SECONDS,
+    ) -> None:
+        self._folder = folder
+        self._scenario = scenario
+        self._grab = grab
+        self._left = seconds
+        self.records: list[dict[str, str]] = []
+
+    def shoot(self, handle: int, name: str) -> None:
+        """Save one window under the next number of this scenario."""
+        file_name = f"{self._scenario}-{len(self.records) + 1:02d}-{_picture_slug(name)}.png"
+        record = {"picture": file_name}
+        self.records.append(record)
+        if self._left <= 0:
+            record["error"] = "not taken: the time for pictures is spent"
+            return
+        failure: list[str] = []
+
+        def take() -> None:
+            try:
+                width, height, pixels = self._grab(handle)
+                self._folder.mkdir(parents=True, exist_ok=True)
+                (self._folder / file_name).write_bytes(_png(width, height, pixels))
+            except Exception as exc:
+                failure.append(f"{type(exc).__name__}: {exc}")
+
+        # A window that stopped answering holds whoever asks it to draw itself.
+        thread = threading.Thread(target=take, daemon=True)
+        started = time.monotonic()
+        thread.start()
+        thread.join(timeout=self._left)
+        self._left -= time.monotonic() - started
+        if thread.is_alive():
+            self._left = 0
+            record["error"] = "not taken in time"
+        elif failure:
+            record["error"] = failure[0]
+        if "error" in record:
+            _say(f"scenario {self._scenario}: picture {file_name}: {record['error']}")
+
+
 class Wizard:
     """Drive one visible setup, waiting on what it shows rather than on the clock."""
 
@@ -1248,8 +1446,10 @@ class Wizard:
         timeout: float,
         step: float = _PAGE_STEP_SECONDS,
         poll: float = _WIZARD_POLL_SECONDS,
+        camera: Camera | None = None,
     ) -> None:
         self._desktop = desktop
+        self._camera = camera
         self._running = running
         self._deadline = time.monotonic() + timeout
         self._step = step
@@ -1300,6 +1500,19 @@ class Wizard:
         inner = self._desktop.children(window.handle)
         return [window.text, *(control.text for control in inner if control.text)]
 
+    def _picture_page(self) -> None:
+        if self._camera is None:
+            return
+        texts = [control for control in self.controls(_STATIC_CLASS) if control.text]
+        heading = min(texts, key=lambda control: control.top).text if texts else "page"
+        self._camera.shoot(self._handle, heading)
+
+    def _picture_box(self, window: Control) -> None:
+        if self._camera is None:
+            return
+        texts = [control.text for control in self._desktop.children(window.handle) if control.text]
+        self._camera.shoot(window.handle, f"box {max(texts, key=len, default='')}")
+
     def ask(self) -> list[str]:
         """Press Next and wait for the box it opens, even behind a progress page."""
         box = self.forward()
@@ -1313,6 +1526,7 @@ class Wizard:
         window = self._box()
         if window is None:
             raise ScenarioError("there is no message box to answer", evidence=self.snapshot())
+        self._picture_box(window)
         self._desktop.answer(window, choice)
         self._wait(lambda: self._box() is None, "the message box to close", self._step)
 
@@ -1333,6 +1547,7 @@ class Wizard:
         if control is None:
             raise ScenarioError("the Back button vanished", evidence=self.snapshot())
         before = self.page()
+        self._picture_page()
         self._desktop.click(control)
         self._wait(lambda: self.page() != before, "the previous page", self._step)
 
@@ -1371,8 +1586,9 @@ class Wizard:
             raise ScenarioError("the forward button vanished", evidence=self.snapshot())
         before = self.page()
         self.pages.append(before)
+        self._picture_page()
         self._desktop.click(button)
-        if button.label == _FORWARD_BUTTONS[-1]:
+        if button.label in _FINISH_BUTTONS:
             self._wait(lambda: not self._running(), "setup to exit", self._step)
             return None
         self._wait(
@@ -1449,13 +1665,14 @@ def _click_through(
     *,
     extra: tuple[str, ...],
     expect_exit: int | None = 0,
+    language: str = "english",
 ) -> dict[str, Any]:
     """Start the visible wizard, hand it to ``drive`` and always close it."""
     log = destination.with_suffix(".interactive.log")
     command = " ".join(
         [
             f'"{context.installer}"',
-            "/LANG=english",
+            f"/LANG={language}",
             "/SP-",
             "/NORESTART",
             f'/LOG="{log}"',
@@ -1464,17 +1681,28 @@ def _click_through(
         ]
     )
     _discard_log(log)
+    camera = None if context.pictures is None else Camera(context.pictures, context.scenario)
+    taken = [] if camera is None else camera.records
     with _followed(context, command, log):
         process = subprocess.Popen(  # noqa: S603 - hash-verified candidate on a disposable host
             command, env=context.env
         )
         try:
-            wizard = Wizard(_desktop(), lambda: process.poll() is None, timeout=context.limit())
+            wizard = Wizard(
+                _desktop(),
+                lambda: process.poll() is None,
+                timeout=context.limit(),
+                camera=camera,
+            )
             try:
                 wizard.open()
                 drive(wizard)
             except ScenarioError as exc:
-                evidence = {**(exc.evidence or {}), "installer_log_tail": _log_tail(log)}
+                evidence = {
+                    **(exc.evidence or {}),
+                    "installer_log_tail": _log_tail(log),
+                    "pictures": taken,
+                }
                 raise ScenarioError(str(exc), evidence=evidence) from exc
         finally:
             if process.poll() is None:
@@ -1482,9 +1710,9 @@ def _click_through(
     if expect_exit is not None and process.returncode != expect_exit:
         raise ScenarioError(
             f"setup exited with {process.returncode}",
-            evidence={"installer_log_tail": _log_tail(log)},
+            evidence={"installer_log_tail": _log_tail(log), "pictures": taken},
         )
-    return {"pages_left": len(wizard.pages), "exit_code": process.returncode}
+    return {"pages_left": len(wizard.pages), "exit_code": process.returncode, "pictures": taken}
 
 
 def _vault_folder(context: Context, name: str) -> Path:
@@ -1796,6 +2024,44 @@ def scenario_wizard_write_request_waits_for_an_assistant(context: Context) -> di
         recorded = _registry_value(_STATE_KEY, _WRITE_TOOLS_VALUE)
         if recorded != "1":
             raise ScenarioError(f"the write choice is {recorded!r} after it was granted")
+    finally:
+        _uninstall(context, destination)
+    return evidence
+
+
+def scenario_wizard_french_pages(context: Context) -> dict[str, Any]:
+    """Go through the pages in French with every folder box ticked, for the pictures.
+
+    A first silent run asks for writing while there is no assistant: the request
+    left waiting gives the write page its longest text.
+    """
+    vault = _vault_folder(context, "coffre-notes")
+    memory = _vault_folder(context, "coffre-memoire")
+    destination = context.root / "app-french"
+    folders = (f'/MEMORYVAULT="{memory}"', f'/RUNBOOKVAULT="{memory / "_runbooks"}"')
+
+    def read(wizard: Wizard) -> None:
+        for label in (_FRENCH_MEMORY_CHECKBOX_LABEL, _FRENCH_RUNBOOK_CHECKBOX_LABEL):
+            if not wizard.is_checked(wizard.checkbox(label)):
+                raise ScenarioError(f"the box {label!r} is not ticked", evidence=wizard.snapshot())
+        wizard.forward_until(None)
+
+    try:
+        installed = _install(
+            context,
+            destination=destination,
+            vault_argument=f'/VAULT="{vault}"',
+            extra=(*folders, "/ENABLEWRITE"),
+        )
+        if installed.returncode != 0:
+            raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
+        evidence = _click_through(
+            context,
+            destination,
+            read,
+            extra=(f'/VAULT="{vault}"', *folders),
+            language=_PICTURE_FRENCH_LANGUAGE,
+        )
     finally:
         _uninstall(context, destination)
     return evidence
@@ -2345,6 +2611,7 @@ _INTERACTIVE_SCENARIOS: Final[tuple[tuple[str, Callable[[Context], dict[str, Any
         "wizard_write_request_waits_for_an_assistant",
         scenario_wizard_write_request_waits_for_an_assistant,
     ),
+    ("wizard_french_pages", scenario_wizard_french_pages),
 )
 
 
@@ -2529,6 +2796,12 @@ def main() -> int:
         ripgrep_notices_sha256=arguments.ripgrep_notices_sha256,
         no_ripgrep_installer=no_ripgrep_installer,
         no_ripgrep_sha256=arguments.no_ripgrep_sha256,
+        # Beside the report, so that the upload of the evidence can name both.
+        pictures=(
+            arguments.report.with_name(f"{arguments.report.stem}-pictures").resolve()
+            if arguments.interactive
+            else None
+        ),
     )
     # A wait inside Python has no limit of its own: the interpreter ends it.
     faulthandler.dump_traceback_later(

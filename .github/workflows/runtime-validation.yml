@@ -118,5 +118,7 @@ jobs:
         if: always()
         with:
           name: runtime-evidence
-          path: '*-evidence.json'
+          path: |
+            *-evidence.json
+            install-interactive-evidence-pictures/
           retention-days: 7
