@@ -278,7 +278,7 @@ for (const [name, view] of Object.entries(views)) {
     assert out["waiting"]["last"] == out["no_vault"]["last"] == ""
     assert "has saved nothing yet" in out["waiting"]["text"]
     assert out["ok"]["scope"].startswith("According to its settings, the backup takes only ")
-    assert "your other notes are not saved." in out["ok"]["scope"]
+    assert "the next backups will not take your other notes." in out["ok"]["scope"]
     assert out["waiting"]["scope"] == ""
     assert out["failed"]["run"] == ["Try again", "btn btn-primary"]
     assert out["ok"]["run"] == ["Back up now", "btn"]

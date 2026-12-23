@@ -4481,14 +4481,38 @@ function backupLastCopy(view) {
         { date: formatWhen(copy.check_failed.date), folder: copy.check_failed.folder }) : "";
     return [formatText(i18nText(key), words),
       copy.older && copy.without_history ? i18nText("backups.verified_no_history") : "",
-      copy.notes ? i18nText("backups.verified_" + copy.notes) : "",
-      lostSentence(copy.lost), newerSentence(copy.newer), failed]
+      ...notesSentences(cardNotes(view)),
+      lostSentence(copy.lost), newerSentence(copy.newer), failed, holdingSentence(copy.holding)]
       .filter(Boolean).join(" ");
   }
   if (view.last_complete) {
     return formatText(i18nText("home.backup_last"), { date: formatWhen(view.last_complete) });
   }
   return i18nText("home.backup_last_none");
+}
+
+// What an archive holds of the person's other notes, counted in it, then what its own run
+// recorded as left out. Holding some never says that it holds them all.
+function notesSentences(notes) {
+  if (!notes) return [];
+  let held = i18nText("backups.verified_unknown");
+  if (notes.held === 0) held = i18nText("backups.verified_none");
+  else if (notes.held) held = pluralText("backups.verified_held", notes.held, {});
+  return [held, notes.left_out
+    ? pluralText("backups.verified_left_out", notes.left_out, {}) : ""].filter(Boolean);
+}
+
+// The line under the card already says that the last backup left files out.
+function cardNotes(view) {
+  const notes = view.last_copy.notes;
+  const said = view.documents_excluded && view.left_out_by_last_run;
+  return notes && said ? Object.assign({}, notes, { left_out: null }) : notes;
+}
+
+// For a person who lost notes: a backup that holds some, when the one in view holds none.
+function holdingSentence(holding) {
+  return holding ? pluralText("backups.other_holds", holding.held,
+    { date: formatWhen(holding.date), folder: holding.folder }) : "";
 }
 
 // What the badge says in place of the state of the runs, when the copy to restore is in
@@ -4652,19 +4676,25 @@ function backupRuns(rows) {
   return Array.from(runs.values());
 }
 
-const NOTES_WORDS = {
-  left_out: "backups.notes_left_out", by_settings: "backups.notes_by_settings",
-  unknown: "backups.notes_unknown"
-};
-
 function copyLine(row, size) {
   const line = document.createElement("div");
   line.className = "list-line";
   // "Complete" never stands alone, nor in green, over an archive that may lack notes.
-  line.appendChild(createBadge(row.complete && !row.notes ? "ok" : "warn",
+  const notes = row.notes;
+  const some = !notes || (notes.held > 0 && !notes.left_out);
+  line.appendChild(createBadge(row.complete && some ? "ok" : "warn",
     row.complete ? i18nText("backups.complete")
       : pluralText("backups.incomplete", row.problems, {})));
-  if (row.notes) line.appendChild(createBadge("warn", i18nText(NOTES_WORDS[row.notes])));
+  if (notes) {
+    let held = i18nText("backups.notes_unknown");
+    if (notes.held === 0) held = i18nText("backups.notes_none");
+    else if (notes.held) held = pluralText("backups.notes_held", notes.held, {});
+    line.appendChild(createBadge(notes.held > 0 ? "info" : "warn", held));
+    if (notes.left_out) {
+      line.appendChild(createBadge("warn",
+        pluralText("backups.notes_left_out", notes.left_out, {})));
+    }
+  }
   line.appendChild(createBadge(PRESENCE_BADGES[row.presence],
     i18nText("backups.presence_" + row.presence)));
   if (row.failed_check) {
@@ -4744,12 +4774,22 @@ function verifyReserves(out) {
       { count: out.missing_history }));
   }
   if (out.history_included === false) held.push(i18nText("backups.verified_no_history"));
-  if (out.notes === "left_out" || out.notes === "by_settings") {
-    held.push(i18nText("backups.verified_" + out.notes));
+  const notes = checkedNotes(out);
+  if (notes.left_out) {
+    held.push(pluralText("backups.verified_left_out", notes.left_out, {}));
   }
   if (held.length && !out.incomplete) held.unshift(i18nText("backups.verified_partial"));
-  if (out.notes === "unknown") held.push(i18nText("backups.verified_unknown"));
+  // A vault may have no other note: holding none does not prove that something is missing.
+  if (notes.held === 0) held.push(i18nText("backups.verified_none"));
+  else if (notes.held === null) held.push(i18nText("backups.verified_unknown"));
   return held;
+}
+
+// The check counts the copy it read; what was left out is the record of the last run.
+function checkedNotes(out) {
+  const recorded = out.notes || {};
+  return { held: out.held === undefined ? recorded.held : out.held,
+    left_out: recorded.left_out };
 }
 
 // The copy offered is not the newest: every sentence about it says which one it is.
@@ -4788,7 +4828,9 @@ function verifyText(out) {
   const when = out.checked_at
     ? formatText(i18nText("backups.checked_at"), { date: formatWhen(out.checked_at) }) : "";
   if (out.status === "verified") {
-    return [verifiedSentence(out), ...verifyReserves(out), which, when]
+    const held = checkedNotes(out).held;
+    return [verifiedSentence(out), ...verifyReserves(out),
+      held ? pluralText("backups.verified_held", held, {}) : "", which, when]
       .filter(Boolean).join(" ");
   }
   const lang = document.documentElement.lang || "en";
@@ -4817,16 +4859,20 @@ function renderVerdictLine() {
   document.getElementById("backup-verify-details").hidden = !detail;
 }
 
-// What the command names, and why it is not the newest copy or lacks something.
+// What the command names, what it holds, and why it is not the newest copy. The reserves
+// come right after the copy they are about, never after a sentence about another one.
 function restoreChoice(list) {
   const offered = list && list.offered;
-  if (!offered) return "";
-  return [
-    list.newer ? formatText(i18nText("backups.restore_choice"),
-      { date: formatWhen(offered.date), folder: offered.folder }) : "",
-    newerSentence(list.newer),
+  const holding = holdingSentence(list && list.holding);
+  if (!offered) return holding;
+  const about = [
     offered.history === false ? i18nText("backups.verified_no_history") : "",
-    offered.notes ? i18nText("backups.verified_" + offered.notes) : ""
+    ...notesSentences(offered.notes)
+  ].filter(Boolean);
+  return [
+    list.newer || about.length ? formatText(i18nText("backups.restore_choice"),
+      { date: formatWhen(offered.date), folder: offered.folder }) : "",
+    ...about, newerSentence(list.newer), holding
   ].filter(Boolean).join(" ");
 }
 
@@ -4910,6 +4956,12 @@ async function loadBackupList() {
   await loadInto("backup-list-rows", loadBackupList, async () => {
     BACKUP_LIST = await apiCall("/api/backup/archives");
     renderBackupList();
+    // The card says what the list has just counted.
+    const shown = APP_STATE && APP_STATE.backup;
+    if (BACKUP_LIST.card && shown && shown.last_copy) {
+      shown.last_copy = BACKUP_LIST.card;
+      setLine("backup-last", backupLastCopy(shown));
+    }
     // A check started before this page was loaded, or in another window: followed here
     // too, so that its result is said and the backup buttons wait.
     const running = BACKUP_LIST.running;
