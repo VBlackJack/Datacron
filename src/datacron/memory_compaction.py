@@ -49,8 +49,13 @@ from datacron.core.paths import (
     sidecar_vault_config,
 )
 from datacron.core.scope import assert_path_chain_without_links
+from datacron.core.security import SecretRedactor
 from datacron.core.vault import build_configured_reader
-from datacron.core.vault_writer import FilesystemVaultWriter, SecretWriteBlockedError
+from datacron.core.vault_writer import (
+    FilesystemVaultWriter,
+    SecretWriteBlockedError,
+    secret_write_refusal,
+)
 from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.indexing.reconcile import reconcile
@@ -125,11 +130,14 @@ class MemoryCompactionReport:
     """Outcome of a dry-run or applied memory compaction pass.
 
     ``skipped_notes`` lists candidates whose frontmatter cannot be edited without
-    rewriting keys compaction does not set, and, on apply, the months whose digest
-    was refused (frontmatter, or a secret the write guard blocks) with their notes.
-    They are left untouched and kept out of the digest, so a digest's
-    ``compacted_notes`` names only marked notes. On apply ``digests_planned`` holds
-    only the digests that were written.
+    rewriting keys compaction does not set, and the months whose digest is refused
+    (frontmatter, or a secret the write guard blocks) with their notes. They are
+    left untouched and kept out of the digest, so a digest's ``compacted_notes``
+    names only marked notes.
+
+    ``candidate_journals`` and ``digests_planned`` count only what a preview would
+    archive, or what an apply did archive: nothing left aside is in them. On apply
+    ``digests_planned`` holds only the digests that were written.
     """
 
     dry_run: bool
@@ -141,6 +149,13 @@ class MemoryCompactionReport:
     digests_planned: list[MonthlyDigestSummary] = field(default_factory=list)
     superseded_notes: list[str] = field(default_factory=list)
     skipped_notes: list[SkippedCompactionNote] = field(default_factory=list)
+
+    @property
+    def left_aside_count(self) -> int:
+        """Count the journal notes left aside; a refused digest is not a note."""
+        return sum(
+            1 for item in self.skipped_notes if not item.rel_path.startswith(f"{_ARCHIVE_REL_DIR}/")
+        )
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the compaction report to a JSON-compatible dictionary."""
@@ -300,6 +315,105 @@ def _with_trailing_newline(rendered: str, raw_text: str) -> str:
     return rendered + ("\r\n" if "\r\n" in raw_text else "\n")
 
 
+def _render_existing_digest(
+    raw_existing: str, month_bucket: str, bucket_notes: list[Note], now_iso: str
+) -> str:
+    """Return the existing digest with the sections of ``bucket_notes`` added."""
+    existing_meta, existing_body, has_bom = parse_preserving_bom_and_body_eols(raw_existing)
+    _, metadata, body_text = _build_digest_content(
+        month_bucket,
+        bucket_notes,
+        now_iso,
+        existing_meta=existing_meta,
+        existing_body=existing_body,
+    )
+    # Only the keys compaction sets are rendered again; the rest of the
+    # digest's frontmatter keeps its bytes, comments and key order.
+    rendered = serialize_preserving_frontmatter(raw_existing, metadata, body_text, has_bom=has_bom)
+    return _with_trailing_newline(rendered, raw_existing)
+
+
+def _render_new_digest(
+    month_bucket: str, bucket_notes: list[Note], now_iso: str
+) -> tuple[str, str]:
+    """Return the id and the text of a digest that does not exist yet."""
+    digest_id, metadata, body_text = _build_digest_content(
+        month_bucket,
+        bucket_notes,
+        now_iso,
+        existing_meta={},
+        existing_body="",
+    )
+    return digest_id, _with_trailing_newline(serialize(metadata, body_text), "")
+
+
+def _digest_refusal(
+    vault_root: Path,
+    settings: Settings,
+    month_bucket: str,
+    bucket_notes: list[Note],
+    now_iso: str,
+) -> str | None:
+    """Return why an apply would refuse the digest of this month, writing nothing."""
+    target_path = resolve_vault_rel_target(
+        vault_root, f"{_ARCHIVE_REL_DIR}/journal-{month_bucket}.md", settings=settings
+    )
+    before = target_path.read_bytes().decode("utf-8") if target_path.is_file() else None
+    try:
+        if before is None:
+            after = _render_new_digest(month_bucket, bucket_notes, now_iso)[1]
+        else:
+            after = _render_existing_digest(before, month_bucket, bucket_notes, now_iso)
+    except FrontmatterEditRefusedError as exc:
+        return str(exc)
+    if not settings.block_secret_writes:
+        return None
+    return secret_write_refusal(SecretRedactor.from_settings(settings), after, before)
+
+
+def _skipped_month(
+    digest_rel_path: str, bucket_notes: list[Note], reason: str
+) -> list[SkippedCompactionNote]:
+    """Name a refused digest, then every note of its month."""
+    return [
+        SkippedCompactionNote(rel_path=digest_rel_path, reason=reason),
+        *(SkippedCompactionNote(rel_path=note.rel_path, reason=reason) for note in bucket_notes),
+    ]
+
+
+def _preview_month(
+    vault_root: Path,
+    settings: Settings,
+    month_bucket: str,
+    bucket_notes: list[Note],
+    now_iso: str,
+) -> tuple[list[Note], list[SkippedCompactionNote]]:
+    """Split a month into what an apply would archive and what it would leave aside."""
+    digest_rel_path = f"{_ARCHIVE_REL_DIR}/journal-{month_bucket}.md"
+    markable, skipped = _partition_markable(bucket_notes, digest_rel_path, now_iso)
+    if markable:
+        reason = _digest_refusal(vault_root, settings, month_bucket, markable, now_iso)
+        if reason is not None:
+            return [], skipped + _skipped_month(digest_rel_path, markable, reason)
+    return markable, skipped
+
+
+def _month_summary(month_bucket: str, archived: list[Note]) -> MonthlyDigestSummary:
+    return MonthlyDigestSummary(
+        month_bucket=month_bucket,
+        digest_rel_path=f"{_ARCHIVE_REL_DIR}/journal-{month_bucket}.md",
+        source_note_count=len(archived),
+        source_rel_paths=sorted(n.rel_path for n in archived),
+    )
+
+
+def _archived_candidates(
+    candidates: list[CompactionCandidate], archived: list[Note]
+) -> list[CompactionCandidate]:
+    ids = {note.id for note in archived}
+    return [candidate for candidate in candidates if candidate.note_id in ids]
+
+
 async def _write_monthly_digest(
     vault_root: Path,
     settings: Settings,
@@ -319,20 +433,7 @@ async def _write_monthly_digest(
     if target_path.is_file():
 
         def _mutate_digest(raw_existing: str) -> str:
-            existing_meta, existing_body, has_bom = parse_preserving_bom_and_body_eols(raw_existing)
-            _, metadata, body_text = _build_digest_content(
-                month_bucket,
-                bucket_notes,
-                now_iso,
-                existing_meta=existing_meta,
-                existing_body=existing_body,
-            )
-            # Only the keys compaction sets are rendered again; the rest of the
-            # digest's frontmatter keeps its bytes, comments and key order.
-            rendered = serialize_preserving_frontmatter(
-                raw_existing, metadata, body_text, has_bom=has_bom
-            )
-            return _with_trailing_newline(rendered, raw_existing)
+            return _render_existing_digest(raw_existing, month_bucket, bucket_notes, now_iso)
 
         await writer.mutate_note_atomic(
             digest_rel_path,
@@ -340,14 +441,7 @@ async def _write_monthly_digest(
             operation=op_ctx,
         )
     else:
-        digest_id, metadata, body_text = _build_digest_content(
-            month_bucket,
-            bucket_notes,
-            now_iso,
-            existing_meta={},
-            existing_body="",
-        )
-        rendered = _with_trailing_newline(serialize(metadata, body_text), "")
+        digest_id, rendered = _render_new_digest(month_bucket, bucket_notes, now_iso)
         await writer.write_note_atomic(
             digest_rel_path,
             rendered,
@@ -414,10 +508,11 @@ async def _mark_source_note_compacted(
     note: Note,
     digest_rel_path: str,
     now_iso: str,
-) -> None:
+) -> bool:
+    """Mark one source note; ``False`` when it is no longer there to be marked."""
     target_path = resolve_vault_rel_target(vault_root, note.rel_path, settings=settings)
     if not target_path.is_file():
-        return
+        return False
 
     def _mutate_source(raw_text: str) -> str:
         return _render_compacted_source(raw_text, note.id, digest_rel_path, now_iso)
@@ -432,6 +527,48 @@ async def _mark_source_note_compacted(
             parameters={"digest_rel_path": digest_rel_path},
         ),
     )
+    return True
+
+
+async def _apply_month(
+    vault_root: Path,
+    settings: Settings,
+    writer: FilesystemVaultWriter,
+    month_bucket: str,
+    all_bucket_notes: list[Note],
+    now_iso: str,
+) -> tuple[list[Note] | None, list[SkippedCompactionNote]]:
+    """Write one month; return the notes marked (``None`` without a digest) and the rest."""
+    digest_rel_path = f"{_ARCHIVE_REL_DIR}/journal-{month_bucket}.md"
+    bucket_notes, skipped = _partition_markable(all_bucket_notes, digest_rel_path, now_iso)
+    if not bucket_notes:
+        return None, skipped
+    try:
+        digest_rel = await _write_monthly_digest(
+            vault_root, settings, writer, month_bucket, bucket_notes, now_iso
+        )
+    except (FrontmatterEditRefusedError, SecretWriteBlockedError) as exc:
+        # A digest that cannot be written (frontmatter that cannot be edited
+        # in place, or a secret the write guard refuses) is left as it is,
+        # and so is every note of its month: marking them would point them
+        # at a digest that does not hold their sections. Later months go on.
+        return None, skipped + _skipped_month(digest_rel_path, bucket_notes, str(exc))
+    marked: list[Note] = []
+    for note in bucket_notes:
+        try:
+            done = await _mark_source_note_compacted(
+                vault_root, settings, writer, note, digest_rel, now_iso
+            )
+        except (FrontmatterEditRefusedError, SecretWriteBlockedError) as exc:
+            # The note changed on disk after the check above (frontmatter,
+            # or a secret the write guard now refuses). The digest already
+            # holds its section; the report names it so the two can be told
+            # apart, and a rerun after a fix marks it.
+            skipped.append(SkippedCompactionNote(rel_path=note.rel_path, reason=str(exc)))
+            continue
+        if done:
+            marked.append(note)
+    return marked, skipped
 
 
 async def _reconcile_if_indexed(
@@ -489,34 +626,28 @@ async def compact_vault_memory(
     candidates, grouped_notes = _find_candidates(notes, cutoff)
     superseded_paths = _collect_superseded_paths(notes)
 
-    digests_planned = [
-        MonthlyDigestSummary(
-            month_bucket=bucket,
-            digest_rel_path=f"{_ARCHIVE_REL_DIR}/journal-{bucket}.md",
-            source_note_count=len(bucket_notes),
-            source_rel_paths=sorted(n.rel_path for n in bucket_notes),
-        )
-        for bucket, bucket_notes in sorted(grouped_notes.items())
-    ]
-
     now_iso = datetime.now(UTC).isoformat()
     if dry_run or not candidates:
-        # A preview names the notes an apply would skip, from the same check.
-        preview_skipped = [
-            skipped
-            for bucket, bucket_notes in sorted(grouped_notes.items())
-            for skipped in _partition_markable(
-                bucket_notes, f"{_ARCHIVE_REL_DIR}/journal-{bucket}.md", now_iso
-            )[1]
-        ]
+        # A preview leaves aside what an apply would, from the same checks.
+        preview_archived: list[Note] = []
+        preview_digests: list[MonthlyDigestSummary] = []
+        preview_skipped: list[SkippedCompactionNote] = []
+        for bucket, bucket_notes in sorted(grouped_notes.items()):
+            markable, skipped = _preview_month(
+                resolved_root, active_settings, bucket, bucket_notes, now_iso
+            )
+            preview_skipped.extend(skipped)
+            if markable:
+                preview_archived.extend(markable)
+                preview_digests.append(_month_summary(bucket, markable))
         return MemoryCompactionReport(
             dry_run=dry_run,
             older_than_days=older_than_days,
             cutoff_date=cutoff.isoformat(),
             compacted_count=0,
             digests_written=0,
-            candidate_journals=candidates,
-            digests_planned=digests_planned,
+            candidate_journals=_archived_candidates(candidates, preview_archived),
+            digests_planned=preview_digests,
             superseded_notes=superseded_paths,
             skipped_notes=preview_skipped,
         )
@@ -537,69 +668,30 @@ async def compact_vault_memory(
     )
 
     digests_written = 0
-    written_digests: set[str] = set()
-    compacted_count = 0
+    written_digests: list[MonthlyDigestSummary] = []
+    archived: list[Note] = []
     skipped_notes: list[SkippedCompactionNote] = []
-    for bucket, all_bucket_notes in sorted(grouped_notes.items()):
-        digest_rel_path = f"{_ARCHIVE_REL_DIR}/journal-{bucket}.md"
-        bucket_notes, bucket_skipped = _partition_markable(
-            all_bucket_notes, digest_rel_path, now_iso
+    for bucket, bucket_notes in sorted(grouped_notes.items()):
+        marked, skipped = await _apply_month(
+            resolved_root, active_settings, writer, bucket, bucket_notes, now_iso
         )
-        skipped_notes.extend(bucket_skipped)
-        if not bucket_notes:
-            continue
-        try:
-            digest_rel = await _write_monthly_digest(
-                resolved_root,
-                active_settings,
-                writer,
-                bucket,
-                bucket_notes,
-                now_iso,
-            )
-        except (FrontmatterEditRefusedError, SecretWriteBlockedError) as exc:
-            # A digest that cannot be written (frontmatter that cannot be edited
-            # in place, or a secret the write guard refuses) is left as it is,
-            # and so is every note of its month: marking them would point them
-            # at a digest that does not hold their sections. Later months go on.
-            skipped_notes.append(SkippedCompactionNote(rel_path=digest_rel_path, reason=str(exc)))
-            skipped_notes.extend(
-                SkippedCompactionNote(rel_path=note.rel_path, reason=str(exc))
-                for note in bucket_notes
-            )
+        skipped_notes.extend(skipped)
+        # ``None``: no digest was written for this month.
+        if marked is None:
             continue
         digests_written += 1
-        written_digests.add(digest_rel)
-        for note in bucket_notes:
-            try:
-                await _mark_source_note_compacted(
-                    resolved_root,
-                    active_settings,
-                    writer,
-                    note,
-                    digest_rel,
-                    now_iso,
-                )
-            except (FrontmatterEditRefusedError, SecretWriteBlockedError) as exc:
-                # The note changed on disk after the check above (frontmatter,
-                # or a secret the write guard now refuses). The digest already
-                # holds its section; the report names it so the two can be told
-                # apart, and a rerun after a fix marks it.
-                skipped_notes.append(SkippedCompactionNote(rel_path=note.rel_path, reason=str(exc)))
-                continue
-            compacted_count += 1
+        archived.extend(marked)
+        written_digests.append(_month_summary(bucket, marked))
 
     await _reconcile_if_indexed(resolved_root, active_settings, reader, vault_cfg)
     return MemoryCompactionReport(
         dry_run=False,
         older_than_days=older_than_days,
         cutoff_date=cutoff.isoformat(),
-        compacted_count=compacted_count,
+        compacted_count=len(archived),
         digests_written=digests_written,
-        candidate_journals=candidates,
-        digests_planned=[
-            digest for digest in digests_planned if digest.digest_rel_path in written_digests
-        ],
+        candidate_journals=_archived_candidates(candidates, archived),
+        digests_planned=written_digests,
         superseded_notes=superseded_paths,
         skipped_notes=skipped_notes,
     )

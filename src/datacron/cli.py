@@ -3966,13 +3966,15 @@ def compact_memory_cmd(
                 superseded_count=len(report.superseded_notes),
             )
         )
+        if report.left_aside_count:
+            _print(t("cli.compact_memory.left_aside", skipped_count=report.left_aside_count))
     else:
         _print(
             t(
                 "cli.compact_memory.incomplete_summary"
                 if incomplete
                 else "cli.compact_memory.applied_summary",
-                skipped_count=len(report.skipped_notes),
+                skipped_count=report.left_aside_count,
                 compacted_count=report.compacted_count,
                 digests_written=report.digests_written,
             )
