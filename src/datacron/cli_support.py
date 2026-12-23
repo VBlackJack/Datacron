@@ -20,9 +20,12 @@ which the enterprise module reached through lazy imports of the root CLI.
 
 from __future__ import annotations
 
+import codecs
 import importlib
+import io
 import os
 import shlex
+import sys
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -83,6 +86,7 @@ _YES_ANSWERS: Final[frozenset[str]] = frozenset({"o", "oui", "y", "yes"})
 _NO_ANSWERS: Final[frozenset[str]] = frozenset({"n", "non", "no"})
 # The logger keeps the root CLI's name so existing log filters and records stay unchanged.
 _LOGGER = get_logger("datacron.cli")
+_ESCAPE_HANDLER = "datacron-escape"
 
 
 def command_lines(
@@ -497,3 +501,27 @@ def atomic_write_cli_output(output: Path, content: str) -> Path:
     resolved_out.parent.mkdir(parents=True, exist_ok=True)
     atomic_durable_write(resolved_out, content.encode("utf-8"))
     return resolved_out
+
+
+def _escape_unwritable(error: UnicodeError) -> tuple[str, int]:
+    """Write a character the output cannot hold as a JSON escape."""
+    if not isinstance(error, UnicodeEncodeError):
+        raise error
+    units = error.object[error.start : error.end].encode("utf-16-be", "surrogatepass")
+    escaped = (f"\\u{units[i] << 8 | units[i + 1]:04x}" for i in range(0, len(units), 2))
+    return "".join(escaped), error.end
+
+
+codecs.register_error(_ESCAPE_HANDLER, _escape_unwritable)
+
+
+def tolerate_unwritable_output() -> None:
+    """Keep a print from failing on a character the output's code page lacks.
+
+    A redirected or piped output uses the code page of the machine. A folder name outside it
+    must not turn a setup or a removal that worked into a failure. The escape is the JSON one,
+    so a redirected JSON answer still reads back as the same text.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors=_ESCAPE_HANDLER)

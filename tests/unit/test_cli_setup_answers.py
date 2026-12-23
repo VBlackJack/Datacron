@@ -32,6 +32,7 @@ from datacron.config_contract import read_companion_profile
 from datacron.i18n import t
 from datacron.installers.claude_desktop import MCPServerInvocation
 
+_SOURCE = Path(__file__).resolve().parents[2] / "src"
 _WINDOWS_ONLY = pytest.mark.skipif(os.name != "nt", reason="cmd and PowerShell are Windows")
 
 
@@ -522,10 +523,12 @@ def test_no_key_is_ever_created(tmp_path: Path, installed: _Installed) -> None:
     del installed.registry.keys[installer_state.STATE_KEY]
     _register(tmp_path)
 
-    _setup(_folder(tmp_path, "notes"))
+    result = _setup(_folder(tmp_path, "notes"))
 
     assert installer_state.STATE_KEY not in installed.registry.keys
     assert not installed.registry.writes
+    # A portable or PyPI user has no such key: that is not a problem to report.
+    assert not result.stderr
 
 
 @pytest.mark.parametrize("uncertain", ["another copy", "not packaged", "two vaults", "broken"])
@@ -602,3 +605,44 @@ def test_an_unattended_move_says_both_folders_and_how_to_go_back(tmp_path: Path)
     assert t("cli.setup.switch_notice", old=old.resolve(), new=new.resolve()) in result.output
     assert f'datacron setup --client all --scope user --vault "{old.resolve()}"' in result.output
     assert t("cli.setup.switch_prompt") not in result.output
+
+
+# Output through a pipe
+
+
+def test_a_folder_outside_the_code_page_does_not_fail_a_redirected_run(tmp_path: Path) -> None:
+    """The installer reads setup and unregister through a pipe, in the machine's code page."""
+    vault = _folder(tmp_path, "Zo\u00e9 \u65e5\u672c \U0001f600")
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONPATH": str(_SOURCE)}
+    written: dict[str, bytes] = {}
+
+    for command in (
+        ["setup", "--vault", str(vault), "--client", "none", "--yes", "--no-index"],
+        ["status", "--vault", str(vault)],
+        ["unregister", "--vault", str(vault), "--client", "cursor", "--yes"],
+    ):
+        out = tmp_path / "out.txt"
+        with out.open("wb") as stream:
+            done = subprocess.run(
+                [sys.executable, "-m", "datacron.cli", *command],
+                cwd=tmp_path,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=stream,
+                stderr=subprocess.PIPE,
+                timeout=120,
+                check=False,
+            )
+        assert done.returncode == 0, done.stderr.decode("cp1252", "replace")
+        written[command[0]] = out.read_bytes()
+
+    assert b"Zo\xe9 \\u65e5\\u672c \\ud83d\\ude00" in written["status"]
+
+
+def test_an_escaped_character_reads_back_from_json() -> None:
+    cli_support.tolerate_unwritable_output()
+    name = "\u65e5 \U0001f600"
+
+    written = json.dumps(name, ensure_ascii=False).encode("ascii", "datacron-escape")
+
+    assert json.loads(written) == name

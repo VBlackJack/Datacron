@@ -368,6 +368,7 @@ def main(
     ),
 ) -> None:
     """Configure process logging except for the strictly read-only planner."""
+    cli_support.tolerate_unwritable_output()
     raw_lang = os.environ.get(ENV_CLI_LANG)
     if not resolve_cli_locale(raw_lang)[1]:
         typer.echo(
