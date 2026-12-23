@@ -1081,7 +1081,7 @@
       "disabled_preview_required": "Indisponible : lancez d'abord un aperçu avec les mêmes vaults et le même nombre de jours.",
       "folder_banner": "Dossier introuvable : {path}. Branchez le disque, ou corrigez le dossier sur la page Vaults & Index.",
       "folder_banner_both": "Dossiers introuvables : {path} et {other}. Branchez les disques, ou corrigez les dossiers sur la page Vaults & Index.",
-      "folder_banner_locks": "En attendant, les boutons d'index, de migration, d'archivage du journal, d'enregistrement des réglages et de configuration des assistants sont indisponibles.",
+      "folder_banner_locks": "En attendant, les boutons d'index, de migration, d'archivage du journal, d'enregistrement des réglages, de sauvegarde et de configuration des assistants sont indisponibles.",
       "folder_still_missing": "Dossier toujours introuvable : {path}.",
       "folder_still_missing_both": "Dossiers toujours introuvables : {path} et {other}.",
       "folder_check_again": "Vérifier de nouveau",
@@ -1115,7 +1115,8 @@
       "disabled_nothing_to_archive": "L'aperçu n'a rien trouvé à archiver.",
       "disabled_checking": "Indisponible : une sauvegarde est en cours de vérification.",
       "read_only_way_settings": "Le mode lecture seule vient du réglage DATACRON_READ_ONLY de cet ordinateur : retirez-le, puis fermez cette fenêtre et relancez le Companion.",
-      "read_only_way_policy": "Le mode lecture seule est posé par la politique de votre organisation : demandez à votre administrateur de la changer."
+      "read_only_way_policy": "Le mode lecture seule est posé par la politique de votre organisation : demandez à votre administrateur de la changer.",
+      "language_not_saved": "La langue a changé dans cette fenêtre seulement : elle n'est pas enregistrée. {message}"
     },
     "nav": {
       "primary_aria": "Navigation principale",
@@ -1250,7 +1251,13 @@
       "backup_badge_unreachable": "Dossier inaccessible",
       "backup_badge_silent": "Le dossier ne répond pas",
       "backup_badge_denied": "Accès refusé",
-      "backup_docs_pending": "Vos autres notes seront prises à la prochaine sauvegarde réussie : rien ne dit que les archives déjà écrites les contiennent."
+      "backup_docs_pending": "Vos autres notes seront prises à la prochaine sauvegarde réussie : rien ne dit que les archives déjà écrites les contiennent.",
+      "backup_earlier_unread": "Les archives déjà écrites restent où elles sont : ce panneau n'en supprime aucune.",
+      "backup_earlier_one": "La liste de cet ordinateur connaît {count} archive antérieure de ce vault, dans {folder}.",
+      "backup_earlier_other": "La liste de cet ordinateur connaît {count} archives antérieures de ce vault, la plus récente dans {folder}.",
+      "backup_documents_left_out_short": "Des fichiers du vault ne sont pas dans l'archive : la commande pour les prendre est ci-dessus.",
+      "state_old": "État ancien",
+      "verdict_old": "L'état n'a pas pu être relu : ce que montre cette page n'est peut-être plus vrai."
     },
     "vaults": {
       "headline": "Topologie des Vaults, Dual-Vault & Indexation",
@@ -1948,7 +1955,7 @@
     "backups": {
       "show": "Voir les sauvegardes",
       "title": "Archives de ce vault",
-      "intro": "La liste que cet ordinateur tient des archives qu'il a écrites. Les anciennes archives sont supprimées par la sauvegarde elle-même. La configuration et la restauration se font en ligne de commande.",
+      "intro": "La liste que cet ordinateur tient des archives qu'il a écrites. Une sauvegarde ne supprime d'anciennes archives que dans les dossiers où elle écrit à présent.",
       "count_one": "{count} sauvegarde dans la liste.",
       "count_other": "{count} sauvegardes dans la liste.",
       "empty": "Aucune archive n'est encore dans la liste.",
@@ -1983,7 +1990,7 @@
       "check_unreachable": "Le dossier de l'archive est inaccessible : rien n'a été vérifié.",
       "check_unknown": "L'archive n'a pas pu être consultée : rien n'a été vérifié.",
       "check_running": "La vérification continue. Son résultat sera annoncé ici, où que vous soyez dans le panneau. Fermer le panneau arrête la vérification.",
-      "restore_hint": "Pour voir ce qu'écrirait une restauration de la dernière copie, remplacez le nom de dossier de cette commande par un dossier vide. Rien n'est écrit tant qu'elle se termine par --dry-run.",
+      "restore_hint": "Pour vérifier qu'une restauration est possible, remplacez le nom de dossier de cette commande par un dossier vide, par exemple D:\\essai-restauration. Rien n'est écrit tant qu'elle se termine par --dry-run.",
       "restore_hidden": "Le chemin de la dernière copie ne peut pas être écrit dans une commande. La page d'aide explique comment restaurer.",
       "folder_word": "DOSSIER-VIDE",
       "memory_folder_word": "DOSSIER-MEMOIRE-VIDE",
@@ -1997,7 +2004,7 @@
       "verified_emptied_other": "{count} dossiers ont été vidés depuis une archive précédente : ce qu'ils contenaient n'est pas dans celle-ci.",
       "verified_missing_history": "Versions précédentes de notes absentes de cette archive : {count}.",
       "verified_no_history": "Elle a été faite sans l'historique des changements.",
-      "restore_hint_two": "Pour voir ce qu'écrirait une restauration de la dernière copie, remplacez les deux noms de dossier de cette commande par deux dossiers vides. Rien n'est écrit tant qu'elle se termine par --dry-run.",
+      "restore_hint_two": "Pour vérifier qu'une restauration est possible, remplacez les deux noms de dossier de cette commande par deux dossiers vides, par exemple D:\\essai-restauration et D:\\essai-restauration-memoire. Rien n'est écrit tant qu'elle se termine par --dry-run.",
       "hide": "Masquer les sauvegardes",
       "offered": "proposée pour une restauration",
       "notes_left_out": "sans vos autres notes",

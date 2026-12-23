@@ -1081,7 +1081,7 @@
       "disabled_preview_required": "Unavailable: run a preview first with the same vaults and the same number of days.",
       "folder_banner": "Folder not found: {path}. Plug the disk back in, or correct the folder on the Vaults & Index page.",
       "folder_banner_both": "Folders not found: {path} and {other}. Plug the disks back in, or correct the folders on the Vaults & Index page.",
-      "folder_banner_locks": "Until then, the index, migration, journal archiving, settings and assistant configuration buttons are unavailable.",
+      "folder_banner_locks": "Until then, the index, migration, journal archiving, settings, backup and assistant configuration buttons are unavailable.",
       "folder_still_missing": "Folder still not found: {path}.",
       "folder_still_missing_both": "Folders still not found: {path} and {other}.",
       "folder_check_again": "Check again",
@@ -1115,7 +1115,8 @@
       "disabled_nothing_to_archive": "The preview found nothing to archive.",
       "disabled_checking": "Unavailable: a backup is being checked.",
       "read_only_way_settings": "Read-only mode comes from the setting DATACRON_READ_ONLY of this computer: remove it, then close this window and start the Companion again.",
-      "read_only_way_policy": "Read-only mode is set by the policy of your organization: ask your administrator to change it."
+      "read_only_way_policy": "Read-only mode is set by the policy of your organization: ask your administrator to change it.",
+      "language_not_saved": "The language changed in this window only: it was not saved. {message}"
     },
     "nav": {
       "primary_aria": "Primary navigation",
@@ -1250,7 +1251,13 @@
       "backup_badge_unreachable": "Folder not reachable",
       "backup_badge_silent": "Folder does not answer",
       "backup_badge_denied": "Access refused",
-      "backup_docs_pending": "Your other notes will be taken by the next successful backup: nothing says that the archives already written hold them."
+      "backup_docs_pending": "Your other notes will be taken by the next successful backup: nothing says that the archives already written hold them.",
+      "backup_earlier_unread": "Archives already written stay where they are: this panel deletes none of them.",
+      "backup_earlier_one": "This computer's list records {count} earlier archive of this vault, in {folder}.",
+      "backup_earlier_other": "This computer's list records {count} earlier archives of this vault, the newest in {folder}.",
+      "backup_documents_left_out_short": "Some files of the vault are not in the archive: the command to take them is above.",
+      "state_old": "Old state",
+      "verdict_old": "The state could not be read again: what this page shows may no longer be true."
     },
     "vaults": {
       "headline": "Vault Topology, Dual-Vault & Indexing",
@@ -1948,7 +1955,7 @@
     "backups": {
       "show": "Show the backups",
       "title": "Archives of this vault",
-      "intro": "The list this computer keeps of the archives it wrote. Old archives are removed by the backup itself. Setting up and restoring are done on the command line.",
+      "intro": "The list this computer keeps of the archives it wrote. A backup removes old archives only in the folders it writes to now.",
       "count_one": "{count} backup listed.",
       "count_other": "{count} backups listed.",
       "empty": "No archive is listed yet.",
@@ -1983,7 +1990,7 @@
       "check_unreachable": "The folder of the archive cannot be reached, so nothing was checked.",
       "check_unknown": "The archive could not be looked at, so nothing was checked.",
       "check_running": "The check is still running. Its result will be said here, wherever you are in the panel. Closing the panel stops the check.",
-      "restore_hint": "To see what a restore of the last copy would write, replace the folder name in this command with an empty folder. Nothing is written while it ends with --dry-run.",
+      "restore_hint": "To check that a restore is possible, replace the folder name in this command with an empty folder, for example D:\\restore-test. Nothing is written while it ends with --dry-run.",
       "restore_hidden": "The path of the last copy cannot be shown in a command. The help page says how to restore.",
       "folder_word": "EMPTY-FOLDER",
       "memory_folder_word": "EMPTY-MEMORY-FOLDER",
@@ -1997,7 +2004,7 @@
       "verified_emptied_other": "{count} folders had been emptied since an earlier archive: what they held before is not in this one.",
       "verified_missing_history": "Previous versions of notes missing from it: {count}.",
       "verified_no_history": "It was made without the change history.",
-      "restore_hint_two": "To see what a restore of the last copy would write, replace the two folder names in this command with two empty folders. Nothing is written while it ends with --dry-run.",
+      "restore_hint_two": "To check that a restore is possible, replace the two folder names in this command with two empty folders, for example D:\\restore-test and D:\\restore-test-memory. Nothing is written while it ends with --dry-run.",
       "hide": "Hide the backups",
       "offered": "offered for a restore",
       "notes_left_out": "without your other notes",

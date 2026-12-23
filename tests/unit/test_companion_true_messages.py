@@ -491,7 +491,7 @@ out.after = [byId("vaults-assistants").hidden, byId("home-assistants").hidden];
     assert out["status"] == f"Folder saved. 3 notes indexed. {previous}"
     # The page that holds the button also says what to do about it.
     way_on = (
-        'To connect them to this vault, choose "All detected assistants" in the assistant '
+        'To connect it to this vault, choose "All detected assistants" in the assistant '
         'list, then "Whole computer (recommended)" in "Advanced options", then click Configure.'
     )
     assert out["lines"] == [previous, f"{previous} {way_on}", previous]
@@ -1029,7 +1029,7 @@ out.third = synced;
         (
             '[entry("unreadable", "Claude Code", "a")]',
             "The settings file of Claude Code cannot be read: a. Repair it, or rename it "
-            'to keep a copy, then click "Configure" on the MCP Clients page.',
+            'to keep a copy, then click "Configure".',
         ),
         ("[]", ""),
     ],

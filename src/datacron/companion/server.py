@@ -75,7 +75,7 @@ from datacron.core.logger import get_logger
 from datacron.core.operation_log import OperationLogError
 from datacron.core.paths import PathConfinementError
 from datacron.core.policy import SystemPolicyError
-from datacron.i18n import t
+from datacron.i18n import SUPPORTED_LOCALES, t
 from datacron.indexing.rebuild import IndexRebuildError
 from datacron.migration import MigrationError
 
@@ -355,6 +355,7 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
             html = render_companion_html(
                 self._companion_server.session_token,
                 i18n=companion_i18n_bundle(locale),
+                other_i18n={other: companion_i18n_bundle(other) for other in SUPPORTED_LOCALES},
                 lang=locale,
                 nonce=nonce,
             )

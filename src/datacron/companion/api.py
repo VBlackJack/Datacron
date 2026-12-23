@@ -45,12 +45,13 @@ from datacron.audit_export import (
 from datacron.backup import BackupError, printable
 from datacron.backup.archive import MANIFEST_NAME
 from datacron.backup.runner import KIND_DESTINATION, run_backup
-from datacron.backup.settings import ArchiveRecord, BackupProfile
+from datacron.backup.settings import ArchiveRecord, BackupProfile, read_profiles
 from datacron.backup.status import (
     BackupStatus,
     describe_emptied,
     describe_last_error,
     last_run_left_documents_out,
+    profiles_of_documents,
 )
 from datacron.backup_health import configure_command, find_profile, read_backup_health
 from datacron.bootstrap import _format_vault_yaml, initialize_vault
@@ -339,6 +340,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "disabled_checking",
             "read_only_way_settings",
             "read_only_way_policy",
+            "language_not_saved",
         ),
     ),
     (
@@ -478,6 +480,12 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_badge_silent",
             "backup_badge_denied",
             "backup_docs_pending",
+            "backup_earlier_unread",
+            "backup_earlier_one",
+            "backup_earlier_other",
+            "backup_documents_left_out_short",
+            "state_old",
+            "verdict_old",
         ),
     ),
     (
@@ -2668,6 +2676,7 @@ def _backup_view(
                     view["docs_command_is_notice"] = True
             if health.state == "incomplete":
                 view["missing"] = _missing_names(profile, settings)
+    view.update(_earlier_archives(health.state, vault_root, settings.memory_root or vault_root))
     if status is None or health.state == "moved":
         if folder_gone:
             view["command_hidden"] = True
@@ -2677,6 +2686,24 @@ def _backup_view(
             if command is None:
                 view["command_is_notice"] = True
     return view
+
+
+def _earlier_archives(state: str, documents: Path, memory_base: Path) -> dict[str, Any]:
+    """Return the archives this computer lists for the vault under an earlier setup.
+
+    Read from the settings of this computer only: no folder is looked at.
+    """
+    if state not in ("none", "moved"):
+        return {}
+    try:
+        others = profiles_of_documents(read_profiles()[0], documents, memory_base)
+    except (BackupError, OSError, ValueError):
+        return {}
+    records = [record for _key, profile in others for record in profile.archives]
+    if not records:
+        return {}
+    newest = max(records, key=lambda record: record.created)
+    return {"earlier": {"count": len(records), "folder": printable(newest.directory)}}
 
 
 def _include_documents_command(profile: BackupProfile, lang: str) -> str:

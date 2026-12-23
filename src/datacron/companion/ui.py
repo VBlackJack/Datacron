@@ -253,7 +253,7 @@ input:disabled, textarea:disabled, select:disabled {
 .field-error { color: var(--error); overflow-wrap: anywhere; }
 .banner p { overflow-wrap: anywhere; }
 #folder-banner { border-color: var(--error); }
-#stopped-banner { border-color: var(--error); }
+#stopped-banner { border-color: var(--error); position: sticky; top: 0; z-index: 10; }
 #backup-card[data-state="failed"] { border-left: 4px solid var(--error); }
 #backup-card[data-state="late"], #backup-card[data-state="incomplete"] {
   border-left: 4px solid var(--warning);
@@ -541,12 +541,12 @@ _HTML_BODY: Final[str] = """
           <p id="backup-restore-choice" hidden></p>
           <p class="hint" id="backup-restore-hint" hidden></p>
           <p class="mono-box" id="backup-restore-command" hidden></p>
-          <p class="hint" id="backup-restore-where" data-i18n="home.backup_where" hidden></p>
           <div class="row">
             <button type="button" class="btn" id="btn-copy-restore-command"
               data-i18n="home.backup_copy" data-i18n-aria="backups.copy_restore_label"
               aria-label="" hidden></button>
           </div>
+          <p class="hint" id="backup-restore-where" data-i18n="home.backup_where" hidden></p>
         </div>
         <p class="hint" data-i18n="home.backup_cli_only"></p>
         <p><a class="link" id="backup-help-link" target="_blank" rel="noopener noreferrer"
@@ -1202,6 +1202,7 @@ const FOLDER_LOCKED_IDS = [
   "btn-migrate-dual",
   "btn-cleanup-only",
   "btn-compact-apply",
+  "btn-backup-run",
   "btn-save-vault-cfg",
   "btn-mcp-configure"
 ];
@@ -2035,11 +2036,9 @@ function homeStatus(state) {
   }
   // Another one that cannot be read is not settled either: the line above the card says
   // which, and the verdict is not a plain green one.
-  const trouble = ASSISTANT_TROUBLES.find((name) => registrations.includes(name));
-  if (trouble) {
-    return status("warn", trouble === "unreadable"
-      ? "home.status_assistant_unreadable" : "home.status_assistant_unnamed",
-    "verdict_ready", "home-cta-connect");
+  if (registrations.includes("unreadable")) {
+    return status("warn", "home.status_assistant_unreadable", "verdict_ready",
+      "home-cta-connect");
   }
   return status("ok", dual ? "home.status_dual" : "home.status_single", "verdict_ready",
     "home-cta-search");
@@ -2182,9 +2181,10 @@ function renderAssistantLines(state, covered) {
   // Home names them when its verdict speaks of another assistant: otherwise it does.
   const beside = targets.some((target) =>
     ["registered_this_vault", "registered_other_vault"].includes(target.registration));
+  const unread = beside && trouble(false).length
+    ? troubleSentence(targets, "unreadable") : "";
   // A verdict that names the folders already says the first line.
-  const home = [covered ? "" : line, ...(beside ? trouble(false) : [])]
-    .filter(Boolean).join(" ");
+  const home = [covered && unread ? "" : line, unread].filter(Boolean).join(" ");
   [["home-assistants", "home-assistants-text", home],
     ["vaults-assistants", "vaults-assistants-text", line],
     ["mcp-assistants-text", "mcp-assistants-text",
@@ -2194,6 +2194,7 @@ function renderAssistantLines(state, covered) {
     document.getElementById(textId).textContent = content;
     document.getElementById(boxId).hidden = !content;
   });
+  if (covered && !unread) document.getElementById("home-assistants").hidden = true;
 }
 
 // Where the memory folder of an empty field comes from, or why the variable is not used.
@@ -4395,7 +4396,7 @@ function renderProfileBanner(snapshot) {
 
 function backupDate(value) {
   if (!value) return i18nText("home.backup_never");
-  return new Date(value).toLocaleString(document.documentElement.lang || "en");
+  return formatWhen(value);
 }
 
 const BACKUP_BADGES = {
@@ -4419,6 +4420,13 @@ function newerSentence(newer) {
 
 // The last complete copy, with its folder only when the server proves it for that copy.
 function backupLastCopy(view) {
+  // What no setting of today names is still on the disk: said from the list this computer
+  // keeps, and no folder is looked at.
+  if (view.state === "unreadable") return i18nText("home.backup_earlier_unread");
+  if (view.earlier) {
+    return pluralText("home.backup_earlier", view.earlier.count,
+      { folder: view.earlier.folder });
+  }
   const copy = view.last_copy;
   // A new destination that holds nothing yet still has the copies of the earlier one.
   const elsewhere = view.state === "waiting" && view.new_destination && copy;
@@ -4902,7 +4910,11 @@ async function runBackupNow() {
   } else {
     text = i18nText("home.backup_done");
   }
-  result.textContent = [text, ...(out.notices || [])].join(" ");
+  // The card shows the command with its copy button: the answer of the run says the fact.
+  const command = APP_STATE && APP_STATE.backup && APP_STATE.backup.docs_command;
+  const notices = (out.notices || []).map((notice) => command && notice.includes(command)
+    ? i18nText("home.backup_documents_left_out_short") : notice);
+  result.textContent = [text, ...notices].join(" ");
   setStatus(text);
 }
 
@@ -5021,8 +5033,24 @@ function renderState(state) {
   }
 }
 
+// What is on screen was true when it was read: it must not pass for the present state.
+function markStateOld() {
+  setBadge(document.getElementById("home-status-badge"), "warn", i18nText("home.state_old"));
+  document.getElementById("home-verdict").textContent = i18nText("home.verdict_old");
+  const backup = document.getElementById("backup-badge");
+  if (!backup.hidden) setBadge(backup, "warn", i18nText("home.state_old"));
+  document.getElementById("home-cta-retry").hidden = false;
+  showNextStep("home-cta-retry");
+}
+
 async function refreshState(saved) {
-  const st = await apiCall("/api/state");
+  let st;
+  try {
+    st = await apiCall("/api/state");
+  } catch (err) {
+    if (APP_STATE && !PANEL_STOPPED) markStateOld();
+    throw err;
+  }
   forgetEdits(saved);
   renderState(st);
 }
@@ -5353,18 +5381,29 @@ async function redrawBackup() {
 }
 
 async function saveLanguage() {
-  const selectEl = document.getElementById("lang-select");
-  const prevLang = APP_STATE && APP_STATE.profile_snapshot && APP_STATE.profile_snapshot.profile
-    ? APP_STATE.profile_snapshot.profile.ui_language
-    : null;
-  const lang = selectEl.value;
-  let res = null;
+  const select = document.getElementById("lang-select");
+  const lang = select.value;
+  const shown = document.documentElement.lang;
+  let res;
   try {
     res = await savePreferences({ ui_language: lang });
   } catch (err) {
-    if (prevLang) selectEl.value = prevLang;
-    throw err;
+    // The page holds every language: the window changes, and says nothing was saved.
+    const bundle = OTHER_I18N[lang];
+    if (!bundle) {
+      select.value = shown;
+      throw err;
+    }
+    await applyLanguage({ i18n: bundle,
+      profile_snapshot: APP_STATE && APP_STATE.profile_snapshot }, lang);
+    setStatus(formatText(i18nText("app.language_not_saved"),
+      { message: asSentence(err.message) }), "warn");
+    return;
   }
+  await applyLanguage(res, lang);
+}
+
+async function applyLanguage(res, lang) {
   if (APP_STATE) {
     APP_STATE.i18n = res.i18n;
     APP_STATE.profile_snapshot = res.profile_snapshot;
@@ -6386,6 +6425,7 @@ def render_companion_html(
     i18n: Mapping[str, Mapping[str, str]] | None = None,
     lang: str = _DEFAULT_HTML_LANG,
     nonce: str | None = None,
+    other_i18n: Mapping[str, Mapping[str, Mapping[str, str]]] | None = None,
 ) -> str:
     """Render the self-contained Dracula-themed Companion HTML shell.
 
@@ -6412,6 +6452,7 @@ def render_companion_html(
         f"{body}\n"
         f"  <script{nonce_attr}>const SESSION_TOKEN = {_script_json(session_token)};\n"
         f"const FALLBACK_I18N = {_script_json(dict(bundle))};\n"
+        f"const OTHER_I18N = {_script_json(dict(other_i18n or {}))};\n"
         f"const BACKUP_HELP_URL = {_script_json(_BACKUP_HELP_URL)};\n"
         f"const INBOX_MARK_MAX = {INBOX_MAX_LIMIT};\n"
         f"const INBOX_PAGE_SIZE = {INBOX_DEFAULT_LIMIT};\n"

@@ -85,7 +85,9 @@ out.pageShown = !byId("mcp-assistants-text").hidden;
         'rename it to keep a copy, then click "Configure" on the MCP Clients page.'
     )
     assert out["home"] == [sentence, ["home-cta-connect"]]
-    assert (out["page"], out["pageShown"]) == (sentence, True)
+    # The page that holds the button does not send to itself.
+    here = sentence.replace(" on the MCP Clients page", "")
+    assert (out["page"], out["pageShown"]) == (here, True)
 
 
 @needs_node

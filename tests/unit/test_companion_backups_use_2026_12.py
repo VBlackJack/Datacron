@@ -26,9 +26,10 @@ import pytest
 
 from datacron.backup import BackupError, runner
 from datacron.backup.settings import BackupProfile, profile_key, update_profile
-from datacron.companion import backups
+from datacron.companion import api, backups
 from datacron.companion.api import companion_i18n_bundle, get_companion_state
 from datacron.companion.server import create_companion_server
+from datacron.companion.ui import render_companion_html
 
 from .test_audit_20261221_companion import _run_page, needs_node
 from .test_companion_backups_2026_12 import (
@@ -737,3 +738,215 @@ out.mcp = byId("mcp-assistants-text").textContent;
 
     assert "To connect it to this vault" in out["mcp"]
     assert "connect them" not in out["mcp"]
+
+
+# -- the smaller points ------------------------------------------------------------
+
+
+@needs_node
+def test_a_failed_check_is_said_in_the_language_shown(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _LISTED
+        + """
+await open(two());
+routes["/api/backup/verify"] = () => [200, { status: "failed", reason: "English reason.",
+  reasons: { en: "English reason.", fr: "Raison en francais." }, detail: "bad block 7" }];
+await click("btn-backup-verify");
+out.en = byId("backup-verify-result").textContent;
+out.detail = [byId("backup-verify-detail").textContent, byId("backup-verify-details").hidden];
+document.documentElement.lang = "fr";
+renderBackupList();
+out.fr = byId("backup-verify-result").textContent;
+""",
+    )
+
+    assert "English reason." in out["en"]
+    assert "bad block" not in out["en"]
+    assert out["detail"] == ["bad block 7", False]
+    assert "Raison en francais." in out["fr"]
+    assert "English reason." not in out["fr"]
+
+
+@needs_node
+def test_a_long_result_is_not_copied_into_the_bottom_bar(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _LISTED
+        + """
+await open(two());
+routes["/api/backup/verify"] = () => [200, { status: "failed", reason: "x".repeat(300) }];
+await click("btn-backup-verify");
+out.bar = byId("status-error").textContent;
+""",
+    )
+
+    assert out["bar"].endswith(companion_i18n_bundle("en")["backups"]["check_see_list"])
+
+
+@needs_node
+def test_a_run_does_not_write_the_command_a_second_time(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+STATE.backup = { state: "ok", documents_excluded: true,
+  docs_command: "datacron backup configure --include-docs" };
+routes["/api/backup"] = () => [200, { status: "done", problems: 0, notices: [
+  "Run: datacron backup configure --include-docs", "Kept as it was."] }];
+await click("btn-global-refresh");
+await click("btn-backup-run");
+out.result = byId("backup-result").textContent;
+""",
+    )
+
+    assert "--include-docs" not in out["result"]
+    assert "the command to take them is above" in out["result"]
+    assert out["result"].endswith("Kept as it was.")
+
+
+@needs_node
+def test_a_state_that_cannot_be_read_again_is_marked_old(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+STATE.readiness.vault_ready = true;
+STATE.backup = { state: "ok" };
+await click("btn-global-refresh");
+routes["/api/state"] = () => [500, { error: "Policy is broken." }];
+await click("btn-global-refresh");
+out.badges = ["home-status-badge", "backup-badge"].map((id) => byId(id).textContent);
+out.verdict = byId("home-verdict").textContent;
+out.retry = byId("home-cta-retry").hidden;
+""",
+    )
+
+    assert out["badges"] == ["Old state", "Old state"]
+    assert out["verdict"].startswith("The state could not be read again")
+    assert out["retry"] is False
+
+
+@needs_node
+def test_the_language_changes_even_when_it_cannot_be_saved(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        f"OTHER_I18N.fr = {json.dumps(companion_i18n_bundle('fr'))};"
+        + """
+routes["/api/preferences"] = () => [500, { error: "Policy is broken." }];
+byId("lang-select").value = "fr";
+byId("lang-select").listeners.change.forEach((fn) => fn({ target: byId("lang-select") }));
+await settle();
+await settle();
+out.lang = [document.documentElement.lang, byId("lang-select").value];
+out.bar = byId("status-error").textContent;
+""",
+    )
+
+    assert out["lang"] == ["fr", "fr"]
+    assert "La langue a changé dans cette fenêtre seulement" in out["bar"]
+    assert out["bar"].endswith("Policy is broken.")
+
+
+@pytest.mark.parametrize(
+    ("state", "said"),
+    [
+        ({"state": "none", "earlier": {"count": 1, "folder": "E:/Old"}}, "1 earlier archive"),
+        ({"state": "moved", "earlier": {"count": 3, "folder": "E:/Old"}}, "3 earlier archives"),
+        ({"state": "unreadable"}, "this panel deletes none of them"),
+    ],
+)
+@needs_node
+def test_archives_no_setting_names_are_still_mentioned(
+    tmp_path: Path, state: dict[str, Any], said: str
+) -> None:
+    out = _run_page(
+        tmp_path,
+        f"""
+renderBackup({json.dumps(state)});
+out.last = [byId("backup-last").textContent, byId("backup-last").hidden];
+""",
+    )
+
+    assert said in out["last"][0]
+    assert out["last"][1] is False
+
+
+def test_the_card_counts_the_archives_of_an_earlier_memory_folder(
+    machine: _Machine, tmp_path: Path
+) -> None:
+    other = tmp_path / "memory-of-now"
+    other.mkdir()
+
+    earlier = api._earlier_archives("none", machine.vault, other)
+
+    assert earlier == {"earlier": {"count": 3, "folder": str(machine.local)}}
+    assert api._earlier_archives("ok", machine.vault, other) == {}
+
+
+def test_the_page_served_holds_every_language(machine: _Machine) -> None:
+    server, _url, _token = create_companion_server(profile_path=machine.profile)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        connection = HTTPConnection("127.0.0.1", server.server_address[1], timeout=60)
+        connection.request("GET", "/")
+        page = connection.getresponse().read().decode("utf-8")
+        connection.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    bundles = page[page.index("const OTHER_I18N = ") :].split("\n")[0]
+    for lang in ("en", "fr"):
+        assert json.dumps(companion_i18n_bundle(lang)["home"]["state_old"])[1:-1] in bundles
+
+
+@needs_node
+def test_show_all_leads_to_the_first_row_it_adds(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _LISTED
+        + """
+await open(listed(7));
+let focused = null;
+const real = renderBackupList;
+renderBackupList = () => {
+  real();
+  items().forEach((item, index) => { item.focus = () => { focused = index; }; });
+};
+await click("btn-backup-list-all");
+out.focused = focused;
+""",
+    )
+
+    assert out["focused"] == 5
+
+
+@needs_node
+def test_the_command_hint_is_written_by_the_script_alone(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _LISTED
+        + """
+await open(listed(1));
+const hint = byId("backup-restore-hint");
+out.marked = hint.getAttribute("data-i18n") || null;
+""",
+    )
+
+    assert out["marked"] is None
+
+
+def test_the_backup_part_of_the_page_keeps_its_order_and_stays_readable() -> None:
+    html = render_companion_html("t", i18n=companion_i18n_bundle("en"), nonce="n")
+
+    # Where to paste is said after the button that copies, as for the other commands.
+    assert html.index('id="btn-copy-restore-command"') < html.index('id="backup-restore-where"')
+    # The sentence that the panel is closed stays in sight on a scrolled page.
+    assert "#stopped-banner { border-color: var(--error); position: sticky;" in html
+    # A long path breaks instead of being cut.
+    rule = html[html.index("#backup-verify-result,") :]
+    assert "overflow-wrap: anywhere" in rule[: rule.index("}")]
+    for lang in ("en", "fr"):
+        intro = companion_i18n_bundle(lang)["backups"]["intro"]
+        assert "command line" not in intro
+        assert "ligne de commande" not in intro
