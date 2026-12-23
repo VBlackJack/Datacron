@@ -637,3 +637,30 @@ async def test_marking_adds_lines_to_the_header_and_nothing_else(
     # Every written line is still there, in its order.
     assert all(line in remaining for line in written)
     assert b"  - archive/compacted" in lines
+
+
+@pytest.mark.parametrize(
+    ("locale", "start", "end"),
+    [
+        (
+            "en",
+            "this note was not marked, because the digest of 2026-01 could not be read again. "
+            "About the digest: ",
+            ". Correct it if needed, then run the archiving again",
+        ),
+        (
+            "fr",
+            "cette note n'a pas été marquée, car le digest de 2026-01 n'a pas pu être relu. "
+            "Au sujet du digest : ",
+            ". Corrigez-le si nécessaire, puis relancez l'archivage",
+        ),
+    ],
+)
+def test_an_unread_digest_is_named_apart_from_the_note(locale: str, start: str, end: str) -> None:
+    cause = t("cli.compact_memory.reason.unreadable", locale=locale)
+
+    said = t(
+        "cli.compact_memory.reason.summary_unread", locale=locale, month="2026-01", cause=cause
+    )
+
+    assert said == f"{start}{cause}{end}"

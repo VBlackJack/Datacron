@@ -51,7 +51,11 @@ from datacron.companion.api import (
     save_companion_topology,
     save_vault_config,
 )
-from datacron.companion.backups import list_companion_backups, verify_companion_backup
+from datacron.companion.backups import (
+    get_companion_backup_check,
+    list_companion_backups,
+    verify_companion_backup,
+)
 from datacron.companion.folders import CompanionRefusalError
 from datacron.companion.inbox import (
     InboxError,
@@ -66,12 +70,13 @@ from datacron.config_contract import (
     ConfigPendingBatchError,
     ConfigValidationError,
 )
+from datacron.core.config import get_settings
 from datacron.core.durability import ReadOnlyModeError, VaultLockBusyError
 from datacron.core.logger import get_logger
 from datacron.core.operation_log import OperationLogError
 from datacron.core.paths import PathConfinementError
 from datacron.core.policy import SystemPolicyError
-from datacron.i18n import t
+from datacron.i18n import SUPPORTED_LOCALES, t
 from datacron.indexing.rebuild import IndexRebuildError
 from datacron.migration import MigrationError
 
@@ -154,6 +159,7 @@ _POST_ROUTES: Final[dict[str, PostHandler]] = {
 _GET_ROUTES: Final[dict[str, PostHandler]] = {
     "/api/audit/export": export_companion_audit,
     "/api/backup/archives": list_companion_backups,
+    "/api/backup/check": get_companion_backup_check,
     "/api/doctor": get_companion_doctor,
     "/api/inbox": list_companion_inbox,
     "/api/inbox/diff": get_companion_inbox_diff,
@@ -169,7 +175,6 @@ _EXCLUSIVE_ROUTES: Final[frozenset[str]] = frozenset(
         "/api/vault-config",
         "/api/sync",
         "/api/backup",
-        "/api/backup/verify",
         "/api/migrate",
         "/api/compact-memory",
         "/api/mcp-setup",
@@ -351,6 +356,7 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
             html = render_companion_html(
                 self._companion_server.session_token,
                 i18n=companion_i18n_bundle(locale),
+                other_i18n={other: companion_i18n_bundle(other) for other in SUPPORTED_LOCALES},
                 lang=locale,
                 nonce=nonce,
             )
@@ -447,7 +453,14 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
     def _send_internal_error(self, path: str) -> None:
         """Log the active exception and answer without its detail."""
         _LOGGER.exception("Companion internal error on %s", path)
-        self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, self._error("internal"))
+        payload = {
+            "error": t(
+                "companion.errors.internal",
+                locale=self._locale(),
+                folder=get_settings().log_dir,
+            )
+        }
+        self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, payload)
 
 
 def create_companion_server(

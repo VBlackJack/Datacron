@@ -193,22 +193,26 @@ def test_a_missing_backup_is_listed_first_as_something_to_do(tmp_path: Path) -> 
 const report = (state) => ({ overall: "ok", checks: [
   { name: "vault", status: "ok", summary: "Fine." },
   { name: "backup", status: "ok", summary: "No backup.", details: { state: state } } ] });
-const rows = () => byId("doctor-output").children[0].children
-  .map((li) => [li.textContent.split("]")[0].slice(1), li.className]);
+const items = (node) => node.children.flatMap(
+  (c) => c.className === "doctor-item" ? [c] : items(c));
+const rows = () => items(byId("doctor-checks"))
+  .map((li) => [li.children[0].textContent, li.children[0].className]);
+const headings = () => byId("doctor-checks").children
+  .map((c) => c.textContent).filter((t) => t.startsWith("What to do"));
 renderDoctor(report("none"));
-out.none = [rows(), byId("doctor-todo").textContent, byId("doctor-overall-badge").textContent];
+out.none = [rows(), headings(), byId("doctor-overall-badge").textContent];
 renderDoctor(report("ok"));
-out.fine = [rows(), byId("doctor-todo").textContent, byId("doctor-todo").hidden];
+out.fine = [rows(), headings()];
 """,
     )
 
     first, second = out["none"][0]
-    assert first == ["TO DO", "badge-warn"]
-    assert second == ["OK", ""]
-    assert out["none"][1] == "To do: 1"
+    assert first == ["TO DO", "badge badge-warn"]
+    assert second == ["OK", "badge badge-ok"]
+    assert out["none"][1] == ["What to do (1)"]
     assert "OK" in out["none"][2]
     assert [row[0] for row in out["fine"][0]] == ["OK", "OK"]
-    assert out["fine"][1:] == ["", True]
+    assert out["fine"][1] == []
 
 
 @needs_node

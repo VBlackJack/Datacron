@@ -49,6 +49,7 @@ from datacron.config_contract import (
     write_companion_profile_cas,
     write_vault_config_cas,
 )
+from datacron.core.config import get_settings
 from datacron.core.operation_log import OperationJournal, OperationRecord
 from datacron.i18n import t
 from datacron.migration import MigrationResult
@@ -343,7 +344,9 @@ def test_companion_server_hardening_host_csp_and_500_masking(
         r500 = _http_json(f"{url}api/sync", method="POST", token=token, body={})
         assert r500.status == 500
         # The message comes from the catalog in the profile language (French by default).
-        assert r500.data == {"error": t("companion.errors.internal", locale="fr")}
+        folder = get_settings().log_dir
+        assert r500.data == {"error": t("companion.errors.internal", locale="fr", folder=folder)}
+        assert str(folder) in r500.data["error"]
         assert "secret-internal-path" not in json.dumps(r500.data)
     finally:
         server.shutdown()

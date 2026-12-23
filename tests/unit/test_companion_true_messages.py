@@ -40,6 +40,7 @@ from datacron.companion.api import (
     save_companion_topology,
 )
 from datacron.companion.folders import CompanionRefusalError
+from datacron.companion.ui import render_companion_html
 from datacron.config_contract import read_companion_profile
 from datacron.core.config import reset_settings_cache
 from datacron.core.vault import FilesystemVaultReader
@@ -223,6 +224,15 @@ out.guess = byId("backup-scope").textContent;
     home = companion_i18n_bundle("en")["home"]
     assert out["fact"] == home["backup_docs_left_out"]
     assert out["guess"] == home["backup_docs_excluded"]
+    assert out["guess"] == (
+        "According to its settings, the backup takes only the memory and the folders your "
+        "assistants write in: the next backups will not take the notes you keep elsewhere."
+    )
+    assert companion_i18n_bundle("fr")["home"]["backup_docs_excluded"] == (
+        "D'après ses réglages, la sauvegarde ne prend que la mémoire et les dossiers où vos "
+        "assistants écrivent : les prochaines sauvegardes ne prendront pas les notes que vous "
+        "gardez ailleurs."
+    )
 
 
 @needs_node
@@ -278,7 +288,7 @@ for (const [name, view] of Object.entries(views)) {
     assert out["waiting"]["last"] == out["no_vault"]["last"] == ""
     assert "has saved nothing yet" in out["waiting"]["text"]
     assert out["ok"]["scope"].startswith("According to its settings, the backup takes only ")
-    assert "your other notes are not saved." in out["ok"]["scope"]
+    assert "the next backups will not take the notes you keep elsewhere." in out["ok"]["scope"]
     assert out["waiting"]["scope"] == ""
     assert out["failed"]["run"] == ["Try again", "btn btn-primary"]
     assert out["ok"]["run"] == ["Back up now", "btn"]
@@ -294,18 +304,19 @@ await click("btn-global-refresh");
 routes["/api/preferences"] = () => {
   STATE.backup = { state: "late", emptied: ["phrase neuve"] };
   const i18n = copy(STATE.i18n);
-  i18n.home.backup_late = "La sauvegarde est en retard.";
+  i18n.home.backup_badge_late = "En retard";
   return [200, { i18n, profile_snapshot: copy(STATE.profile_snapshot) }];
 };
 byId("lang-select").value = "fr";
 byId("lang-select").listeners.change.forEach((fn) => fn());
 await settle();
+out.badge = byId("backup-badge").textContent;
 out.text = byId("backup-status").textContent;
 out.emptied = byId("backup-emptied").textContent;
 """,
     )
 
-    assert out == {"text": "La sauvegarde est en retard.", "emptied": "phrase neuve"}
+    assert out == {"badge": "En retard", "text": "", "emptied": "phrase neuve"}
 
 
 # -- the index update and the cleanup -------------------------------------------
@@ -386,6 +397,8 @@ def test_a_cleanup_reports_no_copy_and_no_missing_reconfiguration(tmp_path: Path
 routes["/api/migrate"] = () => [200, { migration: { source_cleaned: true,
   memory_vault_path: "D:/mem", warnings: [], verified_files: 0, resumed_files: 0,
   indexed_notes: 0 } }];
+byId("inp-vault").value = "D:/docs";
+byId("inp-mem-vault").value = "D:/mem";
 await click("btn-cleanup-only");
 out.box = byId("vaults-output").textContent;
 routes["/api/preferences"] = () => [200, { i18n: copy(STATE.i18n),
@@ -491,13 +504,13 @@ out.after = [byId("vaults-assistants").hidden, byId("home-assistants").hidden];
     assert out["status"] == f"Folder saved. 3 notes indexed. {previous}"
     # The page that holds the button also says what to do about it.
     way_on = (
-        'To connect them to this vault, choose "All detected assistants" in the assistant '
+        'To connect it to this vault, choose "All detected assistants" in the assistant '
         'list, then "Whole computer (recommended)" in "Advanced options", then click Configure.'
     )
     assert out["lines"] == [previous, f"{previous} {way_on}", previous]
     # Home says it once, in the verdict: the line above the card is left out there.
     assert out["home"] == [f"{previous} Codex uses the folders of this panel.", True]
-    assert out["again"] == [1, f"Topology saved. {previous}"]
+    assert out["again"] == [1, f"Vaults saved. {previous}"]
     assert out["after"] == [True, True]
 
 
@@ -542,7 +555,7 @@ out.status = byId("status-message").textContent;
     )
 
     assert out["synced"] == 0
-    assert out["status"].startswith("Topology saved.")
+    assert out["status"].startswith("Vaults saved.")
 
 
 @needs_node
@@ -1029,7 +1042,7 @@ out.third = synced;
         (
             '[entry("unreadable", "Claude Code", "a")]',
             "The settings file of Claude Code cannot be read: a. Repair it, or rename it "
-            'to keep a copy, then click "Configure" on the MCP Clients page.',
+            'to keep a copy, then click "Configure".',
         ),
         ("[]", ""),
     ],
@@ -1122,7 +1135,7 @@ routes["/api/doctor"] = () => [200, { overall: "warn",
 routes["/api/stats"] = () => [400, { error: "no metrics" }];
 await loadDoctor();
 try { await loadStats(); } catch (err) { out.failed = err.message; }
-out.report = byId("doctor-output").textContent;
+out.report = byId("doctor-checks").textContent;
 """,
     )
 
@@ -1151,16 +1164,18 @@ def test_a_copy_without_the_history_is_said_to_be_one(vaults: Vaults, tmp_path: 
     _with_records(vaults, _record(local, kind="local", sequence=1, created=_ago(hours=1)), light)
 
     copy = _view(vaults, tmp_path)["last_copy"]
-    assert (copy["folder"], copy["without_history"], copy["full_folder"]) == (
-        str(sent),
-        True,
+    # The copy with the history is the one named; the one without is said beside it.
+    assert (copy["folder"], copy["only_local"], copy["light_folder"]) == (
         str(local),
+        True,
+        str(sent),
     )
+    assert "without_history" not in copy
 
     _with_records(vaults, light)
     copy = _view(vaults, tmp_path)["last_copy"]
-    assert copy["without_history"] is True
-    assert "full_folder" not in copy
+    assert (copy["folder"], copy["without_history"]) == (str(sent), True)
+    assert "light_folder" not in copy
 
 
 @needs_node
@@ -1172,13 +1187,16 @@ const copy1 = { date: "2026-12-20T10:00:00+00:00", folder: "E:/Sent", only_local
   without_history: true };
 renderBackup({ state: "ok", last_copy: copy1 });
 out.alone = byId("backup-last").textContent;
-renderBackup({ state: "ok", last_copy: Object.assign({ full_folder: "C:/Local" }, copy1) });
+renderBackup({ state: "ok", last_copy: { date: copy1.date, folder: "C:/Local",
+  only_local: true, light_folder: "E:/Sent" } });
 out.both = byId("backup-last").textContent;
 """,
     )
 
     assert out["alone"].endswith("in E:/Sent, without the change history.")
-    assert out["both"].endswith("on this computer, in C:/Local.")
+    assert out["both"].endswith(
+        "on this computer, in C:/Local. A copy without the change history is also in E:/Sent."
+    )
 
 
 @pytest.mark.parametrize("field", ["vault_path", "memory_vault_path"])
@@ -1475,11 +1493,14 @@ byId("btn-folder-recheck").focus = () => { focused = "recheck"; };
 document.activeElement = byId("home-cta-sync");
 await click("home-cta-sync");
 out.focused = focused;
-out.lists = ["sel-durability", "sel-timeout"].map((id) => byId(id).disabled);
+out.lists = ["sel-durability"].map((id) => byId(id).disabled);
 """,
     )
 
-    assert out == {"focused": "recheck", "lists": [True, True]}
+    assert out == {"focused": "recheck", "lists": [True]}
+    assert "sel-timeout" not in render_companion_html(
+        "tok", i18n=companion_i18n_bundle("en"), lang="en"
+    )
 
 
 @pytest.mark.parametrize("locale", ["en", "fr"])

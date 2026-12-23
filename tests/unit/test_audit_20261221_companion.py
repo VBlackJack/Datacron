@@ -52,6 +52,7 @@ from datacron.companion.folders import CompanionRefusalError
 from datacron.companion.inbox import revert_companion_inbox, review_companion_inbox
 from datacron.companion.ui import render_companion_html
 from datacron.config_contract import ConfigValidationError
+from datacron.core.config import get_settings
 from datacron.core.durability import VaultLockBusyError
 from datacron.i18n import t
 from datacron.indexing.rebuild import IndexRebuildError
@@ -303,7 +304,10 @@ def test_a_refused_or_locked_index_says_what_to_do(
             "utf-8"
         )
     )
-    assert body == {"error": bundle["companion"]["errors"][key]}
+    # The unexpected failure names the folder of the log; the other refusals take no value.
+    expected = bundle["companion"]["errors"][key].replace("{folder}", str(get_settings().log_dir))
+    assert body == {"error": expected}
+    assert "{" not in body["error"]
 
 
 # --- search counts -----------------------------------------------------------------
@@ -644,6 +648,8 @@ def test_a_migration_keeps_the_unsaved_extra_vaults(tmp_path: Path) -> None:
         """
 byId("inp-extra-vaults").value = "ref=R";
 routes["/api/migrate"] = () => [200, { status: "success", source_removed: false }];
+byId("inp-vault").value = "typed-docs";
+byId("inp-mem-vault").value = "typed-memory";
 await click("btn-cleanup-only");
 out.cleanup = byId("inp-extra-vaults").value;
 byId("inp-mem-vault").value = "typed-memory";

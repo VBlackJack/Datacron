@@ -111,6 +111,7 @@ __all__ = [
     "Problem",
     "Snapshot",
     "archive_readable",
+    "cloud_only",
     "extract_archive",
     "git_repositories",
     "holds_git",
@@ -1881,6 +1882,11 @@ def _verify_members(
     return written, renamed, merged
 
 
+def cloud_only(status: os.stat_result) -> bool:
+    """Whether opening this file would download it from a cloud folder."""
+    return bool(getattr(status, "st_file_attributes", 0) & _CLOUD_ONLY_ATTRIBUTES)
+
+
 def archive_readable(path: Path) -> bool | None:
     """Return whether the directory of an archive opens, without checking its files.
 
@@ -1890,7 +1896,7 @@ def archive_readable(path: Path) -> bool | None:
         status = os.stat(path)
     except OSError:
         return None
-    if getattr(status, "st_file_attributes", 0) & _CLOUD_ONLY_ATTRIBUTES:
+    if cloud_only(status):
         return None
     try:
         with zipfile.ZipFile(path):

@@ -85,7 +85,9 @@ out.pageShown = !byId("mcp-assistants-text").hidden;
         'rename it to keep a copy, then click "Configure" on the MCP Clients page.'
     )
     assert out["home"] == [sentence, ["home-cta-connect"]]
-    assert (out["page"], out["pageShown"]) == (sentence, True)
+    # The page that holds the button does not send to itself.
+    here = sentence.replace(" on the MCP Clients page", "")
+    assert (out["page"], out["pageShown"]) == (here, True)
 
 
 @needs_node
@@ -414,8 +416,9 @@ def test_the_diagnosis_lists_errors_before_what_is_to_do(tmp_path: Path) -> None
         tmp_path,
         f"""
 renderDoctor({json.dumps(report)});
-out.order = byId("doctor-output").children[0].children.map(
-  (item) => item.textContent.split(": ").pop());
+const items = (node) => node.children.flatMap(
+  (c) => c.className === "doctor-item" ? [c] : items(c));
+out.order = items(byId("doctor-checks")).map((item) => item.children[2].textContent);
 """,
     )
 

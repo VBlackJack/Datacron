@@ -391,6 +391,7 @@ for (const [name, view] of Object.entries(views)) {
   out[name] = {
     emptied: byId("backup-emptied").textContent,
     text: byId("backup-status").textContent,
+    badge: byId("backup-badge").textContent,
     role: byId("backup-status").getAttribute("role"),
     button: !byId("btn-backup-run").hidden,
     command: byId("backup-command").textContent,
@@ -406,7 +407,9 @@ for (const [name, view] of Object.entries(views)) {
     assert out["late"]["emptied"] == ""
     # The badge says "Up to date"; the sentence under it no longer repeats it.
     assert out["ok"]["text"] == ""
-    assert out["late"]["text"].startswith("The backup is late.")
+    # Late is the word of the badge: the sentence under it no longer repeats it.
+    assert out["late"]["text"] == ""
+    assert out["late"]["badge"] == "Late"
     assert "The disk is <full>." in out["failed"]["text"]
     assert "3 entries are missing" in out["incomplete"]["text"]
     assert [name for name, view in out.items() if view["role"] == "alert"] == ["failed"]

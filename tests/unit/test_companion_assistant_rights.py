@@ -574,14 +574,16 @@ routes["/api/doctor"] = () => [200, { overall: "ok", checks: [
   { name: "client_protocols", status: "ok", summary: "S", manual_step: true }] }];
 routes["/api/stats"] = () => [200, {}];
 await click("btn-doctor-run");
-out.doctor = byId("doctor-output").textContent;
+const items = (node) => node.children.flatMap(
+  (c) => c.className === "doctor-item" ? [c] : items(c));
+out.doctor = items(byId("doctor-checks"))[0].children.map((c) => c.textContent);
 """,
     )
 
     assert out["title"] == "To do by hand"
     assert out["label"].startswith("Claude Desktop: paste this line")
     assert out["line"] == "PASTE ME"
-    assert out["doctor"].startswith("[To do by hand] Assistant memory protocols: S")
+    assert out["doctor"] == ["To do by hand", " Memory instructions of the assistants", "S"]
 
 
 # -- the settings that come with a folder ------------------------------------------------
@@ -1739,7 +1741,7 @@ out.folder = line();
     )
 
     press = t(
-        "companion.mcp.press_configure",
+        "companion.mcp.press_configure_one",
         locale="en",
         all=t("companion.choices.client_all", locale="en"),
         choice=t("companion.choices.scope_user", locale="en"),
@@ -2181,11 +2183,15 @@ def test_configure_announces_no_new_file_for_an_assistant_without_a_folder_setti
         + _ASK_JS
         + """
 await show([row("windsurf", "Windsurf", true)]);
-out.question = await askFor("windsurf", "project");
+await askFor("windsurf", "project");
+out.questions = window.asked.length;
+out.bar = byId("status-error").textContent;
 """,
     )
 
-    assert "Settings files will be added" not in out["question"], out["question"]
+    # Nothing would be written, so no question is asked at all and the bar says why.
+    assert out["questions"] == 0
+    assert "no setting inside a single folder for Windsurf" in out["bar"]
 
 
 @pytest.mark.parametrize("key", ["confirm_machine_keep_other", "confirm_machine_refuse_other"])
