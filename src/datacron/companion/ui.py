@@ -3329,7 +3329,8 @@ window.addEventListener("DOMContentLoaded", () => {
   document.getElementById("home-cta-search").addEventListener("click",
     () => activateTab("search", true));
   const homeSyncBtn = document.getElementById("home-cta-sync");
-  homeSyncBtn.addEventListener("click", () => runAction(homeSyncBtn, () => updateIndexAndAnnounce(false)));
+  homeSyncBtn.addEventListener("click",
+    () => runAction(homeSyncBtn, () => updateIndexAndAnnounce(false)));
   const backupBtn = document.getElementById("btn-backup-run");
   backupBtn.addEventListener("click", () => {
     // Said before runAction disables the buttons; a busy page keeps its own message.
@@ -3349,7 +3350,8 @@ window.addEventListener("DOMContentLoaded", () => {
   const saveTopoBtn = document.getElementById("btn-save-topology");
   saveTopoBtn.addEventListener("click", () => runAction(saveTopoBtn, saveTopology));
   const syncIncBtn = document.getElementById("btn-sync-inc");
-  syncIncBtn.addEventListener("click", () => runAction(syncIncBtn, () => updateIndexAndAnnounce(false)));
+  syncIncBtn.addEventListener("click",
+    () => runAction(syncIncBtn, () => updateIndexAndAnnounce(false)));
   const syncRebuildBtn = document.getElementById("btn-sync-rebuild");
   syncRebuildBtn.addEventListener("click", () => runAction(syncRebuildBtn, async () => {
     if (!window.confirm(i18nText("vaults.rebuild_confirm"))) return;
