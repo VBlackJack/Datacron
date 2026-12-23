@@ -1107,7 +1107,9 @@
       "document_title": "{page} - Datacron",
       "choose_folder_first": "Choisissez d'abord un dossier de notes.",
       "when_today": "aujourd'hui à {time}",
-      "when_yesterday": "hier à {time}"
+      "when_yesterday": "hier à {time}",
+      "old_window": "Cette page vient d'un Companion précédent. Fermez-la et utilisez la fenêtre la plus récente.",
+      "config_invalid_page": "VAULT.yaml n'est pas valide : cette page ne peut pas être chargée. Corrigez-le dans les Réglages."
     },
     "nav": {
       "primary_aria": "Navigation principale",
@@ -1145,7 +1147,7 @@
       "card_mode": "Topologie",
       "getting_started_title": "Démarrer en 4 étapes",
       "step1_title": "1. Configurer le vault de documentation principal",
-      "step2_title": "2. Configurer le vault mémoire dédié (Dual-Vault optionnel)",
+      "step2_title": "2. Configurer le vault mémoire dédié",
       "step3_title": "3. Mettre l'index à jour",
       "step4_title": "4. Configurer vos assistants IA",
       "backup_title": "Sauvegarde",
@@ -1207,10 +1209,7 @@
       "verdict_no_note": "Aucune note n'est encore dans l'index.",
       "verdict_no_note_read_only": "Aucune note n'est dans l'index, et il ne peut pas être mis à jour tant que le mode lecture seule est activé.",
       "verdict_no_assistant": "Aucun assistant IA n'est encore configuré pour ce vault.",
-      "verdict_other_folders": "Un assistant IA est réglé sur d'autres dossiers que ceux-ci.",
-      "verdict_unreadable": "Le réglage d'un assistant IA est illisible.",
       "verdict_ready": "Prêt : {notes}, {assistants}.",
-      "verdict_unnamed": "L'entrée de votre assistant IA ne nomme pas son dossier : il peut en servir un autre.",
       "verdict_notes_one": "{count} note dans l'index",
       "verdict_notes_other": "{count} notes dans l'index",
       "verdict_assistants_one": "{count} assistant IA configuré",
@@ -1224,7 +1223,20 @@
       "backup_copy_label": "Copier la commande de sauvegarde",
       "backup_copy_docs_label": "Copier la commande qui ajoute vos notes",
       "backup_where": "Copiez cette ligne, collez-la dans un terminal (sous Windows : PowerShell, depuis le menu Démarrer), puis appuyez sur Entrée.",
-      "backup_help_link": "Ouvrir la page d'aide"
+      "backup_help_link": "Ouvrir la page d'aide",
+      "verdict_profile_invalid_read_only": "Le profil de ce panneau est endommagé. Il faut d'abord désactiver le mode lecture seule pour enregistrer à nouveau les vaults et le remplacer.",
+      "verdict_folder_missing_read_only": "Un dossier de vault est introuvable. Il faut d'abord désactiver le mode lecture seule pour choisir un autre dossier.",
+      "verdict_config_invalid_read_only": "VAULT.yaml n'est pas valide : vos assistants IA ne peuvent pas démarrer Datacron sur ce vault. Il faut d'abord désactiver le mode lecture seule pour le corriger ici.",
+      "verdict_unconfigured_read_only": "Aucun dossier de notes n'est choisi. Il faut d'abord désactiver le mode lecture seule pour en choisir un.",
+      "verdict_stopped": "Cette fenêtre ne peut plus lire l'état de Datacron.",
+      "verdict_unnamed_one": "{names} n'indique pas quel dossier de notes il utilise : il peut en utiliser un autre. Cliquez sur \"{button}\" à la page {page}.",
+      "verdict_unnamed_other": "{names} n'indiquent pas quel dossier de notes ils utilisent : ils peuvent en utiliser un autre. Cliquez sur \"{button}\" à la page {page}.",
+      "verdict_unreadable_one": "Le fichier de réglages de {names} est illisible : {paths}. Réparez-le, ou renommez-le pour en garder une copie, puis cliquez sur \"{button}\" à la page {page}.",
+      "verdict_unreadable_other": "Les fichiers de réglages de {names} sont illisibles : {paths}. Réparez-les, ou renommez-les pour en garder une copie, puis cliquez sur \"{button}\" à la page {page}.",
+      "also_these_folders_one": "{names} utilise ces dossiers.",
+      "also_these_folders_other": "{names} utilisent ces dossiers.",
+      "restart_pending": "Pour appliquer le changement, redémarrez : {names}.",
+      "restart_dismiss": "Masquer"
     },
     "vaults": {
       "headline": "Topologie des Vaults, Dual-Vault & Indexation",
@@ -1480,8 +1492,6 @@
       "target_detail": " - {detail}",
       "write_choice_not_saved": "Les assistants sont configurés, mais votre choix sur l'écriture n'a pas été retenu ici : vérifiez la case la prochaine fois.",
       "targets_label": "État de chaque assistant",
-      "still_previous": "Ces assistants utilisent encore le dossier précédent : {names}.",
-      "use_other": "Ces assistants utilisent d'autres dossiers que ce panneau : {names}.",
       "open_page": "Ouvrir Clients MCP",
       "configure_done_one": "{count} assistant configuré, {failed} en échec. Redémarrez-le pour appliquer le changement.",
       "configure_done_other": "{count} assistants configurés, {failed} en échec. Redémarrez-les pour appliquer le changement.",
@@ -1568,10 +1578,14 @@
       "write_unknown_hint_machine": "Datacron ne peut pas dire si chaque assistant peut écrire. Rien ne change tant que vous ne touchez pas cette case. Une autorisation d'écriture posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) s'applique, donc décocher cette case ne la retire pas : la variable doit être supprimée de l'ordinateur, et la question de Configurer dit comment.",
       "confirm_machine_keep_other": "Une autorisation d'écriture est posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) : un assistant dont l'entrée ne fixe aucun dossier d'écriture, comme un assistant connecté pour la première fois, peut quand même écrire là où elle le permet. Cette variable n'est pas dans les variables de votre compte : elle est posée pour tous les utilisateurs de cet ordinateur, ou par le programme qui a lancé ce panneau, et il faudra peut-être un administrateur pour la supprimer. Redémarrez ensuite ce panneau et vos assistants. Si vous venez de la supprimer de votre compte, redémarrez d'abord ce panneau et vos assistants : il n'y a peut-être rien d'autre à supprimer.",
       "confirm_machine_refuse_other": "Une autorisation d'écriture est posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) : après cela, ces assistants peuvent quand même écrire là où elle le permet. Cette variable n'est pas dans les variables de votre compte : elle est posée pour tous les utilisateurs de cet ordinateur, ou par le programme qui a lancé ce panneau, et il faudra peut-être un administrateur pour la supprimer. Redémarrez ensuite ce panneau et vos assistants. Si vous venez de la supprimer de votre compte, redémarrez d'abord ce panneau et vos assistants : il n'y a peut-être rien d'autre à supprimer.",
-      "setup_title": "Configurer un assistant"
+      "setup_title": "Configurer un assistant",
+      "still_previous_one": "{names} utilise encore le dossier précédent.",
+      "still_previous_other": "Ces assistants utilisent encore le dossier précédent : {names}.",
+      "use_other_one": "{names} utilise d'autres dossiers que ce panneau.",
+      "use_other_other": "Ces assistants utilisent d'autres dossiers que ce panneau : {names}."
     },
     "history": {
-      "headline": "Journal des opérations & Audit de fiabilité",
+      "headline": "Ce qui a été écrit dans ce vault, et l'export d'audit",
       "reload_button": "Recharger l'historique des opérations",
       "empty_log": "Aucune opération d'écriture enregistrée dans ce vault pour le moment.",
       "output_label": "Historique des opérations",
@@ -1591,7 +1605,7 @@
       "open_inbox": "Voir tous les changements"
     },
     "doctor": {
-      "headline": "Diagnostics Vault & Politique système (Doctor)",
+      "headline": "Vérifications du vault et de la politique système",
       "run_button": "Lancer le diagnostic",
       "overall_label": "Vérifications de l'installation : {status}",
       "output_label": "Résultats des diagnostics",
@@ -1646,7 +1660,7 @@
       "todo_count": "À faire : {count}"
     },
     "inbox": {
-      "headline": "Boîte de réception mémoire : relire ce qui a été écrit",
+      "headline": "Relire ce qui a été écrit",
       "reload_button": "Recharger la boîte de réception",
       "filters_label": "Filtres de la boîte de réception",
       "filter_unreviewed": "Afficher seulement les changements non relus",

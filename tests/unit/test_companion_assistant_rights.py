@@ -1244,7 +1244,7 @@ out.done = await shown({json.dumps(done)});
 """,
     )
 
-    assert "use other folders than this panel: Cursor." in out["left"][0]
+    assert "Cursor uses other folders than this panel." in out["left"][0]
     assert out["done"][0] == ""
     assert out["done"][1] != out["left"][1]
 

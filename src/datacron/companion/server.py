@@ -242,6 +242,11 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
     def _error(self, key: str) -> dict[str, str]:
         return {"error": t(f"companion.errors.{key}", locale=self._locale())}
 
+    def _send_old_window(self) -> None:
+        """Refuse a wrong session token with a code the page turns into its notice."""
+        payload = {**self._error("invalid_token"), "code": "invalid_token"}
+        self._send_json(HTTPStatus.FORBIDDEN, payload)
+
     def _check_host(self) -> bool:
         host_header = self.headers.get("Host", "").strip().lower()
         if not host_header:
@@ -327,7 +332,7 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.FORBIDDEN, self._error("invalid_host_or_origin"))
             return False
         if not self._check_token():
-            self._send_json(HTTPStatus.FORBIDDEN, self._error("invalid_token"))
+            self._send_old_window()
             return False
         return True
 
@@ -361,7 +366,7 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         if not self._check_token():
-            self._send_json(HTTPStatus.FORBIDDEN, self._error("invalid_token"))
+            self._send_old_window()
             return
         handler = _POST_ROUTES.get(parsed.path)
         if handler is None:

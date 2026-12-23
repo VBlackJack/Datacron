@@ -1107,7 +1107,9 @@
       "document_title": "{page} - Datacron",
       "choose_folder_first": "Choose a notes folder first.",
       "when_today": "today at {time}",
-      "when_yesterday": "yesterday at {time}"
+      "when_yesterday": "yesterday at {time}",
+      "old_window": "This page belongs to an earlier Companion. Close it and use the newest window.",
+      "config_invalid_page": "VAULT.yaml is invalid, so this page cannot be loaded. Correct it in Settings."
     },
     "nav": {
       "primary_aria": "Primary navigation",
@@ -1145,7 +1147,7 @@
       "card_mode": "Topology Mode",
       "getting_started_title": "Get started in 4 steps",
       "step1_title": "1. Configure Primary Documentation Vault",
-      "step2_title": "2. Configure Dedicated Memory Vault (Optional Dual-Vault)",
+      "step2_title": "2. Configure a dedicated memory vault",
       "step3_title": "3. Update the index",
       "step4_title": "4. Set up your AI assistants",
       "backup_title": "Backup",
@@ -1207,10 +1209,7 @@
       "verdict_no_note": "No note is in the index yet.",
       "verdict_no_note_read_only": "No note is in the index, and it cannot be updated while read-only mode is on.",
       "verdict_no_assistant": "No AI assistant is configured for this vault yet.",
-      "verdict_other_folders": "An AI assistant is set up for other folders than these.",
-      "verdict_unreadable": "The setup of an AI assistant cannot be read.",
       "verdict_ready": "Ready: {notes}, {assistants}.",
-      "verdict_unnamed": "The entry of your AI assistant does not name its folder, so it may serve another one.",
       "verdict_notes_one": "{count} note in the index",
       "verdict_notes_other": "{count} notes in the index",
       "verdict_assistants_one": "{count} AI assistant configured",
@@ -1224,7 +1223,20 @@
       "backup_copy_label": "Copy the backup command",
       "backup_copy_docs_label": "Copy the command that adds your notes",
       "backup_where": "Copy this line, paste it in a terminal window (on Windows: PowerShell, from the Start menu), then press Enter.",
-      "backup_help_link": "Open the help page"
+      "backup_help_link": "Open the help page",
+      "verdict_profile_invalid_read_only": "The profile of this panel is damaged. Read-only mode must be turned off before you can save the vaults again to replace it.",
+      "verdict_folder_missing_read_only": "A vault folder cannot be found. Read-only mode must be turned off before you can choose another folder.",
+      "verdict_config_invalid_read_only": "VAULT.yaml is invalid: your AI assistants cannot start Datacron on this vault. Read-only mode must be turned off before you can correct it here.",
+      "verdict_unconfigured_read_only": "No notes folder is chosen. Read-only mode must be turned off before you can choose one.",
+      "verdict_stopped": "This window can no longer read the state of Datacron.",
+      "verdict_unnamed_one": "{names} does not say which notes folder it uses, so it may use another one. Click \"{button}\" on the {page} page.",
+      "verdict_unnamed_other": "{names} do not say which notes folder they use, so they may use another one. Click \"{button}\" on the {page} page.",
+      "verdict_unreadable_one": "The settings file of {names} cannot be read: {paths}. Repair it, or rename it to keep a copy, then click \"{button}\" on the {page} page.",
+      "verdict_unreadable_other": "The settings files of {names} cannot be read: {paths}. Repair them, or rename them to keep a copy, then click \"{button}\" on the {page} page.",
+      "also_these_folders_one": "{names} uses these folders.",
+      "also_these_folders_other": "{names} use these folders.",
+      "restart_pending": "To apply the change, restart: {names}.",
+      "restart_dismiss": "Dismiss"
     },
     "vaults": {
       "headline": "Vault Topology, Dual-Vault & Indexing",
@@ -1480,8 +1492,6 @@
       "target_detail": " - {detail}",
       "write_choice_not_saved": "The assistants are configured, but your writing choice was not remembered here: check the box next time.",
       "targets_label": "State of each assistant",
-      "still_previous": "These assistants still use the previous folder: {names}.",
-      "use_other": "These assistants use other folders than this panel: {names}.",
       "open_page": "Open MCP Clients",
       "configure_done_one": "{count} assistant configured, {failed} failed. Restart it to apply the change.",
       "configure_done_other": "{count} assistants configured, {failed} failed. Restart them to apply the change.",
@@ -1568,10 +1578,14 @@
       "write_unknown_hint_machine": "Datacron cannot tell whether every assistant can write. Nothing changes unless you touch this box. A write permission set for the whole computer (DATACRON_WRITE_PATHS) applies, so unticking this box does not remove it: the variable has to be removed from the computer, and the question of Configure says how.",
       "confirm_machine_keep_other": "A write permission is set for the whole computer (DATACRON_WRITE_PATHS): an assistant whose entry sets no write folders of its own, such as one connected for the first time, can still write where it allows. This variable is not in the variables of your account: it is set for all users of this computer, or by the program that started this panel, and removing it may need an administrator. Then restart this panel and your assistants. If you have just removed it from your account, first restart this panel and your assistants: there may be nothing else to remove.",
       "confirm_machine_refuse_other": "A write permission is set for the whole computer (DATACRON_WRITE_PATHS): after this, these assistants can still write where it allows. This variable is not in the variables of your account: it is set for all users of this computer, or by the program that started this panel, and removing it may need an administrator. Then restart this panel and your assistants. If you have just removed it from your account, first restart this panel and your assistants: there may be nothing else to remove.",
-      "setup_title": "Set up an assistant"
+      "setup_title": "Set up an assistant",
+      "still_previous_one": "{names} still uses the previous folder.",
+      "still_previous_other": "These assistants still use the previous folder: {names}.",
+      "use_other_one": "{names} uses other folders than this panel.",
+      "use_other_other": "These assistants use other folders than this panel: {names}."
     },
     "history": {
-      "headline": "Operation Log & Reliability Audit",
+      "headline": "What was written in this vault, and the audit export",
       "reload_button": "Reload Operation History",
       "empty_log": "No recorded write operations in this vault yet.",
       "output_label": "Operation history",
@@ -1591,7 +1605,7 @@
       "open_inbox": "See all changes"
     },
     "doctor": {
-      "headline": "Vault & Policy Diagnostics (Doctor)",
+      "headline": "Checks of the vault and of the system policy",
       "run_button": "Run Diagnostics",
       "overall_label": "Installation checks: {status}",
       "output_label": "Diagnostics results",
@@ -1646,7 +1660,7 @@
       "todo_count": "To do: {count}"
     },
     "inbox": {
-      "headline": "Memory Inbox: review what was written",
+      "headline": "Review what was written",
       "reload_button": "Reload the inbox",
       "filters_label": "Inbox filters",
       "filter_unreviewed": "Show only changes not yet reviewed",

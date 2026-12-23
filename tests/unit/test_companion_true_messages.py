@@ -422,6 +422,7 @@ out.synced = synced;
 out.status = byId("status-message").textContent;
 out.lines = ["vaults-assistants-text", "mcp-assistants-text", "home-assistants-text"]
   .map((id) => byId(id).textContent);
+out.home = [byId("home-verdict").textContent, byId("home-assistants").hidden];
 await click("btn-save-topology");
 out.again = [synced, byId("status-message").textContent];
 STATE.mcp_targets = [entry("registered_this_vault", "Claude Code", "a")];
@@ -430,7 +431,7 @@ out.after = [byId("vaults-assistants").hidden, byId("home-assistants").hidden];
 """,
     )
 
-    previous = "These assistants still use the previous folder: Claude Code."
+    previous = "Claude Code still uses the previous folder."
     assert out["synced"] == 1
     assert out["status"] == f"Folder saved. 3 notes indexed. {previous}"
     # The page that holds the button also says what to do about it.
@@ -439,6 +440,8 @@ out.after = [byId("vaults-assistants").hidden, byId("home-assistants").hidden];
         'list, then "Whole computer (recommended)" in "Advanced options", then click Configure.'
     )
     assert out["lines"] == [previous, f"{previous} {way_on}", previous]
+    # Home says it once, in the verdict: the line above the card is left out there.
+    assert out["home"] == [f"{previous} Codex uses these folders.", True]
     assert out["again"] == [1, f"Topology saved. {previous}"]
     assert out["after"] == [True, True]
 
@@ -964,15 +967,20 @@ out.third = synced;
 
 @needs_node
 @pytest.mark.parametrize(
-    "rows",
+    ("rows", "left"),
     [
-        '[entry("not_registered", "Claude Code", "a")]',
-        '[entry("unreadable", "Claude Code", "a")]',
-        "[]",
+        ('[entry("not_registered", "Claude Code", "a")]', ""),
+        # Nothing about the previous folder: only that this file cannot be read.
+        (
+            '[entry("unreadable", "Claude Code", "a")]',
+            "The settings file of Claude Code cannot be read: a. Repair it, or rename it "
+            'to keep a copy, then click "Configure" on the MCP Clients page.',
+        ),
+        ("[]", ""),
     ],
 )
 def test_an_assistant_no_longer_proved_on_the_old_folder_is_not_named(
-    tmp_path: Path, rows: str
+    tmp_path: Path, rows: str, left: str
 ) -> None:
     out = _run_page(
         tmp_path,
@@ -987,7 +995,7 @@ out.after = byId("mcp-assistants-text").textContent;
     )
 
     assert "Claude Code" in out["before"]
-    assert out["after"] == ""
+    assert out["after"] == left
 
 
 @needs_node
@@ -1347,7 +1355,8 @@ out.kind = byId("status-error").getAttribute("data-kind");
 
     assert out["kind"] == "warn"
     assert out["error"].startswith(
-        "Warning: Folder saved. The index was not updated: VAULT.yaml is invalid. These assistants"
+        "Warning: Folder saved. The index was not updated: VAULT.yaml is invalid. "
+        "Claude Code still uses the previous folder."
     )
 
 
@@ -1370,8 +1379,8 @@ out.badge = byId("home-status-badge").className;
     )
 
     for said in (out["line"], out["status"]):
-        assert "previous folder: Claude Code." in said
-        assert "other folders than this panel: Claude Desktop." in said
+        assert "Claude Code still uses the previous folder." in said
+        assert "Claude Desktop uses other folders than this panel." in said
     assert out["badge"] == "badge badge-warn"
 
 

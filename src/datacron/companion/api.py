@@ -298,6 +298,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "folder_banner",
             "folder_banner_both",
             "folder_banner_locks",
+            "old_window",
+            "config_invalid_page",
             "folder_still_missing",
             "folder_still_missing_both",
             "folder_check_again",
@@ -421,10 +423,20 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "verdict_no_note",
             "verdict_no_note_read_only",
             "verdict_no_assistant",
-            "verdict_other_folders",
-            "verdict_unreadable",
+            "verdict_stopped",
+            "verdict_profile_invalid_read_only",
+            "verdict_folder_missing_read_only",
+            "verdict_config_invalid_read_only",
+            "verdict_unconfigured_read_only",
+            "verdict_unreadable_one",
+            "verdict_unreadable_other",
             "verdict_ready",
-            "verdict_unnamed",
+            "verdict_unnamed_one",
+            "verdict_unnamed_other",
+            "also_these_folders_one",
+            "also_these_folders_other",
+            "restart_pending",
+            "restart_dismiss",
             "verdict_config_invalid",
             "cta_settings",
             "verdict_notes_one",
@@ -773,8 +785,10 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "status_failed",
             "target_detail",
             "targets_label",
-            "still_previous",
-            "use_other",
+            "still_previous_one",
+            "still_previous_other",
+            "use_other_one",
+            "use_other_other",
             "open_page",
             "configure_done_one",
             "configure_done_other",
@@ -3539,9 +3553,7 @@ async def run_companion_search(
     if mode == "regex":
         # One result per matching line: the usual caps let one long note hide the rest.
         overrides["max_result_count"] = max(settings.max_result_count, _SEARCH_MAX_LIMIT)
-        overrides["max_result_tokens"] = max(
-            settings.max_result_tokens, _SEARCH_PATTERN_MAX_TOKENS
-        )
+        overrides["max_result_tokens"] = max(settings.max_result_tokens, _SEARCH_PATTERN_MAX_TOKENS)
     search_settings = settings.model_copy(update=overrides)
     app = build_app(settings=search_settings, vault_root=resolved_root)
     db_path = sidecar_index_db(resolved_root, settings=search_settings)
