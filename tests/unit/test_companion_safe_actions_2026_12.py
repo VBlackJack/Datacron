@@ -429,6 +429,7 @@ def _confirm_texts(html: str, tmp_path: Path, vault: str, scope: str, lang: str)
     script.write_text(
         _NODE_HARNESS
         + _gate_script(html)
+        + _extract_function(html, "function savedVaultTyped()")
         + _extract_function(html, "function affectedTargets()")
         + _extract_function(html, "function affectedClientNames()")
         + _extract_function(html, "function migrationConfirmText(keepSource, reconfigure)")
