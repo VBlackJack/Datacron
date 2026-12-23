@@ -644,9 +644,7 @@ async def verify_companion_backup(
     return out
 
 
-def _start(
-    key: str, set_id: str, record: ArchiveRecord, locale: str
-) -> tuple[_Check | None, bool]:
+def _start(key: str, set_id: str, record: ArchiveRecord, locale: str) -> tuple[_Check | None, bool]:
     """Start the check of one backup, unless another request has just started it.
 
     None while the vault is being backed up: that run may remove the archive read.
