@@ -760,7 +760,7 @@ out.both = pick(targets("registered_other_vault", "registered_this_vault"));
 out.ok = pick(state({}));
 APP_STATE = state({ readiness: gone });
 renderHome(APP_STATE);
-out.counts = ["stat-notes", "stat-chunks", "stat-gen", "stat-mode"]
+out.counts = ["stat-notes", "stat-chunks", "stat-clients", "stat-mode"]
   .map((id) => document.getElementById(id).textContent);
 out.badge = [document.getElementById("home-status-badge").className,
   document.getElementById("home-status-badge").textContent];

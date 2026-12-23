@@ -30,6 +30,7 @@ __all__ = ["render_companion_html"]
 _DEFAULT_HTML_LANG: Final[str] = "fr"
 _FAVICON_FILE: Final[str] = "favicon-32.png"
 _FAVICON_MIME_TYPE: Final[str] = "image/png"
+_BRAND_ICON_SLOT: Final[str] = "__brand_icon__"
 
 _CSS_TEMPLATE: Final[str] = """
 :root {
@@ -85,6 +86,7 @@ body {
   padding: 20px 12px;
   gap: 6px;
 }
+.brand-icon { width: 32px; height: 32px; margin: 0 8px; flex-shrink: 0; }
 .brand-title { font-size: 18px; font-weight: 700; color: var(--text-primary); padding: 0 8px; }
 .brand-sub {
   font-size: 11px;
@@ -279,6 +281,8 @@ html { scroll-padding-bottom: var(--status-bar-clearance); }
 .list-item:hover { border-color: var(--focus); }
 .headline:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .hint { font-size: 12px; color: var(--text-secondary); }
+.verdict { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+summary h2 { display: inline; }
 .panel h2 { font-size: 14px; font-weight: 700; margin: 10px 0 6px 0; color: var(--text-primary); }
 .panel h3 { font-size: 13px; margin: 10px 0 6px 0; color: var(--text-primary); }
 .panel ul { list-style: none; display: flex; flex-direction: column; gap: 4px; }
@@ -346,6 +350,7 @@ html { scroll-padding-bottom: var(--status-bar-clearance); }
 _HTML_BODY: Final[str] = """
 <div class="shell">
   <nav class="nav-rail" aria-label="Primary" data-i18n-aria="nav.primary_aria">
+    __brand_icon__
     <div class="brand-title" data-i18n="app.title"></div>
     <div class="brand-sub" data-i18n="app.subtitle"></div>
     <button class="nav-btn active" aria-current="page" data-tab="home"
@@ -361,8 +366,8 @@ _HTML_BODY: Final[str] = """
     <div class="rail-footer">
       <label for="lang-select" data-i18n="app.language_label"></label>
       <select id="lang-select">
-        <option value="fr">FR</option>
-        <option value="en">EN</option>
+        <option value="fr" lang="fr" data-i18n="app.lang_fr"></option>
+        <option value="en" lang="en" data-i18n="app.lang_en"></option>
       </select>
     </div>
   </nav>
@@ -390,9 +395,18 @@ _HTML_BODY: Final[str] = """
       <div class="card">
         <div class="row">
           <span id="home-status-badge" class="badge" hidden></span>
-          <button class="btn btn-primary" id="home-cta-sync" data-i18n="home.cta_sync"></button>
+        </div>
+        <p class="verdict" id="home-verdict"></p>
+        <div class="row">
+          <button class="btn" id="home-cta-retry" data-i18n="app.retry" hidden></button>
           <button class="btn" id="home-cta-vaults" data-i18n="home.cta_configure"></button>
+          <button class="btn" id="home-cta-sync" data-i18n="home.cta_sync"></button>
+          <button class="btn" id="home-cta-connect" data-i18n="home.cta_connect"></button>
           <button class="btn" id="home-cta-search" data-i18n="home.cta_search"></button>
+        </div>
+        <div class="row" id="home-review" hidden>
+          <p id="home-review-text"></p>
+          <button class="btn" id="home-cta-inbox" data-i18n="home.review_open"></button>
         </div>
         <div class="grid-4">
           <div class="stat-box">
@@ -404,8 +418,8 @@ _HTML_BODY: Final[str] = """
             <div class="stat-value" id="stat-chunks">-</div>
           </div>
           <div class="stat-box">
-            <div class="stat-label" data-i18n="home.card_generation"></div>
-            <div class="stat-value" id="stat-gen">-</div>
+            <div class="stat-label" data-i18n="home.card_clients"></div>
+            <div class="stat-value" id="stat-clients">-</div>
           </div>
           <div class="stat-box">
             <div class="stat-label" data-i18n="home.card_mode"></div>
@@ -430,17 +444,25 @@ _HTML_BODY: Final[str] = """
         <p id="backup-result" role="status"></p>
         <p class="hint" data-i18n="home.backup_cli_only"></p>
       </div>
-      <div class="card">
-        <h2 data-i18n="home.getting_started_title"></h2>
-        <button type="button" class="list-item" data-jump="vaults"
-          data-i18n="home.step1_title"></button>
-        <button type="button" class="list-item" data-jump="vaults"
-          data-i18n="home.step2_title"></button>
-        <button type="button" class="list-item" data-jump="vaults"
-          data-i18n="home.step3_title"></button>
-        <button type="button" class="list-item" data-jump="mcp"
-          data-i18n="home.step4_title"></button>
-      </div>
+      <details class="card" id="home-guide" open>
+        <summary><h2 data-i18n="home.getting_started_title"></h2></summary>
+        <button type="button" class="list-item" data-jump="vaults">
+          <span data-i18n="home.step1_title"></span>
+          <span class="list-meta" id="home-step1-state"></span>
+        </button>
+        <button type="button" class="list-item" data-jump="vaults">
+          <span data-i18n="home.step2_title"></span>
+          <span class="list-meta" id="home-step2-state"></span>
+        </button>
+        <button type="button" class="list-item" data-jump="vaults">
+          <span data-i18n="home.step3_title"></span>
+          <span class="list-meta" id="home-step3-state"></span>
+        </button>
+        <button type="button" class="list-item" data-jump="mcp">
+          <span data-i18n="home.step4_title"></span>
+          <span class="list-meta" id="home-step4-state"></span>
+        </button>
+      </details>
     </section>
 
     <section id="tab-vaults" class="page">
@@ -856,6 +878,9 @@ function showPanelStopped() {
   banner.hidden = false;
   setBadge(document.getElementById("home-status-badge"), "error",
     i18nText("app.disconnected"));
+  // The sentence of the last state would read as the present one.
+  const verdict = document.getElementById("home-verdict");
+  if (verdict) verdict.textContent = "";
 }
 
 function hidePanelStopped() {
@@ -1647,35 +1672,59 @@ function createBadge(kind, text) {
 
 const CONFIGURED_REGISTRATIONS = ["registered_this_vault", "registered_vault_unspecified"];
 
-// The Home badge, worst state first.
+// The assistants whose entry names these folders, each counted once however many entries.
+function configuredAssistants(targets) {
+  return new Set((targets || [])
+    .filter((target) => target.registration === "registered_this_vault")
+    .map((target) => target.display_name)).size;
+}
+
+// The Home answer, worst state first: the badge, one sentence, and the id of the button of
+// the next step. It reads files only, so it speaks of what is configured, never of a live
+// connection.
 function homeStatus(state) {
   const rdy = state.readiness || {};
-  const status = (kind, key) => ({ kind: kind, key: key, params: {} });
+  const status = (kind, key, verdict, next) =>
+    ({ kind: kind, key: key, params: {}, verdict: "home." + verdict, next: next });
   if (state.profile_snapshot && state.profile_snapshot.valid === false) {
-    return status("error", "home.status_profile_invalid");
+    return status("error", "home.status_profile_invalid", "verdict_profile_invalid",
+      "home-cta-vaults");
   }
-  if (rdy.folder_missing) return status("error", "home.status_folder_missing");
+  if (rdy.folder_missing) {
+    return status("error", "home.status_folder_missing", "verdict_folder_missing",
+      "home-cta-vaults");
+  }
   const dual = rdy.vault_mode === "dual";
-  if (!dual && !rdy.vault_ready) return status("info", "home.status_unconfigured");
+  if (!dual && !rdy.vault_ready) {
+    return status("info", "home.status_unconfigured", "verdict_unconfigured",
+      "home-cta-vaults");
+  }
   if (rdy.index_stats && rdy.index_stats.note_count === 0) {
-    return status("warn", "home.status_no_note");
+    // In read-only mode nothing on this page can index: no button is offered as the step.
+    return state.read_only
+      ? status("warn", "home.status_no_note", "verdict_no_note_read_only", "")
+      : status("warn", "home.status_no_note", "verdict_no_note", "home-cta-sync");
   }
   const registrations = (state.mcp_targets || []).map((target) => target.registration);
+  const elsewhere = status("warn", "home.status_assistant_other_folders",
+    "verdict_other_folders", "home-cta-connect");
   if (!registrations.some((value) => CONFIGURED_REGISTRATIONS.includes(value))) {
     // An entry that exists is never reported as no assistant at all.
-    if (registrations.includes("registered_other_vault")) {
-      return status("warn", "home.status_assistant_other_folders");
-    }
+    if (registrations.includes("registered_other_vault")) return elsewhere;
     if (registrations.includes("unreadable")) {
-      return status("warn", "home.status_assistant_unreadable");
+      return status("warn", "home.status_assistant_unreadable", "verdict_unreadable",
+        "home-cta-connect");
     }
-    return status("warn", "home.status_no_assistant");
+    return status("warn", "home.status_no_assistant", "verdict_no_assistant",
+      "home-cta-connect");
   }
   // One assistant set right does not settle the ones the notice still names.
   if (registrations.includes("registered_other_vault") || STALE_ASSISTANTS.length) {
-    return status("warn", "home.status_assistant_other_folders");
+    return elsewhere;
   }
-  return status("ok", dual ? "home.status_dual" : "home.status_single");
+  return status("ok", dual ? "home.status_dual" : "home.status_single",
+    configuredAssistants(state.mcp_targets) ? "verdict_ready" : "verdict_ready_unnamed",
+    "home-cta-search");
 }
 
 // The notice naming every folder that is gone, one or both.
@@ -1797,16 +1846,101 @@ function renderMemoryHint(state) {
   hint.hidden = !content;
 }
 
+const HOME_STEP_BUTTONS = [
+  "home-cta-vaults", "home-cta-sync", "home-cta-connect", "home-cta-search", "home-cta-retry"
+];
+// Whether every step needed was done when the guide was last drawn: it is folded or opened
+// only when that changes, so a choice made by hand stays.
+let GUIDE_DONE = null;
+
+// Each button keeps its own action and lock: only the main look moves to the next step.
+function showNextStep(next) {
+  HOME_STEP_BUTTONS.forEach((id) => {
+    document.getElementById(id).className = id === next ? "btn btn-primary" : "btn";
+  });
+}
+
+function renderVerdict(state, status) {
+  const stats = state.readiness.index_stats || {};
+  document.getElementById("home-verdict").textContent = formatText(i18nText(status.verdict), {
+    notes: pluralText("home.verdict_notes", stats.note_count || 0, {}),
+    assistants: pluralText("home.verdict_assistants",
+      configuredAssistants(state.mcp_targets), {})
+  });
+  document.getElementById("home-cta-retry").hidden = true;
+  showNextStep(status.next);
+}
+
+// The steps of the guide, ticked from the facts of the badge. Nothing is ticked while a
+// folder is gone.
+function renderGuide(state) {
+  const rdy = state.readiness;
+  const known = !rdy.folder_missing;
+  const done = [
+    known && Boolean(rdy.vault_ready),
+    known && rdy.vault_mode === "dual",
+    known && Boolean(rdy.index_stats && rdy.index_stats.note_count > 0),
+    known && configuredAssistants(state.mcp_targets) > 0
+  ];
+  done.forEach((ticked, index) => {
+    const optional = index === 1 ? i18nText("home.step_optional") : "";
+    document.getElementById("home-step" + (index + 1) + "-state").textContent =
+      ticked ? i18nText("home.step_done") : optional;
+  });
+  const allDone = done[0] && done[2] && done[3];
+  if (allDone !== GUIDE_DONE) {
+    document.getElementById("home-guide").open = !allDone;
+    GUIDE_DONE = allDone;
+  }
+}
+
+// How many changes wait for review; null while it is not known, which shows nothing.
+let REVIEW_COUNT = null;
+let REVIEW_REQUEST = 0;
+
+function renderReviewCount() {
+  const box = document.getElementById("home-review");
+  if (!box) return;
+  box.hidden = REVIEW_COUNT === null;
+  let content = "";
+  if (REVIEW_COUNT === 0) content = i18nText("home.review_none");
+  else if (REVIEW_COUNT !== null) content = pluralText("home.review_waiting", REVIEW_COUNT, {});
+  document.getElementById("home-review-text").textContent = content;
+}
+
+// Asked on its own, after the page is drawn, and by the same request as the inbox: a long
+// journal never delays the page, and both pages count by the same rule.
+async function loadReviewCount() {
+  REVIEW_REQUEST += 1;
+  const request = REVIEW_REQUEST;
+  REVIEW_COUNT = null;
+  renderReviewCount();
+  const rdy = APP_STATE && APP_STATE.readiness;
+  if (!rdy || !rdy.vault_ready || rdy.folder_missing) return;
+  try {
+    const res = await apiCall(
+      "/api/inbox?unreviewed=true&since=all&limit=1", "GET", null, true);
+    if (request !== REVIEW_REQUEST || typeof res.total !== "number") return;
+    REVIEW_COUNT = res.total;
+  } catch (err) {
+    // No count is better than a zero nothing proves.
+    return;
+  }
+  renderReviewCount();
+}
+
 // Counts, mode, badge and banner of the current state. A vault that cannot be found has
 // no count and no mode: zero and "Unconfigured" would read as lost or never set up.
 function renderHome(state) {
   const rdy = state.readiness;
   const missing = rdy.folder_missing || null;
-  [["stat-notes", "note_count"], ["stat-chunks", "chunk_count"], ["stat-gen", "generation"]]
+  [["stat-notes", "note_count"], ["stat-chunks", "chunk_count"]]
     .forEach(([id, name]) => {
       document.getElementById(id).textContent =
         missing ? "-" : String(rdy.index_stats[name]);
     });
+  document.getElementById("stat-clients").textContent =
+    missing ? "-" : String(configuredAssistants(state.mcp_targets));
   document.getElementById("stat-mode").textContent = missing ? "-" : i18nText(
     rdy.vault_mode === "dual"
       ? "home.mode_dual"
@@ -1816,6 +1950,9 @@ function renderHome(state) {
   const status = homeStatus(state);
   setBadge(document.getElementById("home-status-badge"), status.kind,
     formatText(i18nText(status.key), status.params));
+  renderVerdict(state, status);
+  renderGuide(state);
+  renderReviewCount();
   renderFolderBanner(rdy);
   renderAssistantLines(state);
 }
@@ -2836,6 +2973,7 @@ async function toggleInboxReview() {
   const res = await postInboxReview(row);
   INBOX.stateHash = res.state_hash;
   row.reviewed = res.reviewed;
+  loadReviewCount();
   setStatus(i18nText(res.reviewed ? "inbox.marked_reviewed" : "inbox.marked_unreviewed"));
   if (res.reviewed && document.getElementById("chk-inbox-unreviewed").checked) {
     const removedIndex = INBOX.rows.findIndex((item) => item.operation_id === row.operation_id);
@@ -2881,6 +3019,7 @@ async function revertInboxRow() {
   if (res.replayed) key = "inbox.revert_replayed";
   else if (!res.indexed) key = "inbox.revert_index_incomplete";
   await loadInbox(false);
+  loadReviewCount();
   if (INBOX.selected) await openInboxRow(INBOX.selected);
   focusAfterAction(inboxSelectedRow()
     ? document.getElementById("btn-inbox-review")
@@ -3314,6 +3453,8 @@ function renderState(state) {
       if (box) box.replaceChildren();
     });
   }
+  // Another vault has another journal: the count of the previous one does not follow.
+  if (LAST_VAULT_KEY && vaultKey !== LAST_VAULT_KEY) loadReviewCount();
   LAST_VAULT_KEY = vaultKey;
   refreshActionAvailability();
   rememberServerValues(keepVaultCfg ? VAULT_CFG_FIELDS : []);
@@ -3347,9 +3488,14 @@ async function loadFirstState() {
     if (!APP_STATE && !PANEL_STOPPED) {
       setBadge(document.getElementById("home-status-badge"), "error",
         i18nText("home.state_not_loaded"));
+      document.getElementById("home-verdict").textContent =
+        i18nText("home.verdict_not_loaded");
+      document.getElementById("home-cta-retry").hidden = false;
+      showNextStep("home-cta-retry");
     }
     throw err;
   }
+  loadReviewCount();
 }
 
 function collectProfileDraft() {
@@ -3609,6 +3755,7 @@ async function refreshAndAnnounce(recheck) {
     return;
   }
   await reloadActiveTab();
+  loadReviewCount();
   setStatus(i18nText("app.refreshed"));
   if (recheck) {
     // The button leaves with the notice: the focus goes to the title of the page shown.
@@ -4095,6 +4242,8 @@ window.addEventListener("DOMContentLoaded", () => {
     btn.addEventListener("click", () => {
       const tabName = btn.getAttribute("data-tab");
       activateTab(tabName, true);
+      // Assistants write while the panel is open: coming back Home counts again.
+      if (tabName === "home" && APP_STATE) loadReviewCount();
       if (tabName === "inbox" && !INBOX.loaded) runAction(null, () => loadInbox(false));
       if (tabName === "doctor" && !DOCTOR_LOADED) {
         runAction(null, loadDiagnostics);
@@ -4109,6 +4258,14 @@ window.addEventListener("DOMContentLoaded", () => {
     () => activateTab("vaults", true));
   document.getElementById("home-cta-search").addEventListener("click",
     () => activateTab("search", true));
+  document.getElementById("home-cta-connect").addEventListener("click",
+    () => activateTab("mcp", true));
+  const retryBtn = document.getElementById("home-cta-retry");
+  retryBtn.addEventListener("click", () => runAction(retryBtn, loadFirstState));
+  document.getElementById("home-cta-inbox").addEventListener("click", () => {
+    activateTab("inbox", true);
+    runAction(null, () => loadInbox(false));
+  });
   const homeSyncBtn = document.getElementById("home-cta-sync");
   homeSyncBtn.addEventListener("click",
     () => runAction(homeSyncBtn, () => updateIndexAndAnnounce(false)));
@@ -4305,19 +4462,32 @@ def _script_json(value: object) -> str:
     return json.dumps(value).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
-def _favicon_link() -> str:
-    """Return the favicon declaration, or nothing when the packaged image is unreadable.
+def _icon_data_url() -> str:
+    """Return the application icon as a data URL, or nothing when it cannot be read.
 
-    The image is inlined as a data URL: the page policy allows it, and the server
-    needs no unauthenticated route for it.
+    Inlined so that the page policy allows it and the server needs no unauthenticated
+    route for it.
     """
     try:
         raw = resources.files(__package__).joinpath(_FAVICON_FILE).read_bytes()
     except OSError:
         return ""
     encoded = base64.b64encode(raw).decode("ascii")
-    href = f"data:{_FAVICON_MIME_TYPE};base64,{encoded}"
+    return f"data:{_FAVICON_MIME_TYPE};base64,{encoded}"
+
+
+def _favicon_link() -> str:
+    """Return the favicon declaration, or nothing without the image."""
+    href = _icon_data_url()
+    if not href:
+        return ""
     return f'  <link rel="icon" type="{_FAVICON_MIME_TYPE}" href="{href}" />\n'
+
+
+def _brand_image() -> str:
+    """Return the icon shown beside the name; its alternative text is empty on purpose."""
+    href = _icon_data_url()
+    return f'<img class="brand-icon" alt="" src="{href}" />' if href else ""
 
 
 def render_companion_html(
@@ -4336,6 +4506,7 @@ def render_companion_html(
     css = _render_css()
     bundle: Mapping[str, Mapping[str, str]] = i18n or {}
     body = _fill_fallback_labels(_HTML_BODY, bundle) if bundle else _HTML_BODY
+    body = body.replace(_BRAND_ICON_SLOT, _brand_image())
     nonce_attr = f' nonce="{html.escape(nonce)}"' if nonce else ""
     return (
         "<!DOCTYPE html>\n"
