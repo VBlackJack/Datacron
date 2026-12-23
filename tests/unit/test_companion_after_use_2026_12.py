@@ -259,6 +259,51 @@ def test_blank_lines_are_not_counted_and_the_section_is_named() -> None:
     assert (blank["text_changes"], blank["blank_lines_only"]) == ([], True)
 
 
+@pytest.mark.parametrize(
+    ("group", "shown"),
+    [
+        ("{since: 2026-12-01}", '{"since": "2026-12-01"}'),
+        ("[{since: 2026-12-01}]", ['{"since": "2026-12-01"}']),
+        ("{2026-12-01: first}", '{"2026-12-01": "first"}'),
+        ("{deep: {2026-12-01: [2026-12-02]}}", '{"deep": {"2026-12-01": ["2026-12-02"]}}'),
+    ],
+)
+def test_a_group_holding_a_date_never_stops_the_answer(group: str, shown: object) -> None:
+    before = ["---", "review: none", "---"]
+    after = ["---", f"review: {group}", "---"]
+
+    values = _technical_changes(_split_header(before)[0], _split_header(after)[0])
+
+    assert values["technical_values"] == [{"field": "review", "old": "none", "new": shown}]
+    json.dumps(values)
+
+
+def test_a_header_that_holds_itself_never_stops_the_answer() -> None:
+    before = ["---", "loop: &a [*a]", "---"]
+    after = ["---", "loop: &b [*b]", "owner: x", "---"]
+
+    values = _technical_changes(_split_header(before)[0], _split_header(after)[0])
+
+    assert values["technical_fields"] == ["loop", "owner"]
+    json.dumps(values)
+
+
+def test_a_change_of_a_group_with_a_date_is_still_read(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    asyncio.run(_seed_four(vault))
+    group = "confidence: high\nreview:\n  since: 2026-12-01"
+    asyncio.run(_replace_text(vault, "confidence: high", group))
+    profile = _inbox_profile(tmp_path, vault)
+
+    result = _diff(profile, _list(profile)["operations"][0]["operation_id"])
+
+    assert result["status"] == "diff"
+    assert result["technical_values"] == [
+        {"field": "review", "old": None, "new": '{"since": "2026-12-01"}'}
+    ]
+    json.dumps(result)
+
+
 def test_a_header_change_gives_what_each_field_held(tmp_path: Path) -> None:
     vault = _vault(tmp_path)
     asyncio.run(_seed_four(vault))

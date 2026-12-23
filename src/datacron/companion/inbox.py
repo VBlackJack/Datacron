@@ -126,6 +126,9 @@ _STATUS_REVERTED: Final[str] = "reverted"
 _STATUS_EARLIER: Final[str] = "earlier"
 # Characters of one header value shown with a change.
 _HEADER_VALUE_MAX_CHARS: Final[int] = 200
+# Groups nested deeper than this are not opened: a note header is a few levels at most.
+_HEADER_VALUE_MAX_DEPTH: Final[int] = 8
+_HEADER_DEPTH_MARK: Final[str] = "..."
 # Items of one header list shown with a change; the others are counted.
 _HEADER_LIST_MAX_ITEMS: Final[int] = 10
 # The journal operation the page names apart from the other writes of its tool.
@@ -696,11 +699,37 @@ def _header_fields(lines: list[str]) -> dict[str, Any]:
     return {str(key): value for key, value in loaded.items()} if isinstance(loaded, dict) else {}
 
 
+def _plain_header(value: Any, depth: int = 0) -> Any:
+    """Return a header value made of groups, lists, words and numbers only.
+
+    YAML reads dates, as values and as keys, sets and binary data, none of which JSON
+    takes; a self-referencing anchor would never end, so the depth is bounded.
+    """
+    if value is None or isinstance(value, bool | int | float | str):
+        return value
+    if depth >= _HEADER_VALUE_MAX_DEPTH:
+        return _HEADER_DEPTH_MARK
+    if isinstance(value, dict):
+        return {str(key): _plain_header(item, depth + 1) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_plain_header(item, depth + 1) for item in value]
+    return str(value)
+
+
+def _header_differs(old: Any, new: Any) -> bool:
+    """Compare two header values; two self-referencing ones are said to differ."""
+    try:
+        return bool(old != new)
+    except RecursionError:
+        return True
+
+
 def _header_value(value: Any) -> Any:
     """Return a header value as the page shows it: a word, a list of words, or nothing.
 
     A long text is marked as cut and a long list counts what it leaves out.
     """
+    value = _plain_header(value)
     if value is None or isinstance(value, bool):
         return value
     if isinstance(value, list):
@@ -717,7 +746,9 @@ def _technical_changes(before: list[str], after: list[str]) -> dict[str, Any]:
     """Say what changed in the header, so a text view never hides a change of it."""
     old, new = _header_fields(before), _header_fields(after)
     absent = object()
-    changed = {key for key in {*old, *new} if old.get(key, absent) != new.get(key, absent)}
+    changed = {
+        key for key in {*old, *new} if _header_differs(old.get(key, absent), new.get(key, absent))
+    }
     fields = sorted(changed - {_UPDATED_FIELD})
     return {
         "technical_changed": before != after,
