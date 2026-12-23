@@ -18,7 +18,6 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from collections.abc import Iterator
 from http.client import HTTPConnection
 from pathlib import Path
 from typing import Any
@@ -48,8 +47,8 @@ _LAST_RUN: str = "2026-12-20T10:00:00+00:00"
 
 
 @pytest.fixture(name="machine")
-def _machine(tmp_path: Path) -> Iterator[_Machine]:
-    yield _Machine(tmp_path)
+def _machine(tmp_path: Path) -> _Machine:
+    return _Machine(tmp_path)
 
 
 def _change(machine: _Machine, records: dict[str, dict[str, Any]], **profile: Any) -> None:
@@ -485,3 +484,102 @@ out.run = byId("btn-backup-run").className;
 
     assert out["scope"] == companion_i18n_bundle("en")["home"]["backup_docs_pending"]
     assert out["run"] == "btn btn-primary"
+
+
+# -- read-only mode and an invalid VAULT.yaml --------------------------------------
+
+_WHY_IDS = [
+    "banner-read-only-way",
+    "why-home",
+    "why-backup",
+    "why-backup-verify",
+    "why-vaults",
+    "why-migrate",
+    "why-compaction",
+    "why-inbox",
+    "why-settings",
+]
+
+
+@needs_node
+@pytest.mark.parametrize(
+    ("source", "said"),
+    [
+        ("settings", "comes from the setting DATACRON_READ_ONLY of this computer: remove it"),
+        ("policy", "is set by the policy of your organization: ask your administrator"),
+    ],
+)
+def test_the_way_out_of_read_only_is_written_beside_the_locked_buttons(
+    tmp_path: Path, source: str, said: str
+) -> None:
+    out = _run_page(
+        tmp_path,
+        f"""
+STATE.read_only = true;
+STATE.read_only_source = "{source}";
+await click("btn-global-refresh");
+out.why = {json.dumps(_WHY_IDS)}.map((id) => [byId(id).textContent, byId(id).hidden]);
+STATE.read_only = false;
+await click("btn-global-refresh");
+out.after = {json.dumps(_WHY_IDS)}.map((id) => byId(id).hidden);
+""",
+    )
+
+    assert len({text for text, _hidden in out["why"]}) == 1
+    assert said in out["why"][0][0]
+    assert not any(hidden for _text, hidden in out["why"])
+    assert all(out["after"])
+
+
+@needs_node
+def test_read_only_pages_do_not_send_to_locked_settings(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+STATE.read_only = true;
+STATE.read_only_source = "settings";
+STATE.readiness.vault_ready = true;
+STATE.vault_config_snapshot.valid = false;
+await click("btn-global-refresh");
+routes["/api/history"] = () => [500, { error: "boom" }];
+await click("btn-history-reload");
+out.history = byId("history-output").textContent;
+out.buttons = byId("history-output").children.length;
+INBOX.writesEnabled = false;
+INBOX.rows = [];
+renderInboxList();
+out.inbox = byId("inbox-writes-hint").textContent;
+""",
+    )
+
+    assert out["history"].startswith("VAULT.yaml is invalid")
+    assert "Read-only mode must be turned off" in out["history"]
+    assert "DATACRON_READ_ONLY" in out["history"]
+    assert out["buttons"] == 1
+    assert out["inbox"] == "Read-only mode is on: the earlier text cannot be restored."
+
+
+@needs_node
+def test_a_page_that_blamed_vault_yaml_comes_back_once_it_is_good(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+STATE.readiness.vault_ready = true;
+STATE.vault_config_snapshot.valid = false;
+await click("btn-global-refresh");
+routes["/api/search"] = () => [500, { error: "boom" }];
+routes["/api/graph-health"] = () => [500, { error: "boom" }];
+byId("inp-search-query").value = "x";
+await click("btn-search-run");
+await click("btn-graph-analyze");
+const read = () => ["search-results-list", "graph-output"].map((id) => byId(id).textContent);
+out.broken = read();
+STATE.vault_config_snapshot.valid = true;
+await refreshState();
+out.repaired = read();
+""",
+    )
+
+    blamed = companion_i18n_bundle("en")["app"]["config_invalid_page"]
+    assert all(blamed in text for text in out["broken"])
+    assert not any(blamed in text for text in out["repaired"])

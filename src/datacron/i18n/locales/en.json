@@ -1113,7 +1113,9 @@
       "disabled_filter_pending": "Apply the filter first: press Enter or leave its field.",
       "label_value": "{label}: {value}",
       "disabled_nothing_to_archive": "The preview found nothing to archive.",
-      "disabled_checking": "Unavailable: a backup is being checked."
+      "disabled_checking": "Unavailable: a backup is being checked.",
+      "read_only_way_settings": "Read-only mode comes from the setting DATACRON_READ_ONLY of this computer: remove it, then close this window and start the Companion again.",
+      "read_only_way_policy": "Read-only mode is set by the policy of your organization: ask your administrator to change it."
     },
     "nav": {
       "primary_aria": "Primary navigation",
@@ -1827,7 +1829,8 @@
       "review_all_left_filtered_one": "{count} other change matches these filters and stays to be reviewed.",
       "review_all_left_filtered_other": "{count} other changes match these filters and stay to be reviewed.",
       "value_yes": "yes",
-      "value_no": "no"
+      "value_no": "no",
+      "writes_read_only_hint": "Read-only mode is on: the earlier text cannot be restored."
     },
     "settings": {
       "headline": "Vault Configuration (.datacron/VAULT.yaml) & Preferences",

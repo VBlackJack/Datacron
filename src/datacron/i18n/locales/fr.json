@@ -1113,7 +1113,9 @@
       "disabled_filter_pending": "Appliquez d'abord le filtre : appuyez sur Entrée ou quittez son champ.",
       "label_value": "{label} : {value}",
       "disabled_nothing_to_archive": "L'aperçu n'a rien trouvé à archiver.",
-      "disabled_checking": "Indisponible : une sauvegarde est en cours de vérification."
+      "disabled_checking": "Indisponible : une sauvegarde est en cours de vérification.",
+      "read_only_way_settings": "Le mode lecture seule vient du réglage DATACRON_READ_ONLY de cet ordinateur : retirez-le, puis fermez cette fenêtre et relancez le Companion.",
+      "read_only_way_policy": "Le mode lecture seule est posé par la politique de votre organisation : demandez à votre administrateur de la changer."
     },
     "nav": {
       "primary_aria": "Navigation principale",
@@ -1827,7 +1829,8 @@
       "review_all_left_filtered_one": "{count} autre changement correspond à ces filtres et reste à relire.",
       "review_all_left_filtered_other": "{count} autres changements correspondent à ces filtres et restent à relire.",
       "value_yes": "oui",
-      "value_no": "non"
+      "value_no": "non",
+      "writes_read_only_hint": "Le mode lecture seule est activé : l'état antérieur ne peut pas être restauré."
     },
     "settings": {
       "headline": "Configuration du Vault (.datacron/VAULT.yaml) & Préférences",

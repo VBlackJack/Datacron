@@ -430,6 +430,7 @@ _HTML_BODY: Final[str] = """
     <div id="policy-banner" class="banner" role="note" hidden>
       <p id="banner-read-only-settings" data-i18n="app.banner_read_only_settings" hidden></p>
       <p id="banner-read-only-policy" data-i18n="app.banner_read_only_policy" hidden></p>
+      <p id="banner-read-only-way" hidden></p>
       <p id="banner-read-only-configure" data-i18n="app.banner_read_only_configure" hidden></p>
       <p id="banner-policy-active" data-i18n="app.banner_policy_active" hidden></p>
     </div>
@@ -460,6 +461,7 @@ _HTML_BODY: Final[str] = """
           <button class="btn" id="home-cta-search" data-i18n="home.cta_search"></button>
           <button class="btn" id="home-cta-settings" data-i18n="home.cta_settings"></button>
         </div>
+        <p class="hint" id="why-home" hidden></p>
         <div class="row" id="home-restart" hidden>
           <p id="home-restart-text"></p>
           <button type="button" class="btn" id="btn-restart-dismiss"
@@ -511,6 +513,7 @@ _HTML_BODY: Final[str] = """
         <div class="row" id="row-backup-run">
           <button class="btn" id="btn-backup-run" data-i18n="home.backup_run" hidden></button>
         </div>
+        <p class="hint" id="why-backup" hidden></p>
         <p id="backup-result" role="status"></p>
         <div class="row" id="row-backup-list" hidden>
           <button type="button" class="btn" id="btn-backup-list" aria-expanded="false"
@@ -529,6 +532,7 @@ _HTML_BODY: Final[str] = """
             <button type="button" class="btn" id="btn-backup-list-refresh"
               data-i18n="backups.refresh"></button>
           </div>
+          <p class="hint" id="why-backup-verify" hidden></p>
           <p id="backup-verify-result" role="status"></p>
           <details id="backup-verify-details" hidden>
             <summary data-i18n="backups.details"></summary>
@@ -592,6 +596,7 @@ _HTML_BODY: Final[str] = """
           <button class="btn" id="btn-sync-rebuild" data-i18n="vaults.rebuild_now"></button>
           <span class="hint" id="topology-unsaved" data-i18n="vaults.unsaved" hidden></span>
         </div>
+        <p class="hint" id="why-vaults" hidden></p>
         <p class="hint" id="vaults-output-hint" data-i18n="vaults.output_hint"></p>
         <div tabindex="0" role="region" aria-label="" data-i18n-aria="vaults.output_label"
           id="vaults-output" class="mono-box panel" hidden></div>
@@ -622,6 +627,7 @@ _HTML_BODY: Final[str] = """
           <button class="btn btn-danger" id="btn-cleanup-only"
             data-i18n="vaults.cleanup_only_button"></button>
         </div>
+        <p class="hint" id="why-migrate" hidden></p>
       </div>
     </section>
 
@@ -701,6 +707,7 @@ _HTML_BODY: Final[str] = """
           <button class="btn btn-danger" id="btn-compact-apply"
             data-i18n="graph.compaction_apply_btn"></button>
         </div>
+        <p class="hint" id="why-compaction" hidden></p>
         <p class="hint" id="compact-preview-required" data-i18n="app.disabled_preview_required"
           hidden></p>
         <p class="hint" id="compact-write-off" data-i18n="app.disabled_write_off" hidden></p>
@@ -848,6 +855,7 @@ _HTML_BODY: Final[str] = """
             <div class="mono-box diff-box" id="inbox-full-diff" tabindex="0" role="region"
               aria-label="" data-i18n-aria="inbox.technical_detail" hidden></div>
           </details>
+          <p class="hint" id="why-inbox" hidden></p>
           <div class="row">
             <button class="btn" id="btn-inbox-review"
               data-i18n-aria="inbox.mark_reviewed_aria" hidden></button>
@@ -943,6 +951,7 @@ _HTML_BODY: Final[str] = """
           <span class="hint" id="lbl-cas-hash-title" data-i18n="settings.cas_hash_label"></span>
           <span class="badge" id="lbl-cas-hash" aria-labelledby="lbl-cas-hash-title"></span>
         </div>
+        <p class="hint" id="why-settings" hidden></p>
       </div>
     </section>
   </main>
@@ -1173,6 +1182,7 @@ const READ_ONLY_LOCKED_IDS = [
   "btn-inbox-review-all"
 ];
 // The buttons that would read or change the archives while a check reads one of them.
+let BACKUP_CHECKING = false;
 const BACKUP_CHECK_LOCKED_IDS = [
   "btn-backup-verify",
   "btn-backup-run",
@@ -1205,6 +1215,11 @@ const POLICY_BANNER_ID = "policy-banner";
 const FOLDER_BANNER_ID = "folder-banner";
 const FOLDER_MISSING_REASON_KEY = "app.disabled_folder_missing";
 const READ_ONLY_REASON_KEY = "app.disabled_read_only";
+// Where the way out of read-only mode is written, each beside the buttons it locks.
+const READ_ONLY_WHY_IDS = [
+  "banner-read-only-way", "why-home", "why-backup", "why-backup-verify", "why-vaults",
+  "why-migrate", "why-compaction", "why-inbox", "why-settings"
+];
 const PREVIEW_REQUIRED_REASON_KEY = "app.disabled_preview_required";
 const BACKSLASH = "\\\\";
 // The saved vaults and the days a compaction preview ran with; Apply stays locked until they
@@ -1411,6 +1426,20 @@ function applyBanner(gates) {
   const configure = document.getElementById("banner-read-only-configure");
   if (configure) configure.hidden = !gates.readOnly || gates.folderMissing;
   banner.hidden = !(gates.readOnly || gates.policyActive);
+  // The one sentence, the same everywhere, on where read-only mode was set and what to do.
+  const way = gates.readOnly ? i18nText(gates.readOnlySource === "policy"
+    ? "app.read_only_way_policy" : "app.read_only_way_settings") : "";
+  READ_ONLY_WHY_IDS.forEach((id) => {
+    const line = document.getElementById(id);
+    if (!line) return;
+    line.textContent = way;
+    line.hidden = !way;
+  });
+}
+
+function readOnlyWay() {
+  const why = document.getElementById("banner-read-only-way");
+  return why.textContent;
 }
 
 // Until the person touches the write box, it shows what the entries of this vault allow and
@@ -3092,12 +3121,38 @@ function configStops(boxId) {
   return !PANEL_STOPPED && boxId !== "backup-list-rows" && configInvalid();
 }
 
-// Trying again cannot succeed: the way on is the page that corrects the file.
+// The boxes that blame VAULT.yaml, each with the line it was given.
+const CONFIG_BLAMED = new Map();
+
+// Trying again cannot succeed: the way on is the page that corrects the file. In
+// read-only mode that page is locked too, so the sentence of Home is the one that holds.
 function renderConfigInvalid(box) {
   const line = document.createElement("p");
+  CONFIG_BLAMED.set(box.id, line);
+  if (serverGates().readOnly) {
+    line.textContent = i18nText("home.verdict_config_invalid_read_only") + " " + readOnlyWay();
+    box.replaceChildren(line);
+    return;
+  }
   line.setAttribute("data-i18n", "app.config_invalid_page");
   line.textContent = i18nText("app.config_invalid_page");
   box.replaceChildren(line, pageButton("home.cta_settings", "settings"));
+}
+
+// The file is good again: a box that still blames it would read as a failed repair.
+function forgetConfigBlame() {
+  CONFIG_BLAMED.forEach((line, boxId) => {
+    const box = document.getElementById(boxId);
+    if (box.children[0] !== line) return;
+    delete LOAD_FAILED[boxId];
+    if (boxId === "search-results-list") {
+      emptyResultsList();
+      return;
+    }
+    box.replaceChildren();
+    showPanel(boxId, false);
+  });
+  CONFIG_BLAMED.clear();
 }
 
 function pageButton(labelKey, tab) {
@@ -3587,7 +3642,14 @@ function renderInboxList() {
   document.getElementById("inbox-summary").textContent = missing ? "" : formatText(
     i18nText("inbox.summary"), { returned: INBOX.rows.length, total: INBOX.total });
   document.getElementById("btn-inbox-more").hidden = INBOX.rows.length >= INBOX.total;
-  document.getElementById("inbox-writes-hint").hidden = INBOX.writesEnabled;
+  const writes = document.getElementById("inbox-writes-hint");
+  writes.hidden = INBOX.writesEnabled;
+  // In read-only mode the write box is not the cause, and ticking it would change nothing.
+  const readOnly = serverGates().readOnly;
+  writes.setAttribute("data-i18n",
+    readOnly ? "inbox.writes_read_only_hint" : "inbox.writes_disabled_hint");
+  writes.textContent = i18nText(
+    readOnly ? "inbox.writes_read_only_hint" : "inbox.writes_disabled_hint");
   if (focusedId) focusInboxRow(focusedId);
   else if (active === list) list.focus({ preventScroll: true });
 }
@@ -4485,7 +4547,6 @@ function renderBackup(backup, readOnly) {
 let BACKUP_LIST = null;
 let BACKUP_LIST_ALL = false;
 let BACKUP_VERIFIED = null;
-let BACKUP_CHECKING = false;
 let BACKUP_POLL_MS = 2000;
 const STATUS_MAX_CHARS = 200;
 const BACKUP_ROWS_SHOWN = 5;
@@ -4824,6 +4885,7 @@ async function runBackupNow() {
 function renderState(state) {
   const kept = editedFieldValues();
   APP_STATE = state;
+  if (!configInvalid()) forgetConfigBlame();
   const prof = state.profile_snapshot.profile;
   applyTranslations(state.i18n, prof.ui_language);
   const rdy = state.readiness;

@@ -337,6 +337,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "when_today",
             "when_yesterday",
             "disabled_checking",
+            "read_only_way_settings",
+            "read_only_way_policy",
         ),
     ),
     (
@@ -1150,6 +1152,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "technical_only",
             "technical_fields",
             "technical_date",
+            "writes_read_only_hint",
         ),
     ),
     (
