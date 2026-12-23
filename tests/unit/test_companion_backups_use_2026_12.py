@@ -48,6 +48,9 @@ from .test_companion_backups_2026_12 import (
 __all__ = ["_private_machine"]
 
 _LAST_RUN: str = "2026-12-20T10:00:00+00:00"
+# The archives of this catalog are not real ones: what they hold cannot be counted.
+_NOT_KNOWN: dict[str, int | None] = {"held": None, "left_out": None}
+_RECORDED: dict[str, int | None] = {"held": None, "left_out": 3}
 
 
 @pytest.fixture(name="machine")
@@ -179,17 +182,17 @@ def test_a_damaged_archive_is_not_sent_to_another_file_of_its_folder(
 @pytest.mark.parametrize(
     ("settings", "created", "said"),
     [
-        ({"documents_left_out": 3}, _LAST_RUN, "left_out"),
+        ({"documents_left_out": 3}, _LAST_RUN, _RECORDED),
         ({"documents_left_out": 0}, _LAST_RUN, None),
-        ({"documents_left_out": None}, _LAST_RUN, "by_settings"),
-        ({"documents_left_out": 3}, "2026-12-03T10:00:00+00:00", "by_settings"),
+        ({"documents_left_out": None}, _LAST_RUN, _NOT_KNOWN),
+        ({"documents_left_out": 3}, "2026-12-03T10:00:00+00:00", _NOT_KNOWN),
         # What the last run took says nothing of an earlier archive.
-        ({"documents_left_out": 0}, "2026-12-03T10:00:00+00:00", "by_settings"),
-        ({"documents_left_out": None, "include_documents": True}, _LAST_RUN, "unknown"),
+        ({"documents_left_out": 0}, "2026-12-03T10:00:00+00:00", _NOT_KNOWN),
+        ({"documents_left_out": None, "include_documents": True}, _LAST_RUN, _NOT_KNOWN),
     ],
 )
 def test_each_archive_says_what_is_known_of_the_notes(
-    machine: _Machine, settings: dict[str, Any], created: str, said: str | None
+    machine: _Machine, settings: dict[str, Any], created: str, said: dict[str, int | None] | None
 ) -> None:
     _change(machine, {_FULL: {"created": created}}, **settings)
 
@@ -367,12 +370,14 @@ def test_an_archive_that_leaves_notes_out_is_never_only_complete(tmp_path: Path)
         tmp_path,
         _LISTED
         + """
+const notes = { held: 0, left_out: 2 };
 const answer = two({ offered: { date: "2026-12-20T10:00:00+00:00", folder: "D:/copies",
-  history: true, notes: "left_out" }, newer: null });
-answer.rows.forEach((row) => { row.notes = "left_out"; });
+  history: true, notes: notes }, newer: null });
+answer.rows.forEach((row) => { row.notes = notes; });
+out.date = formatWhen("2026-12-20T10:00:00+00:00");
 await open(answer);
 const copyOf = items()[0].children[1];
-out.badges = copyOf.children.map((child) => [child.textContent, child.className]).slice(0, 2);
+out.badges = copyOf.children.map((child) => [child.textContent, child.className]).slice(0, 3);
 out.choice = byId("backup-restore-choice").textContent;
 routes["/api/backup/verify"] = () => [200, { status: "verified", files: 5 }];
 await click("btn-backup-verify");
@@ -382,12 +387,18 @@ out.verdict = byId("backup-verify-result").textContent;
 
     assert out["badges"] == [
         ["complete", "badge badge-warn"],
-        ["without your other notes", "badge badge-warn"],
+        ["holds none of your other notes", "badge badge-warn"],
+        ["2 files left out", "badge badge-warn"],
     ]
-    assert out["choice"] == "It does not hold your other notes."
+    assert out["choice"] == (
+        f"The copy offered for a restore is the one of {out['date']}, in D:/copies. "
+        "It holds none of your other notes. 2 of your files were left out of it when "
+        "it was made."
+    )
     assert out["verdict"] == (
         "The last copy was checked: 5 files read back as written. It does not hold "
-        "everything. It does not hold your other notes."
+        "everything. 2 of your files were left out of it when it was made. It holds "
+        "none of your other notes."
     )
 
 
@@ -496,8 +507,8 @@ out.run = byId("btn-backup-run").className;
     )
 
     assert out["scope"] == (
-        "Your other notes will be taken by the next successful backup: nothing says that "
-        "the archives already written hold them."
+        "Your other notes will be taken by the next successful backup. The archives "
+        "already written may not hold them."
     )
     assert out["run"] == "btn btn-primary"
 
@@ -1078,7 +1089,7 @@ def test_the_card_says_that_an_older_copy_may_lack_the_notes(machine: _Machine) 
     card = _card(machine)
 
     assert (card["documents_excluded"], card["documents_pending"]) == (False, False)
-    assert card["last_copy"]["notes"] == "unknown"
+    assert card["last_copy"]["notes"] == _NOT_KNOWN
 
 
 def test_the_folder_and_the_reason_of_the_card_speak_of_the_same_copy(
@@ -1138,7 +1149,7 @@ def test_the_card_words_an_older_copy_and_the_one_that_is_lost(tmp_path: Path) -
             "date": "2026-11-10T10:00:00+00:00",
             "folder": "E:/Sent",
             "older": True,
-            "notes": "by_settings",
+            "notes": {"held": 0, "left_out": None},
             "lost": {"date": "2026-11-20T10:00:00+00:00", "folder": "C:/L", "why": "missing"},
         },
     }
@@ -1153,7 +1164,7 @@ out.badge = byId("backup-badge").textContent;
 
     assert out["last"].startswith("Older complete copy: ")
     assert "Last complete copy:" not in out["last"]
-    assert "According to the settings, it does not hold your other notes." in out["last"]
+    assert "It holds none of your other notes." in out["last"]
     assert "was written in C:/L, but it cannot be found now." in out["last"]
     assert out["badge"] == "Copy not found"
 

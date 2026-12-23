@@ -21,19 +21,25 @@ when the person asks for the list, and never waited for longer than a set time.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import stat
+import sys
 import threading
 import time
-from collections.abc import Iterator, Mapping
+import zipfile
+import zlib
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, Final
+from typing import IO, Any, Final, TypeAlias, TypeVar
 
 from datacron.backup import BackupError, powershell_quoted, printable, shows_as_is
+from datacron.backup.archive import MANIFEST_NAME, cloud_only
+from datacron.backup.layout import DOCS_ROLE, LAYOUT_SINGLE, MEMORY_ROLE
 from datacron.backup.runner import KIND_DESTINATION, KIND_LOCAL, verify_named_archive
 from datacron.backup.settings import ArchiveRecord, BackupProfile
 from datacron.backup_health import find_profile, read_backup_health
@@ -43,8 +49,15 @@ from datacron.backup_health import find_profile, read_backup_health
 from datacron.companion import api
 from datacron.companion.folders import CompanionRefusalError
 from datacron.config_contract import read_companion_profile
-from datacron.core.config import Settings, get_settings
+from datacron.core.config import (
+    MEMORY_ROOT_SUBFOLDERS,
+    RUNBOOK_MARKDOWN_SUFFIX,
+    SIDECAR_DIR_NAME,
+    get_settings,
+)
+from datacron.core.vault import SKIPPED_FOLDERS
 from datacron.i18n import SUPPORTED_LOCALES, t
+from datacron.setup_wizard import DEFAULT_WRITE_SUBFOLDERS
 
 __all__ = [
     "backing_up",
@@ -75,10 +88,20 @@ _INCOMPLETE: Final[str] = "incomplete"
 _FAILED_CHECK: Final[str] = "failed_check"
 # The card looks at the current folders only: a copy elsewhere was not looked at.
 _UNSEEN: Final[str] = "unseen"
-# What an archive holds of the person's own notes; nothing is said when it holds them.
-_NOTES_LEFT_OUT: Final[str] = "left_out"
-_NOTES_BY_SETTINGS: Final[str] = "by_settings"
-_NOTES_UNKNOWN: Final[str] = "unknown"
+# The manifest names the folders the assistants write in before it lists the files: only
+# that head is read, never more than this.
+_MANIFEST_FILES_MARK: Final[bytes] = b'\n "files": ['
+_MANIFEST_HEAD_CHUNK: Final[int] = 64 * 1024
+_MANIFEST_HEAD_BYTES: Final[int] = 8 * 1024**2
+# The top folders the program creates itself: what they hold is no other note of the
+# person. A folder the person opened to the assistants is theirs, and is counted.
+_PROGRAM_FOLDERS: Final[dict[str, frozenset[str]]] = {
+    MEMORY_ROLE: frozenset(name.casefold() for name in MEMORY_ROOT_SUBFOLDERS),
+    DOCS_ROLE: frozenset(
+        name.casefold()
+        for name in (*MEMORY_ROOT_SUBFOLDERS, *DEFAULT_WRITE_SUBFOLDERS, SIDECAR_DIR_NAME)
+    ),
+}
 # Refusals of an archive that was read and found wrong. Their own words send the person
 # to another file of the same folder, which may hold none: the panel names the copy to
 # use instead, and keeps the words of the check under the details.
@@ -118,6 +141,11 @@ class _Check(threading.Thread):
     def run(self) -> None:
         try:
             _check(self.path, self.locale, self.outcome)
+            # Counted in the copy just read, whatever the list could count.
+            if self.outcome.get("status") == "verified":
+                counted = _held(self.path, read=True)
+                if counted is not None:
+                    self.outcome["held"] = len(counted.paths)
         finally:
             status = self.outcome.get("status")
             # A read error marks nothing in the catalog, nor does a busy settings file:
@@ -157,6 +185,25 @@ _STARTING = threading.Lock()
 _FAILED: set[Path] = set()
 # The vaults, by profile key, whose backup this panel process is running.
 _BACKING_UP: set[str] = set()
+
+
+@dataclass(frozen=True)
+class _Counted:
+    """The person's other notes counted in one archive."""
+
+    paths: frozenset[str]
+    # Whether one of them is outside every folder the assistants write in: an archive
+    # takes those folders with or without the other notes.
+    apart: bool
+
+
+# What was counted in each archive, with the size and the time of the file that was
+# read; and the counts going on, one per folder like the looks.
+_COUNTS: dict[Path, tuple[int, int, _Counted]] = {}
+_COUNTING: dict[str, tuple[threading.Thread, dict[Path, _Counted], frozenset[Path]]] = {}
+_Found = TypeVar("_Found")
+# What is said of the person's notes in one archive; None when there is nothing to add.
+_Notes: TypeAlias = dict[str, int | None] | None
 
 
 def checking(records: list[ArchiveRecord]) -> bool:
@@ -223,39 +270,224 @@ def _look_at(records: list[ArchiveRecord], found: dict[Path, str]) -> None:
         found[record.path] = _PRESENT if is_file else _MISSING
 
 
-def _presence(records: list[ArchiveRecord]) -> dict[Path, str]:
+def _presence(records: list[ArchiveRecord], deadline: float | None = None) -> dict[Path, str]:
     """Return what was seen of each archive; one not seen in time is absent."""
+    if deadline is None:
+        deadline = time.monotonic() + _PRESENCE_SECONDS
+    return _gather(_LOOKING, _look_at, records, deadline)
+
+
+def _gather(
+    going: dict[str, tuple[threading.Thread, dict[Path, _Found], frozenset[Path]]],
+    work: Callable[[list[ArchiveRecord], dict[Path, _Found]], None],
+    records: list[ArchiveRecord],
+    deadline: float,
+) -> dict[Path, _Found]:
+    """Run ``work`` once per folder and return what it had found by the deadline."""
     folders: dict[str, list[ArchiveRecord]] = {}
     for record in records:
         folders.setdefault(record.directory, []).append(record)
-    deadline = time.monotonic() + _PRESENCE_SECONDS
-    looks = [_look(directory, held) for directory, held in folders.items()]
-    seen: dict[Path, str] = {}
+    looks = [_look(going, work, directory, held) for directory, held in folders.items()]
+    seen: dict[Path, _Found] = {}
     for held, (thread, found, covered) in zip(folders.values(), looks, strict=True):
         thread.join(max(0.0, deadline - time.monotonic()))
         seen.update(dict(found))
         # A look joined from another request may have been started for fewer archives.
         rest = [record for record in held if record.path not in covered]
         if rest and not thread.is_alive():
-            again, more, _covered = _look(rest[0].directory, rest)
+            again, more, _covered = _look(going, work, rest[0].directory, rest)
             again.join(max(0.0, deadline - time.monotonic()))
             seen.update(dict(more))
     return seen
 
 
 def _look(
-    directory: str, records: list[ArchiveRecord]
-) -> tuple[threading.Thread, dict[Path, str], frozenset[Path]]:
+    going: dict[str, tuple[threading.Thread, dict[Path, _Found], frozenset[Path]]],
+    work: Callable[[list[ArchiveRecord], dict[Path, _Found]], None],
+    directory: str,
+    records: list[ArchiveRecord],
+) -> tuple[threading.Thread, dict[Path, _Found], frozenset[Path]]:
     """Return the look going at one folder, or start one for these archives."""
-    look = _LOOKING.get(directory)
+    look = going.get(directory)
     # A look already going, from another window, is waited for and not doubled.
     if look is None or not look[0].is_alive():
-        found: dict[Path, str] = {}
-        thread = threading.Thread(target=_look_at, args=(records, found), daemon=True)
+        found: dict[Path, _Found] = {}
+        thread = threading.Thread(target=work, args=(records, found), daemon=True)
         look = (thread, found, frozenset(record.path for record in records))
-        _LOOKING[directory] = look
+        going[directory] = look
         thread.start()
     return look
+
+
+def _manifest_head(member: IO[bytes]) -> dict[str, Any] | None:
+    """Return what a manifest says before its list of files, without reading that list."""
+    head = b""
+    while len(head) < _MANIFEST_HEAD_BYTES:
+        chunk = member.read(_MANIFEST_HEAD_CHUNK)
+        if not chunk:
+            break
+        head += chunk
+        end = head.find(_MANIFEST_FILES_MARK)
+        if end >= 0:
+            value = json.loads(head[:end].rstrip(b", \n") + b"}")
+            return value if isinstance(value, dict) else None
+    return None
+
+
+def _documents_prefix(folders: list[dict[str, str]]) -> str:
+    """Return where a documents vault kept inside the memory vault is, as the archive
+    names it; empty when it is elsewhere.
+
+    A run without the other notes then files the folders of that vault under the memory:
+    the two default write folders, side by side, say where it is.
+    """
+    named = {f["path"].casefold() for f in folders if f["role"] == MEMORY_ROLE}
+    defaults = [n.casefold() for n in DEFAULT_WRITE_SUBFOLDERS if n not in MEMORY_ROOT_SUBFOLDERS]
+    for path in named:
+        parent, separator, _name = path.rpartition("/")
+        if separator and all(f"{parent}/{name}" in named for name in defaults):
+            return f"{parent}/"
+    return ""
+
+
+def _other_notes(path: Path) -> _Counted | None:
+    """Count the person's other notes in the directory of an archive; None when not known.
+
+    ``docs/`` holds the documents vault and ``memory/`` the memory vault, whose other
+    files a run with the other notes also takes.
+    """
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+            with archive.open(MANIFEST_NAME) as member:
+                manifest = _manifest_head(member)
+        if manifest is None:
+            return None
+        # In a single vault one root serves both roles: the role of a folder says nothing.
+        single = manifest["layout"] == LAYOUT_SINGLE
+        named = [*manifest["write_folders"], manifest["runbook_vault"]]
+        folders = [folder for folder in named if folder is not None]
+        inside = "" if single else _documents_prefix(folders)
+        written = tuple(
+            f"{role}/{folder['path']}/".casefold()
+            for folder in folders
+            # "." is the whole vault: it sets no note apart from the others.
+            if folder["path"] != "."
+            for role in ((DOCS_ROLE, MEMORY_ROLE) if single else (folder["role"],))
+        )
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        RuntimeError,
+        NotImplementedError,
+        EOFError,
+        RecursionError,
+        zipfile.BadZipFile,
+        zlib.error,
+    ):
+        return None
+    paths: set[str] = set()
+    apart = False
+    for name in names:
+        folded = name.casefold()
+        role, _separator, relative = folded.partition("/")
+        if role == MEMORY_ROLE and inside and relative.startswith(inside):
+            role, relative = DOCS_ROLE, relative[len(inside) :]
+        program = _PROGRAM_FOLDERS.get(role)
+        parts = relative.split("/")
+        if (
+            program is None
+            or not relative.endswith(RUNBOOK_MARKDOWN_SUFFIX)
+            or (len(parts) > 1 and parts[0] in program)
+            or any(part.startswith(".") or part in SKIPPED_FOLDERS for part in parts)
+        ):
+            continue
+        # Interned: the archives of one vault hold mostly the same names.
+        paths.add(sys.intern(f"{role}/{relative}"))
+        apart = apart or not folded.startswith(written)
+    return _Counted(frozenset(paths), apart)
+
+
+def _held(path: Path, *, read: bool = False) -> _Counted | None:
+    """Return the count of one archive, reading it only when the file has changed.
+
+    ``read`` says the whole file has just been read: opening it downloads nothing.
+    """
+    try:
+        status = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    known = _COUNTS.get(path)
+    if known is not None and known[:2] == (status.st_size, status.st_mtime_ns):
+        return known[2]
+    # Another file under the same name: what was counted no longer holds.
+    _COUNTS.pop(path, None)
+    if not read and cloud_only(status):
+        return None
+    counted = _other_notes(path)
+    if counted is not None:
+        _COUNTS[path] = (status.st_size, status.st_mtime_ns, counted)
+    return counted
+
+
+def _remembered(record: ArchiveRecord) -> _Counted | None:
+    """Return the count already in memory for an archive; nothing is opened or looked at."""
+    known = _COUNTS.get(record.path)
+    return None if known is None or known[0] != record.size else known[2]
+
+
+def _count_at(records: list[ArchiveRecord], found: dict[Path, _Counted]) -> None:
+    """Count the archives of one folder, one answer at a time."""
+    for record in records:
+        counted = _held(record.path)
+        if counted is not None:
+            found[record.path] = counted
+
+
+def _counts(
+    records: list[ArchiveRecord], seen: Mapping[Path, str], deadline: float
+) -> dict[Path, _Counted]:
+    """Return the counts of the archives seen, as far as the time of the look allows."""
+    present = [record for record in records if seen.get(record.path) == _PRESENT]
+    held = _gather(_COUNTING, _count_at, present, deadline)
+    for record in present:
+        counted = _remembered(record)
+        if counted is not None:
+            held.setdefault(record.path, counted)
+    return held
+
+
+async def _look_and_count(
+    records: list[ArchiveRecord], deadline: float
+) -> tuple[dict[Path, str], dict[Path, _Counted]]:
+    """Look at each folder and count its archives as soon as its own look ends.
+
+    A folder that does not answer must not use the time of the ones that do.
+    """
+
+    async def one(
+        folder: list[ArchiveRecord],
+    ) -> tuple[dict[Path, str], dict[Path, _Counted]]:
+        seen = await asyncio.to_thread(_presence, folder, deadline)
+        # The copy offered and the one a check reads are counted first.
+        choice = _choose(folder, seen)
+        first = [choice.offered, choice.target] if choice else []
+        ordered = [*(record for record in first if record is not None), *folder]
+        once = list({record.path: record for record in ordered}.values())
+        return seen, await asyncio.to_thread(_counts, once, seen, deadline)
+
+    folders: dict[str, list[ArchiveRecord]] = {}
+    for record in records:
+        folders.setdefault(record.directory, []).append(record)
+    seen: dict[Path, str] = {}
+    held: dict[Path, _Counted] = {}
+    for looked, counted in await asyncio.gather(*(one(folder) for folder in folders.values())):
+        seen.update(looked)
+        held.update(counted)
+    return seen, held
 
 
 def _runs(records: list[ArchiveRecord]) -> list[list[ArchiveRecord]]:
@@ -322,19 +554,108 @@ def _choose(records: list[ArchiveRecord], seen: Mapping[Path, str]) -> _Choice |
     return _Choice(newest, offered, why, target)
 
 
-def _notes(profile: BackupProfile, record: ArchiveRecord, settings: Settings) -> str | None:
+def _notes(
+    profile: BackupProfile, record: ArchiveRecord, counted: _Counted | None, lacking: bool
+) -> _Notes:
     """Say what is known of the person's own notes in one archive.
 
-    Only the last run that succeeded recorded what it left out, and only of its own
-    archives. For any other one the settings of today give a guess, said as one, and
-    never that it holds everything: they may have changed since it was written.
+    What it holds is counted in the archive; what was left out is a fact recorded by the
+    last run that succeeded, about its own archives, and none left out is not "unknown".
+    The settings of today say nothing of either: they may have changed since it was
+    written. ``lacking`` says that another backup holds notes that this one does not.
     """
-    left_out = profile.documents_left_out
-    if left_out is not None and record.created == profile.last_success:
-        return _NOTES_LEFT_OUT if left_out else None
-    if not profile.include_documents and api._settings_leave_documents_out(profile, settings):
-        return _NOTES_BY_SETTINGS
-    return _NOTES_UNKNOWN
+    left_out = profile.documents_left_out if record.created == profile.last_success else None
+    # Nothing was left out by its run, and it was not counted: there is nothing to add.
+    if counted is None and left_out == 0:
+        return None
+    notes: dict[str, int | None] = {
+        "held": None if counted is None else len(counted.paths),
+        "left_out": left_out,
+    }
+    if lacking:
+        notes["lacking"] = True
+    return notes
+
+
+def _holds_more(
+    copy: ArchiveRecord,
+    base: ArchiveRecord,
+    seen: Mapping[Path, str],
+    held: Mapping[Path, _Counted],
+) -> bool:
+    """Whether a copy that can be read holds notes that ``base`` does not."""
+    counted = held.get(copy.path)
+    return (
+        counted is not None
+        and _sound(copy)
+        and seen.get(copy.path) in (_PRESENT, _UNSEEN)
+        and not counted.paths <= held[base.path].paths
+    )
+
+
+def _lacking(
+    records: list[ArchiveRecord],
+    seen: Mapping[Path, str],
+    held: Mapping[Path, _Counted],
+    record: ArchiveRecord,
+) -> bool:
+    """Whether an archive with nothing of its own lacks notes that another one holds."""
+    counted = held.get(record.path)
+    return (
+        counted is not None
+        and not counted.apart
+        and any(_holds_more(copy, record, seen, held) for copy in records)
+    )
+
+
+def _holding(
+    records: list[ArchiveRecord],
+    seen: Mapping[Path, str],
+    held: Mapping[Path, _Counted],
+    named: ArchiveRecord | None,
+) -> dict[str, Any] | None:
+    """Name a backup that holds notes the one in view lacks.
+
+    Said when the newest backup, or the copy named, holds nothing but what the assistants
+    write in. The two archives are compared name by name: a folder of the person's own
+    that was opened to the assistants since is still in the newer one. The newest backup
+    that holds more is named. An older one with notes outside the assistants' folders
+    takes its place only when it holds more notes: one note renamed in such a folder
+    must not hide the backup that holds all the others. Outside is judged against the
+    folders of the archive's own day, so it alone does not say that a copy holds more.
+    """
+    runs = _runs(records)
+    if not runs:
+        return None
+    newest = next((copy for copy in runs[0] if copy.path in held), None)
+    about = [copy for copy in (named, newest) if copy is not None and copy.path in held]
+    if all(held[copy.path].apart for copy in about):
+        return None
+    base = about[0]
+    own = None if named is None else held.get(named.path)
+    more: list[ArchiveRecord] = []
+    for run in runs:
+        # The sentences about the copy named already say what it holds.
+        if named is not None and run[0].set_id == named.set_id and (own is None or own.apart):
+            break
+        more += [copy for copy in run if _holds_more(copy, base, seen, held)]
+    if not more:
+        return None
+    copy = more[0]
+    full = next((item for item in more if held[item.path].apart), None)
+    if full is not None and len(held[full.path].paths) > len(held[copy.path].paths):
+        copy = full
+    holding: dict[str, Any] = {
+        "date": copy.created,
+        "folder": printable(copy.directory),
+        "held": len(held[copy.path].paths),
+    }
+    if not copy.complete:
+        holding["incomplete"] = True
+    # With no copy named, the sentence says which backup it was compared with.
+    if named is None:
+        holding["compared"] = base.created
+    return holding
 
 
 def _named_copy(
@@ -365,15 +686,61 @@ def _named_copy(
     return view
 
 
+def _card_notes(
+    profile: BackupProfile, record: ArchiveRecord, seen: Mapping[Path, str]
+) -> dict[str, Any]:
+    """Say what the card says of the notes, from counts in memory: no archive is opened."""
+    held: dict[Path, _Counted] = {}
+    for item in profile.archives:
+        counted = _remembered(item)
+        if counted is not None and seen.get(item.path) in (_PRESENT, _UNSEEN):
+            held[item.path] = counted
+    view: dict[str, Any] = {}
+    lacking = _lacking(profile.archives, seen, held, record)
+    notes = _notes(profile, record, held.get(record.path), lacking)
+    # Of a copy that is not there, only what its run recorded is worth saying.
+    there = seen.get(record.path) in (_PRESENT, _UNSEEN)
+    if notes is not None and (there or notes["left_out"]):
+        view["notes"] = notes
+    holding = _holding(profile.archives, seen, held, record)
+    if holding is not None:
+        view["holding"] = holding
+    return view
+
+
+def _failed_copy(
+    records: list[ArchiveRecord],
+    newest: list[ArchiveRecord],
+    last: ArchiveRecord,
+    told: list[ArchiveRecord],
+) -> dict[str, Any]:
+    """Name a copy of the newest or last complete backup whose check failed."""
+    failed = [item for item in newest if not _sound(item)]
+    failed += [c for c in records if c.set_id == last.set_id and not _sound(c)]
+    if not failed:
+        return {}
+    other = next((item for item in failed if item not in told), None)
+    shown = other or failed[0]
+    return {
+        "check_failed": {
+            "date": shown.created,
+            "folder": printable(shown.directory),
+            "said": other is None,
+        }
+    }
+
+
 def card_copy(
-    profile: BackupProfile, known: str | None, settings: Settings
+    profile: BackupProfile, known: str | None, looked: Mapping[Path, str] | None = None
 ) -> dict[str, Any] | None:
     """Say which complete copy the Home card can name, by the rule of the list.
 
     Nothing when no record proves it: an empty catalog, or a newest complete record
     older than ``known``, the last complete backup the settings remember. Only the
     folders of the newest run and of the newest complete one are looked at, for a
-    set time: the page load tests no other disk.
+    set time: the page load tests no other disk. No archive is opened: the notes come
+    from a count already in memory. ``looked`` is what a list has just seen, in place
+    of a look of its own.
     """
     complete = [record for record in profile.archives if record.complete]
     if not complete:
@@ -388,10 +755,13 @@ def card_copy(
     folders = {record.directory for record in newest} | {
         record.directory for record in complete if record.set_id == last.set_id
     }
-    seen = _presence([record for record in profile.archives if record.directory in folders])
-    for record in profile.archives:
-        if record.directory not in folders:
-            seen[record.path] = _UNSEEN
+    if looked is None:
+        seen = _presence([record for record in profile.archives if record.directory in folders])
+        for record in profile.archives:
+            if record.directory not in folders:
+                seen[record.path] = _UNSEEN
+    else:
+        seen = dict(looked)
     choice = _choose(profile.archives, seen)
     if choice is None:
         return None
@@ -400,9 +770,7 @@ def card_copy(
     # With nothing to offer, the card names the copy that the reason is about.
     record = choice.offered or _why_not(last_run, seen)[1]
     view = _named_copy(record, profile.archives, seen, offered=choice.offered is not None)
-    notes = _notes(profile, record, settings)
-    if notes is not None:
-        view["notes"] = notes
+    view.update(_card_notes(profile, record, seen))
     if choice.why is not None and record.set_id != newest[0].set_id:
         view["newer"] = {"date": newest[0].created, "why": choice.why}
     # The failed copies that a sentence of the card already names.
@@ -420,16 +788,7 @@ def card_copy(
             }
             if why == _FAILED_CHECK:
                 told.append(lost)
-    failed = [item for item in newest if not _sound(item)]
-    failed += [c for c in profile.archives if c.set_id == last.set_id and not _sound(c)]
-    if failed:
-        other = next((item for item in failed if item not in told), None)
-        shown = other or failed[0]
-        view["check_failed"] = {
-            "date": shown.created,
-            "folder": printable(shown.directory),
-            "said": other is None,
-        }
+    view.update(_failed_copy(profile.archives, newest, last, told))
     return view
 
 
@@ -456,7 +815,8 @@ async def list_companion_backups(
     if vault_root is None:
         return {"state": "no_vault", **empty}
     base = settings.memory_root or vault_root
-    state = read_backup_health(base, vault_root).state
+    health = read_backup_health(base, vault_root)
+    state = health.state
     if state in ("none", "moved", "unreadable"):
         return {"state": state, **empty}
     found = find_profile(base)
@@ -464,9 +824,14 @@ async def list_companion_backups(
         return {"state": "none", **empty}
     profile = found[1]
     records = sorted(profile.archives, key=lambda record: record.sequence, reverse=True)
-    seen = await asyncio.to_thread(_presence, records)
+    # One time limit for the look and the count together.
+    deadline = time.monotonic() + _PRESENCE_SECONDS
+    seen, held = await _look_and_count(records, deadline)
     choice = _choose(records, seen)
     offered = choice.offered if choice else None
+    card = None
+    if health.status is not None:
+        card = card_copy(profile, health.status.last_complete, seen)
     check = None
     older_target = None
     if choice is not None:
@@ -475,7 +840,12 @@ async def list_companion_backups(
         )
         if choice.target.set_id != choice.newest[0].set_id:
             older_target = {"date": choice.target.created}
-    notes = {record.path: _notes(profile, record, settings) for record in records}
+    notes = {
+        record.path: _notes(
+            profile, record, held.get(record.path), _lacking(records, seen, held, record)
+        )
+        for record in records
+    }
     newer = None
     if choice is not None and choice.why is not None:
         newer = {"date": choice.newest[0].created, "why": choice.why}
@@ -486,6 +856,9 @@ async def list_companion_backups(
         "offered": None if offered is None else _offered(offered, notes),
         "newer": newer,
         "older_target": older_target,
+        "holding": _holding(records, seen, held, offered),
+        # The card again, now that the archives are counted.
+        "card": card,
         # The copy being read, so that a page can follow a check it did not start.
         "running": check.record.name if check is not None and check.is_alive() else None,
         "older": bool(choice) and len(_runs(records)) > 1,
@@ -520,7 +893,7 @@ def _going(records: list[ArchiveRecord]) -> _Check | None:
     return None
 
 
-def _offered(record: ArchiveRecord, notes: Mapping[Path, str | None]) -> dict[str, Any]:
+def _offered(record: ArchiveRecord, notes: Mapping[Path, _Notes]) -> dict[str, Any]:
     return {
         "name": record.name,
         "date": record.created,
@@ -531,7 +904,9 @@ def _offered(record: ArchiveRecord, notes: Mapping[Path, str | None]) -> dict[st
 
 
 def _listed_check(
-    check: _Check | None, seen: Mapping[Path, str], notes: Mapping[Path, str | None]
+    check: _Check | None,
+    seen: Mapping[Path, str],
+    notes: Mapping[Path, _Notes],
 ) -> dict[str, Any] | None:
     """Return what the list says of a check, and count a finished one as told."""
     if check is None:

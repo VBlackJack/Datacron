@@ -555,9 +555,12 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "restore_hint_two",
             "hide",
             "offered",
-            "notes_left_out",
-            "notes_by_settings",
+            "notes_held_one",
+            "notes_held_other",
+            "notes_none",
             "notes_unknown",
+            "notes_left_out_one",
+            "notes_left_out_other",
             "why_incomplete",
             "why_failed_check",
             "why_missing",
@@ -573,9 +576,18 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "verify_offered",
             "verified_offered_one",
             "verified_offered_other",
-            "verified_left_out",
-            "verified_by_settings",
+            "verified_held_one",
+            "verified_held_other",
+            "verified_none",
+            "verified_left_out_one",
+            "verified_left_out_other",
             "verified_unknown",
+            "other_holds_one",
+            "other_holds_other",
+            "other_holds_incomplete_one",
+            "other_holds_incomplete_other",
+            "other_compared",
+            "damaged",
             "details",
             "check_see_list",
             "check_see_list_failed",
@@ -2744,7 +2756,7 @@ def _backup_view(
         view["emptied"] = describe_emptied(status, locale=lang)
         profile = _backup_profile(settings.memory_root or vault_root)
         if profile is not None:
-            view["last_copy"] = backups.card_copy(profile, status.last_complete, settings)
+            view["last_copy"] = backups.card_copy(profile, status.last_complete)
             view["new_destination"] = _nothing_in_destination(profile)
             view["documents_excluded"] = _documents_excluded(profile, settings)
             # The settings now take every note, and no run has said what it took since.
