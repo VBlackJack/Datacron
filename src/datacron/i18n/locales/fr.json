@@ -1019,7 +1019,19 @@
       "disabled_folder_missing": "Indisponible : un dossier de vault est introuvable. Voir l'avis en haut de la page.",
       "disabled_unsaved": "Indisponible : enregistrez d'abord les dossiers.",
       "locked_by_policy": "{label} (verrouillé par la politique)",
-      "banner_read_only_configure": "Une exception : Configurer sur la page Clients MCP reste disponible, et laisse les assistants seulement capables de lire."
+      "banner_read_only_configure": "Une exception : Configurer sur la page Clients MCP reste disponible, et laisse les assistants seulement capables de lire.",
+      "panel_stopped": "Le panneau s'est arrêté. Rouvrez Datacron Companion (depuis le menu Démarrer sous Windows, ou avec la commande datacron companion) et utilisez la nouvelle fenêtre. Si une action était en cours, vérifiez son résultat dans cette nouvelle fenêtre.",
+      "no_answer": "Le panneau ne répond plus.",
+      "disconnected": "Déconnecté",
+      "progress_sync": "Mise à jour de l'index...",
+      "progress_rebuild": "Reconstruction de tout l'index, cela peut prendre plusieurs minutes. Laissez cette fenêtre ouverte.",
+      "progress_migration": "Copie et vérification de votre mémoire. Laissez cette fenêtre ouverte.",
+      "progress_compaction": "Compaction des notes de journal. Laissez cette fenêtre ouverte.",
+      "progress_named": "En cours : {action}.",
+      "progress": "En cours...",
+      "loading": "Chargement...",
+      "load_failed": "Cette liste n'a pas pu être chargée.",
+      "retry": "Réessayer"
     },
     "nav": {
       "primary_aria": "Navigation principale",
@@ -1104,7 +1116,8 @@
       "backup_moved_no_command": "La sauvegarde régulière enregistre encore {old}. La commande pour la changer sera affichée quand le dossier sera retrouvé.",
       "backup_unreadable_no_command": "Les réglages de sauvegarde de cet ordinateur sont illisibles. La commande pour les réparer sera affichée quand le dossier sera retrouvé.",
       "backup_documents_left_out_one": "{count} fichier du vault n'est pas dans l'archive. Pour le prendre dans les sauvegardes régulières, lancez : {command}",
-      "backup_documents_left_out_other": "{count} fichiers du vault ne sont pas dans l'archive. Pour les prendre dans les sauvegardes régulières, lancez : {command}"
+      "backup_documents_left_out_other": "{count} fichiers du vault ne sont pas dans l'archive. Pour les prendre dans les sauvegardes régulières, lancez : {command}",
+      "state_not_loaded": "État non chargé"
     },
     "vaults": {
       "headline": "Topologie des Vaults, Dual-Vault & Indexation",
@@ -1481,7 +1494,8 @@
       "check_recovery": "Récupération des écritures",
       "check_backup": "Sauvegarde",
       "status_manual": "À faire à la main",
-      "manual_step_summary": "Étape à la main pour {names} : Datacron ne peut pas vérifier qu'elle est faite. Voir la page Clients MCP."
+      "manual_step_summary": "Étape à la main pour {names} : Datacron ne peut pas vérifier qu'elle est faite. Voir la page Clients MCP.",
+      "checking": "Vérification en cours..."
     },
     "inbox": {
       "headline": "Boîte de réception mémoire : relire ce qui a été écrit",

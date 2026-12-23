@@ -107,6 +107,7 @@ body {
   transition: background 0.15s, color 0.15s;
 }
 .nav-btn:hover { background: var(--highlight); color: var(--text-primary); }
+.nav-btn:disabled, .list-item:disabled { opacity: 0.6; cursor: progress; }
 .nav-btn.active {
   background: var(--highlight);
   color: var(--text-primary);
@@ -218,6 +219,7 @@ input:disabled, textarea:disabled, select:disabled {
 .field-error { color: var(--error); overflow-wrap: anywhere; }
 .banner p { overflow-wrap: anywhere; }
 #folder-banner { border-color: var(--error); }
+#stopped-banner { border-color: var(--error); }
 #backup-card[data-state="failed"] { border-left: 4px solid var(--error); }
 #backup-card[data-state="late"], #backup-card[data-state="incomplete"] {
   border-left: 4px solid var(--warning);
@@ -372,6 +374,7 @@ _HTML_BODY: Final[str] = """
       <p id="banner-read-only-configure" data-i18n="app.banner_read_only_configure" hidden></p>
       <p id="banner-policy-active" data-i18n="app.banner_policy_active" hidden></p>
     </div>
+    <div id="stopped-banner" class="banner" role="alert" hidden></div>
     <div id="profile-banner" class="banner" role="alert" hidden></div>
     <div id="folder-banner" class="banner" hidden>
       <p id="folder-banner-text" role="alert"></p>
@@ -386,7 +389,7 @@ _HTML_BODY: Final[str] = """
       </div>
       <div class="card">
         <div class="row">
-          <span id="home-status-badge" class="badge badge-ok"></span>
+          <span id="home-status-badge" class="badge" hidden></span>
           <button class="btn btn-primary" id="home-cta-sync" data-i18n="home.cta_sync"></button>
           <button class="btn" id="home-cta-vaults" data-i18n="home.cta_configure"></button>
           <button class="btn" id="home-cta-search" data-i18n="home.cta_search"></button>
@@ -394,15 +397,15 @@ _HTML_BODY: Final[str] = """
         <div class="grid-4">
           <div class="stat-box">
             <div class="stat-label" data-i18n="home.card_notes"></div>
-            <div class="stat-value" id="stat-notes">0</div>
+            <div class="stat-value" id="stat-notes">-</div>
           </div>
           <div class="stat-box">
             <div class="stat-label" data-i18n="home.card_chunks"></div>
-            <div class="stat-value" id="stat-chunks">0</div>
+            <div class="stat-value" id="stat-chunks">-</div>
           </div>
           <div class="stat-box">
             <div class="stat-label" data-i18n="home.card_generation"></div>
-            <div class="stat-value" id="stat-gen">0</div>
+            <div class="stat-value" id="stat-gen">-</div>
           </div>
           <div class="stat-box">
             <div class="stat-label" data-i18n="home.card_mode"></div>
@@ -749,6 +752,7 @@ _HTML_BODY: Final[str] = """
 </div>
 <footer class="status-bar">
   <div class="status-text">
+    <span id="status-progress" role="status"></span>
     <span id="status-message" role="status" aria-live="polite"></span>
     <span id="status-error" class="status-error" role="alert"></span>
   </div>
@@ -762,6 +766,11 @@ let APP_STATE = null;
 // the fields edited since, and fails with a conflict if the file changed meanwhile.
 let VAULT_CFG_BASE = null;
 let BUSY = false;
+// The panel process no longer answers: said once in a banner until a request succeeds.
+let PANEL_STOPPED = false;
+// The label of the running action, and whether it has said something of its own.
+let ACTION_LABEL = "";
+let ACTION_SAID = false;
 let PENDING_FOCUS = null;
 let CONNECTED_ANNOUNCED = false;
 let GRAPH_CACHE = null;
@@ -790,6 +799,7 @@ function formatText(template, params) {
 
 // "warn" is for an action that worked with a reserve: announced, but not called an error.
 function setStatus(text, isError) {
+  if (BUSY) ACTION_SAID = true;
   const statusEl = document.getElementById("status-message");
   const errorEl = document.getElementById("status-error");
   const failed = Boolean(isError && errorEl);
@@ -809,15 +819,72 @@ function markStatusAsError() {
   if (statusEl) setStatus(statusEl.textContent, true);
 }
 
-async function apiCall(path, method = "GET", body = null) {
+// What a request is doing, in words. A migration preview says nothing: a question follows it.
+function progressText(path, method, body) {
+  const data = body || {};
+  if (path === "/api/sync") {
+    return i18nText(data.rebuild ? "app.progress_rebuild" : "app.progress_sync");
+  }
+  if (path === "/api/migrate") return data.preview ? "" : i18nText("app.progress_migration");
+  // The backup button has said its own sentence before the request.
+  if (path === "/api/backup") return "";
+  if (path === "/api/compact-memory" && !data.dry_run) return i18nText("app.progress_compaction");
+  if (method === "GET") return i18nText("app.loading");
+  return ACTION_LABEL
+    ? formatText(i18nText("app.progress_named"), { action: ACTION_LABEL })
+    : i18nText("app.progress");
+}
+
+// Said when a request leaves, so never while a question is still open or after a Cancel. A
+// plain reload that follows the action keeps the sentence of the action itself.
+function showProgress(path, method, body) {
+  const line = document.getElementById("status-progress");
+  const text = progressText(path, method, body);
+  if (!line || !text || (method === "GET" && line.textContent)) return;
+  if (line.textContent !== text) line.textContent = text;
+  // The sentence of an earlier action would read as the answer to this one.
+  const said = document.getElementById("status-message");
+  if (!ACTION_SAID && said) said.textContent = "";
+}
+
+function showPanelStopped() {
+  PANEL_STOPPED = true;
+  const banner = document.getElementById("stopped-banner");
+  if (!banner) return;
+  const notice = i18nText("app.panel_stopped");
+  if (banner.textContent !== notice) banner.textContent = notice;
+  banner.hidden = false;
+  setBadge(document.getElementById("home-status-badge"), "error",
+    i18nText("app.disconnected"));
+}
+
+function hidePanelStopped() {
+  PANEL_STOPPED = false;
+  const banner = document.getElementById("stopped-banner");
+  if (banner) banner.hidden = true;
+  if (APP_STATE) renderHome(APP_STATE);
+}
+
+// "quiet" is for a request nobody asked for: its failure is left to the caller, unannounced.
+async function apiCall(path, method = "GET", body = null, quiet = false) {
   const headers = { "X-Datacron-Token": SESSION_TOKEN };
   if (body !== null) headers["Content-Type"] = "application/json";
-  const res = await fetch(path, {
-    method,
-    headers,
-    body: body !== null ? JSON.stringify(body) : null
-  });
-  const rawText = await res.text();
+  if (BUSY && !quiet) showProgress(path, method, body);
+  let res = null;
+  let rawText = "";
+  try {
+    res = await fetch(path, {
+      method,
+      headers,
+      body: body !== null ? JSON.stringify(body) : null
+    });
+    rawText = await res.text();
+  } catch (networkErr) {
+    if (quiet) throw networkErr;
+    showPanelStopped();
+    throw new Error(i18nText("app.no_answer"));
+  }
+  if (PANEL_STOPPED) hidePanelStopped();
   let data = {};
   if (rawText) {
     try {
@@ -1490,6 +1557,8 @@ async function runAction(btn, fn) {
     return;
   }
   BUSY = true;
+  ACTION_SAID = false;
+  ACTION_LABEL = (btn && btn.textContent) || "";
   PENDING_FOCUS = null;
   // A new action supersedes the refusal an earlier one left under a field.
   clearFieldErrors();
@@ -1523,6 +1592,8 @@ async function runAction(btn, fn) {
       btn.textContent = origText;
     }
     document.body.removeAttribute("aria-busy");
+    const progress = document.getElementById("status-progress");
+    if (progress) progress.textContent = "";
     BUSY = false;
     refreshActionAvailability();
     const pendingFocus = PENDING_FOCUS;
@@ -1808,6 +1879,10 @@ function applyTranslations(i18n, currentLang) {
 }
 
 function activateTab(tabName, moveFocus) {
+  // A message belongs to the page it was said on. Without a first state it explains every
+  // empty page, so it stays.
+  const shown = document.querySelector(".page.active");
+  if (!BUSY && APP_STATE && shown && shown.id !== "tab-" + tabName) setStatus("");
   document.querySelectorAll(".nav-btn").forEach((btn) => {
     const isActive = btn.getAttribute("data-tab") === tabName;
     btn.classList.toggle("active", isActive);
@@ -2326,6 +2401,38 @@ function forgetStats() {
   if (stats) stats.replaceChildren();
 }
 
+// The box of a list that could not be loaded says so and holds the way to try again: an
+// empty box would read as "nothing there".
+function renderLoadFailure(box, retry) {
+  const line = document.createElement("p");
+  line.setAttribute("data-i18n", "app.load_failed");
+  line.textContent = i18nText("app.load_failed");
+  const again = document.createElement("button");
+  again.type = "button";
+  again.className = "btn";
+  again.setAttribute("data-i18n", "app.retry");
+  again.textContent = i18nText("app.retry");
+  again.addEventListener("click", () => runAction(again, async () => {
+    await retry();
+    focusAfterAction(box);
+  }));
+  box.replaceChildren(line, again);
+}
+
+async function loadInto(boxId, retry, load) {
+  const box = document.getElementById(boxId);
+  const waiting = i18nText(boxId === "doctor-output" ? "doctor.checking" : "app.loading");
+  box.textContent = waiting;
+  try {
+    await load();
+  } catch (err) {
+    // A folder that is gone has its own notice: trying again would not answer it.
+    if (!FOLDER_REFUSAL_CODES.includes(err.code)) renderLoadFailure(box, retry);
+    else if (box.textContent === waiting) box.textContent = "";
+    throw err;
+  }
+}
+
 // A diagnosis or metrics the server refuses leave no earlier result on screen.
 const FOLDER_REFUSAL_CODES = ["folder_missing", "not_folder", "unreachable"];
 
@@ -2374,7 +2481,13 @@ function renderDoctor(report) {
 }
 
 async function loadDoctor() {
-  renderDoctor(await fetchDiagnosis("/api/doctor"));
+  await loadInto("doctor-output", loadDiagnostics,
+    async () => renderDoctor(await fetchDiagnosis("/api/doctor")));
+}
+
+async function loadDiagnostics() {
+  await loadDoctor();
+  await loadStats();
 }
 
 function renderStats(stats) {
@@ -2429,7 +2542,8 @@ function renderStats(stats) {
 }
 
 async function loadStats() {
-  renderStats(await fetchDiagnosis("/api/stats"));
+  await loadInto("doctor-stats-output", loadStats,
+    async () => renderStats(await fetchDiagnosis("/api/stats")));
 }
 
 async function downloadAuditExport(fmt) {
@@ -2604,6 +2718,17 @@ function clearInboxDetail() {
   renderInboxActions("");
 }
 
+function forgetInbox() {
+  INBOX.loaded = false;
+  INBOX.rows = [];
+  INBOX.total = 0;
+  INBOX.stateHash = null;
+  clearInboxDetail();
+  document.getElementById("inbox-summary").textContent = "";
+  document.getElementById("btn-inbox-more").hidden = true;
+  document.getElementById("inbox-writes-hint").hidden = true;
+}
+
 // Redraws what the inbox shows from its held state, so a language switch retranslates it.
 function renderInboxAll() {
   if (!INBOX.loaded) return;
@@ -2662,7 +2787,19 @@ async function openInboxRow(operationId) {
 
 async function loadInbox(append) {
   const offset = append ? INBOX.rows.length : 0;
-  const res = await apiCall("/api/inbox?" + inboxFilterParams(offset).toString());
+  const list = document.getElementById("inbox-list");
+  if (!append && !INBOX.rows.length) list.textContent = i18nText("app.loading");
+  let res = null;
+  try {
+    res = await apiCall("/api/inbox?" + inboxFilterParams(offset).toString());
+  } catch (err) {
+    // Rows already shown stay when only the next ones fail.
+    if (!append) {
+      forgetInbox();
+      renderLoadFailure(list, () => loadInbox(false));
+    }
+    throw err;
+  }
   const firstAppended = append && res.operations.length ? res.operations[0].operation_id : null;
   INBOX.rows = append ? INBOX.rows.concat(res.operations) : res.operations;
   INBOX.total = res.total;
@@ -3161,11 +3298,7 @@ function renderState(state) {
     forgetCompactionPreview();
     LAST_SEARCH_RES = null;
     SELECTED_SEARCH_INDEX = 0;
-    INBOX.loaded = false;
-    INBOX.rows = [];
-    INBOX.total = 0;
-    INBOX.stateHash = null;
-    clearInboxDetail();
+    forgetInbox();
     renderInboxList();
     [
       "backup-result",
@@ -3204,6 +3337,19 @@ async function refreshState(saved) {
   const st = await apiCall("/api/state");
   forgetEdits(saved);
   renderState(st);
+}
+
+// Without a first state the page holds no fact: it says so instead of showing zeros.
+async function loadFirstState() {
+  try {
+    await refreshState();
+  } catch (err) {
+    if (!APP_STATE && !PANEL_STOPPED) {
+      setBadge(document.getElementById("home-status-badge"), "error",
+        i18nText("home.state_not_loaded"));
+    }
+    throw err;
+  }
 }
 
 function collectProfileDraft() {
@@ -3518,6 +3664,7 @@ async function saveLanguage() {
     APP_STATE.profile_snapshot = res.profile_snapshot;
     applyTranslations(res.i18n, lang);
     setStatus(res.i18n.app.connected);
+    renderProfileBanner(APP_STATE.profile_snapshot);
     renderHome(APP_STATE);
     renderMemoryHint(APP_STATE);
     await redrawBackup();
@@ -3769,6 +3916,16 @@ function renderSearchResults(res) {
   renderSearchPreview(items[SELECTED_SEARCH_INDEX]);
 }
 
+async function loadHistory() {
+  await loadInto("history-output", loadHistory,
+    async () => renderHistory(await apiCall("/api/history", "POST", {})));
+}
+
+async function loadGraph() {
+  await loadInto("graph-output", loadGraph,
+    async () => renderGraph(await apiCall("/api/graph-health", "POST", {})));
+}
+
 async function executeSearch() {
   SELECTED_SEARCH_INDEX = 0;
   LAST_SEARCH_REQUEST = {
@@ -3776,8 +3933,11 @@ async function executeSearch() {
     folder: document.getElementById("inp-search-folder").value,
     mode: document.getElementById("sel-search-mode").value
   };
-  const res = await apiCall("/api/search", "POST", LAST_SEARCH_REQUEST);
-  renderSearchResults(res);
+  let res = null;
+  await loadInto("search-results-list", executeSearch, async () => {
+    res = await apiCall("/api/search", "POST", LAST_SEARCH_REQUEST);
+    renderSearchResults(res);
+  });
   if (res && res.error) {
     setStatus(searchErrorParts(res.error).headline);
     markStatusAsError();
@@ -3937,7 +4097,7 @@ window.addEventListener("DOMContentLoaded", () => {
       activateTab(tabName, true);
       if (tabName === "inbox" && !INBOX.loaded) runAction(null, () => loadInbox(false));
       if (tabName === "doctor" && !DOCTOR_LOADED) {
-        runAction(null, async () => { await loadDoctor(); await loadStats(); });
+        runAction(null, loadDiagnostics);
       }
     });
   });
@@ -3999,8 +4159,8 @@ window.addEventListener("DOMContentLoaded", () => {
   });
   const graphBtn = document.getElementById("btn-graph-analyze");
   graphBtn.addEventListener("click", () => runAction(graphBtn, async () => {
-    const out = await apiCall("/api/graph-health", "POST", {});
-    renderGraph(out);
+    await loadGraph();
+    const out = GRAPH_CACHE;
     setStatus(pluralText("graph.analysis_done", out.broken_link_count, { notes: out.total_notes }));
   }));
   const compactPrevBtn = document.getElementById("btn-compact-preview");
@@ -4021,9 +4181,8 @@ window.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btn-mcp-write-keep").addEventListener("click", keepEachRight);
   const historyBtn = document.getElementById("btn-history-reload");
   historyBtn.addEventListener("click", () => runAction(historyBtn, async () => {
-    const out = await apiCall("/api/history", "POST", {});
-    renderHistory(out);
-    setStatus(pluralText("history.reloaded", (out.operations || []).length, {}));
+    await loadHistory();
+    setStatus(pluralText("history.reloaded", (HISTORY_CACHE.operations || []).length, {}));
   }));
   const auditJsonBtn = document.getElementById("btn-audit-export-json");
   auditJsonBtn.addEventListener("click", () => runAction(auditJsonBtn, () =>
@@ -4085,7 +4244,7 @@ window.addEventListener("DOMContentLoaded", () => {
       }
     }
   });
-  runAction(null, refreshState);
+  runAction(null, loadFirstState);
 });
 """
 

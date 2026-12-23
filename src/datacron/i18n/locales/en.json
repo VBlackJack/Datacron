@@ -1019,7 +1019,19 @@
       "disabled_folder_missing": "Unavailable: a vault folder cannot be found. See the notice at the top of the page.",
       "disabled_unsaved": "Unavailable: save the folders first.",
       "locked_by_policy": "{label} (locked by policy)",
-      "banner_read_only_configure": "One exception: Configure on the MCP Clients page stays available, and leaves the assistants able only to read."
+      "banner_read_only_configure": "One exception: Configure on the MCP Clients page stays available, and leaves the assistants able only to read.",
+      "panel_stopped": "The panel has stopped. Open Datacron Companion again (from the Start menu on Windows, or with the command datacron companion) and use the new window. If an action was running, check its result there.",
+      "no_answer": "The panel no longer answers.",
+      "disconnected": "Disconnected",
+      "progress_sync": "Updating the index...",
+      "progress_rebuild": "Rebuilding the whole index, this can take several minutes. Keep this window open.",
+      "progress_migration": "Copying and checking your memory. Keep this window open.",
+      "progress_compaction": "Compacting the journal notes. Keep this window open.",
+      "progress_named": "In progress: {action}.",
+      "progress": "In progress...",
+      "loading": "Loading...",
+      "load_failed": "This list could not be loaded.",
+      "retry": "Try again"
     },
     "nav": {
       "primary_aria": "Primary navigation",
@@ -1104,7 +1116,8 @@
       "backup_moved_no_command": "The regular backup still saves {old}. The command to change it will be shown once the folder is found.",
       "backup_unreadable_no_command": "The backup settings of this computer cannot be read. The command to repair them will be shown once the folder is found.",
       "backup_documents_left_out_one": "{count} file of the vault is not in the archive. To take it in the regular backups, run: {command}",
-      "backup_documents_left_out_other": "{count} files of the vault are not in the archive. To take them in the regular backups, run: {command}"
+      "backup_documents_left_out_other": "{count} files of the vault are not in the archive. To take them in the regular backups, run: {command}",
+      "state_not_loaded": "State not loaded"
     },
     "vaults": {
       "headline": "Vault Topology, Dual-Vault & Indexing",
@@ -1481,7 +1494,8 @@
       "check_recovery": "Write recovery",
       "check_backup": "Backup",
       "status_manual": "To do by hand",
-      "manual_step_summary": "Manual step for {names}: Datacron cannot check that it was done. See the MCP Clients page."
+      "manual_step_summary": "Manual step for {names}: Datacron cannot check that it was done. See the MCP Clients page.",
+      "checking": "Checking..."
     },
     "inbox": {
       "headline": "Memory Inbox: review what was written",
