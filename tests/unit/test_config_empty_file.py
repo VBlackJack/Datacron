@@ -27,6 +27,7 @@ from datacron.config_contract import (
 )
 from datacron.core.config import load_vault_config
 from datacron.core.paths import sidecar_vault_config
+from datacron.i18n import t
 
 _HOLDS_NOTHING: Final[tuple[str, ...]] = (
     "",
@@ -54,7 +55,8 @@ def test_the_server_loader_and_the_panel_snapshot_both_refuse(tmp_path: Path, co
 
     assert snapshot.present
     assert not snapshot.valid
-    assert snapshot.errors == ["VAULT.yaml top-level value must be a mapping"]
+    assert snapshot.errors == [t("config_contract.vault_yaml_empty")]
+    assert "empty" in snapshot.errors[0]
 
 
 @pytest.mark.parametrize("content", _HOLDS_NOTHING)

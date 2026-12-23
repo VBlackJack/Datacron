@@ -1797,6 +1797,7 @@
   "config_contract": {
     "pending_batch": "Un lot d'organisation est toujours en attente : VAULT.yaml n'a pas été modifié. Écrivez une note ou démarrez le serveur Datacron pour le récupérer ; s'il reste en attente, exécutez `datacron ops inspect` et annulez la modification qu'il nomme ; si un programme tient un fichier laissé par le lot, fermez ce programme, puis écrivez une note. Réessayez ensuite.",
     "outside_allowed_write_roots": "Refus de modifier VAULT.yaml hors de allowed_write_roots de la stratégie d'entreprise.",
+    "vault_yaml_empty": "VAULT.yaml est vide ou ne contient que des commentaires.",
     "vault_yaml_too_large": "VAULT.yaml dépasse la limite de {limit} octets que le serveur accepte de charger.",
     "vault_yaml_write_too_large": "Écriture de VAULT.yaml refusée : le résultat ferait {size} octets, au-delà de la limite de {limit} octets que le serveur accepte de charger."
   },
