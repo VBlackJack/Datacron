@@ -267,10 +267,11 @@ its `regex:` line. To add ripgrep:
 
 ## How do I update Datacron?
 
-1. Rerun the latest `Datacron-Setup.exe` and choose **Keep** when it finds your existing
+1. Close your AI assistants and the Datacron control panel.
+2. Rerun the latest `Datacron-Setup.exe` and choose **Keep** when it finds your existing
    configuration, or run `python -m pip install --upgrade datacron` for a PyPI install.
-2. Restart your AI clients so they load the new version.
-3. Run `datacron doctor` to confirm that everything is still wired up.
+3. Restart your AI clients so they load the new version.
+4. Run `datacron doctor` to confirm that everything is still wired up.
 
 ## What if my antivirus blocks a file during a backup?
 

@@ -43,6 +43,7 @@ L'installeur n'est pas signé. Tu peux vérifier que ta copie est bien celle qui
 4. Compare les caractères affichés avec ceux placés devant `Datacron-Setup.exe` dans
    `SHA256SUMS`. Les majuscules et les minuscules ne comptent pas.
 5. S'ils diffèrent, supprime le fichier et ne le lance pas.
+6. Ferme la fenêtre PowerShell.
 
 ### Le lancer
 
@@ -56,10 +57,10 @@ L'installeur n'est pas signé. Tu peux vérifier que ta copie est bien celle qui
 
 ### Page "Où sont vos notes ?"
 
-1. Sous **Dossier du vault de documentation :**, garde le dossier proposé, ou clique sur
+1. Sous **Dossier de vos notes :**, garde le dossier proposé, ou clique sur
    **Parcourir...** et choisis le dossier des notes que tu as déjà (Obsidian, fichiers `.md`).
    Tout ton dossier utilisateur est refusé.
-2. Laisse cochée la case **Indexer ce vault maintenant**, pour que ton assistant puisse chercher
+2. Laisse cochée la case **Indexer mes notes maintenant (recommandé)**, pour que ton assistant puisse chercher
    dans tes notes tout de suite.
 3. Laisse décochée la case **Garder la mémoire dans un dossier séparé**, sauf si tu veux que ce
    que Datacron retient soit rangé à part de tes notes.
@@ -69,9 +70,11 @@ L'installeur n'est pas signé. Tu peux vérifier que ta copie est bien celle qui
 
 ### Page "Dossier de la mémoire" (seulement si tu as coché la case de la mémoire)
 
-1. Sous **Dossier du vault mémoire :**, clique sur **Parcourir...** et choisis un dossier en
+1. Sous **Dossier de la mémoire :**, clique sur **Parcourir...** et choisis un dossier en
    dehors de ton dossier de notes. Datacron y garde `.datacron/` (index, configuration,
-   historique) et `_memory/`, et laisse ton dossier de notes intact.
+   historique) et `_memory/`, pas dans ton dossier de notes. Si tu autorises l'écriture, `_drafts`
+   et `_journal` sont quand même créés dans ton dossier de notes : seul `_memory` va dans le dossier
+   de la mémoire.
 2. Clique sur **Suivant**.
 
 ### Page "Dossier des runbooks" (seulement si tu as coché la case des runbooks)
@@ -104,11 +107,14 @@ L'installeur n'est pas signé. Tu peux vérifier que ta copie est bien celle qui
 1. Pour permettre à tes assistants IA de créer et de mettre à jour des notes, coche **Autoriser
    mes assistants IA à écrire des notes (dans 3 sous-dossiers dédiés uniquement)**. Ils écrivent
    alors seulement dans `_memory`, `_drafts` et `_journal` (et dans le dossier des runbooks, si
-   ton vault en utilise). Case décochée, ils peuvent seulement lire tes notes, et Datacron ne
-   retient rien d'une conversation à l'autre.
-2. Coche **Retenir cette autorisation pour les assistants IA installés plus tard** seulement si tu
+   ton vault en utilise). Avec un dossier de mémoire séparé, `_drafts` et `_journal` sont quand
+   même créés dans ton dossier de notes : seul `_memory` va dans le dossier de la mémoire.
+2. Case décochée à la première installation, ils peuvent seulement lire tes notes, et Datacron ne
+   retient rien d'une conversation à l'autre, sauf si tu avais déjà autorisé l'écriture dans ce
+   dossier. Pour une mise à jour, voir la [section 3](#3-réinstaller-garder-ou-réinitialiser).
+3. Coche **Retenir cette autorisation pour les assistants IA installés plus tard** seulement si tu
    veux donner la même autorisation aux assistants que tu ajouteras ensuite.
-3. Clique sur **Suivant**.
+4. Clique sur **Suivant**.
 
 ### Page "Dossier de destination" (première installation seulement)
 
@@ -118,8 +124,11 @@ L'installeur n'est pas signé. Tu peux vérifier que ta copie est bien celle qui
 
 1. Lis le résumé : **Vos notes :**, **Dossier de la mémoire :** et **Dossier des runbooks :** si
    tu les as choisis, et une ligne qui commence par **Les assistants IA peuvent écrire :**.
-2. Pour changer quelque chose, clique sur **Précédent**. Sinon, clique sur **Installer**.
-3. Patiente. Avec l'indexation cochée, la fenêtre indique **Connexion de vos assistants IA et
+2. **Les assistants IA peuvent écrire : non, sauf si vous l'aviez déjà autorisé dans ce dossier**
+   veut dire que cette installation ne donne aucune nouvelle autorisation : tes assistants ne
+   peuvent écrire que si tu l'avais autorisé dans ce dossier auparavant.
+3. Pour changer quelque chose, clique sur **Précédent**. Sinon, clique sur **Installer**.
+4. Patiente. Avec l'indexation cochée, la fenêtre indique **Connexion de vos assistants IA et
    lecture de vos notes. Cela peut prendre plusieurs minutes.**
 
 ### Dernière page, "Fin de l'installation de Datacron"
@@ -142,8 +151,9 @@ L'installeur n'est pas signé. Tu peux vérifier que ta copie est bien celle qui
    Begin memory-dependent work with session_context; if unavailable, read _memory/INIT.md with get_note.
    ```
 
-3. **Cursor seulement :** ses règles pour tous les projets se collent à la main. Ouvre
-   PowerShell, lance la commande ci-dessous, puis colle dans Cursor, dans **Settings > Rules**, le
+3. **Cursor seulement :** ses règles pour tous les projets se collent à la main. Ouvre une
+   nouvelle fenêtre PowerShell (une fenêtre ouverte avant l'installation ne connaît pas
+   `datacron`), lance la commande ci-dessous, puis colle dans Cursor, dans **Settings > Rules**, le
    bloc qu'elle affiche :
 
    ```powershell
@@ -171,15 +181,25 @@ doit annoncer la version épinglée. La désinstallation retire tous ces fichier
 
 ## 2. Le choix du vault
 
-Le vault est **ton dossier de notes** : la source de vérité. En mode Single-Vault,
-l'installeur ajoute seulement `.datacron/` ; en mode Dual-Vault, `.datacron/` et `_memory/`
-sont placés dans le Vault Mémoire dédié pour que ton dossier de notes principal reste
-100 % intact. Si tu pointes vers un dossier qui n'existe pas encore, il est créé.
+Le vault est **ton dossier de notes** : la source de vérité. Datacron y ajoute `.datacron/`, et
+`_memory`, `_drafts` et `_journal` si tu autorises l'écriture. En mode Dual-Vault, `.datacron/` et
+`_memory/` sont placés dans le Vault Mémoire dédié ; `_drafts` et `_journal` restent dans ton
+dossier de notes. Si tu pointes vers un dossier qui n'existe pas encore, il est créé.
 
 ## 3. Réinstaller (Garder ou Réinitialiser)
 
-Lance le nouveau `Datacron-Setup.exe` par-dessus l'ancienne installation. Les pages reviennent avec
+Ferme d'abord tes assistants IA et le panneau de contrôle de Datacron, et laisse finir une
+sauvegarde en cours. Lance ensuite le nouveau `Datacron-Setup.exe` par-dessus l'ancienne
+installation. Les pages reviennent avec
 les dossiers de la dernière fois, et **Dossier de destination** n'est pas réaffichée.
+
+Si quelque chose utilise encore Datacron après ton clic sur **Installer**, une page
+**Préparation de l'installation** dit que Datacron est en cours d'utilisation et doit être fermé
+pour être mis à jour :
+
+1. Garde **Arrêter les applications automatiquement**.
+2. Continue avec le bouton en bas de la fenêtre.
+3. Après l'installation, rouvre ton assistant IA.
 
 Avant la page suivante, l'installeur peut poser une question :
 
@@ -224,8 +244,13 @@ Sur les dossiers et la case d'écriture lors d'une réinstallation :
   est **Non**. Rien n'est demandé quand une politique système impose la lecture seule.
 
 Si tu pointes vers un **autre vault**, la configuration remplace d'abord les entrées de tes
-assistants, et seulement ensuite les anciens fichiers Datacron rangés dans l'ancien dossier sont
-supprimés. Une configuration qui échoue laisse tes assistants et le dossier mémorisé tels quels.
+assistants, puis retire les entrées Datacron qu'une version antérieure avait écrites dans l'ancien
+dossier. Tes notes, `_memory` et `.datacron` y restent ; rien n'est supprimé.
+
+Si la configuration échoue avant d'atteindre un assistant, rien ne bouge : tes assistants et le
+dossier mémorisé restent tels quels. Si seuls certains assistants n'ont pas pu être modifiés, les
+autres utilisent déjà le nouveau dossier et l'installeur le mémorise : corrige le problème qu'il
+nomme, puis relance l'installeur.
 
 ## 4. Raccourcis du menu Démarrer
 

@@ -280,11 +280,12 @@ backend utilisé sur sa ligne `regex:`. Pour ajouter ripgrep :
 
 ## Comment mettre à jour Datacron ?
 
-1. Relance le dernier `Datacron-Setup.exe` et choisis **Garder** quand il trouve ta
+1. Ferme tes assistants IA et le panneau de contrôle de Datacron.
+2. Relance le dernier `Datacron-Setup.exe` et choisis **Garder** quand il trouve ta
    configuration existante, ou lance `python -m pip install --upgrade datacron` pour une
    installation PyPI.
-2. Redémarre tes clients IA pour qu'ils chargent la nouvelle version.
-3. Lance `datacron doctor` pour confirmer que tout est toujours branché.
+3. Redémarre tes clients IA pour qu'ils chargent la nouvelle version.
+4. Lance `datacron doctor` pour confirmer que tout est toujours branché.
 
 ## Que se passe-t-il si mon antivirus bloque un fichier pendant une sauvegarde ?
 

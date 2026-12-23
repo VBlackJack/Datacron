@@ -113,8 +113,8 @@ Tu peux vider n'importe quel autre de ces dossiers : l'archive est complète. Ta
 contient pas de nouveau des fichiers et fait partie de ta configuration, le passage, `--json`,
 `backup verify`, `backup list`, `datacron doctor` et le Companion disent depuis quelle archive il
 est vide et combien de fichiers il contenait : c'est l'archive à ouvrir si tu veux les récupérer.
-`backup verify` et `import --dry-run` disent alors que ses fichiers sont intacts et qu'elle ne
-contient pas tout.
+Pour la nouvelle archive, `backup verify` et `import --dry-run` disent alors que ses fichiers sont
+intacts et qu'elle ne contient pas tout.
 
 Un autre cas est un problème : un volume était monté sur le dossier lors d'une sauvegarde
 précédente, et le dossier est maintenant vide et n'est plus un point de montage. Remonte le volume.
@@ -128,14 +128,18 @@ dossiers qu'il n'attend plus.
 
 Tout le déménagement dans l'ordre, pour ne rien oublier :
 
-1. **Ancien ordinateur :** arrête tes clients IA.
+1. **Ancien ordinateur :** arrête tes assistants IA.
 2. **Ancien ordinateur :** exporte avec `--include-docs`, pour que tous tes fichiers partent, pas
    seulement la mémoire.
 3. **Nouvel ordinateur :** installe Datacron.
-4. **Nouvel ordinateur :** importe dans de nouveaux dossiers.
-5. **Nouvel ordinateur :** fais pointer tes clients IA sur ces dossiers.
-6. **Nouvel ordinateur :** configure de nouveau la sauvegarde. Ses réglages ne voyagent pas.
-7. **Ancien ordinateur :** arrête sa sauvegarde planifiée.
+4. **Nouvel ordinateur :** contrôle l'archive avec `--dry-run`, qui n'écrit rien.
+5. **Nouvel ordinateur :** importe dans de nouveaux dossiers.
+6. **Nouvel ordinateur :** fais pointer tes assistants IA sur ces dossiers.
+7. **Nouvel ordinateur :** si l'import a listé d'autres dossiers d'écriture, ajoute-les à
+   `DATACRON_WRITE_PATHS`.
+8. **Nouvel ordinateur :** demande à ton assistant une note que tu connais.
+9. **Nouvel ordinateur :** configure de nouveau la sauvegarde. Ses réglages ne voyagent pas.
+10. **Ancien ordinateur :** arrête sa sauvegarde planifiée.
 
 Le détail suit. Sur l'ancien ordinateur :
 
@@ -173,11 +177,10 @@ datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Not
      - Garde **Garder ma configuration Datacron actuelle (recommandé)**.
      - Coche **Autoriser mes assistants IA à écrire des notes (dans 3 sous-dossiers dédiés
        uniquement)**.
-   - **Installé sans l'installeur :** lance la commande `datacron setup` affichée par l'import. Avec
-     le programme installé, cette commande met aussi à jour les dossiers que l'installeur mémorise,
-     quand toutes les entrées des assistants de ton compte sont lisibles et nomment les mêmes
-     dossiers de notes et de mémoire. Les raccourcis du menu Démarrer ouvrent encore l'ancien
-     dossier tant que l'installeur n'a pas été relancé.
+     - Préfère cela à la commande `datacron setup` affichée par l'import : cette commande marche
+       aussi, mais les raccourcis du menu Démarrer ouvrent encore le dossier temporaire tant que tu
+       n'as pas relancé l'installeur.
+   - **Installé sans l'installeur :** lance la commande `datacron setup` affichée par l'import.
 6. Si l'import a listé d'autres dossiers d'écriture, ajoute-les à `DATACRON_WRITE_PATHS` dans
    l'entrée du client.
 7. Ouvre ton client IA et demande-lui de chercher une note que tu connais.

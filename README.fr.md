@@ -25,7 +25,7 @@ stdio d'interroger et de maintenir un vault Markdown sans envoyer tout le vault 
    Windows peut donc afficher une fenêtre bleue : uniquement pour ce fichier venu de cette page,
    après l'avoir [comparé à `SHA256SUMS`](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/installation-windows.md#contrôler-le-fichier-recommandé),
    clique sur **Informations complémentaires**, puis sur **Exécuter quand même**.
-2. Choisis ton dossier de notes comme vault et laisse cochée la case **Indexer ce vault maintenant**. Ton
+2. Choisis ton dossier de notes comme vault et laisse cochée la case **Indexer mes notes maintenant (recommandé)**. Ton
    assistant peut lire les notes mais pas les modifier : l'écriture reste désactivée tant que tu
    ne la coches pas.
 3. Termine, puis redémarre Claude Desktop (ou ton client) pour qu'il charge Datacron. Claude

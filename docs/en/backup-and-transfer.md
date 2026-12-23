@@ -103,7 +103,8 @@ files from an earlier archive: `datacron backup list` shows them.
 You may empty any other of these folders: the archive is complete. Until the folder holds files
 again or leaves your configuration, the run, `--json`, `backup verify`, `backup list`,
 `datacron doctor` and the Companion say since which archive it is empty and how many files it held:
-that is the archive to open if you want them back.
+that is the archive to open if you want them back. For the new archive, `backup verify` and
+`import --dry-run` then say that its files are intact and that it does not hold everything.
 
 One more case is a problem: a volume was mounted on the folder at an earlier backup, and the folder
 is now empty and no longer a mount point. Mount the volume again. A missing or empty memory vault
@@ -117,13 +118,16 @@ it no longer expects.
 
 The whole move in order, so that nothing is forgotten:
 
-1. **Old computer:** stop your AI clients.
+1. **Old computer:** stop your AI assistants.
 2. **Old computer:** export with `--include-docs`, so that all your files travel, not only the memory.
 3. **New computer:** install Datacron.
-4. **New computer:** import into new folders.
-5. **New computer:** point your AI clients at these folders.
-6. **New computer:** set up the backup again. Its settings do not travel.
-7. **Old computer:** stop its scheduled backup.
+4. **New computer:** check the archive with `--dry-run`, which writes nothing.
+5. **New computer:** import into new folders.
+6. **New computer:** point your AI assistants at these folders.
+7. **New computer:** if the import listed other write folders, add them to `DATACRON_WRITE_PATHS`.
+8. **New computer:** ask your assistant for a note you know.
+9. **New computer:** set up the backup again. Its settings do not travel.
+10. **Old computer:** stop its scheduled backup.
 
 The details follow. On the old computer:
 
@@ -159,11 +163,10 @@ datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Not
        otherwise the page refuses it.
      - Keep **Keep my current Datacron configuration (recommended)**.
      - Tick **Let my AI assistants write notes (in 3 dedicated subfolders only)**.
+     - Prefer this to the `datacron setup` command that the import printed: that command also works,
+       but the Start menu shortcuts keep opening the temporary folder until you run the installer
+       again.
    - **Installed without the installer:** run the `datacron setup` command that the import printed.
-     With the installed program, this command also updates the folders the installer remembers,
-     when every assistant entry of your account can be read and names the same notes and memory
-     folders. The Start menu shortcuts still open the previous folder until the installer runs
-     again.
 6. If the import listed other write folders, add them to `DATACRON_WRITE_PATHS` in the client
    entry.
 7. Open your AI client and ask it to search for a note you know.

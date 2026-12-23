@@ -26,7 +26,7 @@ query and maintain a Markdown vault without sending the whole vault into the con
    a blue window: only for this file from that page, after
    [checking it against `SHA256SUMS`](https://github.com/VBlackJack/Datacron/blob/main/docs/en/installation-windows.md#check-the-file-recommended),
    click **More info**, then **Run anyway**.
-2. Pick your notes folder as the vault and leave **Index this vault now** checked. Your assistant can read
+2. Pick your notes folder as the vault and leave **Index my notes now (recommended)** checked. Your assistant can read
    the notes but not change them: writing stays off unless you tick it.
 3. Finish, then restart Claude Desktop (or your client) so it loads Datacron. Claude Desktop does
    not present the server instructions: copy this line into the preferences of Claude (the installer

@@ -39,6 +39,7 @@ The installer is not signed. You can check that your copy is the published one.
 4. Compare the characters on screen with the ones in front of `Datacron-Setup.exe` in
    `SHA256SUMS`. Capital or small letters do not matter.
 5. If they differ, delete the file and do not run it.
+6. Close the PowerShell window.
 
 ### Run it
 
@@ -53,10 +54,10 @@ order.
 
 ### Page "Where are your notes?"
 
-1. Under **Documentation vault folder:**, keep the proposed folder, or click **Browse...** and
+1. Under **Your notes folder:**, keep the proposed folder, or click **Browse...** and
    choose the folder of the notes you already have (Obsidian, `.md` files). Your whole user
    folder is refused.
-2. Leave **Index this vault now** ticked, so that your assistant can search your notes at once.
+2. Leave **Index my notes now (recommended)** ticked, so that your assistant can search your notes at once.
 3. Leave **Keep the memory in a separate folder** unticked, unless you want what Datacron
    remembers kept apart from your notes.
 4. Leave **Use a dedicated runbooks folder** unticked, unless you keep project runbooks in a
@@ -65,9 +66,10 @@ order.
 
 ### Page "Memory folder" (only if you ticked the memory box)
 
-1. Under **Memory vault folder:**, click **Browse...** and choose a folder outside your notes
-   folder. Datacron keeps `.datacron/` (index, configuration, history) and `_memory/` there, and
-   leaves your notes folder untouched.
+1. Under **Memory folder:**, click **Browse...** and choose a folder outside your notes
+   folder. Datacron keeps `.datacron/` (index, configuration, history) and `_memory/` there, not in
+   your notes folder. If you allow writing, `_drafts` and `_journal` are still created in your
+   notes folder: only `_memory` goes in the memory folder.
 2. Click **Next**.
 
 ### Page "Runbooks folder" (only if you ticked the runbooks box)
@@ -98,11 +100,15 @@ order.
 
 1. To let your AI assistants create and update notes, tick **Let my AI assistants write notes
    (in 3 dedicated subfolders only)**. They then write only in `_memory`, `_drafts` and
-   `_journal` (and in the runbooks folder, if your vault uses runbooks). Unticked, they can read
-   your notes only, and Datacron remembers nothing from one conversation to the next.
-2. Tick **Remember this permission for AI assistants installed later** only if you want the
+   `_journal` (and in the runbooks folder, if your vault uses runbooks). With a separate memory
+   folder, `_drafts` and `_journal` are still created in your notes folder: only `_memory` goes in
+   the memory folder.
+2. Unticked on a first installation, they can only read your notes, and Datacron remembers nothing
+   from one conversation to the next, unless you had already allowed writing in this folder. For an
+   update, see [section 3](#3-reinstalling-keep-or-reset).
+3. Tick **Remember this permission for AI assistants installed later** only if you want the
    assistants you add later to get the same permission.
-3. Click **Next**.
+4. Click **Next**.
 
 ### Page "Select Destination Location" (first installation only)
 
@@ -112,8 +118,11 @@ order.
 
 1. Read the summary: **Your notes:**, **Memory folder:** and **Runbooks folder:** when you chose
    them, and a line that starts with **AI assistants can write:**.
-2. To change something, click **Back**. Otherwise click **Install**.
-3. Wait. With indexing ticked, the window says **Connecting your AI assistants and reading your
+2. **AI assistants can write: no, unless you already allowed it in this folder** means that this
+   installation gives no new permission: your assistants can write only if you had allowed it
+   there before.
+3. To change something, click **Back**. Otherwise click **Install**.
+4. Wait. With indexing ticked, the window says **Connecting your AI assistants and reading your
    notes. This can take several minutes.**
 
 ### Last page, "Completing the Datacron Setup Wizard"
@@ -134,7 +143,8 @@ order.
    Begin memory-dependent work with session_context; if unavailable, read _memory/INIT.md with get_note.
    ```
 
-3. **Cursor only:** its rules for all projects are pasted by hand. Open PowerShell, run the
+3. **Cursor only:** its rules for all projects are pasted by hand. Open a new PowerShell window
+   (one opened before the installation does not know `datacron`), run the
    command below, then paste the block it prints into Cursor, in **Settings > Rules**:
 
    ```powershell
@@ -160,15 +170,23 @@ must report the pinned version. Uninstalling removes all of these files.
 
 ## 2. About the vault
 
-The vault is **your notes folder**: the source of truth. In Single-Vault mode the installer
-only adds `.datacron/`; in Dual-Vault mode `.datacron/` and `_memory/` are placed in the
-dedicated Memory Vault so your primary notes folder stays completely untouched. If you point
-at a folder that does not exist yet, it is created.
+The vault is **your notes folder**: the source of truth. Datacron adds `.datacron/` to it, and
+`_memory`, `_drafts` and `_journal` if you allow writing. In Dual-Vault mode `.datacron/` and
+`_memory/` are placed in the dedicated Memory Vault instead; `_drafts` and `_journal` stay in
+your notes folder. If you point at a folder that does not exist yet, it is created.
 
 ## 3. Reinstalling (Keep or Reset)
 
-Run the new `Datacron-Setup.exe` over the old installation. The pages come back with the folders of
+Close your AI assistants and the Datacron control panel first, and let a running backup finish.
+Then run the new `Datacron-Setup.exe` over the old installation. The pages come back with the folders of
 last time, and **Select Destination Location** is not shown again.
+
+If something still uses Datacron after you click **Install**, a page **Preparing to Install** says
+that Datacron is in use and must be closed to be updated:
+
+1. Keep **Automatically close the applications**.
+2. Continue with the button at the bottom of the window.
+3. After the installation, open your AI assistant again.
 
 Before the next page, the installer may ask a question:
 
@@ -211,9 +229,14 @@ About the folders and the write box on a reinstall:
   in read-only mode. Allow them to write notes?** The proposed answer is **No**. Nothing is asked
   when a system policy imposes read-only.
 
-If you point at a **different vault**, setup first replaces the entries of your assistants, and only
-then removes the old Datacron files stored inside the previous folder. A setup that fails leaves your
-assistants and the remembered folder as they were.
+If you point at a **different vault**, setup first replaces the entries of your assistants, then
+removes the Datacron entries that an earlier version wrote inside the previous folder. Your notes,
+`_memory` and `.datacron` stay there; nothing is deleted.
+
+If setup fails before it reaches any assistant, nothing moves: your assistants and the remembered
+folder stay as they were. If only some assistants could not be changed, the others already use the
+new folder and the installer remembers it: correct the problem it names, then run the installer
+again.
 
 ## 4. Start menu shortcuts
 
