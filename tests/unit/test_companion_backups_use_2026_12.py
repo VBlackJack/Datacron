@@ -18,6 +18,8 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from dataclasses import replace
+from http import HTTPStatus
 from http.client import HTTPConnection
 from pathlib import Path
 from typing import Any
@@ -28,6 +30,7 @@ from datacron.backup import BackupError, runner
 from datacron.backup.settings import BackupProfile, profile_key, update_profile
 from datacron.companion import api, backups
 from datacron.companion.api import companion_i18n_bundle, get_companion_state
+from datacron.companion.folders import CompanionRefusalError
 from datacron.companion.server import create_companion_server
 from datacron.companion.ui import render_companion_html
 
@@ -180,6 +183,8 @@ def test_a_damaged_archive_is_not_sent_to_another_file_of_its_folder(
         ({"documents_left_out": 0}, _LAST_RUN, None),
         ({"documents_left_out": None}, _LAST_RUN, "by_settings"),
         ({"documents_left_out": 3}, "2026-12-03T10:00:00+00:00", "by_settings"),
+        # What the last run took says nothing of an earlier archive.
+        ({"documents_left_out": 0}, "2026-12-03T10:00:00+00:00", "by_settings"),
         ({"documents_left_out": None, "include_documents": True}, _LAST_RUN, "unknown"),
     ],
 )
@@ -229,12 +234,18 @@ def test_the_card_says_a_copy_of_the_newest_run_failed_its_check(machine: _Machi
 def test_the_card_says_why_it_names_an_older_copy(machine: _Machine) -> None:
     _current(machine)
     (machine.local / _FULL).unlink()
-    _change(machine, {_LIGHT: {"verified": False}, _OLD: {"created": _LAST_RUN}})
+    elsewhere = machine.local / _OLD
+    (machine.copies / _OLD).rename(elsewhere)
+    _change(
+        machine,
+        {_LIGHT: {"verified": False}, _OLD: {"directory": str(machine.local)}},
+    )
 
     copy = _card(machine)["last_copy"]
 
-    assert copy["newer"]["why"] == "failed_check"
-    assert copy["folder"] == str(machine.copies)
+    assert copy["newer"] == {"date": _LAST_RUN, "why": "failed_check"}
+    assert (copy["date"], copy["folder"]) == ("2026-12-01T10:00:00+00:00", str(machine.local))
+    assert copy["older"] is True
 
 
 def test_a_folder_that_does_not_answer_is_not_called_missing_on_the_card(
@@ -483,7 +494,10 @@ out.run = byId("btn-backup-run").className;
 """,
     )
 
-    assert out["scope"] == companion_i18n_bundle("en")["home"]["backup_docs_pending"]
+    assert out["scope"] == (
+        "Your other notes will be taken by the next successful backup: nothing says that "
+        "the archives already written hold them."
+    )
     assert out["run"] == "btn btn-primary"
 
 
@@ -573,16 +587,37 @@ routes["/api/graph-health"] = () => [500, { error: "boom" }];
 byId("inp-search-query").value = "x";
 await click("btn-search-run");
 await click("btn-graph-analyze");
+activePage = { id: "tab-graph", querySelector: () => null };
 const read = () => ["search-results-list", "graph-output"].map((id) => byId(id).textContent);
 out.broken = read();
 STATE.vault_config_snapshot.valid = true;
-await refreshState();
+routes["/api/search"] = () => [200, { results: [
+  { note_title: "Found again", note_rel_path: "a.md", source_vault: "docs", snippet: "x" }] }];
+routes["/api/graph-health"] = () => [200, { orphans: [], broken_links: [], note_count: 7 }];
+const asked = (path) => calls.filter((c) => c[0] === path).length;
+const before = [asked("/api/search"), asked("/api/graph-health")];
+await click("btn-global-refresh");
+await settle();
+out.shown = [asked("/api/search") - before[0], asked("/api/graph-health") - before[1],
+  byId("graph-output").children.length > 0];
+activateTab("search");
+await settle();
+out.opened = [asked("/api/search") - before[0],
+  byId("search-results-list").children.map((c) => c.textContent || "").join(" ")];
+activateTab("graph");
+activateTab("search");
+await settle();
+out.again = [asked("/api/search") - before[0], asked("/api/graph-health") - before[1]];
 out.repaired = read();
 """,
     )
 
     blamed = companion_i18n_bundle("en")["app"]["config_invalid_page"]
     assert all(blamed in text for text in out["broken"])
+    # Refresh asks again for the page shown, the other one when it is opened, each once.
+    assert out["shown"] == [0, 1, True]
+    assert out["opened"][0] == 1
+    assert out["again"] == [1, 1]
     assert not any(blamed in text for text in out["repaired"])
 
 
@@ -781,7 +816,10 @@ out.bar = byId("status-error").textContent;
 """,
     )
 
-    assert out["bar"].endswith(companion_i18n_bundle("en")["backups"]["check_see_list"])
+    assert out["bar"].endswith(
+        "The check failed: do not restore that copy. Details are under the list of backups, "
+        "on the Home page."
+    )
 
 
 @needs_node
@@ -808,21 +846,34 @@ out.result = byId("backup-result").textContent;
 def test_a_state_that_cannot_be_read_again_is_marked_old(tmp_path: Path) -> None:
     out = _run_page(
         tmp_path,
-        """
+        f"OTHER_I18N.fr = {json.dumps(companion_i18n_bundle('fr'))};"
+        + """
 STATE.readiness.vault_ready = true;
 STATE.backup = { state: "ok" };
 await click("btn-global-refresh");
 routes["/api/state"] = () => [500, { error: "Policy is broken." }];
 await click("btn-global-refresh");
-out.badges = ["home-status-badge", "backup-badge"].map((id) => byId(id).textContent);
-out.verdict = byId("home-verdict").textContent;
-out.retry = byId("home-cta-retry").hidden;
+const read = () => [
+  ...["home-status-badge", "backup-badge"].map((id) => byId(id).textContent),
+  byId("home-verdict").textContent.split(":")[0].trim(), byId("home-cta-retry").hidden];
+out.failed = read();
+await applyLanguage({ i18n: OTHER_I18N.fr,
+  profile_snapshot: APP_STATE.profile_snapshot }, "fr");
+out.french = read();
+await redrawBackup();
+out.redrawn = read();
+routes["/api/state"] = () => [200, copy(STATE)];
+await click("btn-global-refresh");
+out.back = read().slice(0, 2);
 """,
     )
 
-    assert out["badges"] == ["Old state", "Old state"]
-    assert out["verdict"].startswith("The state could not be read again")
-    assert out["retry"] is False
+    english = ["Old state", "Old state", "The state could not be read again", False]
+    french = ["État ancien", "État ancien", "L'état n'a pas pu être relu", False]
+    assert out["failed"] == english
+    assert out["french"] == french
+    assert out["redrawn"] == french
+    assert not {"État ancien", "Old state"} & set(out["back"])
 
 
 @needs_node
@@ -838,10 +889,23 @@ await settle();
 await settle();
 out.lang = [document.documentElement.lang, byId("lang-select").value];
 out.bar = byId("status-error").textContent;
+await click("btn-global-refresh");
+out.kept = [document.documentElement.lang, byId("lang-select").value,
+  byId("status-message").textContent];
+routes["/api/preferences"] = () => [200, { i18n: STATE.i18n,
+  profile_snapshot: STATE.profile_snapshot }];
+byId("lang-select").value = "en";
+byId("lang-select").listeners.change.forEach((fn) => fn());
+await settle();
+await click("btn-global-refresh");
+out.saved = [document.documentElement.lang, byId("lang-select").value];
 """,
     )
 
     assert out["lang"] == ["fr", "fr"]
+    # A refresh brings the saved language back, not over the one chosen for this window.
+    assert out["kept"] == ["fr", "fr", "État actualisé."]
+    assert out["saved"] == ["en", "en"]
     assert "La langue a changé dans cette fenêtre seulement" in out["bar"]
     assert out["bar"].endswith("Policy is broken.")
 
@@ -950,3 +1014,398 @@ def test_the_backup_part_of_the_page_keeps_its_order_and_stays_readable() -> Non
         intro = companion_i18n_bundle(lang)["backups"]["intro"]
         assert "command line" not in intro
         assert "ligne de commande" not in intro
+
+
+# -- after the review of the lot -----------------------------------------------------
+
+
+def _unreadable(path: Path) -> None:
+    raise PermissionError(13, "Permission denied", str(path))
+
+
+@pytest.mark.parametrize("older", [True, False], ids=["with_older", "alone"])
+def test_a_copy_that_could_not_be_read_is_no_longer_offered(
+    machine: _Machine, monkeypatch: pytest.MonkeyPatch, older: bool
+) -> None:
+    _current(machine)
+    if not older:
+        (machine.copies / _OLD).unlink()
+    _change(machine, {_LIGHT: {"complete": False, "problems": 1}})
+    monkeypatch.setattr(runner, "verify_archive", _unreadable)
+
+    assert machine.verify(_FULL)["status"] == "failed"
+    offered = _offered(machine)
+    card = _card(machine)["last_copy"]
+
+    assert offered[0] == (str(machine.copies / _OLD) if older else None)
+    assert offered[2] == "failed_check"
+    assert machine.listed()["rows"][0]["failed_check"] is True
+    named = card["folder"] if not older else card["check_failed"]["folder"]
+    assert named == str(machine.local)
+    assert (card.get("why") or card["newer"]["why"]) == "failed_check"
+    # Only a check of this very copy clears it.
+    monkeypatch.setattr(runner, "verify_archive", lambda _path: _manifest())
+    assert machine.verify(_LIGHT)["status"] == "verified"
+    assert _offered(machine)[0] != str(machine.local / _FULL)
+    assert machine.verify(_FULL)["status"] == "verified"
+    assert _offered(machine) == (str(machine.local / _FULL), _FULL, None)
+
+
+def test_a_failure_the_catalog_could_not_record_still_holds(
+    machine: _Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def busy(_path: str) -> None:
+        raise BackupError("backup.error.settings_busy")
+
+    _current(machine)
+    _change(machine, {_LIGHT: {"complete": False, "problems": 1}})
+    monkeypatch.setattr(backups, "verify_named_archive", busy)
+
+    assert machine.verify(_FULL)["status"] == "failed"
+    assert _offered(machine)[0] == str(machine.copies / _OLD)
+
+
+def test_the_card_says_that_an_older_copy_may_lack_the_notes(machine: _Machine) -> None:
+    _current(machine)
+    _change(
+        machine,
+        {_LIGHT: {"verified": False}, _FULL: {"verified": False}},
+        documents_left_out=0,
+        include_documents=True,
+    )
+
+    card = _card(machine)
+
+    assert (card["documents_excluded"], card["documents_pending"]) == (False, False)
+    assert card["last_copy"]["notes"] == "unknown"
+
+
+def test_the_folder_and_the_reason_of_the_card_speak_of_the_same_copy(
+    machine: _Machine,
+) -> None:
+    _current(machine)
+    (machine.local / _FULL).unlink()
+    (machine.copies / _OLD).unlink()
+    _change(machine, {_LIGHT: {"verified": False}})
+
+    copy = _card(machine)["last_copy"]
+
+    assert (copy["why"], copy["folder"]) == ("failed_check", str(machine.copies))
+    assert "missing" not in copy
+    assert copy["check_failed"]["said"] is True
+
+
+def test_a_lost_copy_is_said_behind_a_newer_incomplete_backup(machine: _Machine) -> None:
+    # Three runs: a complete one, a complete one whose file is gone, an incomplete one.
+    newest = machine.local / "newest.zip"
+    newest.write_bytes(b"not an archive")
+    _current(machine)
+    (machine.local / _FULL).unlink()
+    (machine.copies / _LIGHT).unlink()
+
+    def add(current: BackupProfile | None) -> BackupProfile:
+        assert current is not None
+        record = next(item for item in current.archives if item.name == _FULL)
+        current.archives.append(
+            replace(
+                record,
+                name=newest.name,
+                set_id="c" * 8,
+                sequence=9,
+                created="2026-12-22T10:00:00+00:00",
+                complete=False,
+                problems=1,
+            )
+        )
+        return current
+
+    update_profile(profile_key(machine.vault), add)
+
+    copy = _card(machine)["last_copy"]
+
+    assert copy["older"] is True
+    assert copy["date"] == "2026-12-01T10:00:00+00:00"
+    assert copy["newer"] == {"date": "2026-12-22T10:00:00+00:00", "why": "incomplete"}
+    assert (copy["lost"]["date"], copy["lost"]["why"]) == (_LAST_RUN, "missing")
+
+
+@needs_node
+def test_the_card_words_an_older_copy_and_the_one_that_is_lost(tmp_path: Path) -> None:
+    view = {
+        "state": "ok",
+        "last_copy": {
+            "date": "2026-11-10T10:00:00+00:00",
+            "folder": "E:/Sent",
+            "older": True,
+            "notes": "by_settings",
+            "lost": {"date": "2026-11-20T10:00:00+00:00", "folder": "C:/L", "why": "missing"},
+        },
+    }
+    out = _run_page(
+        tmp_path,
+        f"""
+renderBackup({json.dumps(view)});
+out.last = byId("backup-last").textContent;
+out.badge = byId("backup-badge").textContent;
+""",
+    )
+
+    assert out["last"].startswith("Older complete copy: ")
+    assert "Last complete copy:" not in out["last"]
+    assert "According to the settings, it does not hold your other notes." in out["last"]
+    assert "was written in C:/L, but it cannot be found now." in out["last"]
+    assert out["badge"] == "Copy not found"
+
+
+@needs_node
+def test_french_dates_of_today_and_yesterday_read_as_french(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        f"OTHER_I18N.fr = {json.dumps(companion_i18n_bundle('fr'))};"
+        + """
+APP_STATE.i18n = OTHER_I18N.fr;
+document.documentElement.lang = "fr";
+const now = new Date();
+const eve = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12);
+out.said = [now, eve].map((when) => {
+  const date = when.toISOString();
+  const offered = { date: date, folder: "E:/S" };
+  return [
+    backupLastCopy({ state: "ok", last_copy: { date: date, folder: "E:/S",
+      newer: { date: date, why: "failed_check" },
+      check_failed: { date: date, folder: "E:/S" } } }),
+    restoreChoice({ offered: offered, newer: { date: date, why: "missing" } }),
+    formatText(i18nText("backups.restore_none"), { date: formatWhen(date), why: "x" }),
+    formatText(i18nText("backups.offered_now"), { date: formatWhen(date), folder: "E:/S" })
+  ].join(" ");
+});
+""",
+    )
+
+    for said, day in zip(out["said"], ("aujourd'hui", "hier"), strict=True):
+        assert f"({day} à " in said
+        assert f"du {day}" not in said
+        assert f"de {day}" not in said
+
+
+@needs_node
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        (
+            '{ status: "failed", reason: "x".repeat(300) }',
+            "The check failed: do not restore that copy.",
+        ),
+        (
+            '{ status: "verified", files: 5, incomplete: true, only_local: true, '
+            'folder: "f".repeat(300) }',
+            "The check has ended, with reservations.",
+        ),
+        (
+            '{ status: "verified", files: 5, only_local: true, folder: "f".repeat(300) }',
+            "The check passed.",
+        ),
+        (
+            '{ status: "missing", only_local: true, folder: "f".repeat(300) }',
+            "Nothing was checked.",
+        ),
+    ],
+)
+def test_the_bar_gives_the_outcome_of_a_long_result(tmp_path: Path, answer: str, said: str) -> None:
+    out = _run_page(
+        tmp_path,
+        _LISTED
+        + f"""
+await open(two());
+routes["/api/backup/verify"] = () => [200, {answer}];
+await click("btn-backup-verify");
+out.bar = byId("status-error").textContent || byId("status-message").textContent;
+""",
+    )
+
+    assert said in out["bar"]
+    assert out["bar"].endswith("on the Home page.")
+
+
+@needs_node
+def test_a_list_opened_on_a_running_check_follows_it(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _LISTED
+        + """
+BACKUP_POLL_MS = 5;
+let done = false;
+const going = two();
+going.check = { status: "running" };
+going.running = going.last;
+routes["/api/backup/check"] = () => [200, done
+  ? { status: "verified", files: 5 } : { status: "running" }];
+await open(going);
+out.during = [byId("btn-backup-run").disabled, byId("btn-backup-verify").disabled];
+going.check = null;
+done = true;
+await settle();
+await settle();
+out.asked = calls.some((c) => c[0] === "/api/backup/check");
+out.after = byId("btn-backup-run").disabled;
+out.verdict = byId("backup-verify-result").textContent;
+out.bar = byId("status-message").textContent;
+""",
+    )
+
+    assert out["asked"] is True
+    assert out["during"] == [True, True]
+    assert out["after"] is False
+    assert out["verdict"] == "The last copy was checked: 5 files read back as written."
+    assert out["bar"] == out["verdict"]
+
+
+@needs_node
+def test_a_refresh_while_the_list_is_read_again_keeps_the_end_of_the_check(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _LISTED
+        + """
+const list = two();
+await open(list);
+let release;
+const gate = new Promise((resolve) => { release = resolve; });
+const real = apiCall;
+let held = false;
+apiCall = async (path, ...rest) => {
+  const answer = await real(path, ...rest);
+  if (path === "/api/backup/archives" && !held) { held = true; await gate; }
+  return answer;
+};
+routes["/api/backup/verify"] = () => [200, { status: "failed", reason: "Broken." }];
+await click("btn-backup-verify");
+await click("btn-global-refresh");
+release();
+await settle();
+await settle();
+out.bar = byId("status-error").textContent;
+out.locked = byId("btn-backup-run").disabled;
+""",
+    )
+
+    assert "The check failed: Broken." in out["bar"]
+    assert out["locked"] is False
+
+
+@needs_node
+def test_nothing_offered_and_an_older_target_is_dated(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _LISTED
+        + """
+const list = two();
+Object.assign(list, { offered: null, restore: null,
+  newer: { date: "2026-11-20T10:00:00+00:00", why: "missing" },
+  older_target: { date: "2026-11-10T10:00:00+00:00" } });
+await open(list);
+out.button = byId("btn-backup-verify").textContent;
+routes["/api/backup/verify"] = () => [200, { status: "verified", files: 5 }];
+let focused = false;
+byId("btn-backup-verify").focus = () => { focused = true; };
+document.activeElement = document.body;
+await click("btn-backup-verify");
+await settle();
+out.verdict = byId("backup-verify-result").textContent;
+out.focused = focused;
+""",
+    )
+
+    assert out["button"].startswith("Check the copy (")
+    assert "2026" in out["button"]
+    assert out["verdict"].startswith("The copy of an older backup (")
+    assert "last copy" not in out["verdict"]
+    assert out["focused"] is True
+
+
+def test_the_list_names_the_copy_that_a_check_is_reading(
+    machine: _Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+
+    def slow(_path: Path) -> Any:
+        release.wait(30)
+        return _manifest()
+
+    monkeypatch.setattr(runner, "verify_archive", slow)
+    monkeypatch.setattr(backups, "_VERIFY_SECONDS", 0.2)
+    try:
+        assert machine.verify(_FULL) == {"status": "running"}
+        going = machine.listed()
+    finally:
+        release.set()
+    for thread in list(backups._CHECKING.values()):
+        thread.join(30)
+
+    assert going["running"] == _FULL
+    assert machine.listed()["running"] is None
+
+
+def test_the_list_names_the_target_of_an_older_backup(machine: _Machine) -> None:
+    (machine.local / _FULL).unlink()
+    (machine.copies / _LIGHT).unlink()
+    _change(machine, {_OLD: {"verified": False}})
+
+    view = machine.listed()
+
+    assert view["offered"] is None
+    assert view["older_target"] == {"date": "2026-12-01T10:00:00+00:00"}
+
+
+@needs_node
+def test_the_copy_that_has_just_failed_is_never_given_as_the_one_to_restore(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _LISTED
+        + """
+const list = two();
+list.offered = { name: list.last, date: "2026-11-10T10:00:00+00:00", folder: "D:/copies" };
+await open(list);
+routes["/api/backup/verify"] = () => [200, { status: "failed", reason: "Broken." }];
+await click("btn-backup-verify");
+out.same = byId("backup-verify-result").textContent;
+list.offered = { name: "other.zip", date: "2026-11-09T10:00:00+00:00", folder: "D:/copies" };
+await click("btn-backup-verify");
+out.other = byId("backup-verify-result").textContent;
+""",
+    )
+
+    assert "is now" not in out["same"]
+    assert "The copy offered for a restore is now the one of" in out["other"]
+
+
+def test_no_backup_runs_while_a_check_reads_an_archive(
+    machine: _Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+    ran: list[str] = []
+
+    def slow(_path: Path) -> Any:
+        release.wait(30)
+        return _manifest()
+
+    def run(key: str, _settings: Any) -> None:
+        ran.append(key)
+        raise BackupError("backup.error.not_configured")
+
+    monkeypatch.setattr(runner, "verify_archive", slow)
+    monkeypatch.setattr(api, "run_backup", run)
+    monkeypatch.setattr(backups, "_VERIFY_SECONDS", 0.2)
+    try:
+        assert machine.verify(_FULL) == {"status": "running"}
+        with pytest.raises(CompanionRefusalError) as refused:
+            asyncio.run(api.run_companion_backup({}, profile_path=machine.profile))
+    finally:
+        release.set()
+
+    assert (refused.value.code, refused.value.http_status) == ("busy", HTTPStatus.CONFLICT)
+    assert "being checked" in str(refused.value)
+    assert ran == []

@@ -2419,6 +2419,7 @@ function renderHome(state) {
   renderRestart();
   // A redraw of what was last read must not read as the present state.
   if (PANEL_STOPPED) showPanelStopped(STOPPED_KEY);
+  else if (STATE_OLD) markHomeOld();
 }
 
 function vaultCfgStatus(vcfg) {
@@ -2512,6 +2513,7 @@ function activateTab(tabName, moveFocus) {
     const heading = page ? page.querySelector(".headline") : null;
     if (heading) heading.focus();
   }
+  loadRepaired(tabName);
 }
 
 function populateSelect(id, items, selectedVal, labelFn) {
@@ -3148,6 +3150,8 @@ function configStops(boxId) {
 
 // The boxes that blame VAULT.yaml, each with the line it was given.
 const CONFIG_BLAMED = new Map();
+// The boxes emptied by a repair: each is loaded again when its page is next opened.
+const REPAIRED = new Set();
 
 // Trying again cannot succeed: the way on is the page that corrects the file. In
 // read-only mode that page is locked too, so the sentence of Home is the one that holds.
@@ -3169,7 +3173,8 @@ function forgetConfigBlame() {
   CONFIG_BLAMED.forEach((line, boxId) => {
     const box = document.getElementById(boxId);
     if (box.children[0] !== line) return;
-    delete LOAD_FAILED[boxId];
+    // Still marked as to be loaded: Refresh, or opening the page, asks again.
+    REPAIRED.add(boxId);
     if (boxId === "search-results-list") {
       emptyResultsList();
       return;
@@ -3193,7 +3198,15 @@ function pageButton(labelKey, tab) {
 // The boxes whose last load failed: nothing is held of them, so Refresh asks again.
 const LOAD_FAILED = {};
 
+// A page that only loads on a button would stay empty after its repair.
+function loadRepaired(tabName) {
+  const load = { graph: ["graph-output", loadGraph],
+    search: ["search-results-list", reloadSearch] }[tabName];
+  if (load && !BUSY && REPAIRED.has(load[0])) runAction(null, load[1]);
+}
+
 async function loadInto(boxId, retry, load) {
+  REPAIRED.delete(boxId);
   const box = document.getElementById(boxId);
   const waiting = i18nText(boxId === "doctor-output" ? "doctor.checking" : "app.loading");
   box.textContent = waiting;
@@ -4418,6 +4431,15 @@ function newerSentence(newer) {
     { date: formatWhen(newer.date), why: backupWhy(newer.why) }) : "";
 }
 
+// The complete run that is newer than the copy named, and why it cannot be restored.
+function lostSentence(lost) {
+  if (!lost) return "";
+  const key = lost.why === "missing"
+    ? "home.backup_last_missing" : "home.backup_last_refused";
+  return formatText(i18nText(key),
+    { date: formatWhen(lost.date), folder: lost.folder, why: backupWhy(lost.why) });
+}
+
 // The last complete copy, with its folder only when the server proves it for that copy.
 function backupLastCopy(view) {
   // What no setting of today names is still on the disk: said from the list this computer
@@ -4437,12 +4459,16 @@ function backupLastCopy(view) {
     let key = copy.only_local ? "home.backup_last_local" : "home.backup_last_in";
     if (copy.without_history) key = "home.backup_last_light";
     if (copy.light_folder) key = "home.backup_last_full_light";
+    if (copy.older) key = copy.only_local ? "home.backup_older_local" : "home.backup_older_in";
     if (copy.why) key = "home.backup_last_refused";
     if (copy.missing) key = "home.backup_last_missing";
-    const failed = copy.check_failed && copy.why !== "failed_check"
+    const failed = copy.check_failed && !copy.check_failed.said
       ? formatText(i18nText("home.backup_check_failed_copy"),
         { date: formatWhen(copy.check_failed.date), folder: copy.check_failed.folder }) : "";
-    return [formatText(i18nText(key), words), newerSentence(copy.newer), failed]
+    return [formatText(i18nText(key), words),
+      copy.older && copy.without_history ? i18nText("backups.verified_no_history") : "",
+      copy.notes ? i18nText("backups.verified_" + copy.notes) : "",
+      lostSentence(copy.lost), newerSentence(copy.newer), failed]
       .filter(Boolean).join(" ");
   }
   if (view.last_complete) {
@@ -4464,7 +4490,7 @@ function backupBadge(view) {
   if (copy && view.state !== "failed") {
     if (copy.check_failed) return COPY_BADGES.failed_check;
     const why = copy.why || (copy.missing ? "missing" : "") ||
-      (copy.newer ? copy.newer.why : "");
+      (copy.lost ? copy.lost.why : "") || (copy.newer ? copy.newer.why : "");
     // "Up to date" over a copy that cannot be found would say the opposite of the line
     // below.
     if (view.state === "ok" && why) return COPY_BADGES[why];
@@ -4524,7 +4550,8 @@ function renderBackup(backup, readOnly) {
   } else {
     // The badge already says that a backup is up to date.
     const key = view.command_hidden ? view.state + "_no_command" : view.state;
-    text = view.state === "ok" ? "" : formatText(i18nText("home.backup_" + key), {
+    const said = view.state === "ok" || view.state === "late";
+    text = said ? "" : formatText(i18nText("home.backup_" + key), {
       date: backupDate(view.last_error_at), reason: view.reason || "", old: view.old || "" });
   }
   // Writing the same text again would make a screen reader repeat the alert.
@@ -4572,6 +4599,7 @@ function renderBackup(backup, readOnly) {
     document.getElementById("row-" + name).hidden =
       document.getElementById("btn-" + name).hidden;
   });
+  if (STATE_OLD && !PANEL_STOPPED) markBackupOld();
 }
 
 // The list of archives of the backup card. The folders are looked at by the server only for
@@ -4701,6 +4729,19 @@ function offeredIsOlder() {
   return Boolean(BACKUP_LIST && BACKUP_LIST.offered && BACKUP_LIST.newer);
 }
 
+// The date of the copy a check reads, when it is not of the newest backup.
+function olderTarget() {
+  return (BACKUP_LIST && BACKUP_LIST.older_target) || null;
+}
+
+function verifiedSentence(files) {
+  if (offeredIsOlder()) return pluralText("backups.verified_offered", files, {});
+  const older = olderTarget();
+  return older
+    ? pluralText("backups.verified_dated", files, { date: formatWhen(older.date) })
+    : pluralText("backups.verified", files, {});
+}
+
 function verifyText(out) {
   if (!out) return "";
   const which = out.only_local
@@ -4709,15 +4750,15 @@ function verifyText(out) {
   const when = out.checked_at
     ? formatText(i18nText("backups.checked_at"), { date: formatWhen(out.checked_at) }) : "";
   if (out.status === "verified") {
-    const said = offeredIsOlder() ? pluralText("backups.verified_offered", out.files, {})
-      : pluralText("backups.verified", out.files, {});
-    return [said, ...verifyReserves(out), which, when]
+    return [verifiedSentence(out.files), ...verifyReserves(out), which, when]
       .filter(Boolean).join(" ");
   }
   const lang = document.documentElement.lang || "en";
   const text = formatText(i18nText("backups.check_" + out.status),
     { reason: (out.reasons && out.reasons[lang]) || out.reason || "" });
-  const offered = out.status === "failed" && BACKUP_LIST && BACKUP_LIST.offered;
+  // Never the copy that has just failed, which an old list may still offer.
+  const offered = out.status === "failed" && BACKUP_LIST && BACKUP_LIST.offered &&
+    BACKUP_LIST.offered.name !== out.name && BACKUP_LIST.offered;
   const instead = offered ? formatText(i18nText("backups.offered_now"),
     { date: formatWhen(offered.date), folder: offered.folder }) : "";
   return [text, which, when, instead].filter(Boolean).join(" ");
@@ -4772,7 +4813,10 @@ function renderBackupList() {
     BACKUP_LIST_ALL || runs.length <= BACKUP_ROWS_SHOWN;
   const verify = document.getElementById("btn-backup-verify");
   verify.hidden = !(list && list.last);
-  verify.textContent = i18nText(offeredIsOlder() ? "backups.verify_offered" : "backups.verify");
+  verify.textContent = offeredIsOlder() ? i18nText("backups.verify_offered")
+    : (olderTarget()
+      ? formatText(i18nText("backups.verify_dated"), { date: formatWhen(olderTarget().date) })
+      : i18nText("backups.verify"));
   // A check still going, or one that ended after its request gave up, is told by the list.
   renderVerdictLine();
   const restore = list && list.last ? list.restore : null;
@@ -4824,6 +4868,12 @@ async function loadBackupList() {
   await loadInto("backup-list-rows", loadBackupList, async () => {
     BACKUP_LIST = await apiCall("/api/backup/archives");
     renderBackupList();
+    // A check started before this page was loaded, or in another window: followed here
+    // too, so that its result is said and the backup buttons wait.
+    const running = BACKUP_LIST.running;
+    if (running && !BACKUP_CHECKING) {
+      followBackupCheck(running, () => askBackupCheck(running));
+    }
   });
 }
 
@@ -4836,8 +4886,9 @@ async function reloadOpenBackupList() {
 
 const backupPause = () => new Promise((resolve) => setTimeout(resolve, BACKUP_POLL_MS));
 
-// A check reads a whole archive, which can take minutes: only the backup buttons wait for
-// it, and its end is said in the status bar wherever the person is by then.
+const askBackupCheck = (name) => apiCall(
+  "/api/backup/check?name=" + encodeURIComponent(name), "GET", null, true);
+
 async function verifyLastBackup() {
   if (BUSY) {
     setStatus(i18nText("app.busy"));
@@ -4845,15 +4896,38 @@ async function verifyLastBackup() {
   }
   if (BACKUP_CHECKING || !BACKUP_LIST || !BACKUP_LIST.last) return;
   const name = BACKUP_LIST.last;
+  await followBackupCheck(name,
+    () => apiCall("/api/backup/verify", "POST", { name: name }, true));
+  // The lock took the focus from the pressed button.
+  const button = document.getElementById("btn-backup-verify");
+  const focused = document.activeElement;
+  if ((!focused || focused === document.body) && isFocusable(button)) button.focus();
+}
+
+// The bar holds one line: a long result is read under the list, and the bar gives its
+// outcome and says where.
+function sayBackupCheck(result) {
+  const said = verifyText(result);
+  let key = "check_see_list_unread";
+  if (result.status === "failed") key = "check_see_list_failed";
+  else if (result.status === "verified") {
+    key = verifyReserves(result).length ? "check_see_list_reserves" : "check_see_list";
+  }
+  setStatus(said.length > STATUS_MAX_CHARS ? i18nText("backups." + key) : said,
+    verifyKind(result));
+}
+
+// A check reads a whole archive, which can take minutes: only the backup buttons wait for
+// it, and its end is said in the status bar wherever the person is by then.
+async function followBackupCheck(name, ask) {
   const vault = LAST_VAULT_KEY;
   const row = (BACKUP_LIST.rows || []).find((item) => item.name === name) || {};
   BACKUP_CHECKING = true;
   BACKUP_VERIFIED = null;
   refreshActionAvailability();
   renderVerdictLine();
-  let out;
   try {
-    out = await apiCall("/api/backup/verify", "POST", { name: name }, true);
+    let out = await ask();
     if (out.status === "running") {
       BACKUP_VERIFIED = out;
       renderVerdictLine();
@@ -4861,34 +4935,35 @@ async function verifyLastBackup() {
     }
     while (out.status === "running") {
       await backupPause();
-      out = await apiCall("/api/backup/check?name=" + encodeURIComponent(name), "GET", null,
-        true);
+      out = await askBackupCheck(name);
     }
     while (BUSY) await backupPause();
+    // The panel shows another vault by now: the result is not about it.
+    if (vault !== LAST_VAULT_KEY) {
+      BACKUP_VERIFIED = null;
+      return;
+    }
+    // Held here too: Refresh may drop the shown one while the list is read again.
+    const result = Object.assign({ notes: row.notes, name: name }, out);
+    // Written before anything else is asked: a list that fails to reload must not lose it.
+    BACKUP_VERIFIED = result;
+    renderBackupList();
+    await reloadOpenBackupList();
+    // The card names a copy too, and a failed check is recorded in the catalog.
+    if (BACKUP_LIST_STATES.includes(((APP_STATE && APP_STATE.backup) || {}).state)) {
+      await redrawBackup();
+    }
+    // Another action may have started meanwhile: the end of the check is said after it.
+    while (BUSY) await backupPause();
+    sayBackupCheck(result);
   } catch (err) {
     BACKUP_VERIFIED = null;
+    setStatus(err.message, true);
+  } finally {
     BACKUP_CHECKING = false;
     refreshActionAvailability();
     renderVerdictLine();
-    setStatus(err.message, true);
-    return;
   }
-  BACKUP_CHECKING = false;
-  refreshActionAvailability();
-  // The panel shows another vault by now: the result is not about it.
-  if (vault !== LAST_VAULT_KEY) return;
-  // Written before anything else is asked: a list that fails to reload must not lose it.
-  BACKUP_VERIFIED = Object.assign({ notes: row.notes }, out);
-  renderBackupList();
-  await reloadOpenBackupList();
-  // The card names a copy too, and a failed check is recorded in the catalog.
-  if (BACKUP_LIST_STATES.includes(((APP_STATE && APP_STATE.backup) || {}).state)) {
-    await redrawBackup();
-  }
-  const said = verifyText(BACKUP_VERIFIED);
-  // A long reason, with its path, is read under the list: the bar says where.
-  setStatus(said.length > STATUS_MAX_CHARS ? i18nText("backups.check_see_list") : said,
-    verifyKind(BACKUP_VERIFIED));
 }
 
 async function runBackupNow() {
@@ -4920,15 +4995,19 @@ async function runBackupNow() {
 
 function renderState(state) {
   const kept = editedFieldValues();
+  STATE_OLD = false;
   APP_STATE = state;
   if (!configInvalid()) forgetConfigBlame();
   const prof = state.profile_snapshot.profile;
-  applyTranslations(state.i18n, prof.ui_language);
+  // A language that could not be saved still holds for this window.
+  const language = WINDOW_LANG || prof.ui_language;
+  if (WINDOW_LANG) state.i18n = OTHER_I18N[WINDOW_LANG];
+  applyTranslations(state.i18n, language);
   const rdy = state.readiness;
   // Once nothing is missing, an accepted folder that disappears later is asked about again.
   if (!rdy.folder_missing) ACCEPTED_FOLDERS = [];
 
-  document.getElementById("lang-select").value = prof.ui_language;
+  document.getElementById("lang-select").value = language;
   if (!CONNECTED_ANNOUNCED) {
     CONNECTED_ANNOUNCED = true;
     setStatus(state.i18n.app.connected);
@@ -5011,6 +5090,7 @@ function renderState(state) {
     });
     emptyResultsList();
     forgetBackupList();
+    REPAIRED.clear();
   }
   // Another vault has another journal: the count of the previous one does not follow.
   if (LAST_VAULT_KEY && vaultKey !== LAST_VAULT_KEY) loadReviewCount();
@@ -5033,12 +5113,24 @@ function renderState(state) {
   }
 }
 
+// The last read of the state failed: every redraw of what is held says so.
+let STATE_OLD = false;
+
 // What is on screen was true when it was read: it must not pass for the present state.
 function markStateOld() {
-  setBadge(document.getElementById("home-status-badge"), "warn", i18nText("home.state_old"));
-  document.getElementById("home-verdict").textContent = i18nText("home.verdict_old");
+  STATE_OLD = true;
+  markHomeOld();
+  markBackupOld();
+}
+
+function markBackupOld() {
   const backup = document.getElementById("backup-badge");
   if (!backup.hidden) setBadge(backup, "warn", i18nText("home.state_old"));
+}
+
+function markHomeOld() {
+  setBadge(document.getElementById("home-status-badge"), "warn", i18nText("home.state_old"));
+  document.getElementById("home-verdict").textContent = i18nText("home.verdict_old");
   document.getElementById("home-cta-retry").hidden = false;
   showNextStep("home-cta-retry");
 }
@@ -5373,12 +5465,16 @@ async function redrawBackup() {
   try {
     APP_STATE.backup = (await apiCall("/api/state")).backup;
   } catch (err) {
-    // The card keeps what it had: the language is saved either way.
+    // The card keeps what it had, and says that it is old.
+    if (!PANEL_STOPPED) markStateOld();
   }
   // Written in the previous language.
   document.getElementById("backup-result").textContent = "";
   renderBackup(APP_STATE.backup, APP_STATE.read_only);
 }
+
+// The language chosen in this window when saving it was refused.
+let WINDOW_LANG = "";
 
 async function saveLanguage() {
   const selectEl = document.getElementById("lang-select");
@@ -5394,12 +5490,14 @@ async function saveLanguage() {
       selectEl.value = prevLang;
       throw err;
     }
+    WINDOW_LANG = lang;
     await applyLanguage({ i18n: bundle,
       profile_snapshot: APP_STATE && APP_STATE.profile_snapshot }, lang);
     setStatus(formatText(i18nText("app.language_not_saved"),
       { message: asSentence(err.message) }), "warn");
     return;
   }
+  WINDOW_LANG = "";
   await applyLanguage(res, lang);
 }
 

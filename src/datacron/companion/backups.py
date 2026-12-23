@@ -46,6 +46,7 @@ from datacron.i18n import SUPPORTED_LOCALES, t
 
 __all__ = [
     "card_copy",
+    "checking",
     "get_companion_backup_check",
     "list_companion_backups",
     "verify_companion_backup",
@@ -109,7 +110,16 @@ class _Check(threading.Thread):
         }
 
     def run(self) -> None:
-        _check(self.path, self.locale, self.outcome)
+        try:
+            _check(self.path, self.locale, self.outcome)
+        finally:
+            status = self.outcome.get("status")
+            # A read error marks nothing in the catalog, nor does a busy settings file:
+            # the panel holds the failure until the same copy passes.
+            if status == "verified":
+                _FAILED.discard(self.path)
+            elif status != _MISSING:
+                _FAILED.add(self.path)
         self.ended = datetime.now(UTC).isoformat(timespec="seconds")
 
     def passed(self) -> bool:
@@ -135,6 +145,19 @@ _LOOKING: dict[str, tuple[threading.Thread, dict[Path, str], frozenset[Path]]] =
 # By set id: the two copies of one run have different names and are one backup.
 _CHECKING: dict[str, _Check] = {}
 _STARTING = threading.Lock()
+# The copies whose last check in this panel process did not pass, whatever stopped it.
+_FAILED: set[Path] = set()
+
+
+def checking(records: list[ArchiveRecord]) -> bool:
+    """Whether a check is reading one of these archives."""
+    paths = {record.path for record in records}
+    return any(check.is_alive() and check.path in paths for check in list(_CHECKING.values()))
+
+
+def _sound(record: ArchiveRecord) -> bool:
+    """Whether no check of this copy, recorded or made by this panel, has failed."""
+    return record.verified and record.path not in _FAILED
 
 
 def _refused(error: Exception) -> bool:
@@ -224,17 +247,18 @@ def _runs(records: list[ArchiveRecord]) -> list[list[ArchiveRecord]]:
 
 
 def _usable(record: ArchiveRecord, seen: Mapping[Path, str]) -> bool:
-    return record.complete and record.verified and seen.get(record.path) == _PRESENT
+    return record.complete and _sound(record) and seen.get(record.path) == _PRESENT
 
 
-def _why_not(run: list[ArchiveRecord], seen: Mapping[Path, str]) -> str:
-    """Say why no copy of a run can be offered for a restore."""
+def _why_not(run: list[ArchiveRecord], seen: Mapping[Path, str]) -> tuple[str, ArchiveRecord]:
+    """Say why no copy of a run can be offered for a restore, and which copy that is about."""
     complete = [record for record in run if record.complete]
     if not complete:
-        return _INCOMPLETE
-    if any(not record.verified for record in complete):
-        return _FAILED_CHECK
-    return seen.get(complete[0].path, _UNKNOWN)
+        return _INCOMPLETE, run[0]
+    failed = next((record for record in complete if not _sound(record)), None)
+    if failed is not None:
+        return _FAILED_CHECK, failed
+    return seen.get(complete[0].path, _UNKNOWN), complete[0]
 
 
 @dataclass(frozen=True)
@@ -262,7 +286,7 @@ def _choose(records: list[ArchiveRecord], seen: Mapping[Path, str]) -> _Choice |
     newest = runs[0]
     why = None
     if offered is None or offered.set_id != newest[0].set_id:
-        why = _why_not(newest, seen)
+        why = _why_not(newest, seen)[0]
     present = [record for record in ordered if seen.get(record.path) == _PRESENT]
     target = offered or next(
         (record for record in present if record.complete),
@@ -274,15 +298,16 @@ def _choose(records: list[ArchiveRecord], seen: Mapping[Path, str]) -> _Choice |
 def _notes(profile: BackupProfile, record: ArchiveRecord, settings: Settings) -> str | None:
     """Say what is known of the person's own notes in one archive.
 
-    Only the last run that succeeded recorded what it left out. For any other archive
-    the settings give a guess, said as one, or nothing can be told.
+    Only the last run that succeeded recorded what it left out, and only of its own
+    archives. For any other one the settings of today give a guess, said as one, and
+    never that it holds everything: they may have changed since it was written.
     """
     left_out = profile.documents_left_out
     if left_out is not None and record.created == profile.last_success:
         return _NOTES_LEFT_OUT if left_out else None
-    if profile.include_documents:
-        return _NOTES_UNKNOWN
-    return _NOTES_BY_SETTINGS if api._documents_excluded(profile, settings) else None
+    if not profile.include_documents and api._settings_leave_documents_out(profile, settings):
+        return _NOTES_BY_SETTINGS
+    return _NOTES_UNKNOWN
 
 
 def _named_copy(
@@ -300,7 +325,7 @@ def _named_copy(
     }
     run = [item for item in records if item.set_id == record.set_id]
     if not offered:
-        why = view["why"] = _why_not([item for item in run if item.complete], seen)
+        why = view["why"] = _why_not([item for item in run if item.complete], seen)[0]
         if why == _MISSING:
             view["missing"] = True
     elif not record.history:
@@ -343,20 +368,40 @@ def card_copy(
     choice = _choose(profile.archives, seen)
     if choice is None:
         return None
-    record = choice.offered or next(
-        run[0] for run in ([c for c in r if c.complete] for r in _runs(profile.archives)) if run
-    )
+    complete_runs = ([c for c in run if c.complete] for run in _runs(profile.archives))
+    last_run = next(run for run in complete_runs if run)
+    # With nothing to offer, the card names the copy that the reason is about.
+    record = choice.offered or _why_not(last_run, seen)[1]
     view = _named_copy(record, profile.archives, seen, offered=choice.offered is not None)
+    notes = _notes(profile, record, settings)
+    if notes is not None:
+        view["notes"] = notes
     if choice.why is not None and record.set_id != newest[0].set_id:
         view["newer"] = {"date": newest[0].created, "why": choice.why}
-    failed = next((item for item in newest if not item.verified), None) or next(
-        (item for item in profile.archives if item.set_id == last.set_id and not item.verified),
-        None,
-    )
-    if failed is not None:
+    # The failed copies that a sentence of the card already names.
+    told = [record] if view.get("why") == _FAILED_CHECK else []
+    if record.set_id != last.set_id:
+        # An older copy is never called the last one, and a complete run that no longer
+        # fits is said even when a newer, incomplete one is named as passed over.
+        view["older"] = True
+        if last.set_id != newest[0].set_id:
+            why, lost = _why_not(last_run, seen)
+            view["lost"] = {
+                "date": lost.created,
+                "folder": printable(lost.directory),
+                "why": why,
+            }
+            if why == _FAILED_CHECK:
+                told.append(lost)
+    failed = [item for item in newest if not _sound(item)]
+    failed += [c for c in profile.archives if c.set_id == last.set_id and not _sound(c)]
+    if failed:
+        other = next((item for item in failed if item not in told), None)
+        shown = other or failed[0]
         view["check_failed"] = {
-            "date": failed.created,
-            "folder": printable(failed.directory),
+            "date": shown.created,
+            "folder": printable(shown.directory),
+            "said": other is None,
         }
     return view
 
@@ -396,8 +441,13 @@ async def list_companion_backups(
     choice = _choose(records, seen)
     offered = choice.offered if choice else None
     check = None
+    older_target = None
     if choice is not None:
-        check = _CHECKING.get(choice.target.set_id) or _CHECKING.get(choice.newest[0].set_id)
+        check = _going(records) or (
+            _CHECKING.get(choice.target.set_id) or _CHECKING.get(choice.newest[0].set_id)
+        )
+        if choice.target.set_id != choice.newest[0].set_id:
+            older_target = {"date": choice.target.created}
     notes = {record.path: _notes(profile, record, settings) for record in records}
     newer = None
     if choice is not None and choice.why is not None:
@@ -408,6 +458,9 @@ async def list_companion_backups(
         "last": choice.target.name if choice else None,
         "offered": None if offered is None else _offered(offered, notes),
         "newer": newer,
+        "older_target": older_target,
+        # The copy being read, so that a page can follow a check it did not start.
+        "running": check.record.name if check is not None and check.is_alive() else None,
         "older": bool(choice) and len(_runs(records)) > 1,
         "restore": None if offered is None else _restore(profile, offered),
         "rows": [
@@ -419,7 +472,7 @@ async def list_companion_backups(
                 "size": record.size,
                 "complete": record.complete,
                 "problems": record.problems,
-                "failed_check": not record.verified,
+                "failed_check": not _sound(record),
                 "only_local": record.kind != KIND_DESTINATION,
                 "history": record.history,
                 "presence": seen.get(record.path, _UNKNOWN),
@@ -431,8 +484,18 @@ async def list_companion_backups(
     }
 
 
+def _going(records: list[ArchiveRecord]) -> _Check | None:
+    """Return a check still reading one of these backups, whichever is offered now."""
+    for record in records:
+        check = _CHECKING.get(record.set_id)
+        if check is not None and check.is_alive():
+            return check
+    return None
+
+
 def _offered(record: ArchiveRecord, notes: Mapping[Path, str | None]) -> dict[str, Any]:
     return {
+        "name": record.name,
         "date": record.created,
         "folder": printable(record.directory),
         "history": record.history,

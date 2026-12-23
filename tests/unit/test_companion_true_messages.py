@@ -294,18 +294,19 @@ await click("btn-global-refresh");
 routes["/api/preferences"] = () => {
   STATE.backup = { state: "late", emptied: ["phrase neuve"] };
   const i18n = copy(STATE.i18n);
-  i18n.home.backup_late = "La sauvegarde est en retard.";
+  i18n.home.backup_badge_late = "En retard";
   return [200, { i18n, profile_snapshot: copy(STATE.profile_snapshot) }];
 };
 byId("lang-select").value = "fr";
 byId("lang-select").listeners.change.forEach((fn) => fn());
 await settle();
+out.badge = byId("backup-badge").textContent;
 out.text = byId("backup-status").textContent;
 out.emptied = byId("backup-emptied").textContent;
 """,
     )
 
-    assert out == {"text": "La sauvegarde est en retard.", "emptied": "phrase neuve"}
+    assert out == {"badge": "En retard", "text": "", "emptied": "phrase neuve"}
 
 
 # -- the index update and the cleanup -------------------------------------------

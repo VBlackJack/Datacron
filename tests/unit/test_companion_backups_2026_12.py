@@ -63,6 +63,7 @@ def _private_machine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterato
     monkeypatch.setenv(ENV_BACKUP_CONFIG, str(tmp_path / "machine" / "backup.json"))
     backups._LOOKING.clear()
     backups._CHECKING.clear()
+    backups._FAILED.clear()
     reset_settings_cache()
     yield
     reset_settings_cache()

@@ -418,6 +418,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_retry",
             "backup_last",
             "backup_last_in",
+            "backup_older_in",
+            "backup_older_local",
             "backup_last_local",
             "backup_last_light",
             "backup_last_none",
@@ -569,6 +571,12 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "damaged",
             "details",
             "check_see_list",
+            "check_see_list_failed",
+            "check_see_list_reserves",
+            "check_see_list_unread",
+            "verify_dated",
+            "verified_dated_one",
+            "verified_dated_other",
             "check_none",
         ),
     ),
@@ -2802,6 +2810,11 @@ def _documents_excluded(profile: BackupProfile, settings: Settings) -> bool:
     recorded = last_run_left_documents_out(profile)
     if recorded is not None:
         return recorded
+    return _settings_leave_documents_out(profile, settings)
+
+
+def _settings_leave_documents_out(profile: BackupProfile, settings: Settings) -> bool:
+    """Whether the folders that the settings name today are less than the whole vault."""
     vault = os.path.normcase(os.path.abspath(profile.vault_root))
     named = [*profile.write_folders, settings.runbook_vault or profile.runbook_vault]
     return all(os.path.normcase(os.path.abspath(path)) != vault for path in named if path)
@@ -2846,6 +2859,13 @@ async def run_companion_backup(
         if found is None:
             raise BackupError("backup.error.not_configured")
         key, profile = found
+        # Removing old archives cannot delete the one a check holds open.
+        if backups.checking(profile.archives):
+            raise CompanionRefusalError(
+                t("companion.errors.backup_checking", locale=locale),
+                code="busy",
+                http_status=HTTPStatus.CONFLICT,
+            )
         outcome = await asyncio.to_thread(run_backup, key, _backup_settings(profile))
     except BackupError as exc:
         parts = [_message(exc.key, exc.params)]
