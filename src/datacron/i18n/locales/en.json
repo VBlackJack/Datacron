@@ -372,7 +372,7 @@
         "summary_changed": "the digest of {month} changed while the run was going, so nothing was added to it; run the archiving again",
         "summary_lost_text": "the digest of {month} changed while the run was going and no longer holds this text, so this file was not marked; run the archiving again",
         "summary_lost_after": "this digest changed while the run was going and no longer holds the text of notes already marked as archived: {notes}. Their text is still in those files: copy it back into the digest",
-        "summary_unread": "the digest of {month} could not be read again ({cause}), so this file was not marked; run the archiving again",
+        "summary_unread": "this note was not marked, because the digest of {month} could not be read again. About the digest: {cause}. Correct it if needed, then run the archiving again",
         "summary_unread_after": "this digest could not be read again ({cause}), so nothing shows that it still holds the text of notes already marked as archived: {notes}. Their text is still in those files: check the digest",
         "note_marked_elsewhere": "another run marked this file as archived while this one was going",
         "archive_not_folder": "the archive folder of the memory is a file, so no digest can be written there"
