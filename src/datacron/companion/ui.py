@@ -5845,8 +5845,16 @@ async function applyLanguage(res, lang) {
   if (COMPACT_CACHE) renderCompaction(COMPACT_CACHE);
   if (HISTORY_CACHE) renderHistory(HISTORY_CACHE);
   if (STATS_CACHE) renderStats(STATS_CACHE);
-  if (DOCTOR_LOADED) await loadDoctor();
-  else renderDoctorEmptyHint();
+  if (DOCTOR_LOADED) {
+    try {
+      await loadDoctor();
+    } catch (err) {
+      // Like the figures below: the box of the checks says it, not the language change.
+      await reloadIfFolderMissing(err);
+    }
+  } else {
+    renderDoctorEmptyHint();
+  }
   // Read again, not only relabelled: the notes may have changed since they were counted.
   if (STATS_CACHE) {
     try {

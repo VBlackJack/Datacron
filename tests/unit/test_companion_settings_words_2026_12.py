@@ -1221,3 +1221,34 @@ def test_the_write_check_names_the_folders_of_the_assistants(lang: str, expected
 
     assert names == "Claude Code"
     assert check["summary"] == expected
+
+
+@needs_node
+def test_a_failed_diagnosis_does_not_lose_the_result_of_a_language_change(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _STATE_JS
+        + _QUIET
+        + r"""
+APP_STATE = state({});
+redrawBackup = async () => {};
+OTHER_I18N.fr = FALLBACK_I18N;
+savePreferences = async () => { throw new Error("busy"); };
+DOCTOR_LOADED = true;
+STATS_CACHE = {};
+loadDoctor = async () => { throw new Error("no diagnosis"); };
+let figures = 0;
+loadStats = async () => { figures += 1; };
+renderStats = () => {};
+const select = document.getElementById("lang-select");
+const errorEl = document.getElementById("status-error");
+select.value = "fr";
+await saveLanguage(lastBarMessage());
+out.said = [errorEl.textContent.includes("busy"), errorEl.getAttribute("data-kind")];
+out.figures = figures;
+""",
+    )
+
+    assert out == {"said": [True, "warn"], "figures": 1}
