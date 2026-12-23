@@ -198,6 +198,9 @@ _ANSWER_YES: Final[int] = 6
 _SETUP_SHORTCUT: Final[str] = "setup --client all --scope user --protocol"
 _ENV_VAULT_ROOT: Final[str] = "DATACRON_VAULT_ROOT"
 _ENV_MEMORY_ROOT: Final[str] = "DATACRON_MEMORY_ROOT"
+_ENV_WRITE_PATHS: Final[str] = "DATACRON_WRITE_PATHS"
+_WRITE_TOOLS_VALUE: Final[str] = "WriteToolsEnabled"
+_WRITE_PENDING: Final[str] = "pending"
 _REFUSAL_LOG_MARK: Final[str] = "Datacron folder refused:"
 _PAGE_STEP_SECONDS: Final[float] = 60
 _WIZARD_POLL_SECONDS: Final[float] = 0.2
@@ -962,6 +965,15 @@ def _entry_memory(config: Path) -> str | None:
     """Return the memory folder the Datacron entry of a JSON configuration names."""
     servers = json.loads(config.read_text(encoding="utf-8")).get("mcpServers", {})
     value = servers.get("datacron", {}).get("env", {}).get(_ENV_MEMORY_ROOT)
+    return None if value is None else str(value)
+
+
+def _entry_writes(config: Path) -> str | None:
+    """Return the folders the Datacron entry of a JSON configuration may write."""
+    if not config.is_file():
+        return None
+    servers = json.loads(config.read_text(encoding="utf-8")).get("mcpServers", {})
+    value = servers.get("datacron", {}).get("env", {}).get(_ENV_WRITE_PATHS)
     return None if value is None else str(value)
 
 
@@ -1759,6 +1771,36 @@ def scenario_wizard_runbooks_outside_the_notes_refused(context: Context) -> dict
     return evidence
 
 
+def scenario_wizard_write_request_waits_for_an_assistant(context: Context) -> dict[str, Any]:
+    """Writing asked for with no assistant is granted by the run that finds one."""
+    vault = _vault_folder(context, "waiting-vault")
+    destination = context.root / "app-waiting"
+    try:
+        installed = _install(
+            context,
+            destination=destination,
+            vault_argument=f'/VAULT="{vault}"',
+            extra=("/ENABLEWRITE",),
+        )
+        if installed.returncode != 0:
+            raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
+        waiting = _registry_value(_STATE_KEY, _WRITE_TOOLS_VALUE)
+        if waiting != _WRITE_PENDING:
+            raise ScenarioError(f"with no assistant the write choice is {waiting!r}")
+        with _cursor_assistant() as config:
+            evidence = _click_through(
+                context, destination, lambda wizard: wizard.forward_until(None), extra=()
+            )
+            if not _entry_writes(config):
+                raise ScenarioError("the assistant found afterwards cannot write")
+        recorded = _registry_value(_STATE_KEY, _WRITE_TOOLS_VALUE)
+        if recorded != "1":
+            raise ScenarioError(f"the write choice is {recorded!r} after it was granted")
+    finally:
+        _uninstall(context, destination)
+    return evidence
+
+
 async def smoke(executable: Path, vault: Path, env: dict[str, str]) -> dict[str, Any]:
     """Use a fresh MCP connection to the installed binary, without Python on PATH."""
     params = StdioServerParameters(
@@ -2298,6 +2340,10 @@ _INTERACTIVE_SCENARIOS: Final[tuple[tuple[str, Callable[[Context], dict[str, Any
     (
         "wizard_runbooks_outside_the_notes_refused",
         scenario_wizard_runbooks_outside_the_notes_refused,
+    ),
+    (
+        "wizard_write_request_waits_for_an_assistant",
+        scenario_wizard_write_request_waits_for_an_assistant,
     ),
 )
 

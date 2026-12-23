@@ -202,9 +202,20 @@ def test_a_removal_that_reported_an_error_is_not_announced_as_lost() -> None:
         assert "reported" not in english, not_run
         assert "n'ont pas été retiré" in translated, not_run
     setup = _routine_text("RunDatacronSetup")
+    # After a change of folder the entries are already replaced: only old files are left.
     assert re.search(
-        r"ResultCode\) then\s+MarkSetupWarning\(CustomMessage\('UnregisterNotRun'\)\)", setup
+        r"ResultCode\) then\s+(\{[^}]*\}\s+)?MarkSetupWarning\(FmtMessage\(\s*"
+        r"CustomMessage\('OldFilesNotRemoved'\), \[NormalizePathEntry\(PreviousVaultPath\)\]",
+        setup,
     )
+    assert "CustomMessage('UnregisterNotRun')" not in setup
+    old_files = _message("OldFilesNotRemoved")
+    for text in old_files:
+        assert "%1" in text
+    for word in ("entries", "settings", "assistant"):
+        assert word not in old_files[0]
+    for word in ("entrées", "réglages", "assistant"):
+        assert word not in old_files[1]
     for key in ("UnregisterFailed", "ProtocolRemoveFailed"):
         (english,) = re.findall(rf"^english\.{key}=(.+)$", _source(), re.M)
         (translated,) = re.findall(rf"^{key}=(.+)$", french, re.M)
@@ -452,7 +463,11 @@ def test_hidden_memory_notes_are_announced_but_never_in_silent_mode() -> None:
         r"FmtMessage\(CustomMessage\('MemoryHidden'\)",
         setup,
     )
-    assert "Nothing was deleted." in _message("MemoryHidden")[0]
+    english, french = _message("MemoryHidden")
+    assert "Nothing was deleted." in english
+    # The program sets the marker on a run that changed no folder too.
+    assert "changed" not in english
+    assert "changé" not in french
 
 
 def test_failed_memory_instructions_keep_exit_20_and_still_offer_the_companion() -> None:
@@ -472,7 +487,7 @@ def test_failed_memory_instructions_keep_exit_20_and_still_offer_the_companion()
 def test_the_write_page_says_what_an_empty_box_costs_on_a_first_install_only() -> None:
     wizard = _routine_text("InitializeWizard")
     assert re.search(
-        r"if Trim\(PreviousVaultPath\) = '' then\s+"
+        r"if \(Trim\(PreviousVaultPath\) = ''\) or WriteRequestPending then\s+"
         r"WriteSubCaption := CustomMessage\('FirstInstallNoMemory'\)",
         wizard,
     )
@@ -482,7 +497,7 @@ def test_the_write_page_says_what_an_empty_box_costs_on_a_first_install_only() -
     assert "and the runbooks folder, if your vault uses runbooks" in english
     assert "et le dossier des runbooks, si votre vault en utilise" in french
     assert "when you switch to a notes folder where their permissions differ" in english
-    assert "quand" in french
+    assert "elle reste décochée" in french
     assert "si vous passez à un dossier de notes où leurs droits diffèrent" in french
 
 
@@ -1013,3 +1028,47 @@ def test_the_memory_folder_of_the_user_variable_is_used_everywhere() -> None:
     assert "ReadyMemoryFolder" in _routine_text("UpdateReadyMemo")
     assert "MemoryFolderSetupWillUse" in _routine_text("ReadyMemoryFolder")
     assert "Memory := MemoryFolderSetupWillUse;" in _routine_text("DefaultRunbookVaultPath")
+
+
+def test_writing_asked_for_with_no_assistant_is_asked_again() -> None:
+    """A recorded "1" opened the next run ticked, and setup was asked for nothing."""
+    setup = _routine_text("RunDatacronSetup")
+    assert re.search(
+        r"if ReadOnlyKept then\s+RegWriteStringValue\([^;]*'0'\)\s+"
+        r"else if NoAssistantFound then\s+(\{[^}]*\}\s+)?"
+        r"RegWriteStringValue\(\s*HKCU, InstallerStateKey, InstallerWriteValue, "
+        r"InstallerWritePending\s*\)",
+        setup,
+    )
+    assert re.search(
+        r"else if WriteRequestPending and \(not WizardSilent\) and\s+"
+        r"\(SelectedPresetValue = ''\) and \(not WritePage\.Values\[0\]\) then",
+        setup,
+    ), "an unticked box withdraws the request"
+    wizard = _routine_text("InitializeWizard")
+    assert "InitialWriteEnabled := Trim(PreviousWriteChoice) = '1';" in wizard
+    assert re.search(r"if WriteRequestPending then\s+WritePage\.Values\[0\] := True;", wizard)
+
+
+def test_the_texts_use_the_words_of_the_pages() -> None:
+    for name in (
+        "UnregisterFailed",
+        "UnregisterNotRun",
+        "ProtocolRemoveNotRun",
+        "ProtocolRemoveFailed",
+    ):
+        english, french = _message(name)
+        assert "settings of your AI assistants" in english, name
+        assert "réglages de vos assistants IA" in french, name
+        assert "client" not in english, name
+        assert "client" not in french, name
+    english, french = _message("PresetReadOnlyRunbookDrop")
+    assert english.endswith("Continue with this type of use?")
+    assert french.endswith("Continuer avec ce type d'utilisation ?")
+    assert "preset" not in english.lower() + french.lower()
+
+
+def test_the_first_page_names_what_datacron_adds_to_a_notes_folder() -> None:
+    for text in _message("VaultPageSubCaption"):
+        for folder in (".datacron", "_memory", "_drafts", "_journal"):
+            assert folder in text

@@ -93,7 +93,7 @@ english.KeepConfig=Keep my current Datacron configuration (recommended)
 english.ResetConfig=Reset configuration and rebuild the generated index
 english.VaultPageCaption=Where are your notes?
 english.VaultPageDescription=Choose the folder of your notes.
-english.VaultPageSubCaption=Already have notes (Obsidian, .md files)? Choose their folder: installing does not change them. No notes yet? Keep the proposed folder. The two folder boxes below are optional. On a first install, leaving them unticked keeps everything in this one folder.
+english.VaultPageSubCaption=Already have notes (Obsidian, .md files)? Choose their folder: Datacron does not change them, but may add folders of its own (.datacron, and _memory, _drafts, _journal if you allow writing). No notes yet? Keep the proposed folder. The two folder boxes below are optional. On a first install, leaving them unticked keeps everything in this one folder.
 english.PrimaryVaultLabel=Documentation vault folder:
 english.MemoryCheck=Keep the memory in a separate folder
 english.MemoryPageCaption=Memory folder
@@ -144,11 +144,12 @@ english.ReadyWriteReadOnly=AI assistants can write: no (read-only mode)
 english.ReadyReset=Your synonyms and folder rules will be erased. Your notes stay.
 english.WriteEnvRemoved=The permission to write that was remembered for AI assistants installed later named the previous notes folder, so it was removed.
 english.ResetFailed=The reset or the setup did not finish. The reason is below. If a file is in use, close your AI assistants and run the installer again.
-english.UnregisterFailed=Datacron reported an error while removing MCP client entries. The operation will continue; check the client configurations manually.
-english.UnregisterNotRun=Datacron could not be started to remove its entries from your AI assistants, so they were not removed. The operation will continue; check the client configurations manually.
-english.ProtocolRemoveNotRun=Datacron could not be started to remove its memory-instruction blocks, so they were not removed. The operation will continue; check the client instruction files manually.
+english.UnregisterFailed=Datacron reported an error while removing its entries from your AI assistants. The operation will continue; check the settings of your AI assistants.
+english.UnregisterNotRun=Datacron could not be started to remove its entries from your AI assistants, so they were not removed. The operation will continue; check the settings of your AI assistants.
+english.OldFilesNotRemoved=Datacron could not be started to clean up the previous notes folder, so old Datacron files may remain there: %1
+english.ProtocolRemoveNotRun=Datacron could not be started to remove its memory-instruction blocks, so they were not removed. The operation will continue; check the settings of your AI assistants.
 english.ProtocolFailed=Datacron is set up, but its memory instructions could not be written for every AI assistant. To add them later, run "datacron protocol install --client all".
-english.ProtocolRemoveFailed=Datacron reported an error while removing the memory-instruction blocks. The operation will continue; check the client instruction files manually.
+english.ProtocolRemoveFailed=Datacron reported an error while removing the memory-instruction blocks. The operation will continue; check the settings of your AI assistants.
 english.SetupStartFailed=Could not start datacron.exe.
 english.SetupExitCode=datacron setup returned exit code %1.
 english.WriteSwitchConflict=/ENABLEWRITE and /DISABLEWRITE cannot be combined.
@@ -162,13 +163,13 @@ english.PresetTeamRunbook=Team (Team Runbook): shared runbooks, writing allowed
 english.PresetInvalidSilent=Unknown /PRESET= value. Expected 'enterprise-readonly' or 'team-runbook'.
 english.PresetWriteConflict=/PRESET=enterprise-readonly cannot be combined with /ENABLEWRITE or /MACHINEWIDEWRITE.
 english.PresetRunbookWriteConflict=/PRESET=team-runbook cannot be combined with /DISABLEWRITE.
-english.PresetReadOnlyRunbookDrop=The runbooks folder you entered will be ignored with the Enterprise Read-Only preset, which does not use runbooks. Continue with this preset?
+english.PresetReadOnlyRunbookDrop=The runbooks folder you entered will be ignored: a company, read-only installation does not use runbooks. Continue with this type of use?
 english.PresetReadOnlyRunbookConflict=/PRESET=enterprise-readonly cannot be combined with /RUNBOOKVAULT=. The Enterprise Read-Only preset does not use a runbooks folder.
 english.FirstInstallNoMemory=While writing is not allowed, Datacron remembers nothing from one conversation to the next.
 english.ProgressNotes=Connecting your AI assistants and reading your notes. This can take several minutes.
 english.ProgressConnect=Connecting your AI assistants.
 english.ProgressInstructions=Writing the memory instructions for your AI assistants.
-english.MemoryHidden=Your AI assistants will no longer see some memory notes written earlier, because the memory folder they use changed. Nothing was deleted. The installer log names the folders: %1
+english.MemoryHidden=Your AI assistants do not see some memory notes written earlier: those notes are not in the memory folder they use. Nothing was deleted. The installer log names the folders: %1
 english.FinishedFailed=Datacron is installed, but its setup did not finish. Close your AI assistants completely, then run this installer again.
 english.FinishedNoAssistant=Datacron is installed, but no AI assistant was found on this computer. Install one (Claude Desktop, for example), then run this installer again.
 english.FinishedNoInstructions=Close your AI assistant completely, then open it again.%n%nThe memory instructions could not be written for every assistant. To add them, run "datacron protocol install --client all".
@@ -208,6 +209,8 @@ const
   InstallerMemoryVaultValue = 'MemoryVaultRoot';
   InstallerRunbookVaultValue = 'RunbookVaultRoot';
   InstallerWriteValue = 'WriteToolsEnabled';
+  { Writing was asked for while no assistant was there to be given it. }
+  InstallerWritePending = 'pending';
   InstallerWriteEnvValue = 'WriteEnvAdded';
   InstallerPresetValue = 'Preset';
   PolicyFileVariable = 'DATACRON_POLICY_FILE';
@@ -286,6 +289,7 @@ var
   UnregisterWarning: Boolean;
   ResetSwitchDefault: Integer;
   InitialWriteEnabled: Boolean;
+  WriteRequestPending: Boolean;
   SetupOutputTail: TStringList;
   SetupMarkers: TStringList;
   MarkerOptionRefused: Boolean;
@@ -873,9 +877,13 @@ begin
   else
     PresetPage.SelectedValueIndex := 0;
 
-  { Said on a first installation only: an empty box keeps what an update has. }
+  PreviousWriteChoice := '';
+  RegQueryStringValue(HKCU, InstallerStateKey, InstallerWriteValue, PreviousWriteChoice);
+  WriteRequestPending := Trim(PreviousWriteChoice) = InstallerWritePending;
+
+  { Said while nothing can be written yet: an empty box keeps what an update has. }
   WriteSubCaption := CustomMessage('WritePageSubCaption');
-  if Trim(PreviousVaultPath) = '' then
+  if (Trim(PreviousVaultPath) = '') or WriteRequestPending then
     WriteSubCaption := CustomMessage('FirstInstallNoMemory') + ' ' + WriteSubCaption;
 
   WritePage := CreateInputOptionPage(
@@ -891,11 +899,12 @@ begin
   { The first box opens on the choice the last run of this installer recorded,
     so leaving the page alone keeps it; without a record it starts unchecked,
     and leaving it unchecked then changes nothing either. The machine-wide
-    opt-in always starts unchecked. }
-  PreviousWriteChoice := '';
-  RegQueryStringValue(HKCU, InstallerStateKey, InstallerWriteValue, PreviousWriteChoice);
+    opt-in always starts unchecked. A request still waiting for an assistant
+    opens ticked without counting as a permission, so setup is asked again. }
   InitialWriteEnabled := Trim(PreviousWriteChoice) = '1';
   WritePage.Values[0] := InitialWriteEnabled;
+  if WriteRequestPending then
+    WritePage.Values[0] := True;
   WritePage.Values[1] := False;
   WritePage.CheckListBox.OnClickCheck := @WritePageClickCheck;
 
@@ -2138,7 +2147,10 @@ begin
         'unregister --yes --client all --scope project --vault ' +
         QuotedArgument(NormalizePathEntry(PreviousVaultPath));
       if not RunDatacronLogged(ExecutablePath, Parameters, ResultCode) then
-        MarkSetupWarning(CustomMessage('UnregisterNotRun'))
+        { The entries of the assistants are already the new ones: only old files. }
+        MarkSetupWarning(FmtMessage(
+          CustomMessage('OldFilesNotRemoved'), [NormalizePathEntry(PreviousVaultPath)]
+        ))
       else if ResultCode <> 0 then
       begin
         Log(
@@ -2174,6 +2186,11 @@ begin
       { Never remember a permission the read-only mode still blocks. }
       if ReadOnlyKept then
         RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '0')
+      else if NoAssistantFound then
+        { Nobody was given it: "1" would open the next run ticked and send nothing. }
+        RegWriteStringValue(
+          HKCU, InstallerStateKey, InstallerWriteValue, InstallerWritePending
+        )
       else
         RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '1');
     end
@@ -2188,7 +2205,11 @@ begin
         RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '1')
       else
         RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '0');
-    end;
+    end
+    else if WriteRequestPending and (not WizardSilent) and
+            (SelectedPresetValue = '') and (not WritePage.Values[0]) then
+      { Unticked: the request is withdrawn. }
+      RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '0');
     if MachineWide then
       RecordWriteEnvReceipt(HadWriteEnv);
     { A custom run keeps what the entries hold, read-only included, so the

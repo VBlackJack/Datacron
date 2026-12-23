@@ -265,6 +265,7 @@ def test_only_processes_created_after_their_parent_are_taken_as_its_children() -
         "scenario_wizard_update_keeps_the_folder_of_the_assistants",
         "scenario_wizard_unrecorded_memory_box_is_a_choice",
         "scenario_wizard_runbooks_outside_the_notes_refused",
+        "scenario_wizard_write_request_waits_for_an_assistant",
     ],
 )
 def test_a_failed_first_installation_is_still_uninstalled(

@@ -181,6 +181,7 @@ def test_interactive_runs_its_own_scenarios_and_leaves_the_silent_ones_alone() -
         "wizard_update_keeps_the_folder_of_the_assistants",
         "wizard_unrecorded_memory_box_is_a_choice",
         "wizard_runbooks_outside_the_notes_refused",
+        "wizard_write_request_waits_for_an_assistant",
     ]
     assert not unavailable
     assert not {name for name, _run in silent} & {name for name, _run in selected}
@@ -365,3 +366,19 @@ def test_the_check_expects_the_setup_shortcut_the_installer_writes() -> None:
         assert f"={label}\n" in installer
     assert f"english.MemoryPageCaption={module._MEMORY_PAGE_TITLE}\n" in installer
     assert f"english.RunbookPageCaption={module._RUNBOOK_PAGE_TITLE}\n" in installer
+
+
+def test_the_check_reads_what_the_installer_records_of_a_waiting_request(tmp_path: Path) -> None:
+    module = _module()
+    installer = (_REPO_ROOT / "packaging" / "windows" / "datacron-installer.iss").read_text(
+        encoding="utf-8"
+    )
+    assert f"InstallerWriteValue = '{module._WRITE_TOOLS_VALUE}';" in installer
+    assert f"InstallerWritePending = '{module._WRITE_PENDING}';" in installer
+
+    config = tmp_path / "mcp.json"
+    assert module._entry_writes(config) is None
+    config.write_text('{"mcpServers": {"datacron": {"env": {}}}}', encoding="utf-8")
+    assert module._entry_writes(config) is None
+    module._edit_entry(config, module._ENV_WRITE_PATHS, "C:/a/_memory")
+    assert module._entry_writes(config) == "C:/a/_memory"
