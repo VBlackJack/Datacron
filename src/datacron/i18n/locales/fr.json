@@ -1928,7 +1928,7 @@
       "partial_saved": "Enregistrement partiel : la configuration du vault est enregistrée, les préférences ne le sont pas ({error}).",
       "vault_title": "Réglages du vault",
       "reset_empty_confirm": "VAULT.yaml ne contient aucun réglage. Écrire les réglages affichés ici ? Les commentaires du fichier seront perdus.",
-      "excluded_folders_hint": "Des noms de dossiers seulement, pas des chemins : \"Privé\" laisse de côté tous les dossiers de ce nom, où qu'ils soient. Une note seule ne peut pas être laissée de côté ici.",
+      "excluded_folders_hint": "Des noms de dossiers seulement, pas des chemins : \"Privé\" laisse de côté tous les dossiers de ce nom, où qu'ils soient. Une note seule ne peut pas être laissée de côté ici. Les assistants et la recherche ne voient pas ces dossiers ; une sauvegarde peut quand même les prendre.",
       "excluded_folders_path": "Dossiers laissés de côté, ligne {line} : écrivez seulement le nom, pas le chemin {name}.",
       "advanced": "Avancé : mots de même sens, détails du fichier",
       "query_expansion_lists": "Mots de même sens : {word} attend une liste de mots, par exemple [\"auto\"].",

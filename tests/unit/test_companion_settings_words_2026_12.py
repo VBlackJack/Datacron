@@ -1256,3 +1256,24 @@ out.figures = figures;
     )
 
     assert out == {"said": [True, "warn"], "figures": 1}
+
+
+@pytest.mark.parametrize(
+    ("lang", "warning"),
+    [
+        (
+            "en",
+            "The assistants and the search do not see these folders; a backup can still take "
+            "them.",
+        ),
+        (
+            "fr",
+            "Les assistants et la recherche ne voient pas ces dossiers ; une sauvegarde peut "
+            "quand même les prendre.",
+        ),
+    ],
+)
+def test_the_hint_of_the_left_out_folders_says_that_backups_can_take_them(
+    lang: str, warning: str
+) -> None:
+    assert t("companion.settings.excluded_folders_hint", locale=lang).endswith(warning)

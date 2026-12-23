@@ -1928,7 +1928,7 @@
       "partial_saved": "Partially saved: the vault configuration was saved, the preferences were not ({error}).",
       "vault_title": "Vault settings",
       "reset_empty_confirm": "VAULT.yaml holds no setting. Write the settings shown here? Comments in the file are lost.",
-      "excluded_folders_hint": "Folder names only, no paths: \"Private\" leaves out every folder of that name, wherever it is. A single note cannot be left out here.",
+      "excluded_folders_hint": "Folder names only, no paths: \"Private\" leaves out every folder of that name, wherever it is. A single note cannot be left out here. The assistants and the search do not see these folders; a backup can still take them.",
       "excluded_folders_path": "Folders left out, line {line}: write only the name, not the path {name}.",
       "advanced": "Advanced: words with the same meaning, file details",
       "query_expansion_lists": "Words with the same meaning: {word} needs a list of words, for example [\"auto\"].",
