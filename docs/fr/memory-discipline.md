@@ -185,8 +185,8 @@ par d'anciennes versions, ne se lisent pas en UTF-8 ou portent des marqueurs de 
 cassés : l'installateur refuse de les migrer avant correction manuelle. Un ancien fichier
 derrière un lien (ou dont la copie `.datacron-backup` est un lien) dont le bloc serait retiré
 en laissant d'autre contenu autour est signalé `invalid` avec `"reason": "linked"`, et
-l'installateur refuse avant toute modification : retirez à la main le bloc Datacron de la cible
-du lien, ou remplacez le lien par une copie ordinaire. Un lien qui ne contient que le bloc est
+l'installateur refuse avant toute modification : retire à la main le bloc Datacron de la cible
+du lien, ou remplace le lien par une copie ordinaire. Un lien qui ne contient que le bloc est
 supprimé et sa cible reste intacte. Une erreur de permission peut encore interrompre la
 migration en cours de route. Claude Desktop est
 aussi en `manual` : sans fichier de règles, et son chat ne présentant pas les instructions du serveur MCP au modèle,

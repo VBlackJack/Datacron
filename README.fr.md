@@ -53,9 +53,9 @@ Le protocole commun guide la lecture, l'enrichissement des fiches personnes et l
 des écritures. Une identité ambiguë demande clarification ; une échéance enregistrée ne programme
 pas de rappel. [Découvrir le suivi quotidien](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/memory-discipline.md).
 
-**Bibliothèque hors ligne :** préparez une
+**Bibliothèque hors ligne :** prépare une
 bibliothèque Markdown consultable dans Obsidian ou un lecteur local, avec accueil et
-index thématiques. Révisez les réécritures, découpages et archives proposés avant de
+index thématiques. Révise les réécritures, découpages et archives proposés avant de
 modifier le vault source. Voir le [guide hors ligne](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/human-library.md) et les
 [notes de version 2026.0913.02](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/offline-library-release-notes.md).
 
@@ -508,7 +508,7 @@ datacron compact-memory --vault /path/to/vault --older-than-days 30 --dry-run
 datacron compact-memory --vault /path/to/vault --older-than-days 30 --apply
 datacron config get --vault /path/to/vault --json
 datacron config set --vault /path/to/vault --expected-hash sha256:... --values-json '{"excluded_folders":[".git"]}'
-datacron config set --vault /path/to/vault --values-file values.json   # Windows PowerShell 5.1 retire les guillemets de --values-json : utilisez un fichier
+datacron config set --vault /path/to/vault --values-file values.json   # Windows PowerShell 5.1 retire les guillemets de --values-json : utilise un fichier
 datacron setup --protocol           # installe aussi les règles mémoire des clients
 datacron protocol install --client all
 datacron protocol status --client all --scope user

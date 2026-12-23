@@ -28,8 +28,8 @@ Les niveaux de preuve de cette page sont distincts :
 
 ## Préparer Datacron en lecture seule
 
-Initialisez et indexez d'abord le vault avec le
-[guide d'installation](setup.md). Dans le processus qui lance le pont, définissez seulement
+Initialise et indexe d'abord le vault avec le
+[guide d'installation](setup.md). Dans le processus qui lance le pont, définis seulement
 la racine et l'allowlist de lecture :
 
 ```powershell
@@ -38,7 +38,7 @@ $env:DATACRON_READ_PATHS = "<YOUR_VAULT>"
 Remove-Item Env:DATACRON_WRITE_PATHS -ErrorAction SilentlyContinue
 ```
 
-Ne définissez pas `DATACRON_WRITE_PATHS` pour cette première connexion. Neuf des dix outils
+Ne définis pas `DATACRON_WRITE_PATHS` pour cette première connexion. Neuf des dix outils
 d'écriture restent enregistrés et Datacron refuse toute cible parce qu'aucune racine
 d'écriture n'est configurée ; `apply_organization_manifest` n'est pas enregistré du tout sans
 elle. `DATACRON_READ_ONLY=true` est la posture la plus forte : elle retire tous les outils
@@ -108,7 +108,7 @@ uvx --with mcp==1.28.1 mcpo==0.0.20 `
 
 Le pin `mcp==1.28.1` est nécessaire dans l'état mesuré. Le lancement non contraint
 `uvx mcpo==0.0.20` a résolu MCP 2.0.0 et a échoué avant le démarrage : `mcpo` importe encore
-`streamablehttp_client`, symbole retiré de MCP 2.0.0. Ne retirez pas ce pin sans refaire le
+`streamablehttp_client`, symbole retiré de MCP 2.0.0. Ne retire pas ce pin sans refaire le
 smoke.
 
 Résultat réel du smoke sur un vault temporaire contenant une note :
@@ -122,7 +122,7 @@ write_paths_configured=false, effective_writes_enabled=false
 ```
 
 Le proxy était lié à `127.0.0.1`, protégé par une clé temporaire, et arrêté après le test.
-Ajoutez ensuite son URL comme serveur d'outils OpenAPI dans Open WebUI. Cette dernière étape
+Ajoute ensuite son URL comme serveur d'outils OpenAPI dans Open WebUI. Cette dernière étape
 et la restitution du résultat par un modèle Ollama restent non mesurées localement dans ce lot.
 
 ## Option écartée - `mcphost`
