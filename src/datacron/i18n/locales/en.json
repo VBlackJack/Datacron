@@ -359,6 +359,15 @@
       "digest_item": "  [digest] {digest_rel_path} ({source_note_count} source notes)",
       "incomplete_summary": "Memory compaction done in part: compacted {compacted_count} journal notes into {digests_written} monthly digests. Journal notes left aside, listed below with the reason: {skipped_count}.",
       "left_aside": "Journal notes left aside, not counted above and listed below with the reason: {skipped_count}.",
+      "reason": {
+        "bad_frontmatter": "this file's frontmatter cannot be read: invalid YAML, or a property name that is not text",
+        "not_utf8": "this file is not valid UTF-8",
+        "unreadable": "this file could not be read: another program may be holding it, or it is not available",
+        "summary_waits": "the digest of {month} cannot be written, so this note waits",
+        "note_unreadable": "this file could not be read (not valid UTF-8, or held by another program), so it was not looked at",
+        "note_vanished": "its text is in the digest of {month}, but the file was no longer there to be marked",
+        "note_changed": "{cause}; its text is already in the digest of {month}"
+      },
       "skipped_item": "  [skipped] {rel_path}: {reason}",
       "help": "Consolidate historical _memory/journal/ notes into monthly archive digests.",
       "older_than_help": "Consolidate journal notes older than this number of days.",

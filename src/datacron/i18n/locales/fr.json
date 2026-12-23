@@ -359,6 +359,15 @@
       "digest_item": "  [digest] {digest_rel_path} ({source_note_count} notes sources)",
       "incomplete_summary": "Compaction mémoire partielle : {compacted_count} notes de journal consolidées dans {digests_written} digests mensuels. Notes de journal laissées de côté, listées ci-dessous avec la raison : {skipped_count}.",
       "left_aside": "Notes de journal laissées de côté, non comptées ci-dessus et listées ci-dessous avec la raison : {skipped_count}.",
+      "reason": {
+        "bad_frontmatter": "l'en-tête de ce fichier ne peut pas être lu : YAML invalide, ou nom de propriété qui n'est pas du texte",
+        "not_utf8": "ce fichier n'est pas en UTF-8 valide",
+        "unreadable": "ce fichier n'a pas pu être lu : un autre programme le retient peut-être, ou il n'est pas disponible",
+        "summary_waits": "le digest de {month} ne peut pas être écrit, cette note attend donc",
+        "note_unreadable": "ce fichier n'a pas pu être lu (il n'est pas en UTF-8 valide, ou un autre programme le retient), il n'a donc pas été examiné",
+        "note_vanished": "son texte est dans le digest de {month}, mais le fichier n'était plus là pour être marqué",
+        "note_changed": "{cause} ; son texte est déjà dans le digest de {month}"
+      },
       "skipped_item": "  [ignoré] {rel_path} : {reason}",
       "help": "Consolide les anciennes notes de _memory/journal/ en digests d'archive mensuels.",
       "older_than_help": "Consolide les notes de journal plus anciennes que ce nombre de jours.",

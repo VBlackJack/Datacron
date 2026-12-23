@@ -3944,9 +3944,11 @@ def compact_memory_cmd(
                 settings=settings,
                 older_than_days=older_than_days,
                 dry_run=not apply,
+                # JSON output is for programs and stays in English.
+                locale=DEFAULT_LOCALE if as_json else cli_locale(),
             )
         )
-    except (FileNotFoundError, NotADirectoryError, PermissionError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         _error(str(exc))
 
     incomplete = not report.dry_run and bool(report.skipped_notes)

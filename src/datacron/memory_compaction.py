@@ -31,8 +31,13 @@ from datacron.core.config import (
     get_settings,
     load_vault_config,
 )
-from datacron.core.durability import ReadOnlyModeError, ReadOnlyVaultError
+from datacron.core.durability import (
+    ReadOnlyModeError,
+    ReadOnlyVaultError,
+    read_bytes_with_windows_retry,
+)
 from datacron.core.frontmatter import (
+    FrontmatterError,
     coerce_string_list,
     parse_preserving_bom_and_body_eols,
     serialize,
@@ -50,12 +55,13 @@ from datacron.core.paths import (
 )
 from datacron.core.scope import assert_path_chain_without_links
 from datacron.core.security import SecretRedactor
-from datacron.core.vault import build_configured_reader
+from datacron.core.vault import build_configured_reader, collect_unreadable_notes
 from datacron.core.vault_writer import (
     FilesystemVaultWriter,
     SecretWriteBlockedError,
     secret_write_refusal,
 )
+from datacron.i18n import DEFAULT_LOCALE, t
 from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.indexing.reconcile import reconcile
@@ -129,11 +135,17 @@ class SkippedCompactionNote:
 class MemoryCompactionReport:
     """Outcome of a dry-run or applied memory compaction pass.
 
-    ``skipped_notes`` lists candidates whose frontmatter cannot be edited without
-    rewriting keys compaction does not set, and the months whose digest is refused
-    (frontmatter, or a secret the write guard blocks) with their notes. They are
-    left untouched and kept out of the digest, so a digest's ``compacted_notes``
-    names only marked notes.
+    ``skipped_notes`` lists what a preview would leave aside and what an apply did:
+
+    - journal notes that cannot be read, or whose frontmatter cannot be read or
+      edited without rewriting keys compaction does not set;
+    - the months whose digest is refused (it cannot be read, it is not UTF-8, its
+      frontmatter cannot be read or edited, or the secret guard blocks it), each
+      with its notes;
+    - on apply only, a note that changed or disappeared after its text was written
+      to the digest.
+
+    The first two are left untouched and kept out of the digest.
 
     ``candidate_journals`` and ``digests_planned`` count only what a preview would
     archive, or what an apply did archive: nothing left aside is in them. On apply
@@ -162,15 +174,52 @@ class MemoryCompactionReport:
         return asdict(self)
 
 
-def _extract_journal_date(note: Note) -> date | None:
-    stem = note.rel_path.rsplit("/", 1)[-1].removesuffix(".md")
+def _stem_date(rel_path: str) -> date | None:
+    stem = rel_path.rsplit("/", 1)[-1].removesuffix(".md")
     match = _DATE_STEM_RE.match(stem)
     if match is not None:
         try:
             return date.fromisoformat(match.group("ymd"))
         except ValueError:
             pass
-    return note.updated.astimezone(UTC).date()
+    return None
+
+
+def _extract_journal_date(note: Note) -> date | None:
+    return _stem_date(note.rel_path) or note.updated.astimezone(UTC).date()
+
+
+def _reason(key: str, locale: str, **values: str) -> str:
+    return t(f"cli.compact_memory.reason.{key}", locale=locale, **values)
+
+
+def _cause(exc: Exception, locale: str) -> str:
+    """Say why one file cannot be used, about that file."""
+    if isinstance(exc, UnicodeDecodeError):
+        return _reason("not_utf8", locale)
+    if isinstance(exc, FrontmatterError):
+        return _reason("bad_frontmatter", locale)
+    if isinstance(exc, OSError):
+        return _reason("unreadable", locale)
+    return str(exc)
+
+
+def _unreadable_journals(
+    rel_paths: list[str], cutoff: date, locale: str
+) -> list[SkippedCompactionNote]:
+    """Name the journal notes the listing could not read and that may be due.
+
+    A file name dated after the cutoff says the note is not due, so a recent note
+    another program holds for a moment is not reported.
+    """
+    skipped: list[SkippedCompactionNote] = []
+    for rel_path in sorted(path.replace("\\", "/") for path in rel_paths):
+        if not rel_path.casefold().startswith(_JOURNAL_REL_PREFIX.casefold()):
+            continue
+        entry_date = _stem_date(rel_path)
+        if entry_date is None or entry_date < cutoff:
+            skipped.append(SkippedCompactionNote(rel_path, _reason("note_unreadable", locale)))
+    return skipped
 
 
 def _is_already_archived(note: Note) -> bool:
@@ -353,31 +402,41 @@ def _digest_refusal(
     month_bucket: str,
     bucket_notes: list[Note],
     now_iso: str,
+    locale: str,
 ) -> str | None:
-    """Return why an apply would refuse the digest of this month, writing nothing."""
+    """Return why the digest of this month cannot be written, writing nothing."""
     target_path = resolve_vault_rel_target(
         vault_root, f"{_ARCHIVE_REL_DIR}/journal-{month_bucket}.md", settings=settings
     )
     try:
-        before = target_path.read_bytes().decode("utf-8") if target_path.is_file() else None
+        before = (
+            read_bytes_with_windows_retry(target_path).decode("utf-8")
+            if target_path.is_file()
+            else None
+        )
         if before is None:
             after = _render_new_digest(month_bucket, bucket_notes, now_iso)[1]
         else:
             after = _render_existing_digest(before, month_bucket, bucket_notes, now_iso)
-    except (FrontmatterEditRefusedError, UnicodeDecodeError) as exc:
-        return str(exc)
+    except (FrontmatterEditRefusedError, FrontmatterError, UnicodeDecodeError, OSError) as exc:
+        return _cause(exc, locale)
     if not settings.block_secret_writes:
         return None
     return secret_write_refusal(SecretRedactor.from_settings(settings), after, before)
 
 
 def _skipped_month(
-    digest_rel_path: str, bucket_notes: list[Note], reason: str
+    month_bucket: str, bucket_notes: list[Note], reason: str, locale: str
 ) -> list[SkippedCompactionNote]:
-    """Name a refused digest, then every note of its month."""
+    """Name a refused digest with its cause, then every note that waits for it.
+
+    The notes carry the month, not the digest's error: nothing is wrong with them.
+    """
+    digest_rel_path = f"{_ARCHIVE_REL_DIR}/journal-{month_bucket}.md"
+    waits = _reason("summary_waits", locale, month=month_bucket)
     return [
         SkippedCompactionNote(rel_path=digest_rel_path, reason=reason),
-        *(SkippedCompactionNote(rel_path=note.rel_path, reason=reason) for note in bucket_notes),
+        *(SkippedCompactionNote(rel_path=note.rel_path, reason=waits) for note in bucket_notes),
     ]
 
 
@@ -387,14 +446,15 @@ def _preview_month(
     month_bucket: str,
     bucket_notes: list[Note],
     now_iso: str,
+    locale: str,
 ) -> tuple[list[Note], list[SkippedCompactionNote]]:
     """Split a month into what an apply would archive and what it would leave aside."""
     digest_rel_path = f"{_ARCHIVE_REL_DIR}/journal-{month_bucket}.md"
-    markable, skipped = _partition_markable(bucket_notes, digest_rel_path, now_iso)
+    markable, skipped = _partition_markable(bucket_notes, digest_rel_path, now_iso, locale)
     if markable:
-        reason = _digest_refusal(vault_root, settings, month_bucket, markable, now_iso)
+        reason = _digest_refusal(vault_root, settings, month_bucket, markable, now_iso, locale)
         if reason is not None:
-            return [], skipped + _skipped_month(digest_rel_path, markable, reason)
+            return [], skipped + _skipped_month(month_bucket, markable, reason, locale)
     return markable, skipped
 
 
@@ -410,8 +470,9 @@ def _month_summary(month_bucket: str, archived: list[Note]) -> MonthlyDigestSumm
 def _archived_candidates(
     candidates: list[CompactionCandidate], archived: list[Note]
 ) -> list[CompactionCandidate]:
-    ids = {note.id for note in archived}
-    return [candidate for candidate in candidates if candidate.note_id in ids]
+    # By path, not by id: a note copied by hand carries the id of its original.
+    paths = {note.rel_path.replace("\\", "/") for note in archived}
+    return [candidate for candidate in candidates if candidate.rel_path in paths]
 
 
 async def _write_monthly_digest(
@@ -483,6 +544,7 @@ def _partition_markable(
     bucket_notes: list[Note],
     digest_rel_path: str,
     now_iso: str,
+    locale: str,
 ) -> tuple[list[Note], list[SkippedCompactionNote]]:
     """Split notes into those compaction can mark and those it must leave alone.
 
@@ -494,8 +556,8 @@ def _partition_markable(
     for note in bucket_notes:
         try:
             _render_compacted_source(note.raw_content, note.id, digest_rel_path, now_iso)
-        except FrontmatterEditRefusedError as exc:
-            skipped.append(SkippedCompactionNote(rel_path=note.rel_path, reason=str(exc)))
+        except (FrontmatterEditRefusedError, FrontmatterError) as exc:
+            skipped.append(SkippedCompactionNote(note.rel_path, _cause(exc, locale)))
             continue
         markable.append(note)
     return markable, skipped
@@ -537,37 +599,59 @@ async def _apply_month(
     month_bucket: str,
     all_bucket_notes: list[Note],
     now_iso: str,
+    locale: str,
 ) -> tuple[list[Note] | None, list[SkippedCompactionNote]]:
     """Write one month; return the notes marked (``None`` without a digest) and the rest."""
     digest_rel_path = f"{_ARCHIVE_REL_DIR}/journal-{month_bucket}.md"
-    bucket_notes, skipped = _partition_markable(all_bucket_notes, digest_rel_path, now_iso)
+    bucket_notes, skipped = _partition_markable(all_bucket_notes, digest_rel_path, now_iso, locale)
     if not bucket_notes:
         return None, skipped
+    # The checks of the preview, so that a digest that cannot even be read leaves
+    # its month aside instead of stopping the run.
+    refusal = _digest_refusal(vault_root, settings, month_bucket, bucket_notes, now_iso, locale)
+    if refusal is not None:
+        return None, skipped + _skipped_month(month_bucket, bucket_notes, refusal, locale)
     try:
         digest_rel = await _write_monthly_digest(
             vault_root, settings, writer, month_bucket, bucket_notes, now_iso
         )
-    except (FrontmatterEditRefusedError, SecretWriteBlockedError, UnicodeDecodeError) as exc:
-        # A digest that cannot be written (frontmatter that cannot be edited
-        # in place, bytes that are not UTF-8, or a secret the guard refuses) is left as it is,
-        # and so is every note of its month: marking them would point them
-        # at a digest that does not hold their sections. Later months go on.
-        return None, skipped + _skipped_month(digest_rel_path, bucket_notes, str(exc))
+    except (
+        FrontmatterEditRefusedError,
+        FrontmatterError,
+        SecretWriteBlockedError,
+        UnicodeDecodeError,
+    ) as exc:
+        # The digest changed after the check above. It is left as it is, and so is
+        # every note of its month: marking them would point them at a digest that
+        # does not hold their sections. Later months go on.
+        return None, skipped + _skipped_month(
+            month_bucket, bucket_notes, _cause(exc, locale), locale
+        )
     marked: list[Note] = []
     for note in bucket_notes:
         try:
             done = await _mark_source_note_compacted(
                 vault_root, settings, writer, note, digest_rel, now_iso
             )
-        except (FrontmatterEditRefusedError, SecretWriteBlockedError) as exc:
-            # The note changed on disk after the check above (frontmatter,
-            # or a secret the write guard now refuses). The digest already
-            # holds its section; the report names it so the two can be told
-            # apart, and a rerun after a fix marks it.
-            skipped.append(SkippedCompactionNote(rel_path=note.rel_path, reason=str(exc)))
+        except FileNotFoundError:
+            done = False
+        except (
+            FrontmatterEditRefusedError,
+            FrontmatterError,
+            SecretWriteBlockedError,
+            UnicodeDecodeError,
+        ) as exc:
+            # The note changed on disk after the check above. The digest already
+            # holds its section; the report says so, and a rerun after a fix
+            # marks it.
+            reason = _reason("note_changed", locale, cause=_cause(exc, locale), month=month_bucket)
+            skipped.append(SkippedCompactionNote(note.rel_path, reason))
             continue
         if done:
             marked.append(note)
+        else:
+            reason = _reason("note_vanished", locale, month=month_bucket)
+            skipped.append(SkippedCompactionNote(note.rel_path, reason))
     return marked, skipped
 
 
@@ -605,8 +689,12 @@ async def compact_vault_memory(
     older_than_days: int = DEFAULT_COMPACTION_DAYS,
     dry_run: bool = True,
     reference_date: date | None = None,
+    locale: str = DEFAULT_LOCALE,
 ) -> MemoryCompactionReport:
-    """Consolidate historical `_memory/journal/` notes into monthly archive digests."""
+    """Consolidate historical `_memory/journal/` notes into monthly archive digests.
+
+    ``locale`` is the language of the reasons given in ``skipped_notes``.
+    """
     if older_than_days < 0:
         raise ValueError("older_than_days must be non-negative")
     resolved_root = vault_root.expanduser().resolve()
@@ -620,9 +708,11 @@ async def compact_vault_memory(
         read_only=dry_run,
         settings=active_settings,
     )
-    notes = await reader.list_notes(folder=MEMORY_SUBFOLDER_NAME)
+    with collect_unreadable_notes() as unreadable:
+        notes = await reader.list_notes(folder=MEMORY_SUBFOLDER_NAME)
     today = reference_date or datetime.now(UTC).date()
     cutoff = today - timedelta(days=older_than_days)
+    unread_journals = _unreadable_journals(unreadable, cutoff, locale)
     candidates, grouped_notes = _find_candidates(notes, cutoff)
     superseded_paths = _collect_superseded_paths(notes)
 
@@ -631,10 +721,10 @@ async def compact_vault_memory(
         # A preview leaves aside what an apply would, from the same checks.
         preview_archived: list[Note] = []
         preview_digests: list[MonthlyDigestSummary] = []
-        preview_skipped: list[SkippedCompactionNote] = []
+        preview_skipped: list[SkippedCompactionNote] = list(unread_journals)
         for bucket, bucket_notes in sorted(grouped_notes.items()):
             markable, skipped = _preview_month(
-                resolved_root, active_settings, bucket, bucket_notes, now_iso
+                resolved_root, active_settings, bucket, bucket_notes, now_iso, locale
             )
             preview_skipped.extend(skipped)
             if markable:
@@ -670,10 +760,10 @@ async def compact_vault_memory(
     digests_written = 0
     written_digests: list[MonthlyDigestSummary] = []
     archived: list[Note] = []
-    skipped_notes: list[SkippedCompactionNote] = []
+    skipped_notes: list[SkippedCompactionNote] = list(unread_journals)
     for bucket, bucket_notes in sorted(grouped_notes.items()):
         marked, skipped = await _apply_month(
-            resolved_root, active_settings, writer, bucket, bucket_notes, now_iso
+            resolved_root, active_settings, writer, bucket, bucket_notes, now_iso, locale
         )
         skipped_notes.extend(skipped)
         # ``None``: no digest was written for this month.
