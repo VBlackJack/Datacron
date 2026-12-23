@@ -1033,7 +1033,9 @@
       "load_failed": "Cette liste n'a pas pu être chargée.",
       "retry": "Réessayer",
       "lang_fr": "Français",
-      "lang_en": "English"
+      "lang_en": "English",
+      "document_title": "{page} - Datacron",
+      "choose_folder_first": "Choisissez d'abord un dossier de notes."
     },
     "nav": {
       "primary_aria": "Navigation principale",
@@ -1141,7 +1143,12 @@
       "review_waiting_one": "{count} changement à relire.",
       "review_waiting_other": "{count} changements à relire.",
       "review_none": "Rien à relire.",
-      "review_open": "Relire"
+      "review_open": "Relire",
+      "backup_copy": "Copier",
+      "backup_copy_label": "Copier la commande de sauvegarde",
+      "backup_copy_docs_label": "Copier la commande qui ajoute vos notes",
+      "backup_where": "Copiez cette ligne, collez-la dans un terminal (sous Windows : PowerShell, depuis le menu Démarrer), puis appuyez sur Entrée.",
+      "backup_help_link": "Ouvrir la page d'aide"
     },
     "vaults": {
       "headline": "Topologie des Vaults, Dual-Vault & Indexation",
@@ -1233,7 +1240,9 @@
       "migrate_confirm_rights_generic_machine": "L'accès en écriture ne change pas pour un assistant dont l'entrée nomme ce vault de documentation. Un assistant dont l'entrée fixe des dossiers d'écriture pour un autre dossier ne pourra plus écrire.",
       "migrate_confirm_rights_generic_folder_machine": "Dans le dossier de votre vault, un assistant dont l'entrée fixe des dossiers d'écriture pour un autre dossier ne pourra plus écrire.",
       "migrate_confirm_rights_generic_both": "Dans le dossier de votre vault, un assistant qui n'y a pas encore de réglage pourra seulement lire. Un assistant dont l'entrée nomme un autre dossier ne pourra plus écrire.",
-      "migrate_confirm_rights_generic_both_machine": "Un assistant dont l'entrée fixe des dossiers d'écriture pour un autre dossier ne pourra plus écrire."
+      "migrate_confirm_rights_generic_both_machine": "Un assistant dont l'entrée fixe des dossiers d'écriture pour un autre dossier ne pourra plus écrire.",
+      "folders_title": "Vos dossiers",
+      "output_hint": "Le résultat de la dernière action s'affiche ici."
     },
     "search": {
       "headline": "Recherche interactive dans le Vault",
@@ -1276,7 +1285,10 @@
       "preview_score": "Score",
       "source_docs": "docs",
       "source_memory": "mémoire",
-      "source_extra": "externe"
+      "source_extra": "externe",
+      "results_label": "Résultats",
+      "results_hint": "Les résultats s'affichent ici.",
+      "preview_hint": "Tapez quelques mots, puis Entrée."
     },
     "graph": {
       "headline": "Intégrité du graphe de connaissances & Compaction mémoire",
@@ -1327,7 +1339,10 @@
       "compact_field_month_bucket": "Mois cible",
       "compact_field_byte_size": "Taille (octets)",
       "compact_field_source_note_count": "Notes sources",
-      "compact_field_source_rel_paths": "Chemins sources"
+      "compact_field_source_rel_paths": "Chemins sources",
+      "check_title": "Vérification des liens",
+      "output_hint": "Lancez l'analyse pour voir les liens cassés et les notes isolées.",
+      "compaction_hint": "Lancez un aperçu pour voir quelles notes de journal seraient compactées."
     },
     "choices": {
       "client_all": "Tous les assistants détectés",
@@ -1452,7 +1467,8 @@
       "write_mixed_one_hint_machine": "Cet assistant peut écrire à un endroit et pas à un autre. Rien ne change tant que vous ne touchez pas cette case. Une autorisation d'écriture posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) s'applique, donc décocher cette case ne la retire pas : la variable doit être supprimée de l'ordinateur, et la question de Configurer dit comment.",
       "write_unknown_hint_machine": "Datacron ne peut pas dire si chaque assistant peut écrire. Rien ne change tant que vous ne touchez pas cette case. Une autorisation d'écriture posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) s'applique, donc décocher cette case ne la retire pas : la variable doit être supprimée de l'ordinateur, et la question de Configurer dit comment.",
       "confirm_machine_keep_other": "Une autorisation d'écriture est posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) : un assistant dont l'entrée ne fixe aucun dossier d'écriture, comme un assistant connecté pour la première fois, peut quand même écrire là où elle le permet. Cette variable n'est pas dans les variables de votre compte : elle est posée pour tous les utilisateurs de cet ordinateur, ou par le programme qui a lancé ce panneau, et il faudra peut-être un administrateur pour la supprimer. Redémarrez ensuite ce panneau et vos assistants. Si vous venez de la supprimer de votre compte, redémarrez d'abord ce panneau et vos assistants : il n'y a peut-être rien d'autre à supprimer.",
-      "confirm_machine_refuse_other": "Une autorisation d'écriture est posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) : après cela, ces assistants peuvent quand même écrire là où elle le permet. Cette variable n'est pas dans les variables de votre compte : elle est posée pour tous les utilisateurs de cet ordinateur, ou par le programme qui a lancé ce panneau, et il faudra peut-être un administrateur pour la supprimer. Redémarrez ensuite ce panneau et vos assistants. Si vous venez de la supprimer de votre compte, redémarrez d'abord ce panneau et vos assistants : il n'y a peut-être rien d'autre à supprimer."
+      "confirm_machine_refuse_other": "Une autorisation d'écriture est posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) : après cela, ces assistants peuvent quand même écrire là où elle le permet. Cette variable n'est pas dans les variables de votre compte : elle est posée pour tous les utilisateurs de cet ordinateur, ou par le programme qui a lancé ce panneau, et il faudra peut-être un administrateur pour la supprimer. Redémarrez ensuite ce panneau et vos assistants. Si vous venez de la supprimer de votre compte, redémarrez d'abord ce panneau et vos assistants : il n'y a peut-être rien d'autre à supprimer.",
+      "setup_title": "Configurer un assistant"
     },
     "history": {
       "headline": "Journal des opérations & Audit de fiabilité",
@@ -1467,7 +1483,9 @@
       "export_done_other": "{count} enregistrements d'audit exportés au format {format}.",
       "export_chain_broken": "Attention : la chaîne d'audit n'a pas pu être vérifiée. Considérez cet export comme non vérifié.",
       "export_omitted_one": "{count} enregistrement a été omis de cet export.",
-      "export_omitted_other": "{count} enregistrements ont été omis de cet export."
+      "export_omitted_other": "{count} enregistrements ont été omis de cet export.",
+      "recent_title": "Opérations récentes",
+      "output_hint": "Rechargez l'historique pour voir les opérations récentes."
     },
     "doctor": {
       "headline": "Diagnostics Vault & Politique système (Doctor)",
@@ -1519,7 +1537,10 @@
       "check_backup": "Sauvegarde",
       "status_manual": "À faire à la main",
       "manual_step_summary": "Étape à la main pour {names} : Datacron ne peut pas vérifier qu'elle est faite. Voir la page Clients MCP.",
-      "checking": "Vérification en cours..."
+      "checking": "Vérification en cours...",
+      "checks_title": "Vérifications",
+      "status_todo": "À FAIRE",
+      "todo_count": "À faire : {count}"
     },
     "inbox": {
       "headline": "Boîte de réception mémoire : relire ce qui a été écrit",
@@ -1595,7 +1616,8 @@
       "partial_conflict_reason": "elles ont été modifiées ailleurs ; vérifiez-les, puis enregistrez de nouveau",
       "nothing_to_save": "Rien à enregistrer.",
       "values_not_from_vault": "Le fichier de réglages a changé : les valeurs affichées ne sont pas celles du vault. Actualisez et acceptez d'abandonner vos modifications pour les charger.",
-      "partial_saved": "Enregistrement partiel : la configuration du vault est enregistrée, les préférences ne le sont pas ({error})."
+      "partial_saved": "Enregistrement partiel : la configuration du vault est enregistrée, les préférences ne le sont pas ({error}).",
+      "vault_title": "Réglages du vault"
     },
     "migration": {
       "profile_not_updated": "La migration a réussi mais le profil Companion n'a pas pu être mis à jour ; indiquez {vault} comme vault de documentation et {memory_vault} comme vault mémoire, puis enregistrez la topologie."

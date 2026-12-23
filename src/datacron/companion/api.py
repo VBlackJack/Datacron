@@ -311,6 +311,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "retry",
             "lang_fr",
             "lang_en",
+            "document_title",
+            "choose_folder_first",
         ),
     ),
     (
@@ -423,6 +425,11 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "review_waiting_other",
             "review_none",
             "review_open",
+            "backup_copy",
+            "backup_copy_label",
+            "backup_copy_docs_label",
+            "backup_where",
+            "backup_help_link",
         ),
     ),
     (
@@ -518,6 +525,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "sync_stat_chunk_count",
             "sync_stat_generation",
             "sync_stat_db_path",
+            "folders_title",
+            "output_hint",
         ),
     ),
     (
@@ -564,6 +573,9 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "source_docs",
             "source_memory",
             "source_extra",
+            "results_label",
+            "results_hint",
+            "preview_hint",
         ),
     ),
     (
@@ -618,6 +630,9 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "compact_field_byte_size",
             "compact_field_source_note_count",
             "compact_field_source_rel_paths",
+            "check_title",
+            "output_hint",
+            "compaction_hint",
         ),
     ),
     (
@@ -737,6 +752,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "errors_title",
             "warnings_title",
             "stdio_config_title",
+            "setup_title",
         ),
     ),
     (
@@ -755,6 +771,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "output_label",
             "reloaded_one",
             "reloaded_other",
+            "recent_title",
+            "output_hint",
         ),
     ),
     (
@@ -809,6 +827,9 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "policy_active",
             "policy_inactive",
             "checking",
+            "checks_title",
+            "status_todo",
+            "todo_count",
         ),
     ),
     (
@@ -891,6 +912,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "partial_conflict_reason",
             "nothing_to_save",
             "values_not_from_vault",
+            "vault_title",
         ),
     ),
 )

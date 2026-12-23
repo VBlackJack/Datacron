@@ -31,6 +31,10 @@ _DEFAULT_HTML_LANG: Final[str] = "fr"
 _FAVICON_FILE: Final[str] = "favicon-32.png"
 _FAVICON_MIME_TYPE: Final[str] = "image/png"
 _BRAND_ICON_SLOT: Final[str] = "__brand_icon__"
+# The help page of the backup, in the language of the panel.
+_BACKUP_HELP_URL: Final[str] = (
+    "https://github.com/VBlackJack/Datacron/blob/main/docs/{lang}/backup-and-transfer.md"
+)
 
 _CSS_TEMPLATE: Final[str] = """
 :root {
@@ -143,7 +147,8 @@ select:focus-visible, textarea:focus-visible, .list-item:focus-visible,
 }
 .page { display: none; flex-direction: column; gap: 18px; }
 .page.active { display: flex; }
-.headline { font-size: 22px; font-weight: 700; color: var(--text-primary); }
+.card > h2, .card > .row > h2, summary h2 { font-size: 18px; }
+.headline { font-size: 24px; font-weight: 700; color: var(--text-primary); }
 .card {
   background: var(--card);
   border-radius: var(--card-radius);
@@ -229,7 +234,7 @@ input:disabled, textarea:disabled, select:disabled {
 #backup-last, #backup-scope { overflow-wrap: anywhere; }
 .mono-box {
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--control-radius);
   padding: 12px;
   font-family: var(--font-mono);
@@ -281,6 +286,7 @@ html { scroll-padding-bottom: var(--status-bar-clearance); }
 .list-item:hover { border-color: var(--focus); }
 .headline:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .hint { font-size: 12px; color: var(--text-secondary); }
+.link { color: var(--info); }
 .verdict { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
 summary h2 { display: inline; }
 .panel h2 { font-size: 14px; font-weight: 700; margin: 10px 0 6px 0; color: var(--text-primary); }
@@ -387,7 +393,8 @@ _HTML_BODY: Final[str] = """
       <button class="btn" id="btn-folder-recheck" data-i18n="app.folder_check_again"></button>
     </div>
     <section id="tab-home" class="page active">
-      <h1 class="headline" tabindex="-1" data-i18n="home.headline"></h1>
+      <h1 class="headline" tabindex="-1" data-i18n="nav.home"></h1>
+      <p class="hint" data-i18n="home.headline"></p>
       <div class="row" id="home-assistants" hidden>
         <p id="home-assistants-text"></p>
         <button class="btn" data-jump="mcp" data-i18n="mcp.open_page"></button>
@@ -436,13 +443,24 @@ _HTML_BODY: Final[str] = """
         <p id="backup-last" hidden></p>
         <p id="backup-scope" hidden></p>
         <p class="mono-box" id="backup-docs-command" hidden></p>
+        <div class="row">
+          <button class="btn" id="btn-copy-docs-command" data-i18n="home.backup_copy"
+            data-i18n-aria="home.backup_copy_docs_label" aria-label="" hidden></button>
+        </div>
         <p class="hint" id="backup-emptied" hidden></p>
         <p class="mono-box" id="backup-command" hidden></p>
+        <p class="hint" id="backup-command-where" data-i18n="home.backup_where" hidden></p>
+        <div class="row">
+          <button class="btn" id="btn-copy-backup-command" data-i18n="home.backup_copy"
+            data-i18n-aria="home.backup_copy_label" aria-label="" hidden></button>
+        </div>
         <div class="row">
           <button class="btn" id="btn-backup-run" data-i18n="home.backup_run" hidden></button>
         </div>
         <p id="backup-result" role="status"></p>
         <p class="hint" data-i18n="home.backup_cli_only"></p>
+        <p><a class="link" id="backup-help-link" target="_blank" rel="noopener noreferrer"
+          data-i18n="home.backup_help_link"></a></p>
       </div>
       <details class="card" id="home-guide" open>
         <summary><h2 data-i18n="home.getting_started_title"></h2></summary>
@@ -466,8 +484,10 @@ _HTML_BODY: Final[str] = """
     </section>
 
     <section id="tab-vaults" class="page">
-      <h1 class="headline" tabindex="-1" data-i18n="vaults.headline"></h1>
+      <h1 class="headline" tabindex="-1" data-i18n="nav.vaults"></h1>
+      <p class="hint" data-i18n="vaults.headline"></p>
       <div class="card">
+        <h2 data-i18n="vaults.folders_title"></h2>
         <label for="inp-vault" data-i18n="vaults.docs_vault_label"></label>
         <input type="text" id="inp-vault" aria-describedby="err-inp-vault" />
         <p class="field-error" id="err-inp-vault" hidden></p>
@@ -486,6 +506,9 @@ _HTML_BODY: Final[str] = """
           <button class="btn" id="btn-sync-rebuild" data-i18n="vaults.rebuild_now"></button>
           <span class="hint" id="topology-unsaved" data-i18n="vaults.unsaved" hidden></span>
         </div>
+        <p class="hint" id="vaults-output-hint" data-i18n="vaults.output_hint"></p>
+        <div tabindex="0" role="region" aria-label="" data-i18n-aria="vaults.output_label"
+          id="vaults-output" class="mono-box panel" hidden></div>
         <div class="row" id="vaults-assistants" hidden>
           <p id="vaults-assistants-text"></p>
           <button class="btn" data-jump="mcp" data-i18n="mcp.open_page"></button>
@@ -513,13 +536,12 @@ _HTML_BODY: Final[str] = """
           <button class="btn btn-danger" id="btn-cleanup-only"
             data-i18n="vaults.cleanup_only_button"></button>
         </div>
-        <div tabindex="0" role="region" aria-label="" data-i18n-aria="vaults.output_label"
-          id="vaults-output" class="mono-box panel"></div>
       </div>
     </section>
 
     <section id="tab-search" class="page">
-      <h1 class="headline" tabindex="-1" data-i18n="search.headline"></h1>
+      <h1 class="headline" tabindex="-1" data-i18n="nav.search"></h1>
+      <p class="hint" data-i18n="search.headline"></p>
       <div class="card">
         <div class="grid-2">
           <div>
@@ -548,24 +570,31 @@ _HTML_BODY: Final[str] = """
         </div>
       </div>
       <div class="grid-2">
-        <div class="card" id="search-results-list"></div>
+        <div class="card" id="search-results-list" role="group" aria-label=""
+          data-i18n-aria="search.results_label">
+          <p class="hint" data-i18n="search.results_hint"></p>
+        </div>
         <div class="card">
           <h2 id="search-preview-title" data-i18n="search.preview_title"></h2>
+          <p class="hint" id="search-preview-box-hint" data-i18n="search.preview_hint"></p>
           <div id="search-preview-box" tabindex="0" role="region"
-            aria-labelledby="search-preview-title" class="mono-box panel"></div>
+            aria-labelledby="search-preview-title" class="mono-box panel" hidden></div>
         </div>
       </div>
     </section>
 
     <section id="tab-graph" class="page">
-      <h1 class="headline" tabindex="-1" data-i18n="graph.headline"></h1>
+      <h1 class="headline" tabindex="-1" data-i18n="nav.graph"></h1>
+      <p class="hint" data-i18n="graph.headline"></p>
       <div class="card">
+        <h2 data-i18n="graph.check_title"></h2>
         <div class="row">
           <button class="btn btn-primary" id="btn-graph-analyze"
             data-i18n="graph.analyze_button"></button>
         </div>
+        <p class="hint" id="graph-output-hint" data-i18n="graph.output_hint"></p>
         <div tabindex="0" role="region" aria-label="" data-i18n-aria="graph.output_label"
-          id="graph-output" class="mono-box panel"></div>
+          id="graph-output" class="mono-box panel" hidden></div>
       </div>
       <div class="card">
         <h2 id="compact-title" data-i18n="graph.compaction_title"></h2>
@@ -577,15 +606,18 @@ _HTML_BODY: Final[str] = """
           <button class="btn btn-danger" id="btn-compact-apply"
             data-i18n="graph.compaction_apply_btn"></button>
         </div>
+        <p class="hint" id="compact-output-hint" data-i18n="graph.compaction_hint"></p>
         <div id="compact-output" tabindex="0" role="region" aria-labelledby="compact-title"
-          class="mono-box panel"></div>
+          class="mono-box panel" hidden></div>
       </div>
     </section>
 
     <section id="tab-mcp" class="page">
-      <h1 class="headline" tabindex="-1" data-i18n="mcp.headline"></h1>
+      <h1 class="headline" tabindex="-1" data-i18n="nav.mcp"></h1>
+      <p class="hint" data-i18n="mcp.headline"></p>
       <p id="mcp-assistants-text" hidden></p>
       <div class="card">
+        <h2 data-i18n="mcp.setup_title"></h2>
         <div class="grid-2">
           <div>
             <label for="sel-mcp-client" data-i18n="mcp.client_label"></label>
@@ -617,8 +649,10 @@ _HTML_BODY: Final[str] = """
     </section>
 
     <section id="tab-history" class="page">
-      <h1 class="headline" tabindex="-1" data-i18n="history.headline"></h1>
+      <h1 class="headline" tabindex="-1" data-i18n="nav.history"></h1>
+      <p class="hint" data-i18n="history.headline"></p>
       <div class="card">
+        <h2 data-i18n="history.recent_title"></h2>
         <div class="row">
           <button class="btn btn-primary" id="btn-history-reload"
             data-i18n="history.reload_button"></button>
@@ -627,13 +661,15 @@ _HTML_BODY: Final[str] = """
           <button class="btn" id="btn-audit-export-csv"
             data-i18n="history.export_csv"></button>
         </div>
+        <p class="hint" id="history-output-hint" data-i18n="history.output_hint"></p>
         <div tabindex="0" role="region" aria-label="" data-i18n-aria="history.output_label"
-          id="history-output" class="mono-box panel"></div>
+          id="history-output" class="mono-box panel" hidden></div>
       </div>
     </section>
 
     <section id="tab-inbox" class="page">
-      <h1 class="headline" tabindex="-1" data-i18n="inbox.headline"></h1>
+      <h1 class="headline" tabindex="-1" data-i18n="nav.inbox"></h1>
+      <p class="hint" data-i18n="inbox.headline"></p>
       <div class="card" role="group" aria-label="Inbox filters"
         data-i18n-aria="inbox.filters_label">
         <label class="row check-row">
@@ -700,12 +736,15 @@ _HTML_BODY: Final[str] = """
     </section>
 
     <section id="tab-doctor" class="page">
-      <h1 class="headline" tabindex="-1" data-i18n="doctor.headline"></h1>
+      <h1 class="headline" tabindex="-1" data-i18n="nav.doctor"></h1>
+      <p class="hint" data-i18n="doctor.headline"></p>
       <div class="card">
+        <h2 data-i18n="doctor.checks_title"></h2>
         <div class="row">
           <button class="btn btn-primary" id="btn-doctor-run"
             data-i18n="doctor.run_button"></button>
           <span id="doctor-overall-badge" class="badge" role="status"></span>
+          <span id="doctor-todo" class="badge badge-warn" hidden></span>
         </div>
         <div tabindex="0" role="region" aria-label="" data-i18n-aria="doctor.output_label"
           id="doctor-output" class="mono-box panel" aria-live="polite"></div>
@@ -722,8 +761,10 @@ _HTML_BODY: Final[str] = """
     </section>
 
     <section id="tab-settings" class="page">
-      <h1 class="headline" tabindex="-1" data-i18n="settings.headline"></h1>
+      <h1 class="headline" tabindex="-1" data-i18n="nav.settings"></h1>
+      <p class="hint" data-i18n="settings.headline"></p>
       <div class="card">
+        <h2 data-i18n="settings.vault_title"></h2>
         <div class="row">
           <span class="badge" id="lbl-vault-cfg-status" role="status"></span>
         </div>
@@ -2011,8 +2052,18 @@ function applyTranslations(i18n, currentLang) {
     const val = resolveI18n(i18n, el.getAttribute("data-i18n-aria"));
     if (val) el.setAttribute("aria-label", val);
   });
-  const titleVal = resolveI18n(i18n, "app.title");
-  if (titleVal) document.title = titleVal;
+  setDocumentTitle(i18n);
+}
+
+// The window is named after the page shown, as the menu names it.
+function setDocumentTitle(i18n) {
+  const shown = document.querySelector(".nav-btn.active");
+  const page = shown
+    ? resolveI18n(i18n, shown.getAttribute("data-i18n") || "") : "";
+  const format = resolveI18n(i18n, "app.document_title");
+  const title = page && format ? formatText(format, { page: page })
+    : resolveI18n(i18n, "app.title");
+  if (title) document.title = title;
 }
 
 function activateTab(tabName, moveFocus) {
@@ -2032,6 +2083,7 @@ function activateTab(tabName, moveFocus) {
   document.querySelectorAll(".page").forEach((sec) => {
     sec.classList.toggle("active", sec.id === "tab-" + tabName);
   });
+  setDocumentTitle((APP_STATE && APP_STATE.i18n) || FALLBACK_I18N);
   if (moveFocus) {
     const page = document.getElementById("tab-" + tabName);
     const heading = page ? page.querySelector(".headline") : null;
@@ -2132,6 +2184,7 @@ function appendList(container, title, lines) {
 
 function renderGraph(out) {
   GRAPH_CACHE = out;
+  showPanel("graph-output", true);
   const box = document.getElementById("graph-output");
   box.replaceChildren();
   appendRows(box, i18nText("graph.summary_title"), [
@@ -2244,6 +2297,22 @@ async function copyText(field) {
   } catch (err) {
     field.focus();
     field.select();
+    setStatus(i18nText("mcp.copy_failed"), "warn");
+  }
+}
+
+// A browser that refuses the clipboard leaves the line selected, to be copied by hand.
+async function copyCommand(lineId) {
+  const line = document.getElementById(lineId);
+  try {
+    await navigator.clipboard.writeText(line.textContent);
+    setStatus(i18nText("mcp.copied"));
+  } catch (err) {
+    const range = document.createRange();
+    range.selectNodeContents(line);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
     setStatus(i18nText("mcp.copy_failed"), "warn");
   }
 }
@@ -2429,6 +2498,7 @@ function syncStatRows(out) {
 function renderSync(out) {
   SYNC_CACHE = out;
   MIGRATION_CACHE = null;
+  showPanel("vaults-output", true);
   const box = document.getElementById("vaults-output");
   box.replaceChildren();
   appendRows(box, null, [[i18nText("vaults.result_mode"), syncModeLabel(out.mode)]]);
@@ -2459,6 +2529,7 @@ function renderMigration(mig, clientsRequested, cleanup) {
   const worded = MIGRATION_LANG === document.documentElement.lang;
   MIGRATION_CACHE = { mig: mig, clientsRequested: clientsRequested, cleanup: cleanup };
   SYNC_CACHE = null;
+  showPanel("vaults-output", true);
   const box = document.getElementById("vaults-output");
   box.replaceChildren();
   if (cleanup) {
@@ -2496,19 +2567,56 @@ function renderHistory(out) {
   const box = document.getElementById("history-output");
   box.replaceChildren();
   const ops = out.operations || [];
+  // With a folder gone, nothing can be said about what was written.
+  const missing = Boolean(APP_STATE && APP_STATE.readiness && APP_STATE.readiness.folder_missing);
+  showPanel("history-output", Boolean(ops.length) || !missing);
   if (!ops.length) {
-    // With a folder gone, nothing can be said about what was written.
-    const missing = Boolean(APP_STATE && APP_STATE.readiness && APP_STATE.readiness.folder_missing);
-    box.textContent = missing ? "" : i18nText("history.empty_log");
+    const empty = i18nText(noVault() ? "app.choose_folder_first" : "history.empty_log");
+    box.textContent = missing ? "" : empty;
     return;
   }
   appendList(box, null,
     ops.map((op) => op.timestamp + "  " + op.tool + "  " + op.rel_path));
 }
 
+// The result boxes are empty until an action fills them: meanwhile a sentence says what
+// will appear, and nothing that looks like a field takes the keyboard.
+const RESULT_PANELS = [
+  "vaults-output", "search-preview-box", "graph-output", "compact-output", "history-output"
+];
+
+function showPanel(boxId, filled) {
+  if (!RESULT_PANELS.includes(boxId)) return;
+  document.getElementById(boxId).hidden = !filled;
+  document.getElementById(boxId + "-hint").hidden = filled;
+}
+
+// The empty result card of a search still says what it is for.
+function emptyResultsList() {
+  const hint = document.createElement("p");
+  hint.className = "hint";
+  hint.setAttribute("data-i18n", "search.results_hint");
+  hint.textContent = i18nText("search.results_hint");
+  document.getElementById("search-results-list").replaceChildren(hint);
+}
+
 let DOCTOR_LOADED = false;
 let DOCTOR_CACHE = null;
 let LAST_VAULT_KEY = "";
+
+// No backup is not a fault of the installation, but it is something left to do.
+const DOCTOR_TODO_STATES = ["none", "waiting"];
+
+function isToDo(check) {
+  return check.name === "backup" && check.status === "ok" &&
+    DOCTOR_TODO_STATES.includes((check.details || {}).state);
+}
+
+function renderToDo(count) {
+  const line = document.getElementById("doctor-todo");
+  line.textContent = count ? formatText(i18nText("doctor.todo_count"), { count: count }) : "";
+  line.hidden = !count;
+}
 
 function doctorStatusLabel(status) {
   if (status === "error") return i18nText("doctor.status_error") || "ERROR";
@@ -2522,6 +2630,7 @@ function renderDoctorEmptyHint(refused) {
     APP_STATE && APP_STATE.readiness && APP_STATE.readiness.folder_missing);
   setBadge(document.getElementById("doctor-overall-badge"), missing ? "error" : "info",
     missing ? i18nText("home.status_folder_missing") : "");
+  renderToDo(0);
   const box = document.getElementById("doctor-output");
   if (box) box.textContent = missing ? "" : i18nText("doctor.empty_hint");
 }
@@ -2560,12 +2669,16 @@ async function loadInto(boxId, retry, load) {
   const box = document.getElementById(boxId);
   const waiting = i18nText(boxId === "doctor-output" ? "doctor.checking" : "app.loading");
   box.textContent = waiting;
+  showPanel(boxId, true);
   try {
     await load();
   } catch (err) {
     // A folder that is gone has its own notice: trying again would not answer it.
     if (!FOLDER_REFUSAL_CODES.includes(err.code)) renderLoadFailure(box, retry);
-    else if (box.textContent === waiting) box.textContent = "";
+    else if (box.textContent === waiting) {
+      box.textContent = "";
+      showPanel(boxId, false);
+    }
     throw err;
   }
 }
@@ -2602,11 +2715,18 @@ function renderDoctor(report) {
   const box = document.getElementById("doctor-output");
   box.replaceChildren();
   const list = document.createElement("ul");
-  (report.checks || []).forEach((check) => {
+  const checks = report.checks || [];
+  const toDo = checks.filter(isToDo);
+  renderToDo(toDo.length);
+  toDo.concat(checks.filter((check) => !isToDo(check))).forEach((check) => {
     const item = document.createElement("li");
     const checkName = i18nText("doctor.check_" + check.name) || check.name;
-    const status = check.manual_step
+    let status = check.manual_step
       ? i18nText("doctor.status_manual") : doctorStatusLabel(check.status);
+    if (isToDo(check)) {
+      status = i18nText("doctor.status_todo");
+      item.className = "badge-warn";
+    }
     let text = "[" + status + "] " + checkName + ": " + check.summary;
     if (check.remediation) {
       text += " (" + i18nText("doctor.remediation_label") + ": " + check.remediation + ")";
@@ -2744,12 +2864,25 @@ function focusInboxRow(operationId) {
   target.focus({ preventScroll: true });
 }
 
+// No folder was chosen yet: a list then has nothing to be empty about.
+function noVault() {
+  const rdy = APP_STATE && APP_STATE.readiness;
+  return Boolean(rdy && rdy.vault_ready === false && !rdy.folder_missing);
+}
+
 function renderInboxList() {
   const list = document.getElementById("inbox-list");
   const active = document.activeElement;
   const focusedId = active && active !== list && list.contains(active)
     ? active.getAttribute("data-operation-id") : null;
   list.replaceChildren();
+  if (noVault()) {
+    list.textContent = i18nText("app.choose_folder_first");
+    document.getElementById("inbox-summary").textContent = "";
+    document.getElementById("btn-inbox-more").hidden = true;
+    document.getElementById("inbox-writes-hint").hidden = true;
+    return;
+  }
   // With a folder gone, nothing can be said about what there is to review.
   const missing = Boolean(APP_STATE && APP_STATE.readiness && APP_STATE.readiness.folder_missing);
   if (!INBOX.rows.length) {
@@ -3333,6 +3466,12 @@ function renderBackup(backup, readOnly) {
   const command = document.getElementById("backup-command");
   command.textContent = view.command || "";
   command.hidden = !view.command;
+  document.getElementById("btn-copy-backup-command").hidden = !view.command;
+  document.getElementById("btn-copy-docs-command").hidden = !view.docs_command;
+  document.getElementById("backup-command-where").hidden =
+    !(view.command || view.docs_command);
+  document.getElementById("backup-help-link").setAttribute("href", BACKUP_HELP_URL.replace(
+    "{lang}", document.documentElement.lang === "fr" ? "fr" : "en"));
   const run = document.getElementById("btn-backup-run");
   // The server refuses the run in read-only mode, and the banner says why.
   run.hidden = Boolean(
@@ -3451,7 +3590,9 @@ function renderState(state) {
     ].forEach((boxId) => {
       const box = document.getElementById(boxId);
       if (box) box.replaceChildren();
+      showPanel(boxId, false);
     });
+    emptyResultsList();
   }
   // Another vault has another journal: the count of the previous one does not follow.
   if (LAST_VAULT_KEY && vaultKey !== LAST_VAULT_KEY) loadReviewCount();
@@ -3920,6 +4061,7 @@ function translateSourceVault(rawSource) {
 function renderSearchPreview(item) {
   const box = document.getElementById("search-preview-box");
   box.replaceChildren();
+  showPanel("search-preview-box", Boolean(item));
   if (!item) return;
   appendRows(box, item.note_rel_path || "", [
     [i18nText("search.preview_chunk_id") || "chunk_id", item.chunk_id || "-"],
@@ -4104,7 +4246,7 @@ function clearSearch() {
   SELECTED_SEARCH_INDEX = 0;
   document.getElementById("inp-search-query").value = "";
   document.getElementById("inp-search-folder").value = "";
-  document.getElementById("search-results-list").replaceChildren();
+  emptyResultsList();
   renderSearchPreview(null);
 }
 
@@ -4217,6 +4359,7 @@ function translateCompactionField(key) {
 
 function renderCompaction(out) {
   COMPACT_CACHE = out;
+  showPanel("compact-output", true);
   const box = document.getElementById("compact-output");
   box.replaceChildren();
   const rows = Object.entries(out || {})
@@ -4274,6 +4417,10 @@ window.addEventListener("DOMContentLoaded", () => {
     // Said before runAction disables the buttons; a busy page keeps its own message.
     if (!BUSY) setStatus(i18nText("home.backup_running"));
     runAction(backupBtn, runBackupNow);
+  });
+  [["btn-copy-backup-command", "backup-command"],
+    ["btn-copy-docs-command", "backup-docs-command"]].forEach(([buttonId, lineId]) => {
+    document.getElementById(buttonId).addEventListener("click", () => copyCommand(lineId));
   });
   const globalRefreshBtn = document.getElementById("btn-global-refresh");
   globalRefreshBtn.addEventListener("click", () => runAction(globalRefreshBtn, refreshAndAnnounce));
@@ -4521,7 +4668,8 @@ def render_companion_html(
         "<body>\n"
         f"{body}\n"
         f"  <script{nonce_attr}>const SESSION_TOKEN = {_script_json(session_token)};\n"
-        f"const FALLBACK_I18N = {_script_json(dict(bundle))};\n{_JS_APP}</script>\n"
+        f"const FALLBACK_I18N = {_script_json(dict(bundle))};\n"
+        f"const BACKUP_HELP_URL = {_script_json(_BACKUP_HELP_URL)};\n{_JS_APP}</script>\n"
         "</body>\n"
         "</html>\n"
     )
