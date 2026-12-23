@@ -466,7 +466,7 @@ def test_an_update_asks_before_moving_the_assistants_back_to_an_older_folder() -
         "AssistantsProbed",
         "CommandLineValue('VAULT') <> ''",
         "Trim(PreviousVaultPath) = ''",
-        "NormalizePathEntry(Shown), NormalizePathEntry(PreviousVaultPath)",
+        "SameFolder(Shown, PreviousVaultPath)",
     ):
         assert guard.index(condition) < guard.index("ReadAssistantFolders("), condition
     assert "CustomMessage('ProbeQuestion')" in guard
@@ -481,8 +481,8 @@ def test_the_folder_probe_changes_nothing_when_it_cannot_answer() -> None:
     probe = _routine_text("ReadAssistantFolders")
 
     assert "ExtractTemporaryFile('datacron.exe')" in probe
-    assert "'installer-probe'" in probe
-    assert "ResultCode <> 0" in probe
+    assert "Trim(String(Status)) <> 'ok'" in probe
+    assert "' installer-probe > '" in probe
     assert "except" in probe
     assert "= 'agreed' then" in probe
     assert "RunDatacronCaptured" not in probe
@@ -505,8 +505,8 @@ def test_a_ticked_write_box_follows_a_change_of_folder_only_in_the_wizard() -> N
     assert "else if WritePage.Values[0] and NotesFolderChanged then" in wizard
     changed = _routine_text("NotesFolderChanged")
     assert "(Trim(PreviousVaultPath) <> '')" in changed
-    assert "NormalizePathEntry(PreviousVaultPath)) <> 0" in changed
-    assert "NormalizePathEntry(AssistantVaultPath)) <> 0" in changed
+    assert "not SameFolder(SelectedVaultPath, PreviousVaultPath)" in changed
+    assert "not SameFolder(SelectedVaultPath, AssistantVaultPath)" in changed
 
 
 def test_read_only_is_lifted_only_after_a_question_answered_yes() -> None:
@@ -539,6 +539,105 @@ def test_the_ready_page_repeats_the_folders_and_the_permission() -> None:
     assert "WriteChoice" in line
     for message in ("ReadyWriteYes", "ReadyWriteNo", "ReadyWriteUnchanged", "ReadyWriteNewFolder"):
         assert f"CustomMessage('{message}')" in line
+
+
+def test_a_no_to_the_read_only_question_leaves_writing_off_everywhere() -> None:
+    """The No unticks the box: no --enable-write, no record, and the last page says no."""
+    ask = _routine_text("AskToLiftReadOnly")
+    refused = ask[ask.index("if not ReadOnlyRemovalAccepted then") :]
+    assert "WritePage.Values[0] := False;" in refused
+    assert "WritePage.Values[1] := False;" in refused
+    assert "ReadOnlyRemovalDeclined := True;" in refused
+    assert ask.index("if not WritePage.Values[0] then") < ask.index(
+        "ReadOnlyRemovalDeclined := False;"
+    ), "leaving the unticked page again keeps the No"
+    line = _routine_text("ReadyWriteLine")
+    assert line.index("Choice = WriteChoiceEnable then") < line.index("ReadOnlyRemovalDeclined")
+    assert line.index("ReadOnlyRemovalDeclined") < line.index("'ReadyWriteReadOnly'")
+
+
+def test_a_permission_the_read_only_mode_blocks_is_never_remembered() -> None:
+    setup = _routine_text("RunDatacronSetup")
+    granted = setup[setup.index("(Choice = WriteChoiceEnable) then") :]
+    assert granted.index("if ReadOnlyKept then") < granted.index("InstallerWriteValue, '1'")
+    assert "if WritePage.Values[0] and (not ReadOnlyKept) then" in setup
+
+
+def test_an_unticked_box_on_a_new_folder_is_not_called_unchanged() -> None:
+    line = _routine_text("ReadyWriteLine")
+    new = line.index("(Trim(PreviousVaultPath) = '') or NotesFolderChanged")
+    assert new < line.index("'ReadyWriteNotAllowedYet'") < line.index("'ReadyWriteUnchanged'")
+
+
+def test_the_folder_the_assistants_use_is_remembered_whatever_the_answer() -> None:
+    """After a No, choosing the recorded folder still moves the assistants."""
+    guard = _routine_text("AssistantFoldersAccepted")
+    assert guard.index("AssistantVaultPath := Folder;") < guard.index("'ProbeQuestion'")
+    changed = _routine_text("NotesFolderChanged")
+    known, unknown = changed.split("else", 1)
+    assert "if AssistantVaultPath <> '' then" in known
+    assert "PreviousVaultPath" not in known
+    assert "PreviousVaultPath" in unknown
+
+
+def test_folders_are_compared_by_what_they_are_not_by_their_spelling() -> None:
+    identity = _routine_text("FolderIdentity")
+    assert "GetFinalPathNameByHandleW(" in identity
+    assert "CloseHandle(Handle);" in identity
+    assert "except" in identity
+    assert "FolderIdentity(First), FolderIdentity(Second)" in _routine_text("SameFolder")
+    assert "not SameFolder(PreviousVaultPath, VaultPath)" in _routine_text("RunDatacronSetup")
+    for name in ("AssistantFoldersAccepted", "NotesFolderChanged"):
+        assert "NormalizePathEntry" not in _routine_text(name), name
+
+
+def test_another_memory_folder_is_shown_before_the_update_moves_it() -> None:
+    guard = _routine_text("AssistantFoldersAccepted")
+    assert "Result := AssistantMemoryAccepted(Folder, Memory);" in guard
+    memory = _routine_text("AssistantMemoryAccepted")
+    for kept in ("CommandLineValue('MEMORYVAULT')", "MemoryCheckBox.Checked <>"):
+        assert memory.index(kept) < memory.index("UseAssistantMemory("), kept
+    assert "CustomMessage('ProbeMemoryQuestion'), [Theirs, Shown]" in memory
+    assert memory.index("<> IDYES then") < memory.rindex("UseAssistantMemory(")
+    assert memory.rindex("UseAssistantMemory(") < memory.index("Result := False;")
+
+
+def test_the_write_box_follows_the_probe_on_the_same_folder_and_is_recorded() -> None:
+    guard = _routine_text("AssistantFoldersAccepted")
+    assert "ShowAssistantWrite(Writable);" in guard
+    show = _routine_text("ShowAssistantWrite")
+    assert "(Writable <> 'yes') and (Writable <> 'no')" in show
+    assert "WritePage.Values[0] <> InitialWriteEnabled" in show, "a box touched by hand stays"
+    answer = _routine_text("WriteBoxIsTheAnswer")
+    assert "(not WizardSilent)" in answer
+    assert "(SelectedPresetValue = '')" in answer
+    assert "NotesFolderChanged or" in answer
+    assert "else if WriteBoxIsTheAnswer then" in _routine_text("RunDatacronSetup")
+
+
+def test_an_unticked_runbooks_box_names_the_default_folder() -> None:
+    """setup keeps the folder an entry holds, so dropping one means naming another."""
+    dropped = _routine_text("RunbooksFolderDropped")
+    for condition in (
+        "(not WizardSilent)",
+        "(SelectedPresetValue <> PresetNameEnterpriseReadOnly)",
+        "(not RunbookCheckBox.Checked)",
+        "not FileExists(ExpandConstant(SystemPolicyFile))",
+        "PathIsInside(PreviousRunbookVaultPath, VaultPath)",
+    ):
+        assert condition in dropped, condition
+    setup = _routine_text("RunDatacronSetup")
+    assert "else if RunbooksFolderDropped then" in setup
+    assert "QuotedArgument(DefaultRunbookVaultPath)" in setup
+    assert "RunbooksSubfolder = '_runbooks';" in _source()
+
+
+def test_the_folder_probe_is_given_a_limit() -> None:
+    probe = _routine_text("ReadAssistantFolders")
+    assert "ewNoWait" in probe
+    assert "Waited < ProbeTimeoutMs" in probe
+    assert "'/F /T /IM ' + ProbeExecutable" in probe, "only the probe is ended"
+    assert "ProbeExecutable = 'datacron-folder-probe.exe';" in _source()
 
 
 _BASE_ARGUMENTS: Final[list[str]] = [
