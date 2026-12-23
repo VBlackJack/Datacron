@@ -340,6 +340,9 @@ register_backup_commands(app)
 # A word typed by habit gets its answer, whatever follows it.
 _ANSWER_ONLY: Final[dict[str, bool]] = {"allow_extra_args": True, "ignore_unknown_options": True}
 _QUIET_COMMANDS: Final[frozenset[str]] = frozenset({"reorganize", "library", "installer-probe"})
+# The folder proposed when setup is started from the user folder, as the installer does.
+_DOCUMENTS_FOLDER: Final[str] = "Documents"
+_PROPOSED_VAULT_FOLDER: Final[str] = "Datacron"
 # Command words, not prose: they are typed, so they are never translated.
 _INIT_COMMAND: Final[tuple[str, ...]] = ("datacron", "init")
 _SETUP_COMMAND: Final[tuple[str, ...]] = ("datacron", "setup")
@@ -2838,10 +2841,24 @@ def _prompt_memory_vault(
     if not dual_vault or assume_yes:
         return None
     _explain(_SetupPrompt.MEMORY_VAULT)
-    answer = typer.prompt(t("cli.setup.memory_vault_prompt"), default="").strip()
-    if not answer:
-        return None
-    return _guard_vault_target(Path(answer).expanduser().resolve())
+    while True:
+        answer = typer.prompt(t("cli.setup.memory_vault_prompt"), default="").strip()
+        if not answer:
+            return None
+        chosen = Path(answer).expanduser().resolve()
+        if _accepted_folder(chosen):
+            return chosen
+
+
+def _accepted_folder(folder: Path) -> bool:
+    """Say why a typed folder cannot be a vault, so that the question is asked again."""
+    if folder == Path.home().resolve():
+        _print(t("cli.setup.folder_is_profile", path=folder))
+    elif folder.is_file():
+        _print(t("cli.setup.folder_is_file", path=folder))
+    else:
+        return True
+    return False
 
 
 def _prompt_runbook_vault(runbook_vault: Path | None, *, assume_yes: bool) -> Path | None:
@@ -2876,9 +2893,19 @@ def _prompt_vault(vault: Path | None, assume_yes: bool) -> Path:
         if sidecar_vault_config(cwd, memory_root=settings.memory_root).exists():
             return _guard_vault_target(cwd)
         _error(t("cli.setup.vault_required_non_interactive"))
-    _explain(_SetupPrompt.VAULT)
-    answer = typer.prompt(t("cli.setup.vault_prompt"), default=str(Path.cwd()))
-    return _guard_vault_target(Path(answer).expanduser().resolve())
+    proposed = Path.cwd()
+    explanations = list(_SETUP_PROMPT_EXPLANATIONS[_SetupPrompt.VAULT])
+    # A new terminal opens in the user folder, which cannot be a vault itself.
+    if proposed.resolve() == Path.home().resolve():
+        proposed = Path.home() / _DOCUMENTS_FOLDER / _PROPOSED_VAULT_FOLDER
+        explanations[1] = "cli.setup.vault_explain_2_profile"
+    for key in explanations:
+        _print(f"  {t(key)}")
+    while True:
+        answer = typer.prompt(t("cli.setup.vault_prompt"), default=str(proposed))
+        chosen = Path(answer).expanduser().resolve()
+        if _accepted_folder(chosen):
+            return chosen
 
 
 def _prompt_client(client: str | None, assume_yes: bool) -> str:

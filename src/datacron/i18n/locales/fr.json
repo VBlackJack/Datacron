@@ -274,7 +274,10 @@
       "switch_back_write_paths": "    Il pouvait aussi écrire dans : {paths}. Autorisez de nouveau ces dossiers à la main.",
       "switch_back_more_rights": "    Cette commande ouvre les trois dossiers par défaut : {defaults}. L'écriture était limitée à : {held}. Ensuite, retirez à la main les accès qui n'existaient pas avant.",
       "switch_back_snippet": "    Claude Code utilisait {old}. La commande ci-dessous ne le modifie pas d'elle-même : elle affiche seulement une configuration à coller dans Claude Code.",
-      "shortcuts_note_memory": "L'installeur Windows mémorise maintenant le nouveau réglage de la mémoire. Les raccourcis du menu Démarrer gardent le précédent tant que vous n'avez pas relancé l'installeur."
+      "shortcuts_note_memory": "L'installeur Windows mémorise maintenant le nouveau réglage de la mémoire. Les raccourcis du menu Démarrer gardent le précédent tant que vous n'avez pas relancé l'installeur.",
+      "vault_explain_2_profile": "Par défaut : un dossier Datacron dans vos Documents, car votre dossier personnel ne peut pas être un vault lui-même.",
+      "folder_is_profile": "Votre dossier personnel lui-même ne peut pas être un vault : {path}. Saisissez un dossier à l'intérieur.",
+      "folder_is_file": "{path} est un fichier, pas un dossier. Saisissez un dossier."
     },
     "status": {
       "memory_root": "  memory_root: {memory_root}",

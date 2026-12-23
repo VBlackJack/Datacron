@@ -205,3 +205,67 @@ def test_a_narrow_root_help_keeps_the_same_order(monkeypatch: pytest.MonkeyPatch
 
     rows = re.findall(r"^  ([a-z][a-z-]*)\s{2}", output, re.MULTILINE)
     assert rows[: len(listed)] == listed
+
+
+# The folder question of setup
+
+
+def _profile_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = _folder(tmp_path, "person")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.chdir(home)
+    return home
+
+
+def test_setup_from_the_user_folder_proposes_a_documents_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = _profile_folder(tmp_path, monkeypatch)
+    proposed = home.resolve() / "Documents" / "Datacron"
+
+    result = _invoke("setup", "--client", "none", "--no-index", keys="\nyes\n\n\nno\nno\nno\n")
+
+    assert t("cli.setup.vault_explain_2_profile") in result.output
+    assert t("cli.setup.vault_explain_2") not in result.output
+    assert (proposed / ".datacron" / "VAULT.yaml").is_file()
+    assert not (home / ".datacron" / "VAULT.yaml").exists()
+
+
+@pytest.mark.parametrize("refused", ["profile", "file"])
+def test_setup_asks_again_for_a_folder_it_cannot_take(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refused: str
+) -> None:
+    home = _profile_folder(tmp_path, monkeypatch)
+    vault = _folder(tmp_path, "notes")
+    wrong = home if refused == "profile" else tmp_path / "a-file.md"
+    if refused == "file":
+        wrong.write_text("x", encoding="utf-8")
+
+    result = _invoke(
+        "setup", "--client", "none", "--no-index", keys=f"{wrong}\n{vault}\n\n\nno\nno\nno\n"
+    )
+
+    key = "folder_is_profile" if refused == "profile" else "folder_is_file"
+    assert t(f"cli.setup.{key}", path=wrong.resolve()) in result.output
+    assert (vault / ".datacron" / "VAULT.yaml").is_file()
+
+
+def test_setup_asks_again_for_the_memory_folder_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = _profile_folder(tmp_path, monkeypatch)
+    vault, memory = _folder(tmp_path, "notes"), _folder(tmp_path, "memory")
+
+    result = _invoke(
+        "setup",
+        "--vault",
+        vault,
+        "--dual-vault",
+        "--client",
+        "none",
+        "--no-index",
+        keys=f"{home}\n{memory}\n\n\nno\nno\nno\n",
+    )
+
+    assert t("cli.setup.folder_is_profile", path=home.resolve()) in result.output
+    assert (memory / ".datacron" / "VAULT.yaml").is_file()

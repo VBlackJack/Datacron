@@ -274,7 +274,10 @@
       "switch_back_write_paths": "    It could also write in: {paths}. Allow these folders again by hand.",
       "switch_back_more_rights": "    This command opens the three default folders: {defaults}. Writing was limited to: {held}. Afterwards, remove by hand any access that was not there before.",
       "switch_back_snippet": "    Claude Code used {old}. The command below does not change it by itself: it only prints a configuration to paste into Claude Code.",
-      "shortcuts_note_memory": "The Windows installer now remembers the new memory setting. The Start menu shortcuts keep the previous one until you run the installer again."
+      "shortcuts_note_memory": "The Windows installer now remembers the new memory setting. The Start menu shortcuts keep the previous one until you run the installer again.",
+      "vault_explain_2_profile": "Default: a Datacron folder in your Documents, because your user folder cannot be a vault itself.",
+      "folder_is_profile": "Your user folder itself cannot be a vault: {path}. Type a folder inside it.",
+      "folder_is_file": "{path} is a file, not a folder. Type a folder."
     },
     "status": {
       "memory_root": "  memory_root: {memory_root}",
