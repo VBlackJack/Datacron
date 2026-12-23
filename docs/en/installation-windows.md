@@ -181,14 +181,7 @@ Close your AI assistants and the Datacron control panel first, and let a running
 Then run the new `Datacron-Setup.exe` over the old installation. The pages come back with the folders of
 last time, and **Select Destination Location** is not shown again.
 
-If something still uses Datacron after you click **Install**, a page **Preparing to Install** says
-that Datacron is in use and must be closed to be updated:
-
-1. Keep **Automatically close the applications**.
-2. Continue with the button at the bottom of the window.
-3. After the installation, open your AI assistant again.
-
-Before the next page, the installer may ask a question:
+When you click **Next** on the first page, the installer may ask a question:
 
 - **Your AI assistants use `A`, not `B`. Keep `A`?** All your assistants use another notes folder
   than the one the installer remembers (you moved them with the panel or with `datacron setup`).
@@ -202,12 +195,13 @@ first page.
 
 If a Datacron configuration already exists in the chosen vault, the installer offers:
 
-- **Keep** (default): nothing is overwritten; your configuration and index are
-  preserved, and so are the write permission and the Dual-Vault layout of your client
-  entries unless you change them on the other pages.
-- **Reset**: deletes the config (`VAULT.yaml`) and the index, then rebuilds them: your synonyms
-  and folder rules are erased. **Preserved**: your `.md` notes, the stable note identities, the
-  history and the audit log.
+- **Keep my current Datacron configuration (recommended)**, selected by default: nothing is
+  overwritten; your configuration and index are preserved, and so are the write permission and
+  the Dual-Vault layout of your client entries unless you change them on the other pages.
+- **Reset these settings to the default ones**: erases the configuration (`VAULT.yaml`) and the
+  index and starts again from the default settings: your synonyms and folder rules are erased. The
+  index is rebuilt at once if **Index my notes now (recommended)** is ticked. **Preserved**: your
+  `.md` notes, the stable note identities, the history and the audit log.
 
 About the folders and the write box on a reinstall:
 
@@ -229,9 +223,16 @@ About the folders and the write box on a reinstall:
   in read-only mode. Allow them to write notes?** The proposed answer is **No**. Nothing is asked
   when a system policy imposes read-only.
 
+If something still uses Datacron after you click **Install**, a page **Preparing to Install** says
+that Datacron is in use and must be closed to be updated:
+
+1. Keep **Automatically close the applications**.
+2. Continue with the button at the bottom of the window.
+3. After the installation, close your AI assistant completely, then open it again.
+
 If you point at a **different vault**, setup first replaces the entries of your assistants, then
-removes the Datacron entries that an earlier version wrote inside the previous folder. Your notes,
-`_memory` and `.datacron` stay there; nothing is deleted.
+removes the Datacron entries stored in the assistant settings files inside the previous folder.
+Your notes, `_memory` and `.datacron` stay there; nothing is deleted.
 
 If setup fails before it reaches any assistant, nothing moves: your assistants and the remembered
 folder stay as they were. If only some assistants could not be changed, the others already use the

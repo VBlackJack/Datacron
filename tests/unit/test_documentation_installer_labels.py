@@ -29,22 +29,6 @@ _ROOT = Path(__file__).resolve().parents[2]
 _SCRIPT = "packaging/windows/datacron-installer.iss"
 _FRENCH = "packaging/windows/datacron-french.isl"
 
-# Labels replaced by the installer change that follows this one: the guides carry
-# the new words already. An entry goes once the installer ships them.
-_RENAMED: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {
-    "PrimaryVaultLabel": (
-        ("Documentation vault folder:", "Your notes folder:"),
-        ("Dossier du vault de documentation :", "Dossier de vos notes :"),
-    ),
-    "MemoryVaultLabel": (
-        ("Memory vault folder:", "Memory folder:"),
-        ("Dossier du vault mémoire :", "Dossier de la mémoire :"),
-    ),
-    "IndexNow": (
-        ("Index this vault now", "Index my notes now (recommended)"),
-        ("Indexer ce vault maintenant", "Indexer mes notes maintenant (recommandé)"),
-    ),
-}
 _QUOTED = (
     "PrimaryVaultLabel",
     "MemoryCheck",
@@ -53,6 +37,7 @@ _QUOTED = (
     "RunbookVaultLabel",
     "IndexNow",
     "KeepConfig",
+    "ResetConfig",
     "PresetCustom",
     "EnableWriteTools",
     "MachineWideWrite",
@@ -74,12 +59,7 @@ def _label(name: str, language: str) -> str:
         re.MULTILINE,
     )
     assert found is not None, name
-    shipped = found.group(1).strip()
-    if name not in _RENAMED:
-        return shipped
-    old, new = _RENAMED[name][0 if language == "en" else 1]
-    assert shipped in (old, new), name
-    return new
+    return found.group(1).strip()
 
 
 @pytest.mark.parametrize("language", ["en", "fr"])
@@ -157,12 +137,12 @@ def test_the_readme_quotes_the_index_box(page: str, language: str) -> None:
         (
             "docs/en/backup-and-transfer.md",
             "For the new archive, `backup verify` and `import --dry-run` then say",
-            "Index this vault now",
+            "that it holds everything",
         ),
         (
             "docs/fr/backup-and-transfer.md",
             "Pour la nouvelle archive, `backup verify` et `import --dry-run`",
-            "Indexer ce vault maintenant",
+            "qu'elle contient tout",
         ),
         # The overview of a move names the steps people forget.
         ("docs/en/backup-and-transfer.md", "check the archive with `--dry-run`", "AI clients at"),

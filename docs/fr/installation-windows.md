@@ -193,15 +193,7 @@ sauvegarde en cours. Lance ensuite le nouveau `Datacron-Setup.exe` par-dessus l'
 installation. Les pages reviennent avec
 les dossiers de la dernière fois, et **Dossier de destination** n'est pas réaffichée.
 
-Si quelque chose utilise encore Datacron après ton clic sur **Installer**, une page
-**Préparation de l'installation** dit que Datacron est en cours d'utilisation et doit être fermé
-pour être mis à jour :
-
-1. Garde **Arrêter les applications automatiquement**.
-2. Continue avec le bouton en bas de la fenêtre.
-3. Après l'installation, rouvre ton assistant IA.
-
-Avant la page suivante, l'installeur peut poser une question :
+Quand tu cliques sur **Suivant** sur la première page, l'installeur peut poser une question :
 
 - **Vos assistants IA utilisent `A`, et non `B`. Garder `A` ?** Tous tes assistants utilisent un
   autre dossier de notes que celui que l'installeur mémorise (tu les as déplacés avec le panneau ou
@@ -216,12 +208,14 @@ le dossier sur la première page.
 
 Si une configuration Datacron existe déjà dans le vault choisi, l'installeur propose :
 
-- **Garder** (par défaut) : rien n'est écrasé, ta configuration et ton index sont
-  conservés, ainsi que l'autorisation d'écriture et la disposition Dual-Vault de tes
-  entrées clientes, sauf si tu les modifies sur les autres pages.
-- **Réinitialiser** : efface la config (`VAULT.yaml`) et l'index, puis les reconstruit : tes
-  synonymes et tes règles de dossiers sont effacés. Sont **préservés** : tes notes `.md`,
-  l'identité stable des notes, l'historique et le journal d'audit.
+- **Garder ma configuration Datacron actuelle (recommandé)**, sélectionné par défaut : rien n'est
+  écrasé, ta configuration et ton index sont conservés, ainsi que l'autorisation d'écriture et la
+  disposition Dual-Vault de tes entrées clientes, sauf si tu les modifies sur les autres pages.
+- **Réinitialiser ces réglages (valeurs par défaut)** : efface la configuration (`VAULT.yaml`) et
+  l'index et repart des réglages par défaut : tes synonymes et tes règles de dossiers sont effacés.
+  L'index est reconstruit tout de suite si **Indexer mes notes maintenant (recommandé)** est coché.
+  Sont **préservés** : tes notes `.md`, l'identité stable des notes, l'historique et le journal
+  d'audit.
 
 Sur les dossiers et la case d'écriture lors d'une réinstallation :
 
@@ -243,9 +237,17 @@ Sur les dossiers et la case d'écriture lors d'une réinstallation :
   **Vos assistants sont en lecture seule. Les autoriser à écrire des notes ?** La réponse proposée
   est **Non**. Rien n'est demandé quand une politique système impose la lecture seule.
 
+Si quelque chose utilise encore Datacron après ton clic sur **Installer**, une page
+**Préparation de l'installation** dit que Datacron est en cours d'utilisation et doit être fermé
+pour être mis à jour :
+
+1. Garde **Arrêter les applications automatiquement**.
+2. Continue avec le bouton en bas de la fenêtre.
+3. Après l'installation, ferme complètement ton assistant IA, puis rouvre-le.
+
 Si tu pointes vers un **autre vault**, la configuration remplace d'abord les entrées de tes
-assistants, puis retire les entrées Datacron qu'une version antérieure avait écrites dans l'ancien
-dossier. Tes notes, `_memory` et `.datacron` y restent ; rien n'est supprimé.
+assistants, puis retire les entrées Datacron rangées dans les fichiers de réglages des assistants
+de l'ancien dossier. Tes notes, `_memory` et `.datacron` y restent ; rien n'est supprimé.
 
 Si la configuration échoue avant d'atteindre un assistant, rien ne bouge : tes assistants et le
 dossier mémorisé restent tels quels. Si seuls certains assistants n'ont pas pu être modifiés, les
