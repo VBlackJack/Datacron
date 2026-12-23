@@ -34,6 +34,7 @@ _FAVICON_FILE: Final[str] = "favicon-32.png"
 _FAVICON_MIME_TYPE: Final[str] = "image/png"
 _BRAND_ICON_SLOT: Final[str] = "__brand_icon__"
 # The help page of the backup, in the language of the panel.
+_RELEASES_URL: Final[str] = "https://github.com/VBlackJack/Datacron/releases/latest"
 _BACKUP_HELP_URL: Final[str] = (
     "https://github.com/VBlackJack/Datacron/blob/main/docs/{lang}/backup-and-transfer.md"
 )
@@ -238,6 +239,8 @@ textarea { font-family: var(--font-mono); min-height: 90px; resize: vertical; }
   font-weight: 700;
   background: var(--highlight);
   color: var(--info);
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 input:disabled, textarea:disabled, select:disabled {
   opacity: 0.55;
@@ -280,7 +283,9 @@ body[data-stopped] [data-retry-btn] { display: none; }
   max-height: 320px;
   overflow-y: auto;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
+.to-review { color: var(--warning); }
 .status-bar {
   position: sticky;
   bottom: 0;
@@ -893,6 +898,10 @@ _HTML_BODY: Final[str] = """
         <div tabindex="0" role="region" aria-label="" data-i18n-aria="doctor.output_label"
           id="doctor-output" class="mono-box panel" aria-live="polite"></div>
         <div id="doctor-checks" hidden></div>
+        <p class="hint" id="app-version"></p>
+        <p class="hint"><span data-i18n="doctor.update_hint"></span>
+          <a class="link" id="releases-link" target="_blank" rel="noopener noreferrer"
+            data-i18n="doctor.releases_link"></a></p>
       </div>
       <div class="card">
         <div class="row">
@@ -914,9 +923,13 @@ _HTML_BODY: Final[str] = """
           <span class="badge" id="lbl-vault-cfg-status" role="status"></span>
         </div>
         <div tabindex="0" role="region" aria-labelledby="vault-cfg-errors-title"
-          id="vault-cfg-errors" class="mono-box panel" hidden>
+          id="vault-cfg-errors" class="panel" hidden>
           <h2 id="vault-cfg-errors-title" data-i18n="settings.errors_title"></h2>
-          <ul id="vault-cfg-error-list"></ul>
+          <p data-i18n="settings.errors_intro"></p>
+          <details>
+            <summary data-i18n="settings.errors_details"></summary>
+            <ul class="mono-box" id="vault-cfg-error-list"></ul>
+          </details>
         </div>
         <p class="hint" id="vault-cfg-stale" role="status"
           data-i18n="settings.values_not_from_vault" hidden></p>
@@ -927,32 +940,29 @@ _HTML_BODY: Final[str] = """
         <p class="hint" id="vault-cfg-unreadable" data-i18n="settings.folder_unreadable"
           hidden></p>
         <label for="txt-excluded" data-i18n="settings.excluded_folders_label"></label>
-        <textarea id="txt-excluded" aria-describedby="err-txt-excluded"></textarea>
+        <textarea id="txt-excluded"
+          aria-describedby="excluded-hint err-txt-excluded"></textarea>
+        <p class="hint" id="excluded-hint" data-i18n="settings.excluded_folders_hint"></p>
         <p class="field-error" id="err-txt-excluded" hidden></p>
         <label for="txt-archive-tags" data-i18n="settings.archive_tags_label"></label>
         <textarea id="txt-archive-tags"></textarea>
-        <label for="txt-query-exp" data-i18n="settings.query_expansion_label"></label>
-        <textarea id="txt-query-exp" aria-describedby="err-txt-query-exp"></textarea>
-        <p class="field-error" id="err-txt-query-exp" hidden></p>
-        <div class="grid-2">
-          <div>
-            <label for="sel-durability" data-i18n="settings.durability_label"></label>
-            <select id="sel-durability"></select>
-          </div>
-          <div>
-            <label for="sel-timeout" data-i18n="settings.timeout_label"></label>
-            <select id="sel-timeout"></select>
-          </div>
-        </div>
+        <label for="sel-durability" data-i18n="settings.durability_label"></label>
+        <select id="sel-durability"></select>
         <div class="row" id="row-durability-hint" hidden>
           <p class="hint" id="durability-hint" role="status"></p>
           <button class="btn" data-jump="mcp" data-i18n="mcp.open_page"></button>
         </div>
+        <details id="settings-advanced">
+          <summary data-i18n="settings.advanced"></summary>
+          <label for="txt-query-exp" data-i18n="settings.query_expansion_label"></label>
+          <textarea id="txt-query-exp" aria-describedby="err-txt-query-exp"></textarea>
+          <p class="field-error" id="err-txt-query-exp" hidden></p>
+          <p class="hint" id="lbl-cas-hash-title" data-i18n="settings.cas_hash_label"></p>
+          <p><span class="badge" id="lbl-cas-hash" aria-labelledby="lbl-cas-hash-title"></span></p>
+        </details>
         <div class="row">
           <button class="btn btn-primary" id="btn-save-vault-cfg"
             data-i18n="settings.save_vault_config_btn"></button>
-          <span class="hint" id="lbl-cas-hash-title" data-i18n="settings.cas_hash_label"></span>
-          <span class="badge" id="lbl-cas-hash" aria-labelledby="lbl-cas-hash-title"></span>
         </div>
         <p class="hint" id="why-settings" hidden></p>
       </div>
@@ -1212,7 +1222,7 @@ const FOLDER_LOCKED_IDS = [
   "btn-mcp-configure"
 ];
 // Lists whose value could not be saved while a folder is gone: locked like the buttons.
-const FOLDER_LOCKED_CHOICES = ["sel-durability", "sel-timeout"];
+const FOLDER_LOCKED_CHOICES = ["sel-durability"];
 // An index update takes the saved folders: it is locked while the fields show others.
 const UNSAVED_LOCKED_IDS = ["btn-sync-inc", "btn-sync-rebuild"];
 const PATH_INPUT_IDS = ["inp-vault", "inp-mem-vault", "inp-extra-vaults"];
@@ -1877,6 +1887,9 @@ function setFieldError(inputId, text) {
   const box = input ? document.getElementById("err-" + inputId) : null;
   if (!box) return;
   input.setAttribute("aria-invalid", "true");
+  // A field of a closed block cannot take the focus either.
+  const block = input.closest ? input.closest("details") : null;
+  if (block) block.open = true;
   box.textContent = text;
   box.hidden = false;
   // A field of a page that is not shown cannot take the focus.
@@ -2608,11 +2621,6 @@ function populateAllChoiceSelects(state, preserveSelection) {
     choices.durability_modes || [],
     readVal("sel-durability", prof.durability || "best-effort"),
     (val) => translateChoice("durability", val)
-  );
-  populateSelect(
-    "sel-timeout",
-    choices.timeouts || [],
-    readVal("sel-timeout", prof.cli_timeout_seconds)
   );
 }
 
@@ -3744,7 +3752,9 @@ function renderInboxList() {
     title.textContent = row.title || row.rel_path;
     const state = document.createElement("span");
     state.id = idBase + "-state";
-    state.className = "list-line list-meta";
+    // The words say it; the colour only makes what waits easier to find.
+    state.className = "list-line list-meta" +
+      (inboxRowStateKey(row) === "inbox.row_unreviewed" ? " to-review" : "");
     state.textContent = i18nText(inboxRowStateKey(row));
     const meta = document.createElement("span");
     meta.id = idBase + "-meta";
@@ -4286,8 +4296,16 @@ async function revertInboxRow() {
 }
 
 function vaultCfgFieldValues() {
-  const excluded = document.getElementById("txt-excluded").value
-    .split("\\n").map((s) => s.trim()).filter(Boolean);
+  const written = document.getElementById("txt-excluded").value.split("\\n");
+  written.forEach((line, index) => {
+    const name = line.trim();
+    if (!/[\\/\\\\]/.test(name)) return;
+    const failure = new Error(formatText(i18nText("settings.excluded_folders_path"),
+      { line: index + 1, name: name }));
+    failure.field = "excluded_folders";
+    throw failure;
+  });
+  const excluded = written.map((s) => s.trim()).filter(Boolean);
   const archive = document.getElementById("txt-archive-tags").value
     .split("\\n").map((s) => s.trim()).filter(Boolean);
   let qexp = null;
@@ -4298,6 +4316,14 @@ function vaultCfgFieldValues() {
   }
   if (qexp === null || typeof qexp !== "object" || Array.isArray(qexp)) {
     const failure = new Error(i18nText("settings.query_expansion_invalid"));
+    failure.field = "query_expansion";
+    throw failure;
+  }
+  const notList = Object.keys(qexp).find((word) => !Array.isArray(qexp[word]) ||
+    qexp[word].some((term) => typeof term !== "string"));
+  if (notList !== undefined) {
+    const failure = new Error(formatText(i18nText("settings.query_expansion_lists"),
+      { word: notList }));
     failure.field = "query_expansion";
     throw failure;
   }
@@ -4315,14 +4341,9 @@ function settingsPreferencesDirty() {
   }
   const prof = APP_STATE.profile_snapshot.profile;
   const durEl = document.getElementById("sel-durability");
-  const timeoutEl = document.getElementById("sel-timeout");
   const durability = durEl ? durEl.value : "";
-  const timeout = timeoutEl ? parseInt(timeoutEl.value || "0", 10) : 0;
   const durabilityBaseline = serverGates().strictDurability ? "strict" : prof.durability;
-  return Boolean(
-    (durability && durability !== durabilityBaseline) ||
-    (timeout && timeout !== prof.cli_timeout_seconds)
-  );
+  return Boolean(durability && durability !== durabilityBaseline);
 }
 
 // An assistant keeps the durability mode written in its entry: say what the entries hold.
@@ -4431,7 +4452,7 @@ function renderVaultCfg(vcfg) {
 // Fields filled from the server state. Each remembers the value it was given, so that
 // a later state never replaces what the user has typed since.
 const VAULT_CFG_FIELDS = ["txt-excluded", "txt-archive-tags", "txt-query-exp"];
-const PREFERENCE_FIELDS = ["sel-durability", "sel-timeout"];
+const PREFERENCE_FIELDS = ["sel-durability"];
 const TOPOLOGY_FIELDS = ["inp-vault", "inp-mem-vault", "inp-extra-vaults"];
 const STATE_FIELDS = [
   ...TOPOLOGY_FIELDS, ...VAULT_CFG_FIELDS, ...PREFERENCE_FIELDS
@@ -5127,7 +5148,15 @@ async function runBackupNow() {
   setStatus(text);
 }
 
+function renderVersion(state) {
+  const line = document.getElementById("app-version");
+  line.textContent = state.version
+    ? formatText(i18nText("doctor.version"), { version: state.version }) : "";
+  document.getElementById("releases-link").setAttribute("href", RELEASES_URL);
+}
+
 function renderState(state) {
+  renderVersion(state);
   // Removing migrated originals means something only once the memory has its own vault.
   document.getElementById("row-cleanup-only").hidden =
     (state.readiness || {}).vault_mode !== "dual";
@@ -5320,12 +5349,14 @@ function collectProfileDraft() {
     }
     extraMap[prefix] = t.slice(idx + 1).trim();
   });
+  // Nothing on the page edits the timeout: a stored one is written back unchanged.
+  const held = APP_STATE && APP_STATE.profile_snapshot && APP_STATE.profile_snapshot.profile;
   const draft = {
     vault_path: document.getElementById("inp-vault").value.trim(),
     memory_vault_path: document.getElementById("inp-mem-vault").value.trim(),
     extra_read_vaults: extraMap,
     ui_language: document.getElementById("lang-select").value,
-    cli_timeout_seconds: parseInt(document.getElementById("sel-timeout").value || "30", 10)
+    cli_timeout_seconds: (held && held.cli_timeout_seconds) || 30
   };
   // Under a strict policy the select shows the forced value, not the user's choice: keep a stored
   // strict, and otherwise leave the key out so the stored (default) mode survives the policy.
@@ -5613,7 +5644,14 @@ async function redrawBackup() {
 // The language chosen in this window when saving it was refused.
 let WINDOW_LANG = "";
 
-async function saveLanguage() {
+// What the bar says now, unless it only says that the page is connected.
+function lastBarMessage() {
+  const said = document.getElementById("status-message").textContent;
+  const failed = document.getElementById("status-error").textContent;
+  return { said: said === i18nText("app.connected") ? "" : said, failed: failed };
+}
+
+async function saveLanguage(last) {
   const selectEl = document.getElementById("lang-select");
   const lang = selectEl.value;
   const prevLang = document.documentElement.lang;
@@ -5636,6 +5674,11 @@ async function saveLanguage() {
   }
   WINDOW_LANG = "";
   await applyLanguage(res, lang);
+  // The result of the last action stays: it is not lost with the old language.
+  if (last && (last.said || last.failed)) {
+    document.getElementById("status-message").textContent = last.said;
+    document.getElementById("status-error").textContent = last.failed;
+  }
 }
 
 async function applyLanguage(res, lang) {
@@ -5647,6 +5690,7 @@ async function applyLanguage(res, lang) {
     renderProfileBanner(APP_STATE.profile_snapshot);
     renderHome(APP_STATE);
     renderMemoryHint(APP_STATE);
+    renderVersion(APP_STATE);
     await redrawBackup();
     populateAllChoiceSelects(APP_STATE, true);
     applyDurabilityLocks(serverGates());
@@ -5685,11 +5729,9 @@ async function saveVaultConfig() {
   const prof = APP_STATE.profile_snapshot.profile;
   const preferences = {};
   const durability = document.getElementById("sel-durability").value;
-  const timeout = parseInt(document.getElementById("sel-timeout").value || "0", 10);
   // A select the policy forced to strict is not an edit: only a value the user chose is sent.
   const durabilityBaseline = serverGates().strictDurability ? "strict" : prof.durability;
   if (durability && durability !== durabilityBaseline) preferences.durability = durability;
-  if (timeout && timeout !== prof.cli_timeout_seconds) preferences.cli_timeout_seconds = timeout;
   const edited = {};
   if (VAULT_CFG_BASE.valid || reset) {
     const current = vaultCfgFieldValues();
@@ -6199,12 +6241,21 @@ async function runCleanupOnly() {
   const memory = requireFolderText("inp-mem-vault", "vaults.memory_required");
   if (!memory) return;
   if (!window.confirm(i18nText("vaults.cleanup_only_confirm"))) return;
-  const out = await apiCall("/api/migrate", "POST", {
-    vault_path: vault,
-    memory_vault_path: memory,
-    cleanup_only: true,
-    confirm_cleanup: true
-  });
+  let out;
+  try {
+    out = await apiCall("/api/migrate", "POST", {
+      vault_path: vault,
+      memory_vault_path: memory,
+      cleanup_only: true,
+      confirm_cleanup: true
+    });
+  } catch (err) {
+    // The bar holds one line: a long refusal is written on the page, in full.
+    if (!err.status || err.message.length <= STATUS_MAX_CHARS) throw err;
+    showPanel("vaults-output", true);
+    document.getElementById("vaults-output").textContent = err.message;
+    throw new Error(i18nText("vaults.cleanup_refused_see"));
+  }
   await refreshState();
   renderMigration(out.migration, false, true);
   setStatus(formatText(i18nText("vaults.cleanup_done"), {
@@ -6400,9 +6451,11 @@ window.addEventListener("DOMContentLoaded", () => {
   Object.values(FIELD_INPUTS).forEach((inputId) => {
     document.getElementById(inputId).addEventListener("input", () => clearFieldError(inputId));
   });
-  document.getElementById("lang-select").addEventListener("change", () =>
-    runAction(null, saveLanguage)
-  );
+  document.getElementById("lang-select").addEventListener("change", () => {
+    // Read before the action starts, which clears the bar.
+    const last = lastBarMessage();
+    runAction(null, () => saveLanguage(last));
+  });
   const saveTopoBtn = document.getElementById("btn-save-topology");
   saveTopoBtn.addEventListener("click", () => runAction(saveTopoBtn, saveTopology));
   const syncIncBtn = document.getElementById("btn-sync-inc");
@@ -6554,10 +6607,7 @@ window.addEventListener("DOMContentLoaded", () => {
   saveVaultCfgBtn.addEventListener("click", () => runAction(saveVaultCfgBtn, saveSettings));
   document.getElementById("chk-vault-cfg-reset").addEventListener("change",
     updateVaultCfgSaveState);
-  ["sel-durability", "sel-timeout"].forEach((controlId) => {
-    const el = document.getElementById(controlId);
-    if (el) el.addEventListener("change", updateVaultCfgSaveState);
-  });
+  document.getElementById("sel-durability").addEventListener("change", updateVaultCfgSaveState);
   window.addEventListener("keydown", (ev) => {
     // A pointer released outside the window never says so.
     POINTER_HELD = false;
@@ -6696,6 +6746,7 @@ def render_companion_html(
         f"const FALLBACK_I18N = {_script_json(dict(bundle))};\n"
         f"const OTHER_I18N = {_script_json(dict(other_i18n or {}))};\n"
         f"const BACKUP_HELP_URL = {_script_json(_BACKUP_HELP_URL)};\n"
+        f"const RELEASES_URL = {_script_json(_RELEASES_URL)};\n"
         f"const INBOX_MARK_MAX = {INBOX_MAX_LIMIT};\n"
         f"const INBOX_PAGE_SIZE = {INBOX_DEFAULT_LIMIT};\n"
         f"const ACTOR_CLIENT_NAMES = {json.dumps(ACTOR_CLIENT_NAMES)};\n"

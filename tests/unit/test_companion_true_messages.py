@@ -40,6 +40,7 @@ from datacron.companion.api import (
     save_companion_topology,
 )
 from datacron.companion.folders import CompanionRefusalError
+from datacron.companion.ui import render_companion_html
 from datacron.config_contract import read_companion_profile
 from datacron.core.config import reset_settings_cache
 from datacron.core.vault import FilesystemVaultReader
@@ -1483,11 +1484,14 @@ byId("btn-folder-recheck").focus = () => { focused = "recheck"; };
 document.activeElement = byId("home-cta-sync");
 await click("home-cta-sync");
 out.focused = focused;
-out.lists = ["sel-durability", "sel-timeout"].map((id) => byId(id).disabled);
+out.lists = ["sel-durability"].map((id) => byId(id).disabled);
 """,
     )
 
-    assert out == {"focused": "recheck", "lists": [True, True]}
+    assert out == {"focused": "recheck", "lists": [True]}
+    assert "sel-timeout" not in render_companion_html(
+        "tok", i18n=companion_i18n_bundle("en"), lang="en"
+    )
 
 
 @pytest.mark.parametrize("locale", ["en", "fr"])

@@ -35,6 +35,7 @@ from datacron.companion.inbox import _split_header, _technical_changes
 from datacron.companion.ui import render_companion_html
 from datacron.core.config import reset_settings_cache
 
+from .test_audit_20261221_companion import _run_page as _run_wired
 from .test_companion_backups_2026_12 import _LIGHT, _Machine
 from .test_companion_backups_use_2026_12 import _LISTED
 from .test_companion_backups_use_2026_12 import _run_page as _run_listed
@@ -406,3 +407,146 @@ def test_the_migration_block_is_closed_until_asked_for() -> None:
     assert '<details class="card" id="vaults-migrate">' in html
     assert '<button class="btn" id="btn-migrate-dual"' in html
     assert '<div class="row" id="row-cleanup-only" hidden>' in html
+
+
+# --- settings ----------------------------------------------------------------------
+
+
+def _page(lang: str = "en") -> str:
+    return render_companion_html("t", i18n=companion_i18n_bundle(lang), nonce="n", lang=lang)
+
+
+def test_the_settings_nobody_needs_stay_in_a_closed_block() -> None:
+    html = _page()
+    start = html.index('<details id="settings-advanced">')
+    block = html[start : html.index("</details>", start)]
+
+    assert 'id="txt-query-exp"' in block
+    assert 'id="lbl-cas-hash"' in block
+    assert 'id="txt-excluded"' not in block
+    assert "sel-timeout" not in html
+
+
+@needs_node
+def test_a_path_among_the_folder_names_is_refused_with_its_line(tmp_path: Path) -> None:
+    out = _run_wired(
+        tmp_path,
+        r"""
+const value = (id, text) => { byId(id).value = text; };
+const saves = () => calls.filter((c) => c[0] === "/api/vault-config").length;
+value("txt-excluded", "Private\nProjects/old");
+await click("btn-save-vault-cfg");
+out.first = [saves(), byId("err-txt-excluded").textContent];
+value("txt-excluded", "Private\nC:\\Notes");
+await click("btn-save-vault-cfg");
+out.second = byId("err-txt-excluded").textContent;
+value("txt-excluded", "Private");
+value("txt-query-exp", "{\"car\": \"auto\"}");
+await click("btn-save-vault-cfg");
+out.third = [saves(), byId("err-txt-query-exp").textContent];
+""",
+    )
+
+    assert out["first"][0] == 0
+    assert "line 2: write only the name, not the path Projects/old." in out["first"][1]
+    assert "C:\\Notes" in out["second"]
+    assert out["third"][0] == 0
+    assert "car needs a list of words" in out["third"][1]
+
+
+@needs_node
+def test_a_change_of_language_keeps_the_last_result(tmp_path: Path) -> None:
+    out = _run_wired(
+        tmp_path,
+        r"""
+routes["/api/preferences"] = () => [200, {
+  i18n: STATE.i18n, profile_snapshot: STATE.profile_snapshot }];
+setStatus("Three notes indexed.");
+byId("lang-select").value = "en";
+byId("lang-select").listeners.change.forEach((fn) => fn());
+await settle();
+out.bar = byId("status-message").textContent;
+""",
+    )
+
+    assert out["bar"] == "Three notes indexed."
+
+
+@needs_node
+def test_a_long_refusal_of_the_cleanup_is_written_on_the_page(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _QUIET
+        + r"""
+const long = "The source was kept. " + "x".repeat(400);
+apiCall = async () => {
+  const failure = new Error(long); failure.status = 400; throw failure;
+};
+value("inp-vault", "D:/docs"); value("inp-mem-vault", "D:/memory");
+window.confirm = () => true;
+await runAction(null, runCleanupOnly);
+out.bar = bar();
+out.page = document.getElementById("vaults-output").textContent === long;
+""",
+    )
+
+    assert out["bar"].endswith("the reason is written on this page.")
+    assert len(out["bar"]) < 100
+    assert out["page"] is True
+
+
+# --- the words ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("lang", "gone", "said"),
+    [
+        (
+            "en",
+            (
+                "Synchronize Index",
+                "Atomic Full Rebuild",
+                "FTS5",
+                "Docs Vault",
+                "Documentation Vault",
+                "Save VAULT.yaml",
+                "Save Topology",
+                "Remove the migrated source",
+                "Command Timeout",
+            ),
+            (
+                "Update the index",
+                "Rebuild the whole index",
+                "documentation vault",
+                "Save the vaults",
+                "Remove the originals",
+            ),
+        ),
+        (
+            "fr",
+            (
+                "Synchroniser l'index",
+                "Vault Docs",
+                "FTS5",
+                "Enregistrer VAULT.yaml",
+                "Enregistrer la topologie",
+                "Supprimer la source migrée",
+                "résumés mensuels",
+            ),
+            (
+                "Mettre l'index à jour",
+                "Reconstruire tout l'index",
+                "vault de documentation",
+                "Enregistrer les vaults",
+                "Supprimer les originaux",
+            ),
+        ),
+    ],
+)
+def test_the_panel_uses_one_word_for_one_thing(
+    lang: str, gone: tuple[str, ...], said: tuple[str, ...]
+) -> None:
+    words = json.dumps(companion_i18n_bundle(lang), ensure_ascii=False)
+
+    assert [word for word in gone if word in words] == []
+    assert [word for word in said if word not in words] == []
