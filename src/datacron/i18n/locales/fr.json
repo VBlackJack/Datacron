@@ -257,7 +257,18 @@
       "client_scope_unsupported": "{clients} : aucune configuration n'existe pour la portée {scope} ; aucune configuration écrite. Utilisez la portée 'user', et indiquez le vault mémoire si vous en avez un.",
       "settings_differ": "Les clients portent des paramètres différents après la fusion : {details}",
       "settings_differ_item": "{label} : écriture {paths}, lecture seule {read_only}",
-      "write_disabled": "désactivée"
+      "write_disabled": "désactivée",
+      "create_vault_prompt": "Ce dossier n'existe pas : {path}. Y créer un nouveau vault vide ?",
+      "create_memory_prompt": "Ce dossier mémoire n'existe pas : {path}. S'il contenait votre mémoire, vérifiez que le disque est branché ou que le dossier n'a pas été renommé. Y créer un nouveau vault mémoire vide ?",
+      "created_vault": "Nouveau vault vide créé : {path}",
+      "created_memory": "Nouveau dossier mémoire vide créé : {path}",
+      "no_note_found": "Aucune note trouvée dans {path}. Si vos notes sont ailleurs, relancez setup avec le bon dossier.",
+      "switch_notice": "Vos assistants IA utilisent aujourd'hui un autre dossier : {old}. Cette configuration les fait passer sur : {new}",
+      "switch_back": "Pour revenir plus tard au dossier précédent :",
+      "switch_prompt": "Faire passer vos assistants IA sur le nouveau dossier ?",
+      "installer_record_failed": "Les dossiers mémorisés par l'installeur Windows n'ont pas pu être mis à jour ({detail}). À la prochaine mise à jour, vérifiez le dossier sur la première page de l'installeur.",
+      "shortcuts_note": "L'installeur Windows mémorise maintenant ce dossier. Les raccourcis du menu Démarrer ouvrent encore le précédent tant que vous n'avez pas relancé l'installeur.",
+      "installer_markers_help": "Ajoute les lignes fixes lues par l'installeur Windows."
     },
     "status": {
       "memory_root": "  memory_root: {memory_root}",
@@ -273,7 +284,12 @@
       "index_unavailable": "ne peut pas être ouvert -- un autre processus le détient peut-être, ou le fichier n'est pas lisible",
       "index_built": "construit ({notes} notes, {chunks} fragments)",
       "regex_ripgrep": "ripgrep ({path}, {source})",
-      "regex_fallback": "repli sur l'index - ripgrep introuvable ({path}) ; installez-le ou définissez DATACRON_RIPGREP_PATH avec un chemin absolu"
+      "regex_fallback": "repli sur l'index - ripgrep introuvable ({path}) ; installez-le ou définissez DATACRON_RIPGREP_PATH avec un chemin absolu",
+      "vault_missing_hint": "Vos notes n'ont pas été touchées. Le disque est-il branché, ou le dossier renommé ?",
+      "memory_unreachable": "inconnu : le dossier mémoire est introuvable. Le disque est-il branché, ou le dossier renommé ?",
+      "memory_elsewhere": "pas dans ce dossier : vos assistants IA gardent la mémoire ailleurs, rien à faire",
+      "assistant_memory": "  mémoire utilisée par vos assistants IA : {path}",
+      "assistant_memory_missing": "  Ce dossier mémoire est introuvable. Le disque est-il branché, ou le dossier renommé ?"
     },
     "migrate_memory": {
       "help": "Migrer .datacron/, _memory/ et _runbooks/ d'un vault unique vers un répertoire mémoire Dual-Vault dédié.",
@@ -368,7 +384,11 @@
       "preset_vault_help": "Vault qui remplit un profil Companion qui n'en désigne encore aucun ; un vault enregistré est conservé. Avec --memory-vault, le vault mémoire est rempli en même temps.",
       "preset_conflict": "--vault et --preset-vault ne peuvent pas être combinés.",
       "switch_to_preset_help": "Avec --preset-vault : remplace aussi un vault enregistré s'il est différent.",
-      "switch_requires_preset": "--switch-to-preset exige --preset-vault."
+      "switch_requires_preset": "--switch-to-preset exige --preset-vault.",
+      "vault_help": "Ouvre ce vault et le garde pour les prochaines fois. Ajoutez --memory-vault si votre mémoire est dans un vault séparé, sinon il est oublié.",
+      "memory_dropped": "Le panneau n'utilise plus le vault mémoire {path}. Ses fichiers sont conservés. Pour continuer à l'utiliser, relancez le panneau avec --memory-vault.",
+      "keep_open": "Gardez cette fenêtre ouverte tant que vous utilisez le panneau. Fermez-la pour l'arrêter.",
+      "window_title": "Datacron Companion"
     },
     "warning": {
       "env_memory_root_ignored": "DATACRON_MEMORY_ROOT ({memory_root}) appartient au vault désigné par DATACRON_VAULT_ROOT, pas à {vault} ; il est ignoré. Passer --memory-vault pour utiliser un vault mémoire dédié.",
@@ -380,7 +400,9 @@
       "no_vault_root": "Aucun vault fourni. Passez --vault, définissez DATACRON_VAULT_ROOT ou lancez depuis un dossier contenant .datacron/VAULT.yaml.",
       "self_contained_vault_with_env_memory": "{vault} a son propre .datacron/VAULT.yaml, mais DATACRON_MEMORY_ROOT ({memory_root}) le lierait à un autre vault mémoire, et DATACRON_VAULT_ROOT n'est pas défini. Passer --memory-vault (datacron setup accepte aussi --single-vault), ou définir DATACRON_VAULT_ROOT sur le vault auquel appartient ce vault mémoire.",
       "init_with_unbound_env_memory": "DATACRON_MEMORY_ROOT ({memory_root}) est défini alors que DATACRON_VAULT_ROOT ne l'est pas : init pourrait écrire la configuration de ce vault mémoire au lieu de celui que vous avez nommé. Supprimer DATACRON_MEMORY_ROOT, définir DATACRON_VAULT_ROOT sur le vault auquel appartient ce vault mémoire, ou utiliser datacron setup avec --memory-vault ou --single-vault.",
-      "setup_force_with_unbound_env_memory": "DATACRON_MEMORY_ROOT ({memory_root}) est défini alors que DATACRON_VAULT_ROOT ne l'est pas : setup utiliserait ce vault mémoire, et --force ou --reset écraserait ou supprimerait sa configuration et son index. Passer --memory-vault explicitement, passer --single-vault, ou supprimer DATACRON_MEMORY_ROOT."
+      "setup_force_with_unbound_env_memory": "DATACRON_MEMORY_ROOT ({memory_root}) est défini alors que DATACRON_VAULT_ROOT ne l'est pas : setup utiliserait ce vault mémoire, et --force ou --reset écraserait ou supprimerait sa configuration et son index. Passer --memory-vault explicitement, passer --single-vault, ou supprimer DATACRON_MEMORY_ROOT.",
+      "known_vaults": "Vos assistants IA utilisent le vault ci-dessous. Nommez-le pour lancer la commande dessus :",
+      "no_vault_known": "Aucun assistant IA de cet ordinateur ne désigne un vault. Pour en créer un : datacron setup"
     },
     "eval": {
       "failed": "Échec de l'évaluation : {detail}",
@@ -423,7 +445,8 @@
       "support_bundle_written": "Pack de diagnostic pseudonymisé écrit vers {output}.",
       "status_ok": "OK",
       "status_warn": "ALERTE",
-      "status_error": "ERREUR"
+      "status_error": "ERREUR",
+      "status_todo": "À FAIRE"
     },
     "demo": {
       "help": "Exécute une démonstration autonome en 4 étapes dans un vault bac à sable isolé.",
@@ -637,7 +660,12 @@
       "aborted": "Abandon ; rien n'a changé.",
       "header": "Configurations des clients MCP :",
       "state_removed": "supprimé",
-      "state_already": "déjà désinscrit"
+      "state_already": "déjà désinscrit",
+      "listing": "Datacron sera retiré de ces configurations de client, là où il s'y trouve :",
+      "listing_item": "  - {client} ({scope}) : {path}",
+      "notes_untouched": "Vos notes ne sont pas touchées.",
+      "one_client": "Pour ne retirer qu'un assistant : datacron unregister --client cursor --scope user (avec son nom).",
+      "user_scope_hint": "Pour ne retirer que les entrées de votre compte utilisateur, lancez :"
     },
     "protocol": {
       "status_help": "Inspecte la distribution du protocole en JSON sans modifier les fichiers des clients.",
@@ -843,6 +871,16 @@
         "megabytes": "{value} Mo",
         "gigabytes": "{value} Go"
       }
+    },
+    "command": {
+      "powershell_only": "  (collez la commande suivante dans PowerShell)"
+    },
+    "search": {
+      "help": "Indique où se fait la recherche.",
+      "answer": "Il n'y a pas de commande search. Cherchez depuis votre assistant IA, ou ouvrez le panneau : datacron companion"
+    },
+    "probe": {
+      "help": "Indique à l'installeur Windows les dossiers utilisés par les assistants (lecture seule)."
     }
   },
   "doctor_check": {
@@ -923,15 +961,15 @@
     "backup_never": "jamais",
     "backup_none_summary": "Aucune sauvegarde régulière de ce vault n'est configurée.",
     "backup_none_fix": "Lancez : {command}",
-    "backup_ok_summary": "Sauvegarde à jour : dernière sauvegarde complète {date}.",
-    "backup_waiting_summary": "Une sauvegarde est configurée et n'a pas encore été lancée.",
+    "backup_ok_summary": "Sauvegarde à jour d'après son registre : dernière sauvegarde complète {date}. Ce contrôle ne cherche pas l'archive ; datacron backup list le fait.",
+    "backup_waiting_summary": "La sauvegarde est configurée mais n'a jamais tourné : elle n'a encore rien enregistré.",
     "backup_waiting_fix": "Lancez : datacron backup run",
-    "backup_late_summary": "La sauvegarde est en retard : dernière sauvegarde complète {date}.",
+    "backup_late_summary": "La sauvegarde est en retard : dernière sauvegarde complète enregistrée {date}. Ce contrôle ne cherche pas l'archive.",
     "backup_late_fix": "Lancez : datacron backup run. Pour un passage chaque jour : datacron backup schedule",
     "backup_failed_summary": "La dernière sauvegarde a échoué ({date}) : {reason}",
     "backup_failed_fix": "Une fois la cause corrigée, lancez : datacron backup run",
     "backup_failed_bundle": "La dernière sauvegarde a échoué : {reason}",
-    "backup_incomplete_summary": "La dernière sauvegarde ({date}) est incomplète, éléments absents : {count}. Dernière sauvegarde complète : {complete}.",
+    "backup_incomplete_summary": "La dernière sauvegarde ({date}) est incomplète, éléments absents : {count}. Dernière sauvegarde complète enregistrée : {complete}.",
     "backup_incomplete_fix": "Lancez : datacron backup run, qui liste ce qui manque.",
     "backup_unreadable_summary": "Les réglages de sauvegarde de cet ordinateur sont illisibles.",
     "backup_unreadable_fix": "Lancez : {command}, qui met de côté le fichier illisible. Chaque vault est ensuite à reconfigurer.",

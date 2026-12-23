@@ -30,6 +30,7 @@ import typer
 from typer.testing import CliRunner
 
 import datacron.cli as cli_module
+from _fake_registry import FakeRegistry
 from datacron import setup_wizard
 from datacron.bootstrap import initialize_vault
 from datacron.cli import app
@@ -703,6 +704,10 @@ def test_run_setup_all_writes_frozen_invocation_to_client_files(
     executable.write_bytes(b"fixture")
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(executable))
+    registry = FakeRegistry()
+    registry.install(executable.parent)
+    monkeypatch.setattr(setup_wizard, "_is_windows", lambda: True)
+    monkeypatch.setattr(setup_wizard, "_load_winreg", registry.module)
 
     project_config = tmp_path / ".mcp.json"
     user_config = tmp_path / "user" / ".cursor" / "mcp.json"
@@ -729,6 +734,7 @@ def test_run_setup_all_writes_frozen_invocation_to_client_files(
         assert server["args"] == ["mcp", "serve"]
         assert server["env"]["DATACRON_VAULT_ROOT"] == str(tmp_path)
         assert server["env"]["DATACRON_READ_PATHS"] == str(tmp_path)
+    assert registry.writes == [("VaultRoot", str(tmp_path)), ("WriteToolsEnabled", "0")]
 
 
 def test_run_setup_all_warns_when_no_clients(
@@ -1494,7 +1500,8 @@ def test_cli_setup_interactive_defaults_stay_no_for_another_vault(
         },
     )
 
-    result = _interactive_rerun(vault, "\n\n\n")
+    # The last answer moves the assistant off the other vault: that question is new.
+    result = _interactive_rerun(vault, "\n\n\ny\n")
 
     assert result.exit_code == 0, result.output
     assert "Current setting for this vault" not in result.output

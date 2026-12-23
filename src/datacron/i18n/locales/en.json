@@ -257,7 +257,18 @@
       "client_scope_unsupported": "{clients}: no configuration exists for scope {scope}; no config written. Use scope 'user', and name the memory vault if you have one.",
       "settings_differ": "Clients hold different settings after the merge: {details}",
       "settings_differ_item": "{label}: writing {paths}, read-only {read_only}",
-      "write_disabled": "disabled"
+      "write_disabled": "disabled",
+      "create_vault_prompt": "This folder does not exist: {path}. Create a new empty vault there?",
+      "create_memory_prompt": "This memory folder does not exist: {path}. If it held your memory, check that the drive is connected or that the folder was not renamed. Create a new empty memory vault there?",
+      "created_vault": "New empty vault created: {path}",
+      "created_memory": "New empty memory folder created: {path}",
+      "no_note_found": "No note was found in {path}. If your notes are elsewhere, run setup again with the right folder.",
+      "switch_notice": "Your AI assistants use another folder today: {old}. This run moves them to: {new}",
+      "switch_back": "To go back to the previous folder later:",
+      "switch_prompt": "Move your AI assistants to the new folder?",
+      "installer_record_failed": "The folders remembered by the Windows installer could not be updated ({detail}). Check the folder on the first page of the installer at the next update.",
+      "shortcuts_note": "The Windows installer now remembers this folder. The Start menu shortcuts still open the previous one until you run the installer again.",
+      "installer_markers_help": "Add the fixed lines the Windows installer reads."
     },
     "status": {
       "memory_root": "  memory_root: {memory_root}",
@@ -273,7 +284,12 @@
       "index_unavailable": "cannot be opened -- another process may hold it, or the file is not readable",
       "index_built": "built ({notes} notes, {chunks} chunks)",
       "regex_ripgrep": "ripgrep ({path}, {source})",
-      "regex_fallback": "indexed fallback - ripgrep not found ({path}); install it or set DATACRON_RIPGREP_PATH to an absolute path"
+      "regex_fallback": "indexed fallback - ripgrep not found ({path}); install it or set DATACRON_RIPGREP_PATH to an absolute path",
+      "vault_missing_hint": "Your notes were not touched. Is the drive connected, or was the folder renamed?",
+      "memory_unreachable": "unknown: the memory folder was not found. Is the drive connected, or was the folder renamed?",
+      "memory_elsewhere": "not in this folder: your AI assistants keep the memory elsewhere, nothing to do",
+      "assistant_memory": "  memory used by your AI assistants: {path}",
+      "assistant_memory_missing": "  This memory folder was not found. Is the drive connected, or was the folder renamed?"
     },
     "migrate_memory": {
       "help": "Migrate .datacron/, _memory/ and _runbooks/ from a single vault into a dedicated Dual-Vault memory directory.",
@@ -368,7 +384,11 @@
       "preset_vault_help": "Vault used to fill a Companion profile that names none yet; a stored vault is kept. With --memory-vault, the memory vault is filled along with it.",
       "preset_conflict": "--vault and --preset-vault cannot be combined.",
       "switch_to_preset_help": "With --preset-vault: also replace a stored vault that is another one.",
-      "switch_requires_preset": "--switch-to-preset needs --preset-vault."
+      "switch_requires_preset": "--switch-to-preset needs --preset-vault.",
+      "vault_help": "Open this vault, and remember it for the next times. Add --memory-vault if you have a separate memory vault, otherwise it is forgotten.",
+      "memory_dropped": "The panel no longer uses the memory vault {path}. Its files are kept. To keep using it, start the panel again with --memory-vault.",
+      "keep_open": "Keep this window open while you use the panel. Close it to stop the panel.",
+      "window_title": "Datacron Companion"
     },
     "warning": {
       "env_memory_root_ignored": "DATACRON_MEMORY_ROOT ({memory_root}) belongs to the vault named by DATACRON_VAULT_ROOT, not to {vault}; it is ignored. Pass --memory-vault to use a dedicated memory vault.",
@@ -380,7 +400,9 @@
       "no_vault_root": "No vault root provided. Pass --vault or set DATACRON_VAULT_ROOT, or run from a directory containing .datacron/VAULT.yaml.",
       "self_contained_vault_with_env_memory": "{vault} has its own .datacron/VAULT.yaml, but DATACRON_MEMORY_ROOT ({memory_root}) would bind it to another memory vault, and DATACRON_VAULT_ROOT is unset. Pass --memory-vault (datacron setup also accepts --single-vault), or set DATACRON_VAULT_ROOT to the vault that memory root belongs to.",
       "init_with_unbound_env_memory": "DATACRON_MEMORY_ROOT ({memory_root}) is set while DATACRON_VAULT_ROOT is unset, so init could write the configuration of that memory vault instead of the one you named. Unset DATACRON_MEMORY_ROOT, set DATACRON_VAULT_ROOT to the vault that memory root belongs to, or use datacron setup with --memory-vault or --single-vault.",
-      "setup_force_with_unbound_env_memory": "DATACRON_MEMORY_ROOT ({memory_root}) is set while DATACRON_VAULT_ROOT is unset, so setup would use that memory vault, and --force or --reset would overwrite or delete its configuration and index. Pass --memory-vault explicitly, pass --single-vault, or unset DATACRON_MEMORY_ROOT."
+      "setup_force_with_unbound_env_memory": "DATACRON_MEMORY_ROOT ({memory_root}) is set while DATACRON_VAULT_ROOT is unset, so setup would use that memory vault, and --force or --reset would overwrite or delete its configuration and index. Pass --memory-vault explicitly, pass --single-vault, or unset DATACRON_MEMORY_ROOT.",
+      "known_vaults": "Your AI assistants use the vault below. Name it to run the command on it:",
+      "no_vault_known": "No AI assistant on this computer points to a vault. To create one: datacron setup"
     },
     "eval": {
       "failed": "Evaluation failed: {detail}",
@@ -423,7 +445,8 @@
       "support_bundle_written": "Pseudonymized support bundle written to {output}.",
       "status_ok": "OK",
       "status_warn": "WARN",
-      "status_error": "ERROR"
+      "status_error": "ERROR",
+      "status_todo": "TO DO"
     },
     "demo": {
       "help": "Run a self-contained 4-step demonstration in an isolated sandbox vault.",
@@ -637,7 +660,12 @@
       "aborted": "Aborted; nothing changed.",
       "header": "MCP client configs:",
       "state_removed": "removed",
-      "state_already": "already unregistered"
+      "state_already": "already unregistered",
+      "listing": "Datacron will be removed from these client configurations, where it is there:",
+      "listing_item": "  - {client} ({scope}): {path}",
+      "notes_untouched": "Your notes are not touched.",
+      "one_client": "To remove one assistant only: datacron unregister --client cursor --scope user (with its own name).",
+      "user_scope_hint": "To remove only the entries of your user account, run:"
     },
     "protocol": {
       "status_help": "Inspect protocol distribution as JSON without modifying client files.",
@@ -843,6 +871,16 @@
         "megabytes": "{value} MB",
         "gigabytes": "{value} GB"
       }
+    },
+    "command": {
+      "powershell_only": "  (paste the next command in PowerShell)"
+    },
+    "search": {
+      "help": "Say where searching happens.",
+      "answer": "There is no search command. Search from your AI assistant, or open the panel: datacron companion"
+    },
+    "probe": {
+      "help": "Tell the Windows installer which folders the assistants use (read only)."
     }
   },
   "doctor_check": {
@@ -923,15 +961,15 @@
     "backup_never": "never",
     "backup_none_summary": "No regular backup of this vault is configured.",
     "backup_none_fix": "Run: {command}",
-    "backup_ok_summary": "Backup up to date: last complete backup {date}.",
-    "backup_waiting_summary": "A backup is configured and has not run yet.",
+    "backup_ok_summary": "Backup up to date according to its record: last complete backup {date}. This check does not look for the archive; datacron backup list does.",
+    "backup_waiting_summary": "The backup is set up but has never run: it has saved nothing yet.",
     "backup_waiting_fix": "Run: datacron backup run",
-    "backup_late_summary": "The backup is late: last complete backup {date}.",
+    "backup_late_summary": "The backup is late: last complete backup recorded {date}. This check does not look for the archive.",
     "backup_late_fix": "Run: datacron backup run. To have it run every day: datacron backup schedule",
     "backup_failed_summary": "The last backup run failed ({date}): {reason}",
     "backup_failed_fix": "Once the cause is corrected, run: datacron backup run",
     "backup_failed_bundle": "The last backup run failed: {reason}",
-    "backup_incomplete_summary": "The last backup ({date}) is incomplete, entries missing: {count}. Last complete backup: {complete}.",
+    "backup_incomplete_summary": "The last backup ({date}) is incomplete, entries missing: {count}. Last complete backup recorded: {complete}.",
     "backup_incomplete_fix": "Run: datacron backup run, which lists what is missing.",
     "backup_unreadable_summary": "The backup settings of this computer cannot be read.",
     "backup_unreadable_fix": "Run: {command}, which sets the unreadable file aside. Every vault then has to be configured again.",

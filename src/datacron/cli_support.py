@@ -20,9 +20,11 @@ which the enterprise module reached through lazy imports of the root CLI.
 
 from __future__ import annotations
 
+import importlib
 import os
+import shlex
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Final, NoReturn
@@ -30,6 +32,7 @@ from typing import Final, NoReturn
 import typer
 from pydantic import ValidationError
 
+from datacron.backup import powershell_quoted, shows_as_is
 from datacron.cli_locale import cli_locale
 from datacron.cli_locale import ct as t
 from datacron.core.config import (
@@ -44,12 +47,19 @@ from datacron.core.logger import get_logger
 from datacron.core.paths import assert_unlinked_host_path, sidecar_vault_config
 from datacron.core.policy import SystemPolicyError
 from datacron.i18n import DEFAULT_LOCALE
+from datacron.installers.mcp_clients import (
+    SCOPE_USER,
+    MCPClientError,
+    discover_unregistration_targets,
+    read_datacron_env,
+)
 
 __all__ = [
     "EXIT_FAILURE",
     "EXIT_USAGE_ERROR",
     "atomic_write_cli_output",
     "bind_cli_vault",
+    "command_lines",
     "confirm",
     "echo_line",
     "fail",
@@ -64,11 +74,47 @@ __all__ = [
 
 EXIT_FAILURE: Final[int] = 1
 EXIT_USAGE_ERROR: Final[int] = 2
+# Inside double quotes, cmd or PowerShell still reads these.
+_UNSAFE_IN_DOUBLE_QUOTES: Final[frozenset[str]] = frozenset('"%!$`')
+_COMMAND_INDENT: Final[str] = "    "
+_TYPER_CLICK_GLOBALS: Final[str] = "typer._click.globals"
 # The English answers stay accepted in French: scripts and habits type them.
 _YES_ANSWERS: Final[frozenset[str]] = frozenset({"o", "oui", "y", "yes"})
 _NO_ANSWERS: Final[frozenset[str]] = frozenset({"n", "non", "no"})
 # The logger keeps the root CLI's name so existing log filters and records stay unchanged.
 _LOGGER = get_logger("datacron.cli")
+
+
+def command_lines(
+    command: Sequence[str],
+    options: Sequence[tuple[str, Path | str]],
+    *,
+    windows: bool | None = None,
+) -> list[str]:
+    """Return the ``command`` words with their folders, as lines that work when pasted.
+
+    Double quotes are read the same by cmd and PowerShell. A folder they would
+    rewrite is given in the PowerShell form, and the line before says so. No line at
+    all is returned for a name that cannot be shown as it is. An option named ``""``
+    is a positional argument.
+    """
+    values = [str(value) for _option, value in options]
+    if not all(shows_as_is(value) for value in values):
+        return []
+    on_windows = os.name == "nt" if windows is None else windows
+    plain = not any(_UNSAFE_IN_DOUBLE_QUOTES.intersection(value) for value in values)
+    parts = list(command)
+    for (option, _value), value in zip(options, values, strict=True):
+        if option:
+            parts.append(option)
+        if plain:
+            # A final backslash would escape the closing quote.
+            tail = "\\" if on_windows and value.endswith("\\") else ""
+            parts.append(f'"{value}{tail}"')
+        else:
+            parts.append(powershell_quoted(value) if on_windows else shlex.quote(value))
+    line = _COMMAND_INDENT + " ".join(parts)
+    return [line] if plain or not on_windows else [t("cli.command.powershell_only"), line]
 
 
 def echo_line(message: str) -> None:
@@ -119,11 +165,68 @@ def stopping_on_abort(message: str) -> Iterator[None]:
         fail(message)
 
 
+def _running_command() -> list[str] | None:
+    """Return the words of the command being run, such as ``datacron backup run``."""
+    try:
+        context = importlib.import_module(_TYPER_CLICK_GLOBALS).get_current_context(silent=True)
+    except (ImportError, AttributeError):
+        return None
+    names: list[str] = []
+    while context is not None and context.parent is not None:
+        names.insert(0, str(context.info_name))
+        context = context.parent
+    return ["datacron", *names] if names else None
+
+
+def _known_vaults() -> list[tuple[str, str | None]]:
+    """Return the ``(vault, memory)`` folders the client entries of this account name."""
+    known: dict[tuple[str, str | None], None] = {}
+    for target in discover_unregistration_targets(scopes=(SCOPE_USER,)):
+        try:
+            env = read_datacron_env(target) or {}
+        except (MCPClientError, OSError, ValueError, RuntimeError) as exc:
+            _LOGGER.warning("cli could not read %s: %s", target.config_path, exc)
+            continue
+        vault, memory = env.get("DATACRON_VAULT_ROOT"), env.get("DATACRON_MEMORY_ROOT")
+        if isinstance(vault, str) and Path(vault).is_absolute():
+            dedicated = memory if isinstance(memory, str) and memory != vault else None
+            known[(vault, dedicated or None)] = None
+    return list(known)
+
+
+def _vault_hint() -> list[str]:
+    """Name the vaults Datacron knows, without ever choosing one."""
+    try:
+        known = _known_vaults()
+    except Exception as exc:  # a hint must never replace the error it follows
+        _LOGGER.warning("cli could not look for known vaults: %s", exc)
+        return []
+    if not known:
+        return [t("cli.error.no_vault_known")]
+    command = _running_command() or ["datacron"]
+    lines: list[str] = []
+    for vault, memory in known:
+        options = [("--vault", vault)]
+        if memory is not None:
+            options.append(("--memory-vault", memory))
+        lines.extend(command_lines(command, options))
+    return [t("cli.error.known_vaults"), *lines] if lines else []
+
+
+def _fail_without_vault(exit_code: int, hint: Sequence[str] | None) -> NoReturn:
+    """Refuse for want of a vault, then say how to name one, on stderr only."""
+    typer.secho(t("cli.error.no_vault_root"), fg=typer.colors.RED, err=True)
+    for line in _vault_hint() if hint is None else hint:
+        typer.echo(line, err=True)
+    raise typer.Exit(code=exit_code)
+
+
 def resolve_vault_root(
     explicit: Path | None,
     settings: Settings,
     *,
     error_exit_code: int = EXIT_FAILURE,
+    hint: Sequence[str] | None = None,
 ) -> Path:
     """Return the explicit vault, the configured one, or the current directory if initialized."""
     if explicit is not None:
@@ -144,7 +247,7 @@ def resolve_vault_root(
                 err=True,
             )
         return cwd
-    fail(t("cli.error.no_vault_root"), exit_code=error_exit_code)
+    _fail_without_vault(error_exit_code, hint)
 
 
 def _is_within_any(path: Path, roots: list[Path]) -> bool:
@@ -339,7 +442,7 @@ def bind_cli_vault(
             if (cwd / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).exists():
                 vault_root = cwd
             else:
-                fail(t("cli.error.no_vault_root"), exit_code=error_exit_code)
+                _fail_without_vault(error_exit_code, None)
         foreign_vault = env_vault is not None and env_vault != vault_root
         raw_env_mem = os.environ.get("DATACRON_MEMORY_ROOT", "").strip()
         eff_mem = (
