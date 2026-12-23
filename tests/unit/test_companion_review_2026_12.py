@@ -765,3 +765,60 @@ def test_the_archive_question_says_the_notes_stay() -> None:
     for locale, kept in (("en", "stay in place with their text"), ("fr", "restent en place")):
         bundle = companion_api.companion_i18n_bundle(locale)["graph"]
         assert kept in bundle["compaction_apply_confirm"]
+
+
+# --- layout and keyboard --------------------------------------------------------------
+
+
+def test_the_detail_stays_in_view_and_the_filters_are_folded(html: str) -> None:
+    assert "#inbox-detail, #search-preview-card {\n  position: sticky;" in html
+    assert "#inbox-detail, #search-preview-card { position: static; max-height: none; }" in html
+    folded = html[html.index('<details id="inbox-filters">') :]
+    folded = folded[: folded.index("</details>")]
+    for field in ("inp-inbox-note", "inp-inbox-tool", "inp-inbox-actor", "sel-inbox-since"):
+        assert f'id="{field}"' in folded
+    assert 'id="chk-inbox-unreviewed"' not in folded
+    assert ".skip-link { position: absolute; left: -10000px; }" in html
+
+
+@needs_node
+def test_the_keyboard_goes_from_a_result_to_its_preview_and_back(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+routes["/api/search"] = () => [200, { results: [{ note_rel_path: "a.md" },
+  { note_rel_path: "b.md" }] }];
+byId("inp-search-query").value = "word";
+await click("btn-search-run");
+const children = byId("search-results-list").children;
+const skips = () => children.filter((c) => c.className === "skip-link").map((c) => !c.hidden);
+out.first = skips();
+const second = children.filter((c) => String(c.className).startsWith("list-item"))[1];
+second.listeners.click.forEach((fn) => fn());
+out.second = skips();
+let focused = 0;
+second.focus = () => { focused += 1; };
+await click("btn-search-back");
+out.back = focused;
+""",
+    )
+
+    assert out["first"] == [True, False]
+    assert out["second"] == [False, True]
+    assert out["back"] == 1
+
+
+@needs_node
+def test_an_unknown_folder_is_named_in_the_page(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+routes["/api/search"] = () => [200, { results: [], folder_unknown: true }];
+byId("inp-search-query").value = "word";
+byId("inp-search-folder").value = "Elsewhere";
+await click("btn-search-run");
+out.said = byId("search-results-list").textContent;
+""",
+    )
+
+    assert out["said"].startswith('No indexed note is under the folder "Elsewhere".')
