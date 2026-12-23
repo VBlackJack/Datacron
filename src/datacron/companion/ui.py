@@ -204,6 +204,11 @@ textarea { font-family: var(--font-mono); min-height: 90px; resize: vertical; }
   background: var(--highlight);
   color: var(--info);
 }
+input:disabled, textarea:disabled, select:disabled {
+  opacity: 0.55;
+  border-style: dashed;
+  cursor: not-allowed;
+}
 .badge-ok { color: var(--success); }
 .badge-warn { color: var(--warning); }
 .badge-err { color: var(--error); }
@@ -250,6 +255,7 @@ textarea { font-family: var(--font-mono); min-height: 90px; resize: vertical; }
   border-radius: var(--control-radius);
   padding: 4px 8px;
 }
+.status-error[data-kind="warn"]:not(:empty) { border-color: var(--warning); }
 html { scroll-padding-bottom: var(--status-bar-clearance); }
 .list-item {
   width: 100%;
@@ -408,6 +414,7 @@ _HTML_BODY: Final[str] = """
         <p id="backup-status"></p>
         <p id="backup-last" hidden></p>
         <p id="backup-scope" hidden></p>
+        <p class="mono-box" id="backup-docs-command" hidden></p>
         <p class="hint" id="backup-emptied" hidden></p>
         <p class="mono-box" id="backup-command" hidden></p>
         <div class="row">
@@ -769,13 +776,16 @@ function formatText(template, params) {
   );
 }
 
+// "warn" is for an action that worked with a reserve: announced, but not called an error.
 function setStatus(text, isError) {
   const statusEl = document.getElementById("status-message");
   const errorEl = document.getElementById("status-error");
   const failed = Boolean(isError && errorEl);
   if (errorEl) {
+    const warned = isError === "warn";
+    errorEl.setAttribute("data-kind", warned ? "warn" : "error");
     errorEl.textContent = failed
-      ? formatText(i18nText("app.error_status"), { message: text })
+      ? formatText(i18nText(warned ? "app.warning_status" : "app.error_status"), { message: text })
       : "";
   }
   if (statusEl) statusEl.textContent = failed ? "" : text;
@@ -847,6 +857,8 @@ const FOLDER_LOCKED_IDS = [
   "btn-save-vault-cfg",
   "btn-mcp-configure"
 ];
+// Lists whose value could not be saved while a folder is gone: locked like the buttons.
+const FOLDER_LOCKED_CHOICES = ["sel-durability", "sel-timeout"];
 // An index update takes the saved folders: it is locked while the fields show others.
 const UNSAVED_LOCKED_IDS = ["btn-sync-inc", "btn-sync-rebuild"];
 const PATH_INPUT_IDS = ["inp-vault", "inp-mem-vault", "inp-extra-vaults"];
@@ -974,7 +986,10 @@ function serverGates() {
 
 function lockReasonKey(id, gates) {
   if (gates.readOnly && READ_ONLY_LOCKED_IDS.includes(id)) return READ_ONLY_REASON_KEY;
-  if (gates.folderMissing && FOLDER_LOCKED_IDS.includes(id)) return FOLDER_MISSING_REASON_KEY;
+  if (gates.folderMissing &&
+      (FOLDER_LOCKED_IDS.includes(id) || FOLDER_LOCKED_CHOICES.includes(id))) {
+    return FOLDER_MISSING_REASON_KEY;
+  }
   if (gates.pathsUnsaved && UNSAVED_LOCKED_IDS.includes(id)) return UNSAVED_REASON_KEY;
   if (id === "btn-compact-apply" && !gates.profileWrite) return "app.disabled_write_off";
   if (id === "btn-compact-apply" && gates.previewMissing) return PREVIEW_REQUIRED_REASON_KEY;
@@ -1058,6 +1073,7 @@ function applyDurabilityLocks(gates) {
 function applyServerGates() {
   const gates = serverGates();
   applyBanner(gates);
+  FOLDER_LOCKED_CHOICES.forEach((id) => applyControlLock(id, gates));
   new Set(READ_ONLY_LOCKED_IDS.concat(FOLDER_LOCKED_IDS))
     .forEach((id) => applyControlLock(id, gates));
   applyWriteCheckbox(gates);
@@ -1155,7 +1171,7 @@ async function runAction(btn, fn) {
     await fn();
   } catch (err) {
     await reloadIfFolderMissing(err);
-    setStatus(err && err.message ? err.message : String(err), true);
+    setStatus(err && err.message ? err.message : String(err), err && err.warn ? "warn" : true);
     if (err && err.field) setFieldError(FIELD_INPUTS[err.field], err.message);
   } finally {
     buttons.forEach((b) => { b.disabled = false; });
@@ -1168,8 +1184,15 @@ async function runAction(btn, fn) {
     refreshActionAvailability();
     const pendingFocus = PENDING_FOCUS;
     PENDING_FOCUS = null;
+    const lockedOut = activeEl && activeEl.disabled && activeEl.dataset &&
+      activeEl.dataset.locked && serverGates().folderMissing &&
+      (document.activeElement === activeEl || document.activeElement === document.body ||
+        !document.activeElement);
     if (isFocusable(pendingFocus)) {
       pendingFocus.focus({ preventScroll: true });
+    } else if (lockedOut) {
+      // The pressed button is now locked: the notice says why and holds the way on.
+      document.getElementById("btn-folder-recheck").focus({ preventScroll: true });
     } else if (
       activeEl &&
       activeEl.isConnected &&
@@ -1233,6 +1256,10 @@ function homeStatus(state) {
       return status("warn", "home.status_assistant_unreadable");
     }
     return status("warn", "home.status_no_assistant");
+  }
+  // One assistant set right does not settle the ones the notice still names.
+  if (registrations.includes("registered_other_vault") || STALE_ASSISTANTS.length) {
+    return status("warn", "home.status_assistant_other_folders");
   }
   return status("ok", dual ? "home.status_dual" : "home.status_single");
 }
@@ -1298,23 +1325,24 @@ function forgetReconnected(targets) {
   STALE_ASSISTANTS = STALE_ASSISTANTS.filter((old) => stillOnPrevious(old, targets));
 }
 
-function stillPreviousSentence() {
-  const names = assistantNames(STALE_ASSISTANTS);
-  return names.length
-    ? formatText(i18nText("mcp.still_previous"), { names: names.join(", ") }) : "";
+// Every assistant whose entry is not for these folders: first those a change made here left
+// behind, then the ones that were already elsewhere.
+function assistantSentences(targets) {
+  const previous = assistantNames(STALE_ASSISTANTS);
+  const others = assistantNames(
+    targets.filter((target) => target.registration === "registered_other_vault"))
+    .filter((name) => !previous.includes(name));
+  return [["mcp.still_previous", previous], ["mcp.use_other", others]]
+    .filter(([_key, names]) => names.length)
+    .map(([key, names]) => formatText(i18nText(key), { names: names.join(", ") }))
+    .join(" ");
 }
 
-// The persistent line: what is left of a change made here, else a neutral statement.
+// The persistent line of the assistants that are elsewhere.
 function renderAssistantLines(state) {
-  const targets = state.mcp_targets || [];
-  forgetReconnected(targets);
-  const previous = stillPreviousSentence();
-  const others = assistantNames(
-    targets.filter((target) => target.registration === "registered_other_vault"));
-  const line = previous || (others.length
-    ? formatText(i18nText("mcp.use_other"), { names: others.join(", ") }) : "");
+  const line = assistantSentences(state.mcp_targets || []);
   [["home-assistants", "home-assistants-text", line],
-    ["vaults-assistants", "vaults-assistants-text", previous],
+    ["vaults-assistants", "vaults-assistants-text", line],
     ["mcp-assistants-text", "mcp-assistants-text", line]].forEach(([boxId, textId, content]) => {
     document.getElementById(textId).textContent = content;
     document.getElementById(boxId).hidden = !content;
@@ -1336,6 +1364,7 @@ function renderHome(state) {
       ? "home.mode_dual"
       : (rdy.vault_ready ? "home.mode_single" : "home.mode_unconfigured")
   );
+  forgetReconnected(state.mcp_targets || []);
   const status = homeStatus(state);
   setBadge(document.getElementById("home-status-badge"), status.kind,
     formatText(i18nText(status.key), status.params));
@@ -1591,7 +1620,6 @@ function announceMcpSetup(out, client, scope) {
   if (written.size) {
     const done = [pluralText("mcp.configure_done", written.size, { failed: failed }),
       partial ? pluralText("mcp.configure_partial", partial, {}) : ""];
-    if (!unwritten.length) durabilityReconfigured();
     setStatus(done.filter(Boolean).join(" "), unwritten.length > 0);
   } else if (results.length || (out.errors || []).length) {
     setStatus(i18nText("mcp.configure_none_failed"), true);
@@ -1646,7 +1674,7 @@ function announceSync(out, stale) {
   const reindexed = Number((out.stats || {}).reindexed_notes || 0);
   const problems = leftOutSentences(out);
   setStatus([pluralText("vaults.sync_done", reindexed, { mode: syncModeLabel(out.mode) }),
-    ...problems, stale].filter(Boolean).join(" "), problems.length > 0);
+    ...problems, stale].filter(Boolean).join(" "), problems.length > 0 && "warn");
 }
 
 // The server counts an unreadable note among the unchanged ones.
@@ -2229,41 +2257,26 @@ function settingsPreferencesDirty() {
   );
 }
 
-// An assistant keeps the durability mode it was configured with: say what a change leaves.
+// An assistant keeps the durability mode written in its entry: say what the entries hold.
 function renderDurabilityHint() {
   const hint = document.getElementById("durability-hint");
   const select = document.getElementById("sel-durability");
   if (!hint || !select) return;
-  const snapshot = APP_STATE && APP_STATE.profile_snapshot;
-  const stored = (snapshot && snapshot.profile && snapshot.profile.durability) || "";
-  if (stored === "strict") hint.dataset.wasStrict = "1";
-  const connected = ((APP_STATE && APP_STATE.mcp_targets) || []).some((target) =>
+  const connected = ((APP_STATE && APP_STATE.mcp_targets) || []).filter((target) =>
     target.registration === "registered_this_vault" ||
     target.registration === "registered_vault_unspecified");
   let key = "";
-  if (connected && select.value === "strict") {
-    // Strict saved in this page is still to be applied; Strict found saved may be already.
-    if (stored !== "strict" || hint.dataset.toApply) key = "settings.durability_reconnect";
-  } else if (connected && hint.dataset.wasStrict) {
-    key = "settings.durability_stays_strict";
+  // A policy that imposes strict binds every assistant, whatever its entry says.
+  if (!serverGates().strictDurability) {
+    if (select.value === "strict") {
+      if (connected.some((target) => !target.strict)) key = "settings.durability_reconnect";
+    } else if (connected.some((target) => target.strict)) {
+      key = "settings.durability_stays_strict";
+    }
   }
   const content = key ? i18nText(key) : "";
   if (hint.textContent !== content) hint.textContent = content;
   document.getElementById("row-durability-hint").hidden = !key;
-}
-
-function durabilityToApply() {
-  const hint = document.getElementById("durability-hint");
-  if (!hint) return;
-  hint.dataset.toApply = "1";
-  renderDurabilityHint();
-}
-
-function durabilityReconfigured() {
-  const hint = document.getElementById("durability-hint");
-  if (!hint) return;
-  delete hint.dataset.toApply;
-  renderDurabilityHint();
 }
 
 function updateVaultCfgSaveState() {
@@ -2426,11 +2439,18 @@ const BACKUP_BADGES = {
 };
 const BACKUP_ATTENTION = ["failed", "incomplete", "late"];
 const BACKUP_COPY_STATES = ["ok", "late", "failed", "incomplete"];
+const BACKUP_NAMES_SHOWN = 3;
 
 // The last complete copy, with its folder only when the server proves it for that copy.
 function backupLastCopy(view) {
-  if (!BACKUP_COPY_STATES.includes(view.state)) return "";
   const copy = view.last_copy;
+  // A new destination that holds nothing yet still has the copies of the earlier one.
+  const elsewhere = view.state === "waiting" && view.new_destination && copy;
+  if (!elsewhere && !BACKUP_COPY_STATES.includes(view.state)) return "";
+  if (copy && copy.missing) {
+    return formatText(i18nText("home.backup_last_missing"),
+      { date: backupDate(copy.date), folder: copy.folder });
+  }
   if (copy && copy.without_history) {
     const key = copy.full_folder ? "home.backup_last_light_full" : "home.backup_last_light";
     return formatText(i18nText(key),
@@ -2453,6 +2473,16 @@ function setLine(id, text) {
   line.hidden = !text;
 }
 
+// The files an incomplete archive lacks, the first of them by name.
+function backupMissingNames(missing) {
+  if (!missing) return "";
+  const shown = missing.paths.slice(0, BACKUP_NAMES_SHOWN);
+  const hidden = missing.count - shown.length;
+  const names = shown.join(", ") +
+    (hidden > 0 ? " " + pluralText("vaults.sync_more", hidden, {}) : "");
+  return formatText(i18nText("home.backup_missing_names"), { names: names });
+}
+
 function renderBackup(backup, readOnly) {
   const view = backup || { state: "none" };
   const status = document.getElementById("backup-status");
@@ -2464,19 +2494,29 @@ function renderBackup(backup, readOnly) {
     text = pluralText("home.backup_incomplete", view.problems || 0, {
       date: backupDate(view.last_success) });
     if (view.late) text += " " + i18nText("home.backup_also_late");
+    if (view.missing) text += " " + backupMissingNames(view.missing);
+  } else if (view.state === "waiting" && view.new_destination && view.last_copy) {
+    text = i18nText("home.backup_new_destination");
   } else {
-    text = formatText(i18nText("home.backup_" + view.state), {
+    // The badge already says that a backup is up to date.
+    const key = view.command_hidden ? view.state + "_no_command" : view.state;
+    text = view.state === "ok" ? "" : formatText(i18nText("home.backup_" + key), {
       date: backupDate(view.last_error_at), reason: view.reason || "", old: view.old || "" });
   }
   // Writing the same text again would make a screen reader repeat the alert.
   if (status.textContent !== text) status.textContent = text;
-  const badge = BACKUP_BADGES[view.state];
+  // "Up to date" over a copy that cannot be found would say the opposite of the line below.
+  const lost = view.state === "ok" && view.last_copy && view.last_copy.missing;
+  const badge = lost ? "warn" : BACKUP_BADGES[view.state];
   setBadge(document.getElementById("backup-badge"), badge || "info",
-    badge ? i18nText("home.backup_badge_" + view.state) : "");
+    badge ? i18nText("home.backup_badge_" + (lost ? "missing" : view.state)) : "");
   document.getElementById("backup-card").setAttribute("data-state", view.state);
   setLine("backup-last", backupLastCopy(view));
-  setLine("backup-scope",
-    view.documents_excluded ? i18nText("home.backup_docs_excluded") : "");
+  setLine("backup-scope", view.documents_excluded
+    ? [i18nText("home.backup_docs_excluded"),
+      view.docs_command ? i18nText("home.backup_docs_run") : ""].filter(Boolean).join(" ")
+    : "");
+  setLine("backup-docs-command", view.docs_command || "");
   const emptied = document.getElementById("backup-emptied");
   emptied.textContent = (view.emptied || []).join(" ");
   emptied.hidden = !emptied.textContent;
@@ -2485,7 +2525,8 @@ function renderBackup(backup, readOnly) {
   command.hidden = !view.command;
   const run = document.getElementById("btn-backup-run");
   // The server refuses the run in read-only mode, and the banner says why.
-  run.hidden = Boolean(view.command || view.state === "no_vault" || readOnly);
+  run.hidden = Boolean(
+    view.command || view.command_hidden || view.state === "no_vault" || readOnly);
   run.textContent = i18nText(view.state === "failed" ? "home.backup_retry" : "home.backup_run");
   run.className = BACKUP_ATTENTION.includes(view.state) ? "btn btn-primary" : "btn";
 }
@@ -2526,6 +2567,8 @@ function renderState(state) {
     CONNECTED_ANNOUNCED = true;
     setStatus(state.i18n.app.connected);
   }
+  // The line of an earlier run can contradict the card that was just read again.
+  document.getElementById("backup-result").textContent = "";
   renderBackup(state.backup, state.read_only);
   renderProfileBanner(state.profile_snapshot);
   renderHome(state);
@@ -2706,6 +2749,20 @@ let ACCEPTED_FOLDERS = [];
 // A failed save left another vault stored: the save that succeeds still has to index it.
 let INDEX_PENDING = false;
 
+// The server stored the folders and could not describe them: they are the saved ones now.
+function acceptSavedTopology(draft) {
+  const snapshot = APP_STATE && APP_STATE.profile_snapshot;
+  if (!snapshot || !snapshot.profile) return;
+  const before = { profile_snapshot: { profile: snapshot.profile } };
+  snapshot.profile = Object.assign({}, snapshot.profile, draft);
+  TOPOLOGY_FIELDS.forEach((id) => {
+    const el = document.getElementById(id);
+    el.dataset.serverValue = fieldValue(el);
+  });
+  ACCEPTED_FOLDERS = [];
+  if (savedFoldersChanged(before, APP_STATE)) INDEX_PENDING = true;
+}
+
 async function saveTopology() {
   const draft = collectProfileDraft();
   if (!confirmVaultChange(draft.vault_path, draft.memory_vault_path)) return;
@@ -2734,6 +2791,10 @@ async function saveTopology() {
   try {
     st = await postWithFolderAnswer("/api/topology", body);
   } catch (err) {
+    if (err.code === "saved_reload_failed") {
+      acceptSavedTopology(draft);
+      err.warn = true;
+    }
     if (err.code === "folder_failed") {
       const prior = APP_STATE;
       // Show what the server kept, under the fields still being edited.
@@ -2764,7 +2825,8 @@ async function saveTopology() {
     (path) => pathKey(path) === pathKey(stored.vault_path));
   const result = changed && canIndexAfterSave(st) ? await indexSavedVault(created)
     : { text: i18nText("vaults.topology_saved"), failed: false };
-  setStatus([result.text, stillPreviousSentence()].filter(Boolean).join(" "), result.failed);
+  setStatus([result.text, assistantSentences(st.mcp_targets || [])].filter(Boolean).join(" "),
+    result.failed);
 }
 
 // Never on a folder the server would refuse, nor where a policy confines the writes.
@@ -2793,8 +2855,13 @@ async function updateIndexAndAnnounce(rebuild) {
   announceSync(out, stale);
 }
 
+// A message put before another sentence has to end its own.
+function asSentence(text) {
+  return /[.!?]$/.test(text) ? text : text + ".";
+}
+
 // The save is done: a failed update is told after it, never as a failed save. A note left
-// out of the update is an error.
+// out of the update, or a VAULT.yaml that stops it, is a warning.
 async function indexSavedVault(created) {
   setStatus(i18nText("vaults.saved_indexing"));
   try {
@@ -2808,11 +2875,12 @@ async function indexSavedVault(created) {
     }
     const problems = leftOutSentences(out);
     return { text: [first, ...problems, stale].filter(Boolean).join(" "),
-      failed: problems.length > 0 };
+      failed: problems.length > 0 && "warn" };
   } catch (err) {
     await reloadIfFolderMissing(err);
-    return { text: formatText(i18nText("vaults.saved_not_indexed"), { message: err.message }),
-      failed: false };
+    return { text: formatText(i18nText("vaults.saved_not_indexed"),
+      { message: asSentence(err.message) }),
+    failed: err.code === "vault_config_invalid" && "warn" };
   }
 }
 
@@ -2821,11 +2889,7 @@ async function saveSettings() {
   const excluded = () => JSON.stringify(
     (VAULT_CFG_BASE && VAULT_CFG_BASE.values.excluded_folders) || []);
   const before = excluded();
-  const strict = () => Boolean(APP_STATE && APP_STATE.profile_snapshot.profile &&
-    APP_STATE.profile_snapshot.profile.durability === "strict");
-  const wasStrict = strict();
   const saved = await saveVaultConfig();
-  if (!wasStrict && strict()) durabilityToApply();
   if (!saved || excluded() === before || !canIndexAfterSave(APP_STATE || {})) return;
   let update;
   let failed = saved.failed;
@@ -2834,11 +2898,13 @@ async function saveSettings() {
     const first = stale ? i18nText("vaults.index_updated_uncounted")
       : pluralText("vaults.index_updated", APP_STATE.readiness.index_stats.note_count, {});
     const problems = leftOutSentences(out);
-    failed = failed || problems.length > 0;
+    failed = failed || (problems.length > 0 && "warn");
     update = [first, ...problems, stale].filter(Boolean).join(" ");
   } catch (err) {
     await reloadIfFolderMissing(err);
-    update = formatText(i18nText("vaults.index_not_updated"), { message: err.message });
+    if (err.code === "vault_config_invalid") failed = failed || "warn";
+    update = formatText(i18nText("vaults.index_not_updated"),
+      { message: asSentence(err.message) });
   }
   setStatus(saved.text + " " + update, failed);
 }
@@ -2904,6 +2970,8 @@ async function redrawBackup() {
   } catch (err) {
     // The card keeps what it had: the language is saved either way.
   }
+  // Written in the previous language.
+  document.getElementById("backup-result").textContent = "";
   renderBackup(APP_STATE.backup, APP_STATE.read_only);
 }
 

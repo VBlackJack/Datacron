@@ -780,7 +780,7 @@ out.absent = vaultCfgStatus({ valid: true, present: false }).kind;
     assert out["alone"] == ["warn", "home.status_no_assistant"]
     assert out["elsewhere"] == ["warn", "home.status_assistant_other_folders"]
     assert out["unreadable"] == ["warn", "home.status_assistant_unreadable"]
-    assert out["both"] == ["ok", "home.status_single"]
+    assert out["both"] == ["warn", "home.status_assistant_other_folders"]
     assert out["ok"] == ["ok", "home.status_single"]
     assert out["counts"] == ["-", "-", "-", "-"]
     assert out["badge"] == ["badge badge-err", "Folder Not Found"]

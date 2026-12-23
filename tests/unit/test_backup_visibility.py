@@ -404,7 +404,8 @@ for (const [name, view] of Object.entries(views)) {
     assert out["ok"]["button"]
     assert out["ok"]["emptied"] == "One is empty. Two is empty."
     assert out["late"]["emptied"] == ""
-    assert out["ok"]["text"].startswith("Up to date.")
+    # The badge says "Up to date"; the sentence under it no longer repeats it.
+    assert out["ok"]["text"] == ""
     assert out["late"]["text"].startswith("The backup is late.")
     assert "The disk is <full>." in out["failed"]["text"]
     assert "3 entries are missing" in out["incomplete"]["text"]
@@ -587,7 +588,15 @@ def test_back_up_now_counts_the_documents_left_out(vaults: Vaults, tmp_path: Pat
 
     count = done["documents_left_out"]
     assert count >= 1
-    assert t("cli.backup.documents_left_out", locale="en", count=count) in done["notices"]
+    command = configure_command(vaults.vault, vaults.base)
+    form = "one" if count == 1 else "other"
+    expected = t(
+        f"companion.home.backup_documents_left_out_{form}",
+        locale="en",
+        count=count,
+        command=f"{command} --include-docs",
+    )
+    assert expected in done["notices"]
 
 
 def test_an_interval_too_large_for_a_duration_breaks_no_report(

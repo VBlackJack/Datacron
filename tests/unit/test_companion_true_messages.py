@@ -16,6 +16,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +31,7 @@ from datacron.backup.settings import (
     update_profile,
 )
 from datacron.bootstrap import initialize_vault
+from datacron.companion import api as api_module
 from datacron.companion.api import (
     get_companion_state,
     run_companion_migration,
@@ -84,7 +87,11 @@ def _record(directory: Path, *, kind: str, sequence: int, **changes: Any) -> Arc
         "pending": False,
         "sequence": sequence,
     }
-    return ArchiveRecord(**{**values, **changes})
+    record = ArchiveRecord(**{**values, **changes})
+    # The card names a folder only while the archive is still in it.
+    record.path.parent.mkdir(parents=True, exist_ok=True)
+    record.path.write_bytes(b"x")
+    return record
 
 
 def _with_records(vaults: Vaults, *records: ArchiveRecord, **changes: Any) -> None:
@@ -604,6 +611,7 @@ await click("btn-global-refresh");
 out.plain = choose("best-effort");
 out.strict = choose("strict");
 STATE.profile_snapshot.profile.durability = "strict";
+STATE.mcp_targets[0].strict = true;
 await click("btn-global-refresh");
 out.back = choose("best-effort");
 """,
@@ -789,7 +797,7 @@ out.error = byId("status-error").textContent;
 """,
     )
 
-    assert out["error"].startswith("Error: Settings saved. Index updated: ")
+    assert out["error"].startswith("Warning: Settings saved. Index updated: ")
     assert "5 notes could not be read: a.md, b.md, c.md and 2 more." in out["error"]
     assert "f.md" in out["error"]
 
@@ -1008,11 +1016,12 @@ def test_durability_asks_again_only_until_the_assistants_are_configured(tmp_path
         """
 const hint = () => byId("durability-hint").textContent;
 STATE.mcp_targets = [{ client_id: "codex", display_name: "Codex",
-  registration: "registered_this_vault" }];
+  registration: "registered_this_vault", strict: true }];
 STATE.profile_snapshot.profile.durability = "strict";
 await click("btn-global-refresh");
 out.found = hint();
 STATE.profile_snapshot.profile.durability = "best-effort";
+STATE.mcp_targets[0].strict = false;
 await click("btn-global-refresh");
 routes["/api/preferences"] = () => {
   STATE.profile_snapshot.profile.durability = "strict";
@@ -1021,7 +1030,10 @@ routes["/api/preferences"] = () => {
 byId("sel-durability").value = "strict";
 await click("btn-save-vault-cfg");
 out.saved = hint();
-routes["/api/mcp-setup"] = () => [200, { installed: [{ client_id: "codex", installed: true }] }];
+routes["/api/mcp-setup"] = () => {
+  STATE.mcp_targets[0].strict = true;
+  return [200, { installed: [{ client_id: "codex", installed: true }] }];
+};
 await click("btn-mcp-configure");
 out.done = hint();
 """,
@@ -1113,3 +1125,280 @@ def test_a_migration_refuses_the_personal_folder_in_plain_words(tmp_path: Path, 
 
     assert (refused.value.code, refused.value.field) == ("home_folder", field)
     assert str(refused.value).startswith("This is your whole personal folder.")
+
+
+# -- found by using the panel in a browser ----------------------------------------
+
+
+@pytest.mark.parametrize("held", ["strict", "best-effort", None])
+def test_the_state_says_which_entries_are_strict_on_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: str | None
+) -> None:
+    vault, profile = _vault_profile(tmp_path)
+    env = {"DATACRON_VAULT_ROOT": str(vault)}
+    if held is not None:
+        env["DATACRON_DURABILITY"] = held
+    monkeypatch.setattr(api_module, "read_datacron_env", lambda _target: env)
+
+    targets = asyncio.run(get_companion_state(profile))["mcp_targets"]
+
+    assert targets
+    assert {target["strict"] for target in targets} == {held == "strict"}
+
+
+@needs_node
+def test_the_durability_hint_follows_the_entries_not_the_page(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const hint = () => byId("durability-hint").textContent;
+const entry = (name, strict) =>
+  ({ client_id: name, display_name: name, registration: "registered_this_vault", strict });
+// Just loaded: Strict is saved, one assistant of two was configured with it.
+STATE.profile_snapshot.profile.durability = "strict";
+STATE.mcp_targets = [entry("codex", true), entry("cursor", false)];
+await click("btn-global-refresh");
+out.partly = hint();
+STATE.mcp_targets = [entry("codex", true), entry("cursor", true)];
+await click("btn-global-refresh");
+out.all = hint();
+""",
+    )
+
+    assert "configure them again" in out["partly"]
+    assert out["all"] == ""
+
+
+@pytest.mark.parametrize("state", ["ok", "waiting"])
+def test_the_card_says_when_the_archive_is_no_longer_there(
+    vaults: Vaults, tmp_path: Path, state: str
+) -> None:
+    _set_state(vaults, tmp_path, state)
+    sent = tmp_path / "earlier"
+    record = _record(sent, kind="destination", sequence=1, created=_ago(hours=1))
+    _with_records(vaults, record)
+    present = _view(vaults, tmp_path)
+    record.path.unlink()
+    gone = _view(vaults, tmp_path)
+
+    assert present["last_copy"]["folder"] == str(sent)
+    assert "missing" not in present["last_copy"]
+    assert gone["last_copy"]["missing"] is True
+    assert present["new_destination"] is True
+
+
+def test_a_local_copy_that_exists_is_named_when_the_sent_one_is_gone(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    _set_state(vaults, tmp_path, "ok")
+    local, sent = tmp_path / "local", tmp_path / "sent"
+    kept = _record(local, kind="local", sequence=1, created=_ago(hours=1))
+    lost = _record(sent, kind="destination", sequence=2, created=_ago(hours=1))
+    _with_records(vaults, kept, lost)
+    lost.path.unlink()
+
+    copy = _view(vaults, tmp_path)["last_copy"]
+
+    assert (copy["folder"], copy["only_local"]) == (str(local), True)
+    assert "missing" not in copy
+
+
+@needs_node
+def test_the_card_words_a_new_destination_and_a_lost_copy(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const copy1 = { date: "2026-12-20T10:00:00+00:00", folder: "E:/Old", only_local: false };
+renderBackup({ state: "waiting", new_destination: true, last_copy: copy1 });
+out.moved = [byId("backup-status").textContent, byId("backup-last").textContent];
+renderBackup({ state: "ok", last_copy: Object.assign({ missing: true }, copy1) });
+out.lost = [byId("backup-badge").textContent, byId("backup-badge").className,
+  byId("backup-last").textContent];
+renderBackup({ state: "incomplete", problems: 5,
+  missing: { count: 5, paths: ["a.md", "b.md", "c.md", "d.md", "e.md"] } });
+out.incomplete = byId("backup-status").textContent;
+""",
+    )
+
+    assert out["moved"][0] == "Nothing has been written in the new destination yet."
+    assert "in E:/Old." in out["moved"][1]
+    assert out["lost"][:2] == ["Copy not found", "badge badge-warn"]
+    assert out["lost"][2].endswith("written in E:/Old, but it cannot be found now.")
+    assert out["incomplete"].endswith("Missing: a.md, b.md, c.md and 2 more.")
+
+
+def test_an_incomplete_backup_names_the_missing_files(vaults: Vaults, tmp_path: Path) -> None:
+    _set_state(vaults, tmp_path, "incomplete")
+    record = _record(tmp_path / "sent", kind="destination", sequence=3, complete=False, problems=1)
+    with zipfile.ZipFile(record.path, "w") as archive:
+        archive.writestr(
+            "manifest.json",
+            json.dumps(
+                {"problems": [{"role": "vault", "path": "held.md", "reason": "unreadable"}]}
+            ),
+        )
+    _with_records(vaults, record)
+
+    assert _view(vaults, tmp_path)["missing"] == {"count": 1, "paths": ["vault/held.md"]}
+
+
+def test_the_card_gives_the_whole_command_for_the_own_notes(vaults: Vaults, tmp_path: Path) -> None:
+    _set_state(vaults, tmp_path, "ok")
+
+    command = _view(vaults, tmp_path)["docs_command"]
+
+    assert command == (
+        f"datacron backup configure --vault '{vaults.vault}' "
+        f"--memory-vault '{vaults.base}' --include-docs"
+    )
+
+
+@pytest.mark.parametrize("state", ["none", "ok"])
+def test_no_command_is_offered_while_a_folder_is_gone(
+    vaults: Vaults, tmp_path: Path, state: str
+) -> None:
+    _set_state(vaults, tmp_path, state)
+    profile = _companion_profile(vaults, tmp_path)
+    vaults.base.rename(tmp_path / "moved-away")
+
+    view = asyncio.run(get_companion_state(profile))["backup"]
+
+    assert "command" not in view
+    assert "docs_command" not in view
+    assert view.get("command_hidden", False) is (state == "none")
+
+
+@needs_node
+def test_a_hidden_command_hides_the_run_button_and_is_announced(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+renderBackup({ state: "none", command_hidden: true });
+out.text = byId("backup-status").textContent;
+out.run = byId("btn-backup-run").hidden;
+""",
+    )
+
+    assert out["text"].endswith("will be shown once the folder is found.")
+    assert out["run"] is True
+
+
+@needs_node
+@pytest.mark.parametrize("action", ["language", "refresh"])
+def test_the_result_line_of_a_backup_does_not_outlive_the_card(tmp_path: Path, action: str) -> None:
+    out = _run_page(
+        tmp_path,
+        f"""
+routes["/api/preferences"] = () => [200, {{ i18n: copy(STATE.i18n),
+  profile_snapshot: copy(STATE.profile_snapshot) }}];
+byId("backup-result").textContent = "Backup written.";
+if ("{action}" === "language") {{
+  byId("lang-select").listeners.change.forEach((fn) => fn());
+  await settle();
+}} else {{
+  await click("btn-global-refresh");
+}}
+out.result = byId("backup-result").textContent;
+""",
+    )
+
+    assert out["result"] == ""
+
+
+def test_an_index_update_on_a_broken_vault_config_names_the_file(tmp_path: Path) -> None:
+    vault, profile = _vault_profile(tmp_path)
+    (vault / ".datacron" / "VAULT.yaml").write_text("folders: [unclosed", encoding="utf-8")
+
+    with pytest.raises(CompanionRefusalError) as refused:
+        asyncio.run(run_companion_sync({}, profile_path=profile))
+
+    assert refused.value.code == "vault_config_invalid"
+    assert "VAULT.yaml" in str(refused.value)
+
+
+@needs_node
+def test_a_broken_vault_config_after_a_save_is_a_warning_of_two_sentences(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _MOVE_JS
+        + """
+routes["/api/sync"] = () => [400, { error: "VAULT.yaml is invalid", code: "vault_config_invalid" }];
+await click("btn-save-topology");
+out.error = byId("status-error").textContent;
+out.kind = byId("status-error").getAttribute("data-kind");
+""",
+    )
+
+    assert out["kind"] == "warn"
+    assert out["error"].startswith(
+        "Warning: Folder saved. The index was not updated: VAULT.yaml is invalid. These assistants"
+    )
+
+
+@needs_node
+def test_every_assistant_elsewhere_is_named_and_keeps_the_badge_orange(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _MOVE_JS
+        + """
+// Claude Desktop was already on an older folder before this change.
+const older = entry("registered_other_vault", "Claude Desktop", "d");
+STATE.mcp_targets.push(older);
+moved.mcp_targets.push(older);
+await click("btn-global-refresh");
+await click("btn-save-topology");
+out.line = byId("mcp-assistants-text").textContent;
+out.status = byId("status-message").textContent;
+out.badge = byId("home-status-badge").className;
+""",
+    )
+
+    for said in (out["line"], out["status"]):
+        assert "previous folder: Claude Code." in said
+        assert "other folders than this panel: Claude Desktop." in said
+    assert out["badge"] == "badge badge-warn"
+
+
+@needs_node
+def test_an_accepted_save_is_the_reference_when_the_page_cannot_be_reloaded(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _MOVE_JS
+        + """
+routes["/api/topology"] = () => [500, { error: "Saved, not reloaded.",
+  code: "saved_reload_failed" }];
+await click("btn-save-topology");
+out.unsaved = byId("topology-unsaved").hidden;
+out.locked = byId("btn-sync-inc").disabled;
+out.kind = byId("status-error").getAttribute("data-kind");
+window.asked = [];
+await click("btn-global-refresh");
+out.asked = window.asked.length;
+""",
+    )
+
+    assert out == {"unsaved": True, "locked": False, "kind": "warn", "asked": 0}
+
+
+@needs_node
+def test_a_missing_folder_locks_the_lists_and_moves_the_focus_to_the_notice(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _GONE_JS
+        + """
+let focused = "";
+byId("btn-folder-recheck").focus = () => { focused = "recheck"; };
+document.activeElement = byId("home-cta-sync");
+await click("home-cta-sync");
+out.focused = focused;
+out.lists = ["sel-durability", "sel-timeout"].map((id) => byId(id).disabled);
+""",
+    )
+
+    assert out == {"focused": "recheck", "lists": [True, True]}

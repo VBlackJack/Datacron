@@ -16,8 +16,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import threading
 import time
+import zipfile
+import zlib
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import asdict, dataclass
@@ -25,7 +29,7 @@ from datetime import datetime
 from functools import cache
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, TypeVar
 
 from datacron import __version__
 from datacron.audit_export import (
@@ -35,8 +39,9 @@ from datacron.audit_export import (
     parse_audit_timestamp,
 )
 from datacron.backup import BackupError, printable
+from datacron.backup.archive import MANIFEST_NAME
 from datacron.backup.runner import KIND_DESTINATION, KIND_LOCAL, run_backup
-from datacron.backup.settings import BackupProfile
+from datacron.backup.settings import ArchiveRecord, BackupProfile
 from datacron.backup.status import BackupStatus, describe_emptied, describe_last_error
 from datacron.backup_health import configure_command, find_profile, read_backup_health
 from datacron.bootstrap import initialize_vault
@@ -256,6 +261,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "banner_policy_active",
             "banner_profile_invalid",
             "error_status",
+            "warning_status",
             "discard_edits_confirm",
             "disabled_read_only",
             "disabled_write_off",
@@ -350,6 +356,14 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_last_light_full",
             "backup_last_none",
             "backup_docs_excluded",
+            "backup_docs_run",
+            "backup_new_destination",
+            "backup_last_missing",
+            "backup_badge_missing",
+            "backup_missing_names",
+            "backup_none_no_command",
+            "backup_moved_no_command",
+            "backup_unreadable_no_command",
         ),
     ),
     (
@@ -881,6 +895,10 @@ def _build_runtime_settings(profile: CompanionProfile) -> tuple[Path | None, Set
 
 
 _SEARCH_SWEEP_CACHE_MAX: Final[int] = 16
+# A share that is off can keep a look at a file waiting far longer than a page can.
+_ARCHIVE_PROBE_SECONDS: Final[float] = 3.0
+_MANIFEST_PROBE_BYTES: Final[int] = 16 * 1024**2
+_Probed = TypeVar("_Probed")
 _SEARCH_SWEEP_CACHE: dict[tuple[str, str], tuple[int, float]] = {}
 
 
@@ -1102,6 +1120,7 @@ async def _read_index_stats(vault_root: Path | None, settings: Settings) -> dict
 
 
 REGISTRATION_THIS_VAULT: Final[str] = "registered_this_vault"
+_ENV_DURABILITY: Final[str] = "DATACRON_DURABILITY"
 REGISTRATION_OTHER_VAULT: Final[str] = "registered_other_vault"
 REGISTRATION_NONE: Final[str] = "not_registered"
 REGISTRATION_NO_FILE: Final[str] = "no_config_file"
@@ -1175,6 +1194,15 @@ def _mcp_registration_state(
         return REGISTRATION_UNREADABLE
 
 
+def _entry_is_strict(target: ClientTarget) -> bool:
+    """Say whether the entry on disk asks for strict durability; only this leaves the file."""
+    try:
+        env = read_datacron_env(target) or {}
+    except (MCPClientError, OSError, ValueError, RuntimeError, RecursionError):
+        return False
+    return str(env.get(_ENV_DURABILITY, "")).strip().lower() == "strict"
+
+
 def _discover_mcp_targets(
     vault_root: Path | None, memory_root: Path | None = None
 ) -> list[dict[str, Any]]:
@@ -1190,6 +1218,7 @@ def _discover_mcp_targets(
             "scope": target.scope,
             "config_path": str(target.config_path),
             "registration": _mcp_registration_state(target, vault_root, memory_root),
+            "strict": _entry_is_strict(target),
         }
         for target in targets
     ]
@@ -1277,6 +1306,7 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
             None if profile_snap.present and not profile_snap.valid else vault_root,
             settings,
             effective_profile.ui_language,
+            folder_gone=bool(absent),
         ),
     }
 
@@ -1902,7 +1932,9 @@ async def save_vault_config(
     return {"vault_config_snapshot": vault_snap.to_dict()}
 
 
-def _backup_view(vault_root: Path | None, settings: Settings, lang: str) -> dict[str, Any]:
+def _backup_view(
+    vault_root: Path | None, settings: Settings, lang: str, *, folder_gone: bool = False
+) -> dict[str, Any]:
     """Describe the regular backup of the vault for the Home page card."""
     if vault_root is None:
         # Saying "none" here would be false when a backup exists for the vault to come.
@@ -1912,9 +1944,6 @@ def _backup_view(vault_root: Path | None, settings: Settings, lang: str) -> dict
     status = health.status
     if health.state == "moved" and status is not None:
         view["old"] = printable(status.vault)
-        view["command"] = configure_command(vault_root, settings.memory_root) or t(
-            "backup.notice.invisible_name", locale=lang
-        )
     elif status is not None:
         view["late"] = status.late
         view["last_complete"] = status.last_complete
@@ -1925,12 +1954,87 @@ def _backup_view(vault_root: Path | None, settings: Settings, lang: str) -> dict
         profile = _backup_profile(settings.memory_root or vault_root)
         if profile is not None:
             view["last_copy"] = _last_complete_copy(profile, status.last_complete)
+            view["new_destination"] = _nothing_in_destination(profile)
             view["documents_excluded"] = _documents_excluded(profile, settings)
-    else:
-        view["command"] = configure_command(vault_root, settings.memory_root) or t(
-            "backup.notice.invisible_name", locale=lang
-        )
+            # A command naming a folder that is gone would configure the wrong thing.
+            if view["documents_excluded"] and not folder_gone:
+                view["docs_command"] = _include_documents_command(profile, lang)
+            if health.state == "incomplete":
+                view["missing"] = _missing_names(profile, settings)
+    if status is None or health.state == "moved":
+        if folder_gone:
+            view["command_hidden"] = True
+        else:
+            view["command"] = configure_command(vault_root, settings.memory_root) or t(
+                "backup.notice.invisible_name", locale=lang
+            )
     return view
+
+
+def _include_documents_command(profile: BackupProfile, lang: str) -> str:
+    """Return the whole command that adds the person's own notes to this backup."""
+    command = configure_command(profile.vault_root, profile.memory_root)
+    if command is None:
+        return t("backup.notice.invisible_name", locale=lang)
+    return f"{command} --include-docs"
+
+
+def _nothing_in_destination(profile: BackupProfile) -> bool:
+    """Whether no archive is recorded in the folder the backup now goes to."""
+    current = os.path.normcase(profile.destination)
+    return not any(
+        record.kind == KIND_DESTINATION and os.path.normcase(record.directory) == current
+        for record in profile.archives
+    )
+
+
+def _bounded(probe: Callable[[], _Probed], fallback: _Probed) -> _Probed:
+    """Run a look at an archive folder, giving up on a share that does not answer."""
+    found: list[_Probed] = []
+    thread = threading.Thread(target=lambda: found.append(probe()), daemon=True)
+    thread.start()
+    thread.join(_ARCHIVE_PROBE_SECONDS)
+    return found[0] if found else fallback
+
+
+def _is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def _archived_problems(records: list[ArchiveRecord]) -> set[str]:
+    """Return what the first readable copy of an incomplete archive could not hold."""
+    for record in records:
+        try:
+            with zipfile.ZipFile(record.path) as archive:
+                if archive.getinfo(MANIFEST_NAME).file_size > _MANIFEST_PROBE_BYTES:
+                    continue
+                payload = json.loads(archive.read(MANIFEST_NAME).decode("utf-8"))
+            return {printable(f"{row['role']}/{row['path']}") for row in payload["problems"]}
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            RuntimeError,
+            NotImplementedError,
+            zipfile.BadZipFile,
+            zlib.error,
+        ):
+            continue
+    return set()
+
+
+def _missing_names(profile: BackupProfile, settings: Settings) -> dict[str, Any] | None:
+    """Name the files the newest archive lacks, when a copy of it can still be read."""
+    if not profile.archives:
+        return None
+    newest = max(profile.archives, key=lambda record: record.sequence)
+    copies = [record for record in profile.archives if record.set_id == newest.set_id]
+    names = _bounded(lambda: _archived_problems(copies), set[str]())
+    return _left_out_notes(names, settings) if names else None
 
 
 def _backup_profile(memory_base: Path) -> BackupProfile | None:
@@ -1954,14 +2058,19 @@ def _last_complete_copy(profile: BackupProfile, known: str | None) -> dict[str, 
     """Say where the newest complete archive of the catalog was written.
 
     Nothing when no record proves it: an empty catalog, or a newest record older than
-    ``known``, the last complete backup the settings remember.
+    ``known``, the last complete backup the settings remember. A copy whose file is not
+    there any more is said to be missing.
     """
     complete = [record for record in profile.archives if record.complete]
     if not complete:
         return None
     newest = max(complete, key=lambda record: record.sequence)
     copies = [record for record in complete if record.set_id == newest.set_id]
-    record = next((item for item in copies if item.kind == KIND_DESTINATION), newest)
+    copies.sort(key=lambda item: item.kind != KIND_DESTINATION)
+    present = _bounded(
+        lambda: [item for item in copies if _is_file(item.path)], list[ArchiveRecord]()
+    )
+    record = present[0] if present else copies[0]
     try:
         if known and datetime.fromisoformat(record.created) < datetime.fromisoformat(known):
             return None
@@ -1972,10 +2081,12 @@ def _last_complete_copy(profile: BackupProfile, known: str | None) -> dict[str, 
         "folder": printable(record.directory),
         "only_local": record.kind == KIND_LOCAL,
     }
+    if not present:
+        view["missing"] = True
     if record.kind == KIND_DESTINATION and not record.history:
         # A synced destination takes an archive without the stored change history.
         view["without_history"] = True
-        full = next((item for item in copies if item.kind == KIND_LOCAL and item.history), None)
+        full = next((item for item in present if item.kind == KIND_LOCAL and item.history), None)
         if full is not None:
             view["full_folder"] = printable(full.directory)
     return view
@@ -2042,8 +2153,15 @@ async def run_companion_backup(
         raise ValueError(_message("backup.error.io", {"detail": str(exc)})) from exc
     notices = [_message(notice.key, notice.params) for notice in outcome.notices]
     if outcome.documents_left_out:
+        form = "one" if outcome.documents_left_out == 1 else "other"
         notices.append(
-            _message("cli.backup.documents_left_out", {"count": outcome.documents_left_out})
+            _message(
+                f"companion.home.backup_documents_left_out_{form}",
+                {
+                    "count": outcome.documents_left_out,
+                    "command": _include_documents_command(profile, locale),
+                },
+            )
         )
     return {
         "status": outcome.status,
@@ -2074,6 +2192,12 @@ async def run_companion_sync(
     _require_writable_companion(settings, locale)
     _require_folders_present(settings, vault_root, locale)
     resolved_root = _require_vault(vault_root, locale)
+    stored_config = read_vault_config_snapshot(resolved_root, settings=settings)
+    if stored_config.present and not stored_config.valid:
+        raise CompanionRefusalError(
+            t("companion.errors.vault_config_unusable", locale=locale),
+            code="vault_config_invalid",
+        )
     sidecar_target = settings.memory_root if settings.memory_root is not None else resolved_root
     initialize_vault(sidecar_target)
     cfg_path = sidecar_vault_config(resolved_root, settings=settings)
