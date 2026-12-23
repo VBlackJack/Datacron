@@ -601,7 +601,7 @@ async def verify_companion_backup(
     name = payload.get("name")
     archives = [] if found is None else found[1].archives
     named = [record for record in archives if record.name == name]
-    if not named:
+    if found is None or not named:
         raise CompanionRefusalError(
             t("companion.errors.backup_unknown_archive", locale=locale), code="unknown_archive"
         )
