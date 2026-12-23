@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 
+from datacron import i18n
 from datacron.backup.settings import ENV_BACKUP_CONFIG
 from datacron.companion import api as companion_api
 from datacron.companion import inbox as companion_inbox
@@ -259,6 +260,51 @@ def test_blank_lines_are_not_counted_and_the_section_is_named() -> None:
     assert (blank["text_changes"], blank["blank_lines_only"]) == ([], True)
 
 
+@pytest.mark.parametrize(
+    ("group", "shown"),
+    [
+        ("{since: 2026-12-01}", '{"since": "2026-12-01"}'),
+        ("[{since: 2026-12-01}]", ['{"since": "2026-12-01"}']),
+        ("{2026-12-01: first}", '{"2026-12-01": "first"}'),
+        ("{deep: {2026-12-01: [2026-12-02]}}", '{"deep": {"2026-12-01": ["2026-12-02"]}}'),
+    ],
+)
+def test_a_group_holding_a_date_never_stops_the_answer(group: str, shown: object) -> None:
+    before = ["---", "review: none", "---"]
+    after = ["---", f"review: {group}", "---"]
+
+    values = _technical_changes(_split_header(before)[0], _split_header(after)[0])
+
+    assert values["technical_values"] == [{"field": "review", "old": "none", "new": shown}]
+    json.dumps(values)
+
+
+def test_a_header_that_holds_itself_never_stops_the_answer() -> None:
+    before = ["---", "loop: &a [*a]", "---"]
+    after = ["---", "loop: &b [*b]", "owner: x", "---"]
+
+    values = _technical_changes(_split_header(before)[0], _split_header(after)[0])
+
+    assert values["technical_fields"] == ["loop", "owner"]
+    json.dumps(values)
+
+
+def test_a_change_of_a_group_with_a_date_is_still_read(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    asyncio.run(_seed_four(vault))
+    group = "confidence: high\nreview:\n  since: 2026-12-01"
+    asyncio.run(_replace_text(vault, "confidence: high", group))
+    profile = _inbox_profile(tmp_path, vault)
+
+    result = _diff(profile, _list(profile)["operations"][0]["operation_id"])
+
+    assert result["status"] == "diff"
+    assert result["technical_values"] == [
+        {"field": "review", "old": None, "new": '{"since": "2026-12-01"}'}
+    ]
+    json.dumps(result)
+
+
 def test_a_header_change_gives_what_each_field_held(tmp_path: Path) -> None:
     vault = _vault(tmp_path)
     asyncio.run(_seed_four(vault))
@@ -463,6 +509,33 @@ out.asked = window.asked[0];
 
     assert out["label"] == "Mark these 2 as reviewed"
     assert out["asked"].endswith("3 other changes stay to be reviewed.")
+
+
+@needs_node
+def test_mark_all_counts_what_stays_beyond_one_mark_and_under_a_filter(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROW
+        + """
+window.answer = false;
+const many = Array.from({ length: 230 }, (_item, index) => row({ operation_id: "op-" + index }));
+routes["/api/inbox"] = () => [200, { operations: many, total: 250, state_hash: "s",
+  writes_enabled: true, tools: [], actors: [] }];
+byId("inp-inbox-note").value = "plan";
+await click("btn-inbox-reload");
+out.label = byId("btn-inbox-review-all").textContent;
+await click("btn-inbox-review-all");
+byId("chk-inbox-unreviewed").checked = false;
+await click("btn-inbox-reload");
+await click("btn-inbox-review-all");
+out.asked = window.asked;
+""",
+    )
+
+    assert out["label"] == "Mark these 200 as reviewed"
+    filtered, partly_shown = out["asked"]
+    assert filtered.endswith("50 other changes match these filters and stay to be reviewed.")
+    assert partly_shown.endswith("The changes not loaded here are not marked.")
 
 
 @needs_node
@@ -968,6 +1041,37 @@ out.after = lists().filter((p) => p.includes("note=ab")).length;
 
 
 @needs_node
+def test_a_filter_entered_during_the_very_first_load_applies_when_it_ends(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROW
+        + _FIELD
+        + """
+routes["/api/inbox"] = () => listing([row()]);
+let release;
+const gate = new Promise((resolve) => { release = resolve; });
+const counted = apiCall;
+apiCall = async (path, ...rest) => {
+  const answer = await counted(path, ...rest);
+  if (path.startsWith("/api/inbox?")) await gate;
+  return answer;
+};
+const running = runAction(null, () => loadInbox(false));
+field.value = "ab";
+await fire("change");
+out.during = lists().filter((p) => p.includes("note=ab")).length;
+release();
+await running;
+await settle();
+await settle();
+out.after = lists().filter((p) => p.includes("note=ab")).length;
+""",
+    )
+
+    assert (out["during"], out["after"]) == (0, 1)
+
+
+@needs_node
 def test_a_change_marked_as_reviewed_takes_its_whole_detail_with_it(tmp_path: Path) -> None:
     out = _run_page(
         tmp_path,
@@ -1171,6 +1275,7 @@ const named = (typed) => { byId("inp-inbox-tool").value = typed;
 out.mark = named("archive mark");
 out.summary = named("summary");
 out.code = named("compact_vault_memory");
+out.part = named("compact_vault");
 fillOptions("inbox-tool-options", INBOX.tools);
 out.offered = byId("inbox-tool-options").children.map((o) => o.label);
 """,
@@ -1178,7 +1283,9 @@ out.offered = byId("inbox-tool-options").children.map((o) => o.label);
 
     assert out["mark"] == "compact_memory_source"
     assert out["summary"] == "compact_vault_memory"
-    assert out["code"] == "compact_memory_source,compact_vault_memory"
+    # The whole name, typed, is the monthly summary alone, as the server reads it.
+    assert out["code"] == "compact_vault_memory"
+    assert out["part"] == "compact_memory_source,compact_vault_memory"
     assert out["offered"] == ["Archive mark", "Monthly summary"]
 
 
@@ -1246,3 +1353,36 @@ def test_the_english_panel_restores_and_never_reverts() -> None:
     said = [text for section in bundle.values() for text in section.values()]
 
     assert not [text for text in said if "revert" in text.lower()]
+
+
+@pytest.mark.parametrize(
+    ("locale", "section", "key", "said"),
+    [
+        (
+            "en",
+            "inbox",
+            "writes_disabled_hint",
+            "Writes are disabled for this vault: the earlier text cannot be restored.",
+        ),
+        ("en", "inbox", "revert_done", "Earlier version restored."),
+        (
+            "en",
+            "errors",
+            "inbox_revert_creation",
+            "A creation has no earlier text to restore. To remove it, delete or move the note "
+            "file yourself.",
+        ),
+        (
+            "fr",
+            "inbox",
+            "revert_edited_outside",
+            "ces modifications seront retirées aussi, y compris les lignes que vous y auriez "
+            "écrites vous-même.",
+        ),
+    ],
+)
+def test_what_is_restored_is_the_earlier_text(
+    locale: str, section: str, key: str, said: str
+) -> None:
+    assert said in i18n.t(f"companion.{section}.{key}", locale=locale)
+

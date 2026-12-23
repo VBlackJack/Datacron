@@ -478,13 +478,13 @@ out.asked = window.asked;
     assert plain == start + end
     assert "this also removes 2 newer changes to this note" in newer
     assert (
-        "also changed outside Datacron, perhaps by you: those changes will be lost, "
+        "also changed outside Datacron, perhaps by you: those changes will be removed too, "
         "including any line you wrote there yourself."
     ) in outside
     assert "including edits made outside Datacron" in unsure
     assert "removes 1 newer change" in both
     assert (
-        "also changed outside Datacron, perhaps by you: those changes will be lost, "
+        "also changed outside Datacron, perhaps by you: those changes will be removed too, "
         "including any line you wrote there yourself."
     ) in both
 

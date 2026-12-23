@@ -1755,7 +1755,7 @@
       "review_all_done_other": "{count} changements marqués comme relus.",
       "revert_newer_one": "Attention : cela retire aussi {count} changement plus récent de cette note. ",
       "revert_newer_other": "Attention : cela retire aussi {count} changements plus récents de cette note. ",
-      "revert_edited_outside": "La note a aussi été modifiée hors de Datacron, peut-être par vous : ces modifications seront perdues, y compris les lignes que vous y auriez écrites vous-même. ",
+      "revert_edited_outside": "La note a aussi été modifiée hors de Datacron, peut-être par vous : ces modifications seront retirées aussi, y compris les lignes que vous y auriez écrites vous-même. ",
       "revert_unsure": "Les modifications ultérieures de la note sont remplacées, y compris celles faites hors de Datacron. ",
       "copy_path": "Copier le chemin du fichier",
       "back_to_list": "Retour à la liste",
