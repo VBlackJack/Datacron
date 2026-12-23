@@ -1375,4 +1375,3 @@ def test_what_is_restored_is_the_earlier_text(
     locale: str, section: str, key: str, said: str
 ) -> None:
     assert said in i18n.t(f"companion.{section}.{key}", locale=locale)
-

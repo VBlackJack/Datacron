@@ -44,7 +44,7 @@ from datacron.audit_export import (
 )
 from datacron.backup import BackupError, printable
 from datacron.backup.archive import MANIFEST_NAME
-from datacron.backup.runner import KIND_DESTINATION, KIND_LOCAL, run_backup
+from datacron.backup.runner import KIND_DESTINATION, run_backup
 from datacron.backup.settings import ArchiveRecord, BackupProfile
 from datacron.backup.status import (
     BackupStatus,
@@ -54,6 +54,7 @@ from datacron.backup.status import (
 )
 from datacron.backup_health import configure_command, find_profile, read_backup_health
 from datacron.bootstrap import _format_vault_yaml, initialize_vault
+from datacron.companion import backups
 from datacron.companion.folders import (
     CompanionRefusalError,
     FolderState,
@@ -335,6 +336,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "choose_folder_first",
             "when_today",
             "when_yesterday",
+            "disabled_checking",
         ),
     ),
     (
@@ -414,7 +416,6 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_last_in",
             "backup_last_local",
             "backup_last_light",
-            "backup_last_light_full",
             "backup_last_none",
             "backup_docs_excluded",
             "backup_docs_left_out",
@@ -467,6 +468,14 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_copy_docs_label",
             "backup_where",
             "backup_help_link",
+            "backup_last_full_light",
+            "backup_last_refused",
+            "backup_check_failed_copy",
+            "backup_badge_check_failed",
+            "backup_badge_unreachable",
+            "backup_badge_silent",
+            "backup_badge_denied",
+            "backup_docs_pending",
         ),
     ),
     (
@@ -524,6 +533,33 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "verified_missing_history",
             "verified_no_history",
             "restore_hint_two",
+            "hide",
+            "offered",
+            "notes_left_out",
+            "notes_by_settings",
+            "notes_unknown",
+            "why_incomplete",
+            "why_failed_check",
+            "why_missing",
+            "why_unreachable",
+            "why_denied",
+            "why_unknown",
+            "why_unseen",
+            "newer",
+            "restore_choice",
+            "restore_none",
+            "restore_none_older",
+            "offered_now",
+            "verify_offered",
+            "verified_offered_one",
+            "verified_offered_other",
+            "verified_left_out",
+            "verified_by_settings",
+            "verified_unknown",
+            "damaged",
+            "details",
+            "check_see_list",
+            "check_none",
         ),
     ),
     (
@@ -2604,9 +2640,15 @@ def _backup_view(
         view["emptied"] = describe_emptied(status, locale=lang)
         profile = _backup_profile(settings.memory_root or vault_root)
         if profile is not None:
-            view["last_copy"] = _last_complete_copy(profile, status.last_complete)
+            view["last_copy"] = backups.card_copy(profile, status.last_complete, settings)
             view["new_destination"] = _nothing_in_destination(profile)
             view["documents_excluded"] = _documents_excluded(profile, settings)
+            # The settings now take every note, and no run has said what it took since.
+            view["documents_pending"] = bool(
+                profile.include_documents
+                and profile.documents_left_out is None
+                and profile.archives
+            )
             # Told by the last run itself: the card may then state it as what happened.
             view["left_out_by_last_run"] = view["documents_excluded"] and bool(
                 last_run_left_documents_out(profile)
@@ -2710,44 +2752,6 @@ def _panel_reason(status: BackupStatus, lang: str) -> str | None:
     if sentence is None:
         return None
     return sentence.removesuffix(" " + t("backup.advice.run_again", locale=lang))
-
-
-def _last_complete_copy(profile: BackupProfile, known: str | None) -> dict[str, Any] | None:
-    """Say where the newest complete archive of the catalog was written.
-
-    Nothing when no record proves it: an empty catalog, or a newest record older than
-    ``known``, the last complete backup the settings remember. A copy whose file is not
-    there any more is said to be missing.
-    """
-    complete = [record for record in profile.archives if record.complete]
-    if not complete:
-        return None
-    newest = max(complete, key=lambda record: record.sequence)
-    copies = [record for record in complete if record.set_id == newest.set_id]
-    copies.sort(key=lambda item: item.kind != KIND_DESTINATION)
-    present = _bounded(
-        lambda: [item for item in copies if _is_file(item.path)], list[ArchiveRecord]()
-    )
-    record = present[0] if present else copies[0]
-    try:
-        if known and datetime.fromisoformat(record.created) < datetime.fromisoformat(known):
-            return None
-    except (TypeError, ValueError):
-        return None
-    view = {
-        "date": record.created,
-        "folder": printable(record.directory),
-        "only_local": record.kind == KIND_LOCAL,
-    }
-    if not present:
-        view["missing"] = True
-    if record.kind == KIND_DESTINATION and not record.history:
-        # A synced destination takes an archive without the stored change history.
-        view["without_history"] = True
-        full = next((item for item in present if item.kind == KIND_LOCAL and item.history), None)
-        if full is not None:
-            view["full_folder"] = printable(full.directory)
-    return view
 
 
 def _documents_excluded(profile: BackupProfile, settings: Settings) -> bool:
