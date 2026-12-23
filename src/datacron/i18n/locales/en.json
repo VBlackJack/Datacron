@@ -208,6 +208,7 @@
       "summary_indexed": "  indexed:    {count} notes",
       "summary_index_deferred": "  index:      deferred - {error}",
       "summary_index_action": "  action:     run `datacron index` when indexing is available",
+      "summary_index_damaged": "  action:     the search index is damaged; close your AI assistants, then run `datacron reindex`",
       "summary_index_skipped": "  index:      skipped (--no-index)",
       "summary_writing_enabled": "  writing:    enabled -> {paths}{suffix}",
       "summary_writing_disabled": "  writing:    disabled",
@@ -682,11 +683,13 @@
     "index": {
       "help": "Build or refresh the FTS5 index for the vault.",
       "progress": "indexed {task.completed:.0f}/{task.total:.0f} notes",
-      "done": "Indexed {reindexed} notes ({skipped} unchanged, {deleted} removed) into {db_path} ({duration_ms:.0f} ms)"
+      "done": "Indexed {reindexed} notes ({skipped} unchanged, {deleted} removed) into {db_path} ({duration_ms:.0f} ms)",
+      "damaged": "The search index is damaged. It is made from your notes: rebuilding it changes none of them. Close your AI assistants, then run `datacron reindex`."
     },
     "reindex": {
       "help": "Build, validate, and atomically publish a complete FTS5 replacement.",
-      "done": "Reindexed {reindexed} notes into generation {generation} at {db_path} ({duration_ms:.0f} ms)"
+      "done": "Reindexed {reindexed} notes into generation {generation} at {db_path} ({duration_ms:.0f} ms)",
+      "failed": "The index could not be rebuilt: {detail}"
     },
     "unregister": {
       "help": "Remove Datacron's MCP entry from existing client configs.",

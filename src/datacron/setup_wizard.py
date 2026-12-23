@@ -80,7 +80,7 @@ from datacron.core.runbook_scope import RunbookScopeError, runbook_vault_folder
 from datacron.core.vault import build_configured_reader, has_pending_batch_receipt
 from datacron.i18n import DEFAULT_LOCALE, t
 from datacron.indexing.chunker import MarkdownChunker
-from datacron.indexing.fts5_store import SQLiteFTS5Store
+from datacron.indexing.fts5_store import SQLiteFTS5Store, is_index_damaged
 from datacron.indexing.reconcile import reconcile
 from datacron.installer_state import (
     AssistantEntries,
@@ -376,6 +376,8 @@ class SetupResult:
         bootstrap: The vault initialization result.
         indexed_notes: Notes indexed during setup, or ``None`` if skipped.
         index_error: Index failure details, or ``None`` when built or intentionally skipped.
+        index_damaged: Whether that failure is a damaged index file, which only a
+            rebuild repairs.
         client_config_path: Written MCP client config, or ``None`` when no
             file was written (``claude-code`` and ``none``).
         stdio_config: A ready-to-paste stdio MCP config snippet for clients that
@@ -419,6 +421,7 @@ class SetupResult:
     write_paths: list[Path]
     read_only: bool
     durability: str
+    index_damaged: bool = False
     memory_vault_path: Path | None = None
     tool_profile: str | None = None
     runbook_vault_path: Path | None = None
@@ -1339,6 +1342,7 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
 
     indexed_notes: int | None = None
     index_error: str | None = None
+    index_damaged = False
     if plan.build_index:
         try:
             indexed_notes = await (
@@ -1349,6 +1353,7 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
             _LOGGER.info("cli.setup indexed %d notes for %s", indexed_notes, vault_root)
         except Exception as exc:
             _LOGGER.warning("cli.setup indexing failed for %s: %s", vault_root, exc)
+            index_damaged = is_index_damaged(exc)
             index_error = f"{type(exc).__name__}: {exc}"
 
     entries_written = client_config_path is not None or any(
@@ -1390,6 +1395,7 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
         bootstrap=bootstrap,
         indexed_notes=indexed_notes,
         index_error=index_error,
+        index_damaged=index_damaged,
         client_config_path=client_config_path,
         write_paths=effective_write_paths,
         read_only=effective_read_only,

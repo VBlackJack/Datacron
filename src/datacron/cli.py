@@ -1440,6 +1440,23 @@ def _regex_backend_label(settings: Settings) -> str:
     return t("cli.status.regex_fallback", path=resolution.path)
 
 
+def _unusable_index_label(db_path: Path, exc: Exception) -> str:
+    """Name what stopped the read, and so which command, if any, repairs it."""
+    from datacron.indexing.fts5_store import is_index_without_tables  # noqa: PLC0415
+
+    # An empty file holds no table at all: "Update the index" fills it.
+    if is_index_without_tables(exc):
+        return t("cli.status.index_empty")
+    # A busy or unauthorized file is not a corrupt one (OperationalError is a subclass of
+    # DatabaseError). Sending the operator to `datacron reindex` for a lock points at the
+    # one remedy that cannot help.
+    if isinstance(exc, (OSError, sqlite3.OperationalError)):
+        _LOGGER.warning("Cannot open the index at %s: %s", db_path, exc)
+        return t("cli.status.index_unavailable")
+    _LOGGER.warning("Index at %s is not readable as SQLite: %s", db_path, exc)
+    return t("cli.status.index_corrupt")
+
+
 async def _index_status_label(db_path: Path) -> str:
     """Describe the index without touching it.
 
@@ -1457,18 +1474,8 @@ async def _index_status_label(db_path: Path) -> str:
     try:
         await store.open(db_path, read_only=True)
         stats = await store.stats()
-    except sqlite3.OperationalError as exc:
-        # Raised before DatabaseError below: OperationalError is one of its subclasses,
-        # and a busy or unauthorized file is not a corrupt one. Sending the operator to
-        # `datacron reindex` for a lock points at the one remedy that cannot help.
-        _LOGGER.warning("Cannot open the index at %s: %s", db_path, exc)
-        return t("cli.status.index_unavailable")
-    except sqlite3.DatabaseError as exc:
-        _LOGGER.warning("Index at %s is not readable as SQLite: %s", db_path, exc)
-        return t("cli.status.index_corrupt")
-    except OSError as exc:
-        _LOGGER.warning("Cannot open the index at %s: %s", db_path, exc)
-        return t("cli.status.index_unavailable")
+    except (OSError, ValueError, sqlite3.DatabaseError) as exc:
+        return _unusable_index_label(db_path, exc)
     finally:
         await store.close()
 
@@ -1483,8 +1490,23 @@ def index(
     memory_vault: Path | None = typer.Option(None, "--memory-vault", help=MEMORY_VAULT_HELP),
 ) -> None:
     """Build or refresh the FTS5 index for the vault."""
+    from datacron.indexing.fts5_store import is_index_damaged  # noqa: PLC0415
+
     vault_root, settings = _bind_cli_vault(vault, memory_vault, require_existing=True)
-    asyncio.run(_run_index(vault_root, drop_first=False, settings=settings))
+    try:
+        asyncio.run(_run_index(vault_root, drop_first=False, settings=settings))
+    except (sqlite3.DatabaseError, ValueError) as exc:
+        # A ValueError here is a meta value the index can no longer give back.
+        if isinstance(exc, sqlite3.DatabaseError) and not is_index_damaged(exc):
+            raise
+        _LOGGER.error("cli.index refused a damaged index (vault=%s): %s", vault_root, exc)
+        typer.secho(t("cli.index.damaged"), fg=typer.colors.RED, err=True)
+        dedicated = settings.memory_root
+        for line in cli_support.command_lines(
+            _REINDEX_COMMAND, _vault_options(vault_root, dedicated)
+        ):
+            typer.echo(line, err=True)
+        raise typer.Exit(code=1) from exc
 
 
 @app.command(help=t("cli.reindex.help"))
@@ -1493,8 +1515,14 @@ def reindex(
     memory_vault: Path | None = typer.Option(None, "--memory-vault", help=MEMORY_VAULT_HELP),
 ) -> None:
     """Build, validate, and atomically publish a complete FTS5 replacement."""
+    from datacron.indexing.rebuild import IndexRebuildError  # noqa: PLC0415
+
     vault_root, settings = _bind_cli_vault(vault, memory_vault, require_existing=True)
-    asyncio.run(_run_index(vault_root, drop_first=True, settings=settings))
+    try:
+        asyncio.run(_run_index(vault_root, drop_first=True, settings=settings))
+    except IndexRebuildError as exc:
+        _LOGGER.error("cli.reindex failed (vault=%s): %s", vault_root, exc)
+        _error(t("cli.reindex.failed", detail=exc))
 
 
 _REORGANIZE_DRY_RUN_HELP: Final[str] = t("cli.reorganize.dry_run_help")
@@ -3220,9 +3248,10 @@ def _render_setup_index(result: SetupResult) -> None:
             )
     elif result.index_error is not None:
         _print(t("cli.setup.summary_index_deferred", error=result.index_error))
-        _print(t("cli.setup.summary_index_action"))
+        action = "summary_index_damaged" if result.index_damaged else "summary_index_action"
+        _print(t(f"cli.setup.{action}"))
         _print_command(
-            _INDEX_COMMAND,
+            _REINDEX_COMMAND if result.index_damaged else _INDEX_COMMAND,
             _vault_options(result.bootstrap.vault_path, result.memory_vault_path),
         )
     else:

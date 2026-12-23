@@ -70,7 +70,7 @@ from datacron.core.vault import (
     has_pending_batch_receipt,
 )
 
-__all__ = ["SQLiteFTS5Store", "fts5_query_terms"]
+__all__ = ["SQLiteFTS5Store", "fts5_query_terms", "is_index_damaged", "is_index_without_tables"]
 
 _LOGGER = get_logger(__name__)
 
@@ -940,6 +940,24 @@ _FTS5_UNAVAILABLE_MESSAGE: Final[str] = (
 def _bulk_clock() -> float:
     """Return a monotonic timestamp, split out for deterministic tests."""
     return time.monotonic()
+
+
+def is_index_damaged(exc: BaseException) -> bool:
+    """Say whether SQLite reported the file itself as corrupt or as not a database.
+
+    A lock or a refused access is not damage, and a rebuild cannot cure either. The
+    code is an extended one (``SQLITE_CORRUPT_VTAB``), and some errors carry none.
+    """
+    code = getattr(exc, "sqlite_errorcode", None) or 0
+    return isinstance(exc, sqlite3.DatabaseError) and (code & 0xFF) in {
+        sqlite3.SQLITE_CORRUPT,
+        sqlite3.SQLITE_NOTADB,
+    }
+
+
+def is_index_without_tables(exc: BaseException) -> bool:
+    """Say whether the file holds no index at all, as an empty one does."""
+    return isinstance(exc, sqlite3.OperationalError) and "no such table" in str(exc)
 
 
 class Fts5UnavailableError(RuntimeError):
