@@ -1194,7 +1194,8 @@
       "memory_required": "Indiquez le dossier de mémoire.",
       "kept_previous": "Rien n'a été enregistré. Les dossiers précédents sont toujours utilisés.",
       "migrate_confirm_rights_generic_machine": "L'accès en écriture ne change pas pour un assistant dont l'entrée nomme ce vault de documentation. Un assistant dont l'entrée fixe des dossiers d'écriture pour un autre dossier ne pourra plus écrire.",
-      "migrate_confirm_rights_generic_folder_machine": "Un assistant dont l'entrée fixe des dossiers d'écriture pour un autre dossier ne pourra plus écrire."
+      "migrate_confirm_rights_generic_folder_machine": "Dans le dossier de votre vault, un assistant dont l'entrée fixe des dossiers d'écriture pour un autre dossier ne pourra plus écrire.",
+      "migrate_confirm_rights_generic_both_machine": "Un assistant dont l'entrée fixe des dossiers d'écriture pour un autre dossier ne pourra plus écrire."
     },
     "search": {
       "headline": "Recherche interactive dans le Vault",
@@ -1405,14 +1406,15 @@
       "confirm_folder_updated": "Les réglages déjà présents dans le dossier de votre vault sont mis à jour : {names}.",
       "write_folder_reads_untick": "Pour les laisser y écrire, décochez cette case, puis cochez-la de nouveau.",
       "write_folder_reads_tick": "Pour les laisser y écrire, cochez cette case.",
+      "write_folder_reads_all": "Cocher la case donne l'écriture à tous les assistants choisis.",
       "write_touch_dropped": "Votre changement de la case a été abandonné avec le changement d'assistant : elle montre le nouveau choix.",
       "write_touched_off_machine": "Configurer retirera les dossiers d'écriture des réglages des assistants choisis. L'autorisation posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) s'appliquera alors à eux.",
       "messages_left_out": "Les messages de ce résultat ont été écrits dans l'autre langue et ne sont plus affichés.",
       "write_mixed_hint_machine": "Certains assistants peuvent écrire, d'autres non. Rien ne change tant que vous ne touchez pas cette case. Une autorisation d'écriture posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) s'applique, donc décocher cette case ne la retire pas : la variable doit être supprimée de l'ordinateur, et la question de Configurer dit comment.",
       "write_mixed_one_hint_machine": "Cet assistant peut écrire à un endroit et pas à un autre. Rien ne change tant que vous ne touchez pas cette case. Une autorisation d'écriture posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) s'applique, donc décocher cette case ne la retire pas : la variable doit être supprimée de l'ordinateur, et la question de Configurer dit comment.",
       "write_unknown_hint_machine": "Datacron ne peut pas dire si chaque assistant peut écrire. Rien ne change tant que vous ne touchez pas cette case. Une autorisation d'écriture posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) s'applique, donc décocher cette case ne la retire pas : la variable doit être supprimée de l'ordinateur, et la question de Configurer dit comment.",
-      "confirm_machine_keep_other": "Une autorisation d'écriture est posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) : un assistant dont l'entrée ne fixe aucun dossier d'écriture, comme un assistant connecté pour la première fois, peut quand même écrire là où elle le permet. Cette variable n'est pas dans les variables de votre compte : elle est posée pour tous les utilisateurs de cet ordinateur, ou par le programme qui a lancé ce panneau, et il faudra peut-être un administrateur pour la supprimer. Redémarrez ensuite ce panneau et vos assistants.",
-      "confirm_machine_refuse_other": "Une autorisation d'écriture est posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) : après cela, ces assistants peuvent quand même écrire là où elle le permet. Cette variable n'est pas dans les variables de votre compte : elle est posée pour tous les utilisateurs de cet ordinateur, ou par le programme qui a lancé ce panneau, et il faudra peut-être un administrateur pour la supprimer. Redémarrez ensuite ce panneau et vos assistants."
+      "confirm_machine_keep_other": "Une autorisation d'écriture est posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) : un assistant dont l'entrée ne fixe aucun dossier d'écriture, comme un assistant connecté pour la première fois, peut quand même écrire là où elle le permet. Cette variable n'est pas dans les variables de votre compte : elle est posée pour tous les utilisateurs de cet ordinateur, ou par le programme qui a lancé ce panneau, et il faudra peut-être un administrateur pour la supprimer. Redémarrez ensuite ce panneau et vos assistants. Si vous venez de la supprimer de votre compte, il suffit de redémarrer ce panneau.",
+      "confirm_machine_refuse_other": "Une autorisation d'écriture est posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) : après cela, ces assistants peuvent quand même écrire là où elle le permet. Cette variable n'est pas dans les variables de votre compte : elle est posée pour tous les utilisateurs de cet ordinateur, ou par le programme qui a lancé ce panneau, et il faudra peut-être un administrateur pour la supprimer. Redémarrez ensuite ce panneau et vos assistants. Si vous venez de la supprimer de votre compte, il suffit de redémarrer ce panneau."
     },
     "history": {
       "headline": "Journal des opérations & Audit de fiabilité",

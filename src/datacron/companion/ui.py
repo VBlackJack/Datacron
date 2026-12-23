@@ -1096,19 +1096,25 @@ function writeHintKey(shown) {
 // entry that can only read: the way to change that is not obvious.
 function folderReadsHint() {
   if (WRITE_TOUCHED || serverGates().readOnly || machineGrantsWrite()) return "";
-  const readers = folderReaders(document.getElementById("sel-mcp-client").value,
-    document.getElementById("sel-mcp-scope").value);
+  const client = document.getElementById("sel-mcp-client").value;
+  const readers = folderReaders(client, document.getElementById("sel-mcp-scope").value);
   if (!readers.length) return "";
   const way = document.getElementById("chk-mcp-write").checked
     ? "mcp.write_folder_reads_untick" : "mcp.write_folder_reads_tick";
-  return namedSentence("mcp.confirm_folder_reads", readers) + " " + i18nText(way);
+  // The box is one choice for every chosen assistant, not only for those named here.
+  const reach = client === "all" ? i18nText("mcp.write_folder_reads_all") : "";
+  return [namedSentence("mcp.confirm_folder_reads", readers), i18nText(way), reach]
+    .filter(Boolean).join(" ");
 }
 
 function renderWriteHint(shown) {
   const hint = document.getElementById("mcp-write-hint");
   const key = writeHintKey(shown);
-  const content = [WRITE_DROPPED ? i18nText("mcp.write_touch_dropped") : "",
-    key ? i18nText(key) : "", folderReadsHint()].filter(Boolean).join(" ");
+  const reads = folderReadsHint();
+  // "Nothing changes unless you touch this box" would contradict the sentence about the folder.
+  const stated = key && !(reads && key === shown.hint) ? i18nText(key) : "";
+  const content = [WRITE_DROPPED ? i18nText("mcp.write_touch_dropped") : "", stated, reads]
+    .filter(Boolean).join(" ");
   if (hint.textContent !== content) hint.textContent = content;
   hint.hidden = !content;
   document.getElementById("btn-mcp-write-keep").hidden = !WRITE_TOUCHED;
@@ -1253,12 +1259,12 @@ function folderElsewhereSentence(client, scope, key) {
   }) : "";
 }
 
-// Which settings files of the vault folder are new and which are only updated. Without a
-// row to read, as for a vault that is typed and not saved, files may be added.
-function folderFileSentences(rows) {
+// Which settings files of the vault folder are new and which are only updated. An assistant
+// with no row for that folder has no settings file for a single one. `unread` says that the
+// rows are not those of this vault, typed and not saved: files may then be added.
+function folderFileSentences(rows, unread) {
   const folder = rows.filter((target) => target.scope === "project");
-  const added = !folder.length ||
-    folder.some((target) => target.registration === "no_config_file");
+  const added = unread || folder.some((target) => target.registration === "no_config_file");
   const updated = folder.filter((target) =>
     target.registration !== "no_config_file" && target.registration !== "unreadable");
   return [added ? i18nText("mcp.confirm_project_files") : "",
@@ -1273,12 +1279,16 @@ function migrationSentences(reconfigure, memory, memoryMissing) {
     const targets = affectedTargets();
     const scope = document.getElementById("sel-migrate-scope").value;
     // Under the computer's permission only an entry with write folders of its own is blocked.
-    const generic = (scope === "user" ? "vaults.migrate_confirm_rights_generic"
+    let generic = (scope === "user" ? "vaults.migrate_confirm_rights_generic"
       : "vaults.migrate_confirm_rights_generic_folder") +
       (machineGrantsWrite() ? "_machine" : "");
+    // Both places are written: the sentence that names the vault folder alone would not do.
+    if (scope === "both" && machineGrantsWrite()) {
+      generic = "vaults.migrate_confirm_rights_generic_both_machine";
+    }
     lines.push(...(targets.length ? keptRightSentences(targets, folderReaders("all", scope))
       : [i18nText(generic), newEntrySentence()]));
-    if (scope !== "user") lines.push(...folderFileSentences(targets));
+    if (scope !== "user") lines.push(...folderFileSentences(targets, !savedVaultTyped()));
     // The rows of the state are those of the saved vault: none when another one is typed.
     if (targets.length) {
       lines.push(folderElsewhereSentence(
@@ -3793,10 +3803,15 @@ function clearSearch() {
 // Client names are listed only when the form still holds the saved vault: the targets in the
 // state were discovered for that vault, not for another one typed in the field.
 // The rows a migration rewrites: the chosen scope, and every entry already on this vault.
-function affectedTargets() {
+// The rows of the state are read for the saved vault only.
+function savedVaultTyped() {
   const profile = APP_STATE && APP_STATE.profile_snapshot && APP_STATE.profile_snapshot.profile;
   const typed = normalizeVaultPath(document.getElementById("inp-vault").value);
-  if (!profile || !typed || typed !== normalizeVaultPath(profile.vault_path)) return [];
+  return Boolean(profile && typed && typed === normalizeVaultPath(profile.vault_path));
+}
+
+function affectedTargets() {
+  if (!savedVaultTyped()) return [];
   const scope = document.getElementById("sel-migrate-scope").value;
   return ((APP_STATE && APP_STATE.mcp_targets) || []).filter((target) =>
     (scope !== "user" && scope !== "project") || target.scope === scope ||

@@ -431,6 +431,13 @@ out.scopes = [byId("sel-mcp-scope").value, byId("sel-migrate-scope").value];
 byId("sel-migrate-scope").value = "both";
 await click("btn-migrate-dual");
 out.both = window.asked[window.asked.length - 1];
+await show([row("a", "Cursor", true), Object.assign(row("a", "Cursor", true, false),
+  { scope: "project", registration: "no_config_file", write: null })]);
+await click("btn-migrate-dual");
+out.missing = window.asked[window.asked.length - 1];
+byId("inp-vault").value = "D:/another-vault";
+await click("btn-migrate-dual");
+out.typed = window.asked[window.asked.length - 1];
 """,
     )
 
@@ -438,7 +445,10 @@ out.both = window.asked[window.asked.length - 1];
     assert "Can write today and still will: Cursor." in out["question"]
     assert "their entry names another folder: Windsurf." in out["question"]
     assert "Settings files will be added" not in out["question"]
-    assert "Settings files will be added to your notes folder." in out["both"]
+    # No row for the vault folder: these assistants have no settings file for a single one.
+    assert "Settings files will be added" not in out["both"]
+    for name in ("missing", "typed"):
+        assert "Settings files will be added to your notes folder." in out[name], out[name]
     assert out["sent"] == [True]
     assert out["scopes"] == ["user", "user"]
 
@@ -2012,6 +2022,7 @@ out.machine = scope("project");
         (
             _folder_reads("Claude Code"),
             t("companion.mcp.write_folder_reads_untick", locale="en"),
+            t("companion.mcp.write_folder_reads_all", locale="en"),
         )
     )
     assert out["user"] == ""
@@ -2105,3 +2116,100 @@ out.migration = byId("vaults-output").textContent;
     assert "Cursor" in out["after"]
     assert out["memory"] == t("companion.vaults.memory_from_env_hint", locale="fr", path="D:/mem")
     assert "MIGRATION-FR" not in out["migration"]
+
+
+# -- what the questions and hints say ----------------------------------------------------
+
+
+@needs_node
+def test_the_generic_sentence_of_a_migration_claims_only_the_places_it_writes(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + _ASK_JS
+        + """
+STATE.machine_write = true;
+await show([]);
+out.folder = await askMigration("project");
+out.both = await askMigration("both");
+""",
+    )
+
+    for lang in ("en", "fr"):
+        folder = t("companion.vaults.migrate_confirm_rights_generic_folder_machine", locale=lang)
+        both = t("companion.vaults.migrate_confirm_rights_generic_both_machine", locale=lang)
+        assert folder.endswith(both[1:]), folder
+    assert t(
+        "companion.vaults.migrate_confirm_rights_generic_folder_machine", locale="en"
+    ).startswith("In your vault folder, an assistant whose entry")
+    assert t(
+        "companion.vaults.migrate_confirm_rights_generic_folder_machine", locale="fr"
+    ).startswith("Dans le dossier de votre vault, un assistant dont l'entrée")
+    folder = t("companion.vaults.migrate_confirm_rights_generic_folder_machine", locale="en")
+    both = t("companion.vaults.migrate_confirm_rights_generic_both_machine", locale="en")
+    assert both.startswith("An assistant whose entry")
+    assert folder in out["folder"], out["folder"]
+    assert both in out["both"], out["both"]
+    assert "In your vault folder" not in out["both"], out["both"]
+
+
+@needs_node
+def test_configure_announces_no_new_file_for_an_assistant_without_a_folder_setting(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + _ASK_JS
+        + """
+await show([row("windsurf", "Windsurf", true)]);
+out.question = await askFor("windsurf", "project");
+""",
+    )
+
+    assert "Settings files will be added" not in out["question"], out["question"]
+
+
+@pytest.mark.parametrize("key", ["confirm_machine_keep_other", "confirm_machine_refuse_other"])
+def test_a_variable_just_removed_from_the_account_only_needs_a_restart(key: str) -> None:
+    assert t(f"companion.mcp.{key}", locale="en").endswith(
+        "If you have just removed it from your account, restarting this panel is enough."
+    )
+    assert t(f"companion.mcp.{key}", locale="fr").endswith(
+        "Si vous venez de la supprimer de votre compte, il suffit de redémarrer ce panneau."
+    )
+
+
+@needs_node
+@pytest.mark.parametrize("second", ["false", "null"])
+def test_the_sentence_about_the_folder_stands_without_a_hint_that_contradicts_it(
+    tmp_path: Path, second: str
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + _ASK_JS
+        + f"""
+const missing = (entry) => Object.assign(entry,
+  {{ scope: "project", registration: "no_config_file", same_vault: false, write: null }});
+await show([row("claude-code", "Claude Code", true),
+  missing(row("claude-code", "Claude Code", true)), row("cursor", "Cursor", {second})]);
+const choose = (client) => {{
+  byId("sel-mcp-client").value = client;
+  byId("sel-mcp-scope").value = "project";
+  byId("sel-mcp-scope").listeners.change.forEach((fn) => fn());
+  return byId("mcp-write-hint").textContent;
+}};
+out.all = choose("all");
+out.one = choose("claude-code");
+""",
+    )
+
+    reads = _folder_reads("Claude Code")
+    # Alone, Claude Code shows a ticked box; beside a reader of the computer the box is empty.
+    untick = t("companion.mcp.write_folder_reads_untick", locale="en")
+    tick = t("companion.mcp.write_folder_reads_tick", locale="en")
+    assert out["one"] == f"{reads} {untick}"
+    assert out["all"] == f"{reads} {tick} {t('companion.mcp.write_folder_reads_all', locale='en')}"
