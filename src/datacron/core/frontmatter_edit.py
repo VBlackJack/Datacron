@@ -330,6 +330,11 @@ def _render_entry_edit(entry: _FrontmatterEntry, value: Any, eol: str) -> tuple[
     block style.
     """
     node = entry.value
+    added = _appended_items(node, value)
+    if added and entry.line_break:
+        # Lines added after the last item keep the comments written between items.
+        items = _block_lines(added, node.start_mark.column, eol)
+        return entry.end, entry.end, items + eol
     if (
         isinstance(node, yaml.ScalarNode)
         and node.style in _INLINE_SCALAR_STYLES
@@ -337,18 +342,32 @@ def _render_entry_edit(entry: _FrontmatterEntry, value: Any, eol: str) -> tuple[
     ) or (isinstance(node, yaml.CollectionNode) and node.flow_style):
         return node.start_mark.index, node.end_mark.index, _render_flow_value(value)
     if isinstance(node, yaml.CollectionNode) and isinstance(value, (list, dict)) and value:
-        indent = " " * (entry.key_column + _BLOCK_ITEM_INDENT)
-        dumped = yaml.safe_dump(
-            value,
-            default_flow_style=False,
-            allow_unicode=True,
-            sort_keys=False,
-            width=_UNWRAPPED_YAML_WIDTH,
-        )
-        items = eol.join(indent + line for line in dumped.splitlines())
+        items = _block_lines(value, entry.key_column + _BLOCK_ITEM_INDENT, eol)
         return entry.key_start, entry.end, f"{entry.key_text}:{eol}{items}{entry.line_break}"
     rendered = _render_flow_value(value)
     return entry.key_start, entry.end, f"{entry.key_text}: {rendered}{entry.line_break}"
+
+
+def _block_lines(value: Any, column: int, eol: str) -> str:
+    """Render a collection in block style, each line starting at ``column``."""
+    dumped = yaml.safe_dump(
+        value,
+        default_flow_style=False,
+        allow_unicode=True,
+        sort_keys=False,
+        width=_UNWRAPPED_YAML_WIDTH,
+    )
+    return eol.join(" " * column + line for line in dumped.splitlines())
+
+
+def _appended_items(node: yaml.Node, value: Any) -> list[Any]:
+    """Return what ``value`` adds at the end of a written block list, else nothing."""
+    if not isinstance(node, yaml.SequenceNode) or node.flow_style or not isinstance(value, list):
+        return []
+    written = yaml.safe_load(yaml.serialize(node, Dumper=yaml.SafeDumper))
+    if len(value) <= len(written) or not same_frontmatter_value(written, value[: len(written)]):
+        return []
+    return value[len(written) :]
 
 
 def _render_flow_value(value: Any) -> str:

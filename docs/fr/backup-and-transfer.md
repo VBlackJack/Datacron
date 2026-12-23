@@ -352,6 +352,9 @@ dans un dossier temporaire.
 
 **Une sauvegarde planifiée qui échoue n'affiche rien à l'écran.** Consulte `datacron backup list`
 (et `datacron doctor`) de temps en temps.
+Un passage que la configuration refuse avant qu'il commence est enregistré aussi. `backup list` est
+lui-même refusé tant que le défaut dure, de même que `doctor` quand une valeur `DATACRON_*` est
+fausse ; ils montrent l'enregistrement dès que la configuration se charge à nouveau.
 
 ## Combien sont conservées
 

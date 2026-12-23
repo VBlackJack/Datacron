@@ -21,7 +21,7 @@ import json
 import os
 import sys
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -95,10 +95,12 @@ from datacron.backup.settings import (
     update_profile,
 )
 from datacron.backup.status import (
+    BEFORE_START_PARAM,
     BackupStatus,
     describe_emptied,
     describe_last_error,
     failure_of,
+    forget_refusal,
     late_after_hours,
     status_of,
 )
@@ -124,6 +126,8 @@ from datacron.core.config import (
     enforce_system_policy,
     get_settings,
     load_vault_config,
+    named_configuration_error_detail,
+    unresolved_home_setting,
 )
 from datacron.core.logger import get_logger
 from datacron.core.paths import is_within, sidecar_vault_config
@@ -144,7 +148,7 @@ from datacron.setup_wizard import (
 if sys.platform == "win32":
     import msvcrt
 
-__all__ = ["register_backup_commands"]
+__all__ = ["refuse_backup_run", "register_backup_commands"]
 
 # Replaced by tests so that no command ever reaches the real task scheduler.
 _SCHEDULE_RUNNER: scheduler.Runner | None = None
@@ -1459,6 +1463,54 @@ def _show_outcome(name: str, outcome: RunOutcome, profile: BackupProfile) -> Non
             _show_command(_INCLUDE_DOCS_COMMAND, profile.vault_root, profile.memory_root, err=False)
 
 
+def _forget_refused_start(key: str) -> None:
+    """Drop the note of a refused start once a later run finds that nothing was missed.
+
+    Only that note: an error a backup met while it was being made stays, or comes back.
+    """
+
+    def cleared(held: BackupProfile | None) -> BackupProfile:
+        if held is None:
+            raise BackupError("backup.error.not_configured")
+        forget_refusal(held)
+        return held
+
+    with suppress(BackupError, OSError):
+        update_profile(key, cleared)
+
+
+def _configuration_refusal(error: Exception) -> BackupError:
+    """Describe why the configuration does not let a run begin.
+
+    An unresolved home folder is kept as its own sentence with the setting and the
+    path, so that each reader gets it in their language.
+    """
+    home = unresolved_home_setting(error)
+    if home is not None:
+        variable, value = home
+        return BackupError("backup.error.home_unresolved", variable=variable, value=value)
+    return BackupError("backup.error.configuration", detail=named_configuration_error_detail(error))
+
+
+def refuse_backup_run(error: Exception) -> NoReturn:
+    """Stop a run the configuration forbids to begin, and note it on every backup.
+
+    A settings file of the backups that cannot be read is said and left as it is.
+    """
+    refusal = _configuration_refusal(error)
+    try:
+        profiles = read_profiles()[0]
+    except BackupError as exc:
+        typer.secho(_text(exc.key, exc.params), fg=typer.colors.RED, err=True)
+    except OSError as exc:
+        typer.secho(t("backup.error.io", detail=str(exc)), fg=typer.colors.RED, err=True)
+    else:
+        recorded = BackupError(refusal.key, **refusal.params, **{BEFORE_START_PARAM: "yes"})
+        for key in profiles:
+            record_failure(key, datetime.now(UTC), recorded)
+    fail(_text(refusal.key, refusal.params))
+
+
 @backup_app.command("run", help=t("cli.backup.run_help"))
 def run_command(
     if_due: Annotated[bool, typer.Option("--if-due", help=t("cli.backup.if_due_help"))] = False,
@@ -1494,6 +1546,8 @@ def run_command(
             if isinstance(exc, BackupError):
                 _warn(exc.notices)
             continue
+        if outcome.status == STATUS_NOT_DUE and BEFORE_START_PARAM in profile.last_error_params:
+            _forget_refused_start(key)
         rows.append(
             {
                 "vault": name,

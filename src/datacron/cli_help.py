@@ -99,6 +99,10 @@ class _ReadableGroup(TyperGroup):
             super().format_help(ctx, formatter)
 
 
+# Where the root group leaves the words that follow the command it runs.
+REMAINING_WORDS: Final[str] = "datacron.remaining_words"
+
+
 # The server owns its standard output, which carries the protocol and not text.
 _SERVER_WORDS: Final[list[str]] = ["mcp", "serve"]
 
@@ -111,6 +115,12 @@ class _RootGroup(_ReadableGroup):
             return super().main(args, *positional, **extra)
         with cli_pipe.ending_quietly():
             return super().main(args, *positional, **extra)
+
+    def resolve_command(self, ctx: Any, args: list[str]) -> Any:
+        """Keep the words after the command: the root callback runs before they are read."""
+        name, command, rest = super().resolve_command(ctx, args)
+        ctx.meta[REMAINING_WORDS] = list(rest)
+        return name, command, rest
 
     def list_commands(self, ctx: Any) -> list[str]:
         """List the commands group by group; the tables follow the same order."""

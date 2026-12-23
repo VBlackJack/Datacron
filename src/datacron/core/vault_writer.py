@@ -193,6 +193,31 @@ class RecoveryOutcome:
     unexpected_entries: tuple[str, ...] = ()
 
 
+def _secret_block_message(redactor: SecretRedactor, subject: str) -> str:
+    identity = redactor.pop_write_timeout_identity()
+    if identity is not None:
+        return (
+            f"Write refused: redaction timeout, custom secret redaction pattern {identity} "
+            f"could not scan the {subject} in time while block_secret_writes is enabled."
+        )
+    return (
+        f"Write refused: {subject} matches a secret redaction rule "
+        "while block_secret_writes is enabled."
+    )
+
+
+def secret_write_refusal(
+    redactor: SecretRedactor, after_text: str, before_text: str | None = None
+) -> str | None:
+    """Return why ``block_secret_writes`` refuses this change, or ``None``.
+
+    A preview asks without a writer, which touches the disk when it is built.
+    """
+    if not redactor.contains_write_secret_change(before_text, after_text):
+        return None
+    return _secret_block_message(redactor, "content")
+
+
 @final
 class RecoveryState:
     """The latest recovery scan, shared by every writer over one operation journal."""
@@ -987,23 +1012,16 @@ class FilesystemVaultWriter:
     def _guard_secret_write(self, after_bytes: bytes, before_bytes: bytes | None = None) -> None:
         if not self._settings.block_secret_writes:
             return
-        if self._secret_redactor.contains_write_secret_change(
-            before_bytes.decode("utf-8", errors="replace") if before_bytes is not None else None,
+        refusal = secret_write_refusal(
+            self._secret_redactor,
             after_bytes.decode("utf-8", errors="replace"),
-        ):
-            raise SecretWriteBlockedError(self._secret_block_message("content"))
+            before_bytes.decode("utf-8", errors="replace") if before_bytes is not None else None,
+        )
+        if refusal is not None:
+            raise SecretWriteBlockedError(refusal)
 
     def _secret_block_message(self, subject: str) -> str:
-        identity = self._secret_redactor.pop_write_timeout_identity()
-        if identity is not None:
-            return (
-                f"Write refused: redaction timeout, custom secret redaction pattern {identity} "
-                f"could not scan the {subject} in time while block_secret_writes is enabled."
-            )
-        return (
-            f"Write refused: {subject} matches a secret redaction rule "
-            "while block_secret_writes is enabled."
-        )
+        return _secret_block_message(self._secret_redactor, subject)
 
     def _write_without_operation_sync(
         self,

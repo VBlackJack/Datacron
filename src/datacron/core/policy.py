@@ -34,6 +34,7 @@ from datacron.core.error_text import describe_config_error
 from datacron.core.frontmatter import assert_unique_yaml_mapping_keys
 from datacron.core.link_guards import inspect_unlinked_host_path, is_link_stat
 from datacron.core.regex_safety import validate_secret_redaction_patterns
+from datacron.i18n import DEFAULT_LOCALE, t
 
 __all__ = [
     "ENV_POLICY_FILE",
@@ -197,7 +198,18 @@ class EnterprisePolicy(BaseModel):
             text = str(raw).strip() if raw is not None else ""
             if not text:
                 raise ValueError("allowed_write_roots entries must not be empty")
-            candidate = Path(text).expanduser()
+            try:
+                candidate = Path(text).expanduser()
+            except RuntimeError as exc:
+                # A bare RuntimeError would name neither the policy file nor this field.
+                raise ValueError(
+                    t(
+                        "cli.config.home_unresolved",
+                        locale=DEFAULT_LOCALE,
+                        variable="allowed_write_roots",
+                        value=text,
+                    )
+                ) from exc
             # A relative entry used to resolve against the working directory of whatever
             # process loaded the policy, so the same file granted different roots.
             if not candidate.is_absolute():

@@ -20,16 +20,20 @@ into a per-test temporary directory so mutations stay isolated.
 
 from __future__ import annotations
 
+import contextlib
+import logging
 import os
 import shutil
+import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final, NoReturn
+from typing import Any, Final, NoReturn, cast
 
 import pytest
 from pydantic.fields import FieldInfo
+from typer.testing import CliRunner
 from ulid import ULID
 
 from _env_guard import (
@@ -43,6 +47,7 @@ from datacron import setup_wizard
 from datacron.cli_locale import ENV_CLI_LANG
 from datacron.companion import api as companion_api
 from datacron.config_contract import ENV_COMPANION_CONFIG
+from datacron.core import logger as logger_module
 from datacron.core import policy as policy_mod
 from datacron.core.config import Settings, reset_settings_cache
 from datacron.core.hashing import hash_text
@@ -140,6 +145,32 @@ def _no_real_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
         raise OSError("tests never reach the real scheduler")
 
     monkeypatch.setattr("datacron.backup.schedule._execute", refuse)
+
+
+@pytest.fixture(autouse=True)
+def _logging_outlives_no_captured_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hand the logger's error stream back before ``CliRunner`` closes the one it captured.
+
+    The logger binds the error stream of the moment for the life of the process. A real
+    process keeps it open to its end; ``CliRunner`` closes it after each invocation, and a
+    later record was then written to a closed file by the listener thread.
+    """
+    isolation = CliRunner.isolation
+
+    @contextlib.contextmanager
+    def handing_back(runner: CliRunner, *args: Any, **kwargs: Any) -> Iterator[Any]:
+        outside = sys.stderr
+        with isolation(runner, *args, **kwargs) as streams:
+            captured = sys.stderr
+            try:
+                yield streams
+            finally:
+                listener = logger_module._listener
+                for handler in listener.handlers if listener is not None else ():
+                    if getattr(handler, "stream", None) is captured:
+                        cast("logging.StreamHandler[Any]", handler).setStream(outside)
+
+    monkeypatch.setattr(CliRunner, "isolation", handing_back)
 
 
 @pytest.fixture(autouse=True)

@@ -780,6 +780,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "compaction_apply_done_other",
             "compaction_apply_partial_one",
             "compaction_apply_partial_other",
+            "compaction_apply_check_one",
+            "compaction_apply_check_other",
             "compaction_title",
             "compaction_days_label",
             "compaction_preview_btn",
@@ -3904,6 +3906,7 @@ async def run_companion_compaction(
         settings=settings,
         older_than_days=days,
         dry_run=dry_run,
+        locale=locale,
     )
     payload_dict = report.to_dict()
     if SecretRedactor.retrieval_enabled(settings):
