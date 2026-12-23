@@ -102,7 +102,7 @@ english.RunbookOutside=The runbooks folder must be inside the notes folder or th
 english.IndexNow=Index this vault now
 english.WritePageCaption=Allow note writing
 english.WritePageDescription=Choose whether your AI assistants can create notes.
-english.WritePageSubCaption=By default, your AI assistants (Claude, Cursor...) can READ your notes but never change them. Check the first box to also let them create and update notes - only inside three dedicated subfolders (_memory, _drafts, _journal; in Dual-Vault mode, _memory lives in your Memory Vault). Everything else stays untouched. The box shows the choice this installer last recorded; leaving it as it is keeps the current permission, and unchecking a checked box removes it.
+english.WritePageSubCaption=By default, your AI assistants (Claude, Cursor...) can READ your notes but never change them. Check the first box to also let them create and update notes - only inside three dedicated subfolders (_memory, _drafts, _journal; in Dual-Vault mode, _memory lives in your Memory Vault). Everything else stays untouched. The box shows the choice this installer last recorded; leaving it as it is keeps the current permission, and unchecking a checked box removes it. If you change the notes folder, a checked box allows writing in the new folder.
 english.EnableWriteTools=Let my AI assistants write notes (in 3 dedicated subfolders only)
 english.MachineWideWrite=Remember this permission for AI assistants installed later
 english.VaultRequiredSilent=/VAULT=<path> is required for a silent Datacron installation.
@@ -118,6 +118,16 @@ english.RegistryFailed=Datacron could not save the selected vault for reinstall 
 english.ProbeCaption=Checking which folder your AI apps use
 english.ProbeDescription=Datacron only reads their configuration.
 english.ProbeQuestion=Your AI apps use %1, not %2.%n%nKeep %1?
+english.ReadOnlyQuestion=Your assistants are in read-only mode. Allow them to write notes?
+english.ReadOnlyKept=Your assistants are still in read-only mode: saving notes stays blocked.
+english.ReadyNotes=Your notes:
+english.ReadyMemory=Memory folder:
+english.ReadyRunbooks=Runbooks folder:
+english.ReadyWriteYes=AI assistants can write: yes
+english.ReadyWriteNewFolder=AI assistants can write: yes, in the new folder
+english.ReadyWriteNo=AI assistants can write: no
+english.ReadyWriteUnchanged=AI assistants can write: unchanged
+english.ReadyReset=Your synonyms and folder rules will be erased. Your notes stay.
 english.WriteEnvRemoved=The permission to write that was remembered for AI assistants installed later named the previous notes folder, so it was removed.
 english.ResetFailed=Datacron could not reset its configuration and generated index. Close every AI application using Datacron, then run the installer again.
 english.UnregisterFailed=Datacron could not remove every MCP client entry. The operation will continue; review the client configurations manually.
@@ -174,6 +184,9 @@ const
   InstallerRunbookVaultValue = 'RunbookVaultRoot';
   InstallerWriteValue = 'WriteToolsEnabled';
   InstallerWriteEnvValue = 'WriteEnvAdded';
+  InstallerPresetValue = 'Preset';
+  PolicyFileVariable = 'DATACRON_POLICY_FILE';
+  SystemPolicyFile = '{commonappdata}\Datacron\policy.yaml';
   UserEnvironmentKey = 'Environment';
   WriteEnvName = 'DATACRON_WRITE_PATHS';
   WriteChoiceKeep = 0;
@@ -188,6 +201,7 @@ const
   SetupMarkerPrefix = '@@datacron:';
   MarkerOption = '--installer-markers';
   MarkerEntriesWritten = '@@datacron:entries_written';
+  MarkerReadOnlyKept = '@@datacron:read_only_kept';
   UsageExitCode = 2;
 
 var
@@ -197,6 +211,7 @@ var
   ProbePage: TOutputMarqueeProgressWizardPage;
   AssistantsProbed: Boolean;
   AssistantVaultPath: String;
+  ReadOnlyRemovalAccepted: Boolean;
   MemoryCheckBox: TNewCheckBox;
   RunbookCheckBox: TNewCheckBox;
   ReinstallPage: TInputOptionWizardPage;
@@ -448,6 +463,18 @@ begin
     Result := WritePage.Values[0];
 end;
 
+{ The folder chosen is one the assistants do not use yet: neither the recorded
+  one nor the one the folder probe found on them. }
+function NotesFolderChanged: Boolean;
+var
+  Chosen: String;
+begin
+  Chosen := NormalizePathEntry(SelectedVaultPath);
+  Result := (Trim(PreviousVaultPath) <> '') and
+    (CompareText(Chosen, NormalizePathEntry(PreviousVaultPath)) <> 0) and
+    (CompareText(Chosen, NormalizePathEntry(AssistantVaultPath)) <> 0);
+end;
+
 function WriteChoice: Integer;
 begin
   { Tri-state. Passing --no-write whenever the box was unchecked removed write
@@ -465,7 +492,11 @@ begin
   else if WritePage.Values[0] and not InitialWriteEnabled then
     Result := WriteChoiceEnable
   else if InitialWriteEnabled and not WritePage.Values[0] then
-    Result := WriteChoiceDisable;
+    Result := WriteChoiceDisable
+  else if WritePage.Values[0] and NotesFolderChanged then
+    { A ticked box left alone means "write", and a permission does not follow
+      the assistants to another folder by itself. }
+    Result := WriteChoiceEnable;
 end;
 
 function MachineWideWriteRequested: Boolean;
@@ -726,6 +757,7 @@ begin
   );
   AssistantsProbed := False;
   AssistantVaultPath := '';
+  ReadOnlyRemovalAccepted := False;
 
   ExistingConfigDetected := False;
   LastDetectedVaultPath := '';
@@ -911,6 +943,34 @@ begin
   Result := False;
 end;
 
+{ The read-only mode this installer itself applied, on a machine whose system
+  policy does not impose it: setup refuses to lift a policy's read-only. }
+function ReadOnlyAppliedByProfile: Boolean;
+var
+  Recorded: String;
+begin
+  Result := False;
+  if not RegQueryStringValue(HKCU, InstallerStateKey, InstallerPresetValue, Recorded) then
+    Exit;
+  if Recorded <> PresetNameEnterpriseReadOnly then
+    Exit;
+  Result := (GetEnv(PolicyFileVariable) = '') and
+    (not FileExists(ExpandConstant(SystemPolicyFile)));
+end;
+
+procedure AskToLiftReadOnly;
+begin
+  ReadOnlyRemovalAccepted := False;
+  if WritePage.Values[0] and (not InitialWriteEnabled) then
+    if ReadOnlyAppliedByProfile then
+      ReadOnlyRemovalAccepted := SuppressibleMsgBox(
+        CustomMessage('ReadOnlyQuestion'),
+        mbConfirmation,
+        MB_YESNO or MB_DEFBUTTON2,
+        IDNO
+      ) = IDYES;
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
@@ -930,6 +990,8 @@ begin
   end;
   if WizardSilent then
     Exit;
+  if CurPageID = WritePage.ID then
+    AskToLiftReadOnly;
   if CurPageID = VaultPage.ID then
   begin
     Result := NotesFolderAccepted;
@@ -1093,6 +1155,58 @@ end;
 function CompanionCanBeOpened: Boolean;
 begin
   Result := not SetupFailed;
+end;
+
+function ReadyWriteLine: String;
+var
+  Preset: String;
+  Choice: Integer;
+begin
+  Preset := SelectedPreset;
+  Choice := WriteChoice;
+  if MachineWideWriteRequested then
+    Choice := WriteChoiceEnable;
+  if Preset = PresetNameEnterpriseReadOnly then
+    Result := CustomMessage('ReadyWriteNo')
+  else if Preset = PresetNameTeamRunbook then
+    Result := CustomMessage('ReadyWriteYes')
+  else if Choice = WriteChoiceDisable then
+    Result := CustomMessage('ReadyWriteNo')
+  else if Choice <> WriteChoiceEnable then
+    Result := CustomMessage('ReadyWriteUnchanged')
+  else if NotesFolderChanged then
+    Result := CustomMessage('ReadyWriteNewFolder')
+  else
+    Result := CustomMessage('ReadyWriteYes');
+end;
+
+function ReadyFolder(const Title, Path, Space, NewLine: String): String;
+begin
+  Result := '';
+  if Path <> '' then
+    Result := Title + NewLine + Space + Path + NewLine;
+end;
+
+{ The last page before anything changes. It runs in silent mode too, where the
+  paths are not prepared yet: only the Selected... answers are read here. }
+function UpdateReadyMemo(
+  Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
+  MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String
+): String;
+begin
+  Result :=
+    ReadyFolder(CustomMessage('ReadyNotes'), SelectedVaultPath, Space, NewLine) +
+    ReadyFolder(CustomMessage('ReadyMemory'), SelectedMemoryVaultPath, Space, NewLine) +
+    ReadyFolder(CustomMessage('ReadyRunbooks'), SelectedRunbookVaultPath, Space, NewLine) +
+    NewLine + ReadyWriteLine + NewLine;
+  if SelectedPreset = PresetNameEnterpriseReadOnly then
+    Result := Result + CustomMessage('PresetEnterpriseReadOnly') + NewLine
+  else if SelectedPreset = PresetNameTeamRunbook then
+    Result := Result + CustomMessage('PresetTeamRunbook') + NewLine;
+  if ResetConfigurationRequested then
+    Result := Result + NewLine + CustomMessage('ReadyReset') + NewLine;
+  if MemoDirInfo <> '' then
+    Result := Result + NewLine + MemoDirInfo + NewLine;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -1428,6 +1542,8 @@ var
   FolderChanged: Boolean;
   Started: Boolean;
   EntriesWritten: Boolean;
+  ReadOnlyKept: Boolean;
+  LiftReadOnly: Boolean;
   StaleWriteEnvRemoved: Boolean;
   StaleWriteEnv: String;
 begin
@@ -1490,6 +1606,11 @@ begin
     Parameters := Parameters + ' --no-write';
   if MachineWide then
     Parameters := Parameters + ' --machine-wide-write';
+  { Only on the answer given on the permissions page, and never for a preset. }
+  LiftReadOnly := ReadOnlyRemovalAccepted and (SelectedPresetValue = '') and
+    (Choice = WriteChoiceEnable);
+  if LiftReadOnly then
+    Parameters := Parameters + ' --no-read-only';
   { setup keeps a user write allowlist it finds, which after a change of folder
     names the previous one. Take back the one this installer created, first. }
   StaleWriteEnvRemoved := False;
@@ -1499,6 +1620,7 @@ begin
 
   Started := RunSetupCommand(ExecutablePath, Parameters, ResultCode);
   SetupCode := ResultCode;
+  ReadOnlyKept := SetupMarkers.IndexOf(MarkerReadOnlyKept) >= 0;
   EntriesWritten := Started and
     ((SetupCode = 0) or (SetupMarkers.IndexOf(MarkerEntriesWritten) >= 0));
 
@@ -1578,6 +1700,22 @@ begin
     end;
     if MachineWide then
       RecordWriteEnvReceipt(HadWriteEnv);
+    { A custom run keeps what the entries hold, read-only included, so the
+      record changes only for a preset or once read-only was lifted. }
+    if SelectedPresetValue <> '' then
+      RegWriteStringValue(HKCU, InstallerStateKey, InstallerPresetValue, SelectedPresetValue)
+    else if LiftReadOnly then
+      RegDeleteValue(HKCU, InstallerStateKey, InstallerPresetValue);
+    if ReadOnlyKept then
+    begin
+      Log('Datacron assistants stay read-only: saving notes is still blocked.');
+      if (not WizardSilent) and
+         (SelectedPresetValue <> PresetNameEnterpriseReadOnly) and
+         (WritePage.Values[0] or (SelectedPresetValue = PresetNameTeamRunbook)) then
+        SuppressibleMsgBox(
+          CustomMessage('ReadOnlyKept'), mbInformation, MB_OK, IDOK
+        );
+    end;
     Parameters := 'protocol install --client all --scope user';
     if not RunDatacronCaptured(ExecutablePath, Parameters, ResultCode) then
       MarkSetupFailure(CustomMessage('ProtocolFailed'))

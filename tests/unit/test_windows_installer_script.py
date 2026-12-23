@@ -498,6 +498,49 @@ def test_the_write_box_shows_what_the_adopted_assistants_can_do() -> None:
     assert "RunbookCheckBox.Checked := False;" in adopt
 
 
+def test_a_ticked_write_box_follows_a_change_of_folder_only_in_the_wizard() -> None:
+    choice = _routine_text("WriteChoice")
+    silent, wizard = choice.split("else if WritePage.Values[0] and not InitialWriteEnabled", 1)
+    assert "NotesFolderChanged" not in silent, "silent mode needs /ENABLEWRITE"
+    assert "else if WritePage.Values[0] and NotesFolderChanged then" in wizard
+    changed = _routine_text("NotesFolderChanged")
+    assert "(Trim(PreviousVaultPath) <> '')" in changed
+    assert "NormalizePathEntry(PreviousVaultPath)) <> 0" in changed
+    assert "NormalizePathEntry(AssistantVaultPath)) <> 0" in changed
+
+
+def test_read_only_is_lifted_only_after_a_question_answered_yes() -> None:
+    body = _source()
+    ask = _routine_text("AskToLiftReadOnly")
+    assert "WritePage.Values[0] and (not InitialWriteEnabled)" in ask
+    assert "MB_YESNO or MB_DEFBUTTON2" in ask
+    assert "IDNO" in ask
+    applied = _routine_text("ReadOnlyAppliedByProfile")
+    assert "Recorded <> PresetNameEnterpriseReadOnly" in applied
+    assert "GetEnv(PolicyFileVariable) = ''" in applied
+    assert "not FileExists(ExpandConstant(SystemPolicyFile))" in applied
+    setup = _routine_text("RunDatacronSetup")
+    assert body.count("' --no-read-only'") == 1
+    assert "if LiftReadOnly then\n    Parameters := Parameters + ' --no-read-only';" in setup
+    assert "ReadOnlyRemovalAccepted and (SelectedPresetValue = '')" in setup
+    assert setup.index("else if SetupCode <> 0 then") < setup.index("InstallerPresetValue")
+    assert "SetupMarkers.IndexOf(MarkerReadOnlyKept)" in setup
+
+
+def test_the_ready_page_repeats_the_folders_and_the_permission() -> None:
+    memo = _routine_text("UpdateReadyMemo")
+    for name in ("SelectedVaultPath", "SelectedMemoryVaultPath", "SelectedRunbookVaultPath"):
+        assert name in memo
+    for forbidden in ("Effective", "Values[", "PreviousVaultPath"):
+        assert forbidden not in memo, forbidden
+    assert "ResetConfigurationRequested" in memo
+    assert "MemoDirInfo" in memo
+    line = _routine_text("ReadyWriteLine")
+    assert "WriteChoice" in line
+    for message in ("ReadyWriteYes", "ReadyWriteNo", "ReadyWriteUnchanged", "ReadyWriteNewFolder"):
+        assert f"CustomMessage('{message}')" in line
+
+
 _BASE_ARGUMENTS: Final[list[str]] = [
     "--installer",
     "setup.exe",
