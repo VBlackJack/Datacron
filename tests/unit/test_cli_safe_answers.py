@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import zipfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +30,7 @@ from typer.testing import CliRunner, Result
 
 from datacron import cli_backup, cli_support
 from datacron.backup import destinations as destinations_module
+from datacron.backup.runner import run_backup
 from datacron.backup.settings import ENV_BACKUP_CONFIG, read_profiles
 from datacron.cli import app
 from datacron.cli_locale import ENV_CLI_LANG
@@ -339,3 +342,190 @@ def test_an_archive_without_history_is_not_called_complete(vaults: Vaults, tmp_p
         t("cli.backup.verdict_partial", count=_files(target), path=path)
     )
     assert t("backup.notice.restored_without_history") in result.output
+
+
+# What the list may call the last complete backup
+
+
+def _configured(vaults: Vaults, destination: Path) -> Path:
+    _invoke("backup", "configure", "--destination", destination, *_flags(vaults))
+    _invoke("backup", "run")
+    (archive,) = destination.glob("*.zip")
+    return archive
+
+
+def _listed(language: str, key: str) -> str:
+    """The text of a headline up to its first date."""
+    (profile,) = read_profiles()[0].values()
+    vault = profile.memory_root or profile.vault_root
+    text = t(key, locale=language, vault=vault, complete="\x00", success="")
+    return text.split("\x00")[0]
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_a_missing_archive_is_not_called_the_last_complete_one(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    archive = _configured(vaults, tmp_path / "dest")
+    archive.unlink()
+    monkeypatch.setenv(ENV_CLI_LANG, language)
+
+    result = _invoke("backup", "list")
+
+    assert _listed(language, "cli.backup.status_missing") in result.output
+    assert _listed(language, "cli.backup.status") not in result.output
+    nothing = t("cli.backup.none_present", locale=language, path=(tmp_path / "dest").resolve())
+    assert nothing in result.output
+    report = json.loads(_invoke("backup", "list", "--json").stdout)
+    assert report["vaults"][0]["last_complete"]
+    assert report["archives"][0]["present"] is False
+
+
+def test_an_absent_destination_is_said_absent_not_lost(vaults: Vaults, tmp_path: Path) -> None:
+    destination = tmp_path / "dest"
+    _configured(vaults, destination)
+    shutil.rmtree(destination)
+
+    result = _invoke("backup", "list")
+
+    assert t("cli.backup.destination_absent", path=destination.resolve()) in result.output
+    assert "NO COMPLETE ARCHIVE" not in result.output
+    assert t("cli.backup.flag.unreachable") in result.output
+    assert t("cli.backup.flag.missing") not in result.output
+
+
+def test_an_older_archive_left_is_dated(vaults: Vaults, tmp_path: Path) -> None:
+    destination = tmp_path / "dest"
+    first = _configured(vaults, destination)
+    (key,) = read_profiles()[0]
+    later = datetime.now(UTC) + timedelta(days=1)
+    run_backup(key, vaults.settings, now=later)
+    (second,) = [path for path in destination.glob("*.zip") if path != first]
+    second.unlink()
+
+    result = _invoke("backup", "list")
+
+    (older,) = [r.created for r in read_profiles()[0][key].archives if r.path == first]
+    assert t("cli.backup.newest_missing", date=older) in result.output
+    assert _listed("en", "cli.backup.status_missing") in result.output
+
+
+def test_a_local_copy_alone_is_not_a_good_backup(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cloud = tmp_path / "OneDrive - Acme"
+    cloud.mkdir()
+    monkeypatch.setenv("OneDriveCommercial", str(cloud))
+    _invoke(
+        "backup", "configure", "--destination", "onedrive", "--acknowledge-cleartext",
+        *_flags(vaults),
+    )  # fmt: skip
+    _invoke("backup", "run")
+    for sent in cloud.rglob("*.zip"):
+        sent.unlink()
+
+    result = _invoke("backup", "list")
+
+    (profile,) = read_profiles()[0].values()
+    (local,) = [record for record in profile.archives if record.kind == "local"]
+    folder = profile.destination
+    assert t("cli.backup.only_local", path=folder, copy=local.path) in result.output
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_a_new_computer_is_told_where_the_archives_are(
+    monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    monkeypatch.setenv(ENV_CLI_LANG, language)
+
+    result = _invoke("backup", "list", expect=1)
+
+    assert t("backup.error.not_configured", locale=language) in result.output
+    assert t("cli.backup.list_new_computer", locale=language) in result.output
+
+
+# Reconfiguring keeps the destination only while its marker matches
+
+
+def _destination() -> str:
+    (profile,) = read_profiles()[0].values()
+    return profile.destination
+
+
+def test_one_option_keeps_the_marked_destination(vaults: Vaults, tmp_path: Path) -> None:
+    _configured(vaults, tmp_path / "dest")
+
+    result = _invoke("backup", "configure", "--include-docs", *_flags(vaults))
+
+    assert t("cli.backup.destination_kept", path=_destination()) in result.output
+    assert _destination() == str((tmp_path / "dest").resolve())
+
+
+@pytest.mark.parametrize("damage", ["marker-gone", "other-marker"])
+def test_an_unmarked_destination_is_asked_again(
+    vaults: Vaults, tmp_path: Path, damage: str
+) -> None:
+    destination = tmp_path / "dest"
+    _configured(vaults, destination)
+    marker = destination / destinations_module.MARKER_NAME
+    marker.unlink()
+    if damage == "other-marker":
+        marker.write_text("0" * 32, encoding="ascii")
+
+    result = _invoke("backup", "configure", "--include-docs", *_flags(vaults), expect=2)
+
+    assert "--destination" in result.output
+    assert marker.exists() is (damage == "other-marker")
+
+
+def test_enter_keeps_the_destination_without_a_second_question(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configured(vaults, tmp_path / "dest")
+    monkeypatch.setattr(cli_backup, "_interactive", lambda: True)
+
+    # Enter keeps the folder, then "n" answers the question about the documents.
+    result = _invoke("backup", "configure", *_flags(vaults), keys="\nn\n")
+
+    assert t("cli.backup.destination_kept", path=_destination()) in result.output
+    assert "Send the backups to" not in result.output
+
+
+@pytest.mark.parametrize("wrong", ["9", "D", "D:", "oui", "backups"])
+def test_a_wrong_pick_is_asked_again(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wrong: str
+) -> None:
+    monkeypatch.setattr(cli_backup, "_interactive", lambda: True)
+    monkeypatch.chdir(tmp_path)
+    destination = tmp_path / "dest"
+
+    result = _invoke(
+        "backup", "configure", "--include-docs", *_flags(vaults),
+        keys=f"{wrong}\n{destination}\ny\n",
+    )  # fmt: skip
+
+    assert t("cli.backup.destination_not_listed", answer=wrong) in result.output
+    assert _destination() == str(destination.resolve())
+    assert not (tmp_path / wrong.rstrip(":")).exists()
+
+
+# Words people type
+
+
+@pytest.mark.parametrize("arguments", [(), ("a.zip",), ("a.zip", "--vault", "v", "--force")])
+def test_restore_names_the_command_and_restores_nothing(arguments: tuple[str, ...]) -> None:
+    result = _invoke("restore", *arguments, expect=2)
+
+    assert t("cli.backup.restore_hint") in result.stderr
+    assert not result.stdout
+
+
+def test_backup_status_is_backup_list(vaults: Vaults, tmp_path: Path) -> None:
+    _configured(vaults, tmp_path / "dest")
+
+    listed = _invoke("backup", "list", "--json").stdout
+    status = _invoke("backup", "status", "--json").stdout
+
+    assert json.loads(status) == json.loads(listed)
+    assert "status" not in _invoke("backup", "--help").output.split()
+    assert "restore" not in _invoke("--help").output.split()

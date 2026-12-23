@@ -45,11 +45,13 @@ from datacron.backup.archive import (
     holds_git,
 )
 from datacron.backup.destinations import (
+    ONEDRIVE_SHORTCUT,
     Suggestion,
     check_destination,
     is_network_path,
     is_synced,
     mark_destination,
+    require_marked,
     resolve_destination,
     same_volume,
     suggestions,
@@ -68,6 +70,8 @@ from datacron.backup.layout import (
 from datacron.backup.restore import ImportResult, import_archive, role_path
 from datacron.backup.rotation import DAILY_KEPT, INCOMPLETE_KEPT, LOCAL_KEPT, WEEKLY_KEPT
 from datacron.backup.runner import (
+    KIND_DESTINATION,
+    KIND_LOCAL,
     STATUS_BUSY,
     STATUS_NOT_DUE,
     RunOutcome,
@@ -581,8 +585,30 @@ def _suggestion_lines(found: Sequence[Suggestion]) -> list[str]:
     ]
 
 
-def _choose_destination(sources: VaultSources) -> Path:
-    """Let the owner pick a suggestion or type a folder; never choose for them."""
+def _names_a_folder(answer: str) -> bool:
+    """Whether a typed destination is more than a word the current folder would absorb."""
+    return (
+        answer.casefold() == ONEDRIVE_SHORTCUT
+        or answer.startswith("~")
+        or is_network_path(answer)
+        or Path(answer).is_absolute()
+    )
+
+
+def _ask_destination(kept: str | None) -> str:
+    if kept is None:
+        answer = typer.prompt(t("cli.backup.destination_prompt"))
+    else:
+        question = _text("cli.backup.destination_prompt_keep", {"path": kept})
+        answer = typer.prompt(question, default="", show_default=False)
+    return str(answer).strip().strip('"')
+
+
+def _choose_destination(sources: VaultSources, kept: str | None = None) -> Path:
+    """Let the owner pick a suggestion or type a folder; never choose for them.
+
+    ``kept`` is the destination already configured, which an empty answer keeps.
+    """
     found = suggestions([sources.vault_root, sources.memory_base])
     lines = _suggestion_lines(found)
     if not _interactive():
@@ -597,10 +623,16 @@ def _choose_destination(sources: VaultSources) -> Path:
         typer.echo(t("cli.backup.suggestions_title"))
         for line in lines:
             typer.echo(line)
-    answer = str(typer.prompt(t("cli.backup.destination_prompt"))).strip().strip('"')
-    if answer.isdigit() and 1 <= int(answer) <= len(found):
-        return found[int(answer) - 1].path
-    return resolve_destination(answer)
+    while True:
+        answer = _ask_destination(kept)
+        if not answer and kept is not None:
+            return resolve_destination(kept)
+        if answer.isdecimal():
+            if 1 <= int(answer) <= len(found):
+                return found[int(answer) - 1].path
+        elif _names_a_folder(answer):
+            return resolve_destination(answer)
+        typer.echo(_text("cli.backup.destination_not_listed", {"answer": answer}))
 
 
 def _count_secrets(sources: VaultSources, settings: Settings) -> int:
@@ -915,10 +947,19 @@ def configure_command(
         replaced = _migrated_backups(profiles, sources)
         # What is not given comes from the backup this one replaces.
         held = previous or (replaced[-1][1] if replaced else None)
-        if destination is None and previous is None and held is not None:
-            destination = held.destination
         roots = [sources.vault_root, sources.memory_base]
-        folder = _checked_folder(destination, sources, roots)
+        # Somebody re-running configure with nothing to change may want another folder.
+        folder, picked = _destination_folder(
+            destination,
+            sources,
+            roots,
+            held,
+            offer=previous is not None
+            and (include_docs, with_history, force_synced, interval_hours)
+            == (None, None, None, None)
+            and not acknowledge
+            and not assume_yes,
+        )
         known = held is not None and held.destination == str(folder)
         kept = _kept_options(held, known, force_synced, with_history, interval_hours, include_docs)
         with_history = kept.with_history
@@ -942,7 +983,7 @@ def configure_command(
             notices.append(Notice("backup.notice.local_copy_refused", {"path": path}))
         _warn(notices)
         _say_kind_of_folder(folder, sources, synced=synced)
-        _confirm_picked(folder, picked=destination is None and not assume_yes)
+        _confirm_picked(folder, picked=picked and not assume_yes)
         if unreadable:
             _set_aside_unreadable()
         marker = mark_destination(folder)
@@ -999,10 +1040,53 @@ def _set_aside_unreadable() -> None:
         _warn([Notice("backup.notice.settings_set_aside", {"path": str(aside)})])
 
 
-def _checked_folder(destination: str | None, sources: VaultSources, roots: list[Path]) -> Path:
+def _marked_destination(held: BackupProfile | None) -> str | None:
+    """Return the stored destination only while it carries the marker written for it.
+
+    With a disk unplugged, or another one under the same letter, ``configure`` would
+    otherwise prepare the wrong disk without a question.
+    """
+    if held is None:
+        return None
+    try:
+        require_marked(Path(held.destination), held.destination_id)
+    except (BackupError, OSError):
+        return None
+    return held.destination
+
+
+def _destination_folder(
+    destination: str | None,
+    sources: VaultSources,
+    roots: list[Path],
+    held: BackupProfile | None,
+    *,
+    offer: bool,
+) -> tuple[Path, bool]:
+    """Return the folder to back up to, and whether it was picked and needs a confirmation.
+
+    A configured folder whose marker matches is kept, or offered when ``offer`` is set.
+    It was confirmed when first chosen, so keeping it asks nothing.
+    """
+    named = destination is not None
+    kept = None if named else _marked_destination(held)
+    if kept is not None and not (offer and _interactive()):
+        destination = kept
+    folder = _checked_folder(destination, sources, roots, kept)
+    if kept is not None and str(folder) == kept:
+        typer.echo(_text("cli.backup.destination_kept", {"path": folder}))
+        return folder, False
+    return folder, not named
+
+
+def _checked_folder(
+    destination: str | None, sources: VaultSources, roots: list[Path], kept: str | None
+) -> Path:
     """Return the destination named or picked, refusing one that cannot receive backups."""
     folder = (
-        _choose_destination(sources) if destination is None else resolve_destination(destination)
+        _choose_destination(sources, kept)
+        if destination is None
+        else resolve_destination(destination)
     )
     check_destination(folder, roots)
     if not is_network_path(folder) and folder.exists() and not folder.is_dir():
@@ -1140,6 +1224,16 @@ def _selected(vault: Path | None, memory_vault: Path | None) -> dict[str, Backup
     return profiles
 
 
+def _selected_to_list(vault: Path | None, memory_vault: Path | None) -> dict[str, BackupProfile]:
+    """Like ``_selected``; on a new computer the list is empty, so say where archives are."""
+    try:
+        return _selected(vault, memory_vault)
+    except BackupError as exc:
+        if exc.key != "backup.error.not_configured":
+            raise
+        fail("\n".join((_text(exc.key, exc.params), t("cli.backup.list_new_computer"))))
+
+
 def _run_settings(profile: BackupProfile) -> Settings:
     roots = [Path(profile.vault_root)]
     if profile.memory_root is not None:
@@ -1260,16 +1354,51 @@ def run_command(
         raise typer.Exit(EXIT_BACKUP_BUSY)
 
 
-def _show_status(status: BackupStatus) -> None:
+def _archive_standing(profile: BackupProfile) -> tuple[str, str | None]:
+    """Return the headline of ``backup list`` and what the disk says against it.
+
+    The recorded date says nothing of the file. Only this command looks: the status
+    that doctor, the panel and the sessions read never touches a destination.
+    """
+    if profile.last_complete is None:
+        return "cli.backup.status", None
+    complete = [record for record in profile.archives if record.complete]
+    sent = [record for record in complete if record.kind == KIND_DESTINATION]
+    present = [record for record in sent if record.path.is_file()]
+    local = [record for record in complete if record.kind == KIND_LOCAL and record.path.is_file()]
+    newest_local = max(local, key=lambda record: record.created, default=None)
+    destination = Path(profile.destination)
+    if not destination.is_dir():
+        lines = [_text("cli.backup.destination_absent", {"path": destination})]
+        if newest_local is not None:
+            lines.append(_text("cli.backup.local_copy_present", {"path": newest_local.path}))
+        return "cli.backup.status_recorded", "\n".join(lines)
+    newest_present = max((record.created for record in present), default=None)
+    if newest_present is not None:
+        if newest_present >= max(record.created for record in sent):
+            return "cli.backup.status", None
+        params: dict[str, object] = {"date": newest_present}
+        return "cli.backup.status_missing", _text("cli.backup.newest_missing", params)
+    params = {"path": destination}
+    if newest_local is None:
+        return "cli.backup.status_missing", _text("cli.backup.none_present", params)
+    params["copy"] = newest_local.path
+    return "cli.backup.status_missing", _text("cli.backup.only_local", params)
+
+
+def _show_status(status: BackupStatus, profile: BackupProfile) -> None:
     never = t("cli.backup.never")
+    headline, against = _archive_standing(profile)
     typer.echo(
         t(
-            "cli.backup.status",
+            headline,
             vault=status.vault,
             complete=status.last_complete or never,
             success=status.last_success or never,
         )
     )
+    if against is not None:
+        typer.secho(against, fg=typer.colors.RED)
     for sentence in describe_emptied(status, locale=cli_locale()):
         typer.secho(sentence, fg=typer.colors.YELLOW)
     detail = describe_last_error(status, locale=cli_locale())
@@ -1293,8 +1422,10 @@ def list_command(
         now = datetime.now(UTC)
         rows: list[dict[str, Any]] = []
         health: list[BackupStatus] = []
-        for profile in _selected(vault, memory_vault).values():
+        profiles: list[BackupProfile] = []
+        for profile in _selected_to_list(vault, memory_vault).values():
             health.append(status_of(profile, now))
+            profiles.append(profile)
             for record in sorted(profile.archives, key=lambda r: r.created, reverse=True):
                 age = now - datetime.fromisoformat(record.created)
                 rows.append(
@@ -1309,8 +1440,8 @@ def list_command(
         if as_json:
             _echo_json({"vaults": [asdict(item) for item in health], "archives": rows})
             return
-        for item in health:
-            _show_status(item)
+        for item, profile in zip(health, profiles, strict=True):
+            _show_status(item, profile)
         if not rows:
             typer.echo(t("cli.backup.list_empty"))
         for row in rows:
@@ -1320,7 +1451,8 @@ def list_command(
                     ("light", not row["history"]),
                     ("pending", row["pending"]),
                     ("unverified", not row["verified"]),
-                    ("missing", not row["present"]),
+                    ("missing", not row["present"] and Path(row["directory"]).is_dir()),
+                    ("unreachable", not row["present"] and not Path(row["directory"]).is_dir()),
                     ("unreadable", row["readable"] is False),
                 )
                 if shown
@@ -1393,8 +1525,22 @@ def schedule_command(
         typer.echo(scheduler.manual_entry(at, _platform()))
 
 
+def restore_command() -> None:
+    """Answer the word people type with the command that restores; restore nothing."""
+    typer.secho(t("cli.backup.restore_hint"), err=True)
+    raise typer.Exit(EXIT_USAGE_ERROR)
+
+
 def register_backup_commands(app: typer.Typer) -> None:
     """Mount ``export``, ``import`` and the ``backup`` group on the root command."""
     app.command("export", help=t("cli.backup.export_help"))(export_command)
     app.command("import", help=t("cli.backup.import_help"))(import_command)
+    app.command(
+        "restore",
+        help=t("cli.backup.restore_help"),
+        hidden=True,
+        # Whatever follows the word, the answer is the same.
+        context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+    )(restore_command)
+    backup_app.command("status", help=t("cli.backup.list_help"), hidden=True)(list_command)
     app.add_typer(backup_app, name="backup")
