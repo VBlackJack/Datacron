@@ -1041,3 +1041,124 @@ def test_no_tag_of_the_page_writes_an_attribute_twice() -> None:
     _Tags().feed(_page())
 
     assert twice == []
+
+
+# --- the last reading of the settings page -------------------------------------------
+
+_NOT_SAVED = (
+    "Writing mode saved. The other settings of this page were not saved: VAULT.yaml cannot "
+    "be used. What you typed stays in the fields."
+)
+
+# A settings file that cannot be used, and a writing mode the server accepts.
+_BROKEN_SETTINGS = r"""
+routes["/api/preferences"] = () => [200, {
+  i18n: STATE.i18n, profile_snapshot: STATE.profile_snapshot }];
+const field = byId("txt-excluded");
+const reset = (ticked) => {
+  byId("chk-vault-cfg-reset").checked = ticked;
+  byId("chk-vault-cfg-reset").listeners.change.forEach((fn) => fn());
+};
+const said = () => [byId("status-message").textContent, byId("status-error").textContent];
+"""
+
+
+def _broken_settings_page(tmp_path: Path, scenario: str) -> dict[str, Any]:
+    vault = tmp_path / "vault"
+    (vault / ".datacron").mkdir(parents=True)
+    (vault / ".datacron" / "VAULT.yaml").write_text("excluded_folders: [\n", "utf-8")
+    return _run_wired(tmp_path, _BROKEN_SETTINGS + scenario)
+
+
+@needs_node
+def test_a_save_that_left_typed_settings_out_does_not_say_saved(tmp_path: Path) -> None:
+    out = _broken_settings_page(
+        tmp_path,
+        r"""
+reset(true);
+field.value = "Private";
+reset(false);
+byId("sel-durability").value = "strict";
+await click("btn-save-vault-cfg");
+out.said = said();
+out.kind = byId("status-error").getAttribute("data-kind");
+out.kept = field.value;
+out.sent = calls.filter((c) => c[0] === "/api/vault-config").length;
+""",
+    )
+
+    assert out["said"] == ["", f"Warning: {_NOT_SAVED}"]
+    assert out["kind"] == "warn"
+    assert out["kept"] == "Private"
+    assert out["sent"] == 0
+
+
+@needs_node
+def test_a_writing_mode_saved_alone_beside_a_broken_file_is_said_saved(tmp_path: Path) -> None:
+    out = _broken_settings_page(
+        tmp_path,
+        r"""
+byId("sel-durability").value = "strict";
+await click("btn-save-vault-cfg");
+out.said = said();
+""",
+    )
+
+    assert out["said"] == ["Settings saved.", ""]
+
+
+def test_the_french_sentence_says_which_settings_were_saved() -> None:
+    assert t("companion.settings.vault_config_not_saved", locale="fr") == (
+        "Mode d'écriture enregistré. Les autres réglages de cette page ne sont pas "
+        "enregistrés : VAULT.yaml ne peut pas être utilisé. Ce que vous avez saisi reste "
+        "dans les champs."
+    )
+
+
+_FIELDS_LOCKED = (
+    '["txt-excluded", "txt-archive-tags", "txt-query-exp"].map((id) => byId(id).disabled)'
+)
+
+
+@needs_node
+def test_the_settings_of_a_broken_file_wait_for_the_reset_box(tmp_path: Path) -> None:
+    out = _broken_settings_page(
+        tmp_path,
+        rf"""
+out.loaded = {_FIELDS_LOCKED};
+reset(true);
+out.ticked = {_FIELDS_LOCKED};
+reset(false);
+out.unticked = {_FIELDS_LOCKED};
+""",
+    )
+
+    assert out == {
+        "loaded": [True, True, True],
+        "ticked": [False, False, False],
+        "unticked": [True, True, True],
+    }
+
+
+@needs_node
+def test_a_setting_typed_before_the_file_broke_stays_open_and_is_refused(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "vault").mkdir()
+    out = _run_wired(
+        tmp_path,
+        r"""
+const field = byId("txt-excluded");
+field.value = "Private";
+STATE.vault_config_snapshot = Object.assign({}, STATE.vault_config_snapshot,
+  { valid: false, present: true, content_hash: "broken" });
+routes["/api/vault-config"] = () => [400, { error: "VAULT.yaml is invalid" }];
+await refreshState();
+await click("btn-save-vault-cfg");
+out.field = [field.value, field.disabled];
+out.bar = byId("status-error").textContent;
+""",
+    )
+
+    assert out["field"] == ["Private", False]
+    assert "VAULT.yaml is invalid" in out["bar"]

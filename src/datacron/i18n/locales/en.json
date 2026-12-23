@@ -1920,6 +1920,7 @@
       "reset_confirm": "Replace the invalid VAULT.yaml with the defaults shown here? Its vault identity, folders and organization settings are lost.",
       "query_expansion_invalid": "Words with the same meaning: the text must be a JSON object, for example {\"car\": [\"auto\"]}.",
       "saved": "Settings saved.",
+      "vault_config_not_saved": "Writing mode saved. The other settings of this page were not saved: VAULT.yaml cannot be used. What you typed stays in the fields.",
       "partial_conflict_reason": "they were changed elsewhere; check them, then save again",
       "nothing_to_save": "Nothing to save.",
       "folder_not_found": "No folder of the documentation vault is named: {names}.",

@@ -4412,14 +4412,23 @@ function renderVaultCfgBadge(vcfg) {
   if (summary.kind === "ok" || summary.key === "settings.config_absent") el.hidden = true;
 }
 
+// What is typed for a file that cannot be used is not saved unless its reset is asked for.
+function lockVaultCfgFields(missing) {
+  const unusable = Boolean(VAULT_CFG_BASE && !VAULT_CFG_BASE.valid) &&
+    !vaultCfgResetRequested();
+  VAULT_CFG_FIELDS.forEach((id) => {
+    // With no vault there is no file to fill: the badge says to choose a folder.
+    document.getElementById(id).disabled = missing || noVault() || unusable;
+  });
+}
+
 // With a folder gone the settings cannot be read: defaults must not pass for those of the
 // vault. Fields are emptied and locked, except what the person typed; once readable again, a
 // field not reloaded from the file gets its loaded value back.
 function showVaultCfgReadable(missing, kept) {
+  lockVaultCfgFields(missing);
   VAULT_CFG_FIELDS.forEach((id) => {
     const el = document.getElementById(id);
-    // With no vault there is no file to fill: the badge says to choose a folder.
-    el.disabled = missing || noVault();
     if (missing && !(id in kept)) {
       el.value = "";
       delete el.dataset.serverValue;
@@ -4500,6 +4509,7 @@ function fieldEdited(id) {
 const SAVED_SCOPES = {
   "topology": TOPOLOGY_FIELDS,
   "vault-config": VAULT_CFG_FIELDS,
+  "preferences": PREFERENCE_FIELDS,
   "settings": [...VAULT_CFG_FIELDS, ...PREFERENCE_FIELDS],
   "vault-paths": ["inp-vault", "inp-mem-vault"],
   "all": STATE_FIELDS
@@ -5907,7 +5917,15 @@ async function saveVaultConfig() {
       return { text: partial, failed: true };
     }
   }
-  await refreshState("settings");
+  // A VAULT.yaml that cannot be used took nothing: what was typed for it stays.
+  const unsent = !VAULT_CFG_BASE.valid && !reset;
+  const left = unsent && VAULT_CFG_FIELDS.some(fieldEdited);
+  await refreshState(unsent ? "preferences" : "settings");
+  if (left) {
+    const kept = i18nText("settings.vault_config_not_saved");
+    setStatus(kept, "warn");
+    return { text: kept, failed: "warn" };
+  }
   const said = [i18nText("settings.saved")];
   if (nowhere.length) {
     said.push(formatText(i18nText("settings.folder_not_found"), { names: nowhere.join(", ") }));
@@ -6749,8 +6767,10 @@ window.addEventListener("DOMContentLoaded", () => {
   inboxRevertBtn.addEventListener("click", () => runAction(inboxRevertBtn, revertInboxRow));
   const saveVaultCfgBtn = document.getElementById("btn-save-vault-cfg");
   saveVaultCfgBtn.addEventListener("click", () => runAction(saveVaultCfgBtn, saveSettings));
-  document.getElementById("chk-vault-cfg-reset").addEventListener("change",
-    updateVaultCfgSaveState);
+  document.getElementById("chk-vault-cfg-reset").addEventListener("change", () => {
+    lockVaultCfgFields(serverGates().folderMissing);
+    updateVaultCfgSaveState();
+  });
   document.getElementById("sel-durability").addEventListener("change", updateVaultCfgSaveState);
   window.addEventListener("keydown", (ev) => {
     // A pointer released outside the window never says so.

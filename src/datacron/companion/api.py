@@ -1236,6 +1236,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "query_expansion_lists",
             "query_expansion_invalid",
             "saved",
+            "vault_config_not_saved",
             "partial_saved",
             "partial_conflict_reason",
             "nothing_to_save",

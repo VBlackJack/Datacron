@@ -1920,6 +1920,7 @@
       "reset_confirm": "Remplacer le VAULT.yaml invalide par les valeurs par défaut affichées ? Son identité de vault, ses dossiers et ses réglages d'organisation sont perdus.",
       "query_expansion_invalid": "Mots de même sens : le texte doit être un objet JSON, par exemple {\"voiture\": [\"auto\"]}.",
       "saved": "Réglages enregistrés.",
+      "vault_config_not_saved": "Mode d'écriture enregistré. Les autres réglages de cette page ne sont pas enregistrés : VAULT.yaml ne peut pas être utilisé. Ce que vous avez saisi reste dans les champs.",
       "partial_conflict_reason": "elles ont été modifiées ailleurs ; vérifiez-les, puis enregistrez de nouveau",
       "nothing_to_save": "Rien à enregistrer.",
       "folder_not_found": "Aucun dossier du vault de documentation ne porte ce nom : {names}.",
