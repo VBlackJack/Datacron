@@ -124,8 +124,12 @@ def test_a_record_after_an_invocation_is_not_written_to_a_closed_stream(
     """``CliRunner`` closes the stream the logger bound during the invocation."""
     shutdown_logging()
     CliRunner().invoke(app, ["graph-health", "--vault", str(tmp_path)])
+    # Without this the test would pass on a command that stops configuring logging.
+    assert logger_module._listener is not None
 
     get_logger("test.after").warning("written after the invocation")
     shutdown_logging()
 
-    assert "Logging error" not in capsys.readouterr().err
+    written = capsys.readouterr().err
+    assert "written after the invocation" in written
+    assert "Logging error" not in written
