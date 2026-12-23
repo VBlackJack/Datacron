@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import json
 import os
 import sys
@@ -76,6 +77,7 @@ from datacron.backup.runner import (
     STATUS_NOT_DUE,
     RunOutcome,
     export_archive,
+    export_target,
     record_failure,
     run_backup,
     verify_named_archive,
@@ -83,6 +85,7 @@ from datacron.backup.runner import (
 from datacron.backup.settings import (
     DEFAULT_INTERVAL_HOURS,
     MAX_INTERVAL_HOURS,
+    ArchiveRecord,
     BackupProfile,
     local_backups_dir,
     profile_key,
@@ -136,6 +139,9 @@ from datacron.setup_wizard import (
     run_setup,
 )
 
+if sys.platform == "win32":
+    import msvcrt
+
 __all__ = ["register_backup_commands"]
 
 # Replaced by tests so that no command ever reaches the real task scheduler.
@@ -165,9 +171,6 @@ def _interactive() -> bool:
     """Whether somebody can answer: Windows calls the null device a terminal too."""
     answers = sys.stdin.isatty()
     if answers and sys.platform == "win32":
-        import ctypes  # noqa: PLC0415
-        import msvcrt  # noqa: PLC0415
-
         try:
             handle = msvcrt.get_osfhandle(sys.stdin.fileno())
         except (OSError, ValueError):
@@ -283,6 +286,8 @@ def export_command(
     with _reported(), stopping_on_abort(t("cli.backup.export_cancelled")):
         sources, notices, settings = _bound_sources(vault, memory_vault)
         _check_documents_option(include_docs, sources)
+        # Refused before the question, or it would have to be answered again.
+        export_target(output, sources)
         if include_docs is None and not as_json and _interactive():
             include_docs = _ask_export_documents(sources)
         try:
@@ -321,11 +326,11 @@ def export_command(
         if left_out:
             message = t("cli.backup.export_left_out", count=left_out)
             typer.secho(message, fg=typer.colors.YELLOW, err=True)
+        _show_problems(manifest.problems)
+        _show_missing_history(manifest)
         typer.echo(t("cli.backup.exported", path=str(target), count=len(manifest.files)))
         if no_history:
             typer.echo(t("cli.backup.exported_without_history"))
-        _show_problems(manifest.problems)
-        _show_missing_history(manifest)
         if manifest.incomplete:
             raise typer.Exit(EXIT_BACKUP_INCOMPLETE)
 
@@ -696,7 +701,8 @@ def _ask_export_documents(sources: VaultSources) -> bool:
     params = _left_out(sources)
     if params is None:
         return False
-    return confirm(_text("cli.backup.export_documents_question", params), default=True)
+    question = _text("cli.backup.export_documents_question", params)
+    return confirm(question, default=True, err=True)
 
 
 def _ask_documents(sources: VaultSources) -> bool:
@@ -942,6 +948,8 @@ def configure_command(
         sources, notices, settings = _bound_sources(vault, memory_vault)
         _check_documents_option(include_docs, sources)
         profiles, read_hash, unreadable = _profiles_to_configure()
+        if unreadable:
+            _warn([Notice("backup.notice.settings_unreadable")])
         key = profile_key(sources.memory_base)
         previous = profiles.get(key)
         replaced = _migrated_backups(profiles, sources)
@@ -1359,36 +1367,90 @@ def run_command(
         raise typer.Exit(EXIT_BACKUP_BUSY)
 
 
+def _foreign_destination(profile: BackupProfile) -> bool:
+    """Whether the folder found at the destination is not the prepared one and holds none.
+
+    An empty mount point or a reused drive letter: its archives are elsewhere, not lost.
+    """
+    destination = Path(profile.destination)
+    if not destination.is_dir():
+        return False
+    try:
+        require_marked(destination, profile.destination_id)
+    except (BackupError, OSError):
+        return not any(
+            record.path.is_file()
+            for record in profile.archives
+            if record.kind == KIND_DESTINATION and record.directory == profile.destination
+        )
+    return False
+
+
+def _newest(records: Sequence[ArchiveRecord]) -> ArchiveRecord | None:
+    return max(records, key=lambda record: record.created, default=None)
+
+
 def _archive_standing(profile: BackupProfile) -> tuple[str, str | None]:
     """Return the headline of ``backup list`` and what the disk says against it.
 
     The recorded date says nothing of the file. Only this command looks: the status
     that doctor, the panel and the sessions read never touches a destination.
     """
-    if profile.last_complete is None:
+    last = profile.last_complete
+    if last is None:
         return "cli.backup.status", None
     complete = [record for record in profile.archives if record.complete]
-    sent = [record for record in complete if record.kind == KIND_DESTINATION]
-    present = [record for record in sent if record.path.is_file()]
-    local = [record for record in complete if record.kind == KIND_LOCAL and record.path.is_file()]
-    newest_local = max(local, key=lambda record: record.created, default=None)
+    present = [record for record in complete if record.path.is_file()]
+    good = [record for record in present if record.verified]
+    local = _newest([record for record in good if record.kind == KIND_LOCAL])
+    best = _newest([record for record in good if record.kind == KIND_DESTINATION])
+    failed = [record for record in present if not record.verified]
+    damaged = _newest(failed)
+    lines: list[str] = []
+    if damaged is not None and (best is None or damaged.created >= best.created):
+        lines.append(_text("cli.backup.failed_check", {"path": damaged.path}))
     destination = Path(profile.destination)
-    if not destination.is_dir():
-        lines = [_text("cli.backup.destination_absent", {"path": destination})]
-        if newest_local is not None:
-            lines.append(_text("cli.backup.local_copy_present", {"path": newest_local.path}))
+    absent = not destination.is_dir()
+    if absent or _foreign_destination(profile):
+        key = "cli.backup.destination_absent" if absent else "cli.backup.destination_other"
+        lines.append(_text(key, {"path": destination}))
+        if local is not None:
+            lines.append(_text("cli.backup.local_copy_present", {"path": local.path}))
         return "cli.backup.status_recorded", "\n".join(lines)
-    newest_present = max((record.created for record in present), default=None)
-    if newest_present is not None:
-        if newest_present >= max(record.created for record in sent):
-            return "cli.backup.status", None
-        params: dict[str, object] = {"date": newest_present}
-        return "cli.backup.status_missing", _text("cli.backup.newest_missing", params)
-    params = {"path": destination}
-    if newest_local is None:
-        return "cli.backup.status_missing", _text("cli.backup.none_present", params)
-    params["copy"] = newest_local.path
-    return "cli.backup.status_missing", _text("cli.backup.only_local", params)
+    # Against the recorded date: rotation forgets the record of a file it no longer finds.
+    current = best is not None and best.created >= last
+    if current:
+        headline = "cli.backup.status"
+    elif any(r.kind == KIND_DESTINATION and r.created >= last for r in failed):
+        headline = "cli.backup.status_damaged"
+    elif best is None and local is not None:
+        headline = "cli.backup.status_missing_at_destination"
+    else:
+        headline = "cli.backup.status_missing"
+    remains = _what_remains(destination, best, local, current=current, failed=bool(failed))
+    if remains is not None:
+        lines.append(remains)
+    return headline, "\n".join(lines) or None
+
+
+def _what_remains(
+    destination: Path,
+    best: ArchiveRecord | None,
+    local: ArchiveRecord | None,
+    *,
+    current: bool,
+    failed: bool,
+) -> str | None:
+    """Return the sentence about the newest archive that can still be used."""
+    if best is not None:
+        # A former folder holds it: say where, so nobody looks at the destination.
+        if best.directory != str(destination):
+            return _text("cli.backup.in_former_folder", {"path": destination, "archive": best.path})
+        return None if current else _text("cli.backup.newest_missing", {"date": best.created})
+    if local is not None:
+        return _text("cli.backup.only_local", {"path": destination, "copy": local.path})
+    key = "cli.backup.none_usable" if failed else "cli.backup.none_present"
+    return _text(key, {"path": destination})
 
 
 def _show_status(status: BackupStatus, profile: BackupProfile) -> None:
@@ -1428,9 +1490,12 @@ def list_command(
         rows: list[dict[str, Any]] = []
         health: list[BackupStatus] = []
         profiles: list[BackupProfile] = []
+        # Rows whose folder exists and is not the prepared one; the JSON does not say it.
+        elsewhere: set[Path] = set()
         for profile in _selected_to_list(vault, memory_vault).values():
             health.append(status_of(profile, now))
             profiles.append(profile)
+            foreign = _foreign_destination(profile)
             for record in sorted(profile.archives, key=lambda r: r.created, reverse=True):
                 age = now - datetime.fromisoformat(record.created)
                 rows.append(
@@ -1442,6 +1507,8 @@ def list_command(
                         "readable": archive_readable(record.path),
                     }
                 )
+                if foreign and record.directory == profile.destination:
+                    elsewhere.add(record.path)
         if as_json:
             _echo_json({"vaults": [asdict(item) for item in health], "archives": rows})
             return
@@ -1450,19 +1517,22 @@ def list_command(
         if not rows:
             typer.echo(t("cli.backup.list_empty"))
         for row in rows:
+            path = Path(str(row["directory"])) / str(row["name"])
+            foreign = path in elsewhere
+            gone = not row["present"] and not foreign
             flags = [
                 t(f"cli.backup.flag.{flag}")
                 for flag, shown in (
                     ("light", not row["history"]),
                     ("pending", row["pending"]),
                     ("unverified", not row["verified"]),
-                    ("missing", not row["present"] and Path(row["directory"]).is_dir()),
-                    ("unreachable", not row["present"] and not Path(row["directory"]).is_dir()),
+                    ("missing", gone and path.parent.is_dir()),
+                    ("unreachable", gone and not path.parent.is_dir()),
+                    ("other_folder", foreign),
                     ("unreadable", row["readable"] is False),
                 )
                 if shown
             ]
-            path = Path(str(row["directory"])) / str(row["name"])
             if not row["complete"]:
                 flags.append(t("cli.backup.flag.incomplete", count=row["problems"]))
             suffix = f" [{', '.join(flags)}]" if flags else ""

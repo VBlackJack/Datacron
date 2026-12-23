@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -28,7 +29,7 @@ import pytest
 import typer
 from typer.testing import CliRunner, Result
 
-from datacron import cli_backup, cli_support
+from datacron import cli, cli_backup, cli_support
 from datacron.backup import destinations as destinations_module
 from datacron.backup.runner import run_backup
 from datacron.backup.settings import ENV_BACKUP_CONFIG, read_profiles
@@ -568,7 +569,301 @@ def test_a_damaged_archive_says_what_to_do_without_the_list_of_this_computer(
 ) -> None:
     """Restoring happens on a new computer too, where 'backup list' is empty."""
     for key in ("corrupt", "archive_missing", "invalid_manifest", "entries_differ",
-                "content_differs"):  # fmt: skip
+                "content_differs", "config_invalid", "identities_invalid"):  # fmt: skip
         text = t(f"backup.error.{key}", locale=locale)
         assert "datacron-*.zip" in text, key
         assert "backup list" not in text, key
+
+
+# What a verdict cannot prove
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+@pytest.mark.parametrize("command", ["verify", "dry-run"])
+def test_an_export_without_the_other_files_is_never_called_whole(
+    vaults: Vaults,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    language: str,
+    command: str,
+) -> None:
+    target = tmp_path / "a.zip"
+    _export(vaults, target, "--without-docs")
+    monkeypatch.setenv(ENV_CLI_LANG, language)
+    arguments: list[object] = ["backup", "verify", target]
+    if command == "dry-run":
+        arguments = ["import", target, "--dry-run", "--vault", tmp_path / "v"]
+        arguments += ["--memory-vault", tmp_path / "m"]
+
+    result = _invoke(*arguments)
+
+    # The paths of this test are not part of what is claimed.
+    said = result.output.replace(str(tmp_path.resolve()), "").casefold()
+    assert "complete" not in said
+    assert "compl\u00e8te" not in said
+    path = target.resolve()
+    assert result.output.startswith(
+        t("cli.backup.verified", locale=language, count=_files(target), path=path)
+    )
+
+
+def test_an_incomplete_export_says_so_before_the_success_line(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    results: list[Result] = []
+    invoke = CliRunner.invoke
+
+    def keep(*args: Any, **kwargs: Any) -> Result:
+        results.append(invoke(*args, **kwargs))
+        return results[-1]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CliRunner, "invoke", keep)
+        _incomplete_archive(vaults, tmp_path, monkeypatch)
+
+    (result,) = results
+    success = t("cli.backup.exported", path="\x00", count=0).split("\x00")[0]
+    missing = t("cli.backup.incomplete", count=1)
+    assert result.output.index(missing) < result.output.index(success)
+
+
+def _with_a_broken_config(archive: Path, target: Path) -> Path:
+    """Rewrite the archive with a VAULT.yaml that does not load, its digest matching."""
+    with zipfile.ZipFile(archive) as bundle:
+        members = {name: bundle.read(name) for name in bundle.namelist()}
+    (config,) = [name for name in members if name.endswith("VAULT.yaml")]
+    broken = b"[unclosed"
+    old = hashlib.sha256(members[config]).hexdigest()
+    old_size = len(members[config])
+    members[config] = broken
+    (manifest_name,) = [name for name, data in members.items() if old.encode() in data
+                        and name.endswith(".json")]  # fmt: skip
+    manifest = json.loads(members[manifest_name])
+    for entry in manifest["files"]:
+        if entry["sha256"] == old and entry["size"] == old_size:
+            entry["sha256"] = hashlib.sha256(broken).hexdigest()
+            entry["size"] = len(broken)
+    members[manifest_name] = (json.dumps(manifest, indent=1) + "\n").encode("ascii")
+    with zipfile.ZipFile(target, "w") as bundle:
+        for name, data in members.items():
+            bundle.writestr(name, data)
+    return target
+
+
+def test_verifying_a_damaged_config_points_to_another_archive(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    good = tmp_path / "a.zip"
+    _export(vaults, good)
+
+    result = _invoke("backup", "verify", _with_a_broken_config(good, tmp_path / "b.zip"), expect=1)
+
+    assert "VAULT.yaml does not load" in result.output
+    assert "datacron-*.zip" in result.output
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_an_essential_file_left_out_does_not_only_blame_a_program(language: str) -> None:
+    text = t("backup.error.essential_unreadable", locale=language, path="p", reason="link")
+
+    assert ("is not a link" if language == "en" else "pas un lien") in text
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_a_folder_never_set_up_is_sent_to_setup(language: str) -> None:
+    text = t("backup.error.not_a_vault", locale=language, path="p")
+
+    assert "'datacron setup'" in text
+
+
+# What else the list may not claim
+
+
+def _headline(language: str, key: str) -> str:
+    (profile,) = read_profiles()[0].values()
+    return t(
+        key,
+        locale=language,
+        vault=profile.memory_root or profile.vault_root,
+        complete=profile.last_complete,
+        success=profile.last_success,
+    )
+
+
+def _later_run(vaults: Vaults, days: int) -> None:
+    (key,) = read_profiles()[0]
+    run_backup(key, vaults.settings, now=datetime.now(UTC) + timedelta(days=days))
+
+
+def _created(archive: Path) -> str:
+    (profile,) = read_profiles()[0].values()
+    (created,) = [record.created for record in profile.archives if record.path == archive]
+    return created
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_the_only_archive_gone_is_said_missing(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    _configured(vaults, tmp_path / "dest").unlink()
+    monkeypatch.setenv(ENV_CLI_LANG, language)
+
+    result = _invoke("backup", "list")
+
+    headline = _headline(language, "cli.backup.status_missing")
+    assert headline in result.output
+    assert ("is missing" if language == "en" else "est introuvable") in headline
+
+
+def test_a_record_forgotten_by_rotation_still_counts_as_missing(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    destination = tmp_path / "dest"
+    first = _configured(vaults, destination)
+    _later_run(vaults, 1)
+    (second,) = [path for path in destination.glob("*.zip") if path != first]
+    second.unlink()
+    opened = Path.open
+
+    def refuse(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path.name == "alpha.md":
+            raise PermissionError("locked")
+        return opened(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", refuse)
+        _later_run(vaults, 2)
+    (profile,) = read_profiles()[0].values()
+    assert second not in [record.path for record in profile.archives]
+
+    result = _invoke("backup", "list")
+
+    assert _headline("en", "cli.backup.status_missing") in result.output
+    assert t("cli.backup.newest_missing", date=_created(first)) in result.output
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_another_folder_at_the_destination_is_not_a_loss(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    destination = tmp_path / "dest"
+    _configured(vaults, destination)
+    shutil.rmtree(destination)
+    destination.mkdir()
+    monkeypatch.setenv(ENV_CLI_LANG, language)
+
+    result = _invoke("backup", "list")
+
+    path = destination.resolve()
+    assert t("cli.backup.destination_other", locale=language, path=path) in result.output
+    assert _headline(language, "cli.backup.status_recorded") in result.output
+    assert t("cli.backup.none_present", locale=language, path=path) not in result.output
+    assert t("cli.backup.flag.other_folder", locale=language) in result.output
+    assert t("cli.backup.flag.missing", locale=language) not in result.output
+
+
+def _moved(vaults: Vaults, tmp_path: Path) -> Path:
+    """One archive in a first folder, then another destination; return the first archive."""
+    first = _configured(vaults, tmp_path / "first")
+    _invoke("backup", "configure", "--destination", tmp_path / "second", *_flags(vaults))
+    return first
+
+
+def test_an_archive_of_a_former_folder_is_named_with_its_path(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    first = _moved(vaults, tmp_path)
+    _later_run(vaults, 1)
+    (second,) = (tmp_path / "second").glob("*.zip")
+    second.unlink()
+
+    result = _invoke("backup", "list")
+
+    path = (tmp_path / "second").resolve()
+    assert _headline("en", "cli.backup.status_missing") in result.output
+    assert t("cli.backup.in_former_folder", path=path, archive=first) in result.output
+    assert t("cli.backup.newest_missing", date=_created(first)) not in result.output
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_an_archive_that_failed_its_check_does_not_count(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    archive = _configured(vaults, tmp_path / "dest")
+    archive.write_bytes(bytes(archive.stat().st_size))
+    _invoke("backup", "verify", archive, expect=1)
+    monkeypatch.setenv(ENV_CLI_LANG, language)
+
+    result = _invoke("backup", "list")
+
+    assert _headline(language, "cli.backup.status_damaged") in result.output
+    assert t("cli.backup.failed_check", locale=language, path=archive) in result.output
+    path = (tmp_path / "dest").resolve()
+    assert t("cli.backup.none_usable", locale=language, path=path) in result.output
+
+
+# Questions come after the refusals, where they can be seen
+
+
+def test_a_refused_output_is_said_before_the_question(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli_backup, "_interactive", lambda: True)
+    target = tmp_path / "a.zip"
+    target.write_bytes(b"kept")
+
+    result = _invoke("export", target, *_flags(vaults), keys="", expect=1)
+
+    assert t("backup.error.output_exists", path=target.resolve()) in result.output
+    assert "Put them in this archive" not in result.output
+    assert target.read_bytes() == b"kept"
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_the_export_question_stays_visible_with_a_redirected_output(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    monkeypatch.setenv(ENV_CLI_LANG, language)
+    monkeypatch.setattr(cli_backup, "_interactive", lambda: True)
+
+    result = _export(vaults, tmp_path / "a.zip", keys="\n")
+
+    size = t("cli.backup.size.bytes", locale=language, value="4")
+    question = t("cli.backup.export_documents_question", locale=language, count=1, size=size)
+    assert question in result.stderr
+    assert question not in result.stdout
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+def test_damaged_settings_are_said_before_the_first_question(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interactive: bool
+) -> None:
+    monkeypatch.setattr(cli_backup, "_interactive", lambda: interactive)
+    settings_file = tmp_path / "machine" / "backup.json"
+    settings_file.parent.mkdir()
+    settings_file.write_text("{broken", encoding="utf-8")
+
+    result = _invoke(
+        "backup", "configure", "--include-docs", *_flags(vaults),
+        keys="", expect=1 if interactive else 2,
+    )  # fmt: skip
+
+    notice = t("backup.notice.settings_unreadable")
+    asked = t("cli.backup.destination_prompt") if interactive else "--destination"
+    assert result.output.index(notice) < result.output.index(asked)
+    assert settings_file.read_text(encoding="utf-8") == "{broken"
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_a_stopped_unregister_removes_nothing(
+    monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    monkeypatch.setenv(ENV_CLI_LANG, language)
+    removed: list[object] = []
+    monkeypatch.setattr(cli, "discover_unregistration_targets", lambda **_kwargs: [object()])
+    monkeypatch.setattr(cli, "unregister_targets", removed.append)
+
+    result = _invoke("unregister", "--scope", "user", keys="", expect=1)
+
+    assert t("cli.setup.stopped", locale=language) in result.output
+    assert not removed

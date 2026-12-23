@@ -82,17 +82,20 @@ def fail(message: str, *, exit_code: int = EXIT_FAILURE) -> NoReturn:
     raise typer.Exit(code=exit_code)
 
 
-def confirm(question: str, *, default: bool) -> bool:
+def confirm(question: str, *, default: bool, err: bool = False) -> bool:
     """Ask a yes or no question in the selected language.
 
     ``typer.confirm`` only takes the English words, so French has its own loop. Both
-    raise ``typer.Abort`` on Ctrl+C and on a closed input.
+    raise ``typer.Abort`` on Ctrl+C and on a closed input. ``err`` asks on the error
+    stream, which stays visible when the output of a command goes to a file.
     """
     if cli_locale() == DEFAULT_LOCALE:
+        if err:
+            return typer.confirm(question, default=default, err=True)
         return typer.confirm(question, default=default)
     hint = t("cli.confirm.default_yes" if default else "cli.confirm.default_no")
     while True:
-        answer = typer.prompt(f"{question} {hint}", default="", show_default=False)
+        answer = typer.prompt(f"{question} {hint}", default="", show_default=False, err=err)
         word = str(answer).strip().casefold()
         if not word:
             return default
@@ -100,7 +103,7 @@ def confirm(question: str, *, default: bool) -> bool:
             return True
         if word in _NO_ANSWERS:
             return False
-        typer.echo(t("cli.confirm.retry"))
+        typer.echo(t("cli.confirm.retry"), err=err)
 
 
 @contextmanager
