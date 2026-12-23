@@ -1269,7 +1269,10 @@
       "no_settings_for": "Aucun fichier de réglages trouvé pour : {names}.",
       "warn_no_project_settings": "{names} : aucun réglage n'existe pour un seul dossier, donc rien n'a été écrit. Choisissez 'Partout sur cet ordinateur'.",
       "warn_not_found": "{names} est introuvable sur cet ordinateur, donc rien n'a été écrit pour cet assistant.",
-      "all_inline": "tous les assistants détectés"
+      "all_inline": "tous les assistants détectés",
+      "manual_title": "À faire à la main",
+      "manual_claude_desktop": "Claude Desktop : collez cette ligne dans les instructions personnalisées de votre projet ou dans vos préférences. Datacron ne peut ni le faire ni vérifier que c'est fait.",
+      "manual_cursor": "Cursor : collez ce bloc dans Settings > Rules. Datacron ne peut ni le faire ni vérifier que c'est fait."
     },
     "history": {
       "headline": "Journal des opérations & Audit de fiabilité",
@@ -1333,7 +1336,9 @@
       "check_client_configs": "Réglages des assistants",
       "check_health_scan": "Analyse de santé du vault",
       "check_recovery": "Récupération des écritures",
-      "check_backup": "Sauvegarde"
+      "check_backup": "Sauvegarde",
+      "status_manual": "À faire à la main",
+      "manual_step_summary": "Étape à la main pour {names} : Datacron ne peut pas vérifier qu'elle est faite. Voir la page Clients MCP."
     },
     "inbox": {
       "headline": "Boîte de réception mémoire : relire ce qui a été écrit",

@@ -581,6 +581,7 @@ _HTML_BODY: Final[str] = """
         </div>
         <div tabindex="0" role="region" aria-label="" data-i18n-aria="mcp.targets_label"
           id="mcp-targets-box" class="panel"></div>
+        <div id="mcp-manual-steps"></div>
       </div>
     </section>
 
@@ -1780,6 +1781,28 @@ function assistantItem(row) {
   return item;
 }
 
+// The steps no configuration can do: the line to paste is shown to be copied.
+function renderManualSteps(steps) {
+  const box = document.getElementById("mcp-manual-steps");
+  box.replaceChildren();
+  if (!steps.length) return;
+  const heading = document.createElement("h2");
+  heading.textContent = i18nText("mcp.manual_title");
+  box.appendChild(heading);
+  steps.forEach((step) => {
+    const text = i18nText("mcp.manual_" + step.client_id.replace(/-/g, "_"));
+    const label = document.createElement("p");
+    label.textContent = text;
+    const line = document.createElement("textarea");
+    line.readOnly = true;
+    line.rows = step.line.includes("\\n") ? 8 : 2;
+    line.value = step.line;
+    line.setAttribute("aria-label", text);
+    box.appendChild(label);
+    box.appendChild(line);
+  });
+}
+
 function renderMcpTargets(targets) {
   MCP_SETUP_CACHE = null;
   const box = document.getElementById("mcp-targets-box");
@@ -2064,7 +2087,9 @@ function renderDoctor(report) {
   (report.checks || []).forEach((check) => {
     const item = document.createElement("li");
     const checkName = i18nText("doctor.check_" + check.name) || check.name;
-    let text = "[" + doctorStatusLabel(check.status) + "] " + checkName + ": " + check.summary;
+    const status = check.manual_step
+      ? i18nText("doctor.status_manual") : doctorStatusLabel(check.status);
+    let text = "[" + status + "] " + checkName + ": " + check.summary;
     if (check.remediation) {
       text += " (" + i18nText("doctor.remediation_label") + ": " + check.remediation + ")";
     }
@@ -2865,6 +2890,7 @@ function renderState(state) {
   // A choice made for one vault is not one for another.
   if (LAST_VAULT_KEY && vaultKey !== LAST_VAULT_KEY) WRITE_TOUCHED = false;
   renderWriteBox(state.mcp_targets);
+  renderManualSteps(state.manual_steps || []);
   renderMcpTargets(state.mcp_targets);
   if (LAST_VAULT_KEY && vaultKey !== LAST_VAULT_KEY) {
     DOCTOR_LOADED = false;

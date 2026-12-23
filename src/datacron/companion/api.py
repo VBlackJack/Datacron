@@ -81,6 +81,7 @@ from datacron.core.config import (
 )
 from datacron.core.durability import ReadOnlyModeError
 from datacron.core.logger import get_logger
+from datacron.core.memory_protocol import PROTOCOL_BLOCK, SESSION_START_INSTRUCTION
 from datacron.core.paths import (
     PathConfinementError,
     effective_memory_root,
@@ -111,6 +112,8 @@ from datacron.installers.env_merge import (
 )
 from datacron.installers.mcp_clients import (
     ALL_CLIENT_IDS,
+    CLAUDE_DESKTOP,
+    CURSOR,
     SCOPE_PROJECT,
     SCOPE_USER,
     ClientTarget,
@@ -615,6 +618,9 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "details",
             "no_settings_for",
             "all_inline",
+            "manual_title",
+            "manual_claude_desktop",
+            "manual_cursor",
             "write_mixed_hint",
             "write_unknown_hint",
             "status_registered_this_vault",
@@ -686,6 +692,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "check_client_protocols",
             "check_backup",
             "check_client_configs",
+            "status_manual",
             "check_health_scan",
             "check_recovery",
             "stats_title",
@@ -1395,6 +1402,7 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
         "mcp_targets": _discover_mcp_targets(
             vault_root, settings.memory_root if is_dual else None, active_policy
         ),
+        "manual_steps": _manual_steps(),
         "choices": {
             "clients": list(CLIENT_CHOICES),
             "client_names": {
@@ -2427,6 +2435,49 @@ def _client_ids_to_reconfigure(vault_root: Path, client: str, scope: str) -> lis
     return sorted({target.client_id for target in targets})
 
 
+# What each assistant without a rules file of its own is told to hold, pasted by hand.
+_MANUAL_PROTOCOL_LINES: Final[dict[str, str]] = {
+    CLAUDE_DESKTOP: SESSION_START_INSTRUCTION,
+    CURSOR: PROTOCOL_BLOCK,
+}
+
+
+def _manual_steps() -> list[dict[str, str]]:
+    """Return the line to paste for each detected assistant that needs it done by hand."""
+    return [
+        {
+            "client_id": client_id,
+            "display_name": client_display_name(client_id),
+            "line": _MANUAL_PROTOCOL_LINES[client_id],
+        }
+        for client_id in detect_clients(include=tuple(_MANUAL_PROTOCOL_LINES))
+    ]
+
+
+def _word_manual_protocols(report: dict[str, Any], locale: str) -> None:
+    """Say on screen that a step by hand is not a passed check, and only when it applies."""
+    for check in report.get("checks", []):
+        details = check.get("details") or {}
+        if check.get("name") != "client_protocols" or check.get("status") != "ok":
+            continue
+        manual = details.get("manual") or []
+        if not manual:
+            continue
+        detected = detect_clients()
+        mine = [client_id for client_id in manual if client_id in detected]
+        details["manual"] = mine
+        if mine:
+            check["manual_step"] = True
+            step = t(
+                "companion.doctor.manual_step_summary",
+                locale=locale,
+                names=", ".join(client_display_name(client_id) for client_id in mine),
+            )
+            check["summary"] = f"{check['summary']} {step}" if details.get("current") else step
+        elif not details.get("current"):
+            check["summary"] = t("doctor_check.protocols_none_summary", locale=locale)
+
+
 def _scopes_of(install_scope: str) -> tuple[str, ...]:
     return {
         INSTALL_SCOPE_USER: (SCOPE_USER,),
@@ -3222,6 +3273,7 @@ async def get_companion_doctor(
     resolved_root = _require_vault(vault_root, locale)
     report = await run_doctor_async(resolved_root, settings=settings, locale=locale)
     payload_dict = report.to_dict()
+    _word_manual_protocols(payload_dict, locale)
     if SecretRedactor.retrieval_enabled(settings):
         redactor = SecretRedactor.from_settings(settings)
         payload_dict = redactor.redact_value(payload_dict)

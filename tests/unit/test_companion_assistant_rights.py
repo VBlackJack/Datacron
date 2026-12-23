@@ -28,13 +28,16 @@ from datacron import setup_wizard
 from datacron.bootstrap import initialize_vault
 from datacron.companion import api as companion_api
 from datacron.companion.api import (
+    get_companion_doctor,
     get_companion_state,
     run_companion_mcp_setup,
     run_companion_migration,
 )
 from datacron.config_contract import read_companion_profile, write_companion_profile_cas
 from datacron.core.config import reset_settings_cache
+from datacron.core.memory_protocol import PROTOCOL_BLOCK
 from datacron.core.policy import EnterprisePolicy
+from datacron.i18n import t
 from datacron.installers import mcp_clients
 from datacron.installers.claude_desktop import MCPServerInvocation
 
@@ -470,3 +473,68 @@ def test_a_setup_message_names_the_scope_in_words(tmp_path: Path) -> None:
     )
 
     assert messages == ["Cursor (le dossier du vault): kept", "C:/cursor/(x)"]
+
+
+# -- the step by hand ------------------------------------------------------------------
+
+
+def _detect(*clients: str) -> None:
+    for client in clients:
+        _config(client).parent.mkdir(parents=True, exist_ok=True)
+
+
+def test_the_state_gives_the_line_to_paste_only_for_detected_assistants(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    profile = _profile(tmp_path, vault)
+
+    assert asyncio.run(get_companion_state(profile))["manual_steps"] == []
+    _detect("cursor")
+    (step,) = asyncio.run(get_companion_state(profile))["manual_steps"]
+
+    assert step == {"client_id": "cursor", "display_name": "Cursor", "line": PROTOCOL_BLOCK}
+
+
+@pytest.mark.parametrize("detected", [True, False])
+def test_a_diagnosis_does_not_pass_a_step_done_by_hand(tmp_path: Path, detected: bool) -> None:
+    vault = _vault(tmp_path)
+    profile = _profile(tmp_path, vault)
+    if detected:
+        _detect("cursor")
+
+    report = asyncio.run(get_companion_doctor(profile_path=profile))
+    (check,) = [item for item in report["checks"] if item["name"] == "client_protocols"]
+
+    assert check.get("manual_step", False) is detected
+    if detected:
+        assert check["summary"] == t(
+            "companion.doctor.manual_step_summary", locale="en", names="Cursor"
+        )
+    else:
+        assert check["details"]["manual"] == []
+        assert check["summary"] == t("doctor_check.protocols_none_summary", locale="en")
+
+
+@needs_node
+def test_the_page_shows_the_line_and_words_the_step_as_not_checked(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+STATE.manual_steps = [{ client_id: "claude-desktop", display_name: "Claude Desktop",
+  line: "PASTE ME" }];
+await click("btn-global-refresh");
+const box = byId("mcp-manual-steps");
+out.title = box.children[0].textContent;
+out.label = box.children[1].textContent;
+out.line = box.children[2].value;
+routes["/api/doctor"] = () => [200, { overall: "ok", checks: [
+  { name: "client_protocols", status: "ok", summary: "S", manual_step: true }] }];
+routes["/api/stats"] = () => [200, {}];
+await click("btn-doctor-run");
+out.doctor = byId("doctor-output").textContent;
+""",
+    )
+
+    assert out["title"] == "To do by hand"
+    assert out["label"].startswith("Claude Desktop: paste this line")
+    assert out["line"] == "PASTE ME"
+    assert out["doctor"].startswith("[To do by hand] Assistant memory protocols: S")

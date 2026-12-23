@@ -1269,7 +1269,10 @@
       "no_settings_for": "No settings file found for: {names}.",
       "warn_no_project_settings": "{names}: no setting exists for a single folder, so nothing was written. Choose 'Everywhere on this computer'.",
       "warn_not_found": "{names} was not found on this computer, so nothing was written for it.",
-      "all_inline": "all detected assistants"
+      "all_inline": "all detected assistants",
+      "manual_title": "To do by hand",
+      "manual_claude_desktop": "Claude Desktop: paste this line in the custom instructions of your project or in your preferences. Datacron cannot do it, nor check that it was done.",
+      "manual_cursor": "Cursor: paste this block in Settings > Rules. Datacron cannot do it, nor check that it was done."
     },
     "history": {
       "headline": "Operation Log & Reliability Audit",
@@ -1333,7 +1336,9 @@
       "check_client_configs": "Assistant settings",
       "check_health_scan": "Vault health scan",
       "check_recovery": "Write recovery",
-      "check_backup": "Backup"
+      "check_backup": "Backup",
+      "status_manual": "To do by hand",
+      "manual_step_summary": "Manual step for {names}: Datacron cannot check that it was done. See the MCP Clients page."
     },
     "inbox": {
       "headline": "Memory Inbox: review what was written",
