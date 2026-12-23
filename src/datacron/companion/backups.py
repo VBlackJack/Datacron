@@ -615,9 +615,11 @@ def _holding(
 
     Said when the newest backup, or the copy named, holds nothing but what the assistants
     write in. The two archives are compared name by name: a folder of the person's own
-    that was opened to the assistants since is still in the newer one. A backup with
-    notes outside those folders is named before a newer one that only differs inside
-    them: one note renamed there must not hide the backup that holds all the others.
+    that was opened to the assistants since is still in the newer one. The newest backup
+    that holds more is named. An older one with notes outside the assistants' folders
+    takes its place only when it holds more notes: one note renamed in such a folder
+    must not hide the backup that holds all the others. Outside is judged against the
+    folders of the archive's own day, so it alone does not say that a copy holds more.
     """
     runs = _runs(records)
     if not runs:
@@ -636,7 +638,10 @@ def _holding(
         more += [copy for copy in run if _holds_more(copy, base, seen, held)]
     if not more:
         return None
-    copy = next((item for item in more if held[item.path].apart), more[0])
+    copy = more[0]
+    full = next((item for item in more if held[item.path].apart), None)
+    if full is not None and len(held[full.path].paths) > len(held[copy.path].paths):
+        copy = full
     holding: dict[str, Any] = {
         "date": copy.created,
         "folder": printable(copy.directory),

@@ -501,6 +501,67 @@ def test_a_note_deleted_on_purpose_does_not_name_an_older_full_backup(tmp_path: 
     assert "holding" not in view["card"]
 
 
+def _assert_named(real: _Real, day: datetime, held: int) -> None:
+    view = real.listed()
+
+    assert view["offered"]["date"] == _THIRD_DAY.isoformat()
+    expected = {"date": day.isoformat(), "folder": str(real.tmp / "dest"), "held": held}
+    assert view["holding"] == expected
+    assert view["card"]["holding"] == expected
+    assert real.card()["holding"] == expected
+
+
+def test_a_newer_backup_with_as_many_notes_is_named_before_an_older_full_one(
+    tmp_path: Path,
+) -> None:
+    real = _Real(tmp_path, dual=False)
+    (real.vaults.vault / "top.md").unlink()
+    real.configure("--include-docs")
+    real.run(_FIRST_DAY)
+    real.configure("--without-docs")
+    _declare(real, write="projects")
+    real.run(_SECOND_DAY)
+    (real.vaults.vault / "projects" / "b.md").unlink()
+    real.run(_THIRD_DAY)
+
+    _assert_named(real, _SECOND_DAY, 2)
+
+
+def test_a_newer_backup_with_more_notes_is_named_before_an_older_full_one(
+    tmp_path: Path,
+) -> None:
+    real = _Real(tmp_path, dual=False)
+    (real.vaults.vault / "top.md").unlink()
+    for number in range(38):
+        real.note(f"projects/first{number:02}.md")
+    real.configure("--include-docs")
+    real.run(_FIRST_DAY)
+    real.configure("--without-docs")
+    _declare(real, write="projects")
+    for number in range(60):
+        real.note(f"projects/later{number:02}.md")
+    real.run(_SECOND_DAY)
+    (real.vaults.vault / "projects" / "b.md").unlink()
+    real.run(_THIRD_DAY)
+
+    _assert_named(real, _SECOND_DAY, 100)
+
+
+def test_the_newer_of_two_full_backups_is_named(tmp_path: Path) -> None:
+    real = _Real(tmp_path, dual=False)
+    for number in range(99):
+        real.note(f"other/n{number:02}.md")
+    real.configure("--include-docs")
+    real.run(_FIRST_DAY)
+    (real.vaults.vault / "top.md").unlink()
+    real.run(_SECOND_DAY)
+    real.configure("--without-docs")
+    _declare(real, write="projects")
+    real.run(_THIRD_DAY)
+
+    _assert_named(real, _SECOND_DAY, 101)
+
+
 @pytest.mark.parametrize("counted", [True, False], ids=["counted", "not-counted"])
 def test_a_run_that_left_nothing_out_is_not_said_to_lack_notes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, counted: bool
