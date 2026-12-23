@@ -50,7 +50,7 @@ from datacron.core.policy import SystemPolicyError, load_system_policy
 from datacron.core.scope import LinkedPathError, assert_path_chain_without_links
 from datacron.core.vault import has_pending_batch_receipt
 from datacron.core.vault_writer import VaultLockBusyError, hold_sidecar_lock
-from datacron.i18n import SUPPORTED_LOCALES, t
+from datacron.i18n import DEFAULT_LOCALE, SUPPORTED_LOCALES, t
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -312,8 +312,13 @@ def read_vault_config_snapshot(
     vault_root: Path,
     *,
     settings: Settings | None = None,
+    locale: str = DEFAULT_LOCALE,
 ) -> VaultConfigSnapshot:
-    """Read `.datacron/VAULT.yaml` and return its content hash and validated values."""
+    """Read `.datacron/VAULT.yaml` and return its content hash and validated values.
+
+    ``locale`` words the refusals of an empty or oversized file for a screen; the
+    other errors stay as the parser and the validator give them.
+    """
     resolved_root = vault_root.expanduser().resolve()
     active_settings = settings or get_settings()
     cfg_path = sidecar_vault_config(resolved_root, settings=active_settings)
@@ -337,7 +342,13 @@ def read_vault_config_snapshot(
             content_hash=content_hash,
             valid=False,
             values=_dump_vault_config_values(VaultConfig()),
-            errors=[t("config_contract.vault_yaml_too_large", limit=VAULT_CONFIG_MAX_BYTES)],
+            errors=[
+                t(
+                    "config_contract.vault_yaml_too_large",
+                    locale=locale,
+                    limit=VAULT_CONFIG_MAX_BYTES,
+                )
+            ],
         )
     try:
         text = raw_bytes.decode("utf-8")
@@ -347,7 +358,7 @@ def read_vault_config_snapshot(
         payload = yaml.safe_load(text)
         if not isinstance(payload, dict):
             reason = (
-                t("config_contract.vault_yaml_empty")
+                t("config_contract.vault_yaml_empty", locale=locale)
                 if payload is None
                 else "VAULT.yaml top-level value must be a mapping"
             )
