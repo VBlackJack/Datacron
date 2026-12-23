@@ -49,6 +49,7 @@ from datacron.config_contract import (
     write_companion_profile_cas,
     write_vault_config_cas,
 )
+from datacron.core.config import get_settings
 from datacron.core.operation_log import OperationJournal, OperationRecord
 from datacron.i18n import t
 from datacron.migration import MigrationResult

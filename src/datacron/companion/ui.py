@@ -604,7 +604,7 @@ _HTML_BODY: Final[str] = """
         <p class="hint" id="why-vaults" hidden></p>
         <p class="hint" id="vaults-output-hint" data-i18n="vaults.output_hint"></p>
         <div tabindex="0" role="region" aria-label="" data-i18n-aria="vaults.output_label"
-          id="vaults-output" class="mono-box panel" tabindex="-1" hidden></div>
+          id="vaults-output" class="mono-box panel" tabindex="0" hidden></div>
         <div class="row" id="vaults-assistants" hidden>
           <p id="vaults-assistants-text"></p>
           <button class="btn" data-jump="mcp" data-i18n="mcp.open_page"></button>

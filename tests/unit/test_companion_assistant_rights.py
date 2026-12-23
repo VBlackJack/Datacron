@@ -583,7 +583,7 @@ out.doctor = items(byId("doctor-checks"))[0].children.map((c) => c.textContent);
     assert out["title"] == "To do by hand"
     assert out["label"].startswith("Claude Desktop: paste this line")
     assert out["line"] == "PASTE ME"
-    assert out["doctor"] == ["To do by hand", " Assistant memory protocols", "S"]
+    assert out["doctor"] == ["To do by hand", " Memory instructions of the assistants", "S"]
 
 
 # -- the settings that come with a folder ------------------------------------------------

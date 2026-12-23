@@ -693,7 +693,7 @@ _NO_SETTINGS_FILE = {
 
 
 def test_a_vault_without_a_settings_file_is_marked_as_nothing_to_do() -> None:
-    check = dict(_NO_SETTINGS_FILE)
+    check: dict[str, Any] = dict(_NO_SETTINGS_FILE)
 
     api._word_checks_for_panel({"checks": [check]}, "en", read_only=False)
 
