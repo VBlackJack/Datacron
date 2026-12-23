@@ -110,7 +110,7 @@ bundle à l'autre. La version de Datacron, la plateforme, la version de Python e
 notes restent en clair. Relis-le avant
 de le partager hors de ton organisation.
 
-Datacron Companion (`datacron companion`) affiche les mêmes diagnostics dans son onglet **Diagnostics**, avec un panneau **Métriques locales d'adoption & gouvernance**, et propose les boutons **Exporter l'audit (JSON)** et **Exporter l'audit (CSV)** dans l'onglet **Historique & Audit**. Pour Claude Desktop et Cursor, le panneau affiche le contrôle du protocole mémoire comme **À faire à la main**, parce que Datacron ne peut pas vérifier la ligne que tu colles toi-même ; `datacron doctor` peut encore montrer ce contrôle comme réussi.
+Datacron Companion (`datacron companion`) affiche les mêmes diagnostics dans son onglet **Diagnostics** : un verdict, puis la liste **À faire**, qui nomme la page et le bouton à utiliser quand le panneau peut faire la réparation et donne une commande sinon, et les vérifications réussies dans une liste repliée. L'onglet montre aussi la version installée, un lien vers la plus récente et un panneau **Chiffres de ce vault**. Le Companion propose les boutons **Exporter l'audit (JSON)** et **Exporter l'audit (CSV)** dans l'onglet **Historique & Audit**. Pour Claude Desktop et Cursor, le panneau affiche le contrôle du protocole mémoire comme **À faire à la main**, parce que Datacron ne peut pas vérifier la ligne que tu colles toi-même ; `datacron doctor` peut encore montrer ce contrôle comme réussi.
 
 ## Gouvernance, fraîcheur et audit temporel
 

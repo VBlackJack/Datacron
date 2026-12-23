@@ -52,8 +52,9 @@ l'admission : le chemin doit finir par `.md`, aucun composant parent ne doit com
 point ni figurer dans `excluded_folders`, et le nom de fichier ne doit pas figurer dans
 `excluded_files`, les deux venant de `VAULT.yaml` et comparés sans tenir compte de la casse. Un
 fichier que le vault contient mais que la politique exclut est refusé à tous les outils de
-lecture. Chaque entrée de `excluded_folders` et `excluded_files` est un nom unique, comparé à
-un composant de chemin n'importe où dans le vault : un `/` final est retiré, et une entrée qui
+lecture. Chaque entrée est un nom unique : celle de `excluded_folders` est comparée aux
+dossiers parents d'une note, celle de `excluded_files` à son nom de fichier, n'importe où dans
+le vault. Un `/` final est retiré, et une entrée qui
 contient encore un `/` ou un `\` est refusée au démarrage, en la nommant, au lieu d'être
 chargée comme une exclusion qui ne correspondrait jamais à rien. Sous Windows, un composant de
 chemin contenant `:` est refusé, car il désigne un flux de données alternatif NTFS.
