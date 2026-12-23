@@ -448,7 +448,8 @@ def test_the_state_asks_the_disk_once_per_root(
 
     assert readiness["folder_missing"]["field"] == "vault_path"
     assert readiness["vault_ready"] is False
-    assert asked == [docs.resolve()]
+    # The notice names every missing folder, so the memory root is looked at too, once.
+    assert asked == [docs.resolve(), memory.resolve()]
     asked.clear()
     initialize_vault(docs)
     asyncio.run(get_companion_state(profile))
@@ -785,7 +786,8 @@ out.absent = vaultCfgStatus({ valid: true, present: false }).kind;
     assert out["badge"] == ["badge badge-err", "Folder Not Found"]
     assert out["banner"] == [
         False,
-        "Folder not found: D:/gone. Plug the disk back in or fix the folder.",
+        "Folder not found: D:/gone. Plug the disk back in, or correct the folder on the "
+        "Vaults & Index page.",
     ]
     assert out["cfg"] == "error"
     assert out["bannerAfter"] is True
@@ -1071,3 +1073,134 @@ def test_the_page_marks_up_the_banner_and_the_field_errors() -> None:
     assert 'aria-describedby="mem-env-hint err-inp-mem-vault"' in html
     for input_id in ("inp-vault", "inp-mem-vault", "inp-extra-vaults", "txt-query-exp"):
         assert f'<p class="field-error" id="err-{input_id}" hidden></p>' in html
+
+
+@needs_node
+def test_an_old_diagnosis_leaves_with_the_folder_it_described(tmp_path: Path) -> None:
+    _docs, _memory, profile = _vaults(tmp_path)
+    served = json.dumps(asyncio.run(get_companion_state(profile)))
+    out = _run_page(
+        tmp_path,
+        f"const served = {served};"
+        + r"""
+const badge = document.getElementById("doctor-overall-badge");
+const box = document.getElementById("doctor-output");
+const report = { overall: "ok", checks: [] };
+const read = () => [badge.textContent, badge.className, box.textContent,
+  DOCTOR_CACHE, STATS_CACHE];
+renderState(served);
+renderDoctor(report);
+STATS_CACHE = {};
+const gone = Object.assign({}, served.readiness,
+  { folder_missing: { field: "vault_path", path: "D:/gone" } });
+renderState(Object.assign({}, served, { readiness: gone }));
+out.gone = read();
+renderState(served);
+renderDoctor(report);
+STATS_CACHE = {};
+apiCall = async () => {
+  throw Object.assign(new Error("refused"), { code: "folder_missing" });
+};
+for (const load of [loadDoctor, loadStats]) {
+  try { await load(); } catch (err) { out.code = err.code; }
+}
+out.refused = read();
+""",
+    )
+    red = [t("companion.home.status_folder_missing", locale="fr"), "badge badge-err", ""]
+    assert out["gone"] == [*red, None, None]
+    assert out["code"] == "folder_missing"
+    assert out["refused"] == [*red, None, None]
+
+
+def test_long_paths_wrap_and_the_folder_notice_and_locks_stand_out() -> None:
+    html = render_companion_html("tok", i18n=companion_i18n_bundle("en"), lang="en")
+    assert ".field-error { color: var(--error); overflow-wrap: anywhere; }" in html
+    assert ".banner p { overflow-wrap: anywhere; }" in html
+    assert "#folder-banner { border-color: var(--error); }" in html
+    locked = html[html.index(".btn[data-locked]:disabled {") :]
+    assert "opacity:" in locked[: locked.index("}")]
+    assert '<p data-i18n="app.folder_banner_locks">' in html
+    assert "Vaults & Index" in t("companion.app.folder_banner", locale="en", path="x")
+
+
+@needs_node
+def test_kept_edits_show_the_true_state_of_the_settings_file(tmp_path: Path) -> None:
+    _docs, _memory, profile = _vaults(tmp_path)
+    served = json.dumps(asyncio.run(get_companion_state(profile)))
+    out = _run_page(
+        tmp_path,
+        f"const served = {served};"
+        + r"""
+const badge = document.getElementById("lbl-vault-cfg-status");
+const stale = document.getElementById("vault-cfg-stale");
+const hash = document.getElementById("lbl-cas-hash");
+const absent = Object.assign({}, served.vault_config_snapshot,
+  { present: false, content_hash: "absent" });
+const gone = Object.assign({}, served.readiness,
+  { folder_missing: { field: "vault_path", path: "D:/gone" } });
+const away = Object.assign({}, served, { readiness: gone, vault_config_snapshot: absent });
+renderState(away);
+document.getElementById("txt-excluded").value = "mine";
+renderState(served);
+out.back = [badge.textContent, hash.textContent, stale.hidden, VAULT_CFG_BASE.hash,
+  document.getElementById("txt-excluded").value];
+renderState(away);
+out.gone = stale.hidden;
+""",
+    )
+    real = json.loads(served)["vault_config_snapshot"]["content_hash"]
+    valid = t("companion.settings.config_valid", locale="fr")
+    assert out["back"] == [valid, real, False, "absent", "mine"]
+    assert out["gone"] is True
+
+
+@needs_node
+def test_check_again_says_what_it_found_and_keeps_the_focus(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _STATE_JS
+        + r"""
+let next = state({ readiness: gone });
+refreshState = async () => { APP_STATE = next; };
+let reloads = 0;
+reloadActiveTab = async () => { reloads += 1; };
+const heading = element("title");
+const page = element("tab-home");
+page.querySelector = () => heading;
+document.querySelector = () => page;
+const footer = document.getElementById("status-message");
+await refreshAndAnnounce(true);
+out.still = [footer.textContent, reloads, PENDING_FOCUS];
+next = state({ readiness: Object.assign({}, gone,
+  { folders_missing: [missing, { field: "memory_vault_path", path: "E:/away" }] }) });
+await refreshAndAnnounce(true);
+out.both = [footer.textContent, folderNotice(next.readiness, "app.folder_banner")];
+next = state({});
+await refreshAndAnnounce(true);
+out.found = [footer.textContent, PENDING_FOCUS === heading];
+""",
+    )
+    assert out["still"] == [
+        t("companion.app.folder_still_missing", locale="en", path="D:/gone"),
+        0,
+        None,
+    ]
+    both = {"locale": "en", "path": "D:/gone", "other": "E:/away"}
+    assert out["both"] == [
+        t("companion.app.folder_still_missing_both", **both),
+        t("companion.app.folder_banner_both", **both),
+    ]
+    assert out["found"] == [t("companion.app.refreshed", locale="en"), True]
+
+
+def test_the_state_names_both_missing_folders(tmp_path: Path) -> None:
+    docs, memory, profile = _vaults(tmp_path)
+    shutil.rmtree(docs)
+    shutil.rmtree(memory)
+    readiness = asyncio.run(get_companion_state(profile))["readiness"]
+    assert readiness["folder_missing"] == {"field": "vault_path", "path": str(docs)}
+    assert readiness["folders_missing"] == [
+        {"field": "vault_path", "path": str(docs)},
+        {"field": "memory_vault_path", "path": str(memory)},
+    ]

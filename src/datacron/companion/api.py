@@ -260,6 +260,10 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "disabled_folder_missing",
             "locked_by_policy",
             "folder_banner",
+            "folder_banner_both",
+            "folder_banner_locks",
+            "folder_still_missing",
+            "folder_still_missing_both",
             "folder_check_again",
         ),
     ),
@@ -680,6 +684,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "partial_saved",
             "partial_conflict_reason",
             "nothing_to_save",
+            "values_not_from_vault",
         ),
     ),
 )
@@ -880,16 +885,26 @@ def _missing_folder(
     memory_root: Path | None,
     is_folder: Callable[[Path], bool] = _is_folder,
 ) -> tuple[str, Path] | None:
-    """Return the field and path of the first configured vault that is not a folder.
+    """Return the field and path of the first configured vault that is not a folder."""
+    return next(iter(_missing_folders(vault_root, memory_root, is_folder)), None)
+
+
+def _missing_folders(
+    vault_root: Path | None,
+    memory_root: Path | None,
+    is_folder: Callable[[Path], bool] = _is_folder,
+) -> list[tuple[str, Path]]:
+    """Return the field and path of each configured vault that is not a folder.
 
     With no vault there is nothing to miss: a memory folder the environment names is not used.
     """
     if vault_root is None:
-        return None
-    for field, path in zip(_FOLDER_FIELDS, (vault_root, memory_root), strict=True):
-        if path is not None and not is_folder(path):
-            return field, path
-    return None
+        return []
+    return [
+        (field, path)
+        for field, path in zip(_FOLDER_FIELDS, (vault_root, memory_root), strict=True)
+        if path is not None and not is_folder(path)
+    ]
 
 
 def _folder_unavailable(path: Path, field: str | None, locale: str) -> CompanionRefusalError:
@@ -1162,7 +1177,8 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
     )
     index_stats = await _read_index_stats(vault_root if vault_ready else None, settings)
     is_dual = vault_root is not None and settings.memory_root is not None
-    missing = _missing_folder(vault_root, settings.memory_root, is_folder)
+    absent = _missing_folders(vault_root, settings.memory_root, is_folder)
+    missing = absent[0] if absent else None
     return {
         "version": __version__,
         "read_only": bool(
@@ -1183,6 +1199,7 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
             "folder_missing": (
                 None if missing is None else {"field": missing[0], "path": str(missing[1])}
             ),
+            "folders_missing": [{"field": field, "path": str(path)} for field, path in absent],
             "memory_root": str(settings.memory_root) if is_dual else None,
             "memory_source": memory_source if is_dual else _MEMORY_SOURCE_NONE,
             "memory_env_unused_root": _unused_env_memory_root(

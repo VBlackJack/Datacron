@@ -922,7 +922,11 @@
       "disabled_read_only": "Unavailable: read-only mode is on. See the notice at the top of the page.",
       "disabled_write_off": "Unavailable: writing is turned off in your profile.",
       "disabled_preview_required": "Unavailable: run a preview first with the same vaults and the same number of days.",
-      "folder_banner": "Folder not found: {path}. Plug the disk back in or fix the folder.",
+      "folder_banner": "Folder not found: {path}. Plug the disk back in, or correct the folder on the Vaults & Index page.",
+      "folder_banner_both": "Folders not found: {path} and {other}. Plug the disks back in, or correct the folders on the Vaults & Index page.",
+      "folder_banner_locks": "Until then, the index, migration and compaction buttons are unavailable.",
+      "folder_still_missing": "Folder still not found: {path}.",
+      "folder_still_missing_both": "Folders still not found: {path} and {other}.",
       "folder_check_again": "Check again",
       "disabled_folder_missing": "Unavailable: a vault folder cannot be found. See the notice at the top of the page.",
       "locked_by_policy": "{label} (locked by policy)"
@@ -1312,6 +1316,7 @@
       "saved": "Settings saved.",
       "partial_conflict_reason": "they were changed elsewhere; check them, then save again",
       "nothing_to_save": "Nothing to save.",
+      "values_not_from_vault": "The settings file has changed: the values shown are not those of the vault. Refresh and accept to discard your edits to load them.",
       "partial_saved": "Partially saved: the vault configuration was saved, the preferences were not ({error})."
     },
     "migration": {

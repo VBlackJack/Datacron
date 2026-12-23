@@ -922,7 +922,11 @@
       "disabled_read_only": "Indisponible : le mode lecture seule est activé. Consultez l'avis en haut de la page.",
       "disabled_write_off": "Indisponible : l'écriture est désactivée dans votre profil.",
       "disabled_preview_required": "Indisponible : lancez d'abord un aperçu avec les mêmes vaults et le même nombre de jours.",
-      "folder_banner": "Dossier introuvable : {path}. Branchez le disque ou corrigez le dossier.",
+      "folder_banner": "Dossier introuvable : {path}. Branchez le disque, ou corrigez le dossier sur la page Vaults & Index.",
+      "folder_banner_both": "Dossiers introuvables : {path} et {other}. Branchez les disques, ou corrigez les dossiers sur la page Vaults & Index.",
+      "folder_banner_locks": "En attendant, les boutons d'index, de migration et de compaction sont indisponibles.",
+      "folder_still_missing": "Dossier toujours introuvable : {path}.",
+      "folder_still_missing_both": "Dossiers toujours introuvables : {path} et {other}.",
       "folder_check_again": "Vérifier de nouveau",
       "disabled_folder_missing": "Indisponible : un dossier de vault est introuvable. Voir l'avis en haut de la page.",
       "locked_by_policy": "{label} (verrouillé par la politique)"
@@ -1312,6 +1316,7 @@
       "saved": "Réglages enregistrés.",
       "partial_conflict_reason": "elles ont été modifiées ailleurs ; vérifiez-les, puis enregistrez de nouveau",
       "nothing_to_save": "Rien à enregistrer.",
+      "values_not_from_vault": "Le fichier de réglages a changé : les valeurs affichées ne sont pas celles du vault. Actualisez et acceptez d'abandonner vos modifications pour les charger.",
       "partial_saved": "Enregistrement partiel : la configuration du vault est enregistrée, les préférences ne le sont pas ({error})."
     },
     "migration": {

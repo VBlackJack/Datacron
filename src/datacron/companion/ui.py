@@ -207,7 +207,9 @@ textarea { font-family: var(--font-mono); min-height: 90px; resize: vertical; }
 .badge-ok { color: var(--success); }
 .badge-warn { color: var(--warning); }
 .badge-err { color: var(--error); }
-.field-error { color: var(--error); }
+.field-error { color: var(--error); overflow-wrap: anywhere; }
+.banner p { overflow-wrap: anywhere; }
+#folder-banner { border-color: var(--error); }
 .mono-box {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -270,6 +272,11 @@ html { scroll-padding-bottom: var(--status-bar-clearance); }
   color: var(--text-secondary);
   border-color: var(--card);
   cursor: not-allowed;
+}
+.btn[data-locked]:disabled {
+  background: transparent;
+  border: 1px dashed var(--text-secondary);
+  opacity: 0.5;
 }
 .list-item.selected {
   border-color: var(--accent);
@@ -353,6 +360,7 @@ _HTML_BODY: Final[str] = """
     <div id="profile-banner" class="banner" role="alert" hidden></div>
     <div id="folder-banner" class="banner" hidden>
       <p id="folder-banner-text" role="alert"></p>
+      <p data-i18n="app.folder_banner_locks"></p>
       <button class="btn" id="btn-folder-recheck" data-i18n="app.folder_check_again"></button>
     </div>
     <section id="tab-home" class="page active">
@@ -662,6 +670,8 @@ _HTML_BODY: Final[str] = """
           <h2 id="vault-cfg-errors-title" data-i18n="settings.errors_title"></h2>
           <ul id="vault-cfg-error-list"></ul>
         </div>
+        <p class="hint" id="vault-cfg-stale" role="status"
+          data-i18n="settings.values_not_from_vault" hidden></p>
         <label class="row check-row" id="row-vault-cfg-reset" hidden>
           <input type="checkbox" id="chk-vault-cfg-reset" />
           <span data-i18n="settings.reset_label"></span>
@@ -1161,12 +1171,21 @@ function homeStatus(state) {
   return status("ok", dual ? "home.status_dual" : "home.status_single");
 }
 
-function renderFolderBanner(missing) {
+// The notice naming every folder that is gone, one or both.
+function folderNotice(readiness, prefix) {
+  const first = readiness.folder_missing;
+  const all = readiness.folders_missing || [first];
+  return all.length > 1
+    ? formatText(i18nText(prefix + "_both"), { path: all[0].path, other: all[1].path })
+    : formatText(i18nText(prefix), { path: first.path });
+}
+
+function renderFolderBanner(readiness) {
+  const missing = readiness.folder_missing || null;
   const banner = document.getElementById(FOLDER_BANNER_ID);
   const line = document.getElementById("folder-banner-text");
   if (!banner || !line) return;
-  const notice = missing
-    ? formatText(i18nText("app.folder_banner"), { path: missing.path }) : "";
+  const notice = missing ? folderNotice(readiness, "app.folder_banner") : "";
   // An alert region announces each write: a refresh must not repeat the same notice.
   if (line.textContent !== notice) line.textContent = notice;
   banner.hidden = !missing;
@@ -1190,7 +1209,7 @@ function renderHome(state) {
   const status = homeStatus(state);
   setBadge(document.getElementById("home-status-badge"), status.kind,
     formatText(i18nText(status.key), status.params));
-  renderFolderBanner(missing);
+  renderFolderBanner(rdy);
 }
 
 function vaultCfgStatus(vcfg) {
@@ -1498,14 +1517,35 @@ function doctorStatusLabel(status) {
   return i18nText("doctor.status_ok") || "OK";
 }
 
-function renderDoctorEmptyHint() {
-  const badge = document.getElementById("doctor-overall-badge");
-  if (badge) {
-    badge.textContent = "";
-    badge.className = "badge";
-  }
+// With a folder gone there is no result to show and nothing to run: the badge says why.
+function renderDoctorEmptyHint(refused) {
+  const missing = refused || Boolean(
+    APP_STATE && APP_STATE.readiness && APP_STATE.readiness.folder_missing);
+  setBadge(document.getElementById("doctor-overall-badge"), missing ? "error" : "info",
+    missing ? i18nText("home.status_folder_missing") : "");
   const box = document.getElementById("doctor-output");
-  if (box) box.textContent = i18nText("doctor.empty_hint");
+  if (box) box.textContent = missing ? "" : i18nText("doctor.empty_hint");
+}
+
+function forgetDiagnosis() {
+  DOCTOR_LOADED = false;
+  DOCTOR_CACHE = null;
+  STATS_CACHE = null;
+  const stats = document.getElementById("doctor-stats-output");
+  if (stats) stats.replaceChildren();
+}
+
+// A diagnosis or metrics the server refuses leave no earlier result on screen.
+const FOLDER_REFUSAL_CODES = ["folder_missing", "not_folder", "unreachable"];
+
+async function fetchDiagnosis(path) {
+  try {
+    return await apiCall(path);
+  } catch (err) {
+    forgetDiagnosis();
+    renderDoctorEmptyHint(FOLDER_REFUSAL_CODES.includes(err.code));
+    throw err;
+  }
 }
 
 function renderDoctor(report) {
@@ -1518,6 +1558,7 @@ function renderDoctor(report) {
   });
   badge.className = "badge " + (overall === "error"
     ? "badge-err" : (overall === "warn" ? "badge-warn" : "badge-ok"));
+  badge.hidden = false;
   const box = document.getElementById("doctor-output");
   box.replaceChildren();
   const list = document.createElement("ul");
@@ -1535,7 +1576,7 @@ function renderDoctor(report) {
 }
 
 async function loadDoctor() {
-  renderDoctor(await apiCall("/api/doctor"));
+  renderDoctor(await fetchDiagnosis("/api/doctor"));
 }
 
 function renderStats(stats) {
@@ -1590,7 +1631,7 @@ function renderStats(stats) {
 }
 
 async function loadStats() {
-  renderStats(await apiCall("/api/stats"));
+  renderStats(await fetchDiagnosis("/api/stats"));
 }
 
 async function downloadAuditExport(fmt) {
@@ -2179,7 +2220,18 @@ function renderState(state) {
   const keepVaultCfg = Boolean(VAULT_CFG_BASE &&
     VAULT_CFG_BASE.hash !== state.vault_config_snapshot.content_hash &&
     VAULT_CFG_FIELDS.some((id) => id in kept));
-  if (!keepVaultCfg) renderVaultCfg(state.vault_config_snapshot);
+  if (keepVaultCfg) {
+    const summary = vaultCfgStatus(state.vault_config_snapshot);
+    setBadge(document.getElementById("lbl-vault-cfg-status"), summary.kind,
+      i18nText(summary.key));
+    document.getElementById("lbl-cas-hash").textContent =
+      state.vault_config_snapshot.content_hash;
+  } else {
+    renderVaultCfg(state.vault_config_snapshot);
+  }
+  // With a folder gone the badge and the notice already say why.
+  document.getElementById("vault-cfg-stale").hidden = !keepVaultCfg ||
+    Boolean(rdy.folder_missing);
 
   // The client and scope lists are choices of the user, not server values: keep them.
   const choices = ["sel-mcp-client", "sel-mcp-scope", "sel-migrate-scope"]
@@ -2233,6 +2285,7 @@ function renderState(state) {
   refreshActionAvailability();
   renderInboxAll();
   if (HISTORY_CACHE) renderHistory(HISTORY_CACHE);
+  if (rdy.folder_missing) forgetDiagnosis();
   if (DOCTOR_LOADED && DOCTOR_CACHE) {
     renderDoctor(DOCTOR_CACHE);
   } else {
@@ -2371,12 +2424,24 @@ async function reloadActiveTab() {
   }
 }
 
-async function refreshAndAnnounce() {
+async function refreshAndAnnounce(recheck) {
   const discard = STATE_FIELDS.some(fieldEdited) &&
     window.confirm(i18nText("app.discard_edits_confirm"));
   await refreshState(discard ? "all" : "");
+  const readiness = (APP_STATE && APP_STATE.readiness) || {};
+  // Asked about the folder: answer about it, and do not reload a page the server would refuse.
+  if (recheck && readiness.folder_missing) {
+    setStatus(folderNotice(readiness, "app.folder_still_missing"));
+    return;
+  }
   await reloadActiveTab();
   setStatus(i18nText("app.refreshed"));
+  if (recheck) {
+    // The button leaves with the notice: the focus goes to the title of the page shown.
+    const page = document.querySelector(".page.active");
+    const heading = page ? page.querySelector(".headline") : null;
+    if (heading) focusAfterAction(heading);
+  }
 }
 
 function announceMigration(mig) {
@@ -2829,7 +2894,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const globalRefreshBtn = document.getElementById("btn-global-refresh");
   globalRefreshBtn.addEventListener("click", () => runAction(globalRefreshBtn, refreshAndAnnounce));
   const recheckBtn = document.getElementById("btn-folder-recheck");
-  recheckBtn.addEventListener("click", () => runAction(recheckBtn, refreshAndAnnounce));
+  recheckBtn.addEventListener("click", () => runAction(recheckBtn, () => refreshAndAnnounce(true)));
   Object.values(FIELD_INPUTS).forEach((inputId) => {
     document.getElementById(inputId).addEventListener("input", () => clearFieldError(inputId));
   });
