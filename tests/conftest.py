@@ -26,7 +26,7 @@ import tempfile
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, NoReturn
 
 import pytest
 from pydantic.fields import FieldInfo
@@ -39,6 +39,7 @@ from _env_guard import (
     write_backup,
 )
 from datacron import doctor as doctor_mod
+from datacron import setup_wizard
 from datacron.cli_locale import ENV_CLI_LANG
 from datacron.companion import api as companion_api
 from datacron.config_contract import ENV_COMPANION_CONFIG
@@ -113,6 +114,16 @@ def _isolate_user_profile(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Pa
     for key in _PROFILE_FALLBACK_ENV_VARS:
         monkeypatch.delenv(key, raising=False)
     return profile
+
+
+def _refuse_real_registry() -> NoReturn:
+    pytest.fail("a test reached the real Windows registry: replace setup_wizard._load_winreg")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep every test out of the developer's registry; a test that needs one fakes it."""
+    monkeypatch.setattr(setup_wizard, "_load_winreg", _refuse_real_registry)
 
 
 @pytest.fixture(autouse=True)

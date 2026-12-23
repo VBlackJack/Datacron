@@ -35,9 +35,17 @@ from typing import Final
 
 import pytest
 
+from datacron.core.config import (
+    MEMORY_SUBFOLDER_NAME,
+    RUNBOOK_EXCLUDED_DIRECTORIES,
+    RUNBOOKS_SUBFOLDER_NAME,
+)
+
 _REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 _INSTALLER: Final[Path] = _REPO_ROOT / "packaging" / "windows" / "datacron-installer.iss"
 _VALIDATOR: Final[Path] = _REPO_ROOT / "scripts" / "verify_windows_install.py"
+_FRENCH: Final[Path] = _INSTALLER.with_name("datacron-french.isl")
+_MESSAGE_NAME: Final[re.Pattern[str]] = re.compile(r"^([A-Za-z0-9_]+)=", re.M)
 
 
 _ROUTINE: Final[re.Pattern[str]] = re.compile(r"^(?:function|procedure)\s+([A-Za-z_]\w*)", re.M)
@@ -48,6 +56,15 @@ _STRING_LITERAL: Final[re.Pattern[str]] = re.compile(r"'(?:[^']|'')*'")
 
 def _source() -> str:
     return _INSTALLER.read_text(encoding="utf-8")
+
+
+def _french() -> str:
+    """Return the French custom messages, which carry no language prefix."""
+    return _FRENCH.read_text(encoding="utf-8")
+
+
+def _french_has(name: str) -> bool:
+    return re.search(rf"^{name}=", _french(), re.M) is not None
 
 
 def _code_section() -> str:
@@ -164,6 +181,22 @@ def test_a_stale_unregister_is_a_warning_and_not_a_failed_install() -> None:
     assert "CustomMessage('SetupFailed')" not in warning
 
 
+def test_a_removal_that_reported_an_error_is_not_announced_as_lost() -> None:
+    """The exit code cannot say whether the entries are gone: say what is known."""
+    for name in ("ShowUnregisterFailure", "ShowProtocolRemoveFailure"):
+        box = _routine_text(name)
+        assert "mbInformation" in box, name
+        assert "mbError" not in box, name
+    french = _FRENCH.read_text(encoding="utf-8")
+    for key in ("UnregisterFailed", "ProtocolRemoveFailed"):
+        (english,) = re.findall(rf"^english\.{key}=(.+)$", _source(), re.M)
+        (translated,) = re.findall(rf"^{key}=(.+)$", french, re.M)
+        assert english.startswith("Datacron reported an error"), key
+        assert "could not" not in english, key
+        assert translated.startswith("Datacron a signalé une erreur"), key
+        assert "n'a pas pu" not in translated, key
+
+
 def _validator_module() -> ModuleType:
     """Load the disposable-machine validator without installing anything.
 
@@ -197,6 +230,7 @@ def test_each_installer_finding_has_a_scenario_that_would_catch_it() -> None:
         "user_path_entry_preserved",
         "superseded_unregistration_warns",
         "silent_without_vault_refused",
+        "refused_folder_change_keeps_the_previous_one",
     } <= names
     assert "RESETCONFIG" in module._MANUAL_STEP, "the wizard step is still owed and must say so"
 
@@ -205,9 +239,16 @@ def test_dual_vault_memory_field_is_exposed_and_wired() -> None:
     """The Windows installer wizard exposes and wires the optional Dual-Vault memory folder."""
     body = _source()
     assert "english.MemoryVaultLabel=" in body
-    assert "french.MemoryVaultLabel=" in body
+    assert _french_has("MemoryVaultLabel")
+    _assert_one_folder_per_page(body)
     assert "VaultPage.Add(CustomMessage('PrimaryVaultLabel'));" in body
-    assert "VaultPage.Add(CustomMessage('MemoryVaultLabel'));" in body
+    assert "MemoryPage.Add(CustomMessage('MemoryVaultLabel'));" in body
+    skip = _routine_text("ShouldSkipPage")
+    assert "(PageID = VaultPage.ID) or (PageID = MemoryPage.ID)" in skip
+    assert "Result := not MemoryCheckBox.Checked" in skip
+    wanted = _routine_text("WantedMemoryVaultPath")
+    assert "if MemoryCheckBox.Checked then" in wanted
+    assert "Trim(MemoryPage.Values[0])" in wanted
     assert "MemoryVaultPath := NormalizePathEntry(SelectedMemoryVaultPath);" in body
     assert "' --memory-vault ' + QuotedArgument(MemoryVaultPath)" in body
     assert "Parameters := Parameters + ' --no-write';" in body
@@ -217,8 +258,12 @@ def test_optional_runbook_folder_is_exposed_and_wired() -> None:
     """The wizard offers an optional runbooks folder and hands it to setup only when set."""
     body = _source()
     assert "english.RunbookVaultLabel=" in body
-    assert "french.RunbookVaultLabel=" in body
-    assert "VaultPage.Add(CustomMessage('RunbookVaultLabel'));" in body
+    assert _french_has("RunbookVaultLabel")
+    _assert_one_folder_per_page(body)
+    assert "RunbookPage.Add(CustomMessage('RunbookVaultLabel'));" in body
+    skip = _routine_text("ShouldSkipPage")
+    assert "(PageID = RunbookPage.ID)" in skip
+    assert "Result := (not RunbookCheckBox.Checked) or" in skip
     assert "RunbookVaultPath := NormalizePathEntry(SelectedRunbookVaultPath);" in body
     assert "if RunbookVaultPath <> '' then\n    Parameters := Parameters + ' --runbook-vault '" in (
         body.replace("\r\n", "\n")
@@ -230,9 +275,9 @@ def test_enterprise_presets_are_exposed_and_wired() -> None:
     """The installer exposes enterprise presets in wizard and silent modes."""
     body = _source()
     assert "english.PresetEnterpriseReadOnly=" in body
-    assert "french.PresetEnterpriseReadOnly=" in body
+    assert _french_has("PresetEnterpriseReadOnly")
     assert "english.PresetTeamRunbook=" in body
-    assert "french.PresetTeamRunbook=" in body
+    assert _french_has("PresetTeamRunbook")
     assert "PresetNameEnterpriseReadOnly = 'enterprise-readonly'" in body
     assert "PresetNameTeamRunbook = 'team-runbook'" in body
     assert "CommandLineValue('PRESET')" in body
@@ -291,10 +336,13 @@ def test_enterprise_readonly_never_passes_or_records_a_runbook_folder() -> None:
     assert guard in prepare
     assert "PresetReadOnlyRunbookConflict" in prepare
     assert "english.PresetReadOnlyRunbookConflict=" in body
-    assert "french.PresetReadOnlyRunbookConflict=" in body
-    # The wizard disables the field for that preset and does not prefill it.
-    assert "VaultPage.Edits[2].Enabled := RunbookEnabled;" in body
-    assert "VaultPage.Buttons[2].Enabled := RunbookEnabled;" in body
+    assert _french_has("PresetReadOnlyRunbookConflict")
+    # The wizard disables the box for that preset, skips its page and does not prefill it.
+    assert "RunbookCheckBox.Enabled := RunbookEnabled;" in body
+    assert (
+        "Result := (not RunbookCheckBox.Checked) or (PresetPage.SelectedValueIndex = 1)"
+        in _routine_text("ShouldSkipPage")
+    )
     assert "then\n    InitialRunbookPath := ''\n  else" in body
 
 
@@ -306,13 +354,16 @@ def test_readonly_preset_confirms_before_dropping_a_typed_runbook_folder() -> No
     ]
     assert "(not WizardSilent) and (CurPageID = PresetPage.ID) and" in nxt
     assert "(PresetPage.SelectedValueIndex = 1) and" in nxt
-    assert "(Trim(VaultPage.Values[2]) <> '')" in nxt
+    assert "(WantedRunbookVaultPath <> '')" in nxt
+    wanted = _routine_text("WantedRunbookVaultPath")
+    assert "if RunbookCheckBox.Checked then" in wanted
+    assert "Trim(RunbookPage.Values[0])" in wanted
     assert "CustomMessage('PresetReadOnlyRunbookDrop')" in nxt
     assert "MB_YESNO" in nxt
     assert "= IDYES;" in nxt
     # The confirmation is localized both ways.
     assert "english.PresetReadOnlyRunbookDrop=" in body
-    assert "french.PresetReadOnlyRunbookDrop=" in body
+    assert _french_has("PresetReadOnlyRunbookDrop")
     # The command-line conflict applies only to a preset passed on the command line.
     prepare = body[
         body.index("function PrepareToInstall") : body.index("function UserPathContains")
@@ -322,6 +373,360 @@ def test_readonly_preset_confirms_before_dropping_a_typed_runbook_folder() -> No
         "NormalizePreset(CommandLineValue('PRESET')) = PresetNameEnterpriseReadOnly"
         in prepare[at - 300 : at]
     )
+
+
+def test_both_languages_hold_exactly_the_same_messages() -> None:
+    """A message missing in one language stops the compilation, on the runner only."""
+    body = _source()
+    english = re.findall(r"^english\.([A-Za-z0-9_]+)=", body, re.M)
+    french = _MESSAGE_NAME.findall(_french().split("[CustomMessages]", 1)[1])
+
+    assert len(english) > 40, "the message scan found almost nothing, so it is broken"
+    assert sorted(french) == sorted(english)
+    assert len(set(english)) == len(english)
+    assert not re.search(r"^french\.", body, re.M), "French lives in the .isl alone"
+    assert '"compiler:Languages\\French.isl,datacron-french.isl"' in body
+
+
+def test_the_french_file_is_utf8_without_a_byte_order_mark_and_is_accented() -> None:
+    raw = _FRENCH.read_bytes()
+
+    assert not raw.startswith(b"\xef\xbb\xbf")
+    text = raw.decode("utf-8")
+    for word in ("écriture", "mémoire", "créer", "été", "Vérif".lower()):
+        assert word in text, word
+
+
+def _routine_text(name: str) -> str:
+    body = _source()
+    start = re.search(rf"^(?:function|procedure) {name}\b", body, re.M)
+    assert start is not None, name
+    following = re.search(r"^(?:function|procedure) ", body[start.end() :], re.M)
+    end = len(body) if following is None else start.end() + following.start()
+    return body[start.start() : end]
+
+
+def _assert_one_folder_per_page(body: str) -> None:
+    """Inno refuses Next while any field of a folder page is empty.
+
+    A page with a second, optional field can therefore not be left with its
+    default choices, which is what stopped every new interactive install.
+    """
+    for page in ("VaultPage", "MemoryPage", "RunbookPage"):
+        assert body.count(f"{page}.Add(") == 1, page
+    assert "VaultPage.Values[1]" not in body
+    assert "VaultPage.Values[2]" not in body
+
+
+def test_existing_configuration_is_read_from_the_folder_setup_will_use() -> None:
+    refresh = _routine_text("RefreshExistingConfig")
+    assert refresh.index("WantedMemoryVaultPath") < refresh.index("VaultPage.Values[0]")
+    assert "ReinstallPage.SelectedValueIndex := ResetSwitchDefault" in refresh
+    skip = _routine_text("ShouldSkipPage")
+    assert skip.index("else if PageID = ReinstallPage.ID") < skip.index("RefreshExistingConfig;")
+
+
+def test_folder_combinations_setup_refuses_are_refused_on_their_page() -> None:
+    notes = _routine_text("NotesFolderAccepted")
+    assert "GetEnv('USERPROFILE')" in notes
+    memory = _routine_text("MemoryFolderAccepted")
+    assert "PathIsInside(MemoryPage.Values[0], VaultPage.Values[0])" in memory
+    assert "PathIsInside(VaultPage.Values[0], MemoryPage.Values[0])" in memory
+    runbook = _routine_text("RunbookFolderAccepted")
+    assert "Result := PathIsInside(Folder, Notes)" in runbook
+    assert "MemoryCheckBox" not in runbook, "an unticked box exempts no folder"
+    nxt = _routine_text("NextButtonClick")
+    for page, check in (
+        ("VaultPage", "NotesFolderAccepted"),
+        ("MemoryPage", "MemoryFolderAccepted"),
+        ("RunbookPage", "RunbookFolderAccepted"),
+    ):
+        assert re.search(rf"CurPageID = {page}\.ID then\s+(begin\s+)?Result := {check}", nxt), page
+    assert nxt.index("if WizardSilent then") < nxt.index("Result := NotesFolderAccepted")
+
+
+def test_an_update_records_the_folders_only_after_setup_wrote_them() -> None:
+    """A setup that fails must leave the assistants and the remembered folder alone."""
+    setup = _routine_text("RunDatacronSetup")
+    run = setup.index("RunSetupCommand(")
+
+    first_install = setup.index("if not Updating then")
+    assert first_install < setup.index("RecordVaultFolders") < run
+    assert setup.index("if Updating and EntriesWritten then") > run
+    assert setup.rindex("RecordVaultFolders") > run
+    assert setup.index("'unregister ") > run
+    assert "--scope project --vault" in setup
+    assert "--scope both" not in setup
+    assert "SetupMarkers.IndexOf(MarkerEntriesWritten)" in setup
+    assert setup.count("InstallerVaultValue") == 0, "one writer of the folders"
+
+
+def test_a_setup_without_the_marker_option_runs_as_before() -> None:
+    body = _source()
+    helper = _routine_text("RunSetupCommand")
+
+    assert "MarkerOption = '--installer-markers';" in body
+    assert "(ResultCode = UsageExitCode) and MarkerOptionRefused" in helper
+    assert "RunDatacronCaptured(ExecutablePath, Parameters, ResultCode)" in helper
+    assert "MarkerOptionRefused := True;" in _routine_text("CaptureSetupLine")
+
+
+def test_a_write_allowlist_of_the_previous_folder_is_taken_back_and_restorable() -> None:
+    setup = _routine_text("RunDatacronSetup")
+    take = _routine_text("TakeBackCreatedWriteEnv")
+
+    assert take.index("if Value <> AddedValue then") < take.index("RegDeleteValue")
+    removal = setup.index("TakeBackCreatedWriteEnv(StaleWriteEnv)")
+    assert setup.index("if FolderChanged then") < removal
+    assert removal < setup.index("HadWriteEnv := RegValueExists") < setup.index("RunSetupCommand(")
+    assert "RestoreWriteEnv(StaleWriteEnv)" in setup
+
+
+def test_an_update_asks_before_moving_the_assistants_back_to_an_older_folder() -> None:
+    guard = _routine_text("AssistantFoldersAccepted")
+
+    for condition in (
+        "AssistantsProbed",
+        "CommandLineValue('VAULT') <> ''",
+        "Trim(PreviousVaultPath) = ''",
+        "SameFolder(Shown, PreviousVaultPath)",
+    ):
+        assert guard.index(condition) < guard.index("ReadAssistantFolders("), condition
+    assert "CustomMessage('ProbeQuestion')" in guard
+    assert "MB_YESNO" in guard
+    assert "IDYES" in guard
+    assert guard.index("UseAssistantFolders(") < guard.index("Result := False;")
+    nxt = _routine_text("NextButtonClick")
+    assert nxt.index("if WizardSilent then") < nxt.index("AssistantFoldersAccepted")
+
+
+def test_the_folder_probe_changes_nothing_when_it_cannot_answer() -> None:
+    probe = _routine_text("ReadAssistantFolders")
+
+    assert "ExtractTemporaryFile('datacron.exe')" in probe
+    assert "Trim(String(Status)) <> 'ok'" in probe
+    assert "' installer-probe > '" in probe
+    assert "except" in probe
+    assert "= 'agreed' then" in probe
+    assert "RunDatacronCaptured" not in probe
+    assert "Mark" not in probe, "a failed probe is not a failed or warned setup"
+
+
+def test_the_write_box_shows_what_the_adopted_assistants_can_do() -> None:
+    adopt = _routine_text("UseAssistantFolders")
+
+    assert "AssistantVaultPath := Folder;" in adopt
+    assert "InitialWriteEnabled := Writable = 'yes';" in adopt
+    assert "WritePage.Values[0] := InitialWriteEnabled;" in adopt
+    assert "UseAssistantMemory(Folder, Memory);" in adopt
+    assert "RunbookCheckBox.Checked := False;" in _routine_text("UseAssistantMemory")
+
+
+def test_a_ticked_write_box_follows_a_change_of_folder_only_in_the_wizard() -> None:
+    choice = _routine_text("WriteChoice")
+    silent, wizard = choice.split("else if WritePage.Values[0] and not InitialWriteEnabled", 1)
+    assert "NotesFolderChanged" not in silent, "silent mode needs /ENABLEWRITE"
+    assert "else if WritePage.Values[0] and NotesFolderChanged then" in wizard
+    changed = _routine_text("NotesFolderChanged")
+    assert "(Trim(PreviousVaultPath) <> '')" in changed
+    assert "not SameFolder(SelectedVaultPath, PreviousVaultPath)" in changed
+    assert "not SameFolder(SelectedVaultPath, AssistantVaultPath)" in changed
+
+
+def test_read_only_is_lifted_only_after_a_question_answered_yes() -> None:
+    body = _source()
+    ask = _routine_text("AskToLiftReadOnly")
+    assert "WritePage.Values[0] and (not InitialWriteEnabled)" in ask
+    assert "MB_YESNO or MB_DEFBUTTON2" in ask
+    assert "IDNO" in ask
+    applied = _routine_text("ReadOnlyAppliedByProfile")
+    assert "Recorded <> PresetNameEnterpriseReadOnly" in applied
+    assert "GetEnv(PolicyFileVariable) = ''" in applied
+    assert "not FileExists(ExpandConstant(SystemPolicyFile))" in applied
+    setup = _routine_text("RunDatacronSetup")
+    assert body.count("' --no-read-only'") == 1
+    assert "if LiftReadOnly then\n    Parameters := Parameters + ' --no-read-only';" in setup
+    assert "ReadOnlyRemovalAccepted and (SelectedPresetValue = '')" in setup
+    assert setup.index("else if SetupCode <> 0 then") < setup.index("InstallerPresetValue")
+    assert "SetupMarkers.IndexOf(MarkerReadOnlyKept)" in setup
+
+
+def test_the_ready_page_repeats_the_folders_and_the_permission() -> None:
+    memo = _routine_text("UpdateReadyMemo")
+    for name in ("SelectedVaultPath", "SelectedMemoryVaultPath", "SelectedRunbookVaultPath"):
+        assert name in memo
+    for forbidden in ("Effective", "Values[", "PreviousVaultPath"):
+        assert forbidden not in memo, forbidden
+    assert "ResetConfigurationRequested" in memo
+    assert "MemoDirInfo" in memo
+    line = _routine_text("ReadyWriteLine")
+    assert "WriteChoice" in line
+    for message in ("ReadyWriteYes", "ReadyWriteNo", "ReadyWriteUnchanged", "ReadyWriteNewFolder"):
+        assert f"CustomMessage('{message}')" in line
+
+
+def test_a_no_to_the_read_only_question_leaves_writing_off_everywhere() -> None:
+    """The No unticks the box: no --enable-write, no record, and the last page says no."""
+    ask = _routine_text("AskToLiftReadOnly")
+    refused = ask[ask.index("if not ReadOnlyRemovalAccepted then") :]
+    assert "WritePage.Values[0] := False;" in refused
+    assert "WritePage.Values[1] := False;" in refused
+    assert "ReadOnlyRemovalDeclined := True;" in refused
+    assert ask.index("if not WritePage.Values[0] then") < ask.index(
+        "ReadOnlyRemovalDeclined := False;"
+    ), "leaving the unticked page again keeps the No"
+    line = _routine_text("ReadyWriteLine")
+    assert line.index("Choice = WriteChoiceEnable then") < line.index("ReadOnlyRemovalDeclined")
+    assert line.index("ReadOnlyRemovalDeclined") < line.index("'ReadyWriteReadOnly'")
+
+
+def test_a_permission_the_read_only_mode_blocks_is_never_remembered() -> None:
+    setup = _routine_text("RunDatacronSetup")
+    granted = setup[setup.index("(Choice = WriteChoiceEnable) then") :]
+    assert granted.index("if ReadOnlyKept then") < granted.index("InstallerWriteValue, '1'")
+    assert "if WritePage.Values[0] and (not ReadOnlyKept) then" in setup
+
+
+def test_an_unticked_box_on_a_new_folder_is_not_called_unchanged() -> None:
+    line = _routine_text("ReadyWriteLine")
+    new = line.index("(Trim(PreviousVaultPath) = '') or NotesFolderChanged")
+    assert new < line.index("'ReadyWriteNotAllowedYet'") < line.index("'ReadyWriteUnchanged'")
+
+
+def test_the_folder_the_assistants_use_is_remembered_whatever_the_answer() -> None:
+    """After a No, choosing the recorded folder still moves the assistants."""
+    guard = _routine_text("AssistantFoldersAccepted")
+    assert guard.index("AssistantVaultPath := Folder;") < guard.index("'ProbeQuestion'")
+    changed = _routine_text("NotesFolderChanged")
+    known, unknown = changed.split("else", 1)
+    assert "if AssistantVaultPath <> '' then" in known
+    assert "PreviousVaultPath" not in known
+    assert "PreviousVaultPath" in unknown
+
+
+def test_folders_are_compared_by_what_they_are_not_by_their_spelling() -> None:
+    identity = _routine_text("FolderIdentity")
+    assert "GetFinalPathNameByHandleW(" in identity
+    assert "CloseHandle(Handle);" in identity
+    assert "except" in identity
+    assert "FolderIdentity(First), FolderIdentity(Second)" in _routine_text("SameFolder")
+    assert "not SameFolder(PreviousVaultPath, VaultPath)" in _routine_text("RunDatacronSetup")
+    for name in ("AssistantFoldersAccepted", "NotesFolderChanged"):
+        assert "NormalizePathEntry" not in _routine_text(name), name
+
+
+def test_another_memory_folder_is_shown_before_the_update_moves_it() -> None:
+    guard = _routine_text("AssistantFoldersAccepted")
+    assert "Result := AssistantMemoryAccepted(Folder, Memory);" in guard
+    memory = _routine_text("AssistantMemoryAccepted")
+    for kept in ("CommandLineValue('MEMORYVAULT')", "MemoryCheckBox.Checked <>"):
+        assert memory.index(kept) < memory.index("UseAssistantMemory("), kept
+    assert "CustomMessage('ProbeMemoryQuestion'), [Theirs, Shown]" in memory
+    assert memory.index("<> IDYES then") < memory.rindex("UseAssistantMemory(")
+    assert memory.rindex("UseAssistantMemory(") < memory.index("Result := False;")
+
+
+def test_the_write_box_follows_the_probe_on_the_same_folder_and_is_recorded() -> None:
+    guard = _routine_text("AssistantFoldersAccepted")
+    assert "ShowAssistantWrite(Writable);" in guard
+    show = _routine_text("ShowAssistantWrite")
+    assert "(Writable <> 'yes') and (Writable <> 'no')" in show
+    assert "WritePage.Values[0] <> InitialWriteEnabled" in show, "a box touched by hand stays"
+    answer = _routine_text("WriteBoxIsTheAnswer")
+    assert "(not WizardSilent)" in answer
+    assert "(SelectedPresetValue = '')" in answer
+    assert "NotesFolderChanged or" in answer
+    assert "else if WriteBoxIsTheAnswer then" in _routine_text("RunDatacronSetup")
+
+
+def test_an_unticked_runbooks_box_names_the_default_folder() -> None:
+    """setup keeps the folder an entry holds, so dropping one means naming another."""
+    dropped = _routine_text("RunbooksFolderDropped")
+    for condition in (
+        "(not WizardSilent)",
+        "(SelectedPresetValue <> PresetNameEnterpriseReadOnly)",
+        "(not RunbookCheckBox.Checked)",
+        "not FileExists(ExpandConstant(SystemPolicyFile))",
+        "PathIsInside(PreviousRunbookVaultPath, VaultPath)",
+    ):
+        assert condition in dropped, condition
+    setup = _routine_text("RunDatacronSetup")
+    assert "else if RunbooksFolderDropped then" in setup
+    assert "QuotedArgument(DefaultRunbookVaultPath)" in setup
+    assert "RunbooksSubfolder = '_runbooks';" in _source()
+
+
+def test_the_folder_probe_is_given_a_limit() -> None:
+    probe = _routine_text("ReadAssistantFolders")
+    assert "ewNoWait" in probe
+    assert "Waited < ProbeTimeoutMs" in probe
+    assert "'/F /T /IM ' + ProbeExecutable" in probe, "only the probe is ended"
+    assert "ProbeExecutable = 'datacron-folder-probe.exe';" in _source()
+
+
+def test_unticking_a_memory_box_this_installer_ticked_is_a_choice() -> None:
+    adopt = _routine_text("UseAssistantMemory")
+    assert adopt.index("MemoryCheckBox.Checked := ") < adopt.index(
+        "AssistantMemoryShown := MemoryCheckBox.Checked;"
+    )
+    assert "AssistantMemoryShown := MemoryCheckBox.Checked;" in _routine_text("InitializeWizard")
+    single = _routine_text("SingleVaultRequested")
+    assert "((Trim(PreviousMemoryVaultPath) <> '') or AssistantMemoryShown) and" in single
+    assert "(not MemoryCheckBox.Checked)" in single
+
+
+def test_folders_kept_from_the_assistants_record_the_box_shown() -> None:
+    """A mixed answer about writing must not leave an older '1' recorded."""
+    assert "AssistantFoldersAdopted := True;" in _routine_text("UseAssistantFolders")
+    assert "AssistantFoldersAdopted := False;" in _routine_text("InitializeWizard")
+    answer = _routine_text("WriteBoxIsTheAnswer")
+    assert "(NotesFolderChanged or AssistantFoldersAdopted or" in answer
+
+
+def test_both_folder_questions_untick_a_runbooks_folder_left_outside() -> None:
+    memory = _routine_text("UseAssistantMemory")
+    assert "not PathIsInside(Runbook, VaultPage.Values[0])" in memory
+    assert "not PathIsInside(Runbook, WantedMemoryVaultPath)" in memory
+    assert "RunbookCheckBox.Checked := False;" in memory
+    assert "RunbookCheckBox" not in _routine_text("UseAssistantFolders")
+    assert "UseAssistantMemory(" in _routine_text("AssistantMemoryAccepted")
+
+
+def test_the_runbooks_page_judges_the_memory_folder_setup_will_be_given() -> None:
+    """The memory page keeps its text once its box is unticked."""
+    will_use = _routine_text("MemoryFolderSetupWillUse")
+    assert "Result := WantedMemoryVaultPath;" in will_use
+    assert "(Result = '') and (not SingleVaultRequested)" in will_use
+    assert "GetEnv(MemoryRootVariable)" in will_use
+    runbook = _routine_text("RunbookFolderAccepted")
+    assert "Memory := MemoryFolderSetupWillUse;" in runbook
+    assert "MemoryPage" not in runbook
+    assert "CustomMessage('RunbookOutsideNotes'), [Folder, Notes]" in runbook
+
+
+def test_the_runbooks_page_refuses_what_setup_does_not_serve() -> None:
+    runbook = _routine_text("RunbookFolderAccepted")
+    assert "Result := PathIsInside(Folder, AddBackslash(Memory) + RunbooksSubfolder)" in runbook
+    assert "Result := not RunbookFolderReserved(Folder, Notes, Memory);" in runbook
+    reserved = _routine_text("RunbookFolderReserved")
+    for name in sorted(RUNBOOK_EXCLUDED_DIRECTORIES):
+        assert f"'\\{name}\\'" in reserved, name
+    for name in ("MemorySubfolder", "RunbooksSubfolder"):
+        assert f"AddBackslash(Notes) + {name}" in reserved, name
+    assert f"MemorySubfolder = '{MEMORY_SUBFOLDER_NAME}';" in _source()
+    assert f"RunbooksSubfolder = '{RUNBOOKS_SUBFOLDER_NAME}';" in _source()
+    assert "GetEnv('USERPROFILE')" in _routine_text("MemoryFolderAccepted")
+
+
+def test_the_page_texts_say_what_the_pages_do() -> None:
+    body = _source()
+    french = _french()
+    assert "or _runbooks in the memory folder. Without" in body
+    assert "ou _runbooks dans le dossier de la mémoire. Sans" in french
+    assert "current permission when Datacron can read it" in body
+    assert "l'autorisation actuelle quand Datacron peut la lire" in french
+    assert "are optional. On a first install" in body
+    assert "sont facultatives. À la première installation" in french
 
 
 _BASE_ARGUMENTS: Final[list[str]] = [
@@ -343,10 +748,10 @@ def _validate(extra: list[str]) -> None:
     module._validate_arguments(parser, parser.parse_args([*_BASE_ARGUMENTS, *extra]))
 
 
-def test_the_validator_knows_both_ripgrep_scenarios_without_changing_the_seven() -> None:
-    """The ripgrep scenarios are optional: the original seven and their order stay."""
+def test_the_validator_knows_both_ripgrep_scenarios_without_changing_the_others() -> None:
+    """The ripgrep scenarios are optional: the eight that always run stay as they are."""
     module = _validator_module()
-    assert len(module._SCENARIOS) == 7
+    assert len(module._SCENARIOS) == 8
     optional = {name: required for name, _run, required in module._OPTIONAL_SCENARIOS}
 
     assert set(optional) == {

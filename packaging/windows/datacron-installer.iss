@@ -74,7 +74,7 @@ SignedUninstaller=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
-Name: "french"; MessagesFile: "compiler:Languages\French.isl"
+Name: "french"; MessagesFile: "compiler:Languages\French.isl,datacron-french.isl"
 
 [CustomMessages]
 english.ReinstallCaption=Existing Datacron configuration
@@ -82,16 +82,29 @@ english.ReinstallDescription=Choose what this installation should do with the se
 english.ReinstallSubCaption=Keep preserves your configuration and generated index. Reset removes them before setup; note identities, audit data, logs, and Markdown files remain unchanged.
 english.KeepConfig=Keep my current Datacron configuration (recommended)
 english.ResetConfig=Reset configuration and rebuild the generated index
-english.VaultPageCaption=Markdown vault (Single-Vault or Dual-Vault)
-english.VaultPageDescription=Choose the folder(s) Datacron should serve.
-english.VaultPageSubCaption=You can start with an empty folder and add Markdown notes later. Optional Dual-Vault mode: leave the second field empty to keep everything in one folder, or pick a dedicated Memory Vault folder so Datacron stores .datacron/ and _memory/ separately while keeping your documentation folder untouched.
-english.PrimaryVaultLabel=Primary documentation vault:
-english.MemoryVaultLabel=Dedicated Memory Vault (optional Dual-Vault mode - leave empty for Single-Vault):
-english.RunbookVaultLabel=Runbooks folder, inside one of the vaults above (optional - leave empty for _runbooks beside _memory):
+english.VaultPageCaption=Your notes folder
+english.VaultPageDescription=Choose the folder of the notes Datacron serves.
+english.VaultPageSubCaption=You can start with an empty folder and add Markdown notes later. The two folder boxes below are optional. On a first install, leaving them unticked keeps everything in this one folder.
+english.PrimaryVaultLabel=Documentation vault folder:
+english.MemoryCheck=Keep the memory in a separate folder
+english.MemoryPageCaption=Memory folder
+english.MemoryPageDescription=Choose where Datacron keeps its memory.
+english.MemoryPageSubCaption=Datacron stores .datacron/ and _memory/ there and leaves your documentation folder untouched. Choose a folder outside the notes folder.
+english.MemoryVaultLabel=Memory vault folder:
+english.RunbookCheck=Use a dedicated runbooks folder
+english.RunbookPageCaption=Runbooks folder
+english.RunbookPageDescription=Choose where your runbooks live.
+english.RunbookPageSubCaption=Choose a folder inside the notes folder, or _runbooks in the memory folder. Without a dedicated folder, runbooks go to _runbooks beside _memory.
+english.RunbookVaultLabel=Runbooks folder:
+english.FolderProfileRoot=Choose a folder of your own, not your whole user folder.
+english.MemoryOverlap=The memory folder must be outside the notes folder.%n%nNotes: %1%nMemory: %2
+english.RunbookOutside=The runbooks folder must be inside the notes folder, or be _runbooks in the memory folder or a folder under it.%n%nRunbooks: %1%nNotes: %2%nMemory: %3
+english.RunbookOutsideNotes=The runbooks folder must be inside the notes folder. To put it in a separate memory folder, tick the memory box on the first page.%n%nRunbooks: %1%nNotes: %2
+english.RunbookReserved=Datacron cannot serve runbooks from this folder. Choose another one: not .git or a Confluence export folder, and, with a separate memory, not _memory or _runbooks in the notes folder.%n%nRunbooks: %1
 english.IndexNow=Index this vault now
 english.WritePageCaption=Allow note writing
 english.WritePageDescription=Choose whether your AI assistants can create notes.
-english.WritePageSubCaption=By default, your AI assistants (Claude, Cursor...) can READ your notes but never change them. Check the first box to also let them create and update notes - only inside three dedicated subfolders (_memory, _drafts, _journal; in Dual-Vault mode, _memory lives in your Memory Vault). Everything else stays untouched. The box shows the choice this installer last recorded; leaving it as it is keeps the current permission, and unchecking a checked box removes it.
+english.WritePageSubCaption=By default, your AI assistants (Claude, Cursor...) can READ your notes but never change them. Check the first box to also let them create and update notes - only inside three dedicated subfolders (_memory, _drafts, _journal; in Dual-Vault mode, _memory lives in your Memory Vault). Everything else stays untouched. The box shows the current permission when Datacron can read it, otherwise the last choice made in this installer; it stays unchecked when you keep assistants whose permissions differ. Leaving it as it is keeps the current permission, and unchecking a checked box removes it. After a change of notes folder, check the box to write in the new one.
 english.EnableWriteTools=Let my AI assistants write notes (in 3 dedicated subfolders only)
 english.MachineWideWrite=Remember this permission for AI assistants installed later
 english.VaultRequiredSilent=/VAULT=<path> is required for a silent Datacron installation.
@@ -103,11 +116,28 @@ english.SetupOutputTail=Last lines reported by datacron:
 english.OpenCompanion=Open Datacron Companion
 english.PathFailed=Datacron could not add its application folder to your user PATH.
 english.DirectoryFailed=Datacron could not create the selected vault folder:
-english.RegistryFailed=Datacron could not save the selected vault for reinstall and uninstall. Automatic setup was not started.
+english.RegistryFailed=Datacron could not save the selected vault for reinstall and uninstall.
+english.ProbeCaption=Checking which folder your AI assistants use
+english.ProbeDescription=Datacron only reads their configuration.
+english.ProbeQuestion=Your AI assistants use %1, not %2.%n%nKeep %1?
+english.ProbeMemoryQuestion=Your AI assistants keep their memory in %1, not in %2.%n%nKeep %1?
+english.ReadOnlyQuestion=Your assistants are in read-only mode. Allow them to write notes?
+english.ReadOnlyKept=Your assistants are still in read-only mode: saving notes stays blocked.
+english.ReadyNotes=Your notes:
+english.ReadyMemory=Memory folder:
+english.ReadyRunbooks=Runbooks folder:
+english.ReadyWriteYes=AI assistants can write: yes
+english.ReadyWriteNewFolder=AI assistants can write: yes, in the new folder
+english.ReadyWriteNo=AI assistants can write: no
+english.ReadyWriteUnchanged=AI assistants can write: unchanged
+english.ReadyWriteNotAllowedYet=AI assistants can write: no, unless you already allowed it in this folder
+english.ReadyWriteReadOnly=AI assistants can write: no (read-only mode)
+english.ReadyReset=Your synonyms and folder rules will be erased. Your notes stay.
+english.WriteEnvRemoved=The permission to write that was remembered for AI assistants installed later named the previous notes folder, so it was removed.
 english.ResetFailed=Datacron could not reset its configuration and generated index. Close every AI application using Datacron, then run the installer again.
-english.UnregisterFailed=Datacron could not remove every MCP client entry. The operation will continue; review the client configurations manually.
+english.UnregisterFailed=Datacron reported an error while removing MCP client entries. The operation will continue; check the client configurations manually.
 english.ProtocolFailed=Datacron was registered, but its memory instructions could not be installed in every detected AI client. Run Datacron Setup again or use "datacron protocol install --client all".
-english.ProtocolRemoveFailed=Datacron could not remove every installed memory-instruction block. The operation will continue; review the client instruction files manually.
+english.ProtocolRemoveFailed=Datacron reported an error while removing the memory-instruction blocks. The operation will continue; check the client instruction files manually.
 english.SetupStartFailed=Could not start datacron.exe.
 english.SetupExitCode=datacron setup returned exit code %1.
 english.WriteSwitchConflict=/ENABLEWRITE and /DISABLEWRITE cannot be combined.
@@ -123,52 +153,6 @@ english.PresetWriteConflict=/PRESET=enterprise-readonly cannot be combined with 
 english.PresetRunbookWriteConflict=/PRESET=team-runbook cannot be combined with /DISABLEWRITE.
 english.PresetReadOnlyRunbookDrop=The runbooks folder you entered will be ignored with the Enterprise Read-Only preset, which does not use runbooks. Continue with this preset?
 english.PresetReadOnlyRunbookConflict=/PRESET=enterprise-readonly cannot be combined with /RUNBOOKVAULT=. The Enterprise Read-Only preset does not use a runbooks folder.
-french.ReinstallCaption=Configuration Datacron existante
-french.ReinstallDescription=Choisissez ce que cette installation doit faire avec le vault selectionne.
-french.ReinstallSubCaption=Garder conserve la configuration et l'index genere. Reinitialiser les supprime avant le setup ; les identites de notes, l'audit, les logs et les fichiers Markdown restent inchanges.
-french.KeepConfig=Garder ma configuration Datacron actuelle (recommande)
-french.ResetConfig=Reinitialiser la configuration et reconstruire l'index genere
-french.VaultPageCaption=Vault Markdown (Single-Vault ou Dual-Vault)
-french.VaultPageDescription=Choisissez le ou les dossiers que Datacron doit servir.
-french.VaultPageSubCaption=Vous pouvez commencer avec un dossier vide et ajouter des notes Markdown plus tard. Mode Dual-Vault (optionnel) : laissez le second champ vide pour tout garder dans un seul dossier, ou choisissez un dossier Vault Memoire dedie pour que Datacron y stocke .datacron/ et _memory/ separement sans toucher a votre dossier de documentation.
-french.PrimaryVaultLabel=Vault de documentation principal :
-french.MemoryVaultLabel=Vault Memoire dedie (mode Dual-Vault optionnel - laisser vide pour un vault unique) :
-french.RunbookVaultLabel=Dossier des runbooks, dans l'un des vaults ci-dessus (optionnel - laisser vide pour _runbooks a cote de _memory) :
-french.IndexNow=Indexer ce vault maintenant
-french.WritePageCaption=Autoriser l'ecriture de notes
-french.WritePageDescription=Choisissez si vos assistants IA peuvent creer des notes.
-french.WritePageSubCaption=Par defaut, vos assistants IA (Claude, Cursor...) peuvent LIRE vos notes mais jamais les modifier. Cochez la premiere case pour leur permettre aussi de creer et mettre a jour des notes - uniquement dans trois sous-dossiers dedies (_memory, _drafts, _journal ; en mode Dual-Vault, _memory est place dans votre Vault Memoire). Tout le reste de vos notes reste intouchable. La case reprend le dernier choix enregistre par cet installeur ; la laisser telle quelle conserve l'autorisation actuelle, et decocher une case cochee la retire.
-french.EnableWriteTools=Autoriser mes assistants IA a ecrire des notes (dans 3 sous-dossiers dedies uniquement)
-french.MachineWideWrite=Retenir cette autorisation pour les assistants IA installes plus tard
-french.VaultRequiredSilent=/VAULT=<chemin> est obligatoire pour une installation silencieuse de Datacron.
-french.VaultQuoteRejected=Le chemin du vault ne doit pas contenir de guillemet double ; un tel chemin ne peut pas etre transmis sans risque a une ligne de commande.
-french.SetupFailed=Datacron a ete installe, mais la configuration automatique a echoue. Consultez le journal d'installation ci-dessous, corrigez le probleme, puis lancez Datacron Setup depuis le menu Demarrer. Le setup retournera un code d'echec.
-french.SetupLogLocation=Journal d'installation : %1
-french.SetupRefused=Rien n'a ete installe. Corrigez le probleme ci-dessus, puis relancez l'installeur.
-french.SetupOutputTail=Dernieres lignes rapportees par datacron :
-french.OpenCompanion=Ouvrir Datacron Companion
-french.PathFailed=Datacron n'a pas pu ajouter son dossier d'application au PATH utilisateur.
-french.DirectoryFailed=Datacron n'a pas pu creer le dossier de vault selectionne :
-french.RegistryFailed=Datacron n'a pas pu memoriser le vault pour la reinstallation et la desinstallation. Le setup automatique n'a pas ete lance.
-french.ResetFailed=Datacron n'a pas pu reinitialiser sa configuration et son index genere. Fermez toutes les applications IA utilisant Datacron, puis relancez l'installeur.
-french.UnregisterFailed=Datacron n'a pas pu retirer toutes les entrees des clients MCP. L'operation continue ; verifiez manuellement les configurations clientes.
-french.ProtocolFailed=Datacron a ete enregistre, mais ses instructions memoire n'ont pas pu etre installees dans tous les clients IA detectes. Relancez Datacron Setup ou utilisez "datacron protocol install --client all".
-french.ProtocolRemoveFailed=Datacron n'a pas pu retirer tous les blocs d'instructions memoire installes. L'operation continue ; verifiez manuellement les fichiers d'instructions des clients.
-french.SetupStartFailed=Impossible de lancer datacron.exe.
-french.SetupExitCode=datacron setup a retourne le code de sortie %1.
-french.WriteSwitchConflict=/ENABLEWRITE et /DISABLEWRITE ne peuvent pas etre combines.
-french.SingleVaultConflict=/SINGLEVAULT et /MEMORYVAULT= ne peuvent pas etre combines.
-french.PresetPageCaption=Profil de deploiement (preset optionnel)
-french.PresetPageDescription=Choisissez un preset entreprise optionnel ou gardez une configuration personnalisee.
-french.PresetPageSubCaption=Enterprise Read-Only retire l'ecriture et active la durabilite stricte. Team Runbook active la durabilite stricte et les runbooks partages. Personnalise permet de regler les droits manuellement.
-french.PresetCustom=Configuration personnalisee (regler les droits a l'etape suivante)
-french.PresetEnterpriseReadOnly=Enterprise Read-Only (lecture seule certifiee, outils essentiels, audit strict)
-french.PresetTeamRunbook=Team Runbook (durabilite stricte, ecritures confinees, runbooks partages)
-french.PresetInvalidSilent=Valeur /PRESET= inconnue. Valeurs attendues : 'enterprise-readonly' ou 'team-runbook'.
-french.PresetWriteConflict=/PRESET=enterprise-readonly ne peut pas etre combine avec /ENABLEWRITE ou /MACHINEWIDEWRITE.
-french.PresetRunbookWriteConflict=/PRESET=team-runbook ne peut pas etre combine avec /DISABLEWRITE.
-french.PresetReadOnlyRunbookDrop=Le dossier des runbooks saisi sera ignore avec le preset Enterprise Read-Only, qui n'utilise pas de runbooks. Continuer avec ce preset ?
-french.PresetReadOnlyRunbookConflict=/PRESET=enterprise-readonly ne peut pas etre combine avec /RUNBOOKVAULT=. Le preset Enterprise Read-Only n'utilise pas de dossier de runbooks.
 
 #ifndef RipgrepPath
 [InstallDelete]
@@ -205,6 +189,9 @@ const
   InstallerRunbookVaultValue = 'RunbookVaultRoot';
   InstallerWriteValue = 'WriteToolsEnabled';
   InstallerWriteEnvValue = 'WriteEnvAdded';
+  InstallerPresetValue = 'Preset';
+  PolicyFileVariable = 'DATACRON_POLICY_FILE';
+  SystemPolicyFile = '{commonappdata}\Datacron\policy.yaml';
   UserEnvironmentKey = 'Environment';
   WriteEnvName = 'DATACRON_WRITE_PATHS';
   WriteChoiceKeep = 0;
@@ -214,9 +201,45 @@ const
   PresetNameTeamRunbook = 'team-runbook';
   SetupOutputTailLines = 8;
   SetupOutputLineChars = 200;
+  { The fixed lines setup prints for this installer, and the hidden option that
+    asks for them. An older datacron refuses the option as a usage error. }
+  SetupMarkerPrefix = '@@datacron:';
+  MarkerOption = '--installer-markers';
+  MarkerEntriesWritten = '@@datacron:entries_written';
+  MarkerReadOnlyKept = '@@datacron:read_only_kept';
+  UsageExitCode = 2;
+  { The folder probe runs under its own name, so that a run that never answers
+    can be ended without touching any other datacron. }
+  ProbeExecutable = 'datacron-folder-probe.exe';
+  ProbeTimeoutMs = 30000;
+  ProbePollMs = 100;
+  RunbooksSubfolder = '_runbooks';
+  MemorySubfolder = '_memory';
+  VaultRootVariable = 'DATACRON_VAULT_ROOT';
+  MemoryRootVariable = 'DATACRON_MEMORY_ROOT';
+  { Win32 values used to name a folder whatever way it is spelled. }
+  FileShareAll = 7;
+  OpenExistingFile = 3;
+  BackupSemantics = $02000000;
+  InvalidHandle = -1;
+  FinalPathChars = 1024;
 
 var
   VaultPage: TInputDirWizardPage;
+  MemoryPage: TInputDirWizardPage;
+  RunbookPage: TInputDirWizardPage;
+  ProbePage: TOutputMarqueeProgressWizardPage;
+  AssistantsProbed: Boolean;
+  AssistantVaultPath: String;
+  AssistantWrite: String;
+  ReadOnlyRemovalAccepted: Boolean;
+  ReadOnlyRemovalDeclined: Boolean;
+  { The memory box was ticked by this installer, so unticking it is a choice. }
+  AssistantMemoryShown: Boolean;
+  { The person kept the folders of the assistants, so the boxes show theirs. }
+  AssistantFoldersAdopted: Boolean;
+  MemoryCheckBox: TNewCheckBox;
+  RunbookCheckBox: TNewCheckBox;
   ReinstallPage: TInputOptionWizardPage;
   PresetPage: TInputOptionWizardPage;
   WritePage: TInputOptionWizardPage;
@@ -236,6 +259,22 @@ var
   ResetSwitchDefault: Integer;
   InitialWriteEnabled: Boolean;
   SetupOutputTail: TStringList;
+  SetupMarkers: TStringList;
+  MarkerOptionRefused: Boolean;
+
+function CreateFileW(
+  FileName: String; DesiredAccess, ShareMode: DWORD; SecurityAttributes: THandle;
+  CreationDisposition, FlagsAndAttributes: DWORD; TemplateFile: THandle
+): THandle;
+  external 'CreateFileW@kernel32.dll stdcall';
+
+function GetFinalPathNameByHandleW(
+  FileHandle: THandle; FinalPath: String; FinalPathLength, Flags: DWORD
+): DWORD;
+  external 'GetFinalPathNameByHandleW@kernel32.dll stdcall';
+
+function CloseHandle(ObjectHandle: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
 
 function CommandLineSwitchPresent(const Name: String): Boolean;
 var
@@ -292,6 +331,42 @@ begin
     Result := CompareText(Copy(NormCandidate, 1, Length(NormRoot)), NormRoot) = 0;
 end;
 
+{ The name Windows gives an existing folder: short names, junctions and mapped
+  drives all lead to it, as they do in the paths setup writes. A folder that
+  cannot be opened keeps its normalized text. }
+function FolderIdentity(const Path: String): String;
+var
+  Handle: THandle;
+  Buffer: String;
+  Count: Integer;
+begin
+  Result := NormalizePathEntry(Path);
+  if Result = '' then
+    Exit;
+  try
+    Handle := CreateFileW(
+      Result, 0, FileShareAll, 0, OpenExistingFile, BackupSemantics, 0
+    );
+    if Handle = InvalidHandle then
+      Exit;
+    try
+      SetLength(Buffer, FinalPathChars);
+      Count := GetFinalPathNameByHandleW(Handle, Buffer, FinalPathChars, 0);
+      if (Count > 0) and (Count < FinalPathChars) then
+        Result := Copy(Buffer, 1, Count);
+    finally
+      CloseHandle(Handle);
+    end;
+  except
+    Log('Datacron folder resolve failed: ' + GetExceptionMessage);
+  end;
+end;
+
+function SameFolder(const First, Second: String): Boolean;
+begin
+  Result := CompareText(FolderIdentity(First), FolderIdentity(Second)) = 0;
+end;
+
 function NormalizePreset(const Value: String): String;
 var
   Lowered: String;
@@ -300,6 +375,24 @@ begin
   if (Lowered = PresetNameEnterpriseReadOnly) or
      (Lowered = PresetNameTeamRunbook) then
     Result := Lowered
+  else
+    Result := '';
+end;
+
+{ An unticked box means no such folder, whatever its page still holds. A ticked
+  box leads to a native folder page, which refuses an empty or malformed path. }
+function WantedMemoryVaultPath: String;
+begin
+  if MemoryCheckBox.Checked then
+    Result := Trim(MemoryPage.Values[0])
+  else
+    Result := '';
+end;
+
+function WantedRunbookVaultPath: String;
+begin
+  if RunbookCheckBox.Checked then
+    Result := Trim(RunbookPage.Values[0])
   else
     Result := '';
 end;
@@ -335,7 +428,7 @@ begin
     end;
   end
   else
-    Result := Trim(VaultPage.Values[1]);
+    Result := WantedMemoryVaultPath;
 end;
 
 function SelectedPreset: String;
@@ -361,7 +454,7 @@ begin
   Result := '';
   { The Enterprise Read-Only preset has no runbooks: setup refuses
     --runbook-vault together with it, so neither the recorded folder nor the
-    wizard field is ever used for that preset. }
+    wizard page is ever used for that preset. }
   if SelectedPreset = PresetNameEnterpriseReadOnly then
     Exit;
   if WizardSilent then
@@ -380,7 +473,7 @@ begin
     end;
   end
   else
-    Result := Trim(VaultPage.Values[2]);
+    Result := WantedRunbookVaultPath;
 end;
 
 function EffectiveVaultPath: String;
@@ -404,15 +497,15 @@ end;
 
 function SingleVaultRequested: Boolean;
 begin
-  { An empty memory field alone is not a choice: a Dual-Vault install made with
+  { An unticked memory box alone is not a choice: a Dual-Vault install made with
     "datacron setup" is not in the registry, and setup keeps the memory vault
-    its client entry names. Clearing a field this installer had filled is the
+    its client entry names. Unticking a box this installer had ticked is the
     choice, and so is /SINGLEVAULT. }
   if WizardSilent then
     Result := CommandLineSwitchPresent('SINGLEVAULT')
   else
-    Result := (Trim(PreviousMemoryVaultPath) <> '') and
-      (Trim(VaultPage.Values[1]) = '');
+    Result := ((Trim(PreviousMemoryVaultPath) <> '') or AssistantMemoryShown) and
+      (not MemoryCheckBox.Checked);
 end;
 
 function ResetConfigurationRequested: Boolean;
@@ -446,6 +539,17 @@ begin
     Result := WritePage.Values[0];
 end;
 
+{ The folder chosen is not the one the assistants use. When the folder probe did
+  not say which one that is, the recorded folder stands for it. }
+function NotesFolderChanged: Boolean;
+begin
+  if AssistantVaultPath <> '' then
+    Result := not SameFolder(SelectedVaultPath, AssistantVaultPath)
+  else
+    Result := (Trim(PreviousVaultPath) <> '') and
+      (not SameFolder(SelectedVaultPath, PreviousVaultPath));
+end;
+
 function WriteChoice: Integer;
 begin
   { Tri-state. Passing --no-write whenever the box was unchecked removed write
@@ -463,7 +567,11 @@ begin
   else if WritePage.Values[0] and not InitialWriteEnabled then
     Result := WriteChoiceEnable
   else if InitialWriteEnabled and not WritePage.Values[0] then
-    Result := WriteChoiceDisable;
+    Result := WriteChoiceDisable
+  else if WritePage.Values[0] and NotesFolderChanged then
+    { A ticked box left alone means "write", and a permission does not follow
+      the assistants to another folder by itself. }
+    Result := WriteChoiceEnable;
 end;
 
 function MachineWideWriteRequested: Boolean;
@@ -542,6 +650,22 @@ begin
     WritePage.Values[1] := False;
 end;
 
+function NewVaultPageBox(
+  const Caption: String;
+  const Top: Integer;
+  const Checked: Boolean
+): TNewCheckBox;
+begin
+  Result := TNewCheckBox.Create(VaultPage);
+  Result.Parent := VaultPage.Surface;
+  Result.Caption := Caption;
+  Result.Checked := Checked;
+  Result.Left := VaultPage.Edits[0].Left;
+  Result.Top := Top;
+  Result.Width := VaultPage.SurfaceWidth;
+  Result.Height := ScaleY(17);
+end;
+
 procedure InitializeWizard;
 var
   InitialPath: String;
@@ -550,6 +674,7 @@ var
   PreviousWriteChoice: String;
 begin
   SetupOutputTail := TStringList.Create;
+  SetupMarkers := TStringList.Create;
   { The switch chooses which option the page opens on; the operator still decides. }
   if CommandLineSwitchPresent('RESETCONFIG') then
     ResetSwitchDefault := 1
@@ -608,22 +733,49 @@ begin
   );
   VaultPage.Add(CustomMessage('PrimaryVaultLabel'));
   VaultPage.Values[0] := InitialPath;
-  VaultPage.Add(CustomMessage('MemoryVaultLabel'));
-  VaultPage.Values[1] := InitialMemoryPath;
-  VaultPage.Add(CustomMessage('RunbookVaultLabel'));
-  VaultPage.Values[2] := InitialRunbookPath;
 
-  IndexNowCheckBox := TNewCheckBox.Create(VaultPage);
-  IndexNowCheckBox.Parent := VaultPage.Surface;
-  IndexNowCheckBox.Caption := CustomMessage('IndexNow');
-  IndexNowCheckBox.Checked := True;
-  IndexNowCheckBox.Top :=
-    VaultPage.Edits[2].Top + VaultPage.Edits[2].Height + ScaleY(16);
-  IndexNowCheckBox.Left := VaultPage.Edits[2].Left;
-  IndexNowCheckBox.Width := VaultPage.Edits[2].Width;
+  IndexNowCheckBox := NewVaultPageBox(
+    CustomMessage('IndexNow'),
+    VaultPage.Edits[0].Top + VaultPage.Edits[0].Height + ScaleY(16),
+    True
+  );
+  MemoryCheckBox := NewVaultPageBox(
+    CustomMessage('MemoryCheck'),
+    IndexNowCheckBox.Top + IndexNowCheckBox.Height + ScaleY(8),
+    InitialMemoryPath <> ''
+  );
+  AssistantMemoryShown := MemoryCheckBox.Checked;
+  AssistantFoldersAdopted := False;
+  RunbookCheckBox := NewVaultPageBox(
+    CustomMessage('RunbookCheck'),
+    MemoryCheckBox.Top + MemoryCheckBox.Height + ScaleY(8),
+    InitialRunbookPath <> ''
+  );
+
+  MemoryPage := CreateInputDirPage(
+    VaultPage.ID,
+    CustomMessage('MemoryPageCaption'),
+    CustomMessage('MemoryPageDescription'),
+    CustomMessage('MemoryPageSubCaption'),
+    False,
+    ''
+  );
+  MemoryPage.Add(CustomMessage('MemoryVaultLabel'));
+  MemoryPage.Values[0] := InitialMemoryPath;
+
+  RunbookPage := CreateInputDirPage(
+    MemoryPage.ID,
+    CustomMessage('RunbookPageCaption'),
+    CustomMessage('RunbookPageDescription'),
+    CustomMessage('RunbookPageSubCaption'),
+    False,
+    ''
+  );
+  RunbookPage.Add(CustomMessage('RunbookVaultLabel'));
+  RunbookPage.Values[0] := InitialRunbookPath;
 
   ReinstallPage := CreateInputOptionPage(
-    VaultPage.ID,
+    RunbookPage.ID,
     CustomMessage('ReinstallCaption'),
     CustomMessage('ReinstallDescription'),
     CustomMessage('ReinstallSubCaption'),
@@ -676,6 +828,16 @@ begin
   WritePage.Values[1] := False;
   WritePage.CheckListBox.OnClickCheck := @WritePageClickCheck;
 
+  ProbePage := CreateOutputMarqueeProgressPage(
+    CustomMessage('ProbeCaption'),
+    CustomMessage('ProbeDescription')
+  );
+  AssistantsProbed := False;
+  AssistantVaultPath := '';
+  AssistantWrite := '';
+  ReadOnlyRemovalAccepted := False;
+  ReadOnlyRemovalDeclined := False;
+
   ExistingConfigDetected := False;
   LastDetectedVaultPath := '';
   VaultPath := '';
@@ -686,36 +848,13 @@ begin
   PathsPrepared := False;
 end;
 
-function NextButtonClick(CurPageID: Integer): Boolean;
+procedure RefreshExistingConfig;
 var
-  CandidateVault: String;
-  CandidateMemoryVault: String;
   SidecarRoot: String;
 begin
-  Result := True;
-  { The runbook field sits on the vault page, before the preset page: a folder
-    typed there is discarded when Enterprise Read-Only is picked afterwards. }
-  if (not WizardSilent) and (CurPageID = PresetPage.ID) and
-     (PresetPage.SelectedValueIndex = 1) and
-     (Trim(VaultPage.Values[2]) <> '') then
-  begin
-    Result := SuppressibleMsgBox(
-      CustomMessage('PresetReadOnlyRunbookDrop'),
-      mbConfirmation,
-      MB_YESNO,
-      IDYES
-    ) = IDYES;
-    Exit;
-  end;
-  if CurPageID <> VaultPage.ID then
-    Exit;
-
-  CandidateVault := Trim(VaultPage.Values[0]);
-  CandidateMemoryVault := Trim(VaultPage.Values[1]);
-  if CandidateMemoryVault <> '' then
-    SidecarRoot := CandidateMemoryVault
-  else
-    SidecarRoot := CandidateVault;
+  SidecarRoot := WantedMemoryVaultPath;
+  if SidecarRoot = '' then
+    SidecarRoot := Trim(VaultPage.Values[0]);
   if CompareText(SidecarRoot, LastDetectedVaultPath) <> 0 then
     ReinstallPage.SelectedValueIndex := ResetSwitchDefault;
   ExistingConfigDetected := (SidecarRoot <> '') and FileExists(
@@ -726,18 +865,418 @@ begin
   LastDetectedVaultPath := SidecarRoot;
 end;
 
+procedure ShowFolderRefusal(const MessageText: String);
+begin
+  Log('Datacron folder refused: ' + MessageText);
+  SuppressibleMsgBox(MessageText, mbError, MB_OK, IDOK);
+end;
+
+{ The three page checks repeat rules setup enforces after the files are copied.
+  They are never stricter than setup, which stays the judge. }
+function NotesFolderAccepted: Boolean;
+begin
+  Result := CompareText(
+    NormalizePathEntry(VaultPage.Values[0]),
+    NormalizePathEntry(GetEnv('USERPROFILE'))
+  ) <> 0;
+  if not Result then
+    ShowFolderRefusal(CustomMessage('FolderProfileRoot'));
+end;
+
+function MemoryFolderAccepted: Boolean;
+begin
+  Result := not (
+    PathIsInside(MemoryPage.Values[0], VaultPage.Values[0]) or
+    PathIsInside(VaultPage.Values[0], MemoryPage.Values[0])
+  );
+  if not Result then
+  begin
+    ShowFolderRefusal(FmtMessage(CustomMessage('MemoryOverlap'), [
+      Trim(VaultPage.Values[0]), Trim(MemoryPage.Values[0])
+    ]));
+    Exit;
+  end;
+  Result := CompareText(
+    NormalizePathEntry(MemoryPage.Values[0]),
+    NormalizePathEntry(GetEnv('USERPROFILE'))
+  ) <> 0;
+  if not Result then
+    ShowFolderRefusal(CustomMessage('FolderProfileRoot'));
+end;
+
+{ The memory folder setup judges the runbooks folder against: the one handed to
+  it, or the one its environment names. It does so before it looks for the memory
+  the assistants keep, so that one never makes a runbooks folder acceptable. }
+function MemoryFolderSetupWillUse: String;
+var
+  VaultOfEnvironment: String;
+begin
+  Result := WantedMemoryVaultPath;
+  if (Result = '') and (not SingleVaultRequested) then
+  begin
+    VaultOfEnvironment := GetEnv(VaultRootVariable);
+    if (VaultOfEnvironment = '') or
+       SameFolder(VaultOfEnvironment, VaultPage.Values[0]) then
+      Result := Trim(GetEnv(MemoryRootVariable));
+  end;
+  if (Result <> '') and SameFolder(Result, VaultPage.Values[0]) then
+    Result := '';
+end;
+
+{ Folders runbooks are never written into, and, beside a separate memory, the
+  notes folders that memory hides. }
+function RunbookFolderReserved(const Folder, Notes, Memory: String): Boolean;
+var
+  Root: String;
+  Below: String;
+begin
+  Root := Notes;
+  if (Memory <> '') and PathIsInside(Folder, Memory) then
+    Root := Memory;
+  Below := Lowercase('\' + Copy(
+    NormalizePathEntry(Folder),
+    Length(NormalizePathEntry(Root)) + 1,
+    Length(Folder)
+  ) + '\');
+  Result := (Pos('\.git\', Below) > 0) or
+    (Pos('\confluence-source\', Below) > 0) or
+    (Pos('\confluence-updates\', Below) > 0);
+  if (not Result) and (Memory <> '') and (Root = Notes) then
+    Result := PathIsInside(Folder, AddBackslash(Notes) + MemorySubfolder) or
+      PathIsInside(Folder, AddBackslash(Notes) + RunbooksSubfolder);
+end;
+
+function RunbookFolderAccepted: Boolean;
+var
+  Folder: String;
+  Notes: String;
+  Memory: String;
+begin
+  Folder := Trim(RunbookPage.Values[0]);
+  Notes := Trim(VaultPage.Values[0]);
+  Memory := MemoryFolderSetupWillUse;
+  { In the memory folder, only _runbooks and what lies under it is served. }
+  if (Memory <> '') and PathIsInside(Folder, Memory) then
+    Result := PathIsInside(Folder, AddBackslash(Memory) + RunbooksSubfolder)
+  else
+    Result := PathIsInside(Folder, Notes);
+  if not Result then
+  begin
+    if Memory = '' then
+      ShowFolderRefusal(FmtMessage(CustomMessage('RunbookOutsideNotes'), [Folder, Notes]))
+    else
+      ShowFolderRefusal(FmtMessage(CustomMessage('RunbookOutside'), [Folder, Notes, Memory]));
+    Exit;
+  end;
+  Result := not RunbookFolderReserved(Folder, Notes, Memory);
+  if not Result then
+    ShowFolderRefusal(FmtMessage(CustomMessage('RunbookReserved'), [Folder]));
+end;
+
+{ One "key=value" line of the answer of datacron installer-probe. }
+function ProbeValue(const Lines: TArrayOfString; const Key: String): String;
+var
+  Index: Integer;
+begin
+  Result := '';
+  for Index := 0 to GetArrayLength(Lines) - 1 do
+    if Pos(Key + '=', Lines[Index]) = 1 then
+      Result := Trim(Copy(Lines[Index], Length(Key) + 2, Length(Lines[Index])));
+end;
+
+{ Ask the payload, before anything is installed, which folders the assistants
+  use. It reads and creates nothing. Any failure, an older program included,
+  leaves the wizard as it was. The run has a limit: a program held up at start-up
+  by a security scan or an unreachable profile must not hold the wizard. cmd
+  turns its output and its end into files, which can be polled. }
+function ReadAssistantFolders(var Folder, Memory, Writable: String): Boolean;
+var
+  Answer: TArrayOfString;
+  Probe: String;
+  OutputFile: String;
+  DoneFile: String;
+  Command: String;
+  Status: AnsiString;
+  ResultCode: Integer;
+  Waited: Integer;
+begin
+  Result := False;
+  ProbePage.Show;
+  try
+    try
+      ProbePage.Animate;
+      ExtractTemporaryFile('datacron.exe');
+      Probe := ExpandConstant('{tmp}\') + ProbeExecutable;
+      OutputFile := ExpandConstant('{tmp}\folder-probe.txt');
+      DoneFile := ExpandConstant('{tmp}\folder-probe.done');
+      Command := QuotedArgument(Probe) + ' installer-probe > ' + QuotedArgument(OutputFile) +
+        ' && (> ' + QuotedArgument(DoneFile) + ' echo ok)' +
+        ' || (> ' + QuotedArgument(DoneFile) + ' echo failed)';
+      if (not RenameFile(ExpandConstant('{tmp}\datacron.exe'), Probe)) or
+         (not Exec(
+           ExpandConstant('{cmd}'),
+           '/s /c "' + Command + '"',
+           ExpandConstant('{tmp}'),
+           SW_HIDE,
+           ewNoWait,
+           ResultCode
+         )) then
+        Log('Datacron folder probe could not start.')
+      else
+      begin
+        Status := '';
+        Waited := 0;
+        while (Trim(String(Status)) = '') and (Waited < ProbeTimeoutMs) do
+        begin
+          Sleep(ProbePollMs);
+          ProbePage.Animate;
+          Waited := Waited + ProbePollMs;
+          if FileExists(DoneFile) then
+            LoadStringFromFile(DoneFile, Status);
+        end;
+        if Trim(String(Status)) = '' then
+        begin
+          Log('Datacron folder probe timed out.');
+          Exec(
+            ExpandConstant('{sys}\taskkill.exe'),
+            '/F /T /IM ' + ProbeExecutable,
+            '',
+            SW_HIDE,
+            ewWaitUntilTerminated,
+            ResultCode
+          );
+        end
+        else if Trim(String(Status)) <> 'ok' then
+          Log('Datacron folder probe returned a failure.')
+        else if LoadStringsFromFile(OutputFile, Answer) then
+        begin
+          Log('Datacron folder probe state: ' + ProbeValue(Answer, 'state'));
+          if ProbeValue(Answer, 'state') = 'agreed' then
+          begin
+            Folder := ProbeValue(Answer, 'vault');
+            Memory := ProbeValue(Answer, 'memory');
+            Writable := ProbeValue(Answer, 'write');
+            Result := Folder <> '';
+          end;
+        end;
+      end;
+    except
+      Log('Datacron folder probe failed: ' + GetExceptionMessage);
+    end;
+  finally
+    ProbePage.Hide;
+  end;
+end;
+
+{ The memory folder as its box and page take it: none when it is the notes folder.
+  A runbooks folder remembered for the previous folders may lie outside these. }
+procedure UseAssistantMemory(const Folder, Memory: String);
+var
+  Runbook: String;
+begin
+  MemoryCheckBox.Checked := (Memory <> '') and (not SameFolder(Memory, Folder));
+  if MemoryCheckBox.Checked then
+    MemoryPage.Values[0] := Memory
+  else
+    MemoryPage.Values[0] := '';
+  AssistantMemoryShown := MemoryCheckBox.Checked;
+  Runbook := WantedRunbookVaultPath;
+  if Runbook <> '' then
+    if not PathIsInside(Runbook, VaultPage.Values[0]) then
+      if not PathIsInside(Runbook, WantedMemoryVaultPath) then
+        RunbookCheckBox.Checked := False;
+end;
+
+procedure UseAssistantFolders(const Folder, Memory, Writable: String);
+begin
+  AssistantVaultPath := Folder;
+  AssistantFoldersAdopted := True;
+  VaultPage.Values[0] := Folder;
+  UseAssistantMemory(Folder, Memory);
+  { The box shows what the assistants can do there today, so leaving it alone
+    changes nothing for them. }
+  InitialWriteEnabled := Writable = 'yes';
+  WritePage.Values[0] := InitialWriteEnabled;
+end;
+
+{ The assistants use the folder shown: an untouched write box shows what they can
+  do there, whatever this installer recorded. A mixed answer changes nothing. }
+procedure ShowAssistantWrite(const Writable: String);
+begin
+  if (Writable <> 'yes') and (Writable <> 'no') then
+    Exit;
+  if WritePage.Values[0] <> InitialWriteEnabled then
+    Exit;
+  InitialWriteEnabled := Writable = 'yes';
+  WritePage.Values[0] := InitialWriteEnabled;
+end;
+
+{ Same notes folder, another memory folder: an update would send the assistants
+  back to the recorded memory. A box or a folder already changed by hand, or
+  given on the command line, is the answer and stays. False keeps the page. }
+function AssistantMemoryAccepted(const Folder, Memory: String): Boolean;
+var
+  Theirs: String;
+  Shown: String;
+begin
+  Result := True;
+  Shown := Trim(PreviousMemoryVaultPath);
+  if (CommandLineValue('MEMORYVAULT') <> '') or
+     (MemoryCheckBox.Checked <> (Shown <> '')) or
+     (Trim(MemoryPage.Values[0]) <> Shown) then
+    Exit;
+  Theirs := Memory;
+  if SameFolder(Theirs, Folder) then
+    Theirs := '';
+  if SameFolder(Theirs, Shown) then
+    Exit;
+  { Nothing recorded: setup keeps their memory folder anyway, so show it. Its
+    page comes next. }
+  if Shown = '' then
+  begin
+    UseAssistantMemory(Folder, Theirs);
+    Exit;
+  end;
+  if Theirs = '' then
+    Theirs := Folder;
+  if SuppressibleMsgBox(
+    FmtMessage(CustomMessage('ProbeMemoryQuestion'), [Theirs, Shown]),
+    mbConfirmation,
+    MB_YESNO,
+    IDYES
+  ) <> IDYES then
+    Exit;
+  UseAssistantMemory(Folder, Theirs);
+  Result := False;
+end;
+
+{ An update offers the folder this installer last recorded. The Companion and
+  "datacron setup" may have moved the assistants since: ask before moving them
+  back. Once, and only while the recorded folder is still the one shown. }
+function AssistantFoldersAccepted: Boolean;
+var
+  Shown: String;
+  Folder: String;
+  Memory: String;
+  Writable: String;
+begin
+  Result := True;
+  Shown := Trim(VaultPage.Values[0]);
+  if AssistantsProbed or (CommandLineValue('VAULT') <> '') or
+     (Trim(PreviousVaultPath) = '') then
+    Exit;
+  if not SameFolder(Shown, PreviousVaultPath) then
+    Exit;
+  AssistantsProbed := True;
+  if not ReadAssistantFolders(Folder, Memory, Writable) then
+    Exit;
+  { Kept whatever is answered below: it is the folder they use until setup runs. }
+  AssistantVaultPath := Folder;
+  AssistantWrite := Writable;
+  if SameFolder(Folder, Shown) then
+  begin
+    ShowAssistantWrite(Writable);
+    Result := AssistantMemoryAccepted(Folder, Memory);
+    Exit;
+  end;
+  if SuppressibleMsgBox(
+    FmtMessage(CustomMessage('ProbeQuestion'), [Folder, Shown]),
+    mbConfirmation,
+    MB_YESNO,
+    IDYES
+  ) <> IDYES then
+    Exit;
+  UseAssistantFolders(Folder, Memory, Writable);
+  { Stay on the page, so the folder that will be used is seen. }
+  Result := False;
+end;
+
+{ The read-only mode this installer itself applied, on a machine whose system
+  policy does not impose it: setup refuses to lift a policy's read-only. }
+function ReadOnlyAppliedByProfile: Boolean;
+var
+  Recorded: String;
+begin
+  Result := False;
+  if not RegQueryStringValue(HKCU, InstallerStateKey, InstallerPresetValue, Recorded) then
+    Exit;
+  if Recorded <> PresetNameEnterpriseReadOnly then
+    Exit;
+  Result := (GetEnv(PolicyFileVariable) = '') and
+    (not FileExists(ExpandConstant(SystemPolicyFile)));
+end;
+
+{ A No unticks the box: nothing is asked of setup, nothing is recorded, and the
+  last page says why writing stays off. Ticking it again asks again. }
+procedure AskToLiftReadOnly;
+begin
+  ReadOnlyRemovalAccepted := False;
+  if not WritePage.Values[0] then
+    Exit;
+  ReadOnlyRemovalDeclined := False;
+  if WritePage.Values[0] and (not InitialWriteEnabled) then
+    if ReadOnlyAppliedByProfile then
+    begin
+      ReadOnlyRemovalAccepted := SuppressibleMsgBox(
+        CustomMessage('ReadOnlyQuestion'),
+        mbConfirmation,
+        MB_YESNO or MB_DEFBUTTON2,
+        IDNO
+      ) = IDYES;
+      if not ReadOnlyRemovalAccepted then
+      begin
+        ReadOnlyRemovalDeclined := True;
+        WritePage.Values[0] := False;
+        WritePage.Values[1] := False;
+      end;
+    end;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  { The runbooks page comes before the preset page: a folder chosen there is
+    discarded when Enterprise Read-Only is picked afterwards. }
+  if (not WizardSilent) and (CurPageID = PresetPage.ID) and
+     (PresetPage.SelectedValueIndex = 1) and
+     (WantedRunbookVaultPath <> '') then
+  begin
+    Result := SuppressibleMsgBox(
+      CustomMessage('PresetReadOnlyRunbookDrop'),
+      mbConfirmation,
+      MB_YESNO,
+      IDYES
+    ) = IDYES;
+    Exit;
+  end;
+  if WizardSilent then
+    Exit;
+  if CurPageID = WritePage.ID then
+    AskToLiftReadOnly;
+  if CurPageID = VaultPage.ID then
+  begin
+    Result := NotesFolderAccepted;
+    if Result then
+      Result := AssistantFoldersAccepted;
+  end
+  else if CurPageID = MemoryPage.ID then
+    Result := MemoryFolderAccepted
+  else if CurPageID = RunbookPage.ID then
+    Result := RunbookFolderAccepted;
+end;
+
 procedure UpdateRunbookFieldState;
 var
   RunbookEnabled: Boolean;
 begin
-  { The runbook field is meaningless for Enterprise Read-Only: disable it. }
+  { Runbooks are meaningless for Enterprise Read-Only: disable their box. }
   RunbookEnabled := PresetPage.SelectedValueIndex <> 1;
-  VaultPage.Edits[2].Enabled := RunbookEnabled;
-  VaultPage.Buttons[2].Enabled := RunbookEnabled;
+  RunbookCheckBox.Enabled := RunbookEnabled;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
+  Log('Datacron wizard page: ' + IntToStr(CurPageID));
   if CurPageID = VaultPage.ID then
     UpdateRunbookFieldState;
 end;
@@ -745,10 +1284,19 @@ end;
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   if WizardSilent then
-    Result := (PageID = VaultPage.ID) or (PageID = ReinstallPage.ID)
+    Result := (PageID = VaultPage.ID) or (PageID = MemoryPage.ID)
+      or (PageID = RunbookPage.ID) or (PageID = ReinstallPage.ID)
       or (PageID = PresetPage.ID) or (PageID = WritePage.ID)
+  else if PageID = MemoryPage.ID then
+    Result := not MemoryCheckBox.Checked
+  else if PageID = RunbookPage.ID then
+    Result := (not RunbookCheckBox.Checked) or (PresetPage.SelectedValueIndex = 1)
   else if PageID = ReinstallPage.ID then
-    Result := not ExistingConfigDetected
+  begin
+    { Read here, after every folder page, from the folder setup will use. }
+    RefreshExistingConfig;
+    Result := not ExistingConfigDetected;
+  end
   else if PageID = WritePage.ID then
     Result := PresetPage.SelectedValueIndex <> 0
   else
@@ -802,6 +1350,13 @@ begin
   Log('datacron: ' + S);
   if Trim(S) = '' then
     Exit;
+  if Pos(SetupMarkerPrefix, S) = 1 then
+  begin
+    SetupMarkers.Add(Trim(S));
+    Exit;
+  end;
+  if Pos(MarkerOption, S) > 0 then
+    MarkerOptionRefused := True;
   SetupOutputTail.Add(Copy(S, 1, SetupOutputLineChars));
   if SetupOutputTail.Count > SetupOutputTailLines then
     SetupOutputTail.Delete(0);
@@ -815,6 +1370,8 @@ function RunDatacronCaptured(
 ): Boolean;
 begin
   SetupOutputTail.Clear;
+  SetupMarkers.Clear;
+  MarkerOptionRefused := False;
   try
     Result := ExecAndLogOutput(
       ExecutablePath,
@@ -832,6 +1389,51 @@ begin
   end;
 end;
 
+procedure LogDatacronLine(const S: String; const Error, FirstLine: Boolean);
+begin
+  Log('datacron: ' + S);
+end;
+
+{ Runs datacron hidden for a command whose output only goes to the log. A plain
+  Exec hands it a hidden console: a program reading it would wait for ever. Here
+  its input is empty. It keeps no list, so the uninstaller can call it. }
+function RunDatacronLogged(
+  const ExecutablePath, Parameters: String;
+  var ResultCode: Integer
+): Boolean;
+begin
+  try
+    Result := ExecAndLogOutput(
+      ExecutablePath,
+      Parameters,
+      ExpandConstant('{app}'),
+      SW_HIDE,
+      ewWaitUntilTerminated,
+      ResultCode,
+      @LogDatacronLine
+    );
+  except
+    Log(GetExceptionMessage);
+    Result := False;
+  end;
+end;
+
+{ Ask for the markers, and run exactly as before with a datacron without them. }
+function RunSetupCommand(
+  const ExecutablePath, Parameters: String;
+  var ResultCode: Integer
+): Boolean;
+begin
+  Result := RunDatacronCaptured(
+    ExecutablePath, Parameters + ' ' + MarkerOption, ResultCode
+  );
+  if Result and (ResultCode = UsageExitCode) and MarkerOptionRefused then
+  begin
+    Log('This datacron does not know ' + MarkerOption + '; running setup without it.');
+    Result := RunDatacronCaptured(ExecutablePath, Parameters, ResultCode);
+  end;
+end;
+
 function WithOutputTail(const MessageText: String): String;
 begin
   Result := MessageText;
@@ -843,6 +1445,66 @@ end;
 function CompanionCanBeOpened: Boolean;
 begin
   Result := not SetupFailed;
+end;
+
+function ReadyWriteLine: String;
+var
+  Preset: String;
+  Choice: Integer;
+begin
+  Preset := SelectedPreset;
+  Choice := WriteChoice;
+  if MachineWideWriteRequested then
+    Choice := WriteChoiceEnable;
+  if Preset = PresetNameEnterpriseReadOnly then
+    Result := CustomMessage('ReadyWriteNo')
+  else if Preset = PresetNameTeamRunbook then
+    Result := CustomMessage('ReadyWriteYes')
+  else if Choice = WriteChoiceDisable then
+    Result := CustomMessage('ReadyWriteNo')
+  else if Choice = WriteChoiceEnable then
+  begin
+    if NotesFolderChanged then
+      Result := CustomMessage('ReadyWriteNewFolder')
+    else
+      Result := CustomMessage('ReadyWriteYes');
+  end
+  else if ReadOnlyRemovalDeclined then
+    Result := CustomMessage('ReadyWriteReadOnly')
+  else if (Trim(PreviousVaultPath) = '') or NotesFolderChanged then
+    { setup keeps only what an assistant already holds for this folder. }
+    Result := CustomMessage('ReadyWriteNotAllowedYet')
+  else
+    Result := CustomMessage('ReadyWriteUnchanged');
+end;
+
+function ReadyFolder(const Title, Path, Space, NewLine: String): String;
+begin
+  Result := '';
+  if Path <> '' then
+    Result := Title + NewLine + Space + Path + NewLine;
+end;
+
+{ The last page before anything changes. It runs in silent mode too, where the
+  paths are not prepared yet: only the Selected... answers are read here. }
+function UpdateReadyMemo(
+  Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
+  MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String
+): String;
+begin
+  Result :=
+    ReadyFolder(CustomMessage('ReadyNotes'), SelectedVaultPath, Space, NewLine) +
+    ReadyFolder(CustomMessage('ReadyMemory'), SelectedMemoryVaultPath, Space, NewLine) +
+    ReadyFolder(CustomMessage('ReadyRunbooks'), SelectedRunbookVaultPath, Space, NewLine) +
+    NewLine + ReadyWriteLine + NewLine;
+  if SelectedPreset = PresetNameEnterpriseReadOnly then
+    Result := Result + CustomMessage('PresetEnterpriseReadOnly') + NewLine
+  else if SelectedPreset = PresetNameTeamRunbook then
+    Result := Result + CustomMessage('PresetTeamRunbook') + NewLine;
+  if ResetConfigurationRequested then
+    Result := Result + NewLine + CustomMessage('ReadyReset') + NewLine;
+  if MemoDirInfo <> '' then
+    Result := Result + NewLine + MemoDirInfo + NewLine;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -1108,61 +1770,17 @@ begin
   Log('Removed the user write allowlist created by this installation.');
 end;
 
-procedure RunDatacronSetup;
-var
-  ExecutablePath: String;
-  Parameters: String;
-  ResetConfiguration: Boolean;
-  Choice: Integer;
-  MachineWide: Boolean;
-  HadWriteEnv: Boolean;
-  ResultCode: Integer;
+{ The folders the next run of this installer starts from. }
+function RecordVaultFolders: Boolean;
 begin
-  if not AddAppToUserPath then
-  begin
-    MarkSetupFailure(CustomMessage('PathFailed'));
-    Exit;
-  end;
-
-  ExecutablePath := ExpandConstant('{app}\datacron.exe');
-  if (Trim(PreviousVaultPath) <> '') and
-     (CompareText(
-       NormalizePathEntry(PreviousVaultPath),
-       NormalizePathEntry(VaultPath)
-     ) <> 0) then
-  begin
-    Parameters :=
-      'unregister --yes --client all --scope both --vault ' +
-      QuotedArgument(NormalizePathEntry(PreviousVaultPath));
-    if not Exec(
-      ExecutablePath,
-      Parameters,
-      ExpandConstant('{app}'),
-      SW_HIDE,
-      ewWaitUntilTerminated,
-      ResultCode
-    ) then
-      MarkSetupWarning(CustomMessage('UnregisterFailed'))
-    else if ResultCode <> 0 then
-    begin
-      Log(
-        'Datacron old-vault unregistration returned exit code ' +
-        IntToStr(ResultCode) + '.'
-      );
-      MarkSetupWarning(CustomMessage('UnregisterFailed'));
-    end;
-  end;
-
-  if not RegWriteStringValue(
+  Result := RegWriteStringValue(
     HKCU,
     InstallerStateKey,
     InstallerVaultValue,
     VaultPath
-  ) then
-  begin
-    MarkSetupFailure(CustomMessage('RegistryFailed'));
+  );
+  if not Result then
     Exit;
-  end;
   if MemoryVaultPath <> '' then
     RegWriteStringValue(
       HKCU,
@@ -1181,6 +1799,104 @@ begin
     )
   else
     RegDeleteValue(HKCU, InstallerStateKey, InstallerRunbookVaultValue);
+end;
+
+{ Delete the user write allowlist only while it still holds exactly what this
+  installer recorded creating, and hand the value back so it can be restored. }
+function TakeBackCreatedWriteEnv(var Value: String): Boolean;
+var
+  AddedValue: String;
+begin
+  Result := False;
+  if not RegQueryStringValue(HKCU, InstallerStateKey, InstallerWriteEnvValue, AddedValue) then
+    Exit;
+  if not RegQueryStringValue(HKCU, UserEnvironmentKey, WriteEnvName, Value) then
+    Exit;
+  if Value <> AddedValue then
+    Exit;
+  Result := RegDeleteValue(HKCU, UserEnvironmentKey, WriteEnvName);
+end;
+
+procedure RestoreWriteEnv(const Value: String);
+begin
+  if Pos('%', Value) > 0 then
+    RegWriteExpandStringValue(HKCU, UserEnvironmentKey, WriteEnvName, Value)
+  else
+    RegWriteStringValue(HKCU, UserEnvironmentKey, WriteEnvName, Value);
+  Log('Restored the user write allowlist: setup wrote nothing.');
+end;
+
+{ The recorded runbooks folder would still apply to the folders chosen, and its
+  box was unticked: setup keeps what an entry holds, so the default folder has to
+  be named. A system policy may refuse that folder, so it keeps the entry. }
+function RunbooksFolderDropped: Boolean;
+begin
+  Result := (not WizardSilent) and
+    (SelectedPresetValue <> PresetNameEnterpriseReadOnly) and
+    (not RunbookCheckBox.Checked) and
+    (GetEnv(PolicyFileVariable) = '') and
+    (not FileExists(ExpandConstant(SystemPolicyFile))) and
+    (PathIsInside(PreviousRunbookVaultPath, VaultPath) or
+     PathIsInside(PreviousRunbookVaultPath, MemoryVaultPath));
+end;
+
+function DefaultRunbookVaultPath: String;
+begin
+  if MemoryVaultPath <> '' then
+    Result := AddBackslash(MemoryVaultPath) + RunbooksSubfolder
+  else
+    Result := AddBackslash(VaultPath) + RunbooksSubfolder;
+end;
+
+{ The permissions box is what the assistants now have in the folder used: they
+  were seen there, or the folder is new to them. Folders kept from the assistants
+  count whatever the probe said about writing: for a mixed answer the box opens
+  unticked, and an older "1" must not stay recorded against them. }
+function WriteBoxIsTheAnswer: Boolean;
+begin
+  Result := (not WizardSilent) and (SelectedPresetValue = '') and
+    (NotesFolderChanged or AssistantFoldersAdopted or
+     ((AssistantVaultPath <> '') and
+      ((AssistantWrite = 'yes') or (AssistantWrite = 'no'))));
+end;
+
+procedure RunDatacronSetup;
+var
+  ExecutablePath: String;
+  Parameters: String;
+  ResetConfiguration: Boolean;
+  Choice: Integer;
+  MachineWide: Boolean;
+  HadWriteEnv: Boolean;
+  ResultCode: Integer;
+  SetupCode: Integer;
+  Updating: Boolean;
+  FolderChanged: Boolean;
+  Started: Boolean;
+  EntriesWritten: Boolean;
+  ReadOnlyKept: Boolean;
+  LiftReadOnly: Boolean;
+  StaleWriteEnvRemoved: Boolean;
+  StaleWriteEnv: String;
+begin
+  if not AddAppToUserPath then
+  begin
+    MarkSetupFailure(CustomMessage('PathFailed'));
+    Exit;
+  end;
+
+  ExecutablePath := ExpandConstant('{app}\datacron.exe');
+  Updating := Trim(PreviousVaultPath) <> '';
+  FolderChanged := Updating and (not SameFolder(PreviousVaultPath, VaultPath));
+  { A first install records the folders before setup, so that uninstall knows
+    the vault whatever happens next. An update records them only once setup has
+    written them into an assistant: until then the previous ones stay true. }
+  if not Updating then
+    if not RecordVaultFolders then
+    begin
+      MarkSetupFailure(CustomMessage('RegistryFailed'));
+      Exit;
+    end;
 
   ResetConfiguration := ResetConfigurationRequested;
   { User scope only: project scope writes five client configs and their backups
@@ -1193,7 +1909,9 @@ begin
   else if SingleVaultRequested then
     Parameters := Parameters + ' --single-vault';
   if RunbookVaultPath <> '' then
-    Parameters := Parameters + ' --runbook-vault ' + QuotedArgument(RunbookVaultPath);
+    Parameters := Parameters + ' --runbook-vault ' + QuotedArgument(RunbookVaultPath)
+  else if RunbooksFolderDropped then
+    Parameters := Parameters + ' --runbook-vault ' + QuotedArgument(DefaultRunbookVaultPath);
   if ResetConfiguration then
     Parameters := Parameters + ' --reset';
   if not ShouldIndexNow then
@@ -1218,17 +1936,73 @@ begin
     Parameters := Parameters + ' --no-write';
   if MachineWide then
     Parameters := Parameters + ' --machine-wide-write';
+  { Only on the answer given on the permissions page, and never for a preset. }
+  LiftReadOnly := ReadOnlyRemovalAccepted and (SelectedPresetValue = '') and
+    (Choice = WriteChoiceEnable);
+  if LiftReadOnly then
+    Parameters := Parameters + ' --no-read-only';
+  { setup keeps a user write allowlist it finds, which after a change of folder
+    names the previous one. Take back the one this installer created, first. }
+  StaleWriteEnvRemoved := False;
+  if FolderChanged then
+    StaleWriteEnvRemoved := TakeBackCreatedWriteEnv(StaleWriteEnv);
   HadWriteEnv := RegValueExists(HKCU, UserEnvironmentKey, WriteEnvName);
 
-  if not RunDatacronCaptured(ExecutablePath, Parameters, ResultCode) then
+  Started := RunSetupCommand(ExecutablePath, Parameters, ResultCode);
+  SetupCode := ResultCode;
+  ReadOnlyKept := SetupMarkers.IndexOf(MarkerReadOnlyKept) >= 0;
+  EntriesWritten := Started and
+    ((SetupCode = 0) or (SetupMarkers.IndexOf(MarkerEntriesWritten) >= 0));
+
+  if StaleWriteEnvRemoved then
+  begin
+    if EntriesWritten then
+    begin
+      RegDeleteValue(HKCU, InstallerStateKey, InstallerWriteEnvValue);
+      Log('Removed the user write allowlist of the previous notes folder.');
+      if (not MachineWide) and (not WizardSilent) then
+        SuppressibleMsgBox(
+          CustomMessage('WriteEnvRemoved'), mbInformation, MB_OK, IDOK
+        );
+    end
+    else
+      RestoreWriteEnv(StaleWriteEnv);
+  end;
+
+  if Updating and EntriesWritten then
+  begin
+    if not RecordVaultFolders then
+      MarkSetupFailure(CustomMessage('RegistryFailed'));
+    if FolderChanged then
+    begin
+      { setup has already replaced the user entries. Only the files an earlier
+        release wrote inside the previous folder are left, and 'both' would now
+        remove the new entries. }
+      Parameters :=
+        'unregister --yes --client all --scope project --vault ' +
+        QuotedArgument(NormalizePathEntry(PreviousVaultPath));
+      if not RunDatacronLogged(ExecutablePath, Parameters, ResultCode) then
+        MarkSetupWarning(CustomMessage('UnregisterFailed'))
+      else if ResultCode <> 0 then
+      begin
+        Log(
+          'Datacron old-vault unregistration returned exit code ' +
+          IntToStr(ResultCode) + '.'
+        );
+        MarkSetupWarning(CustomMessage('UnregisterFailed'));
+      end;
+    end;
+  end;
+
+  if not Started then
     MarkSetupFailure(CustomMessage('SetupStartFailed'))
-  else if ResultCode <> 0 then
+  else if SetupCode <> 0 then
   begin
     if ResetConfiguration then
       MarkSetupFailure(WithOutputTail(CustomMessage('ResetFailed')))
     else
       MarkSetupFailure(WithOutputTail(
-        FmtMessage(CustomMessage('SetupExitCode'), [IntToStr(ResultCode)])
+        FmtMessage(CustomMessage('SetupExitCode'), [IntToStr(SetupCode)])
       ));
   end
   else
@@ -1238,17 +2012,45 @@ begin
       RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '0');
       RemoveWriteEnvAdded;
     end
-    else if SelectedPresetValue = PresetNameTeamRunbook then
-      RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '1')
-    else if Choice = WriteChoiceEnable then
-      RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '1')
+    else if (SelectedPresetValue = PresetNameTeamRunbook) or
+            (Choice = WriteChoiceEnable) then
+    begin
+      { Never remember a permission the read-only mode still blocks. }
+      if ReadOnlyKept then
+        RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '0')
+      else
+        RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '1');
+    end
     else if Choice = WriteChoiceDisable then
     begin
       RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '0');
       RemoveWriteEnvAdded;
+    end
+    else if WriteBoxIsTheAnswer then
+    begin
+      if WritePage.Values[0] and (not ReadOnlyKept) then
+        RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '1')
+      else
+        RegWriteStringValue(HKCU, InstallerStateKey, InstallerWriteValue, '0');
     end;
     if MachineWide then
       RecordWriteEnvReceipt(HadWriteEnv);
+    { A custom run keeps what the entries hold, read-only included, so the
+      record changes only for a preset or once read-only was lifted. }
+    if SelectedPresetValue <> '' then
+      RegWriteStringValue(HKCU, InstallerStateKey, InstallerPresetValue, SelectedPresetValue)
+    else if LiftReadOnly then
+      RegDeleteValue(HKCU, InstallerStateKey, InstallerPresetValue);
+    if ReadOnlyKept then
+    begin
+      Log('Datacron assistants stay read-only: saving notes is still blocked.');
+      if (not WizardSilent) and
+         (SelectedPresetValue <> PresetNameEnterpriseReadOnly) and
+         (WritePage.Values[0] or (SelectedPresetValue = PresetNameTeamRunbook)) then
+        SuppressibleMsgBox(
+          CustomMessage('ReadOnlyKept'), mbInformation, MB_OK, IDOK
+        );
+    end;
     Parameters := 'protocol install --client all --scope user';
     if not RunDatacronCaptured(ExecutablePath, Parameters, ResultCode) then
       MarkSetupFailure(CustomMessage('ProtocolFailed'))
@@ -1279,10 +2081,11 @@ end;
 
 procedure ShowUnregisterFailure(const LogMessage: String);
 begin
+  { A warning: the exit code does not say whether the removal itself was done. }
   Log(LogMessage);
   SuppressibleMsgBox(
     CustomMessage('UnregisterFailed'),
-    mbError,
+    mbInformation,
     MB_OK,
     IDOK
   );
@@ -1290,10 +2093,11 @@ end;
 
 procedure ShowProtocolRemoveFailure(const LogMessage: String);
 begin
+  { A warning: the exit code does not say whether the removal itself was done. }
   Log(LogMessage);
   SuppressibleMsgBox(
     CustomMessage('ProtocolRemoveFailed'),
-    mbError,
+    mbInformation,
     MB_OK,
     IDOK
   );
@@ -1327,14 +2131,7 @@ begin
       else
         Parameters := 'unregister --yes --client all --scope user';
 
-      if not Exec(
-        ExecutablePath,
-        Parameters,
-        ExpandConstant('{app}'),
-        SW_HIDE,
-        ewWaitUntilTerminated,
-        ResultCode
-      ) then
+      if not RunDatacronLogged(ExecutablePath, Parameters, ResultCode) then
         ShowUnregisterFailure(
           'Datacron client unregistration could not start during uninstall.'
         )
@@ -1348,14 +2145,7 @@ begin
         Only the task "datacron backup schedule" creates is removed; archives and
         backup settings stay, and a failure only leaves a line in the log. }
       Parameters := 'backup schedule --remove';
-      if not Exec(
-        ExecutablePath,
-        Parameters,
-        ExpandConstant('{app}'),
-        SW_HIDE,
-        ewWaitUntilTerminated,
-        ResultCode
-      ) then
+      if not RunDatacronLogged(ExecutablePath, Parameters, ResultCode) then
         Log('Datacron scheduled backup removal could not start during uninstall.')
       else if ResultCode <> 0 then
         Log(
@@ -1364,14 +2154,7 @@ begin
         );
 
       Parameters := 'protocol uninstall --client all --scope user';
-      if not Exec(
-        ExecutablePath,
-        Parameters,
-        ExpandConstant('{app}'),
-        SW_HIDE,
-        ewWaitUntilTerminated,
-        ResultCode
-      ) then
+      if not RunDatacronLogged(ExecutablePath, Parameters, ResultCode) then
         ShowProtocolRemoveFailure(
           'Datacron protocol removal could not start during uninstall.'
         )

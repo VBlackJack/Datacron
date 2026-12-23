@@ -249,6 +249,7 @@ _COMMENT_MARKERS: Final[dict[str, str]] = {
     ".ps1": "#",
     ".bat": "REM",
     ".iss": ";",
+    ".isl": ";",
 }
 # A first line that must stay first for the file to work: an interpreter line,
 # or the batch echo switch. The header follows it.
@@ -315,11 +316,19 @@ def test_every_tracked_source_file_carries_the_whole_licence_header() -> None:
 def test_licence_guard_reaches_every_type_and_nested_directories() -> None:
     """The guard is only as good as the files it sees, so its reach is asserted."""
     scanned = {path.relative_to(_REPO_ROOT).as_posix() for path in _tracked_source_files()}
-    assert {Path(name).suffix for name in scanned} >= {".py", ".yml", ".toml", ".bat", ".iss"}
+    assert {Path(name).suffix for name in scanned} >= {
+        ".py",
+        ".yml",
+        ".toml",
+        ".bat",
+        ".iss",
+        ".isl",
+    }
     for nested in (
         "tests/unit/core/__init__.py",
         ".github/workflows/ci.yml",
         "packaging/windows/datacron-installer.iss",
+        "packaging/windows/datacron-french.isl",
         "src/datacron/core/config.py",
     ):
         assert nested in scanned, f"the licence guard does not reach {nested}"

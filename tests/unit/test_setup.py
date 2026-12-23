@@ -52,6 +52,8 @@ from datacron.setup_wizard import (
     run_setup,
 )
 
+from .fake_registry import FakeRegistry
+
 _runner = CliRunner()
 
 
@@ -703,6 +705,10 @@ def test_run_setup_all_writes_frozen_invocation_to_client_files(
     executable.write_bytes(b"fixture")
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(executable))
+    registry = FakeRegistry()
+    registry.install(executable.parent)
+    monkeypatch.setattr(setup_wizard, "_is_windows", lambda: True)
+    monkeypatch.setattr(setup_wizard, "_load_winreg", registry.module)
 
     project_config = tmp_path / ".mcp.json"
     user_config = tmp_path / "user" / ".cursor" / "mcp.json"
@@ -729,6 +735,7 @@ def test_run_setup_all_writes_frozen_invocation_to_client_files(
         assert server["args"] == ["mcp", "serve"]
         assert server["env"]["DATACRON_VAULT_ROOT"] == str(tmp_path)
         assert server["env"]["DATACRON_READ_PATHS"] == str(tmp_path)
+    assert registry.writes == [("VaultRoot", str(tmp_path)), ("WriteToolsEnabled", "0")]
 
 
 def test_run_setup_all_warns_when_no_clients(
@@ -819,32 +826,36 @@ def test_windows_installer_write_page_uses_plain_language() -> None:
     installer = (
         Path(__file__).parents[2] / "packaging" / "windows" / "datacron-installer.iss"
     ).read_text(encoding="utf-8")
+    french = (
+        Path(__file__).parents[2] / "packaging" / "windows" / "datacron-french.isl"
+    ).read_text(encoding="utf-8")
     expected_messages = (
         "english.WritePageCaption=Allow note writing",
         "english.WritePageDescription=Choose whether your AI assistants can create notes.",
         "english.EnableWriteTools=Let my AI assistants write notes "
         "(in 3 dedicated subfolders only)",
         "english.MachineWideWrite=Remember this permission for AI assistants installed later",
-        "french.WritePageCaption=Autoriser l'ecriture de notes",
-        "french.WritePageDescription=Choisissez si vos assistants IA peuvent creer des notes.",
-        "french.EnableWriteTools=Autoriser mes assistants IA a ecrire des notes "
-        "(dans 3 sous-dossiers dedies uniquement)",
-        "french.MachineWideWrite=Retenir cette autorisation pour les assistants IA "
-        "installes plus tard",
+    )
+    expected_french = (
+        "WritePageCaption=Autoriser l'écriture de notes",
+        "WritePageDescription=Choisissez si vos assistants IA peuvent créer des notes.",
+        "EnableWriteTools=Autoriser mes assistants IA à écrire des notes "
+        "(dans 3 sous-dossiers dédiés uniquement)",
+        "MachineWideWrite=Retenir cette autorisation pour les assistants IA installés plus tard",
     )
 
     for message in expected_messages:
         assert message in installer
+    for message in expected_french:
+        assert message in french.splitlines()
     french_write_messages = [
-        line for line in installer.splitlines() if line.startswith("french.WritePage")
-    ]
-    french_write_messages.extend(
         line
-        for line in installer.splitlines()
-        if line.startswith(("french.EnableWriteTools", "french.MachineWideWrite"))
-    )
+        for line in french.splitlines()
+        if line.startswith(("WritePage", "EnableWriteTools", "MachineWideWrite"))
+    ]
     assert len(french_write_messages) == 5
-    assert all(message.isascii() for message in french_write_messages)
+    assert not french.startswith("\ufeff")
+    assert not any(line.startswith("french.") for line in installer.splitlines())
     assert "WritePage.Values[0] := InitialWriteEnabled;" in installer
     assert "WritePage.Values[1] := False;" in installer
     assert "WritePage.CheckListBox.OnClickCheck := @WritePageClickCheck;" in installer
@@ -1494,7 +1505,8 @@ def test_cli_setup_interactive_defaults_stay_no_for_another_vault(
         },
     )
 
-    result = _interactive_rerun(vault, "\n\n\n")
+    # The last answer moves the assistant off the other vault: that question is new.
+    result = _interactive_rerun(vault, "\n\n\ny\n")
 
     assert result.exit_code == 0, result.output
     assert "Current setting for this vault" not in result.output

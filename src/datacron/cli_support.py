@@ -20,15 +20,24 @@ which the enterprise module reached through lazy imports of the root CLI.
 
 from __future__ import annotations
 
+import codecs
+import importlib
+import io
 import os
+import shlex
+import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, NoReturn
+from typing import Any, Final, NoReturn
 
 import typer
 from pydantic import ValidationError
 
+from datacron.backup import powershell_quoted, printable, shows_as_is
+from datacron.cli_locale import cli_locale
 from datacron.cli_locale import ct as t
 from datacron.core.config import (
     SIDECAR_DIR_NAME,
@@ -41,12 +50,25 @@ from datacron.core.durability import atomic_durable_write
 from datacron.core.logger import get_logger
 from datacron.core.paths import assert_unlinked_host_path, sidecar_vault_config
 from datacron.core.policy import SystemPolicyError
+from datacron.i18n import DEFAULT_LOCALE
+from datacron.installer_state import same_folder
+from datacron.installers.mcp_clients import (
+    SCOPE_USER,
+    MCPClientError,
+    discover_unregistration_targets,
+    read_datacron_env,
+)
+from datacron.setup_wizard import registered_client_entries
 
 __all__ = [
     "EXIT_FAILURE",
     "EXIT_USAGE_ERROR",
+    "AssistantMemory",
+    "assistant_memory",
     "atomic_write_cli_output",
     "bind_cli_vault",
+    "command_lines",
+    "confirm",
     "echo_line",
     "fail",
     "fallback_policy_error_settings",
@@ -55,12 +77,64 @@ __all__ = [
     "log_invocation",
     "resolve_vault_root",
     "settings_for_cli_vault",
+    "stopping_on_abort",
 ]
 
 EXIT_FAILURE: Final[int] = 1
 EXIT_USAGE_ERROR: Final[int] = 2
+# Inside double quotes, cmd or PowerShell still reads these. PowerShell takes the
+# curly double quotes for the straight one.
+_UNSAFE_IN_DOUBLE_QUOTES: Final[frozenset[str]] = frozenset('"%!$`\u201c\u201d\u201e')
+_COMMAND_INDENT: Final[str] = "    "
+# Typer carries its own click in recent releases and uses the external one before.
+_CLICK_GLOBALS: Final[tuple[str, ...]] = ("typer._click.globals", "click.globals")
+_MEMORY_VAULT_OPTION: Final[str] = "--memory-vault"
+# There, --memory-vault names the new folder to fill, not the one in use.
+_MEMORY_IS_DESTINATION: Final[str] = "migrate-memory"
+# `mcp serve` and `mcp install`, the two commands with --vault and no memory option.
+_SERVE: Final[str] = "serve"
+_DESKTOP_INSTALL: Final[str] = "install"
+_DESKTOP_SETUP: Final[tuple[str, ...]] = (
+    "datacron", "setup", "--client", "claude-desktop", "--scope", "user",
+)  # fmt: skip
+# The English answers stay accepted in French: scripts and habits type them.
+_YES_ANSWERS: Final[frozenset[str]] = frozenset({"o", "oui", "y", "yes"})
+_NO_ANSWERS: Final[frozenset[str]] = frozenset({"n", "non", "no"})
 # The logger keeps the root CLI's name so existing log filters and records stay unchanged.
 _LOGGER = get_logger("datacron.cli")
+_ESCAPE_HANDLER = "datacron-escape"
+
+
+def command_lines(
+    command: Sequence[str],
+    options: Sequence[tuple[str, Path | str]],
+    *,
+    windows: bool | None = None,
+) -> list[str]:
+    """Return the ``command`` words with their folders, as lines that work when pasted.
+
+    Double quotes are read the same by cmd and PowerShell. A folder they would
+    rewrite is given in the PowerShell form, and the line before says so. No line at
+    all is returned for a name that cannot be shown as it is. An option named ``""``
+    is a positional argument.
+    """
+    values = [str(value) for _option, value in options]
+    if not all(shows_as_is(value) for value in values):
+        return []
+    on_windows = os.name == "nt" if windows is None else windows
+    plain = not any(_UNSAFE_IN_DOUBLE_QUOTES.intersection(value) for value in values)
+    parts = list(command)
+    for (option, _value), value in zip(options, values, strict=True):
+        if option:
+            parts.append(option)
+        if plain:
+            # A final backslash would escape the closing quote.
+            tail = "\\" if on_windows and value.endswith("\\") else ""
+            parts.append(f'"{value}{tail}"')
+        else:
+            parts.append(powershell_quoted(value) if on_windows else shlex.quote(value))
+    line = _COMMAND_INDENT + " ".join(parts)
+    return [line] if plain or not on_windows else [t("cli.command.powershell_only"), line]
 
 
 def echo_line(message: str) -> None:
@@ -74,11 +148,184 @@ def fail(message: str, *, exit_code: int = EXIT_FAILURE) -> NoReturn:
     raise typer.Exit(code=exit_code)
 
 
+def confirm(question: str, *, default: bool, err: bool = False) -> bool:
+    """Ask a yes or no question in the selected language.
+
+    ``typer.confirm`` only takes the English words, so French has its own loop. Both
+    raise ``typer.Abort`` on Ctrl+C and on a closed input. ``err`` asks on the error
+    stream, which stays visible when the output of a command goes to a file.
+    """
+    if cli_locale() == DEFAULT_LOCALE:
+        if err:
+            return typer.confirm(question, default=default, err=True)
+        return typer.confirm(question, default=default)
+    hint = t("cli.confirm.default_yes" if default else "cli.confirm.default_no")
+    while True:
+        answer = typer.prompt(f"{question} {hint}", default="", show_default=False, err=err)
+        word = str(answer).strip().casefold()
+        if not word:
+            return default
+        if word in _YES_ANSWERS:
+            return True
+        if word in _NO_ANSWERS:
+            return False
+        typer.echo(t("cli.confirm.retry"), err=err)
+
+
+@contextmanager
+def stopping_on_abort(message: str) -> Iterator[None]:
+    """Turn an unanswered question into ``message``; wrap only what writes nothing before it.
+
+    The exit code stays the one of an abort.
+    """
+    try:
+        yield
+    except typer.Abort:
+        typer.echo(err=True)
+        fail(message)
+
+
+def _running_context() -> Any:
+    """Return the context of the command being run, or ``None`` when it cannot be told."""
+    for name in _CLICK_GLOBALS:
+        try:
+            return importlib.import_module(name).get_current_context(silent=True)
+        except (ImportError, AttributeError):
+            continue
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class AssistantMemory:
+    """What the client entries of one vault say about a memory vault of its own."""
+
+    roots: list[Path]
+    unreadable: list[Path]
+    uncertain: bool
+
+
+def assistant_memory(vault_root: Path) -> AssistantMemory:
+    """Return the dedicated memory folders the client entries of this vault name.
+
+    ``uncertain`` is set when the entries could not all be read: one of them may
+    name a memory vault, so nothing may be advised as if there were none.
+    """
+    entries = registered_client_entries(vault_root)
+    if entries is None:
+        return AssistantMemory([], [], True)
+    roots: list[Path] = []
+    for entry in entries:
+        root = entry.memory_root
+        if root is None or same_folder(root, vault_root):
+            continue
+        if not any(same_folder(root, known) for known in roots):
+            roots.append(root)
+    return AssistantMemory(roots, list(entries.unreadable), bool(entries.unreadable))
+
+
+def _known_vaults() -> tuple[list[tuple[str, str | None]], list[str]]:
+    """Return the ``(vault, memory)`` folders Datacron knows, and the files it could not read.
+
+    They come from the user-scope client entries and the Companion profile. Project
+    files of the current folder are left out: whoever wrote the folder wrote them.
+    """
+    from datacron.config_contract import read_companion_profile  # noqa: PLC0415
+
+    known: dict[tuple[str, str | None], None] = {}
+    unreadable: list[str] = []
+
+    def add(vault: object, memory: object) -> None:
+        if isinstance(vault, str) and vault and Path(vault).is_absolute():
+            dedicated = memory if isinstance(memory, str) and memory != vault else None
+            known[(vault, dedicated or None)] = None
+
+    for target in discover_unregistration_targets(scopes=(SCOPE_USER,)):
+        try:
+            env = read_datacron_env(target) or {}
+        except (MCPClientError, OSError, ValueError, RuntimeError) as exc:
+            _LOGGER.warning("cli could not read %s: %s", target.config_path, exc)
+            unreadable.append(str(target.config_path))
+            continue
+        add(env.get("DATACRON_VAULT_ROOT"), env.get("DATACRON_MEMORY_ROOT"))
+    try:
+        snapshot = read_companion_profile()
+    except (OSError, ValueError, RuntimeError) as exc:
+        _LOGGER.warning("cli could not read the Companion profile: %s", exc)
+    else:
+        if snapshot.valid:
+            add(snapshot.profile.vault_path, snapshot.profile.memory_vault_path)
+        else:
+            unreadable.append(snapshot.config_path)
+    return list(known), unreadable
+
+
+def _vault_hint() -> list[str]:
+    """Say what to add to the command for each vault Datacron knows, never choosing one."""
+    try:
+        known, unreadable = _known_vaults()
+    except Exception as exc:  # a hint must never replace the error it follows
+        _LOGGER.warning("cli could not look for known vaults: %s", exc)
+        return []
+    unread = []
+    if unreadable:
+        files = ", ".join(printable(path) for path in unreadable)
+        unread.append(t("cli.error.settings_unreadable", files=files))
+    if not known:
+        return unread or [t("cli.error.no_vault_known")]
+    context = _running_context()
+    destination = context is not None and context.info_name == _MEMORY_IS_DESTINATION
+    takes_memory = (
+        context is not None
+        and not destination
+        and any(_MEMORY_VAULT_OPTION in param.opts for param in context.command.params)
+    )
+    command = context.info_name if context is not None else None
+    lines: list[str] = []
+    registrations: list[str] = []
+    named = 0
+    for vault, memory in known:
+        if memory is not None and command == _DESKTOP_INSTALL:
+            # `mcp install` cannot name a memory vault and reads none: setup can.
+            registration = command_lines(
+                _DESKTOP_SETUP, [("--vault", vault), (_MEMORY_VAULT_OPTION, memory)]
+            )
+            if registration:
+                note = t(
+                    "cli.error.memory_needs_setup",
+                    vault=printable(vault),
+                    memory=printable(memory),
+                )
+                registrations.extend([note, *registration])
+            continue
+        options = [("--vault", vault)]
+        if memory is not None and takes_memory:
+            options.append((_MEMORY_VAULT_OPTION, memory))
+        added = command_lines([], options)
+        lines.extend(added)
+        named += bool(added)
+        # Only the server binds the memory vault the environment names.
+        if added and memory is not None and command == _SERVE:
+            lines.append(t("cli.error.memory_by_variable", memory=memory))
+    if lines:
+        header = "cli.error.known_vaults" if named == 1 else "cli.error.known_vaults_many"
+        lines.insert(0, t(header))
+    return [*lines, *registrations, *unread]
+
+
+def _fail_without_vault(exit_code: int, hint: Sequence[str] | None) -> NoReturn:
+    """Refuse for want of a vault, then say how to name one, on stderr only."""
+    typer.secho(t("cli.error.no_vault_root"), fg=typer.colors.RED, err=True)
+    for line in _vault_hint() if hint is None else hint:
+        typer.echo(line, err=True)
+    raise typer.Exit(code=exit_code)
+
+
 def resolve_vault_root(
     explicit: Path | None,
     settings: Settings,
     *,
     error_exit_code: int = EXIT_FAILURE,
+    hint: Sequence[str] | None = None,
 ) -> Path:
     """Return the explicit vault, the configured one, or the current directory if initialized."""
     if explicit is not None:
@@ -99,7 +346,7 @@ def resolve_vault_root(
                 err=True,
             )
         return cwd
-    fail(t("cli.error.no_vault_root"), exit_code=error_exit_code)
+    _fail_without_vault(error_exit_code, hint)
 
 
 def _is_within_any(path: Path, roots: list[Path]) -> bool:
@@ -272,6 +519,7 @@ def bind_cli_vault(
     allow_policy_error: bool = False,
     default_empty_write_paths: bool = True,
     runbook_vault: Path | None = None,
+    hint: Sequence[str] | None = None,
 ) -> tuple[Path, Settings]:
     """Resolve one command's vault and bind its settings, the same way for every command.
 
@@ -294,7 +542,7 @@ def bind_cli_vault(
             if (cwd / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).exists():
                 vault_root = cwd
             else:
-                fail(t("cli.error.no_vault_root"), exit_code=error_exit_code)
+                _fail_without_vault(error_exit_code, hint)
         foreign_vault = env_vault is not None and env_vault != vault_root
         raw_env_mem = os.environ.get("DATACRON_MEMORY_ROOT", "").strip()
         eff_mem = (
@@ -305,7 +553,9 @@ def bind_cli_vault(
         return vault_root, fallback_policy_error_settings(
             vault_root, memory_root=eff_mem, runbook_vault=runbook_vault
         )
-    vault_root = resolve_vault_root(vault, base_settings, error_exit_code=error_exit_code)
+    vault_root = resolve_vault_root(
+        vault, base_settings, error_exit_code=error_exit_code, hint=hint
+    )
     if require_existing and not vault_root.is_dir():
         fail(t("cli.error.vault_not_found", path=vault_root), exit_code=EXIT_USAGE_ERROR)
     try:
@@ -349,3 +599,27 @@ def atomic_write_cli_output(output: Path, content: str) -> Path:
     resolved_out.parent.mkdir(parents=True, exist_ok=True)
     atomic_durable_write(resolved_out, content.encode("utf-8"))
     return resolved_out
+
+
+def _escape_unwritable(error: UnicodeError) -> tuple[str, int]:
+    """Write a character the output cannot hold as a JSON escape."""
+    if not isinstance(error, UnicodeEncodeError):
+        raise error
+    units = error.object[error.start : error.end].encode("utf-16-be", "surrogatepass")
+    escaped = (f"\\u{units[i] << 8 | units[i + 1]:04x}" for i in range(0, len(units), 2))
+    return "".join(escaped), error.end
+
+
+codecs.register_error(_ESCAPE_HANDLER, _escape_unwritable)
+
+
+def tolerate_unwritable_output() -> None:
+    """Keep a print from failing on a character the output's code page lacks.
+
+    A redirected or piped output uses the code page of the machine. A folder name outside it
+    must not turn a setup or a removal that worked into a failure. The escape is the JSON one,
+    so a redirected JSON answer still reads back as the same text.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors=_ESCAPE_HANDLER)

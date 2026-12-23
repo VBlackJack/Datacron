@@ -31,10 +31,9 @@ import shlex
 import stat
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Final, Literal, Protocol, TypeVar, cast
+from typing import Any, Final, Literal, TypeVar, cast
 
 import yaml
 
@@ -76,13 +75,21 @@ from datacron.core.paths import (
     sidecar_index_dir,
     sidecar_vault_config,
 )
-from datacron.core.policy import EnterprisePolicy, load_system_policy
+from datacron.core.policy import EnterprisePolicy, SystemPolicyError, load_system_policy
 from datacron.core.runbook_scope import RunbookScopeError, runbook_vault_folder
 from datacron.core.vault import build_configured_reader, has_pending_batch_receipt
 from datacron.i18n import DEFAULT_LOCALE, t
 from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.indexing.reconcile import reconcile
+from datacron.installer_state import (
+    AssistantEntries,
+    AssistantEntry,
+    RegistryModule,
+    read_assistant_entries,
+    record_folders,
+    same_folder,
+)
 from datacron.installers.claude_desktop import (
     ClaudeDesktopConfigError,
     MCPServerInvocation,
@@ -131,6 +138,10 @@ __all__ = [
     "CLIENT_NONE",
     "DEFAULT_WRITE_SUBFOLDERS",
     "DURABILITY_MIXED",
+    "FOLDER_MEMORY",
+    "FOLDER_RUNBOOK",
+    "FOLDER_VAULT",
+    "FOLDER_WRITE",
     "INSTALL_SCOPE_CHOICES",
     "SETUP_PRESET_CHOICES",
     "SETUP_PRESET_ENTERPRISE_READONLY",
@@ -148,6 +159,7 @@ __all__ = [
     "SetupResult",
     "SourceClientUse",
     "apply_setup_preset",
+    "assistant_entries",
     "claude_code_stdio_config",
     "clients_using_source",
     "configure_user_write_env",
@@ -155,12 +167,15 @@ __all__ = [
     "existing_client_durabilities",
     "existing_client_durability",
     "existing_client_settings",
+    "folders_to_create",
     "get_user_write_env",
     "no_target_warning",
+    "record_installer_folders",
     "registered_client_entries",
     "reset_user_state",
     "resolve_policy_tool_profile",
     "run_setup",
+    "vaults_being_left",
 ]
 
 _LOGGER = get_logger(__name__)
@@ -212,6 +227,10 @@ DURABILITY_MIXED: Final[str] = "mixed"
 _ENV_RUNBOOK_VAULT: Final[str] = "DATACRON_RUNBOOK_VAULT"
 _ENV_EXTRA_READ_VAULTS: Final[str] = "DATACRON_EXTRA_READ_VAULTS"
 _ENV_READ_ONLY: Final[str] = ENV_READ_ONLY
+FOLDER_VAULT: Final[str] = "vault"
+FOLDER_MEMORY: Final[str] = "memory"
+FOLDER_RUNBOOK: Final[str] = "runbook"
+FOLDER_WRITE: Final[str] = "write"
 _ENV_TRUE: Final[str] = "true"
 
 _WINDOWS_ENVIRONMENT_KEY: Final[str] = "Environment"
@@ -238,20 +257,6 @@ class ResetGuardError(RuntimeError):
 
 class ResetExecutionError(RuntimeError):
     """Raised when deletion of a validated reset target fails."""
-
-
-class _WinregModule(Protocol):
-    """Subset of :mod:`winreg` used for the user environment allowlist."""
-
-    HKEY_CURRENT_USER: object
-    KEY_READ: int
-    KEY_SET_VALUE: int
-    REG_EXPAND_SZ: int
-    REG_SZ: int
-    OpenKey: Callable[[object, str, int, int], AbstractContextManager[object]]
-    CreateKeyEx: Callable[[object, str, int, int], AbstractContextManager[object]]
-    QueryValueEx: Callable[[object, str], tuple[object, int]]
-    SetValueEx: Callable[[object, str, int, int, str], None]
 
 
 @dataclass(frozen=True)
@@ -395,6 +400,16 @@ class SetupResult:
         warnings: Non-fatal messages surfaced to the operator.
         client_errors: Client configurations that were requested and could
             not be written; any entry makes the setup a failure.
+        created_vault: The vault folder this run created, or ``None``.
+        created_memory_vault: The memory folder this run created, or ``None``.
+        memory_hidden: Whether existing memory notes stop being shown.
+        no_client_found: Whether clients were wanted and none was found.
+        entries_written: Whether at least one user-scope client entry was written.
+        read_only_kept: Whether a written entry stays read-only although the run
+            did not ask for it.
+        installer_record_moved: Which folder the Windows installer remembered
+            was replaced (``"vault"`` or ``"memory"``), or ``None``.
+        created_folders: The runbooks and write folders this run created.
     """
 
     bootstrap: BootstrapResult
@@ -413,6 +428,14 @@ class SetupResult:
     reset_result: ResetResult | None = None
     warnings: list[str] = field(default_factory=list)
     client_errors: list[str] = field(default_factory=list)
+    created_vault: Path | None = None
+    created_memory_vault: Path | None = None
+    memory_hidden: bool = False
+    no_client_found: bool = False
+    entries_written: bool = False
+    read_only_kept: bool = False
+    installer_record_moved: str | None = None
+    created_folders: tuple[Path, ...] = ()
 
 
 def apply_setup_preset(
@@ -778,9 +801,9 @@ def _serialize_write_paths(write_paths: list[Path]) -> str:
     return os.pathsep.join(str(path) for path in write_paths)
 
 
-def _load_winreg() -> _WinregModule:
+def _load_winreg() -> RegistryModule:
     """Load the Windows-only registry module without breaking Unix imports."""
-    return cast("_WinregModule", importlib.import_module("winreg"))
+    return cast("RegistryModule", importlib.import_module("winreg"))
 
 
 def _is_windows() -> bool:
@@ -788,7 +811,7 @@ def _is_windows() -> bool:
     return os.name == "nt"
 
 
-def _read_windows_user_write_env(winreg: _WinregModule) -> tuple[str | None, int | None]:
+def _read_windows_user_write_env(winreg: RegistryModule) -> tuple[str | None, int | None]:
     """Read the current HKCU write allowlist and its registry value type."""
     try:
         with winreg.OpenKey(
@@ -812,7 +835,7 @@ def get_user_write_env() -> str | None:
 
 
 def _write_windows_user_write_env(
-    winreg: _WinregModule,
+    winreg: RegistryModule,
     value: str,
     existing_type: int | None,
 ) -> None:
@@ -1121,6 +1144,106 @@ def _enforce_setup_policy(
     return _apply_policy_ceilings(updated, policy, warnings)
 
 
+def _wanted_write_folders(plan: SetupPlan) -> list[tuple[str, Path]]:
+    """Return the folders writing would use that a person named, by kind.
+
+    Datacron's own default subfolders are not among them.
+    """
+    if not plan.enable_write:
+        return []
+    vault = plan.vault_path.expanduser().resolve()
+    memory = plan.memory_vault_path
+    own = set(default_write_paths(vault))
+    roots = [vault]
+    if memory is not None:
+        roots.append(memory.expanduser().resolve())
+        own.update(default_write_paths(vault, roots[-1]))
+    # A preset fills in this one: nobody typed it, so nobody is asked about it.
+    own.update(root / RUNBOOKS_SUBFOLDER_NAME for root in roots)
+    wanted: list[tuple[str, Path]] = []
+    runbook = plan.runbook_vault_path
+    if runbook is not None and runbook.expanduser().resolve() not in own:
+        wanted.append((FOLDER_RUNBOOK, runbook))
+    wanted.extend(
+        (FOLDER_WRITE, path) for path in plan.write_paths if path.expanduser().resolve() not in own
+    )
+    return wanted
+
+
+def _missing_folders(plan: SetupPlan) -> list[tuple[str, Path]]:
+    """Return the folders of ``plan`` that do not exist yet, by kind."""
+    wanted: list[tuple[str, Path | None]] = [
+        (FOLDER_VAULT, plan.vault_path),
+        (FOLDER_MEMORY, plan.memory_vault_path),
+        *_wanted_write_folders(plan),
+    ]
+    missing: dict[Path, str] = {}
+    for kind, folder in wanted:
+        if folder is None:
+            continue
+        resolved = folder.expanduser().resolve()
+        if not resolved.exists():
+            missing.setdefault(resolved, kind)
+    return [(kind, folder) for folder, kind in missing.items()]
+
+
+def folders_to_create(plan: SetupPlan) -> list[tuple[str, Path]]:
+    """Return the folders :func:`run_setup` would create for ``plan``, before it runs.
+
+    A memory folder the client entries name is included, so that one that has
+    disappeared is named instead of recreated empty without a word.
+    """
+    try:
+        plan = _inherit_memory_vault(plan, [])
+    except (SystemPolicyError, ValueError, OSError) as exc:
+        _LOGGER.warning("cli.setup could not read the memory vault in use: %s", exc)
+    return _missing_folders(plan)
+
+
+def _user_targets(vault_root: Path, include: tuple[str, ...] | None = None) -> list[ClientTarget]:
+    try:
+        return discover_targets(scopes=(SCOPE_USER,), project_dir=vault_root, include=include)
+    except (ClaudeDesktopConfigError, MCPClientError, OSError, RuntimeError, ValueError) as exc:
+        _LOGGER.warning("cli.setup could not list the client configurations: %s", exc)
+        return []
+
+
+def assistant_entries(vault_root: Path) -> AssistantEntries:
+    """Read the user-scope Datacron entries of the detected clients, read only."""
+    return read_assistant_entries(_user_targets(vault_root))
+
+
+def vaults_being_left(plan: SetupPlan) -> list[AssistantEntry]:
+    """Return the user entries a run would move away from their vault.
+
+    Empty unless every user-scope entry this run writes names another vault.
+    """
+    if plan.client == CLIENT_NONE or SCOPE_USER not in _scopes_for(plan.install_scope):
+        return []
+    # Setup only prints a snippet for Claude Code then: nothing is moved.
+    if plan.client == CLIENT_CLAUDE_CODE and not plan.claude_clients_as_detected:
+        return []
+    include = None if plan.client == CLIENT_ALL else (plan.client,)
+    found = read_assistant_entries(_user_targets(plan.vault_path, include))
+    if any(same_folder(entry.vault, plan.vault_path) for entry in found.entries):
+        return []
+    return list(found.entries)
+
+
+def record_installer_folders(vault_root: Path) -> str | None:
+    """Keep the Windows installer's remembered folders in step with the assistants.
+
+    Only the installed program writes, and only when every user-scope entry agrees.
+    Return which remembered folder was replaced, see :func:`record_folders`.
+
+    Raises:
+        OSError: If the registry refuses a read or a write.
+    """
+    if not (_is_windows() and getattr(sys, "frozen", False)):
+        return None
+    return record_folders(_load_winreg, Path(sys.executable), assistant_entries(vault_root))
+
+
 async def run_setup(plan: SetupPlan) -> SetupResult:
     """Run the full setup sequence for ``plan`` and return a summary.
 
@@ -1144,13 +1267,16 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
     """
     _validate_plan(plan)
     warnings: list[str] = []
+    asked_read_only = plan.read_only is True
     settings = enforce_system_policy(get_settings())
     _, active_policy = load_system_policy()
     plan = _inherit_memory_vault(plan, warnings)
     _validate_plan(plan)
     plan = _enforce_setup_policy(plan, settings, active_policy, warnings)
     _require_separate_roots(plan)
+    before_memory_check = len(warnings)
     _warn_hidden_memory(plan, warnings)
+    memory_hidden = len(warnings) > before_memory_check
 
     _LOGGER.info(
         "cli.setup started (vault=%s, memory_vault=%s, client=%s)",
@@ -1158,6 +1284,8 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
         plan.memory_vault_path,
         plan.client,
     )
+    missing = _missing_folders(plan)
+    vault_folders = dict(missing)
     vault_root, memory_root, bootstrap, reset_result = _bootstrap_setup_vaults(plan)
     _require_loadable_vault_config(
         vault_root, memory_root=memory_root or vault_root, locale=plan.locale
@@ -1223,8 +1351,42 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
             _LOGGER.warning("cli.setup indexing failed for %s: %s", vault_root, exc)
             index_error = f"{type(exc).__name__}: {exc}"
 
+    entries_written = client_config_path is not None or any(
+        outcome.installed and outcome.scope == SCOPE_USER for outcome in client_installs
+    )
+    moved: str | None = None
+    if (
+        entries_written
+        and not client_errors
+        and all(outcome.installed for outcome in client_installs)
+        and not plan.keep_own_memory_vaults
+    ):
+        try:
+            moved = record_installer_folders(vault_root)
+        except OSError as exc:
+            warnings.append(t("cli.setup.installer_record_failed", locale=plan.locale, detail=exc))
+            _LOGGER.warning("cli.setup could not update the installer's folders: %s", exc)
+
     _LOGGER.info("cli.setup completed for %s", vault_root)
     return SetupResult(
+        created_vault=vault_folders.get(FOLDER_VAULT),
+        created_memory_vault=vault_folders.get(FOLDER_MEMORY),
+        created_folders=tuple(
+            folder for kind, folder in missing if kind in {FOLDER_RUNBOOK, FOLDER_WRITE}
+        ),
+        memory_hidden=memory_hidden,
+        no_client_found=(
+            plan.client != CLIENT_NONE
+            and not client_installs
+            and client_config_path is None
+            and stdio_config is None
+            and not client_errors
+            and not plan.keep_own_memory_vaults
+        ),
+        entries_written=entries_written,
+        read_only_kept=not asked_read_only
+        and any(env_flag_enabled(env.get(_ENV_READ_ONLY)) for _label, env in written_envs),
+        installer_record_moved=moved,
         bootstrap=bootstrap,
         indexed_notes=indexed_notes,
         index_error=index_error,

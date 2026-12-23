@@ -25,6 +25,7 @@ import functools
 import json
 import os
 import sqlite3
+import sys
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -32,7 +33,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Final, NoReturn, TypeVar, cast
 
 import click
 import typer
@@ -100,11 +101,26 @@ from datacron.core.vault_writer import (
 )
 from datacron.i18n import DEFAULT_LOCALE
 from datacron.i18n import t as catalog_t
+from datacron.installer_state import (
+    MARKER_ENTRIES_WRITTEN,
+    MARKER_INDEX_NOT_BUILT,
+    MARKER_MEMORY_HIDDEN,
+    MARKER_NO_CLIENTS,
+    MARKER_READ_ONLY_KEPT,
+    MOVED_VAULT,
+    AssistantEntries,
+    AssistantEntry,
+    same_folder,
+    shared_state_lines,
+)
 from datacron.installers.mcp_clients import (
     ALL_CLIENT_IDS,
     SCOPE_PROJECT,
     SCOPE_USER,
+    ClientTarget,
+    MCPClientError,
     discover_unregistration_targets,
+    read_datacron_env,
     unregister_targets,
 )
 from datacron.installers.protocol import (
@@ -131,9 +147,12 @@ from datacron.scrubber import CanaryInitializationError, ScrubState, initialize_
 from datacron.setup_wizard import (
     CLIENT_ALL,
     CLIENT_CHOICES,
+    CLIENT_CLAUDE_CODE,
     CLIENT_NONE,
     DEFAULT_WRITE_SUBFOLDERS,
     DURABILITY_MIXED,
+    FOLDER_MEMORY,
+    FOLDER_VAULT,
     INSTALL_SCOPE_BOTH,
     INSTALL_SCOPE_CHOICES,
     INSTALL_SCOPE_USER,
@@ -144,12 +163,15 @@ from datacron.setup_wizard import (
     SetupResult,
     _scopes_for,
     apply_setup_preset,
+    assistant_entries,
     default_write_paths,
     existing_client_durabilities,
     existing_client_settings,
+    folders_to_create,
     get_user_write_env,
     resolve_policy_tool_profile,
     run_setup,
+    vaults_being_left,
 )
 
 if TYPE_CHECKING:
@@ -315,6 +337,16 @@ app.add_typer(ops_app, name="ops")
 app.add_typer(library_app, name="library")
 register_enterprise_commands(app)
 register_backup_commands(app)
+# A word typed by habit gets its answer, whatever follows it.
+_ANSWER_ONLY: Final[dict[str, bool]] = {"allow_extra_args": True, "ignore_unknown_options": True}
+_QUIET_COMMANDS: Final[frozenset[str]] = frozenset({"reorganize", "library", "installer-probe"})
+# Command words, not prose: they are typed, so they are never translated.
+_INIT_COMMAND: Final[tuple[str, ...]] = ("datacron", "init")
+_SETUP_COMMAND: Final[tuple[str, ...]] = ("datacron", "setup")
+_INDEX_COMMAND: Final[tuple[str, ...]] = ("datacron", "index")
+_REINDEX_COMMAND: Final[tuple[str, ...]] = ("datacron", "reindex")
+_STATUS_COMMAND: Final[tuple[str, ...]] = ("datacron", "status")
+_UNREGISTER_COMMAND: Final[tuple[str, ...]] = ("datacron", "unregister")
 
 
 def _version_callback(value: bool) -> None:
@@ -335,13 +367,14 @@ def main(
     ),
 ) -> None:
     """Configure process logging except for the strictly read-only planner."""
+    cli_support.tolerate_unwritable_output()
     raw_lang = os.environ.get(ENV_CLI_LANG)
     if not resolve_cli_locale(raw_lang)[1]:
         typer.echo(
             t("cli.app.lang_unrecognised", env_var=ENV_CLI_LANG, value=repr(raw_lang)),
             err=True,
         )
-    if ctx.invoked_subcommand not in {"reorganize", "library"}:
+    if ctx.invoked_subcommand not in _QUIET_COMMANDS:
         try:
             configure_logging()
         except (ValidationError, SystemPolicyError) as exc:
@@ -498,6 +531,7 @@ def init(
 
     from datacron.config_contract import ConfigPendingBatchError  # noqa: PLC0415
 
+    creating = not vault_path.exists()
     try:
         result = initialize_vault(vault_path, force=force, memory_root=sidecar_memory_root)
     except ConfigPendingBatchError as exc:
@@ -510,6 +544,8 @@ def init(
         _log_completion("init", started)
         return
 
+    if creating:
+        _print(t("cli.setup.created_vault", path=result.vault_path))
     _print(t("cli.init.initialized", vault_path=result.vault_path))
     _print(t("cli.init.sidecar_line", path=result.sidecar_path))
     _print(t("cli.init.config_line", path=result.config_path))
@@ -534,15 +570,19 @@ def status(
     """Print vault metadata, note count, and index freshness."""
     vault_root, settings = _bind_cli_vault(vault, memory_vault)
     started = _log_invocation("status", vault=str(vault_root))
+    if not vault_root.is_dir():
+        _error(
+            f"{t('cli.error.vault_not_found', path=vault_root)}\n"
+            f"{t('cli.status.vault_missing_hint')}",
+            exit_code=_EXIT_USAGE_ERROR,
+        )
 
     config = _load_vault_yaml_or_exit(vault_root, settings=settings)
-    initialized = config is not None
-
-    if config is not None or vault_root.is_dir():
-        reader = build_configured_reader(vault_root, read_only=True, settings=settings)
-        note_count = len(asyncio.run(reader.stat_notes()))
-    else:
-        note_count = 0
+    reader = build_configured_reader(vault_root, read_only=True, settings=settings)
+    note_count = len(asyncio.run(reader.stat_notes()))
+    memory = settings.memory_root
+    dedicated = memory if memory is not None and memory != vault_root else None
+    assistants = cli_support.assistant_memory(vault_root) if dedicated is None else None
 
     db_path = sidecar_index_db(vault_root, settings=settings)
     index_status = asyncio.run(_index_status_label(db_path))
@@ -558,18 +598,76 @@ def status(
             f"{prefix}={path}" for prefix, path in sorted(settings.extra_read_vaults.items())
         )
         _print(t("cli.status.extra_vaults", extra_vaults=extra_str))
-    initialized_state = (
-        t("cli.setup.answer_yes") if initialized else t("cli.status.not_initialized")
-    )
-    _print(t("cli.status.initialized_line", state=initialized_state))
+    _print_initialized(vault_root, dedicated, assistants, initialized=config is not None)
     if config is not None:
         _print(f"  vault_id:   {config.vault_id or t('cli.common.unknown')}")
         _print(t("cli.status.created_line", created=config.created or t("cli.common.unknown")))
     _print(f"  notes:      {note_count}")
     _print(f"  index:      {index_status} ({db_path})")
+    repair = {
+        t("cli.status.index_empty"): _INDEX_COMMAND,
+        t("cli.status.index_corrupt"): _REINDEX_COMMAND,
+    }.get(index_status)
+    if repair is not None:
+        _print_command(repair, _vault_options(vault_root, dedicated))
     _print(f"  regex:      {_regex_backend_label(settings)}")
     _print(t("cli.status.log_line", path=log_dir / today_log))
     _log_completion("status", started)
+
+
+def _vault_options(vault: Path, memory: Path | None) -> list[tuple[str, Path | str]]:
+    """Return the vault options a printed command needs to reach the same vault."""
+    options: list[tuple[str, Path | str]] = [("--vault", vault)]
+    if memory is not None and memory != vault:
+        options.append(("--memory-vault", memory))
+    return options
+
+
+def _print_command(command: Sequence[str], options: Sequence[tuple[str, Path | str]]) -> None:
+    for line in cli_support.command_lines(command, options):
+        _print(line)
+
+
+def _print_initialized(
+    vault_root: Path,
+    dedicated: Path | None,
+    assistants: cli_support.AssistantMemory | None,
+    *,
+    initialized: bool,
+) -> None:
+    """Say whether the vault is set up, and what to run only when running it is safe.
+
+    A memory folder that cannot be reached, or that the assistants keep elsewhere,
+    gets no command: ``init`` would start an empty one beside the notes. So does a
+    client file that cannot be read, which may name one.
+    """
+    elsewhere = [] if assistants is None else assistants.roots
+    uncertain = assistants is not None and assistants.uncertain
+    unreachable = dedicated is not None and not dedicated.is_dir()
+    lost = any(not root.is_dir() for root in elsewhere)
+    if initialized:
+        state = t("cli.setup.answer_yes")
+    elif unreachable or lost:
+        state = t("cli.status.memory_unreachable")
+    elif elsewhere:
+        state = t("cli.status.memory_elsewhere")
+    elif dedicated is not None or uncertain:
+        state = t("cli.setup.answer_no")
+    else:
+        state = t("cli.status.not_initialized")
+    _print(t("cli.status.initialized_line", state=state))
+    if not initialized and assistants is not None and assistants.unreadable:
+        files = ", ".join(str(path) for path in assistants.unreadable)
+        _print(t("cli.status.settings_unreadable", files=files))
+    if not initialized and not unreachable and not elsewhere and not uncertain:
+        if dedicated is None:
+            _print_command(_INIT_COMMAND, [("", vault_root)])
+        else:
+            _print_command(_SETUP_COMMAND, _vault_options(vault_root, dedicated))
+    for root in elsewhere:
+        _print(t("cli.status.assistant_memory", path=root))
+        if not root.is_dir():
+            _print(t("cli.status.assistant_memory_missing"))
 
 
 def _maintenance_settings(vault_root: Path, settings: Settings) -> Settings:
@@ -2050,13 +2148,15 @@ def _prompt_read_only_and_protocol(
         _explain(_SetupPrompt.READ_ONLY)
         current_read_only = None if current is None else current[1]
         _explain_current(current_read_only)
-        answer = typer.confirm(t("cli.setup.read_only_prompt"), default=bool(current_read_only))
+        answer = cli_support.confirm(
+            t("cli.setup.read_only_prompt"), default=bool(current_read_only)
+        )
         resolved_read_only = _kept_or_answer(answer, current_read_only)
     if protocol_enabled or assume_yes:
         resolved_protocol = protocol_enabled
     else:
         _explain(_SetupPrompt.PROTOCOL)
-        resolved_protocol = typer.confirm(
+        resolved_protocol = cli_support.confirm(
             t("cli.setup.protocol_prompt"),
             default=False,
         )
@@ -2167,6 +2267,12 @@ def setup(
         "--from-template",
         help=t("cli.setup.from_template_help"),
     ),
+    installer_markers: bool = typer.Option(
+        False,
+        "--installer-markers",
+        hidden=True,
+        help=t("cli.setup.installer_markers_help"),
+    ),
 ) -> None:
     """Guided end-to-end setup: initialize, wire an MCP client, and index.
 
@@ -2202,70 +2308,68 @@ def setup(
         runbook_vault=runbook_vault,
     )
 
-    resolved_vault = _prompt_vault(vault, assume_yes)
-    resolved_memory_vault = _prompt_memory_vault(
-        memory_vault,
-        vault_root=resolved_vault,
-        dual_vault=dual_vault,
-        assume_yes=assume_yes,
-        single_vault=single_vault,
-        destructive=force or reset,
-    )
-    resolved_runbook_vault = (
-        None
-        if eff_preset == SETUP_PRESET_ENTERPRISE_READONLY and runbook_vault is None
-        else _prompt_runbook_vault(runbook_vault, assume_yes=assume_yes)
-    )
-    if reset and not assume_yes:
-        _explain(_SetupPrompt.RESET)
-        if not typer.confirm(
-            t("cli.setup.reset_prompt"),
-            default=False,
+    with cli_support.stopping_on_abort(t("cli.setup.stopped")):
+        resolved_vault = _prompt_vault(vault, assume_yes)
+        _ask_before_creating_vault(resolved_vault, assume_yes=assume_yes)
+        resolved_memory_vault = _prompt_memory_vault(
+            memory_vault,
+            vault_root=resolved_vault,
+            dual_vault=dual_vault,
+            assume_yes=assume_yes,
+            single_vault=single_vault,
+            destructive=force or reset,
+        )
+        resolved_runbook_vault = (
+            None
+            if eff_preset == SETUP_PRESET_ENTERPRISE_READONLY and runbook_vault is None
+            else _prompt_runbook_vault(runbook_vault, assume_yes=assume_yes)
+        )
+        if reset and not assume_yes:
+            _explain(_SetupPrompt.RESET)
+            if not cli_support.confirm(
+                t("cli.setup.reset_prompt"),
+                default=False,
+            ):
+                _print(t("cli.setup.reset_cancelled"))
+                _log_completion("setup", started)
+                return
+        resolved_client = _prompt_client(client, assume_yes)
+        resolved_scope = _prompt_scope(scope, resolved_client, assume_yes)
+        resolved_durability = _prompt_held_durability(
+            eff_durability,
+            assume_yes,
+            vault_root=resolved_vault,
+            client=resolved_client,
+            scope=resolved_scope,
+        )
+        # Interactive prompts default to what this vault's client entry already holds,
+        # so Enter on a rerun keeps it. They defaulted to "no", and a "no" now removes
+        # the setting, so Enter silently took write access away.
+        current: tuple[bool, bool] | None = None
+        if not assume_yes and (
+            (eff_enable_write is None and write_path is None) or eff_read_only is None
         ):
-            _print(t("cli.setup.reset_cancelled"))
-            _log_completion("setup", started)
-            return
-    resolved_client = _prompt_client(client, assume_yes)
-    resolved_scope = _prompt_scope(scope, resolved_client, assume_yes)
-    held_durabilities = (
-        existing_client_durabilities(resolved_vault, resolved_client, resolved_scope)
-        if not assume_yes and eff_durability is None
-        else frozenset[str]()
-    )
-    resolved_durability = _prompt_durability(
-        eff_durability,
-        assume_yes,
-        current_durability=next(iter(held_durabilities)) if len(held_durabilities) == 1 else None,
-        entries_differ=len(held_durabilities) > 1,
-    )
-    # Interactive prompts default to what this vault's client entry already holds,
-    # so Enter on a rerun keeps it. They defaulted to "no", and a "no" now removes
-    # the setting, so Enter silently took write access away.
-    current: tuple[bool, bool] | None = None
-    if not assume_yes and (
-        (eff_enable_write is None and write_path is None) or eff_read_only is None
-    ):
-        current = existing_client_settings(resolved_vault, resolved_client, resolved_scope)
-    resolved_enable_write, resolved_write_paths = _prompt_write(
-        eff_enable_write,
-        write_path,
-        resolved_vault,
-        assume_yes,
-        current_write=None if current is None else current[0],
-        memory_root=resolved_memory_vault,
-    )
-    resolved_machine_wide_write, replace_existing_write_env = _prompt_machine_wide_write(
-        machine_wide_write,
-        resolved_enable_write,
-        resolved_write_paths or default_write_paths(resolved_vault, resolved_memory_vault),
-        assume_yes,
-    )
-    resolved_read_only, resolved_protocol = _prompt_read_only_and_protocol(
-        read_only=eff_read_only,
-        protocol_enabled=protocol_enabled,
-        assume_yes=assume_yes,
-        current=current,
-    )
+            current = existing_client_settings(resolved_vault, resolved_client, resolved_scope)
+        resolved_enable_write, resolved_write_paths = _prompt_write(
+            eff_enable_write,
+            write_path,
+            resolved_vault,
+            assume_yes,
+            current_write=None if current is None else current[0],
+            memory_root=resolved_memory_vault,
+        )
+        resolved_machine_wide_write, replace_existing_write_env = _prompt_machine_wide_write(
+            machine_wide_write,
+            resolved_enable_write,
+            resolved_write_paths or default_write_paths(resolved_vault, resolved_memory_vault),
+            assume_yes,
+        )
+        resolved_read_only, resolved_protocol = _prompt_read_only_and_protocol(
+            read_only=eff_read_only,
+            protocol_enabled=protocol_enabled,
+            assume_yes=assume_yes,
+            current=current,
+        )
 
     plan = SetupPlan(
         vault_path=resolved_vault,
@@ -2297,6 +2401,7 @@ def setup(
         read_only=eff_read_only,
         runbook_vault=resolved_runbook_vault,
     )
+    _confirm_before_writing(plan, assume_yes=assume_yes)
 
     from datacron.installers.claude_desktop import ClaudeDesktopConfigError  # noqa: PLC0415
 
@@ -2322,19 +2427,134 @@ def setup(
     clients_failed = bool(result.client_errors) or any(
         not outcome.installed for outcome in result.client_installs
     )
+    _print_installer_markers(result, wanted=installer_markers)
     _render_setup_result(result, failed=clients_failed)
-    protocol_failed = False
-    if resolved_protocol:
-        protocol_outcomes = _install_setup_protocol(
-            resolved_client,
-            resolved_scope,
-            project_dir=Path.cwd().resolve(),
-        )
-        protocol_failed = _render_protocol_outcomes(protocol_outcomes, operation="install")
+    protocol_failed = resolved_protocol and _run_setup_protocol(resolved_client, resolved_scope)
     _print_backup_moved(plan.vault_path, plan.memory_vault_path)
     _log_completion("setup", started)
     if protocol_failed or clients_failed:
         raise typer.Exit(code=1)
+
+
+def _run_setup_protocol(client: str, scope: str) -> bool:
+    """Install the memory protocol after setup; return whether it failed."""
+    outcomes = _install_setup_protocol(client, scope, project_dir=Path.cwd().resolve())
+    return _render_protocol_outcomes(outcomes, operation="install")
+
+
+def _ask_before_creating_vault(vault: Path, *, assume_yes: bool) -> None:
+    """Ask before a folder that does not exist, often a mistyped one, becomes a vault."""
+    if not assume_yes and not vault.exists():
+        _confirm_or_stop(t("cli.setup.create_vault_prompt", path=vault))
+
+
+def _confirm_before_writing(plan: SetupPlan, *, assume_yes: bool) -> None:
+    """Ask what only the whole plan can tell, while nothing is written yet."""
+    with cli_support.stopping_on_abort(t("cli.setup.stopped")):
+        _announce_switch(plan, assume_yes=assume_yes)
+        if assume_yes:
+            return
+        for kind, folder in folders_to_create(plan):
+            # The vault itself was asked about before the other questions.
+            if kind == FOLDER_MEMORY:
+                _confirm_or_stop(t("cli.setup.create_memory_prompt", path=folder))
+            elif kind != FOLDER_VAULT:
+                _confirm_or_stop(t("cli.setup.create_folder_prompt", path=folder))
+
+
+def _confirm_or_stop(question: str) -> None:
+    """Ask before writing anything; anything but yes ends the run."""
+    if not cli_support.confirm(question, default=False):
+        _error(t("cli.setup.stopped"))
+
+
+def _announce_switch(plan: SetupPlan, *, assume_yes: bool) -> None:
+    """Name both folders before the assistants are moved to another vault."""
+    left = vaults_being_left(plan)
+    if not left:
+        return
+    named: list[Path] = []
+    for entry in left:
+        if not any(same_folder(entry.vault, vault) for vault in named):
+            named.append(entry.vault)
+            _print(t("cli.setup.switch_notice", old=entry.vault, new=plan.vault_path))
+    _print_switch_back(left, plan.client)
+    if not assume_yes:
+        _confirm_or_stop(t("cli.setup.switch_prompt"))
+
+
+def _print_switch_back(left: Sequence[AssistantEntry], client: str) -> None:
+    """Print the commands that give each assistant its folders and write right again.
+
+    One command moves every assistant only when the run does and they all held the
+    same settings. A folder that cannot be reached gets no command.
+    """
+    reachable = [
+        entry
+        for entry in left
+        if entry.vault.is_dir() and (entry.memory is None or entry.memory.is_dir())
+    ]
+    if not reachable:
+        return
+    settings = {(e.vault, e.memory, e.runbook, e.can_write, e.write_paths) for e in left}
+    together = client == CLIENT_ALL and len(settings) == 1
+    _print(t("cli.setup.switch_back"))
+    for entry in reachable[:1] if together else reachable:
+        command = [*_SETUP_COMMAND, "--client", CLIENT_ALL if together else entry.client_id]
+        command += ["--scope", INSTALL_SCOPE_USER]
+        # Setup only prints a snippet for Claude Code alone: running it moves nothing.
+        if entry.client_id == CLIENT_CLAUDE_CODE and not together:
+            _print(t("cli.setup.switch_back_snippet", old=entry.vault))
+        if entry.can_write:
+            command.append("--enable-write")
+        options = _vault_options(entry.vault, entry.memory)
+        if entry.runbook is not None:
+            options.append(("--runbook-vault", entry.runbook))
+        _print_command(command, options)
+        if entry.can_write:
+            _print_write_differences(entry)
+
+
+def _print_write_differences(entry: AssistantEntry) -> None:
+    """Say where ``--enable-write`` does not give back the folders ``entry`` could write in.
+
+    It always opens the three default folders, which is more than an entry held
+    that wrote in fewer or other folders, and it opens no folder of the person's own.
+    """
+    defaults = default_write_paths(entry.vault, entry.memory)
+    held = [path.resolve() for path in entry.write_paths]
+    if not all(any(d.resolve().is_relative_to(h) for h in held) for d in defaults):
+        _print(
+            t(
+                "cli.setup.switch_back_more_rights",
+                defaults=", ".join(str(path) for path in defaults),
+                held=", ".join(str(path) for path in entry.write_paths),
+            )
+        )
+    custom = [p for p in entry.write_paths if not any(same_folder(p, d) for d in defaults)]
+    if custom:
+        paths = ", ".join(str(path) for path in custom)
+        _print(t("cli.setup.switch_back_write_paths", paths=paths))
+
+
+def _print_installer_markers(result: SetupResult, *, wanted: bool) -> None:
+    """Print the fixed lines the Windows installer reads, only the true ones.
+
+    They come before the summary, so they never push an error out of the lines the
+    installer keeps.
+    """
+    if not wanted:
+        return
+    facts = (
+        (result.no_client_found, MARKER_NO_CLIENTS),
+        (result.memory_hidden, MARKER_MEMORY_HIDDEN),
+        (result.index_error is not None, MARKER_INDEX_NOT_BUILT),
+        (result.entries_written, MARKER_ENTRIES_WRITTEN),
+        (result.read_only_kept, MARKER_READ_ONLY_KEPT),
+    )
+    for true, marker in facts:
+        if true:
+            _print(marker)
 
 
 @app.command(name="migrate-memory", help=t("cli.migrate_memory.help"))
@@ -2721,6 +2941,28 @@ def _prompt_durability(
     return answer
 
 
+def _prompt_held_durability(
+    durability: str | None,
+    assume_yes: bool,
+    *,
+    vault_root: Path,
+    client: str,
+    scope: str,
+) -> str | None:
+    """Ask for the durability, offering what the client entries of this vault hold."""
+    held = (
+        existing_client_durabilities(vault_root, client, scope)
+        if not assume_yes and durability is None
+        else frozenset[str]()
+    )
+    return _prompt_durability(
+        durability,
+        assume_yes,
+        current_durability=next(iter(held)) if len(held) == 1 else None,
+        entries_differ=len(held) > 1,
+    )
+
+
 def _prompt_write(
     enable_write: bool | None,
     write_path: Path | None,
@@ -2748,7 +2990,7 @@ def _prompt_write(
         return None, []
     _explain(_SetupPrompt.WRITE)
     _explain_current(current_write)
-    answer = typer.confirm(
+    answer = cli_support.confirm(
         t("cli.setup.write_prompt"),
         default=bool(current_write),
     )
@@ -2804,7 +3046,7 @@ def _prompt_machine_wide_write(
         if assume_yes:
             return False, False
         _explain(_SetupPrompt.MACHINE_WIDE_WRITE)
-        requested = typer.confirm(
+        requested = cli_support.confirm(
             t("cli.setup.machine_wide_prompt"),
             default=False,
         )
@@ -2821,7 +3063,7 @@ def _prompt_machine_wide_write(
                 _print(t("cli.setup.user_allowlist_differs"))
             else:
                 _explain(_SetupPrompt.REPLACE_WRITE_ENV)
-                replace = typer.confirm(
+                replace = cli_support.confirm(
                     t("cli.setup.replace_allowlist_prompt"),
                     default=False,
                 )
@@ -2891,12 +3133,63 @@ def _render_setup_problems(result: SetupResult) -> None:
         typer.secho(t("cli.common.warning_line", detail=warning), fg=typer.colors.YELLOW, err=True)
 
 
+def _render_created_folders(result: SetupResult) -> None:
+    """Name every folder the person chose and the run created."""
+    if result.created_vault is not None:
+        _print(t("cli.setup.created_vault", path=result.created_vault))
+    if result.created_memory_vault is not None:
+        _print(t("cli.setup.created_memory", path=result.created_memory_vault))
+    for folder in result.created_folders:
+        _print(t("cli.setup.created_folder", path=folder))
+
+
+def _render_setup_index(result: SetupResult) -> None:
+    """Say what the index step did."""
+    if result.indexed_notes is not None:
+        _print(t("cli.setup.summary_indexed", count=result.indexed_notes))
+        # A first setup that finds nothing: the installer creates the folder itself,
+        # so "created" above cannot be the only sign of a wrong one.
+        if result.indexed_notes == 0 and result.bootstrap.created and result.created_vault is None:
+            typer.secho(
+                t("cli.setup.no_note_found", path=result.bootstrap.vault_path),
+                fg=typer.colors.YELLOW,
+            )
+    elif result.index_error is not None:
+        _print(t("cli.setup.summary_index_deferred", error=result.index_error))
+        _print(t("cli.setup.summary_index_action"))
+        _print_command(
+            _INDEX_COMMAND,
+            _vault_options(result.bootstrap.vault_path, result.memory_vault_path),
+        )
+    else:
+        _print(t("cli.setup.summary_index_skipped"))
+
+
+def _render_setup_closing(result: SetupResult, *, failed: bool) -> None:
+    """Print the problems, then what to do next."""
+    if result.installer_record_moved is not None:
+        vault_moved = result.installer_record_moved == MOVED_VAULT
+        key = "shortcuts_note" if vault_moved else "shortcuts_note_memory"
+        _print(t(f"cli.setup.{key}"))
+    _render_setup_problems(result)
+    if result.machine_write_env is not None:
+        _print(t("cli.setup.restart_clients"))
+    _print(t("cli.setup.verify_hint"))
+    # On a failure the last lines are the errors, which the installer shows.
+    if not failed:
+        _print_command(
+            _STATUS_COMMAND,
+            _vault_options(result.bootstrap.vault_path, result.memory_vault_path),
+        )
+
+
 def _render_setup_result(result: SetupResult, *, failed: bool = False) -> None:
     _print("")
     _print(t("cli.setup.finished_errors") if failed else t("cli.setup.finished"))
     _print(t("cli.setup.summary_vault", path=result.bootstrap.vault_path))
     if result.memory_vault_path is not None:
         _print(t("cli.setup.summary_memory", path=result.memory_vault_path))
+    _render_created_folders(result)
     if result.reset_result is not None:
         config_status = (
             t("cli.setup.reset_config_removed")
@@ -2909,13 +3202,7 @@ def _render_setup_result(result: SetupResult, *, failed: bool = False) -> None:
             else t("cli.setup.reset_index_absent")
         )
         _print(t("cli.setup.summary_reset", config=config_status, index=index_status))
-    if result.indexed_notes is not None:
-        _print(t("cli.setup.summary_indexed", count=result.indexed_notes))
-    elif result.index_error is not None:
-        _print(t("cli.setup.summary_index_deferred", error=result.index_error))
-        _print(t("cli.setup.summary_index_action"))
-    else:
-        _print(t("cli.setup.summary_index_skipped"))
+    _render_setup_index(result)
     suffix = _unapplied_suffix(result)
     if result.write_paths:
         _print(
@@ -2954,10 +3241,38 @@ def _render_setup_result(result: SetupResult, *, failed: bool = False) -> None:
                 f"  [{mark}] {outcome.display_name} ({outcome.scope}): "
                 f"{outcome.config_path}{detail}"
             )
-    _render_setup_problems(result)
-    if result.machine_write_env is not None:
-        _print(t("cli.setup.restart_clients"))
-    _print(t("cli.setup.verify_hint"))
+    _render_setup_closing(result, failed=failed)
+
+
+def _list_unregistration(targets: Sequence[ClientTarget], *, one_client_hint: bool) -> int:
+    """Name the files that hold a Datacron entry, or cannot be read; return how many."""
+    lines: list[str] = []
+    for target in targets:
+        key = "cli.unregister.listing_item"
+        try:
+            if read_datacron_env(target) is None:
+                continue
+        except (MCPClientError, OSError, ValueError, RuntimeError) as exc:
+            _LOGGER.warning("cli.unregister could not read %s: %s", target.config_path, exc)
+            key = "cli.unregister.listing_unreadable"
+        lines.append(
+            t(
+                key,
+                client=target.display_name,
+                name=target.client_id,
+                scope=target.scope,
+                path=target.config_path,
+            )
+        )
+    if not lines:
+        return 0
+    _print(t("cli.unregister.listing"))
+    for line in lines:
+        _print(line)
+    _print(t("cli.unregister.notes_untouched"))
+    if one_client_hint:
+        _print(t("cli.unregister.one_client"))
+    return len(lines)
 
 
 @app.command(help=t("cli.unregister.help"))
@@ -3009,7 +3324,16 @@ def unregister(
     scopes = _scopes_for(resolved_scope)
     project_dir: Path | None = None
     if SCOPE_PROJECT in scopes:
-        project_dir = _resolve_vault_root(vault, get_settings())
+        only = [] if resolved_client == CLIENT_ALL else ["--client", resolved_client]
+        command = " ".join([*_UNREGISTER_COMMAND, *only, "--scope", "user"])
+        project_dir = _resolve_vault_root(
+            vault,
+            get_settings(),
+            hint=[
+                t("cli.unregister.user_scope_hint"),
+                f"    {command}",
+            ],
+        )
 
     include = None if resolved_client == CLIENT_ALL else (resolved_client,)
     targets = discover_unregistration_targets(
@@ -3022,10 +3346,18 @@ def unregister(
         _log_completion("unregister", started)
         return
 
-    if not assume_yes and not typer.confirm(
-        t("cli.unregister.confirm", count=len(targets)),
-        default=True,
-    ):
+    confirmed = assume_yes
+    if not assume_yes:
+        holding = _list_unregistration(targets, one_client_hint=resolved_client == CLIENT_ALL)
+        if not holding:
+            _print(t("cli.unregister.no_entry"))
+            _log_completion("unregister", started)
+            return
+        with cli_support.stopping_on_abort(t("cli.setup.stopped")):
+            confirmed = cli_support.confirm(
+                t("cli.unregister.confirm", count=holding), default=False
+            )
+    if not confirmed:
         _print(t("cli.unregister.aborted"))
         _log_completion("unregister", started)
         return
@@ -3949,6 +4281,7 @@ def _save_launch_vaults(
         )
         if keep or not current.valid:
             vault = memory_vault = preset_vault = None
+    stored_memory = current.profile.memory_vault_path
     changes: dict[str, str] = {}
     if preset_vault is not None:
         vault = preset_vault
@@ -3969,6 +4302,31 @@ def _save_launch_vaults(
         _error(t("cli.companion.profile_not_saved", detail=str(exc)), exit_code=exc.exit_code)
     except OSError as exc:
         _error(t("cli.companion.profile_not_saved", detail=str(exc)), exit_code=1)
+    if (
+        stored_memory
+        and changes.get("memory_vault_path") == ""
+        and not same_folder(stored_memory, changes["vault_path"])
+    ):
+        typer.echo(t("cli.companion.memory_dropped", path=stored_memory), err=True)
+
+
+def _panel_locale() -> str:
+    """Return the language of the panel's window: the shortcut sets no language."""
+    if os.environ.get(ENV_CLI_LANG, "").strip():
+        return cli_locale()
+    from datacron.config_contract import read_companion_profile  # noqa: PLC0415
+
+    return read_companion_profile().profile.ui_language
+
+
+def _set_console_title(title: str) -> None:
+    """Name the console window of the installed program, which must stay open."""
+    if os.name != "nt" or not getattr(sys, "frozen", False):
+        return
+    import ctypes  # noqa: PLC0415
+
+    windll_attribute = "windll"
+    getattr(ctypes, windll_attribute).kernel32.SetConsoleTitleW(title)
 
 
 @app.command("companion", help=t("cli.companion.help"))
@@ -3977,7 +4335,7 @@ def companion_cmd(
         None,
         "--vault",
         "-v",
-        help=VAULT_ROOT_HELP,
+        help=t("cli.companion.vault_help"),
     ),
     memory_vault: Path | None = typer.Option(
         None,
@@ -4017,12 +4375,24 @@ def companion_cmd(
         _error(t("cli.companion.preset_conflict"), exit_code=2)
     if switch_to_preset and preset_vault is None:
         _error(t("cli.companion.switch_requires_preset"), exit_code=2)
+    # A folder typed here must exist. A shortcut's preset may not: the panel opens
+    # and says which folder is missing.
+    if preset_vault is None:
+        for folder in (vault, memory_vault):
+            if folder is not None and not folder.expanduser().is_dir():
+                _error(
+                    t("cli.error.vault_not_found", path=folder.expanduser().resolve()),
+                    exit_code=_EXIT_USAGE_ERROR,
+                )
     if vault is not None or memory_vault is not None or preset_vault is not None:
         _save_launch_vaults(vault, memory_vault, preset_vault, switch_to_preset)
 
     server, url, _token = create_companion_server(port=port)
-    _print(t("cli.companion.launching", url=url))
-    _print(t("cli.companion.press_ctrl_c"))
+    locale = _panel_locale()
+    _set_console_title(catalog_t("cli.companion.window_title", locale=locale))
+    _print(catalog_t("cli.companion.launching", locale=locale, url=url))
+    _print(catalog_t("cli.companion.keep_open", locale=locale))
+    _print(catalog_t("cli.companion.press_ctrl_c", locale=locale))
     if not no_browser:
         launch_companion_window(url)
     try:
@@ -4031,6 +4401,31 @@ def companion_cmd(
         pass
     finally:
         server.server_close()
+
+
+def _answer_only(key: str) -> NoReturn:
+    """Answer a word that is no command, without letting a script believe it ran."""
+    typer.echo(t(key), err=True)
+    raise typer.Exit(code=_EXIT_USAGE_ERROR)
+
+
+@app.command("search", hidden=True, help=t("cli.search.help"), context_settings=_ANSWER_ONLY)
+def search_hint() -> None:
+    """Point at the assistants and the panel."""
+    _answer_only("cli.search.answer")
+
+
+@app.command("installer-probe", hidden=True, help=t("cli.probe.help"))
+def installer_probe() -> None:
+    """Answer the Windows installer in four UTF-8 lines; read only, always exit 0."""
+    try:
+        found = assistant_entries(Path.home())
+    except Exception as exc:  # whatever a client file holds, the installer gets an answer
+        _LOGGER.warning("cli.installer-probe could not read the client entries: %s", exc)
+        found = AssistantEntries((), uncertain=False)
+    # Bytes: the console code page would damage a folder name with accents.
+    sys.stdout.buffer.write(("\n".join(shared_state_lines(found)) + "\n").encode("utf-8"))
+    sys.stdout.buffer.flush()
 
 
 def mcp_entry() -> None:
@@ -4048,7 +4443,8 @@ def mcp_entry() -> None:
         typer.echo(t("cli.config.invalid", detail=configuration_error_detail(exc)), err=True)
         raise SystemExit(1) from None
     # Same binding as `mcp serve`; the server keeps its own write-path policy.
-    vault_root, settings = _bind_cli_vault(None, None, default_empty_write_paths=False)
+    # This program reads no argument, so no hint may tell to add one to its command.
+    vault_root, settings = _bind_cli_vault(None, None, default_empty_write_paths=False, hint=[])
     _LOGGER.info("datacron-mcp script entry starting (vault=%s)", vault_root)
     from datacron.mcp.server import run_stdio  # noqa: PLC0415
 

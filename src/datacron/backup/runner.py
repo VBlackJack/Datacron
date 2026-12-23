@@ -71,6 +71,8 @@ __all__ = [
 
 KIND_DESTINATION: Final[str] = "destination"
 KIND_LOCAL: Final[str] = "local"
+# Shown when a folder is given where the archive file is expected.
+_EXAMPLE_ARCHIVE_NAME: Final[str] = "datacron.zip"
 STATUS_DONE: Final[str] = "done"
 STATUS_NOT_DUE: Final[str] = "not_due"
 STATUS_BUSY: Final[str] = "busy"
@@ -102,6 +104,18 @@ class RunOutcome:
     emptied: list[EmptiedRecord] = field(default_factory=list)
 
 
+def export_target(output: Path, sources: VaultSources) -> Path:
+    """Return the file an export may write, so a refusal can come before any question."""
+    target = output.expanduser().resolve()
+    check_destination(target, [sources.vault_root, sources.memory_base])
+    if target.is_dir():
+        example = str(target / _EXAMPLE_ARCHIVE_NAME)
+        raise BackupError("backup.error.output_is_folder", path=str(target), example=example)
+    if os.path.lexists(target):
+        raise BackupError("backup.error.output_exists", path=str(target))
+    return target
+
+
 def export_archive(
     output: Path,
     sources: VaultSources,
@@ -117,10 +131,7 @@ def export_archive(
     one after the other, they would leave a waiting writer no room.
     """
     ensure_writable(settings)
-    target = output.expanduser().resolve()
-    check_destination(target, [sources.vault_root, sources.memory_base])
-    if os.path.lexists(target):
-        raise BackupError("backup.error.output_exists", path=str(target))
+    target = export_target(output, sources)
     target.parent.mkdir(parents=True, exist_ok=True)
     sources = replace(sources, include_documents=include_documents)
     with (

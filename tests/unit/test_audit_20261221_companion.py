@@ -228,7 +228,11 @@ def test_installer_shows_what_setup_reported() -> None:
     assert "ExecAndLogOutput(" in capture
     assert "Log('datacron: ' + S);" in _routine("CaptureSetupLine")
     setup = _routine("RunDatacronSetup")
-    assert setup.count("RunDatacronCaptured(") == 2
+    # One run of setup, through the helper that retries without the marker option,
+    # and one of the protocol install.
+    assert setup.count("RunSetupCommand(") == 1
+    assert setup.count("RunDatacronCaptured(") == 1
+    assert _routine("RunSetupCommand").count("RunDatacronCaptured(") == 2
     assert setup.count("WithOutputTail(") == 3
 
 
@@ -237,8 +241,9 @@ def test_installer_refusal_does_not_claim_an_installation() -> None:
     assert "MarkSetupFailure(" not in prepare
     assert prepare.count("MarkSetupRefusal(") == 7
     assert "CustomMessage('SetupRefused')" in _routine("MarkSetupRefusal")
-    for language in ("english", "french"):
-        assert f"{language}.SetupRefused=" in _iss()
+    assert "english.SetupRefused=" in _iss()
+    french = _INSTALLER.with_name("datacron-french.isl").read_text(encoding="utf-8")
+    assert "\nSetupRefused=Rien n'a été installé." in french
 
 
 # --- refused or locked index -------------------------------------------------------
