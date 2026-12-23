@@ -529,3 +529,46 @@ def test_backup_status_is_backup_list(vaults: Vaults, tmp_path: Path) -> None:
     assert json.loads(status) == json.loads(listed)
     assert "status" not in _invoke("backup", "--help").output.split()
     assert "restore" not in _invoke("--help").output.split()
+
+
+# Refusals that say what to do
+
+
+def test_a_folder_given_to_export_asks_for_a_file_name(vaults: Vaults, tmp_path: Path) -> None:
+    result = _invoke("export", tmp_path, *_flags(vaults), expect=1)
+
+    example = tmp_path.resolve() / "datacron.zip"
+    expected = t("backup.error.output_is_folder", path=tmp_path.resolve(), example=example)
+    assert expected in result.output
+    assert not example.exists()
+
+
+def test_removing_when_nothing_is_configured_names_no_command(vaults: Vaults) -> None:
+    result = _invoke("backup", "configure", "--remove", *_flags(vaults), expect=2)
+
+    assert t("cli.backup.remove_none_configured") in result.output
+    assert "exact command" not in result.output
+
+
+def test_removing_an_unknown_vault_does_not_announce_a_command_it_lacks(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    _configured(vaults, tmp_path / "dest")
+
+    result = _invoke("backup", "configure", "--remove", "--vault", tmp_path / "x", expect=2)
+
+    assert t("cli.backup.remove_none_matching") in result.output
+    assert "exact command" not in result.output
+    assert len(read_profiles()[0]) == 1
+
+
+@pytest.mark.parametrize("locale", ["en", "fr"])
+def test_a_damaged_archive_says_what_to_do_without_the_list_of_this_computer(
+    locale: str,
+) -> None:
+    """Restoring happens on a new computer too, where 'backup list' is empty."""
+    for key in ("corrupt", "archive_missing", "invalid_manifest", "entries_differ",
+                "content_differs"):  # fmt: skip
+        text = t(f"backup.error.{key}", locale=locale)
+        assert "datacron-*.zip" in text, key
+        assert "backup list" not in text, key

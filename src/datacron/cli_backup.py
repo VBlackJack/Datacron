@@ -1200,12 +1200,17 @@ def _is_named(profile: BackupProfile, vault: Path | None, memory_vault: Path | N
 
 def _refuse_removal(profiles: dict[str, BackupProfile], documents: Path) -> NoReturn:
     """Say that nothing was removed, and how to remove the backups there are."""
-    lines = [t("cli.backup.remove_none")]
+    if not profiles:
+        fail(t("cli.backup.remove_none_configured"), exit_code=EXIT_USAGE_ERROR)
     wanted = profile_key(documents)
-    for profile in profiles.values():
-        if profile_key(Path(profile.vault_root)) == wanted:
-            lines.append(remove_command(profile) or t("backup.notice.invisible_name"))
-    fail("\n".join(lines), exit_code=EXIT_USAGE_ERROR)
+    commands = [
+        remove_command(profile) or t("backup.notice.invisible_name")
+        for profile in profiles.values()
+        if profile_key(Path(profile.vault_root)) == wanted
+    ]
+    if not commands:
+        fail(t("cli.backup.remove_none_matching"), exit_code=EXIT_USAGE_ERROR)
+    fail("\n".join((t("cli.backup.remove_none"), *commands)), exit_code=EXIT_USAGE_ERROR)
 
 
 def _selected(vault: Path | None, memory_vault: Path | None) -> dict[str, BackupProfile]:

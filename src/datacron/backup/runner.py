@@ -71,6 +71,8 @@ __all__ = [
 
 KIND_DESTINATION: Final[str] = "destination"
 KIND_LOCAL: Final[str] = "local"
+# Shown when a folder is given where the archive file is expected.
+_EXAMPLE_ARCHIVE_NAME: Final[str] = "datacron.zip"
 STATUS_DONE: Final[str] = "done"
 STATUS_NOT_DUE: Final[str] = "not_due"
 STATUS_BUSY: Final[str] = "busy"
@@ -119,6 +121,9 @@ def export_archive(
     ensure_writable(settings)
     target = output.expanduser().resolve()
     check_destination(target, [sources.vault_root, sources.memory_base])
+    if target.is_dir():
+        example = str(target / _EXAMPLE_ARCHIVE_NAME)
+        raise BackupError("backup.error.output_is_folder", path=str(target), example=example)
     if os.path.lexists(target):
         raise BackupError("backup.error.output_exists", path=str(target))
     target.parent.mkdir(parents=True, exist_ok=True)
