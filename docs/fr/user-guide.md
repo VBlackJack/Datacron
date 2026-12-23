@@ -14,6 +14,10 @@ client (Claude Desktop, Claude Code, Codex, Gemini, etc.) interroge, complété 
 contrôle graphique local optionnel (`datacron companion` sur `127.0.0.1`). Tu travailles donc en
 langage naturel, et ton assistant appelle les outils Datacron pour toi.
 
+Tu cherches quoi demander à ton assistant ? Commence par les
+[exemples de demandes concrètes](#exemples-de-demandes-concrètes), puis
+[relis et annule](#relire-ce-qui-a-été-écrit--la-boîte-de-réception-mémoire-du-companion).
+
 ## Le modèle mental en une minute
 
 Datacron donne à ton assistant IA une mémoire qui dure d'une conversation à l'autre : il

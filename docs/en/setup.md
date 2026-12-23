@@ -30,6 +30,18 @@ TOML depending on the client). It asks questions with sensible defaults (vault l
 client, scope, writing, user-wide write environment, durability, read-only), then runs
 `init`, registers the clients, indexes, and prints a per-client summary. An indexing failure
 is deferred and never undoes client registration.
+
+It also asks before two actions, and the proposed answer to both is **no**, which ends the run with
+nothing written:
+
+- creating a notes, memory, runbooks or write folder that does not exist. The default subfolders
+  `_memory`, `_drafts`, `_journal` and `_runbooks` are created without a question;
+- moving your AI assistants to another folder, when all of those it configures use another one
+  today. It names both folders and prints the command that sends each assistant back.
+
+With `--yes`, it creates the missing folders and says so, and it only names the folders when
+assistants move. A script that runs `setup` without `--yes` and with a closed input now stops at
+these questions.
 Useful options:
 
 - `datacron setup --yes --vault PATH` - accept every default, no prompts (unattended install). `--yes` needs to know the vault: pass `--vault`, set `DATACRON_VAULT_ROOT`, or run it from a folder that already holds `.datacron/VAULT.yaml`.
@@ -200,7 +212,11 @@ Datacron 2026.0714.00
   log file:   ~/.datacron/logs/datacron_20260714.log
 ```
 
-If `initialized: no` appears, run `datacron init` again. If `index: not built` or `empty`,
+If `initialized: no` appears, run the command that `status` prints under that line: `datacron init`,
+or `datacron setup` with a separate memory vault. When it prints no command, do not run `init`: the
+memory vault is missing or your AI assistants keep it elsewhere, or the settings file of an assistant
+cannot be read (repair the file it names first). A folder that does not exist is reported as missing,
+with exit code `2`. If `index: not built` or `empty`,
 run `datacron index` again. When ripgrep is not found, the `regex:` line reads
 `indexed fallback - ripgrep not found (rg)` and says how to fix it.
 
@@ -213,7 +229,8 @@ datacron mcp install --client claude-desktop --vault /path/to/vault
 ```
 
 This writes the server entry into the Claude Desktop configuration and sets the read
-allowlist to the vault. **Restart Claude Desktop** for the change to take effect. The
+allowlist to the vault. It cannot name a separate memory vault: for that layout, use
+`datacron setup --client claude-desktop --scope user --vault V --memory-vault M`. **Restart Claude Desktop** for the change to take effect. The
 `mcp install` command targets only `claude-desktop`; to register Datacron with **every**
 detected client at once, use `datacron setup` instead (see "Guided setup" above).
 
@@ -407,7 +424,7 @@ For the next steps, move on to the [user guide](user-guide.md).
 
 ## 12. Datacron Companion, Dual-Vault migration & maintenance CLI
 
-- **Graphical Control Panel (`datacron companion`)**: opens a local control panel in a browser window, served on `127.0.0.1` only. It has 9 tabs: Home, Vaults & Index, Search, Graph & Memory, MCP Clients, History & Audit (with JSON and CSV export), Memory Inbox, Diagnostics (with the Local Adoption & Governance Metrics panel), and Settings. The interface switches between English and French without a restart. Compaction respects the locked `policy.yaml` ceilings. How the panel protects its local HTTP server is described in the [security boundary](security-boundary.md). `--vault` and `--memory-vault` are saved into the Companion profile before it starts; `--vault` without `--memory-vault` is a single-vault choice and clears the stored memory vault. `--preset-vault` (what the Windows Start menu shortcut passes, with `--memory-vault` for Dual-Vault) only fills a profile that names no vault yet: a vault chosen in the Companion is kept at the next launch. It cannot be combined with `--vault`. Adding `--switch-to-preset` (what the last page of the installer passes) also replaces a stored vault that is another one; a profile already on that vault keeps everything, its memory vault included. An invalid profile is refused rather than replaced: the panel names the damaged file and asks before a save replaces it.
+- **Graphical Control Panel (`datacron companion`)**: opens a local control panel in a browser window, served on `127.0.0.1` only. It has 9 tabs: Home, Vaults & Index, Search, Graph & Memory, MCP Clients, History & Audit (with JSON and CSV export), Memory Inbox, Diagnostics (with the Local Adoption & Governance Metrics panel), and Settings. The interface switches between English and French without a restart. Compaction respects the locked `policy.yaml` ceilings. How the panel protects its local HTTP server is described in the [security boundary](security-boundary.md). `--vault` and `--memory-vault` are saved into the Companion profile before it starts (a folder that does not exist is refused with exit code `2`, and nothing is saved); `--vault` without `--memory-vault` is a single-vault choice and clears the stored memory vault. `--preset-vault` (what the Windows Start menu shortcut passes, with `--memory-vault` for Dual-Vault) only fills a profile that names no vault yet: a vault chosen in the Companion is kept at the next launch. It cannot be combined with `--vault`. Adding `--switch-to-preset` (what the last page of the installer passes) also replaces a stored vault that is another one; a profile already on that vault keeps everything, its memory vault included. An invalid profile is refused rather than replaced: the panel names the damaged file and asks before a save replaces it.
   ```bash
   datacron companion --vault /path/to/vault
   ```

@@ -6,4 +6,5 @@
 *.jpg binary
 *.svg binary
 *.ico binary
+*.bmp binary
 *.db binary

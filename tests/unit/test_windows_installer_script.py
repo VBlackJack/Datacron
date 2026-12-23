@@ -498,20 +498,124 @@ def test_failed_memory_instructions_keep_exit_20_and_still_offer_the_companion()
 
 
 def test_the_write_page_says_what_an_empty_box_costs_on_a_first_install_only() -> None:
-    wizard = _routine_text("InitializeWizard")
-    assert re.search(
-        r"if \(Trim\(PreviousVaultPath\) = ''\) or WriteRequestPending then\s+"
-        r"WriteSubCaption := CustomMessage\('FirstInstallNoMemory'\)",
-        wizard,
-    )
+    page = _routine_text("ShowWritePageText")
+    first = page.index("if (Trim(PreviousVaultPath) = '') or WriteRequestPending then")
+    changed = page.index("else if NotesFolderChanged then")
+    assert first < page.index("CustomMessage('FirstInstallNoMemory')") < changed
+    assert page.count("CustomMessage('FirstInstallNoMemory')") == 1
     assert "remembers nothing" in _message("FirstInstallNoMemory")[0]
     assert "ne retient rien" in _message("FirstInstallNoMemory")[1]
-    english, french = _message("WritePageSubCaption")
-    assert "and the runbooks folder, if your vault uses runbooks" in english
-    assert "et le dossier des runbooks, si votre vault en utilise" in french
-    assert "when you switch to a notes folder where their permissions differ" in english
-    assert "elle reste décochée" in french
-    assert "si vous passez à un dossier de notes où leurs droits diffèrent" in french
+    english, french = _message("WriteIntro")
+    assert "and the runbooks folder, if you use one" in english
+    assert "et le dossier des runbooks, si vous en utilisez un" in french
+    for folder in ("_memory", "_drafts", "_journal"):
+        assert folder in english
+        assert folder in french
+    # Nothing about a current or an earlier permission on a first install.
+    for name in ("FirstInstallNoMemory", "WriteIntro"):
+        assert "current" not in _message(name)[0], name
+        assert "actuelle" not in _message(name)[1], name
+
+
+def test_the_write_page_shows_only_what_is_true_for_its_state() -> None:
+    page = _routine_text("ShowWritePageText")
+    changed = page.index("else if NotesFolderChanged then")
+    mixed = page.index("else if AssistantWrite = 'mixed' then")
+    last = page.index("Body := Intro + Gap + CustomMessage('WriteBoxCurrent')")
+    assert changed < page.index("CustomMessage('WriteFolderChanging')") < mixed < last
+    assert page.count("CustomMessage('WriteBoxCurrent')") == 1
+    # Differing permissions are spoken of only when the probe found them.
+    assert page.count("CustomMessage('WritePermissionsDiffer')") == 2
+    assert "if AssistantWrite = 'mixed' then\n      Body := Body + ' ' + " in page
+    assert mixed < page.index("CustomMessage('WritePermissionsKept')") < last
+    assert "WritePage.SubCaptionLabel.Caption := Body;" in page
+    assert "WizardForm.AdjustLabelHeight(WritePage.SubCaptionLabel)" in page
+    assert "WizardForm.IncTopDecHeight(" in page
+    assert "if CurPageID = WritePage.ID then\n    ShowWritePageText;" in _routine_text(
+        "CurPageChanged"
+    )
+    english, french = _message("WriteBoxCurrent")
+    assert english == (
+        "The box shows the current permission when Datacron can read it, otherwise your last "
+        "choice here. Leaving it as it is keeps the permission; unchecking it removes it."
+    )
+    assert french.startswith("La case montre l'autorisation actuelle")
+    assert _message("WriteFolderChanging")[0] == (
+        "You are changing the notes folder: tick the box to allow writing in the new one."
+    )
+    # The sentence follows the box as it is when the page opens.
+    assert (
+        "    if WritePage.Values[0] then\n"
+        "      Body := Intro + Gap + CustomMessage('WriteFolderKeepTicked')\n"
+        "    else\n"
+        "      Body := Intro + Gap + CustomMessage('WriteFolderChanging');\n"
+    ) in page
+    assert _message("WriteFolderChanging")[1] == (
+        "Vous changez de dossier de notes : cochez la case pour autoriser "
+        "l'écriture dans le nouveau."
+    )
+    assert _message("WriteFolderKeepTicked") == (
+        "You are changing the notes folder: leave the box ticked to allow writing in the new one.",
+        "Vous changez de dossier de notes : laissez la case cochée pour autoriser "
+        "l'écriture dans le nouveau.",
+    )
+    for name in ("WriteBoxCurrent", "WriteFolderChanging", "WritePermissionsKept"):
+        for text in _message(name):
+            assert "Datacron assistants" not in text, name
+    assert "WritePageSubCaption" not in _source() + _french()
+
+
+def test_the_write_page_warns_that_a_policy_of_the_computer_may_refuse() -> None:
+    page = _routine_text("ShowWritePageText")
+    # Only that a policy is there, never what it holds.
+    assert (
+        "  if (GetEnv(PolicyFileVariable) <> '') or\n"
+        "     FileExists(ExpandConstant(SystemPolicyFile)) then\n"
+        "    Intro := Intro + ' ' + CustomMessage('WritePolicyMayRefuse');\n"
+    ) in page
+    assert _source().count("CustomMessage('WritePolicyMayRefuse')") == 1
+    assert _message("WritePolicyMayRefuse") == (
+        "A policy of this computer may refuse it.",
+        "Une règle de cet ordinateur peut le refuser.",
+    )
+
+
+def test_the_first_pages_use_plain_words() -> None:
+    assert _message("PrimaryVaultLabel") == ("Your notes folder:", "Dossier de vos notes :")
+    assert _message("MemoryVaultLabel") == ("Memory folder:", "Dossier de la mémoire :")
+    assert _message("IndexNow") == (
+        "Index my notes now (recommended)",
+        "Indexer mes notes maintenant (recommandé)",
+    )
+
+
+def test_the_existing_configuration_page_speaks_plainly_and_promises_little() -> None:
+    english, french = _message("ReinstallSubCaption")
+    assert "synonyms and folder rules" in english
+    assert "vos synonymes et vos règles de dossiers" in french
+    assert "Your notes stay unchanged in both cases." in english
+    assert "Vos notes restent inchangées dans les deux cas." in french
+    # The page text names the choice by the word its label starts with.
+    label_english, label_french = _message("ResetConfig")
+    assert label_english.startswith("Reset")
+    assert "Reset erases" in english
+    assert label_french.startswith("Réinitialiser")
+    assert "Réinitialiser les efface" in french
+    for name in ("ReinstallSubCaption", "ReinstallDescription", "ResetConfig"):
+        for text in _message(name):
+            # A reset returns the retention to its default, so no promise on the history.
+            for word in (
+                "setup",
+                "identit",
+                "audit",
+                "log",
+                "Markdown",
+                "vault",
+                "index",
+                "history",
+                "historique",
+            ):
+                assert word.lower() not in text.lower(), (name, word)
 
 
 def test_removal_and_update_say_that_the_notes_stay() -> None:
@@ -898,6 +1002,13 @@ def test_the_page_texts_say_what_the_pages_do() -> None:
     assert "l'autorisation actuelle quand Datacron peut la lire" in french
     assert "are optional. On a first install" in body
     assert "sont facultatives. À la première installation" in french
+    # Writing creates folders among the notes, so the memory page must not call
+    # their folder untouched.
+    memory_english, memory_french = _message("MemoryPageSubCaption")
+    assert "untouched" not in memory_english
+    assert "sans toucher" not in memory_french
+    assert "Your notes stay in their own folder." in memory_english
+    assert "Vos notes restent dans leur propre dossier." in memory_french
 
 
 _BASE_ARGUMENTS: Final[list[str]] = [
@@ -1089,13 +1200,14 @@ def test_the_first_page_names_what_datacron_adds_to_a_notes_folder() -> None:
 
 def test_a_waiting_request_is_named_and_survives_the_folder_of_the_assistants() -> None:
     """ "Leaving it as it is keeps the current permission" says nothing of a request."""
-    wizard = _routine_text("InitializeWizard")
+    page = _routine_text("ShowWritePageText")
+    # Said first, and only while the box it speaks of is still ticked.
     assert re.search(
-        r"if WriteRequestPending then\s+WriteSubCaption := "
-        r"CustomMessage\('WriteStillWaiting'\) \+ ' ' \+ WriteSubCaption;",
-        wizard,
+        r"if WriteRequestPending and WritePage\.Values\[0\] then\s+"
+        r"Body := CustomMessage\('WriteStillWaiting'\) \+ Gap \+ Body;",
+        page,
     )
-    assert wizard.index("'WriteStillWaiting'") < wizard.index("WritePage := CreateInputOptionPage")
+    assert page.count("'WriteStillWaiting'") == 1
     english, french = _message("WriteStillWaiting")
     assert "leave the box ticked" in english
     assert "laissez la case cochée" in french
@@ -1103,6 +1215,10 @@ def test_a_waiting_request_is_named_and_survives_the_folder_of_the_assistants() 
     adopt = _routine_text("UseAssistantFolders")
     assert re.search(
         r"WritePage\.Values\[0\] := InitialWriteEnabled;\s+"
-        r"if WriteRequestPending then\s+WritePage\.Values\[0\] := True;",
+        r"if StillWaiting then\s+WritePage\.Values\[0\] := True;",
         adopt,
     )
+    # A box the person unticked stays so: it is read before anything sets it.
+    read = adopt.index("StillWaiting := WriteRequestPending and WritePage.Values[0];")
+    assert read < adopt.index("InitialWriteEnabled := ")
+    assert adopt.count("WritePage.Values[0] := True;") == 1

@@ -21,11 +21,22 @@ stdio d'interroger et de maintenir un vault Markdown sans envoyer tout le vault 
 
 1. Télécharge `Datacron-Setup.exe` depuis la
    [dernière Release](https://github.com/VBlackJack/datacron/releases/latest) et double-clique
-   dessus. Aucun Python, aucun terminal, aucun droit administrateur.
-2. Choisis ton dossier de notes comme vault et laisse cochée la case **Indexer ce vault maintenant**. Ton
+   dessus. Aucun Python, aucun terminal, aucun droit administrateur. L'installeur n'est pas signé,
+   Windows peut donc afficher une fenêtre bleue : uniquement pour ce fichier venu de cette page,
+   après l'avoir [comparé à `SHA256SUMS`](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/installation-windows.md#contrôler-le-fichier-recommandé),
+   clique sur **Informations complémentaires**, puis sur **Exécuter quand même**.
+2. Choisis ton dossier de notes comme vault et laisse cochée la case **Indexer mes notes maintenant (recommandé)**. Ton
    assistant peut lire les notes mais pas les modifier : l'écriture reste désactivée tant que tu
    ne la coches pas.
-3. Termine, puis redémarre Claude Desktop (ou ton client) pour qu'il charge Datacron. Claude Desktop ne présente pas les instructions du serveur : colle la ligne de démarrage de session affichée par l'installation dans tes préférences Claude.
+3. Termine, puis redémarre Claude Desktop (ou ton client) pour qu'il charge Datacron. Claude
+   Desktop ne présente pas les instructions du serveur : copie cette ligne dans les préférences de
+   Claude (l'installeur ne l'affiche pas) :
+
+   ```text
+   Begin memory-dependent work with session_context; if unavailable, read _memory/INIT.md with get_note.
+   ```
+
+   Avec Cursor, [un bloc de règles se colle à la main](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/installation-windows.md#après-linstallation).
 4. Demande : "Retrouve les notes de mon projet et résume son état avec les sources."
 5. Facultatif : dans un nouveau terminal, lance `datacron demo`. Il crée un vault d'exemple
    temporaire, y fait une écriture confinée, une mise à jour auditée et une annulation, puis
@@ -53,9 +64,9 @@ Le protocole commun guide la lecture, l'enrichissement des fiches personnes et l
 des écritures. Une identité ambiguë demande clarification ; une échéance enregistrée ne programme
 pas de rappel. [Découvrir le suivi quotidien](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/memory-discipline.md).
 
-**Bibliothèque hors ligne :** préparez une
+**Bibliothèque hors ligne :** prépare une
 bibliothèque Markdown consultable dans Obsidian ou un lecteur local, avec accueil et
-index thématiques. Révisez les réécritures, découpages et archives proposés avant de
+index thématiques. Révise les réécritures, découpages et archives proposés avant de
 modifier le vault source. Voir le [guide hors ligne](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/human-library.md) et les
 [notes de version 2026.0913.02](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/offline-library-release-notes.md).
 
@@ -126,7 +137,8 @@ Ils valent pour toutes les voies d'installation :
 1. Choisis ton dossier de notes avec l'installeur ou `datacron setup`.
 2. Reconnecte Datacron dans ton client MCP pour charger les outils et les instructions. Le
    chat de Claude Desktop ne présente pas les instructions du serveur : colle la ligne de
-   démarrage de session affichée par l'installation dans tes préférences Claude (voir
+   démarrage de session montrée plus haut dans tes préférences Claude ;
+   `datacron protocol install --client claude-desktop` l'affiche aussi (voir
    [setup](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/setup.md)).
 3. Demande : "Retrouve les notes de mon projet et résume son état avec les sources."
 
@@ -170,7 +182,9 @@ datacron status --vault /path/to/vault
 datacron mcp install --client claude-desktop --vault /path/to/vault
 ```
 
-La sous-commande `mcp install` ci-dessus est dédiée à Claude Desktop. Pour Codex CLI,
+La sous-commande `mcp install` ci-dessus est dédiée à Claude Desktop et ne peut pas nommer un vault
+mémoire séparé : pour cette disposition, lance
+`datacron setup --client claude-desktop --scope user --vault V --memory-vault M`. Pour Codex CLI,
 Gemini CLI, Antigravity, LM Studio, Cursor et les autres clients, utilise le setup multi-client avec
 `datacron setup --client <identifiant>` ou l'auto-détection avec `--client all`.
 
@@ -508,7 +522,7 @@ datacron compact-memory --vault /path/to/vault --older-than-days 30 --dry-run
 datacron compact-memory --vault /path/to/vault --older-than-days 30 --apply
 datacron config get --vault /path/to/vault --json
 datacron config set --vault /path/to/vault --expected-hash sha256:... --values-json '{"excluded_folders":[".git"]}'
-datacron config set --vault /path/to/vault --values-file values.json   # Windows PowerShell 5.1 retire les guillemets de --values-json : utilisez un fichier
+datacron config set --vault /path/to/vault --values-file values.json   # Windows PowerShell 5.1 retire les guillemets de --values-json : utilise un fichier
 datacron setup --protocol           # installe aussi les règles mémoire des clients
 datacron protocol install --client all
 datacron protocol status --client all --scope user
@@ -559,10 +573,12 @@ Sommaire complet : [docs/fr/index.md](https://github.com/VBlackJack/Datacron/blo
 
 Pour démarrer :
 
+- [Installer sous Windows (commence ici)](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/installation-windows.md)
+- [Guide utilisateur](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/user-guide.md)
+- [Sauvegarde, export et import](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/backup-and-transfer.md)
+- [Questions fréquentes](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/faq.md)
 - [Guide d'installation et de configuration](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/setup.md)
 - [Utiliser Datacron avec Ollama](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/ollama.md)
-- [Questions fréquentes](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/faq.md)
-- [Guide utilisateur](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/user-guide.md)
 - [Bibliothèque hors ligne et consolidation des notes](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/human-library.md)
 - [Mémoire quotidienne, personnes et engagements](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/memory-discipline.md)
 - [Profil d'outils essentiel](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/essential-profile.md)
@@ -577,7 +593,6 @@ Références techniques :
 - [Frontière de sécurité](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/security-boundary.md)
 - [Scrubber d'intégrité](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/integrity-scrubber.md)
 - [Santé opérationnelle et durabilité](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/operational-health.md)
-- [Sauvegarde, export et import](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/backup-and-transfer.md)
 - [Guide d'adoption en entreprise](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/enterprise-adoption.md)
 - [Contrat de fraîcheur](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/freshness-contract-v1.md)
 

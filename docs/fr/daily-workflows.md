@@ -132,19 +132,21 @@ artefacts.
 `scripts/verify_windows_install.py` exige simultanément `--allow-install` et
 `DATACRON_DISPOSABLE_MACHINE=1` et refuse une installation ou une clé de registre
 Datacron existante. Ne l'exécute jamais sur un poste de travail habituel. Une VM
-hébergée ne représente pas une image Windows commerciale vierge : interface
-interactive, accessibilité et démarrage sur image réellement vierge restent à
-valider séparément. Ajouter le workflow ne prouve pas une exécution distante réussie.
+hébergée ne représente pas une image Windows commerciale vierge. Avec `--interactive`, le workflow
+clique aussi à travers les pages de l'installeur et conserve leurs images dans l'artefact
+`runtime-evidence` ; l'accessibilité et le démarrage sur image réellement vierge restent à valider
+séparément. Ajouter le workflow ne prouve pas une exécution distante réussie.
 
-Il exécute sept scénarios, chacun dans sa propre installation, et écrit une entrée
-par scénario dans le rapport. Six existent parce qu'une installation par défaut
+Il exécute huit scénarios silencieux, chacun dans sa propre installation, et écrit une entrée
+par scénario dans le rapport. Sept existent parce qu'une installation par défaut
 n'atteint jamais l'état qui casse : un chemin de vault portant une esperluette, un
 chemin donné avec une barre oblique inverse finale, un chemin contenant un guillemet
 double, une entrée de PATH écrite à la main par l'utilisateur, un vault remplacé dont
-la désinscription échoue, et une installation silencieuse sans `/VAULT=`. Pour un
-sous-ensemble, répéter `--only <scenario>`. Le rapport indique ce qu'il n'a pas
-couvert : choisir "Garder ma configuration actuelle" après avoir passé `/RESETCONFIG`
-est une interaction avec l'assistant et demande encore une personne.
+la désinscription échoue, un changement de dossier que le setup refuse, et une installation
+silencieuse sans `/VAULT=`. Avec `--interactive`, d'autres scénarios cliquent à travers
+l'assistant visible ; choisir "Garder ma configuration Datacron actuelle" après avoir passé
+`/RESETCONFIG` en fait partie (`wizard_keep_after_resetconfig`). Pour un sous-ensemble, répéter
+`--only <scenario>`.
 
 Deux scénarios de plus existent pour le ripgrep embarqué. Ils ne s'exécutent que si
 leurs entrées sont données (`--ripgrep-sha256` et `--ripgrep-notices-sha256`, ou
