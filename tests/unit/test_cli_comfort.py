@@ -208,11 +208,19 @@ def _commands() -> list[tuple[list[str], Any]]:
     return found
 
 
+def _plain(output: str) -> str:
+    """The text without colour codes, which split the words these tests look for.
+
+    Typer forces colours when GITHUB_ACTIONS, FORCE_COLOR or PY_COLORS is set.
+    """
+    return re.sub(r"\x1b\[[0-9;]*m", "", output)
+
+
 def _help(path: list[str], columns: int, monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setenv("COLUMNS", str(columns))
     result = CliRunner().invoke(app, [*path, "--help"], terminal_width=columns)
     assert result.exit_code == 0, result.output
-    return result.output
+    return _plain(result.output)
 
 
 @pytest.mark.parametrize("columns", [60, 80])
@@ -394,7 +402,7 @@ def test_a_group_called_alone_prints_its_commands(
             continue
         result = CliRunner().invoke(app, path, terminal_width=columns)
         assert result.exit_code == 2, (path, result.output)
-        words = set(result.output.split())
+        words = set(_plain(result.output).split())
         for name, child in command.commands.items():
             assert child.hidden or name in words, (path, name, result.output)
 

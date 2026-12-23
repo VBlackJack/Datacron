@@ -27,10 +27,13 @@ _LOCALES: Final[Path] = Path(__file__).parents[2] / "src" / "datacron" / "i18n" 
 
 # Second person singular, as whole words. A verb such as "lance" is also the third
 # person of a help line, so it counts only where an order is given: after a comma.
+# "choisis" is also a past participle ("les assistants choisis"): it counts only where
+# it opens an order.
 _FAMILIAR: Final[re.Pattern[str]] = re.compile(
-    r"(?<![\w'-])(?:(?:tu|toi|ton|ta|tes|te|prends|vois|choisis|peux|veux|dois|fais|mets)(?![\w-])"
-    r"|t'(?=\w))|, (?:lance|vérifie|ferme|relance)\b",
-    re.IGNORECASE,
+    r"(?<![\w'-])(?:(?:tu|toi|ton|ta|tes|te|prends|vois|peux|veux|dois|fais|mets)(?![\w-])"
+    r"|t'(?=\w))|, (?:lance|vérifie|ferme|relance)\b"
+    r"|(?:^|(?<=[.!?:;,] )|(?<=\bet )|(?<=\bou )|(?<=\bpuis )|(?<=\btu ))choisis(?![\w-])",
+    re.IGNORECASE | re.MULTILINE,
 )
 # An order given in the infinitive: at the start of a sentence or of its next step.
 _INFINITIVE: Final[re.Pattern[str]] = re.compile(
@@ -66,7 +69,14 @@ def _catalog(language: str) -> dict[str, str]:
 
 @pytest.mark.parametrize(
     "sentence",
-    ["Choisis un dossier.", "Pour accepter, lance 'x'.", "Prends moins de fichiers.", "ton vault"],
+    [
+        "Choisis un dossier.",
+        "Pour accepter, lance 'x'.",
+        "Prends moins de fichiers.",
+        "ton vault",
+        "Ouvre la page, puis choisis un dossier.",
+        "Clique et choisis un dossier.",
+    ],
 )
 def test_the_familiar_form_is_recognised(sentence: str) -> None:
     assert _FAMILIAR.search(sentence)
@@ -74,7 +84,15 @@ def test_the_familiar_form_is_recognised(sentence: str) -> None:
 
 @pytest.mark.parametrize(
     "sentence",
-    ["Lance le panneau.", "Vérifie l'intégrité.", "le texte", "tous les fichiers", "statut"],
+    [
+        "Lance le panneau.",
+        "Vérifie l'intégrité.",
+        "le texte",
+        "tous les fichiers",
+        "statut",
+        "les assistants choisis",
+        "Cocher la case donne l'écriture à tous les assistants choisis.",
+    ],
 )
 def test_the_third_person_and_ordinary_words_are_not(sentence: str) -> None:
     assert not _FAMILIAR.search(sentence)
