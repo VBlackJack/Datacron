@@ -104,7 +104,8 @@ def _flat(relative: str) -> str:
         ),
         (
             "other `status` labels are translated in French",
-            "with `DATACRON_LANG=fr`, `vault_id` and `regex` are now `id vault` and `recherche`",
+            "(translated with `DATACRON_LANG=fr`, where `vault_id` and `regex` are also now "
+            "`id vault` and `recherche`)",
         ),
         (
             "names the note and moves on, or offers",
@@ -113,6 +114,12 @@ def _flat(relative: str) -> str:
         (
             "load when you open them",
             "ask for the current list each time you open them",
+        ),
+        (
+            "The folders are looked at only when you ask.",
+            "The Home page itself only looks in the folders of the newest backup and of the "
+            "newest complete one; the other folders are looked at when you open or refresh the "
+            "list.",
         ),
     ],
 )
