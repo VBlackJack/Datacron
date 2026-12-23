@@ -236,6 +236,7 @@ def _parse_bounded_int(
 
 
 _LOGGER = get_logger("datacron.companion")
+_LEFT_OUT_NOTES_SHOWN: Final[int] = 20
 
 _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
     (
@@ -396,6 +397,16 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "output_label",
             "sync_done_one",
             "sync_done_other",
+            "sync_unreadable_one",
+            "sync_unreadable_other",
+            "sync_undecodable_one",
+            "sync_undecodable_other",
+            "sync_unreadable_title",
+            "sync_undecodable_title",
+            "sync_more_one",
+            "sync_more_other",
+            "cleanup_removed",
+            "cleanup_not_removed",
             "topology_saved",
             "migration_done_one",
             "migration_done_other",
@@ -1997,6 +2008,14 @@ async def run_companion_backup(
     }
 
 
+def _left_out_notes(paths: set[str], settings: Settings) -> dict[str, Any]:
+    """Count the notes an index pass could not take, and name the first of them."""
+    shown = sorted(paths)[:_LEFT_OUT_NOTES_SHOWN]
+    if SecretRedactor.retrieval_enabled(settings):
+        shown = SecretRedactor.from_settings(settings).redact_value(shown)
+    return {"count": len(paths), "paths": shown}
+
+
 async def run_companion_sync(
     payload: Mapping[str, Any],
     *,
@@ -2015,9 +2034,22 @@ async def run_companion_sync(
     cfg_path = sidecar_vault_config(resolved_root, settings=settings)
     vault_cfg = load_vault_config(cfg_path) or VaultConfig()
     full_rebuild = bool(payload.get("rebuild", False))
+    unreadable: set[str] = set()
+    undecodable: set[str] = set()
     if full_rebuild:
-        rebuild_stats = await rebuild_index_atomic(resolved_root, settings, vault_cfg)
-        return {"mode": "rebuild", "stats": dict(rebuild_stats)}
+        rebuild_stats = await rebuild_index_atomic(
+            resolved_root,
+            settings,
+            vault_cfg,
+            unreadable_paths=unreadable,
+            undecodable_paths=undecodable,
+        )
+        return {
+            "mode": "rebuild",
+            "stats": dict(rebuild_stats),
+            "unreadable": _left_out_notes(unreadable, settings),
+            "undecodable": _left_out_notes(undecodable, settings),
+        }
     db_path = sidecar_index_db(resolved_root, settings=settings)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     reader = build_configured_reader(
@@ -2032,8 +2064,20 @@ async def run_companion_sync(
     )
     await store.open(db_path)
     try:
-        rec_stats = await reconcile(store, reader, chunker, mtime_gate=False)
-        return {"mode": "incremental", "stats": dict(rec_stats)}
+        rec_stats = await reconcile(
+            store,
+            reader,
+            chunker,
+            mtime_gate=False,
+            unreadable_paths=unreadable,
+            undecodable_paths=undecodable,
+        )
+        return {
+            "mode": "incremental",
+            "stats": dict(rec_stats),
+            "unreadable": _left_out_notes(unreadable, settings),
+            "undecodable": _left_out_notes(undecodable, settings),
+        }
     finally:
         await store.close()
 

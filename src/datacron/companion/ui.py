@@ -1455,9 +1455,48 @@ function syncModeLabel(mode) {
   return i18nText(mode === "rebuild" ? "vaults.sync_mode_rebuild" : "vaults.sync_mode_incremental");
 }
 
+// The notes the pass could not take, by kind, with the names the server sent.
+const SYNC_LEFT_OUT = ["unreadable", "undecodable"];
+const SYNC_LEFT_OUT_SENTENCES = {
+  unreadable: "vaults.sync_unreadable", undecodable: "vaults.sync_undecodable"
+};
+const SYNC_STATUS_NAMES = 3;
+// Rows that say nothing to the person, or nothing when zero.
+const SYNC_HIDDEN_STATS = ["db_path", "generation"];
+const SYNC_HIDDEN_WHEN_ZERO = ["deleted_notes"];
+
+function leftOutNotes(out) {
+  return SYNC_LEFT_OUT
+    .map((kind) => ({ kind: kind, report: out[kind] || { count: 0, paths: [] } }))
+    .filter((item) => item.report.count > 0);
+}
+
+// The sentences naming the notes left out, empty when the pass took every note.
+function leftOutSentences(out) {
+  return leftOutNotes(out).map(({ kind, report }) => {
+    const names = report.paths.slice(0, SYNC_STATUS_NAMES).join(", ") +
+      (report.count > SYNC_STATUS_NAMES ? ", ..." : "");
+    return pluralText(SYNC_LEFT_OUT_SENTENCES[kind], report.count, { names: names });
+  });
+}
+
 function announceSync(out) {
   const reindexed = Number((out.stats || {}).reindexed_notes || 0);
-  setStatus(pluralText("vaults.sync_done", reindexed, { mode: syncModeLabel(out.mode) }));
+  const problems = leftOutSentences(out);
+  setStatus([pluralText("vaults.sync_done", reindexed, { mode: syncModeLabel(out.mode) }),
+    ...problems].join(" "), problems.length > 0);
+}
+
+// The server counts an unreadable note among the unchanged ones.
+function syncStatRows(out) {
+  const unread = (out.unreadable && out.unreadable.count) || 0;
+  return Object.entries(out.stats || {})
+    .filter(([key, value]) => !SYNC_HIDDEN_STATS.includes(key) &&
+      !(SYNC_HIDDEN_WHEN_ZERO.includes(key) && !value))
+    .map(([key, value]) => [
+      i18nText("vaults.sync_stat_" + key) || key,
+      key === "skipped_notes" ? value - unread : value
+    ]);
 }
 
 function renderSync(out) {
@@ -1466,18 +1505,34 @@ function renderSync(out) {
   const box = document.getElementById("vaults-output");
   box.replaceChildren();
   appendRows(box, null, [[i18nText("vaults.result_mode"), syncModeLabel(out.mode)]]);
-  appendRows(box, i18nText("vaults.result_stats"),
-    Object.entries(out.stats || {}).map(([key, value]) => [
-      i18nText("vaults.sync_stat_" + key) || key,
-      value
-    ]));
+  appendRows(box, i18nText("vaults.result_stats"), syncStatRows(out));
+  leftOutNotes(out).forEach(({ kind, report }) => {
+    const hidden = report.count - report.paths.length;
+    appendList(box, i18nText("vaults.sync_" + kind + "_title"),
+      hidden > 0 ? report.paths.concat(pluralText("vaults.sync_more", hidden, {})) : report.paths);
+  });
 }
 
-function renderMigration(mig, clientsRequested) {
-  MIGRATION_CACHE = { mig: mig, clientsRequested: clientsRequested };
+// A cleanup copies nothing and configures no assistant: it has its own, shorter result.
+function renderCleanup(box, mig) {
+  const outcome = document.createElement("h2");
+  outcome.textContent = formatText(i18nText(mig.source_cleaned
+    ? "vaults.cleanup_removed" : "vaults.cleanup_not_removed"),
+  { memory: mig.memory_vault_path });
+  box.appendChild(outcome);
+  const warnings = mig.warnings || [];
+  if (warnings.length) appendList(box, i18nText("vaults.result_warnings"), warnings);
+}
+
+function renderMigration(mig, clientsRequested, cleanup) {
+  MIGRATION_CACHE = { mig: mig, clientsRequested: clientsRequested, cleanup: cleanup };
   SYNC_CACHE = null;
   const box = document.getElementById("vaults-output");
   box.replaceChildren();
+  if (cleanup) {
+    renderCleanup(box, mig);
+    return;
+  }
   appendRows(box, null, [
     [i18nText("vaults.docs_vault_label"), mig.vault_path],
     [i18nText("vaults.memory_vault_label"), mig.memory_vault_path],
@@ -2552,7 +2607,8 @@ async function saveLanguage() {
   renderInboxAll();
   if (SYNC_CACHE) renderSync(SYNC_CACHE);
   if (MIGRATION_CACHE) {
-    renderMigration(MIGRATION_CACHE.mig, MIGRATION_CACHE.clientsRequested);
+    renderMigration(MIGRATION_CACHE.mig, MIGRATION_CACHE.clientsRequested,
+      MIGRATION_CACHE.cleanup);
   }
   if (LAST_SEARCH_RES) renderSearchResults(LAST_SEARCH_RES);
   if (GRAPH_CACHE) renderGraph(GRAPH_CACHE);
@@ -2873,7 +2929,7 @@ async function runCleanupOnly() {
     confirm_cleanup: true
   });
   await refreshState();
-  renderMigration(out.migration, false);
+  renderMigration(out.migration, false, true);
   setStatus(formatText(i18nText("vaults.cleanup_done"), {
     source: i18nText(out.migration.source_cleaned
       ? "vaults.result_source_cleaned" : "vaults.result_source_kept")

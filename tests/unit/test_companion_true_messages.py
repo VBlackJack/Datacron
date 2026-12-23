@@ -28,11 +28,13 @@ from datacron.backup.settings import (
     profile_key,
     update_profile,
 )
-from datacron.companion.api import get_companion_state
+from datacron.bootstrap import initialize_vault
+from datacron.companion.api import get_companion_state, run_companion_sync
 from datacron.core.config import reset_settings_cache
+from datacron.core.vault import FilesystemVaultReader
 
 from .backup_vaults import Vaults, make_vaults
-from .test_audit_20261221_companion import _run_page, needs_node
+from .test_audit_20261221_companion import _profile, _run_page, needs_node
 from .test_backup_visibility import _ago, _companion_profile, _set_state
 
 
@@ -233,3 +235,97 @@ out.emptied = byId("backup-emptied").textContent;
     )
 
     assert out == {"text": "La sauvegarde est en retard.", "emptied": "phrase neuve"}
+
+
+# -- the index update and the cleanup -------------------------------------------
+
+
+def _vault_profile(tmp_path: Path) -> tuple[Path, Path]:
+    vault = tmp_path / "notes"
+    initialize_vault(vault)
+    (vault / "good.md").write_text("# Good\n\nbread\n", encoding="utf-8")
+    profile = _profile(tmp_path, vault_path=str(vault), ui_language="en")
+    return vault, profile
+
+
+@pytest.mark.parametrize("rebuild", [False, True])
+def test_an_index_update_names_the_notes_it_could_not_take(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rebuild: bool
+) -> None:
+    vault, profile = _vault_profile(tmp_path)
+    (vault / "latin.md").write_bytes(b"# caf\xe9\n")
+    (vault / "locked.md").write_text("# Locked\n", encoding="utf-8")
+    real = FilesystemVaultReader.read_note
+
+    async def read_note(self: FilesystemVaultReader, path: Path) -> Any:
+        if path.name == "locked.md":
+            raise PermissionError("held")
+        return await real(self, path)
+
+    monkeypatch.setattr(FilesystemVaultReader, "read_note", read_note)
+
+    out = asyncio.run(run_companion_sync({"rebuild": rebuild}, profile_path=profile))
+
+    assert out["unreadable"] == {"count": 1, "paths": ["locked.md"]}
+    assert out["undecodable"] == {"count": 1, "paths": ["latin.md"]}
+    assert "unreadable" not in out["stats"]
+
+
+@needs_node
+def test_the_result_of_an_update_says_nothing_false_and_names_the_notes(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const result = { mode: "incremental",
+  stats: { checked_notes: 17, indexed_notes_before: 17, reindexed_notes: 0, deleted_notes: 0,
+    skipped_notes: 17 },
+  unreadable: { count: 0, paths: [] }, undecodable: { count: 0, paths: [] } };
+renderSync(result);
+announceSync(result);
+out.clean = byId("vaults-output").textContent;
+out.cleanStatus = [byId("status-message").textContent, byId("status-error").textContent];
+result.unreadable = { count: 2, paths: ["a.md", "b.md"] };
+result.undecodable = { count: 25, paths: ["c.md"] };
+result.stats.deleted_notes = 3;
+renderSync(result);
+announceSync(result);
+out.bad = byId("vaults-output").textContent;
+out.badStatus = byId("status-error").textContent;
+""",
+    )
+
+    assert "Unchanged: 17" in out["clean"]
+    assert "Skipped" not in out["clean"]
+    assert "Deleted" not in out["clean"]
+    assert "Removed from the index" not in out["clean"]
+    assert out["cleanStatus"][1] == ""
+    assert "Removed from the index (this action deletes no file): 3" in out["bad"]
+    assert "Unchanged: 15" in out["bad"]
+    assert "a.md" in out["bad"]
+    assert "and 24 more" in out["bad"]
+    assert "2 notes could not be read: a.md, b.md." in out["badStatus"]
+    assert "25 notes are left out of the search" in out["badStatus"]
+
+
+@needs_node
+def test_a_cleanup_reports_no_copy_and_no_missing_reconfiguration(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+routes["/api/migrate"] = () => [200, { migration: { source_cleaned: true,
+  memory_vault_path: "D:/mem", warnings: [], verified_files: 0, resumed_files: 0,
+  indexed_notes: 0 } }];
+await click("btn-cleanup-only");
+out.box = byId("vaults-output").textContent;
+routes["/api/preferences"] = () => [200, { i18n: copy(STATE.i18n),
+  profile_snapshot: copy(STATE.profile_snapshot) }];
+byId("lang-select").listeners.change.forEach((fn) => fn());
+await settle();
+out.again = byId("vaults-output").textContent;
+""",
+    )
+
+    assert "removed from the documentation vault. Your memory is in D:/mem." in out["box"]
+    assert "Indexed notes" not in out["box"]
+    assert "not reconfigured" not in out["box"]
+    assert out["again"] == out["box"]

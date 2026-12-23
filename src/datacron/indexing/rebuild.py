@@ -153,6 +153,8 @@ async def rebuild_index_atomic(
     *,
     fault_injector: FaultInjector | None = None,
     progress: IndexProgress | None = None,
+    unreadable_paths: set[str] | None = None,
+    undecodable_paths: set[str] | None = None,
 ) -> RebuildStats:
     """Build a complete temp index, validate it, then atomically replace live DB."""
     root, db_path = _prepare_rebuild_roots(vault_root, settings)
@@ -174,6 +176,8 @@ async def rebuild_index_atomic(
             chunker,
             mtime_gate=False,
             progress=progress,
+            unreadable_paths=unreadable_paths,
+            undecodable_paths=undecodable_paths,
         )
         # The temp index is private until published, so the generations its batches
         # went through mean nothing: the published one is the next after the live one.
