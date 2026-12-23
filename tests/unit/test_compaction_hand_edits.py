@@ -381,6 +381,54 @@ async def test_a_digest_lost_after_the_last_mark_is_reported(
     assert report.compacted_count == 1
 
 
+def _hold_digest(monkeypatch: pytest.MonkeyPatch) -> None:
+    """From now on, another program holds the digest and no read of it succeeds."""
+    read = memory_compaction.read_bytes_with_windows_retry
+
+    def held(path: Path) -> bytes:
+        if path.name == _DIGEST_REL.rsplit("/", 1)[-1]:
+            raise PermissionError(13, "held by another program", str(path))
+        return read(path)
+
+    monkeypatch.setattr(memory_compaction, "read_bytes_with_windows_retry", held)
+
+
+async def test_a_digest_that_cannot_be_read_back_is_not_said_to_have_lost_its_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vaults = _Vaults(tmp_path)
+    note = await vaults.write(_NOTE_REL, 1)
+    untouched = note.read_bytes()
+
+    with monkeypatch.context() as patch:
+        _before_call(patch, "_mark_source_note_compacted", lambda: _hold_digest(patch))
+        report = await vaults.run()
+
+    assert _reasons(report) == {_NOTE_REL: _reason("summary_unread", month="2026-01")}
+    assert note.read_bytes() == untouched
+    assert report.compacted_count == 0
+
+
+async def test_a_digest_that_cannot_be_read_after_the_last_mark_is_said_to_be(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vaults = _Vaults(tmp_path)
+    await vaults.write(_NOTE_REL, 1)
+    mark = memory_compaction._mark_source_note_compacted
+
+    async def mark_then_hold(*args: Any) -> bool:
+        done = await mark(*args)
+        _hold_digest(monkeypatch)
+        return done
+
+    monkeypatch.setattr(memory_compaction, "_mark_source_note_compacted", mark_then_hold)
+
+    report = await vaults.run()
+
+    assert _reasons(report) == {_DIGEST_REL: _reason("summary_unread_after", notes=_NOTE_REL)}
+    assert report.compacted_count == 1
+
+
 @pytest.mark.parametrize("shape", _SHAPES)
 async def test_a_digest_keeps_its_title_its_properties_and_its_indentation(
     tmp_path: Path, shape: str

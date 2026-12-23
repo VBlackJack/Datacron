@@ -151,14 +151,18 @@ class MemoryCompactionReport:
       frontmatter cannot be read or edited, or the secret guard blocks it), each
       with its notes;
     - on apply only, a note that changed or disappeared during the run, or whose
-      text the digest no longer holds when it is to be marked, and a month whose
-      digest changed before it was written, or after its notes were marked.
+      text the digest no longer holds, or cannot be read to show, when it is to be
+      marked, and a month whose digest changed before it was written, or changed
+      or could not be read after its notes were marked.
 
     The first two are left untouched and kept out of the digest.
 
     ``candidate_journals`` and ``digests_planned`` count only what a preview would
-    archive, or what an apply did archive: nothing left aside is in them. On apply
-    ``digests_planned`` holds only the digests that were written.
+    archive, or what an apply did archive: nothing left aside is in them, with one
+    exception. A digest that lost its text or could not be read after its notes
+    were marked is in ``skipped_notes`` and, the run having written it, in
+    ``digests_planned``. On apply ``digests_planned`` holds only the digests that
+    were written.
     """
 
     dry_run: bool
@@ -637,14 +641,26 @@ class _DigestLostTextError(Exception):
     """The digest on disk no longer holds the text of the note about to be marked."""
 
 
-def _digest_holds(vault_root: Path, settings: Settings, digest_rel_path: str, note: Note) -> bool:
-    """Whether the digest, as it is on disk now, holds the section of ``note``."""
+class _DigestUnreadableError(Exception):
+    """The digest cannot be read back, so nothing proves what it holds."""
+
+
+def _digest_holds(
+    vault_root: Path, settings: Settings, digest_rel_path: str, note: Note
+) -> bool | None:
+    """Whether the digest, as it is on disk now, holds the section of ``note``.
+
+    ``None`` when it cannot be read: held by another program, it may well still
+    hold the text. A digest that is gone does not.
+    """
     target_path = resolve_vault_rel_target(vault_root, digest_rel_path, settings=settings)
     try:
         raw_text = read_bytes_with_windows_retry(target_path).decode("utf-8")
         body = parse_preserving_bom_and_body_eols(raw_text)[1]
-    except (FrontmatterError, UnicodeDecodeError, OSError):
+    except (FrontmatterError, UnicodeDecodeError, FileNotFoundError):
         return False
+    except OSError:
+        return None
     return _holds_section(body, _note_section(note)[1])
 
 
@@ -664,7 +680,10 @@ async def _mark_source_note_compacted(
     def _mutate_source(raw_text: str) -> str:
         # Under the writer's locks, so that no Datacron process changes the digest
         # between this look and the write of the mark.
-        if not _digest_holds(vault_root, settings, digest_rel_path, note):
+        held = _digest_holds(vault_root, settings, digest_rel_path, note)
+        if held is None:
+            raise _DigestUnreadableError
+        if not held:
             raise _DigestLostTextError
         return _render_compacted_source(raw_text, note.id, digest_rel_path, now_iso)
 
@@ -779,8 +798,9 @@ async def _mark_month(
             )
         except FileNotFoundError:
             done = False
-        except _DigestLostTextError:
-            reason = _reason("summary_lost_text", locale, month=month_bucket)
+        except (_DigestLostTextError, _DigestUnreadableError) as exc:
+            key = "summary_lost_text" if isinstance(exc, _DigestLostTextError) else "summary_unread"
+            reason = _reason(key, locale, month=month_bucket)
             skipped.append(SkippedCompactionNote(note.rel_path, reason))
             continue
         except WriteConflictError:
@@ -806,11 +826,12 @@ async def _mark_month(
         else:
             reason = _reason("note_vanished", locale, month=month_bucket)
             skipped.append(SkippedCompactionNote(note.rel_path, reason))
-    lost = [n for n in marked if not _digest_holds(vault_root, settings, digest_rel, n)]
-    if lost:
-        names = ", ".join(n.rel_path for n in lost)
-        reason = _reason("summary_lost_after", locale, notes=names)
-        skipped.append(SkippedCompactionNote(digest_rel, reason))
+    held = [(n, _digest_holds(vault_root, settings, digest_rel, n)) for n in marked]
+    for key, state in (("summary_lost_after", False), ("summary_unread_after", None)):
+        names = ", ".join(n.rel_path for n, holds in held if holds is state)
+        if names:
+            reason = _reason(key, locale, notes=names)
+            skipped.append(SkippedCompactionNote(digest_rel, reason))
     return marked, skipped
 
 

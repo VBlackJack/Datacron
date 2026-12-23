@@ -371,6 +371,8 @@
         "summary_changed": "le digest de {month} a changé pendant l'exécution, rien n'y a donc été ajouté ; relancez l'archivage",
         "summary_lost_text": "le digest de {month} a changé pendant l'exécution et ne contient plus ce texte, ce fichier n'a donc pas été marqué ; relancez l'archivage",
         "summary_lost_after": "ce digest a changé pendant l'exécution et ne contient plus le texte de notes déjà marquées comme archivées : {notes}. Leur texte est toujours dans ces fichiers : recopiez-le dans le digest",
+        "summary_unread": "le digest de {month} n'a pas pu être relu (un autre programme le retient peut-être), ce fichier n'a donc pas été marqué ; relancez l'archivage",
+        "summary_unread_after": "ce digest n'a pas pu être relu (un autre programme le retient peut-être), rien ne montre donc qu'il contient encore le texte de notes déjà marquées comme archivées : {notes}. Leur texte est toujours dans ces fichiers : vérifiez le digest",
         "note_marked_elsewhere": "une autre exécution a marqué ce fichier comme archivé pendant celle-ci",
         "archive_not_folder": "le dossier d'archive de la mémoire est un fichier, aucun digest ne peut y être écrit"
       },
