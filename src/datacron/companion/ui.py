@@ -528,7 +528,7 @@ _HTML_BODY: Final[str] = """
             <button type="button" class="btn" id="btn-backup-list-all"
               data-i18n="backups.show_all" hidden></button>
             <button type="button" class="btn" id="btn-backup-verify"
-              data-i18n="backups.verify" hidden></button>
+              hidden></button>
             <button type="button" class="btn" id="btn-backup-list-refresh"
               data-i18n="backups.refresh"></button>
           </div>
@@ -1400,8 +1400,11 @@ function showLockHint(reasonKey) {
   return ids[reasonKey] || "";
 }
 
-function applyControlLock(id, gates) {
-  const el = document.getElementById(id);
+function applyRowCheckLocks(gates) {
+  ROW_CHECKS.forEach((el) => applyControlLock("btn-backup-verify", gates, el));
+}
+
+function applyControlLock(id, gates, el = document.getElementById(id)) {
   if (!el) return;
   const reasonKey = lockReasonKey(id, gates);
   if (reasonKey) {
@@ -1808,6 +1811,7 @@ function applyServerGates() {
   FOLDER_LOCKED_CHOICES.forEach((id) => applyControlLock(id, gates));
   new Set(READ_ONLY_LOCKED_IDS.concat(FOLDER_LOCKED_IDS, BACKUP_CHECK_LOCKED_IDS))
     .forEach((id) => applyControlLock(id, gates));
+  applyRowCheckLocks(gates);
   applyWriteCheckbox(gates);
   applyDurabilityLocks(gates);
   const unsaved = document.getElementById("topology-unsaved");
@@ -4459,7 +4463,10 @@ function backupLastCopy(view) {
     let key = copy.only_local ? "home.backup_last_local" : "home.backup_last_in";
     if (copy.without_history) key = "home.backup_last_light";
     if (copy.light_folder) key = "home.backup_last_full_light";
-    if (copy.older) key = copy.only_local ? "home.backup_older_local" : "home.backup_older_in";
+    if (copy.older) {
+      key = copy.only_local ? "home.backup_older_local" : "home.backup_older_in";
+      if (copy.light_folder) key = "home.backup_older_full_light";
+    }
     if (copy.why) key = "home.backup_last_refused";
     if (copy.missing) key = "home.backup_last_missing";
     const failed = copy.check_failed && !copy.check_failed.said
@@ -4666,7 +4673,24 @@ function copyLine(row, size) {
     row.history ? "" : i18nText("backups.without_history"), row.name
   ].filter(Boolean).join(" - ");
   line.appendChild(where);
+  // The offered copy changes once a check fails: this is the way back for that one.
+  if (row.failed_check) line.appendChild(rowCheckButton(row));
   return line;
+}
+
+// The check buttons of the rows now drawn, locked as the other check button is.
+let ROW_CHECKS = [];
+
+function rowCheckButton(row) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn";
+  button.textContent = i18nText("backups.verify_row");
+  button.setAttribute("aria-label", formatText(i18nText("backups.verify_row_label"),
+    { date: formatWhen(row.created), folder: row.folder }));
+  button.addEventListener("click", () => verifyBackup(row.name));
+  ROW_CHECKS.push(button);
+  return button;
 }
 
 function archiveItem(run) {
@@ -4734,12 +4758,21 @@ function olderTarget() {
   return (BACKUP_LIST && BACKUP_LIST.older_target) || null;
 }
 
-function verifiedSentence(files) {
-  if (offeredIsOlder()) return pluralText("backups.verified_offered", files, {});
-  const older = olderTarget();
-  return older
-    ? pluralText("backups.verified_dated", files, { date: formatWhen(older.date) })
-    : pluralText("backups.verified", files, {});
+// Said of the copy that was read, never of the one the list names now: a drive may have
+// been connected, or a backup made, since the check started.
+function verifiedSentence(out) {
+  const list = BACKUP_LIST;
+  const rows = (list && list.rows) || [];
+  const row = rows.find((item) => item.name === out.name);
+  if (offeredIsOlder() && list.offered.name === out.name) {
+    return pluralText("backups.verified_offered", out.files, {});
+  }
+  // The rows are newest first.
+  if (row && row.set === rows[0].set) return pluralText("backups.verified", out.files, {});
+  const date = out.date || (row && row.created);
+  // "Older" is said only when the list shows the copy behind a newer backup.
+  return pluralText(row ? "backups.verified_dated" : "backups.verified_copy", out.files,
+    { date: formatWhen(date) });
 }
 
 function verifyText(out) {
@@ -4750,7 +4783,7 @@ function verifyText(out) {
   const when = out.checked_at
     ? formatText(i18nText("backups.checked_at"), { date: formatWhen(out.checked_at) }) : "";
   if (out.status === "verified") {
-    return [verifiedSentence(out.files), ...verifyReserves(out), which, when]
+    return [verifiedSentence(out), ...verifyReserves(out), which, when]
       .filter(Boolean).join(" ");
   }
   const lang = document.documentElement.lang || "en";
@@ -4769,7 +4802,9 @@ function verifyKind(out) {
 }
 
 function renderVerdictLine() {
-  const out = BACKUP_VERIFIED || (BACKUP_LIST && BACKUP_LIST.check);
+  // While a check starts, what the list still shows of an earlier one is not its answer.
+  const out = BACKUP_VERIFIED ||
+    (!BACKUP_CHECKING && BACKUP_LIST && BACKUP_LIST.check) || null;
   document.getElementById("backup-verify-result").textContent =
     BACKUP_CHECKING && !out ? i18nText("backups.checking") : verifyText(out);
   const detail = (out && out.detail) || "";
@@ -4797,6 +4832,7 @@ function renderBackupList() {
   const box = document.getElementById("backup-list-rows");
   const summary = document.getElementById("backup-list-summary");
   box.replaceChildren();
+  ROW_CHECKS = [];
   summary.textContent = "";
   if (list) {
     summary.textContent = list.state !== "listed" ? i18nText("backups.state_" + list.state)
@@ -4817,6 +4853,7 @@ function renderBackupList() {
     : (olderTarget()
       ? formatText(i18nText("backups.verify_dated"), { date: formatWhen(olderTarget().date) })
       : i18nText("backups.verify"));
+  applyRowCheckLocks(serverGates());
   // A check still going, or one that ended after its request gave up, is told by the list.
   renderVerdictLine();
   const restore = list && list.last ? list.restore : null;
@@ -4889,20 +4926,23 @@ const backupPause = () => new Promise((resolve) => setTimeout(resolve, BACKUP_PO
 const askBackupCheck = (name) => apiCall(
   "/api/backup/check?name=" + encodeURIComponent(name), "GET", null, true);
 
-async function verifyLastBackup() {
+async function verifyBackup(name) {
   if (BUSY) {
     setStatus(i18nText("app.busy"));
     return;
   }
-  if (BACKUP_CHECKING || !BACKUP_LIST || !BACKUP_LIST.last) return;
-  const name = BACKUP_LIST.last;
+  if (BACKUP_CHECKING || !name) return;
   await followBackupCheck(name,
     () => apiCall("/api/backup/verify", "POST", { name: name }, true));
-  // The lock took the focus from the pressed button.
-  const button = document.getElementById("btn-backup-verify");
+  // The lock took the focus from the pressed button, and a row that passed has none left.
   const focused = document.activeElement;
-  if ((!focused || focused === document.body) && isFocusable(button)) button.focus();
+  if (focused && focused !== document.body) return;
+  const button = ["btn-backup-verify", "btn-backup-list-refresh"]
+    .map((id) => document.getElementById(id)).find(isFocusable);
+  if (button) button.focus();
 }
+
+const verifyLastBackup = () => verifyBackup(BACKUP_LIST && BACKUP_LIST.last);
 
 // The bar holds one line: a long result is read under the list, and the bar gives its
 // outcome and says where.
@@ -4944,7 +4984,10 @@ async function followBackupCheck(name, ask) {
       return;
     }
     // Held here too: Refresh may drop the shown one while the list is read again.
-    const result = Object.assign({ notes: row.notes, name: name }, out);
+    // The server names the copy it read, which may be the other copy of the run.
+    const read = (BACKUP_LIST && (BACKUP_LIST.rows || [])
+      .find((item) => item.name === out.name)) || row;
+    const result = Object.assign({ notes: read.notes, name: name }, out);
     // Written before anything else is asked: a list that fails to reload must not lose it.
     BACKUP_VERIFIED = result;
     renderBackupList();
@@ -4958,7 +5001,8 @@ async function followBackupCheck(name, ask) {
     sayBackupCheck(result);
   } catch (err) {
     BACKUP_VERIFIED = null;
-    setStatus(err.message, true);
+    // These requests are quiet: a panel that no longer answers gives the browser's words.
+    setStatus(PANEL_STOPPED ? i18nText("app.no_answer") : err.message, true);
   } finally {
     BACKUP_CHECKING = false;
     refreshActionAvailability();

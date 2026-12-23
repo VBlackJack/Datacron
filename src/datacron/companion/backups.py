@@ -25,9 +25,11 @@ import os
 import stat
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Final
 
@@ -45,6 +47,7 @@ from datacron.core.config import Settings
 from datacron.i18n import SUPPORTED_LOCALES, t
 
 __all__ = [
+    "backing_up",
     "card_copy",
     "checking",
     "get_companion_backup_check",
@@ -104,7 +107,10 @@ class _Check(threading.Thread):
         self.path = record.path
         self.locale = locale
         self.outcome: dict[str, Any] = {}
+        # The copy that is read: what is offered may have changed by the time it is told.
         self.copy = {
+            "name": record.name,
+            "date": record.created,
             "only_local": record.kind != KIND_DESTINATION,
             "folder": printable(record.directory),
         }
@@ -147,12 +153,31 @@ _CHECKING: dict[str, _Check] = {}
 _STARTING = threading.Lock()
 # The copies whose last check in this panel process did not pass, whatever stopped it.
 _FAILED: set[Path] = set()
+# The vaults, by profile key, whose backup this panel process is running.
+_BACKING_UP: set[str] = set()
 
 
 def checking(records: list[ArchiveRecord]) -> bool:
     """Whether a check is reading one of these archives."""
     paths = {record.path for record in records}
     return any(check.is_alive() and check.path in paths for check in list(_CHECKING.values()))
+
+
+@contextmanager
+def backing_up(key: str, records: list[ArchiveRecord]) -> Iterator[bool]:
+    """Hold new checks of one vault off while its backup runs.
+
+    Yields False, and holds nothing, when a check is reading one of its archives.
+    """
+    with _STARTING:
+        free = not checking(records)
+        if free:
+            _BACKING_UP.add(key)
+    try:
+        yield free
+    finally:
+        if free:
+            _BACKING_UP.discard(key)
 
 
 def _sound(record: ArchiveRecord) -> bool:
@@ -588,7 +613,8 @@ async def verify_companion_backup(
             check.passed()
             and (await asyncio.to_thread(_presence, [check.record])).get(check.path) != _PRESENT
         )
-        if check.told or gone:
+        # A result about the other copy of the run does not answer for the one asked for.
+        if check.told or gone or check.record.name != asked.name:
             _CHECKING.pop(set_id, None)
             check = None
     # A result that ended before this request is dated: it is not one just made.
@@ -602,7 +628,13 @@ async def verify_companion_backup(
         record = next((c for c in copies if seen.get(c.path) == _PRESENT), None)
         if record is None:
             return {"status": seen.get(asked.path, _UNKNOWN)}
-        check, started = _start(set_id, record, locale)
+        check, started = _start(found[0], set_id, record, locale)
+        if check is None:
+            raise CompanionRefusalError(
+                t("companion.errors.backup_running", locale=locale),
+                code="busy",
+                http_status=HTTPStatus.CONFLICT,
+            )
         if started:
             await asyncio.to_thread(check.join, _VERIFY_SECONDS)
     out = check.answer(dated=earlier)
@@ -612,12 +644,19 @@ async def verify_companion_backup(
     return out
 
 
-def _start(set_id: str, record: ArchiveRecord, locale: str) -> tuple[_Check, bool]:
-    """Start the check of one backup, unless another request has just started it."""
+def _start(
+    key: str, set_id: str, record: ArchiveRecord, locale: str
+) -> tuple[_Check | None, bool]:
+    """Start the check of one backup, unless another request has just started it.
+
+    None while the vault is being backed up: that run may remove the archive read.
+    """
     with _STARTING:
         check = _CHECKING.get(set_id)
         if check is not None:
             return check, False
+        if key in _BACKING_UP:
+            return None, False
         check = _CHECKING[set_id] = _Check(record, locale)
         check.start()
     return check, True

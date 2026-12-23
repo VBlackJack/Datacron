@@ -420,6 +420,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_last_in",
             "backup_older_in",
             "backup_older_local",
+            "backup_older_full_light",
             "backup_last_local",
             "backup_last_light",
             "backup_last_none",
@@ -520,10 +521,14 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "without_history",
             "show_all",
             "verify",
+            "verify_row",
+            "verify_row_label",
             "refresh",
             "checking",
             "verified_one",
             "verified_other",
+            "verified_copy_one",
+            "verified_copy_other",
             "verified_incomplete",
             "check_failed",
             "check_missing",
@@ -2860,13 +2865,14 @@ async def run_companion_backup(
             raise BackupError("backup.error.not_configured")
         key, profile = found
         # Removing old archives cannot delete the one a check holds open.
-        if backups.checking(profile.archives):
-            raise CompanionRefusalError(
-                t("companion.errors.backup_checking", locale=locale),
-                code="busy",
-                http_status=HTTPStatus.CONFLICT,
-            )
-        outcome = await asyncio.to_thread(run_backup, key, _backup_settings(profile))
+        with backups.backing_up(key, profile.archives) as free:
+            if not free:
+                raise CompanionRefusalError(
+                    t("companion.errors.backup_checking", locale=locale),
+                    code="busy",
+                    http_status=HTTPStatus.CONFLICT,
+                )
+            outcome = await asyncio.to_thread(run_backup, key, _backup_settings(profile))
     except BackupError as exc:
         parts = [_message(exc.key, exc.params)]
         parts += [_message(notice.key, notice.params) for notice in exc.notices]
