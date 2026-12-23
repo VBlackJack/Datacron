@@ -605,8 +605,10 @@ def test_list_and_verify(vaults: Vaults, tmp_path: Path) -> None:
     assert row["present"]
     assert row["age_days"] == 0
 
-    assert "valid" in _invoke("backup", "verify", row["name"]).output
     path = tmp_path / "dest" / row["name"]
+    files = json.loads(_invoke("backup", "verify", row["name"], "--json").output)["files"]
+    verdict = translate("cli.backup.verified", path=path.resolve(), count=files)
+    assert verdict in _invoke("backup", "verify", row["name"]).output
     path.write_bytes(path.read_bytes()[:-30])
     _invoke("backup", "verify", path, expect=1)
 

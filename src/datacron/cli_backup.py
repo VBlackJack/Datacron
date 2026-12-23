@@ -270,20 +270,24 @@ def export_command(
         bool, typer.Option("--no-history", help=t("cli.backup.no_history_help"))
     ] = False,
     include_docs: Annotated[
-        bool, typer.Option("--include-docs", help=t("cli.backup.include_docs_help"))
-    ] = False,
+        bool | None,
+        typer.Option("--include-docs/--without-docs", help=t("cli.backup.include_docs_help")),
+    ] = None,
     as_json: JsonOption = False,
 ) -> None:
     """Write one verified archive holding everything Datacron needs on another computer."""
-    with _reported():
+    with _reported(), stopping_on_abort(t("cli.backup.export_cancelled")):
         sources, notices, settings = _bound_sources(vault, memory_vault)
+        _check_documents_option(include_docs, sources)
+        if include_docs is None and not as_json and _interactive():
+            include_docs = _ask_export_documents(sources)
         try:
             manifest, more, left_out = export_archive(
                 output,
                 sources,
                 settings,
                 include_history=not no_history,
-                include_documents=include_docs,
+                include_documents=bool(include_docs),
             )
         except VaultLockBusyError:
             typer.secho(t("cli.backup.export_busy"), fg=typer.colors.YELLOW, err=True)
@@ -309,15 +313,36 @@ def export_command(
                 raise typer.Exit(EXIT_BACKUP_INCOMPLETE)
             return
         _warn(notices)
+        # Before the success line: a person who stops reading there must have seen it.
+        if left_out:
+            message = t("cli.backup.export_left_out", count=left_out)
+            typer.secho(message, fg=typer.colors.YELLOW, err=True)
         typer.echo(t("cli.backup.exported", path=str(target), count=len(manifest.files)))
         if no_history:
             typer.echo(t("cli.backup.exported_without_history"))
-        if left_out:
-            typer.echo(t("cli.backup.documents_left_out", count=left_out))
         _show_problems(manifest.problems)
         _show_missing_history(manifest)
         if manifest.incomplete:
             raise typer.Exit(EXIT_BACKUP_INCOMPLETE)
+
+
+def _show_verdict(manifest: Manifest, path: Path) -> None:
+    """Say once, and first, what a checked archive holds; the details follow."""
+    count = len(manifest.files)
+    if manifest.incomplete:
+        missing = len(manifest.problems)
+        message = t(
+            "cli.backup.verdict_incomplete", missing=missing, count=count, path=_shown(path)
+        )
+        typer.secho(message, fg=typer.colors.RED, err=True)
+        _show_problem_rows(manifest.problems)
+    elif manifest.missing_history or manifest.emptied or not manifest.history_included:
+        message = t("cli.backup.verdict_partial", count=count, path=_shown(path))
+        typer.secho(message, fg=typer.colors.YELLOW)
+    else:
+        typer.echo(t("cli.backup.verified", count=count, path=_shown(path)))
+    _warn([item.notice for item in manifest.emptied])
+    _show_missing_history(manifest)
 
 
 def _restored_settings(result: ImportResult) -> Settings:
@@ -430,8 +455,6 @@ def _show_missing_history(manifest: Manifest) -> None:
 
 def _show_import_warnings(result: ImportResult) -> None:
     manifest = result.manifest
-    _show_problems(manifest.problems)
-    _show_missing_history(manifest)
     repositories = len(git_repositories(manifest.files))
     if repositories:
         _warn([Notice("backup.notice.git_repositories", {"count": repositories})])
@@ -536,10 +559,14 @@ def import_command(
                 }
             )
             raise typer.Exit(code)
-        _show_import_warnings(result)
         if not result.restored:
-            typer.echo(t("cli.backup.dry_run_ok", count=len(manifest.files)))
+            _show_verdict(manifest, archive.expanduser().resolve())
+            _show_import_warnings(result)
+            typer.echo(t("cli.backup.dry_run_ok"))
             raise typer.Exit(code)
+        _show_problems(manifest.problems)
+        _show_missing_history(manifest)
+        _show_import_warnings(result)
         _show_restored(result, notes, index_error, client_messages)
         if client == CLIENT_NONE or client_failed:
             _show_next_step(command, other_folders)
@@ -624,15 +651,27 @@ def _say_what_a_run_takes(sources: VaultSources, *, history: bool, local_copies:
         typer.secho(message, fg=typer.colors.YELLOW, err=True)
 
 
-def _ask_documents(sources: VaultSources) -> bool:
-    """Offer the files a regular backup would leave out; never take them unasked."""
+def _left_out(sources: VaultSources) -> dict[str, object] | None:
+    """Count and size what an archive without the documents would not hold."""
     restricted = replace(sources, include_documents=False)
     if restricted.takes_everything:
-        return False
+        return None
     count, total = measure_files(iter_left_out(restricted))
-    if not count:
+    return {"count": count, "size": _size(total)} if count else None
+
+
+def _ask_export_documents(sources: VaultSources) -> bool:
+    params = _left_out(sources)
+    if params is None:
         return False
-    params: dict[str, object] = {"count": count, "size": _size(total)}
+    return confirm(_text("cli.backup.export_documents_question", params), default=True)
+
+
+def _ask_documents(sources: VaultSources) -> bool:
+    """Offer the files a regular backup would leave out; never take them unasked."""
+    params = _left_out(sources)
+    if params is None:
+        return False
     if _interactive():
         return confirm(_text("cli.backup.documents_question", params), default=True)
     typer.secho(_text("cli.backup.documents_not_taken", params), fg=typer.colors.YELLOW, err=True)
@@ -1301,8 +1340,8 @@ def verify_command(
     """Reopen one archive and prove every file in it."""
     with _reported():
         path, manifest = verify_named_archive(archive)
-        notices = [item.notice for item in manifest.emptied]
         if as_json:
+            notices = [item.notice for item in manifest.emptied]
             _echo_json(
                 {
                     "archive": str(path),
@@ -1319,10 +1358,9 @@ def verify_command(
             if manifest.incomplete:
                 raise typer.Exit(EXIT_BACKUP_INCOMPLETE)
             return
-        _warn(notices)
-        typer.echo(t("cli.backup.verified", path=path, count=len(manifest.files)))
-        _show_problems(manifest.problems)
-        _show_missing_history(manifest)
+        _show_verdict(manifest, path)
+        if not manifest.history_included:
+            _warn([Notice("backup.notice.restored_without_history")])
         if manifest.incomplete:
             raise typer.Exit(EXIT_BACKUP_INCOMPLETE)
 

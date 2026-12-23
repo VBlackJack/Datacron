@@ -15,9 +15,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
+import zipfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 import typer
@@ -187,3 +190,152 @@ def test_a_stopped_setup_says_that_nothing_was_changed(
 
     assert t("cli.setup.stopped", locale=language) in result.output
     assert not vault.exists()
+
+
+# What an export leaves out
+
+
+def _export(vaults: Vaults, target: Path, *extra: object, keys: str | None = None) -> Result:
+    return _invoke("export", target, *extra, *_flags(vaults), keys=keys)
+
+
+def _holds_the_manual(archive: Path) -> bool:
+    with zipfile.ZipFile(archive) as bundle:
+        return any(name.endswith("manual.pdf") for name in bundle.namelist())
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_an_export_without_a_terminal_warns_before_the_success_line(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    monkeypatch.setenv(ENV_CLI_LANG, language)
+    target = tmp_path / "a.zip"
+
+    result = _export(vaults, target)
+
+    warning = t("cli.backup.export_left_out", locale=language, count=1)
+    success = t("cli.backup.exported", locale=language, path=target.resolve(), count=2)
+    success = success.split(" (")[0]
+    assert result.output.index(warning) < result.output.index(success)
+    assert not _holds_the_manual(target)
+
+
+@pytest.mark.parametrize(("keys", "taken"), [("\n", True), ("n\n", False)])
+def test_an_export_in_a_terminal_asks_with_its_own_words(
+    vaults: Vaults,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    keys: str,
+    taken: bool,
+) -> None:
+    monkeypatch.setattr(cli_backup, "_interactive", lambda: True)
+    target = tmp_path / "a.zip"
+
+    result = _export(vaults, target, keys=keys)
+
+    size = t("cli.backup.size.bytes", value="4")
+    assert t("cli.backup.export_documents_question", count=1, size=size) in result.output
+    assert _holds_the_manual(target) is taken
+    assert (t("cli.backup.export_left_out", count=1) in result.output) is not taken
+
+
+@pytest.mark.parametrize("option", ["--include-docs", "--without-docs", "--json"])
+def test_an_option_or_json_skips_the_export_question(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str
+) -> None:
+    monkeypatch.setattr(cli_backup, "_interactive", lambda: True)
+    target = tmp_path / "a.zip"
+
+    result = _export(vaults, target, option, keys="")
+
+    assert "Put them in this archive" not in result.output
+    assert _holds_the_manual(target) is (option == "--include-docs")
+
+
+def test_a_stopped_export_writes_no_archive(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli_backup, "_interactive", lambda: True)
+    target = tmp_path / "a.zip"
+
+    result = _invoke("export", target, *_flags(vaults), keys="", expect=1)
+
+    assert t("cli.backup.export_cancelled") in result.output
+    assert not target.exists()
+
+
+# One verdict per archive
+
+
+def _files(archive: Path, *, expect: int = 0) -> int:
+    report = _invoke("backup", "verify", archive, "--json", expect=expect).stdout
+    return int(json.loads(report)["files"])
+
+
+def _incomplete_archive(vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Export while one note cannot be read."""
+    unreadable = vaults.base / "_memory" / "locked.md"
+    unreadable.write_text("locked", encoding="utf-8")
+    opened = Path.open
+
+    def refuse(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path.name == unreadable.name:
+            raise PermissionError("locked")
+        return opened(path, *args, **kwargs)
+
+    target = tmp_path / "partial.zip"
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", refuse)
+        _invoke("export", target, "--include-docs", *_flags(vaults), expect=3)
+    return target
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+@pytest.mark.parametrize("command", ["verify", "dry-run"])
+def test_an_incomplete_archive_has_one_verdict_and_it_comes_first(
+    vaults: Vaults,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    language: str,
+    command: str,
+) -> None:
+    archive = _incomplete_archive(vaults, tmp_path, monkeypatch)
+    monkeypatch.setenv(ENV_CLI_LANG, language)
+    arguments: list[object] = ["backup", "verify", archive]
+    if command == "dry-run":
+        arguments = ["import", archive, "--dry-run", "--vault", tmp_path / "v"]
+        arguments += ["--memory-vault", tmp_path / "m"]
+
+    result = _invoke(*arguments, expect=3)
+
+    files = _files(archive, expect=3)
+    path = archive.resolve()
+    verdict = t("cli.backup.verdict_incomplete", locale=language, missing=1, count=files, path=path)
+    assert result.output.startswith(verdict)
+    assert t("cli.backup.verified", locale=language, count=files, path=path) not in result.output
+    assert not (tmp_path / "v").exists()
+
+
+def test_a_complete_archive_is_called_complete(vaults: Vaults, tmp_path: Path) -> None:
+    target = tmp_path / "a.zip"
+    _export(vaults, target, "--include-docs")
+
+    result = _invoke("import", target, "--dry-run", "--vault", tmp_path / "v",
+                     "--memory-vault", tmp_path / "m")  # fmt: skip
+
+    path = target.resolve()
+    assert result.output.startswith(t("cli.backup.verified", count=_files(target), path=path))
+    assert t("cli.backup.dry_run_ok") in result.output
+
+
+def test_an_archive_without_history_is_not_called_complete(vaults: Vaults, tmp_path: Path) -> None:
+    target = tmp_path / "a.zip"
+    _export(vaults, target, "--include-docs", "--no-history")
+
+    result = _invoke("backup", "verify", target)
+
+    path = target.resolve()
+    assert result.output.startswith(
+        t("cli.backup.verdict_partial", count=_files(target), path=path)
+    )
+    assert t("backup.notice.restored_without_history") in result.output
