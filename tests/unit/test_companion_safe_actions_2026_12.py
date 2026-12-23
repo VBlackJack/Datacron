@@ -251,6 +251,8 @@ const writable = () => ({
   readiness: { memory_root: "C:\\Memory" }
 });
 const state = () => [apply.disabled, apply.title, apply.attrs["aria-describedby"] || null];
+const hints = () => ["compact-preview-required", "compact-write-off"]
+  .filter((id) => !elements[id].hidden);
 async function doPreview(fail) {
   failNext = fail;
   await runAction(preview, runCompactionPreview);
@@ -268,6 +270,7 @@ async function doApply(fail) {
   wireCompactionInputs();
   refreshActionAvailability();
   out.initial = state();
+  out.initialHints = hints();
   await doApply(false);
   out.applyWithoutPreviewCalls = calls.length;
   await doPreview(false);
@@ -315,6 +318,7 @@ async function doApply(fail) {
   APP_STATE = { ...writable(), profile_write_enabled: false };
   refreshActionAvailability();
   out.writeOffWins = state();
+  out.writeOffWinsHints = hints();
   forgetCompactionPreview();
   APP_STATE = { ...writable(), read_only: true, read_only_source: "settings" };
   refreshActionAvailability();
@@ -359,6 +363,8 @@ _IDS: Final[list[str]] = [
     "banner-read-only-settings",
     "banner-read-only-policy",
     "banner-policy-active",
+    "compact-preview-required",
+    "compact-write-off",
 ]
 
 
@@ -392,6 +398,11 @@ def test_real_preview_and_apply_handlers_drive_the_lock(html: str, tmp_path: Pat
     assert out["rejectedApplyState"] == locked
     assert out["readOnlyWins"] == [True, "RO", "policy-banner"]
     assert out["writeOffWins"] == [True, "WOFF", "compact-write-off"]
+    # The named sentence is on screen, alone, and is the one of the reason.
+    assert out["initialHints"] == ["compact-preview-required"]
+    assert out["writeOffWinsHints"] == ["compact-write-off"]
+    for hint, reason in (("preview-required", "preview_required"), ("write-off", "write_off")):
+        assert f'id="compact-{hint}" data-i18n="app.disabled_{reason}"' in html
     assert out["readOnlyNoPreview"] == [True, "RO", "policy-banner"]
 
 

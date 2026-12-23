@@ -801,7 +801,7 @@ out.list = byId("search-results-list").textContent;
     )
 
     assert "first 15 notes" in out["status"]
-    assert "15 results found" not in out["status"]
+    assert "15 notes found" not in out["status"]
     assert "2 notes changed" in out["status"]
     assert "2 notes changed" in out["list"]
 

@@ -278,6 +278,8 @@ function make(id) {
   return el;
 }
 JSON.parse(process.argv[2]).forEach(make);
+const hints = () => ["compact-preview-required", "compact-write-off"]
+  .filter((id) => !elements[id].hidden);
 const sel = elements["sel-durability"];
 sel.options = ["best-effort", "strict"].map((v) => ({ value: v, disabled: false, textContent: v }));
 Object.defineProperty(sel, "value", {
@@ -375,14 +377,17 @@ out.policyLineHidden = elements["banner-policy-active"].hidden;
     policy: { active: false } };
   refreshActionAvailability();
   out.writeOffDescribed = elements["btn-compact-apply"].attrs["aria-describedby"] || null;
+  out.writeOffHints = hints();
   APP_STATE = { read_only: true, read_only_source: "settings", profile_write_enabled: false,
     policy: { active: false } };
   refreshActionAvailability();
   out.roDescribed = elements["btn-compact-apply"].attrs["aria-describedby"] || null;
+  out.roHints = hints();
   APP_STATE = { read_only: false, read_only_source: "none", profile_write_enabled: false,
     policy: { active: false } };
   refreshActionAvailability();
   out.staleDescribed = elements["btn-compact-apply"].attrs["aria-describedby"] || null;
+  out.staleHints = hints();
   console.log(JSON.stringify(out));
 })();
 """
@@ -407,6 +412,8 @@ def test_gates_survive_run_action_reenable(html: str, tmp_path: Path) -> None:
         "banner-read-only-settings",
         "banner-read-only-policy",
         "banner-policy-active",
+        "compact-preview-required",
+        "compact-write-off",
     ]
     done = subprocess.run(
         [
@@ -456,6 +463,11 @@ def test_gates_survive_run_action_reenable(html: str, tmp_path: Path) -> None:
     assert out["roCheckbox"] == [False, "RO", "policy-banner"]
     assert out["liftedCheckbox"] == [True, False, "", None]
     assert out["writeOffDescribed"] == "compact-write-off"
+    # The named sentence is on screen, alone, and is the one of the reason.
+    assert out["writeOffHints"] == ["compact-write-off"]
+    assert out["roHints"] == []
+    assert out["staleHints"] == ["compact-write-off"]
+    assert 'id="compact-write-off" data-i18n="app.disabled_write_off"' in html
     assert out["roDescribed"] == "policy-banner"
     assert out["staleDescribed"] == "compact-write-off"
 
