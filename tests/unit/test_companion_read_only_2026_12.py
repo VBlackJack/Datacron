@@ -66,6 +66,7 @@ _LOCKED_IDS: Final[tuple[str, ...]] = (
     "btn-migrate-dual",
     "btn-cleanup-only",
     "btn-compact-apply",
+    "btn-backup-verify",
     "btn-inbox-review",
     "btn-inbox-review-all",
 )

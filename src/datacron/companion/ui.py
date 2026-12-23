@@ -258,6 +258,10 @@ input:disabled, textarea:disabled, select:disabled {
 #backup-last, #backup-scope, #backup-command, #backup-docs-command { overflow-wrap: anywhere; }
 /* An empty line stays a live region and takes no room in the card. */
 #backup-status:empty, #backup-result:empty { position: absolute; }
+#backup-list-view { display: flex; flex-direction: column; gap: 10px; }
+#backup-list-summary:empty, #backup-verify-result:empty { position: absolute; }
+#backup-restore-command { overflow-wrap: anywhere; }
+#backup-list-rows li > * { margin-right: 8px; }
 .nowrap { white-space: nowrap; }
 .step-done::before { content: "\\2713  "; }
 body[data-stopped] [data-retry-btn] { display: none; }
@@ -497,6 +501,32 @@ _HTML_BODY: Final[str] = """
           <button class="btn" id="btn-backup-run" data-i18n="home.backup_run" hidden></button>
         </div>
         <p id="backup-result" role="status"></p>
+        <div class="row" id="row-backup-list" hidden>
+          <button type="button" class="btn" id="btn-backup-list" aria-expanded="false"
+            aria-controls="backup-list-view" data-i18n="backups.show"></button>
+        </div>
+        <div id="backup-list-view" hidden>
+          <h3 id="backup-list-title" data-i18n="backups.title"></h3>
+          <p class="hint" data-i18n="backups.intro"></p>
+          <p id="backup-list-summary" role="status"></p>
+          <div id="backup-list-rows" class="panel"></div>
+          <div class="row">
+            <button type="button" class="btn" id="btn-backup-list-all"
+              data-i18n="backups.show_all" hidden></button>
+            <button type="button" class="btn" id="btn-backup-verify"
+              data-i18n="backups.verify" hidden></button>
+            <button type="button" class="btn" id="btn-backup-list-refresh"
+              data-i18n="backups.refresh"></button>
+          </div>
+          <p id="backup-verify-result" role="status"></p>
+          <p class="hint" id="backup-restore-hint" data-i18n="backups.restore_hint" hidden></p>
+          <p class="mono-box" id="backup-restore-command" hidden></p>
+          <div class="row">
+            <button type="button" class="btn" id="btn-copy-restore-command"
+              data-i18n="home.backup_copy" data-i18n-aria="backups.copy_restore_label"
+              aria-label="" hidden></button>
+          </div>
+        </div>
         <p class="hint" data-i18n="home.backup_cli_only"></p>
         <p><a class="link" id="backup-help-link" target="_blank" rel="noopener noreferrer"
           data-i18n="home.backup_help_link"></a></p>
@@ -976,8 +1006,9 @@ function progressText(path, method, body) {
     if (data.preview) return "";
     return i18nText(data.cleanup_only ? "app.progress_cleanup" : "app.progress_migration");
   }
-  // The backup button has said its own sentence before the request.
-  if (path === "/api/backup") return "";
+  // The backup button has said its own sentence before the request, and the check of
+  // an archive writes its own under the list.
+  if (path === "/api/backup" || path === "/api/backup/verify") return "";
   if (path === "/api/compact-memory" && !data.dry_run) return i18nText("app.progress_compaction");
   if (method === "GET" || READING_PATHS.includes(path)) return i18nText("app.loading");
   return ACTION_LABEL
@@ -1108,6 +1139,7 @@ const READ_ONLY_LOCKED_IDS = [
   "btn-migrate-dual",
   "btn-cleanup-only",
   "btn-compact-apply",
+  "btn-backup-verify",
   "btn-inbox-review",
   "btn-inbox-review-all"
 ];
@@ -4105,13 +4137,155 @@ function renderBackup(backup, readOnly) {
   run.textContent = i18nText(view.state === "failed" ? "home.backup_retry" : "home.backup_run");
   run.className = BACKUP_ATTENTION.includes(view.state) ? "btn btn-primary" : "btn";
   // A row whose button is hidden would still leave its gap in the card.
+  document.getElementById("row-backup-list").hidden =
+    !BACKUP_LIST_STATES.includes(view.state);
   ["copy-docs-command", "copy-backup-command", "backup-run"].forEach((name) => {
     document.getElementById("row-" + name).hidden =
       document.getElementById("btn-" + name).hidden;
   });
 }
 
+// The list of archives of the backup card. The folders are looked at by the server only for
+// these requests, which the person makes: never when the page loads.
+let BACKUP_LIST = null;
+let BACKUP_LIST_ALL = false;
+let BACKUP_VERIFIED = null;
+const BACKUP_ROWS_SHOWN = 5;
+const BACKUP_LIST_STATES = ["ok", "late", "failed", "incomplete", "waiting"];
+const PRESENCE_BADGES = {
+  present: "ok", missing: "error", unreachable: "warn", unknown: "info"
+};
+const SIZE_UNITS = [["backups.size_gb", 1e9], ["backups.size_mb", 1e6], ["backups.size_kb", 1e3]];
+
+function archiveSize(bytes) {
+  const [key, unit] = SIZE_UNITS.find(([_key, size]) => bytes >= size) ||
+    SIZE_UNITS[SIZE_UNITS.length - 1];
+  const value = (bytes / unit).toLocaleString(document.documentElement.lang || "en",
+    { maximumFractionDigits: 1 });
+  return formatText(i18nText(key), { size: value });
+}
+
+function archiveItem(row) {
+  const item = document.createElement("li");
+  const head = document.createElement("strong");
+  head.textContent = formatText(i18nText("backups.row"),
+    { date: formatWhen(row.created), size: archiveSize(row.size) });
+  item.appendChild(head);
+  item.appendChild(createBadge(row.complete ? "ok" : "warn",
+    row.complete ? i18nText("backups.complete")
+      : pluralText("backups.incomplete", row.problems, {})));
+  item.appendChild(createBadge(PRESENCE_BADGES[row.presence],
+    i18nText("backups.presence_" + row.presence)));
+  if (row.failed_check) {
+    item.appendChild(createBadge("error", i18nText("backups.failed_check")));
+  }
+  const where = document.createElement("span");
+  where.className = "list-line list-meta";
+  where.textContent = [
+    formatText(i18nText(row.only_local ? "backups.in_local" : "backups.in_folder"),
+      { folder: row.folder }),
+    row.history ? "" : i18nText("backups.without_history"), row.name
+  ].filter(Boolean).join(" - ");
+  item.appendChild(where);
+  return item;
+}
+
+// The command to restore the last copy, as a preview that writes nothing.
+function restoreCommand(restore) {
+  const folder = (key) => "'" + i18nText(key) + "'";
+  return ["datacron import", restore.archive, "--vault", folder("backups.folder_word"),
+    ...(restore.separate_memory
+      ? ["--memory-vault", folder("backups.memory_folder_word")] : []),
+    "--dry-run"].join(" ");
+}
+
+function verifyText(out) {
+  if (!out) return "";
+  if (out.status === "verified") {
+    const done = pluralText("backups.verified", out.files, {});
+    return out.incomplete ? done + " " + i18nText("backups.verified_incomplete") : done;
+  }
+  return formatText(i18nText("backups.check_" + out.status), { reason: out.reason || "" });
+}
+
+function renderBackupList() {
+  const list = BACKUP_LIST;
+  const rows = (list && list.rows) || [];
+  const box = document.getElementById("backup-list-rows");
+  const summary = document.getElementById("backup-list-summary");
+  box.replaceChildren();
+  summary.textContent = "";
+  if (list) {
+    summary.textContent = list.state !== "listed" ? i18nText("backups.state_" + list.state)
+      : (rows.length ? pluralText("backups.count", rows.length, {})
+        : i18nText("backups.empty"));
+  }
+  if (rows.length) {
+    const items = document.createElement("ul");
+    (BACKUP_LIST_ALL ? rows : rows.slice(0, BACKUP_ROWS_SHOWN))
+      .forEach((row) => items.appendChild(archiveItem(row)));
+    box.appendChild(items);
+  }
+  document.getElementById("btn-backup-list-all").hidden =
+    BACKUP_LIST_ALL || rows.length <= BACKUP_ROWS_SHOWN;
+  document.getElementById("btn-backup-verify").hidden = !(list && list.last);
+  document.getElementById("backup-verify-result").textContent = verifyText(BACKUP_VERIFIED);
+  const restore = list && list.last ? list.restore : null;
+  const hint = document.getElementById("backup-restore-hint");
+  hint.hidden = !(list && list.last);
+  hint.setAttribute("data-i18n",
+    restore ? "backups.restore_hint" : "backups.restore_hidden");
+  hint.textContent = i18nText(restore ? "backups.restore_hint" : "backups.restore_hidden");
+  const command = document.getElementById("backup-restore-command");
+  command.textContent = restore ? restoreCommand(restore) : "";
+  command.hidden = !restore;
+  document.getElementById("btn-copy-restore-command").hidden = !restore;
+}
+
+function showBackupList(open) {
+  document.getElementById("backup-list-view").hidden = !open;
+  document.getElementById("btn-backup-list").setAttribute("aria-expanded", String(open));
+}
+
+// Another vault, or a new archive: what was listed no longer holds.
+function forgetBackupList() {
+  BACKUP_LIST = null;
+  BACKUP_VERIFIED = null;
+  BACKUP_LIST_ALL = false;
+  document.getElementById("backup-list-rows").replaceChildren();
+  showBackupList(false);
+}
+
+async function loadBackupList() {
+  showBackupList(true);
+  BACKUP_LIST = null;
+  document.getElementById("backup-list-summary").textContent = "";
+  await loadInto("backup-list-rows", loadBackupList, async () => {
+    BACKUP_LIST = await apiCall("/api/backup/archives");
+    renderBackupList();
+  });
+}
+
+async function verifyLastBackup() {
+  if (!BACKUP_LIST || !BACKUP_LIST.last) return;
+  BACKUP_VERIFIED = null;
+  document.getElementById("backup-verify-result").textContent = i18nText("backups.checking");
+  let out;
+  try {
+    out = await apiCall("/api/backup/verify", "POST", { name: BACKUP_LIST.last });
+  } catch (err) {
+    document.getElementById("backup-verify-result").textContent = "";
+    throw err;
+  }
+  // A failed check is recorded in the catalog: the rows say it too.
+  if (out.status === "failed") await loadBackupList();
+  BACKUP_VERIFIED = out;
+  renderBackupList();
+  setStatus(verifyText(out), out.status === "verified" ? false : "warn");
+}
+
 async function runBackupNow() {
+  forgetBackupList();
   const result = document.getElementById("backup-result");
   result.textContent = "";
   let out;
@@ -4224,6 +4398,7 @@ function renderState(state) {
       showPanel(boxId, false);
     });
     emptyResultsList();
+    forgetBackupList();
   }
   // Another vault has another journal: the count of the previous one does not follow.
   if (LAST_VAULT_KEY && vaultKey !== LAST_VAULT_KEY) loadReviewCount();
@@ -4618,6 +4793,7 @@ async function saveLanguage() {
       MIGRATION_CACHE.cleanup);
   }
   if (LAST_SEARCH_RES) renderSearchResults(LAST_SEARCH_RES);
+  if (BACKUP_LIST) renderBackupList();
   if (GRAPH_CACHE) renderGraph(GRAPH_CACHE);
   if (COMPACT_CACHE) renderCompaction(COMPACT_CACHE);
   if (HISTORY_CACHE) renderHistory(HISTORY_CACHE);
@@ -5172,7 +5348,28 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!BUSY) setStatus(i18nText("home.backup_running"));
     runAction(backupBtn, runBackupNow);
   });
-  [["btn-copy-backup-command", "backup-command"],
+  const listBtn = document.getElementById("btn-backup-list");
+  listBtn.addEventListener("click", () => {
+    // A second press closes the view: no folder is looked at for that.
+    if (!document.getElementById("backup-list-view").hidden && BACKUP_LIST) {
+      forgetBackupList();
+    } else {
+      runAction(listBtn, loadBackupList);
+    }
+  });
+  const listRefreshBtn = document.getElementById("btn-backup-list-refresh");
+  listRefreshBtn.addEventListener("click", () => runAction(listRefreshBtn, () => {
+    BACKUP_VERIFIED = null;
+    return loadBackupList();
+  }));
+  document.getElementById("btn-backup-list-all").addEventListener("click", () => {
+    BACKUP_LIST_ALL = true;
+    renderBackupList();
+  });
+  const verifyBtn = document.getElementById("btn-backup-verify");
+  verifyBtn.addEventListener("click", () => runAction(verifyBtn, verifyLastBackup));
+  [["btn-copy-restore-command", "backup-restore-command"],
+    ["btn-copy-backup-command", "backup-command"],
     ["btn-copy-docs-command", "backup-docs-command"]].forEach(([buttonId, lineId]) => {
     document.getElementById(buttonId).addEventListener("click", () => copyCommand(lineId));
   });

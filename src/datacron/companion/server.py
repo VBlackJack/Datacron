@@ -51,6 +51,7 @@ from datacron.companion.api import (
     save_companion_topology,
     save_vault_config,
 )
+from datacron.companion.backups import list_companion_backups, verify_companion_backup
 from datacron.companion.folders import CompanionRefusalError
 from datacron.companion.inbox import (
     InboxError,
@@ -138,6 +139,7 @@ _POST_ROUTES: Final[dict[str, PostHandler]] = {
     "/api/vault-config": save_vault_config,
     "/api/sync": run_companion_sync,
     "/api/backup": run_companion_backup,
+    "/api/backup/verify": verify_companion_backup,
     "/api/migrate": run_companion_migration,
     "/api/notes": list_companion_notes,
     "/api/search": run_companion_search,
@@ -151,6 +153,7 @@ _POST_ROUTES: Final[dict[str, PostHandler]] = {
 # Read-only routes served over GET: the handler receives the query string as a mapping.
 _GET_ROUTES: Final[dict[str, PostHandler]] = {
     "/api/audit/export": export_companion_audit,
+    "/api/backup/archives": list_companion_backups,
     "/api/doctor": get_companion_doctor,
     "/api/inbox": list_companion_inbox,
     "/api/inbox/diff": get_companion_inbox_diff,
@@ -166,6 +169,7 @@ _EXCLUSIVE_ROUTES: Final[frozenset[str]] = frozenset(
         "/api/vault-config",
         "/api/sync",
         "/api/backup",
+        "/api/backup/verify",
         "/api/migrate",
         "/api/compact-memory",
         "/api/mcp-setup",
