@@ -398,7 +398,8 @@ def test_an_older_offered_copy_is_dated_and_explained(tmp_path: Path) -> None:
         _LISTED
         + """
 const when = "2026-12-01T10:00:00+00:00";
-await open(two({ offered: { date: when, folder: "D:/copies", history: true, notes: null },
+await open(two({ offered: { name: "full.zip", date: when, folder: "D:/copies", history: true,
+  notes: null },
   newer: { date: "2026-12-20T10:00:00+00:00", why: "failed_check" }, older: true }));
 out.button = byId("btn-backup-verify").textContent;
 out.choice = byId("backup-restore-choice").textContent;
@@ -1301,7 +1302,9 @@ def test_nothing_offered_and_an_older_target_is_dated(tmp_path: Path) -> None:
         _LISTED
         + """
 const list = two();
-Object.assign(list, { offered: null, restore: null,
+list.rows.push(Object.assign(rows(2)[1], { name: "old.zip", set: "o",
+  created: "2026-11-10T10:00:00+00:00" }));
+Object.assign(list, { offered: null, restore: null, last: "old.zip",
   newer: { date: "2026-11-20T10:00:00+00:00", why: "missing" },
   older_target: { date: "2026-11-10T10:00:00+00:00" } });
 await open(list);

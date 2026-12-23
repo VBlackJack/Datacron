@@ -304,7 +304,7 @@ out.verdict = byId("backup-verify-result").textContent;
 
     assert out["count"] == 1
     assert out["label"] == out["expected"]
-    assert out["sent"] == {"name": "light.zip"}
+    assert out["sent"] == {"name": "light.zip", "only": True}
     assert out["left"] == 0
     assert out["verdict"] == "The last copy was checked: 5 files read back as written."
 
@@ -342,6 +342,26 @@ def test_an_untold_result_of_the_other_copy_does_not_answer_for_the_one_asked(
 
     assert out["name"] == _FULL
     assert reads == [machine.copies / _LIGHT, machine.local / _FULL]
+
+
+def test_a_row_never_has_another_copy_read_in_place_of_its_own(
+    machine: _Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads: list[Path] = []
+
+    def read(path: Path) -> Any:
+        reads.append(path)
+        return _manifest()
+
+    monkeypatch.setattr(runner, "verify_archive", read)
+    (machine.local / _FULL).unlink()
+
+    out = asyncio.run(
+        backups.verify_companion_backup({"name": _FULL, "only": True}, profile_path=machine.profile)
+    )
+
+    assert out == {"status": "missing"}
+    assert reads == []
 
 
 # -- the words ---------------------------------------------------------------------

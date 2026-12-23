@@ -623,7 +623,9 @@ async def verify_companion_backup(
         # The copy asked for, which is the one the page names; another copy of the same
         # backup only when that one is not there.
         run = _runs([record for record in archives if record.set_id == set_id])[0]
-        copies = [asked, *(record for record in run if record is not asked)]
+        # A row of the list asks for its own copy alone: another one would leave its mark.
+        others = [] if payload.get("only") is True else [r for r in run if r is not asked]
+        copies = [asked, *others]
         seen = await asyncio.to_thread(_presence, copies)
         record = next((c for c in copies if seen.get(c.path) == _PRESENT), None)
         if record is None:

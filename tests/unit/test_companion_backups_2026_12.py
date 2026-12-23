@@ -281,6 +281,8 @@ def test_a_sound_archive_is_reported_as_verified(
 
     assert machine.verify(_LIGHT) == {
         **_SOUND,
+        "name": _LIGHT,
+        "date": "2026-12-02T10:00:00+00:00",
         "only_local": False,
         "folder": str(machine.copies),
     }

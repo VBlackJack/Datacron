@@ -1189,6 +1189,8 @@ const BACKUP_CHECK_LOCKED_IDS = [
   "btn-backup-list",
   "btn-backup-list-refresh"
 ];
+// The check buttons of the rows now drawn, locked as the other check button is.
+let ROW_CHECKS = [];
 // The form of a preview that found nothing to archive: there is nothing to write.
 let COMPACT_EMPTY = null;
 // Set by the inbox while a typed filter is not applied.
@@ -4678,9 +4680,6 @@ function copyLine(row, size) {
   return line;
 }
 
-// The check buttons of the rows now drawn, locked as the other check button is.
-let ROW_CHECKS = [];
-
 function rowCheckButton(row) {
   const button = document.createElement("button");
   button.type = "button";
@@ -4688,7 +4687,7 @@ function rowCheckButton(row) {
   button.textContent = i18nText("backups.verify_row");
   button.setAttribute("aria-label", formatText(i18nText("backups.verify_row_label"),
     { date: formatWhen(row.created), folder: row.folder }));
-  button.addEventListener("click", () => verifyBackup(row.name));
+  button.addEventListener("click", () => verifyBackup(row.name, true));
   ROW_CHECKS.push(button);
   return button;
 }
@@ -4771,8 +4770,9 @@ function verifiedSentence(out) {
   if (row && row.set === rows[0].set) return pluralText("backups.verified", out.files, {});
   const date = out.date || (row && row.created);
   // "Older" is said only when the list shows the copy behind a newer backup.
-  return pluralText(row ? "backups.verified_dated" : "backups.verified_copy", out.files,
-    { date: formatWhen(date) });
+  const words = { date: formatWhen(date) };
+  return row ? pluralText("backups.verified_dated", out.files, words)
+    : pluralText("backups.verified_copy", out.files, words);
 }
 
 function verifyText(out) {
@@ -4926,14 +4926,15 @@ const backupPause = () => new Promise((resolve) => setTimeout(resolve, BACKUP_PO
 const askBackupCheck = (name) => apiCall(
   "/api/backup/check?name=" + encodeURIComponent(name), "GET", null, true);
 
-async function verifyBackup(name) {
+async function verifyBackup(name, only) {
   if (BUSY) {
     setStatus(i18nText("app.busy"));
     return;
   }
   if (BACKUP_CHECKING || !name) return;
   await followBackupCheck(name,
-    () => apiCall("/api/backup/verify", "POST", { name: name }, true));
+    () => apiCall("/api/backup/verify", "POST",
+      only ? { name: name, only: true } : { name: name }, true));
   // The lock took the focus from the pressed button, and a row that passed has none left.
   const focused = document.activeElement;
   if (focused && focused !== document.body) return;
