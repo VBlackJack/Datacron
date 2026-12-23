@@ -132,7 +132,11 @@ async def test_a_note_edited_by_hand_is_archived_and_keeps_its_bytes(
     assert note.read_bytes() == edited
     applied = await vaults.run()
 
-    expected = (2, [("2026-01", 1), ("2026-02", 1)], [])
+    expected: tuple[int, list[tuple[str, int]], list[str]] = (
+        2,
+        [("2026-01", 1), ("2026-02", 1)],
+        [],
+    )
     assert _figures(preview) == expected
     assert _figures(applied) == expected
     marked = note.read_bytes()

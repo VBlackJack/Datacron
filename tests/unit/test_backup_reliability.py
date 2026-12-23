@@ -755,7 +755,6 @@ def test_a_run_refused_before_it_starts_is_recorded(
 def _fresh_process(*arguments: str) -> subprocess.CompletedProcess[str]:
     """Run the command as the scheduler does, in a process that has read nothing yet."""
     environment = {**os.environ, "PYTHONPATH": str(Path(datacron.__file__).parents[1])}
-    environment.pop("GITHUB_ACTIONS", None)
     return subprocess.run(
         [sys.executable, "-m", "datacron.cli", *arguments],
         capture_output=True,
