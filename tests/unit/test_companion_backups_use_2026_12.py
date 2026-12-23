@@ -583,3 +583,97 @@ out.repaired = read();
     blamed = companion_i18n_bundle("en")["app"]["config_invalid_page"]
     assert all(blamed in text for text in out["broken"])
     assert not any(blamed in text for text in out["repaired"])
+
+
+# -- the open list and a long check ------------------------------------------------
+
+
+@needs_node
+def test_the_open_list_is_read_again_after_a_refresh_and_a_check(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _LISTED
+        + """
+STATE.backup = { state: "ok" };
+await open(two());
+let asked = 0;
+const second = two();
+second.rows.forEach((row) => { row.presence = "missing"; });
+routes["/api/backup/archives"] = () => { asked += 1; return [200, second]; };
+routes["/api/backup/verify"] = () => [200, { status: "missing" }];
+await click("btn-backup-verify");
+out.checked = [asked, items()[0].textContent];
+out.verdict = byId("backup-verify-result").textContent;
+await click("btn-global-refresh");
+out.refreshed = asked;
+out.after = byId("backup-verify-result").textContent;
+""",
+    )
+
+    assert out["checked"][0] == 1
+    assert "not found" in out["checked"][1]
+    assert out["verdict"]
+    assert out["refreshed"] == 2
+    assert out["after"] == ""
+
+
+_SLOW = (
+    _LISTED
+    + """
+await open(two());
+BACKUP_POLL_MS = 5;
+let done = false;
+routes["/api/backup/verify"] = () => [200, { status: "running" }];
+routes["/api/backup/check"] = () => [200, done
+  ? { status: "verified", files: 5 } : { status: "running" }];
+const locked = () => ["btn-backup-verify", "btn-backup-run", "btn-backup-list-refresh",
+  "btn-backup-list"].map((id) => byId(id).disabled);
+await click("btn-backup-verify");
+"""
+)
+
+
+@needs_node
+def test_a_long_check_locks_only_the_backup_buttons_and_is_told_when_it_ends(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _SLOW
+        + """
+out.during = locked();
+out.others = [byId("btn-global-refresh").disabled, byId("lang-select").disabled, BUSY];
+out.bar = byId("status-message").textContent;
+done = true;
+await settle();
+await settle();
+out.after = locked();
+out.verdict = byId("backup-verify-result").textContent;
+out.told = byId("status-message").textContent;
+""",
+    )
+
+    assert out["during"] == [True, True, True, True]
+    assert out["others"] == [False, False, False]
+    assert out["bar"].startswith("The check is still running.")
+    assert out["after"] == [False, False, False, False]
+    assert out["verdict"] == "The last copy was checked: 5 files read back as written."
+    assert out["told"] == out["verdict"]
+
+
+@needs_node
+def test_a_check_that_can_no_longer_be_asked_gives_the_buttons_back(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _SLOW
+        + """
+routes["/api/backup/check"] = () => [500, { error: "Broken." }];
+await settle();
+await settle();
+out.after = locked();
+out.bar = byId("status-error").textContent;
+""",
+    )
+
+    assert out["after"] == [False, False, False, False]
+    assert "Broken." in out["bar"]
