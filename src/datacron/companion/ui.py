@@ -696,6 +696,8 @@ _HTML_BODY: Final[str] = """
           <input type="checkbox" id="chk-vault-cfg-reset" />
           <span data-i18n="settings.reset_label"></span>
         </label>
+        <p class="hint" id="vault-cfg-unreadable" data-i18n="settings.folder_unreadable"
+          hidden></p>
         <label for="txt-excluded" data-i18n="settings.excluded_folders_label"></label>
         <textarea id="txt-excluded" aria-describedby="err-txt-excluded"></textarea>
         <p class="field-error" id="err-txt-excluded" hidden></p>
@@ -833,15 +835,17 @@ const READ_ONLY_LOCKED_IDS = [
   "btn-compact-apply",
   "btn-inbox-review"
 ];
-// Controls that write to a vault the server refuses while one of its folders is gone. Save
-// stays open: it is the way to correct the path.
+// Controls the server refuses, or that would show or write what cannot be read, while a vault
+// folder is gone. Saving the folders stays open: it is the way to correct the path.
 const FOLDER_LOCKED_IDS = [
   "btn-sync-inc",
   "btn-sync-rebuild",
   "home-cta-sync",
   "btn-migrate-dual",
   "btn-cleanup-only",
-  "btn-compact-apply"
+  "btn-compact-apply",
+  "btn-save-vault-cfg",
+  "btn-mcp-configure"
 ];
 // An index update takes the saved folders: it is locked while the fields show others.
 const UNSAVED_LOCKED_IDS = ["btn-sync-inc", "btn-sync-rebuild"];
@@ -969,8 +973,7 @@ function serverGates() {
 }
 
 function lockReasonKey(id, gates) {
-  if (!READ_ONLY_LOCKED_IDS.includes(id)) return "";
-  if (gates.readOnly) return READ_ONLY_REASON_KEY;
+  if (gates.readOnly && READ_ONLY_LOCKED_IDS.includes(id)) return READ_ONLY_REASON_KEY;
   if (gates.folderMissing && FOLDER_LOCKED_IDS.includes(id)) return FOLDER_MISSING_REASON_KEY;
   if (gates.pathsUnsaved && UNSAVED_LOCKED_IDS.includes(id)) return UNSAVED_REASON_KEY;
   if (id === "btn-compact-apply" && !gates.profileWrite) return "app.disabled_write_off";
@@ -1055,7 +1058,8 @@ function applyDurabilityLocks(gates) {
 function applyServerGates() {
   const gates = serverGates();
   applyBanner(gates);
-  READ_ONLY_LOCKED_IDS.forEach((id) => applyControlLock(id, gates));
+  new Set(READ_ONLY_LOCKED_IDS.concat(FOLDER_LOCKED_IDS))
+    .forEach((id) => applyControlLock(id, gates));
   applyWriteCheckbox(gates);
   applyDurabilityLocks(gates);
   const unsaved = document.getElementById("topology-unsaved");
@@ -1111,6 +1115,17 @@ function isFocusable(el) {
   return Boolean(el && el.isConnected && !el.disabled && !el.hidden);
 }
 
+// A refusal for a folder that is gone brings the state that shows it: badge, notice and
+// locks. Typed fields are kept, and a question about a new folder (409) is not one.
+async function reloadIfFolderMissing(err) {
+  if (!err || err.code !== "folder_missing" || err.status === 409) return;
+  try {
+    await refreshState("");
+  } catch (refreshErr) {
+    // The refusal matters more than a failed refresh.
+  }
+}
+
 async function runAction(btn, fn) {
   if (BUSY) {
     setStatus(i18nText("app.busy"));
@@ -1139,6 +1154,7 @@ async function runAction(btn, fn) {
   try {
     await fn();
   } catch (err) {
+    await reloadIfFolderMissing(err);
     setStatus(err && err.message ? err.message : String(err), true);
     if (err && err.field) setFieldError(FIELD_INPUTS[err.field], err.message);
   } finally {
@@ -1323,6 +1339,10 @@ function vaultCfgStatus(vcfg) {
   if (vcfg.present) return { kind: "ok", key: "settings.config_valid" };
   if (APP_STATE && APP_STATE.readiness && APP_STATE.readiness.folder_missing) {
     return { kind: "error", key: "home.status_folder_missing" };
+  }
+  // Saving is refused without a vault: nothing promises that it creates the file.
+  if (APP_STATE && APP_STATE.readiness && APP_STATE.readiness.vault_ready === false) {
+    return { kind: "info", key: "settings.choose_vault_first" };
   }
   // Nothing was checked: neutral, never the green of a valid file.
   return { kind: "info", key: "settings.config_absent" };
@@ -2206,6 +2226,37 @@ function updateVaultCfgSaveState() {
   btn.disabled = invalidConfig || Boolean(btn.dataset.locked);
 }
 
+// What a settings field shows for the loaded VAULT.yaml.
+function vaultCfgText(id) {
+  const base = VAULT_CFG_BASE.values;
+  if (id === "txt-excluded") return base.excluded_folders.join("\\n");
+  if (id === "txt-archive-tags") return base.archive_tags.join("\\n");
+  return JSON.stringify(base.query_expansion, null, 2);
+}
+
+// With a folder gone the settings cannot be read: defaults must not pass for those of the
+// vault. Fields are emptied and locked, except what the person typed; once readable again, a
+// field not reloaded from the file gets its loaded value back.
+function showVaultCfgReadable(missing, kept) {
+  VAULT_CFG_FIELDS.forEach((id) => {
+    const el = document.getElementById(id);
+    el.disabled = missing;
+    if (missing && !(id in kept)) {
+      el.value = "";
+      delete el.dataset.serverValue;
+      el.dataset.emptied = "1";
+    } else if (!missing && el.dataset.emptied) {
+      delete el.dataset.emptied;
+      if (!el.value) {
+        el.value = vaultCfgText(id);
+        el.dataset.serverValue = el.value;
+      }
+    }
+  });
+  if (missing) document.getElementById("lbl-cas-hash").textContent = "";
+  document.getElementById("vault-cfg-unreadable").hidden = !missing;
+}
+
 function renderVaultCfg(vcfg) {
   const values = vcfg.values || {};
   VAULT_CFG_BASE = {
@@ -2217,12 +2268,9 @@ function renderVaultCfg(vcfg) {
       query_expansion: values.query_expansion || {}
     }
   };
-  const base = VAULT_CFG_BASE.values;
-  document.getElementById("txt-excluded").value = base.excluded_folders.join("\\n");
-  document.getElementById("txt-archive-tags").value = base.archive_tags.join("\\n");
-  document.getElementById("txt-query-exp").value = JSON.stringify(
-    VAULT_CFG_BASE.values.query_expansion, null, 2
-  );
+  VAULT_CFG_FIELDS.forEach((id) => {
+    document.getElementById(id).value = vaultCfgText(id);
+  });
   document.getElementById("lbl-cas-hash").textContent = vcfg.content_hash;
   const status = document.getElementById("lbl-vault-cfg-status");
   const errorsBox = document.getElementById("vault-cfg-errors");
@@ -2468,6 +2516,7 @@ function renderState(state) {
   } else {
     renderVaultCfg(state.vault_config_snapshot);
   }
+  showVaultCfgReadable(Boolean(rdy.folder_missing), kept);
   // With a folder gone the badge and the notice already say why.
   document.getElementById("vault-cfg-stale").hidden = !keepVaultCfg ||
     Boolean(rdy.folder_missing);
@@ -2680,6 +2729,7 @@ async function indexSavedVault() {
       ? i18nText("vaults.saved_no_note") : pluralText("vaults.saved_indexed", notes, {});
     return [first, ...leftOutSentences(out)].join(" ");
   } catch (err) {
+    await reloadIfFolderMissing(err);
     return formatText(i18nText("vaults.saved_not_indexed"), { message: err.message });
   }
 }
@@ -2700,6 +2750,7 @@ async function saveSettings() {
     await updateIndex();
     update = pluralText("vaults.index_updated", APP_STATE.readiness.index_stats.note_count, {});
   } catch (err) {
+    await reloadIfFolderMissing(err);
     update = formatText(i18nText("vaults.saved_not_indexed"), { message: err.message });
   }
   setStatus(saved + " " + update, failed);

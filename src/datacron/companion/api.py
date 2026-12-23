@@ -720,6 +720,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "config_valid",
             "config_invalid",
             "config_absent",
+            "choose_vault_first",
+            "folder_unreadable",
             "errors_title",
             "reset_label",
             "reset_confirm",

@@ -597,3 +597,105 @@ out.back = choose("best-effort");
     assert out["strict"][0] is False
     assert "configure them again" in out["strict"][1]
     assert out["back"] == [False, "Assistants already set to Strict stay on Strict."]
+
+
+# -- a folder that goes missing while the page is open ---------------------------
+
+# The folder disappears on disk: the next request is refused, and the next state shows it.
+_GONE_JS = r"""
+const before = copy(STATE);
+const vanish = () => {
+  STATE.readiness.folder_missing = { field: "vault_path", path: "C:/notes" };
+  STATE.readiness.vault_ready = false;
+  STATE.vault_config_snapshot = { valid: true, present: false, content_hash: "absent",
+    errors: [], values: { excluded_folders: ["_attachments"], archive_tags: [],
+      query_expansion: {} } };
+  return [400, { error: "Folder not found: C:/notes.", code: "folder_missing" }];
+};
+routes["/api/sync"] = vanish;
+routes["/api/vault-config"] = vanish;
+const fields = () => ["txt-excluded", "txt-archive-tags", "txt-query-exp"]
+  .map((id) => [byId(id).value, byId(id).disabled]);
+"""
+
+
+@needs_node
+def test_a_refusal_for_a_missing_folder_reloads_the_state_and_keeps_typed_text(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _GONE_JS
+        + """
+byId("inp-mem-vault").value = "typed";
+await click("btn-sync-inc");
+out.badge = byId("home-status-badge").textContent;
+out.banner = byId("folder-banner").hidden;
+out.locked = ["btn-sync-inc", "btn-mcp-configure", "btn-save-vault-cfg", "btn-save-topology"]
+  .map((id) => byId(id).disabled);
+out.error = byId("status-error").textContent;
+out.typed = byId("inp-mem-vault").value;
+out.fields = fields();
+out.sentence = byId("vault-cfg-unreadable").hidden;
+out.states = calls.filter((c) => c[0] === "/api/state").length;
+Object.assign(STATE, copy(before));
+await click("btn-global-refresh");
+out.back = fields();
+out.backLocked = byId("btn-save-vault-cfg").disabled;
+""",
+    )
+
+    assert out["badge"] == "Folder Not Found"
+    assert out["banner"] is False
+    assert out["locked"] == [True, True, True, False]
+    assert "Folder not found: C:/notes." in out["error"]
+    assert out["typed"] == "typed"
+    assert out["fields"] == [["", True]] * 3
+    assert out["sentence"] is False
+    assert out["states"] == 2
+    assert [disabled for _value, disabled in out["back"]] == [False] * 3
+    assert out["back"][0][0]
+    assert out["backLocked"] is False
+
+
+@needs_node
+def test_typed_settings_survive_a_folder_that_goes_and_comes_back(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _GONE_JS
+        + """
+// A vault with its VAULT.yaml: the state of a missing folder carries another hash.
+STATE.vault_config_snapshot.content_hash = "file";
+await click("btn-global-refresh");
+before.vault_config_snapshot = copy(STATE.vault_config_snapshot);
+const loaded = fields().map((field) => field[0]);
+byId("txt-excluded").value = "typed";
+await click("btn-sync-inc");
+out.gone = fields();
+Object.assign(STATE, copy(before));
+STATE.vault_config_snapshot.content_hash += "changed";
+window.answer = false;
+await click("btn-global-refresh");
+out.back = fields().map((field) => field[0]);
+out.loaded = loaded;
+""",
+    )
+
+    assert out["gone"][0] == ["typed", True]
+    assert out["gone"][1:] == [["", True], ["", True]]
+    assert out["back"] == ["typed", *out["loaded"][1:]]
+
+
+@needs_node
+def test_settings_without_a_vault_ask_for_one_first(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+STATE.readiness.vault_ready = false;
+STATE.vault_config_snapshot.present = false;
+await click("btn-global-refresh");
+out.badge = byId("lbl-vault-cfg-status").textContent;
+""",
+    )
+
+    assert out["badge"] == "Choose a vault first"

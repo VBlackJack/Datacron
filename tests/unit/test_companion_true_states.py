@@ -899,7 +899,7 @@ APP_STATE = { readiness: { folder_missing: { path: "x" } }, profile_snapshot: { 
 applyServerGates();
 const locked = (id) => document.getElementById(id).disabled;
 out.locked = FOLDER_LOCKED_IDS.filter(locked);
-out.open = ["btn-save-topology", "btn-save-vault-cfg", "btn-mcp-configure"].filter(locked);
+out.open = ["btn-save-topology"].filter(locked);
 const sync = document.getElementById("btn-sync-inc");
 out.why = [sync.title, sync.attributes["aria-describedby"]];
 APP_STATE.readiness.folder_missing = null;
@@ -914,6 +914,8 @@ out.after = locked("btn-sync-inc");
         "btn-migrate-dual",
         "btn-cleanup-only",
         "btn-compact-apply",
+        "btn-save-vault-cfg",
+        "btn-mcp-configure",
     ]
     assert out["open"] == []
     assert out["why"] == [
