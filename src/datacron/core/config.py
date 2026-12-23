@@ -1909,6 +1909,7 @@ def _path_values(name: str, raw: str) -> list[str]:
     except (ValueError, RecursionError):
         decoded = None
     mounts = name == "DATACRON_EXTRA_READ_VAULTS"
+    policy = name == "DATACRON_POLICY_FILE"
     if isinstance(decoded, dict):
         values = [str(value) for value in decoded.values()]
     elif isinstance(decoded, list):
@@ -1917,8 +1918,8 @@ def _path_values(name: str, raw: str) -> list[str]:
         values = raw.split(os.pathsep)
         if mounts:  # ``prefix=path``; elsewhere ``=`` is part of the path
             values = [part.split("=", 1)[-1] for part in values]
-    # Only the mounts are stripped by the settings themselves.
-    return [value.strip() for value in values] if mounts else values
+    # Only the mounts and the policy file are stripped by the code that reads them.
+    return [value.strip() for value in values] if mounts or policy else values
 
 
 def unresolved_home_setting(error: Exception) -> tuple[str, str] | None:

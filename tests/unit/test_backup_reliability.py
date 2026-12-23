@@ -61,10 +61,12 @@ from datacron.bootstrap import initialize_vault
 from datacron.cli import app
 from datacron.cli_backup import refuse_backup_run
 from datacron.companion.api import get_companion_state
+from datacron.config_contract import ENV_COMPANION_CONFIG
 from datacron.core.config import (
     Settings,
     named_configuration_error_detail,
     reset_settings_cache,
+    unresolved_home_setting,
 )
 from datacron.core.logger import configure_logging, shutdown_logging
 from datacron.core.policy import ENV_POLICY_FILE
@@ -2462,3 +2464,32 @@ def test_a_nul_in_a_client_path_counts_as_an_unreadable_entry(
     _invoke("backup", "run")
 
     assert _profile().last_complete is not None
+
+
+def test_an_unresolved_home_before_the_policy_path_still_names_the_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("USERNAME", "datacron-nobody")
+    monkeypatch.setenv(ENV_POLICY_FILE, " ~nobody-here/policy.yaml ")
+    reset_settings_cache()
+    with pytest.raises(RuntimeError) as refused:
+        Settings()
+
+    assert unresolved_home_setting(refused.value) == (ENV_POLICY_FILE, "~nobody-here/policy.yaml")
+
+
+def test_the_companion_profile_under_an_unresolved_home_is_said_not_raised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("USERNAME", "datacron-nobody")
+    monkeypatch.delenv(ENV_BACKUP_CONFIG, raising=False)
+    monkeypatch.setenv(ENV_COMPANION_CONFIG, "~nobody-here/companion.json")
+
+    with pytest.raises(BackupError) as refused:
+        backup_config_path()
+
+    assert refused.value.key == "backup.error.home_unresolved"
+    assert refused.value.params == {
+        "variable": ENV_COMPANION_CONFIG,
+        "value": "~nobody-here/companion.json",
+    }

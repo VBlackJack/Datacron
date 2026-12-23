@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Final, TypeVar
 
 from datacron.backup import BackupError
-from datacron.config_contract import HASH_ABSENT, companion_config_path
+from datacron.config_contract import ENV_COMPANION_CONFIG, HASH_ABSENT, companion_config_path
 from datacron.core.config import DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS
 from datacron.core.durability import atomic_durable_write
 from datacron.core.vault_writer import VaultLockBusyError, hold_sidecar_lock
@@ -140,15 +140,21 @@ class BackupProfile:
 
 
 def backup_config_path() -> Path:
-    override = os.environ.get(ENV_BACKUP_CONFIG, "").strip()
-    if override:
-        try:
+    variable = ENV_BACKUP_CONFIG
+    override = os.environ.get(variable, "").strip()
+    try:
+        if override:
             return Path(override).expanduser().resolve()
-        except RuntimeError as exc:
-            raise BackupError(
-                "backup.error.home_unresolved", variable=ENV_BACKUP_CONFIG, value=override
-            ) from exc
-    return companion_config_path().with_name(_FILENAME)
+        variable = ENV_COMPANION_CONFIG
+        override = os.environ.get(variable, "").strip()
+        return companion_config_path().with_name(_FILENAME)
+    except RuntimeError as exc:
+        # With neither variable set, no setting is at fault and none is named.
+        if not override:
+            raise
+        raise BackupError(
+            "backup.error.home_unresolved", variable=variable, value=override
+        ) from exc
 
 
 def profile_key(memory_base: Path) -> str:
