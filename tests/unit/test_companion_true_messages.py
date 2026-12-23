@@ -529,3 +529,71 @@ out.again = synced;
 
     assert out["synced"] == out["again"] == 1
     assert out["status"] == "Settings saved. Index updated: 14 notes."
+
+
+# -- configuring the assistants --------------------------------------------------
+
+
+@needs_node
+@pytest.mark.parametrize(
+    ("client", "rows", "status", "failed"),
+    [
+        (
+            "all",
+            '[["a", true], ["a", true], ["b", true], ["b", true]]',
+            "2 assistants configured, 0 failed.",
+            False,
+        ),
+        ("all", '[["a", true], ["a", false]]', "1 assistant configured, 1 failed.", True),
+        ("all", "[]", "Nothing was configured: no AI app was found", True),
+        ("claude-desktop", "[]", "Nothing was configured: claude-desktop was not found", True),
+        ("all", '[["a", false], ["a", false]]', "Nothing was configured. See the details", True),
+    ],
+)
+def test_a_configuration_counts_assistants_and_never_claims_an_unwritten_one(
+    tmp_path: Path, client: str, rows: str, status: str, failed: bool
+) -> None:
+    out = _run_page(
+        tmp_path,
+        f"""
+out.offered = byId("sel-mcp-client").children.map((option) => option.value);
+routes["/api/mcp-setup"] = () => [200, {{ installed: {rows}.map(([name, installed]) =>
+  ({{ client_id: name, display_name: name, scope: "user", installed }})) }}];
+byId("sel-mcp-client").value = "{client}";
+await click("btn-mcp-configure");
+out.status = byId("status-message").textContent;
+out.error = byId("status-error").textContent;
+""",
+    )
+
+    assert "none" not in out["offered"]
+    said = out["error"] if failed else out["status"]
+    assert status in said
+    assert (out["error"] != "") is failed
+
+
+@needs_node
+def test_the_durability_choice_says_what_connected_assistants_keep(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const choose = (value) => {
+  byId("sel-durability").value = value;
+  byId("sel-durability").listeners.change.forEach((fn) => fn());
+  return [byId("row-durability-hint").hidden, byId("durability-hint").textContent];
+};
+out.nobody = choose("strict");
+STATE.mcp_targets = [{ display_name: "Codex", registration: "registered_this_vault" }];
+await click("btn-global-refresh");
+out.plain = choose("best-effort");
+out.strict = choose("strict");
+STATE.profile_snapshot.profile.durability = "strict";
+await click("btn-global-refresh");
+out.back = choose("best-effort");
+""",
+    )
+
+    assert out["nobody"] == out["plain"] == [True, ""]
+    assert out["strict"][0] is False
+    assert "configure them again" in out["strict"][1]
+    assert out["back"] == [False, "Assistants already set to Strict stay on Strict."]

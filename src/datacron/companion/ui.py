@@ -714,6 +714,10 @@ _HTML_BODY: Final[str] = """
             <select id="sel-timeout"></select>
           </div>
         </div>
+        <div class="row" id="row-durability-hint" hidden>
+          <p class="hint" id="durability-hint" role="status"></p>
+          <button class="btn" data-jump="mcp" data-i18n="mcp.open_page"></button>
+        </div>
         <div class="row">
           <button class="btn btn-primary" id="btn-save-vault-cfg"
             data-i18n="settings.save_vault_config_btn"></button>
@@ -1410,7 +1414,8 @@ function populateAllChoiceSelects(state, preserveSelection) {
   };
   populateSelect(
     "sel-mcp-client",
-    choices.clients || [],
+    // Choosing no client configures nothing: the page does not offer it.
+    (choices.clients || []).filter((client) => client !== "none"),
     readVal("sel-mcp-client", "all"),
     (val) => translateChoice("client", val)
   );
@@ -1540,6 +1545,26 @@ function renderMcpSetup(out) {
     snippet.setAttribute("aria-label", i18nText("mcp.stdio_config_title"));
     snippet.value = out.stdio_config;
     box.appendChild(snippet);
+  }
+}
+
+// Assistants are counted, not rows: one has a row for each scope.
+function announceMcpSetup(out, client) {
+  const results = out.installed || [];
+  const count = (installed) => new Set(results
+    .filter((item) => Boolean(item.installed) === installed)
+    .map((item) => item.client_id || item.display_name)).size;
+  const configured = count(true);
+  const failed = count(false);
+  if (configured) {
+    setStatus(pluralText("mcp.configure_done", configured, { failed: failed }), failed > 0);
+  } else if (results.length || (out.errors || []).length) {
+    setStatus(i18nText("mcp.configure_none_failed"), true);
+  } else if (client === "all") {
+    setStatus(i18nText("mcp.configure_none_all"), true);
+  } else {
+    setStatus(formatText(i18nText("mcp.configure_none_named"),
+      { client: translateChoice("client", client) }), true);
   }
 }
 
@@ -2150,7 +2175,28 @@ function settingsPreferencesDirty() {
   );
 }
 
+// An assistant keeps the durability mode it was configured with: say what a change leaves.
+function renderDurabilityHint() {
+  const hint = document.getElementById("durability-hint");
+  const select = document.getElementById("sel-durability");
+  if (!hint || !select) return;
+  const snapshot = APP_STATE && APP_STATE.profile_snapshot;
+  if (snapshot && snapshot.profile && snapshot.profile.durability === "strict") {
+    hint.dataset.wasStrict = "1";
+  }
+  const connected = ((APP_STATE && APP_STATE.mcp_targets) || []).some((target) =>
+    target.registration === "registered_this_vault" ||
+    target.registration === "registered_vault_unspecified");
+  let key = "";
+  if (connected && select.value === "strict") key = "settings.durability_reconnect";
+  else if (connected && hint.dataset.wasStrict) key = "settings.durability_stays_strict";
+  const content = key ? i18nText(key) : "";
+  if (hint.textContent !== content) hint.textContent = content;
+  document.getElementById("row-durability-hint").hidden = !key;
+}
+
 function updateVaultCfgSaveState() {
+  renderDurabilityHint();
   const btn = document.getElementById("btn-save-vault-cfg");
   if (!btn || BUSY) return;
   const invalidConfig = Boolean(
@@ -3239,11 +3285,7 @@ window.addEventListener("DOMContentLoaded", () => {
     } finally {
       renderMcpSetup(out);
     }
-    const results = out.installed || [];
-    const installedCount = results.filter((item) => item.installed).length;
-    const failed = results.length - installedCount;
-    setStatus(pluralText("mcp.configure_done", installedCount, { failed: failed }),
-      failed > 0);
+    announceMcpSetup(out, client);
   }));
   const historyBtn = document.getElementById("btn-history-reload");
   historyBtn.addEventListener("click", () => runAction(historyBtn, async () => {
