@@ -39,6 +39,7 @@ from datacron.config_contract import VAULT_CONFIG_MAX_BYTES, ConfigValidationErr
 from datacron.core.config import get_settings, reset_settings_cache
 from datacron.core.scope import SingleTenantVaultScope
 from datacron.i18n import t
+from datacron.installers.mcp_clients import client_display_name
 
 from .test_audit_20261221_companion import _run_page as _run_wired
 from .test_companion_backups_2026_12 import _LIGHT, _Machine
@@ -1215,7 +1216,7 @@ def test_the_write_check_names_the_folders_of_this_panel(
     ],
 )
 def test_the_write_check_names_the_folders_of_the_assistants(lang: str, expected: str) -> None:
-    names = api.client_display_name("claude-code")
+    names = client_display_name("claude-code")
     check = {
         "summary": t("doctor_check.write_client_summary", locale=lang, count=2, clients=names),
         "details": {"write_paths": ["D:/docs/a", "D:/docs/b"], "clients": ["claude-code"]},
@@ -1263,8 +1264,7 @@ out.figures = figures;
     [
         (
             "en",
-            "The assistants and the search do not see these folders; a backup can still take "
-            "them.",
+            "The assistants and the search do not see these folders; a backup can still take them.",
         ),
         (
             "fr",
