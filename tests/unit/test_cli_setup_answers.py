@@ -25,12 +25,13 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner, Result
 
-from _fake_registry import FakeRegistry
 from datacron import cli, cli_support, installer_state, setup_wizard
 from datacron.cli import app
 from datacron.config_contract import read_companion_profile
 from datacron.i18n import t
 from datacron.installers.claude_desktop import MCPServerInvocation
+
+from .fake_registry import FakeRegistry
 
 _SOURCE = Path(__file__).resolve().parents[2] / "src"
 _WINDOWS_ONLY = pytest.mark.skipif(os.name != "nt", reason="cmd and PowerShell are Windows")

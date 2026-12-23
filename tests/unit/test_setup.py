@@ -30,7 +30,6 @@ import typer
 from typer.testing import CliRunner
 
 import datacron.cli as cli_module
-from _fake_registry import FakeRegistry
 from datacron import setup_wizard
 from datacron.bootstrap import initialize_vault
 from datacron.cli import app
@@ -52,6 +51,8 @@ from datacron.setup_wizard import (
     claude_code_stdio_config,
     run_setup,
 )
+
+from .fake_registry import FakeRegistry
 
 _runner = CliRunner()
 
