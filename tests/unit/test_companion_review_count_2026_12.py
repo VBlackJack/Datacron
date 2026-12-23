@@ -81,4 +81,6 @@ def test_your_own_undo_is_not_counted_and_stays_listed(tmp_path: Path) -> None:
     assert everything[0]["actor"] == COMPANION_REVERT_ACTOR
     assert len(everything) == listed["total"] + 1
     assert [row["actor"] for row in to_review].count(COMPANION_REVERT_ACTOR) == 0
-    assert _list(profile, count_only="true") == {"total": listed["total"]}
+    # The person's restore took the addition and the later restore back: neither is left.
+    assert sorted(row["tool"] for row in to_review) == ["create_note_ai", "patch_note_section"]
+    assert _list(profile, count_only="true") == {"total": listed["total"] - 2}

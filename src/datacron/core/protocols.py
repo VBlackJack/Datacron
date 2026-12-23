@@ -188,6 +188,16 @@ class FTS5Store(Protocol):
         """
         ...
 
+    async def matching_chunks_by_note(
+        self, query: str, note_ids: Sequence[str]
+    ) -> dict[str, set[str]]:
+        """Return, per note, the chunks whose own text matches ``query``.
+
+        A note title or heading trail that matches does not count. Notes with no such
+        chunk are absent from the mapping.
+        """
+        ...
+
     async def get_chunk(self, chunk_id: str) -> Chunk | None:
         """Lookup a single chunk by id, or ``None`` if absent."""
         ...

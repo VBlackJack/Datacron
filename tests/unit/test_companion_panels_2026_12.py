@@ -181,8 +181,8 @@ out.history = byId("history-output").textContent;
 """,
     )
 
-    assert out["inbox"] == ["Choose a notes folder first.", "", True]
-    assert out["history"] == "Choose a notes folder first."
+    assert out["inbox"] == ["Choose a notes folder first.\nChoose the folders", "", True]
+    assert out["history"] == "Choose a notes folder first.\nChoose the folders"
 
 
 @needs_node

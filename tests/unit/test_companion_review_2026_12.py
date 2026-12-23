@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import tracemalloc
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Final
@@ -26,6 +27,7 @@ import pytest
 
 from datacron.backup.settings import ENV_BACKUP_CONFIG, BackupProfile, profile_key, update_profile
 from datacron.companion import api as companion_api
+from datacron.companion import inbox
 from datacron.companion.inbox import (
     InboxError,
     _text_changes,
@@ -36,6 +38,7 @@ from datacron.companion.inbox import (
 )
 from datacron.companion.ui import render_companion_html
 from datacron.core.config import INBOX_MAX_LIMIT, Settings, reset_settings_cache
+from datacron.core.operation_log import OperationRecord
 
 from .test_audit_20261221_companion import _run_page, needs_node
 from .test_companion_inbox import (
@@ -306,7 +309,8 @@ def test_a_change_already_undone_cannot_be_reverted_and_an_earlier_text_is_said(
         )
     )
 
-    rows = {row["operation_id"]: row for row in _list(profile)["operations"]}
+    # What the person's own restore took back is listed only without the review filter.
+    rows = {row["operation_id"]: row for row in _list(profile, unreviewed="false")["operations"]}
 
     assert rows[second["operation_id"]]["undone"] is True
     assert rows[second["operation_id"]]["can_revert"] is False
@@ -470,13 +474,19 @@ out.asked = window.asked;
 
     plain, newer, outside, unsure, both = out["asked"]
     start = "Put a.md back as it was before this change? "
-    end = "The revert is itself recorded and can be reverted."
+    end = "The restore is itself recorded, so what it replaces can be restored too."
     assert plain == start + end
     assert "this also removes 2 newer changes to this note" in newer
-    assert "edited outside Datacron" in outside
+    assert (
+        "also changed outside Datacron, perhaps by you: those changes will be removed too, "
+        "including any line you wrote there yourself."
+    ) in outside
     assert "including edits made outside Datacron" in unsure
     assert "removes 1 newer change" in both
-    assert "edited outside Datacron" in both
+    assert (
+        "also changed outside Datacron, perhaps by you: those changes will be removed too, "
+        "including any line you wrote there yourself."
+    ) in both
 
 
 @needs_node
@@ -526,7 +536,7 @@ out.said = byId("status-message").textContent;
 """,
     )
 
-    assert out["label"] == "Mark all as reviewed (2)"
+    assert out["label"] == "Mark these 2 as reviewed"
     assert out["refused"] == 0
     assert out["sent"] == [[["op-1", "op-3"], True, "s"]]
     assert out["said"] == "2 changes marked as reviewed."
@@ -966,7 +976,7 @@ out.spelled = byId("search-results-list").textContent;
     )
 
     assert out["within"].startswith("No note in this folder contains this word.")
-    assert out["spelled"].endswith('The folder is written "Notes".')
+    assert out["spelled"].startswith('The folder is written "Notes".')
 
 
 def test_two_matching_lines_of_one_passage_count_once(tmp_path: Path) -> None:
@@ -1057,7 +1067,7 @@ out.missing = byId("inbox-revert-hint").textContent;
                 "has_header": True,
             },
             False,
-            'Note created with this text: Its technical information is under "Technical details".',
+            "Note created with this text:",
         ),
         (
             {"status": "created", "text": "", "content": "", "has_header": False},
@@ -1078,11 +1088,15 @@ INBOX.selected = "op-1";
 renderInboxDiff({json.dumps(result)});
 out.hidden = byId("inbox-diff").hidden;
 out.said = byId("inbox-detail-note").textContent;
+out.after = [byId("inbox-diff-after").hidden, byId("inbox-diff-after").textContent];
 """,
     )
 
     assert out["hidden"] is shown
     assert out["said"] == said
+    # The sentence on the header is said after the text, never glued to the one before it.
+    header = 'Its technical information is under "Technical details".'
+    assert out["after"] == ([False, header] if result["has_header"] else [True, ""])
 
 
 @needs_node
@@ -1115,3 +1129,111 @@ def test_the_named_tools_are_matched_exactly(tmp_path: Path) -> None:
 
     assert _list(profile, tools="append_journal,revert_note")["total"] == 2
     assert _list(profile, tools="append")["total"] == 0
+
+
+# --- left by the review of the inbox and search -----------------------------------------
+
+
+def test_a_fully_rewritten_note_near_the_limit_is_still_compared_exactly() -> None:
+    lines = inbox._EXACT_DIFF_MAX_LINES // 2 - 2
+
+    # Every text line rewritten, between blank lines that stay: the slow case.
+    def note(word: str) -> list[str]:
+        return ["" if index % 2 else f"{word} line {index}" for index in range(lines)]
+
+    changes = _text_changes(note("old"), note("new"))
+
+    # Compared line by line, each rewritten line is its own change; cut short, the whole
+    # note would be one block removed and one added.
+    assert len(changes["text_changes"]) == lines
+    assert (changes["text_removed"], changes["text_added"]) == (lines // 2, lines // 2)
+    # Past this size such a note takes seconds to compare.
+    assert inbox._EXACT_DIFF_MAX_LINES <= 800
+
+
+def _record(number: int, before: str, after: str, op: str = "patch") -> OperationRecord:
+    return OperationRecord(
+        operation_id=f"op-{number}",
+        timestamp="2026-12-22T10:00:00+00:00",
+        op=op,
+        tool="patch_note_section",
+        note_id=None,
+        rel_path="Notes/plan.md",
+        before_hash=before,
+        after_hash=after,
+        actor="assistant",
+        parameters={},
+        history_stored=True,
+    )
+
+
+def test_a_long_history_of_one_note_is_replayed_without_copying_its_changes() -> None:
+    count = 3000
+    records = [_record(n, f"h{n}", f"h{n + 1}") for n in range(count)]
+    # Back to the text before change 2000: that one and all after it are undone.
+    records.append(_record(count, f"h{count}", "h2000", op="revert"))
+    # An edit outside the journal, then one more change.
+    records.append(_record(count + 1, "elsewhere", "last"))
+
+    tracemalloc.start()
+    try:
+        timeline = inbox._timeline(records)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert timeline.undone == {f"op-{n}" for n in range(2000, count)}
+    assert timeline.newer["op-0"] == 2000
+    assert timeline.newer["op-1999"] == 1
+    assert timeline.newer[f"op-{count + 1}"] == 0
+    assert timeline.outside == {f"op-{n}" for n in range(count + 1)}
+    assert timeline.latest_hash == {"Notes/plan.md": "last"}
+    # One link for each state: a copy of the set for each would take hundreds of megabytes.
+    assert peak < 20_000_000
+
+
+def test_long_matching_lines_do_not_hide_another_note_from_a_pattern_search(
+    tmp_path: Path,
+) -> None:
+    profile = _search_vault(tmp_path)
+    vault = tmp_path / "searched"
+    line = "A server line " + "with a long tail " * 30 + ".\n"
+    for name in ("long", "short"):
+        (vault / "Notes" / f"{name}.md").write_text(
+            f"# {name}\n\n" + line * 45, encoding="utf-8", newline="\n"
+        )
+    asyncio.run(companion_api.run_companion_sync({}, profile_path=profile))
+
+    result = _search(profile, query="server", mode="regex")
+
+    assert {row["note_rel_path"] for row in result["results"]} == {
+        "Notes/long.md",
+        "Notes/short.md",
+    }
+
+
+@needs_node
+def test_a_change_that_counts_no_line_is_still_named(tmp_path: Path) -> None:
+    result = {
+        "status": "diff",
+        "diff": "--- before\n+++ after\n@@ -1 +1 @@\n----\n+---",
+        "text_changes": [],
+        "text_added": 0,
+        "text_removed": 0,
+        "technical_changed": False,
+        "technical_fields": [],
+        "technical_date_only": False,
+    }
+    out = _run_page(
+        tmp_path,
+        _ROW
+        + f"""
+INBOX.rows = [row()];
+INBOX.selected = "op-1";
+INBOX.diff = {json.dumps(result)};
+renderInboxDiff(INBOX.diff);
+out.note = byId("inbox-detail-note").textContent;
+""",
+    )
+
+    assert out["note"] == "Only the note's technical information changed."
