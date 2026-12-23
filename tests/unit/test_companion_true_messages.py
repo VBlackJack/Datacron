@@ -19,6 +19,7 @@ import asyncio
 import json
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -31,7 +32,6 @@ from datacron.backup.settings import (
     update_profile,
 )
 from datacron.bootstrap import initialize_vault
-from datacron.companion import api as api_module
 from datacron.companion.api import (
     get_companion_state,
     run_companion_migration,
@@ -43,6 +43,7 @@ from datacron.config_contract import read_companion_profile
 from datacron.core.config import reset_settings_cache
 from datacron.core.vault import FilesystemVaultReader
 from datacron.i18n import t
+from datacron.installers import mcp_clients
 
 from .backup_vaults import Vaults, make_vaults
 from .test_audit_20261221_companion import _profile, _run_page, needs_node
@@ -1143,11 +1144,19 @@ def test_the_state_says_which_entries_are_strict_on_disk(
     env = {"DATACRON_VAULT_ROOT": str(vault)}
     if held is not None:
         env["DATACRON_DURABILITY"] = held
-    monkeypatch.setattr(api_module, "read_datacron_env", lambda _target: env)
+    # The assistants are the ones this test creates, whatever the computer has installed.
+    monkeypatch.setattr(mcp_clients, "shutil", SimpleNamespace(which=lambda _name: None))
+    entry = {"mcpServers": {"datacron": {"command": "datacron-mcp", "args": [], "env": env}}}
+    for folder in (Path.home(), vault):
+        for config in (folder / ".cursor" / "mcp.json", folder / ".gemini" / "settings.json"):
+            config.parent.mkdir(parents=True, exist_ok=True)
+            config.write_text(json.dumps(entry), encoding="utf-8")
 
     targets = asyncio.run(get_companion_state(profile))["mcp_targets"]
 
-    assert targets
+    assert {(target["client_id"], target["scope"]) for target in targets} == {
+        (client, scope) for client in ("cursor", "gemini-cli") for scope in ("user", "project")
+    }
     assert {target["strict"] for target in targets} == {held == "strict"}
 
 

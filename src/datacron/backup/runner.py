@@ -145,7 +145,9 @@ def export_archive(
     ):
         with temporary_folder() as work:
             built = work / "archive.zip"
-            manifest = write_archive(snapshot, built, include_history=include_history)
+            manifest = write_archive(
+                snapshot, built, include_history=include_history, on_phase=on_phase
+            )
             publish_file(built, target)
         notices = list(snapshot.notices)
         if not include_history:
@@ -187,6 +189,7 @@ def _publish(
     kind: str,
     *,
     history: bool,
+    on_phase: PhaseHook | None,
 ) -> ArchiveRecord:
     name = (
         f"datacron-{key_digest(key)}-{snapshot.created.strftime(_STAMP)}-"
@@ -195,7 +198,7 @@ def _publish(
     remove_partial_copies(directory, _ANY_ARCHIVE)
     with temporary_folder() as work:
         built = work / name
-        manifest = write_archive(snapshot, built, include_history=history)
+        manifest = write_archive(snapshot, built, include_history=history, on_phase=on_phase)
         size = publish_file(built, directory / name)
     record = ArchiveRecord(
         name=name,
@@ -428,7 +431,7 @@ def _run_locked(
         if local is not None:
             # The complete copy first: a failing destination neither prevents it
             # nor lets the local folder grow.
-            kept = _publish(key, snapshot, local, KIND_LOCAL, history=True)
+            kept = _publish(key, snapshot, local, KIND_LOCAL, history=True, on_phase=on_phase)
             outcome.archives.append(kept)
             outcome.notices.extend(_rotate(key, local, KIND_LOCAL, {kept.name}, snapshot.lacking))
         try:
@@ -439,7 +442,14 @@ def _run_locked(
             ):
                 raise BackupError("backup.error.scope_not_acknowledged")
             require_marked(destination, profile.destination_id)
-            sent = _publish(key, snapshot, destination, KIND_DESTINATION, history=not light)
+            sent = _publish(
+                key,
+                snapshot,
+                destination,
+                KIND_DESTINATION,
+                history=not light,
+                on_phase=on_phase,
+            )
             if light:
                 outcome.notices.extend(_git_history_notices(taken))
         except (BackupError, OSError) as exc:

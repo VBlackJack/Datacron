@@ -40,6 +40,7 @@ __all__ = [
     "describe_emptied",
     "describe_last_error",
     "failure_of",
+    "late_after_hours",
     "profiles_of_documents",
     "status_of",
 ]
@@ -138,11 +139,16 @@ def describe_last_error(status: BackupStatus, *, locale: str) -> str | None:
     return f"{sentence} {t(_ADVICE_KEY, locale=locale)}"
 
 
+def late_after_hours(profile: BackupProfile) -> int:
+    """Return the hours without a complete backup after which one is late."""
+    hours = min(profile.interval_hours, MAX_INTERVAL_HOURS)  # an earlier build stored any
+    return _LATE_INTERVALS * hours
+
+
 def status_of(profile: BackupProfile, now: datetime) -> BackupStatus:
     """Judge one profile. A backup never completed is measured from its configuration."""
     reference = profile.last_complete or profile.configured_at
-    hours = min(profile.interval_hours, MAX_INTERVAL_HOURS)  # an earlier build stored any
-    allowed = timedelta(hours=_LATE_INTERVALS * hours)
+    allowed = timedelta(hours=late_after_hours(profile))
     age = None if reference is None else now - datetime.fromisoformat(reference)
     late = age is None or age > allowed or age < -_CLOCK_TOLERANCE
     error, params = _stored_error(profile)

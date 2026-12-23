@@ -538,6 +538,7 @@ def test_migrate_memory_command_still_succeeds_for_an_undetected_client(
 
     assert result.exit_code == 0, result.output
     assert "[err]" not in result.output
+    assert "[FAILED]" not in result.output
 
 
 def test_engine_cleans_the_source_when_a_client_is_not_detected(tmp_path: Path) -> None:

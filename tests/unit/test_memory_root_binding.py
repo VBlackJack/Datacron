@@ -197,7 +197,7 @@ class TestInitCommand:
             assert "DATACRON_MEMORY_ROOT" in text
             assert "{" not in text
         assert (
-            "supprimer"
+            "supprimez"
             in t("cli.error.init_with_unbound_env_memory", locale="fr", memory_root="M").lower()
         )
 
