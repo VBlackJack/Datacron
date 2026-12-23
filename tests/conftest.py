@@ -129,7 +129,7 @@ def _no_real_registry(monkeypatch: pytest.MonkeyPatch) -> None:
 def _no_real_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
     """No test asks or changes the task scheduler of the machine that runs it."""
 
-    async def refuse(arguments: list[str], timeout: float) -> tuple[int, str]:
+    async def refuse(arguments: list[str], seconds: float) -> tuple[int, str]:
         raise OSError("tests never reach the real scheduler")
 
     monkeypatch.setattr("datacron.backup.schedule._execute", refuse)

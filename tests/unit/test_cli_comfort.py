@@ -24,13 +24,12 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
-from datacron import cli_support, setup_wizard
+from datacron import cli_support
 from datacron.cli import app
 from datacron.cli_help import COMMAND_GROUPS
 from datacron.i18n import t
 
 from .test_cli_setup_answers import (
-    _doctor_commands,
     _folder,
     _invoke,
     _register,

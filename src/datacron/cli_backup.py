@@ -884,9 +884,7 @@ def _show_how_to_find_secrets(sources: VaultSources) -> None:
     if sources.memory_root is not None and sources.memory_root != sources.vault_root:
         folders.append(sources.memory_root)
     lines = [
-        line
-        for folder in folders
-        for line in command_lines(_SCAN_COMMAND, [("--vault", folder)])
+        line for folder in folders for line in command_lines(_SCAN_COMMAND, [("--vault", folder)])
     ]
     if lines:
         typer.echo(t("cli.backup.secret_where"), err=True)
@@ -1140,8 +1138,13 @@ def configure_command(
         if synced and not with_history and not local_refused:
             typer.echo(t("cli.backup.light_destination", path=local_backups_dir(key)))
         _show_left_behind(profile, folder)
-        typer.echo(t("cli.backup.configure_next"))
-        _show_schedule()
+        _show_what_comes_next()
+
+
+def _show_what_comes_next() -> None:
+    """Say what to run now, and whether the daily run is there already."""
+    typer.echo(t("cli.backup.configure_next"))
+    _show_schedule()
 
 
 def _check_documents_option(include_docs: bool | None, sources: VaultSources) -> None:

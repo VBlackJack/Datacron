@@ -229,6 +229,21 @@ def _doctor_label_key(item: DoctorCheck) -> str:
     return f"cli.doctor.status_{item.status}"
 
 
+def _would_start_an_empty_vault(vault: Path, dedicated: Path | None) -> bool:
+    """Whether a command naming these folders would start a memory vault nobody uses.
+
+    Notes without a configuration of their own may belong to a memory vault the
+    report did not borrow: the shell names another vault, or the notes as their
+    own memory vault.
+    """
+    if dedicated is not None:
+        return not dedicated.is_dir()
+    if (vault / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).is_file():
+        return False
+    assistants = assistant_memory(vault)
+    return bool(assistants.uncertain or assistants.roots)
+
+
 def _doctor_command(
     remediation: str, vault: Path, memory: Path | None, checks: Sequence[DoctorCheck]
 ) -> list[str]:
@@ -249,18 +264,11 @@ def _doctor_command(
                 return []
             memory = Path(str(row.details["memory_root"]))
     dedicated = memory if memory is not None and memory != vault else None
-    if dedicated is not None and not dedicated.is_dir():
+    if _would_start_an_empty_vault(vault, dedicated):
         return []
     options: list[tuple[str, Path | str]] = [("--vault", vault)]
     if dedicated is not None:
         options.append(("--memory-vault", dedicated))
-    # Notes without a configuration of their own may belong to a memory vault the
-    # report did not borrow: the shell names another vault, or the notes as their
-    # own memory vault. Each command below would then start an empty one beside them.
-    if dedicated is None and not (vault / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).is_file():
-        assistants = assistant_memory(vault)
-        if assistants.uncertain or assistants.roots:
-            return []
     commands = {
         "doctor_check.index_absent_fix": ("datacron", "index"),
         "doctor_check.index_invalid_fix": ("datacron", "reindex"),

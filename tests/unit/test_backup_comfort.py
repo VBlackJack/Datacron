@@ -15,10 +15,12 @@
 
 from __future__ import annotations
 
+import io
 import json
-import sys
-from datetime import UTC, datetime, timedelta
+import os
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
+from typing import Self
 
 import pytest
 
@@ -145,13 +147,10 @@ def test_export_verify_and_import_say_what_they_do(
 
 
 def test_a_pipe_is_not_a_console() -> None:
-    assert cli_backup._is_console(sys.__stderr__) in (True, False)
-
-    class Piped:
-        def isatty(self) -> bool:
-            return False
-
-    assert not cli_backup._is_console(Piped())  # type: ignore[arg-type]
+    assert not cli_backup._is_console(io.StringIO())
+    # Windows calls the null device a terminal, and nobody reads it.
+    with open(os.devnull, encoding="utf-8") as null:
+        assert not cli_backup._is_console(null)
 
 
 # The daily run
@@ -216,7 +215,8 @@ def test_the_query_is_given_a_few_seconds_only(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(scheduler, "_run", run)
 
     assert scheduler.is_scheduled() is None
-    assert given and given[0] <= 5
+    assert len(given) == 1
+    assert given[0] <= 5
 
 
 @pytest.mark.parametrize(("answer", "said"), [(0, True), (1, False), (OSError(), False)])
@@ -250,7 +250,8 @@ def test_the_list_shows_local_days_and_times(vaults: Vaults, tmp_path: Path) -> 
     shown = f"{moment:%d %b %Y}, {moment:%H:%M}"
     assert f"{shown}  {record.path}" in output.splitlines()
     assert record.created not in output
-    assert profile.last_success and profile.last_success not in output
+    assert profile.last_success
+    assert profile.last_success not in output
     raw = json.loads(_invoke("backup", "list", "--json").stdout)
     assert raw["archives"][0]["created"] == record.created
 
@@ -263,8 +264,8 @@ def test_a_late_backup_says_how_long_and_what_to_run(
 
     class Later(datetime):
         @classmethod
-        def now(cls, tz: object = None) -> datetime:  # type: ignore[override]
-            return later
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            return cls.fromtimestamp(later.timestamp(), tz)
 
     monkeypatch.setattr(cli_backup, "datetime", Later)
 

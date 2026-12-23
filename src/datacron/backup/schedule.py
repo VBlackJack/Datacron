@@ -77,14 +77,14 @@ def _console_encoding() -> str:
     return encoding
 
 
-async def _execute(arguments: list[str], timeout: float) -> tuple[int, str]:
+async def _execute(arguments: list[str], seconds: float) -> tuple[int, str]:
     process = await asyncio.create_subprocess_exec(
         *arguments,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
     )
     try:
-        output, _ = await asyncio.wait_for(process.communicate(), timeout)
+        output, _ = await asyncio.wait_for(process.communicate(), seconds)
     except TimeoutError:
         process.kill()
         await process.wait()
