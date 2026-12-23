@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Final
@@ -27,8 +28,10 @@ from datacron.backup.settings import ENV_BACKUP_CONFIG, BackupProfile, profile_k
 from datacron.companion import api as companion_api
 from datacron.companion.inbox import (
     InboxError,
+    _text_changes,
     get_companion_inbox_diff,
     list_companion_inbox,
+    revert_companion_inbox,
     review_companion_inbox,
 )
 from datacron.companion.ui import render_companion_html
@@ -259,6 +262,58 @@ def test_an_edit_made_outside_datacron_is_reported_on_every_row(tmp_path: Path) 
     assert not any(row["after_current"] for row in rows)
 
 
+def test_an_outside_edit_between_two_changes_is_reported_until_it_is_taken_back(
+    tmp_path: Path,
+) -> None:
+    vault = _vault(tmp_path)
+    asyncio.run(_seed_four(vault))
+    asyncio.run(_patch_section(vault, "one\n"))
+    note = vault / NOTE_REL
+    note.write_bytes(note.read_bytes() + b"\nwritten in another editor\n")
+    asyncio.run(_replace_text(vault, "one", "two"))
+    profile = _inbox_profile(tmp_path, vault)
+
+    last, patch = _list(profile, unreviewed="false")["operations"][:2]
+
+    assert (patch["newer_changes"], patch["edited_outside"]) == (1, True)
+    # The last change was made after the edit: restoring it keeps the edit.
+    assert last["edited_outside"] is False
+
+    asyncio.run(
+        revert_companion_inbox(
+            {"operation_id": patch["operation_id"], "expected_hash": patch["content_hash"]},
+            profile_path=profile,
+        )
+    )
+    rows = _list(profile, unreviewed="false")["operations"]
+
+    assert not any(row["edited_outside"] for row in rows)
+
+
+def test_a_change_already_undone_cannot_be_reverted_and_an_earlier_text_is_said(
+    tmp_path: Path,
+) -> None:
+    vault = _vault(tmp_path)
+    asyncio.run(_seed_four(vault))
+    asyncio.run(_replace_text(vault, "second line", "one"))
+    asyncio.run(_replace_text(vault, "one", "two"))
+    profile = _inbox_profile(tmp_path, vault)
+    second, first = _list(profile)["operations"][:2]
+    asyncio.run(
+        revert_companion_inbox(
+            {"operation_id": first["operation_id"], "expected_hash": first["content_hash"]},
+            profile_path=profile,
+        )
+    )
+
+    rows = {row["operation_id"]: row for row in _list(profile)["operations"]}
+
+    assert rows[second["operation_id"]]["undone"] is True
+    assert rows[second["operation_id"]]["can_revert"] is False
+    assert rows[first["operation_id"]]["at_earlier_text"] is True
+    assert rows[second["operation_id"]]["at_earlier_text"] is False
+
+
 def test_filters_take_a_part_of_a_name_and_the_list_offers_the_names(tmp_path: Path) -> None:
     _vault_path, profile = _seeded(tmp_path)
 
@@ -348,6 +403,28 @@ def test_a_change_of_the_header_alone_is_named(tmp_path: Path) -> None:
     assert result["technical_date_only"] is False
 
 
+def test_an_append_in_a_long_note_full_of_blank_lines_is_compared_quickly_and_exactly() -> None:
+    before = [line for index in range(8000) for line in (f"entry {index % 7}", "")]
+    after = [*before, "appended line"]
+
+    started = time.monotonic()
+    result = _text_changes(before, after)
+
+    assert time.monotonic() - started < 20
+    assert (result["text_added"], result["text_removed"]) == (1, 0)
+
+
+def test_scattered_changes_in_a_long_note_are_compared_quickly() -> None:
+    before = [line for index in range(4000) for line in (f"entry {index}", "")]
+    after = [f"{line} edited" if at % 40 == 0 else line for at, line in enumerate(before)]
+
+    started = time.monotonic()
+    result = _text_changes(before, after)
+
+    assert time.monotonic() - started < 20
+    assert (result["text_added"], result["text_removed"]) == (200, 200)
+
+
 def test_a_creation_gives_its_text_and_the_whole_path_of_its_file(tmp_path: Path) -> None:
     vault, profile = _seeded(tmp_path)
 
@@ -355,6 +432,7 @@ def test_a_creation_gives_its_text_and_the_whole_path_of_its_file(tmp_path: Path
 
     assert result["text"].startswith("# Inbox note")
     assert result["content"].startswith("---")
+    assert result["has_header"] is True
     assert Path(result["file_path"]) == (vault / NOTE_REL).resolve()
 
 
@@ -381,7 +459,8 @@ def test_the_restore_question_says_what_else_it_replaces(tmp_path: Path) -> None
 window.answer = false;
 INBOX.selected = "op-1";
 for (const over of [{}, { newer_changes: 2 }, { edited_outside: true, after_current: false },
-    { after_current: false }]) {
+    { after_current: false },
+    { newer_changes: 1, edited_outside: true, after_current: false }]) {
   INBOX.rows = [row(over)];
   await revertInboxRow();
 }
@@ -389,13 +468,15 @@ out.asked = window.asked;
 """,
     )
 
-    plain, newer, outside, unsure = out["asked"]
+    plain, newer, outside, unsure, both = out["asked"]
     start = "Put a.md back as it was before this change? "
     end = "The revert is itself recorded and can be reverted."
     assert plain == start + end
     assert "this also removes 2 newer changes to this note" in newer
     assert "edited outside Datacron" in outside
     assert "including edits made outside Datacron" in unsure
+    assert "removes 1 newer change" in both
+    assert "edited outside Datacron" in both
 
 
 @needs_node
@@ -486,7 +567,8 @@ routes["/api/inbox"] = () => listing([row({ timestamp: now }),
   row({ operation_id: "op-2", undone: true }),
   row({ operation_id: "op-3", own: true, actor: "companion:local-operator",
     tool: "revert_note" }),
-  row({ operation_id: "op-4", tool: "new_tool" })]);
+  row({ operation_id: "op-4", tool: "new_tool" }),
+  row({ operation_id: "op-5", own: true, undone: true })]);
 routes["/api/inbox/diff"] = () => [200, { status: "unavailable" }];
 await click("btn-inbox-reload");
 const rows = byId("inbox-list").children;
@@ -500,7 +582,8 @@ out.facts = byId("inbox-technical-meta").textContent;
 """,
     )
 
-    today, undone, own, unknown = out["rows"]
+    today, undone, own, unknown, own_undone = out["rows"]
+    assert own_undone[1] == "Undone"
     assert today[1] == "To review"
     assert today[2].startswith("Addition, today at ")
     assert today[2].endswith(", by agent - a.md")
@@ -691,7 +774,14 @@ def test_the_history_loads_on_opening_and_names_who_wrote(tmp_path: Path) -> Non
 routes["/api/history"] = () => [200, { total: 40, operations: [
   { timestamp: "2020-01-05T10:00:00+00:00", tool: "append_journal", rel_path: "a.md",
     actor: "agent" }] }];
-renderHistory(await apiCall("/api/history", "POST", {}));
+const nav = byId("nav-history");
+nav.attrs["data-tab"] = "history";
+document.querySelectorAll = (s) => (s === ".nav-btn" ? [nav] : []);
+windowListeners["DOMContentLoaded"]();
+await settle();
+calls.length = 0;
+await click("nav-history");
+out.loads = calls.filter((c) => c[0] === "/api/history").length;
 const box = byId("history-output");
 out.said = box.children[0].textContent;
 const line = box.children[1].children[0];
@@ -699,6 +789,7 @@ out.line = [line.textContent, line.title];
 """,
     )
 
+    assert out["loads"] == 1
     assert out["said"] == "Latest 1 of 40 operations."
     assert out["line"][0].startswith("Addition, ")
     assert out["line"][0].endswith(", by agent - a.md")
@@ -729,7 +820,7 @@ out.dual = byId("graph-output").textContent;
     )
 
     assert "This is not an error." in out["single"]
-    assert "hub.md - 3 links to it, 5 from it" in out["single"]
+    assert "hub.md - links to it: 3, from it: 5" in out["single"]
     assert "Broken links (0)" in out["single"]
     assert "Links from one vault to another" not in out["single"]
     assert "Links from one vault to another" in out["dual"]
@@ -752,7 +843,10 @@ out.some = byId("compact-output").textContent;
 """,
     )
 
-    assert out["nothing"] == "Nothing to archive: no journal note is older than 30 days."
+    assert out["nothing"] == (
+        "Nothing to archive: every journal note older than 30 days is already archived, "
+        "or there is none."
+    )
     some = out["some"]
     assert "2020-01: 1 note into a/journal-2020-01.md" in some
     assert "j/one.md" in some
@@ -822,3 +916,202 @@ out.said = byId("search-results-list").textContent;
     )
 
     assert out["said"].startswith('No indexed note is under the folder "Elsewhere".')
+
+
+# --- review fixes ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("typed", ["notes", "./Notes", "Notes/", "Notes\\"])
+def test_a_typed_folder_is_read_as_the_search_reads_it(tmp_path: Path, typed: str) -> None:
+    profile = _search_vault(tmp_path)
+
+    for mode in ("fts", "regex"):
+        if typed == "notes" and mode == "regex":
+            continue
+        result = _search(profile, query="server", folder=typed, mode=mode)
+
+        if typed == "notes":
+            assert result["folder_unknown"] is True
+            assert result["folder_spelled"] == "Notes"
+        else:
+            assert len(result["results"]) == 2
+
+
+def test_a_word_outside_the_folder_is_said_to_be_missing_from_that_folder_only(
+    tmp_path: Path,
+) -> None:
+    profile = _search_vault(tmp_path)
+
+    result = _search(profile, query="absentword", folder="./Notes")
+
+    assert result["in_folder"] is True
+    assert result["folder_unknown"] is False
+
+
+@needs_node
+def test_an_empty_folder_search_says_the_folder_and_its_real_spelling(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+let answer = { results: [], in_folder: true, folder_unknown: false };
+routes["/api/search"] = () => [200, answer];
+byId("inp-search-query").value = "word";
+byId("inp-search-folder").value = "notes";
+await click("btn-search-run");
+out.within = byId("search-results-list").children[0].textContent;
+answer = { results: [], in_folder: true, folder_unknown: true, folder_spelled: "Notes" };
+await click("btn-search-run");
+out.spelled = byId("search-results-list").textContent;
+""",
+    )
+
+    assert out["within"].startswith("No note in this folder contains this word.")
+    assert out["spelled"].endswith('The folder is written "Notes".')
+
+
+def test_two_matching_lines_of_one_passage_count_once(tmp_path: Path) -> None:
+    profile = _search_vault(tmp_path)
+    vault = tmp_path / "searched"
+    (vault / "Notes" / "short.md").write_text(
+        "# Short\n\nOne server.\nTwo server.\n", encoding="utf-8", newline="\n"
+    )
+    asyncio.run(companion_api.run_companion_sync({}, profile_path=profile))
+
+    result = _search(profile, query="server", mode="regex")
+
+    rows = {row["note_rel_path"]: row for row in result["results"]}
+    assert rows["Notes/short.md"]["note_matches"] == 1
+
+
+def test_a_long_note_does_not_hide_the_others_from_a_pattern_search(tmp_path: Path) -> None:
+    profile = _search_vault(tmp_path)
+    vault = tmp_path / "searched"
+    # Whichever is read first, one of these alone fills the usual cap of lines.
+    for name in ("long", "short"):
+        (vault / "Notes" / f"{name}.md").write_text(
+            f"# {name}\n\n" + "A server line.\n" * 30, encoding="utf-8", newline="\n"
+        )
+    asyncio.run(companion_api.run_companion_sync({}, profile_path=profile))
+
+    result = _search(profile, query="server", mode="regex")
+
+    assert {row["note_rel_path"] for row in result["results"]} == {
+        "Notes/long.md",
+        "Notes/short.md",
+    }
+
+
+@needs_node
+def test_a_pattern_preview_says_first_passage_and_at_least_when_cut(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+let partial = true;
+routes["/api/search"] = () => [200, { matches_partial: partial, results: [
+  { note_rel_path: "a.md", note_matches: 3, snippet: "text" }] }];
+byId("inp-search-query").value = "text";
+byId("sel-search-mode").value = "regex";
+await click("btn-search-run");
+out.cut = byId("search-preview-box").textContent;
+partial = false;
+await click("btn-search-run");
+out.whole = byId("search-preview-box").textContent;
+""",
+    )
+
+    assert "first passage is shown; at least 2 other passages" in out["cut"]
+    assert "first passage is shown; 2 other passages" in out["whole"]
+    assert "best passage" not in out["cut"] + out["whole"]
+
+
+@needs_node
+def test_the_detail_says_why_nothing_can_be_reverted(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROW
+        + """
+INBOX.writesEnabled = true;
+INBOX.selected = "op-1";
+INBOX.rows = [row({ can_revert: false, at_earlier_text: true })];
+renderInboxActions("diff");
+out.earlier = byId("inbox-revert-hint").textContent;
+INBOX.rows = [row({ can_revert: false, content_hash: null })];
+renderInboxActions("diff");
+out.missing = byId("inbox-revert-hint").textContent;
+""",
+    )
+
+    assert "already holds the text from before this change" in out["earlier"]
+    assert "can no longer be read" in out["missing"]
+
+
+@needs_node
+@pytest.mark.parametrize(
+    ("result", "shown", "said"),
+    [
+        (
+            {
+                "status": "created",
+                "text": "Body.",
+                "content": "---\na: 1\n---\nBody.",
+                "has_header": True,
+            },
+            False,
+            'Note created with this text: Its technical information is under "Technical details".',
+        ),
+        (
+            {"status": "created", "text": "", "content": "", "has_header": False},
+            True,
+            "Note created with no text.",
+        ),
+    ],
+)
+def test_a_creation_says_what_is_left_out_and_shows_no_empty_box(
+    tmp_path: Path, result: dict[str, Any], shown: bool, said: str
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROW
+        + f"""
+INBOX.rows = [row()];
+INBOX.selected = "op-1";
+renderInboxDiff({json.dumps(result)});
+out.hidden = byId("inbox-diff").hidden;
+out.said = byId("inbox-detail-note").textContent;
+""",
+    )
+
+    assert out["hidden"] is shown
+    assert out["said"] == said
+
+
+@needs_node
+def test_a_typed_word_of_the_rows_filters_the_tools_it_names(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROW
+        + """
+const paths = [];
+const real = apiCall;
+apiCall = (path, ...rest) => { paths.push(path); return real(path, ...rest); };
+routes["/api/inbox"] = () => [200, { operations: [], total: 0, state_hash: "s",
+  writes_enabled: true, tools: ["append_journal", "patch_note_section", "set_frontmatter"],
+  actors: [] }];
+await click("btn-inbox-reload");
+out.labels = byId("inbox-tool-options").children.map((o) => o.label);
+byId("inp-inbox-tool").value = "Edit";
+await click("btn-inbox-reload");
+const sent = new URLSearchParams(paths[paths.length - 1].split("?")[1]);
+out.sent = [sent.get("tool"), sent.get("tools")];
+""",
+    )
+
+    assert out["labels"] == ["Addition", "Edit", "Edit"]
+    assert out["sent"] == [None, "patch_note_section,set_frontmatter"]
+
+
+def test_the_named_tools_are_matched_exactly(tmp_path: Path) -> None:
+    _vault_path, profile = _seeded(tmp_path)
+
+    assert _list(profile, tools="append_journal,revert_note")["total"] == 2
+    assert _list(profile, tools="append")["total"] == 0

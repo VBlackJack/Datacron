@@ -1306,7 +1306,14 @@
       "others_other": "Only the best passage is shown; {count} other passages match in this note.",
       "copy_path": "Copy the file path",
       "go_to_preview": "Go to the preview",
-      "back_to_list": "Back to the results"
+      "back_to_list": "Back to the results",
+      "folder_spelled": "The folder is written \"{folder}\".",
+      "empty_in_folder": "No note in this folder contains this word. Datacron searches whole words: try the singular, the plural or another word, or empty the folder to search everywhere.",
+      "empty_pattern_in_folder": "No note in this folder matches this pattern.",
+      "others_first_one": "Only the first passage is shown; {count} other passage matches in this note.",
+      "others_first_other": "Only the first passage is shown; {count} other passages match in this note.",
+      "others_first_floor_one": "Only the first passage is shown; at least {count} other passage matches in this note.",
+      "others_first_floor_other": "Only the first passage is shown; at least {count} other passages match in this note."
     },
     "graph": {
       "headline": "Links between notes and old journal notes",
@@ -1362,8 +1369,8 @@
       "output_hint": "Check the links to see the broken links and the notes with no link.",
       "compaction_hint": "The notes stay in their folder and their text does not change. A monthly summary note is written, and the archived notes come later in word searches. Run a preview first.",
       "orphan_hint": "This is not an error.",
-      "hub_counts": "{incoming} links to it, {outgoing} from it",
-      "compaction_nothing": "Nothing to archive: no journal note is older than {days} days.",
+      "hub_counts": "links to it: {incoming}, from it: {outgoing}",
+      "compaction_nothing": "Nothing to archive: every journal note older than {days} days is already archived, or there is none.",
       "compact_planned_item_one": "{month}: {count} note into {path}",
       "compact_planned_item_other": "{month}: {count} notes into {path}",
       "compact_skipped_item": "{path}: {reason}"
@@ -1593,7 +1600,7 @@
       "diff_hint": "Select a change to see what it did.",
       "diff_empty": "This change left the text identical.",
       "diff_unavailable": "The exact text of this change is no longer stored, so no diff can be shown.",
-      "diff_created": "Note created with this content:",
+      "diff_created": "Note created with this text:",
       "diff_redacted_change_only": "Only content hidden by redaction changed; nothing else differs.",
       "diff_truncated": "The change is longer than the display limit and was cut.",
       "diff_line_endings_only": "Only line endings changed; the lines themselves are identical.",
@@ -1662,7 +1669,11 @@
       "technical_too": "The technical information of the note changed too.",
       "technical_only": "Only the note's technical information changed.",
       "technical_fields": "Changed: {fields}.",
-      "technical_date": "the date of the last update"
+      "technical_date": "the date of the last update",
+      "diff_created_empty": "Note created with no text.",
+      "diff_created_header": "Its technical information is under \"Technical details\".",
+      "revert_already": "The note already holds the text from before this change: there is nothing to revert.",
+      "revert_missing": "The note can no longer be read at this place (moved, deleted or locked), so this change cannot be reverted here."
     },
     "settings": {
       "headline": "Vault Configuration (.datacron/VAULT.yaml) & Preferences",

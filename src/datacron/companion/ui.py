@@ -3079,6 +3079,14 @@ function inboxFilterParams(offset) {
       if (value) params.set(name, value);
     });
   if (offset) params.set("offset", String(offset));
+  // The rows show words: a typed word stands for the tools it names.
+  const typed = (params.get("tool") || "").toLowerCase();
+  const named = typed ? INBOX.tools.filter((tool) =>
+    tool.toLowerCase().includes(typed) || toolWord(tool).toLowerCase().includes(typed)) : [];
+  if (named.length) {
+    params.delete("tool");
+    params.set("tools", named.join(","));
+  }
   return params;
 }
 
@@ -3120,8 +3128,9 @@ function skipLink(key, targetId) {
 }
 
 function inboxRowStateKey(row) {
+  // The person's own restores are never to review, taken back or not.
+  if (row.own) return row.undone ? "inbox.row_undone" : "inbox.row_own";
   if (row.undone) return row.reviewed ? "inbox.row_undone" : "inbox.row_undone_unreviewed";
-  if (row.own) return "inbox.row_own";
   return row.reviewed ? "inbox.row_reviewed" : "inbox.row_unreviewed";
 }
 
@@ -3146,6 +3155,7 @@ function fillOptions(listId, values) {
   values.forEach((value) => {
     const option = document.createElement("option");
     option.value = value;
+    if (listId === "inbox-tool-options") option.label = toolWord(value);
     list.appendChild(option);
   });
 }
@@ -3255,8 +3265,9 @@ function renderInboxDiff(result) {
     return;
   }
   if (result.status === "created") {
-    box.hidden = false;
-    note.textContent = i18nText("inbox.diff_created");
+    box.hidden = !result.text;
+    note.textContent = i18nText(result.text ? "inbox.diff_created" : "inbox.diff_created_empty");
+    if (result.has_header) note.textContent += " " + i18nText("inbox.diff_created_header");
     box.textContent = result.text;
   } else {
     // The text first; the header lines are announced below, never silently left out.
@@ -3410,10 +3421,11 @@ function renderInboxActions(diffStatus) {
   revertBtn.hidden = !row.can_revert;
   let key = "";
   if (row.undone) key = "inbox.undone_hint";
+  else if (row.content_hash === null) key = "inbox.revert_missing";
   else if (diffStatus === "created") key = "inbox.revert_unavailable_creation";
   else if (diffStatus === "unavailable" && !row.can_revert && INBOX.writesEnabled) {
     key = "inbox.revert_unavailable_history";
-  }
+  } else if (row.at_earlier_text) key = "inbox.revert_already";
   if (key) {
     hint.textContent = i18nText(key);
     hint.hidden = false;
@@ -3472,7 +3484,7 @@ async function loadInbox(append) {
   // What the rows were asked with: the fields may be edited before the next load.
   INBOX.unreviewedOnly = params.get("unreviewed") === "true";
   INBOX.filtered = (params.get("since") || "all") !== "all" ||
-    ["note", "tool", "actor"].some((name) => params.has(name));
+    ["note", "tool", "tools", "actor"].some((name) => params.has(name));
   INBOX.tools = res.tools || [];
   INBOX.actors = res.actors || [];
   fillOptions("inbox-tool-options", INBOX.tools);
@@ -4508,7 +4520,8 @@ function translateSourceVault(rawSource) {
   return src;
 }
 
-function renderSearchPreview(item) {
+// "pattern" is absent for a word search; for a pattern it says whether numbers are a floor.
+function renderSearchPreview(item, pattern) {
   const box = document.getElementById("search-preview-box");
   box.replaceChildren();
   showPanel("search-preview-box", Boolean(item));
@@ -4532,7 +4545,10 @@ function renderSearchPreview(item) {
   if (item.note_matches > 1) {
     const more = document.createElement("p");
     more.className = "hint";
-    more.textContent = pluralText("search.others", item.note_matches - 1, {});
+    const rest = item.note_matches - 1;
+    if (pattern === undefined) more.textContent = pluralText("search.others", rest, {});
+    else if (pattern) more.textContent = pluralText("search.others_first_floor", rest, {});
+    else more.textContent = pluralText("search.others_first", rest, {});
     box.appendChild(more);
   }
 }
@@ -4658,7 +4674,7 @@ function renderSearchResults(res) {
       });
       btn.classList.add("selected");
       btn.setAttribute("aria-current", "true");
-      renderSearchPreview(item);
+      renderSearchPreview(item, res.matches_partial);
       skips.forEach((skip, other) => { skip.hidden = other !== index; });
       bringIntoView("search-preview-card");
     });
@@ -4670,15 +4686,15 @@ function renderSearchResults(res) {
     skips.push(skip);
     listEl.appendChild(skip);
   });
-  renderSearchPreview(items[SELECTED_SEARCH_INDEX]);
+  renderSearchPreview(items[SELECTED_SEARCH_INDEX], res.matches_partial);
 }
 
 function searchRowLines(item, floor) {
   const source = translateSourceVault(item.source_vault);
   const lines = [item.note_title || item.note_rel_path, `[${source}] ${item.note_rel_path}`];
   if (item.note_matches) {
-    lines.push(pluralText(floor ? "search.passages_floor" : "search.passages",
-      item.note_matches, {}));
+    lines.push(floor ? pluralText("search.passages_floor", item.note_matches, {})
+      : pluralText("search.passages", item.note_matches, {}));
   }
   return lines;
 }
@@ -4687,15 +4703,20 @@ function searchRowLines(item, floor) {
 function renderSearchEmpty(listEl, res) {
   const request = LAST_SEARCH_REQUEST || {};
   if (res && res.folder_unknown) {
+    const spelled = res.folder_spelled
+      ? [formatText(i18nText("search.folder_spelled"), { folder: res.folder_spelled })] : [];
     listEl.textContent = [formatText(i18nText("search.folder_unknown"),
-      { folder: request.folder }), ...searchCaveats(res)].join(" ");
+      { folder: request.folder }), ...spelled, ...searchCaveats(res)].join(" ");
     return;
   }
   const words = request.mode === "regex" ? [] : String(request.query || "").trim().split(/\\s+/)
     .filter(Boolean);
   const line = document.createElement("p");
-  line.textContent = [i18nText(request.mode === "regex" ? "search.empty_pattern"
-    : "search.empty_state"), ...searchCaveats(res)].join(" ");
+  let empty = request.mode === "regex" ? "search.empty_pattern" : "search.empty_state";
+  if (res && res.in_folder) {
+    empty = request.mode === "regex" ? "search.empty_pattern_in_folder" : "search.empty_in_folder";
+  }
+  line.textContent = [i18nText(empty), ...searchCaveats(res)].join(" ");
   listEl.appendChild(line);
   if (!words.length) return;
   const inside = document.createElement("button");

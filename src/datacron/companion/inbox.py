@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
@@ -127,6 +127,10 @@ _REVERT_OP: Final[str] = "revert"
 _HEADER_FENCE: Final[str] = "---"
 # Rewritten by every edit: it says nothing about what an edit changed.
 _UPDATED_FIELD: Final[str] = "updated"
+# Lines, both sides together, up to which the text comparison looks at every line.
+_EXACT_DIFF_MAX_LINES: Final[int] = 2000
+# The tool names a word of the page stands for are sent together.
+_TOOL_NAMES_MAX_CHARS: Final[int] = 1024
 _WRITE_CONFLICT_ERROR_TYPE: Final[str] = WriteConflictError.__name__
 # Error type reported by the revert tool -> (Companion error key, HTTP status).
 _REVERT_FAILURES: Final[dict[str, tuple[str, HTTPStatus]]] = {
@@ -243,6 +247,14 @@ def _contains(value: str | None, part: str | None) -> bool:
     return part is None or part.casefold() in (value or "").casefold()
 
 
+def _tool_filter(query: Mapping[str, Any], locale: str) -> Callable[[str], bool]:
+    """Keep a tool by a part of its name, and by the exact names a word stands for."""
+    part = _text_param(query, "tool", locale)
+    named = _text_param(query, "tools", locale, limit=_TOOL_NAMES_MAX_CHARS)
+    names = frozenset(named.split(",")) if named else None
+    return lambda tool: _contains(tool, part) and (names is None or tool in names)
+
+
 def _redact_path(app: DatacronApp, rel_path: str) -> str:
     if SecretRedactor.retrieval_enabled(app.settings):
         return app.secret_redactor.redact_text(rel_path)
@@ -311,6 +323,8 @@ class _Timeline:
     undone: frozenset[str]
     newer: Mapping[str, int]
     latest_hash: Mapping[str, str]
+    # Changes after which the note was edited outside the journal, the edit still in it.
+    outside: frozenset[str]
 
 
 def _timeline(records: list[OperationRecord]) -> _Timeline:
@@ -319,6 +333,10 @@ def _timeline(records: list[OperationRecord]) -> _Timeline:
     A change is in effect until a later restore brings its note back to a content the
     note held before it. Restoring a restore puts the change in effect again. A later
     edit that writes the old text back takes nothing back.
+
+    A change that does not start from what the one before it left shows an edit the
+    journal never saw. It is tracked like a change, by its position, so that a restore
+    takes it back too.
     """
     by_path: dict[str, list[OperationRecord]] = {}
     for rec in records:
@@ -326,10 +344,13 @@ def _timeline(records: list[OperationRecord]) -> _Timeline:
     undone: set[str] = set()
     newer: dict[str, int] = {}
     latest_hash: dict[str, str] = {}
+    outside: set[str] = set()
     for rel_path, history in by_path.items():
-        in_effect: frozenset[str] = frozenset()
-        at_content: dict[str, frozenset[str]] = {}
-        for rec in history:
+        in_effect: frozenset[str | int] = frozenset()
+        at_content: dict[str, frozenset[str | int]] = {}
+        for position, rec in enumerate(history):
+            if position and rec.before_hash != history[position - 1].after_hash:
+                in_effect = in_effect | {position}
             if rec.before_hash is not None:
                 at_content[rec.before_hash] = in_effect
             base = in_effect
@@ -338,6 +359,8 @@ def _timeline(records: list[OperationRecord]) -> _Timeline:
             in_effect = base | {rec.operation_id}
             at_content[rec.after_hash] = in_effect
             latest_hash[rel_path] = rec.after_hash
+        last_outside = max((mark for mark in in_effect if isinstance(mark, int)), default=0)
+        outside.update(rec.operation_id for rec in history[:last_outside])
         later = 0
         for rec in reversed(history):
             newer[rec.operation_id] = later
@@ -345,7 +368,7 @@ def _timeline(records: list[OperationRecord]) -> _Timeline:
                 undone.add(rec.operation_id)
             elif rec.op != _REVERT_OP:
                 later += 1
-    return _Timeline(frozenset(undone), newer, latest_hash)
+    return _Timeline(frozenset(undone), newer, latest_hash, frozenset(outside))
 
 
 async def _build_inbox_rows(
@@ -384,6 +407,8 @@ async def _build_inbox_rows(
             and rec.before_hash in lineages.get(rec.rel_path, frozenset())
             and content_hash is not None
             and content_hash != rec.before_hash
+            # Restoring what is already undone would bring an earlier change back.
+            and rec.operation_id not in timeline.undone
         )
         rows.append(
             {
@@ -402,8 +427,12 @@ async def _build_inbox_rows(
                 "newer_changes": timeline.newer[rec.operation_id],
                 # What a restore would also replace: an edit the journal never saw.
                 "edited_outside": content_hash is not None
-                and content_hash != timeline.latest_hash[rec.rel_path],
+                and (
+                    rec.operation_id in timeline.outside
+                    or content_hash != timeline.latest_hash[rec.rel_path]
+                ),
                 "after_current": content_hash == rec.after_hash,
+                "at_earlier_text": content_hash is not None and content_hash == rec.before_hash,
             }
         )
     return rows
@@ -442,7 +471,7 @@ async def list_companion_inbox(
     unreviewed_only = _bool_param(query, "unreviewed", True, locale)
     count_only = _bool_param(query, "count_only", False, locale)
     note_filter = _text_param(query, "note", locale)
-    tool_filter = _text_param(query, "tool", locale)
+    tool_asked = _tool_filter(query, locale)
     actor_filter = _text_param(query, "actor", locale)
 
     opened = _open_optional(profile_path)
@@ -483,7 +512,7 @@ async def list_companion_inbox(
             rec.operation_id in state.reviewed or rec.actor == COMPANION_REVERT_ACTOR
         ):
             continue
-        if not (_contains(rec.tool, tool_filter) and _contains(safe_actor, actor_filter)):
+        if not (tool_asked(rec.tool) and _contains(safe_actor, actor_filter)):
             continue
         safe_path = _redact_path(app, rec.rel_path)
         if needle is not None and needle not in safe_path.casefold():
@@ -592,16 +621,38 @@ def _technical_changes(before: list[str], after: list[str]) -> dict[str, Any]:
     }
 
 
+def _changed_ranges(before: list[str], after: list[str]) -> list[tuple[int, int, int, int]]:
+    """Return the ``before`` and ``after`` ranges that differ, in reading order.
+
+    The shared start and end are set aside first, so an append stays exact and cheap.
+    The exact comparison of what remains costs far too much on a long run of repeated
+    lines, such as the blank ones: past a size, the frequent lines are not anchors.
+    """
+    shortest = min(len(before), len(after))
+    start = 0
+    while start < shortest and before[start] == after[start]:
+        start += 1
+    end = 0
+    while end < shortest - start and before[-1 - end] == after[-1 - end]:
+        end += 1
+    old, new = before[start : len(before) - end], after[start : len(after) - end]
+    matcher = difflib.SequenceMatcher(
+        None, old, new, autojunk=len(old) + len(new) > _EXACT_DIFF_MAX_LINES
+    )
+    return [
+        (old_start + start, old_end + start, new_start + start, new_end + start)
+        for tag, old_start, old_end, new_start, new_end in matcher.get_opcodes()
+        if tag != "equal"
+    ]
+
+
 def _text_changes(before: list[str], after: list[str]) -> dict[str, Any]:
     """Return the removed and added lines of the text, in reading order."""
     blocks: list[dict[str, Any]] = []
     added = removed = 0
     room = INBOX_DIFF_MAX_CHARS
     truncated = False
-    matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
-    for tag, old_start, old_end, new_start, new_end in matcher.get_opcodes():
-        if tag == "equal":
-            continue
+    for old_start, old_end, new_start, new_end in _changed_ranges(before, after):
         removed += old_end - old_start
         added += new_end - new_start
         for kind, lines in (
@@ -698,7 +749,7 @@ async def get_companion_inbox_diff(
         after_text = app.secret_redactor.redact_text(after_text)
     if before is None:
         content, truncated = _limit_text(after_text)
-        _header, body_lines = _split_header(_diff_lines(after_text))
+        header, body_lines = _split_header(_diff_lines(after_text))
         text, text_truncated = _limit_text("\n".join(body_lines).strip("\n"))
         return {
             "status": _STATUS_CREATED,
@@ -706,6 +757,7 @@ async def get_companion_inbox_diff(
             "truncated": truncated,
             "text": text,
             "text_truncated": text_truncated,
+            "has_header": bool(header),
             "file_path": _file_path(app, rec.rel_path),
         }
 

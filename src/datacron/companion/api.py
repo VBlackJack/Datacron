@@ -587,6 +587,13 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "empty_pattern",
             "inside_words",
             "folder_unknown",
+            "folder_spelled",
+            "empty_in_folder",
+            "empty_pattern_in_folder",
+            "others_first_one",
+            "others_first_other",
+            "others_first_floor_one",
+            "others_first_floor_other",
             "passages_one",
             "passages_other",
             "passages_floor_one",
@@ -923,6 +930,10 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "row_undone",
             "row_undone_unreviewed",
             "undone_hint",
+            "revert_already",
+            "revert_missing",
+            "diff_created_empty",
+            "diff_created_header",
             "op_create",
             "op_append",
             "op_edit",
@@ -1181,9 +1192,13 @@ def _group_pattern_matches(payload: dict[str, Any]) -> tuple[dict[str, Any], boo
     The second value says that the engine stopped early, so the numbers are a floor.
     """
     rows: dict[str, dict[str, Any]] = {}
-    for item in payload.get("results") or []:
-        row = rows.setdefault(str(item.get("note_rel_path")), {**item, "note_matches": 0})
-        row["note_matches"] += 1
+    passages: dict[str, set[str]] = {}
+    for position, item in enumerate(payload.get("results") or []):
+        path = str(item.get("note_rel_path"))
+        row = rows.setdefault(path, {**item, "note_matches": 0})
+        # One result per matching line: two lines of one passage are one passage.
+        passages.setdefault(path, set()).add(str(item.get("chunk_id") or position))
+        row["note_matches"] = len(passages[path])
     partial = bool(payload.get("limit_reached") or payload.get("truncated_for_tokens"))
     return {**payload, "results": list(rows.values()), "matches_partial": partial}, partial
 
@@ -1202,11 +1217,31 @@ async def _describe_search_results(app: DatacronApp, payload: dict[str, Any]) ->
         item["file_path"] = str(path)
 
 
-async def _is_unknown_folder(app: DatacronApp, folder: str) -> bool:
-    """Say whether no indexed note lies under the folder that was typed."""
-    prefix = folder.replace("\\", "/").strip("/").casefold() + "/"
-    indexed = await app.store.list_indexed_notes()
-    return not any(rel.replace("\\", "/").casefold().startswith(prefix) for rel in indexed)
+def _typed_folder(folder: str | None) -> str:
+    """Return the typed folder as the search reads it; empty for the whole vault."""
+    normalized = (folder or "").replace("\\", "/").strip().strip("/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:].lstrip("/")
+    return "" if normalized == "." else normalized
+
+
+async def _folder_answer(app: DatacronApp, folder: str) -> dict[str, Any]:
+    """Say whether an indexed note lies under the folder, compared in its exact case.
+
+    The search is case-sensitive: a folder that differs by case alone holds nothing, and
+    its real spelling is given.
+    """
+    depth = folder.count("/") + 1
+    spelled: str | None = None
+    for rel_path in await app.store.list_indexed_notes():
+        parts = rel_path.replace("\\", "/").split("/")
+        above = "/".join(parts[:depth])
+        if len(parts) <= depth or above.casefold() != folder.casefold():
+            continue
+        if above == folder:
+            return {"folder_unknown": False}
+        spelled = above
+    return {"folder_unknown": True, **({"folder_spelled": spelled} if spelled else {})}
 
 
 def _is_folder(path: Path) -> bool:
@@ -3435,6 +3470,36 @@ def _folder_to_regex_glob(folder: str | None) -> str | None:
     return f"{normalized}/**"
 
 
+async def _present_search(
+    app: DatacronApp,
+    payload: dict[str, Any],
+    *,
+    pattern: bool,
+    folder: str | None,
+    limit: int,
+) -> dict[str, Any]:
+    """Turn what the engine found into the rows and the facts the page shows."""
+    partial = False
+    if pattern:
+        payload, partial = _group_pattern_matches(payload)
+    payload = _cap_search_payload(
+        payload,
+        limit=limit,
+        # This app lives for one request and never repairs, so these are the
+        # notes whose hits were just left out because they changed on disk.
+        dropped_notes=len(app.repair_state.stale_note_paths),
+    )
+    payload["limit_reached"] = payload["limit_reached"] or partial
+    await _describe_search_results(app, payload)
+    typed = _typed_folder(folder)
+    if typed and not payload["results"]:
+        payload["in_folder"] = True
+        # A file filter names no one folder to look for.
+        if not (pattern and any(char in typed for char in _GLOB_METACHARACTERS)):
+            payload.update(await _folder_answer(app, typed))
+    return payload
+
+
 async def run_companion_search(
     payload: Mapping[str, Any],
     *,
@@ -3468,7 +3533,11 @@ async def run_companion_search(
     folder_raw = str(payload.get("folder") or "").strip()
     folder = folder_raw if folder_raw else None
     mode = str(payload.get("mode") or "fts").strip().lower()
-    search_settings = settings.model_copy(update={"read_only": True, "write_paths": []})
+    overrides: dict[str, Any] = {"read_only": True, "write_paths": []}
+    if mode == "regex":
+        # One result per matching line: the usual cap lets one long note hide the rest.
+        overrides["max_result_count"] = max(settings.max_result_count, _SEARCH_MAX_LIMIT)
+    search_settings = settings.model_copy(update=overrides)
     app = build_app(settings=search_settings, vault_root=resolved_root)
     db_path = sidecar_index_db(resolved_root, settings=search_settings)
     if not db_path.is_file():
@@ -3491,7 +3560,7 @@ async def run_companion_search(
             raw_result = await search_regex_impl(
                 app,
                 pattern=query,
-                glob=_folder_to_regex_glob(folder),
+                glob=_folder_to_regex_glob(_typed_folder(folder)),
                 # Grouping by note needs the passages, not only the notes shown.
                 limit=_SEARCH_MAX_LIMIT,
             )
@@ -3517,20 +3586,9 @@ async def run_companion_search(
                 app.repair_state.last_sweep_completed_at,
             )
         if "error" not in raw_result:
-            partial = False
-            if mode == "regex":
-                raw_result, partial = _group_pattern_matches(raw_result)
-            raw_result = _cap_search_payload(
-                raw_result,
-                limit=limit,
-                # This app lives for one request and never repairs, so these are the
-                # notes whose hits were just left out because they changed on disk.
-                dropped_notes=len(app.repair_state.stale_note_paths),
+            raw_result = await _present_search(
+                app, raw_result, pattern=mode == "regex", folder=folder, limit=limit
             )
-            raw_result["limit_reached"] = raw_result["limit_reached"] or partial
-            await _describe_search_results(app, raw_result)
-            if folder and not raw_result["results"]:
-                raw_result["folder_unknown"] = await _is_unknown_folder(app, folder)
         return _unwrap_companion_search_payload(raw_result)
     finally:
         await app.store.close()

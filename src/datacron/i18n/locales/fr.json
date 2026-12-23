@@ -1306,7 +1306,14 @@
       "others_other": "Seul le meilleur passage est affiché ; {count} autres passages correspondent dans cette note.",
       "copy_path": "Copier le chemin du fichier",
       "go_to_preview": "Aller à l'aperçu",
-      "back_to_list": "Retour aux résultats"
+      "back_to_list": "Retour aux résultats",
+      "folder_spelled": "Le dossier s'écrit \"{folder}\".",
+      "empty_in_folder": "Aucune note de ce dossier ne contient ce mot. Datacron cherche des mots entiers : essayez le singulier, le pluriel ou un autre mot, ou videz le dossier pour chercher partout.",
+      "empty_pattern_in_folder": "Aucune note de ce dossier ne correspond à ce motif.",
+      "others_first_one": "Seul le premier passage est affiché ; {count} autre passage correspond dans cette note.",
+      "others_first_other": "Seul le premier passage est affiché ; {count} autres passages correspondent dans cette note.",
+      "others_first_floor_one": "Seul le premier passage est affiché ; au moins {count} autre passage correspond dans cette note.",
+      "others_first_floor_other": "Seul le premier passage est affiché ; au moins {count} autres passages correspondent dans cette note."
     },
     "graph": {
       "headline": "Liens entre les notes et anciennes notes de journal",
@@ -1362,8 +1369,8 @@
       "output_hint": "Vérifiez les liens pour voir les liens cassés et les notes sans lien.",
       "compaction_hint": "Les notes restent dans leur dossier et leur texte ne change pas. Une note de synthèse mensuelle est écrite, et les notes archivées passent après les autres dans la recherche par mots. Lancez d'abord un aperçu.",
       "orphan_hint": "Ce n'est pas une erreur.",
-      "hub_counts": "{incoming} liens vers elle, {outgoing} depuis elle",
-      "compaction_nothing": "Rien à archiver : aucune note de journal n'a plus de {days} jours.",
+      "hub_counts": "liens vers elle : {incoming}, depuis elle : {outgoing}",
+      "compaction_nothing": "Rien à archiver : les notes de journal de plus de {days} jours sont déjà archivées, ou il n'y en a pas.",
       "compact_planned_item_one": "{month} : {count} note dans {path}",
       "compact_planned_item_other": "{month} : {count} notes dans {path}",
       "compact_skipped_item": "{path} : {reason}"
@@ -1593,7 +1600,7 @@
       "diff_hint": "Sélectionnez un changement pour voir ce qu'il a fait.",
       "diff_empty": "Ce changement a laissé le texte identique.",
       "diff_unavailable": "Le texte exact de ce changement n'est plus conservé : aucun diff ne peut être affiché.",
-      "diff_created": "Note créée avec ce contenu :",
+      "diff_created": "Note créée avec ce texte :",
       "diff_redacted_change_only": "Seul un contenu expurgé a changé ; rien d'autre ne diffère.",
       "diff_truncated": "Le changement dépasse la limite d'affichage et a été coupé.",
       "diff_line_endings_only": "Seules les fins de ligne ont changé ; les lignes elles-mêmes sont identiques.",
@@ -1662,7 +1669,11 @@
       "technical_too": "Les informations techniques de la note ont changé aussi.",
       "technical_only": "Seules les informations techniques de la note ont changé.",
       "technical_fields": "Modifié : {fields}.",
-      "technical_date": "la date de dernière mise à jour"
+      "technical_date": "la date de dernière mise à jour",
+      "diff_created_empty": "Note créée sans texte.",
+      "diff_created_header": "Ses informations techniques sont sous \"Détails techniques\".",
+      "revert_already": "La note contient déjà le texte d'avant ce changement : il n'y a rien à annuler.",
+      "revert_missing": "La note n'est plus lisible à cet endroit (déplacée, supprimée ou verrouillée) : ce changement ne peut pas être annulé ici."
     },
     "settings": {
       "headline": "Configuration du Vault (.datacron/VAULT.yaml) & Préférences",
