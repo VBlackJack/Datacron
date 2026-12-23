@@ -3444,8 +3444,8 @@ function leftToReview(named) {
   else if (INBOX.rows.length < INBOX.total) return i18nText("inbox.review_all_left_unknown");
   else left = rowsToReview().length - named;
   if (left <= 0) return "";
-  return pluralText(INBOX.filtered
-    ? "inbox.review_all_left_filtered" : "inbox.review_all_left", left, {});
+  return INBOX.filtered ? pluralText("inbox.review_all_left_filtered", left, {})
+    : pluralText("inbox.review_all_left", left, {});
 }
 
 function renderReviewAll() {
