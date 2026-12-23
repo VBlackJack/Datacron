@@ -1371,8 +1371,6 @@ begin
   RunbookCheckBox.Enabled := RunbookEnabled;
 end;
 
-{ The text of a success comes from [Messages], laid out by Inno. A last page that
-  cannot say "ready" is laid out again, so that it never covers the boxes below. }
 { Only what is true for the folder chosen and the box shown: the page is read
   again each time it opens, and its list moves with the height of the text. }
 procedure ShowWritePageText;
@@ -1406,6 +1404,8 @@ begin
   );
 end;
 
+{ The text of a success comes from [Messages], laid out by Inno. A last page that
+  cannot say "ready" is laid out again, so that it never covers the boxes below. }
 procedure ShowFinishedText;
 var
   Name: String;
