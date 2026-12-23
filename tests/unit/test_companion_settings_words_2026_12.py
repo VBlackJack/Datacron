@@ -20,6 +20,7 @@ import json
 import re
 import time
 from collections.abc import Callable
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +35,9 @@ from datacron.companion.api import (
 )
 from datacron.companion.inbox import _split_header, _technical_changes
 from datacron.companion.ui import render_companion_html
-from datacron.core.config import reset_settings_cache
+from datacron.config_contract import VAULT_CONFIG_MAX_BYTES, ConfigValidationError
+from datacron.core.config import get_settings, reset_settings_cache
+from datacron.core.scope import SingleTenantVaultScope
 from datacron.i18n import t
 
 from .test_audit_20261221_companion import _run_page as _run_wired
@@ -732,6 +735,9 @@ out.announced = panelOverall(DOCTOR_CACHE);
 @pytest.mark.parametrize(
     ("fix", "button", "read_only_keeps_the_command"),
     [
+        ("config_invalid_fix", "The Settings page", True),
+        ("index_absent_fix", "click Update the index", True),
+        ("index_invalid_fix", "click Rebuild the whole index", True),
         ("health_failed_fix", "Run Diagnostics", False),
         ("health_issues_fix", "Graph & Memory page", False),
         ("client_config_unreadable_fix", "Run Diagnostics", False),
@@ -919,3 +925,119 @@ out.read = read;
     )
 
     assert out["read"] == ["stats"]
+
+
+# --- the last reading ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("lang", "false_words", "limit"),
+    [
+        ("en", "or file", "A single note cannot be left out here."),
+        ("fr", "ou fichiers", "Une note seule ne peut pas être laissée de côté ici."),
+    ],
+)
+def test_the_hint_of_the_left_out_folders_promises_only_what_admission_does(
+    tmp_path: Path, lang: str, false_words: str, limit: str
+) -> None:
+    vault = tmp_path / "vault"
+    (vault / ".datacron").mkdir(parents=True)
+    (vault / ".datacron" / "VAULT.yaml").write_text(
+        "excluded_folders: [Private, Salaries.md]\n", "utf-8"
+    )
+    scope = SingleTenantVaultScope(vault, get_settings())
+
+    # A name typed in the field leaves out folders, never a note of that name.
+    assert scope.admits_note_path("Salaries.md")
+    assert not scope.admits_note_path("Work/Private/plan.md")
+    hint = t("companion.settings.excluded_folders_hint", locale=lang)
+    assert false_words not in hint
+    assert limit in hint
+
+
+@pytest.mark.parametrize(
+    ("content", "key"),
+    [
+        ("", "config_contract.vault_yaml_empty"),
+        ("#" * (VAULT_CONFIG_MAX_BYTES + 1), "config_contract.vault_yaml_too_large"),
+    ],
+    ids=["empty", "oversized"],
+)
+def test_the_french_panel_says_in_french_why_it_refuses_the_settings_file(
+    tmp_path: Path, content: str, key: str
+) -> None:
+    vault = tmp_path / "vault"
+    (vault / ".datacron").mkdir(parents=True)
+    (vault / ".datacron" / "VAULT.yaml").write_text(content, "utf-8")
+    profile = _profile(tmp_path, vault_path=str(vault), ui_language="fr")
+    french = t(key, locale="fr", limit=VAULT_CONFIG_MAX_BYTES)
+    assert french != t(key, locale="en", limit=VAULT_CONFIG_MAX_BYTES)
+
+    state = asyncio.run(get_companion_state(profile))
+    with pytest.raises(ConfigValidationError) as refused:
+        asyncio.run(
+            api.save_vault_config({"values": {"excluded_folders": ["x"]}}, profile_path=profile)
+        )
+
+    assert state["vault_config_snapshot"]["errors"] == [french]
+    assert french in str(refused.value)
+
+
+@needs_node
+def test_unreadable_figures_do_not_hide_that_the_language_is_not_saved(tmp_path: Path) -> None:
+    out = _run_wired(
+        tmp_path,
+        f"OTHER_I18N.fr = {json.dumps(companion_i18n_bundle('fr'))};"
+        + r"""
+renderStats({ total_notes: 1, docs_notes: 1, memory_notes: 0, runbook_notes: 0 });
+routes["/api/stats"] = () => [500, { error: "figures unreadable" }];
+routes["/api/preferences"] = () => [500, { error: "disk full" }];
+byId("lang-select").value = "fr";
+byId("lang-select").listeners.change.forEach((fn) => fn());
+await settle();
+out.asked = calls.filter((c) => c[0] === "/api/stats").length;
+out.bar = byId("status-error").textContent;
+""",
+    )
+
+    assert out["asked"] == 1
+    assert "disk full" in out["bar"]
+    assert "figures unreadable" not in out["bar"]
+
+
+@needs_node
+def test_a_long_refusal_of_the_cleanup_keeps_its_folder_and_its_field(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _QUIET
+        + r"""
+let reloaded = 0;
+refreshState = async () => { reloaded += 1; };
+apiCall = async () => {
+  const failure = new Error("Folder not found. " + "x".repeat(400));
+  failure.status = 400; failure.code = "folder_missing"; failure.field = "vault_path";
+  throw failure;
+};
+value("inp-vault", "D:/docs"); value("inp-mem-vault", "D:/memory");
+window.confirm = () => true;
+await runAction(null, runCleanupOnly);
+out.reloaded = reloaded;
+out.field = document.getElementById("err-inp-vault").textContent;
+""",
+    )
+
+    assert out["reloaded"] == 1
+    assert out["field"].endswith("the reason is written on this page.")
+
+
+def test_no_tag_of_the_page_writes_an_attribute_twice() -> None:
+    twice: list[tuple[str, str]] = []
+
+    class _Tags(HTMLParser):
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            names = [name for name, _value in attrs]
+            twice.extend((tag, name) for name in set(names) if names.count(name) > 1)
+
+    _Tags().feed(_page())
+
+    assert twice == []

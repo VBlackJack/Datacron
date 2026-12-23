@@ -1893,7 +1893,7 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
     is_folder = cache(_is_folder)
     vault_ready = vault_root is not None and is_folder(vault_root)
     vault_cfg_snap = (
-        read_vault_config_snapshot(vault_root, settings=settings)
+        read_vault_config_snapshot(vault_root, settings=settings, locale=profile.ui_language)
         if vault_root is not None and vault_ready
         else VaultConfigSnapshot(
             contract_version=1,
@@ -2676,7 +2676,7 @@ async def save_vault_config(
     if not isinstance(values, Mapping):
         raise ValueError(t("companion.errors.values_mapping_missing", locale=locale))
     reset = payload.get("reset") is True
-    current = read_vault_config_snapshot(resolved_root, settings=settings)
+    current = read_vault_config_snapshot(resolved_root, settings=settings, locale=locale)
     if current.present and not current.valid and not reset:
         raise ConfigValidationError(
             t(
@@ -3172,9 +3172,6 @@ def _word_manual_protocols(report: dict[str, Any], locale: str) -> None:
 
 # Advice of a check that names a command, and what the panel offers for it instead.
 _PANEL_DOCTOR_FIXES: Final[Mapping[str, str]] = {
-    "config_invalid_fix": "companion.doctor.fix_config_invalid",
-    "index_absent_fix": "companion.doctor.fix_index_absent",
-    "index_invalid_fix": "companion.doctor.fix_index_invalid",
     "write_empty_fix": "companion.doctor.fix_write_empty",
     "health_failed_fix": "companion.doctor.fix_health_failed",
     "health_issues_fix": "companion.doctor.fix_health_issues",
@@ -3183,6 +3180,9 @@ _PANEL_DOCTOR_FIXES: Final[Mapping[str, str]] = {
 # Advice that points to a button the panel refuses or hides in read-only mode: the command
 # line stays the only way there.
 _PANEL_DOCTOR_BUTTON_FIXES: Final[Mapping[str, str]] = {
+    "config_invalid_fix": "companion.doctor.fix_config_invalid",
+    "index_absent_fix": "companion.doctor.fix_index_absent",
+    "index_invalid_fix": "companion.doctor.fix_index_invalid",
     "memory_root_clients_disagree_fix": "companion.doctor.fix_memory_disagree",
     "memory_root_client_missing_fix": "companion.doctor.fix_memory_missing",
     "backup_waiting_fix": "companion.doctor.fix_backup_waiting",

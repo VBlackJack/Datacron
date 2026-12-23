@@ -33,8 +33,8 @@ _DEFAULT_HTML_LANG: Final[str] = "fr"
 _FAVICON_FILE: Final[str] = "favicon-32.png"
 _FAVICON_MIME_TYPE: Final[str] = "image/png"
 _BRAND_ICON_SLOT: Final[str] = "__brand_icon__"
-# The help page of the backup, in the language of the panel.
 _RELEASES_URL: Final[str] = "https://github.com/VBlackJack/Datacron/releases/latest"
+# The help page of the backup, in the language of the panel.
 _BACKUP_HELP_URL: Final[str] = (
     "https://github.com/VBlackJack/Datacron/blob/main/docs/{lang}/backup-and-transfer.md"
 )
@@ -604,7 +604,7 @@ _HTML_BODY: Final[str] = """
         <p class="hint" id="why-vaults" hidden></p>
         <p class="hint" id="vaults-output-hint" data-i18n="vaults.output_hint"></p>
         <div tabindex="0" role="region" aria-label="" data-i18n-aria="vaults.output_label"
-          id="vaults-output" class="mono-box panel" tabindex="0" hidden></div>
+          id="vaults-output" class="mono-box panel" hidden></div>
         <div class="row" id="vaults-assistants" hidden>
           <p id="vaults-assistants-text"></p>
           <button class="btn" data-jump="mcp" data-i18n="mcp.open_page"></button>
@@ -4404,9 +4404,6 @@ function vaultCfgText(id) {
   return JSON.stringify(base.query_expansion, null, 2);
 }
 
-// With a folder gone the settings cannot be read: defaults must not pass for those of the
-// vault. Fields are emptied and locked, except what the person typed; once readable again, a
-// field not reloaded from the file gets its loaded value back.
 // A file that can be used says nothing: the badge is for what blocks the page.
 function renderVaultCfgBadge(vcfg) {
   const el = document.getElementById("lbl-vault-cfg-status");
@@ -4415,6 +4412,9 @@ function renderVaultCfgBadge(vcfg) {
   if (summary.kind === "ok" || summary.key === "settings.config_absent") el.hidden = true;
 }
 
+// With a folder gone the settings cannot be read: defaults must not pass for those of the
+// vault. Fields are emptied and locked, except what the person typed; once readable again, a
+// field not reloaded from the file gets its loaded value back.
 function showVaultCfgReadable(missing, kept) {
   VAULT_CFG_FIELDS.forEach((id) => {
     const el = document.getElementById(id);
@@ -5749,7 +5749,15 @@ async function applyLanguage(res, lang) {
   if (DOCTOR_LOADED) await loadDoctor();
   else renderDoctorEmptyHint();
   // Read again, not only relabelled: the notes may have changed since they were counted.
-  if (STATS_CACHE) await loadStats();
+  if (STATS_CACHE) {
+    try {
+      await loadStats();
+    } catch (err) {
+      // The box of the figures shows the failure and its retry button: the change of
+      // language still has its own result to say.
+      await reloadIfFolderMissing(err);
+    }
+  }
 }
 
 async function saveVaultConfig() {
@@ -6296,7 +6304,12 @@ async function runCleanupOnly() {
     const output = document.getElementById("vaults-output");
     output.textContent = err.message;
     focusAfterAction(output);
-    throw new Error(i18nText("vaults.cleanup_refused_see"));
+    // What the refusal is about goes along: the state is read again and the field marked.
+    const refused = new Error(i18nText("vaults.cleanup_refused_see"));
+    refused.code = err.code;
+    refused.field = err.field;
+    refused.status = err.status;
+    throw refused;
   }
   await refreshState();
   renderMigration(out.migration, false, true);
