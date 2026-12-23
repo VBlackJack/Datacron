@@ -16,9 +16,11 @@ Le vault runbooks est facultatif. Sans lui, les runbooks vont dans `_runbooks`, 
 de `_memory` : dans le vault mémoire si tu en utilises un, à la racine du vault sinon.
 
 Pour choisir un autre dossier, `datacron setup` en mode interactif le demande (Entrée
-conserve le réglage actuel ou le défaut), l'installateur Windows a un troisième champ
-de dossier, facultatif, sur sa page des vaults, et la ligne de commande le prend
-directement :
+conserve le réglage actuel ou le défaut). Dans l'installeur Windows, coche **Utiliser un dossier de
+runbooks dédié** sur la première page et choisis le dossier sur la page suivante : un dossier dans le
+dossier de notes, ou `_runbooks` (ou un dossier en dessous) dans le dossier de la mémoire, mais ni un
+dossier `.git` ni un dossier d'export Confluence et, avec une mémoire séparée, ni `_memory` ni
+`_runbooks` du dossier de notes. La ligne de commande le prend directement :
 
 ```powershell
 datacron setup --vault C:\Notes --runbook-vault C:\Notes\Runbooks

@@ -221,9 +221,18 @@ Datacron-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /VAULT="C:\Users\me\Notes" /IND
 
 Sans `/RESETCONFIG`, la configuration existante est conservée. Sans `/ENABLEWRITE`, `/DISABLEWRITE`
 ni `/PRESET=...`, l'installeur ne passe aucun flag d'écriture au setup et laisse inchangé un
-environnement utilisateur d'écriture existant.
+environnement utilisateur d'écriture existant, à une exception près : quand `/VAULT=` désigne un
+autre dossier que celui enregistré, la valeur que cet installeur avait créée est supprimée après une
+configuration réussie.
+
+Un script qui passe `/VAULT=` doit aussi passer `/MEMORYVAULT=` (et `/RUNBOOKVAULT=`) quand il les
+utilise : voir [Installation silencieuse](installation-windows.md#5-installation-silencieuse-déploiement).
 
 ## Que supprime le désinstalleur Windows et que laisse-t-il en place ?
+
+Avant de désinstaller, ferme tes assistants IA et le panneau de contrôle de Datacron, et supprime la
+ligne Datacron que tu as collée dans les préférences de Claude, le cas échéant. Le désinstalleur ne
+peut pas atteindre cette ligne.
 
 Le désinstalleur tente de retirer les entrées MCP de Datacron des configurations utilisateur et
 de la configuration projet sous le vault mémorisé par l'installeur. Il retire les blocs du
