@@ -1162,3 +1162,62 @@ out.bar = byId("status-error").textContent;
 
     assert out["field"] == ["Private", False]
     assert "VAULT.yaml is invalid" in out["bar"]
+
+
+@pytest.mark.parametrize(
+    ("lang", "expected"),
+    [
+        (
+            "en",
+            "This panel can change notes only in: {folders}. What each AI assistant can do is "
+            "on the MCP Clients page.",
+        ),
+        (
+            "fr",
+            "Ce panneau ne peut modifier des notes que dans : {folders}. Ce que chaque "
+            "assistant IA peut faire est indiqué sur la page Clients MCP.",
+        ),
+    ],
+)
+@pytest.mark.parametrize("folders", [1, 3, 4], ids=["one", "three", "dual"])
+def test_the_write_check_names_the_folders_of_this_panel(
+    lang: str, expected: str, folders: int
+) -> None:
+    paths = ["D:/docs/a", "D:/docs/b", "D:/docs/c", "E:/memory/_memory"][:folders]
+    check = {
+        "summary": t("doctor_check.write_ok_summary", locale=lang, count=folders),
+        "details": {"write_paths": paths},
+    }
+
+    api._word_write_folders(check, lang)
+
+    assert check["summary"] == expected.format(folders=", ".join(paths))
+
+
+@pytest.mark.parametrize(
+    ("lang", "expected"),
+    [
+        (
+            "en",
+            "As set for Claude Code, notes can be changed only in: D:/docs/a, D:/docs/b. "
+            "What each AI assistant can do is on the MCP Clients page.",
+        ),
+        (
+            "fr",
+            "D'après les réglages de Claude Code, les notes ne peuvent être modifiées que "
+            "dans : D:/docs/a, D:/docs/b. Ce que chaque assistant IA peut faire est indiqué "
+            "sur la page Clients MCP.",
+        ),
+    ],
+)
+def test_the_write_check_names_the_folders_of_the_assistants(lang: str, expected: str) -> None:
+    names = api.client_display_name("claude-code")
+    check = {
+        "summary": t("doctor_check.write_client_summary", locale=lang, count=2, clients=names),
+        "details": {"write_paths": ["D:/docs/a", "D:/docs/b"], "clients": ["claude-code"]},
+    }
+
+    api._word_write_folders(check, lang)
+
+    assert names == "Claude Code"
+    assert check["summary"] == expected

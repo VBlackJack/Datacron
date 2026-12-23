@@ -3265,17 +3265,22 @@ def _word_machine_write(check: dict[str, Any], locale: str) -> None:
 
 def _word_write_folders(check: dict[str, Any], locale: str) -> None:
     details = check.get("details") or {}
-    count = len(details.get("write_paths") or [])
+    paths = details.get("write_paths") or []
+    count = len(paths)
+    folders = ", ".join(paths)
     if not count:
         return
     names = ", ".join(sorted({client_display_name(c) for c in details.get("clients") or []}))
     if check.get("summary") == t("doctor_check.write_ok_summary", locale=locale, count=count):
-        check["summary"] = t("companion.doctor.summary_write_ok", locale=locale, count=count)
+        check["summary"] = t("companion.doctor.summary_write_ok", locale=locale, folders=folders)
     elif check.get("summary") == t(
         "doctor_check.write_client_summary", locale=locale, count=count, clients=names
     ):
         check["summary"] = t(
-            "companion.doctor.summary_write_client", locale=locale, count=count, clients=names
+            "companion.doctor.summary_write_client",
+            locale=locale,
+            folders=folders,
+            clients=names,
         )
 
 
