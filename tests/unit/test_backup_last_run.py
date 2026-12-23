@@ -183,3 +183,15 @@ def test_configure_forgets_the_record_only_when_the_documents_taken_change(
 
     _configure(vaults, tmp_path, "--include-docs")
     assert _profile(vaults).documents_left_out is None
+
+
+def test_configure_forgets_the_record_with_the_last_run_when_the_destination_changes(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    _configure(vaults, tmp_path)
+    _run(vaults)
+
+    _configure(vaults, tmp_path / "moved")
+
+    assert _profile(vaults).last_success is None
+    assert last_run_left_documents_out(_profile(vaults)) is None
