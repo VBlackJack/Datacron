@@ -38,7 +38,6 @@ from datacron.core.config import reset_settings_cache
 from .test_audit_20261221_companion import _run_page as _run_wired
 from .test_companion_backups_2026_12 import _LIGHT, _Machine
 from .test_companion_backups_use_2026_12 import _LISTED
-from .test_companion_backups_use_2026_12 import _run_page as _run_listed
 from .test_companion_true_states import _STATE_JS, _profile, _run_page, needs_node
 
 
@@ -248,7 +247,7 @@ def _records(machine: _Machine) -> list[Any]:
 @needs_node
 @pytest.mark.parametrize("status", ["missing", "unreachable", "denied"])
 def test_a_row_check_that_reads_nothing_names_its_copy(tmp_path: Path, status: str) -> None:
-    out = _run_listed(
+    out = _run_wired(
         tmp_path,
         _LISTED
         + f"""
@@ -333,7 +332,7 @@ _REPORT = {
 def test_diagnostics_open_on_a_verdict_then_the_work_then_the_closed_checks(
     tmp_path: Path,
 ) -> None:
-    out = _run_listed(
+    out = _run_wired(
         tmp_path,
         f"""
 renderDoctor({json.dumps(_REPORT)});
