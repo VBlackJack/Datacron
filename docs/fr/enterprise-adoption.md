@@ -118,7 +118,7 @@ Les équipes gardent une base de connaissances fiable dans la durée grâce à t
 
 - **Fenêtres de revérification par type (`review_after_days`)** : `search_text`, `recall`, `session_context` et `get_note` joignent un verdict `freshness` (`fresh`, `stale`, `unverified`, `invalid`) afin de revérifier une procédure ancienne avant usage.
 - **Lecture temporelle (`get_note(as_of=...)`)** : consulter l'état exact d'une note à une date ou un horodatage UTC donné depuis `.datacron/history/` (avec isolation par ULID sur chemins réutilisés, lecture de notes supprimées, conservation des `#tags` en ligne et repli sur la note courante pour la dernière version), avec les mêmes garanties de rédaction, confinement et sandbox que la lecture courante.
-- **Supervision humaine (`datacron companion`)** : passer en revue les écritures par acteur, inspecter les diffs unifiés ou déclencher une restauration atomique en un clic vers les octets exacts d'origine.
+- **Supervision humaine (`datacron companion`)** : passer en revue les changements non relus par auteur, lire le texte de chaque changement (le diff unifié est sous **Détails techniques**), et utiliser **Restaurer l'état antérieur**, qui demande une confirmation et remet les octets exacts d'avant.
 
 ## Gabarit d'instructions réutilisable par équipe
 

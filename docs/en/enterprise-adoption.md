@@ -116,7 +116,7 @@ Teams maintain living knowledge reliably over time by combining three primitives
 
 - **Per-type review windows (`review_after_days`)**: `search_text`, `recall`, `session_context`, and `get_note` attach a structured `freshness` verdict (`fresh`, `stale`, `unverified`, `invalid`) so outdated procedures are re-verified before reuse.
 - **Point-in-time reads (`get_note(as_of=...)`)**: inspect what a note contained on a given UTC date or timestamp using `.datacron/history/` (with ULID isolation across reused paths, deleted-note recovery reads, inline `#tag` retention, and live-note fallback for the current version), preserving the same redaction, confinement, and sandbox wrapping as live reads.
-- **Human supervision (`datacron companion`)**: review unreviewed changes per actor, inspect unified diffs, or execute a one-click atomic revert back to the exact prior bytes.
+- **Human supervision (`datacron companion`)**: review unreviewed changes per author, read the text of each change (the unified diff is under **Technical details**), and use **Restore the earlier text**, which asks for a confirmation and puts back the exact prior bytes.
 
 ## Reusable team instruction snippet
 

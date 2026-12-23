@@ -77,7 +77,7 @@ all to a folder outside the vault, then run the backup again.
 | Exit code | Meaning |
 |---|---|
 | `0` | done |
-| `1` | failed: no new archive you can count on. Also: an import restored the vault but the client asked for with `--client` could not be configured |
+| `1` | failed: no new archive you can count on. Also: an import restored the vault but the client asked for with `--client` could not be configured. Also: `backup run` or `export` wrote the archive, but the program reading its output stopped early (an incomplete archive keeps code `3`) |
 | `2` | the command was not understood: a wrong or missing option, or a vault that does not exist |
 | `3` | an archive was written or restored, and something is missing from it. Also: `backup run` saved a memory vault that its documents vault no longer uses |
 | `4` | nothing was done: another backup or export of this vault was running |
@@ -333,6 +333,29 @@ archive into a temporary folder.
 A run that the configuration refuses before it starts is recorded too. `backup list` is itself
 refused while the fault lasts, and so is `doctor` when a `DATACRON_*` value is wrong; they show the
 record once the configuration loads again.
+
+### 5. See them in the Companion
+
+The backup card of the Companion Home page shows the state of the backup of the vault. **Back up
+now** runs one. To see the archives:
+
+1. Click **Show the backups**.
+2. Read the list: date, size, complete or not, whether the file is found, and its folder.
+3. Click **Show all** when there are more than five.
+4. Click **Refresh the list** to look at the folders again.
+
+To check the last copy, click **Check the last copy**. It reads the whole archive, which can take a
+long time, and closing the panel stops it. The button is unavailable in read-only mode.
+
+To prepare a restore:
+
+1. Click **Copy** under the restore command.
+2. Paste the line in a terminal.
+3. Replace each folder name in capitals with an empty folder.
+4. Press Enter.
+
+The command ends with `--dry-run`: nothing is written while it does. Configuring a backup and
+restoring stay on the command line.
 
 ## How many are kept
 

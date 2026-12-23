@@ -84,7 +84,7 @@ toutes dans un dossier hors du vault, puis relance la sauvegarde.
 | Code de sortie | Sens |
 |---|---|
 | `0` | terminé |
-| `1` | échec : aucune nouvelle archive sur laquelle compter. Aussi : un import a restauré le vault mais le client demandé avec `--client` n'a pas pu être configuré |
+| `1` | échec : aucune nouvelle archive sur laquelle compter. Aussi : un import a restauré le vault mais le client demandé avec `--client` n'a pas pu être configuré. Aussi : `backup run` ou `export` a écrit l'archive, mais le programme qui lisait sa sortie s'est arrêté avant la fin (une archive incomplète garde le code `3`) |
 | `2` | la commande n'a pas été comprise : option fausse ou manquante, ou vault inexistant |
 | `3` | une archive a été écrite ou restaurée, et il lui manque quelque chose. Aussi : `backup run` a sauvegardé un vault mémoire que son vault de documentation n'utilise plus |
 | `4` | rien n'a été fait : une autre sauvegarde ou un export de ce vault était en cours |
@@ -355,6 +355,30 @@ dans un dossier temporaire.
 Un passage que la configuration refuse avant qu'il commence est enregistré aussi. `backup list` est
 lui-même refusé tant que le défaut dure, de même que `doctor` quand une valeur `DATACRON_*` est
 fausse ; ils montrent l'enregistrement dès que la configuration se charge à nouveau.
+
+### 5. Les voir dans le Companion
+
+La carte **Sauvegarde** de la page Accueil du Companion montre l'état de la sauvegarde du vault.
+**Sauvegarder maintenant** en lance une. Pour voir les archives :
+
+1. Clique sur **Voir les sauvegardes**.
+2. Lis la liste : date, taille, complète ou non, fichier trouvé ou non, et son dossier.
+3. Clique sur **Tout afficher** quand il y en a plus de cinq.
+4. Clique sur **Actualiser la liste** pour regarder à nouveau les dossiers.
+
+Pour vérifier la dernière copie, clique sur **Vérifier la dernière copie**. Toute l'archive est lue,
+ce qui peut être long, et fermer le panneau arrête la vérification. Le bouton est indisponible en mode
+lecture seule.
+
+Pour préparer une restauration :
+
+1. Clique sur **Copier** sous la commande de restauration.
+2. Colle la ligne dans un terminal.
+3. Remplace chaque nom de dossier en majuscules par un dossier vide.
+4. Appuie sur Entrée.
+
+La commande se termine par `--dry-run` : rien n'est écrit tant qu'elle se termine ainsi. La
+configuration d'une sauvegarde et la restauration restent en ligne de commande.
 
 ## Combien sont conservées
 

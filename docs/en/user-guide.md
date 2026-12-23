@@ -129,43 +129,116 @@ applies nothing. `apply_organization_manifest` is what applies, and only after v
 
 ### Review what was written: the Companion memory inbox
 
-The **Memory Inbox** tab of the Companion lists the writes recorded in the operation journal,
-newest first, so you can read what your assistant stored and undo it when it is wrong.
+The **Memory Inbox** page of the Companion lists the writes recorded in the operation journal,
+newest first, so you can read what your assistant stored and undo it when it is wrong. On the Home
+page, the **Review** button opens it on the changes that wait for you.
 
-- **What it lists**: one row per journaled write (create, append, section patch, revert and so
-  on) with its time, tool, actor, note and review state. Only changes the vault's scope admits
-  appear: a note in an excluded folder is never listed, and its operation is reported as not
-  found. By default only changes you have not reviewed are shown. The filters are the note path,
-  the tool, the actor and a period (last 24 hours, 7 days, 30 days, or all time).
-- **Diff**: opening a row shows a unified diff between the exact text before and after the change,
-  with added and removed lines marked. When secret redaction is on, each whole text is redacted
-  before the comparison, so a multi-line private key shows only as a marker; if the only thing
-  that changed was redacted content, the view says so. A creation shows the content that was
-  created. When the exact text is no longer stored (history retention purged it, or the vault
-  keeps a redacted history), the row stays in the list with its review mark, shows no diff, and
-  cannot be reverted.
-- **Mark reviewed**: a toggle on each change. The mark is stored in
-  `.datacron/companion/review-state.json`, beside the operation journal: in the memory vault's
-  sidecar in Dual-Vault mode, in the vault's own sidecar in Single-Vault mode. It is not written
-  to the operation journal or to any note. Marks from two windows or two processes are merged
-  under a file lock, a stale view of the state is refused and reloaded, marks of operations the
-  journal no longer holds are dropped, and the file keeps at most 10,000 marks. Marking works
-  when writes are disabled, because it changes no note.
-- **Revert**: after a confirmation, restores the exact bytes the note had before the change,
-  through the same path as the `revert_note` tool. The revert is itself journaled (actor
-  `companion:local-operator`), appears in the inbox, can be reverted in turn, and refreshes the
-  search index. Sending the same request twice applies it once.
+#### What the list shows
 
-The Revert button is hidden, and the request is refused, when writes are disabled (the Companion
-profile has writes off, `DATACRON_READ_ONLY` is set, locked enterprise `policy.yaml` enforces
-`force_read_only` or restricts `allowed_write_roots`, or strict durability cannot be provided);
-when the change targets a non-revertable runbook entry or a creation (no earlier text to restore);
-and when the earlier text is no longer stored. If you turned writing off on the **MCP Clients** page,
-tick the write box there again (if it is already ticked, untick it first), then configure your
-assistants. If the note changed after the list was loaded, nothing is written: the
-Companion reports a conflict and asks you to reload and look at the change again, and it never
-retries with a fresh hash on its own. If another Datacron writer holds the vault lock, nothing is
-changed and the message asks you to try again in a moment.
+- One row per write: the title of the note, its state (**To review**, **Reviewed**, **Undone**,
+  **Done by you**...), what was done (**Creation**, **Addition**, **Edit**, **Restore**,
+  **Archive mark**...), when in local time, who wrote it, and the path of the note.
+- By default **Show only changes not yet reviewed** is ticked. The list then leaves out what you
+  marked, your own restores made in the Companion, and the changes those restores took back.
+- **Load more changes** shows the older rows.
+- A note in an excluded folder is never listed.
+
+#### Read a change
+
+1. Click a row.
+2. Read the text that was removed and added, with the name of the section.
+3. Open **Technical details** for the tool, the author code, the UTC date and the full diff.
+
+A new note shows its first text and the path of its file, with **Copy the file path**. A sentence
+says when the technical information of the note changed, and names the changed properties with
+their old and new values. When secret redaction is on, each whole text is redacted before the
+comparison, so a multi-line private key shows only as a marker; if only redacted content changed,
+the view says so.
+
+The exact text is not always kept (history retention purged it, the vault keeps a redacted history,
+or the note was changed by hand since). The row then stays in the list. A creation still says it
+created the note. An edit followed by a change made by hand shows the text the note had before the
+edit. Otherwise the view says that the text is no longer stored.
+
+#### Mark as reviewed
+
+1. Open the change.
+2. Click **Mark as reviewed**.
+
+To take a mark back, untick **Show only changes not yet reviewed**, open the change, then click
+**Mark as not reviewed**.
+
+To mark several changes at once:
+
+1. Read the rows.
+2. Click the button above the list, for example **Mark these 50 as reviewed**.
+3. Read the question: it says how many changes stay to be reviewed.
+4. Confirm.
+
+The button marks only changes shown on the page, 200 at most, and waits while a filter you typed is
+not applied. Your own restores and the changes they took back are never to review, so
+**Mark as reviewed** is not offered on them.
+
+The mark is stored in `.datacron/companion/review-state.json`, beside the operation journal: in the
+memory vault's sidecar in Dual-Vault mode, in the vault's own sidecar in Single-Vault mode. It is
+not written to the operation journal or to any note. Marks from two windows or two processes are
+merged under a file lock, a stale view of the state is refused and reloaded, marks of operations the
+journal no longer holds are dropped, and the file keeps at most 10,000 marks. Marking works when
+writing is turned off in your profile, but not in read-only mode.
+
+#### Restore the earlier text
+
+1. Open the change.
+2. Click **Restore the earlier text**.
+3. Read the question. It says when the restore also removes newer changes to the note, or edits
+   made outside Datacron.
+4. Confirm.
+
+The note gets back the exact bytes it had before that change, through the same path as the
+`revert_note` tool. The change is marked as reviewed. When it leaves the list, **See this restore**
+shows your restore. A restore is itself recorded (author `companion:local-operator`), so it can be
+restored in turn, and it refreshes the search index. Sending the same request twice applies it once.
+
+#### When the button is not there
+
+The view says why when:
+
+- a later restore already took the change back (**Undone**);
+- the note already holds the text from before this change;
+- the note can no longer be read at this place (moved, deleted or locked);
+- the change created the note: there is no earlier text. Datacron does not delete notes, so delete
+  its file, then update the index;
+- the earlier text is no longer stored.
+
+The button is also hidden when writing is not possible: the Companion profile has writes off,
+`DATACRON_READ_ONLY` is set, a locked enterprise `policy.yaml` enforces `force_read_only` or
+restricts `allowed_write_roots`, or strict durability cannot be provided. The same is true for a
+note outside the folders where writing is allowed, and for a runbook change that cannot be restored.
+If you turned writing off on the **MCP Clients** page, tick the write box there again (if it is
+already ticked, untick it first), then configure your assistants.
+
+If the note changed after the list was loaded, nothing is written: the Companion loads the list
+again and asks you to look at the change once more. It never retries with a fresh hash on its own.
+If another Datacron writer holds the vault lock, nothing is changed and the message asks you to try
+again in a moment.
+
+#### Find a change
+
+Open **Filters**, then use:
+
+- **Note path or title contains**;
+- **Action** and **Author**: a part of a name or the word shown in the list is enough;
+- **Period**: **All time**, **Last 24 hours**, **Last 7 days** or **Last 30 days**.
+
+Capitals and accents do not matter. A text filter applies when you press Enter or leave its field.
+**Clear the filters** empties them all. When the filters hide every change, the list says that no
+change matches them.
+
+#### Archived journal notes
+
+Archiving old journal notes (the **Graph & Memory** page, or `datacron compact-memory`) writes
+through the same journal. Its writes show as **Monthly summary** and **Archive mark**, by
+**Archiving of journal notes**.
 
 ## How search works
 
