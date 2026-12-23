@@ -1256,8 +1256,10 @@ function applyWriteCheckbox(gates) {
     chk.checked = false;
     WRITE_TOUCHED = false;
     // Nothing is left to undo, and the line under the box spoke of the touched one.
-    document.getElementById("btn-mcp-write-keep").hidden = true;
-    document.getElementById("mcp-write-hint").hidden = true;
+    ["btn-mcp-write-keep", "mcp-write-hint"].forEach((id) => {
+      const stale = document.getElementById(id);
+      if (stale) stale.hidden = true;
+    });
     chk.dataset.locked = "1";
     setLockExplanation(chk, READ_ONLY_REASON_KEY);
   } else if (chk.dataset.locked) {

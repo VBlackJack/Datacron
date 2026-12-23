@@ -1285,7 +1285,7 @@
       "folder_elsewhere": "The settings of {names} in your vault folder name another folder and are not changed. To update them, choose {choice} in {section}.",
       "folder_elsewhere_after_migration": "The settings of {names} in your vault folder name another folder and are not changed. To update them, open the {page} page, choose {choice} in {section}, then click {button}.",
       "warn_folders_outside_policy": "Some write folders were removed from the settings of the assistants, because the policy of this computer does not allow them.",
-      "warn_memory_kept": "The assistants keep the memory vault {path} that their entry already names.",
+      "warn_memory_kept": "Kept the dedicated memory vault {path} named by the existing client entry.",
       "warn_docs_memory_hidden": "{count} memory note(s) under {vault} are not in {memory_vault} and the assistants no longer see them. They stay on disk: to show them again, copy them into the same subfolders of {memory_vault}.",
       "warn_memory_vault_hidden": "{count} memory note(s) in {memory_vault} are no longer visible to the assistants with one vault. To keep them visible, enter {memory_vault} as the memory folder on the {page} page, save, then configure again.",
       "warn_config_not_loaded": "{path} does not load: {detail}. Correct this file, then configure again.",

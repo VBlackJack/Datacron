@@ -2637,12 +2637,15 @@ def _folder_entries_elsewhere(vault_root: Path, client: str) -> list[str]:
     """
     include = None if client == CLIENT_ALL else (client,)
     names: list[str] = []
-    for target in discover_targets(
+    for target in discover_unregistration_targets(
         scopes=(SCOPE_PROJECT,), project_dir=vault_root, include=include
     ):
         env = _read_registration(target, vault_root, None)[1] or {}
         named = env.get(ENV_VAULT_ROOT)
-        if isinstance(named, str) and named.strip() and not env_names_vault(env, vault_root):
+        if not isinstance(named, str) or not named.strip() or env_names_vault(env, vault_root):
+            continue
+        # The way out only writes for a program that is here.
+        if _is_installed(vault_root, target.client_id, target.scope):
             names.append(target.display_name)
     return names
 

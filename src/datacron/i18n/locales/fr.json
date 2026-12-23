@@ -1285,7 +1285,7 @@
       "folder_elsewhere": "Les réglages de {names} dans le dossier de votre vault désignent un autre dossier et ne sont pas modifiés. Pour les mettre à jour, choisissez \"{choice}\" dans \"{section}\".",
       "folder_elsewhere_after_migration": "Les réglages de {names} dans le dossier de votre vault désignent un autre dossier et ne sont pas modifiés. Pour les mettre à jour, ouvrez la page {page}, choisissez \"{choice}\" dans \"{section}\", puis cliquez sur {button}.",
       "warn_folders_outside_policy": "Des dossiers d'écriture ont été retirés des réglages des assistants, car la stratégie de cet ordinateur ne les autorise pas.",
-      "warn_memory_kept": "Les assistants gardent le vault mémoire {path} que leur entrée nomme déjà.",
+      "warn_memory_kept": "Vault mémoire dédié {path} conservé, tel que l'entrée cliente existante le nomme.",
       "warn_docs_memory_hidden": "{count} note(s) mémoire sous {vault} sont absentes de {memory_vault} et les assistants ne les voient plus. Elles restent sur le disque : pour les montrer de nouveau, copiez-les dans les mêmes sous-dossiers de {memory_vault}.",
       "warn_memory_vault_hidden": "{count} note(s) mémoire de {memory_vault} ne sont plus visibles des assistants avec un seul vault. Pour les garder visibles, saisissez {memory_vault} comme dossier de mémoire sur la page {page}, enregistrez, puis configurez de nouveau.",
       "warn_config_not_loaded": "{path} ne se charge pas : {detail}. Corrigez ce fichier, puis configurez de nouveau.",
