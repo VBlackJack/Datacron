@@ -1,0 +1,292 @@
+# Copyright 2026 Julien Bombled
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Text written by hand survives the archiving, and is never archived unread."""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import TYPE_CHECKING, Any, Final
+
+import pytest
+
+from datacron import memory_compaction
+from datacron.core.config import Settings
+from datacron.core.operation_log import OperationContext
+from datacron.core.vault_writer import FilesystemVaultWriter
+from datacron.i18n import t
+from datacron.memory_compaction import MemoryCompactionReport, compact_vault_memory
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+_TODAY: Final[date] = date(2026, 6, 1)
+_NOTE_REL: Final[str] = "_memory/journal/2026-01-10.md"
+_DIGEST_REL: Final[str] = "_memory/archive/journal-2026-01.md"
+_BOM: Final[bytes] = b"\xef\xbb\xbf"
+_SHAPES: Final[tuple[str, ...]] = ("lf", "crlf", "bom")
+
+
+class _Vaults:
+    """One vault, or a documentation vault with its memory vault."""
+
+    def __init__(self, tmp_path: Path, *, dual: bool = False) -> None:
+        self.docs = tmp_path / "docs"
+        self.memory = tmp_path / "memory" if dual else self.docs
+        self.docs.mkdir()
+        (self.memory / "_memory").mkdir(parents=True)
+        self.settings = Settings(
+            vault_root=self.docs,
+            memory_root=self.memory if dual else None,
+            read_paths=[self.docs, self.memory],
+            write_paths=[self.memory / "_memory"],
+        )
+
+    def path(self, rel_path: str) -> Path:
+        return self.memory / rel_path
+
+    async def write(self, rel_path: str, number: int, body: str = "Entry.") -> Path:
+        """Write a journal note through the writer, which records what it wrote."""
+        writer = FilesystemVaultWriter(self.docs, self.settings)
+        note_id = f"01J000000000000000000009{number:02d}"
+        await writer.write_note_atomic(
+            rel_path,
+            f"---\nid: {note_id}\ntitle: entry\n---\n{body}\n",
+            overwrite=False,
+            note_id=note_id,
+            operation=OperationContext("create", "test", "test", {}),
+        )
+        return self.path(rel_path)
+
+    async def run(self, *, dry_run: bool = False) -> MemoryCompactionReport:
+        return await compact_vault_memory(
+            self.docs, settings=self.settings, dry_run=dry_run, reference_date=_TODAY
+        )
+
+
+def _edit_by_hand(path: Path, shape: str, added: str) -> bytes:
+    """Save ``path`` as an editor would, with one more line, and return its bytes."""
+    data = path.read_bytes() + added.encode("utf-8") + b"\n"
+    if shape == "crlf":
+        data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    if shape == "bom":
+        data = _BOM + data
+    path.write_bytes(data)
+    return data
+
+
+def _body(data: bytes) -> bytes:
+    """What follows the closing delimiter of the frontmatter."""
+    return data.removeprefix(_BOM).split(b"---", 2)[2]
+
+
+def _figures(report: MemoryCompactionReport) -> tuple[int, list[tuple[str, int]], list[str]]:
+    return (
+        len(report.candidate_journals),
+        [(digest.month_bucket, digest.source_note_count) for digest in report.digests_planned],
+        [item.rel_path for item in report.skipped_notes],
+    )
+
+
+def _reason(key: str, **values: str) -> str:
+    return t(f"cli.compact_memory.reason.{key}", locale="en", **values)
+
+
+def _reasons(report: MemoryCompactionReport) -> dict[str, str]:
+    return {item.rel_path: item.reason for item in report.skipped_notes}
+
+
+def _before_call(monkeypatch: pytest.MonkeyPatch, name: str, action: Callable[[], object]) -> None:
+    """Run ``action`` just before the engine calls its function ``name``."""
+    wrapped = getattr(memory_compaction, name)
+
+    async def first(*args: Any) -> Any:
+        action()
+        return await wrapped(*args)
+
+    monkeypatch.setattr(memory_compaction, name, first)
+
+
+@pytest.mark.parametrize("dual", [False, True])
+@pytest.mark.parametrize("shape", _SHAPES)
+async def test_a_note_edited_by_hand_is_archived_and_keeps_its_bytes(
+    tmp_path: Path, shape: str, dual: bool
+) -> None:
+    vaults = _Vaults(tmp_path, dual=dual)
+    note = await vaults.write(_NOTE_REL, 1)
+    edited = _edit_by_hand(note, shape, "Written by hand.  ")
+    await vaults.write("_memory/journal/2026-02-10.md", 2)
+
+    preview = await vaults.run(dry_run=True)
+    assert note.read_bytes() == edited
+    applied = await vaults.run()
+
+    expected = (2, [("2026-01", 1), ("2026-02", 1)], [])
+    assert _figures(preview) == expected
+    assert _figures(applied) == expected
+    marked = note.read_bytes()
+    assert b"compacted_into: " + _DIGEST_REL.encode() in marked
+    assert _body(marked) == _body(edited)
+    assert marked.startswith(_BOM) == edited.startswith(_BOM)
+    assert b"Written by hand." in vaults.path(_DIGEST_REL).read_bytes()
+
+
+@pytest.mark.parametrize("dual", [False, True])
+@pytest.mark.parametrize("shape", _SHAPES)
+async def test_a_digest_edited_by_hand_is_completed_and_keeps_its_text(
+    tmp_path: Path, shape: str, dual: bool
+) -> None:
+    vaults = _Vaults(tmp_path, dual=dual)
+    await vaults.write(_NOTE_REL, 1)
+    await vaults.run()
+    digest = vaults.path(_DIGEST_REL)
+    edited = _edit_by_hand(digest, shape, "My remark on the month.")
+    await vaults.write("_memory/journal/2026-01-20.md", 2, "Second entry.")
+
+    preview = await vaults.run(dry_run=True)
+    assert digest.read_bytes() == edited
+    applied = await vaults.run()
+
+    assert _figures(preview) == (1, [("2026-01", 1)], [])
+    assert _figures(applied) == (1, [("2026-01", 1)], [])
+    completed = digest.read_bytes()
+    assert _body(completed).startswith(_body(edited).rstrip())
+    assert b"Second entry." in completed
+
+
+async def test_a_note_edited_during_the_run_is_not_marked_and_is_added_by_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vaults = _Vaults(tmp_path)
+    note = await vaults.write(_NOTE_REL, 1)
+    await vaults.write("_memory/journal/2026-01-20.md", 2)
+    edits: list[bytes] = []
+
+    def edit_once() -> None:
+        if not edits:
+            edits.append(_edit_by_hand(note, "crlf", "Added during the run."))
+
+    with monkeypatch.context() as patch:
+        _before_call(patch, "_mark_source_note_compacted", edit_once)
+        report = await vaults.run()
+
+    assert _figures(report) == (1, [("2026-01", 1)], [_NOTE_REL])
+    assert _reasons(report) == {_NOTE_REL: _reason("note_edited", month="2026-01")}
+    assert note.read_bytes() == edits[0]
+
+    later = await vaults.run()
+
+    assert _figures(later) == (1, [("2026-01", 1)], [])
+    digest = vaults.path(_DIGEST_REL).read_bytes()
+    assert b"Added during the run." in digest
+    assert _body(note.read_bytes()) == _body(edits[0])
+
+
+async def test_a_note_deleted_after_the_presence_check_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vaults = _Vaults(tmp_path)
+    note = await vaults.write(_NOTE_REL, 1)
+    mutate = FilesystemVaultWriter.mutate_note_atomic
+
+    async def gone(self: FilesystemVaultWriter, rel_path: str, *args: Any, **kwargs: Any) -> str:
+        note.unlink()
+        return await mutate(self, rel_path, *args, **kwargs)
+
+    monkeypatch.setattr(FilesystemVaultWriter, "mutate_note_atomic", gone)
+
+    report = await vaults.run()
+
+    assert _reasons(report) == {_NOTE_REL: _reason("note_vanished", month="2026-01")}
+    assert not note.exists()
+
+
+@pytest.mark.parametrize("change", ["edited", "removed", "created"])
+async def test_a_digest_changed_during_the_run_is_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    vaults = _Vaults(tmp_path)
+    digest = vaults.path(_DIGEST_REL)
+    if change != "created":
+        await vaults.write("_memory/journal/2026-01-05.md", 3, "Earlier entry.")
+        await vaults.run()
+    note = await vaults.write(_NOTE_REL, 1)
+    before = note.read_bytes()
+    other = b"# Written meanwhile\r\n"
+
+    def act() -> None:
+        if change == "removed":
+            digest.unlink()
+            return
+        digest.parent.mkdir(parents=True, exist_ok=True)
+        digest.write_bytes(other)
+
+    _before_call(monkeypatch, "_write_monthly_digest", act)
+
+    report = await vaults.run()
+
+    assert _figures(report) == (0, [], [_DIGEST_REL, _NOTE_REL])
+    assert _reasons(report)[_DIGEST_REL] == _reason("summary_changed", month="2026-01")
+    assert note.read_bytes() == before
+    if change == "removed":
+        assert not digest.exists()
+    else:
+        assert digest.read_bytes() == other
+
+
+@pytest.mark.parametrize("edited", [False, True])
+async def test_a_run_interrupted_before_the_marking_loses_no_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edited: bool
+) -> None:
+    vaults = _Vaults(tmp_path)
+    note = await vaults.write(_NOTE_REL, 1, "First text.")
+
+    def stop() -> None:
+        raise RuntimeError("interrupted")
+
+    with monkeypatch.context() as patch:
+        _before_call(patch, "_mark_source_note_compacted", stop)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            await vaults.run()
+    assert b"compacted_into" not in note.read_bytes()
+    if edited:
+        _edit_by_hand(note, "crlf", "Added after the interruption.")
+
+    report = await vaults.run()
+
+    assert _figures(report) == (1, [("2026-01", 1)], [])
+    assert b"compacted_into" in note.read_bytes()
+    digest = vaults.path(_DIGEST_REL).read_bytes()
+    assert (b"Added after the interruption." in digest) is edited
+    # An unchanged note is not written twice.
+    assert digest.count(b"First text.") == (2 if edited else 1)
+
+
+async def test_a_copy_made_after_its_original_was_archived_is_not_marked_unread(
+    tmp_path: Path,
+) -> None:
+    vaults = _Vaults(tmp_path)
+    note = await vaults.write(_NOTE_REL, 1, "Original text.")
+    original = note.read_bytes()
+    await vaults.run()
+    copy = note.with_name("2026-01-10 copy.md")
+    copy.write_bytes(original.replace(b"Original text.", b"Text of the copy."))
+
+    report = await vaults.run()
+
+    assert _figures(report) == (1, [("2026-01", 1)], [])
+    assert b"compacted_into" in copy.read_bytes()
+    digest = vaults.path(_DIGEST_REL).read_bytes()
+    assert b"Original text." in digest
+    assert b"Text of the copy." in digest

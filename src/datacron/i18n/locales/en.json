@@ -366,7 +366,9 @@
         "summary_waits": "the digest of {month} cannot be written, so this note waits",
         "note_unreadable": "this file could not be read (not valid UTF-8, or held by another program), so it was not looked at",
         "note_vanished": "its text is in the digest of {month}, but the file was no longer there to be marked",
-        "note_changed": "{cause}; its text is already in the digest of {month}"
+        "note_changed": "{cause}; the digest of {month} holds the text read before this change",
+        "note_edited": "this file changed while the run was going, so this run left it as it is (the digest of {month} holds the text read before the change); run the archiving again for what is left",
+        "summary_changed": "the digest of {month} changed while the run was going, so nothing was added to it; run it again"
       },
       "skipped_item": "  [skipped] {rel_path}: {reason}",
       "help": "Consolidate historical _memory/journal/ notes into monthly archive digests.",

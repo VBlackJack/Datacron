@@ -366,7 +366,9 @@
         "summary_waits": "le digest de {month} ne peut pas être écrit, cette note attend donc",
         "note_unreadable": "ce fichier n'a pas pu être lu (il n'est pas en UTF-8 valide, ou un autre programme le retient), il n'a donc pas été examiné",
         "note_vanished": "son texte est dans le digest de {month}, mais le fichier n'était plus là pour être marqué",
-        "note_changed": "{cause} ; son texte est déjà dans le digest de {month}"
+        "note_changed": "{cause} ; le digest de {month} contient le texte lu avant ce changement",
+        "note_edited": "ce fichier a changé pendant l'exécution, elle l'a donc laissé tel quel (le digest de {month} contient le texte lu avant ce changement) ; relancez l'archivage pour ce qui reste",
+        "summary_changed": "le digest de {month} a changé pendant l'exécution, rien n'y a donc été ajouté ; relancez"
       },
       "skipped_item": "  [ignoré] {rel_path} : {reason}",
       "help": "Consolide les anciennes notes de _memory/journal/ en digests d'archive mensuels.",

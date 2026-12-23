@@ -46,6 +46,7 @@ from datacron.core.frontmatter_edit import (
     FrontmatterEditRefusedError,
     serialize_preserving_frontmatter,
 )
+from datacron.core.hashing import sha256_bytes
 from datacron.core.operation_log import OperationContext
 from datacron.core.paths import (
     effective_memory_root,
@@ -59,6 +60,7 @@ from datacron.core.vault import build_configured_reader, collect_unreadable_note
 from datacron.core.vault_writer import (
     FilesystemVaultWriter,
     SecretWriteBlockedError,
+    WriteConflictError,
     secret_write_refusal,
 )
 from datacron.i18n import DEFAULT_LOCALE, t
@@ -142,8 +144,8 @@ class MemoryCompactionReport:
     - the months whose digest is refused (it cannot be read, it is not UTF-8, its
       frontmatter cannot be read or edited, or the secret guard blocks it), each
       with its notes;
-    - on apply only, a note that changed or disappeared after its text was written
-      to the digest.
+    - on apply only, a note that changed or disappeared during the run, which is
+      not marked, and a month whose digest changed during the run.
 
     The first two are left untouched and kept out of the digest.
 
@@ -300,6 +302,22 @@ def _verify_memory_paths_without_links(resolved_root: Path, settings: Settings) 
     return memory_dir
 
 
+def _unix_eols(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _holds_section(digest_body: str, section: str) -> bool:
+    """Whether the digest already holds this text, under its heading and source.
+
+    The heading alone does not say so: the note may have been edited since an
+    interrupted run wrote its section, and a copy made by hand shares the
+    heading of its original. Such a text is added again rather than marked as
+    archived without being in the digest.
+    """
+    wanted = _unix_eols(section).rstrip()
+    return f"{wanted}\n" in f"{_unix_eols(digest_body).rstrip()}\n"
+
+
 def _build_digest_content(
     month_bucket: str,
     bucket_notes: list[Note],
@@ -328,13 +346,12 @@ def _build_digest_content(
         entry_date_obj = _extract_journal_date(note)
         entry_date_str = entry_date_obj.isoformat() if entry_date_obj else note.title
         heading = f"## {entry_date_str} ({note.id})"
-        if heading in existing_body:
-            continue
         cleaned_body = _strip_top_heading(note.content)
         target_no_ext = note.rel_path.removesuffix(".md")
         source_line = f"Source: [[{target_no_ext}|{note.rel_path}]] (id: `{note.id}`)"
         section_text = f"{heading}\n\n{source_line}\n\n{cleaned_body}"
-        sections.append(section_text)
+        if not _holds_section(existing_body, section_text):
+            sections.append(section_text)
 
     existing_tags = coerce_string_list(existing_meta.get("tags"))
     merged_tags = list(existing_tags)
@@ -403,26 +420,32 @@ def _digest_refusal(
     bucket_notes: list[Note],
     now_iso: str,
     locale: str,
-) -> str | None:
-    """Return why the digest of this month cannot be written, writing nothing."""
+) -> tuple[str | None, str | None]:
+    """Return why the digest of this month cannot be written, writing nothing.
+
+    The second value is the hash of the digest bytes judged here, ``None`` when
+    there is no digest yet: the write is refused if they are no longer those.
+    """
     target_path = resolve_vault_rel_target(
         vault_root, f"{_ARCHIVE_REL_DIR}/journal-{month_bucket}.md", settings=settings
     )
+    read_hash: str | None = None
     try:
-        before = (
-            read_bytes_with_windows_retry(target_path).decode("utf-8")
-            if target_path.is_file()
-            else None
-        )
+        before: str | None = None
+        if target_path.is_file():
+            raw = read_bytes_with_windows_retry(target_path)
+            read_hash = sha256_bytes(raw)
+            before = raw.decode("utf-8")
         if before is None:
             after = _render_new_digest(month_bucket, bucket_notes, now_iso)[1]
         else:
             after = _render_existing_digest(before, month_bucket, bucket_notes, now_iso)
     except (FrontmatterEditRefusedError, FrontmatterError, UnicodeDecodeError, OSError) as exc:
-        return _cause(exc, locale)
+        return _cause(exc, locale), read_hash
     if not settings.block_secret_writes:
-        return None
-    return secret_write_refusal(SecretRedactor.from_settings(settings), after, before)
+        return None, read_hash
+    redactor = SecretRedactor.from_settings(settings)
+    return secret_write_refusal(redactor, after, before), read_hash
 
 
 def _skipped_month(
@@ -452,7 +475,7 @@ def _preview_month(
     digest_rel_path = f"{_ARCHIVE_REL_DIR}/journal-{month_bucket}.md"
     markable, skipped = _partition_markable(bucket_notes, digest_rel_path, now_iso, locale)
     if markable:
-        reason = _digest_refusal(vault_root, settings, month_bucket, markable, now_iso, locale)
+        reason, _ = _digest_refusal(vault_root, settings, month_bucket, markable, now_iso, locale)
         if reason is not None:
             return [], skipped + _skipped_month(month_bucket, markable, reason, locale)
     return markable, skipped
@@ -482,16 +505,18 @@ async def _write_monthly_digest(
     month_bucket: str,
     bucket_notes: list[Note],
     now_iso: str,
+    read_hash: str | None,
 ) -> str:
     digest_rel_path = f"{_ARCHIVE_REL_DIR}/journal-{month_bucket}.md"
-    target_path = resolve_vault_rel_target(vault_root, digest_rel_path, settings=settings)
     op_ctx = OperationContext(
         op="compact_memory_digest",
         tool="compact_vault_memory",
         actor="datacron:memory_compaction",
         parameters={"month_bucket": month_bucket},
     )
-    if target_path.is_file():
+    # The hash of what was read stands for the journal's baseline: a digest edited
+    # by hand before the run is completed, one that changed since is refused.
+    if read_hash is not None:
 
         def _mutate_digest(raw_existing: str) -> str:
             return _render_existing_digest(raw_existing, month_bucket, bucket_notes, now_iso)
@@ -499,6 +524,7 @@ async def _write_monthly_digest(
         await writer.mutate_note_atomic(
             digest_rel_path,
             _mutate_digest,
+            expected_hash=read_hash,
             operation=op_ctx,
         )
     else:
@@ -582,6 +608,9 @@ async def _mark_source_note_compacted(
     await writer.mutate_note_atomic(
         note.rel_path,
         _mutate_source,
+        # The bytes whose text went into the digest. A note edited by hand before
+        # the run matches them; one that changed since is never marked.
+        expected_hash=note.content_hash,
         operation=OperationContext(
             op="compact_memory_source",
             tool="compact_vault_memory",
@@ -590,6 +619,27 @@ async def _mark_source_note_compacted(
         ),
     )
     return True
+
+
+def _conflict_reason(
+    vault_root: Path,
+    settings: Settings,
+    note: Note,
+    month_bucket: str,
+    digest_rel_path: str,
+    now_iso: str,
+    locale: str,
+) -> str:
+    """Say what became of a note that is no longer the one the run read."""
+    target_path = resolve_vault_rel_target(vault_root, note.rel_path, settings=settings)
+    if not target_path.is_file():
+        return _reason("note_vanished", locale, month=month_bucket)
+    try:
+        raw_text = read_bytes_with_windows_retry(target_path).decode("utf-8")
+        _render_compacted_source(raw_text, note.id, digest_rel_path, now_iso)
+    except (FrontmatterEditRefusedError, FrontmatterError, UnicodeDecodeError, OSError) as exc:
+        return _reason("note_changed", locale, cause=_cause(exc, locale), month=month_bucket)
+    return _reason("note_edited", locale, month=month_bucket)
 
 
 async def _apply_month(
@@ -608,13 +658,19 @@ async def _apply_month(
         return None, skipped
     # The checks of the preview, so that a digest that cannot even be read leaves
     # its month aside instead of stopping the run.
-    refusal = _digest_refusal(vault_root, settings, month_bucket, bucket_notes, now_iso, locale)
+    refusal, read_hash = _digest_refusal(
+        vault_root, settings, month_bucket, bucket_notes, now_iso, locale
+    )
     if refusal is not None:
         return None, skipped + _skipped_month(month_bucket, bucket_notes, refusal, locale)
     try:
         digest_rel = await _write_monthly_digest(
-            vault_root, settings, writer, month_bucket, bucket_notes, now_iso
+            vault_root, settings, writer, month_bucket, bucket_notes, now_iso, read_hash
         )
+    except (WriteConflictError, FileExistsError):
+        # Edited, created or removed by someone else since the check.
+        reason = _reason("summary_changed", locale, month=month_bucket)
+        return None, skipped + _skipped_month(month_bucket, bucket_notes, reason, locale)
     except (
         FrontmatterEditRefusedError,
         FrontmatterError,
@@ -635,6 +691,12 @@ async def _apply_month(
             )
         except FileNotFoundError:
             done = False
+        except WriteConflictError:
+            reason = _conflict_reason(
+                vault_root, settings, note, month_bucket, digest_rel, now_iso, locale
+            )
+            skipped.append(SkippedCompactionNote(note.rel_path, reason))
+            continue
         except (
             FrontmatterEditRefusedError,
             FrontmatterError,
