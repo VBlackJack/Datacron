@@ -69,6 +69,7 @@ from datacron.config_contract import (
     write_vault_config_cas,
 )
 from datacron.core.config import (
+    COMPANION_REVERT_ACTOR,
     MEMORY_SUBFOLDER_NAME,
     SIDECAR_DIR_NAME,
     VALID_DURABILITY_MODES,
@@ -94,7 +95,7 @@ from datacron.core.paths import (
 )
 from datacron.core.policy import EnterprisePolicy, SystemPolicyError, load_system_policy
 from datacron.core.sandbox import unwrap_vault_content
-from datacron.core.scope import admits_note_path
+from datacron.core.scope import NoteAdmissionError, admits_note_path
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import build_configured_reader
 from datacron.doctor import run_doctor_async
@@ -128,8 +129,9 @@ from datacron.installers.mcp_clients import (
     discover_unregistration_targets,
     read_datacron_env,
 )
-from datacron.mcp.server import build_app
+from datacron.mcp.server import DatacronApp, build_app
 from datacron.mcp.tools.read import list_notes_impl
+from datacron.mcp.tools.retrieval import protect_note_title
 from datacron.mcp.tools.search import search_regex_impl, search_text_impl
 from datacron.memory_compaction import DEFAULT_COMPACTION_DAYS, compact_vault_memory
 from datacron.migration import (
@@ -314,6 +316,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "lang_en",
             "document_title",
             "choose_folder_first",
+            "when_today",
+            "when_yesterday",
         ),
     ),
     (
@@ -571,16 +575,34 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "results_unreadable_one",
             "results_unreadable_other",
             "preview_title",
-            "preview_chunk_id",
             "preview_section",
             "preview_source",
-            "preview_score",
             "source_docs",
             "source_memory",
             "source_extra",
             "results_label",
             "results_hint",
             "preview_hint",
+            "type_word",
+            "empty_pattern",
+            "inside_words",
+            "folder_unknown",
+            "folder_spelled",
+            "empty_in_folder",
+            "empty_pattern_in_folder",
+            "others_first_one",
+            "others_first_other",
+            "others_first_floor_one",
+            "others_first_floor_other",
+            "passages_one",
+            "passages_other",
+            "passages_floor_one",
+            "passages_floor_other",
+            "others_one",
+            "others_other",
+            "copy_path",
+            "go_to_preview",
+            "back_to_list",
         ),
     ),
     (
@@ -638,6 +660,12 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "check_title",
             "output_hint",
             "compaction_hint",
+            "orphan_hint",
+            "hub_counts",
+            "compaction_nothing",
+            "compact_planned_item_one",
+            "compact_planned_item_other",
+            "compact_skipped_item",
         ),
     ),
     (
@@ -778,6 +806,9 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "reloaded_other",
             "recent_title",
             "output_hint",
+            "latest_one",
+            "latest_other",
+            "open_inbox",
         ),
     ),
     (
@@ -888,6 +919,55 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "revert_busy",
             "revert_unavailable_creation",
             "revert_unavailable_history",
+            "empty_all",
+            "empty_filtered",
+            "clear_filters",
+            "filters_more",
+            "row_meta",
+            "row_meta_no_actor",
+            "by_you",
+            "row_own",
+            "row_undone",
+            "row_undone_unreviewed",
+            "undone_hint",
+            "revert_already",
+            "revert_missing",
+            "diff_created_empty",
+            "diff_created_header",
+            "op_create",
+            "op_append",
+            "op_edit",
+            "op_restore",
+            "op_move",
+            "op_summary",
+            "op_repair",
+            "op_other",
+            "review_all",
+            "review_all_aria",
+            "review_all_confirm_one",
+            "review_all_confirm_other",
+            "review_all_done_one",
+            "review_all_done_other",
+            "revert_newer_one",
+            "revert_newer_other",
+            "revert_edited_outside",
+            "revert_unsure",
+            "copy_path",
+            "back_to_list",
+            "go_to_change",
+            "technical_detail",
+            "detail_when",
+            "detail_tool",
+            "detail_actor",
+            "detail_path",
+            "diff_before",
+            "diff_after",
+            "text_block_added",
+            "text_block_removed",
+            "technical_too",
+            "technical_only",
+            "technical_fields",
+            "technical_date",
         ),
     ),
     (
@@ -1104,6 +1184,64 @@ def _cap_search_payload(
         "limit_reached": reached,
         "dropped_notes": dropped_notes,
     }
+
+
+def _group_pattern_matches(payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Keep one row per note of a pattern search, with the number of its passages.
+
+    The second value says that the engine stopped early, so the numbers are a floor.
+    """
+    rows: dict[str, dict[str, Any]] = {}
+    passages: dict[str, set[str]] = {}
+    for position, item in enumerate(payload.get("results") or []):
+        path = str(item.get("note_rel_path"))
+        row = rows.setdefault(path, {**item, "note_matches": 0})
+        # One result per matching line: two lines of one passage are one passage.
+        passages.setdefault(path, set()).add(str(item.get("chunk_id") or position))
+        row["note_matches"] = len(passages[path])
+    partial = bool(payload.get("limit_reached") or payload.get("truncated_for_tokens"))
+    return {**payload, "results": list(rows.values()), "matches_partial": partial}, partial
+
+
+async def _describe_search_results(app: DatacronApp, payload: dict[str, Any]) -> None:
+    """Give each result the title of its note and, when nothing is hidden, its file."""
+    for item in payload.get("results") or []:
+        rel_path = str(item.get("note_rel_path") or "")
+        item["note_title"] = Path(rel_path).stem
+        try:
+            path = app.scope.authorize_note_rel_path(rel_path)
+            note = await app.vault_reader.read_note(path)
+        except (OSError, ValueError, NoteAdmissionError, PathConfinementError):
+            continue
+        item["note_title"] = protect_note_title(app, note).strip() or item["note_title"]
+        item["file_path"] = str(path)
+
+
+def _typed_folder(folder: str | None) -> str:
+    """Return the typed folder as the search reads it; empty for the whole vault."""
+    normalized = (folder or "").replace("\\", "/").strip().strip("/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:].lstrip("/")
+    return "" if normalized == "." else normalized
+
+
+async def _folder_answer(app: DatacronApp, folder: str) -> dict[str, Any]:
+    """Say whether an indexed note lies under the folder, compared in its exact case.
+
+    The search is case-sensitive: a folder that differs by case alone holds nothing, and
+    its real spelling is given.
+    """
+    depth = folder.count("/") + 1
+    spelled: str | None = None
+    for rel_path in await app.store.list_indexed_notes():
+        parts = rel_path.replace("\\", "/").split("/")
+        above = "/".join(parts[:depth])
+        if len(parts) <= depth or above.casefold() != folder.casefold():
+            continue
+        if above == folder:
+            return {"folder_unknown": False}
+        spelled = above
+    return {"folder_unknown": True, **({"folder_spelled": spelled} if spelled else {})}
 
 
 def _is_folder(path: Path) -> bool:
@@ -3332,6 +3470,36 @@ def _folder_to_regex_glob(folder: str | None) -> str | None:
     return f"{normalized}/**"
 
 
+async def _present_search(
+    app: DatacronApp,
+    payload: dict[str, Any],
+    *,
+    pattern: bool,
+    folder: str | None,
+    limit: int,
+) -> dict[str, Any]:
+    """Turn what the engine found into the rows and the facts the page shows."""
+    partial = False
+    if pattern:
+        payload, partial = _group_pattern_matches(payload)
+    payload = _cap_search_payload(
+        payload,
+        limit=limit,
+        # This app lives for one request and never repairs, so these are the
+        # notes whose hits were just left out because they changed on disk.
+        dropped_notes=len(app.repair_state.stale_note_paths),
+    )
+    payload["limit_reached"] = payload["limit_reached"] or partial
+    await _describe_search_results(app, payload)
+    typed = _typed_folder(folder)
+    if typed and not payload["results"]:
+        payload["in_folder"] = True
+        # A file filter names no one folder to look for.
+        if not (pattern and any(char in typed for char in _GLOB_METACHARACTERS)):
+            payload.update(await _folder_answer(app, typed))
+    return payload
+
+
 async def run_companion_search(
     payload: Mapping[str, Any],
     *,
@@ -3365,7 +3533,11 @@ async def run_companion_search(
     folder_raw = str(payload.get("folder") or "").strip()
     folder = folder_raw if folder_raw else None
     mode = str(payload.get("mode") or "fts").strip().lower()
-    search_settings = settings.model_copy(update={"read_only": True, "write_paths": []})
+    overrides: dict[str, Any] = {"read_only": True, "write_paths": []}
+    if mode == "regex":
+        # One result per matching line: the usual cap lets one long note hide the rest.
+        overrides["max_result_count"] = max(settings.max_result_count, _SEARCH_MAX_LIMIT)
+    search_settings = settings.model_copy(update=overrides)
     app = build_app(settings=search_settings, vault_root=resolved_root)
     db_path = sidecar_index_db(resolved_root, settings=search_settings)
     if not db_path.is_file():
@@ -3388,8 +3560,9 @@ async def run_companion_search(
             raw_result = await search_regex_impl(
                 app,
                 pattern=query,
-                glob=_folder_to_regex_glob(folder),
-                limit=probe_limit,
+                glob=_folder_to_regex_glob(_typed_folder(folder)),
+                # Grouping by note needs the passages, not only the notes shown.
+                limit=_SEARCH_MAX_LIMIT,
             )
         else:
             raw_result = await search_text_impl(
@@ -3400,7 +3573,7 @@ async def run_companion_search(
                 folder=folder,
                 tags=None,
                 frontmatter=None,
-                group_by_note=False,
+                group_by_note=True,
             )
         if app.repair_state.last_sweep_completed_at is not None:
             if (
@@ -3413,12 +3586,8 @@ async def run_companion_search(
                 app.repair_state.last_sweep_completed_at,
             )
         if "error" not in raw_result:
-            raw_result = _cap_search_payload(
-                raw_result,
-                limit=limit,
-                # This app lives for one request and never repairs, so these are the
-                # notes whose hits were just left out because they changed on disk.
-                dropped_notes=len(app.repair_state.stale_note_paths),
+            raw_result = await _present_search(
+                app, raw_result, pattern=mode == "regex", folder=folder, limit=limit
             )
         return _unwrap_companion_search_payload(raw_result)
     finally:
@@ -3709,7 +3878,7 @@ async def get_companion_history(
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
     _require_folders_present(settings, vault_root, companion_locale(profile_path))
     if vault_root is None:
-        return {"operations": []}
+        return {"operations": [], "total": 0}
     app = build_app(settings=settings, vault_root=vault_root)
     records = await app.vault_writer.list_operations()
     admitted = [rec for rec in records if admits_note_path(app.scope, rec.rel_path)]
@@ -3732,9 +3901,11 @@ async def get_companion_history(
                 ),
                 "before_hash": rec.before_hash,
                 "after_hash": rec.after_hash,
+                "own": rec.actor == COMPANION_REVERT_ACTOR,
             }
             for rec in recent
-        ]
+        ],
+        "total": len(admitted),
     }
 
 

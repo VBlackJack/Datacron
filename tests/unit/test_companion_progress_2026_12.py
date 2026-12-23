@@ -151,6 +151,7 @@ def test_a_list_that_cannot_be_loaded_offers_to_try_again(
     out = _run_page(
         tmp_path,
         f"""
+byId("inp-search-query").value = "q";
 let tries = 0;
 routes["{route}"] = () => {{ tries += 1; return [500, {{ error: "boom" }}]; }};
 await click("{button}");
@@ -230,6 +231,7 @@ def test_a_failed_search_leaves_nothing_of_the_one_before(tmp_path: Path) -> Non
     out = _run_page(
         tmp_path,
         """
+byId("inp-search-query").value = "q";
 routes["/api/search"] = () => [200, { results: [{ note_rel_path: "about-A.md" }] }];
 await click("btn-search-run");
 out.first = byId("search-preview-box").hidden;
@@ -296,6 +298,7 @@ def test_a_reload_that_fails_says_so_in_the_page(
     out = _run_page(
         tmp_path,
         f"""
+byId("inp-search-query").value = "q";
 routes["{route}"] = () => [200, {json.dumps(filled)}];
 await click("{button}");
 activePage = {{ id: "tab-{tab}" }};
@@ -325,6 +328,7 @@ def test_with_no_vault_a_failed_load_asks_for_a_folder(
     out = _run_page(
         tmp_path,
         f"""
+byId("inp-search-query").value = "q";
 APP_STATE.readiness.vault_ready = false;
 routes["{route}"] = () => [400, {{ error: "no vault" }}];
 await click("{button}");
@@ -343,6 +347,7 @@ def test_a_folder_that_is_gone_offers_no_retry_and_blanks_no_card(tmp_path: Path
 const refuse = () => [400, { error: "gone", code: "folder_missing" }];
 routes["/api/inbox"] = refuse;
 routes["/api/search"] = refuse;
+byId("inp-search-query").value = "q";
 await click("btn-inbox-reload");
 out.inbox = [byId("inbox-list").textContent, byId("inbox-list").children.length];
 await click("btn-search-run");

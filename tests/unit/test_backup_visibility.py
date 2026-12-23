@@ -505,8 +505,10 @@ out.complete = byId("status-message").textContent;
 """,
     )
 
-    assert out["partial"].startswith("Compaction done in part: 1 note compacted.")
-    assert out["complete"] == "Compaction applied, 1 note compacted."
+    assert out["partial"] == (
+        "Done in part: 1 journal note archived. See the notes left aside below."
+    )
+    assert out["complete"] == "Monthly summaries written, 1 journal note archived."
 
 
 # review fixes

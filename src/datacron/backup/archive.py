@@ -366,6 +366,8 @@ class Snapshot:
     pending_operation: bool = False
     notices: list[Notice] = field(default_factory=list)
     documents_left_out: int = 0
+    # False when the count could not be made: the zero above then says nothing.
+    documents_counted: bool = True
     locked_seconds: float = 0.0
     # One handle for every read: opening a file is what costs under an antivirus.
     reader: IO[bytes] | None = None
@@ -1381,6 +1383,7 @@ def snapshot_vault(
             snapshot.documents_left_out = count_documents_left_out(sources, set(snapshot.files))
         except OSError:
             snapshot.documents_left_out = 0  # a courtesy count never fails a run
+            snapshot.documents_counted = False
         if snapshot.pending_operation:
             kept: dict[str, object] = {"count": INCOMPLETE_KEPT}
             snapshot.notices.append(Notice("backup.notice.pending_operation", kept))
