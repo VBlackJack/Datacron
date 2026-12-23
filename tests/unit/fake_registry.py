@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -49,10 +49,12 @@ class FakeRegistry:
                 raise FileNotFoundError(name)
             yield name
 
-        def open_existing(*arguments: object) -> object:
-            if arguments[1] not in self.keys:
-                raise FileNotFoundError(arguments[1])
-            return open_key(*arguments)  # type: ignore[arg-type]
+        def open_existing(
+            hive: object, name: str, reserved: int, access: int
+        ) -> AbstractContextManager[str]:
+            if name not in self.keys:
+                raise FileNotFoundError(name)
+            return open_key(hive, name, reserved, access)
 
         def query(key: str, name: str) -> tuple[str, int]:
             if name not in self.keys[key]:

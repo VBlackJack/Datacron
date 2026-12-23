@@ -29,6 +29,7 @@ import sys
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, NoReturn
 
@@ -50,16 +51,20 @@ from datacron.core.logger import get_logger
 from datacron.core.paths import assert_unlinked_host_path, sidecar_vault_config
 from datacron.core.policy import SystemPolicyError
 from datacron.i18n import DEFAULT_LOCALE
+from datacron.installer_state import same_folder
 from datacron.installers.mcp_clients import (
     SCOPE_USER,
     MCPClientError,
     discover_unregistration_targets,
     read_datacron_env,
 )
+from datacron.setup_wizard import registered_client_entries
 
 __all__ = [
     "EXIT_FAILURE",
     "EXIT_USAGE_ERROR",
+    "AssistantMemory",
+    "assistant_memory",
     "atomic_write_cli_output",
     "bind_cli_vault",
     "command_lines",
@@ -86,6 +91,12 @@ _CLICK_GLOBALS: Final[tuple[str, ...]] = ("typer._click.globals", "click.globals
 _MEMORY_VAULT_OPTION: Final[str] = "--memory-vault"
 # There, --memory-vault names the new folder to fill, not the one in use.
 _MEMORY_IS_DESTINATION: Final[str] = "migrate-memory"
+# `mcp serve` and `mcp install`, the two commands with --vault and no memory option.
+_SERVE: Final[str] = "serve"
+_DESKTOP_INSTALL: Final[str] = "install"
+_DESKTOP_SETUP: Final[tuple[str, ...]] = (
+    "datacron", "setup", "--client", "claude-desktop", "--scope", "user",
+)  # fmt: skip
 # The English answers stay accepted in French: scripts and habits type them.
 _YES_ANSWERS: Final[frozenset[str]] = frozenset({"o", "oui", "y", "yes"})
 _NO_ANSWERS: Final[frozenset[str]] = frozenset({"n", "non", "no"})
@@ -184,6 +195,34 @@ def _running_context() -> Any:
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class AssistantMemory:
+    """What the client entries of one vault say about a memory vault of its own."""
+
+    roots: list[Path]
+    unreadable: list[Path]
+    uncertain: bool
+
+
+def assistant_memory(vault_root: Path) -> AssistantMemory:
+    """Return the dedicated memory folders the client entries of this vault name.
+
+    ``uncertain`` is set when the entries could not all be read: one of them may
+    name a memory vault, so nothing may be advised as if there were none.
+    """
+    entries = registered_client_entries(vault_root)
+    if entries is None:
+        return AssistantMemory([], [], True)
+    roots: list[Path] = []
+    for entry in entries:
+        root = entry.memory_root
+        if root is None or same_folder(root, vault_root):
+            continue
+        if not any(same_folder(root, known) for known in roots):
+            roots.append(root)
+    return AssistantMemory(roots, list(entries.unreadable), bool(entries.unreadable))
+
+
 def _known_vaults() -> tuple[list[tuple[str, str | None]], list[str]]:
     """Return the ``(vault, memory)`` folders Datacron knows, and the files it could not read.
 
@@ -240,16 +279,37 @@ def _vault_hint() -> list[str]:
         and not destination
         and any(_MEMORY_VAULT_OPTION in param.opts for param in context.command.params)
     )
+    command = context.info_name if context is not None else None
     lines: list[str] = []
+    registrations: list[str] = []
+    named = 0
     for vault, memory in known:
+        if memory is not None and command == _DESKTOP_INSTALL:
+            # `mcp install` cannot name a memory vault and reads none: setup can.
+            registration = command_lines(
+                _DESKTOP_SETUP, [("--vault", vault), (_MEMORY_VAULT_OPTION, memory)]
+            )
+            if registration:
+                note = t(
+                    "cli.error.memory_needs_setup",
+                    vault=printable(vault),
+                    memory=printable(memory),
+                )
+                registrations.extend([note, *registration])
+            continue
         options = [("--vault", vault)]
         if memory is not None and takes_memory:
             options.append((_MEMORY_VAULT_OPTION, memory))
         added = command_lines([], options)
         lines.extend(added)
-        if added and memory is not None and not takes_memory and not destination:
+        named += bool(added)
+        # Only the server binds the memory vault the environment names.
+        if added and memory is not None and command == _SERVE:
             lines.append(t("cli.error.memory_by_variable", memory=memory))
-    return [*([t("cli.error.known_vaults"), *lines] if lines else []), *unread]
+    if lines:
+        header = "cli.error.known_vaults" if named == 1 else "cli.error.known_vaults_many"
+        lines.insert(0, t(header))
+    return [*lines, *registrations, *unread]
 
 
 def _fail_without_vault(exit_code: int, hint: Sequence[str] | None) -> NoReturn:
@@ -459,6 +519,7 @@ def bind_cli_vault(
     allow_policy_error: bool = False,
     default_empty_write_paths: bool = True,
     runbook_vault: Path | None = None,
+    hint: Sequence[str] | None = None,
 ) -> tuple[Path, Settings]:
     """Resolve one command's vault and bind its settings, the same way for every command.
 
@@ -481,7 +542,7 @@ def bind_cli_vault(
             if (cwd / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).exists():
                 vault_root = cwd
             else:
-                _fail_without_vault(error_exit_code, None)
+                _fail_without_vault(error_exit_code, hint)
         foreign_vault = env_vault is not None and env_vault != vault_root
         raw_env_mem = os.environ.get("DATACRON_MEMORY_ROOT", "").strip()
         eff_mem = (
@@ -492,7 +553,9 @@ def bind_cli_vault(
         return vault_root, fallback_policy_error_settings(
             vault_root, memory_root=eff_mem, runbook_vault=runbook_vault
         )
-    vault_root = resolve_vault_root(vault, base_settings, error_exit_code=error_exit_code)
+    vault_root = resolve_vault_root(
+        vault, base_settings, error_exit_code=error_exit_code, hint=hint
+    )
     if require_existing and not vault_root.is_dir():
         fail(t("cli.error.vault_not_found", path=vault_root), exit_code=EXIT_USAGE_ERROR)
     try:

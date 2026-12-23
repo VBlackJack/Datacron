@@ -272,6 +272,8 @@
       "create_folder_prompt": "This folder does not exist: {path}. Create it?",
       "created_folder": "New empty folder created: {path}",
       "switch_back_write_paths": "    It could also write in: {paths}. Allow these folders again by hand.",
+      "switch_back_more_rights": "    This command opens the three default folders: {defaults}. Writing was limited to: {held}. Afterwards, remove by hand any access that was not there before.",
+      "switch_back_snippet": "    Claude Code used {old}. The command below does not change it by itself: it only prints a configuration to paste into Claude Code.",
       "shortcuts_note_memory": "The Windows installer now remembers the new memory setting. The Start menu shortcuts keep the previous one until you run the installer again."
     },
     "status": {
@@ -288,6 +290,7 @@
       "index_unavailable": "cannot be opened -- another process may hold it, or the file is not readable",
       "index_built": "built ({notes} notes, {chunks} chunks)",
       "regex_ripgrep": "ripgrep ({path}, {source})",
+      "settings_unreadable": "  These settings could not be read: {files}. No command is proposed while they may name a memory vault.",
       "regex_fallback": "indexed fallback - ripgrep not found ({path}); install it or set DATACRON_RIPGREP_PATH to an absolute path",
       "vault_missing_hint": "Your notes were not touched. Is the drive connected, or was the folder renamed?",
       "memory_unreachable": "unknown: the memory vault was not found. Is the drive connected, or was the folder renamed?",
@@ -406,9 +409,11 @@
       "init_with_unbound_env_memory": "DATACRON_MEMORY_ROOT ({memory_root}) is set while DATACRON_VAULT_ROOT is unset, so init could write the configuration of that memory vault instead of the one you named. Unset DATACRON_MEMORY_ROOT, set DATACRON_VAULT_ROOT to the vault that memory root belongs to, or use datacron setup with --memory-vault or --single-vault.",
       "setup_force_with_unbound_env_memory": "DATACRON_MEMORY_ROOT ({memory_root}) is set while DATACRON_VAULT_ROOT is unset, so setup would use that memory vault, and --force or --reset would overwrite or delete its configuration and index. Pass --memory-vault explicitly, pass --single-vault, or unset DATACRON_MEMORY_ROOT.",
       "known_vaults": "Datacron knows the vault below. To run the command on it, add this to your command:",
+      "known_vaults_many": "Datacron knows these vaults. Add the line of the one you want to your command:",
       "no_vault_known": "No vault was found in the settings of your AI assistants or of the panel. If you have none yet: datacron setup",
       "settings_unreadable": "These settings could not be read, so a vault they name is not shown: {files}",
-      "memory_by_variable": "  This vault keeps its memory in {memory}. This command has no --memory-vault option: set DATACRON_MEMORY_ROOT to that folder first."
+      "memory_by_variable": "  This vault keeps its memory in {memory}. This command has no --memory-vault option: set DATACRON_MEMORY_ROOT to that folder first.",
+      "memory_needs_setup": "The vault {vault} keeps its memory in {memory}, which `datacron mcp install` cannot name. To register Claude Desktop with both folders, run:"
     },
     "eval": {
       "failed": "Evaluation failed: {detail}",

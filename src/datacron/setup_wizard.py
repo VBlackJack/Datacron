@@ -1154,11 +1154,16 @@ def _wanted_write_folders(plan: SetupPlan) -> list[tuple[str, Path]]:
     vault = plan.vault_path.expanduser().resolve()
     memory = plan.memory_vault_path
     own = set(default_write_paths(vault))
+    roots = [vault]
     if memory is not None:
-        own.update(default_write_paths(vault, memory.expanduser().resolve()))
+        roots.append(memory.expanduser().resolve())
+        own.update(default_write_paths(vault, roots[-1]))
+    # A preset fills in this one: nobody typed it, so nobody is asked about it.
+    own.update(root / RUNBOOKS_SUBFOLDER_NAME for root in roots)
     wanted: list[tuple[str, Path]] = []
-    if plan.runbook_vault_path is not None:
-        wanted.append((FOLDER_RUNBOOK, plan.runbook_vault_path))
+    runbook = plan.runbook_vault_path
+    if runbook is not None and runbook.expanduser().resolve() not in own:
+        wanted.append((FOLDER_RUNBOOK, runbook))
     wanted.extend(
         (FOLDER_WRITE, path) for path in plan.write_paths if path.expanduser().resolve() not in own
     )

@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import typer
 from typer.testing import CliRunner, Result
 
 from datacron import cli, cli_backup, cli_support, doctor, installer_state, setup_wizard
@@ -32,7 +33,7 @@ from datacron.backup_health import BackupHealth
 from datacron.cli import app
 from datacron.config_contract import read_companion_profile
 from datacron.i18n import t
-from datacron.installers.claude_desktop import MCPServerInvocation
+from datacron.installers.claude_desktop import MCPServerInvocation, config_path_for_platform
 
 from .fake_registry import FakeRegistry
 
@@ -451,6 +452,58 @@ def test_doctor_names_the_memory_vault_of_the_assistants(tmp_path: Path) -> None
     assert not [command for command in commands if command.startswith("datacron init")]
 
 
+def _break_gemini() -> Path:
+    """Leave a client file that cannot be read in the isolated profile."""
+    config = Path.home() / ".gemini" / "settings.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("{broken", encoding="utf-8")
+    return config
+
+
+def _init_commands(output: str) -> list[str]:
+    return [line for line in _doctor_commands(output) if line.startswith("datacron init")]
+
+
+def test_doctor_and_status_print_no_init_when_a_client_file_is_unreadable(
+    tmp_path: Path,
+) -> None:
+    vault = _folder(tmp_path, "notes")
+    command = f'datacron init "{vault.resolve()}"'
+    assert command in _init_commands(_invoke("doctor", "--vault", vault).output)
+    assert command in _doctor_commands(_invoke("status", "--vault", vault).output)
+    config = _break_gemini()
+
+    doctor_run = _invoke("doctor", "--vault", vault)
+    status_run = _invoke("status", "--vault", vault)
+
+    assert not _init_commands(doctor_run.output)
+    assert "    datacron " not in status_run.output
+    assert "`datacron init`" not in status_run.output
+    assert t("cli.status.settings_unreadable", files=config) in status_run.output
+
+
+def test_doctor_prints_no_init_when_the_shell_names_another_vault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, memory = _folder(tmp_path, "notes"), _folder(tmp_path, "memory")
+    _register(vault.resolve(), memory=memory.resolve())
+    monkeypatch.setenv("DATACRON_VAULT_ROOT", str(_folder(tmp_path, "other")))
+
+    assert not _init_commands(_invoke("doctor", "--vault", vault).output)
+
+
+def test_doctor_reads_the_entries_when_the_report_borrowed_no_memory_vault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shell naming the notes as their own memory vault borrows nothing from the entries."""
+    vault, memory = _folder(tmp_path, "notes"), _folder(tmp_path, "memory")
+    _register(vault.resolve(), memory=memory.resolve())
+    monkeypatch.setenv("DATACRON_VAULT_ROOT", str(vault))
+    monkeypatch.setenv("DATACRON_MEMORY_ROOT", str(vault))
+
+    assert not _init_commands(_invoke("doctor", "--vault", vault).output)
+
+
 # The installer's markers and probe
 
 
@@ -719,6 +772,15 @@ def test_moving_the_assistants_asks_first_and_defaults_to_no(tmp_path: Path) -> 
     assert not (new / ".datacron").exists()
 
 
+_MORE_RIGHTS = "three default folders"
+
+
+def _more_rights(vault: Path, held: str) -> str:
+    """Return the line that says the way back opens more than the entry held."""
+    defaults = ", ".join(str(vault / name) for name in ("_memory", "_drafts", "_journal"))
+    return t("cli.setup.switch_back_more_rights", defaults=defaults, held=held)
+
+
 def _switch_back(output: str) -> list[str]:
     return [line.strip() for line in output.splitlines() if line.startswith("    datacron setup")]
 
@@ -786,6 +848,8 @@ def test_the_way_back_restores_the_write_right_and_the_runbooks(tmp_path: Path) 
     after = _env(config)
     for name in ("DATACRON_VAULT_ROOT", "DATACRON_WRITE_PATHS", "DATACRON_RUNBOOK_VAULT"):
         assert after[name] == before[name]
+    # It held the three default folders: the command gives nothing more.
+    assert _MORE_RIGHTS not in moved.output
 
 
 def test_folders_of_its_own_are_named_for_the_way_back(tmp_path: Path) -> None:
@@ -800,6 +864,58 @@ def test_folders_of_its_own_are_named_for_the_way_back(tmp_path: Path) -> None:
 
     assert t("cli.setup.switch_back_write_paths", paths=custom) in result.output
     assert "--enable-write" in _switch_back(result.output)[0]
+    assert _more_rights(old.resolve(), custom) in result.output.splitlines()
+
+
+def test_the_way_back_says_when_it_opens_more_than_was_held(tmp_path: Path) -> None:
+    old, new = _folder(tmp_path, "old"), _folder(tmp_path, "new")
+    config = _register(old.resolve(), write=True)
+    drafts = str(old.resolve() / "_drafts")
+
+    result = _setup(new, "--client", "cursor")
+
+    assert _more_rights(old.resolve(), drafts) in result.output.splitlines()
+    (command,) = _switch_back(result.output)
+    words = shlex.split(command, posix=False)
+    _invoke(*[word.strip('"') for word in words[1:]], "--yes", "--no-index")
+    opened = _env(config)["DATACRON_WRITE_PATHS"].split(os.pathsep)
+    assert len(opened) == 3
+    assert drafts in opened
+
+
+def test_a_whole_vault_right_is_not_called_narrower_than_the_defaults(tmp_path: Path) -> None:
+    old, new = _folder(tmp_path, "old"), _folder(tmp_path, "new")
+    config = _register(old.resolve(), write=True)
+    data = json.loads(config.read_text(encoding="utf-8"))
+    data["mcpServers"]["datacron"]["env"]["DATACRON_WRITE_PATHS"] = str(old.resolve())
+    config.write_text(json.dumps(data), encoding="utf-8")
+
+    result = _setup(new, "--client", "cursor")
+
+    assert _MORE_RIGHTS not in result.output
+    assert t("cli.setup.switch_back_write_paths", paths=old.resolve()) in result.output
+
+
+def test_the_way_back_of_claude_code_is_not_presented_as_done_by_the_command(
+    tmp_path: Path,
+) -> None:
+    old, new = _folder(tmp_path, "old"), _folder(tmp_path, "new")
+    (Path.home() / ".claude.json").write_text(
+        json.dumps(
+            {"mcpServers": {"datacron": {"env": {"DATACRON_VAULT_ROOT": str(old.resolve())}}}}
+        ),
+        encoding="utf-8",
+    )
+    _register(old.resolve(), write=True)
+
+    result = _setup(new, "--client", "all")
+
+    lines = result.output.splitlines()
+    sentence = t("cli.setup.switch_back_snippet", old=old.resolve())
+    assert lines.count(sentence) == 1, result.output
+    assert lines[lines.index(sentence) + 1] == (
+        f'    datacron setup --client claude-code --scope user --vault "{old.resolve()}"'
+    )
 
 
 def test_a_claude_code_snippet_moves_nothing(tmp_path: Path) -> None:
@@ -830,6 +946,24 @@ def test_a_declined_runbooks_folder_is_not_created(tmp_path: Path) -> None:
 
     assert t("cli.setup.create_folder_prompt", path=books.resolve()) in result.output
     assert not books.exists()
+
+
+@pytest.mark.parametrize("dedicated", [False, True])
+def test_the_runbooks_folder_of_a_preset_is_not_asked_about(
+    tmp_path: Path, dedicated: bool
+) -> None:
+    vault = _folder(tmp_path, "notes")
+    memory = ["--memory-vault", _folder(tmp_path, "memory")] if dedicated else []
+
+    result = _invoke(
+        "setup", "--vault", vault, "--client", "none", "--no-index",
+        "--preset", "team-runbook", *memory, keys="\n" * 20,
+    )  # fmt: skip
+
+    books = (tmp_path / "memory" if dedicated else vault).resolve() / "_runbooks"
+    assert t("cli.setup.create_folder_prompt", path=books) not in result.output
+    assert t("cli.setup.stopped") not in result.output
+    assert (vault / ".datacron").exists() or dedicated
 
 
 def test_an_unattended_setup_says_the_write_folders_it_created(tmp_path: Path) -> None:
@@ -872,7 +1006,7 @@ def test_the_new_texts_follow_the_word_table(language: str, memory: str, assista
     ("command", "takes_memory", "destination"),
     [
         (["export", "archive.zip"], True, False),
-        (["mcp", "install", "--client", "cursor"], False, False),
+        (["mcp", "serve"], False, False),
         (["migrate-memory", "--memory-vault", "fresh"], False, True),
     ],
 )
@@ -896,6 +1030,71 @@ def test_the_hint_only_says_what_to_add(
     assert "    datacron" not in result.stderr
     by_variable = t("cli.error.memory_by_variable", memory=str(memory.resolve()))
     assert (by_variable in result.stderr) is (not takes_memory and not destination)
+
+
+def test_mcp_install_gives_the_command_that_keeps_the_memory_vault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, memory = _folder(tmp_path, "notes"), _folder(tmp_path, "memory")
+    _invoke(
+        "setup", "--vault", vault, "--memory-vault", memory, "--client", "none",
+        "--yes", "--no-index",
+    )  # fmt: skip
+    _register(vault.resolve(), memory=memory.resolve())
+    monkeypatch.chdir(tmp_path)
+
+    refused = _invoke("mcp", "install", "--client", "claude-desktop", expect=1)
+
+    lines = refused.stderr.splitlines()
+    note = t("cli.error.memory_needs_setup", vault=vault.resolve(), memory=memory.resolve())
+    command = lines[lines.index(note) + 1].strip()
+    assert command == (
+        "datacron setup --client claude-desktop --scope user "
+        f'--vault "{vault.resolve()}" --memory-vault "{memory.resolve()}"'
+    )
+    assert "DATACRON_MEMORY_ROOT" not in refused.stderr
+    assert t("cli.error.known_vaults") not in refused.stderr
+    assert _added(("--vault", vault.resolve())) not in lines
+
+    words = shlex.split(command, posix=False)
+    _invoke(*[word.strip('"') for word in words[1:]], "--yes", "--no-index")
+
+    env = _env(config_path_for_platform())
+    assert env["DATACRON_VAULT_ROOT"] == str(vault.resolve())
+    assert env["DATACRON_MEMORY_ROOT"] == str(memory.resolve())
+
+
+def test_several_known_vaults_are_announced_in_the_plural(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = _folder(tmp_path, "one"), _folder(tmp_path, "two")
+    _register(first.resolve())
+    _register(second.resolve(), name="gemini")
+    monkeypatch.chdir(tmp_path)
+
+    result = _invoke("index", expect=1)
+
+    lines = result.stderr.splitlines()
+    assert t("cli.error.known_vaults_many") in lines
+    assert t("cli.error.known_vaults") not in lines
+    assert _added(("--vault", first.resolve())) in lines
+    assert _added(("--vault", second.resolve())) in lines
+
+
+def test_the_server_program_gives_no_argument_to_add(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    vault = _folder(tmp_path, "notes")
+    _register(vault.resolve())
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(typer.Exit):
+        cli.mcp_entry()
+
+    printed = capsys.readouterr()
+    assert not printed.out
+    assert t("cli.error.no_vault_root") in printed.err
+    assert str(vault.resolve()) not in printed.err
 
 
 def test_the_hint_names_the_vault_of_the_panel(

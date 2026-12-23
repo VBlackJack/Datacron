@@ -147,6 +147,7 @@ from datacron.scrubber import CanaryInitializationError, ScrubState, initialize_
 from datacron.setup_wizard import (
     CLIENT_ALL,
     CLIENT_CHOICES,
+    CLIENT_CLAUDE_CODE,
     CLIENT_NONE,
     DEFAULT_WRITE_SUBFOLDERS,
     DURABILITY_MIXED,
@@ -168,7 +169,6 @@ from datacron.setup_wizard import (
     existing_client_settings,
     folders_to_create,
     get_user_write_env,
-    registered_client_entries,
     resolve_policy_tool_profile,
     run_setup,
     vaults_being_left,
@@ -582,7 +582,7 @@ def status(
     note_count = len(asyncio.run(reader.stat_notes()))
     memory = settings.memory_root
     dedicated = memory if memory is not None and memory != vault_root else None
-    elsewhere = _assistant_memory_roots(vault_root) if dedicated is None else []
+    assistants = cli_support.assistant_memory(vault_root) if dedicated is None else None
 
     db_path = sidecar_index_db(vault_root, settings=settings)
     index_status = asyncio.run(_index_status_label(db_path))
@@ -598,7 +598,7 @@ def status(
             f"{prefix}={path}" for prefix, path in sorted(settings.extra_read_vaults.items())
         )
         _print(t("cli.status.extra_vaults", extra_vaults=extra_str))
-    _print_initialized(vault_root, dedicated, elsewhere, initialized=config is not None)
+    _print_initialized(vault_root, dedicated, assistants, initialized=config is not None)
     if config is not None:
         _print(f"  vault_id:   {config.vault_id or t('cli.common.unknown')}")
         _print(t("cli.status.created_line", created=config.created or t("cli.common.unknown")))
@@ -628,26 +628,21 @@ def _print_command(command: Sequence[str], options: Sequence[tuple[str, Path | s
         _print(line)
 
 
-def _assistant_memory_roots(vault_root: Path) -> list[Path]:
-    """Return the dedicated memory folders the client entries of this vault name."""
-    roots: list[Path] = []
-    for entry in registered_client_entries(vault_root) or []:
-        root = entry.memory_root
-        if root is None or same_folder(root, vault_root):
-            continue
-        if not any(same_folder(root, known) for known in roots):
-            roots.append(root)
-    return roots
-
-
 def _print_initialized(
-    vault_root: Path, dedicated: Path | None, elsewhere: list[Path], *, initialized: bool
+    vault_root: Path,
+    dedicated: Path | None,
+    assistants: cli_support.AssistantMemory | None,
+    *,
+    initialized: bool,
 ) -> None:
     """Say whether the vault is set up, and what to run only when running it is safe.
 
     A memory folder that cannot be reached, or that the assistants keep elsewhere,
-    gets no command: ``init`` would start an empty one beside the notes.
+    gets no command: ``init`` would start an empty one beside the notes. So does a
+    client file that cannot be read, which may name one.
     """
+    elsewhere = [] if assistants is None else assistants.roots
+    uncertain = assistants is not None and assistants.uncertain
     unreachable = dedicated is not None and not dedicated.is_dir()
     lost = any(not root.is_dir() for root in elsewhere)
     if initialized:
@@ -656,12 +651,15 @@ def _print_initialized(
         state = t("cli.status.memory_unreachable")
     elif elsewhere:
         state = t("cli.status.memory_elsewhere")
-    elif dedicated is not None:
+    elif dedicated is not None or uncertain:
         state = t("cli.setup.answer_no")
     else:
         state = t("cli.status.not_initialized")
     _print(t("cli.status.initialized_line", state=state))
-    if not initialized and not unreachable and not elsewhere:
+    if not initialized and assistants is not None and assistants.unreadable:
+        files = ", ".join(str(path) for path in assistants.unreadable)
+        _print(t("cli.status.settings_unreadable", files=files))
+    if not initialized and not unreachable and not elsewhere and not uncertain:
         if dedicated is None:
             _print_command(_INIT_COMMAND, [("", vault_root)])
         else:
@@ -2504,17 +2502,39 @@ def _print_switch_back(left: Sequence[AssistantEntry], client: str) -> None:
     for entry in reachable[:1] if together else reachable:
         command = [*_SETUP_COMMAND, "--client", CLIENT_ALL if together else entry.client_id]
         command += ["--scope", INSTALL_SCOPE_USER]
+        # Setup only prints a snippet for Claude Code alone: running it moves nothing.
+        if entry.client_id == CLIENT_CLAUDE_CODE and not together:
+            _print(t("cli.setup.switch_back_snippet", old=entry.vault))
         if entry.can_write:
             command.append("--enable-write")
         options = _vault_options(entry.vault, entry.memory)
         if entry.runbook is not None:
             options.append(("--runbook-vault", entry.runbook))
         _print_command(command, options)
-        own = default_write_paths(entry.vault, entry.memory)
-        custom = [p for p in entry.write_paths if not any(same_folder(p, d) for d in own)]
-        if entry.can_write and custom:
-            paths = ", ".join(str(path) for path in custom)
-            _print(t("cli.setup.switch_back_write_paths", paths=paths))
+        if entry.can_write:
+            _print_write_differences(entry)
+
+
+def _print_write_differences(entry: AssistantEntry) -> None:
+    """Say where ``--enable-write`` does not give back the folders ``entry`` could write in.
+
+    It always opens the three default folders, which is more than an entry held
+    that wrote in fewer or other folders, and it opens no folder of the person's own.
+    """
+    defaults = default_write_paths(entry.vault, entry.memory)
+    held = [path.resolve() for path in entry.write_paths]
+    if not all(any(d.resolve().is_relative_to(h) for h in held) for d in defaults):
+        _print(
+            t(
+                "cli.setup.switch_back_more_rights",
+                defaults=", ".join(str(path) for path in defaults),
+                held=", ".join(str(path) for path in entry.write_paths),
+            )
+        )
+    custom = [p for p in entry.write_paths if not any(same_folder(p, d) for d in defaults)]
+    if custom:
+        paths = ", ".join(str(path) for path in custom)
+        _print(t("cli.setup.switch_back_write_paths", paths=paths))
 
 
 def _print_installer_markers(result: SetupResult, *, wanted: bool) -> None:
@@ -4423,7 +4443,8 @@ def mcp_entry() -> None:
         typer.echo(t("cli.config.invalid", detail=configuration_error_detail(exc)), err=True)
         raise SystemExit(1) from None
     # Same binding as `mcp serve`; the server keeps its own write-path policy.
-    vault_root, settings = _bind_cli_vault(None, None, default_empty_write_paths=False)
+    # This program reads no argument, so no hint may tell to add one to its command.
+    vault_root, settings = _bind_cli_vault(None, None, default_empty_write_paths=False, hint=[])
     _LOGGER.info("datacron-mcp script entry starting (vault=%s)", vault_root)
     from datacron.mcp.server import run_stdio  # noqa: PLC0415
 

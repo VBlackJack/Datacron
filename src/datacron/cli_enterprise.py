@@ -33,6 +33,7 @@ from datacron.cli_locale import cli_locale
 from datacron.cli_locale import ct as t
 from datacron.cli_support import (
     EXIT_USAGE_ERROR,
+    assistant_memory,
     atomic_write_cli_output,
     bind_cli_vault,
     command_lines,
@@ -262,7 +263,11 @@ def _doctor_command(
             return command_lines(command, options)
     # init takes no memory vault, so a dual layout gets no init command.
     if dedicated is None and remediation == t("doctor_check.config_absent_fix"):
-        return command_lines(("datacron", "init"), [("", vault)])
+        # The entries are read again: they can name a memory vault the report
+        # did not borrow, when the shell names another vault.
+        assistants = assistant_memory(vault)
+        if not assistants.uncertain and not assistants.roots:
+            return command_lines(("datacron", "init"), [("", vault)])
     return []
 
 
