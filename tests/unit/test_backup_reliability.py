@@ -2495,6 +2495,27 @@ def test_the_companion_profile_under_an_unresolved_home_is_said_not_raised(
     }
 
 
+@pytest.mark.parametrize("variable", [ENV_BACKUP_CONFIG, ENV_COMPANION_CONFIG])
+def test_a_link_loop_is_not_said_to_be_an_unresolved_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    monkeypatch.delenv(ENV_BACKUP_CONFIG, raising=False)
+    monkeypatch.delenv(ENV_COMPANION_CONFIG, raising=False)
+    monkeypatch.setenv(variable, str(tmp_path / "loop.json"))
+
+    def looping(path: Path, strict: bool = False) -> Path:
+        # What Path.resolve raises for a link loop before Python 3.13.
+        raise RuntimeError(f"Symlink loop from {path.name!r}")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(Path, "resolve", looping)
+        with pytest.raises(BackupError) as refused:
+            backup_config_path()
+
+    assert refused.value.key == "backup.error.configuration"
+    assert refused.value.params == {"detail": f"{variable}: Symlink loop from 'loop.json'"}
+
+
 @pytest.mark.parametrize("variable", ["DATACRON_LOG_DIR", "DATACRON_WRITE_PATHS"])
 @pytest.mark.parametrize(
     "command", [("doctor",), ("status",), ("backup", "list")], ids=["doctor", "status", "list"]

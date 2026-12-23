@@ -152,9 +152,14 @@ def backup_config_path() -> Path:
         # With neither variable set, no setting is at fault and none is named.
         if not override:
             raise
-        raise BackupError(
-            "backup.error.home_unresolved", variable=variable, value=override
-        ) from exc
+        try:
+            Path(override).expanduser()
+        except RuntimeError:
+            raise BackupError(
+                "backup.error.home_unresolved", variable=variable, value=override
+            ) from exc
+        # Python 3.11 raises RuntimeError for a link loop too: the home is not at fault.
+        raise BackupError("backup.error.configuration", detail=f"{variable}: {exc}") from exc
 
 
 def profile_key(memory_base: Path) -> str:
