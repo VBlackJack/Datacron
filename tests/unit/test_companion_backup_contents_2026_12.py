@@ -365,3 +365,26 @@ out.reserves = verifyReserves({ status: "verified", files: 5, held: 3 });
     assert said["unknown"] in out["unknown"]
     assert said["checked"] in out["checked"]
     assert out["reserves"] == []
+
+
+@needs_node
+def test_the_card_on_screen_takes_what_the_list_counted(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _LISTED
+        + """
+const copy = { date: "2026-12-20T10:00:00+00:00", folder: "D:/copies" };
+APP_STATE.backup = { state: "ok", last_copy: copy };
+const answer = two({ card: Object.assign({ notes: { held: 0, left_out: null },
+  holding: { date: "2026-12-01T10:00:00+00:00", folder: "E:/S", held: 3 } }, copy) });
+routes["/api/backup/archives"] = () => [200, answer];
+renderBackup(APP_STATE.backup);
+out.before = byId("backup-last").textContent;
+await click("btn-backup-list");
+out.after = byId("backup-last").textContent;
+""",
+    )
+
+    assert "other notes" not in out["before"]
+    assert "It holds none of your other notes." in out["after"]
+    assert out["after"].endswith("), in E:/S, holds 3 of your other notes.")

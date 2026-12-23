@@ -4960,7 +4960,8 @@ async function loadBackupList() {
     const shown = APP_STATE && APP_STATE.backup;
     if (BACKUP_LIST.card && shown && shown.last_copy) {
       shown.last_copy = BACKUP_LIST.card;
-      setLine("backup-last", backupLastCopy(shown));
+      // The whole card: its badge judges the same copy as its line.
+      renderBackup(shown, APP_STATE.read_only);
     }
     // A check started before this page was loaded, or in another window: followed here
     // too, so that its result is said and the backup buttons wait.
