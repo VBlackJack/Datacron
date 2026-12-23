@@ -56,8 +56,8 @@ _WINDOWS_RESERVED_NAMES: Final[frozenset[str]] = WINDOWS_RESERVED_NAMES
 _WRITES_DISABLED_MESSAGE: Final[str] = (
     "writes disabled -- set DATACRON_WRITE_PATHS; to turn writes on, the user reruns the "
     "Datacron installer and chooses write access, or opens Datacron Companion > MCP "
-    "Clients, ticks Enable confined write tools and clicks Configure Selected Client, "
-    "then restarts the MCP client"
+    "Clients, ticks Let these assistants write notes (only in _memory, _drafts and "
+    "_journal) and clicks Configure, then restarts the MCP client"
 )
 # Markdown ATX headings run from one to six hash marks; every heading selector shares it.
 MAX_HEADING_LEVEL: Final[int] = 6

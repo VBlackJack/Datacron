@@ -104,10 +104,10 @@ def test_writes_disabled_guidance_names_the_user_route() -> None:
     english = _dig(_catalog("en"), "guidance.health.writes_disabled")
     french = _dig(_catalog("fr"), "guidance.health.writes_disabled")
 
-    for label in ("MCP Clients", "Enable confined write tools", "Configure Selected Client"):
-        assert label in english
-    for label in ("Clients MCP", "Activer les outils d'écriture confinés"):
-        assert label in french
+    for locale, guidance in (("en", english), ("fr", french)):
+        catalog = _catalog(locale)
+        for key in ("nav.mcp", "mcp.enable_write_label", "mcp.configure_button"):
+            assert _dig(catalog, f"companion.{key}") in guidance
     assert "installer" in english
 
 

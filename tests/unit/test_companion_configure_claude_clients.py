@@ -37,7 +37,7 @@ from datacron.installers.claude_desktop import (
     MCPServerInvocation,
     config_path_for_platform,
 )
-from datacron.installers.mcp_clients import InstallOutcome
+from datacron.installers.mcp_clients import InstallOutcome, client_display_name
 from datacron.migration import (
     MigrationResult,
     client_reconfiguration_failed,
@@ -218,13 +218,8 @@ def test_configure_reports_a_claude_client_that_is_not_detected(
 
     assert result["installed"] == []
     assert result["errors"] == []
-    expected = t(
-        "cli.setup.client_not_detected",
-        locale=locale,
-        client=repr(client),
-        scope=repr("both"),
-    )
-    assert expected in result["warnings"]
+    expected = t("companion.mcp.warn_not_found", locale=locale, names=client_display_name(client))
+    assert result["warnings"] == [expected]
 
 
 # --- d. Command resolution failure --------------------------------------------------------
@@ -376,7 +371,8 @@ def test_configure_claude_code_inherits_the_memory_vault_of_its_entry(
 
     result = _configure(profile, _CLAUDE_CODE, "user")
 
-    kept = t("cli.setup.memory_vault_kept", locale="en", path=str(memory))
+    page = t("companion.nav.vaults", locale="en")
+    kept = t("companion.mcp.warn_memory_kept", locale="en", path=str(memory), page=page)
     assert kept in result["warnings"]
     assert _datacron_env(claude_config)[_ENV_MEMORY_ROOT] == str(memory)
 
