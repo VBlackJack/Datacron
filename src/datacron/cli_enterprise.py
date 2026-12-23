@@ -47,6 +47,7 @@ from datacron.config_contract import (
     ConfigPendingBatchError,
     ConfigValidationError,
 )
+from datacron.core.config import SIDECAR_DIR_NAME, VAULT_CONFIG_FILENAME
 from datacron.core.operation_log import OperationLogError
 from datacron.core.policy import EnterprisePolicy, SystemPolicyError, load_system_policy
 from datacron.core.regex_safety import validate_secret_redaction_patterns
@@ -253,6 +254,13 @@ def _doctor_command(
     options: list[tuple[str, Path | str]] = [("--vault", vault)]
     if dedicated is not None:
         options.append(("--memory-vault", dedicated))
+    # Notes without a configuration of their own may belong to a memory vault the
+    # report did not borrow: the shell names another vault, or the notes as their
+    # own memory vault. Each command below would then start an empty one beside them.
+    if dedicated is None and not (vault / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).is_file():
+        assistants = assistant_memory(vault)
+        if assistants.uncertain or assistants.roots:
+            return []
     commands = {
         "doctor_check.index_absent_fix": ("datacron", "index"),
         "doctor_check.index_invalid_fix": ("datacron", "reindex"),
@@ -263,11 +271,7 @@ def _doctor_command(
             return command_lines(command, options)
     # init takes no memory vault, so a dual layout gets no init command.
     if dedicated is None and remediation == t("doctor_check.config_absent_fix"):
-        # The entries are read again: they can name a memory vault the report
-        # did not borrow, when the shell names another vault.
-        assistants = assistant_memory(vault)
-        if not assistants.uncertain and not assistants.roots:
-            return command_lines(("datacron", "init"), [("", vault)])
+        return command_lines(("datacron", "init"), [("", vault)])
     return []
 
 

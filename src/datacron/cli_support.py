@@ -284,6 +284,13 @@ def _vault_hint() -> list[str]:
     registrations: list[str] = []
     named = 0
     for vault, memory in known:
+        if (
+            memory is None
+            and command == _DESKTOP_INSTALL
+            and any(other is not None and same_folder(vault, held) for held, other in known)
+        ):
+            # Registering this vault alone would leave its memory vault behind.
+            continue
         if memory is not None and command == _DESKTOP_INSTALL:
             # `mcp install` cannot name a memory vault and reads none: setup can.
             registration = command_lines(
@@ -301,8 +308,10 @@ def _vault_hint() -> list[str]:
         if memory is not None and takes_memory:
             options.append((_MEMORY_VAULT_OPTION, memory))
         added = command_lines([], options)
-        lines.extend(added)
-        named += bool(added)
+        # Two assistants may hold one vault differently and still give one line here.
+        unsaid = [line for line in added if line not in lines]
+        lines.extend(unsaid)
+        named += bool(unsaid)
         # Only the server binds the memory vault the environment names.
         if added and memory is not None and command == _SERVE:
             lines.append(t("cli.error.memory_by_variable", memory=memory))

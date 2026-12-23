@@ -2498,19 +2498,28 @@ def _print_switch_back(left: Sequence[AssistantEntry], client: str) -> None:
         return
     settings = {(e.vault, e.memory, e.runbook, e.can_write, e.write_paths) for e in left}
     together = client == CLIENT_ALL and len(settings) == 1
-    _print(t("cli.setup.switch_back"))
+    printable_commands: list[tuple[AssistantEntry, list[str]]] = []
     for entry in reachable[:1] if together else reachable:
         command = [*_SETUP_COMMAND, "--client", CLIENT_ALL if together else entry.client_id]
         command += ["--scope", INSTALL_SCOPE_USER]
-        # Setup only prints a snippet for Claude Code alone: running it moves nothing.
-        if entry.client_id == CLIENT_CLAUDE_CODE and not together:
-            _print(t("cli.setup.switch_back_snippet", old=entry.vault))
         if entry.can_write:
             command.append("--enable-write")
         options = _vault_options(entry.vault, entry.memory)
         if entry.runbook is not None:
             options.append(("--runbook-vault", entry.runbook))
-        _print_command(command, options)
+        lines = cli_support.command_lines(command, options)
+        # A folder a terminal cannot show as it is gets no command, so no sentence about one.
+        if lines:
+            printable_commands.append((entry, lines))
+    if not printable_commands:
+        return
+    _print(t("cli.setup.switch_back"))
+    for entry, lines in printable_commands:
+        # Setup only prints a snippet for Claude Code alone: running it moves nothing.
+        if entry.client_id == CLIENT_CLAUDE_CODE and not together:
+            _print(t("cli.setup.switch_back_snippet", old=entry.vault))
+        for line in lines:
+            _print(line)
         if entry.can_write:
             _print_write_differences(entry)
 
@@ -3693,10 +3702,10 @@ def mcp_install(
     """Write the Datacron MCP server entry into a target client's config."""
     settings = enforce_system_policy(get_settings())
     _, active_policy = load_system_policy()
-    vault_root = _resolve_vault_root(vault, settings)
-
+    # Before the vault is looked for: the advice given then is about Claude Desktop.
     if client != "claude-desktop":
         _error(t("cli.mcp.unknown_client", client=repr(client)))
+    vault_root = _resolve_vault_root(vault, settings)
 
     from datacron.core.paths import is_within  # noqa: PLC0415
     from datacron.installers.claude_desktop import (  # noqa: PLC0415
