@@ -1110,7 +1110,8 @@
       "when_yesterday": "hier à {time}",
       "old_window": "Cette page vient d'un Companion précédent. Fermez-la et utilisez la fenêtre la plus récente.",
       "config_invalid_page": "VAULT.yaml n'est pas valide : cette page ne peut pas être chargée. Corrigez-le dans les Réglages.",
-      "disabled_filter_pending": "Appliquez d'abord le filtre : appuyez sur Entrée ou quittez son champ."
+      "disabled_filter_pending": "Appliquez d'abord le filtre : appuyez sur Entrée ou quittez son champ.",
+      "label_value": "{label} : {value}"
     },
     "nav": {
       "primary_aria": "Navigation principale",
@@ -1361,8 +1362,8 @@
       "error_details": "Détails techniques : {detail}",
       "results_found_one": "{count} note trouvée.",
       "results_found_other": "{count} notes trouvées.",
-      "results_limited_one": "Affichage de la première note ; il peut y en avoir d'autres. Précisez la recherche.",
-      "results_limited_other": "Affichage des {count} premières notes ; il peut y en avoir d'autres. Précisez la recherche.",
+      "results_limited_one": "Affichage de la première note ; il peut y en avoir d'autres. Pour en voir d'autres, précisez la recherche ou indiquez un dossier.",
+      "results_limited_other": "Affichage des {count} premières notes ; il peut y en avoir d'autres. Pour en voir d'autres, précisez la recherche ou indiquez un dossier.",
       "results_dropped_one": "{count} note modifiée depuis l'indexation a été écartée : synchronisez l'index.",
       "results_dropped_other": "{count} notes modifiées depuis l'indexation ont été écartées : synchronisez l'index.",
       "results_unreadable_one": "{count} note verrouillée ou illisible a été laissée hors de la recherche.",
@@ -1396,7 +1397,15 @@
       "others_first_one": "Seul le premier passage est affiché ; {count} autre passage correspond dans cette note.",
       "others_first_other": "Seul le premier passage est affiché ; {count} autres passages correspondent dans cette note.",
       "others_first_floor_one": "Seul le premier passage est affiché ; au moins {count} autre passage correspond dans cette note.",
-      "others_first_floor_other": "Seul le premier passage est affiché ; au moins {count} autres passages correspondent dans cette note."
+      "others_first_floor_other": "Seul le premier passage est affiché ; au moins {count} autres passages correspondent dans cette note.",
+      "title_only": "Trouvé dans un titre seulement",
+      "title_only_preview": "Aucun passage de cette note ne contient le mot : son titre ou l'un de ses intertitres le contient.",
+      "match_in_title": "Le passage affiché correspond par son titre ou son intertitre.",
+      "holding_one": "{count} passage de cette note contient le mot.",
+      "holding_other": "{count} passages de cette note contiennent le mot.",
+      "maybe_not_indexed": "Si vous venez de modifier vos notes, mettez l'index à jour.",
+      "update_index": "Mettre l'index à jour",
+      "search_in_folder": "Chercher dans {folder}"
     },
     "graph": {
       "headline": "Liens entre les notes et anciennes notes de journal",

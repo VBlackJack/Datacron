@@ -25,7 +25,6 @@ import asyncio
 import difflib
 import json
 import re
-import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -42,13 +41,13 @@ from datacron.companion.api import (
     _require_valid_profile,
     companion_locale,
 )
-from datacron.companion.authors import actor_word
 from datacron.companion.review_state import (
     ReviewState,
     ReviewStateConflictError,
     read_review_state,
     update_review_state,
 )
+from datacron.companion.wording import actor_word, folded_text
 from datacron.config_contract import read_companion_profile
 from datacron.core.case_folding import filesystem_folds_case
 from datacron.core.config import (
@@ -248,15 +247,9 @@ def _operation_id(payload: Mapping[str, Any], locale: str) -> str:
     return value
 
 
-def _folded(value: str) -> str:
-    """Return the value without case nor accents, as a person types a filter."""
-    split = unicodedata.normalize("NFKD", value)
-    return "".join(char for char in split if not unicodedata.combining(char)).casefold()
-
-
 def _contains(value: str | None, part: str | None) -> bool:
     """Whether a filter is empty or names a part of the value, whatever case and accents."""
-    return part is None or _folded(part) in _folded(value or "")
+    return part is None or folded_text(part) in folded_text(value or "")
 
 
 def _tool_filter(query: Mapping[str, Any], locale: str) -> Callable[[str], bool]:

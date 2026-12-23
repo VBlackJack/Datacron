@@ -23,8 +23,8 @@ from collections.abc import Mapping
 from importlib import resources
 from typing import Final
 
-from datacron.companion.authors import ACTOR_CLIENT_NAMES, ACTOR_WORD_KEYS
 from datacron.companion.theme import DARK_THEME_COLORS, LAYOUT_TOKENS
+from datacron.companion.wording import ACTOR_CLIENT_NAMES, ACTOR_WORD_KEYS
 from datacron.core.config import INBOX_DEFAULT_LIMIT, INBOX_MAX_LIMIT
 
 __all__ = ["render_companion_html"]
@@ -360,6 +360,10 @@ summary h2 { display: inline; }
   accent-color: var(--accent);
 }
 .input-compact { width: 180px; max-width: 100%; }
+/* A list of choices is as wide as its longest one, never cut. */
+#sel-search-mode { width: auto; min-width: 180px; }
+#search-preview-box ul { margin-bottom: 8px; }
+#search-file-path, #inbox-file-path { overflow-wrap: anywhere; }
 .input-narrow { width: 160px; max-width: 100%; }
 .diff-box { max-height: 480px; white-space: pre; overflow: auto; }
 .diff-line { display: block; }
@@ -2487,7 +2491,7 @@ function appendRows(container, title, rows) {
   const list = document.createElement("ul");
   rows.forEach(([label, value]) => {
     const item = document.createElement("li");
-    item.textContent = label + ": " + String(value);
+    item.textContent = formatText(i18nText("app.label_value"), { label, value: String(value) });
     list.appendChild(item);
   });
   container.appendChild(list);
@@ -2651,6 +2655,15 @@ async function copyCommand(lineId) {
     selection.removeAllRanges();
     selection.addRange(range);
     setStatus(i18nText("mcp.copy_failed"), "warn");
+  }
+}
+
+// The warning of a refused copy is about the line that was shown then.
+function forgetCopyFailure() {
+  const shown = document.getElementById("status-error").textContent;
+  const failure = { message: i18nText("mcp.copy_failed") };
+  if (shown === formatText(i18nText("app.warning_status"), failure)) {
+    setStatus("");
   }
 }
 
@@ -5128,20 +5141,45 @@ function renderSearchPreview(item, pattern) {
     [i18nText("search.preview_source") || "source", translateSourceVault(item.source_vault)]
   ]);
   const text = item.text || item.snippet || item.content || "";
-  if (text) {
-    const body = document.createElement("p");
-    body.textContent = text;
-    box.appendChild(body);
-  }
-  if (item.note_matches > 1) {
+  if (text) appendSnippet(box, text);
+  previewNotes(item, pattern).forEach((sentence) => {
     const more = document.createElement("p");
     more.className = "hint";
-    const rest = item.note_matches - 1;
-    if (pattern === undefined) more.textContent = pluralText("search.others", rest, {});
-    else if (pattern) more.textContent = pluralText("search.others_first_floor", rest, {});
-    else more.textContent = pluralText("search.others_first", rest, {});
+    more.textContent = sentence;
     box.appendChild(more);
+  });
+}
+
+// The text as it reads: the found words in bold, without the marks of its headings.
+function appendSnippet(box, text) {
+  const body = document.createElement("p");
+  const parts = text.replace(/^#{1,6}[ \\t]+/gm, "").split("**");
+  // An unpaired mark is part of the text.
+  const paired = parts.length % 2 === 1;
+  (paired ? parts : [parts.join("**")]).forEach((part, index) => {
+    if (!part) return;
+    const span = document.createElement(index % 2 ? "strong" : "span");
+    span.textContent = part;
+    body.appendChild(span);
+  });
+  box.appendChild(body);
+}
+
+// What the preview does not show of the note.
+function previewNotes(item, pattern) {
+  if (pattern !== undefined) {
+    const rest = (item.note_matches || 0) - 1;
+    if (rest < 1) return [];
+    return [pluralText(pattern || item.matches_floor
+      ? "search.others_first_floor" : "search.others_first", rest, {})];
   }
+  if (item.note_matches === 0) return [i18nText("search.title_only_preview")];
+  if (item.shown_matches === false) {
+    return [i18nText("search.match_in_title"),
+      pluralText("search.holding", item.note_matches, {})];
+  }
+  const rest = (item.note_matches || 0) - 1;
+  return rest < 1 ? [] : [pluralText("search.others", rest, {})];
 }
 
 const SEARCH_ERROR_DETAIL_MAX_CHARS = 300;
@@ -5259,6 +5297,7 @@ function renderSearchResults(res) {
     });
     btn.addEventListener("click", () => {
       SELECTED_SEARCH_INDEX = index;
+      forgetCopyFailure();
       buttons.forEach((b) => {
         b.classList.remove("selected");
         b.removeAttribute("aria-current");
@@ -5284,42 +5323,77 @@ function searchRowLines(item, floor) {
   const source = translateSourceVault(item.source_vault);
   const lines = [item.note_title || item.note_rel_path, `[${source}] ${item.note_rel_path}`];
   if (item.note_matches) {
-    lines.push(floor ? pluralText("search.passages_floor", item.note_matches, {})
-      : pluralText("search.passages", item.note_matches, {}));
+    lines.push(pluralText(floor || item.matches_floor
+      ? "search.passages_floor" : "search.passages", item.note_matches, {}));
+  } else if (item.note_matches === 0) {
+    lines.push(i18nText("search.title_only"));
   }
   return lines;
+}
+
+// A button under a "nothing found" sentence, which then brings the person to the results.
+function searchButton(listEl, label, action) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn";
+  button.textContent = label;
+  button.addEventListener("click", () => runAction(button, async () => {
+    await action();
+    focusAfterAction(document.getElementById("search-results-list"));
+  }));
+  listEl.appendChild(button);
+}
+
+// Notes written just now may not be in the index yet: a possibility, with the way to it.
+function offerIndexUpdate(listEl, request) {
+  const sync = document.getElementById("btn-sync-inc");
+  if (sync.dataset.locked) return;
+  const line = document.createElement("p");
+  line.className = "hint";
+  line.textContent = i18nText("search.maybe_not_indexed");
+  listEl.appendChild(line);
+  searchButton(listEl, i18nText("search.update_index"), async () => {
+    const { out, stale } = await updateIndex(false);
+    await runSearch(request);
+    announceSync(out, stale);
+  });
 }
 
 // Nothing found: say why it can happen, and offer the wider look as a choice.
 function renderSearchEmpty(listEl, res) {
   const request = LAST_SEARCH_REQUEST || {};
+  const line = document.createElement("p");
+  listEl.appendChild(line);
   if (res && res.folder_unknown) {
-    const spelled = res.folder_spelled
-      ? [formatText(i18nText("search.folder_spelled"), { folder: res.folder_spelled })] : [];
-    listEl.textContent = [formatText(i18nText("search.folder_unknown"),
-      { folder: request.folder }), ...spelled, ...searchCaveats(res)].join(" ");
+    const found = res.folder_spelled;
+    const spelled = found
+      ? [formatText(i18nText("search.folder_spelled"), { folder: found })] : [];
+    line.textContent = [...spelled, formatText(i18nText("search.folder_unknown"),
+      { folder: request.folder }), ...searchCaveats(res)].join(" ");
+    if (found) {
+      searchButton(listEl, formatText(i18nText("search.search_in_folder"), { folder: found }),
+        async () => {
+          document.getElementById("inp-search-folder").value = found;
+          await runSearch({ query: request.query, folder: found, mode: request.mode });
+        });
+    }
+    offerIndexUpdate(listEl, request);
     return;
   }
   const words = request.mode === "regex" ? [] : String(request.query || "").trim().split(/\\s+/)
     .filter(Boolean);
-  const line = document.createElement("p");
   let empty = request.mode === "regex" ? "search.empty_pattern" : "search.empty_state";
   if (res && res.in_folder) {
     empty = request.mode === "regex" ? "search.empty_pattern_in_folder" : "search.empty_in_folder";
   }
   line.textContent = [i18nText(empty), ...searchCaveats(res)].join(" ");
-  listEl.appendChild(line);
-  if (!words.length) return;
-  const inside = document.createElement("button");
-  inside.type = "button";
-  inside.className = "btn";
-  inside.textContent = i18nText("search.inside_words");
-  inside.addEventListener("click", () => runAction(inside, async () => {
-    const escaped = words.map((word) => word.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&"));
-    await runSearch({ query: "(?i)" + escaped.join("|"), folder: request.folder, mode: "regex" });
-    focusAfterAction(document.getElementById("search-results-list"));
-  }));
-  listEl.appendChild(inside);
+  if (words.length) {
+    searchButton(listEl, i18nText("search.inside_words"), async () => {
+      const escaped = words.map((word) => word.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&"));
+      await runSearch({ query: "(?i)" + escaped.join("|"), folder: request.folder, mode: "regex" });
+    });
+  }
+  offerIndexUpdate(listEl, request);
 }
 
 async function loadHistory() {

@@ -970,7 +970,7 @@ out.spelled = byId("search-results-list").textContent;
     )
 
     assert out["within"].startswith("No note in this folder contains this word.")
-    assert out["spelled"].endswith('The folder is written "Notes".')
+    assert out["spelled"].startswith('The folder is written "Notes".')
 
 
 def test_two_matching_lines_of_one_passage_count_once(tmp_path: Path) -> None:

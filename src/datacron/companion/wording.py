@@ -11,19 +11,20 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Readable names of the authors the journal records, for the page and its filter.
+"""Words as a person reads and types them, shared by the pages of the panel.
 
-Only codes whose meaning is certain are named. Any other is shown as it is written.
+Only author codes whose meaning is certain are named. Any other is shown as it is written.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Final
 
 from datacron.i18n import t
 
-__all__ = ["ACTOR_CLIENT_NAMES", "ACTOR_WORD_KEYS", "actor_word"]
+__all__ = ["ACTOR_CLIENT_NAMES", "ACTOR_WORD_KEYS", "actor_word", "folded_text"]
 
 # Product names, as the programs write them in their MCP client information.
 ACTOR_CLIENT_NAMES: Final[dict[str, str]] = {"claude-code": "Claude Code"}
@@ -33,6 +34,12 @@ ACTOR_WORD_KEYS: Final[dict[str, str]] = {
     "mcp-client:unidentified": "inbox.actor_unidentified",
 }
 _CLIENT_ACTOR: Final[re.Pattern[str]] = re.compile(r"^mcp-client:([^/]+)(?:/.*)?$")
+
+
+def folded_text(value: str) -> str:
+    """Return the value without case nor accents, as a person types a filter."""
+    split = unicodedata.normalize("NFKD", value)
+    return "".join(char for char in split if not unicodedata.combining(char)).casefold()
 
 
 def actor_word(actor: str, locale: str) -> str:

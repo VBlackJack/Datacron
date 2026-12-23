@@ -23,6 +23,7 @@ import threading
 import time
 import zipfile
 import zlib
+from collections import Counter
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
@@ -59,6 +60,7 @@ from datacron.companion.folders import (
     check_folder,
     clean_folder_text,
 )
+from datacron.companion.wording import folded_text
 from datacron.config_contract import (
     ALLOWED_CLI_TIMEOUTS,
     CompanionProfile,
@@ -195,6 +197,8 @@ _NOTES_MAX_LIMIT: Final[int] = 200
 _NOTES_MAX_OFFSET: Final[int] = 100_000
 _SEARCH_DEFAULT_LIMIT: Final[int] = 15
 _SEARCH_MAX_LIMIT: Final[int] = 100
+# Matching lines a pattern search keeps for one note, so a long one cannot hide the others.
+_SEARCH_PATTERN_LINES_PER_NOTE: Final[int] = 10
 # Room for that many matching lines: the usual budget cuts them far sooner.
 _SEARCH_PATTERN_MAX_TOKENS: Final[int] = 100_000
 _HISTORY_MAX_LIMIT: Final[int] = 200
@@ -285,6 +289,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "busy",
             "refreshed",
             "bool_true",
+            "label_value",
             "bool_false",
             "banner_read_only_settings",
             "banner_read_only_policy",
@@ -672,6 +677,14 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "others_first_other",
             "others_first_floor_one",
             "others_first_floor_other",
+            "title_only",
+            "title_only_preview",
+            "match_in_title",
+            "holding_one",
+            "holding_other",
+            "maybe_not_indexed",
+            "update_index",
+            "search_in_folder",
             "passages_one",
             "passages_other",
             "passages_floor_one",
@@ -1308,14 +1321,34 @@ def _group_pattern_matches(payload: dict[str, Any]) -> tuple[dict[str, Any], boo
     """
     rows: dict[str, dict[str, Any]] = {}
     passages: dict[str, set[str]] = {}
+    lines: Counter[str] = Counter()
     for position, item in enumerate(payload.get("results") or []):
         path = str(item.get("note_rel_path"))
         row = rows.setdefault(path, {**item, "note_matches": 0})
         # One result per matching line: two lines of one passage are one passage.
         passages.setdefault(path, set()).add(str(item.get("chunk_id") or position))
         row["note_matches"] = len(passages[path])
+        lines[path] += 1
+        # Its other lines were left aside: the number of passages is a floor.
+        if lines[path] >= _SEARCH_PATTERN_LINES_PER_NOTE:
+            row["matches_floor"] = True
     partial = bool(payload.get("limit_reached") or payload.get("truncated_for_tokens"))
     return {**payload, "results": list(rows.values()), "matches_partial": partial}, partial
+
+
+async def _count_passages_holding(app: DatacronApp, payload: dict[str, Any], query: str) -> None:
+    """Count, per result, the passages whose own text holds a word of the query.
+
+    A passage whose note title or heading alone matches is not one of them.
+    """
+    results = payload.get("results") or []
+    held = await app.store.matching_chunks_by_note(
+        query, [str(item.get("note_id") or "") for item in results]
+    )
+    for item in results:
+        chunks = held.get(str(item.get("note_id") or ""), set())
+        item["note_matches"] = len(chunks)
+        item["shown_matches"] = item.get("chunk_id") in chunks
 
 
 async def _describe_search_results(app: DatacronApp, payload: dict[str, Any]) -> None:
@@ -1343,15 +1376,15 @@ def _typed_folder(folder: str | None) -> str:
 async def _folder_answer(app: DatacronApp, folder: str) -> dict[str, Any]:
     """Say whether an indexed note lies under the folder, compared in its exact case.
 
-    The search is case-sensitive: a folder that differs by case alone holds nothing, and
-    its real spelling is given.
+    The search is case-sensitive: a folder that differs by case or accents alone holds
+    nothing, and its real spelling is given.
     """
     depth = folder.count("/") + 1
     spelled: str | None = None
     for rel_path in await app.store.list_indexed_notes():
         parts = rel_path.replace("\\", "/").split("/")
         above = "/".join(parts[:depth])
-        if len(parts) <= depth or above.casefold() != folder.casefold():
+        if len(parts) <= depth or folded_text(above) != folded_text(folder):
             continue
         if above == folder:
             return {"folder_unknown": False}
@@ -3601,6 +3634,7 @@ async def _present_search(
     pattern: bool,
     folder: str | None,
     limit: int,
+    query: str,
 ) -> dict[str, Any]:
     """Turn what the engine found into the rows and the facts the page shows."""
     partial = False
@@ -3615,6 +3649,8 @@ async def _present_search(
     )
     payload["limit_reached"] = payload["limit_reached"] or partial
     await _describe_search_results(app, payload)
+    if not pattern:
+        await _count_passages_holding(app, payload, query)
     typed = _typed_folder(folder)
     if typed and not payload["results"]:
         payload["in_folder"] = True
@@ -3660,7 +3696,9 @@ async def run_companion_search(
     overrides: dict[str, Any] = {"read_only": True, "write_paths": []}
     if mode == "regex":
         # One result per matching line: the usual caps let one long note hide the rest.
-        overrides["max_result_count"] = max(settings.max_result_count, _SEARCH_MAX_LIMIT)
+        overrides["max_result_count"] = max(
+            settings.max_result_count, (limit + 1) * _SEARCH_PATTERN_LINES_PER_NOTE
+        )
         overrides["max_result_tokens"] = max(settings.max_result_tokens, _SEARCH_PATTERN_MAX_TOKENS)
     search_settings = settings.model_copy(update=overrides)
     app = build_app(settings=search_settings, vault_root=resolved_root)
@@ -3687,7 +3725,8 @@ async def run_companion_search(
                 pattern=query,
                 glob=_folder_to_regex_glob(_typed_folder(folder)),
                 # Grouping by note needs the passages, not only the notes shown.
-                limit=_SEARCH_MAX_LIMIT,
+                limit=probe_limit * _SEARCH_PATTERN_LINES_PER_NOTE,
+                per_note_limit=_SEARCH_PATTERN_LINES_PER_NOTE,
             )
         else:
             raw_result = await search_text_impl(
@@ -3712,7 +3751,12 @@ async def run_companion_search(
             )
         if "error" not in raw_result:
             raw_result = await _present_search(
-                app, raw_result, pattern=mode == "regex", folder=folder, limit=limit
+                app,
+                raw_result,
+                pattern=mode == "regex",
+                folder=folder,
+                limit=limit,
+                query=query,
             )
         return _unwrap_companion_search_payload(raw_result)
     finally:

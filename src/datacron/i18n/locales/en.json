@@ -1110,7 +1110,8 @@
       "when_yesterday": "yesterday at {time}",
       "old_window": "This page belongs to an earlier Companion. Close it and use the newest window.",
       "config_invalid_page": "VAULT.yaml is invalid, so this page cannot be loaded. Correct it in Settings.",
-      "disabled_filter_pending": "Apply the filter first: press Enter or leave its field."
+      "disabled_filter_pending": "Apply the filter first: press Enter or leave its field.",
+      "label_value": "{label}: {value}"
     },
     "nav": {
       "primary_aria": "Primary navigation",
@@ -1361,8 +1362,8 @@
       "error_details": "Technical details: {detail}",
       "results_found_one": "{count} note found.",
       "results_found_other": "{count} notes found.",
-      "results_limited_one": "Showing the first note; there may be more. Narrow the search.",
-      "results_limited_other": "Showing the first {count} notes; there may be more. Narrow the search.",
+      "results_limited_one": "Showing the first note; there may be more. To see others, make the search more precise or give a folder.",
+      "results_limited_other": "Showing the first {count} notes; there may be more. To see others, make the search more precise or give a folder.",
       "results_dropped_one": "{count} note changed since indexing was left out: synchronize the index.",
       "results_dropped_other": "{count} notes changed since indexing were left out: synchronize the index.",
       "results_unreadable_one": "{count} locked or unreadable note was left out of the search.",
@@ -1396,7 +1397,15 @@
       "others_first_one": "Only the first passage is shown; {count} other passage matches in this note.",
       "others_first_other": "Only the first passage is shown; {count} other passages match in this note.",
       "others_first_floor_one": "Only the first passage is shown; at least {count} other passage matches in this note.",
-      "others_first_floor_other": "Only the first passage is shown; at least {count} other passages match in this note."
+      "others_first_floor_other": "Only the first passage is shown; at least {count} other passages match in this note.",
+      "title_only": "Found in a title only",
+      "title_only_preview": "No passage of this note holds the word: its title or one of its headings does.",
+      "match_in_title": "The passage shown matches by its title or heading.",
+      "holding_one": "{count} passage of this note holds the word.",
+      "holding_other": "{count} passages of this note hold the word.",
+      "maybe_not_indexed": "If you have just modified your notes, update the index.",
+      "update_index": "Update the index",
+      "search_in_folder": "Search in {folder}"
     },
     "graph": {
       "headline": "Links between notes and old journal notes",

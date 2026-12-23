@@ -34,6 +34,7 @@ import shutil
 import sys
 import time
 from asyncio.subprocess import PIPE, Process
+from collections import Counter
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -229,6 +230,7 @@ class RipgrepWrapper:
         max_frame_bytes: int | None = None,
         extra_roots: Mapping[str, Path] | None = None,
         settings: Settings | None = None,
+        per_note_limit: int | None = None,
     ) -> list[SearchResult]:
         """Search with ripgrep, falling back to indexed chunks if the binary is absent.
 
@@ -246,6 +248,8 @@ class RipgrepWrapper:
         """
         if limit <= 0:
             return []
+        # Matches kept per note, so one long note cannot fill the whole answer.
+        per_note = {} if per_note_limit is None else {"per_note_limit": per_note_limit}
         if store is None:
             _LOGGER.info("ripgrep search skipped: no FTS5Store supplied for chunk resolution")
             return []
@@ -291,6 +295,7 @@ class RipgrepWrapper:
                     admit=admit,
                     max_frame_bytes=max_frame_bytes or DEFAULT_REGEX_MAX_FRAME_BYTES,
                     shadowed_prefixes=shadowed_prefixes if root_prefix is None else (),
+                    **per_note,
                 )
             except _RipgrepUnavailableError:
                 return await _fallback_indexed_regex_search(
@@ -305,6 +310,7 @@ class RipgrepWrapper:
                     ),
                     timeout_seconds=max(deadline - _now(), _MIN_FALLBACK_BUDGET_SECONDS),
                     admit=admit,
+                    **per_note,
                 )
             except RipgrepError as exc:
                 last_error = exc
@@ -368,6 +374,7 @@ async def _search_single_root(
     admit: Callable[[str], bool] | None,
     max_frame_bytes: int,
     shadowed_prefixes: tuple[str, ...] = (),
+    per_note_limit: int | None = None,
 ) -> list[SearchResult]:
     rg_glob = glob if prefix is None else None
     command = _build_command(resolved_rg_path, pattern, rg_glob)
@@ -406,6 +413,7 @@ async def _search_single_root(
                 prefix=prefix,
                 rank_offset=rank_offset,
                 shadowed_prefixes=shadowed_prefixes,
+                per_note_limit=per_note_limit,
             )
             await _finalize_ripgrep_process(proc, killed_for_limit=killed_for_limit)
             stderr = await _read_stderr(stderr_task)
@@ -479,8 +487,10 @@ async def _collect_results(
     prefix: str | None = None,
     rank_offset: int = 0,
     shadowed_prefixes: tuple[str, ...] = (),
+    per_note_limit: int | None = None,
 ) -> tuple[list[SearchResult], bool]:
     results: list[SearchResult] = []
+    kept: Counter[str] = Counter()
     # One note's chunks are resolved once per search, not once per line that matched
     # in it. ``chunks_fts`` declares ``note_id`` UNINDEXED, so each of those lookups
     # scans the table, and a pattern matching twenty lines of one reference note used
@@ -501,9 +511,12 @@ async def _collect_results(
             continue
         if admit is not None and not admit(match.rel_path):
             continue
+        if per_note_limit is not None and kept[match.rel_path] >= per_note_limit:
+            continue
 
         chunk = await resolver.covering(match.rel_path, match.line_number)
         if chunk is not None:
+            kept[match.rel_path] += 1
             results.append(
                 SearchResult(
                     chunk=chunk,
@@ -728,6 +741,7 @@ async def _fallback_indexed_regex_search(
     max_pattern_length: int,
     timeout_seconds: float,
     admit: Callable[[str], bool] | None = None,
+    per_note_limit: int | None = None,
 ) -> list[SearchResult]:
     """Run the best-effort indexed fallback when supported ripgrep is unavailable.
 
@@ -768,11 +782,15 @@ async def _fallback_indexed_regex_search(
                 batch.append(chunk)
                 if len(batch) < REGEX_FALLBACK_SCAN_BATCH_CHUNKS:
                     continue
-                if await _drain_batch(batch, compiled, deadline, limit, results, admissions, admit):
+                if await _drain_batch(
+                    batch, compiled, deadline, limit, results, admissions, admit, per_note_limit
+                ):
                     return results
                 batch = []
             if batch:
-                await _drain_batch(batch, compiled, deadline, limit, results, admissions, admit)
+                await _drain_batch(
+                    batch, compiled, deadline, limit, results, admissions, admit, per_note_limit
+                )
             return results
     except TimeoutError:
         # Also reached by RegexTimeoutError, a TimeoutError raised in a worker thread.
@@ -791,6 +809,7 @@ async def _drain_batch(
     results: list[SearchResult],
     admissions: dict[str, bool],
     admit: Callable[[str], bool] | None,
+    per_note_limit: int | None = None,
 ) -> bool:
     """Match one batch off the event loop, then admit and rank the survivors.
 
@@ -800,6 +819,10 @@ async def _drain_batch(
     for chunk, snippet in matches:
         if admit is not None and not _is_admitted(chunk.note_rel_path, admissions, admit):
             continue
+        if per_note_limit is not None:
+            held = sum(1 for kept in results if kept.chunk.note_rel_path == chunk.note_rel_path)
+            if held >= per_note_limit:
+                continue
         rank_index = len(results)
         results.append(
             SearchResult(

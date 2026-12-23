@@ -22,13 +22,14 @@ from typing import Any
 import pytest
 
 from datacron.backup.settings import ENV_BACKUP_CONFIG
+from datacron.companion import api as companion_api
 from datacron.companion.api import companion_i18n_bundle, get_companion_history
-from datacron.companion.authors import actor_word
 from datacron.companion.inbox import (
     _text_changes,
     get_companion_inbox_diff,
     revert_companion_inbox,
 )
+from datacron.companion.wording import actor_word
 from datacron.core.config import COMPANION_REVERT_ACTOR, reset_settings_cache
 
 from .test_audit_20261221_companion import _run_page, needs_node
@@ -42,7 +43,7 @@ from .test_companion_inbox import (
 from .test_companion_inbox import (
     _profile as _inbox_profile,
 )
-from .test_companion_review_2026_12 import _ROW
+from .test_companion_review_2026_12 import _ROW, _search, _search_vault
 
 
 @pytest.fixture(autouse=True)
@@ -521,3 +522,167 @@ out.seen = [INBOX.selected, byId("chk-inbox-unreviewed").checked];
 def test_a_conflict_does_not_ask_to_reload_a_list_just_reloaded() -> None:
     for locale, word in (("en", "Reload the inbox"), ("fr", "Rechargez")):
         assert word not in companion_i18n_bundle(locale)["inbox"]["revert_conflict"]
+
+
+# --- search ------------------------------------------------------------------------
+
+
+def _indexed(tmp_path: Path, name: str, text: str) -> Path:
+    profile = _search_vault(tmp_path)
+    note = tmp_path / "searched" / "Notes" / f"{name}.md"
+    note.write_text(text, encoding="utf-8", newline="\n")
+    asyncio.run(companion_api.run_companion_sync({}, profile_path=profile))
+    return profile
+
+
+def _rows(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {row["note_rel_path"]: row for row in result["results"]}
+
+
+def test_only_the_passages_that_hold_the_word_are_counted(tmp_path: Path) -> None:
+    sections = "## One\n\nNothing here.\n\n## Two\n\nNor here.\n"
+    profile = _indexed(tmp_path, "titled", f"---\ntitle: Gateway\n---\n\n{sections}")
+    heading = tmp_path / "searched" / "Notes" / "headed.md"
+    heading.write_text(f"# Gateway\n\n{sections}", encoding="utf-8", newline="\n")
+    asyncio.run(companion_api.run_companion_sync({}, profile_path=profile))
+
+    rows = _rows(_search(profile, query="gateway"))
+
+    assert rows["Notes/titled.md"]["note_matches"] == 0
+    # The line of the heading is the text of its own passage, not of those under it.
+    assert rows["Notes/headed.md"]["note_matches"] == 1
+    held = _rows(_search(profile, query="server"))["Notes/long.md"]
+    assert (held["note_matches"], held["shown_matches"]) == (3, True)
+
+
+def test_a_long_note_keeps_its_share_of_the_lines_and_says_so(tmp_path: Path) -> None:
+    profile = _indexed(tmp_path, "flood", "# Flood\n\n" + "A server line.\n" * 300)
+
+    result = _search(profile, query="server", mode="regex")
+
+    rows = _rows(result)
+    assert set(rows) == {"Notes/flood.md", "Notes/long.md", "Notes/short.md"}
+    assert rows["Notes/flood.md"]["matches_floor"] is True
+    assert "matches_floor" not in rows["Notes/short.md"]
+    assert rows["Notes/long.md"]["note_matches"] == 3
+
+
+def test_the_indexed_fallback_keeps_the_same_share(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = _indexed(
+        tmp_path,
+        "flood",
+        "".join(f"## Part {index}\n\nA server line.\n\n" for index in range(30)),
+    )
+    monkeypatch.setattr("datacron.indexing.ripgrep._resolve_ripgrep_path", lambda _: "missing-rg")
+
+    rows = _rows(_search(profile, query="server", mode="regex"))
+
+    assert rows["Notes/flood.md"]["note_matches"] == 10
+    assert rows["Notes/long.md"]["note_matches"] == 3
+
+
+def test_a_folder_typed_without_its_accents_is_recognised(tmp_path: Path) -> None:
+    profile = _search_vault(tmp_path)
+    folder = tmp_path / "searched" / "Réseau"
+    folder.mkdir()
+    (folder / "a.md").write_text("# A\n\nText.\n", encoding="utf-8")
+    asyncio.run(companion_api.run_companion_sync({}, profile_path=profile))
+
+    result = _search(profile, query="server", folder="reseau")
+
+    assert result["folder_spelled"] == "Réseau"
+
+
+@needs_node
+def test_nothing_found_offers_to_update_the_index_and_comes_back(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const asked = [];
+routes["/api/search"] = (body) => { asked.push(body.query); return [200, { results: [] }]; };
+routes["/api/sync"] = () => [200, { stats: {} }];
+byId("inp-search-query").value = "word";
+await click("btn-search-run");
+const find = (label) => byId("search-results-list").children.find((c) => c.textContent === label);
+out.text = byId("search-results-list").textContent;
+const button = find("Update the index");
+button.listeners.click.forEach((fn) => fn());
+await settle();
+out.asked = asked;
+out.synced = calls.filter((c) => c[0] === "/api/sync").length;
+byId("btn-sync-inc").dataset.locked = "1";
+await click("btn-search-run");
+out.locked = byId("search-results-list").textContent;
+""",
+    )
+
+    assert "If you have just modified your notes, update the index." in out["text"]
+    assert out["asked"][:2] == ["word", "word"]
+    assert out["synced"] == 1
+    assert "update the index" not in out["locked"]
+
+
+@needs_node
+def test_the_spelled_folder_can_be_searched_at_once(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const asked = [];
+routes["/api/search"] = (body) => { asked.push(body.folder); return [200, { results: [],
+  in_folder: true, folder_unknown: asked.length === 1, folder_spelled: "Notes" }]; };
+byId("inp-search-query").value = "word";
+byId("inp-search-folder").value = "notes";
+await click("btn-search-run");
+const button = byId("search-results-list").children.find(
+  (c) => c.textContent === "Search in Notes");
+button.listeners.click.forEach((fn) => fn());
+await settle();
+out.asked = asked;
+out.field = byId("inp-search-folder").value;
+""",
+    )
+
+    assert out["asked"] == ["notes", "Notes"]
+    assert out["field"] == "Notes"
+
+
+@needs_node
+def test_a_result_says_what_its_passage_shows(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const show = (over) => {
+  renderSearchPreview(Object.assign({ note_title: "A", section_title: "S",
+    source_vault: "docs", snippet: "## Head\\n\\nThe **word** here" }, over), undefined);
+  return byId("search-preview-box");
+};
+const box = show({ note_matches: 0, shown_matches: false });
+out.title = box.textContent;
+out.row = searchRowLines({ note_title: "A", note_rel_path: "a.md", note_matches: 0 }, false)[2];
+out.elsewhere = show({ note_matches: 2, shown_matches: false }).textContent;
+const body = show({ note_matches: 1, shown_matches: true, snippet: "## Head\\nThe **word**." })
+  .children.find((c) => c.children.some((s) => s.textContent === "word"));
+out.body = body ? body.children.map((c) => c.textContent) : [];
+out.odd = show({ note_matches: 1, shown_matches: true, snippet: "2 ** 3" }).textContent;
+""",
+    )
+
+    assert "its title or one of its headings does." in out["title"]
+    assert "**" not in out["title"]
+    assert "##" not in out["title"]
+    assert out["body"] == ["Head\nThe ", "word", "."]
+    assert "2 ** 3" in out["odd"]
+    assert out["row"] == "Found in a title only"
+    assert "2 passages of this note hold the word." in out["elsewhere"]
+
+
+def test_the_french_preview_spaces_its_colons() -> None:
+    assert companion_i18n_bundle("fr")["app"]["label_value"] == "{label} : {value}"
+
+
+def test_the_results_limit_says_how_to_see_more() -> None:
+    for locale, word in (("en", "give a folder"), ("fr", "indiquez un dossier")):
+        words = companion_i18n_bundle(locale)["search"]
+        assert word in words["results_limited_other"]
