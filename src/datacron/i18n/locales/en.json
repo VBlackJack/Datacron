@@ -913,6 +913,47 @@
     "date": {
       "day": "%d %b %Y",
       "moment": "{day}, {time}"
+    },
+    "command_group": {
+      "start": "Start",
+      "backup": "Back up and move",
+      "index": "Search index",
+      "memory": "Memory",
+      "assistants": "AI assistants",
+      "advanced": "Repair and advanced"
+    },
+    "command_line": {
+      "setup": "Set up a vault and connect your AI assistants.",
+      "companion": "Open the graphical control panel.",
+      "status": "Show the vault, its notes and its index.",
+      "doctor": "Look for problems, changing nothing.",
+      "backup": "Manage the regular backups of your vaults.",
+      "export": "Write one archive, to move to another computer.",
+      "import": "Restore an archive and rebuild the index.",
+      "index": "Update the search index.",
+      "reindex": "Rebuild the whole search index.",
+      "compact-memory": "Gather old journal notes into monthly summaries.",
+      "migrate-memory": "Move the memory into its own vault.",
+      "graph-health": "Find broken links and isolated notes.",
+      "reorganize": "Compare the vault with the layout it declares.",
+      "library": "Prepare offline reading and consolidation reviews.",
+      "mcp": "Run or register the server your assistants use.",
+      "protocol": "Add or remove memory instructions of assistants.",
+      "unregister": "Remove Datacron from your AI assistants.",
+      "init": "Prepare a folder of notes, connecting no assistant.",
+      "ops": "Inspect and repair an interrupted write.",
+      "audit": "Export the log of changes.",
+      "glossary": "Manage the words the search treats as one.",
+      "policy": "Check the system policy of a company.",
+      "template": "Check a setup template shared by a team.",
+      "config": "Read or change the settings of a vault.",
+      "check": "Run the quality checks of a CI job.",
+      "demo": "Try Datacron in a throwaway vault.",
+      "stats": "Count notes, freshness and activity.",
+      "scan-secrets": "Look for passwords and keys in the notes.",
+      "eval": "Measure how good the search is.",
+      "scrub-init": "Create the notes the integrity check watches.",
+      "scrub": "Check the integrity of some notes."
     }
   },
   "doctor_check": {

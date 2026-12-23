@@ -47,7 +47,7 @@ from datacron.backup_health import moved_notice
 from datacron.bootstrap import initialize_vault
 from datacron.cli_backup import register_backup_commands
 from datacron.cli_enterprise import register_enterprise_commands
-from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP
+from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP, apply_help_layout
 from datacron.cli_library import app as library_app
 from datacron.cli_locale import ENV_CLI_LANG, cli_locale, resolve_cli_locale
 from datacron.cli_locale import ct as t
@@ -4465,6 +4465,9 @@ def mcp_entry() -> None:
         raise SystemExit(1) from None
     except KeyboardInterrupt:
         _LOGGER.info("datacron-mcp received KeyboardInterrupt; exiting cleanly")
+
+
+apply_help_layout(app)
 
 
 if __name__ == "__main__":  # pragma: no cover

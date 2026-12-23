@@ -15,12 +15,18 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
+import typer
+from typer.testing import CliRunner
 
 from datacron import cli_support, setup_wizard
+from datacron.cli import app
+from datacron.cli_help import COMMAND_GROUPS
 from datacron.i18n import t
 
 from .test_cli_setup_answers import (
@@ -126,3 +132,76 @@ def test_a_way_back_that_cannot_be_typed_says_nothing_about_a_command(
     assert t("cli.setup.switch_notice", old=old.resolve(), new=new.resolve()) in output
     assert t("cli.setup.switch_back") not in output
     assert "three default folders" not in output
+
+
+# Help that can be read and typed
+
+
+def _commands() -> list[tuple[list[str], Any]]:
+    """Every visible command and group of the command line, with its path."""
+    found: list[tuple[list[str], Any]] = []
+
+    def walk(command: Any, path: list[str]) -> None:
+        found.append((path, command))
+        for name, child in getattr(command, "commands", {}).items():
+            if not child.hidden:
+                walk(child, [*path, name])
+
+    walk(typer.main.get_command(app), [])
+    return found
+
+
+def _help(path: list[str], columns: int, monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setenv("COLUMNS", str(columns))
+    result = CliRunner().invoke(app, [*path, "--help"], terminal_width=columns)
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+@pytest.mark.parametrize("columns", [60, 80])
+def test_a_narrow_window_never_cuts_an_option_or_a_command_name(
+    columns: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for path, command in _commands():
+        output = _help(path, columns, monkeypatch)
+        words = set(re.split(r"[\s,/]+", output))
+        for parameter in command.params:
+            if parameter.param_type_name != "option" or parameter.hidden:
+                continue
+            names = [*parameter.opts, *parameter.secondary_opts]
+            assert set(names) <= words, (path, names, output)
+        for name, child in getattr(command, "commands", {}).items():
+            assert child.hidden or name in words, (path, name, output)
+        assert "\u2502" not in output, path
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_the_root_help_lists_the_commands_in_groups(
+    language: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    visible = [path[0] for path, _command in _commands() if len(path) == 1]
+
+    listed = [name for _group, names in COMMAND_GROUPS for name in names]
+    assert set(listed) <= set(visible)
+    for name in visible:
+        # Every command has its plain line in both catalogs.
+        assert t(f"cli.command_line.{name}", locale=language)
+
+    output = _help([], 120, monkeypatch)
+    # The catalog of this process is English: group titles are bound at import.
+    titles = [t(f"cli.command_group.{group}") for group, _names in COMMAND_GROUPS]
+    places = [output.index(f" {title} ") for title in titles]
+    assert places == sorted(places)
+    rows = re.findall(r"^\u2502 ([a-z][a-z-]*)\s{2}", output, re.MULTILINE)
+    assert rows[: len(listed)] == listed
+    assert "FTS5" not in output
+    assert "``" not in output
+
+
+def test_a_narrow_root_help_keeps_the_same_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    listed = [name for _group, names in COMMAND_GROUPS for name in names]
+
+    output = _help([], 60, monkeypatch)
+
+    rows = re.findall(r"^  ([a-z][a-z-]*)\s{2}", output, re.MULTILINE)
+    assert rows[: len(listed)] == listed

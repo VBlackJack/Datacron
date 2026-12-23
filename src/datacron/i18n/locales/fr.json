@@ -913,6 +913,47 @@
     "date": {
       "day": "%d/%m/%Y",
       "moment": "{day} à {time}"
+    },
+    "command_group": {
+      "start": "Démarrer",
+      "backup": "Sauvegarder et déplacer",
+      "index": "Index de recherche",
+      "memory": "Mémoire",
+      "assistants": "Assistants IA",
+      "advanced": "Réparation et avancé"
+    },
+    "command_line": {
+      "setup": "Configure un vault et connecte vos assistants IA.",
+      "companion": "Ouvre le panneau de contrôle graphique.",
+      "status": "Affiche le vault, ses notes et son index.",
+      "doctor": "Cherche les problèmes, sans rien modifier.",
+      "backup": "Gère les sauvegardes régulières de vos vaults.",
+      "export": "Écrit une archive à porter sur un autre ordinateur.",
+      "import": "Restaure une archive et reconstruit l'index.",
+      "index": "Met à jour l'index de recherche.",
+      "reindex": "Reconstruit tout l'index de recherche.",
+      "compact-memory": "Regroupe l'ancien journal en synthèses mensuelles.",
+      "migrate-memory": "Déplace la mémoire dans son propre vault.",
+      "graph-health": "Trouve les liens cassés et les notes isolées.",
+      "reorganize": "Compare le vault à l'organisation qu'il déclare.",
+      "library": "Prépare la lecture hors ligne et des revues.",
+      "mcp": "Lance ou inscrit le serveur de vos assistants.",
+      "protocol": "Ajoute ou retire les consignes des assistants.",
+      "unregister": "Retire Datacron de vos assistants IA.",
+      "init": "Prépare un dossier de notes, sans assistant.",
+      "ops": "Inspecte et répare une écriture interrompue.",
+      "audit": "Exporte le journal des changements.",
+      "glossary": "Gère les mots que la recherche confond.",
+      "policy": "Contrôle la politique système d'une entreprise.",
+      "template": "Contrôle un modèle de configuration d'équipe.",
+      "config": "Lit ou modifie les réglages d'un vault.",
+      "check": "Lance les contrôles qualité d'un job CI.",
+      "demo": "Essaie Datacron dans un vault jetable.",
+      "stats": "Compte les notes, leur fraîcheur et l'activité.",
+      "scan-secrets": "Cherche des mots de passe et des clés dans les notes.",
+      "eval": "Mesure la qualité de la recherche.",
+      "scrub-init": "Crée les notes témoins du contrôle d'intégrité.",
+      "scrub": "Vérifie l'intégrité d'une partie des notes."
     }
   },
   "doctor_check": {
