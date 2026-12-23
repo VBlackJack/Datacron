@@ -1165,8 +1165,8 @@ async function runCompactionPreview() {
   });
   renderCompaction(out);
   COMPACT_PREVIEW = previewKey;
-  setStatus(pluralText("graph.compaction_preview_done", Math.max(0,
-    (out.candidate_journals || []).length - (out.skipped_notes || []).length), {}));
+  setStatus(pluralText("graph.compaction_preview_done",
+    (out.candidate_journals || []).length, {}));
 }
 
 // Any confirmed Apply attempt consumes the preview, whether the request succeeds or fails.
