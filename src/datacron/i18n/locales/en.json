@@ -280,8 +280,8 @@
       "folder_is_file": "{path} is a file, not a folder. Type a folder."
     },
     "status": {
-      "memory_root": "  memory_root: {memory_root}",
-      "extra_vaults": "  extra_vaults: {extra_vaults}",
+      "memory_root": "  memory:     {memory_root}",
+      "extra_vaults": "  mounted:    {extra_vaults}",
       "help": "Print vault metadata, note count, and index freshness.",
       "initialized_line": "  initialized: {state}",
       "not_initialized": "no (run `datacron init`)",
@@ -299,7 +299,11 @@
       "memory_unreachable": "unknown: the memory vault was not found. Is the drive connected, or was the folder renamed?",
       "memory_elsewhere": "not in this folder: your AI assistants keep the memory elsewhere, nothing to do",
       "assistant_memory": "  memory used by your AI assistants: {path}",
-      "assistant_memory_missing": "  This memory vault was not found. Is the drive connected, or was the folder renamed?"
+      "assistant_memory_missing": "  This memory vault was not found. Is the drive connected, or was the folder renamed?",
+      "vault_id_line": "  vault_id:   {vault_id}",
+      "notes_line": "  notes:      {count}",
+      "index_line": "  index:      {state} ({path})",
+      "search_line": "  regex:      {state}"
     },
     "migrate_memory": {
       "help": "Migrate .datacron/, _memory/ and _runbooks/ from a single vault into a dedicated Dual-Vault memory directory.",
@@ -732,7 +736,9 @@
       "available": "available",
       "unavailable": "unavailable",
       "error_line": "  error: {detail}",
-      "warning_line": "  warning: {detail}"
+      "warning_line": "  warning: {detail}",
+      "mark_ok": "done",
+      "mark_failed": "FAILED"
     },
     "confirm": {
       "default_yes": "[Y/n]",

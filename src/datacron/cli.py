@@ -407,6 +407,11 @@ def _machine_text(key: str, **values: object) -> str:
     return catalog_t(key, locale=DEFAULT_LOCALE, **values)
 
 
+def _mark(succeeded: bool) -> str:
+    """Say in a word what became of one client file."""
+    return t("cli.common.mark_ok") if succeeded else t("cli.common.mark_failed")
+
+
 def _yes_no(value: bool) -> str:
     """Display a boolean as the localized yes or no."""
     return t("cli.setup.answer_yes") if value else t("cli.setup.answer_no")
@@ -603,17 +608,17 @@ def status(
         _print(t("cli.status.extra_vaults", extra_vaults=extra_str))
     _print_initialized(vault_root, dedicated, assistants, initialized=config is not None)
     if config is not None:
-        _print(f"  vault_id:   {config.vault_id or t('cli.common.unknown')}")
+        _print(t("cli.status.vault_id_line", vault_id=config.vault_id or t("cli.common.unknown")))
         _print(t("cli.status.created_line", created=config.created or t("cli.common.unknown")))
-    _print(f"  notes:      {note_count}")
-    _print(f"  index:      {index_status} ({db_path})")
+    _print(t("cli.status.notes_line", count=note_count))
+    _print(t("cli.status.index_line", state=index_status, path=db_path))
     repair = {
         t("cli.status.index_empty"): _INDEX_COMMAND,
         t("cli.status.index_corrupt"): _REINDEX_COMMAND,
     }.get(index_status)
     if repair is not None:
         _print_command(repair, _vault_options(vault_root, dedicated))
-    _print(f"  regex:      {_regex_backend_label(settings)}")
+    _print(t("cli.status.search_line", state=_regex_backend_label(settings)))
     _print(t("cli.status.log_line", path=log_dir / today_log))
     _log_completion("status", started)
 
@@ -2719,7 +2724,7 @@ def _render_migration_clients(outcome: MigrationResult) -> None:
         _print("")
         _print(t("cli.setup.clients_registered"))
         for install in outcome.client_installs:
-            mark = "ok " if install.installed else "err"
+            mark = _mark(install.installed)
             detail = "" if install.installed else f" - {install.detail}"
             _print(
                 f"  [{mark}] {install.display_name} ({install.scope}): "
@@ -3271,7 +3276,7 @@ def _render_setup_result(result: SetupResult, *, failed: bool = False) -> None:
         _print("")
         _print(t("cli.setup.clients_registered"))
         for outcome in result.client_installs:
-            mark = "ok " if outcome.installed else "err"
+            mark = _mark(outcome.installed)
             detail = "" if outcome.installed else f" - {outcome.detail}"
             _print(
                 f"  [{mark}] {outcome.display_name} ({outcome.scope}): "
@@ -3401,7 +3406,7 @@ def unregister(
     outcomes = _with_cli_locale(unregister_targets)(targets)
     _print(t("cli.unregister.header"))
     for outcome in outcomes:
-        mark = "ok " if outcome.successful else "err"
+        mark = _mark(outcome.successful)
         state = (
             t("cli.unregister.state_removed")
             if outcome.changed
@@ -3657,7 +3662,7 @@ def _render_protocol_outcomes(
             )
             _print_protocol_manual_instructions(outcome)
             continue
-        mark = "ok " if outcome.successful else "err"
+        mark = _mark(outcome.successful)
         path = outcome.instruction_path or t("cli.common.not_applicable")
         message = (
             f"  [{mark}] {outcome.display_name}: {path} - {_protocol_detail_text(outcome.detail)}"

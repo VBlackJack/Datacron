@@ -269,3 +269,56 @@ def test_setup_asks_again_for_the_memory_folder_too(
 
     assert t("cli.setup.folder_is_profile", path=home.resolve()) in result.output
     assert (memory / ".datacron" / "VAULT.yaml").is_file()
+
+
+# Labels
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_status_keeps_the_label_the_installer_check_reads_and_translates_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    vault, memory = _folder(tmp_path, "notes"), _folder(tmp_path, "memory")
+    _invoke(
+        "setup",
+        "--vault",
+        vault,
+        "--memory-vault",
+        memory,
+        "--client",
+        "none",
+        "--yes",
+        "--no-index",
+    )
+    monkeypatch.setenv("DATACRON_LANG", language)
+
+    lines = _invoke("status", "--vault", vault, "--memory-vault", memory).output.splitlines()
+
+    assert f"  vault_root: {vault.resolve()}" in lines
+    assert t("cli.status.memory_root", locale=language, memory_root=memory.resolve()) in lines
+    labels = [line.split(":", 1)[0].strip() for line in lines if line.startswith("  ")]
+    if language == "fr":
+        assert {"mémoire", "id vault", "recherche"} <= set(labels)
+        assert not {"memory_root", "vault_id", "regex"} & set(labels)
+    else:
+        assert {"memory", "vault_id", "regex"} <= set(labels)
+    for line in lines:
+        if line.startswith(("  memory:", "  vault_id:", "  notes:", "  index:", "  regex:")):
+            # The values stay in one column, as far right as vault_root's.
+            assert len(line) - len(line.split(":", 1)[1].lstrip()) == 14, line
+
+
+@pytest.mark.parametrize(("language", "word"), [("en", "[done]"), ("fr", "[fait]")])
+def test_a_registration_is_marked_in_the_language_of_the_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str, word: str
+) -> None:
+    vault = _folder(tmp_path, "notes")
+    _register(vault.resolve())
+    monkeypatch.setenv("DATACRON_LANG", language)
+
+    output = _invoke(
+        "setup", "--vault", vault, "--client", "cursor", "--scope", "user", "--yes", "--no-index"
+    ).output
+
+    assert word in output
+    assert "[ok ]" not in output

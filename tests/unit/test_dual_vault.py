@@ -518,7 +518,7 @@ def test_migrate_memory_cleanup_source_cleans_and_keep_source_preserves(
         ["status", "--vault", str(docs_vault), "--memory-vault", str(memory_vault)],
     )
     assert status_res.exit_code == 0, status_res.output
-    assert "memory_root:" in status_res.output
+    assert f"  memory:     {memory_vault.resolve()}" in status_res.output.splitlines()
     assert f"vault_id:   {init_res.vault_id}" in status_res.output
 
     reindex_res = runner.invoke(

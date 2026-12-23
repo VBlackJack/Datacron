@@ -246,7 +246,7 @@ def test_cli_leaves_a_malformed_config_untouched_reports_it_and_keeps_the_source
 
     assert result.exit_code == 1, result.output
     assert broken.read_bytes() == b'{"mcpServers": {not json'
-    assert "[err] Gemini CLI" in result.output
+    assert "[FAILED] Gemini CLI" in result.output
     assert (docs / _MEMORY_FOLDER / "fact.md").exists()
     assert _write_paths(_cursor_user()) == [str(tmp_path / "memory" / _MEMORY_FOLDER)]
 
@@ -546,8 +546,8 @@ def test_cli_an_unexpected_error_on_one_client_is_a_failed_row_and_the_others_go
     result = _migrate_cli(docs, memory, "--cleanup-source")
 
     assert result.exit_code == 1, result.output
-    assert "[err] Gemini CLI" in result.output
-    assert "[ok ] Cursor" in result.output
+    assert "[FAILED] Gemini CLI" in result.output
+    assert "[done] Cursor" in result.output
     assert _gemini_user().read_bytes() == gemini_bytes
     assert _write_paths(_cursor_user()) == [str(memory / _MEMORY_FOLDER)]
     assert (docs / _MEMORY_FOLDER / "fact.md").exists()
