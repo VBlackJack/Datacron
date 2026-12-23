@@ -1301,7 +1301,7 @@
       "rebuild_now": "Reconstruire tout l'index",
       "rebuild_confirm": "Reconstruire tout l'index de recherche ? Vos notes ne sont pas modifiées. L'index actuel reste en service jusqu'à ce que le nouveau soit prêt.",
       "migrate_title": "Déplacer la mémoire de l'IA dans son propre dossier (avancé)",
-      "migrate_desc": "Copie .datacron/, _memory/ et _runbooks/ vers le vault mémoire, vérifie chaque fichier copié, reconstruit l'index et met à jour vos assistants IA. Les copies du vault de documentation ne sont supprimées que si vous décochez la case ci-dessous et confirmez.",
+      "migrate_desc": "Copie .datacron/, _memory/ et _runbooks/ vers le vault mémoire. Chaque fichier copié est vérifié, l'index est reconstruit et vos assistants IA sont mis à jour. Les copies du vault de documentation ne sont supprimées que si vous décochez la case ci-dessous et confirmez.",
       "migrate_keep_source": "Conserver les fichiers d'origine dans le vault de documentation",
       "migrate_button": "Déplacer la mémoire",
       "memory_from_env_hint": "Vault mémoire issu de l'environnement : {path}",
