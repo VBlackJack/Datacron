@@ -32,7 +32,9 @@ from datacron.companion.api import (
     get_companion_state,
     run_companion_mcp_setup,
     run_companion_migration,
+    save_companion_topology,
 )
+from datacron.companion.folders import CompanionRefusalError
 from datacron.config_contract import read_companion_profile, write_companion_profile_cas
 from datacron.core.config import reset_settings_cache
 from datacron.core.memory_protocol import PROTOCOL_BLOCK
@@ -538,3 +540,111 @@ out.doctor = byId("doctor-output").textContent;
     assert out["label"].startswith("Claude Desktop: paste this line")
     assert out["line"] == "PASTE ME"
     assert out["doctor"].startswith("[To do by hand] Assistant memory protocols: S")
+
+
+# -- the settings that come with a folder ------------------------------------------------
+
+
+def _save(profile: Path, memory: Path, **payload: Any) -> dict[str, Any]:
+    stored = read_companion_profile(profile)
+    body = {
+        "profile": {"memory_vault_path": str(memory)},
+        "expected_hash": stored.content_hash,
+        **payload,
+    }
+    return asyncio.run(save_companion_topology(body, profile_path=profile))
+
+
+def _leave_out(folder: Path, name: str) -> None:
+    config = folder / ".datacron" / "VAULT.yaml"
+    text = config.read_text("utf-8").replace(
+        "excluded_folders:\n", f"excluded_folders:\n- {name}\n"
+    )
+    config.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("new_vault_yaml", [True, False])
+def test_a_memory_folder_with_other_settings_is_asked_about_before_the_save(
+    tmp_path: Path, new_vault_yaml: bool
+) -> None:
+    vault, memory = _vault(tmp_path), _vault(tmp_path, "memory")
+    _leave_out(vault, "Private")
+    profile = _profile(tmp_path, vault)
+    if not new_vault_yaml:
+        (memory / ".datacron" / "VAULT.yaml").unlink()
+    before = profile.read_bytes()
+
+    with pytest.raises(CompanionRefusalError) as refused:
+        _save(profile, memory)
+
+    assert (refused.value.code, refused.value.field) == ("settings_change", "memory_vault_path")
+    assert "Private" in str(refused.value)
+    assert profile.read_bytes() == before
+    _save(profile, memory, accept_settings=[str(memory)])
+    assert read_companion_profile(profile).profile.memory_vault_path == str(memory)
+    config = memory / ".datacron" / "VAULT.yaml"
+    assert not config.exists() or "Private" not in config.read_text("utf-8")
+
+
+def test_a_memory_folder_with_the_same_settings_asks_nothing(tmp_path: Path) -> None:
+    vault, memory = _vault(tmp_path), _vault(tmp_path, "memory")
+    profile = _profile(tmp_path, vault)
+
+    _save(profile, memory)
+
+    assert read_companion_profile(profile).profile.memory_vault_path == str(memory)
+
+
+def test_a_settings_file_that_cannot_be_read_is_asked_about(tmp_path: Path) -> None:
+    vault, memory = _vault(tmp_path), _vault(tmp_path, "memory")
+    profile = _profile(tmp_path, vault)
+    (memory / ".datacron" / "VAULT.yaml").write_text("- not a mapping\n", encoding="utf-8")
+
+    with pytest.raises(CompanionRefusalError) as refused:
+        _save(profile, memory)
+
+    assert refused.value.code == "settings_change"
+
+
+@needs_node
+def test_the_page_asks_about_the_settings_and_sends_the_answer(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+let count = 0;
+routes["/api/vaults"] = (body) => (body.accept_settings ? [200, copy(STATE)]
+  : [409, { code: "settings_change", path: "D:/m", error: "SETTINGS?" }]);
+const body = { profile: {} };
+await postWithFolderAnswer("/api/vaults", body);
+out.asked = window.asked;
+out.sent = body.accept_settings;
+""",
+    )
+
+    assert out == {"asked": ["SETTINGS?"], "sent": ["D:/m"]}
+
+
+# -- the durability hint ------------------------------------------------------------------
+
+
+@needs_node
+def test_the_durability_hint_waits_for_every_connected_assistant(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const entry = (name, strict) => ({ client_id: name, display_name: name, scope: "user",
+  config_path: name, registration: "registered_this_vault", strict: strict, write: false,
+  same_vault: true });
+const shown = async (targets) => {
+  STATE.mcp_targets = targets;
+  await click("btn-global-refresh");
+  byId("sel-durability").value = "strict";
+  renderDurabilityHint();
+  return byId("row-durability-hint").hidden;
+};
+out.one = await shown([entry("a", true), entry("b", false)]);
+out.all = await shown([entry("a", true), entry("b", true)]);
+""",
+    )
+
+    assert out == {"one": False, "all": True}

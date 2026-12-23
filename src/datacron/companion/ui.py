@@ -1532,7 +1532,10 @@ function vaultCfgStatus(vcfg) {
 // Sends a request that names folders, asking once for each folder the server is unsure of.
 // The same body goes again with the same hash, so the conflict check still holds.
 async function postWithFolderAnswer(path, body) {
-  const answers = { folder_missing: "create_missing", extra_missing: "keep_missing" };
+  const answers = {
+    folder_missing: "create_missing", extra_missing: "keep_missing",
+    settings_change: "accept_settings"
+  };
   for (;;) {
     try {
       return await apiCall(path, "POST", body);

@@ -1489,7 +1489,9 @@
       "settings_changed": "These settings changed since the page was loaded, so nothing was saved. Click Refresh, check the values, then save again.",
       "settings_changed_discard": "These settings changed since the page was loaded, so nothing was saved. Note your changes, click Refresh and accept to discard them, then enter them again.",
       "compaction_outside_write_paths": "Memory compaction is disabled because _memory is outside the configured write allowlist.",
-      "write_choice_conflict": "The request both keeps the write access and sets it: send only one of the two."
+      "write_choice_conflict": "The request both keeps the write access and sets it: send only one of the two.",
+      "settings_change_question": "The settings of the vault change with this folder. Settings now come from {new} instead of {old}. Folders left out of the index, before: {before}. After: {after}. Nothing is copied from one folder to the other. Save and index with the settings of the new folder?",
+      "settings_unreadable": "settings that cannot be read"
     }
   },
   "eval": {

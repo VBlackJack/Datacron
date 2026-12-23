@@ -25,11 +25,13 @@ import zlib
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import cache
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Final, TypeVar
+
+import yaml
 
 from datacron import __version__
 from datacron.audit_export import (
@@ -44,7 +46,7 @@ from datacron.backup.runner import KIND_DESTINATION, KIND_LOCAL, run_backup
 from datacron.backup.settings import ArchiveRecord, BackupProfile
 from datacron.backup.status import BackupStatus, describe_emptied, describe_last_error
 from datacron.backup_health import configure_command, find_profile, read_backup_health
-from datacron.bootstrap import initialize_vault
+from datacron.bootstrap import _format_vault_yaml, initialize_vault
 from datacron.companion.folders import (
     CompanionRefusalError,
     FolderState,
@@ -1671,6 +1673,63 @@ def _require_folder_answers(
             )
 
 
+def _settings_of(host: Path) -> dict[str, Any]:
+    """Return what the settings file of ``host`` sets, or what a new one would."""
+    config = load_vault_config(host / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME)
+    if config is None:
+        seeded = _format_vault_yaml("", datetime.now(tz=UTC))
+        config = VaultConfig.model_validate(yaml.safe_load(seeded))
+    settings = config.model_dump(mode="json", exclude={"datacron_version", "vault_id", "created"})
+    settings["archive_tags"] = config.top_level_archive_tags
+    return settings
+
+
+def _require_settings_answer(
+    values: Mapping[str, Any],
+    stored: CompanionProfile,
+    resolved: Mapping[str, Path],
+    *,
+    accepted: frozenset[str],
+    locale: str,
+) -> None:
+    """Ask before a save makes another settings file apply, excluded folders included."""
+    if not stored.vault_path:
+        return
+    memory = str(values.get("memory_vault_path", stored.memory_vault_path) or "")
+    field = "memory_vault_path" if memory else "vault_path"
+    typed = memory or str(values.get("vault_path", stored.vault_path) or "")
+    if not typed:
+        return
+    old_host = Path(stored.memory_vault_path or stored.vault_path).expanduser().resolve()
+    new_host = resolved.get(field) or Path(typed).expanduser().resolve()
+    # A folder that is gone holds no setting to compare with.
+    if old_host == new_host or not old_host.is_dir() or str(new_host) in accepted:
+        return
+    before: dict[str, Any] | None = None
+    after: dict[str, Any] | None = None
+    # A settings file that cannot be read is asked about, never taken for the same.
+    with suppress(OSError, ValueError, TypeError, yaml.YAMLError):
+        before = _settings_of(old_host)
+        after = _settings_of(new_host)
+    if before is not None and before == after:
+        return
+    unknown = t("companion.errors.settings_unreadable", locale=locale)
+    raise CompanionRefusalError(
+        t(
+            "companion.errors.settings_change_question",
+            locale=locale,
+            old=str(old_host),
+            new=str(new_host),
+            before=", ".join(before["excluded_folders"]) if before else unknown,
+            after=", ".join(after["excluded_folders"]) if after else unknown,
+        ),
+        code="settings_change",
+        field=field,
+        path=str(new_host),
+        http_status=HTTPStatus.CONFLICT,
+    )
+
+
 def _make_folder(path: Path, created: list[Path]) -> None:
     """Create ``path`` and record what did not exist, parents first."""
     absent = [folder for folder in (path, *path.parents) if not folder.exists()]
@@ -1872,6 +1931,13 @@ async def save_companion_topology(
         extras,
         create_missing=create_missing,
         keep_missing=_requested_paths(payload, "keep_missing"),
+        locale=locale,
+    )
+    _require_settings_answer(
+        values,
+        current.profile,
+        resolved_fields,
+        accepted=_requested_paths(payload, "accept_settings"),
         locale=locale,
     )
     snap = write_companion_profile_cas(

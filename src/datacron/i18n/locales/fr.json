@@ -1489,7 +1489,9 @@
       "settings_changed": "Ces réglages ont changé depuis le chargement de la page : rien n'a été enregistré. Cliquez sur Actualiser, vérifiez les valeurs, puis enregistrez de nouveau.",
       "settings_changed_discard": "Ces réglages ont changé depuis le chargement de la page : rien n'a été enregistré. Notez vos modifications, cliquez sur Actualiser et acceptez de les abandonner, puis saisissez-les de nouveau.",
       "compaction_outside_write_paths": "La compaction mémoire est désactivée car _memory se trouve hors de la liste d'autorisation d'écriture configurée.",
-      "write_choice_conflict": "La requête garde l'accès en écriture et le fixe à la fois : n'envoyez que l'un des deux."
+      "write_choice_conflict": "La requête garde l'accès en écriture et le fixe à la fois : n'envoyez que l'un des deux.",
+      "settings_change_question": "Les réglages du vault changent avec ce dossier. Les réglages viennent désormais de {new} au lieu de {old}. Dossiers laissés hors de l'index, avant : {before}. Après : {after}. Rien n'est copié d'un dossier à l'autre. Enregistrer et indexer avec les réglages du nouveau dossier ?",
+      "settings_unreadable": "réglages illisibles"
     }
   },
   "eval": {
