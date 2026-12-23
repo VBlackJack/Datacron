@@ -88,6 +88,9 @@ _HARD_EXIT_MARGIN_SECONDS: Final[int] = 120
 _STANDARD_ERROR: Final[int] = 2
 # How often the log of a running program is echoed.
 _FOLLOW_SECONDS: Final[float] = 1.0
+# Another program may hold the report file for an instant: try the replace again.
+_REPLACE_ATTEMPTS: Final[int] = 5
+_REPLACE_RETRY_SECONDS: Final[float] = 0.2
 _STOPPED_DURING: Final[str] = "ScenarioError: the run stopped during this scenario"
 # What the uninstaller writes about a removal step that reported an error.
 _UNINSTALL_MARKS: Final[tuple[str, ...]] = ("could not start", "returned exit code")
@@ -321,7 +324,9 @@ class Context:
         if self.progress is not None:
             running: dict[str, Any] = {"command": command, "log_tail": log_tail}
             if self.stopped:
-                running["stopped_programs"] = self.stopped
+                # Copies: the main thread adds keys to a record while another
+                # thread writes the report out.
+                running["stopped_programs"] = [dict(item) for item in self.stopped]
             self.progress(running)
 
     def limit(self) -> float:
@@ -2212,7 +2217,7 @@ def main() -> int:
         # Replaced in one step: a run cut while writing keeps the previous report.
         partial = arguments.report.with_name(f"{arguments.report.name}.partial")
         partial.write_text(json.dumps(report, indent=2), encoding="utf-8")
-        partial.replace(arguments.report)
+        _replace_with_retry(partial, arguments.report)
         return failures, inconclusive
 
     write_report()
@@ -2245,6 +2250,19 @@ def main() -> int:
         )
     )
     return 1 if failures else 0
+
+
+def _replace_with_retry(source: Path, target: Path) -> None:
+    """Replace ``target``, waiting a moment while another program holds it."""
+    for attempt in range(1, _REPLACE_ATTEMPTS + 1):
+        try:
+            source.replace(target)
+        except PermissionError:
+            if attempt == _REPLACE_ATTEMPTS:
+                raise
+            time.sleep(_REPLACE_RETRY_SECONDS)
+        else:
+            return
 
 
 def _run_selected(
@@ -2284,7 +2302,11 @@ def _run_selected(
                     progress=functools.partial(keep_current, name),
                 )
                 results[name] = _run_scenario(run, context)
-        write_report()
+        try:
+            write_report()
+        except OSError as exc:
+            # The last write of the run stays strict: the next scenarios matter more.
+            _say(f"scenario {name}: the report could not be written yet: {exc!r}")
         for earlier in results[name].get("earlier_errors", []):
             _say(f"scenario {name}: earlier error: {earlier['error']}")
         for line in results[name].get("uninstaller_log_lines", []):
