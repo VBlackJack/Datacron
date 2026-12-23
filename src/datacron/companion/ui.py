@@ -5381,9 +5381,9 @@ async function redrawBackup() {
 }
 
 async function saveLanguage() {
-  const select = document.getElementById("lang-select");
-  const lang = select.value;
-  const shown = document.documentElement.lang;
+  const selectEl = document.getElementById("lang-select");
+  const lang = selectEl.value;
+  const prevLang = document.documentElement.lang;
   let res;
   try {
     res = await savePreferences({ ui_language: lang });
@@ -5391,7 +5391,7 @@ async function saveLanguage() {
     // The page holds every language: the window changes, and says nothing was saved.
     const bundle = OTHER_I18N[lang];
     if (!bundle) {
-      select.value = shown;
+      selectEl.value = prevLang;
       throw err;
     }
     await applyLanguage({ i18n: bundle,
