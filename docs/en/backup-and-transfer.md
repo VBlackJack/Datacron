@@ -322,7 +322,9 @@ archive: it says when that archive is missing or failed its check, and what is l
 destination is not connected or is not the folder that was prepared. A newer complete copy on this
 computer is named first. The date alone is only the recorded one. It reads only the table of contents
 of each archive, to mark one that cannot be opened, and leaves cloud-only files alone so that
-nothing is downloaded. `verify NAME` opens one, and shows what an incomplete archive
+nothing is downloaded. Dates are shown in local time. `list` also says whether the daily backup is
+scheduled (unknown outside Windows), and for a late backup it prints the command to run.
+`verify NAME` opens one, and shows what an incomplete archive
 lacks. Test a restore now and then: import an
 archive into a temporary folder.
 

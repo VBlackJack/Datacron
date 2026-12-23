@@ -108,7 +108,7 @@ one bundle: a reader cannot confirm a guessed path, and path, actor and vault id
 cannot be matched across two bundles. The Datacron version, platform, Python version and note
 counts stay in clear. Review it before sharing it outside your organization.
 
-Datacron Companion (`datacron companion`) shows the same diagnostics in its **Diagnostics** tab, with a **Local Adoption & Governance Metrics** panel, and offers **Export Audit (JSON)** and **Export Audit (CSV)** buttons in the **History & Audit** tab.
+Datacron Companion (`datacron companion`) shows the same diagnostics in its **Diagnostics** tab, with a **Local Adoption & Governance Metrics** panel, and offers **Export Audit (JSON)** and **Export Audit (CSV)** buttons in the **History & Audit** tab. For Claude Desktop and Cursor, the panel shows the memory protocol check as **To do by hand**, because Datacron cannot check the line you paste yourself; `datacron doctor` can still show that check as passed.
 
 ## Governance, freshness, and point-in-time auditability
 
