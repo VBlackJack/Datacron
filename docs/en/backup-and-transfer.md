@@ -330,6 +330,9 @@ archive into a temporary folder.
 
 **A scheduled run that fails shows nothing on screen.** Look at `datacron backup list` (and
 `datacron doctor`) from time to time.
+A run that the configuration refuses before it starts is recorded too. `backup list` is itself
+refused while the fault lasts, and so is `doctor` when a `DATACRON_*` value is wrong; they show the
+record once the configuration loads again.
 
 ## How many are kept
 
