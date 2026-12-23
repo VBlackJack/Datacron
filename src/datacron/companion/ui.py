@@ -192,7 +192,9 @@ a:focus-visible, summary:focus-visible, .verdict:focus-visible {
 }
 .stat-label { font-size: 11px; color: var(--text-secondary); text-transform: uppercase; }
 .stat-value { font-size: 20px; font-weight: 700; margin-top: 4px; color: var(--text-primary); }
-label { font-size: 12px; font-weight: 600; color: var(--text-secondary); display: block; }
+label { font-size: 12px; font-weight: 600; color: var(--text-secondary); display: block;
+  /* Room for the focus ring of the field, which would cover the label. */
+  margin-bottom: 4px; }
 input[type="text"], input[type="number"], select, textarea {
   width: 100%;
   min-height: var(--control-height);
@@ -364,6 +366,8 @@ summary h2 { display: inline; }
 #sel-search-mode { width: auto; min-width: 180px; }
 #search-preview-box ul { margin-bottom: 8px; }
 #search-file-path, #inbox-file-path { overflow-wrap: anywhere; }
+/* A long new note must leave the buttons under it in sight. */
+#inbox-diff { max-height: min(480px, 40vh); }
 .input-narrow { width: 160px; max-width: 100%; }
 .diff-box { max-height: 480px; white-space: pre; overflow: auto; }
 .diff-line { display: block; }
@@ -1159,6 +1163,8 @@ const READ_ONLY_LOCKED_IDS = [
   "btn-inbox-review",
   "btn-inbox-review-all"
 ];
+// The form of a preview that found nothing to archive: there is nothing to write.
+let COMPACT_EMPTY = null;
 // Set by the inbox while a typed filter is not applied.
 let FILTERS_PENDING = false;
 // Controls the server refuses, or that would show or write what cannot be read, while a vault
@@ -1257,8 +1263,12 @@ async function runCompactionPreview() {
   });
   renderCompaction(out);
   COMPACT_PREVIEW = previewKey;
-  setStatus(pluralText("graph.compaction_preview_done", Math.max(0,
-    (out.candidate_journals || []).length - (out.skipped_notes || []).length), {}));
+  const found = Math.max(0,
+    (out.candidate_journals || []).length - (out.skipped_notes || []).length);
+  COMPACT_EMPTY = out.dry_run && Array.isArray(out.candidate_journals) && !found
+    ? previewKey : null;
+  focusAfterAction(document.getElementById("compact-output"));
+  setStatus(pluralText("graph.compaction_preview_done", found, {}));
 }
 
 // Any confirmed Apply attempt consumes the preview, whether the request succeeds or fails.
@@ -1272,6 +1282,7 @@ async function runCompactionApply() {
   });
   await refreshState();
   renderCompaction(out);
+  focusAfterAction(document.getElementById("compact-output"));
   // A skipped month or note means the run did only part of what the preview offered.
   const count = out.compacted_count || 0;
   setStatus((out.skipped_notes || []).length
@@ -1296,6 +1307,7 @@ function serverGates() {
     profileWrite: st.profile_write_enabled !== false,
     folderMissing: Boolean(st.readiness && st.readiness.folder_missing),
     previewMissing: compactionPreviewMissing(),
+    nothingToArchive: COMPACT_EMPTY !== null && COMPACT_EMPTY === compactionFormKey(),
     filtersPending: FILTERS_PENDING,
     pathsUnsaved: pathsUnsaved()
   };
@@ -1310,6 +1322,9 @@ function lockReasonKey(id, gates) {
   if (gates.pathsUnsaved && UNSAVED_LOCKED_IDS.includes(id)) return UNSAVED_REASON_KEY;
   if (id === "btn-inbox-review-all" && gates.filtersPending) return "app.disabled_filter_pending";
   if (id === "btn-compact-apply" && !gates.profileWrite) return "app.disabled_write_off";
+  if (id === "btn-compact-apply" && gates.nothingToArchive) {
+    return "app.disabled_nothing_to_archive";
+  }
   if (id === "btn-compact-apply" && gates.previewMissing) return PREVIEW_REQUIRED_REASON_KEY;
   return "";
 }
@@ -2513,6 +2528,12 @@ function appendList(container, title, lines) {
   container.appendChild(list);
 }
 
+function appendSentence(container, text) {
+  const line = document.createElement("p");
+  line.textContent = text;
+  container.appendChild(line);
+}
+
 function renderGraph(out) {
   GRAPH_CACHE = out;
   showPanel("graph-output", true);
@@ -2525,17 +2546,20 @@ function renderGraph(out) {
   ]);
   appendList(box, i18nText("graph.broken_links_title") + " (" + out.broken_link_count + ")",
     (out.broken_links || []).map((b) => b.source_rel_path + " -> [[" + b.target_alias + "]]"));
-  appendList(box, i18nText("graph.orphan_notes_title") + " (" + out.orphan_note_count + ")",
-    (out.orphan_notes || []).map((o) => o.rel_path));
+  if (out.broken_link_count) appendSentence(box, i18nText("graph.broken_advice"));
+  const orphans = document.createElement("h2");
+  orphans.textContent = i18nText("graph.orphan_notes_title") + " (" + out.orphan_note_count + ")";
+  box.appendChild(orphans);
+  // Said before the names, which can be many.
   if (out.orphan_note_count) {
-    const fine = document.createElement("p");
-    fine.textContent = i18nText("graph.orphan_hint");
-    box.appendChild(fine);
+    appendSentence(box, i18nText("graph.orphan_hint"));
+    appendSentence(box, i18nText("graph.orphan_journals"));
   }
+  appendList(box, null, (out.orphan_notes || []).map((o) => o.rel_path));
   appendList(box, i18nText("graph.hub_notes_title"),
-    (out.hub_notes || []).map((h) => h.rel_path + " - " + formatText(
-      i18nText("graph.hub_counts"),
-      { incoming: h.incoming_count, outgoing: h.outgoing_count })));
+    (out.hub_notes || []).filter((h) => h.incoming_count + h.outgoing_count > 0)
+      .map((h) => h.rel_path + " - " + formatText(i18nText("graph.hub_counts"),
+        { incoming: h.incoming_count, outgoing: h.outgoing_count })));
   // With one vault there is nothing to link across.
   const dual = Boolean(APP_STATE && APP_STATE.readiness &&
     APP_STATE.readiness.vault_mode === "dual");
@@ -5610,8 +5634,36 @@ function renderCompaction(out) {
   Object.entries(report).forEach(([k, v]) => {
     if (Array.isArray(v) && v.length) {
       appendList(box, translateCompactionField(k), v.map((entry) => compactionLine(k, entry)));
+      if (k === "skipped_notes") appendExactReasons(box, v);
     }
   });
+}
+
+// The reasons the engine gives for leaving a note aside, by what their English line says.
+const SKIP_REASONS = [
+  [/anchor or alias/, "graph.reason_anchor"],
+  [/more than once/, "graph.reason_duplicate"],
+  [/explicit YAML frontmatter|closed YAML frontmatter/, "graph.reason_no_header"],
+  [/not valid YAML/, "graph.reason_invalid_header"],
+  [/block YAML mapping/, "graph.reason_header_shape"]
+];
+
+// A reason nothing here knows is shown as the engine wrote it.
+function skipReason(reason) {
+  const known = SKIP_REASONS.find(([pattern]) => pattern.test(reason || ""));
+  return known ? i18nText(known[1]) : reason;
+}
+
+// The exact English lines of the reasons said in the language of the page.
+function appendExactReasons(container, skipped) {
+  const translated = skipped.filter((entry) => skipReason(entry.reason) !== entry.reason);
+  if (!translated.length) return;
+  const details = document.createElement("details");
+  const summary = document.createElement("summary");
+  summary.textContent = i18nText("inbox.technical_detail");
+  details.appendChild(summary);
+  appendList(details, null, translated.map((entry) => entry.rel_path + " - " + entry.reason));
+  container.appendChild(details);
 }
 
 // One entry of a compaction list, as a sentence or the path alone.
@@ -5620,7 +5672,7 @@ function compactionLine(field, entry) {
   if (field === "candidate_journals") return entry.rel_path;
   if (field === "skipped_notes") {
     return formatText(i18nText("graph.compact_skipped_item"),
-      { path: entry.rel_path, reason: entry.reason });
+      { path: entry.rel_path, reason: skipReason(entry.reason) });
   }
   if (field === "digests_planned") {
     return pluralText("graph.compact_planned_item", entry.source_note_count,

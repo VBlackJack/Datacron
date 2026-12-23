@@ -1111,7 +1111,8 @@
       "old_window": "Cette page vient d'un Companion précédent. Fermez-la et utilisez la fenêtre la plus récente.",
       "config_invalid_page": "VAULT.yaml n'est pas valide : cette page ne peut pas être chargée. Corrigez-le dans les Réglages.",
       "disabled_filter_pending": "Appliquez d'abord le filtre : appuyez sur Entrée ou quittez son champ.",
-      "label_value": "{label} : {value}"
+      "label_value": "{label} : {value}",
+      "disabled_nothing_to_archive": "L'aperçu n'a rien trouvé à archiver."
     },
     "nav": {
       "primary_aria": "Navigation principale",
@@ -1430,8 +1431,8 @@
       "compaction_preview_done_other": "Aperçu terminé, {count} notes de journal seraient archivées.",
       "compaction_apply_done_one": "Synthèses mensuelles écrites, {count} note de journal archivée.",
       "compaction_apply_done_other": "Synthèses mensuelles écrites, {count} notes de journal archivées.",
-      "compaction_apply_partial_one": "Fait en partie : {count} note de journal archivée. Voir les notes laissées de côté ci-dessous.",
-      "compaction_apply_partial_other": "Fait en partie : {count} notes de journal archivées. Voir les notes laissées de côté ci-dessous.",
+      "compaction_apply_partial_one": "Fait en partie : {count} note de journal archivée. Le compte rendu liste les notes laissées de côté.",
+      "compaction_apply_partial_other": "Fait en partie : {count} notes de journal archivées. Le compte rendu liste les notes laissées de côté.",
       "compaction_apply_confirm": "Écrire les synthèses mensuelles maintenant ? Vos anciennes notes de journal restent en place avec leur texte ; elles sont seulement marquées comme archivées, et passent donc après les autres dans la recherche.",
       "compact_field_dry_run": "Simulation (dry-run)",
       "compact_field_older_than_days": "Plus ancien que (jours)",
@@ -1465,7 +1466,14 @@
       "compaction_nothing": "Rien à archiver : les notes de journal de plus de {days} jours sont déjà archivées, ou il n'y en a pas.",
       "compact_planned_item_one": "{month} : {count} note dans {path}",
       "compact_planned_item_other": "{month} : {count} notes dans {path}",
-      "compact_skipped_item": "{path} : {reason}"
+      "compact_skipped_item": "{path} : {reason}",
+      "orphan_journals": "Les notes de journal et les notes archivées ne sont pas comptées ici.",
+      "broken_advice": "Pour réparer un lien cassé, corrigez le nom entre [[ et ]] dans la note qui le contient, ou créez la note qu'il nomme.",
+      "reason_anchor": "son en-tête partage une même valeur entre plusieurs champs (ancre YAML), il ne peut donc pas être modifié sans risque.",
+      "reason_duplicate": "son en-tête écrit plusieurs fois le même champ.",
+      "reason_no_header": "elle n'a pas d'en-tête complet.",
+      "reason_invalid_header": "son en-tête n'est pas du YAML valide.",
+      "reason_header_shape": "son en-tête n'est pas écrit avec un champ par ligne."
     },
     "choices": {
       "client_all": "Tous les assistants détectés",
@@ -1909,7 +1917,8 @@
       "settings_unreadable": "réglages illisibles",
       "settings_none": "aucun",
       "settings_change_other": "Les réglages du vault changent avec ce dossier. Les réglages viennent désormais de {new} au lieu de {old}. Les dossiers laissés hors de l'index ne changent pas. Réglages de VAULT.yaml qui diffèrent : {names}. Rien n'est copié d'un dossier à l'autre. Enregistrer et indexer avec les réglages du nouveau dossier ?",
-      "backup_unknown_archive": "Cette archive n'est pas dans la liste de la sauvegarde de ce vault."
+      "backup_unknown_archive": "Cette archive n'est pas dans la liste de la sauvegarde de ce vault.",
+      "compaction_days_field": "Le nombre de jours"
     },
     "backups": {
       "show": "Voir les sauvegardes",

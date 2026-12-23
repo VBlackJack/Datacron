@@ -29,6 +29,7 @@ from datacron.companion.inbox import (
     get_companion_inbox_diff,
     revert_companion_inbox,
 )
+from datacron.companion.ui import render_companion_html
 from datacron.companion.wording import actor_word
 from datacron.core.config import COMPANION_REVERT_ACTOR, reset_settings_cache
 
@@ -686,3 +687,166 @@ def test_the_results_limit_says_how_to_see_more() -> None:
     for locale, word in (("en", "give a folder"), ("fr", "indiquez un dossier")):
         words = companion_i18n_bundle(locale)["search"]
         assert word in words["results_limited_other"]
+
+
+# --- graph and archiving -----------------------------------------------------------
+
+
+@needs_node
+def test_the_link_check_says_what_it_leaves_out_and_how_to_repair(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+renderGraph({ total_notes: 3, broken_link_count: 1, orphan_note_count: 1,
+  broken_links: [{ source_rel_path: "a.md", target_alias: "gone" }],
+  orphan_notes: [{ rel_path: "alone.md" }], cross_vault_link_count: 0,
+  hub_notes: [{ rel_path: "hub.md", incoming_count: 2, outgoing_count: 0 },
+    { rel_path: "idle.md", incoming_count: 0, outgoing_count: 0 }] });
+out.text = byId("graph-output").textContent;
+""",
+    )
+
+    text = out["text"]
+    assert text.index("This is not an error.") < text.index("alone.md")
+    assert "Journal notes and archived notes are not counted here." in text
+    assert "To repair a broken link" in text
+    assert "hub.md" in text
+    assert "idle.md" not in text
+
+
+@needs_node
+def test_a_reason_of_the_engine_is_said_in_the_language_of_the_page(tmp_path: Path) -> None:
+    reason = "'tags' carries or uses a YAML anchor or alias in this note's frontmatter"
+    out = _run_page(
+        tmp_path,
+        f"""
+renderCompaction({{ dry_run: false, compacted_count: 0, candidate_journals: [],
+  skipped_notes: [{{ rel_path: "j/one.md", reason: "{reason}" }}] }});
+out.text = byId("compact-output").textContent;
+""",
+    )
+
+    said, exact = out["text"].split("Technical details")
+    assert "j/one.md: its header shares one value between several fields" in said
+    assert reason not in said
+    assert f"j/one.md - {reason}" in exact
+
+
+@needs_node
+def test_a_preview_that_found_nothing_offers_no_write(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+let found = [];
+routes["/api/compact-memory"] = () => [200, { dry_run: true, older_than_days: 30,
+  candidate_journals: found, skipped_notes: [] }];
+APP_STATE.read_only = false;
+APP_STATE.profile_write_enabled = true;
+byId("inp-compact-days").value = "30";
+const apply = byId("btn-compact-apply");
+await runAction(null, runCompactionPreview);
+out.empty = [Boolean(apply.dataset.locked), apply.title];
+found = [{ rel_path: "j/one.md" }];
+await runAction(null, runCompactionPreview);
+out.found = Boolean(apply.dataset.locked);
+""",
+    )
+
+    assert out["empty"] == [True, "The preview found nothing to archive."]
+    assert out["found"] is False
+
+
+def test_days_out_of_range_are_refused_in_plain_words(tmp_path: Path) -> None:
+    profile = _search_vault(tmp_path)
+
+    with pytest.raises(ValueError, match=r"^The number of days must be") as caught:
+        asyncio.run(
+            companion_api.run_companion_compaction({"older_than_days": -5}, profile_path=profile)
+        )
+
+    assert "older_than_days" not in str(caught.value)
+
+
+def test_the_partial_run_does_not_point_to_a_place_on_screen() -> None:
+    for locale, word in (("en", "below"), ("fr", "ci-dessous")):
+        words = companion_i18n_bundle(locale)["graph"]
+        assert word not in words["compaction_apply_partial_other"]
+
+
+@needs_node
+def test_the_archiving_report_takes_the_focus(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+routes["/api/compact-memory"] = () => [200, { dry_run: true, older_than_days: 30,
+  candidate_journals: [{ rel_path: "j/one.md" }], skipped_notes: [] }];
+APP_STATE.read_only = false;
+APP_STATE.profile_write_enabled = true;
+byId("inp-compact-days").value = "30";
+let focused = 0;
+byId("compact-output").focus = () => { focused += 1; };
+await runAction(null, runCompactionPreview);
+out.preview = focused;
+await runAction(null, runCompactionApply);
+out.apply = focused;
+""",
+    )
+
+    assert (out["preview"], out["apply"]) == (1, 2)
+
+
+@needs_node
+def test_a_restore_moves_on_to_the_next_row(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROW
+        + """
+let done = false;
+const second = row({ operation_id: "op-2", title: "B" });
+routes["/api/inbox"] = () => listing(done ? [second] : [row(), second]);
+routes["/api/inbox/revert"] = () => { done = true; return [200, { indexed: true }]; };
+routes["/api/inbox/diff"] = () => [200, { status: "unavailable" }];
+routes["/api/inbox/review"] = () => [200, { state_hash: "s2" }];
+await click("btn-inbox-reload");
+INBOX.selected = "op-1";
+let focused = "";
+const real = inboxRowElement;
+inboxRowElement = (id) => ({ focus: () => { focused = id; }, isConnected: true,
+  disabled: false, hidden: false }) || real(id);
+await runAction(null, revertInboxRow);
+out.focused = focused;
+""",
+    )
+
+    assert out["focused"] == "op-2"
+
+
+@needs_node
+def test_another_result_drops_the_copy_warning_of_the_one_before(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+setStatus(i18nText("mcp.copy_failed"), "warn");
+forgetCopyFailure();
+out.after = byId("status-error").textContent;
+setStatus("Another failure", true);
+forgetCopyFailure();
+out.other = byId("status-error").textContent;
+""",
+    )
+
+    assert out["after"] == ""
+    assert "Another failure" in out["other"]
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "#sel-search-mode { width: auto; min-width: 180px; }",
+        "#search-file-path, #inbox-file-path { overflow-wrap: anywhere; }",
+        "#inbox-diff { max-height: min(480px, 40vh); }",
+        "margin-bottom: 4px; }\n",
+    ],
+)
+def test_the_layout_cuts_nothing_and_keeps_the_buttons_in_sight(rule: str) -> None:
+    assert rule in render_companion_html("token")

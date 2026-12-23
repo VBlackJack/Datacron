@@ -1111,7 +1111,8 @@
       "old_window": "This page belongs to an earlier Companion. Close it and use the newest window.",
       "config_invalid_page": "VAULT.yaml is invalid, so this page cannot be loaded. Correct it in Settings.",
       "disabled_filter_pending": "Apply the filter first: press Enter or leave its field.",
-      "label_value": "{label}: {value}"
+      "label_value": "{label}: {value}",
+      "disabled_nothing_to_archive": "The preview found nothing to archive."
     },
     "nav": {
       "primary_aria": "Primary navigation",
@@ -1430,8 +1431,8 @@
       "compaction_preview_done_other": "Preview finished, {count} journal notes would be archived.",
       "compaction_apply_done_one": "Monthly summaries written, {count} journal note archived.",
       "compaction_apply_done_other": "Monthly summaries written, {count} journal notes archived.",
-      "compaction_apply_partial_one": "Done in part: {count} journal note archived. See the notes left aside below.",
-      "compaction_apply_partial_other": "Done in part: {count} journal notes archived. See the notes left aside below.",
+      "compaction_apply_partial_one": "Done in part: {count} journal note archived. The report lists the notes left aside.",
+      "compaction_apply_partial_other": "Done in part: {count} journal notes archived. The report lists the notes left aside.",
       "compaction_apply_confirm": "Write the monthly summaries now? Your old journal notes stay in place with their text; they are only marked as archived, so they come later in search results.",
       "compact_field_dry_run": "Dry-run",
       "compact_field_older_than_days": "Older than (days)",
@@ -1465,7 +1466,14 @@
       "compaction_nothing": "Nothing to archive: every journal note older than {days} days is already archived, or there is none.",
       "compact_planned_item_one": "{month}: {count} note into {path}",
       "compact_planned_item_other": "{month}: {count} notes into {path}",
-      "compact_skipped_item": "{path}: {reason}"
+      "compact_skipped_item": "{path}: {reason}",
+      "orphan_journals": "Journal notes and archived notes are not counted here.",
+      "broken_advice": "To repair a broken link, correct the name between [[ and ]] in the note that holds it, or create the note it names.",
+      "reason_anchor": "its header shares one value between several fields (YAML anchor), so it cannot be edited safely.",
+      "reason_duplicate": "its header writes the same field more than once.",
+      "reason_no_header": "it has no complete header.",
+      "reason_invalid_header": "its header is not valid YAML.",
+      "reason_header_shape": "its header is not written one field per line."
     },
     "choices": {
       "client_all": "All detected assistants",
@@ -1909,7 +1917,8 @@
       "settings_unreadable": "settings that cannot be read",
       "settings_none": "none",
       "settings_change_other": "The settings of the vault change with this folder. Settings now come from {new} instead of {old}. The folders left out of the index do not change. Settings of VAULT.yaml that differ: {names}. Nothing is copied from one folder to the other. Save and index with the settings of the new folder?",
-      "backup_unknown_archive": "This archive is not in the list of this vault's backup."
+      "backup_unknown_archive": "This archive is not in the list of this vault's backup.",
+      "compaction_days_field": "The number of days"
     },
     "backups": {
       "show": "Show the backups",
