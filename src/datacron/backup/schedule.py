@@ -36,17 +36,21 @@ from xml.sax.saxutils import escape
 
 from datacron.backup import BackupError
 from datacron.backup.leftovers import temporary_folder
+from datacron.core.logger import get_logger
 
 __all__ = [
     "DEFAULT_TIME",
     "TASK_NAME",
     "backup_command",
+    "is_scheduled",
     "manual_entry",
     "parse_time",
     "register_task",
     "remove_task",
     "task_xml",
 ]
+
+_LOGGER = get_logger("backup.schedule")
 
 TASK_NAME: Final[str] = "Datacron Backup"
 DEFAULT_TIME: Final[str] = "12:30"
@@ -56,6 +60,10 @@ _SCHTASKS: Final[str] = "schtasks"
 _TASK_NAMESPACE: Final[str] = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 _TASK_TIME_LIMIT: Final[str] = "PT2H"
 _SCHEDULER_TIMEOUT_SECONDS: Final[int] = 60
+# A question asked while somebody waits for a listing.
+_QUERY_TIMEOUT_SECONDS: Final[int] = 3
+# What ``schtasks /Query`` exits with when there is no task of that name.
+_TASK_ABSENT_CODE: Final[int] = 1
 
 # Returns the exit code and what the program printed.
 Runner = Callable[[list[str]], tuple[int, str]]
@@ -69,14 +77,14 @@ def _console_encoding() -> str:
     return encoding
 
 
-async def _execute(arguments: list[str]) -> tuple[int, str]:
+async def _execute(arguments: list[str], timeout: float) -> tuple[int, str]:
     process = await asyncio.create_subprocess_exec(
         *arguments,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
     )
     try:
-        output, _ = await asyncio.wait_for(process.communicate(), _SCHEDULER_TIMEOUT_SECONDS)
+        output, _ = await asyncio.wait_for(process.communicate(), timeout)
     except TimeoutError:
         process.kill()
         await process.wait()
@@ -84,8 +92,12 @@ async def _execute(arguments: list[str]) -> tuple[int, str]:
     return process.returncode or 0, output.decode(_console_encoding(), "replace")
 
 
-def _run(arguments: list[str]) -> tuple[int, str]:
-    return asyncio.run(_execute(arguments))
+def _run(arguments: list[str], timeout: float = _SCHEDULER_TIMEOUT_SECONDS) -> tuple[int, str]:
+    return asyncio.run(_execute(arguments, timeout))
+
+
+def _query(arguments: list[str]) -> tuple[int, str]:
+    return _run(arguments, _QUERY_TIMEOUT_SECONDS)
 
 
 def backup_command() -> list[str]:
@@ -197,6 +209,20 @@ def remove_task(*, runner: Runner | None = None) -> bool:
         return False
     _call(runner, [_SCHTASKS, "/Delete", "/TN", TASK_NAME, "/F"], _not_removed)
     return True
+
+
+def is_scheduled(*, runner: Runner | None = None) -> bool | None:
+    """Return whether the Windows task exists, or ``None`` when it cannot be told.
+
+    It only asks. The exit code alone is read: what ``schtasks`` prints follows the
+    language of Windows.
+    """
+    try:
+        code, _output = (runner or _query)([_SCHTASKS, "/Query", "/TN", TASK_NAME])
+    except Exception:  # a line of a listing must never stop it
+        _LOGGER.debug("The scheduled backup task cannot be queried", exc_info=True)
+        return None
+    return {0: True, _TASK_ABSENT_CODE: False}.get(code)
 
 
 def manual_entry(at: str, platform: str) -> str:

@@ -804,7 +804,7 @@
       "destination_prompt": "Number of a suggestion, or the full path of any folder",
       "confirm_prompt": "Send the backups to {path}?",
       "cleartext": "{path} is a synced folder. Archives are not encrypted, and people who administer that account can read them.",
-      "secret_count": "The secret scan reports {count} possible secrets in the Markdown notes the archive takes. Only Markdown notes are scanned; git repositories go with their whole history.",
+      "secret_count": "The secret scan reports {count} possible secrets in the Markdown notes, the only files it reads. Git repositories go with their whole history.",
       "cleartext_prompt": "Publish unencrypted archives there?",
       "configured": "Backups of this vault go to {path}.",
       "light_destination": "That folder receives archives without stored note versions; git repositories still go there with their whole history. Complete archives are kept on this computer in {path}.",
@@ -821,7 +821,7 @@
       "busy": "{vault}: a backup is already running.",
       "written": "Archive written and verified: {path}",
       "list_empty": "No archive has been written yet.",
-      "list_row": "{days} day(s) old  {path}",
+      "list_row": "{date}  {path}",
       "verified": "Nothing is missing from what this archive lists: {count} files checked, all intact: {path}\nYour other files, outside the memory and write folders, are in it only if they were asked for.",
       "scheduled": "Task '{name}' registered: every day at {at}.",
       "unscheduled": "Task '{name}' removed.",
@@ -867,14 +867,14 @@
       "never": "never",
       "status": "{vault}: last complete backup {complete}, last success {success}",
       "status_error": "  last error ({date}): {detail}",
-      "status_late": "  LATE: no complete backup within twice the interval.",
+      "status_late": "  LATE: no complete backup for more than {hours} hours. Run: datacron backup run",
       "not_scheduled": "There is no scheduled task named {name}.",
       "kept_options": "Kept from the previous configuration: {options}",
       "regular_include_docs_help": "Take every file of the vault in regular backups. --without-docs undoes it.",
       "documents_question": "{count} file(s) of the vault ({size}) are not in a regular backup. Take them too?",
       "documents_not_taken": "{count} file(s) of the vault ({size}) are not in a regular backup. To take them: 'datacron backup configure --include-docs'.",
-      "run_size": "One run takes {count} file(s), {size} before compression.",
-      "archives_kept": "The destination keeps up to {count} archives, and up to {incomplete} incomplete ones. It keeps more incomplete ones while no newer complete archive exists, and more archives while a folder is found empty.",
+      "run_size": "Each backup: {count} file(s), {size} before compression.",
+      "archives_kept": "The destination keeps up to {count} archives (the last {days} days, then {weeks} weeks), and more when a backup is incomplete or a folder is found empty.",
       "local_copies_kept": "This computer also keeps up to {count} complete copies.",
       "cannot_take": "{count} item(s) cannot be taken. Each archive will be incomplete while they are there:",
       "size_over_limit": "That is more than one archive may hold ({limit}): every run would fail. Take fewer files.",
@@ -883,7 +883,21 @@
         "kilobytes": "{value} KB",
         "megabytes": "{value} MB",
         "gigabytes": "{value} GB"
-      }
+      },
+      "progress": {
+        "reading": "Reading the files...",
+        "writing": "Writing the archive...",
+        "checking": "Checking the archive...",
+        "restoring": "Checking the archive and restoring its files...",
+        "rebuilding": "Rebuilding the index...",
+        "keep_open": "Backup in progress. Do not close this window."
+      },
+      "secret_where": "To see which notes (folders your vault excludes are not listed there):",
+      "nothing_saved": "Nothing was saved. To accept, run the same command with --acknowledge-cleartext.",
+      "daily_on": "Daily backup: scheduled.",
+      "daily_off": "Daily backup: not scheduled. To turn it on: datacron backup schedule",
+      "daily_unknown": "Daily backup: unknown (Datacron cannot read the scheduler of this computer).",
+      "task_left": "The daily task is still there. To remove it: datacron backup schedule --remove"
     },
     "command": {
       "powershell_only": "  (paste the next command in PowerShell)",
@@ -895,6 +909,10 @@
     },
     "probe": {
       "help": "Tell the Windows installer which folders the assistants use (read only)."
+    },
+    "date": {
+      "day": "%d %b %Y",
+      "moment": "{day}, {time}"
     }
   },
   "doctor_check": {

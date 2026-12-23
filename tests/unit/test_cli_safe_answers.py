@@ -408,7 +408,7 @@ def test_an_older_archive_left_is_dated(vaults: Vaults, tmp_path: Path) -> None:
     result = _invoke("backup", "list")
 
     (older,) = [r.created for r in read_profiles()[0][key].archives if r.path == first]
-    assert t("cli.backup.newest_missing", date=older) in result.output
+    assert t("cli.backup.newest_missing", date=_local(older)) in result.output
     assert _listed("en", "cli.backup.status_missing") in result.output
 
 
@@ -680,14 +680,22 @@ def test_a_folder_never_set_up_is_sent_to_setup(language: str) -> None:
 # What else the list may not claim
 
 
+def _local(stamp: str, language: str = "en") -> str:
+    """The local day and time a person reads for a stored timestamp."""
+    moment = datetime.fromisoformat(stamp).astimezone()
+    if language == "fr":
+        return f"{moment:%d/%m/%Y} à {moment:%H:%M}"
+    return f"{moment:%d %b %Y}, {moment:%H:%M}"
+
+
 def _headline(language: str, key: str) -> str:
     (profile,) = read_profiles()[0].values()
     return t(
         key,
         locale=language,
         vault=profile.memory_root or profile.vault_root,
-        complete=profile.last_complete,
-        success=profile.last_success,
+        complete=_local(profile.last_complete or "", language),
+        success=_local(profile.last_success or "", language),
     )
 
 
@@ -740,7 +748,7 @@ def test_a_record_forgotten_by_rotation_still_counts_as_missing(
     result = _invoke("backup", "list")
 
     assert _headline("en", "cli.backup.status_missing") in result.output
-    assert t("cli.backup.newest_missing", date=_created(first)) in result.output
+    assert t("cli.backup.newest_missing", date=_local(_created(first))) in result.output
 
 
 @pytest.mark.parametrize("language", ["en", "fr"])
@@ -783,7 +791,7 @@ def test_an_archive_of_a_former_folder_is_named_with_its_path(
     path = (tmp_path / "second").resolve()
     assert _headline("en", "cli.backup.status_missing") in result.output
     assert t("cli.backup.in_former_folder", path=path, archive=first) in result.output
-    assert t("cli.backup.newest_missing", date=_created(first)) not in result.output
+    assert t("cli.backup.newest_missing", date=_local(_created(first))) not in result.output
 
 
 def _move_to_a_synced_folder(
@@ -864,7 +872,7 @@ def test_a_newer_local_copy_is_named_beside_an_older_archive_of_the_destination(
     newest = _local_copies()[-1]
     assert _headline("en", "cli.backup.status_missing_at_destination") in result.output
     assert t("cli.backup.local_copy_present", path=newest) in result.output
-    assert t("cli.backup.newest_missing", date=_created(first)) in result.output
+    assert t("cli.backup.newest_missing", date=_local(_created(first))) in result.output
 
 
 def test_the_french_moved_backup_sentence_repeats_its_preposition() -> None:

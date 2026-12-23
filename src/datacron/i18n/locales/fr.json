@@ -804,7 +804,7 @@
       "destination_prompt": "Numéro d'une suggestion, ou chemin complet d'un dossier",
       "confirm_prompt": "Envoyer les sauvegardes dans {path} ?",
       "cleartext": "{path} est un dossier synchronisé. Les archives ne sont pas chiffrées, et les personnes qui administrent ce compte peuvent les lire.",
-      "secret_count": "La recherche de secrets signale {count} secrets possibles dans les notes Markdown que l'archive prend. Seules les notes Markdown sont examinées ; les dépôts git partent avec tout leur historique.",
+      "secret_count": "La recherche de secrets signale {count} secrets possibles dans les notes Markdown, les seuls fichiers lus. Les dépôts git partent avec tout leur historique.",
       "cleartext_prompt": "Y publier des archives non chiffrées ?",
       "configured": "Les sauvegardes de ce vault vont dans {path}.",
       "light_destination": "Ce dossier reçoit des archives sans les versions conservées des notes ; les dépôts git y vont quand même avec tout leur historique. Les archives complètes sont gardées sur cet ordinateur dans {path}.",
@@ -821,7 +821,7 @@
       "busy": "{vault} : une sauvegarde est déjà en cours.",
       "written": "Archive écrite et vérifiée : {path}",
       "list_empty": "Aucune archive n'a encore été écrite.",
-      "list_row": "{days} jour(s)  {path}",
+      "list_row": "{date}  {path}",
       "verified": "Rien ne manque de ce que cette archive recense : {count} fichiers contrôlés, tous intacts : {path}\nVos autres fichiers, hors de la mémoire et des dossiers d'écriture, n'y sont que s'ils ont été demandés.",
       "scheduled": "Tâche '{name}' enregistrée : chaque jour à {at}.",
       "unscheduled": "Tâche '{name}' supprimée.",
@@ -867,14 +867,14 @@
       "never": "jamais",
       "status": "{vault} : dernière sauvegarde complète {complete}, dernier succès {success}",
       "status_error": "  dernière erreur ({date}) : {detail}",
-      "status_late": "  EN RETARD : aucune sauvegarde complète depuis plus de deux intervalles.",
+      "status_late": "  EN RETARD : aucune sauvegarde complète depuis plus de {hours} heures. Lancez : datacron backup run",
       "not_scheduled": "Aucune tâche planifiée nommée {name}.",
       "kept_options": "Repris de la configuration précédente : {options}",
       "regular_include_docs_help": "Prendre tous les fichiers du vault dans les sauvegardes régulières. --without-docs annule.",
       "documents_question": "{count} fichier(s) du vault ({size}) ne sont pas dans une sauvegarde régulière. Les prendre aussi ?",
       "documents_not_taken": "{count} fichier(s) du vault ({size}) ne sont pas dans une sauvegarde régulière. Pour les prendre : 'datacron backup configure --include-docs'.",
-      "run_size": "Un passage prend {count} fichier(s), soit {size} avant compression.",
-      "archives_kept": "La destination garde jusqu'à {count} archives, et jusqu'à {incomplete} incomplètes. Elle garde plus d'incomplètes tant qu'aucune archive complète plus récente n'existe, et plus d'archives tant qu'un dossier est trouvé vide.",
+      "run_size": "Chaque sauvegarde : {count} fichier(s), {size} avant compression.",
+      "archives_kept": "La destination garde jusqu'à {count} archives (les {days} derniers jours, puis {weeks} semaines), et davantage quand une sauvegarde est incomplète ou qu'un dossier est trouvé vide.",
       "local_copies_kept": "Cet ordinateur garde aussi jusqu'à {count} copies complètes.",
       "cannot_take": "{count} élément(s) ne peuvent pas être pris. Chaque archive sera incomplète tant qu'ils sont là :",
       "size_over_limit": "C'est plus que ce qu'une archive peut contenir ({limit}) : chaque passage échouerait. Prends moins de fichiers.",
@@ -883,7 +883,21 @@
         "kilobytes": "{value} Ko",
         "megabytes": "{value} Mo",
         "gigabytes": "{value} Go"
-      }
+      },
+      "progress": {
+        "reading": "Lecture des fichiers...",
+        "writing": "Écriture de l'archive...",
+        "checking": "Contrôle de l'archive...",
+        "restoring": "Contrôle de l'archive et restauration de ses fichiers...",
+        "rebuilding": "Reconstruction de l'index...",
+        "keep_open": "Sauvegarde en cours. Ne fermez pas cette fenêtre."
+      },
+      "secret_where": "Pour voir dans quelles notes (les dossiers exclus du vault n'y figurent pas) :",
+      "nothing_saved": "Rien n'a été enregistré. Pour accepter, relancez la même commande avec --acknowledge-cleartext.",
+      "daily_on": "Sauvegarde quotidienne : programmée.",
+      "daily_off": "Sauvegarde quotidienne : non programmée. Pour l'activer : datacron backup schedule",
+      "daily_unknown": "Sauvegarde quotidienne : état inconnu (Datacron ne peut pas lire le planificateur de cet ordinateur).",
+      "task_left": "La tâche quotidienne existe encore. Pour la retirer : datacron backup schedule --remove"
     },
     "command": {
       "powershell_only": "  (collez la commande suivante dans PowerShell)",
@@ -895,6 +909,10 @@
     },
     "probe": {
       "help": "Indique à l'installeur Windows les dossiers utilisés par les assistants (lecture seule)."
+    },
+    "date": {
+      "day": "%d/%m/%Y",
+      "moment": "{day} à {time}"
     }
   },
   "doctor_check": {
