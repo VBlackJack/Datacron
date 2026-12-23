@@ -85,6 +85,10 @@ _BACKUP_LABELS = (
     "backups.show_all",
     "backups.refresh",
     "backups.verify",
+    "backups.verify_offered",
+    "backups.verify_row",
+    "backups.offered",
+    "backups.details",
 )
 
 # The bulk button is quoted with a number, as an example.

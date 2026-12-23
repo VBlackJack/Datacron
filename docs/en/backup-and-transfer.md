@@ -340,14 +340,60 @@ The backup card of the Companion Home page shows the state of the backup of the 
 now** runs one. To see the archives:
 
 1. Click **Show the backups**.
-2. Read the list: date, size, complete or not, whether the file is found, and its folder.
+2. Read the list. Each backup is shown once, with its copies under it.
 3. Click **Show all** when there are more than five.
 4. Click **Refresh the list** to look at the folders again.
 
-To check the last copy, click **Check the last copy**. It reads the whole archive, which can take a
-long time, and closing the panel stops it. The button is unavailable in read-only mode.
+For each copy, the list gives its date, size and folder, then:
 
-To prepare a restore:
+- whether it is complete, and whether its file is found now;
+- how many of your other notes it holds: a number, none, or not known. They are the notes outside
+  `_memory`, `_runbooks`, `_drafts` and `_journal`, counted in the archive itself. A number does not
+  say that all your notes are there;
+- how many files were left out, when the last run recorded it;
+- whether it failed its last check.
+
+#### Which copy to restore
+
+The panel offers one copy, marked **offered for a restore**: it is complete, its file is found, and
+its last check did not fail. When it is not the newest backup, the panel gives the date of the
+newest one and why it is not offered. Offered does not mean checked: check it before you rely on it.
+
+The panel may also name another backup that holds notes the newest one, or the offered one, lacks.
+It gives its date, its folder and its number of notes, and says if it is incomplete.
+
+#### Check a copy
+
+1. Click **Check the last copy**. When the offered copy is older than the newest backup, the button
+   reads **Check the offered copy**, and it can also give a date.
+2. Wait. The whole archive is read, which can take a long time. You can use the other pages: the end
+   is announced there. Closing the panel stops the check.
+3. Read the result, under the buttons.
+
+The result names the copy that was read:
+
+- it reads back as written, then what it does not hold, when something is missing, and how many of
+  your other notes it holds;
+- the check failed: do not restore that copy. **Technical details** may say more;
+- nothing was checked: the file or its folder could not be read.
+
+A copy that failed its check keeps a **Check this copy** button on its row. The button to check is
+unavailable in read-only mode. The panel does not check an archive while it backs up the same vault,
+nor back up while it checks one. It does not see a backup started by the command line or by the
+scheduled task.
+
+#### When no copy can be offered
+
+The panel says so, gives the reason, and shows no command.
+
+- File not found, or folder not reachable or refused: plug in the disk, or reconnect the share or
+  the synced folder, then click **Refresh the list**.
+- Failed check: do not restore that copy. You can check it again from its row.
+- Incomplete: see [When an archive is incomplete](#when-an-archive-is-incomplete).
+
+**Back up now** saves what the vault holds today. It does not bring back what the vault has lost.
+
+#### Prepare a restore
 
 1. Click **Copy** under the restore command.
 2. Paste the line in a terminal (on Windows: PowerShell, from the Start menu).

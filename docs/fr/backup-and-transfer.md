@@ -362,15 +362,65 @@ La carte **Sauvegarde** de la page Accueil du Companion montre l'état de la sau
 **Sauvegarder maintenant** en lance une. Pour voir les archives :
 
 1. Clique sur **Voir les sauvegardes**.
-2. Lis la liste : date, taille, complète ou non, fichier trouvé ou non, et son dossier.
+2. Lis la liste. Chaque sauvegarde y figure une fois, avec ses copies en dessous.
 3. Clique sur **Tout afficher** quand il y en a plus de cinq.
 4. Clique sur **Actualiser la liste** pour regarder à nouveau les dossiers.
 
-Pour vérifier la dernière copie, clique sur **Vérifier la dernière copie**. Toute l'archive est lue,
-ce qui peut être long, et fermer le panneau arrête la vérification. Le bouton est indisponible en mode
-lecture seule.
+Pour chaque copie, la liste donne sa date, sa taille et son dossier, puis :
 
-Pour préparer une restauration :
+- si elle est complète, et si son fichier est trouvé maintenant ;
+- combien de vos autres notes elle contient : un nombre, aucune, ou inconnu. Ce sont les notes hors
+  de `_memory`, `_runbooks`, `_drafts` et `_journal`, comptées dans l'archive elle-même. Un nombre
+  ne dit pas que toutes tes notes y sont ;
+- combien de fichiers ont été laissés de côté, quand le dernier passage l'a enregistré ;
+- si elle a échoué à sa dernière vérification.
+
+#### Quelle copie restaurer
+
+Le panneau propose une seule copie, marquée **proposée pour une restauration** : elle est complète,
+son fichier est trouvé, et sa dernière vérification n'a pas échoué. Quand ce n'est pas la sauvegarde
+la plus récente, le panneau donne la date de la plus récente et la raison pour laquelle elle n'est
+pas proposée. Proposée ne veut pas dire vérifiée : vérifie-la avant de compter dessus.
+
+Le panneau peut aussi nommer une autre sauvegarde qui contient des notes qui manquent à la plus
+récente, ou à la copie proposée. Il donne sa date, son dossier et son nombre de notes, et dit si
+elle est incomplète.
+
+#### Vérifier une copie
+
+1. Clique sur **Vérifier la dernière copie**. Quand la copie proposée est plus ancienne que la
+   sauvegarde la plus récente, le bouton devient **Vérifier la copie proposée**, et il peut aussi
+   donner une date.
+2. Attends. Toute l'archive est lue, ce qui peut être long. Tu peux aller sur les autres pages : la
+   fin y est annoncée. Fermer le panneau arrête la vérification.
+3. Lis le résultat, sous les boutons.
+
+Le résultat nomme la copie qui a été lue :
+
+- elle se relit telle qu'elle a été écrite, puis ce qu'elle ne contient pas, quand il manque quelque
+  chose, et combien de vos autres notes elle contient ;
+- la vérification a échoué : ne restaure pas cette copie. **Détails techniques** peut en dire plus ;
+- rien n'a été vérifié : le fichier ou son dossier n'a pas pu être lu.
+
+Une copie qui a échoué à sa vérification garde un bouton **Vérifier cette copie** sur sa ligne. Le
+bouton de vérification est indisponible en mode lecture seule. Le panneau ne vérifie pas une archive
+pendant qu'il sauvegarde le même vault, et ne sauvegarde pas pendant qu'il en vérifie une. Il ne voit
+pas une sauvegarde lancée par la ligne de commande ou par la tâche planifiée.
+
+#### Quand aucune copie ne peut être proposée
+
+Le panneau le dit, en donne la raison, et n'affiche aucune commande.
+
+- Fichier introuvable, dossier inaccessible ou refusé : branche le disque, ou reconnecte le partage
+  ou le dossier synchronisé, puis clique sur **Actualiser la liste**.
+- Vérification en échec : ne restaure pas cette copie. Tu peux la vérifier à nouveau depuis sa
+  ligne.
+- Incomplète : voir [Quand une archive est incomplète](#quand-une-archive-est-incomplète).
+
+**Sauvegarder maintenant** enregistre ce que le vault contient aujourd'hui. Cela ne fait pas revenir
+ce que le vault a perdu.
+
+#### Préparer une restauration
 
 1. Clique sur **Copier** sous la commande de restauration.
 2. Colle la ligne dans un terminal (sous Windows : PowerShell, depuis le menu Démarrer).
