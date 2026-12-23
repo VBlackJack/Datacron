@@ -929,6 +929,14 @@ function showPanelStopped() {
   // The sentence of the last state would read as the present one.
   const verdict = document.getElementById("home-verdict");
   if (verdict) verdict.textContent = "";
+  // A count and ticks of earlier would read as known now. A late answer is dropped too.
+  REVIEW_REQUEST += 1;
+  REVIEW_COUNT = null;
+  renderReviewCount();
+  HOME_GUIDE_STEPS.forEach((step) => {
+    const tick = document.getElementById("home-step" + step + "-state");
+    if (tick) tick.textContent = "";
+  });
 }
 
 function hidePanelStopped() {
@@ -937,6 +945,8 @@ function hidePanelStopped() {
   if (banner) banner.hidden = true;
   if (APP_STATE) renderHome(APP_STATE);
 }
+
+const HOME_GUIDE_STEPS = [1, 2, 3, 4];
 
 // "quiet" is for a request nobody asked for: its failure stays out of the status bar, but a
 // panel that no longer answers is still said in the banner.
@@ -2691,6 +2701,9 @@ function renderLoadFailure(box, retry) {
   box.replaceChildren(line, again);
 }
 
+// The boxes whose last load failed: nothing is held of them, so Refresh asks again.
+const LOAD_FAILED = {};
+
 async function loadInto(boxId, retry, load) {
   const box = document.getElementById(boxId);
   const waiting = i18nText(boxId === "doctor-output" ? "doctor.checking" : "app.loading");
@@ -2698,8 +2711,10 @@ async function loadInto(boxId, retry, load) {
   showPanel(boxId, true);
   try {
     await load();
+    delete LOAD_FAILED[boxId];
   } catch (err) {
     forgetResult(boxId);
+    LOAD_FAILED[boxId] = !noVault();
     // With no folder chosen, and with a folder gone, which has its own notice, trying
     // again would not answer.
     if (noVault()) sayChooseFolder(box);
@@ -2791,7 +2806,18 @@ async function loadDoctor() {
 }
 
 async function loadDiagnostics() {
-  await loadDoctor();
+  try {
+    await loadDoctor();
+  } catch (err) {
+    // The metrics are not asked for after a failed diagnosis: their box says so too.
+    if (!noVault() && !FOLDER_REFUSAL_CODES.includes(err.code)) {
+      const line = document.createElement("p");
+      line.setAttribute("data-i18n", "app.load_failed");
+      line.textContent = i18nText("app.load_failed");
+      document.getElementById("doctor-stats-output").replaceChildren(line);
+    }
+    throw err;
+  }
   await loadStats();
 }
 
@@ -3123,11 +3149,13 @@ async function loadInbox(append) {
     // Rows already shown stay when only the next ones fail.
     if (!append) {
       forgetInbox();
+      LOAD_FAILED["inbox-list"] = !noVault();
       if (FOLDER_REFUSAL_CODES.includes(err.code)) list.textContent = "";
       else renderLoadFailure(list, () => loadInbox(false));
     }
     throw err;
   }
+  delete LOAD_FAILED["inbox-list"];
   const firstAppended = append && res.operations.length ? res.operations[0].operation_id : null;
   INBOX.rows = append ? INBOX.rows.concat(res.operations) : res.operations;
   INBOX.total = res.total;
@@ -3930,24 +3958,24 @@ async function saveSettings() {
 async function reloadActiveTab() {
   const page = document.querySelector(".page.active");
   const tab = page && page.id ? page.id.replace("tab-", "") : "";
-  if (tab === "inbox" && INBOX.loaded) {
+  if (tab === "inbox" && (INBOX.loaded || LOAD_FAILED["inbox-list"])) {
     await loadInbox(false);
     if (INBOX.selected) await openInboxRow(INBOX.selected);
-  } else if (tab === "doctor" && DOCTOR_LOADED) {
-    await loadDoctor();
-    await loadStats();
-  } else if (tab === "history" && HISTORY_CACHE) {
+  } else if (tab === "doctor" && (DOCTOR_LOADED || LOAD_FAILED["doctor-output"])) {
+    await loadDiagnostics();
+  } else if (tab === "history" && (HISTORY_CACHE || LOAD_FAILED["history-output"])) {
     await loadHistory();
-  } else if (tab === "graph" && GRAPH_CACHE) {
+  } else if (tab === "graph" && (GRAPH_CACHE || LOAD_FAILED["graph-output"])) {
     await loadGraph();
-  } else if (tab === "search" && LAST_SEARCH_RES && LAST_SEARCH_REQUEST) {
+  } else if (tab === "search" && LAST_SEARCH_REQUEST &&
+      (LAST_SEARCH_RES || LOAD_FAILED["search-results-list"])) {
     await reloadSearch();
   }
 }
 
 // The last search again, as it was sent: the fields may hold another one by now.
 async function reloadSearch() {
-  await loadInto("search-results-list", executeSearch, async () => renderSearchResults(
+  await loadInto("search-results-list", reloadSearch, async () => renderSearchResults(
     await apiCall("/api/search", "POST", LAST_SEARCH_REQUEST)));
 }
 
@@ -4565,8 +4593,7 @@ window.addEventListener("DOMContentLoaded", () => {
     downloadAuditExport("csv")));
   const doctorRunBtn = document.getElementById("btn-doctor-run");
   doctorRunBtn.addEventListener("click", () => runAction(doctorRunBtn, async () => {
-    await loadDoctor();
-    await loadStats();
+    await loadDiagnostics();
     // doctor-output stays a live region (a test pins it), so the result may be spoken twice.
     setStatus(formatText(i18nText("doctor.announce_done"), {
       status: doctorStatusLabel(String(DOCTOR_CACHE.overall || "ok"))
