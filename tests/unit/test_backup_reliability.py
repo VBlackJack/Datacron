@@ -2493,3 +2493,31 @@ def test_the_companion_profile_under_an_unresolved_home_is_said_not_raised(
         "variable": ENV_COMPANION_CONFIG,
         "value": "~nobody-here/companion.json",
     }
+
+
+@pytest.mark.parametrize("variable", ["DATACRON_LOG_DIR", "DATACRON_WRITE_PATHS"])
+@pytest.mark.parametrize(
+    "command", [("doctor",), ("status",), ("backup", "list")], ids=["doctor", "status", "list"]
+)
+def test_a_command_stopped_by_an_unresolved_home_names_the_setting(
+    monkeypatch: pytest.MonkeyPatch, command: tuple[str, ...], variable: str
+) -> None:
+    monkeypatch.setenv("USERNAME", "datacron-nobody")
+    monkeypatch.setenv(variable, "~nobody-here/x")
+    # Logging that an earlier test left set up would not read the settings again.
+    shutdown_logging()
+    reset_settings_cache()
+
+    result = _invoke(*command, expect=1)
+
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    wanted = f"{variable} starts with '~' and that home directory cannot be found: ~nobody-here/x"
+    assert wanted in result.output
+
+
+@pytest.mark.parametrize("locale", ["en", "fr"])
+def test_an_unresolved_home_sends_to_no_command_that_stops_on_it(locale: str) -> None:
+    said = i18n_t("backup.error.home_unresolved", locale=locale, variable="V", value="~x")
+
+    assert "datacron doctor" not in said
+    assert said.endswith("~x.")

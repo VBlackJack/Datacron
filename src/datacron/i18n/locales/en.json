@@ -2259,7 +2259,7 @@
       "target_in_vault": "{path} is inside a vault in use ({vault}). Choose a folder outside every vault.",
       "client_setup": "The files are restored, but {client} could not be configured: {detail}. Run 'datacron setup'.",
       "configuration": "The configuration or enterprise policy cannot be used: {detail}. Run 'datacron doctor'.",
-      "home_unresolved": "The configuration or enterprise policy cannot be used: {variable} starts with '~' and that home directory cannot be found: {value}. Run 'datacron doctor'.",
+      "home_unresolved": "The configuration or enterprise policy cannot be used: {variable} starts with '~' and that home directory cannot be found: {value}.",
       "unschedule_failed": "The scheduled task '{name}' could not be removed ({detail}). It is still there: delete it in the Windows Task Scheduler.",
       "unexpected": "The backup failed unexpectedly: {detail}",
       "interval_too_long": "The interval cannot exceed {maximum} hours, which is one year.",

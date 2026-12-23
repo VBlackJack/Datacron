@@ -68,6 +68,7 @@ from datacron.core.config import (
     enforce_system_policy,
     get_settings,
     load_vault_config,
+    unresolved_home_setting,
 )
 from datacron.core.durability import (
     WritePolicy,
@@ -388,6 +389,11 @@ def main(
             # A scheduled backup stopped here would leave its owner with no trace of it,
             # whatever the configuration fault is. Other commands answer as before.
             refused_run = _is_backup_run(ctx)
+            home = None if refused_run else unresolved_home_setting(exc)
+            if home is not None:
+                # The bare RuntimeError of an unresolved '~' names no setting.
+                detail = t("cli.config.home_unresolved", variable=home[0], value=home[1])
+                _error(t("cli.config.invalid", detail=detail))
             if not refused_run and not isinstance(exc, (ValidationError, SystemPolicyError)):
                 raise
             if refused_run:
