@@ -432,7 +432,8 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
             return
         _LOGGER.warning("Companion settings conflict on %s: %s", path, exc)
-        self._send_json(HTTPStatus.CONFLICT, self._error(_conflict_key(path, exc)))
+        key = _conflict_key(path, exc)
+        self._send_json(HTTPStatus.CONFLICT, {**self._error(key), "code": key})
 
     def _send_internal_error(self, path: str) -> None:
         """Log the active exception and answer without its detail."""

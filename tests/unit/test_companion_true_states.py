@@ -31,7 +31,7 @@ from urllib.parse import urlparse
 
 import pytest
 
-from datacron import setup_wizard
+from datacron import bootstrap, setup_wizard
 from datacron.bootstrap import initialize_vault
 from datacron.companion import api as companion_api
 from datacron.companion import server as companion_server
@@ -312,8 +312,9 @@ def test_a_folder_that_cannot_be_prepared_leaves_a_page_able_to_save(
     def full_disk(*_args: Any, **_kwargs: Any) -> Any:
         raise OSError("disk full")
 
-    monkeypatch.setattr(companion_api, "initialize_vault", full_disk)
-    refusal = _refused(profile, values, create_missing=[str(new.resolve())])
+    with monkeypatch.context() as broken:
+        broken.setattr(companion_api, "initialize_vault", full_disk)
+        refusal = _refused(profile, values, create_missing=[str(new.resolve())])
 
     assert refusal.code == "folder_failed"
     assert not (tmp_path / "deep").exists()
@@ -324,6 +325,121 @@ def test_a_folder_that_cannot_be_prepared_leaves_a_page_able_to_save(
     assert str(refusal) == t(
         f"companion.errors.{key}", locale="fr", path=str(new.resolve()), detail="disk full"
     )
+
+    # The cause is fixed: the next save, with the list the page kept, creates the folder.
+    state = _save(profile, values, create_missing=[str(new.resolve())])
+    assert state["readiness"]["folder_missing"] is None
+    assert (new / ".datacron" / "VAULT.yaml").is_file()
+
+
+@pytest.mark.parametrize("stuck", [False, True])
+def test_a_failed_settings_file_write_leaves_no_new_folder_or_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stuck: bool
+) -> None:
+    old = tmp_path / "old"
+    initialize_vault(old)
+    profile = _profile(tmp_path, vault_path=str(old))
+    new = tmp_path / "deep" / "new"
+
+    def refused_write(path: Path, *_args: Any, **_kwargs: Any) -> Any:
+        if stuck:
+            (path.parent / "left.tmp").write_text("x", encoding="utf-8")
+        raise PermissionError(13, "Access is denied", str(path))
+
+    monkeypatch.setattr(bootstrap, "atomic_durable_write", refused_write)
+    refusal = _refused(profile, {"vault_path": str(new)}, create_missing=[str(new.resolve())])
+
+    key = "folder_failed_leftover" if stuck else "folder_failed_unchanged"
+    # The reason alone: the system text would repeat the path with doubled backslashes.
+    assert str(refusal) == t(
+        f"companion.errors.{key}",
+        locale="fr",
+        path=str(new.resolve()),
+        detail="Access is denied",
+    )
+    assert (tmp_path / "deep").exists() is stuck
+    assert read_companion_profile(profile).profile.vault_path == str(old)
+
+
+@pytest.mark.parametrize("field", ["vault_path", "memory_vault_path", "extra_read_vaults"])
+def test_a_refused_layout_or_home_folder_names_its_field(tmp_path: Path, field: str) -> None:
+    docs = tmp_path / "docs"
+    initialize_vault(docs)
+    profile = _profile(tmp_path, vault_path=str(docs))
+    values: dict[str, Any] = {"vault_path": str(docs)}
+    if field == "vault_path":
+        values["vault_path"] = str(Path.home())
+    elif field == "memory_vault_path":
+        values[field] = str(docs / "memory")
+    else:
+        values[field] = {"ref": str(docs / "ref")}
+
+    refusal = _refused(profile, values)
+
+    assert (refusal.field, refusal.http_status) == (field, HTTPStatus.BAD_REQUEST)
+    assert refusal.code == ("home_folder" if field == "vault_path" else "topology_overlap")
+
+
+@pytest.mark.parametrize("field", ["vault_path", "memory_vault_path", "extra_read_vaults"])
+def test_a_new_relative_text_is_refused_even_for_the_stored_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    docs, memory, profile = _vaults(tmp_path)
+    extra = tmp_path / "extra"
+    extra.mkdir()
+    stored: dict[str, Any] = {"vault_path": str(docs), "memory_vault_path": str(memory)}
+    _save(profile, {**stored, "extra_read_vaults": {"ref": str(extra)}})
+    before = profile.read_bytes()
+    monkeypatch.chdir(tmp_path)
+    relative = {"vault_path": "docs", "memory_vault_path": "memory"}.get(field, {"ref": "extra"})
+
+    refusal = _refused(profile, {**stored, field: relative})
+
+    assert (refusal.code, refusal.field) == ("relative_path", field)
+    assert profile.read_bytes() == before
+
+
+def test_a_renamed_prefix_of_an_absent_extra_folder_does_not_block_a_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs = tmp_path / "docs"
+    initialize_vault(docs)
+    absent = str(tmp_path / "locked")
+    profile = _profile(tmp_path, vault_path=str(docs), extra_read_vaults={"usb": absent})
+    _deny(monkeypatch, "locked")
+
+    _save(profile, {"vault_path": str(docs), "extra_read_vaults": {"disk": absent}})
+
+    assert read_companion_profile(profile).profile.extra_read_vaults == {"disk": absent}
+
+
+def test_the_state_asks_the_disk_once_per_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docs, memory, profile = _vaults(tmp_path)
+    shutil.rmtree(docs)
+    asked: list[Path] = []
+    real = companion_api._is_folder
+
+    def counted(path: Path) -> bool:
+        asked.append(path)
+        return real(path)
+
+    def no_parent_walk(path: Path) -> Any:
+        raise AssertionError(f"the state must not walk the parents of {path}")
+
+    monkeypatch.setattr(companion_api, "_is_folder", counted)
+    monkeypatch.setattr(companion_api, "check_folder", no_parent_walk)
+
+    readiness = asyncio.run(get_companion_state(profile))["readiness"]
+
+    assert readiness["folder_missing"]["field"] == "vault_path"
+    assert readiness["vault_ready"] is False
+    assert asked == [docs.resolve()]
+    asked.clear()
+    initialize_vault(docs)
+    asyncio.run(get_companion_state(profile))
+    assert asked == [docs.resolve(), memory.resolve()]
 
 
 def test_a_refused_settings_value_names_its_field(tmp_path: Path) -> None:
@@ -359,6 +475,9 @@ _ROUTES: list[tuple[Route, dict[str, Any]]] = [
     (run_companion_search, {"query": "x"}),
     (list_companion_notes, {}),
     (run_companion_graph_health, {}),
+    (get_companion_doctor, {}),
+    (get_companion_stats, {}),
+    (export_companion_audit, {}),
 ]
 
 
@@ -393,19 +512,13 @@ def test_no_route_works_on_or_recreates_a_folder_that_is_gone(
 
 
 @pytest.mark.parametrize("gone", ["docs", "memory"])
-@pytest.mark.parametrize(
-    "route",
-    [get_companion_doctor, get_companion_stats, export_companion_audit, run_companion_backup],
-)
-def test_other_routes_create_nothing_in_a_folder_that_is_gone(
-    tmp_path: Path, route: Route, gone: str
-) -> None:
+def test_a_backup_creates_nothing_in_a_folder_that_is_gone(tmp_path: Path, gone: str) -> None:
     _docs, _memory, profile = _vaults(tmp_path)
     shutil.rmtree(tmp_path / gone)
 
     # A refusal is as good as an answer here: only what is left on disk matters.
     with suppress(Exception):
-        asyncio.run(route({}, profile_path=profile))
+        asyncio.run(run_companion_backup({}, profile_path=profile))
 
     assert not (tmp_path / gone).exists()
 
@@ -531,7 +644,7 @@ def test_a_conflict_is_explained_in_the_language_of_the_page(
     with _serve(_profile(tmp_path)) as post:
         status, body = post(route, {})
     assert status == HTTPStatus.CONFLICT
-    assert body == {"error": t(f"companion.errors.{key}", locale="fr")}
+    assert body == {"error": t(f"companion.errors.{key}", locale="fr"), "code": key}
 
 
 # -- the page ------------------------------------------------------------------
@@ -626,6 +739,10 @@ out.gone = pick(state({ readiness: gone }));
 out.unset = pick(state({ readiness: unset }));
 out.empty = pick(state({ readiness: empty }));
 out.alone = pick(state({ mcp_targets: [{ registration: "not_registered" }] }));
+const targets = (...list) => state({ mcp_targets: list.map((r) => ({ registration: r })) });
+out.elsewhere = pick(targets("unreadable", "registered_other_vault"));
+out.unreadable = pick(targets("not_registered", "unreadable"));
+out.both = pick(targets("registered_other_vault", "registered_this_vault"));
 out.ok = pick(state({}));
 APP_STATE = state({ readiness: gone });
 renderHome(APP_STATE);
@@ -647,6 +764,9 @@ out.absent = vaultCfgStatus({ valid: true, present: false }).kind;
     assert out["unset"] == ["info", "home.status_unconfigured"]
     assert out["empty"] == ["warn", "home.status_no_note"]
     assert out["alone"] == ["warn", "home.status_no_assistant"]
+    assert out["elsewhere"] == ["warn", "home.status_assistant_other_folders"]
+    assert out["unreadable"] == ["warn", "home.status_assistant_unreadable"]
+    assert out["both"] == ["ok", "home.status_single"]
     assert out["ok"] == ["ok", "home.status_single"]
     assert out["counts"] == ["-", "-", "-", "-"]
     assert out["badge"] == ["badge badge-err", "Folder Not Found"]
@@ -786,6 +906,91 @@ out.after = locked("btn-sync-inc");
         "folder-banner",
     ]
     assert out["after"] is False
+
+
+def test_an_inbox_loaded_empty_says_nothing_once_a_folder_is_gone(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _STATE_JS
+        + r"""
+const read = () => [document.getElementById("inbox-list").textContent,
+  document.getElementById("inbox-summary").textContent];
+INBOX.loaded = true;
+APP_STATE = state({});
+renderInboxAll();
+out.before = read();
+APP_STATE = state({ readiness: gone });
+renderInboxAll();
+out.gone = read();
+""",
+    )
+    assert out["before"] == ["No changes to review.", "0 of 0 changes shown."]
+    assert out["gone"] == ["", ""]
+
+
+@needs_node
+def test_a_save_after_a_failed_preparation_sends_the_accepted_folders(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _STATE_JS
+        + r"""
+APP_STATE = state({ profile_snapshot: damaged });
+collectProfileDraft = () => ({ vault_path: "D:/new" });
+confirmVaultChange = () => true;
+const sent = [];
+let refreshes = 0;
+refreshState = async () => { refreshes += 1; APP_STATE = state({}); };
+renderState = () => {};
+const refusal = (status, code) => Object.assign(new Error(code),
+  { status, code, payload: { path: "D:/new" } });
+let script = [refusal(409, "folder_missing"), refusal(400, "folder_failed")];
+apiCall = async (path, method, body) => {
+  sent.push(JSON.parse(JSON.stringify(body)));
+  if (script.length) throw script.shift();
+  return {};
+};
+try { await saveTopology(); } catch (err) { out.failed = err.code; }
+out.refreshes = refreshes;
+asked.length = 0;
+await saveTopology();
+out.retry = sent[2];
+out.askedOnRetry = asked.length;
+await saveTopology();
+out.later = sent[3].create_missing || null;
+""",
+    )
+    assert out["failed"] == "folder_failed"
+    assert out["refreshes"] == 1
+    assert out["retry"]["create_missing"] == ["D:/new"]
+    # The refreshed snapshot is valid again: nothing more to replace.
+    assert "reset_profile" not in out["retry"]
+    assert out["askedOnRetry"] == 0
+    assert out["later"] is None
+
+
+@needs_node
+def test_a_half_saved_settings_page_does_not_say_nothing_was_saved(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _STATE_JS
+        + r"""
+APP_STATE = state({});
+VAULT_CFG_BASE = { valid: true, hash: "v", values: { archive_tags: [] } };
+vaultCfgResetRequested = () => false;
+vaultCfgFieldValues = () => ({ archive_tags: ["old"] });
+refreshState = async () => {};
+apiCall = async () => ({});
+savePreferences = async () => {
+  throw Object.assign(new Error("nothing was saved"), { code: "settings_changed" });
+};
+document.getElementById("sel-durability").value = "strict";
+await saveVaultConfig();
+out.footer = document.getElementById("status-error").textContent;
+""",
+    )
+    partial = t("companion.settings.partial_saved", locale="en", error="{reason}")
+    reason = t("companion.settings.partial_conflict_reason", locale="en")
+    assert out["footer"] == "Error: " + partial.replace("{reason}", reason)
 
 
 def test_the_page_marks_up_the_banner_and_the_field_errors() -> None:

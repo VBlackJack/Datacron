@@ -282,7 +282,10 @@ def test_api_state_maps_errors_like_the_other_get_routes(
     assert code == status
     if isinstance(error, ConfigCasConflictError):
         # The page shows its own sentence, never the hashes of the exception.
-        assert payload == {"error": t("companion.errors.settings_changed", locale="en")}
+        assert payload == {
+            "error": t("companion.errors.settings_changed", locale="en"),
+            "code": "settings_changed",
+        }
     else:
         assert str(error) in payload["error"]
 

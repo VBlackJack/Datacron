@@ -1147,9 +1147,17 @@ function homeStatus(state) {
   if (rdy.index_stats && rdy.index_stats.note_count === 0) {
     return status("warn", "home.status_no_note");
   }
-  const configured = (state.mcp_targets || []).some(
-    (target) => CONFIGURED_REGISTRATIONS.includes(target.registration));
-  if (!configured) return status("warn", "home.status_no_assistant");
+  const registrations = (state.mcp_targets || []).map((target) => target.registration);
+  if (!registrations.some((value) => CONFIGURED_REGISTRATIONS.includes(value))) {
+    // An entry that exists is never reported as no assistant at all.
+    if (registrations.includes("registered_other_vault")) {
+      return status("warn", "home.status_assistant_other_folders");
+    }
+    if (registrations.includes("unreadable")) {
+      return status("warn", "home.status_assistant_unreadable");
+    }
+    return status("warn", "home.status_no_assistant");
+  }
   return status("ok", dual ? "home.status_dual" : "home.status_single");
 }
 
@@ -1650,8 +1658,10 @@ function renderInboxList() {
   const focusedId = active && active !== list && list.contains(active)
     ? active.getAttribute("data-operation-id") : null;
   list.replaceChildren();
+  // With a folder gone, nothing can be said about what there is to review.
+  const missing = Boolean(APP_STATE && APP_STATE.readiness && APP_STATE.readiness.folder_missing);
   if (!INBOX.rows.length) {
-    list.textContent = i18nText("inbox.empty");
+    list.textContent = missing ? "" : i18nText("inbox.empty");
   }
   INBOX.rows.forEach((row, index) => {
     const item = document.createElement("button");
@@ -1680,7 +1690,7 @@ function renderInboxList() {
     item.addEventListener("click", () => runAction(null, () => openInboxRow(row.operation_id)));
     list.appendChild(item);
   });
-  document.getElementById("inbox-summary").textContent = formatText(
+  document.getElementById("inbox-summary").textContent = missing ? "" : formatText(
     i18nText("inbox.summary"), { returned: INBOX.rows.length, total: INBOX.total });
   document.getElementById("btn-inbox-more").hidden = INBOX.rows.length >= INBOX.total;
   document.getElementById("inbox-writes-hint").hidden = INBOX.writesEnabled;
@@ -2288,6 +2298,10 @@ function confirmVaultChange(vaultPath, memoryPath) {
   return window.confirm(i18nText("vaults.vault_change_discards_settings"));
 }
 
+// Folders the user accepted to create in a save that failed. The profile may already store
+// them, so the server would neither ask again nor create them without this list.
+let ACCEPTED_FOLDERS = [];
+
 async function saveTopology() {
   const draft = collectProfileDraft();
   if (!confirmVaultChange(draft.vault_path, draft.memory_vault_path)) return;
@@ -2311,7 +2325,23 @@ async function saveTopology() {
     if (!window.confirm(i18nText("vaults.profile_reset_confirm"))) return;
     body.reset_profile = true;
   }
-  const st = await postWithFolderAnswer("/api/topology", body);
+  if (ACCEPTED_FOLDERS.length) body.create_missing = ACCEPTED_FOLDERS.slice();
+  let st = null;
+  try {
+    st = await postWithFolderAnswer("/api/topology", body);
+  } catch (err) {
+    if (err.code === "folder_failed") {
+      ACCEPTED_FOLDERS = body.create_missing || [];
+      // Show what the server kept, under the fields still being edited.
+      try {
+        await refreshState("");
+      } catch (refreshErr) {
+        // The refusal matters more than a failed refresh.
+      }
+    }
+    throw err;
+  }
+  ACCEPTED_FOLDERS = [];
   forgetEdits("topology");
   renderState(st);
   setStatus(i18nText("vaults.topology_saved"));
@@ -2448,9 +2478,11 @@ async function saveVaultConfig() {
       await savePreferences(preferences);
     } catch (err) {
       if (!vaultConfigSaved) throw err;
-      const partial = formatText(i18nText("settings.partial_saved"), {
-        error: err && err.message ? err.message : String(err)
-      });
+      // The full conflict sentence says nothing was saved, which is false for this half.
+      const reason = err && err.code === "settings_changed"
+        ? i18nText("settings.partial_conflict_reason")
+        : (err && err.message ? err.message : String(err));
+      const partial = formatText(i18nText("settings.partial_saved"), { error: reason });
       try {
         await refreshState("vault-config");
       } catch (refreshErr) {

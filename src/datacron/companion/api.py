@@ -17,9 +17,10 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import asdict, dataclass
+from functools import cache
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Final
@@ -288,6 +289,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "status_folder_missing",
             "status_no_note",
             "status_no_assistant",
+            "status_assistant_other_folders",
+            "status_assistant_unreadable",
             "mode_dual",
             "mode_single",
             "mode_unconfigured",
@@ -675,6 +678,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "query_expansion_invalid",
             "saved",
             "partial_saved",
+            "partial_conflict_reason",
             "nothing_to_save",
         ),
     ),
@@ -860,10 +864,25 @@ def _cap_search_payload(
     }
 
 
-def _missing_folder(vault_root: Path | None, memory_root: Path | None) -> tuple[str, Path] | None:
+def _is_folder(path: Path) -> bool:
+    """Say whether ``path`` is a folder now; one the system cannot reach is not.
+
+    No parent is looked at: on a dead share every look can wait for a timeout.
+    """
+    try:
+        return path.is_dir()
+    except (OSError, ValueError):
+        return False
+
+
+def _missing_folder(
+    vault_root: Path | None,
+    memory_root: Path | None,
+    is_folder: Callable[[Path], bool] = _is_folder,
+) -> tuple[str, Path] | None:
     """Return the field and path of the first configured vault that is not a folder."""
     for field, path in zip(_FOLDER_FIELDS, (vault_root, memory_root), strict=True):
-        if path is not None and check_folder(path) != "ready":
+        if path is not None and not is_folder(path):
             return field, path
     return None
 
@@ -926,8 +945,8 @@ def _topology_refusal(
     *,
     locale: str,
     fallback: str,
-) -> str:
-    """Say in the user's language which two folders of a refused layout overlap."""
+) -> tuple[str, str | None]:
+    """Say which two folders of a refused layout overlap, and the field to correct."""
 
     def _overlap(first: Path, second: Path) -> bool:
         return first.is_relative_to(second) or second.is_relative_to(first)
@@ -935,33 +954,36 @@ def _topology_refusal(
     roots = [vault_root]
     if memory_root is not None and memory_root != vault_root:
         if _overlap(memory_root, vault_root):
-            return t(
+            message = t(
                 "companion.errors.topology_memory_overlap",
                 locale=locale,
                 memory=memory_root,
                 vault=vault_root,
             )
+            return message, _FOLDER_FIELDS[1]
         roots.append(memory_root)
     mounts = list(extra_read_vaults.items())
     for index, (prefix, mount) in enumerate(mounts):
         for root in roots:
             if _overlap(mount, root):
-                return t(
+                message = t(
                     "companion.errors.topology_mount_overlap",
                     locale=locale,
                     prefix=prefix,
                     mount=mount,
                     root=root,
                 )
+                return message, _EXTRA_FIELD
         for other, other_mount in mounts[index + 1 :]:
             if _overlap(mount, other_mount):
-                return t(
+                message = t(
                     "companion.errors.topology_mounts_overlap",
                     locale=locale,
                     prefix=prefix,
                     other=other,
                 )
-    return fallback
+                return message, _EXTRA_FIELD
+    return fallback, None
 
 
 def _validate_runtime_topology(
@@ -974,7 +996,7 @@ def _validate_runtime_topology(
             extra_read_vaults=settings.extra_read_vaults,
         )
     except RootTopologyError as exc:
-        message = _topology_refusal(
+        message, _field = _topology_refusal(
             vault_root,
             settings.memory_root,
             settings.extra_read_vaults,
@@ -985,7 +1007,7 @@ def _validate_runtime_topology(
 
 
 async def _read_index_stats(vault_root: Path | None, settings: Settings) -> dict[str, int]:
-    if vault_root is None or not vault_root.is_dir():
+    if vault_root is None:
         return {"note_count": 0, "chunk_count": 0, "generation": 0}
     db_path = sidecar_index_db(vault_root, settings=settings)
     if not db_path.is_file():
@@ -1117,9 +1139,12 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
         enable_write=profile.enable_write,
         durability=profile.durability,
     )
+    # The disk is asked once per root: the state is read again after most actions.
+    is_folder = cache(_is_folder)
+    vault_ready = vault_root is not None and is_folder(vault_root)
     vault_cfg_snap = (
         read_vault_config_snapshot(vault_root, settings=settings)
-        if vault_root is not None and vault_root.is_dir()
+        if vault_root is not None and vault_ready
         else VaultConfigSnapshot(
             contract_version=1,
             config_path="",
@@ -1130,10 +1155,9 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
             errors=[],
         )
     )
-    index_stats = await _read_index_stats(vault_root, settings)
+    index_stats = await _read_index_stats(vault_root if vault_ready else None, settings)
     is_dual = vault_root is not None and settings.memory_root is not None
-    vault_ready = vault_root is not None and vault_root.is_dir()
-    missing = _missing_folder(vault_root, settings.memory_root)
+    missing = _missing_folder(vault_root, settings.memory_root, is_folder)
     return {
         "version": __version__,
         "read_only": bool(
@@ -1253,8 +1277,14 @@ def _validate_topology_payload(
                 raise ConfigValidationError(
                     t("companion.errors.extra_path_empty", locale=locale, prefix=prefix)
                 )
-    if "vault_path" not in resolved_fields:
-        return
+    if "vault_path" in resolved_fields:
+        _require_separate_folders(raw_extra, resolved_fields, locale=locale)
+
+
+def _require_separate_folders(
+    raw_extra: object, resolved_fields: Mapping[str, Path], *, locale: str
+) -> None:
+    """Refuse a layout where one folder of a request holds another."""
     extra_resolved: dict[str, Path] = {}
     if isinstance(raw_extra, Mapping):
         for raw_prefix, raw_extra_path in raw_extra.items():
@@ -1274,14 +1304,16 @@ def _validate_topology_payload(
             extra_read_vaults=extra_resolved,
         )
     except RootTopologyError as exc:
-        message = _topology_refusal(
+        message, field = _topology_refusal(
             resolved_fields["vault_path"],
             resolved_fields.get("memory_vault_path"),
             extra_resolved,
             locale=locale,
             fallback=str(exc),
         )
-        raise ConfigValidationError(message) from exc
+        if field is None:
+            raise ConfigValidationError(message) from exc
+        raise CompanionRefusalError(message, code="topology_overlap", field=field) from exc
 
 
 def _clean_topology_folders(values: dict[str, Any]) -> None:
@@ -1318,12 +1350,15 @@ def _named_folders(
 ) -> list[_NamedFolder]:
     """Resolve the main and memory folders, refusing a changed one that cannot be used."""
     stored = current.profile
-    known_vault = stored.vault_path
-    if not known_vault:
-        # The page then shows the environment vault in the field.
-        shown, _memory, _source = _resolve_runtime_roots(stored, get_settings())
-        known_vault = str(shown) if shown is not None else ""
+    # The page shows the resolved vault, which may come from the environment.
+    shown, _memory, _source = _resolve_runtime_roots(stored, get_settings())
+    shown_vault = str(shown) if shown is not None else ""
+    known_vault = stored.vault_path or shown_vault
     known = dict(zip(_FOLDER_FIELDS, (known_vault, stored.memory_vault_path), strict=True))
+    texts = {
+        _FOLDER_FIELDS[0]: {clean_folder_text(stored.vault_path), shown_vault},
+        _FOLDER_FIELDS[1]: {clean_folder_text(stored.memory_vault_path)},
+    }
     home_root = Path.home().expanduser().resolve()
     folders: list[_NamedFolder] = []
     for field in _FOLDER_FIELDS:
@@ -1331,14 +1366,20 @@ def _named_folders(
         if not isinstance(text, str) or not text.strip():
             continue
         candidate = Path(text).expanduser().resolve()
-        changed = not _same_folder(candidate, text, known[field])
-        if changed:
+        if text not in texts[field]:
+            # A relative text means another folder when the panel starts elsewhere.
             _require_absolute(text, field, locale)
+        changed = not _same_folder(candidate, text, known[field])
         state = check_folder(candidate)
         if changed and state in ("not_folder", "unreachable"):
             raise _folder_refusal(state, candidate, field, locale)
         if candidate == home_root:
-            raise ValueError(t("cli.migrate_memory.error.unsafe_home_root", locale=locale))
+            raise CompanionRefusalError(
+                t("cli.migrate_memory.error.unsafe_home_root", locale=locale),
+                code="home_folder",
+                field=field,
+                path=str(candidate),
+            )
         folders.append(_NamedFolder(field, candidate, state, changed))
     return folders
 
@@ -1351,14 +1392,14 @@ def _changed_missing_extras(
     if not isinstance(extra, Mapping):
         return []
     missing: list[Path] = []
-    for prefix, text in extra.items():
-        if not isinstance(text, str) or not text.strip():
-            continue
-        candidate = Path(text).expanduser().resolve()
-        known = current.profile.extra_read_vaults.get(str(prefix).strip(), "")
-        if _same_folder(candidate, text, known):
+    stored = {clean_folder_text(path) for path in current.profile.extra_read_vaults.values()}
+    for text in extra.values():
+        if not isinstance(text, str) or not text.strip() or text in stored:
             continue
         _require_absolute(text, _EXTRA_FIELD, locale)
+        candidate = Path(text).expanduser().resolve()
+        if any(_same_folder(candidate, text, known) for known in stored):
+            continue
         state = check_folder(candidate)
         if state == "missing":
             missing.append(candidate)
@@ -1414,6 +1455,13 @@ def _make_folder(path: Path, created: list[Path]) -> None:
     path.mkdir(parents=True, exist_ok=True)
 
 
+def _folders_under(root: Path) -> set[Path]:
+    """Return ``root`` and every folder below it, or nothing when it is absent."""
+    if not _is_folder(root):
+        return set()
+    return {root, *(item for item in root.rglob("*") if item.is_dir())}
+
+
 def _folder_failure(
     error: Exception,
     path: Path,
@@ -1422,6 +1470,7 @@ def _folder_failure(
     previous: CompanionProfileSnapshot,
     written: CompanionProfileSnapshot,
     profile_path: Path | None,
+    leftover: bool,
     locale: str,
 ) -> CompanionRefusalError:
     """Put the previous profile back when there was one, and say what was kept.
@@ -1439,10 +1488,12 @@ def _folder_failure(
         except (ConfigContractError, OSError) as exc:
             _LOGGER.warning("Companion could not restore the previous profile: %s", exc)
         else:
-            key = "folder_failed_unchanged"
+            key = "folder_failed_leftover" if leftover else "folder_failed_unchanged"
             profile_hash = restored.content_hash
+    # The full text of a system error repeats the path, with doubled backslashes.
+    detail = (error.strerror if isinstance(error, OSError) else None) or str(error)
     return CompanionRefusalError(
-        t(f"companion.errors.{key}", locale=locale, path=str(path), detail=str(error)),
+        t(f"companion.errors.{key}", locale=locale, path=str(path), detail=detail),
         code="folder_failed",
         field=field,
         path=str(path),
@@ -1466,6 +1517,8 @@ def _prepare_saved_folders(
         return
     sidecar_target = settings.memory_root if settings.memory_root is not None else vault_root
     created: list[Path] = []
+    sidecar = sidecar_target / SIDECAR_DIR_NAME
+    sidecar_before: set[Path] | None = None
     failing = (_FOLDER_FIELDS[0], vault_root)
     try:
         if str(vault_root) in create_missing and (
@@ -1482,10 +1535,18 @@ def _prepare_saved_folders(
             )
         ):
             _make_folder(sidecar_target, created)
+            if not (sidecar / VAULT_CONFIG_FILENAME).is_file():
+                # The initialization makes its folders before the file that can fail.
+                sidecar_before = _folders_under(sidecar)
             initialize_vault(sidecar_target)
     except Exception as exc:
         _LOGGER.warning("Companion could not prepare %s: %s", failing[1], exc)
-        for folder in reversed(created):
+        made = list(created)
+        if sidecar_before is not None:
+            with suppress(OSError):
+                new_folders = _folders_under(sidecar) - sidecar_before
+                made += sorted(new_folders, key=lambda folder: len(folder.parts))
+        for folder in reversed(made):
             # Only what this request made and left empty: never a recursive removal.
             with suppress(OSError):
                 folder.rmdir()
@@ -1496,6 +1557,7 @@ def _prepare_saved_folders(
             previous=previous,
             written=written,
             profile_path=profile_path,
+            leftover=any(_is_folder(folder) for folder in made),
             locale=locale,
         ) from exc
 
@@ -2623,6 +2685,7 @@ async def get_companion_doctor(
     locale = companion_locale(profile_path)
     profile_snap = read_companion_profile(profile_path)
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
+    _require_folders_present(settings, vault_root, locale)
     resolved_root = _require_vault(vault_root, locale)
     report = await run_doctor_async(resolved_root, settings=settings, locale=locale)
     payload_dict = report.to_dict()
@@ -2641,6 +2704,7 @@ async def get_companion_stats(
     locale = companion_locale(profile_path)
     profile_snap = read_companion_profile(profile_path)
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
+    _require_folders_present(settings, vault_root, locale)
     resolved_root = _require_vault(vault_root, locale)
     report = await compute_vault_stats_async(resolved_root, settings=settings)
     payload_dict = report.to_dict()
@@ -2663,6 +2727,7 @@ async def export_companion_audit(
         raise ValueError(t("companion.errors.audit_export_invalid_format", locale=locale))
     profile_snap = read_companion_profile(profile_path)
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
+    _require_folders_present(settings, vault_root, locale)
     resolved_root = _require_vault(vault_root, locale)
 
     since_raw = _audit_filter_text(params, "since")
