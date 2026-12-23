@@ -35,6 +35,12 @@ from typing import Final
 
 import pytest
 
+from datacron.core.config import (
+    MEMORY_SUBFOLDER_NAME,
+    RUNBOOK_EXCLUDED_DIRECTORIES,
+    RUNBOOKS_SUBFOLDER_NAME,
+)
+
 _REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 _INSTALLER: Final[Path] = _REPO_ROOT / "packaging" / "windows" / "datacron-installer.iss"
 _VALIDATOR: Final[Path] = _REPO_ROOT / "scripts" / "verify_windows_install.py"
@@ -411,7 +417,8 @@ def test_folder_combinations_setup_refuses_are_refused_on_their_page() -> None:
     assert "PathIsInside(MemoryPage.Values[0], VaultPage.Values[0])" in memory
     assert "PathIsInside(VaultPage.Values[0], MemoryPage.Values[0])" in memory
     runbook = _routine_text("RunbookFolderAccepted")
-    assert "(not MemoryCheckBox.Checked) or" in runbook
+    assert "Result := PathIsInside(Folder, Notes)" in runbook
+    assert "MemoryCheckBox" not in runbook, "an unticked box exempts no folder"
     nxt = _routine_text("NextButtonClick")
     for page, check in (
         ("VaultPage", "NotesFolderAccepted"),
@@ -495,7 +502,8 @@ def test_the_write_box_shows_what_the_adopted_assistants_can_do() -> None:
     assert "AssistantVaultPath := Folder;" in adopt
     assert "InitialWriteEnabled := Writable = 'yes';" in adopt
     assert "WritePage.Values[0] := InitialWriteEnabled;" in adopt
-    assert "RunbookCheckBox.Checked := False;" in adopt
+    assert "UseAssistantMemory(Folder, Memory);" in adopt
+    assert "RunbookCheckBox.Checked := False;" in _routine_text("UseAssistantMemory")
 
 
 def test_a_ticked_write_box_follows_a_change_of_folder_only_in_the_wizard() -> None:
@@ -638,6 +646,71 @@ def test_the_folder_probe_is_given_a_limit() -> None:
     assert "Waited < ProbeTimeoutMs" in probe
     assert "'/F /T /IM ' + ProbeExecutable" in probe, "only the probe is ended"
     assert "ProbeExecutable = 'datacron-folder-probe.exe';" in _source()
+
+
+def test_unticking_a_memory_box_this_installer_ticked_is_a_choice() -> None:
+    adopt = _routine_text("UseAssistantMemory")
+    assert adopt.index("MemoryCheckBox.Checked := ") < adopt.index(
+        "AssistantMemoryShown := MemoryCheckBox.Checked;"
+    )
+    assert "AssistantMemoryShown := MemoryCheckBox.Checked;" in _routine_text("InitializeWizard")
+    single = _routine_text("SingleVaultRequested")
+    assert "((Trim(PreviousMemoryVaultPath) <> '') or AssistantMemoryShown) and" in single
+    assert "(not MemoryCheckBox.Checked)" in single
+
+
+def test_folders_kept_from_the_assistants_record_the_box_shown() -> None:
+    """A mixed answer about writing must not leave an older '1' recorded."""
+    assert "AssistantFoldersAdopted := True;" in _routine_text("UseAssistantFolders")
+    assert "AssistantFoldersAdopted := False;" in _routine_text("InitializeWizard")
+    answer = _routine_text("WriteBoxIsTheAnswer")
+    assert "(NotesFolderChanged or AssistantFoldersAdopted or" in answer
+
+
+def test_both_folder_questions_untick_a_runbooks_folder_left_outside() -> None:
+    memory = _routine_text("UseAssistantMemory")
+    assert "not PathIsInside(Runbook, VaultPage.Values[0])" in memory
+    assert "not PathIsInside(Runbook, WantedMemoryVaultPath)" in memory
+    assert "RunbookCheckBox.Checked := False;" in memory
+    assert "RunbookCheckBox" not in _routine_text("UseAssistantFolders")
+    assert "UseAssistantMemory(" in _routine_text("AssistantMemoryAccepted")
+
+
+def test_the_runbooks_page_judges_the_memory_folder_setup_will_be_given() -> None:
+    """The memory page keeps its text once its box is unticked."""
+    will_use = _routine_text("MemoryFolderSetupWillUse")
+    assert "Result := WantedMemoryVaultPath;" in will_use
+    assert "(Result = '') and (not SingleVaultRequested)" in will_use
+    assert "GetEnv(MemoryRootVariable)" in will_use
+    runbook = _routine_text("RunbookFolderAccepted")
+    assert "Memory := MemoryFolderSetupWillUse;" in runbook
+    assert "MemoryPage" not in runbook
+    assert "CustomMessage('RunbookOutsideNotes'), [Folder, Notes]" in runbook
+
+
+def test_the_runbooks_page_refuses_what_setup_does_not_serve() -> None:
+    runbook = _routine_text("RunbookFolderAccepted")
+    assert "Result := PathIsInside(Folder, AddBackslash(Memory) + RunbooksSubfolder)" in runbook
+    assert "Result := not RunbookFolderReserved(Folder, Notes, Memory);" in runbook
+    reserved = _routine_text("RunbookFolderReserved")
+    for name in sorted(RUNBOOK_EXCLUDED_DIRECTORIES):
+        assert f"'\\{name}\\'" in reserved, name
+    for name in ("MemorySubfolder", "RunbooksSubfolder"):
+        assert f"AddBackslash(Notes) + {name}" in reserved, name
+    assert f"MemorySubfolder = '{MEMORY_SUBFOLDER_NAME}';" in _source()
+    assert f"RunbooksSubfolder = '{RUNBOOKS_SUBFOLDER_NAME}';" in _source()
+    assert "GetEnv('USERPROFILE')" in _routine_text("MemoryFolderAccepted")
+
+
+def test_the_page_texts_say_what_the_pages_do() -> None:
+    body = _source()
+    french = _french()
+    assert "or _runbooks in the memory folder. Without" in body
+    assert "ou _runbooks dans le dossier de la mémoire. Sans" in french
+    assert "current permission when Datacron can read it" in body
+    assert "l'autorisation actuelle quand Datacron peut la lire" in french
+    assert "are optional. On a first install" in body
+    assert "sont facultatives. À la première installation" in french
 
 
 _BASE_ARGUMENTS: Final[list[str]] = [

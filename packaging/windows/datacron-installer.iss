@@ -84,7 +84,7 @@ english.KeepConfig=Keep my current Datacron configuration (recommended)
 english.ResetConfig=Reset configuration and rebuild the generated index
 english.VaultPageCaption=Your notes folder
 english.VaultPageDescription=Choose the folder of the notes Datacron serves.
-english.VaultPageSubCaption=You can start with an empty folder and add Markdown notes later. The two folder boxes below are optional: On a first install, leaving them unticked keeps everything in this one folder.
+english.VaultPageSubCaption=You can start with an empty folder and add Markdown notes later. The two folder boxes below are optional. On a first install, leaving them unticked keeps everything in this one folder.
 english.PrimaryVaultLabel=Documentation vault folder:
 english.MemoryCheck=Keep the memory in a separate folder
 english.MemoryPageCaption=Memory folder
@@ -94,15 +94,17 @@ english.MemoryVaultLabel=Memory vault folder:
 english.RunbookCheck=Use a dedicated runbooks folder
 english.RunbookPageCaption=Runbooks folder
 english.RunbookPageDescription=Choose where your runbooks live.
-english.RunbookPageSubCaption=Choose a folder inside the notes folder or the memory folder. Without a dedicated folder, runbooks go to _runbooks beside _memory.
+english.RunbookPageSubCaption=Choose a folder inside the notes folder, or _runbooks in the memory folder. Without a dedicated folder, runbooks go to _runbooks beside _memory.
 english.RunbookVaultLabel=Runbooks folder:
 english.FolderProfileRoot=Choose a folder of your own, not your whole user folder.
 english.MemoryOverlap=The memory folder must be outside the notes folder.%n%nNotes: %1%nMemory: %2
-english.RunbookOutside=The runbooks folder must be inside the notes folder or the memory folder.%n%nRunbooks: %1%nNotes: %2%nMemory: %3
+english.RunbookOutside=The runbooks folder must be inside the notes folder, or be _runbooks in the memory folder or a folder under it.%n%nRunbooks: %1%nNotes: %2%nMemory: %3
+english.RunbookOutsideNotes=The runbooks folder must be inside the notes folder. To put it in a separate memory folder, tick the memory box on the first page.%n%nRunbooks: %1%nNotes: %2
+english.RunbookReserved=Datacron cannot serve runbooks from this folder. Choose another one: not .git or a Confluence export folder, and, with a separate memory, not _memory or _runbooks in the notes folder.%n%nRunbooks: %1
 english.IndexNow=Index this vault now
 english.WritePageCaption=Allow note writing
 english.WritePageDescription=Choose whether your AI assistants can create notes.
-english.WritePageSubCaption=By default, your AI assistants (Claude, Cursor...) can READ your notes but never change them. Check the first box to also let them create and update notes - only inside three dedicated subfolders (_memory, _drafts, _journal; in Dual-Vault mode, _memory lives in your Memory Vault). Everything else stays untouched. The box shows the choice this installer last recorded; leaving it as it is keeps the current permission, and unchecking a checked box removes it. After a change of notes folder, check the box to write in the new one.
+english.WritePageSubCaption=By default, your AI assistants (Claude, Cursor...) can READ your notes but never change them. Check the first box to also let them create and update notes - only inside three dedicated subfolders (_memory, _drafts, _journal; in Dual-Vault mode, _memory lives in your Memory Vault). Everything else stays untouched. The box shows the current permission when Datacron can read it, otherwise the last choice made in this installer; it stays unchecked when you keep assistants whose permissions differ. Leaving it as it is keeps the current permission, and unchecking a checked box removes it. After a change of notes folder, check the box to write in the new one.
 english.EnableWriteTools=Let my AI assistants write notes (in 3 dedicated subfolders only)
 english.MachineWideWrite=Remember this permission for AI assistants installed later
 english.VaultRequiredSilent=/VAULT=<path> is required for a silent Datacron installation.
@@ -212,6 +214,9 @@ const
   ProbeTimeoutMs = 30000;
   ProbePollMs = 100;
   RunbooksSubfolder = '_runbooks';
+  MemorySubfolder = '_memory';
+  VaultRootVariable = 'DATACRON_VAULT_ROOT';
+  MemoryRootVariable = 'DATACRON_MEMORY_ROOT';
   { Win32 values used to name a folder whatever way it is spelled. }
   FileShareAll = 7;
   OpenExistingFile = 3;
@@ -229,6 +234,10 @@ var
   AssistantWrite: String;
   ReadOnlyRemovalAccepted: Boolean;
   ReadOnlyRemovalDeclined: Boolean;
+  { The memory box was ticked by this installer, so unticking it is a choice. }
+  AssistantMemoryShown: Boolean;
+  { The person kept the folders of the assistants, so the boxes show theirs. }
+  AssistantFoldersAdopted: Boolean;
   MemoryCheckBox: TNewCheckBox;
   RunbookCheckBox: TNewCheckBox;
   ReinstallPage: TInputOptionWizardPage;
@@ -495,7 +504,7 @@ begin
   if WizardSilent then
     Result := CommandLineSwitchPresent('SINGLEVAULT')
   else
-    Result := (Trim(PreviousMemoryVaultPath) <> '') and
+    Result := ((Trim(PreviousMemoryVaultPath) <> '') or AssistantMemoryShown) and
       (not MemoryCheckBox.Checked);
 end;
 
@@ -735,6 +744,8 @@ begin
     IndexNowCheckBox.Top + IndexNowCheckBox.Height + ScaleY(8),
     InitialMemoryPath <> ''
   );
+  AssistantMemoryShown := MemoryCheckBox.Checked;
+  AssistantFoldersAdopted := False;
   RunbookCheckBox := NewVaultPageBox(
     CustomMessage('RunbookCheck'),
     MemoryCheckBox.Top + MemoryCheckBox.Height + ScaleY(8),
@@ -879,22 +890,87 @@ begin
     PathIsInside(VaultPage.Values[0], MemoryPage.Values[0])
   );
   if not Result then
+  begin
     ShowFolderRefusal(FmtMessage(CustomMessage('MemoryOverlap'), [
       Trim(VaultPage.Values[0]), Trim(MemoryPage.Values[0])
     ]));
+    Exit;
+  end;
+  Result := CompareText(
+    NormalizePathEntry(MemoryPage.Values[0]),
+    NormalizePathEntry(GetEnv('USERPROFILE'))
+  ) <> 0;
+  if not Result then
+    ShowFolderRefusal(CustomMessage('FolderProfileRoot'));
+end;
+
+{ The memory folder setup judges the runbooks folder against: the one handed to
+  it, or the one its environment names. It does so before it looks for the memory
+  the assistants keep, so that one never makes a runbooks folder acceptable. }
+function MemoryFolderSetupWillUse: String;
+var
+  VaultOfEnvironment: String;
+begin
+  Result := WantedMemoryVaultPath;
+  if (Result = '') and (not SingleVaultRequested) then
+  begin
+    VaultOfEnvironment := GetEnv(VaultRootVariable);
+    if (VaultOfEnvironment = '') or
+       SameFolder(VaultOfEnvironment, VaultPage.Values[0]) then
+      Result := Trim(GetEnv(MemoryRootVariable));
+  end;
+  if (Result <> '') and SameFolder(Result, VaultPage.Values[0]) then
+    Result := '';
+end;
+
+{ Folders runbooks are never written into, and, beside a separate memory, the
+  notes folders that memory hides. }
+function RunbookFolderReserved(const Folder, Notes, Memory: String): Boolean;
+var
+  Root: String;
+  Below: String;
+begin
+  Root := Notes;
+  if (Memory <> '') and PathIsInside(Folder, Memory) then
+    Root := Memory;
+  Below := Lowercase('\' + Copy(
+    NormalizePathEntry(Folder),
+    Length(NormalizePathEntry(Root)) + 1,
+    Length(Folder)
+  ) + '\');
+  Result := (Pos('\.git\', Below) > 0) or
+    (Pos('\confluence-source\', Below) > 0) or
+    (Pos('\confluence-updates\', Below) > 0);
+  if (not Result) and (Memory <> '') and (Root = Notes) then
+    Result := PathIsInside(Folder, AddBackslash(Notes) + MemorySubfolder) or
+      PathIsInside(Folder, AddBackslash(Notes) + RunbooksSubfolder);
 end;
 
 function RunbookFolderAccepted: Boolean;
+var
+  Folder: String;
+  Notes: String;
+  Memory: String;
 begin
-  { Without a memory folder here, setup may still keep the one the assistants
-    already use, and the runbooks may lie inside it: leave that to setup. }
-  Result := (not MemoryCheckBox.Checked) or
-    PathIsInside(RunbookPage.Values[0], VaultPage.Values[0]) or
-    PathIsInside(RunbookPage.Values[0], MemoryPage.Values[0]);
+  Folder := Trim(RunbookPage.Values[0]);
+  Notes := Trim(VaultPage.Values[0]);
+  Memory := MemoryFolderSetupWillUse;
+  { In the memory folder, only _runbooks and what lies under it is served. }
+  if (Memory <> '') and PathIsInside(Folder, Memory) then
+    Result := PathIsInside(Folder, AddBackslash(Memory) + RunbooksSubfolder)
+  else
+    Result := PathIsInside(Folder, Notes);
   if not Result then
-    ShowFolderRefusal(FmtMessage(CustomMessage('RunbookOutside'), [
-      Trim(RunbookPage.Values[0]), Trim(VaultPage.Values[0]), Trim(MemoryPage.Values[0])
-    ]));
+  begin
+    if Memory = '' then
+      ShowFolderRefusal(FmtMessage(CustomMessage('RunbookOutsideNotes'), [Folder, Notes]))
+    else
+      ShowFolderRefusal(FmtMessage(CustomMessage('RunbookOutside'), [Folder, Notes, Memory]));
+    Exit;
+  end;
+  Result := not RunbookFolderReserved(Folder, Notes, Memory);
+  if not Result then
+    ShowFolderRefusal(FmtMessage(CustomMessage('RunbookReserved'), [Folder]));
 end;
 
 { One "key=value" line of the answer of datacron installer-probe. }
@@ -992,29 +1068,31 @@ begin
   end;
 end;
 
-{ The memory folder as its box and page take it: none when it is the notes folder. }
+{ The memory folder as its box and page take it: none when it is the notes folder.
+  A runbooks folder remembered for the previous folders may lie outside these. }
 procedure UseAssistantMemory(const Folder, Memory: String);
+var
+  Runbook: String;
 begin
   MemoryCheckBox.Checked := (Memory <> '') and (not SameFolder(Memory, Folder));
   if MemoryCheckBox.Checked then
     MemoryPage.Values[0] := Memory
   else
     MemoryPage.Values[0] := '';
+  AssistantMemoryShown := MemoryCheckBox.Checked;
+  Runbook := WantedRunbookVaultPath;
+  if Runbook <> '' then
+    if not PathIsInside(Runbook, VaultPage.Values[0]) then
+      if not PathIsInside(Runbook, WantedMemoryVaultPath) then
+        RunbookCheckBox.Checked := False;
 end;
 
 procedure UseAssistantFolders(const Folder, Memory, Writable: String);
-var
-  Runbook: String;
 begin
   AssistantVaultPath := Folder;
+  AssistantFoldersAdopted := True;
   VaultPage.Values[0] := Folder;
   UseAssistantMemory(Folder, Memory);
-  { A runbooks folder remembered for the previous folder may lie outside these. }
-  Runbook := WantedRunbookVaultPath;
-  if Runbook <> '' then
-    if not PathIsInside(Runbook, Folder) then
-      if not PathIsInside(Runbook, WantedMemoryVaultPath) then
-        RunbookCheckBox.Checked := False;
   { The box shows what the assistants can do there today, so leaving it alone
     changes nothing for them. }
   InitialWriteEnabled := Writable = 'yes';
@@ -1130,7 +1208,6 @@ end;
 
 { A No unticks the box: nothing is asked of setup, nothing is recorded, and the
   last page says why writing stays off. Ticking it again asks again. }
-
 procedure AskToLiftReadOnly;
 begin
   ReadOnlyRemovalAccepted := False;
@@ -1743,11 +1820,13 @@ begin
 end;
 
 { The permissions box is what the assistants now have in the folder used: they
-  were seen there, or the folder is new to them. }
+  were seen there, or the folder is new to them. Folders kept from the assistants
+  count whatever the probe said about writing: for a mixed answer the box opens
+  unticked, and an older "1" must not stay recorded against them. }
 function WriteBoxIsTheAnswer: Boolean;
 begin
   Result := (not WizardSilent) and (SelectedPresetValue = '') and
-    (NotesFolderChanged or
+    (NotesFolderChanged or AssistantFoldersAdopted or
      ((AssistantVaultPath <> '') and
       ((AssistantWrite = 'yes') or (AssistantWrite = 'no'))));
 end;
