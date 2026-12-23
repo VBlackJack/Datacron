@@ -209,6 +209,7 @@ input:disabled, textarea:disabled, select:disabled {
   border-style: dashed;
   cursor: not-allowed;
 }
+#mcp-manual-steps textarea { margin: 6px 0; }
 #mcp-targets-box li > * { margin-right: 8px; }
 #mcp-targets-box details { margin: 4px 0 8px; overflow-wrap: anywhere; }
 .badge-ok { color: var(--success); }
@@ -575,8 +576,10 @@ _HTML_BODY: Final[str] = """
           <span data-i18n="mcp.enable_write_label"></span>
         </label>
         <p class="hint" id="mcp-write-hint" role="status" hidden></p>
-        <button type="button" class="btn" id="btn-mcp-write-keep"
-          data-i18n="mcp.write_keep_button" hidden></button>
+        <div class="row">
+          <button type="button" class="btn" id="btn-mcp-write-keep"
+            data-i18n="mcp.write_keep_button" hidden></button>
+        </div>
         <div class="row">
           <button class="btn btn-primary" id="btn-mcp-configure"
             data-i18n="mcp.configure_button"></button>
@@ -1051,14 +1054,17 @@ function applyBanner(gates) {
 let WRITE_TOUCHED = false;
 
 function writeBoxState(targets) {
+  const client = document.getElementById("sel-mcp-client").value;
+  const one = Boolean(client) && client !== "all";
   const values = (targets || [])
-    .filter((target) => target.registration === "registered_this_vault")
+    .filter((target) => target.registration === "registered_this_vault" &&
+      (!one || target.client_id === client))
     .map((target) => target.write);
   let hint = "";
   if (values.some((value) => value !== true && value !== false)) {
     hint = "mcp.write_unknown_hint";
   } else if (values.includes(true) && values.includes(false)) {
-    hint = "mcp.write_mixed_hint";
+    hint = one ? "mcp.write_mixed_one_hint" : "mcp.write_mixed_hint";
   }
   return { checked: values.length > 0 && values.every((value) => value === true), hint: hint };
 }
@@ -1087,7 +1093,9 @@ function renderWriteHint(shown) {
 
 function renderWriteBox(targets) {
   const shown = writeBoxState(targets);
-  if (!WRITE_TOUCHED) document.getElementById("chk-mcp-write").checked = shown.checked;
+  if (!WRITE_TOUCHED) {
+    document.getElementById("chk-mcp-write").checked = !serverGates().readOnly && shown.checked;
+  }
   renderWriteHint(shown);
 }
 
@@ -1141,24 +1149,49 @@ function folderReaders(client, scope) {
       other.same_vault && other.write === true));
 }
 
+// One sentence for each assistant that loses writing in one place and keeps it in another:
+// naming it in both lists would not say what the click does.
+function splitSentences(losers) {
+  const rows = (APP_STATE && APP_STATE.mcp_targets) || [];
+  const places = (entries) => entries.map((entry) => i18nText("mcp.place_" + entry.scope))
+    .join(", ");
+  const key = machineGrantsWrite() ? "mcp.confirm_keep_split_machine" : "mcp.confirm_keep_split";
+  const lines = new Map();
+  losers.forEach((loser) => {
+    const kept = rows.filter((row) => row.client_id === loser.client_id &&
+      row.write === true && row.same_vault);
+    if (!kept.length) return;
+    lines.set(loser.client_id, formatText(i18nText(key), {
+      name: loser.display_name,
+      kept: places(kept),
+      lost: places(losers.filter((other) => other.client_id === loser.client_id))
+    }));
+  });
+  return lines;
+}
+
 // What a configuration that keeps each right does, from what the entries hold today.
 function keptRightSentences(targets, readers) {
   const named = (target) => target.registration !== "not_registered" &&
     target.registration !== "no_config_file" && target.registration !== "unreadable";
   const losers = targets.filter((target) => target.write === true && !target.same_vault);
   const narrowed = new Set(readers.map((target) => target.client_id));
+  const split = splitSentences(losers);
+  const lost = namedSentence("mcp.confirm_keep_lose",
+    losers.filter((target) => !split.has(target.client_id)));
   // A loss comes first: "does not change" would be false beside it.
   let head = [i18nText("mcp.confirm_keep")];
   if (readers.length) {
     // A permission of the whole computer may still let them write: the last line says it.
-    head = [namedSentence("mcp.confirm_keep_lose", losers),
+    head = [lost, ...split.values(),
       machineGrantsWrite() ? "" : namedSentence("mcp.confirm_folder_reads", readers)];
   } else if (losers.length) {
-    head = [namedSentence("mcp.confirm_keep_lose", losers), i18nText("mcp.confirm_keep_others")];
+    head = [lost, ...split.values(), i18nText("mcp.confirm_keep_others")];
   }
   return head.concat([
     namedSentence("mcp.confirm_keep_writers", targets.filter((target) =>
-      target.write === true && target.same_vault && !narrowed.has(target.client_id))),
+      target.write === true && target.same_vault && !narrowed.has(target.client_id) &&
+      !split.has(target.client_id))),
     namedSentence("mcp.confirm_keep_unknown",
       targets.filter((target) => named(target) && target.write === null)),
     newEntrySentence()
@@ -1410,7 +1443,8 @@ async function runAction(btn, fn) {
     await fn();
   } catch (err) {
     await reloadIfFolderMissing(err);
-    setStatus(err && err.message ? err.message : String(err), err && err.warn ? "warn" : true);
+    const kind = err && err.declined ? false : (err && err.warn ? "warn" : true);
+    setStatus(err && err.message ? err.message : String(err), kind);
     if (err && err.field) setFieldError(FIELD_INPUTS[err.field], err.message);
   } finally {
     buttons.forEach((b) => { b.disabled = false; });
@@ -1577,12 +1611,27 @@ function assistantSentences(targets) {
     .join(" ");
 }
 
+// What to do about those lines on the page that holds the button. An entry of the vault
+// folder that names another folder has its own way out.
+function connectSentences(state) {
+  if ((state.readiness || {}).folder_missing) return [];
+  const profile = (state.profile_snapshot && state.profile_snapshot.profile) || {};
+  const reachable = (state.mcp_targets || []).some((target) =>
+    target.registration === "registered_other_vault" &&
+    (target.same_vault ? Boolean(profile.memory_vault_path) : target.scope === "user"));
+  return [reachable ? formatText(i18nText("mcp.press_configure"), {
+    all: translateChoice("client", "all"), button: i18nText("mcp.configure_button")
+  }) : "", folderElsewhereSentence("all", "user", "mcp.folder_elsewhere")];
+}
+
 // The persistent line of the assistants that are elsewhere.
 function renderAssistantLines(state) {
   const line = assistantSentences(state.mcp_targets || []);
   [["home-assistants", "home-assistants-text", line],
     ["vaults-assistants", "vaults-assistants-text", line],
-    ["mcp-assistants-text", "mcp-assistants-text", line]].forEach(([boxId, textId, content]) => {
+    ["mcp-assistants-text", "mcp-assistants-text",
+      line && [line, ...connectSentences(state)].filter(Boolean).join(" ")]
+  ].forEach(([boxId, textId, content]) => {
     document.getElementById(textId).textContent = content;
     document.getElementById(boxId).hidden = !content;
   });
@@ -1640,7 +1689,10 @@ async function postWithFolderAnswer(path, body) {
       const asked = err.payload && err.payload.path;
       if (!list || !asked || (body[list] || []).includes(asked)) throw err;
       if (!window.confirm(err.message)) {
-        err.message = i18nText("vaults.not_saved");
+        // Keeping the previous settings is a choice, not a path to correct.
+        err.declined = err.code === "settings_change";
+        if (err.declined) delete err.field;
+        err.message = i18nText(err.declined ? "vaults.kept_previous" : "vaults.not_saved");
         throw err;
       }
       body[list] = (body[list] || []).concat([asked]);
@@ -1863,8 +1915,9 @@ function assistantItem(row) {
   const name = document.createElement("strong");
   name.textContent = row.name;
   item.appendChild(name);
-  item.appendChild(createBadge(
-    REGISTRATION_BADGES[row.state] || "info", mcpRegistrationLabel(row.state)));
+  // An installed assistant without a settings file is simply not connected yet.
+  const shown = row.state === "no_config_file" ? "not_registered" : row.state;
+  item.appendChild(createBadge(REGISTRATION_BADGES[shown] || "info", mcpRegistrationLabel(shown)));
   const write = document.createElement("span");
   write.textContent = rowWriteText(row.entries);
   item.appendChild(write);
@@ -1873,11 +1926,25 @@ function assistantItem(row) {
   summary.textContent = i18nText("mcp.details");
   details.appendChild(summary);
   appendList(details, null, row.entries.map((entry) => [
-    scopeName(entry.scope) + ": " + mcpRegistrationLabel(entry.registration),
+    formatText(i18nText("mcp.detail_line"), {
+      scope: scopeName(entry.scope), state: mcpRegistrationLabel(entry.registration)
+    }),
     rowWriteText([entry]), entry.config_path
   ].filter(Boolean).join(" - ")));
   item.appendChild(details);
   return item;
+}
+
+// A browser that refuses the clipboard leaves the text selected, to be copied by hand.
+async function copyText(field) {
+  try {
+    await navigator.clipboard.writeText(field.value);
+    setStatus(i18nText("mcp.copied"));
+  } catch (err) {
+    field.focus();
+    field.select();
+    setStatus(i18nText("mcp.copy_failed"), "warn");
+  }
 }
 
 // The steps no configuration can do: the line to paste is shown to be copied.
@@ -1897,8 +1964,16 @@ function renderManualSteps(steps) {
     line.rows = step.line.includes("\\n") ? 8 : 2;
     line.value = step.line;
     line.setAttribute("aria-label", text);
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "btn";
+    copy.textContent = i18nText("mcp.copy_button");
+    copy.setAttribute("aria-label",
+      formatText(i18nText("mcp.copy_label"), { name: step.display_name }));
+    copy.addEventListener("click", () => copyText(line));
     box.appendChild(label);
     box.appendChild(line);
+    box.appendChild(copy);
   });
 }
 
@@ -1907,21 +1982,16 @@ function renderMcpTargets(targets) {
   const box = document.getElementById("mcp-targets-box");
   box.replaceChildren();
   const rows = assistantRows(targets || []);
-  const found = rows.filter((row) => row.state !== "no_config_file");
-  if (found.length) {
+  if (rows.length) {
     const list = document.createElement("ul");
-    found.forEach((row) => list.appendChild(assistantItem(row)));
+    rows.forEach((row) => list.appendChild(assistantItem(row)));
     box.appendChild(list);
+    return;
   }
-  const missing = rows.filter((row) => row.state === "no_config_file").map((row) => row.name);
   const note = document.createElement("p");
   note.className = "hint";
-  if (missing.length) {
-    note.textContent = formatText(i18nText("mcp.no_settings_for"), { names: missing.join(", ") });
-  } else if (!found.length) {
-    note.textContent = i18nText("graph.none_found");
-  }
-  if (note.textContent) box.appendChild(note);
+  note.textContent = i18nText("graph.none_found");
+  box.appendChild(note);
 }
 
 const WRITE_LABELS = new Map([
@@ -1939,8 +2009,11 @@ function renderMcpSetup(out) {
   const box = document.getElementById("mcp-targets-box");
   box.replaceChildren();
   appendList(box, null, (out.installed || []).map((item) =>
-    item.display_name + " (" + scopeName(item.scope) + "): " +
-    i18nText(item.installed ? "mcp.status_installed" : "mcp.status_failed") +
+    formatText(i18nText("mcp.result_line"), {
+      name: item.display_name,
+      scope: scopeName(item.scope),
+      status: i18nText(item.installed ? "mcp.status_installed" : "mcp.status_failed")
+    }) +
     writeSuffix(item) +
     (item.detail ? formatText(i18nText("mcp.target_detail"), { detail: item.detail }) : "")));
   if (out.warnings && out.warnings.length) {
@@ -3152,6 +3225,12 @@ async function saveTopology() {
   try {
     st = await postWithFolderAnswer("/api/topology", body);
   } catch (err) {
+    if (err.declined) {
+      ["inp-vault", "inp-mem-vault"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el.dataset.serverValue !== undefined) el.value = el.dataset.serverValue;
+      });
+    }
     if (err.code === "saved_reload_failed") {
       acceptSavedTopology(draft);
       err.warn = true;
@@ -3360,6 +3439,8 @@ async function saveLanguage() {
     applyDurabilityLocks(serverGates());
     if (MCP_SETUP_CACHE) renderMcpSetup(MCP_SETUP_CACHE);
     else renderMcpTargets(APP_STATE.mcp_targets);
+    renderWriteBox(APP_STATE.mcp_targets);
+    renderManualSteps(APP_STATE.manual_steps || []);
     const cfgStatus = document.getElementById("lbl-vault-cfg-status");
     const vcfg = APP_STATE.vault_config_snapshot;
     if (cfgStatus && vcfg) {
@@ -3839,6 +3920,9 @@ window.addEventListener("DOMContentLoaded", () => {
   compactApplyBtn.addEventListener("click", () => runAction(compactApplyBtn, runCompactionApply));
   const mcpBtn = document.getElementById("btn-mcp-configure");
   mcpBtn.addEventListener("click", () => runAction(mcpBtn, runMcpSetup));
+  document.getElementById("sel-mcp-client").addEventListener("change", () => {
+    if (APP_STATE) renderWriteBox(APP_STATE.mcp_targets);
+  });
   document.getElementById("chk-mcp-write").addEventListener("change", onWriteBoxChanged);
   document.getElementById("btn-mcp-write-keep").addEventListener("click", keepEachRight);
   const historyBtn = document.getElementById("btn-history-reload");

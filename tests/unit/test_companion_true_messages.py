@@ -432,7 +432,12 @@ out.after = [byId("vaults-assistants").hidden, byId("home-assistants").hidden];
     previous = "These assistants still use the previous folder: Claude Code."
     assert out["synced"] == 1
     assert out["status"] == f"Folder saved. 3 notes indexed. {previous}"
-    assert out["lines"] == [previous] * 3
+    # The page that holds the button also says what to do about it.
+    way_on = (
+        'To connect them to this vault, choose "All detected assistants" in the assistant '
+        "list, then click Configure."
+    )
+    assert out["lines"] == [previous, f"{previous} {way_on}", previous]
     assert out["again"] == [1, f"Topology saved. {previous}"]
     assert out["after"] == [True, True]
 

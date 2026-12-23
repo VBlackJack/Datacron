@@ -142,6 +142,7 @@ from datacron.setup_wizard import (
     CLIENT_ALL,
     CLIENT_CHOICES,
     CLIENT_NONE,
+    INSTALL_SCOPE_BOTH,
     INSTALL_SCOPE_CHOICES,
     INSTALL_SCOPE_PROJECT,
     INSTALL_SCOPE_USER,
@@ -400,6 +401,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "vault_change_discards_settings",
             "profile_reset_confirm",
             "not_saved",
+            "kept_previous",
             "save_topology",
             "sync_now",
             "rebuild_now",
@@ -637,7 +639,18 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "row_write_unknown",
             "row_write_mixed",
             "details",
-            "no_settings_for",
+            "press_configure",
+            "confirm_keep_split",
+            "confirm_keep_split_machine",
+            "place_user",
+            "place_project",
+            "write_mixed_one_hint",
+            "copy_button",
+            "copy_label",
+            "copied",
+            "copy_failed",
+            "result_line",
+            "detail_line",
             "all_inline",
             "manual_title",
             "manual_claude_desktop",
@@ -1341,6 +1354,14 @@ def _target_row(
     }
 
 
+# The order of the list on the page: the default first, and the choice naming both last.
+_PANEL_SCOPE_ORDER: Final[tuple[str, ...]] = (
+    INSTALL_SCOPE_USER,
+    INSTALL_SCOPE_PROJECT,
+    INSTALL_SCOPE_BOTH,
+)
+
+
 def _discover_mcp_targets(
     vault_root: Path | None,
     memory_root: Path | None = None,
@@ -1434,7 +1455,7 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
             "client_names": {
                 client_id: client_display_name(client_id) for client_id in ALL_CLIENT_IDS
             },
-            "scopes": list(INSTALL_SCOPE_CHOICES),
+            "scopes": list(_PANEL_SCOPE_ORDER),
             "durability_modes": sorted(VALID_DURABILITY_MODES),
             "timeouts": list(ALLOWED_CLI_TIMEOUTS),
         },
@@ -3446,7 +3467,7 @@ async def run_companion_mcp_setup(
     )
     plans = [plan]
     if client != CLIENT_NONE and scope == INSTALL_SCOPE_USER:
-        # "Everywhere on this computer" covers the entries of this vault that sit in its
+        # The whole-computer scope covers the entries of this vault that sit in its
         # folder: they override the others there. Only existing ones, one at a time.
         plans.extend(
             replace(plan, client=client_id, install_scope=entry_scope)

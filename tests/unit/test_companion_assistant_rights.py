@@ -39,6 +39,7 @@ from datacron.companion.api import (
     save_companion_topology,
 )
 from datacron.companion.folders import CompanionRefusalError
+from datacron.companion.ui import render_companion_html
 from datacron.config_contract import read_companion_profile, write_companion_profile_cas
 from datacron.core.config import reset_settings_cache
 from datacron.core.memory_protocol import PROTOCOL_BLOCK
@@ -460,19 +461,22 @@ const items = box.children[0].children;
 out.count = items.length;
 out.head = items[0].children.slice(0, 3).map((child) => child.textContent);
 out.closed = !items[0].children[3].open;
-out.note = box.children[1].textContent;
+out.boxes = box.children.length;
+out.second = items[1].children.slice(0, 3).map((child) => child.textContent);
 out.details = items[0].children[3].textContent;
 """,
     )
 
-    assert out["count"] == 1
+    assert out["count"] == 2
     assert out["head"] == [
         "Cursor",
         "connected to another vault",
         "can write, but not everywhere it is set up: see Details",
     ]
     assert out["closed"] is True
-    assert out["note"] == "No settings file found for: Codex CLI."
+    # An installed assistant without a settings file is a plain row, not a fault.
+    assert out["second"] == ["Codex CLI", "not connected", ""]
+    assert out["boxes"] == 1
     assert "this computer: connected to this vault - can read and write - cursor" in out["details"]
     assert "vault folder: connected to another vault - can only read" in out["details"]
 
@@ -1394,8 +1398,13 @@ out.machine = await askFor("all", "both");
         names="Cursor",
         choice=t("companion.choices.scope_project", locale="en"),
         section=t("companion.mcp.advanced", locale="en"),
+        button=t("companion.mcp.configure_button", locale="en"),
     )
     assert "choose Cursor in the assistant list" in sentence
+    # The way out names the choices as such and ends with the button to press.
+    assert 'then "Only in this vault folder" in "Advanced options", then click Configure.' in (
+        sentence
+    )
     assert sentence in out["everywhere"], out["everywhere"]
     assert "Claude Code" not in out["wayOut"]
     for name in ("folder", "both", "migrateFolder", "migrateBoth"):
@@ -1557,3 +1566,241 @@ def test_a_settings_file_that_does_not_load_is_refused_in_the_words_of_the_panel
     assert "--" not in text, text
     assert "Correct this file, then configure again." in text
     assert _config("cursor").read_bytes() == before
+
+
+# -- what a real browser showed --------------------------------------------------------
+
+
+@needs_node
+def test_an_assistant_that_keeps_writing_in_one_place_has_its_own_sentence(
+    tmp_path: Path,
+) -> None:
+    vault, _old = _two_writers(tmp_path)
+    profile = _profile(tmp_path, vault)
+    before = asyncio.run(get_companion_state(profile))["mcp_targets"]
+
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + _ASK_JS
+        + f"""
+await show({json.dumps(before)});
+out.both = await askFor("cursor", "both");
+out.wayOut = await askFor("cursor", "project");
+STATE.machine_write = true;
+await show({json.dumps(before)});
+out.machine = await askFor("cursor", "both");
+""",
+    )
+
+    split = t(
+        "companion.mcp.confirm_keep_split",
+        locale="en",
+        name="Cursor",
+        kept="on this computer",
+        lost="in this vault folder",
+    )
+    for name in ("both", "wayOut"):
+        assert split in out[name], out[name]
+        assert "Will no longer be able to write" not in out[name]
+        assert "still will" not in out[name]
+    machine = t(
+        "companion.mcp.confirm_keep_split_machine",
+        locale="en",
+        name="Cursor",
+        kept="on this computer",
+        lost="in this vault folder",
+    )
+    assert machine in out["machine"], out["machine"]
+    assert "still will: Cursor" not in out["machine"]
+
+
+@needs_node
+def test_a_change_of_language_rewrites_the_step_by_hand_and_the_hint(tmp_path: Path) -> None:
+    french = companion_api.companion_i18n_bundle("fr")
+
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + f"""
+STATE.manual_steps = [{{ client_id: "cursor", display_name: "Cursor", line: "X" }}];
+await show([row("a", "Cursor", true), row("b", "Codex CLI", false)]);
+routes["/api/preferences"] = () => [200, {{
+  i18n: {json.dumps(french)}, profile_snapshot: STATE.profile_snapshot }}];
+byId("lang-select").value = "fr";
+byId("lang-select").listeners.change.forEach((fn) => fn());
+await settle();
+out.title = byId("mcp-manual-steps").children[0].textContent;
+out.hint = byId("mcp-write-hint").textContent;
+""",
+    )
+
+    assert out["title"] == t("companion.mcp.manual_title", locale="fr")
+    assert out["hint"] == t("companion.mcp.write_mixed_hint", locale="fr")
+
+
+@needs_node
+def test_the_write_box_follows_the_chosen_assistant(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + _ASK_JS
+        + """
+await show([row("cursor", "Cursor", true), row("codex-cli", "Codex CLI", false)]);
+out.all = byId("mcp-write-hint").textContent;
+const choose = (id) => {
+  byId("sel-mcp-client").value = id;
+  byId("sel-mcp-client").listeners.change.forEach((fn) => fn());
+  return [chk.checked, byId("mcp-write-hint").textContent];
+};
+out.cursor = choose("cursor");
+out.codex = choose("codex-cli");
+await show([row("cursor", "Cursor", true),
+  Object.assign(row("cursor", "Cursor", false), { scope: "project" })]);
+out.one = choose("cursor");
+STATE.read_only = true;
+await show([row("cursor", "Cursor", true)]);
+out.readOnly = choose("cursor")[0];
+""",
+    )
+
+    assert "To remove the right, tick the box, then untick it." in out["all"]
+    assert out["cursor"] == [True, ""]
+    assert out["codex"] == [False, ""]
+    assert out["one"] == [False, t("companion.mcp.write_mixed_one_hint", locale="en")]
+    assert out["readOnly"] is False
+
+
+@pytest.mark.parametrize("lang", ["en", "fr"])
+def test_read_only_says_that_the_loss_stays_and_that_configure_stays_open(lang: str) -> None:
+    after = {"en": "after read-only mode is turned off", "fr": "après la fin du mode lecture"}
+    button = t("companion.mcp.configure_button", locale=lang)
+
+    assert after[lang] in t("companion.mcp.confirm_read_only", locale=lang)
+    for source in ("settings", "policy"):
+        assert button in t(f"companion.app.banner_read_only_{source}", locale=lang)
+
+
+@needs_node
+def test_keeping_the_previous_settings_is_not_an_error_and_puts_the_folder_back(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const field = byId("inp-mem-vault");
+const saved = field.value;
+field.value = "D:/other-memory";
+routes["/api/topology"] = () => [409, { code: "settings_change", path: "D:/other-memory",
+  field: "memory_vault_path", error: "SETTINGS?" }];
+window.answer = false;
+await click("btn-save-topology");
+out.back = field.value === saved;
+out.status = byId("status-message").textContent;
+out.kind = byId("status-message").className;
+out.underField = byId("err-inp-mem-vault").textContent;
+""",
+    )
+
+    assert out["back"] is True
+    assert out["status"] == t("companion.vaults.kept_previous", locale="en")
+    assert "status-error" not in out["kind"]
+    assert out["underField"] == ""
+
+
+@needs_node
+def test_the_lines_of_assistants_elsewhere_say_what_to_do(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + """
+const line = () => byId("mcp-assistants-text").textContent;
+await show([row("cursor", "Cursor", true, false)]);
+out.user = line();
+out.home = byId("home-assistants-text").textContent;
+await show([row("cursor", "Cursor", true),
+  Object.assign(row("cursor", "Cursor", true, false), { scope: "project" })]);
+out.folder = line();
+""",
+    )
+
+    press = t(
+        "companion.mcp.press_configure",
+        locale="en",
+        all=t("companion.choices.client_all", locale="en"),
+        button=t("companion.mcp.configure_button", locale="en"),
+    )
+    assert press in out["user"], out["user"]
+    assert press not in out["home"]
+    # A configuration of the whole computer does not touch the folder entry.
+    assert press not in out["folder"]
+    assert "choose Cursor in the assistant list" in out["folder"]
+
+
+def test_the_scope_that_names_both_places_comes_last(tmp_path: Path) -> None:
+    profile = _profile(tmp_path, _vault(tmp_path))
+
+    scopes = asyncio.run(get_companion_state(profile))["choices"]["scopes"]
+
+    assert scopes == ["user", "project", "both"]
+    for lang, words in (("en", "this vault folder"), ("fr", "dans le dossier de ce vault")):
+        assert words in t("companion.choices.scope_both", locale=lang)
+    assert len(t("companion.choices.scope_user", locale="en")) < 32
+
+
+@pytest.mark.parametrize("key", ["confirm_machine_keep", "confirm_machine_refuse"])
+def test_the_permission_of_the_computer_says_where_to_remove_it(key: str) -> None:
+    assert "Edit environment variables for your account" in t(f"companion.mcp.{key}", locale="en")
+    assert "Modifier les variables d'environnement pour votre compte" in t(
+        f"companion.mcp.{key}", locale="fr"
+    )
+
+
+@needs_node
+def test_the_step_by_hand_says_why_and_can_be_copied(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+STATE.manual_steps = [{ client_id: "cursor", display_name: "Cursor", line: "PASTE ME" }];
+await click("btn-global-refresh");
+const box = byId("mcp-manual-steps");
+out.label = box.children[1].textContent;
+const copy = box.children[3];
+let copied = "";
+Object.defineProperty(globalThis, "navigator",
+  { value: { clipboard: { writeText: async (v) => { copied = v; } } }, configurable: true });
+copy.listeners.click.forEach((fn) => fn());
+await settle();
+out.button = [copy.textContent, copy.attrs["aria-label"]];
+out.copied = copied;
+out.status = byId("status-message").textContent;
+""",
+    )
+
+    assert "at the start of each conversation" in out["label"]
+    assert out["button"] == ["Copy", "Copy the text for Cursor"]
+    assert out["copied"] == "PASTE ME"
+    assert out["status"] == "Copied."
+
+
+@needs_node
+def test_a_french_result_has_its_space_before_the_colon(tmp_path: Path) -> None:
+    french = companion_api.companion_i18n_bundle("fr")
+
+    out = _run_page(
+        tmp_path,
+        f"""
+APP_STATE.i18n = {json.dumps(french)};
+renderMcpSetup({{ installed: [{{ display_name: "Cursor", scope: "user", installed: true }}] }});
+out.result = byId("mcp-targets-box").textContent;
+""",
+    )
+
+    assert "Cursor (tout l'ordinateur) : " in out["result"], out["result"]
+
+
+def test_the_button_that_leaves_each_access_has_the_width_of_its_text() -> None:
+    html = render_companion_html("t", i18n=companion_api.companion_i18n_bundle("en"), nonce="n")
+
+    # A button placed straight in the card, a column, is stretched across it.
+    assert re.search(r'<div class="row">\s*<button[^>]*id="btn-mcp-write-keep"', html)
