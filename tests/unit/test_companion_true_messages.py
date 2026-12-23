@@ -850,6 +850,38 @@ out.settings = byId("status-message").textContent;
 
 
 @needs_node
+@pytest.mark.parametrize(
+    ("button", "rebuild"),
+    [("btn-sync-inc", False), ("btn-sync-rebuild", True), ("home-cta-sync", False)],
+)
+def test_a_failed_reload_after_a_manual_update_keeps_its_result(
+    tmp_path: Path, button: str, rebuild: bool
+) -> None:
+    out = _run_page(
+        tmp_path,
+        f"""
+routes["/api/sync"] = () => {{
+  routes["/api/state"] = () => [400, {{ error: "state failed" }}];
+  return [200, {{ mode: "incremental", stats: {{ reindexed_notes: 2 }},
+    unreadable: {{ count: 1, paths: ["locked.md"] }} }}];
+}};
+await click("{button}");
+out.sent = calls.filter((c) => c[0] === "/api/sync").map((c) => c[1].rebuild);
+out.result = byId("vaults-output").textContent;
+out.message = byId("status-message").textContent;
+out.error = byId("status-error").textContent;
+""",
+    )
+
+    assert out["sent"] == [rebuild]
+    assert "locked.md" in out["result"]
+    said = out["error"]
+    assert "locked.md" in said
+    assert said.endswith("The page could not be reloaded: click Refresh.")
+    assert "state failed" not in said + out["message"]
+
+
+@needs_node
 def test_a_failed_reload_after_a_vault_save_keeps_the_update(tmp_path: Path) -> None:
     out = _run_page(
         tmp_path,

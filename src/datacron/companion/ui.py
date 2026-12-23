@@ -1642,11 +1642,11 @@ function leftOutSentences(out) {
   });
 }
 
-function announceSync(out) {
+function announceSync(out, stale) {
   const reindexed = Number((out.stats || {}).reindexed_notes || 0);
   const problems = leftOutSentences(out);
   setStatus([pluralText("vaults.sync_done", reindexed, { mode: syncModeLabel(out.mode) }),
-    ...problems].join(" "), problems.length > 0);
+    ...problems, stale].filter(Boolean).join(" "), problems.length > 0);
 }
 
 // The server counts an unreadable note among the unchanged ones.
@@ -2776,8 +2776,8 @@ function canIndexAfterSave(state) {
 }
 
 // A failed reload of the page is not a failed update: it is told apart.
-async function updateIndex() {
-  const out = await apiCall("/api/sync", "POST", { rebuild: false });
+async function updateIndex(rebuild) {
+  const out = await apiCall("/api/sync", "POST", { rebuild: Boolean(rebuild) });
   let stale = "";
   try {
     await refreshState();
@@ -2786,6 +2786,11 @@ async function updateIndex() {
   }
   renderSync(out);
   return { out: out, stale: stale };
+}
+
+async function updateIndexAndAnnounce(rebuild) {
+  const { out, stale } = await updateIndex(rebuild);
+  announceSync(out, stale);
 }
 
 // The save is done: a failed update is told after it, never as a failed save. A note left
@@ -3324,12 +3329,7 @@ window.addEventListener("DOMContentLoaded", () => {
   document.getElementById("home-cta-search").addEventListener("click",
     () => activateTab("search", true));
   const homeSyncBtn = document.getElementById("home-cta-sync");
-  homeSyncBtn.addEventListener("click", () => runAction(homeSyncBtn, async () => {
-    const out = await apiCall("/api/sync", "POST", { rebuild: false });
-    await refreshState();
-    renderSync(out);
-    announceSync(out);
-  }));
+  homeSyncBtn.addEventListener("click", () => runAction(homeSyncBtn, () => updateIndexAndAnnounce(false)));
   const backupBtn = document.getElementById("btn-backup-run");
   backupBtn.addEventListener("click", () => {
     // Said before runAction disables the buttons; a busy page keeps its own message.
@@ -3349,19 +3349,11 @@ window.addEventListener("DOMContentLoaded", () => {
   const saveTopoBtn = document.getElementById("btn-save-topology");
   saveTopoBtn.addEventListener("click", () => runAction(saveTopoBtn, saveTopology));
   const syncIncBtn = document.getElementById("btn-sync-inc");
-  syncIncBtn.addEventListener("click", () => runAction(syncIncBtn, async () => {
-    const out = await apiCall("/api/sync", "POST", { rebuild: false });
-    await refreshState();
-    renderSync(out);
-    announceSync(out);
-  }));
+  syncIncBtn.addEventListener("click", () => runAction(syncIncBtn, () => updateIndexAndAnnounce(false)));
   const syncRebuildBtn = document.getElementById("btn-sync-rebuild");
   syncRebuildBtn.addEventListener("click", () => runAction(syncRebuildBtn, async () => {
     if (!window.confirm(i18nText("vaults.rebuild_confirm"))) return;
-    const out = await apiCall("/api/sync", "POST", { rebuild: true });
-    await refreshState();
-    renderSync(out);
-    announceSync(out);
+    await updateIndexAndAnnounce(true);
   }));
   const migrateBtn = document.getElementById("btn-migrate-dual");
   migrateBtn.addEventListener("click", () => runAction(migrateBtn, runMigration));
