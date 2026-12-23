@@ -187,11 +187,25 @@ _OPTION_LIST_CLASS: Final[str] = "TNewCheckListBox"
 _FORWARD_BUTTONS: Final[tuple[str, ...]] = ("Next", "Install", "Finish")
 _REINSTALL_PAGE_TITLE: Final[str] = "Existing Datacron configuration"
 _MEMORY_CHECKBOX_LABEL: Final[str] = "Keep the memory in a separate folder"
+_RUNBOOK_CHECKBOX_LABEL: Final[str] = "Use a dedicated runbooks folder"
+_MEMORY_PAGE_TITLE: Final[str] = "Memory folder"
+_RUNBOOK_PAGE_TITLE: Final[str] = "Runbooks folder"
+_BACK_BUTTON: Final[str] = "Back"
+# Identifiers of the buttons of a Windows message box.
+_ANSWER_OK: Final[int] = 1
+_ANSWER_YES: Final[int] = 6
+# What the Setup shortcut runs before the folders.
+_SETUP_SHORTCUT: Final[str] = "setup --client all --scope user --protocol"
+_ENV_VAULT_ROOT: Final[str] = "DATACRON_VAULT_ROOT"
+_ENV_MEMORY_ROOT: Final[str] = "DATACRON_MEMORY_ROOT"
+_REFUSAL_LOG_MARK: Final[str] = "Datacron folder refused:"
 _PAGE_STEP_SECONDS: Final[float] = 60
 _WIZARD_POLL_SECONDS: Final[float] = 0.2
 _LOG_TAIL_LINES: Final[int] = 80
 # What the installer log holds around the folder probe of an update.
 _PROBE_LOG_MARK: Final[str] = "Datacron folder probe"
+# Written only when the payload answered the installer.
+_PROBE_STATE_MARK: Final[str] = "Datacron folder probe state:"
 _PROBE_LOG_FAILURES: Final[tuple[str, ...]] = (
     "Datacron folder probe failed",
     "Datacron folder probe could not start",
@@ -749,7 +763,10 @@ def scenario_ampersand_vault(context: Context) -> dict[str, Any]:
         installed = _install(context, destination=destination, vault_argument=f'/VAULT="{vault}"')
         if installed.returncode != 0:
             raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
-        for name, subcommand in (("Datacron Status", "status"), ("Datacron Setup", "setup")):
+        for name, subcommand in (
+            ("Datacron Status", "status"),
+            ("Datacron Setup", _SETUP_SHORTCUT),
+        ):
             shortcut = _start_menu_shortcut(name)
             arguments = _shortcut_arguments(context, shortcut)
             expected = _expected_shortcut_arguments(destination, subcommand, str(vault))
@@ -788,7 +805,10 @@ def scenario_trailing_backslash(context: Context) -> dict[str, Any]:
         if recorded != str(vault):
             raise ScenarioError(f"the recorded vault is {recorded!r}, expected {str(vault)!r}")
         evidence["recorded_vault"] = recorded
-        for name, subcommand in (("Datacron Status", "status"), ("Datacron Setup", "setup")):
+        for name, subcommand in (
+            ("Datacron Status", "status"),
+            ("Datacron Setup", _SETUP_SHORTCUT),
+        ):
             arguments = _shortcut_arguments(context, _start_menu_shortcut(name))
             expected = _expected_shortcut_arguments(destination, subcommand, str(vault))
             if arguments != expected:
@@ -934,8 +954,35 @@ def _entry_vault(config: Path) -> str | None:
     if not config.is_file():
         return None
     servers = json.loads(config.read_text(encoding="utf-8")).get("mcpServers", {})
-    value = servers.get("datacron", {}).get("env", {}).get("DATACRON_VAULT_ROOT")
+    value = servers.get("datacron", {}).get("env", {}).get(_ENV_VAULT_ROOT)
     return None if value is None else str(value)
+
+
+def _entry_memory(config: Path) -> str | None:
+    """Return the memory folder the Datacron entry of a JSON configuration names."""
+    servers = json.loads(config.read_text(encoding="utf-8")).get("mcpServers", {})
+    value = servers.get("datacron", {}).get("env", {}).get(_ENV_MEMORY_ROOT)
+    return None if value is None else str(value)
+
+
+def _edit_entry(config: Path, name: str, value: str) -> None:
+    """Change one variable of the Datacron entry, as another program would."""
+    content = json.loads(config.read_text(encoding="utf-8"))
+    content["mcpServers"]["datacron"].setdefault("env", {})[name] = value
+    config.write_text(json.dumps(content, indent=2), encoding="utf-8")
+
+
+@contextlib.contextmanager
+def _cursor_assistant() -> Iterator[Path]:
+    """Give setup one assistant to write, on a machine that has none."""
+    cursor = Path.home() / ".cursor"
+    created = not cursor.exists()
+    cursor.mkdir(exist_ok=True)
+    try:
+        yield cursor / "mcp.json"
+    finally:
+        if created:
+            shutil.rmtree(cursor, ignore_errors=True)
 
 
 def scenario_refused_folder_change_keeps_the_previous_one(context: Context) -> dict[str, Any]:
@@ -1030,6 +1077,9 @@ class Desktop(Protocol):
     def set_text(self, control: Control, value: str) -> None:
         """Replace the text of an edit field."""
 
+    def answer(self, box: Control, choice: int) -> None:
+        """Post the press of one button of a message box."""
+
     def is_checked(self, control: Control) -> bool:
         """Tell whether a check box is ticked."""
 
@@ -1046,6 +1096,8 @@ if sys.platform == "win32":
     _WM_KEYDOWN: Final[int] = 0x0100
     _WM_KEYUP: Final[int] = 0x0101
     _WM_COMMAND: Final[int] = 0x0111
+    # The message box may be a task dialog, which takes its own message.
+    _TDM_CLICK_BUTTON: Final[int] = 0x0400 + 102
     _BM_GETCHECK: Final[int] = 0x00F0
     _LB_SETCURSEL: Final[int] = 0x0186
     _VK_SPACE: Final[int] = 0x20
@@ -1149,6 +1201,11 @@ if sys.platform == "win32":
             parent = self._user32.GetParent(control.handle)
             self._user32.PostMessageW(parent, _WM_COMMAND, 0, control.handle)
 
+        def answer(self, box: Control, choice: int) -> None:
+            # A plain message box ignores the first, a task dialog closes on it.
+            self._user32.PostMessageW(box.handle, _TDM_CLICK_BUTTON, choice, 0)
+            self._user32.PostMessageW(box.handle, _WM_COMMAND, choice, 0)
+
         def set_text(self, control: Control, value: str) -> None:
             buffer = ctypes.create_unicode_buffer(value)
             self._send(control.handle, _WM_SETTEXT, 0, ctypes.cast(buffer, ctypes.c_void_p))
@@ -1217,13 +1274,61 @@ class Wizard:
         """Return the texts that tell one page from another."""
         return sorted(control.text for control in self.controls(_STATIC_CLASS) if control.text)
 
-    def message_box(self) -> list[str] | None:
-        """Return the texts of a box the setup opened, or None."""
+    def _box(self) -> Control | None:
         for window, process in self._desktop.top_windows():
             if window.class_name == _DIALOG_CLASS and process == self._process:
-                inner = self._desktop.children(window.handle)
-                return [window.text, *(control.text for control in inner if control.text)]
+                return window
         return None
+
+    def message_box(self) -> list[str] | None:
+        """Return the texts of a box the setup opened, or None."""
+        window = self._box()
+        if window is None:
+            return None
+        inner = self._desktop.children(window.handle)
+        return [window.text, *(control.text for control in inner if control.text)]
+
+    def ask(self) -> list[str]:
+        """Press Next and wait for the box it opens, even behind a progress page."""
+        box = self.forward()
+        if box is None:
+            self._wait(lambda: self.message_box() is not None, "a message box", self._step)
+            box = self.message_box()
+        return box or []
+
+    def answer(self, choice: int) -> None:
+        """Press one button of the open message box and wait for it to close."""
+        window = self._box()
+        if window is None:
+            raise ScenarioError("there is no message box to answer", evidence=self.snapshot())
+        self._desktop.answer(window, choice)
+        self._wait(lambda: self._box() is None, "the message box to close", self._step)
+
+    def wait_for_page(self, title: str) -> None:
+        self._wait(lambda: title in self.page(), f"the page {title!r}", self._step)
+
+    def back(self) -> None:
+        """Press Back once and wait for the page to change."""
+
+        def button() -> Control | None:
+            for control in self.controls(_BUTTON_CLASS):
+                if control.label.strip("< ") == _BACK_BUTTON and control.enabled:
+                    return control
+            return None
+
+        self._wait(lambda: button() is not None, "a Back button", self._step)
+        control = button()
+        if control is None:
+            raise ScenarioError("the Back button vanished", evidence=self.snapshot())
+        before = self.page()
+        self._desktop.click(control)
+        self._wait(lambda: self.page() != before, "the previous page", self._step)
+
+    def first_folder(self) -> str:
+        fields = self.controls(*_EDIT_CLASSES)
+        if not fields:
+            raise ScenarioError("this page has no folder field", evidence=self.snapshot())
+        return fields[0].text
 
     def _forward_button(self) -> Control | None:
         buttons = self.controls(_BUTTON_CLASS)
@@ -1500,19 +1605,155 @@ def scenario_wizard_update_reaches_the_folder_probe(context: Context) -> dict[st
         evidence = _click_through(
             context, destination, lambda wizard: wizard.forward_until(None), extra=()
         )
-        log = destination.with_suffix(".interactive.log")
-        text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
-        lines = [line for line in text.splitlines() if _PROBE_LOG_MARK in line]
-        evidence["probe_log"] = lines
-        failures = [mark for mark in _PROBE_LOG_FAILURES if mark in text]
-        if not lines or failures:
-            raise ScenarioError(
-                f"the folder probe did not run cleanly: {failures}",
-                evidence={"installer_log_tail": _log_tail(log)},
-            )
+        evidence["probe_log"] = _clean_probe_log(destination)
         recorded = _registry_value(_STATE_KEY, _VAULT_VALUE)
         if recorded is None or not _same_location(Path(recorded), vault):
             raise ScenarioError(f"the recorded vault is {recorded!r}, expected {str(vault)!r}")
+    finally:
+        _uninstall(context, destination)
+    return evidence
+
+
+def _clean_probe_log(destination: Path) -> list[str]:
+    """Return the probe lines of the wizard log; the payload must have answered."""
+    log = destination.with_suffix(".interactive.log")
+    text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+    lines = [line for line in text.splitlines() if _PROBE_LOG_MARK in line]
+    failures = [mark for mark in _PROBE_LOG_FAILURES if mark in text]
+    if failures or not any(_PROBE_STATE_MARK in line for line in lines):
+        raise ScenarioError(
+            f"the folder probe did not run cleanly: {failures}",
+            evidence={"installer_log_tail": _log_tail(log)},
+        )
+    return lines
+
+
+def scenario_wizard_update_keeps_the_folder_of_the_assistants(context: Context) -> dict[str, Any]:
+    """An assistant moved since the last run: the update asks, and Yes keeps its folder."""
+    recorded_folder = _vault_folder(context, "recorded-vault")
+    theirs = _vault_folder(context, "assistant-vault")
+    destination = context.root / "app-moved"
+    with _cursor_assistant() as config:
+        try:
+            installed = _install(
+                context, destination=destination, vault_argument=f'/VAULT="{recorded_folder}"'
+            )
+            if installed.returncode != 0:
+                raise ScenarioError(
+                    f"the installation failed with exit code {installed.returncode}"
+                )
+            _edit_entry(config, _ENV_VAULT_ROOT, str(theirs))
+
+            def keep(wizard: Wizard) -> None:
+                wizard.ask()
+                wizard.answer(_ANSWER_YES)
+                shown = wizard.first_folder()
+                if not _same_location(Path(shown), theirs):
+                    raise ScenarioError(
+                        f"the page shows {shown!r} after Yes", evidence=wizard.snapshot()
+                    )
+                wizard.forward_until(None)
+
+            evidence = _click_through(context, destination, keep, extra=())
+            evidence["probe_log"] = _clean_probe_log(destination)
+            for label, value in (
+                ("recorded folder", _registry_value(_STATE_KEY, _VAULT_VALUE)),
+                ("assistant entry", _entry_vault(config)),
+            ):
+                if value is None or not _same_location(Path(value), theirs):
+                    raise ScenarioError(f"the {label} is {value!r}, expected {str(theirs)!r}")
+        finally:
+            _uninstall(context, destination)
+    return evidence
+
+
+def scenario_wizard_unrecorded_memory_box_is_a_choice(context: Context) -> dict[str, Any]:
+    """A memory folder only the assistants hold is shown, and unticking it removes it."""
+    vault = _vault_folder(context, "own-vault")
+    memory = _vault_folder(context, "their-memory")
+    destination = context.root / "app-their-memory"
+    with _cursor_assistant() as config:
+        try:
+            installed = _install(
+                context, destination=destination, vault_argument=f'/VAULT="{vault}"'
+            )
+            if installed.returncode != 0:
+                raise ScenarioError(
+                    f"the installation failed with exit code {installed.returncode}"
+                )
+            _edit_entry(config, _ENV_MEMORY_ROOT, str(memory))
+
+            def untick(wizard: Wizard) -> None:
+                wizard.forward()
+                wizard.wait_for_page(_MEMORY_PAGE_TITLE)
+                shown = wizard.first_folder()
+                if not _same_location(Path(shown), memory):
+                    raise ScenarioError(
+                        f"the memory page shows {shown!r}", evidence=wizard.snapshot()
+                    )
+                wizard.back()
+                box = wizard.checkbox(_MEMORY_CHECKBOX_LABEL)
+                if not wizard.is_checked(box):
+                    raise ScenarioError("the box of their memory folder is not ticked")
+                wizard.toggle(box)
+                wizard.forward_until(None)
+
+            evidence = _click_through(context, destination, untick, extra=())
+            evidence["probe_log"] = _clean_probe_log(destination)
+            left = _entry_memory(config)
+            if left is not None:
+                raise ScenarioError(f"the assistant entry still names the memory {left!r}")
+            recorded = _registry_value(_STATE_KEY, _MEMORY_VAULT_VALUE)
+            if recorded is not None:
+                raise ScenarioError(f"the memory folder is recorded: {recorded!r}")
+        finally:
+            _uninstall(context, destination)
+    return evidence
+
+
+def scenario_wizard_runbooks_outside_the_notes_refused(context: Context) -> dict[str, Any]:
+    """Runbooks left in a memory folder that is unticked are refused on their page."""
+    vault = _vault_folder(context, "notes-vault")
+    memory = _vault_folder(context, "runbook-memory")
+    runbooks = memory / "_runbooks"
+    destination = context.root / "app-runbooks"
+    try:
+        installed = _install(
+            context,
+            destination=destination,
+            vault_argument=f'/VAULT="{vault}"',
+            extra=(f'/MEMORYVAULT="{memory}"', f'/RUNBOOKVAULT="{runbooks}"'),
+        )
+        if installed.returncode != 0:
+            raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
+        for name in (_MEMORY_VAULT_VALUE, _RUNBOOK_VAULT_VALUE):
+            if _registry_value(_STATE_KEY, name) is None:
+                raise ScenarioError(f"{name} was not recorded, so nothing can be measured")
+
+        def refuse_then_drop(wizard: Wizard) -> None:
+            wizard.toggle(wizard.checkbox(_MEMORY_CHECKBOX_LABEL))
+            wizard.forward_until(_RUNBOOK_PAGE_TITLE)
+            if wizard.forward() is None:
+                raise ScenarioError(
+                    "runbooks outside the notes were accepted", evidence=wizard.snapshot()
+                )
+            wizard.answer(_ANSWER_OK)
+            if _RUNBOOK_PAGE_TITLE not in wizard.page():
+                raise ScenarioError("the refusal left the page", evidence=wizard.snapshot())
+            wizard.back()
+            wizard.toggle(wizard.checkbox(_RUNBOOK_CHECKBOX_LABEL))
+            wizard.forward_until(None)
+
+        evidence = _click_through(
+            context, destination, refuse_then_drop, extra=(f'/VAULT="{vault}"',)
+        )
+        log = destination.with_suffix(".interactive.log")
+        if _REFUSAL_LOG_MARK not in log.read_text(encoding="utf-8", errors="replace"):
+            raise ScenarioError("the box that was answered was not the folder refusal")
+        for name in (_MEMORY_VAULT_VALUE, _RUNBOOK_VAULT_VALUE):
+            value = _registry_value(_STATE_KEY, name)
+            if value is not None:
+                raise ScenarioError(f"{name} is still recorded: {value!r}")
     finally:
         _uninstall(context, destination)
     return evidence
@@ -2046,6 +2287,18 @@ _INTERACTIVE_SCENARIOS: Final[tuple[tuple[str, Callable[[Context], dict[str, Any
     ("wizard_empty_notes_folder_refused", scenario_wizard_empty_folder_refused),
     ("wizard_keep_after_resetconfig", scenario_wizard_keep_after_resetconfig),
     ("wizard_update_reaches_the_folder_probe", scenario_wizard_update_reaches_the_folder_probe),
+    (
+        "wizard_update_keeps_the_folder_of_the_assistants",
+        scenario_wizard_update_keeps_the_folder_of_the_assistants,
+    ),
+    (
+        "wizard_unrecorded_memory_box_is_a_choice",
+        scenario_wizard_unrecorded_memory_box_is_a_choice,
+    ),
+    (
+        "wizard_runbooks_outside_the_notes_refused",
+        scenario_wizard_runbooks_outside_the_notes_refused,
+    ),
 )
 
 

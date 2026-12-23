@@ -62,6 +62,9 @@ class _FakeSetup:
         self.running = True
         self.stuck = False
         self.field = "C:\\notes"
+        # Texts of pages a box opens over, or none.
+        self.question = False
+        self.answers: list[int] = []
 
     def top_windows(self) -> list[tuple[Any, int]]:
         windows = [(self.control(1, "TWizardForm", "Setup"), 7)] if self.running else []
@@ -73,7 +76,9 @@ class _FakeSetup:
         if handle == 2:
             return [self.control(20, "Static", "You must enter a full path")]
         title, button = self.pages[self.index]
+        back = [self.control(13, "TNewButton", "< &Back")] if self.index else []
         return [
+            *back,
             self.control(10, "TNewStaticText", title),
             self.control(11, self.edit_class, self.field),
             self.control(12, "TNewButton", f"&{button}"),
@@ -82,12 +87,19 @@ class _FakeSetup:
     def click(self, control: Any) -> None:
         if self.stuck:
             return
+        if control.handle == 13:
+            self.index -= 1
+            return
         if self.index in self.refusing or (self.index == 0 and not self.field):
             self.boxed = True
         elif self.index == len(self.pages) - 1:
             self.running = False
         else:
             self.index += 1
+
+    def answer(self, box: Any, choice: int) -> None:
+        self.answers.append(choice)
+        self.boxed = False
 
     def set_text(self, control: Any, value: str) -> None:
         self.field = value
@@ -166,6 +178,9 @@ def test_interactive_runs_its_own_scenarios_and_leaves_the_silent_ones_alone() -
         "wizard_empty_notes_folder_refused",
         "wizard_keep_after_resetconfig",
         "wizard_update_reaches_the_folder_probe",
+        "wizard_update_keeps_the_folder_of_the_assistants",
+        "wizard_unrecorded_memory_box_is_a_choice",
+        "wizard_runbooks_outside_the_notes_refused",
     ]
     assert not unavailable
     assert not {name for name, _run in silent} & {name for name, _run in selected}
@@ -224,7 +239,7 @@ def _probe_context(module: ModuleType, tmp_path: Path) -> Any:
 @pytest.mark.parametrize(
     ("log", "passes"),
     [
-        ("Datacron folder probe returned a failure.", True),
+        ("Datacron folder probe returned a failure.", False),
         ("Datacron folder probe state: none", True),
         ("Datacron folder probe failed: boom", False),
         ("Datacron folder probe timed out.", False),
@@ -269,3 +284,84 @@ def test_the_window_reader_reads_the_desktop_window_without_touching_it() -> Non
         control = module._desktop()._control(handle)
 
         assert control.class_name == "#32769"
+
+
+def test_the_driver_answers_a_box_and_goes_back() -> None:
+    module = _module()
+    setup = _FakeSetup(module, refusing=(1,))
+    wizard = _wizard(module, setup)
+
+    wizard.forward()
+    assert wizard.first_folder() == "C:\\notes"
+    assert wizard.ask() == ["Setup", "You must enter a full path"]
+    wizard.answer(module._ANSWER_OK)
+    wizard.back()
+
+    assert setup.answers == [module._ANSWER_OK]
+    assert setup.index == 0
+    wizard.wait_for_page("Folders")
+
+
+def test_the_driver_waits_for_a_box_that_opens_after_a_progress_page() -> None:
+    module = _module()
+
+    class Probing(_FakeSetup):
+        """Next shows a progress page first, and the question a little later."""
+
+        question = False
+        reads = 0
+
+        def click(self, control: Any) -> None:
+            self.pages[0] = ("Checking", "Next")
+            self.question = True
+
+        def top_windows(self) -> list[tuple[Any, int]]:
+            if self.question:
+                self.reads += 1
+                self.boxed = self.reads > 3
+            return super().top_windows()
+
+    wizard = _wizard(module, Probing(module))
+
+    assert wizard.ask() == ["Setup", "You must enter a full path"]
+
+
+def test_the_probe_of_an_update_without_a_state_line_is_not_clean(tmp_path: Path) -> None:
+    module = _module()
+    destination = tmp_path / "app"
+    log = destination.with_suffix(".interactive.log")
+    log.write_text("Datacron folder probe returned a failure.", encoding="utf-8")
+
+    with pytest.raises(module.ScenarioError, match="did not run cleanly"):
+        module._clean_probe_log(destination)
+
+    log.write_text("Datacron folder probe state: agreed", encoding="utf-8")
+    assert module._clean_probe_log(destination) == ["Datacron folder probe state: agreed"]
+
+
+def test_an_entry_is_moved_as_another_program_would(tmp_path: Path) -> None:
+    module = _module()
+    config = tmp_path / "mcp.json"
+    config.write_text(
+        '{"mcpServers": {"datacron": {"env": {"DATACRON_VAULT_ROOT": "C:/a"}}}}',
+        encoding="utf-8",
+    )
+
+    module._edit_entry(config, "DATACRON_VAULT_ROOT", "C:/b")
+    module._edit_entry(config, "DATACRON_MEMORY_ROOT", "C:/m")
+
+    assert module._entry_vault(config) == "C:/b"
+    assert module._entry_memory(config) == "C:/m"
+
+
+def test_the_check_expects_the_setup_shortcut_the_installer_writes() -> None:
+    module = _module()
+    installer = (_REPO_ROOT / "packaging" / "windows" / "datacron-installer.iss").read_text(
+        encoding="utf-8"
+    )
+
+    assert f"ShortcutParameters('{module._SETUP_SHORTCUT}')" in installer
+    for label in (module._RUNBOOK_CHECKBOX_LABEL, module._MEMORY_CHECKBOX_LABEL):
+        assert f"={label}\n" in installer
+    assert f"english.MemoryPageCaption={module._MEMORY_PAGE_TITLE}\n" in installer
+    assert f"english.RunbookPageCaption={module._RUNBOOK_PAGE_TITLE}\n" in installer

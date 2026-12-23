@@ -262,6 +262,9 @@ def test_only_processes_created_after_their_parent_are_taken_as_its_children() -
         "scenario_wizard_unticked_memory_box",
         "scenario_wizard_keep_after_resetconfig",
         "scenario_wizard_update_reaches_the_folder_probe",
+        "scenario_wizard_update_keeps_the_folder_of_the_assistants",
+        "scenario_wizard_unrecorded_memory_box_is_a_choice",
+        "scenario_wizard_runbooks_outside_the_notes_refused",
     ],
 )
 def test_a_failed_first_installation_is_still_uninstalled(
@@ -277,6 +280,8 @@ def test_a_failed_first_installation_is_still_uninstalled(
         removed.append(destination)
         return 0
 
+    # A stand-in profile: some scenarios create an assistant folder in it.
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(module, "_install", install)
     # The silent refusal starts its installer itself, and a wizard may be first.
     monkeypatch.setattr(module, "_run_command", install)
