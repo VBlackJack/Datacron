@@ -395,14 +395,140 @@ def test_readonly_preset_confirms_before_dropping_a_typed_runbook_folder() -> No
 def test_both_languages_hold_exactly_the_same_messages() -> None:
     """A message missing in one language stops the compilation, on the runner only."""
     body = _source()
-    english = re.findall(r"^english\.([A-Za-z0-9_]+)=", body, re.M)
-    french = _MESSAGE_NAME.findall(_french().split("[CustomMessages]", 1)[1])
+    for section, least in (("CustomMessages", 40), ("Messages", 5)):
+        english = re.findall(r"^english\.([A-Za-z0-9_]+)=", _section(body, section), re.M)
+        french = _MESSAGE_NAME.findall(_section(_french(), section))
 
-    assert len(english) > 40, "the message scan found almost nothing, so it is broken"
-    assert sorted(french) == sorted(english)
-    assert len(set(english)) == len(english)
+        assert len(english) > least, f"the {section} scan found almost nothing, so it is broken"
+        assert sorted(french) == sorted(english), section
+        assert len(set(english)) == len(english), section
+    # A message without a language prefix would replace the French one too.
+    assert not re.search(r"^[A-Za-z0-9_]+=", _section(body, "Messages"), re.M)
     assert not re.search(r"^french\.", body, re.M), "French lives in the .isl alone"
     assert '"compiler:Languages\\French.isl,datacron-french.isl"' in body
+
+
+def _section(text: str, name: str) -> str:
+    """Return the lines of one ``[name]`` section of a script or language file."""
+    after = re.split(rf"^\[{name}\]\s*$", text, maxsplit=1, flags=re.M)[1]
+    return re.split(r"^\[[A-Za-z]+\]\s*$", after, maxsplit=1, flags=re.M)[0]
+
+
+def _message(name: str) -> tuple[str, str]:
+    """Return the English and French texts of one message."""
+    (english,) = re.findall(rf"^english\.{name}=(.+)$", _source(), re.M)
+    (french,) = re.findall(rf"^{name}=(.+)$", _french(), re.M)
+    return english.rstrip(), french.rstrip()
+
+
+def test_the_last_page_says_ready_only_when_it_is() -> None:
+    for name in ("FinishedLabel", "FinishedLabelNoIcons"):
+        english, french = _message(name)
+        assert english.startswith("Datacron is ready. Close your AI assistant completely"), name
+        assert french.startswith("Datacron est prêt. Fermez complètement votre assistant"), name
+    for name in ("FinishedFailed", "FinishedNoAssistant", "FinishedNoInstructions"):
+        english, french = _message(name)
+        assert "ready" not in english, name
+        assert "prêt" not in french, name
+    shown = _routine_text("ShowFinishedText")
+    assert shown.index("SetupFailed") < shown.index("NoAssistantFound")
+    assert shown.index("NoAssistantFound") < shown.index("ProtocolFailed")
+    assert "else\n    Exit;" in shown.replace("\r\n", "\n"), "a success keeps Inno's layout"
+    assert "WizardForm.AdjustLabelHeight(WizardForm.FinishedLabel)" in shown
+    assert "WizardForm.IncTopDecHeight(" in shown
+    assert "WizardForm.RunList" in shown
+    assert "if CurPageID = wpFinished then" in _routine_text("CurPageChanged")
+    setup = _routine_text("RunDatacronSetup")
+    read = setup.index("SetupMarkers.IndexOf(MarkerNoClients)")
+    assert setup.index("RunSetupCommand(") < read < setup.index("'protocol install ")
+    assert "MarkerNoClients = '@@datacron:no_clients';" in _source()
+    assert "MarkerMemoryHidden = '@@datacron:memory_hidden';" in _source()
+
+
+def test_hidden_memory_notes_are_announced_but_never_in_silent_mode() -> None:
+    setup = _routine_text("RunDatacronSetup")
+    assert re.search(
+        r"if MemoryHidden and \(not WizardSilent\) then\s+SuppressibleMsgBox\(\s*"
+        r"FmtMessage\(CustomMessage\('MemoryHidden'\)",
+        setup,
+    )
+    assert "Nothing was deleted." in _message("MemoryHidden")[0]
+
+
+def test_failed_memory_instructions_keep_exit_20_and_still_offer_the_companion() -> None:
+    failure = _routine_text("MarkProtocolFailure")
+    assert "ProtocolFailed := True;" in failure
+    assert "MarkSetupWarning(MessageText);" in failure
+    assert "SetupFailed" not in failure
+    assert "if SetupFailed or ProtocolFailed then" in _source()
+    setup = _routine_text("RunDatacronSetup")
+    assert setup.count("MarkProtocolFailure(") == 2
+    assert "MarkSetupFailure(CustomMessage('ProtocolFailed'))" not in setup
+    english, french = _message("ProtocolFailed")
+    for text in (english, french):
+        assert "datacron protocol install --client all" in text
+
+
+def test_the_write_page_says_what_an_empty_box_costs_on_a_first_install_only() -> None:
+    wizard = _routine_text("InitializeWizard")
+    assert re.search(
+        r"if Trim\(PreviousVaultPath\) = '' then\s+"
+        r"WriteSubCaption := CustomMessage\('FirstInstallNoMemory'\)",
+        wizard,
+    )
+    assert "remembers nothing" in _message("FirstInstallNoMemory")[0]
+    assert "ne retient rien" in _message("FirstInstallNoMemory")[1]
+    english, french = _message("WritePageSubCaption")
+    assert "and the runbooks folder, if your vault uses runbooks" in english
+    assert "et le dossier des runbooks, si votre vault en utilise" in french
+    assert "when you switch to a notes folder where their permissions differ" in english
+    assert "quand" in french
+    assert "si vous passez à un dossier de notes où leurs droits diffèrent" in french
+
+
+def test_removal_and_update_say_that_the_notes_stay() -> None:
+    for name, english_part, french_part in (
+        ("ConfirmUninstall", "Your notes, their history", "Vos notes, leur historique"),
+        ("UninstalledAll", "Your notes are still", "Vos notes sont toujours"),
+        ("UninstalledMost", "Your notes are still", "Vos notes sont toujours"),
+        ("ApplicationsFound", "Your notes are not affected", "Vos notes ne risquent rien"),
+        ("ApplicationsFound2", "Your notes are not affected", "Vos notes ne risquent rien"),
+    ):
+        english, french = _message(name)
+        assert english_part in english, name
+        assert french_part in french, name
+
+
+def test_removal_warns_about_a_running_program_without_ever_holding_a_silent_one() -> None:
+    start = _routine_text("InitializeUninstall")
+    assert start.index("if UninstallSilent then") < start.index("InstalledProgramIsRunning")
+    assert "MB_OKCANCEL, IDOK" in start
+    assert "taskkill" not in start
+    running = _routine_text("InstalledProgramIsRunning")
+    assert "{app}\\datacron.exe" in running
+    assert "CreateFileW(Path, GenericWrite, 0, 0, OpenExistingFile, 0, 0)" in running
+    assert "except" in running
+
+
+def test_shortcuts_speak_french_after_a_french_installation_and_ask_nothing_technical() -> None:
+    builder = _routine_text("ShortcutParameters")
+    assert re.search(
+        r"if ActiveLanguage = 'french' then\s+Command := FrenchShortcutPrefix \+ Command;", builder
+    )
+    assert "FrenchShortcutPrefix = 'set \"DATACRON_LANG=fr\"&& ';" in _source()
+    assert "'setup --client all --scope user --protocol'" in _routine_text(
+        "SetupShortcutParameters"
+    )
+
+
+def test_hidden_runs_say_what_they_are_doing() -> None:
+    shown = _routine_text("ShowProgress")
+    assert shown.index("if WizardSilent then") < shown.index("WizardForm.StatusLabel.Caption")
+    assert "npbstMarquee" in shown
+    setup = _routine_text("RunDatacronSetup")
+    assert setup.index("ShowProgress('ProgressNotes')") < setup.index("RunSetupCommand(")
+    assert setup.index("ShowProgress('ProgressInstructions')") < setup.index("'protocol install ")
+    assert re.search(r"RunDatacronSetup;\s+finally\s+HideProgress;", _source())
 
 
 def test_the_french_file_is_utf8_without_a_byte_order_mark_and_is_accented() -> None:
