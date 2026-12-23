@@ -119,6 +119,8 @@ english.WritePageDescription=Choose whether your AI assistants can create notes.
 english.WriteIntro=Your AI assistants can read your notes. Tick the first box to let them also create and update notes, only in _memory, _drafts and _journal (and the runbooks folder, if you use one).
 english.WriteBoxCurrent=The box shows the current permission when Datacron can read it, otherwise your last choice here. Leaving it as it is keeps the permission; unchecking it removes it.
 english.WriteFolderChanging=You are changing the notes folder: tick the box to allow writing in the new one.
+english.WriteFolderKeepTicked=You are changing the notes folder: leave the box ticked to allow writing in the new one.
+english.WritePolicyMayRefuse=A policy of this computer may refuse it.
 english.WritePermissionsDiffer=Your AI assistants do not all have the same permission today.
 english.WritePermissionsKept=Leaving the box as it is changes none of them; changing it applies to all of them.
 english.EnableWriteTools=Let my AI assistants write notes (in 3 dedicated subfolders only)
@@ -1381,6 +1383,10 @@ var
 begin
   Gap := #13#10 + #13#10;
   Intro := CustomMessage('WriteIntro');
+  { Only that a policy is there: what it holds is for setup to read. }
+  if (GetEnv(PolicyFileVariable) <> '') or
+     FileExists(ExpandConstant(SystemPolicyFile)) then
+    Intro := Intro + ' ' + CustomMessage('WritePolicyMayRefuse');
   if (Trim(PreviousVaultPath) = '') or WriteRequestPending then
   begin
     Body := CustomMessage('FirstInstallNoMemory') + Gap + Intro;
@@ -1389,7 +1395,11 @@ begin
   end
   else if NotesFolderChanged then
   begin
-    Body := Intro + Gap + CustomMessage('WriteFolderChanging');
+    { A box already ticked must not be asked to be ticked. }
+    if WritePage.Values[0] then
+      Body := Intro + Gap + CustomMessage('WriteFolderKeepTicked')
+    else
+      Body := Intro + Gap + CustomMessage('WriteFolderChanging');
     if AssistantWrite = 'mixed' then
       Body := Body + ' ' + CustomMessage('WritePermissionsDiffer');
   end

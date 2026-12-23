@@ -543,10 +543,41 @@ def test_the_write_page_shows_only_what_is_true_for_its_state() -> None:
     assert _message("WriteFolderChanging")[0] == (
         "You are changing the notes folder: tick the box to allow writing in the new one."
     )
+    # The sentence follows the box as it is when the page opens.
+    assert (
+        "    if WritePage.Values[0] then\n"
+        "      Body := Intro + Gap + CustomMessage('WriteFolderKeepTicked')\n"
+        "    else\n"
+        "      Body := Intro + Gap + CustomMessage('WriteFolderChanging');\n"
+    ) in page
+    assert _message("WriteFolderChanging")[1] == (
+        "Vous changez de dossier de notes : cochez la case pour autoriser "
+        "l'écriture dans le nouveau."
+    )
+    assert _message("WriteFolderKeepTicked") == (
+        "You are changing the notes folder: leave the box ticked to allow writing in the new one.",
+        "Vous changez de dossier de notes : laissez la case cochée pour autoriser "
+        "l'écriture dans le nouveau.",
+    )
     for name in ("WriteBoxCurrent", "WriteFolderChanging", "WritePermissionsKept"):
         for text in _message(name):
             assert "Datacron assistants" not in text, name
     assert "WritePageSubCaption" not in _source() + _french()
+
+
+def test_the_write_page_warns_that_a_policy_of_the_computer_may_refuse() -> None:
+    page = _routine_text("ShowWritePageText")
+    # Only that a policy is there, never what it holds.
+    assert (
+        "  if (GetEnv(PolicyFileVariable) <> '') or\n"
+        "     FileExists(ExpandConstant(SystemPolicyFile)) then\n"
+        "    Intro := Intro + ' ' + CustomMessage('WritePolicyMayRefuse');\n"
+    ) in page
+    assert _source().count("CustomMessage('WritePolicyMayRefuse')") == 1
+    assert _message("WritePolicyMayRefuse") == (
+        "A policy of this computer may refuse it.",
+        "Une règle de cet ordinateur peut le refuser.",
+    )
 
 
 def test_the_first_pages_use_plain_words() -> None:
@@ -564,6 +595,12 @@ def test_the_existing_configuration_page_speaks_plainly_and_promises_little() ->
     assert "vos synonymes et vos règles de dossiers" in french
     assert "Your notes stay unchanged in both cases." in english
     assert "Vos notes restent inchangées dans les deux cas." in french
+    # The page text names the choice by the word its label starts with.
+    label_english, label_french = _message("ResetConfig")
+    assert label_english.startswith("Reset")
+    assert "Reset erases" in english
+    assert label_french.startswith("Réinitialiser")
+    assert "Réinitialiser les efface" in french
     for name in ("ReinstallSubCaption", "ReinstallDescription", "ResetConfig"):
         for text in _message(name):
             # A reset returns the retention to its default, so no promise on the history.
