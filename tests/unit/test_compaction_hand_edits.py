@@ -22,6 +22,7 @@ import pytest
 
 from datacron import memory_compaction
 from datacron.core.config import Settings
+from datacron.core.durability import read_bytes_with_windows_retry
 from datacron.core.operation_log import OperationContext
 from datacron.core.vault_writer import FilesystemVaultWriter
 from datacron.i18n import t
@@ -383,7 +384,7 @@ async def test_a_digest_lost_after_the_last_mark_is_reported(
 
 def _hold_digest(monkeypatch: pytest.MonkeyPatch) -> None:
     """From now on, another program holds the digest and no read of it succeeds."""
-    read = memory_compaction.read_bytes_with_windows_retry
+    read = read_bytes_with_windows_retry
 
     def held(path: Path) -> bytes:
         if path.name == _DIGEST_REL.rsplit("/", 1)[-1]:
