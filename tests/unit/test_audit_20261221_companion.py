@@ -639,13 +639,15 @@ byId("inp-extra-vaults").value = "ref=R";
 routes["/api/migrate"] = () => [200, { status: "success", source_removed: false }];
 await click("btn-cleanup-only");
 out.cleanup = byId("inp-extra-vaults").value;
+byId("inp-mem-vault").value = "typed-memory";
 await click("btn-migrate-dual");
 out.migrate = byId("inp-extra-vaults").value;
-out.calls = calls.filter((c) => c[0] === "/api/migrate").length;
+out.calls = calls.filter((c) => c[0] === "/api/migrate" && !c[1].preview).length;
+out.previews = calls.filter((c) => c[0] === "/api/migrate" && c[1].preview).length;
 """,
     )
 
-    assert out == {"cleanup": "ref=R", "migrate": "ref=R", "calls": 2}
+    assert out == {"cleanup": "ref=R", "migrate": "ref=R", "calls": 2, "previews": 1}
 
 
 @needs_node

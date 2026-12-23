@@ -1039,7 +1039,7 @@
       "memory_from_env_hint": "Vault mémoire issu de l'environnement : {path}",
       "memory_env_not_applied_hint": "DATACRON_MEMORY_ROOT ({path}) n'est pas utilisé pour ce vault. Indiquez un vault mémoire pour passer en Dual-Vault.",
       "migrate_reconfigure_clients": "Reconfigurer les clients MCP détectés pour la nouvelle organisation",
-      "install_scope_label": "Portée de configuration des clients",
+      "install_scope_label": "Où cela s'applique",
       "migrate_cleanup_confirm": "Supprimer .datacron/, _memory/ et _runbooks/ du Vault Docs après la copie vérifiée ? La source est conservée si une configuration de client trouvée sur cet ordinateur l'utilise encore.",
       "migrate_confirm_keep": "Copier .datacron/, _memory/ et _runbooks/ dans le vault mémoire et conserver les copies sources dans le Vault Docs.",
       "migrate_confirm_remove": "Copier .datacron/, _memory/ et _runbooks/ dans le vault mémoire, puis les supprimer du Vault Docs. La source est conservée si une configuration de client trouvée sur cet ordinateur l'utilise encore.",
@@ -1098,7 +1098,11 @@
       "sync_stat_skipped_notes": "Inchangées",
       "sync_stat_chunk_count": "Fragments indexés",
       "sync_stat_generation": "Génération",
-      "sync_stat_db_path": "Base d'index"
+      "sync_stat_db_path": "Base d'index",
+      "migrate_confirm_creates": "Ce dossier de mémoire n'existe pas et sera créé : {path}",
+      "migrate_confirm_rights_generic": "L'accès en écriture ne change pas pour un assistant dont l'entrée nomme ce vault de documentation. Un assistant dont l'entrée nomme un autre dossier ne pourra plus écrire, et un assistant connecté pour la première fois pourra seulement lire.",
+      "vault_required": "Indiquez le dossier de documentation.",
+      "memory_required": "Indiquez le dossier de mémoire."
     },
     "search": {
       "headline": "Recherche interactive dans le Vault",
@@ -1197,9 +1201,9 @@
     "choices": {
       "client_all": "Tous les clients détectés",
       "client_none": "Aucun (ne pas modifier les clients)",
-      "scope_both": "Les deux (utilisateur et projet)",
-      "scope_user": "Utilisateur global",
-      "scope_project": "Local au projet",
+      "scope_both": "Les deux",
+      "scope_user": "Partout sur cet ordinateur (recommandé)",
+      "scope_project": "Seulement dans le dossier de ce vault",
       "durability_best_effort": "Best-effort (par défaut)",
       "durability_strict": "Stricte",
       "redaction_all": "Tout",
@@ -1252,7 +1256,12 @@
       "confirm_policy_roots": "Une politique système limite les dossiers dans lesquels ils peuvent écrire.",
       "confirm_read_only": "Datacron est en lecture seule : après cela, ces assistants pourront seulement lire.",
       "write_mixed_hint": "Certains assistants peuvent écrire, d'autres non. Rien ne change tant que vous ne touchez pas cette case.",
-      "write_unknown_hint": "Datacron ne peut pas dire si chaque assistant peut écrire. Rien ne change tant que vous ne touchez pas cette case."
+      "write_unknown_hint": "Datacron ne peut pas dire si chaque assistant peut écrire. Rien ne change tant que vous ne touchez pas cette case.",
+      "confirm_project_files": "Des fichiers de réglages seront ajoutés dans votre dossier de notes.",
+      "advanced": "Options avancées",
+      "row_can_write": "peut lire et écrire",
+      "row_read_only": "peut seulement lire",
+      "row_write_unknown": "accès en écriture inconnu"
     },
     "history": {
       "headline": "Journal des opérations & Audit de fiabilité",

@@ -473,12 +473,11 @@ _HTML_BODY: Final[str] = """
           <input type="checkbox" id="chk-migrate-clients" checked />
           <span data-i18n="vaults.migrate_reconfigure_clients"></span>
         </label>
-        <div class="row">
-          <div>
-            <label for="sel-migrate-scope" data-i18n="vaults.install_scope_label"></label>
-            <select id="sel-migrate-scope" class="input-compact"></select>
-          </div>
-        </div>
+        <details>
+          <summary data-i18n="mcp.advanced"></summary>
+          <label for="sel-migrate-scope" data-i18n="vaults.install_scope_label"></label>
+          <select id="sel-migrate-scope"></select>
+        </details>
         <div class="row">
           <button class="btn btn-primary" id="btn-migrate-dual"
             data-i18n="vaults.migrate_button"></button>
@@ -563,10 +562,11 @@ _HTML_BODY: Final[str] = """
             <label for="sel-mcp-client" data-i18n="mcp.client_label"></label>
             <select id="sel-mcp-client"></select>
           </div>
-          <div>
+          <details>
+            <summary data-i18n="mcp.advanced"></summary>
             <label for="sel-mcp-scope" data-i18n="mcp.scope_label"></label>
             <select id="sel-mcp-scope"></select>
-          </div>
+          </details>
         </div>
         <label class="row check-row">
           <input type="checkbox" id="chk-mcp-write" />
@@ -1107,6 +1107,21 @@ function keptRightSentences(targets) {
   ];
 }
 
+// What the question of a migration adds: the folder it creates and who can write after it.
+function migrationSentences(reconfigure, memory, memoryMissing) {
+  const lines = [memoryMissing
+    ? formatText(i18nText("vaults.migrate_confirm_creates"), { path: memory }) : ""];
+  if (reconfigure) {
+    const targets = affectedTargets();
+    lines.push(...(targets.length ? keptRightSentences(targets)
+      : [i18nText("vaults.migrate_confirm_rights_generic")]));
+    if (document.getElementById("sel-migrate-scope").value !== "user") {
+      lines.push(i18nText("mcp.confirm_project_files"));
+    }
+  }
+  return lines.filter(Boolean);
+}
+
 // Built from the request that will be sent, never from the box alone.
 function writeSentences(targets, body) {
   const gates = serverGates();
@@ -1137,7 +1152,8 @@ function configureConfirmText(client, scope, body) {
     client: translateChoice("client", client),
     scope: translateChoice("scope", scope)
   });
-  return [intro].concat(writeSentences(chosenTargets(client, scope), body))
+  const files = scope === "user" ? "" : i18nText("mcp.confirm_project_files");
+  return [intro].concat(writeSentences(chosenTargets(client, scope), body), [files])
     .filter(Boolean).join("\\n\\n");
 }
 
@@ -1703,6 +1719,16 @@ function renderMcpTargets(targets) {
     " - " + tgt.config_path));
 }
 
+const WRITE_LABELS = new Map([
+  [true, "mcp.row_can_write"], [false, "mcp.row_read_only"], [null, "mcp.row_write_unknown"]
+]);
+
+// The right of an entry that was just written, after its result.
+function writeSuffix(item) {
+  const key = item.installed ? WRITE_LABELS.get(item.write) : "";
+  return key ? ", " + i18nText(key) : "";
+}
+
 function renderMcpSetup(out) {
   MCP_SETUP_CACHE = out;
   const box = document.getElementById("mcp-targets-box");
@@ -1710,6 +1736,7 @@ function renderMcpSetup(out) {
   appendList(box, null, (out.installed || []).map((item) =>
     item.display_name + " (" + translateChoice("scope", item.scope) + "): " +
     i18nText(item.installed ? "mcp.status_installed" : "mcp.status_failed") +
+    writeSuffix(item) +
     (item.detail ? formatText(i18nText("mcp.target_detail"), { detail: item.detail }) : "")));
   if (out.warnings && out.warnings.length) {
     appendList(box, i18nText("mcp.warnings_title"), out.warnings);
@@ -1863,7 +1890,8 @@ function renderMigration(mig, clientsRequested, cleanup) {
       const detail = !item.installed && item.detail
         ? formatText(i18nText("vaults.result_client_detail"), { detail: item.detail }) : "";
       return item.display_name + " (" + translateChoice("scope", item.scope) + "): " +
-        i18nText(item.installed ? "mcp.status_installed" : "mcp.status_failed") + detail;
+        i18nText(item.installed ? "mcp.status_installed" : "mcp.status_failed") +
+        writeSuffix(item) + detail;
     }));
   }
   const warnings = [...(mig.warnings || []), ...(mig.client_errors || [])];
@@ -3400,15 +3428,19 @@ function clearSearch() {
 
 // Client names are listed only when the form still holds the saved vault: the targets in the
 // state were discovered for that vault, not for another one typed in the field.
-function affectedClientNames() {
+// The rows a migration rewrites: the chosen scope, and every entry already on this vault.
+function affectedTargets() {
   const profile = APP_STATE && APP_STATE.profile_snapshot && APP_STATE.profile_snapshot.profile;
   const typed = normalizeVaultPath(document.getElementById("inp-vault").value);
   if (!profile || !typed || typed !== normalizeVaultPath(profile.vault_path)) return [];
   const scope = document.getElementById("sel-migrate-scope").value;
-  const names = ((APP_STATE && APP_STATE.mcp_targets) || [])
-    .filter((target) => (scope !== "user" && scope !== "project") || target.scope === scope)
-    .map((target) => target.display_name);
-  return Array.from(new Set(names)).sort();
+  return ((APP_STATE && APP_STATE.mcp_targets) || []).filter((target) =>
+    (scope !== "user" && scope !== "project") || target.scope === scope ||
+    target.same_vault || target.registration === "registered_this_vault");
+}
+
+function affectedClientNames() {
+  return Array.from(new Set(affectedTargets().map((target) => target.display_name))).sort();
 }
 
 function migrationConfirmText(keepSource, reconfigure) {
@@ -3429,17 +3461,33 @@ function migrationConfirmText(keepSource, reconfigure) {
   return paragraphs.join("\\n\\n");
 }
 
+// An empty folder field is said under it, before any question.
+function requireFolderText(inputId, key) {
+  const value = document.getElementById(inputId).value.trim();
+  if (!value) {
+    setFieldError(inputId, i18nText(key));
+    setStatus(i18nText(key), true);
+  }
+  return value;
+}
+
 async function runMigration() {
   const keepSource = document.getElementById("chk-keep-source").checked;
   const reconfigure = document.getElementById("chk-migrate-clients").checked;
-  if (!window.confirm(migrationConfirmText(keepSource, reconfigure))) return;
-  if (!confirmVaultChange(
-    document.getElementById("inp-vault").value.trim(),
-    document.getElementById("inp-mem-vault").value.trim()
-  )) return;
+  const vault = requireFolderText("inp-vault", "vaults.vault_required");
+  if (!vault) return;
+  const memory = requireFolderText("inp-mem-vault", "vaults.memory_required");
+  if (!memory) return;
+  const check = await apiCall("/api/migrate", "POST",
+    { vault_path: vault, memory_vault_path: memory, preview: true });
+  const missing = Boolean(check.preview && check.preview.memory_missing);
+  const question = [migrationConfirmText(keepSource, reconfigure)]
+    .concat(migrationSentences(reconfigure, memory, missing)).join("\\n\\n");
+  if (!window.confirm(question)) return;
+  if (!confirmVaultChange(vault, memory)) return;
   const out = await apiCall("/api/migrate", "POST", {
-    vault_path: document.getElementById("inp-vault").value.trim(),
-    memory_vault_path: document.getElementById("inp-mem-vault").value.trim(),
+    vault_path: vault,
+    memory_vault_path: memory,
     keep_source: keepSource,
     confirm_cleanup: !keepSource,
     client: reconfigure ? "all" : "none",

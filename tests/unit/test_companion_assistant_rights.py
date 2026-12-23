@@ -27,7 +27,11 @@ import pytest
 from datacron import setup_wizard
 from datacron.bootstrap import initialize_vault
 from datacron.companion import api as companion_api
-from datacron.companion.api import get_companion_state, run_companion_mcp_setup
+from datacron.companion.api import (
+    get_companion_state,
+    run_companion_mcp_setup,
+    run_companion_migration,
+)
 from datacron.config_contract import read_companion_profile, write_companion_profile_cas
 from datacron.core.config import reset_settings_cache
 from datacron.core.policy import EnterprisePolicy
@@ -298,3 +302,112 @@ out.body = body;
     assert "enable_write" not in out["body"]
     assert "read-only mode" in out["confirm"]
     assert "Losing write access: Cursor." in out["confirm"]
+
+
+# -- migration -------------------------------------------------------------------------
+
+
+def _migrate(profile: Path, vault: Path, memory: Path, **payload: Any) -> dict[str, Any]:
+    body = {"vault_path": str(vault), "memory_vault_path": str(memory), **payload}
+    return asyncio.run(run_companion_migration(body, profile_path=profile))
+
+
+def test_a_migration_refreshes_the_project_entries_and_creates_none(tmp_path: Path) -> None:
+    vault, memory = _vault(tmp_path), tmp_path / "memory"
+    profile = _profile(tmp_path, vault)
+    project = vault / ".cursor" / "mcp.json"
+    _entry(_config("cursor"), vault)
+    _entry(project, vault, {_WRITE: str(vault / "_drafts")})
+    _entry(_config("gemini-cli"), vault)
+
+    out = _migrate(profile, vault, memory)["migration"]
+
+    assert out["client_errors"] == []
+    assert _env(project)["DATACRON_MEMORY_ROOT"] == str(memory.resolve())
+    assert _env(project)[_WRITE] == str(vault / "_drafts")
+    assert not (vault / ".gemini").exists()
+    assert not (vault / ".mcp.json").exists()
+    assert {(row["client_id"], row["scope"], row["write"]) for row in out["client_installs"]} == {
+        ("cursor", "user", False),
+        ("cursor", "project", True),
+        ("gemini-cli", "user", False),
+    }
+
+
+def test_a_migration_says_that_an_entry_of_another_folder_cannot_write_any_more(
+    tmp_path: Path,
+) -> None:
+    vault, other = _vault(tmp_path), _vault(tmp_path, "other")
+    profile = _profile(tmp_path, vault)
+    _entry(_config("cursor"), other, {_WRITE: str(other / "_drafts")})
+    state = asyncio.run(get_companion_state(profile))
+    before = [row for row in state["mcp_targets"] if row["scope"] == "user"]
+
+    out = _migrate(profile, vault, tmp_path / "memory")["migration"]
+
+    assert [(row["write"], row["same_vault"]) for row in before] == [(True, False)]
+    assert [row["write"] for row in out["client_installs"]] == [False]
+    assert _env(_config("cursor"))[_WRITE] == ""
+
+
+def test_a_preview_of_a_migration_writes_nothing(tmp_path: Path) -> None:
+    vault, memory = _vault(tmp_path), tmp_path / "memory"
+    profile = _profile(tmp_path, vault)
+    _entry(_config("cursor"), vault)
+    before = _config("cursor").read_bytes()
+
+    out = _migrate(profile, vault, memory, preview=True)
+
+    assert out == {"preview": {"memory_missing": True}}
+    assert not memory.exists()
+    assert _config("cursor").read_bytes() == before
+    memory.mkdir()
+    assert _migrate(profile, vault, memory, preview=True) == {"preview": {"memory_missing": False}}
+
+
+@needs_node
+def test_the_migration_asks_for_the_folder_before_any_question(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+byId("inp-mem-vault").value = "";
+await click("btn-migrate-dual");
+out.field = byId("err-inp-mem-vault").textContent;
+out.asked = window.asked.length;
+out.calls = calls.filter((c) => c[0] === "/api/migrate").length;
+""",
+    )
+
+    assert out == {"field": "Enter the memory folder.", "asked": 0, "calls": 0}
+
+
+@needs_node
+def test_the_migration_question_names_the_new_folder_and_who_keeps_writing(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + """
+await show([row("a", "Cursor", true), row("b", "Windsurf", true, false)]);
+routes["/api/migrate"] = () => [200, { preview: { memory_missing: true } }];
+byId("inp-mem-vault").value = "D:/new-memory";
+byId("chk-migrate-clients").checked = true;
+window.answer = false;
+await click("btn-migrate-dual");
+out.question = window.asked[window.asked.length - 1];
+out.sent = calls.filter((c) => c[0] === "/api/migrate").map((c) => c[1].preview);
+out.scopes = [byId("sel-mcp-scope").value, byId("sel-migrate-scope").value];
+byId("sel-migrate-scope").value = "both";
+await click("btn-migrate-dual");
+out.both = window.asked[window.asked.length - 1];
+""",
+    )
+
+    assert "does not exist and will be created: D:/new-memory" in out["question"]
+    assert "Can write today and still will: Cursor." in out["question"]
+    assert "their entry names another folder: Windsurf." in out["question"]
+    assert "Settings files will be added" not in out["question"]
+    assert "Settings files will be added to your notes folder." in out["both"]
+    assert out["sent"] == [True]
+    assert out["scopes"] == ["user", "user"]

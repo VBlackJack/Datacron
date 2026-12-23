@@ -116,6 +116,7 @@ from datacron.installers.mcp_clients import (
     InstallOutcome,
     MCPClientError,
     discover_targets,
+    discover_unregistration_targets,
     read_datacron_env,
 )
 from datacron.mcp.server import build_app
@@ -405,6 +406,10 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "migrate_confirm_clients_named",
             "migrate_confirm_clients_generic",
             "migrate_confirm_stop_clients",
+            "migrate_confirm_creates",
+            "migrate_confirm_rights_generic",
+            "vault_required",
+            "memory_required",
             "migrate_clients_reminder",
             "cleanup_only_button",
             "cleanup_only_confirm",
@@ -596,6 +601,11 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "confirm_keep_unknown",
             "confirm_policy_roots",
             "confirm_read_only",
+            "confirm_project_files",
+            "advanced",
+            "row_can_write",
+            "row_read_only",
+            "row_write_unknown",
             "write_mixed_hint",
             "write_unknown_hint",
             "status_registered_this_vault",
@@ -2398,15 +2408,89 @@ def _migration_options(payload: Mapping[str, Any], locale: str) -> _MigrationOpt
     return _MigrationOptions(keep_source, cleanup_only, client, install_scope)
 
 
-def _client_ids_to_reconfigure(vault_root: Path, client: str, install_scope: str) -> list[str]:
+def _client_ids_to_reconfigure(vault_root: Path, client: str, scope: str) -> list[str]:
     if client != CLIENT_ALL:
         return [client]
-    scopes = {
+    targets = discover_targets(scopes=(scope,), project_dir=vault_root)
+    return sorted({target.client_id for target in targets})
+
+
+def _scopes_of(install_scope: str) -> tuple[str, ...]:
+    return {
         INSTALL_SCOPE_USER: (SCOPE_USER,),
         INSTALL_SCOPE_PROJECT: (SCOPE_PROJECT,),
     }.get(install_scope, (SCOPE_USER, SCOPE_PROJECT))
-    targets = discover_targets(scopes=scopes, project_dir=vault_root)
-    return sorted({target.client_id for target in targets})
+
+
+def _pairs_holding_the_vault(
+    vault_root: Path, client: str, scopes: tuple[str, ...]
+) -> list[tuple[str, str]]:
+    """Return the (client, scope) pairs among ``scopes`` whose entry names ``vault_root``.
+
+    Only a config file that already exists is looked at, so nothing here can lead to
+    a new entry.
+    """
+    if not scopes:
+        return []
+    include = None if client == CLIENT_ALL else (client,)
+    pairs: list[tuple[str, str]] = []
+    for target in discover_unregistration_targets(
+        scopes=scopes, project_dir=vault_root, include=include
+    ):
+        try:
+            env = read_datacron_env(target)
+        except (MCPClientError, OSError, ValueError, RuntimeError, RecursionError):
+            continue  # The cleanup of the source still refuses what it cannot check.
+        if env is not None and env_names_vault(env, vault_root):
+            pairs.append((target.client_id, target.scope))
+    return pairs
+
+
+def _held_setting(vault_root: Path, client_id: str, scope: str) -> tuple[bool, bool]:
+    current = existing_client_settings(vault_root, client_id, scope)
+    return (bool(current[0]), bool(current[1])) if current is not None else (False, False)
+
+
+def _reconfiguration_runs(
+    vault_root: Path, client: str, install_scope: str
+) -> list[tuple[str, str, bool, bool]]:
+    """Return the setup runs of a migration as (client, scope, write, read_only).
+
+    The chosen scopes come first, then the pairs of another scope that already hold an
+    entry for this vault. Each run covers one scope, never both at once.
+    """
+    chosen = _scopes_of(install_scope)
+    runs: list[tuple[str, str, bool, bool]] = []
+    for scope in chosen:
+        groups: dict[tuple[bool, bool], list[str]] = {}
+        for client_id in _client_ids_to_reconfigure(vault_root, client, scope):
+            # A named assistant without a settings file in one of two scopes is left out
+            # of that scope, as one run over both did.
+            if (
+                client != CLIENT_ALL
+                and len(chosen) > 1
+                and scope == SCOPE_PROJECT
+                and not discover_targets(
+                    scopes=(scope,), project_dir=vault_root, include=(client_id,)
+                )
+            ):
+                continue
+            groups.setdefault(_held_setting(vault_root, client_id, scope), []).append(client_id)
+        if client == CLIENT_ALL and len(groups) == 1:
+            (write, read_only), _ids = next(iter(groups.items()))
+            runs.append((CLIENT_ALL, scope, write, read_only))
+        else:
+            runs.extend(
+                (client_id, scope, write, read_only)
+                for (write, read_only), ids in groups.items()
+                for client_id in ids
+            )
+    others = tuple(scope for scope in (SCOPE_USER, SCOPE_PROJECT) if scope not in chosen)
+    runs.extend(
+        (client_id, scope, *_held_setting(vault_root, client_id, scope))
+        for client_id, scope in _pairs_holding_the_vault(vault_root, client, others)
+    )
+    return runs
 
 
 async def _reconfigure_clients(
@@ -2423,36 +2507,22 @@ async def _reconfigure_clients(
     vault: rewriting an entry must neither grant write access to a read-only client nor
     take it from a writable one. The plan asks setup to keep them (``keep_client_write``),
     which resolves every config file, so every scope of a client, on its own; the grouping
-    below only decides how many runs there are. A client with no entry for the vault is
+    only decides how many runs there are. A client with no entry for the vault is
     registered without write folders, and a config that cannot be read is reported as
-    failed. Clients sharing one setting are written in one run; otherwise each client
-    gets its own run.
+    failed. Clients of one scope sharing one setting are written in one run; otherwise
+    each client gets its own run.
 
     Returns the installs, the client errors and the setup warnings (deduplicated, in
     order). When ``client`` is ``all`` and no client is found, nothing is written and
     the warning says why.
     """
-    groups: dict[tuple[bool, bool], list[str]] = {}
-    for client_id in _client_ids_to_reconfigure(vault_root, client, install_scope):
-        current = existing_client_settings(vault_root, client_id, install_scope)
-        key = (bool(current[0]), bool(current[1])) if current is not None else (False, False)
-        groups.setdefault(key, []).append(client_id)
-    if client == CLIENT_ALL and not groups:
+    runs = _reconfiguration_runs(vault_root, client, install_scope)
+    if client == CLIENT_ALL and not runs:
         return [], [], [no_target_warning(client, install_scope, locale=locale)]
-    runs: list[tuple[str, bool, bool]] = []
-    if client == CLIENT_ALL and len(groups) == 1:
-        (write, read_only), _ids = next(iter(groups.items()))
-        runs.append((CLIENT_ALL, write, read_only))
-    else:
-        runs.extend(
-            (client_id, write, read_only)
-            for (write, read_only), ids in groups.items()
-            for client_id in ids
-        )
     installs: list[InstallOutcome] = []
     errors: list[str] = []
     warnings: list[str] = []
-    for run_client, write, read_only in runs:
+    for run_client, run_scope, write, read_only in runs:
         result = await run_setup(
             SetupPlan(
                 vault_path=vault_root,
@@ -2463,7 +2533,7 @@ async def _reconfigure_clients(
                 if write
                 else [],
                 client=run_client,
-                install_scope=install_scope,
+                install_scope=run_scope,
                 read_only=True if read_only else None,
                 locale=locale,
                 claude_clients_as_detected=True,
@@ -2485,6 +2555,7 @@ def _migration_payload(
     client_errors: list[str],
     profile_updated: bool,
     warnings: list[str],
+    policy: EnterprisePolicy | None = None,
 ) -> dict[str, Any]:
     return {
         "migration": {
@@ -2505,6 +2576,7 @@ def _migration_payload(
                     "scope": item.scope,
                     "installed": item.installed,
                     "detail": item.detail,
+                    "write": _entry_write(item.env, policy),
                 }
                 for item in installs
             ],
@@ -2579,6 +2651,8 @@ async def run_companion_migration(
     when the request confirms it, is the source removed through the engine's
     cleanup-only mode. A cleanup refused at that point is a warning on the successful
     migration. ``cleanup_only`` alone finishes an earlier migration whose source was kept.
+    ``preview`` writes nothing: it checks the two folders and says whether the memory
+    folder would be created, for the question the page asks before the run.
     """
     profile_snap = read_companion_profile(profile_path)
     locale = companion_locale(profile_path)
@@ -2590,6 +2664,16 @@ async def run_companion_migration(
     )
     if not vault_str or not mem_str:
         raise ValueError(t("companion.errors.migration_paths_required", locale=locale))
+    if payload.get("preview") is True:
+        _require_migration_folders(
+            vault_str,
+            mem_str,
+            profile=profile_snap.profile,
+            cleanup_only=False,
+            locale=locale,
+        )
+        state = check_folder(Path(mem_str).expanduser().resolve())
+        return {"preview": {"memory_missing": state == "missing"}}
     options = _migration_options(payload, locale)
     vault_path, memory_path = Path(vault_str), Path(mem_str)
     _require_migration_folders(
@@ -2660,6 +2744,7 @@ async def run_companion_migration(
         client_errors=client_errors,
         profile_updated=profile_updated,
         warnings=[*warnings, *profile_warnings],
+        policy=load_system_policy()[1],
     )
 
 

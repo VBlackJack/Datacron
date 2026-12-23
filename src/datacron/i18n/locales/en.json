@@ -1039,7 +1039,7 @@
       "memory_from_env_hint": "Memory vault from the environment: {path}",
       "memory_env_not_applied_hint": "DATACRON_MEMORY_ROOT ({path}) is not used for this vault. Enter a memory vault to use Dual-Vault.",
       "migrate_reconfigure_clients": "Reconfigure the detected MCP clients for the new layout",
-      "install_scope_label": "Client configuration scope",
+      "install_scope_label": "Where it applies",
       "migrate_cleanup_confirm": "Remove .datacron/, _memory/ and _runbooks/ from the Docs Vault after the verified copy? The source is kept if a client configuration found on this computer still uses it.",
       "migrate_confirm_keep": "Copy .datacron/, _memory/ and _runbooks/ into the memory vault and keep the source copies in the Docs Vault.",
       "migrate_confirm_remove": "Copy .datacron/, _memory/ and _runbooks/ into the memory vault, then remove them from the Docs Vault. The source is kept if a client configuration found on this computer still uses it.",
@@ -1098,7 +1098,11 @@
       "sync_stat_skipped_notes": "Unchanged",
       "sync_stat_chunk_count": "Indexed chunks",
       "sync_stat_generation": "Generation",
-      "sync_stat_db_path": "Index database"
+      "sync_stat_db_path": "Index database",
+      "migrate_confirm_creates": "This memory folder does not exist and will be created: {path}",
+      "migrate_confirm_rights_generic": "Write access does not change for an assistant whose entry names this documentation vault. One whose entry names another folder can no longer write, and a newly connected one can only read.",
+      "vault_required": "Enter the documentation folder.",
+      "memory_required": "Enter the memory folder."
     },
     "search": {
       "headline": "Interactive Vault Search",
@@ -1197,9 +1201,9 @@
     "choices": {
       "client_all": "All detected clients",
       "client_none": "None (do not update clients)",
-      "scope_both": "Both (user and project)",
-      "scope_user": "User-wide",
-      "scope_project": "Project-local",
+      "scope_both": "Both",
+      "scope_user": "Everywhere on this computer (recommended)",
+      "scope_project": "Only in this vault folder",
       "durability_best_effort": "Best-effort",
       "durability_strict": "Strict",
       "redaction_all": "All",
@@ -1252,7 +1256,12 @@
       "confirm_policy_roots": "A system policy limits the folders they can write in.",
       "confirm_read_only": "Datacron is in read-only mode: after this, these assistants can only read.",
       "write_mixed_hint": "Some assistants can write, others cannot. Nothing changes unless you touch this box.",
-      "write_unknown_hint": "Datacron cannot tell whether every assistant can write. Nothing changes unless you touch this box."
+      "write_unknown_hint": "Datacron cannot tell whether every assistant can write. Nothing changes unless you touch this box.",
+      "confirm_project_files": "Settings files will be added to your notes folder.",
+      "advanced": "Advanced options",
+      "row_can_write": "can read and write",
+      "row_read_only": "can only read",
+      "row_write_unknown": "write access unknown"
     },
     "history": {
       "headline": "Operation Log & Reliability Audit",
