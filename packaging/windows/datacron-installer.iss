@@ -54,6 +54,9 @@ ChangesEnvironment=yes
 UninstallDisplayName=Datacron
 UninstallDisplayIcon={app}\datacron.exe
 SetupIconFile=datacron.ico
+; The application icon on a plain background, at several sizes for scaled screens.
+WizardImageFile=wizard-164x314.bmp,wizard-246x471.bmp,wizard-328x628.bmp
+WizardSmallImageFile=wizard-small-58.bmp,wizard-small-87.bmp,wizard-small-124.bmp,wizard-small-159.bmp
 OutputDir=..\..\dist-installer
 OutputBaseFilename=Datacron-Setup
 Compression=lzma2/max
@@ -87,19 +90,19 @@ english.ApplicationsFound2=Datacron is in use: by your AI assistant, its control
 
 [CustomMessages]
 english.ReinstallCaption=Existing Datacron configuration
-english.ReinstallDescription=Choose what this installation should do with the selected vault.
-english.ReinstallSubCaption=Keep preserves your configuration and generated index. Reset removes them before setup: your synonyms and folder rules are erased. Note identities, audit data, logs, and Markdown files remain unchanged.
+english.ReinstallDescription=Choose what this installation should do with the settings Datacron already has.
+english.ReinstallSubCaption=Keep erases none of the settings Datacron keeps for your notes. Reset erases them, including your synonyms and folder rules, and starts again from the default ones. Your notes stay unchanged in both cases.
 english.KeepConfig=Keep my current Datacron configuration (recommended)
-english.ResetConfig=Reset configuration and rebuild the generated index
+english.ResetConfig=Reset these settings to the default ones
 english.VaultPageCaption=Where are your notes?
 english.VaultPageDescription=Choose the folder of your notes.
 english.VaultPageSubCaption=Already have notes (Obsidian, .md files)? Choose their folder: Datacron does not change them, but may add folders of its own (.datacron, and _memory, _drafts, _journal if you allow writing). No notes yet? Keep the proposed folder. The two folder boxes below are optional. On a first install, leaving them unticked keeps everything in this one folder.
-english.PrimaryVaultLabel=Documentation vault folder:
+english.PrimaryVaultLabel=Your notes folder:
 english.MemoryCheck=Keep the memory in a separate folder
 english.MemoryPageCaption=Memory folder
 english.MemoryPageDescription=Choose where Datacron keeps its memory.
 english.MemoryPageSubCaption=Datacron stores .datacron/ and _memory/ there and leaves your documentation folder untouched. Choose a folder outside the notes folder.
-english.MemoryVaultLabel=Memory vault folder:
+english.MemoryVaultLabel=Memory folder:
 english.RunbookCheck=Use a dedicated runbooks folder
 english.RunbookPageCaption=Runbooks folder
 english.RunbookPageDescription=Choose where your runbooks live.
@@ -110,10 +113,16 @@ english.MemoryOverlap=The memory folder must be outside the notes folder.%n%nNot
 english.RunbookOutside=The runbooks folder must be inside the notes folder, or be _runbooks in the memory folder or a folder under it.%n%nRunbooks: %1%nNotes: %2%nMemory: %3
 english.RunbookOutsideNotes=The runbooks folder must be inside the notes folder. To put it in a separate memory folder, tick the memory box on the first page.%n%nRunbooks: %1%nNotes: %2
 english.RunbookReserved=Datacron cannot serve runbooks from this folder. Choose another one: not .git or a Confluence export folder, and, with a separate memory, not _memory or _runbooks in the notes folder.%n%nRunbooks: %1
-english.IndexNow=Index this vault now
+english.IndexNow=Index my notes now (recommended)
 english.WritePageCaption=Allow note writing
 english.WritePageDescription=Choose whether your AI assistants can create notes.
-english.WritePageSubCaption=Your AI assistants can read your notes. With the first box they can also create and update notes, only in _memory, _drafts and _journal (and the runbooks folder, if your vault uses runbooks). The box shows the current permission when Datacron can read it, otherwise your last choice here; it stays unchecked when you switch to a notes folder where their permissions differ. Leaving it as it is keeps the current permission, unchecking it removes it. After a change of notes folder, check it to write in the new one.
+english.WriteIntro=Your AI assistants can read your notes. Tick the first box to let them also create and update notes, only in _memory, _drafts and _journal (and the runbooks folder, if you use one).
+english.WriteBoxCurrent=The box shows the current permission when Datacron can read it, otherwise your last choice here. Leaving it as it is keeps the permission; unchecking it removes it.
+english.WriteFolderChanging=You are changing the notes folder: tick the box to allow writing in the new one.
+english.WriteFolderKeepTicked=You are changing the notes folder: leave the box ticked to allow writing in the new one.
+english.WritePolicyMayRefuse=A policy of this computer may refuse it.
+english.WritePermissionsDiffer=Your AI assistants do not all have the same permission today.
+english.WritePermissionsKept=Leaving the box as it is changes none of them; changing it applies to all of them.
 english.EnableWriteTools=Let my AI assistants write notes (in 3 dedicated subfolders only)
 english.MachineWideWrite=Remember this permission for AI assistants installed later
 english.VaultRequiredSilent=/VAULT=<path> is required for a silent Datacron installation.
@@ -743,7 +752,6 @@ var
   InitialMemoryPath: String;
   InitialRunbookPath: String;
   PreviousWriteChoice: String;
-  WriteSubCaption: String;
 begin
   SetupOutputTail := TStringList.Create;
   SetupMarkers := TStringList.Create;
@@ -883,18 +891,12 @@ begin
   RegQueryStringValue(HKCU, InstallerStateKey, InstallerWriteValue, PreviousWriteChoice);
   WriteRequestPending := Trim(PreviousWriteChoice) = InstallerWritePending;
 
-  { Said while nothing can be written yet: an empty box keeps what an update has. }
-  WriteSubCaption := CustomMessage('WritePageSubCaption');
-  if (Trim(PreviousVaultPath) = '') or WriteRequestPending then
-    WriteSubCaption := CustomMessage('FirstInstallNoMemory') + ' ' + WriteSubCaption;
-  if WriteRequestPending then
-    WriteSubCaption := CustomMessage('WriteStillWaiting') + ' ' + WriteSubCaption;
-
   WritePage := CreateInputOptionPage(
     PresetPage.ID,
     CustomMessage('WritePageCaption'),
     CustomMessage('WritePageDescription'),
-    WriteSubCaption,
+    { Replaced by ShowWritePageText each time the page is shown. }
+    CustomMessage('WriteIntro'),
     False,
     False
   );
@@ -1174,7 +1176,11 @@ begin
 end;
 
 procedure UseAssistantFolders(const Folder, Memory, Writable: String);
+var
+  StillWaiting: Boolean;
 begin
+  { Read before the box is set below: an unticked box withdrew the request. }
+  StillWaiting := WriteRequestPending and WritePage.Values[0];
   AssistantVaultPath := Folder;
   AssistantFoldersAdopted := True;
   VaultPage.Values[0] := Folder;
@@ -1184,7 +1190,7 @@ begin
     the first assistants it can be given to. }
   InitialWriteEnabled := Writable = 'yes';
   WritePage.Values[0] := InitialWriteEnabled;
-  if WriteRequestPending then
+  if StillWaiting then
     WritePage.Values[0] := True;
 end;
 
@@ -1367,6 +1373,47 @@ begin
   RunbookCheckBox.Enabled := RunbookEnabled;
 end;
 
+{ Only what is true for the folder chosen and the box shown: the page is read
+  again each time it opens, and its list moves with the height of the text. }
+procedure ShowWritePageText;
+var
+  Intro: String;
+  Body: String;
+  Gap: String;
+begin
+  Gap := #13#10 + #13#10;
+  Intro := CustomMessage('WriteIntro');
+  { Only that a policy is there: what it holds is for setup to read. }
+  if (GetEnv(PolicyFileVariable) <> '') or
+     FileExists(ExpandConstant(SystemPolicyFile)) then
+    Intro := Intro + ' ' + CustomMessage('WritePolicyMayRefuse');
+  if (Trim(PreviousVaultPath) = '') or WriteRequestPending then
+  begin
+    Body := CustomMessage('FirstInstallNoMemory') + Gap + Intro;
+    if WriteRequestPending and WritePage.Values[0] then
+      Body := CustomMessage('WriteStillWaiting') + Gap + Body;
+  end
+  else if NotesFolderChanged then
+  begin
+    { A box already ticked must not be asked to be ticked. }
+    if WritePage.Values[0] then
+      Body := Intro + Gap + CustomMessage('WriteFolderKeepTicked')
+    else
+      Body := Intro + Gap + CustomMessage('WriteFolderChanging');
+    if AssistantWrite = 'mixed' then
+      Body := Body + ' ' + CustomMessage('WritePermissionsDiffer');
+  end
+  else if AssistantWrite = 'mixed' then
+    Body := Intro + Gap + CustomMessage('WritePermissionsDiffer') + ' ' +
+      CustomMessage('WritePermissionsKept')
+  else
+    Body := Intro + Gap + CustomMessage('WriteBoxCurrent');
+  WritePage.SubCaptionLabel.Caption := Body;
+  WizardForm.IncTopDecHeight(
+    WritePage.CheckListBox, WizardForm.AdjustLabelHeight(WritePage.SubCaptionLabel)
+  );
+end;
+
 { The text of a success comes from [Messages], laid out by Inno. A last page that
   cannot say "ready" is laid out again, so that it never covers the boxes below. }
 procedure ShowFinishedText;
@@ -1393,6 +1440,8 @@ begin
   Log('Datacron wizard page: ' + IntToStr(CurPageID));
   if CurPageID = wpFinished then
     ShowFinishedText;
+  if CurPageID = WritePage.ID then
+    ShowWritePageText;
   if CurPageID = VaultPage.ID then
     UpdateRunbookFieldState;
 end;

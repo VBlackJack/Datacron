@@ -848,12 +848,32 @@ def test_windows_installer_write_page_uses_plain_language() -> None:
         assert message in installer
     for message in expected_french:
         assert message in french.splitlines()
-    french_write_messages = [
-        line
-        for line in french.splitlines()
-        if line.startswith(("WritePage", "EnableWriteTools", "MachineWideWrite"))
+    prefixes = (
+        "WritePage",
+        "WriteIntro",
+        "WriteBox",
+        "WriteFolder",
+        "WritePolicy",
+        "WritePermissions",
+        "EnableWriteTools",
+        "MachineWideWrite",
+    )
+    french_write_names = [
+        line.split("=")[0] for line in french.splitlines() if line.startswith(prefixes)
     ]
-    assert len(french_write_messages) == 5
+    assert french_write_names == [
+        "WritePageCaption",
+        "WritePageDescription",
+        "WriteIntro",
+        "WriteBoxCurrent",
+        "WriteFolderChanging",
+        "WriteFolderKeepTicked",
+        "WritePolicyMayRefuse",
+        "WritePermissionsDiffer",
+        "WritePermissionsKept",
+        "EnableWriteTools",
+        "MachineWideWrite",
+    ]
     assert not french.startswith("\ufeff")
     assert not any(line.startswith("french.") for line in installer.splitlines())
     assert "WritePage.Values[0] := InitialWriteEnabled;" in installer
