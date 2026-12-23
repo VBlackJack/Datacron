@@ -2266,6 +2266,8 @@ function actorWord(actor) {
 
 // Marking a journal note as archived is the same tool as writing the monthly summary.
 const ARCHIVE_MARK_OP = "compact_memory_source";
+// The tool name the archive mark is recorded under, shared with the monthly summary.
+const ARCHIVE_TOOL_NAME = "compact_vault_memory";
 
 function changeWord(change) {
   return toolWord(change.op === ARCHIVE_MARK_OP ? change.op : change.tool);
@@ -3333,10 +3335,14 @@ let POINTER_HELD = false;
 function applyFilterSoon(field, apply) {
   clearTimeout(FILTER_APPLY_TIMER);
   FILTER_APPLY_TIMER = setTimeout(() => {
+    // Waited for first: until the first load ends there are no rows to differ from.
+    if (BUSY || POINTER_HELD) {
+      applyFilterSoon(field, apply);
+      return;
+    }
     notePendingFilters();
     if (!FILTERS_PENDING || (field && document.activeElement === field)) return;
-    if (BUSY || POINTER_HELD) applyFilterSoon(field, apply);
-    else apply();
+    apply();
   }, FILTER_APPLY_DELAY_MS);
 }
 
@@ -3374,7 +3380,8 @@ function inboxFilterParams(offset) {
   const typed = foldText(params.get("tool"));
   const named = typed ? INBOX.tools.filter((tool) =>
     foldText(tool).includes(typed) || foldText(toolWord(tool)).includes(typed) ||
-    (tool === ARCHIVE_MARK_OP && foldText("compact_vault_memory").includes(typed))) : [];
+    (tool === ARCHIVE_MARK_OP && typed !== ARCHIVE_TOOL_NAME &&
+      ARCHIVE_TOOL_NAME.includes(typed))) : [];
   if (named.length) {
     params.delete("tool");
     params.set("tools", named.join(","));
