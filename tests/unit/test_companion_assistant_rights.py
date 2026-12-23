@@ -1,0 +1,300 @@
+# Copyright 2026 Julien Bombled
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""The panel changes a right only when asked to, and says which assistant holds which."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from datacron import setup_wizard
+from datacron.bootstrap import initialize_vault
+from datacron.companion import api as companion_api
+from datacron.companion.api import get_companion_state, run_companion_mcp_setup
+from datacron.config_contract import read_companion_profile, write_companion_profile_cas
+from datacron.core.config import reset_settings_cache
+from datacron.core.policy import EnterprisePolicy
+from datacron.installers import mcp_clients
+from datacron.installers.claude_desktop import MCPServerInvocation
+
+from .test_audit_20261221_companion import _run_page, needs_node
+
+_WRITE = "DATACRON_WRITE_PATHS"
+_VAULT = "DATACRON_VAULT_ROOT"
+_CANARY = "secret-env-value"
+
+
+@pytest.fixture(autouse=True)
+def _private_machine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"):
+        monkeypatch.setenv(name, str(home))
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("DATACRON_COMPANION_CONFIG", str(tmp_path / "companion.json"))
+    # Only the folders of the private profile decide which assistants are installed. The
+    # module is replaced, not the function: the page tests still have to find node.
+    monkeypatch.setattr(mcp_clients, "shutil", SimpleNamespace(which=lambda _name: None))
+    monkeypatch.setattr(companion_api, "get_user_write_env", lambda: None)
+    monkeypatch.setattr(
+        setup_wizard,
+        "resolve_mcp_invocation",
+        lambda: MCPServerInvocation(command="datacron-mcp", args=()),
+    )
+    reset_settings_cache()
+
+
+def _vault(tmp_path: Path, name: str = "vault") -> Path:
+    vault = (tmp_path / name).resolve()
+    initialize_vault(vault)
+    return vault
+
+
+def _profile(tmp_path: Path, vault: Path, **values: Any) -> Path:
+    path = tmp_path / "companion.json"
+    write_companion_profile_cas(
+        {"vault_path": str(vault), "memory_vault_path": "", "ui_language": "en", **values},
+        path=path,
+        expect_absent=True,
+    )
+    return path
+
+
+def _config(client: str) -> Path:
+    home = Path.home()
+    return {
+        "cursor": home / ".cursor" / "mcp.json",
+        "gemini-cli": home / ".gemini" / "settings.json",
+    }[client]
+
+
+def _entry(config: Path, vault: Path, env: dict[str, str] | None = None) -> None:
+    config.parent.mkdir(parents=True, exist_ok=True)
+    entry = {"command": "datacron-mcp", "args": [], "env": {_VAULT: str(vault), **(env or {})}}
+    config.write_text(json.dumps({"mcpServers": {"datacron": entry}}), encoding="utf-8")
+
+
+def _env(config: Path) -> dict[str, str]:
+    env: dict[str, str] = json.loads(config.read_text("utf-8"))["mcpServers"]["datacron"]["env"]
+    return env
+
+
+def _configure(profile: Path, **payload: Any) -> dict[str, Any]:
+    body = {"client": "all", "install_scope": "user", **payload}
+    return asyncio.run(run_companion_mcp_setup(body, profile_path=profile))
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_an_untouched_box_changes_no_right_and_not_the_profile(
+    tmp_path: Path, stored: bool
+) -> None:
+    vault = _vault(tmp_path)
+    profile = _profile(tmp_path, vault, enable_write=stored)
+    writable = str(vault / "_drafts")
+    _entry(_config("cursor"), vault, {_WRITE: writable})
+    _entry(_config("gemini-cli"), vault)
+
+    out = _configure(profile, keep_write=True)
+
+    assert out["errors"] == []
+    assert _env(_config("cursor"))[_WRITE] == writable
+    assert _WRITE not in _env(_config("gemini-cli"))
+    assert read_companion_profile(profile).profile.enable_write is stored
+    assert {row["client_id"]: row["write"] for row in out["installed"]} == {
+        "cursor": True,
+        "gemini-cli": False,
+    }
+
+
+def test_an_untouched_box_stays_inside_the_folders_a_policy_allows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = _vault(tmp_path)
+    profile = _profile(tmp_path, vault)
+    drafts, memory = str(vault / "_drafts"), str(vault / "_memory")
+    _entry(_config("cursor"), vault, {_WRITE: os.pathsep.join((drafts, memory))})
+    _entry(_config("gemini-cli"), vault)
+    policy = EnterprisePolicy(allowed_write_roots=(vault / "_drafts",))
+    for module in (companion_api, setup_wizard):
+        monkeypatch.setattr(module, "load_system_policy", lambda: (Path("p.yaml"), policy))
+
+    _configure(profile, keep_write=True)
+
+    assert _env(_config("cursor"))[_WRITE] == drafts
+    assert _WRITE not in _env(_config("gemini-cli"))
+    rows = asyncio.run(get_companion_state(profile))["mcp_targets"]
+    assert {row["client_id"]: row["write"] for row in rows if row["scope"] == "user"} == {
+        "cursor": True,
+        "gemini-cli": False,
+    }
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [{"keep_write": True, "enable_write": True}, {"keep_write": False}],
+)
+def test_a_request_that_keeps_and_sets_the_right_is_refused(
+    tmp_path: Path, payload: dict[str, Any]
+) -> None:
+    vault = _vault(tmp_path)
+    profile = _profile(tmp_path, vault)
+    _entry(_config("cursor"), vault)
+    before = _config("cursor").read_bytes()
+
+    with pytest.raises(ValueError, match="only one of the two"):
+        _configure(profile, **payload)
+
+    assert _config("cursor").read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("env", "machine", "expected"),
+    [
+        ({_WRITE: "somewhere"}, None, True),
+        ({_WRITE: ""}, "D:/machine", False),
+        ({}, None, False),
+        ({}, "D:/machine", None),
+        ({_WRITE: "somewhere", "DATACRON_READ_ONLY": "true"}, None, False),
+    ],
+)
+def test_the_state_says_whether_each_entry_can_write_and_sends_no_value(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    env: dict[str, str],
+    machine: str | None,
+    expected: bool | None,
+) -> None:
+    vault = _vault(tmp_path)
+    profile = _profile(tmp_path, vault)
+    _entry(_config("cursor"), vault, {**env, "OTHER": _CANARY})
+    monkeypatch.setattr(companion_api, "get_user_write_env", lambda: machine)
+
+    state = asyncio.run(get_companion_state(profile))
+
+    (row,) = state["mcp_targets"][:1]
+    assert (row["client_id"], row["write"], row["same_vault"]) == ("cursor", expected, True)
+    sent = json.dumps(state["mcp_targets"])
+    assert _CANARY not in sent
+    assert "somewhere" not in sent
+    assert "D:/machine" not in sent
+
+
+# -- the page ------------------------------------------------------------------------
+
+_ROWS_JS = r"""
+const row = (id, name, write, same = true) => ({ client_id: id, display_name: name,
+  scope: "user", config_path: id, write: write, same_vault: same,
+  registration: same ? "registered_this_vault" : "registered_other_vault" });
+const chk = byId("chk-mcp-write");
+const touch = (value) => {
+  chk.checked = value;
+  chk.listeners.change.forEach((fn) => fn());
+};
+routes["/api/mcp-setup"] = () => [200, { installed: [] }];
+const sent = () => calls.filter((c) => c[0] === "/api/mcp-setup").map((c) => c[1]);
+window.answer = false;
+let body = null;
+const ask = async () => {
+  window.answer = true;
+  await click("btn-mcp-configure");
+  body = sent()[sent().length - 1];
+  return window.asked[window.asked.length - 1];
+};
+const show = async (rows) => {
+  STATE.mcp_targets = rows;
+  await click("btn-global-refresh");
+  return [chk.checked, byId("mcp-write-hint").hidden, byId("mcp-write-hint").textContent];
+};
+"""
+
+
+@needs_node
+def test_the_box_shows_what_the_entries_allow_and_sends_nothing_new(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + """
+out.all = await show([row("a", "Cursor", true), row("b", "Codex CLI", true)]);
+out.none = await show([row("a", "Cursor", false)]);
+out.mixed = await show([row("a", "Cursor", true), row("b", "Codex CLI", false),
+  row("c", "Windsurf", true, false)]);
+out.confirm = await ask();
+out.body = body;
+""",
+    )
+
+    assert out["all"] == [True, True, ""]
+    assert out["none"] == [False, True, ""]
+    assert out["mixed"][:2] == [False, False]
+    assert "Nothing changes unless you touch this box." in out["mixed"][2]
+    assert out["body"] == {"client": "all", "install_scope": "user", "keep_write": True}
+    assert "Can write today and still will: Cursor." in out["confirm"]
+    assert "their entry names another folder: Windsurf." in out["confirm"]
+    assert "Write access does not change." in out["confirm"]
+
+
+@needs_node
+def test_a_touched_box_is_sent_and_the_question_names_who_gains_or_loses(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + """
+await show([row("a", "Cursor", true), row("b", "Codex CLI", false)]);
+touch(true);
+out.gain = await ask();
+out.gainBody = body;
+touch(false);
+window.answer = false;
+await click("btn-global-refresh");
+out.kept = chk.checked;
+out.lose = await ask();
+out.loseBody = body;
+""",
+    )
+
+    assert out["gainBody"]["enable_write"] is True
+    assert "keep_write" not in out["gainBody"]
+    assert "Gaining write access: Codex CLI." in out["gain"]
+    assert out["kept"] is False
+    assert out["loseBody"]["enable_write"] is False
+    assert "Losing write access: Cursor." in out["lose"]
+    assert "can no longer undo a change" in out["lose"]
+
+
+@needs_node
+def test_read_only_keeps_the_entries_and_says_they_can_only_read(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + """
+STATE.read_only = true;
+out.box = await show([row("a", "Cursor", true)]);
+out.locked = chk.disabled;
+out.confirm = await ask();
+out.body = body;
+""",
+    )
+
+    assert out["box"][0] is False
+    assert out["locked"] is True
+    assert out["body"]["keep_write"] is True
+    assert "enable_write" not in out["body"]
+    assert "read-only mode" in out["confirm"]
+    assert "Losing write access: Cursor." in out["confirm"]

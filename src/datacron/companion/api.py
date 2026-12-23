@@ -100,7 +100,15 @@ from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.indexing.rebuild import rebuild_index_atomic
 from datacron.indexing.reconcile import reconcile
-from datacron.installers.env_merge import ENV_MEMORY_ROOT, ENV_VAULT_ROOT, env_names_vault
+from datacron.installers.env_merge import (
+    ENV_MEMORY_ROOT,
+    ENV_READ_ONLY,
+    ENV_VAULT_ROOT,
+    ENV_WRITE_PATHS,
+    env_flag_enabled,
+    env_names_vault,
+    split_env_paths,
+)
 from datacron.installers.mcp_clients import (
     SCOPE_PROJECT,
     SCOPE_USER,
@@ -131,6 +139,7 @@ from datacron.setup_wizard import (
     _inherit_memory_vault,
     default_write_paths,
     existing_client_settings,
+    get_user_write_env,
     no_target_warning,
     resolve_policy_tool_profile,
     run_setup,
@@ -578,6 +587,17 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "configure_confirm",
             "configure_confirm_write",
             "configure_confirm_no_write",
+            "confirm_gain",
+            "confirm_lose",
+            "confirm_undo_lost",
+            "confirm_keep",
+            "confirm_keep_writers",
+            "confirm_keep_lose",
+            "confirm_keep_unknown",
+            "confirm_policy_roots",
+            "confirm_read_only",
+            "write_mixed_hint",
+            "write_unknown_hint",
             "status_registered_this_vault",
             "status_registered_other_vault",
             "status_not_registered",
@@ -1169,59 +1189,118 @@ def _entry_registration(
     return REGISTRATION_OTHER_VAULT
 
 
-def _mcp_registration_state(
-    target: ClientTarget, vault_root: Path | None, memory_root: Path | None = None
-) -> str:
-    """Say what a client config really registers, never just that the file exists.
+def _read_registration(
+    target: ClientTarget, vault_root: Path | None, memory_root: Path | None
+) -> tuple[str, dict[str, object] | None]:
+    """Read one client config once: what it registers and the environment of the entry.
 
-    The environment of the entry is read here and never leaves this function: only
-    the resulting state goes to the UI. Whatever goes wrong with one client is
-    confined to its own row, so one bad file never breaks the whole state.
+    Whatever goes wrong with one client is confined to its own row, so one bad file
+    never breaks the whole state.
     """
     try:
         if not target.config_path.is_file():
-            return REGISTRATION_NO_FILE
+            # A missing file reads as no entry; anything else at that path is not read.
+            absent = not target.config_path.exists()
+            return REGISTRATION_NO_FILE, read_datacron_env(target) if absent else None
         env = read_datacron_env(target)
         if env is None:
-            return REGISTRATION_NONE
-        return _entry_registration(env, vault_root, memory_root)
+            return REGISTRATION_NONE, None
+        return _entry_registration(env, vault_root, memory_root), env
     except (MCPClientError, OSError, ValueError, RuntimeError, RecursionError) as exc:
         _LOGGER.warning(
             "MCP registration state unavailable client=%s error=%s",
             target.client_id,
             type(exc).__name__,
         )
-        return REGISTRATION_UNREADABLE
+        return REGISTRATION_UNREADABLE, None
 
 
-def _entry_is_strict(target: ClientTarget) -> bool:
-    """Say whether the entry on disk asks for strict durability; only this leaves the file."""
+def _mcp_registration_state(
+    target: ClientTarget, vault_root: Path | None, memory_root: Path | None = None
+) -> str:
+    """Say what a client config really registers, never just that the file exists.
+
+    The environment of the entry never leaves this function: only the resulting state.
+    """
+    return _read_registration(target, vault_root, memory_root)[0]
+
+
+def _entry_is_strict(env: Mapping[str, object] | None) -> bool:
+    """Say whether an entry asks for strict durability; only this leaves the file."""
+    return str((env or {}).get(_ENV_DURABILITY, "")).strip().lower() == "strict"
+
+
+def _machine_grants_write() -> bool:
+    """Say whether a write permission of the whole computer reaches an entry that has none."""
     try:
-        env = read_datacron_env(target) or {}
-    except (MCPClientError, OSError, ValueError, RuntimeError, RecursionError):
+        return bool((get_user_write_env() or "").strip())
+    except OSError:
+        return True  # It cannot be read: no entry is then told it can only read.
+
+
+def _within_roots(text: str, roots: tuple[Path, ...]) -> bool:
+    candidate = Path(text).expanduser()
+    try:
+        return candidate.is_absolute() and any(
+            is_within(candidate.resolve(), root) for root in roots
+        )
+    except (OSError, RuntimeError, ValueError):
         return False
-    return str(env.get(_ENV_DURABILITY, "")).strip().lower() == "strict"
+
+
+def _entry_write(env: Mapping[str, object] | None, policy: EnterprisePolicy | None) -> bool | None:
+    """Say whether the server of an entry may write; ``None`` when that cannot be told.
+
+    Only this answer leaves the server, never a value of the entry or of the computer.
+    """
+    if env is None:
+        return None
+    if env_flag_enabled(env.get(ENV_READ_ONLY)) or (policy is not None and policy.force_read_only):
+        return False
+    if ENV_WRITE_PATHS not in env:
+        return None if _machine_grants_write() else False
+    value = env[ENV_WRITE_PATHS]
+    if not isinstance(value, str):
+        return None
+    paths = split_env_paths(value)
+    if policy is not None and policy.allowed_write_roots:
+        paths = [path for path in paths if _within_roots(path, policy.allowed_write_roots)]
+    return bool(paths)
+
+
+def _target_row(
+    target: ClientTarget,
+    vault_root: Path | None,
+    memory_root: Path | None,
+    policy: EnterprisePolicy | None,
+) -> dict[str, Any]:
+    registration, env = _read_registration(target, vault_root, memory_root)
+    return {
+        "client_id": target.client_id,
+        "display_name": target.display_name,
+        "scope": target.scope,
+        "config_path": str(target.config_path),
+        "registration": registration,
+        "strict": _entry_is_strict(env),
+        "write": _entry_write(env, policy),
+        # Setup keeps the write folders of an entry that names this vault, and of no other.
+        "same_vault": bool(
+            env is not None and vault_root is not None and env_names_vault(env, vault_root)
+        ),
+    }
 
 
 def _discover_mcp_targets(
-    vault_root: Path | None, memory_root: Path | None = None
+    vault_root: Path | None,
+    memory_root: Path | None = None,
+    policy: EnterprisePolicy | None = None,
 ) -> list[dict[str, Any]]:
     scopes = (SCOPE_USER, SCOPE_PROJECT) if vault_root is not None else (SCOPE_USER,)
     targets = discover_targets(
         scopes=scopes,
         project_dir=vault_root if vault_root is not None else Path.cwd(),
     )
-    return [
-        {
-            "client_id": target.client_id,
-            "display_name": target.display_name,
-            "scope": target.scope,
-            "config_path": str(target.config_path),
-            "registration": _mcp_registration_state(target, vault_root, memory_root),
-            "strict": _entry_is_strict(target),
-        }
-        for target in targets
-    ]
+    return [_target_row(target, vault_root, memory_root, policy) for target in targets]
 
 
 async def get_companion_state(profile_override: Path | None = None) -> dict[str, Any]:
@@ -1294,7 +1373,9 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
                 vault_root,
             ),
         },
-        "mcp_targets": _discover_mcp_targets(vault_root, settings.memory_root if is_dual else None),
+        "mcp_targets": _discover_mcp_targets(
+            vault_root, settings.memory_root if is_dual else None, active_policy
+        ),
         "choices": {
             "clients": list(CLIENT_CHOICES),
             "scopes": list(INSTALL_SCOPE_CHOICES),
@@ -2815,8 +2896,15 @@ async def run_companion_mcp_setup(
     _require_folders_present(settings, vault_root, locale)
     resolved_root = _require_vault(vault_root, locale)
     client = str(payload.get("client", "all")).strip()
-    scope = str(payload.get("install_scope", "both")).strip()
-    requested_write = bool(payload.get("enable_write", profile_snap.profile.enable_write))
+    scope = str(payload.get("install_scope", INSTALL_SCOPE_USER)).strip()
+    # "keep_write" is the untouched box of the page: each entry keeps the right it has, and
+    # nothing is stored in the profile, whose value also drives undo in the inbox.
+    keep_write = "keep_write" in payload
+    if keep_write and ("enable_write" in payload or payload["keep_write"] is not True):
+        raise ValueError(t("companion.errors.write_choice_conflict", locale=locale))
+    requested_write = not keep_write and bool(
+        payload.get("enable_write", profile_snap.profile.enable_write)
+    )
     if settings.read_only and requested_write:
         raise ReadOnlyModeError(t("companion.errors.read_only_policy", locale=locale))
     _, active_policy = load_system_policy()
@@ -2852,8 +2940,9 @@ async def run_companion_mcp_setup(
         vault_path=resolved_root,
         memory_vault_path=settings.memory_root,
         build_index=False,
-        enable_write=enable_write,
+        enable_write=None if keep_write else enable_write,
         write_paths=write_roots,
+        keep_client_write=keep_write,
         client=client,
         install_scope=scope,
         durability=durability,
@@ -2883,6 +2972,7 @@ async def run_companion_mcp_setup(
                 "config_path": str(item.config_path),
                 "installed": item.installed,
                 "detail": item.detail,
+                "write": _entry_write(item.env, active_policy),
             }
             for item in res.client_installs
         ],

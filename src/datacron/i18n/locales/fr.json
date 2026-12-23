@@ -1241,7 +1241,18 @@
       "configure_none_failed": "Rien n'a été configuré. Voir le détail sur cette page.",
       "errors_title": "Erreurs",
       "warnings_title": "Avertissements",
-      "stdio_config_title": "Collez cette entrée de serveur à la main dans la configuration MCP du client :"
+      "stdio_config_title": "Collez cette entrée de serveur à la main dans la configuration MCP du client :",
+      "confirm_gain": "Obtiennent l'accès en écriture : {names}.",
+      "confirm_lose": "Perdent l'accès en écriture : {names}.",
+      "confirm_undo_lost": "Après cela, la boîte de réception de ce panneau ne peut plus annuler un changement, tant que vous n'avez pas réactivé l'écriture ici.",
+      "confirm_keep": "L'accès en écriture ne change pas. Un assistant connecté pour la première fois pourra seulement lire.",
+      "confirm_keep_writers": "Peuvent écrire aujourd'hui et le pourront encore : {names}.",
+      "confirm_keep_lose": "Ne pourront plus écrire, parce que leur entrée nomme un autre dossier : {names}.",
+      "confirm_keep_unknown": "Datacron ne peut pas dire si ceux-ci peuvent écrire ; ce qui l'autorise est laissé en l'état : {names}.",
+      "confirm_policy_roots": "Une politique système limite les dossiers dans lesquels ils peuvent écrire.",
+      "confirm_read_only": "Datacron est en lecture seule : après cela, ces assistants pourront seulement lire.",
+      "write_mixed_hint": "Certains assistants peuvent écrire, d'autres non. Rien ne change tant que vous ne touchez pas cette case.",
+      "write_unknown_hint": "Datacron ne peut pas dire si chaque assistant peut écrire. Rien ne change tant que vous ne touchez pas cette case."
     },
     "history": {
       "headline": "Journal des opérations & Audit de fiabilité",
@@ -1324,7 +1335,7 @@
       "empty": "Aucun changement à relire.",
       "summary": "{returned} changements affichés sur {total}.",
       "load_more": "Charger plus de changements",
-      "writes_disabled_hint": "Les écritures sont désactivées pour ce vault : l'état antérieur ne peut pas être restauré.",
+      "writes_disabled_hint": "Les écritures sont désactivées pour ce vault : l'état antérieur ne peut pas être restauré. Si vous avez coupé l'écriture sur la page Clients MCP, cochez à nouveau la case et configurez vos assistants.",
       "row_reviewed": "Relu",
       "row_unreviewed": "À relire",
       "diff_title": "Changement",
@@ -1455,7 +1466,8 @@
       "vault_config_unusable": "Le fichier VAULT.yaml de ce vault est invalide : la page Réglages en donne la cause.",
       "settings_changed": "Ces réglages ont changé depuis le chargement de la page : rien n'a été enregistré. Cliquez sur Actualiser, vérifiez les valeurs, puis enregistrez de nouveau.",
       "settings_changed_discard": "Ces réglages ont changé depuis le chargement de la page : rien n'a été enregistré. Notez vos modifications, cliquez sur Actualiser et acceptez de les abandonner, puis saisissez-les de nouveau.",
-      "compaction_outside_write_paths": "La compaction mémoire est désactivée car _memory se trouve hors de la liste d'autorisation d'écriture configurée."
+      "compaction_outside_write_paths": "La compaction mémoire est désactivée car _memory se trouve hors de la liste d'autorisation d'écriture configurée.",
+      "write_choice_conflict": "La requête garde l'accès en écriture et le fixe à la fois : n'envoyez que l'un des deux."
     }
   },
   "eval": {

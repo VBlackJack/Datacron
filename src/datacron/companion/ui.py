@@ -569,9 +569,10 @@ _HTML_BODY: Final[str] = """
           </div>
         </div>
         <label class="row check-row">
-          <input type="checkbox" id="chk-mcp-write" checked />
+          <input type="checkbox" id="chk-mcp-write" />
           <span data-i18n="mcp.enable_write_label"></span>
         </label>
+        <p class="hint" id="mcp-write-hint" role="status" hidden></p>
         <div class="row">
           <button class="btn btn-primary" id="btn-mcp-configure"
             data-i18n="mcp.configure_button"></button>
@@ -1040,11 +1041,134 @@ function applyBanner(gates) {
   banner.hidden = !(gates.readOnly || gates.policyActive);
 }
 
+// Until the person touches the write box, it shows what the entries of this vault allow and
+// a configuration keeps the right of each one. A touched box is a choice for all of them.
+let WRITE_TOUCHED = false;
+
+function writeBoxState(targets) {
+  const values = (targets || [])
+    .filter((target) => target.registration === "registered_this_vault")
+    .map((target) => target.write);
+  let hint = "";
+  if (values.some((value) => value !== true && value !== false)) {
+    hint = "mcp.write_unknown_hint";
+  } else if (values.includes(true) && values.includes(false)) {
+    hint = "mcp.write_mixed_hint";
+  }
+  return { checked: values.length > 0 && values.every((value) => value === true), hint: hint };
+}
+
+function renderWriteHint(key) {
+  const hint = document.getElementById("mcp-write-hint");
+  const content = key && !WRITE_TOUCHED ? i18nText(key) : "";
+  if (hint.textContent !== content) hint.textContent = content;
+  hint.hidden = !content;
+}
+
+function renderWriteBox(targets) {
+  const shown = writeBoxState(targets);
+  if (!WRITE_TOUCHED) document.getElementById("chk-mcp-write").checked = shown.checked;
+  renderWriteHint(shown.hint);
+}
+
+function onWriteBoxChanged() {
+  WRITE_TOUCHED = true;
+  renderWriteHint("");
+}
+
+function joinNames(targets) {
+  return new Intl.ListFormat(document.documentElement.lang || "en", {
+    style: "long", type: "conjunction"
+  }).format(assistantNames(targets).sort());
+}
+
+// One sentence about the assistants it names, or nothing when it names none.
+function namedSentence(key, targets) {
+  return targets.length ? formatText(i18nText(key), { names: joinNames(targets) }) : "";
+}
+
+function policyLimitsWrites() {
+  const policy = (APP_STATE && APP_STATE.policy) || {};
+  return Boolean((policy.allowed_write_roots || []).length);
+}
+
+// What a configuration that keeps each right does, from what the entries hold today.
+function keptRightSentences(targets) {
+  const named = (target) => target.registration !== "not_registered" &&
+    target.registration !== "no_config_file" && target.registration !== "unreadable";
+  return [
+    i18nText("mcp.confirm_keep"),
+    namedSentence("mcp.confirm_keep_writers",
+      targets.filter((target) => target.write === true && target.same_vault)),
+    namedSentence("mcp.confirm_keep_lose",
+      targets.filter((target) => target.write === true && !target.same_vault)),
+    namedSentence("mcp.confirm_keep_unknown",
+      targets.filter((target) => named(target) && target.write === null))
+  ];
+}
+
+// Built from the request that will be sent, never from the box alone.
+function writeSentences(targets, body) {
+  const gates = serverGates();
+  if (gates.readOnly) {
+    return [i18nText("mcp.confirm_read_only"),
+      namedSentence("mcp.confirm_lose", targets.filter((target) => target.write === true))];
+  }
+  if (body.keep_write) return keptRightSentences(targets);
+  if (body.enable_write) {
+    return [i18nText("mcp.configure_confirm_write"),
+      namedSentence("mcp.confirm_gain", targets.filter((target) => target.write !== true)),
+      policyLimitsWrites() ? i18nText("mcp.confirm_policy_roots") : ""];
+  }
+  return [i18nText("mcp.configure_confirm_no_write"),
+    namedSentence("mcp.confirm_lose", targets.filter((target) => target.write === true)),
+    i18nText("mcp.confirm_undo_lost")];
+}
+
+// The rows a configuration writes: the assistants and the scopes that were chosen.
+function chosenTargets(client, scope) {
+  return ((APP_STATE && APP_STATE.mcp_targets) || []).filter((target) =>
+    (client === "all" || target.client_id === client) &&
+    (scope === "both" || target.scope === scope));
+}
+
+function configureConfirmText(client, scope, body) {
+  const intro = formatText(i18nText("mcp.configure_confirm"), {
+    client: translateChoice("client", client),
+    scope: translateChoice("scope", scope)
+  });
+  return [intro].concat(writeSentences(chosenTargets(client, scope), body))
+    .filter(Boolean).join("\\n\\n");
+}
+
+async function runMcpSetup() {
+  const client = document.getElementById("sel-mcp-client").value;
+  const scope = document.getElementById("sel-mcp-scope").value;
+  const body = { client: client, install_scope: scope };
+  if (WRITE_TOUCHED && !serverGates().readOnly) {
+    body.enable_write = document.getElementById("chk-mcp-write").checked;
+  } else {
+    body.keep_write = true;
+  }
+  if (!window.confirm(configureConfirmText(client, scope, body))) return;
+  const out = await apiCall("/api/mcp-setup", "POST", body);
+  const rows = out.installed || [];
+  // A run that did not write everything keeps the choice, for the retry.
+  if (rows.length && rows.every((row) => row.installed)) WRITE_TOUCHED = false;
+  try {
+    await refreshState();
+  } finally {
+    renderMcpSetup(out);
+  }
+  announceMcpSetup(out, client, scope);
+}
+
 function applyWriteCheckbox(gates) {
   const chk = document.getElementById("chk-mcp-write");
   if (!chk) return;
   if (gates.readOnly) {
     chk.checked = false;
+    WRITE_TOUCHED = false;
     chk.dataset.locked = "1";
     setLockExplanation(chk, READ_ONLY_REASON_KEY);
   } else if (chk.dataset.locked) {
@@ -1480,13 +1604,13 @@ function populateAllChoiceSelects(state, preserveSelection) {
   populateSelect(
     "sel-mcp-scope",
     choices.scopes || [],
-    readVal("sel-mcp-scope", "both"),
+    readVal("sel-mcp-scope", "user"),
     (val) => translateChoice("scope", val)
   );
   populateSelect(
     "sel-migrate-scope",
     choices.scopes || [],
-    readVal("sel-migrate-scope", "both"),
+    readVal("sel-migrate-scope", "user"),
     (val) => translateChoice("scope", val)
   );
   populateSelect(
@@ -2365,7 +2489,7 @@ const VAULT_CFG_FIELDS = ["txt-excluded", "txt-archive-tags", "txt-query-exp"];
 const PREFERENCE_FIELDS = ["sel-durability", "sel-timeout"];
 const TOPOLOGY_FIELDS = ["inp-vault", "inp-mem-vault", "inp-extra-vaults"];
 const STATE_FIELDS = [
-  ...TOPOLOGY_FIELDS, ...VAULT_CFG_FIELDS, ...PREFERENCE_FIELDS, "chk-mcp-write"
+  ...TOPOLOGY_FIELDS, ...VAULT_CFG_FIELDS, ...PREFERENCE_FIELDS
 ];
 
 function fieldValue(el) {
@@ -2627,7 +2751,9 @@ function renderState(state) {
   choices.forEach(([id, value]) => {
     if (value) document.getElementById(id).value = value;
   });
-  document.getElementById("chk-mcp-write").checked = Boolean(prof.enable_write);
+  // A choice made for one vault is not one for another.
+  if (LAST_VAULT_KEY && vaultKey !== LAST_VAULT_KEY) WRITE_TOUCHED = false;
+  renderWriteBox(state.mcp_targets);
   renderMcpTargets(state.mcp_targets);
   if (LAST_VAULT_KEY && vaultKey !== LAST_VAULT_KEY) {
     DOCTOR_LOADED = false;
@@ -2709,8 +2835,7 @@ function collectProfileDraft() {
     memory_vault_path: document.getElementById("inp-mem-vault").value.trim(),
     extra_read_vaults: extraMap,
     ui_language: document.getElementById("lang-select").value,
-    cli_timeout_seconds: parseInt(document.getElementById("sel-timeout").value || "30", 10),
-    enable_write: document.getElementById("chk-mcp-write").checked
+    cli_timeout_seconds: parseInt(document.getElementById("sel-timeout").value || "30", 10)
   };
   // Under a strict policy the select shows the forced value, not the user's choice: keep a stored
   // strict, and otherwise leave the key out so the stored (default) mode survives the policy.
@@ -3318,7 +3443,7 @@ async function runMigration() {
     keep_source: keepSource,
     confirm_cleanup: !keepSource,
     client: reconfigure ? "all" : "none",
-    install_scope: document.getElementById("sel-migrate-scope").value || "both"
+    install_scope: document.getElementById("sel-migrate-scope").value || "user"
   });
   await refreshState("vault-paths");
   renderMigration(out.migration, reconfigure);
@@ -3457,32 +3582,8 @@ window.addEventListener("DOMContentLoaded", () => {
   const compactApplyBtn = document.getElementById("btn-compact-apply");
   compactApplyBtn.addEventListener("click", () => runAction(compactApplyBtn, runCompactionApply));
   const mcpBtn = document.getElementById("btn-mcp-configure");
-  mcpBtn.addEventListener("click", () => runAction(mcpBtn, async () => {
-    const client = document.getElementById("sel-mcp-client").value;
-    const scope = document.getElementById("sel-mcp-scope").value;
-    const confirmVars = {
-      client: translateChoice("client", client),
-      scope: translateChoice("scope", scope)
-    };
-    const enableWrite = document.getElementById("chk-mcp-write").checked;
-    const confirmText = [
-      formatText(i18nText("mcp.configure_confirm"), confirmVars),
-      i18nText(enableWrite ? "mcp.configure_confirm_write" : "mcp.configure_confirm_no_write")
-    ].join("\\n\\n");
-    if (!window.confirm(confirmText)) return;
-    const out = await apiCall("/api/mcp-setup", "POST", {
-      client,
-      install_scope: scope,
-      enable_write: enableWrite
-    });
-    try {
-      // The ticked box is kept: a run where every client failed saved nothing.
-      await refreshState();
-    } finally {
-      renderMcpSetup(out);
-    }
-    announceMcpSetup(out, client, scope);
-  }));
+  mcpBtn.addEventListener("click", () => runAction(mcpBtn, runMcpSetup));
+  document.getElementById("chk-mcp-write").addEventListener("change", onWriteBoxChanged);
   const historyBtn = document.getElementById("btn-history-reload");
   historyBtn.addEventListener("click", () => runAction(historyBtn, async () => {
     const out = await apiCall("/api/history", "POST", {});

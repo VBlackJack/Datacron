@@ -609,6 +609,7 @@ def test_a_failed_configuration_keeps_write_access_unticked(tmp_path: Path) -> N
 STATE.profile_snapshot.profile.enable_write = true;
 await click("btn-global-refresh");
 byId("chk-mcp-write").checked = false;
+byId("chk-mcp-write").listeners.change.forEach((fn) => fn());
 routes["/api/mcp-setup"] = () => [200, {
   installed: [{ display_name: "Client X", scope: "user", installed: false }] }];
 await click("btn-mcp-configure");
@@ -617,6 +618,7 @@ await click("btn-mcp-configure");
 out.sent = calls.filter((c) => c[0] === "/api/mcp-setup").map((c) => c[1].enable_write);
 out.confirm = window.asked[window.asked.length - 1];
 byId("chk-mcp-write").checked = true;
+byId("chk-mcp-write").listeners.change.forEach((fn) => fn());
 await click("btn-mcp-configure");
 out.confirmWrite = window.asked[window.asked.length - 1];
 """,

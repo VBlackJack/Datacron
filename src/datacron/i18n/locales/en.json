@@ -1241,7 +1241,18 @@
       "configure_none_failed": "Nothing was configured. See the details on this page.",
       "errors_title": "Errors",
       "warnings_title": "Warnings",
-      "stdio_config_title": "Paste this server entry into the client MCP configuration by hand:"
+      "stdio_config_title": "Paste this server entry into the client MCP configuration by hand:",
+      "confirm_gain": "Gaining write access: {names}.",
+      "confirm_lose": "Losing write access: {names}.",
+      "confirm_undo_lost": "After this, the Inbox of this panel can no longer undo a change, until you turn writing back on here.",
+      "confirm_keep": "Write access does not change. An assistant connected for the first time can only read.",
+      "confirm_keep_writers": "Can write today and still will: {names}.",
+      "confirm_keep_lose": "Will no longer be able to write, because their entry names another folder: {names}.",
+      "confirm_keep_unknown": "Datacron cannot tell whether these can write; what allows it is left as it is: {names}.",
+      "confirm_policy_roots": "A system policy limits the folders they can write in.",
+      "confirm_read_only": "Datacron is in read-only mode: after this, these assistants can only read.",
+      "write_mixed_hint": "Some assistants can write, others cannot. Nothing changes unless you touch this box.",
+      "write_unknown_hint": "Datacron cannot tell whether every assistant can write. Nothing changes unless you touch this box."
     },
     "history": {
       "headline": "Operation Log & Reliability Audit",
@@ -1324,7 +1335,7 @@
       "empty": "No changes to review.",
       "summary": "{returned} of {total} changes shown.",
       "load_more": "Load more changes",
-      "writes_disabled_hint": "Writes are disabled for this vault: changes cannot be reverted.",
+      "writes_disabled_hint": "Writes are disabled for this vault: changes cannot be reverted. If you turned writing off on the MCP Clients page, tick the box there again and configure your assistants.",
       "row_reviewed": "Reviewed",
       "row_unreviewed": "To review",
       "diff_title": "Change",
@@ -1455,7 +1466,8 @@
       "vault_config_unusable": "VAULT.yaml of this vault is invalid: the Settings page says why.",
       "settings_changed": "These settings changed since the page was loaded, so nothing was saved. Click Refresh, check the values, then save again.",
       "settings_changed_discard": "These settings changed since the page was loaded, so nothing was saved. Note your changes, click Refresh and accept to discard them, then enter them again.",
-      "compaction_outside_write_paths": "Memory compaction is disabled because _memory is outside the configured write allowlist."
+      "compaction_outside_write_paths": "Memory compaction is disabled because _memory is outside the configured write allowlist.",
+      "write_choice_conflict": "The request both keeps the write access and sets it: send only one of the two."
     }
   },
   "eval": {
