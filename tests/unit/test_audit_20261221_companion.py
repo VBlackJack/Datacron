@@ -554,6 +554,8 @@ def _run_page(tmp_path: Path, scenario: str) -> dict[str, Any]:
         + source
         + f"\nconst STATE = {json.dumps(state)};\n"
         + 'routes["/api/state"] = () => [200, copy(STATE)];\n'
+        # A panel that answers but has no inbox: no answer at all would read as stopped.
+        + 'routes["/api/inbox"] = () => [503, { error: "no inbox" }];\n'
         + "(async () => {\nconst out = {};\n"
         + 'windowListeners["DOMContentLoaded"]();\nawait settle();\n'
         + scenario
@@ -798,8 +800,8 @@ out.list = byId("search-results-list").textContent;
 """,
     )
 
-    assert "first 15 results" in out["status"]
-    assert "15 results found" not in out["status"]
+    assert "first 15 notes" in out["status"]
+    assert "15 notes found" not in out["status"]
     assert "2 notes changed" in out["status"]
     assert "2 notes changed" in out["list"]
 

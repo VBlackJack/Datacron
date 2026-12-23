@@ -131,6 +131,7 @@ def verify_theme_wcag_aa() -> dict[str, float]:
         "badge_err_on_highlight": contrast_ratio(c["error"], c["highlight"]),
         "badge_info_on_highlight": contrast_ratio(c["info"], c["highlight"]),
         "badge_err_on_card": contrast_ratio(c["error"], c["card"]),
+        "link_on_card": contrast_ratio(c["info"], c["card"]),
         "border_on_background": contrast_ratio(c["border"], c["background"]),
         "border_on_card": contrast_ratio(c["border"], c["card"]),
         "border_on_surface": contrast_ratio(c["border"], c["surface"]),

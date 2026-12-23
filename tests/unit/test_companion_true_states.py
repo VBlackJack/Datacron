@@ -758,9 +758,12 @@ out.elsewhere = pick(targets("unreadable", "registered_other_vault"));
 out.unreadable = pick(targets("not_registered", "unreadable"));
 out.both = pick(targets("registered_other_vault", "registered_this_vault"));
 out.ok = pick(state({}));
+out.unnamed = pick(targets("registered_vault_unspecified"));
+out.named = pick(targets("registered_vault_unspecified", "registered_this_vault"));
+out.config = pick(state({ vault_config_snapshot: { valid: false, present: true } }));
 APP_STATE = state({ readiness: gone });
 renderHome(APP_STATE);
-out.counts = ["stat-notes", "stat-chunks", "stat-gen", "stat-mode"]
+out.counts = ["stat-notes", "stat-chunks", "stat-clients", "stat-mode"]
   .map((id) => document.getElementById(id).textContent);
 out.badge = [document.getElementById("home-status-badge").className,
   document.getElementById("home-status-badge").textContent];
@@ -782,6 +785,9 @@ out.absent = vaultCfgStatus({ valid: true, present: false }).kind;
     assert out["unreadable"] == ["warn", "home.status_assistant_unreadable"]
     assert out["both"] == ["warn", "home.status_assistant_other_folders"]
     assert out["ok"] == ["ok", "home.status_single"]
+    assert out["unnamed"] == ["warn", "home.status_assistant_unnamed"]
+    assert out["named"] == ["ok", "home.status_single"]
+    assert out["config"] == ["error", "home.status_config_invalid"]
     assert out["counts"] == ["-", "-", "-", "-"]
     assert out["badge"] == ["badge badge-err", "Folder Not Found"]
     assert out["banner"] == [
@@ -942,7 +948,7 @@ renderInboxAll();
 out.gone = read();
 """,
     )
-    assert out["before"] == ["No changes to review.", "0 of 0 changes shown."]
+    assert out["before"] == ["No changes to review.", "Shown: 0 of 0."]
     assert out["gone"] == ["", ""]
 
 
