@@ -697,7 +697,7 @@
     },
     "backup": {
       "app_help": "Sauvegardes vérifiées et régulières d'un vault.",
-      "export_help": "Écrit une archive vérifiée d'un vault, pour le déplacer sur un autre ordinateur.",
+      "export_help": "Écrit une archive vérifiée d'un vault, pour le déplacer sur un autre ordinateur. Elle contient la mémoire et les dossiers d'écriture ; vos autres fichiers y entrent avec --include-docs ou en répondant oui à la question.",
       "import_help": "Restaure une archive dans des dossiers vides et reconstruit l'index.",
       "configure_help": "Choisit où vont les sauvegardes régulières d'un vault.",
       "run_help": "Sauvegarde maintenant chaque vault configuré.",

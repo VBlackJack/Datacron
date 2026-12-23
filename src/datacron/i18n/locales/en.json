@@ -697,7 +697,7 @@
     },
     "backup": {
       "app_help": "Regular verified backups of a vault.",
-      "export_help": "Write one verified archive of a vault, to move it to another computer.",
+      "export_help": "Write one verified archive of a vault, to move it to another computer. It holds the memory and the write folders; your other files go in with --include-docs or a yes to the question.",
       "import_help": "Restore an archive into empty folders and rebuild the index.",
       "configure_help": "Choose where the regular backups of a vault go.",
       "run_help": "Back up every configured vault now.",
