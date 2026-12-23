@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""The panel with a damaged search index."""
+"""The panel with a damaged index, and the copy it names when VAULT.yaml loses text."""
 
 from __future__ import annotations
 
@@ -34,9 +34,11 @@ from datacron.companion.api import (
     get_companion_doctor,
     get_companion_state,
     run_companion_sync,
+    save_vault_config,
 )
+from datacron.config_contract import read_vault_config_snapshot
 from datacron.core.config import reset_settings_cache
-from datacron.core.paths import sidecar_index_db
+from datacron.core.paths import sidecar_index_db, sidecar_vault_config
 from datacron.i18n import t
 from datacron.indexing.rebuild import IndexRebuildError
 
@@ -286,3 +288,68 @@ out.locked = draw();
         "-",
     ]
     assert out["locked"][1] == t("companion.home.verdict_index_damaged_read_only", locale="en")
+
+
+# --- the copy of VAULT.yaml --------------------------------------------------------
+
+
+def test_a_save_that_drops_comments_names_the_copy_and_an_unchanged_one_does_not(
+    tmp_path: Path,
+) -> None:
+    vault, profile, _db_path = _indexed(tmp_path)
+    config = sidecar_vault_config(vault)
+    config.write_bytes(config.read_bytes() + b"# keep me\n")
+    before = config.read_bytes()
+
+    def save(folders: list[str]) -> dict[str, Any]:
+        payload = {
+            "values": {"excluded_folders": folders},
+            "expected_hash": read_vault_config_snapshot(vault).content_hash,
+        }
+        return asyncio.run(save_vault_config(payload, profile_path=profile))
+
+    same = save(read_vault_config_snapshot(vault).values["excluded_folders"])
+    assert "previous_copy_name" not in same
+    assert config.read_bytes() == before
+
+    changed = save(["private"])
+    assert (config.parent / changed["previous_copy_name"]).read_bytes() == before
+
+
+@needs_node
+@pytest.mark.parametrize(
+    ("reset", "key"), [(False, "previous_copy_comments"), (True, "previous_copy")]
+)
+def test_the_page_says_the_name_of_the_copy(tmp_path: Path, reset: bool, key: str) -> None:
+    vault = tmp_path / "vault"
+    if reset:
+        (vault / ".datacron").mkdir(parents=True)
+        (vault / ".datacron" / "VAULT.yaml").write_text("excluded_folders: [\n", "utf-8")
+    out = _run_page(
+        tmp_path,
+        rf"""
+window.confirm = () => true;
+routes["/api/vault-config"] = () => [200, {{ vault_config_snapshot: {{}},
+  previous_copy_name: "VAULT.yaml.datacron-backup" }}];
+byId("chk-vault-cfg-reset").checked = {"true" if reset else "false"};
+byId("txt-excluded").value = "private";
+await click("btn-save-vault-cfg");
+out.said = byId("status-message").textContent;
+""",
+    )
+
+    copied = t(f"companion.settings.{key}", locale="en", name="VAULT.yaml.datacron-backup")
+    assert out["said"] == f"Settings saved. {copied}"
+
+
+@pytest.mark.parametrize("lang", ["en", "fr"])
+def test_no_panel_text_says_that_a_replaced_vault_yaml_is_lost(lang: str) -> None:
+    copied = "cop"
+    for key in (
+        "companion.settings.reset_confirm",
+        "companion.settings.reset_empty_confirm",
+        "companion.doctor.fix_config_invalid",
+    ):
+        text = t(key, locale=lang)
+        assert copied in text, key
+        assert not any(word in text for word in ("are lost", "loses", "perdu", "perd ")), key

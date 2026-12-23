@@ -1244,6 +1244,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "query_expansion_lists",
             "query_expansion_invalid",
             "saved",
+            "previous_copy",
+            "previous_copy_comments",
             "vault_config_not_saved",
             "partial_saved",
             "partial_conflict_reason",
@@ -2759,6 +2761,8 @@ async def save_vault_config(
             raise
         raise CompanionRefusalError(str(exc), code="invalid_value", field=field) from exc
     saved: dict[str, Any] = {"vault_config_snapshot": vault_snap.to_dict()}
+    if vault_snap.previous_copy is not None:
+        saved["previous_copy_name"] = Path(vault_snap.previous_copy).name
     listed = current.values.get("excluded_folders") or []
     added = [
         name

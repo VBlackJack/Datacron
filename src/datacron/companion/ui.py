@@ -5901,6 +5901,8 @@ async function saveVaultConfig() {
     ? "settings.reset_empty_confirm" : "settings.reset_confirm"))) return;
   let vaultConfigSaved = false;
   let nowhere = [];
+  // What the save says of the copy it kept of the previous VAULT.yaml, when it made one.
+  let copied = "";
   if (Object.keys(edited).length) {
     const written = await apiCall("/api/vault-config", "POST", {
       expected_hash: VAULT_CFG_BASE.hash,
@@ -5908,6 +5910,12 @@ async function saveVaultConfig() {
       reset
     });
     nowhere = (written && written.folders_not_found) || [];
+    if (written && written.previous_copy_name) {
+      // A reset has said in its question that the content goes: only the name is left.
+      copied = formatText(
+        i18nText(reset ? "settings.previous_copy" : "settings.previous_copy_comments"),
+        { name: written.previous_copy_name });
+    }
     vaultConfigSaved = true;
   }
   if (Object.keys(preferences).length) {
@@ -5921,7 +5929,8 @@ async function saveVaultConfig() {
       const reason = err && err.code === "settings_changed"
         ? i18nText("settings.partial_conflict_reason")
         : (err && err.message ? err.message : String(err));
-      const partial = formatText(i18nText("settings.partial_saved"), { error: reason });
+      const partial = [formatText(i18nText("settings.partial_saved"), { error: reason }),
+        copied].filter(Boolean).join(" ");
       try {
         await refreshState("vault-config");
       } catch (refreshErr) {
@@ -5940,7 +5949,7 @@ async function saveVaultConfig() {
     setStatus(kept, "warn");
     return { text: kept, failed: "warn" };
   }
-  const said = [i18nText("settings.saved")];
+  const said = [i18nText("settings.saved"), copied].filter(Boolean);
   if (nowhere.length) {
     said.push(formatText(i18nText("settings.folder_not_found"), { names: nowhere.join(", ") }));
   }
