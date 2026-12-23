@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated
 
@@ -32,8 +33,10 @@ from datacron.cli_locale import cli_locale
 from datacron.cli_locale import ct as t
 from datacron.cli_support import (
     EXIT_USAGE_ERROR,
+    assistant_memory,
     atomic_write_cli_output,
     bind_cli_vault,
+    command_lines,
     echo_line,
     fail,
     log_completion,
@@ -48,7 +51,7 @@ from datacron.core.operation_log import OperationLogError
 from datacron.core.policy import EnterprisePolicy, SystemPolicyError, load_system_policy
 from datacron.core.regex_safety import validate_secret_redaction_patterns
 from datacron.demo import run_demo
-from datacron.doctor import build_support_bundle, run_doctor
+from datacron.doctor import DoctorCheck, build_support_bundle, run_doctor
 from datacron.glossary import GlossaryImportError, import_glossary
 from datacron.i18n import DEFAULT_LOCALE
 from datacron.quality_check import run_quality_check
@@ -215,6 +218,59 @@ def audit_export(
     log_completion("audit_export", started)
 
 
+def _doctor_label_key(item: DoctorCheck) -> str:
+    """Return the label of one check: a backup nobody configured is not an OK.
+
+    Only the text changes; the status and the exit code stay.
+    """
+    if item.name == "backup" and item.status == "ok" and item.details.get("state") == "none":
+        return "cli.doctor.status_todo"
+    return f"cli.doctor.status_{item.status}"
+
+
+def _doctor_command(
+    remediation: str, vault: Path, memory: Path | None, checks: Sequence[DoctorCheck]
+) -> list[str]:
+    """Return the complete command behind a short fix, for the terminal only.
+
+    The diagnostic itself keeps the short form: it also goes to the panel and to
+    the support bundle, which hold no folder name. No command is printed when a
+    folder it would name is missing, or when the assistants do not agree on a
+    usable memory vault: pasting it would start an empty one somewhere else.
+    """
+    if not vault.is_dir():
+        return []
+    if memory is None:
+        # The shell names no memory vault: what doctor found in the client entries decides.
+        row = next((check for check in checks if check.name == "memory_root"), None)
+        if row is not None:
+            if "conflict" in row.details:
+                return []
+            memory = Path(str(row.details["memory_root"]))
+    dedicated = memory if memory is not None and memory != vault else None
+    if dedicated is not None and not dedicated.is_dir():
+        return []
+    options: list[tuple[str, Path | str]] = [("--vault", vault)]
+    if dedicated is not None:
+        options.append(("--memory-vault", dedicated))
+    commands = {
+        "doctor_check.index_absent_fix": ("datacron", "index"),
+        "doctor_check.index_invalid_fix": ("datacron", "reindex"),
+        "doctor_check.write_empty_fix": ("datacron", "setup", "--enable-write"),
+    }
+    for key, command in commands.items():
+        if remediation == t(key):
+            return command_lines(command, options)
+    # init takes no memory vault, so a dual layout gets no init command.
+    if dedicated is None and remediation == t("doctor_check.config_absent_fix"):
+        # The entries are read again: they can name a memory vault the report
+        # did not borrow, when the shell names another vault.
+        assistants = assistant_memory(vault)
+        if not assistants.uncertain and not assistants.roots:
+            return command_lines(("datacron", "init"), [("", vault)])
+    return []
+
+
 def doctor(
     vault: VaultOption = None,
     memory_vault: MemoryVaultOption = None,
@@ -252,10 +308,14 @@ def doctor(
     else:
         echo_line(t("cli.doctor.header", version=report.version, vault_root=report.vault_root))
         for item in report.checks:
-            status_label = t(f"cli.doctor.status_{item.status}")
+            status_label = t(_doctor_label_key(item))
             echo_line(f"  [{status_label}] {item.name}: {item.summary}")
             if item.remediation:
                 echo_line(t("cli.doctor.remediation", remediation=item.remediation))
+                for line in _doctor_command(
+                    item.remediation, vault_root, settings.memory_root, report.checks
+                ):
+                    echo_line(line)
         echo_line(t("cli.doctor.overall", status=t(f"cli.doctor.status_{report.overall}")))
     log_completion("doctor", started)
     if report.overall == "error":

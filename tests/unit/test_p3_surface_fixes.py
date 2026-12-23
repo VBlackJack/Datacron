@@ -90,6 +90,8 @@ def test_status_names_the_log_file_the_logger_writes(
 ) -> None:
     log_dir = tmp_path / "logs"
     monkeypatch.setenv("DATACRON_LOG_DIR", str(log_dir))
+    # status refuses a folder that does not exist.
+    (tmp_path / "vault").mkdir()
     reset_settings_cache()
     try:
         result = _runner.invoke(cli_app, ["status", "--vault", str(tmp_path / "vault")])

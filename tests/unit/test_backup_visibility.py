@@ -458,7 +458,10 @@ def test_the_uninstaller_removes_the_scheduled_backup_and_never_blocks() -> None
     command = remover.index("'backup schedule --remove'")
     step = remover[command : remover.index("'protocol uninstall", command)]
 
-    assert "Exec(" in step
+    assert "RunDatacronLogged(" in step
+    runner = _routine("RunDatacronLogged")
+    assert "ExecAndLogOutput(" in runner
+    assert "ewWaitUntilTerminated" in runner
     assert "Log(" in step
     assert "Abort" not in step
     assert "MsgBox" not in step

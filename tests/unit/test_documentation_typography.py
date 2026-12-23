@@ -63,6 +63,7 @@ _BINARY_SUFFIXES: Final[frozenset[str]] = frozenset(
 )
 _REQUIRED_NON_DOCS_FILES: Final[tuple[Path, ...]] = (
     _REPO_ROOT / "packaging" / "windows" / "datacron-installer.iss",
+    _REPO_ROOT / "packaging" / "windows" / "datacron-french.isl",
     _REPO_ROOT / "pyproject.toml",
     _REPO_ROOT / "docs" / "assets" / "architecture-overview.svg",
 )

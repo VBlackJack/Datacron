@@ -110,6 +110,7 @@ from datacron.cli_support import (
     EXIT_FAILURE,
     EXIT_USAGE_ERROR,
     bind_cli_vault,
+    command_lines,
     confirm,
     fail,
     stopping_on_abort,
@@ -147,6 +148,12 @@ __all__ = ["register_backup_commands"]
 # Replaced by tests so that no command ever reaches the real task scheduler.
 _SCHEDULE_RUNNER: scheduler.Runner | None = None
 _CONFIGURE_COMMAND: Final[tuple[str, ...]] = ("datacron", "backup", "configure", "--destination")
+_INCLUDE_DOCS_COMMAND: Final[tuple[str, ...]] = (
+    "datacron",
+    "backup",
+    "configure",
+    "--include-docs",
+)
 # Distinct from a failure: an archive exists, and something is missing from it.
 _LOGGER = get_logger("cli.backup")
 EXIT_BACKUP_INCOMPLETE: Final[int] = 3
@@ -207,6 +214,21 @@ def _notice_rows(notices: Sequence[Notice]) -> list[dict[str, str]]:
 
 def _problem_rows(problems: Sequence[Problem]) -> list[dict[str, str]]:
     return [{"path": f"{p.role}/{p.path}", "reason": p.reason} for p in problems]
+
+
+def _vault_args(vault: Path | str, memory: Path | str | None) -> list[tuple[str, Path | str]]:
+    options: list[tuple[str, Path | str]] = [("--vault", vault)]
+    if memory is not None and str(memory) not in ("", str(vault)):
+        options.append(("--memory-vault", memory))
+    return options
+
+
+def _show_command(
+    words: Sequence[str], vault: Path | str, memory: Path | str | None, *, err: bool = True
+) -> None:
+    """Print, under a message that names a command, that command for this vault."""
+    for line in command_lines(words, _vault_args(vault, memory)):
+        typer.echo(line, err=err)
 
 
 def _show_problems(problems: Sequence[Problem]) -> None:
@@ -475,6 +497,8 @@ def _show_import_warnings(result: ImportResult) -> None:
         _warn([Notice("backup.notice.folders_merged", params)])
     if manifest.pending_operation:
         _warn([Notice("backup.notice.restored_pending")])
+        if result.restored:
+            _show_command(("datacron", "ops", "inspect"), result.vault_root, result.memory_root)
     if manifest.journal_torn_tail:
         _warn([Notice("backup.notice.journal_torn")])
     if not manifest.history_included:
@@ -492,6 +516,7 @@ def _show_restored(
         typer.echo(t("cli.backup.indexed", count=notes))
     else:
         _warn([Notice("backup.notice.index_failed", {"detail": index_error})])
+        _show_command(("datacron", "reindex"), result.vault_root, result.memory_root)
     for message in client_messages:
         typer.secho(message, fg=typer.colors.YELLOW, err=True)
 
@@ -618,7 +643,9 @@ def _choose_destination(sources: VaultSources, kept: str | None = None) -> Path:
     lines = _suggestion_lines(found)
     if not _interactive():
         placeholder = t("cli.backup.folder_placeholder")
-        command = " ".join((*_CONFIGURE_COMMAND, f'"{placeholder}"'))
+        words = (*_CONFIGURE_COMMAND, f'"{placeholder}"')
+        lines_to_paste = command_lines(words, _vault_args(sources.vault_root, sources.memory_base))
+        command = "\n  ".join(line.strip() for line in lines_to_paste) or " ".join(words)
         listed = "\n".join(lines) or f"  {t('cli.backup.no_suggestion')}"
         fail(
             t("cli.backup.destination_required", suggestions=listed, command=command),
@@ -713,6 +740,7 @@ def _ask_documents(sources: VaultSources) -> bool:
     if _interactive():
         return confirm(_text("cli.backup.documents_question", params), default=True)
     typer.secho(_text("cli.backup.documents_not_taken", params), fg=typer.colors.YELLOW, err=True)
+    _show_command(_INCLUDE_DOCS_COMMAND, sources.vault_root, sources.memory_base)
     return False
 
 
@@ -768,7 +796,11 @@ def _acknowledge_synced(
     if given:
         return
     if not _interactive():
-        raise BackupError("backup.error.acknowledge_required", path=str(destination))
+        added = command_lines(
+            ["--acknowledge-cleartext"], _vault_args(sources.vault_root, sources.memory_base)
+        )
+        refusal = _text("backup.error.acknowledge_required", {"path": str(destination)})
+        fail("\n".join([refusal, *([t("cli.command.add_this"), *added] if added else [])]))
     if not confirm(t("cli.backup.cleartext_prompt"), default=False):
         raise BackupError("backup.error.cancelled")
 
@@ -1292,7 +1324,7 @@ def _change_row(changed: Path | None) -> dict[str, str]:
     return {} if changed is None else {"memory_vault_changed": str(changed)}
 
 
-def _show_outcome(name: str, outcome: RunOutcome) -> None:
+def _show_outcome(name: str, outcome: RunOutcome, profile: BackupProfile) -> None:
     _warn(outcome.notices)
     _show_problems(outcome.problems)
     if outcome.status == STATUS_NOT_DUE:
@@ -1304,6 +1336,7 @@ def _show_outcome(name: str, outcome: RunOutcome) -> None:
             typer.echo(t("cli.backup.written", path=record.path))
         if outcome.documents_left_out:
             typer.echo(t("cli.backup.documents_left_out", count=outcome.documents_left_out))
+            _show_command(_INCLUDE_DOCS_COMMAND, profile.vault_root, profile.memory_root, err=False)
 
 
 @backup_app.command("run", help=t("cli.backup.run_help"))
@@ -1356,7 +1389,7 @@ def run_command(
         busy = busy or outcome.status == STATUS_BUSY
         if as_json:
             continue
-        _show_outcome(name, outcome)
+        _show_outcome(name, outcome, profile)
     if as_json:
         _echo_json(rows)
     if failed:
@@ -1423,11 +1456,11 @@ def _archive_standing(profile: BackupProfile) -> tuple[str, str | None]:
         headline = "cli.backup.status"
     elif any(r.kind == KIND_DESTINATION and r.created >= last for r in failed):
         headline = "cli.backup.status_damaged"
-    elif _newer_copy(local, best) is not None:
+    elif local is not None and local.created >= last and _newer_copy(local, best) is not None:
         headline = "cli.backup.status_missing_at_destination"
     else:
         headline = "cli.backup.status_missing"
-    remains = _what_remains(destination, best, local, current=current, failed=bool(failed))
+    remains = _what_remains(destination, good, current=current, failed=bool(failed))
     if remains is not None:
         lines.append(remains)
     return headline, "\n".join(lines) or None
@@ -1442,21 +1475,28 @@ def _newer_copy(local: ArchiveRecord | None, best: ArchiveRecord | None) -> Arch
 
 def _what_remains(
     destination: Path,
-    best: ArchiveRecord | None,
-    local: ArchiveRecord | None,
+    good: Sequence[ArchiveRecord],
     *,
     current: bool,
     failed: bool,
 ) -> str | None:
     """Return the sentences about the newest archive that can still be used."""
+    local = _newest([record for record in good if record.kind == KIND_LOCAL])
+    kept = [record for record in good if record.kind == KIND_DESTINATION]
+    best = _newest(kept)
+    # What the folder in use holds; an older archive elsewhere does not speak for it.
+    here = _newest([record for record in kept if record.directory == str(destination)])
+    nothing = "cli.backup.none_usable" if failed else "cli.backup.none_present"
     if best is not None:
         former = best.directory != str(destination)
         copy = _newer_copy(local, best)
         # A newer copy here: the older archive is not the newest one left.
         if copy is not None and not current:
             lines = [_text("cli.backup.local_copy_present", {"path": copy.path})]
-            if not former:
-                lines.append(_text("cli.backup.newest_missing", {"date": best.created}))
+            if here is not None:
+                lines.append(_text("cli.backup.newest_missing", {"date": here.created}))
+            else:
+                lines.append(_text(nothing, {"path": destination}))
             return "\n".join(lines)
         # A former folder holds it: say where, so nobody looks at the destination.
         if former:
@@ -1464,8 +1504,7 @@ def _what_remains(
         return None if current else _text("cli.backup.newest_missing", {"date": best.created})
     if local is not None:
         return _text("cli.backup.only_local", {"path": destination, "copy": local.path})
-    key = "cli.backup.none_usable" if failed else "cli.backup.none_present"
-    return _text(key, {"path": destination})
+    return _text(nothing, {"path": destination})
 
 
 def _show_status(status: BackupStatus, profile: BackupProfile) -> None:

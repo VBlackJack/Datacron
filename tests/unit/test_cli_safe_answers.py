@@ -36,6 +36,7 @@ from datacron.backup.settings import ENV_BACKUP_CONFIG, read_profiles
 from datacron.cli import app
 from datacron.cli_locale import ENV_CLI_LANG
 from datacron.i18n import t
+from datacron.installers.mcp_clients import ClientTarget
 
 from .backup_vaults import Vaults, make_vaults
 
@@ -825,6 +826,27 @@ def test_a_newer_local_copy_is_named_before_an_archive_of_a_former_folder(
     assert t("cli.backup.local_copy_present", locale=language, path=copy) in result.output
     former = t("cli.backup.in_former_folder", locale=language, path=path, archive=first)
     assert former not in result.output
+    # The folder in use holds none, and the command that fills it is given.
+    assert t("cli.backup.none_present", locale=language, path=path) in result.output
+
+
+def test_an_older_local_copy_is_not_said_to_be_the_one_missing_at_the_destination(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cloud = _move_to_a_synced_folder(vaults, tmp_path, monkeypatch)
+    _invoke("backup", "run")
+    (copy,) = _local_copies()
+    destination = tmp_path / "plain"
+    _configured(vaults, destination)
+    _later_run(vaults, 1)
+    for sent in [*destination.rglob("*.zip"), *cloud.rglob("*.zip")]:
+        sent.unlink()
+
+    result = _invoke("backup", "list")
+
+    assert _headline("en", "cli.backup.status_missing") in result.output
+    assert _headline("en", "cli.backup.status_missing_at_destination") not in result.output
+    assert t("cli.backup.only_local", path=destination.resolve(), copy=copy) in result.output
 
 
 def test_a_newer_local_copy_is_named_beside_an_older_archive_of_the_destination(
@@ -920,13 +942,18 @@ def test_damaged_settings_are_said_before_the_first_question(
     assert settings_file.read_text(encoding="utf-8") == "{broken"
 
 
+_TARGET = ClientTarget("cursor", "Cursor", "user", Path("mcp.json"), "json-mcpservers")
+
+
 @pytest.mark.parametrize("language", ["en", "fr"])
 def test_a_stopped_unregister_removes_nothing(
     monkeypatch: pytest.MonkeyPatch, language: str
 ) -> None:
     monkeypatch.setenv(ENV_CLI_LANG, language)
     removed: list[object] = []
-    monkeypatch.setattr(cli, "discover_unregistration_targets", lambda **_kwargs: [object()])
+    monkeypatch.setattr(cli, "discover_unregistration_targets", lambda **_kwargs: [_TARGET])
+    # The file holds a Datacron entry, so there is something to ask about.
+    monkeypatch.setattr(cli, "read_datacron_env", lambda _target: {})
     monkeypatch.setattr(cli, "unregister_targets", removed.append)
 
     result = _invoke("unregister", "--scope", "user", keys="", expect=1)
