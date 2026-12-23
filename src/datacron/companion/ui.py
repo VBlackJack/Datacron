@@ -697,6 +697,8 @@ _HTML_BODY: Final[str] = """
         <p class="hint" id="compact-preview-required" data-i18n="app.disabled_preview_required"
           hidden></p>
         <p class="hint" id="compact-write-off" data-i18n="app.disabled_write_off" hidden></p>
+        <p class="hint" id="compact-nothing" data-i18n="app.disabled_nothing_to_archive"
+          hidden></p>
         <p class="hint" id="compact-output-hint" data-i18n="graph.compaction_hint"></p>
         <div id="compact-output" tabindex="0" role="region" aria-labelledby="compact-title"
           class="mono-box panel" hidden></div>
@@ -1263,8 +1265,9 @@ async function runCompactionPreview() {
   });
   renderCompaction(out);
   COMPACT_PREVIEW = previewKey;
-  const found = Math.max(0,
-    (out.candidate_journals || []).length - (out.skipped_notes || []).length);
+  const aside = new Set((out.skipped_notes || []).map((note) => note.rel_path));
+  const found = (out.candidate_journals || [])
+    .filter((note) => !aside.has(note.rel_path)).length;
   COMPACT_EMPTY = out.dry_run && Array.isArray(out.candidate_journals) && !found
     ? previewKey : null;
   focusAfterAction(document.getElementById("compact-output"));
@@ -1351,12 +1354,13 @@ function clearLockExplanation(el) {
   if (el.id === "btn-compact-apply") showLockHint("");
 }
 
-// The two reasons with no banner are written under the compaction buttons: a tooltip is out
+// The reasons with no banner are written under the compaction buttons: a tooltip is out
 // of reach of a keyboard or a finger. Returns the id of the sentence now shown, if any.
 function showLockHint(reasonKey) {
   const ids = {
     [PREVIEW_REQUIRED_REASON_KEY]: "compact-preview-required",
-    "app.disabled_write_off": "compact-write-off"
+    "app.disabled_write_off": "compact-write-off",
+    "app.disabled_nothing_to_archive": "compact-nothing"
   };
   Object.values(ids).forEach((id) => {
     const hint = document.getElementById(id);
@@ -2243,6 +2247,7 @@ const TOOL_WORDS = {
   revert_note: () => i18nText("inbox.op_restore"),
   apply_organization_manifest: () => i18nText("inbox.op_move"),
   compact_vault_memory: () => i18nText("inbox.op_summary"),
+  compact_memory_source: () => i18nText("inbox.op_archive_mark"),
   datacron_ops_repair: () => i18nText("inbox.op_repair"),
   datacron_ops_repair_id: () => i18nText("inbox.op_repair")
 };
@@ -2260,9 +2265,10 @@ function actorWord(actor) {
 }
 
 // Marking a journal note as archived is the same tool as writing the monthly summary.
+const ARCHIVE_MARK_OP = "compact_memory_source";
+
 function changeWord(change) {
-  return change.op === "compact_memory_source"
-    ? i18nText("inbox.op_archive_mark") : toolWord(change.tool);
+  return toolWord(change.op === ARCHIVE_MARK_OP ? change.op : change.tool);
 }
 
 // One line of the inbox or the history: what was done, when, by whom, to which note.
@@ -3302,7 +3308,7 @@ const INBOX = {
   rows: [], total: 0, stateHash: null, writesEnabled: false, selected: null, loaded: false,
   diff: null, filtered: false, unreviewedOnly: true, tools: [], actors: [],
   // The typed filters the rows were asked with, and the note a restore just put back.
-  applied: null, activeFilters: 0, restored: ""
+  applied: null, params: "", activeFilters: 0, restored: ""
 };
 const INBOX_TEXT_FILTERS = ["inp-inbox-note", "inp-inbox-tool", "inp-inbox-actor"];
 
@@ -3314,6 +3320,24 @@ function typedFilters() {
 // A filter typed and not applied yet: the rows on screen are not those it names.
 function notePendingFilters() {
   FILTERS_PENDING = INBOX.loaded && INBOX.applied !== null && typedFilters() !== INBOX.applied;
+}
+
+// A filter left is applied once the click that left its field has been handled: a button
+// that a load disables would never receive it.
+const FILTER_APPLY_DELAY_MS = 10;
+let FILTER_APPLY_TIMER = null;
+let POINTER_HELD = false;
+
+// Waits for the pointer and for a running action. A field the person is back in waits
+// until it is left again.
+function applyFilterSoon(field, apply) {
+  clearTimeout(FILTER_APPLY_TIMER);
+  FILTER_APPLY_TIMER = setTimeout(() => {
+    notePendingFilters();
+    if (!FILTERS_PENDING || (field && document.activeElement === field)) return;
+    if (BUSY || POINTER_HELD) applyFilterSoon(field, apply);
+    else apply();
+  }, FILTER_APPLY_DELAY_MS);
 }
 
 // Words are compared without case nor accents, as the server compares them.
@@ -3349,7 +3373,8 @@ function inboxFilterParams(offset) {
   // The rows show words: a typed word stands for the tools it names.
   const typed = foldText(params.get("tool"));
   const named = typed ? INBOX.tools.filter((tool) =>
-    foldText(tool).includes(typed) || foldText(toolWord(tool)).includes(typed)) : [];
+    foldText(tool).includes(typed) || foldText(toolWord(tool)).includes(typed) ||
+    (tool === ARCHIVE_MARK_OP && foldText("compact_vault_memory").includes(typed))) : [];
   if (named.length) {
     params.delete("tool");
     params.set("tools", named.join(","));
@@ -3403,10 +3428,24 @@ function inboxRowStateKey(row) {
   return row.reviewed ? "inbox.row_reviewed" : "inbox.row_unreviewed";
 }
 
+function rowsToReview() {
+  return INBOX.rows.filter((row) => !row.reviewed && !row.own && !row.taken_back);
+}
+
 // The changes on screen still to review: the only ones a bulk mark names.
 function shownToReview() {
-  return INBOX.rows.filter((row) => !row.reviewed && !row.own && !row.taken_back)
-    .map((row) => row.operation_id).slice(0, INBOX_MARK_MAX);
+  return rowsToReview().map((row) => row.operation_id).slice(0, INBOX_MARK_MAX);
+}
+
+// What a bulk mark of so many changes leaves to review, or nothing.
+function leftToReview(named) {
+  let left = 0;
+  if (INBOX.unreviewedOnly) left = INBOX.total - named;
+  else if (INBOX.rows.length < INBOX.total) return i18nText("inbox.review_all_left_unknown");
+  else left = rowsToReview().length - named;
+  if (left <= 0) return "";
+  return pluralText(INBOX.filtered
+    ? "inbox.review_all_left_filtered" : "inbox.review_all_left", left, {});
 }
 
 function renderReviewAll() {
@@ -3564,7 +3603,7 @@ function renderInboxDiff(result) {
     box.textContent = result.text;
   } else if (result.status === "earlier") {
     box.hidden = !result.text;
-    note.textContent = i18nText("inbox.diff_earlier");
+    note.textContent = i18nText(result.text ? "inbox.diff_earlier" : "inbox.diff_earlier_empty");
     box.textContent = result.text;
   } else {
     // The text first; the header lines are announced below, never silently left out.
@@ -3583,8 +3622,9 @@ function renderInboxDiff(result) {
     } else if (result.line_endings_only) {
       note.textContent = i18nText("inbox.diff_line_endings_only");
     } else if (result.blank_lines_only) {
-      note.textContent = [i18nText("inbox.diff_blank_only"),
-        result.technical_changed ? changeSummary(result) : ""].filter(Boolean).join(" ");
+      note.textContent = result.technical_changed
+        ? i18nText("inbox.diff_blank_in_text") + " " + changeSummary(result, true)
+        : i18nText("inbox.diff_blank_only");
     } else if (!result.diff) {
       note.textContent = i18nText("inbox.diff_empty");
     } else {
@@ -3605,7 +3645,7 @@ function appendDiffLine(box, className, text) {
 }
 
 // Counts of text lines, then what changed outside the text.
-function changeSummary(result) {
+function changeSummary(result, afterText) {
   const textChanged = Boolean(result.text_added || result.text_removed);
   const parts = [];
   if (textChanged) {
@@ -3613,7 +3653,8 @@ function changeSummary(result) {
       inboxPlural("inbox.diff_removed", result.text_removed) + ".");
   }
   if (result.technical_changed) {
-    parts.push(i18nText(textChanged ? "inbox.technical_too" : "inbox.technical_only"));
+    parts.push(i18nText(textChanged || afterText
+      ? "inbox.technical_too" : "inbox.technical_only"));
     const values = (result.technical_values || []).map(headerChange).join("; ");
     const fields = values || (result.technical_fields || []).join(", ") ||
       (result.technical_date_only ? i18nText("inbox.technical_date") : "");
@@ -3630,7 +3671,14 @@ function headerValue(value) {
     return i18nText("inbox.value_none");
   }
   if (typeof value === "boolean") return i18nText(value ? "inbox.value_yes" : "inbox.value_no");
-  return Array.isArray(value) ? value.map(headerValue).join(", ") : String(value);
+  if (Array.isArray(value)) return value.map(headerValue).join(", ");
+  if (typeof value !== "object") return String(value);
+  // A value the server shortened says so, and a long list says how much it leaves out.
+  if (value.items) {
+    return pluralText("inbox.value_more", value.more,
+      { items: value.items.map(headerValue).join(", ") });
+  }
+  return formatText(i18nText("inbox.value_cut"), { value: value.cut });
 }
 
 // A header field by its plain name, with what it held before and holds now.
@@ -3691,6 +3739,9 @@ function clearInboxDetail() {
   const box = document.getElementById("inbox-diff");
   box.replaceChildren();
   box.hidden = true;
+  const after = document.getElementById("inbox-diff-after");
+  after.textContent = "";
+  after.hidden = true;
   document.getElementById("inbox-detail-note").textContent = i18nText("inbox.diff_hint");
   renderTechnical(null);
   renderInboxActions("");
@@ -3792,8 +3843,11 @@ async function loadInbox(append) {
   const offset = append ? INBOX.rows.length : 0;
   const list = document.getElementById("inbox-list");
   if (!append && !INBOX.rows.length) list.textContent = i18nText("app.loading");
-  const params = inboxFilterParams(offset);
-  const asked = typedFilters();
+  // Further rows follow the filters of those on screen, never filters typed since.
+  const further = append && INBOX.applied !== null;
+  const params = further ? new URLSearchParams(INBOX.params) : inboxFilterParams(offset);
+  if (further) params.set("offset", String(offset));
+  const asked = further ? INBOX.applied : typedFilters();
   let res = null;
   try {
     res = await apiCall("/api/inbox?" + params.toString());
@@ -3820,6 +3874,10 @@ async function loadInbox(append) {
 function takeInbox(res, params, asked, append) {
   INBOX.rows = append ? INBOX.rows.concat(res.operations) : res.operations;
   INBOX.applied = asked;
+  const kept = new URLSearchParams(params.toString());
+  kept.delete("offset");
+  kept.delete("limit");
+  INBOX.params = kept.toString();
   INBOX.activeFilters = ["note", "actor"].filter((name) => params.has(name)).length +
     (params.has("tool") || params.has("tools") ? 1 : 0) +
     ((params.get("since") || "all") !== "all" ? 1 : 0);
@@ -3926,12 +3984,8 @@ async function reviewShownChanges() {
   notePendingFilters();
   if (!ids.length || FILTERS_PENDING) return;
   // Changes not on screen are not marked: the question says so.
-  let question = pluralText("inbox.review_all_confirm", ids.length, {});
-  if (INBOX.rows.length < INBOX.total) {
-    question += " " + (INBOX.unreviewedOnly
-      ? pluralText("inbox.review_all_left", INBOX.total - ids.length, {})
-      : i18nText("inbox.review_all_left_unknown"));
-  }
+  const question = [pluralText("inbox.review_all_confirm", ids.length, {}),
+    leftToReview(ids.length)].filter(Boolean).join(" ");
   if (!window.confirm(question)) return;
   const res = await postReviewMarks({ operation_ids: ids, reviewed: true });
   clearInboxDetail();
@@ -3960,6 +4014,9 @@ async function revertInboxRow() {
     return;
   }
   const position = INBOX.rows.findIndex((item) => item.operation_id === row.operation_id);
+  // The rows after this one, then those before, nearest first: the restore may remove some.
+  const neighbours = INBOX.rows.slice(position + 1)
+    .concat(INBOX.rows.slice(0, position).reverse()).map((item) => item.operation_id);
   // The hash the person saw is sent as it is. A conflict ends the attempt: the list is
   // reloaded for the person to look again, never retried with a fresh hash.
   let res = null;
@@ -4007,11 +4064,11 @@ async function revertInboxRow() {
     renderInboxActions("");
   }
   // The detail keeps the change when it is still listed; otherwise the next row is reached.
-  const next = INBOX.rows[position] || INBOX.rows[position - 1];
+  const next = neighbours.find((id) => INBOX.rows.some((item) => item.operation_id === id));
   const review = document.getElementById("btn-inbox-review");
   focusAfterAction(inboxSelectedRow()
     ? (review.hidden ? document.getElementById("inbox-detail-title") : review)
-    : (next && inboxRowElement(next.operation_id)) || document.getElementById("inbox-list"));
+    : (next && inboxRowElement(next)) || document.getElementById("inbox-list"));
   setStatus(key === "inbox.revert_done"
     ? formatText(i18nText("inbox.revert_done_named"), { title: row.title || row.rel_path })
     : i18nText(key));
@@ -5248,6 +5305,10 @@ function renderSearchError(listEl, error) {
   headline.textContent = parts.headline;
   listEl.appendChild(title);
   listEl.appendChild(headline);
+  // Here the program knows that the notes changed: the way to it, with no "if".
+  if (error && error.code === "search_index_stale") {
+    offerIndexUpdate(listEl, LAST_SEARCH_REQUEST || {}, true);
+  }
   if (parts.reference) {
     const ref = document.createElement("p");
     ref.textContent = formatText(i18nText("search.error_reference"), {
@@ -5371,13 +5432,15 @@ function searchButton(listEl, label, action) {
 }
 
 // Notes written just now may not be in the index yet: a possibility, with the way to it.
-function offerIndexUpdate(listEl, request) {
+function offerIndexUpdate(listEl, request, known) {
   const sync = document.getElementById("btn-sync-inc");
   if (sync.dataset.locked) return;
-  const line = document.createElement("p");
-  line.className = "hint";
-  line.textContent = i18nText("search.maybe_not_indexed");
-  listEl.appendChild(line);
+  if (!known) {
+    const line = document.createElement("p");
+    line.className = "hint";
+    line.textContent = i18nText("search.maybe_not_indexed");
+    listEl.appendChild(line);
+  }
   searchButton(listEl, i18nText("search.update_index"), async () => {
     const { out, stale } = await updateIndex(false);
     await runSearch(request);
@@ -5650,8 +5713,23 @@ const SKIP_REASONS = [
   [/block YAML mapping/, "graph.reason_header_shape"]
 ];
 
+// The writer's secret refusal, which may stand inside a longer sentence.
+const SECRET_REASONS = [
+  [/Write refused: [\\w ]+ matches a secret redaction rule while block_secret_writes is enabled\\./,
+    "graph.reason_secret"],
+  [/Write refused: redaction timeout, .*? while block_secret_writes is enabled\\./,
+    "graph.reason_secret_timeout"]
+];
+
 // A reason nothing here knows is shown as the engine wrote it.
 function skipReason(reason) {
+  const secret = SECRET_REASONS.find(([pattern]) => pattern.test(reason || ""));
+  if (secret) {
+    return reason.replace(secret[0], (match, offset, whole) => {
+      const said = i18nText(secret[1]);
+      return whole.charAt(offset + match.length) === ";" ? said.replace(/\\.$/, "") : said;
+    });
+  }
   const known = SKIP_REASONS.find(([pattern]) => pattern.test(reason || ""));
   return known ? i18nText(known[1]) : reason;
 }
@@ -5865,7 +5943,8 @@ window.addEventListener("DOMContentLoaded", () => {
     input.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") {
         ev.preventDefault();
-        reloadInbox();
+        if (BUSY) applyFilterSoon(null, reloadInbox);
+        else reloadInbox();
       }
     });
     input.addEventListener("input", () => {
@@ -5873,10 +5952,13 @@ window.addEventListener("DOMContentLoaded", () => {
       refreshActionAvailability();
     });
     // Leaving the field applies it, as choosing a period does.
-    input.addEventListener("change", () => {
-      notePendingFilters();
-      if (!BUSY && FILTERS_PENDING) reloadInbox();
+    ["change", "blur"].forEach((name) => {
+      input.addEventListener(name, () => applyFilterSoon(input, reloadInbox));
     });
+  });
+  window.addEventListener("pointerdown", () => { POINTER_HELD = true; }, true);
+  ["pointerup", "pointercancel", "dragend"].forEach((name) => {
+    window.addEventListener(name, () => { POINTER_HELD = false; }, true);
   });
   const clearBtn = document.getElementById("btn-inbox-clear");
   clearBtn.addEventListener("click", () => runAction(clearBtn, async () => {
@@ -5919,6 +6001,8 @@ window.addEventListener("DOMContentLoaded", () => {
     if (el) el.addEventListener("change", updateVaultCfgSaveState);
   });
   window.addEventListener("keydown", (ev) => {
+    // A pointer released outside the window never says so.
+    POINTER_HELD = false;
     if (ev.key === "F5") { ev.preventDefault(); runAction(globalRefreshBtn, refreshAndAnnounce); }
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
       ev.preventDefault();

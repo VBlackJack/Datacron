@@ -16,6 +16,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -23,8 +25,11 @@ import pytest
 
 from datacron.backup.settings import ENV_BACKUP_CONFIG
 from datacron.companion import api as companion_api
+from datacron.companion import inbox as companion_inbox
 from datacron.companion.api import companion_i18n_bundle, get_companion_history
 from datacron.companion.inbox import (
+    _split_header,
+    _technical_changes,
     _text_changes,
     get_companion_inbox_diff,
     revert_companion_inbox,
@@ -676,7 +681,7 @@ out.odd = show({ note_matches: 1, shown_matches: true, snippet: "2 ** 3" }).text
     assert out["body"] == ["Head\nThe ", "word", "."]
     assert "2 ** 3" in out["odd"]
     assert out["row"] == "Found in a title only"
-    assert "2 passages of this note hold the word." in out["elsewhere"]
+    assert "2 passages of this note hold what you searched for." in out["elsewhere"]
 
 
 def test_the_french_preview_spaces_its_colons() -> None:
@@ -708,7 +713,7 @@ out.text = byId("graph-output").textContent;
 
     text = out["text"]
     assert text.index("This is not an error.") < text.index("alone.md")
-    assert "Journal notes and archived notes are not counted here." in text
+    assert "Journal notes and monthly summaries are not counted here." in text
     assert "To repair a broken link" in text
     assert "hub.md" in text
     assert "idle.md" not in text
@@ -802,23 +807,22 @@ def test_a_restore_moves_on_to_the_next_row(tmp_path: Path) -> None:
         _ROW
         + """
 let done = false;
-const second = row({ operation_id: "op-2", title: "B" });
-routes["/api/inbox"] = () => listing(done ? [second] : [row(), second]);
+const rows = ["new", "op-1", "op-3", "op-4"].map((id) => row({ operation_id: id, title: id }));
+routes["/api/inbox"] = () => listing(done ? rows.slice(2) : rows);
 routes["/api/inbox/revert"] = () => { done = true; return [200, { indexed: true }]; };
 routes["/api/inbox/diff"] = () => [200, { status: "unavailable" }];
 routes["/api/inbox/review"] = () => [200, { state_hash: "s2" }];
 await click("btn-inbox-reload");
 INBOX.selected = "op-1";
 let focused = "";
-const real = inboxRowElement;
 inboxRowElement = (id) => ({ focus: () => { focused = id; }, isConnected: true,
-  disabled: false, hidden: false }) || real(id);
+  disabled: false, hidden: false });
 await runAction(null, revertInboxRow);
 out.focused = focused;
 """,
     )
 
-    assert out["focused"] == "op-2"
+    assert out["focused"] == "op-3"
 
 
 @needs_node
@@ -826,11 +830,17 @@ def test_another_result_drops_the_copy_warning_of_the_one_before(tmp_path: Path)
     out = _run_page(
         tmp_path,
         """
+const found = (title) => ({ note_title: title, note_rel_path: title + ".md",
+  source_vault: "docs", snippet: "x" });
+renderSearchResults({ results: [found("a"), found("b")] });
+const rows = byId("search-results-list").children.filter(
+  (c) => String(c.className).startsWith("list-item"));
+const choose = async (row) => { row.listeners.click.forEach((fn) => fn()); await settle(); };
 setStatus(i18nText("mcp.copy_failed"), "warn");
-forgetCopyFailure();
+await choose(rows[1]);
 out.after = byId("status-error").textContent;
 setStatus("Another failure", true);
-forgetCopyFailure();
+await choose(rows[0]);
 out.other = byId("status-error").textContent;
 """,
     )
@@ -850,3 +860,379 @@ out.other = byId("status-error").textContent;
 )
 def test_the_layout_cuts_nothing_and_keeps_the_buttons_in_sight(rule: str) -> None:
     assert rule in render_companion_html("token")
+
+
+# --- after the review of the lot ------------------------------------------------------
+
+_FIELD = """
+const field = byId("inp-inbox-note");
+const fire = async (name) => {
+  (field.listeners[name] || []).forEach((fn) => fn());
+  await settle();
+};
+const asked = [];
+const real = apiCall;
+apiCall = (path, ...rest) => { asked.push(path); return real(path, ...rest); };
+const lists = () => asked.filter((p) => p.startsWith("/api/inbox?") && !p.includes("count_only"));
+"""
+
+
+@needs_node
+def test_more_rows_follow_the_filters_of_the_rows_on_screen(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROW
+        + _FIELD
+        + """
+let page = 0;
+routes["/api/inbox"] = () => { page += 1; return [200, {
+  operations: [row({ operation_id: "op-" + page })], total: 80, state_hash: "s",
+  writes_enabled: true, tools: [], actors: [] }]; };
+await click("btn-inbox-reload");
+field.value = "ab";
+await fire("input");
+asked.length = 0;
+await click("btn-inbox-more");
+out.asked = lists();
+const button = byId("btn-inbox-review-all");
+out.after = [button.disabled, byId("inbox-filters-summary").textContent, INBOX.rows.length];
+""",
+    )
+
+    assert out["asked"] == ["/api/inbox?unreviewed=true&since=all&offset=1"]
+    assert out["after"] == [True, "Filters", 2]
+
+
+@needs_node
+def test_a_filter_left_by_a_click_waits_for_it(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROW
+        + _FIELD
+        + """
+routes["/api/inbox"] = () => listing([row()]);
+await click("btn-inbox-reload");
+asked.length = 0;
+field.value = "fait-1";
+windowListeners.pointerdown();
+await fire("change");
+out.held = [lists().length, byId("btn-inbox-clear").disabled];
+windowListeners.pointerup();
+byId("btn-inbox-clear").listeners.click.forEach((fn) => fn());
+await settle();
+await settle();
+out.filtered = lists().filter((p) => p.includes("note=")).length;
+out.value = field.value;
+""",
+    )
+
+    assert out["held"] == [0, False]
+    assert (out["filtered"], out["value"]) == (0, "")
+
+
+@needs_node
+def test_a_filter_entered_during_an_action_applies_when_it_ends(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROW
+        + _FIELD
+        + """
+routes["/api/inbox"] = () => listing([row()]);
+await click("btn-inbox-reload");
+asked.length = 0;
+let release;
+const running = runAction(null, () => new Promise((resolve) => { release = resolve; }));
+field.value = "ab";
+document.activeElement = field;
+field.listeners.keydown.forEach((fn) => fn({ key: "Enter", preventDefault() {} }));
+await settle();
+out.during = lists().length;
+release();
+await running;
+await settle();
+out.after = lists().filter((p) => p.includes("note=ab")).length;
+""",
+    )
+
+    assert (out["during"], out["after"]) == (0, 1)
+
+
+@needs_node
+def test_a_change_marked_as_reviewed_takes_its_whole_detail_with_it(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROW
+        + """
+routes["/api/inbox"] = () => listing([row()]);
+routes["/api/inbox/diff"] = () => [200, { status: "created", text: "T", content: "T",
+  has_header: true }];
+routes["/api/inbox/review"] = () => [200, { reviewed: true, state_hash: "s2" }];
+await click("btn-inbox-reload");
+await runAction(null, () => openInboxRow("op-1"));
+const after = byId("inbox-diff-after");
+out.open = after.hidden;
+await click("btn-inbox-review");
+out.gone = [after.hidden, after.textContent];
+""",
+    )
+
+    assert out["open"] is False
+    assert out["gone"] == [True, ""]
+
+
+@needs_node
+@pytest.mark.parametrize(
+    ("aside", "locked", "said"),
+    [
+        ("j/two.md", False, "Preview finished, 1 journal note would be archived."),
+        ("j/one.md", True, "Preview finished, 0 journal notes would be archived."),
+    ],
+)
+def test_a_note_left_aside_is_counted_once_in_both_shapes(
+    tmp_path: Path, aside: str, locked: bool, said: str
+) -> None:
+    out = _run_page(
+        tmp_path,
+        f"""
+routes["/api/compact-memory"] = () => [200, {{ dry_run: true, older_than_days: 30,
+  candidate_journals: [{{ rel_path: "j/one.md" }}],
+  skipped_notes: [{{ rel_path: "{aside}", reason: "x" }}] }}];
+APP_STATE.read_only = false;
+APP_STATE.profile_write_enabled = true;
+byId("inp-compact-days").value = "30";
+await runAction(null, runCompactionPreview);
+out.locked = Boolean(byId("btn-compact-apply").dataset.locked);
+out.said = byId("status-message").textContent;
+""",
+    )
+
+    assert out == {"locked": locked, "said": said}
+
+
+@needs_node
+def test_the_reason_of_an_empty_preview_is_a_visible_line(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+routes["/api/compact-memory"] = () => [200, { dry_run: true, older_than_days: 30,
+  candidate_journals: [], skipped_notes: [] }];
+APP_STATE.read_only = false;
+APP_STATE.profile_write_enabled = true;
+byId("inp-compact-days").value = "30";
+await runAction(null, runCompactionPreview);
+out.shown = [byId("compact-nothing").hidden, byId("compact-preview-required").hidden,
+  byId("btn-compact-apply").getAttribute("aria-describedby")];
+""",
+    )
+
+    assert out["shown"] == [False, True, "compact-nothing"]
+
+
+@needs_node
+def test_an_index_known_to_be_out_of_date_offers_its_update(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const asked = [];
+routes["/api/search"] = (body) => { asked.push(body.query); return [200, asked.length === 1
+  ? { error: { code: "search_index_stale", message: "changed" } } : { results: [] }]; };
+routes["/api/sync"] = () => [200, { stats: {} }];
+byId("inp-search-query").value = "word";
+await click("btn-search-run");
+const list = byId("search-results-list");
+out.text = list.textContent;
+list.children.find((c) => c.textContent === "Update the index")
+  .listeners.click.forEach((fn) => fn());
+await settle();
+out.asked = asked;
+""",
+    )
+
+    assert "Update the index, then search again." in out["text"]
+    assert "If you have just modified" not in out["text"]
+    assert out["asked"] == ["word", "word"]
+    for locale, word in (("en", "ynchroni"), ("fr", "ynchronis")):
+        words = companion_i18n_bundle(locale)["search"]
+        for key in ("error_index_stale", "results_dropped_one", "results_dropped_other"):
+            assert word not in words[key]
+
+
+@needs_node
+def test_blank_lines_and_a_header_change_do_not_contradict_each_other(tmp_path: Path) -> None:
+    french = json.dumps(companion_i18n_bundle("fr"))
+    out = _run_page(
+        tmp_path,
+        _ROW
+        + f"""
+INBOX.rows = [row()];
+INBOX.selected = "op-1";
+const diff = {{ status: "diff", diff: "x", text_changes: [], blank_lines_only: true,
+  technical_changed: true, technical_date_only: true }};
+renderInboxDiff(diff);
+out.en = byId("inbox-detail-note").textContent;
+APP_STATE.i18n = {french};
+renderInboxDiff(diff);
+out.fr = byId("inbox-detail-note").textContent;
+""",
+    )
+
+    assert out["en"] == (
+        "In the text, only empty lines changed. The technical information of the note "
+        "changed too. Changed: the date of the last update."
+    )
+    assert out["fr"].startswith("Dans le texte, seules des lignes vides ont changé. ")
+    assert "Seules les informations techniques" not in out["fr"]
+
+
+@needs_node
+@pytest.mark.parametrize(
+    ("loaded", "total", "note", "end"),
+    [
+        (230, 230, "", "notes are not modified. 30 other changes stay to be reviewed."),
+        (50, 60, "a", " 10 other changes match these filters and stay to be reviewed."),
+        (200, 200, "", "Mark these 200 changes as reviewed? The notes are not modified."),
+    ],
+)
+def test_the_bulk_question_gives_the_right_remainder(
+    tmp_path: Path, loaded: int, total: int, note: str, end: str
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROW
+        + f"""
+window.answer = false;
+const rows = Array.from({{ length: {loaded} }}, (_, i) => row({{ operation_id: "op-" + i }}));
+routes["/api/inbox"] = () => [200, {{ operations: rows, total: {total}, state_hash: "s",
+  writes_enabled: true, tools: [], actors: [] }}];
+byId("inp-inbox-note").value = "{note}";
+await click("btn-inbox-reload");
+await click("btn-inbox-review-all");
+out.asked = window.asked[0];
+""",
+    )
+
+    assert out["asked"].endswith(end)
+
+
+def _with_an_archive_mark(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turn the append of the seeded journal into the mark of an archived journal note."""
+    real = companion_inbox._admitted_records
+
+    async def marked(app: Any, records: Any = None) -> Any:
+        return [
+            replace(rec, op="compact_memory_source", tool="compact_vault_memory")
+            if rec.tool == "append_journal"
+            else replace(rec, tool="compact_vault_memory")
+            if rec.tool == "create_note_ai"
+            else rec
+            for rec in await real(app, records)
+        ]
+
+    monkeypatch.setattr(companion_inbox, "_admitted_records", marked)
+
+
+def test_the_action_filter_tells_a_mark_from_a_monthly_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = _vault(tmp_path)
+    asyncio.run(_seed_four(vault))
+    profile = _inbox_profile(tmp_path, vault)
+    _with_an_archive_mark(monkeypatch)
+
+    def ops(**query: str) -> list[bool]:
+        rows = _list(profile, unreviewed="false", **query)["operations"]
+        return sorted(row["op"] == "compact_memory_source" for row in rows)
+
+    assert ops(tools="compact_memory_source") == [True]
+    assert ops(tools="compact_vault_memory") == [False]
+    # A part of the tool name, sent as typed, still finds both.
+    assert ops(tool="compact_vault") == [False, True]
+    assert "compact_memory_source" in _list(profile)["tools"]
+
+
+@needs_node
+def test_the_word_of_an_archive_mark_can_be_typed(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+INBOX.tools = ["compact_memory_source", "compact_vault_memory"];
+const named = (typed) => { byId("inp-inbox-tool").value = typed;
+  return inboxFilterParams(0).get("tools"); };
+out.mark = named("archive mark");
+out.summary = named("summary");
+out.code = named("compact_vault_memory");
+fillOptions("inbox-tool-options", INBOX.tools);
+out.offered = byId("inbox-tool-options").children.map((o) => o.label);
+""",
+    )
+
+    assert out["mark"] == "compact_memory_source"
+    assert out["summary"] == "compact_vault_memory"
+    assert out["code"] == "compact_memory_source,compact_vault_memory"
+    assert out["offered"] == ["Archive mark", "Monthly summary"]
+
+
+@needs_node
+def test_a_secret_refusal_is_said_in_the_language_of_the_page(tmp_path: Path) -> None:
+    french = json.dumps(companion_i18n_bundle("fr"))
+    refusal = (
+        "Write refused: content matches a secret redaction rule "
+        "while block_secret_writes is enabled."
+    )
+    out = _run_page(
+        tmp_path,
+        f"""
+APP_STATE.i18n = {french};
+out.alone = skipReason("{refusal}");
+out.inside = skipReason("{refusal}; la suite");
+out.slow = skipReason("Write refused: redaction timeout, custom secret redaction pattern p "
+  + "could not scan the content in time while block_secret_writes is enabled.");
+renderCompaction({{ dry_run: false, compacted_count: 0, candidate_journals: [],
+  skipped_notes: [{{ rel_path: "j/one.md", reason: "{refusal}" }}] }});
+out.report = byId("compact-output").textContent;
+""",
+    )
+
+    words = companion_i18n_bundle("fr")["graph"]
+    assert out["alone"] == words["reason_secret"]
+    assert out["inside"] == words["reason_secret"].removesuffix(".") + "; la suite"
+    assert out["slow"] == words["reason_secret_timeout"]
+    assert f"j/one.md - {refusal}" in out["report"]
+    assert out["report"].count("Write refused") == 1
+
+
+def test_a_long_header_value_says_that_it_is_cut() -> None:
+    before = ["---", "owner: x", "tags: [a]", "---"]
+    after = ["---", "owner: " + "y" * 300, f"tags: {list(range(500))}", "---"]
+
+    values = _technical_changes(_split_header(before)[0], _split_header(after)[0])
+
+    owner, tags = values["technical_values"]
+    assert owner["new"] == {"cut": "y" * 200}
+    assert tags["new"] == {"items": [str(i) for i in range(10)], "more": 490}
+
+
+@needs_node
+def test_a_cut_value_and_a_long_list_read_as_such(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+out.cut = headerValue({ cut: "abc" });
+out.list = headerValue({ items: ["a", "b"], more: 490 });
+renderInboxDiff({ status: "earlier", text: "" });
+out.empty = byId("inbox-detail-note").textContent;
+""",
+    )
+
+    assert out["cut"] == "abc (cut here)"
+    assert out["list"] == "a, b and 490 more"
+    assert out["empty"] == (
+        "The note was changed by hand since. Before this change, it had no text."
+    )
+
+
+def test_the_english_panel_restores_and_never_reverts() -> None:
+    bundle = companion_i18n_bundle("en")
+    said = [text for section in bundle.values() for text in section.values()]
+
+    assert not [text for text in said if "revert" in text.lower()]

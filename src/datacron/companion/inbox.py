@@ -126,6 +126,10 @@ _STATUS_REVERTED: Final[str] = "reverted"
 _STATUS_EARLIER: Final[str] = "earlier"
 # Characters of one header value shown with a change.
 _HEADER_VALUE_MAX_CHARS: Final[int] = 200
+# Items of one header list shown with a change; the others are counted.
+_HEADER_LIST_MAX_ITEMS: Final[int] = 10
+# The journal operation the page names apart from the other writes of its tool.
+_ARCHIVE_MARK_OP: Final[str] = "compact_memory_source"
 _STATUS_CONFLICT: Final[str] = "conflict"
 _COMMITTED_INDEX_INCOMPLETE: Final[str] = "committed_index_incomplete"
 _REVERT_OP: Final[str] = "revert"
@@ -252,12 +256,22 @@ def _contains(value: str | None, part: str | None) -> bool:
     return part is None or folded_text(part) in folded_text(value or "")
 
 
-def _tool_filter(query: Mapping[str, Any], locale: str) -> Callable[[str], bool]:
-    """Keep a tool by a part of its name, and by the exact names a word stands for."""
+def _tool_filter(query: Mapping[str, Any], locale: str) -> Callable[[OperationRecord], bool]:
+    """Keep a change by a part of its tool name, and by the exact names a word stands for.
+
+    A mark left on an archived journal note has its own word, so it goes by its operation.
+    """
     part = _text_param(query, "tool", locale)
     named = _text_param(query, "tools", locale, limit=_TOOL_NAMES_MAX_CHARS)
     names = frozenset(named.split(",")) if named else None
-    return lambda tool: _contains(tool, part) and (names is None or tool in names)
+
+    def keep(rec: OperationRecord) -> bool:
+        kind = rec.op if rec.op == _ARCHIVE_MARK_OP else rec.tool
+        if names is not None and kind not in names:
+            return False
+        return _contains(rec.tool, part) or _contains(kind, part)
+
+    return keep
 
 
 def _redact_path(app: DatacronApp, rel_path: str) -> str:
@@ -581,6 +595,8 @@ async def list_companion_inbox(
         safe_actor = app.secret_redactor.redact_text(rec.actor) if redact else rec.actor
         if rec.tool:
             tools.add(rec.tool)
+        if rec.op == _ARCHIVE_MARK_OP:
+            tools.add(rec.op)
         if safe_actor:
             actors.add(safe_actor)
         # The raw actor, not the displayed one: redaction must not hide a change.
@@ -591,7 +607,7 @@ async def list_companion_inbox(
             if stamp is None or stamp < cutoff:
                 continue
         safe_path = _redact_path(app, rec.rel_path)
-        if tool_asked(rec.tool) and await filters.match(rec, safe_path, safe_actor or ""):
+        if tool_asked(rec) and await filters.match(rec, safe_path, safe_actor or ""):
             matching.append((rec, safe_path, safe_actor))
 
     if count_only:
@@ -681,13 +697,20 @@ def _header_fields(lines: list[str]) -> dict[str, Any]:
 
 
 def _header_value(value: Any) -> Any:
-    """Return a header value as the page shows it: a word, a list of words, or nothing."""
+    """Return a header value as the page shows it: a word, a list of words, or nothing.
+
+    A long text is marked as cut and a long list counts what it leaves out.
+    """
     if value is None or isinstance(value, bool):
         return value
     if isinstance(value, list):
-        return [_header_value(item) for item in value]
+        shown = [_header_value(item) for item in value[:_HEADER_LIST_MAX_ITEMS]]
+        more = len(value) - len(shown)
+        return {"items": shown, "more": more} if more else shown
     text = json.dumps(value, ensure_ascii=False) if isinstance(value, dict) else str(value)
-    return text[:_HEADER_VALUE_MAX_CHARS]
+    if len(text) > _HEADER_VALUE_MAX_CHARS:
+        return {"cut": text[:_HEADER_VALUE_MAX_CHARS]}
+    return text
 
 
 def _technical_changes(before: list[str], after: list[str]) -> dict[str, Any]:

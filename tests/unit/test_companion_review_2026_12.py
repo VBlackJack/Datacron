@@ -474,13 +474,19 @@ out.asked = window.asked;
 
     plain, newer, outside, unsure, both = out["asked"]
     start = "Put a.md back as it was before this change? "
-    end = "The revert is itself recorded and can be reverted."
+    end = "The restore is itself recorded, so what it replaces can be restored too."
     assert plain == start + end
     assert "this also removes 2 newer changes to this note" in newer
-    assert "also changed outside Datacron: the lines you wrote in it yourself" in outside
+    assert (
+        "also changed outside Datacron, perhaps by you: those changes will be lost, "
+        "including any line you wrote there yourself."
+    ) in outside
     assert "including edits made outside Datacron" in unsure
     assert "removes 1 newer change" in both
-    assert "also changed outside Datacron: the lines you wrote in it yourself" in both
+    assert (
+        "also changed outside Datacron, perhaps by you: those changes will be lost, "
+        "including any line you wrote there yourself."
+    ) in both
 
 
 @needs_node

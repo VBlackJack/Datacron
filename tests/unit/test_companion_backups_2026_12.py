@@ -364,6 +364,18 @@ def test_a_check_longer_than_the_wait_is_still_told_once(
     assert machine.listed()["check"] is None
     assert machine.verify(_LIGHT)["status"] == "verified"
     assert len(reads) == 2
+    # A check that outlasts its request again: the list shows its result, which counts
+    # as told, so the next request reads the archive once more.
+    release.clear()
+    try:
+        assert machine.verify(_LIGHT) == {"status": "running"}
+    finally:
+        release.set()
+    for thread in list(backups._CHECKING.values()):
+        thread.join(30)
+    assert machine.listed()["check"]["status"] == "verified"
+    assert machine.verify(_LIGHT)["status"] == "verified"
+    assert len(reads) == 4
 
 
 def _slow_check(machine: _Machine, monkeypatch: pytest.MonkeyPatch) -> list[Path]:
@@ -467,19 +479,26 @@ def test_a_look_joined_for_fewer_archives_looks_at_the_others_too(
 
 @needs_node
 def test_a_dated_result_says_when_it_was_found(tmp_path: Path) -> None:
+    french = json.dumps(companion_i18n_bundle("fr"))
     out = _run_page(
         tmp_path,
         _OPEN
-        + """
-await answers({ status: "missing", checked_at: "2026-12-20T10:00:00+00:00" });
-out.text = verdict();
-out.when = formatWhen("2026-12-20T10:00:00+00:00");
+        + f"""
+const now = new Date().toISOString();
+const at = (lang) => new Date(now).toLocaleTimeString(lang,
+  {{ hour: "2-digit", minute: "2-digit" }});
+await answers({{ status: "missing", checked_at: now }});
+out.en = verdict();
+out.times = [at("en"), at("fr")];
+APP_STATE.i18n = {french};
+document.documentElement.lang = "fr";
+out.fr = verifyText({{ status: "missing", checked_at: now }});
 """,
     )
 
-    words = companion_i18n_bundle("en")["backups"]
-    dated = words["checked_at"].format(date=out["when"])
-    assert out["text"] == f"{words['check_missing']} {dated}"
+    english_time, french_time = out["times"]
+    assert out["en"].endswith(f" Check made: today at {english_time}.")
+    assert out["fr"].endswith(f" Vérification faite : aujourd'hui à {french_time}.")
 
 
 def test_a_check_that_dies_is_never_read_as_verified(
