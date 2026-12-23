@@ -45,7 +45,12 @@ from datacron.backup import BackupError, printable
 from datacron.backup.archive import MANIFEST_NAME
 from datacron.backup.runner import KIND_DESTINATION, KIND_LOCAL, run_backup
 from datacron.backup.settings import ArchiveRecord, BackupProfile
-from datacron.backup.status import BackupStatus, describe_emptied, describe_last_error
+from datacron.backup.status import (
+    BackupStatus,
+    describe_emptied,
+    describe_last_error,
+    last_run_left_documents_out,
+)
 from datacron.backup_health import configure_command, find_profile, read_backup_health
 from datacron.bootstrap import _format_vault_yaml, initialize_vault
 from datacron.companion.folders import (
@@ -404,6 +409,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_last_light_full",
             "backup_last_none",
             "backup_docs_excluded",
+            "backup_docs_left_out",
             "backup_docs_run",
             "backup_new_destination",
             "backup_last_missing",
@@ -2457,6 +2463,10 @@ def _backup_view(
             view["last_copy"] = _last_complete_copy(profile, status.last_complete)
             view["new_destination"] = _nothing_in_destination(profile)
             view["documents_excluded"] = _documents_excluded(profile, settings)
+            # Told by the last run itself: the card may then state it as what happened.
+            view["left_out_by_last_run"] = view["documents_excluded"] and bool(
+                last_run_left_documents_out(profile)
+            )
             # A command naming a folder that is gone would configure the wrong thing.
             if view["documents_excluded"] and not folder_gone:
                 view["docs_command"] = _include_documents_command(profile, lang)
@@ -2599,11 +2609,16 @@ def _last_complete_copy(profile: BackupProfile, known: str | None) -> dict[str, 
 def _documents_excluded(profile: BackupProfile, settings: Settings) -> bool:
     """Whether the archives leave out the person's own notes; no folder is walked.
 
-    The runbook vault of the settings wins over the stored one, as in a run. One declared
-    only by a client config is not read here.
+    What the last run recorded wins: a later change of the write folders, or a runbook
+    vault named only by a client config, is known to it and not to the settings. Without
+    a record the settings are the only guess: the runbook vault of the settings wins over
+    the stored one, as in a run, and one declared only by a client config is not read.
     """
     if profile.include_documents:
         return False
+    recorded = last_run_left_documents_out(profile)
+    if recorded is not None:
+        return recorded
     vault = os.path.normcase(os.path.abspath(profile.vault_root))
     named = [*profile.write_folders, settings.runbook_vault or profile.runbook_vault]
     return all(os.path.normcase(os.path.abspath(path)) != vault for path in named if path)

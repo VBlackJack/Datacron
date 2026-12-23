@@ -33,6 +33,7 @@ from datacron.backup.settings import (
 )
 from datacron.bootstrap import initialize_vault
 from datacron.companion.api import (
+    companion_i18n_bundle,
     get_companion_state,
     run_companion_migration,
     run_companion_sync,
@@ -169,6 +170,59 @@ def test_the_card_knows_when_the_own_notes_are_left_out(
     _with_records(vaults, **resolved)
 
     assert _view(vaults, tmp_path)["documents_excluded"] is excluded
+
+
+@pytest.mark.parametrize(
+    ("changes", "excluded", "happened"),
+    [
+        # The last run took everything although the settings would not say so.
+        ({"documents_left_out": 0}, False, False),
+        # It left files out although the settings suggest the whole vault is taken.
+        ({"documents_left_out": 3, "runbook_vault": "VAULT"}, True, True),
+        ({"documents_left_out": 3, "write_folders": ["VAULT"]}, True, True),
+        ({"documents_left_out": 3, "include_documents": True}, False, False),
+        # A profile of an earlier version: the guess of the settings, never stated as a fact.
+        ({}, True, False),
+    ],
+)
+def test_the_card_says_what_the_last_backup_really_took(
+    vaults: Vaults,
+    tmp_path: Path,
+    changes: dict[str, Any],
+    excluded: bool,
+    happened: bool,
+) -> None:
+    _set_state(vaults, tmp_path, "ok")
+    root = str(vaults.vault)
+    resolved = {
+        name: [item.replace("VAULT", root) for item in value]
+        if isinstance(value, list)
+        else (value.replace("VAULT", root) if isinstance(value, str) else value)
+        for name, value in changes.items()
+    }
+    _with_records(vaults, **resolved)
+
+    view = _view(vaults, tmp_path)
+
+    assert view["documents_excluded"] is excluded
+    assert view["left_out_by_last_run"] is happened
+
+
+@needs_node
+def test_the_card_words_a_recorded_fact_and_a_guess_apart(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+renderBackup({ state: "ok", documents_excluded: true, left_out_by_last_run: true });
+out.fact = byId("backup-scope").textContent;
+renderBackup({ state: "ok", documents_excluded: true, left_out_by_last_run: false });
+out.guess = byId("backup-scope").textContent;
+""",
+    )
+
+    home = companion_i18n_bundle("en")["home"]
+    assert out["fact"] == home["backup_docs_left_out"]
+    assert out["guess"] == home["backup_docs_excluded"]
 
 
 @needs_node

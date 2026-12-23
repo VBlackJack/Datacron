@@ -1186,6 +1186,7 @@
       "backup_last_light_full": "Last complete copy: {date}, in {folder}, without the change history. The copy with the history is on this computer, in {full}.",
       "backup_last_none": "No complete copy yet.",
       "backup_docs_excluded": "The backup takes only the memory and the folders your assistants write in. Your other notes are not saved.",
+      "backup_docs_left_out": "The last backup left some files of your vaults out: they are not in it.",
       "backup_docs_run": "To take them, run this command:",
       "backup_new_destination": "Nothing has been written in the new destination yet.",
       "backup_last_missing": "The last complete copy ({date}) was written in {folder}, but it cannot be found now.",

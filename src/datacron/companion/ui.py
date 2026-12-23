@@ -4079,7 +4079,8 @@ function renderBackup(backup, readOnly) {
   document.getElementById("backup-card").setAttribute("data-state", view.state);
   setLine("backup-last", backupLastCopy(view));
   setLine("backup-scope", view.documents_excluded
-    ? [i18nText("home.backup_docs_excluded"),
+    ? [i18nText(view.left_out_by_last_run
+      ? "home.backup_docs_left_out" : "home.backup_docs_excluded"),
       view.docs_command ? i18nText("home.backup_docs_run") : ""].filter(Boolean).join(" ")
     : "");
   setDocsCommand(view.docs_command || "");

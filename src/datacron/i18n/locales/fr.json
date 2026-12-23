@@ -1186,6 +1186,7 @@
       "backup_last_light_full": "Dernière copie complète : {date}, dans {folder}, sans l'historique des changements. La copie avec l'historique est sur cet ordinateur, dans {full}.",
       "backup_last_none": "Aucune copie complète pour le moment.",
       "backup_docs_excluded": "La sauvegarde ne prend que la mémoire et les dossiers où vos assistants écrivent. Vos autres notes ne sont pas sauvegardées.",
+      "backup_docs_left_out": "La dernière sauvegarde a laissé de côté des fichiers de vos vaults : ils n'y sont pas.",
       "backup_docs_run": "Pour les prendre, lancez cette commande :",
       "backup_new_destination": "Rien n'a encore été écrit dans la nouvelle destination.",
       "backup_last_missing": "La dernière copie complète ({date}) a été écrite dans {folder}, mais elle est introuvable maintenant.",
