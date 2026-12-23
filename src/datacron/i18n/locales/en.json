@@ -1005,6 +1005,8 @@
     "index_absent_fix": "Run `datacron index` to create the FTS5 index.",
     "index_invalid_summary": "Search index could not be read: {detail}",
     "index_invalid_fix": "Run `datacron reindex` to rebuild the SQLite index.",
+    "index_busy_summary": "Search index is busy: another program is using it.",
+    "index_busy_fix": "Run the check again in a moment.",
     "index_ok_summary": "Search index readable ({count} indexed notes).",
     "write_readonly_summary": "Certified read-only mode is active.",
     "write_runbook_bad_summary": "Runbook write boundary is misconfigured: {detail}",

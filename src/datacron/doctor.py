@@ -39,6 +39,7 @@ from datacron.backup import printable
 from datacron.backup.status import describe_emptied, describe_last_error
 from datacron.backup_health import configure_command, read_backup_health
 from datacron.core.config import (
+    DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
     SIDECAR_DIR_NAME,
     VAULT_CONFIG_FILENAME,
     RootTopologyError,
@@ -75,7 +76,7 @@ from datacron.core.runbook_scope import (
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import build_configured_reader
 from datacron.i18n import DEFAULT_LOCALE, t
-from datacron.indexing.fts5_store import SQLiteFTS5Store
+from datacron.indexing.fts5_store import SQLiteFTS5Store, is_index_busy
 from datacron.indexing.ripgrep import effective_ripgrep_path
 from datacron.installers.protocol import PROTOCOL_ALL, ProtocolInstallError
 from datacron.installers.protocol_status import protocol_status
@@ -99,6 +100,8 @@ __all__ = [
 ]
 
 SUPPORT_BUNDLE_SCHEMA: Final[str] = "datacron-support-bundle-v1"
+# First SQLite version whose quick_check takes a table name.
+_QUICK_CHECK_TABLE_VERSION: Final[tuple[int, int, int]] = (3, 33, 0)
 _WRITE_SOURCE_ENVIRONMENT: Final[str] = "environment"
 _WRITE_SOURCE_CLIENT_CONFIG: Final[str] = "client_config"
 _PATH_HASH_KEYS: Final[frozenset[str]] = frozenset(
@@ -303,6 +306,47 @@ async def _read_index_count(db_path: Path) -> int:
         await store.close()
 
 
+def _quick_check_index(db_path: Path) -> str | None:
+    """Return the first problem SQLite finds in the pages of the index, or ``None``.
+
+    Counting the notes reads one table, so damage anywhere else passed as healthy.
+    Table by table leaves out the full-text content check, which costs most of the time.
+    """
+    connection = sqlite3.connect(
+        f"{db_path.resolve().as_uri()}?mode=ro",
+        uri=True,
+        timeout=DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
+    )
+    try:
+        pragmas = ["PRAGMA quick_check;"]
+        # An older SQLite takes no table name: one check of the whole file.
+        if sqlite3.sqlite_version_info >= _QUICK_CHECK_TABLE_VERSION:
+            tables = connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND rootpage > 0;"
+            ).fetchall()
+            pragmas = [
+                'PRAGMA quick_check("{}");'.format(str(name).replace('"', '""'))
+                for (name,) in tables
+            ]
+        for pragma in pragmas:
+            for (finding,) in connection.execute(pragma).fetchall():
+                if finding != "ok":
+                    return str(finding)
+        return None
+    finally:
+        connection.close()
+
+
+def _index_failure(db_path: Path, detail: str, locale: str) -> DoctorCheck:
+    return DoctorCheck(
+        name="search_index",
+        status="error",
+        summary=t("doctor_check.index_invalid_summary", locale=locale, detail=detail),
+        remediation=t("doctor_check.index_invalid_fix", locale=locale),
+        details={"db_path": str(db_path), "present": True},
+    )
+
+
 async def _check_search_index(
     vault_root: Path, settings: Settings, *, locale: str = DEFAULT_LOCALE
 ) -> DoctorCheck:
@@ -317,14 +361,19 @@ async def _check_search_index(
         )
     try:
         count = await _read_index_count(db_path)
+        finding = await asyncio.to_thread(_quick_check_index, db_path)
     except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
-        return DoctorCheck(
-            name="search_index",
-            status="error",
-            summary=t("doctor_check.index_invalid_summary", locale=locale, detail=str(exc)),
-            remediation=t("doctor_check.index_invalid_fix", locale=locale),
-            details={"db_path": str(db_path), "present": True},
-        )
+        if is_index_busy(exc):
+            return DoctorCheck(
+                name="search_index",
+                status="warn",
+                summary=t("doctor_check.index_busy_summary", locale=locale),
+                remediation=t("doctor_check.index_busy_fix", locale=locale),
+                details={"db_path": str(db_path), "present": True},
+            )
+        return _index_failure(db_path, str(exc), locale)
+    if finding is not None:
+        return _index_failure(db_path, finding, locale)
     return DoctorCheck(
         name="search_index",
         status="ok",

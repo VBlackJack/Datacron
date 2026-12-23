@@ -23,10 +23,11 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner, Result
 
-from datacron import cli, setup_wizard
+from datacron import cli, doctor, setup_wizard
 from datacron.core.config import Settings, VaultConfig
 from datacron.core.paths import sidecar_index_db
 from datacron.i18n import t
+from datacron.indexing import fts5_store
 from datacron.indexing.fts5_store import is_index_damaged
 from datacron.indexing.rebuild import IndexRebuildError, rebuild_index_atomic
 from datacron.mcp import server as server_module
@@ -256,3 +257,53 @@ async def test_a_server_logs_the_damage_and_fails_as_before(
 
     assert len(errors) == 1
     assert "datacron reindex" in errors[0]
+
+
+def _noise_on_table(db_path: Path, table: str) -> None:
+    """Overwrite the first page of one table, away from the notes the check counts."""
+    connection = sqlite3.connect(db_path)
+    try:
+        query = "SELECT rootpage FROM sqlite_master WHERE name = ?;"
+        page = int(connection.execute(query, (table,)).fetchone()[0])
+    finally:
+        connection.close()
+    payload = bytearray(db_path.read_bytes())
+    payload[(page - 1) * _PAGE : page * _PAGE] = _NOISE
+    db_path.write_bytes(bytes(payload))
+
+
+def _index_check(vault: Path) -> doctor.DoctorCheck:
+    return asyncio.run(doctor._check_search_index(vault, _settings(vault)))
+
+
+@pytest.mark.parametrize("per_table", [True, False])
+def test_doctor_sees_damage_that_counting_the_notes_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, per_table: bool
+) -> None:
+    vault, db_path = _indexed_vault(tmp_path)
+    if not per_table:
+        monkeypatch.setattr(doctor, "_QUICK_CHECK_TABLE_VERSION", (999, 0, 0))
+    assert _index_check(vault).status == "ok"
+    _noise_on_table(db_path, "chunk_lookup")
+
+    check = _index_check(vault)
+
+    assert check.status == "error"
+    assert check.remediation == t("doctor_check.index_invalid_fix")
+
+
+def test_doctor_calls_a_locked_index_busy_and_names_no_rebuild(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, db_path = _indexed_vault(tmp_path)
+    monkeypatch.setattr(fts5_store, "DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS", 0.1)
+    holder = sqlite3.connect(db_path)
+    try:
+        holder.execute("BEGIN EXCLUSIVE;")
+        check = _index_check(vault)
+    finally:
+        holder.close()
+
+    assert check.status == "warn"
+    assert check.summary == t("doctor_check.index_busy_summary")
+    assert "reindex" not in f"{check.summary} {check.remediation}"

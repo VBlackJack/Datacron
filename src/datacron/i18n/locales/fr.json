@@ -1005,6 +1005,8 @@
     "index_absent_fix": "Lancez `datacron index` pour créer l'index FTS5.",
     "index_invalid_summary": "L'index de recherche n'a pas pu être lu : {detail}",
     "index_invalid_fix": "Lancez `datacron reindex` pour reconstruire l'index SQLite.",
+    "index_busy_summary": "L'index de recherche est occupé : un autre programme l'utilise.",
+    "index_busy_fix": "Relancez la vérification dans un instant.",
     "index_ok_summary": "Index de recherche lisible ({count} notes indexées).",
     "write_readonly_summary": "Le mode lecture seule certifié est actif.",
     "write_runbook_bad_summary": "La frontière d'écriture des runbooks est mal configurée : {detail}",

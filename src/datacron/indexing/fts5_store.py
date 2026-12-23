@@ -70,7 +70,13 @@ from datacron.core.vault import (
     has_pending_batch_receipt,
 )
 
-__all__ = ["SQLiteFTS5Store", "fts5_query_terms", "is_index_damaged", "is_index_without_tables"]
+__all__ = [
+    "SQLiteFTS5Store",
+    "fts5_query_terms",
+    "is_index_busy",
+    "is_index_damaged",
+    "is_index_without_tables",
+]
 
 _LOGGER = get_logger(__name__)
 
@@ -952,6 +958,15 @@ def is_index_damaged(exc: BaseException) -> bool:
     return isinstance(exc, sqlite3.DatabaseError) and (code & 0xFF) in {
         sqlite3.SQLITE_CORRUPT,
         sqlite3.SQLITE_NOTADB,
+    }
+
+
+def is_index_busy(exc: BaseException) -> bool:
+    """Say whether another connection holds the file, which no rebuild would cure."""
+    code = getattr(exc, "sqlite_errorcode", None) or 0
+    return isinstance(exc, sqlite3.OperationalError) and (code & 0xFF) in {
+        sqlite3.SQLITE_BUSY,
+        sqlite3.SQLITE_LOCKED,
     }
 
 
