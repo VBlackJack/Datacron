@@ -26,8 +26,13 @@ import pytest
 
 from datacron.backup.settings import ENV_BACKUP_CONFIG
 from datacron.companion import backups
-from datacron.companion.api import get_companion_doctor, get_companion_state
+from datacron.companion.api import (
+    companion_i18n_bundle,
+    get_companion_doctor,
+    get_companion_state,
+)
 from datacron.companion.inbox import _split_header, _technical_changes
+from datacron.companion.ui import render_companion_html
 from datacron.core.config import reset_settings_cache
 
 from .test_companion_backups_2026_12 import _LIGHT, _Machine
@@ -206,6 +211,9 @@ def test_a_press_on_a_row_reads_the_archive_after_an_untold_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     machine = _Machine(tmp_path)
+    # Checks are kept by set id for the whole process: none of another test may answer here.
+    monkeypatch.setattr(backups, "_CHECKING", {})
+    monkeypatch.setattr(backups, "_FAILED", set())
     read: list[Path] = []
 
     def check(path: Path, _locale: str, outcome: dict[str, Any]) -> None:
@@ -305,3 +313,96 @@ def test_a_header_of_repeated_aliases_stays_small_and_quick() -> None:
     changed = _technical_changes(_split_header(["---", "---"])[0], _split_header(before)[0])
     assert len(json.dumps(changed)) < 200_000
     assert spent < 20
+
+
+# --- diagnostics and the migration card -------------------------------------------
+
+
+_REPORT = {
+    "overall": "error",
+    "checks": [
+        {"name": "vault_directory", "status": "ok", "summary": "fine"},
+        {"name": "search_index", "status": "warn", "summary": "old", "remediation": "Do it."},
+        {"name": "recovery", "status": "error", "summary": "broken"},
+    ],
+}
+
+
+@needs_node
+def test_diagnostics_open_on_a_verdict_then_the_work_then_the_closed_checks(
+    tmp_path: Path,
+) -> None:
+    out = _run_listed(
+        tmp_path,
+        f"""
+renderDoctor({json.dumps(_REPORT)});
+out.verdict = byId("doctor-output").textContent;
+const box = byId("doctor-checks");
+out.heading = box.children[0].textContent;
+out.work = box.children[1].children.map((li) => li.children.map((c) => c.textContent));
+out.summary = box.children[2].children[0].textContent;
+out.open = Boolean(box.children[2].open);
+out.passed = box.children[2].children[1].children.length;
+renderDoctorEmptyHint();
+out.after = [box.hidden, box.children.length];
+""",
+    )
+
+    assert out["verdict"] == "Errors: 1. Warnings and things to do: 1."
+    assert out["heading"] == "What to do (2)"
+    assert out["work"] == [
+        ["ERROR", " Write recovery", "broken"],
+        ["TO CHECK", " Search index", "old", "What to do: Do it."],
+    ]
+    assert (out["summary"], out["open"], out["passed"]) == ("1 check passed", False, 1)
+    assert out["after"] == [True, 0]
+
+
+@needs_node
+def test_the_cleanup_button_shows_only_once_the_memory_has_its_own_vault(
+    tmp_path: Path,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    served = asyncio.run(
+        get_companion_state(_profile(tmp_path, vault_path=str(vault), ui_language="en"))
+    )
+    out = _run_page(
+        tmp_path,
+        f"const served = {json.dumps(served)};"
+        + r"""
+const row = () => document.getElementById("row-cleanup-only").hidden;
+renderState(served);
+out.single = row();
+renderState(Object.assign({}, served,
+  { readiness: Object.assign({}, served.readiness, { vault_mode: "dual" }) }));
+out.dual = row();
+""",
+    )
+
+    assert (out["single"], out["dual"]) == (True, False)
+
+
+@needs_node
+def test_a_cleanup_with_an_empty_folder_asks_nothing(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _QUIET
+        + r"""
+value("inp-vault", "D:/docs"); value("inp-mem-vault", "");
+await runCleanupOnly();
+out.asked = asked.length;
+out.sent = sent.length;
+out.field = document.getElementById("err-inp-mem-vault").textContent;
+""",
+    )
+
+    assert (out["asked"], out["sent"]) == (0, 0)
+    assert out["field"] == "Enter the memory folder."
+
+
+def test_the_migration_block_is_closed_until_asked_for() -> None:
+    html = render_companion_html("tok", i18n=companion_i18n_bundle("en"), lang="en")
+    assert '<details class="card" id="vaults-migrate">' in html
+    assert '<button class="btn" id="btn-migrate-dual"' in html
+    assert '<div class="row" id="row-cleanup-only" hidden>' in html

@@ -605,8 +605,8 @@ _HTML_BODY: Final[str] = """
           <button class="btn" data-jump="mcp" data-i18n="mcp.open_page"></button>
         </div>
       </div>
-      <div class="card">
-        <h2 data-i18n="vaults.migrate_title"></h2>
+      <details class="card" id="vaults-migrate">
+        <summary><h2 data-i18n="vaults.migrate_title"></h2></summary>
         <p data-i18n="vaults.migrate_desc"></p>
         <label class="row check-row">
           <input type="checkbox" id="chk-keep-source" checked />
@@ -622,13 +622,15 @@ _HTML_BODY: Final[str] = """
           <select id="sel-migrate-scope"></select>
         </details>
         <div class="row">
-          <button class="btn btn-primary" id="btn-migrate-dual"
+          <button class="btn" id="btn-migrate-dual"
             data-i18n="vaults.migrate_button"></button>
+        </div>
+        <div class="row" id="row-cleanup-only" hidden>
           <button class="btn btn-danger" id="btn-cleanup-only"
             data-i18n="vaults.cleanup_only_button"></button>
         </div>
         <p class="hint" id="why-migrate" hidden></p>
-      </div>
+      </details>
     </section>
 
     <section id="tab-search" class="page">
@@ -761,7 +763,7 @@ _HTML_BODY: Final[str] = """
       <div class="card">
         <h2 data-i18n="history.recent_title"></h2>
         <div class="row">
-          <button class="btn btn-primary" id="btn-history-reload"
+          <button class="btn" id="btn-history-reload"
             data-i18n="history.reload_button"></button>
           <button class="btn" id="btn-audit-export-json"
             data-i18n="history.export_json"></button>
@@ -820,7 +822,7 @@ _HTML_BODY: Final[str] = """
         </div>
         </details>
         <div class="row">
-          <button class="btn btn-primary" id="btn-inbox-reload" aria-label="Reload the inbox"
+          <button class="btn" id="btn-inbox-reload" aria-label="Reload the inbox"
             data-i18n-aria="inbox.reload_button" data-i18n="inbox.reload_button"></button>
           <button type="button" class="btn" id="btn-inbox-clear" aria-label=""
             data-i18n-aria="inbox.clear_filters" data-i18n="inbox.clear_filters"></button>
@@ -857,7 +859,7 @@ _HTML_BODY: Final[str] = """
           </details>
           <p class="hint" id="why-inbox" hidden></p>
           <div class="row">
-            <button class="btn" id="btn-inbox-review"
+            <button class="btn btn-primary" id="btn-inbox-review"
               data-i18n-aria="inbox.mark_reviewed_aria" hidden></button>
             <button class="btn" id="btn-inbox-revert"
               aria-label="Revert this change" data-i18n-aria="inbox.revert_aria"
@@ -890,6 +892,7 @@ _HTML_BODY: Final[str] = """
         </div>
         <div tabindex="0" role="region" aria-label="" data-i18n-aria="doctor.output_label"
           id="doctor-output" class="mono-box panel" aria-live="polite"></div>
+        <div id="doctor-checks" hidden></div>
       </div>
       <div class="card">
         <div class="row">
@@ -3131,6 +3134,7 @@ function renderDoctorEmptyHint(refused) {
   setBadge(document.getElementById("doctor-overall-badge"), missing ? "error" : "info",
     missing ? i18nText("home.status_folder_missing") : "");
   renderToDo(0);
+  forgetChecks();
   const box = document.getElementById("doctor-output");
   if (!box) return;
   if (!missing && noVault()) sayChooseFolder(box);
@@ -3245,6 +3249,7 @@ function loadRepaired(tabName) {
 async function loadInto(boxId, retry, load) {
   REPAIRED.delete(boxId);
   const box = document.getElementById(boxId);
+  if (boxId === "doctor-output") forgetChecks();
   const waiting = i18nText(boxId === "doctor-output" ? "doctor.checking" : "app.loading");
   box.textContent = waiting;
   showPanel(boxId, true);
@@ -3284,6 +3289,7 @@ function sayChooseFolder(box) {
 
 // What an earlier load left in memory or beside the box would read as the answer.
 function forgetResult(boxId) {
+  if (boxId === "doctor-output") forgetChecks();
   if (boxId === "history-output") HISTORY_CACHE = null;
   if (boxId === "graph-output") GRAPH_CACHE = null;
   if (boxId === "search-results-list") {
@@ -3321,31 +3327,77 @@ function renderDoctor(report) {
   badge.className = "badge " + (overall === "error"
     ? "badge-err" : (overall === "warn" ? "badge-warn" : "badge-ok"));
   badge.hidden = false;
-  const box = document.getElementById("doctor-output");
-  box.replaceChildren();
-  const list = document.createElement("ul");
   const checks = report.checks || [];
   const toDo = checks.filter(isToDo);
   renderToDo(toDo.length);
   const errors = checks.filter((check) => check.status === "error");
-  const rest = checks.filter((check) => check.status !== "error" && !isToDo(check));
-  errors.concat(toDo, rest).forEach((check) => {
-    const item = document.createElement("li");
-    const checkName = i18nText("doctor.check_" + check.name) || check.name;
-    let status = check.manual_step
-      ? i18nText("doctor.status_manual") : doctorStatusLabel(check.status);
-    if (isToDo(check)) {
-      status = i18nText("doctor.status_todo");
-      item.className = "badge-warn";
-    }
-    let text = "[" + status + "] " + checkName + ": " + check.summary;
-    if (check.remediation) {
-      text += " (" + i18nText("doctor.remediation_label") + ": " + check.remediation + ")";
-    }
-    item.textContent = text;
-    list.appendChild(item);
-  });
-  box.appendChild(list);
+  const others = toDo.concat(checks.filter((check) => check.status !== "error" &&
+    !isToDo(check) && (check.status !== "ok" || check.manual_step)));
+  const passed = checks.filter((check) => !errors.includes(check) && !others.includes(check));
+  // The live region says the verdict alone: thirty checks read aloud would be noise.
+  document.getElementById("doctor-output").textContent = errors.length || others.length
+    ? formatText(i18nText("doctor.verdict_todo"),
+      { errors: errors.length, others: others.length })
+    : i18nText("doctor.verdict_clean");
+  const box = document.getElementById("doctor-checks");
+  box.replaceChildren();
+  const problems = errors.concat(others);
+  if (problems.length) {
+    const heading = document.createElement("h3");
+    heading.textContent = formatText(i18nText("doctor.problems_title"),
+      { count: problems.length });
+    box.appendChild(heading);
+    box.appendChild(doctorList(problems));
+  }
+  if (passed.length) {
+    const block = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = pluralText("doctor.passed", passed.length, {});
+    block.appendChild(summary);
+    block.appendChild(doctorList(passed));
+    box.appendChild(block);
+  }
+  box.hidden = !checks.length;
+}
+
+// One check: a word in a badge, its name, what was found and what to do.
+function doctorItem(check) {
+  const toDo = isToDo(check);
+  let status = check.manual_step
+    ? i18nText("doctor.status_manual") : doctorStatusLabel(check.status);
+  if (toDo) status = i18nText("doctor.status_todo");
+  let kind = toDo || check.manual_step ? "warn" : check.status;
+  const item = document.createElement("li");
+  item.className = "doctor-item";
+  item.appendChild(createBadge(kind, status));
+  const name = document.createElement("strong");
+  name.textContent = " " + (i18nText("doctor.check_" + check.name) || check.name);
+  item.appendChild(name);
+  const found = document.createElement("div");
+  found.className = "list-line";
+  found.textContent = check.summary;
+  item.appendChild(found);
+  if (check.remediation) {
+    const fix = document.createElement("div");
+    fix.className = "list-line";
+    fix.textContent = i18nText("doctor.remediation_label") + ": " + check.remediation;
+    item.appendChild(fix);
+  }
+  return item;
+}
+
+function doctorList(checks) {
+  const list = document.createElement("ul");
+  checks.forEach((check) => list.appendChild(doctorItem(check)));
+  return list;
+}
+
+// An old report leaves with whatever empties the verdict.
+function forgetChecks() {
+  const box = document.getElementById("doctor-checks");
+  if (!box) return;
+  box.replaceChildren();
+  box.hidden = true;
 }
 
 async function loadDoctor() {
@@ -3389,33 +3441,33 @@ function renderStats(stats) {
     [
       i18nText("doctor.stats_notes"),
       stats.total_notes + " (" +
-        i18nText("doctor.stats_field_docs") + "=" + stats.docs_notes + ", " +
-        i18nText("doctor.stats_field_memory") + "=" + stats.memory_notes + ", " +
-        i18nText("doctor.stats_field_runbooks") + "=" + stats.runbook_notes + ")"
+        i18nText("doctor.stats_field_docs") + ": " + stats.docs_notes + ", " +
+        i18nText("doctor.stats_field_memory") + ": " + stats.memory_notes + ", " +
+        i18nText("doctor.stats_field_runbooks") + ": " + stats.runbook_notes + ")"
     ],
     [
       i18nText("doctor.stats_freshness"),
-      i18nText("doctor.stats_field_fresh") + "=" + (fr.fresh || 0) + ", " +
-        i18nText("doctor.stats_field_stale") + "=" + (fr.stale || 0) + ", " +
-        i18nText("doctor.stats_field_unverified") + "=" + (fr.unverified || 0) + ", " +
-        i18nText("doctor.stats_field_invalid") + "=" + (fr.invalid || 0)
+      i18nText("doctor.stats_field_fresh") + ": " + (fr.fresh || 0) + "; " +
+        i18nText("doctor.stats_field_stale") + ": " + (fr.stale || 0) + "; " +
+        i18nText("doctor.stats_field_unverified") + ": " + (fr.unverified || 0) + "; " +
+        i18nText("doctor.stats_field_invalid") + ": " + (fr.invalid || 0)
     ],
     [
       i18nText("doctor.stats_audit"),
-      i18nText("doctor.stats_field_ops") + "=" + (audit.total_operations || 0) + ", " +
-        i18nText("doctor.stats_field_notes") + "=" + (audit.unique_notes_modified || 0) + ", " +
-        i18nText("doctor.stats_field_chain_verified") + "=" +
+      i18nText("doctor.stats_field_ops") + ": " + (audit.total_operations || 0) + "; " +
+        i18nText("doctor.stats_field_notes") + ": " + (audit.unique_notes_modified || 0) +
+        "; " + i18nText("doctor.stats_field_chain_verified") + ": " +
         i18nText(audit.chain_verified ? "app.bool_true" : "app.bool_false")
     ],
     [
       i18nText("doctor.stats_governance"),
-      i18nText("doctor.stats_field_read_only") + "=" +
-        i18nText(stats.read_only ? "app.bool_true" : "app.bool_false") + ", " +
-        i18nText("doctor.stats_field_durability") + "=" +
-        translateChoice("durability", stats.durability) + ", " +
-        i18nText("doctor.stats_field_redaction") + "=" +
-        translateChoice("redaction", stats.secret_redaction) + ", " +
-        i18nText("doctor.stats_field_policy") + "=" + policyLabel
+      i18nText("doctor.stats_field_read_only") + ": " +
+        i18nText(stats.read_only ? "app.bool_true" : "app.bool_false") + "; " +
+        i18nText("doctor.stats_field_durability") + ": " +
+        translateChoice("durability", stats.durability) + "; " +
+        i18nText("doctor.stats_field_redaction") + ": " +
+        translateChoice("redaction", stats.secret_redaction) + "; " +
+        i18nText("doctor.stats_field_policy") + ": " + policyLabel
     ]
   ]);
 }
@@ -5076,6 +5128,9 @@ async function runBackupNow() {
 }
 
 function renderState(state) {
+  // Removing migrated originals means something only once the memory has its own vault.
+  document.getElementById("row-cleanup-only").hidden =
+    (state.readiness || {}).vault_mode !== "dual";
   const kept = editedFieldValues();
   STATE_OLD = false;
   APP_STATE = state;
@@ -6132,15 +6187,21 @@ async function runMigration() {
     install_scope: document.getElementById("sel-migrate-scope").value || "user"
   });
   await refreshState("vault-paths");
+  // Kept originals are removed with a button of this block, which the result names.
+  if (keepSource) document.getElementById("vaults-migrate").open = true;
   renderMigration(out.migration, reconfigure);
   announceMigration(out.migration);
 }
 
 async function runCleanupOnly() {
+  const vault = requireFolderText("inp-vault", "vaults.vault_required");
+  if (!vault) return;
+  const memory = requireFolderText("inp-mem-vault", "vaults.memory_required");
+  if (!memory) return;
   if (!window.confirm(i18nText("vaults.cleanup_only_confirm"))) return;
   const out = await apiCall("/api/migrate", "POST", {
-    vault_path: document.getElementById("inp-vault").value.trim(),
-    memory_vault_path: document.getElementById("inp-mem-vault").value.trim(),
+    vault_path: vault,
+    memory_vault_path: memory,
     cleanup_only: true,
     confirm_cleanup: true
   });

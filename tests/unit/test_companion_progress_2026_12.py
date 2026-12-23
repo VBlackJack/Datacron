@@ -217,6 +217,8 @@ routes["/api/migrate"] = () => {
   out.line = byId("status-progress").textContent;
   return [200, { migration: { source_cleaned: true } }];
 };
+byId("inp-vault").value = "D:/docs";
+byId("inp-mem-vault").value = "D:/mem";
 await click("btn-cleanup-only");
 """,
     )

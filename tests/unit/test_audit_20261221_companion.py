@@ -644,6 +644,8 @@ def test_a_migration_keeps_the_unsaved_extra_vaults(tmp_path: Path) -> None:
         """
 byId("inp-extra-vaults").value = "ref=R";
 routes["/api/migrate"] = () => [200, { status: "success", source_removed: false }];
+byId("inp-vault").value = "typed-docs";
+byId("inp-mem-vault").value = "typed-memory";
 await click("btn-cleanup-only");
 out.cleanup = byId("inp-extra-vaults").value;
 byId("inp-mem-vault").value = "typed-memory";

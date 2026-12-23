@@ -574,14 +574,16 @@ routes["/api/doctor"] = () => [200, { overall: "ok", checks: [
   { name: "client_protocols", status: "ok", summary: "S", manual_step: true }] }];
 routes["/api/stats"] = () => [200, {}];
 await click("btn-doctor-run");
-out.doctor = byId("doctor-output").textContent;
+const items = (node) => node.children.flatMap(
+  (c) => c.className === "doctor-item" ? [c] : items(c));
+out.doctor = items(byId("doctor-checks"))[0].children.map((c) => c.textContent);
 """,
     )
 
     assert out["title"] == "To do by hand"
     assert out["label"].startswith("Claude Desktop: paste this line")
     assert out["line"] == "PASTE ME"
-    assert out["doctor"].startswith("[To do by hand] Assistant memory protocols: S")
+    assert out["doctor"] == ["To do by hand", " Assistant memory protocols", "S"]
 
 
 # -- the settings that come with a folder ------------------------------------------------

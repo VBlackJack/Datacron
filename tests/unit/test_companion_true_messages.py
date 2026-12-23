@@ -387,6 +387,8 @@ def test_a_cleanup_reports_no_copy_and_no_missing_reconfiguration(tmp_path: Path
 routes["/api/migrate"] = () => [200, { migration: { source_cleaned: true,
   memory_vault_path: "D:/mem", warnings: [], verified_files: 0, resumed_files: 0,
   indexed_notes: 0 } }];
+byId("inp-vault").value = "D:/docs";
+byId("inp-mem-vault").value = "D:/mem";
 await click("btn-cleanup-only");
 out.box = byId("vaults-output").textContent;
 routes["/api/preferences"] = () => [200, { i18n: copy(STATE.i18n),
@@ -1123,7 +1125,7 @@ routes["/api/doctor"] = () => [200, { overall: "warn",
 routes["/api/stats"] = () => [400, { error: "no metrics" }];
 await loadDoctor();
 try { await loadStats(); } catch (err) { out.failed = err.message; }
-out.report = byId("doctor-output").textContent;
+out.report = byId("doctor-checks").textContent;
 """,
     )
 
