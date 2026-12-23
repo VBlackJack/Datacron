@@ -346,6 +346,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_last",
             "backup_last_in",
             "backup_last_local",
+            "backup_last_light",
+            "backup_last_light_full",
             "backup_last_none",
             "backup_docs_excluded",
         ),
@@ -415,6 +417,11 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "saved_indexed_other",
             "saved_no_note",
             "saved_not_indexed",
+            "saved_new_folder",
+            "saved_index_updated",
+            "index_updated_uncounted",
+            "index_not_updated",
+            "page_not_reloaded",
             "index_updated_one",
             "index_updated_other",
             "migration_done_one",
@@ -573,6 +580,9 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "open_page",
             "configure_done_one",
             "configure_done_other",
+            "configure_partial_one",
+            "configure_partial_other",
+            "configure_none",
             "configure_none_named",
             "configure_none_all",
             "configure_none_failed",
@@ -1413,6 +1423,17 @@ class _NamedFolder:
     changed: bool
 
 
+def _refuse_home_folder(path: Path, field: str, locale: str) -> None:
+    """Refuse the whole personal folder in the words of the panel."""
+    if path == Path.home().expanduser().resolve():
+        raise CompanionRefusalError(
+            t("companion.errors.home_folder", locale=locale),
+            code="home_folder",
+            field=field,
+            path=str(path),
+        )
+
+
 def _named_folders(
     values: Mapping[str, Any], current: CompanionProfileSnapshot, locale: str
 ) -> list[_NamedFolder]:
@@ -1427,7 +1448,6 @@ def _named_folders(
         _FOLDER_FIELDS[0]: {clean_folder_text(stored.vault_path), shown_vault},
         _FOLDER_FIELDS[1]: {clean_folder_text(stored.memory_vault_path)},
     }
-    home_root = Path.home().expanduser().resolve()
     folders: list[_NamedFolder] = []
     for field in _FOLDER_FIELDS:
         text = values.get(field)
@@ -1441,13 +1461,7 @@ def _named_folders(
         state = check_folder(candidate)
         if changed and state in ("not_folder", "unreachable"):
             raise _folder_refusal(state, candidate, field, locale)
-        if candidate == home_root:
-            raise CompanionRefusalError(
-                t("companion.errors.home_folder", locale=locale),
-                code="home_folder",
-                field=field,
-                path=str(candidate),
-            )
+        _refuse_home_folder(candidate, field, locale)
         folders.append(_NamedFolder(field, candidate, state, changed))
     return folders
 
@@ -1911,7 +1925,7 @@ def _backup_view(vault_root: Path | None, settings: Settings, lang: str) -> dict
         profile = _backup_profile(settings.memory_root or vault_root)
         if profile is not None:
             view["last_copy"] = _last_complete_copy(profile, status.last_complete)
-            view["documents_excluded"] = _documents_excluded(profile)
+            view["documents_excluded"] = _documents_excluded(profile, settings)
     else:
         view["command"] = configure_command(vault_root, settings.memory_root) or t(
             "backup.notice.invisible_name", locale=lang
@@ -1953,19 +1967,30 @@ def _last_complete_copy(profile: BackupProfile, known: str | None) -> dict[str, 
             return None
     except (TypeError, ValueError):
         return None
-    return {
+    view = {
         "date": record.created,
         "folder": printable(record.directory),
         "only_local": record.kind == KIND_LOCAL,
     }
+    if record.kind == KIND_DESTINATION and not record.history:
+        # A synced destination takes an archive without the stored change history.
+        view["without_history"] = True
+        full = next((item for item in copies if item.kind == KIND_LOCAL and item.history), None)
+        if full is not None:
+            view["full_folder"] = printable(full.directory)
+    return view
 
 
-def _documents_excluded(profile: BackupProfile) -> bool:
-    """Whether the archives leave out the person's own notes; no folder is walked."""
+def _documents_excluded(profile: BackupProfile, settings: Settings) -> bool:
+    """Whether the archives leave out the person's own notes; no folder is walked.
+
+    The runbook vault of the settings wins over the stored one, as in a run. One declared
+    only by a client config is not read here.
+    """
     if profile.include_documents:
         return False
     vault = os.path.normcase(os.path.abspath(profile.vault_root))
-    named = [*profile.write_folders, profile.runbook_vault]
+    named = [*profile.write_folders, settings.runbook_vault or profile.runbook_vault]
     return all(os.path.normcase(os.path.abspath(path)) != vault for path in named if path)
 
 
@@ -2321,10 +2346,12 @@ def _require_migration_folders(
     _require_absolute(vault_str, "vault_path", locale)
     _require_absolute(memory_str, "memory_vault_path", locale)
     vault_path = Path(vault_str).expanduser().resolve()
+    memory_path = Path(memory_str).expanduser().resolve()
+    _refuse_home_folder(vault_path, "vault_path", locale)
+    _refuse_home_folder(memory_path, "memory_vault_path", locale)
     vault_state = check_folder(vault_path)
     if vault_state != "ready":
         raise _folder_refusal(vault_state, vault_path, "vault_path", locale)
-    memory_path = Path(memory_str).expanduser().resolve()
     state = check_folder(memory_path)
     if state == "ready":
         return

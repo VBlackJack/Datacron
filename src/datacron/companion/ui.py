@@ -1258,19 +1258,31 @@ function renderFolderBanner(readiness) {
 }
 
 // Assistants that were on the saved folders before a change made here and are not yet back.
+// Each is one entry: its name alone would outlive the entry that proves the claim.
 let STALE_ASSISTANTS = [];
 
 function assistantNames(targets) {
   return Array.from(new Set(targets.map((target) => target.display_name)));
 }
 
+// Whether what was on the previous folders still is, as far as the entries tell. A project
+// entry of the previous vault leaves the list with it: it then counts while its assistant
+// is listed and not configured again.
+function stillOnPrevious(old, targets) {
+  const mine = targets.filter((target) => target.display_name === old.display_name);
+  const same = mine.find((target) => target.config_path === old.config_path);
+  if (same) return same.registration === "registered_other_vault";
+  if (old.scope !== "project" || !mine.length) return false;
+  const states = mine.map((target) => target.registration);
+  return !states.includes("registered_this_vault") || states.includes("registered_other_vault");
+}
+
 // Read from the state before the save and the one it answered: an entry counts when it
-// named the previous folders and no longer names the ones of the panel.
+// named the previous folders and is proved not to name the ones of the panel.
 function assistantsLeftBehind(before, after) {
-  const still = (old) => (after.mcp_targets || []).some((target) =>
-    target.config_path === old.config_path && target.registration === "registered_this_vault");
-  return assistantNames((before.mcp_targets || []).filter(
-    (target) => target.registration === "registered_this_vault" && !still(target)));
+  return (before.mcp_targets || []).filter((target) =>
+    target.registration === "registered_this_vault" &&
+    stillOnPrevious(target, after.mcp_targets || []));
 }
 
 function savedFoldersChanged(before, after) {
@@ -1281,18 +1293,15 @@ function savedFoldersChanged(before, after) {
     pathKey(old.memory_vault_path) !== pathKey(now.memory_vault_path);
 }
 
-// An assistant configured again has an entry on these folders and none on others.
+// Forgets what the entries no longer prove: configured again, removed or uninstalled.
 function forgetReconnected(targets) {
-  STALE_ASSISTANTS = STALE_ASSISTANTS.filter((name) => {
-    const mine = targets.filter((target) => target.display_name === name)
-      .map((target) => target.registration);
-    return !mine.includes("registered_this_vault") || mine.includes("registered_other_vault");
-  });
+  STALE_ASSISTANTS = STALE_ASSISTANTS.filter((old) => stillOnPrevious(old, targets));
 }
 
 function stillPreviousSentence() {
-  return STALE_ASSISTANTS.length
-    ? formatText(i18nText("mcp.still_previous"), { names: STALE_ASSISTANTS.join(", ") }) : "";
+  const names = assistantNames(STALE_ASSISTANTS);
+  return names.length
+    ? formatText(i18nText("mcp.still_previous"), { names: names.join(", ") }) : "";
 }
 
 // The persistent line: what is left of a change made here, else a neutral statement.
@@ -1568,24 +1577,39 @@ function renderMcpSetup(out) {
   }
 }
 
-// Assistants are counted, not rows: one has a row for each scope.
-function announceMcpSetup(out, client) {
+// Assistants are counted, not rows: one has a row for each scope. An assistant has failed
+// only when none of its rows was written.
+function announceMcpSetup(out, client, scope) {
   const results = out.installed || [];
-  const count = (installed) => new Set(results
+  const assistants = (installed) => new Set(results
     .filter((item) => Boolean(item.installed) === installed)
-    .map((item) => item.client_id || item.display_name)).size;
-  const configured = count(true);
-  const failed = count(false);
-  if (configured) {
-    setStatus(pluralText("mcp.configure_done", configured, { failed: failed }), failed > 0);
+    .map((item) => item.client_id || item.display_name));
+  const written = assistants(true);
+  const unwritten = Array.from(assistants(false));
+  const failed = unwritten.filter((id) => !written.has(id)).length;
+  const partial = unwritten.length - failed;
+  if (written.size) {
+    const done = [pluralText("mcp.configure_done", written.size, { failed: failed }),
+      partial ? pluralText("mcp.configure_partial", partial, {}) : ""];
+    if (!unwritten.length) durabilityReconfigured();
+    setStatus(done.filter(Boolean).join(" "), unwritten.length > 0);
   } else if (results.length || (out.errors || []).length) {
     setStatus(i18nText("mcp.configure_none_failed"), true);
+  } else if (mayBeInstalled(client, scope)) {
+    // An installed assistant may have no configuration for the scope: see the warnings.
+    setStatus(i18nText("mcp.configure_none"), true);
   } else if (client === "all") {
     setStatus(i18nText("mcp.configure_none_all"), true);
   } else {
     setStatus(formatText(i18nText("mcp.configure_none_named"),
       { client: translateChoice("client", client) }), true);
   }
+}
+
+// An empty answer proves an absence only for the user scope and an assistant not listed.
+function mayBeInstalled(client, scope) {
+  return scope === "project" || ((APP_STATE && APP_STATE.mcp_targets) || []).some(
+    (target) => client === "all" || target.client_id === client);
 }
 
 function syncModeLabel(mode) {
@@ -1608,8 +1632,10 @@ function leftOutNotes(out) {
 // The sentences naming the notes left out, empty when the pass took every note.
 function leftOutSentences(out) {
   return leftOutNotes(out).map(({ kind, report }) => {
-    const names = report.paths.slice(0, SYNC_STATUS_NAMES).join(", ") +
-      (report.count > SYNC_STATUS_NAMES ? ", ..." : "");
+    const shown = report.paths.slice(0, SYNC_STATUS_NAMES);
+    const hidden = report.count - shown.length;
+    const names = shown.join(", ") +
+      (hidden > 0 ? " " + pluralText("vaults.sync_more", hidden, {}) : "");
     return kind === "unreadable"
       ? pluralText("vaults.sync_unreadable", report.count, { names: names })
       : pluralText("vaults.sync_undecodable", report.count, { names: names });
@@ -1731,6 +1757,10 @@ function renderDoctorEmptyHint(refused) {
 function forgetDiagnosis() {
   DOCTOR_LOADED = false;
   DOCTOR_CACHE = null;
+  forgetStats();
+}
+
+function forgetStats() {
   STATS_CACHE = null;
   const stats = document.getElementById("doctor-stats-output");
   if (stats) stats.replaceChildren();
@@ -1743,8 +1773,13 @@ async function fetchDiagnosis(path) {
   try {
     return await apiCall(path);
   } catch (err) {
-    forgetDiagnosis();
-    renderDoctorEmptyHint(FOLDER_REFUSAL_CODES.includes(err.code));
+    const folderRefused = FOLDER_REFUSAL_CODES.includes(err.code);
+    if (path === "/api/stats" && !folderRefused) {
+      forgetStats();
+    } else {
+      forgetDiagnosis();
+      renderDoctorEmptyHint(folderRefused);
+    }
     throw err;
   }
 }
@@ -2200,18 +2235,35 @@ function renderDurabilityHint() {
   const select = document.getElementById("sel-durability");
   if (!hint || !select) return;
   const snapshot = APP_STATE && APP_STATE.profile_snapshot;
-  if (snapshot && snapshot.profile && snapshot.profile.durability === "strict") {
-    hint.dataset.wasStrict = "1";
-  }
+  const stored = (snapshot && snapshot.profile && snapshot.profile.durability) || "";
+  if (stored === "strict") hint.dataset.wasStrict = "1";
   const connected = ((APP_STATE && APP_STATE.mcp_targets) || []).some((target) =>
     target.registration === "registered_this_vault" ||
     target.registration === "registered_vault_unspecified");
   let key = "";
-  if (connected && select.value === "strict") key = "settings.durability_reconnect";
-  else if (connected && hint.dataset.wasStrict) key = "settings.durability_stays_strict";
+  if (connected && select.value === "strict") {
+    // Strict saved in this page is still to be applied; Strict found saved may be already.
+    if (stored !== "strict" || hint.dataset.toApply) key = "settings.durability_reconnect";
+  } else if (connected && hint.dataset.wasStrict) {
+    key = "settings.durability_stays_strict";
+  }
   const content = key ? i18nText(key) : "";
   if (hint.textContent !== content) hint.textContent = content;
   document.getElementById("row-durability-hint").hidden = !key;
+}
+
+function durabilityToApply() {
+  const hint = document.getElementById("durability-hint");
+  if (!hint) return;
+  hint.dataset.toApply = "1";
+  renderDurabilityHint();
+}
+
+function durabilityReconfigured() {
+  const hint = document.getElementById("durability-hint");
+  if (!hint) return;
+  delete hint.dataset.toApply;
+  renderDurabilityHint();
 }
 
 function updateVaultCfgSaveState() {
@@ -2379,6 +2431,11 @@ const BACKUP_COPY_STATES = ["ok", "late", "failed", "incomplete"];
 function backupLastCopy(view) {
   if (!BACKUP_COPY_STATES.includes(view.state)) return "";
   const copy = view.last_copy;
+  if (copy && copy.without_history) {
+    const key = copy.full_folder ? "home.backup_last_light_full" : "home.backup_last_light";
+    return formatText(i18nText(key),
+      { date: backupDate(copy.date), folder: copy.folder, full: copy.full_folder });
+  }
   if (copy) {
     return formatText(
       i18nText(copy.only_local ? "home.backup_last_local" : "home.backup_last_in"),
@@ -2646,6 +2703,8 @@ function confirmVaultChange(vaultPath, memoryPath) {
 // Folders the user accepted to create in a save that failed. The profile may already store
 // them, so the server would neither ask again nor create them without this list.
 let ACCEPTED_FOLDERS = [];
+// A failed save left another vault stored: the save that succeeds still has to index it.
+let INDEX_PENDING = false;
 
 async function saveTopology() {
   const draft = collectProfileDraft();
@@ -2676,6 +2735,7 @@ async function saveTopology() {
     st = await postWithFolderAnswer("/api/topology", body);
   } catch (err) {
     if (err.code === "folder_failed") {
+      const prior = APP_STATE;
       // Show what the server kept, under the fields still being edited.
       try {
         await refreshState("");
@@ -2684,23 +2744,27 @@ async function saveTopology() {
       }
       // Kept after the refresh, which empties the list when it finds no folder missing.
       ACCEPTED_FOLDERS = body.create_missing || [];
+      if (prior && savedFoldersChanged(prior, APP_STATE)) INDEX_PENDING = true;
     }
     throw err;
   }
   ACCEPTED_FOLDERS = [];
   const before = APP_STATE || {};
-  const changed = Boolean(APP_STATE) && savedFoldersChanged(before, st);
+  const changed = Boolean(APP_STATE) && (INDEX_PENDING || savedFoldersChanged(before, st));
+  INDEX_PENDING = false;
   if (changed) {
     // Before the state is rendered: the lines of this change are drawn from the list.
-    STALE_ASSISTANTS = Array.from(new Set(
-      STALE_ASSISTANTS.concat(assistantsLeftBehind(before, st))));
+    STALE_ASSISTANTS = STALE_ASSISTANTS.concat(assistantsLeftBehind(before, st));
   }
   forgetEdits("topology");
   renderState(st);
   setStatus(i18nText("vaults.topology_saved"));
-  const result = changed && canIndexAfterSave(st) ? await indexSavedVault()
-    : i18nText("vaults.topology_saved");
-  setStatus([result, stillPreviousSentence()].filter(Boolean).join(" "));
+  const stored = (st.profile_snapshot && st.profile_snapshot.profile) || {};
+  const created = (body.create_missing || []).some(
+    (path) => pathKey(path) === pathKey(stored.vault_path));
+  const result = changed && canIndexAfterSave(st) ? await indexSavedVault(created)
+    : { text: i18nText("vaults.topology_saved"), failed: false };
+  setStatus([result.text, stillPreviousSentence()].filter(Boolean).join(" "), result.failed);
 }
 
 // Never on a folder the server would refuse, nor where a policy confines the writes.
@@ -2711,25 +2775,39 @@ function canIndexAfterSave(state) {
     !roots.length);
 }
 
+// A failed reload of the page is not a failed update: it is told apart.
 async function updateIndex() {
   const out = await apiCall("/api/sync", "POST", { rebuild: false });
-  await refreshState();
+  let stale = "";
+  try {
+    await refreshState();
+  } catch (err) {
+    stale = i18nText("vaults.page_not_reloaded");
+  }
   renderSync(out);
-  return out;
+  return { out: out, stale: stale };
 }
 
-// The save is done: a failed update is told after it, never as a failed save.
-async function indexSavedVault() {
+// The save is done: a failed update is told after it, never as a failed save. A note left
+// out of the update is an error.
+async function indexSavedVault(created) {
   setStatus(i18nText("vaults.saved_indexing"));
   try {
-    const out = await updateIndex();
+    const { out, stale } = await updateIndex();
     const notes = APP_STATE.readiness.index_stats.note_count;
-    const first = notes === 0 && !(out.stats || {}).checked_notes
-      ? i18nText("vaults.saved_no_note") : pluralText("vaults.saved_indexed", notes, {});
-    return [first, ...leftOutSentences(out)].join(" ");
+    let first = i18nText("vaults.saved_index_updated");
+    if (!stale && notes === 0 && !(out.stats || {}).checked_notes) {
+      first = i18nText(created ? "vaults.saved_new_folder" : "vaults.saved_no_note");
+    } else if (!stale) {
+      first = pluralText("vaults.saved_indexed", notes, {});
+    }
+    const problems = leftOutSentences(out);
+    return { text: [first, ...problems, stale].filter(Boolean).join(" "),
+      failed: problems.length > 0 };
   } catch (err) {
     await reloadIfFolderMissing(err);
-    return formatText(i18nText("vaults.saved_not_indexed"), { message: err.message });
+    return { text: formatText(i18nText("vaults.saved_not_indexed"), { message: err.message }),
+      failed: false };
   }
 }
 
@@ -2738,21 +2816,26 @@ async function saveSettings() {
   const excluded = () => JSON.stringify(
     (VAULT_CFG_BASE && VAULT_CFG_BASE.values.excluded_folders) || []);
   const before = excluded();
-  await saveVaultConfig();
-  if (excluded() === before || !canIndexAfterSave(APP_STATE || {})) return;
-  const errorLine = document.getElementById("status-error");
-  const failed = Boolean(errorLine.textContent);
-  const saved = failed ? errorLine.textContent
-    : document.getElementById("status-message").textContent;
+  const strict = () => Boolean(APP_STATE && APP_STATE.profile_snapshot.profile &&
+    APP_STATE.profile_snapshot.profile.durability === "strict");
+  const wasStrict = strict();
+  const saved = await saveVaultConfig();
+  if (!wasStrict && strict()) durabilityToApply();
+  if (!saved || excluded() === before || !canIndexAfterSave(APP_STATE || {})) return;
   let update;
+  let failed = saved.failed;
   try {
-    await updateIndex();
-    update = pluralText("vaults.index_updated", APP_STATE.readiness.index_stats.note_count, {});
+    const { out, stale } = await updateIndex();
+    const first = stale ? i18nText("vaults.index_updated_uncounted")
+      : pluralText("vaults.index_updated", APP_STATE.readiness.index_stats.note_count, {});
+    const problems = leftOutSentences(out);
+    failed = failed || problems.length > 0;
+    update = [first, ...problems, stale].filter(Boolean).join(" ");
   } catch (err) {
     await reloadIfFolderMissing(err);
-    update = formatText(i18nText("vaults.saved_not_indexed"), { message: err.message });
+    update = formatText(i18nText("vaults.index_not_updated"), { message: err.message });
   }
-  setStatus(saved + " " + update, failed);
+  setStatus(saved.text + " " + update, failed);
 }
 
 async function reloadActiveTab() {
@@ -2921,11 +3004,12 @@ async function saveVaultConfig() {
         // The partial-save message matters more than a failed refresh.
       }
       setStatus(partial, true);
-      return;
+      return { text: partial, failed: true };
     }
   }
   await refreshState("settings");
   setStatus(i18nText("settings.saved"));
+  return { text: i18nText("settings.saved"), failed: false };
 }
 
 function translateSourceVault(rawSource) {
@@ -3335,7 +3419,7 @@ window.addEventListener("DOMContentLoaded", () => {
     } finally {
       renderMcpSetup(out);
     }
-    announceMcpSetup(out, client);
+    announceMcpSetup(out, client, scope);
   }));
   const historyBtn = document.getElementById("btn-history-reload");
   historyBtn.addEventListener("click", () => runAction(historyBtn, async () => {

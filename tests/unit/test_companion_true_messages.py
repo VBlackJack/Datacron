@@ -31,6 +31,7 @@ from datacron.backup.settings import (
 from datacron.bootstrap import initialize_vault
 from datacron.companion.api import (
     get_companion_state,
+    run_companion_migration,
     run_companion_sync,
     save_companion_topology,
 )
@@ -544,8 +545,20 @@ out.again = synced;
             "2 assistants configured, 0 failed.",
             False,
         ),
-        ("all", '[["a", true], ["a", false]]', "1 assistant configured, 1 failed.", True),
-        ("all", "[]", "Nothing was configured: no AI app was found", True),
+        (
+            "all",
+            '[["a", true], ["a", false]]',
+            "1 assistant configured, 0 failed. Restart it to apply the change. "
+            "1 assistant was only partly configured",
+            True,
+        ),
+        (
+            "all",
+            '[["a", true], ["b", false], ["b", false]]',
+            "1 assistant configured, 1 failed.",
+            True,
+        ),
+        ("all", "[]", "Nothing was configured: no AI assistant was found", True),
         ("claude-desktop", "[]", "Nothing was configured: claude-desktop was not found", True),
         ("all", '[["a", false], ["a", false]]', "Nothing was configured. See the details", True),
     ],
@@ -557,6 +570,9 @@ def test_a_configuration_counts_assistants_and_never_claims_an_unwritten_one(
         tmp_path,
         f"""
 out.offered = byId("sel-mcp-client").children.map((option) => option.value);
+// No assistant listed, whatever is installed on the machine that runs the test.
+STATE.mcp_targets = [];
+await click("btn-global-refresh");
 routes["/api/mcp-setup"] = () => [200, {{ installed: {rows}.map(([name, installed]) =>
   ({{ client_id: name, display_name: name, scope: "user", installed }})) }}];
 byId("sel-mcp-client").value = "{client}";
@@ -699,3 +715,369 @@ out.badge = byId("lbl-vault-cfg-status").textContent;
     )
 
     assert out["badge"] == "Choose a vault first"
+
+
+# -- what an empty or partial answer proves --------------------------------------
+
+
+@needs_node
+@pytest.mark.parametrize(
+    ("client", "scope", "listed"),
+    [
+        ("claude-desktop", "project", "[]"),
+        ("all", "project", "[]"),
+        ("claude-desktop", "user", '[{ client_id: "claude-desktop" }]'),
+        ("all", "both", '[{ client_id: "codex" }]'),
+    ],
+)
+def test_an_empty_answer_does_not_say_that_an_installed_assistant_is_missing(
+    tmp_path: Path, client: str, scope: str, listed: str
+) -> None:
+    out = _run_page(
+        tmp_path,
+        f"""
+STATE.mcp_targets = {listed};
+await click("btn-global-refresh");
+routes["/api/mcp-setup"] = () => [200, {{ installed: [], warnings: ["no configuration"] }}];
+byId("sel-mcp-client").value = "{client}";
+byId("sel-mcp-scope").value = "{scope}";
+await click("btn-mcp-configure");
+out.error = byId("status-error").textContent;
+""",
+    )
+
+    assert out["error"] == "Error: Nothing was configured. See the details on this page."
+
+
+# The page saves settings: excluded folders change, then the index update follows.
+_SETTINGS_JS = r"""
+routes["/api/vault-config"] = (body) => {
+  Object.assign(STATE.vault_config_snapshot.values, body.values);
+  STATE.vault_config_snapshot.content_hash += "x";
+  return [200, {}];
+};
+byId("txt-excluded").value = "garden";
+"""
+
+
+@needs_node
+def test_a_refused_update_after_a_settings_save_speaks_of_no_folder(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _SETTINGS_JS
+        + """
+routes["/api/sync"] = () => [400, { error: "The index is busy." }];
+await click("btn-save-vault-cfg");
+out.status = byId("status-message").textContent;
+""",
+    )
+
+    assert out["status"] == "Settings saved. The index was not updated: The index is busy."
+
+
+@needs_node
+def test_an_update_after_a_settings_save_names_the_notes_left_out(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _SETTINGS_JS
+        + """
+routes["/api/sync"] = () => [200, { mode: "incremental", stats: {},
+  unreadable: { count: 5, paths: ["a.md", "b.md", "c.md", "d.md", "e.md"] },
+  undecodable: { count: 1, paths: ["f.md"] } }];
+await click("btn-save-vault-cfg");
+out.error = byId("status-error").textContent;
+""",
+    )
+
+    assert out["error"].startswith("Error: Settings saved. Index updated: ")
+    assert "5 notes could not be read: a.md, b.md, c.md and 2 more." in out["error"]
+    assert "f.md" in out["error"]
+
+
+@needs_node
+def test_notes_left_out_after_a_vault_save_are_an_error(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _MOVE_JS
+        + """
+update.unreadable = { count: 1, paths: ["a.md"] };
+await click("btn-save-topology");
+out.error = byId("status-error").textContent;
+""",
+    )
+
+    assert "Folder saved." in out["error"]
+    assert "a.md" in out["error"]
+
+
+@needs_node
+def test_a_partly_saved_settings_message_is_prefixed_once(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _SETTINGS_JS
+        + """
+routes["/api/preferences"] = () => [400, { error: "disk full" }];
+byId("sel-durability").value = "strict";
+routes["/api/sync"] = () => [200, { mode: "incremental", stats: {} }];
+await click("btn-save-vault-cfg");
+out.error = byId("status-error").textContent;
+""",
+    )
+
+    assert out["error"].startswith("Error: Partially saved")
+    assert out["error"].count("Error:") == 1
+    assert "Index updated" in out["error"]
+
+
+@needs_node
+def test_a_failed_reload_is_not_told_as_a_failed_update(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _SETTINGS_JS
+        + """
+routes["/api/sync"] = () => {
+  routes["/api/state"] = () => [400, { error: "state failed" }];
+  return [200, { mode: "incremental", stats: {} }];
+};
+await click("btn-save-vault-cfg");
+out.settings = byId("status-message").textContent;
+""",
+    )
+
+    assert out["settings"] == (
+        "Settings saved. Index updated. The page could not be reloaded: click Refresh."
+    )
+
+
+@needs_node
+def test_a_failed_reload_after_a_vault_save_keeps_the_update(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _MOVE_JS
+        + """
+routes["/api/sync"] = () => {
+  routes["/api/state"] = () => [400, { error: "state failed" }];
+  return [200, update];
+};
+await click("btn-save-topology");
+out.status = byId("status-message").textContent;
+""",
+    )
+
+    assert out["status"].startswith(
+        "Folder saved. The index was updated. The page could not be reloaded: click Refresh."
+    )
+
+
+@needs_node
+def test_a_new_empty_folder_is_not_questioned(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _MOVE_JS
+        + """
+moved.readiness.index_stats.note_count = 0;
+update.stats = { checked_notes: 0 };
+const taken = routes["/api/topology"];
+routes["/api/topology"] = (body) => body.create_missing ? taken() : [409,
+  { error: "Create it?", code: "folder_missing", path: "C:/elsewhere" }];
+await click("btn-save-topology");
+out.status = byId("status-message").textContent;
+""",
+    )
+
+    assert out["status"].startswith("Folder created. It is empty: add your notes to it.")
+
+
+@needs_node
+def test_the_save_that_succeeds_after_a_failed_first_save_updates_the_index(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _MOVE_JS
+        + """
+routes["/api/topology"] = () => {
+  Object.assign(STATE, copy(moved));
+  routes["/api/topology"] = () => [200, copy(moved)];
+  return [400, { error: "Cannot prepare.", code: "folder_failed" }];
+};
+await click("btn-save-topology");
+out.first = synced;
+await click("btn-save-topology");
+out.second = synced;
+await click("btn-save-topology");
+out.third = synced;
+""",
+    )
+
+    assert out == {"first": 0, "second": 1, "third": 1}
+
+
+# -- what the entries prove ------------------------------------------------------
+
+
+@needs_node
+@pytest.mark.parametrize(
+    "rows",
+    [
+        '[entry("not_registered", "Claude Code", "a")]',
+        '[entry("unreadable", "Claude Code", "a")]',
+        "[]",
+    ],
+)
+def test_an_assistant_no_longer_proved_on_the_old_folder_is_not_named(
+    tmp_path: Path, rows: str
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _MOVE_JS
+        + f"""
+await click("btn-save-topology");
+out.before = byId("mcp-assistants-text").textContent;
+STATE.mcp_targets = {rows};
+await click("btn-global-refresh");
+out.after = byId("mcp-assistants-text").textContent;
+""",
+    )
+
+    assert "Claude Code" in out["before"]
+    assert out["after"] == ""
+
+
+@needs_node
+def test_a_project_entry_of_the_old_vault_counts_while_the_assistant_is_listed(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _MOVE_JS
+        + """
+STATE.mcp_targets = [Object.assign(entry("registered_this_vault", "Claude Code", "old"),
+  { scope: "project" })];
+await click("btn-global-refresh");
+moved.mcp_targets = [Object.assign(entry("no_config_file", "Claude Code", "new"),
+  { scope: "project" })];
+await click("btn-save-topology");
+out.moved = byId("mcp-assistants-text").textContent;
+STATE.mcp_targets = [];
+await click("btn-global-refresh");
+out.gone = byId("mcp-assistants-text").textContent;
+""",
+    )
+
+    assert "Claude Code" in out["moved"]
+    assert out["gone"] == ""
+
+
+@needs_node
+def test_durability_asks_again_only_until_the_assistants_are_configured(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const hint = () => byId("durability-hint").textContent;
+STATE.mcp_targets = [{ client_id: "codex", display_name: "Codex",
+  registration: "registered_this_vault" }];
+STATE.profile_snapshot.profile.durability = "strict";
+await click("btn-global-refresh");
+out.found = hint();
+STATE.profile_snapshot.profile.durability = "best-effort";
+await click("btn-global-refresh");
+routes["/api/preferences"] = () => {
+  STATE.profile_snapshot.profile.durability = "strict";
+  return [200, { i18n: STATE.i18n, profile_snapshot: copy(STATE.profile_snapshot) }];
+};
+byId("sel-durability").value = "strict";
+await click("btn-save-vault-cfg");
+out.saved = hint();
+routes["/api/mcp-setup"] = () => [200, { installed: [{ client_id: "codex", installed: true }] }];
+await click("btn-mcp-configure");
+out.done = hint();
+""",
+    )
+
+    assert out["found"] == out["done"] == ""
+    assert "configure them again" in out["saved"]
+
+
+@needs_node
+def test_a_failed_metrics_request_keeps_the_diagnosis(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+routes["/api/doctor"] = () => [200, { overall: "warn",
+  checks: [{ name: "x", status: "warn", summary: "look here" }] }];
+routes["/api/stats"] = () => [400, { error: "no metrics" }];
+await loadDoctor();
+try { await loadStats(); } catch (err) { out.failed = err.message; }
+out.report = byId("doctor-output").textContent;
+""",
+    )
+
+    assert out["failed"] == "no metrics"
+    assert "look here" in out["report"]
+
+
+# -- the other side of the card and of the refusals ------------------------------
+
+
+def test_the_runbook_vault_of_the_settings_decides_what_is_left_out(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set_state(vaults, tmp_path, "ok")
+    _with_records(vaults, runbook_vault=str(vaults.vault))
+    monkeypatch.setenv("DATACRON_RUNBOOK_VAULT", str(vaults.vault / "_runbooks"))
+    reset_settings_cache()
+
+    assert _view(vaults, tmp_path)["documents_excluded"] is True
+
+
+def test_a_copy_without_the_history_is_said_to_be_one(vaults: Vaults, tmp_path: Path) -> None:
+    _set_state(vaults, tmp_path, "ok")
+    local, sent = tmp_path / "local", tmp_path / "sent"
+    light = _record(sent, kind="destination", sequence=2, created=_ago(hours=1), history=False)
+    _with_records(vaults, _record(local, kind="local", sequence=1, created=_ago(hours=1)), light)
+
+    copy = _view(vaults, tmp_path)["last_copy"]
+    assert (copy["folder"], copy["without_history"], copy["full_folder"]) == (
+        str(sent),
+        True,
+        str(local),
+    )
+
+    _with_records(vaults, light)
+    copy = _view(vaults, tmp_path)["last_copy"]
+    assert copy["without_history"] is True
+    assert "full_folder" not in copy
+
+
+@needs_node
+def test_the_card_words_a_copy_without_the_history(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const copy1 = { date: "2026-12-20T10:00:00+00:00", folder: "E:/Sent", only_local: false,
+  without_history: true };
+renderBackup({ state: "ok", last_copy: copy1 });
+out.alone = byId("backup-last").textContent;
+renderBackup({ state: "ok", last_copy: Object.assign({ full_folder: "C:/Local" }, copy1) });
+out.both = byId("backup-last").textContent;
+""",
+    )
+
+    assert out["alone"].endswith("in E:/Sent, without the change history.")
+    assert out["both"].endswith("on this computer, in C:/Local.")
+
+
+@pytest.mark.parametrize("field", ["vault_path", "memory_vault_path"])
+def test_a_migration_refuses_the_personal_folder_in_plain_words(tmp_path: Path, field: str) -> None:
+    profile = _profile(tmp_path, ui_language="en")
+    folder = tmp_path / "notes"
+    folder.mkdir()
+    payload = {"vault_path": str(folder), "memory_vault_path": str(tmp_path / "memory")}
+    payload[field] = str(Path.home())
+
+    with pytest.raises(CompanionRefusalError) as refused:
+        asyncio.run(run_companion_migration(payload, profile_path=profile))
+
+    assert (refused.value.code, refused.value.field) == ("home_folder", field)
+    assert str(refused.value).startswith("This is your whole personal folder.")
