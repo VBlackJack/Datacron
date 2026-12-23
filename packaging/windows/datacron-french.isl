@@ -16,22 +16,29 @@
 ; mark, because the .iss stays pure ASCII; a name carries no language prefix.
 
 [Messages]
+FinishedLabel=Datacron est prêt. Fermez complètement votre assistant IA, puis rouvrez-le.%n%nLe panneau de contrôle est dans le menu Démarrer : Datacron Companion.
+ApplicationsFound=Datacron est en cours d'utilisation : par votre assistant IA, son panneau de contrôle ou une sauvegarde en cours. Il doit être fermé pour être mis à jour. Vos notes ne risquent rien. Rouvrez votre assistant IA après l'installation.
+ConfirmUninstall=Retirer %1 de cet ordinateur ? Vos notes, leur historique et vos sauvegardes restent où ils sont. La sauvegarde programmée, si vous en avez créé une, s'arrête.
+UninstalledAll=%1 a été retiré. Vos notes sont toujours dans leur dossier.
+UninstalledMost=%1 a été retiré, mais certains fichiers n'ont pas pu être supprimés : vous pouvez les supprimer à la main. Vos notes sont toujours dans leur dossier.
+FinishedLabelNoIcons=Datacron est prêt. Fermez complètement votre assistant IA, puis rouvrez-le.%n%nLe panneau de contrôle est dans le menu Démarrer : Datacron Companion.
+ApplicationsFound2=Datacron est en cours d'utilisation : par votre assistant IA, son panneau de contrôle ou une sauvegarde en cours. Il doit être fermé pour être mis à jour. Vos notes ne risquent rien. Rouvrez votre assistant IA après l'installation.
 
 [CustomMessages]
 ReinstallCaption=Configuration Datacron existante
-ReinstallDescription=Choisissez ce que cette installation doit faire avec le vault sélectionné.
-ReinstallSubCaption=Garder conserve la configuration et l'index généré. Réinitialiser les supprime avant le setup ; les identités de notes, l'audit, les logs et les fichiers Markdown restent inchangés.
+ReinstallDescription=Choisissez ce que cette installation doit faire des réglages que Datacron a déjà.
+ReinstallSubCaption=Garder n'efface aucun des réglages que Datacron conserve pour vos notes. Réinitialiser les efface, y compris vos synonymes et vos règles de dossiers, et repart des réglages par défaut. Vos notes restent inchangées dans les deux cas.
 KeepConfig=Garder ma configuration Datacron actuelle (recommandé)
-ResetConfig=Réinitialiser la configuration et reconstruire l'index généré
-VaultPageCaption=Votre dossier de notes
-VaultPageDescription=Choisissez le dossier des notes que Datacron doit servir.
-VaultPageSubCaption=Vous pouvez commencer avec un dossier vide et ajouter des notes Markdown plus tard. Les deux cases de dossier ci-dessous sont facultatives. À la première installation, les laisser décochées garde tout dans ce seul dossier.
-PrimaryVaultLabel=Dossier du vault de documentation :
+ResetConfig=Réinitialiser ces réglages (valeurs par défaut)
+VaultPageCaption=Où sont vos notes ?
+VaultPageDescription=Choisissez le dossier de vos notes.
+VaultPageSubCaption=Vous avez déjà des notes (Obsidian, fichiers .md) ? Choisissez leur dossier : Datacron ne les modifie pas, mais peut y ajouter ses propres dossiers (.datacron, et _memory, _drafts, _journal si vous autorisez l'écriture). Pas encore de notes ? Gardez le dossier proposé. Les deux cases de dossier ci-dessous sont facultatives. À la première installation, les laisser décochées garde tout dans ce seul dossier.
+PrimaryVaultLabel=Dossier de vos notes :
 MemoryCheck=Garder la mémoire dans un dossier séparé
 MemoryPageCaption=Dossier de la mémoire
 MemoryPageDescription=Choisissez où Datacron garde sa mémoire.
-MemoryPageSubCaption=Datacron y stocke .datacron/ et _memory/ sans toucher à votre dossier de documentation. Choisissez un dossier en dehors du dossier des notes.
-MemoryVaultLabel=Dossier du vault mémoire :
+MemoryPageSubCaption=Datacron y garde sa mémoire (_memory). Vos notes restent dans leur propre dossier. Choisissez un dossier en dehors du dossier des notes.
+MemoryVaultLabel=Dossier de la mémoire :
 RunbookCheck=Utiliser un dossier de runbooks dédié
 RunbookPageCaption=Dossier des runbooks
 RunbookPageDescription=Choisissez où vivent vos runbooks.
@@ -42,15 +49,21 @@ MemoryOverlap=Le dossier de la mémoire doit être en dehors du dossier des note
 RunbookOutside=Le dossier des runbooks doit être dans le dossier des notes, ou être _runbooks dans le dossier de la mémoire ou un dossier en dessous.%n%nRunbooks : %1%nNotes : %2%nMémoire : %3
 RunbookOutsideNotes=Le dossier des runbooks doit être dans le dossier des notes. Pour le placer dans un dossier de mémoire séparé, cochez la case de la mémoire sur la première page.%n%nRunbooks : %1%nNotes : %2
 RunbookReserved=Datacron ne peut pas servir des runbooks depuis ce dossier. Choisissez-en un autre : ni .git ni un dossier d'export Confluence et, avec une mémoire séparée, ni _memory ni _runbooks dans le dossier des notes.%n%nRunbooks : %1
-IndexNow=Indexer ce vault maintenant
+IndexNow=Indexer mes notes maintenant (recommandé)
 WritePageCaption=Autoriser l'écriture de notes
 WritePageDescription=Choisissez si vos assistants IA peuvent créer des notes.
-WritePageSubCaption=Par défaut, vos assistants IA (Claude, Cursor...) peuvent LIRE vos notes mais jamais les modifier. Cochez la première case pour leur permettre aussi de créer et mettre à jour des notes - uniquement dans trois sous-dossiers dédiés (_memory, _drafts, _journal ; en mode Dual-Vault, _memory est placé dans votre Vault Mémoire). Tout le reste de vos notes reste intouchable. La case montre l'autorisation actuelle quand Datacron peut la lire, sinon le dernier choix fait dans cet installeur ; elle reste décochée si vous gardez des assistants dont les droits diffèrent. La laisser telle quelle conserve l'autorisation actuelle, et décocher une case cochée la retire. Après un changement de dossier de notes, cochez la case pour écrire dans le nouveau.
+WriteIntro=Vos assistants IA peuvent lire vos notes. Cochez la première case pour qu'ils puissent aussi en créer et les mettre à jour, uniquement dans _memory, _drafts et _journal (et le dossier des runbooks, si vous en utilisez un).
+WriteBoxCurrent=La case montre l'autorisation actuelle quand Datacron peut la lire, sinon votre dernier choix ici. La laisser telle quelle conserve l'autorisation ; la décocher la retire.
+WriteFolderChanging=Vous changez de dossier de notes : cochez la case pour autoriser l'écriture dans le nouveau.
+WriteFolderKeepTicked=Vous changez de dossier de notes : laissez la case cochée pour autoriser l'écriture dans le nouveau.
+WritePolicyMayRefuse=Une règle de cet ordinateur peut le refuser.
+WritePermissionsDiffer=Vos assistants IA n'ont pas tous la même autorisation aujourd'hui.
+WritePermissionsKept=Laisser la case telle quelle n'en change aucune ; la modifier s'applique à tous.
 EnableWriteTools=Autoriser mes assistants IA à écrire des notes (dans 3 sous-dossiers dédiés uniquement)
 MachineWideWrite=Retenir cette autorisation pour les assistants IA installés plus tard
 VaultRequiredSilent=/VAULT=<chemin> est obligatoire pour une installation silencieuse de Datacron.
 VaultQuoteRejected=Le chemin du vault ne doit pas contenir de guillemet double ; un tel chemin ne peut pas être transmis sans risque à une ligne de commande.
-SetupFailed=Datacron a été installé, mais la configuration automatique a échoué. Consultez le journal d'installation ci-dessous, corrigez le problème, puis lancez Datacron Setup depuis le menu Démarrer. Le setup retournera un code d'échec.
+SetupFailed=Datacron a été installé, mais la configuration automatique n'est pas allée au bout. Fermez complètement vos assistants IA, puis relancez cet installeur.
 SetupLogLocation=Journal d'installation : %1
 SetupRefused=Rien n'a été installé. Corrigez le problème ci-dessus, puis relancez l'installeur.
 SetupOutputTail=Dernières lignes rapportées par datacron :
@@ -75,22 +88,36 @@ ReadyWriteNotAllowedYet=Les assistants IA peuvent écrire : non, sauf si vous l'
 ReadyWriteReadOnly=Les assistants IA peuvent écrire : non (mode lecture seule)
 ReadyReset=Vos synonymes et vos règles de dossiers seront effacés. Vos notes restent.
 WriteEnvRemoved=L'autorisation d'écriture retenue pour les assistants IA installés plus tard désignait l'ancien dossier de notes : elle a été retirée.
-ResetFailed=Datacron n'a pas pu réinitialiser sa configuration et son index généré. Fermez toutes les applications IA utilisant Datacron, puis relancez l'installeur.
-UnregisterFailed=Datacron a signalé une erreur pendant le retrait des entrées des clients MCP. L'opération continue ; vérifiez manuellement les configurations clientes.
-ProtocolFailed=Datacron a été enregistré, mais ses instructions mémoire n'ont pas pu être installées dans tous les clients IA détectés. Relancez Datacron Setup ou utilisez "datacron protocol install --client all".
-ProtocolRemoveFailed=Datacron a signalé une erreur pendant le retrait des blocs d'instructions mémoire. L'opération continue ; vérifiez manuellement les fichiers d'instructions des clients.
+ResetFailed=La réinitialisation ou la configuration n'est pas allée au bout. La raison est ci-dessous. Si un fichier est utilisé, fermez vos assistants IA et relancez l'installeur.
+UnregisterFailed=Datacron a signalé une erreur pendant le retrait de ses entrées de vos assistants IA. L'opération continue ; vérifiez les réglages de vos assistants IA.
+UnregisterNotRun=Datacron n'a pas pu être lancé pour retirer ses entrées de vos assistants IA : elles n'ont pas été retirées. L'opération continue ; vérifiez les réglages de vos assistants IA.
+OldFilesNotRemoved=Datacron n'a pas pu être lancé pour nettoyer l'ancien dossier de notes : d'anciens fichiers de Datacron peuvent y rester : %1
+OldFilesCleanupFailed=Datacron a signalé une erreur pendant le nettoyage de l'ancien dossier de notes : d'anciens fichiers de Datacron peuvent y rester : %1
+ProtocolRemoveNotRun=Datacron n'a pas pu être lancé pour retirer ses blocs d'instructions mémoire : ils n'ont pas été retirés. L'opération continue ; vérifiez les réglages de vos assistants IA.
+ProtocolFailed=Datacron est configuré, mais ses instructions mémoire n'ont pas pu être écrites pour tous les assistants IA. Pour les ajouter plus tard, lancez "datacron protocol install --client all".
+ProtocolRemoveFailed=Datacron a signalé une erreur pendant le retrait des blocs d'instructions mémoire. L'opération continue ; vérifiez les réglages de vos assistants IA.
 SetupStartFailed=Impossible de lancer datacron.exe.
 SetupExitCode=datacron setup a retourné le code de sortie %1.
 WriteSwitchConflict=/ENABLEWRITE et /DISABLEWRITE ne peuvent pas être combinés.
 SingleVaultConflict=/SINGLEVAULT et /MEMORYVAULT= ne peuvent pas être combinés.
-PresetPageCaption=Profil de déploiement (preset optionnel)
-PresetPageDescription=Choisissez un preset entreprise optionnel ou gardez une configuration personnalisée.
-PresetPageSubCaption=Enterprise Read-Only retire l'écriture et active la durabilité stricte. Team Runbook active la durabilité stricte et les runbooks partagés. Personnalisé permet de régler les droits manuellement.
-PresetCustom=Configuration personnalisée (régler les droits à l'étape suivante)
-PresetEnterpriseReadOnly=Enterprise Read-Only (lecture seule certifiée, outils essentiels, audit strict)
-PresetTeamRunbook=Team Runbook (durabilité stricte, écritures confinées, runbooks partagés)
+PresetPageCaption=Type d'utilisation
+PresetPageDescription=La plupart des personnes gardent le premier choix.
+PresetPageSubCaption=Si vous installez pour vous-même, gardez le premier choix : la page suivante demande si vos assistants IA peuvent écrire. Les deux autres sont destinés aux entreprises et aux équipes ; ils enregistrent les modifications de façon plus durable.
+PresetCustom=Standard (recommandé pour la plupart des personnes)
+PresetEnterpriseReadOnly=Entreprise, lecture seule (Enterprise Read-Only) : les assistants n'écrivent jamais
+PresetTeamRunbook=Équipe (Team Runbook) : runbooks partagés, écriture autorisée
 PresetInvalidSilent=Valeur /PRESET= inconnue. Valeurs attendues : 'enterprise-readonly' ou 'team-runbook'.
 PresetWriteConflict=/PRESET=enterprise-readonly ne peut pas être combiné avec /ENABLEWRITE ou /MACHINEWIDEWRITE.
 PresetRunbookWriteConflict=/PRESET=team-runbook ne peut pas être combiné avec /DISABLEWRITE.
-PresetReadOnlyRunbookDrop=Le dossier des runbooks saisi sera ignoré avec le preset Enterprise Read-Only, qui n'utilise pas de runbooks. Continuer avec ce preset ?
+PresetReadOnlyRunbookDrop=Le dossier des runbooks saisi sera ignoré : une installation d'entreprise en lecture seule n'utilise pas de runbooks. Continuer avec ce type d'utilisation ?
 PresetReadOnlyRunbookConflict=/PRESET=enterprise-readonly ne peut pas être combiné avec /RUNBOOKVAULT=. Le preset Enterprise Read-Only n'utilise pas de dossier de runbooks.
+WriteStillWaiting=Vous l'avez demandé avant qu'un assistant IA soit installé : laissez la case cochée pour l'autoriser maintenant.
+FirstInstallNoMemory=Tant que l'écriture n'est pas autorisée, Datacron ne retient rien d'une conversation à l'autre.
+ProgressNotes=Connexion de vos assistants IA et lecture de vos notes. Cela peut prendre plusieurs minutes.
+ProgressConnect=Connexion de vos assistants IA.
+ProgressInstructions=Écriture des instructions mémoire pour vos assistants IA.
+MemoryHidden=Vos assistants IA ne voient pas certaines notes mémoire écrites auparavant : elles ne sont pas dans le dossier de mémoire qu'ils utilisent. Rien n'a été supprimé. Le journal d'installation nomme les dossiers : %1
+FinishedFailed=Datacron est installé, mais sa configuration n'est pas allée au bout. Fermez complètement vos assistants IA, puis relancez cet installeur.
+FinishedNoAssistant=Datacron est installé, mais aucun assistant IA n'a été trouvé sur cet ordinateur. Installez-en un (Claude Desktop, par exemple), puis relancez cet installeur.
+FinishedNoInstructions=Fermez complètement votre assistant IA, puis rouvrez-le.%n%nLes instructions mémoire n'ont pas pu être écrites pour tous les assistants. Pour les ajouter, lancez "datacron protocol install --client all".
+CloseBeforeRemoval=Datacron est encore en cours d'exécution. Fermez vos assistants IA et le panneau de contrôle de Datacron, puis cliquez sur OK. S'ils restent ouverts, certains fichiers peuvent rester sur cet ordinateur.

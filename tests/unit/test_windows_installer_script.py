@@ -171,8 +171,11 @@ def test_resetconfig_seeds_the_wizard_rather_than_overriding_it() -> None:
 def test_a_stale_unregister_is_a_warning_and_not_a_failed_install() -> None:
     """Exit 20 must mean the product is unconfigured, not that a cleanup step failed."""
     body = _source()
-    assert "MarkSetupWarning(CustomMessage('UnregisterFailed'))" in body
-    assert "MarkSetupFailure(CustomMessage('UnregisterFailed'))" not in body
+    assert re.search(
+        r"MarkSetupWarning\(FmtMessage\(\s*CustomMessage\('OldFilesCleanupFailed'\)", body
+    )
+    for name in ("OldFilesCleanupFailed", "UnregisterFailed"):
+        assert not re.search(rf"MarkSetupFailure\([^;]*'{name}'", body), name
     assert "procedure MarkSetupWarning" in body
     warning = body[
         body.index("procedure MarkSetupWarning") : body.index("procedure MarkSetupFailure")
@@ -188,6 +191,44 @@ def test_a_removal_that_reported_an_error_is_not_announced_as_lost() -> None:
         assert "mbInformation" in box, name
         assert "mbError" not in box, name
     french = _FRENCH.read_text(encoding="utf-8")
+    # A program that never started reported nothing and removed nothing.
+    uninstall = _routine_text("CurUninstallStepChanged")
+    for failed, not_run in (
+        ("UnregisterFailed", "UnregisterNotRun"),
+        ("ProtocolRemoveFailed", "ProtocolRemoveNotRun"),
+    ):
+        assert re.search(rf"'{not_run}',\s+'Datacron [^']+ could not start", uninstall), not_run
+        assert re.search(rf"'{failed}',\s+'Datacron [^']+ returned exit code", uninstall), failed
+        (english,) = re.findall(rf"^english\.{not_run}=(.+)$", _source(), re.M)
+        (translated,) = re.findall(rf"^{not_run}=(.+)$", french, re.M)
+        assert "were not removed" in english, not_run
+        assert "reported" not in english, not_run
+        assert "n'ont pas été retiré" in translated, not_run
+    setup = _routine_text("RunDatacronSetup")
+    # After a change of folder the entries are already replaced: only old files are left.
+    assert re.search(
+        r"ResultCode\) then\s+(\{[^}]*\}\s+)?MarkSetupWarning\(FmtMessage\(\s*"
+        r"CustomMessage\('OldFilesNotRemoved'\), \[NormalizePathEntry\(PreviousVaultPath\)\]",
+        setup,
+    )
+    assert "CustomMessage('UnregisterNotRun')" not in setup
+    assert "UnregisterFailed" not in setup, "the entries are not what failed there"
+    # The clean-up ran and returned an error: the same folder, another cause.
+    assert re.search(
+        r"else if ResultCode <> 0 then\s+begin\s+Log\(\s*"
+        r"'Datacron old-vault unregistration returned exit code '[^;]*;\s+"
+        r"MarkSetupWarning\(FmtMessage\(\s*CustomMessage\('OldFilesCleanupFailed'\), "
+        r"\[NormalizePathEntry\(PreviousVaultPath\)\]",
+        setup,
+    )
+    for key in ("OldFilesNotRemoved", "OldFilesCleanupFailed"):
+        old_files = _message(key)
+        for text in old_files:
+            assert "%1" in text, key
+        for word in ("entries", "settings", "assistant"):
+            assert word not in old_files[0], key
+        for word in ("entrées", "réglages", "assistant"):
+            assert word not in old_files[1], key
     for key in ("UnregisterFailed", "ProtocolRemoveFailed"):
         (english,) = re.findall(rf"^english\.{key}=(.+)$", _source(), re.M)
         (translated,) = re.findall(rf"^{key}=(.+)$", french, re.M)
@@ -378,14 +419,248 @@ def test_readonly_preset_confirms_before_dropping_a_typed_runbook_folder() -> No
 def test_both_languages_hold_exactly_the_same_messages() -> None:
     """A message missing in one language stops the compilation, on the runner only."""
     body = _source()
-    english = re.findall(r"^english\.([A-Za-z0-9_]+)=", body, re.M)
-    french = _MESSAGE_NAME.findall(_french().split("[CustomMessages]", 1)[1])
+    for section, least in (("CustomMessages", 40), ("Messages", 5)):
+        english = re.findall(r"^english\.([A-Za-z0-9_]+)=", _section(body, section), re.M)
+        french = _MESSAGE_NAME.findall(_section(_french(), section))
 
-    assert len(english) > 40, "the message scan found almost nothing, so it is broken"
-    assert sorted(french) == sorted(english)
-    assert len(set(english)) == len(english)
+        assert len(english) > least, f"the {section} scan found almost nothing, so it is broken"
+        assert sorted(french) == sorted(english), section
+        assert len(set(english)) == len(english), section
+    # A message without a language prefix would replace the French one too.
+    assert not re.search(r"^[A-Za-z0-9_]+=", _section(body, "Messages"), re.M)
     assert not re.search(r"^french\.", body, re.M), "French lives in the .isl alone"
     assert '"compiler:Languages\\French.isl,datacron-french.isl"' in body
+
+
+def _section(text: str, name: str) -> str:
+    """Return the lines of one ``[name]`` section of a script or language file."""
+    after = re.split(rf"^\[{name}\]\s*$", text, maxsplit=1, flags=re.M)[1]
+    return re.split(r"^\[[A-Za-z]+\]\s*$", after, maxsplit=1, flags=re.M)[0]
+
+
+def _message(name: str) -> tuple[str, str]:
+    """Return the English and French texts of one message."""
+    (english,) = re.findall(rf"^english\.{name}=(.+)$", _source(), re.M)
+    (french,) = re.findall(rf"^{name}=(.+)$", _french(), re.M)
+    return english.rstrip(), french.rstrip()
+
+
+def test_the_last_page_says_ready_only_when_it_is() -> None:
+    for name in ("FinishedLabel", "FinishedLabelNoIcons"):
+        english, french = _message(name)
+        assert english.startswith("Datacron is ready. Close your AI assistant completely"), name
+        assert french.startswith("Datacron est prêt. Fermez complètement votre assistant"), name
+    for name in ("FinishedFailed", "FinishedNoAssistant", "FinishedNoInstructions"):
+        english, french = _message(name)
+        assert "ready" not in english, name
+        assert "prêt" not in french, name
+    shown = _routine_text("ShowFinishedText")
+    assert shown.index("SetupFailed") < shown.index("NoAssistantFound")
+    assert shown.index("NoAssistantFound") < shown.index("ProtocolFailed")
+    assert "else\n    Exit;" in shown.replace("\r\n", "\n"), "a success keeps Inno's layout"
+    assert "WizardForm.AdjustLabelHeight(WizardForm.FinishedLabel)" in shown
+    assert "WizardForm.IncTopDecHeight(" in shown
+    assert "WizardForm.RunList" in shown
+    assert "if CurPageID = wpFinished then" in _routine_text("CurPageChanged")
+    setup = _routine_text("RunDatacronSetup")
+    read = setup.index("SetupMarkers.IndexOf(MarkerNoClients)")
+    assert setup.index("RunSetupCommand(") < read < setup.index("'protocol install ")
+    assert "MarkerNoClients = '@@datacron:no_clients';" in _source()
+    assert "MarkerMemoryHidden = '@@datacron:memory_hidden';" in _source()
+
+
+def test_hidden_memory_notes_are_announced_but_never_in_silent_mode() -> None:
+    setup = _routine_text("RunDatacronSetup")
+    assert re.search(
+        r"if MemoryHidden and \(not WizardSilent\) then\s+SuppressibleMsgBox\(\s*"
+        r"FmtMessage\(CustomMessage\('MemoryHidden'\)",
+        setup,
+    )
+    english, french = _message("MemoryHidden")
+    assert "Nothing was deleted." in english
+    # The program sets the marker on a run that changed no folder too.
+    assert "changed" not in english
+    assert "changé" not in french
+
+
+def test_failed_memory_instructions_keep_exit_20_and_still_offer_the_companion() -> None:
+    failure = _routine_text("MarkProtocolFailure")
+    assert "ProtocolFailed := True;" in failure
+    assert "MarkSetupWarning(MessageText);" in failure
+    assert "SetupFailed" not in failure
+    assert "if SetupFailed or ProtocolFailed then" in _source()
+    setup = _routine_text("RunDatacronSetup")
+    assert setup.count("MarkProtocolFailure(") == 2
+    assert "MarkSetupFailure(CustomMessage('ProtocolFailed'))" not in setup
+    english, french = _message("ProtocolFailed")
+    for text in (english, french):
+        assert "datacron protocol install --client all" in text
+
+
+def test_the_write_page_says_what_an_empty_box_costs_on_a_first_install_only() -> None:
+    page = _routine_text("ShowWritePageText")
+    first = page.index("if (Trim(PreviousVaultPath) = '') or WriteRequestPending then")
+    changed = page.index("else if NotesFolderChanged then")
+    assert first < page.index("CustomMessage('FirstInstallNoMemory')") < changed
+    assert page.count("CustomMessage('FirstInstallNoMemory')") == 1
+    assert "remembers nothing" in _message("FirstInstallNoMemory")[0]
+    assert "ne retient rien" in _message("FirstInstallNoMemory")[1]
+    english, french = _message("WriteIntro")
+    assert "and the runbooks folder, if you use one" in english
+    assert "et le dossier des runbooks, si vous en utilisez un" in french
+    for folder in ("_memory", "_drafts", "_journal"):
+        assert folder in english
+        assert folder in french
+    # Nothing about a current or an earlier permission on a first install.
+    for name in ("FirstInstallNoMemory", "WriteIntro"):
+        assert "current" not in _message(name)[0], name
+        assert "actuelle" not in _message(name)[1], name
+
+
+def test_the_write_page_shows_only_what_is_true_for_its_state() -> None:
+    page = _routine_text("ShowWritePageText")
+    changed = page.index("else if NotesFolderChanged then")
+    mixed = page.index("else if AssistantWrite = 'mixed' then")
+    last = page.index("Body := Intro + Gap + CustomMessage('WriteBoxCurrent')")
+    assert changed < page.index("CustomMessage('WriteFolderChanging')") < mixed < last
+    assert page.count("CustomMessage('WriteBoxCurrent')") == 1
+    # Differing permissions are spoken of only when the probe found them.
+    assert page.count("CustomMessage('WritePermissionsDiffer')") == 2
+    assert "if AssistantWrite = 'mixed' then\n      Body := Body + ' ' + " in page
+    assert mixed < page.index("CustomMessage('WritePermissionsKept')") < last
+    assert "WritePage.SubCaptionLabel.Caption := Body;" in page
+    assert "WizardForm.AdjustLabelHeight(WritePage.SubCaptionLabel)" in page
+    assert "WizardForm.IncTopDecHeight(" in page
+    assert "if CurPageID = WritePage.ID then\n    ShowWritePageText;" in _routine_text(
+        "CurPageChanged"
+    )
+    english, french = _message("WriteBoxCurrent")
+    assert english == (
+        "The box shows the current permission when Datacron can read it, otherwise your last "
+        "choice here. Leaving it as it is keeps the permission; unchecking it removes it."
+    )
+    assert french.startswith("La case montre l'autorisation actuelle")
+    assert _message("WriteFolderChanging")[0] == (
+        "You are changing the notes folder: tick the box to allow writing in the new one."
+    )
+    # The sentence follows the box as it is when the page opens.
+    assert (
+        "    if WritePage.Values[0] then\n"
+        "      Body := Intro + Gap + CustomMessage('WriteFolderKeepTicked')\n"
+        "    else\n"
+        "      Body := Intro + Gap + CustomMessage('WriteFolderChanging');\n"
+    ) in page
+    assert _message("WriteFolderChanging")[1] == (
+        "Vous changez de dossier de notes : cochez la case pour autoriser "
+        "l'écriture dans le nouveau."
+    )
+    assert _message("WriteFolderKeepTicked") == (
+        "You are changing the notes folder: leave the box ticked to allow writing in the new one.",
+        "Vous changez de dossier de notes : laissez la case cochée pour autoriser "
+        "l'écriture dans le nouveau.",
+    )
+    for name in ("WriteBoxCurrent", "WriteFolderChanging", "WritePermissionsKept"):
+        for text in _message(name):
+            assert "Datacron assistants" not in text, name
+    assert "WritePageSubCaption" not in _source() + _french()
+
+
+def test_the_write_page_warns_that_a_policy_of_the_computer_may_refuse() -> None:
+    page = _routine_text("ShowWritePageText")
+    # Only that a policy is there, never what it holds.
+    assert (
+        "  if (GetEnv(PolicyFileVariable) <> '') or\n"
+        "     FileExists(ExpandConstant(SystemPolicyFile)) then\n"
+        "    Intro := Intro + ' ' + CustomMessage('WritePolicyMayRefuse');\n"
+    ) in page
+    assert _source().count("CustomMessage('WritePolicyMayRefuse')") == 1
+    assert _message("WritePolicyMayRefuse") == (
+        "A policy of this computer may refuse it.",
+        "Une règle de cet ordinateur peut le refuser.",
+    )
+
+
+def test_the_first_pages_use_plain_words() -> None:
+    assert _message("PrimaryVaultLabel") == ("Your notes folder:", "Dossier de vos notes :")
+    assert _message("MemoryVaultLabel") == ("Memory folder:", "Dossier de la mémoire :")
+    assert _message("IndexNow") == (
+        "Index my notes now (recommended)",
+        "Indexer mes notes maintenant (recommandé)",
+    )
+
+
+def test_the_existing_configuration_page_speaks_plainly_and_promises_little() -> None:
+    english, french = _message("ReinstallSubCaption")
+    assert "synonyms and folder rules" in english
+    assert "vos synonymes et vos règles de dossiers" in french
+    assert "Your notes stay unchanged in both cases." in english
+    assert "Vos notes restent inchangées dans les deux cas." in french
+    # The page text names the choice by the word its label starts with.
+    label_english, label_french = _message("ResetConfig")
+    assert label_english.startswith("Reset")
+    assert "Reset erases" in english
+    assert label_french.startswith("Réinitialiser")
+    assert "Réinitialiser les efface" in french
+    for name in ("ReinstallSubCaption", "ReinstallDescription", "ResetConfig"):
+        for text in _message(name):
+            # A reset returns the retention to its default, so no promise on the history.
+            for word in (
+                "setup",
+                "identit",
+                "audit",
+                "log",
+                "Markdown",
+                "vault",
+                "index",
+                "history",
+                "historique",
+            ):
+                assert word.lower() not in text.lower(), (name, word)
+
+
+def test_removal_and_update_say_that_the_notes_stay() -> None:
+    for name, english_part, french_part in (
+        ("ConfirmUninstall", "Your notes, their history", "Vos notes, leur historique"),
+        ("UninstalledAll", "Your notes are still", "Vos notes sont toujours"),
+        ("UninstalledMost", "Your notes are still", "Vos notes sont toujours"),
+        ("ApplicationsFound", "Your notes are not affected", "Vos notes ne risquent rien"),
+        ("ApplicationsFound2", "Your notes are not affected", "Vos notes ne risquent rien"),
+    ):
+        english, french = _message(name)
+        assert english_part in english, name
+        assert french_part in french, name
+
+
+def test_removal_warns_about_a_running_program_without_ever_holding_a_silent_one() -> None:
+    start = _routine_text("InitializeUninstall")
+    assert start.index("if UninstallSilent then") < start.index("InstalledProgramIsRunning")
+    assert "MB_OKCANCEL, IDOK" in start
+    assert "taskkill" not in start
+    running = _routine_text("InstalledProgramIsRunning")
+    assert "{app}\\datacron.exe" in running
+    assert "CreateFileW(Path, GenericWrite, 0, 0, OpenExistingFile, 0, 0)" in running
+    assert "except" in running
+
+
+def test_shortcuts_speak_french_after_a_french_installation_and_ask_nothing_technical() -> None:
+    builder = _routine_text("ShortcutParameters")
+    assert re.search(
+        r"if ActiveLanguage = 'french' then\s+Command := FrenchShortcutPrefix \+ Command;", builder
+    )
+    assert "FrenchShortcutPrefix = 'set \"DATACRON_LANG=fr\"&& ';" in _source()
+    assert "'setup --client all --scope user --protocol'" in _routine_text(
+        "SetupShortcutParameters"
+    )
+
+
+def test_hidden_runs_say_what_they_are_doing() -> None:
+    shown = _routine_text("ShowProgress")
+    assert shown.index("if WizardSilent then") < shown.index("WizardForm.StatusLabel.Caption")
+    assert "npbstMarquee" in shown
+    setup = _routine_text("RunDatacronSetup")
+    assert setup.index("ShowProgress('ProgressNotes')") < setup.index("RunSetupCommand(")
+    assert setup.index("ShowProgress('ProgressInstructions')") < setup.index("'protocol install ")
+    assert re.search(r"RunDatacronSetup;\s+finally\s+HideProgress;", _source())
 
 
 def test_the_french_file_is_utf8_without_a_byte_order_mark_and_is_accented() -> None:
@@ -727,6 +1002,13 @@ def test_the_page_texts_say_what_the_pages_do() -> None:
     assert "l'autorisation actuelle quand Datacron peut la lire" in french
     assert "are optional. On a first install" in body
     assert "sont facultatives. À la première installation" in french
+    # Writing creates folders among the notes, so the memory page must not call
+    # their folder untouched.
+    memory_english, memory_french = _message("MemoryPageSubCaption")
+    assert "untouched" not in memory_english
+    assert "sans toucher" not in memory_french
+    assert "Your notes stay in their own folder." in memory_english
+    assert "Vos notes restent dans leur propre dossier." in memory_french
 
 
 _BASE_ARGUMENTS: Final[list[str]] = [
@@ -835,3 +1117,108 @@ def test_the_regex_probe_folds_a_client_failure_into_a_runtime_error(
 
     with pytest.raises(RuntimeError, match="search_regex probe failed"):
         module._run_regex_probe(tmp_path, tmp_path, {}, tmp_path, 5)
+
+
+def test_a_runbooks_folder_is_judged_again_after_the_preset_page() -> None:
+    """Its own page is skipped while Enterprise Read-Only is selected."""
+    nxt = _routine_text("NextButtonClick")
+    assert re.search(
+        r"if \(CurPageID = PresetPage\.ID\) and \(WantedRunbookVaultPath <> ''\) then\s+"
+        r"Result := RunbookFolderAccepted;",
+        nxt,
+    )
+    assert nxt.index("if WizardSilent then") < nxt.index("Result := RunbookFolderAccepted;")
+
+
+def test_folders_are_nested_by_what_they_are_not_by_their_spelling() -> None:
+    """Setup compares resolved paths: a mapped drive or a junction must not differ."""
+    inside = _routine_text("PathIsInside")
+    assert "ResolvedFolder(Candidate)" in inside
+    assert "ResolvedFolder(Root)" in inside
+    resolved = _routine_text("ResolvedFolder")
+    assert "while not DirExists(Existing) do" in resolved
+    assert "FolderIdentity(Existing)" in resolved
+    reserved = _routine_text("RunbookFolderReserved")
+    assert "NormalizePathEntry" not in reserved
+    assert "ResolvedFolder(Root)" in reserved
+
+
+def test_the_memory_folder_of_the_user_variable_is_used_everywhere() -> None:
+    """Setup adopts DATACRON_MEMORY_ROOT even when it is the notes folder."""
+    will_use = _routine_text("MemoryFolderSetupWillUse")
+    assert "Result := ''" not in will_use.split("GetEnv(MemoryRootVariable)")[1]
+    reserved = _routine_text("RunbookFolderReserved")
+    assert "(Memory <> '') and (not InMemory)" in reserved
+    assert "ReadyMemoryFolder" in _routine_text("UpdateReadyMemo")
+    assert "MemoryFolderSetupWillUse" in _routine_text("ReadyMemoryFolder")
+    assert "Memory := MemoryFolderSetupWillUse;" in _routine_text("DefaultRunbookVaultPath")
+
+
+def test_writing_asked_for_with_no_assistant_is_asked_again() -> None:
+    """A recorded "1" opened the next run ticked, and setup was asked for nothing."""
+    setup = _routine_text("RunDatacronSetup")
+    assert re.search(
+        r"if ReadOnlyKept then\s+RegWriteStringValue\([^;]*'0'\)\s+"
+        r"else if NoAssistantFound then\s+(\{[^}]*\}\s+)?"
+        r"RegWriteStringValue\(\s*HKCU, InstallerStateKey, InstallerWriteValue, "
+        r"InstallerWritePending\s*\)",
+        setup,
+    )
+    assert re.search(
+        r"else if WriteRequestPending and \(not WizardSilent\) and\s+"
+        r"\(SelectedPresetValue = ''\) and \(not WritePage\.Values\[0\]\) then",
+        setup,
+    ), "an unticked box withdraws the request"
+    wizard = _routine_text("InitializeWizard")
+    assert "InitialWriteEnabled := Trim(PreviousWriteChoice) = '1';" in wizard
+    assert re.search(r"if WriteRequestPending then\s+WritePage\.Values\[0\] := True;", wizard)
+
+
+def test_the_texts_use_the_words_of_the_pages() -> None:
+    for name in (
+        "UnregisterFailed",
+        "UnregisterNotRun",
+        "ProtocolRemoveNotRun",
+        "ProtocolRemoveFailed",
+    ):
+        english, french = _message(name)
+        assert "settings of your AI assistants" in english, name
+        assert "réglages de vos assistants IA" in french, name
+        assert "client" not in english, name
+        assert "client" not in french, name
+    english, french = _message("PresetReadOnlyRunbookDrop")
+    assert english.endswith("Continue with this type of use?")
+    assert french.endswith("Continuer avec ce type d'utilisation ?")
+    assert "preset" not in english.lower() + french.lower()
+
+
+def test_the_first_page_names_what_datacron_adds_to_a_notes_folder() -> None:
+    for text in _message("VaultPageSubCaption"):
+        for folder in (".datacron", "_memory", "_drafts", "_journal"):
+            assert folder in text
+
+
+def test_a_waiting_request_is_named_and_survives_the_folder_of_the_assistants() -> None:
+    """ "Leaving it as it is keeps the current permission" says nothing of a request."""
+    page = _routine_text("ShowWritePageText")
+    # Said first, and only while the box it speaks of is still ticked.
+    assert re.search(
+        r"if WriteRequestPending and WritePage\.Values\[0\] then\s+"
+        r"Body := CustomMessage\('WriteStillWaiting'\) \+ Gap \+ Body;",
+        page,
+    )
+    assert page.count("'WriteStillWaiting'") == 1
+    english, french = _message("WriteStillWaiting")
+    assert "leave the box ticked" in english
+    assert "laissez la case cochée" in french
+    # An unticked box withdraws the request, so adopting their folder must not untick it.
+    adopt = _routine_text("UseAssistantFolders")
+    assert re.search(
+        r"WritePage\.Values\[0\] := InitialWriteEnabled;\s+"
+        r"if StillWaiting then\s+WritePage\.Values\[0\] := True;",
+        adopt,
+    )
+    # A box the person unticked stays so: it is read before anything sets it.
+    read = adopt.index("StillWaiting := WriteRequestPending and WritePage.Values[0];")
+    assert read < adopt.index("InitialWriteEnabled := ")
+    assert adopt.count("WritePage.Values[0] := True;") == 1

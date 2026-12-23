@@ -23,7 +23,8 @@ its own installation, so the answer is a receipt rather than a recollection.
 A silent run never shows a page, so it cannot see a page that refuses to be
 left. ``--interactive`` runs a second set of scenarios that click through the
 visible wizard by posting window messages to its own controls: no mouse, no
-keyboard, no screenshot.
+keyboard. It keeps a picture of the wizard's own windows, each drawn by the window
+itself, never of the screen.
 
 Choosing "Keep my current configuration" on the reinstall page after passing
 ``/RESETCONFIG`` is one of those scenarios. The silent report still lists it as
@@ -70,6 +71,8 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
+import zlib
 from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -88,6 +91,9 @@ _HARD_EXIT_MARGIN_SECONDS: Final[int] = 120
 _STANDARD_ERROR: Final[int] = 2
 # How often the log of a running program is echoed.
 _FOLLOW_SECONDS: Final[float] = 1.0
+# Another program may hold the report file for an instant: try the replace again.
+_REPLACE_ATTEMPTS: Final[int] = 5
+_REPLACE_RETRY_SECONDS: Final[float] = 0.2
 _STOPPED_DURING: Final[str] = "ScenarioError: the run stopped during this scenario"
 # What the uninstaller writes about a removal step that reported an error.
 _UNINSTALL_MARKS: Final[tuple[str, ...]] = ("could not start", "returned exit code")
@@ -181,14 +187,49 @@ _BUTTON_CLASS: Final[str] = "TNewButton"
 _EDIT_CLASSES: Final[tuple[str, ...]] = ("TNewPathEdit", "TNewEdit")
 _CHECKBOX_CLASS: Final[str] = "TNewCheckBox"
 _OPTION_LIST_CLASS: Final[str] = "TNewCheckListBox"
-_FORWARD_BUTTONS: Final[tuple[str, ...]] = ("Next", "Install", "Finish")
+# In English and in French: one scenario reads the wizard in French.
+_FINISH_BUTTONS: Final[tuple[str, ...]] = ("Finish", "Terminer")
+_FORWARD_BUTTONS: Final[tuple[str, ...]] = (
+    "Next",
+    "Install",
+    "Suivant",
+    "Installer",
+    *_FINISH_BUTTONS,
+)
 _REINSTALL_PAGE_TITLE: Final[str] = "Existing Datacron configuration"
 _MEMORY_CHECKBOX_LABEL: Final[str] = "Keep the memory in a separate folder"
+_RUNBOOK_CHECKBOX_LABEL: Final[str] = "Use a dedicated runbooks folder"
+_MEMORY_PAGE_TITLE: Final[str] = "Memory folder"
+_RUNBOOK_PAGE_TITLE: Final[str] = "Runbooks folder"
+_BACK_BUTTON: Final[str] = "Back"
+# Identifiers of the buttons of a Windows message box.
+_ANSWER_OK: Final[int] = 1
+_ANSWER_YES: Final[int] = 6
+# The identifier Windows gives the only button of a box that offers OK alone.
+_IDCANCEL: Final[int] = 2
+# How long the pictures of one scenario may take altogether.
+_PICTURE_SECONDS: Final[float] = 1.0
+# The part of it for a page that passes by itself: later pages say more.
+_PASSING_PICTURE_SECONDS: Final[float] = 0.3
+_PICTURE_NAME_CHARS: Final[int] = 48
+_PICTURE_FRENCH_LANGUAGE: Final[str] = "french"
+_FRENCH_MEMORY_CHECKBOX_LABEL: Final[str] = "Garder la mémoire dans un dossier séparé"
+_FRENCH_RUNBOOK_CHECKBOX_LABEL: Final[str] = "Utiliser un dossier de runbooks dédié"
+# What the Setup shortcut runs before the folders.
+_SETUP_SHORTCUT: Final[str] = "setup --client all --scope user --protocol"
+_ENV_VAULT_ROOT: Final[str] = "DATACRON_VAULT_ROOT"
+_ENV_MEMORY_ROOT: Final[str] = "DATACRON_MEMORY_ROOT"
+_ENV_WRITE_PATHS: Final[str] = "DATACRON_WRITE_PATHS"
+_WRITE_TOOLS_VALUE: Final[str] = "WriteToolsEnabled"
+_WRITE_PENDING: Final[str] = "pending"
+_REFUSAL_LOG_MARK: Final[str] = "Datacron folder refused:"
 _PAGE_STEP_SECONDS: Final[float] = 60
 _WIZARD_POLL_SECONDS: Final[float] = 0.2
 _LOG_TAIL_LINES: Final[int] = 80
 # What the installer log holds around the folder probe of an update.
 _PROBE_LOG_MARK: Final[str] = "Datacron folder probe"
+# Written only when the payload answered the installer.
+_PROBE_STATE_MARK: Final[str] = "Datacron folder probe state:"
 _PROBE_LOG_FAILURES: Final[tuple[str, ...]] = (
     "Datacron folder probe failed",
     "Datacron folder probe could not start",
@@ -315,13 +356,17 @@ class Context:
     scenario: str = ""
     # Keeps the report current while a program runs.
     progress: Callable[[dict[str, Any]], None] | None = None
+    # Where the pictures of the wizard go; none are taken without it.
+    pictures: Path | None = None
 
     def note_progress(self, command: str, log_tail: list[str]) -> None:
         """Hand the report what runs now and the last lines of its log."""
         if self.progress is not None:
             running: dict[str, Any] = {"command": command, "log_tail": log_tail}
             if self.stopped:
-                running["stopped_programs"] = self.stopped
+                # Copies: the main thread adds keys to a record while another
+                # thread writes the report out.
+                running["stopped_programs"] = [dict(item) for item in self.stopped]
             self.progress(running)
 
     def limit(self) -> float:
@@ -744,7 +789,10 @@ def scenario_ampersand_vault(context: Context) -> dict[str, Any]:
         installed = _install(context, destination=destination, vault_argument=f'/VAULT="{vault}"')
         if installed.returncode != 0:
             raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
-        for name, subcommand in (("Datacron Status", "status"), ("Datacron Setup", "setup")):
+        for name, subcommand in (
+            ("Datacron Status", "status"),
+            ("Datacron Setup", _SETUP_SHORTCUT),
+        ):
             shortcut = _start_menu_shortcut(name)
             arguments = _shortcut_arguments(context, shortcut)
             expected = _expected_shortcut_arguments(destination, subcommand, str(vault))
@@ -783,7 +831,10 @@ def scenario_trailing_backslash(context: Context) -> dict[str, Any]:
         if recorded != str(vault):
             raise ScenarioError(f"the recorded vault is {recorded!r}, expected {str(vault)!r}")
         evidence["recorded_vault"] = recorded
-        for name, subcommand in (("Datacron Status", "status"), ("Datacron Setup", "setup")):
+        for name, subcommand in (
+            ("Datacron Status", "status"),
+            ("Datacron Setup", _SETUP_SHORTCUT),
+        ):
             arguments = _shortcut_arguments(context, _start_menu_shortcut(name))
             expected = _expected_shortcut_arguments(destination, subcommand, str(vault))
             if arguments != expected:
@@ -929,8 +980,44 @@ def _entry_vault(config: Path) -> str | None:
     if not config.is_file():
         return None
     servers = json.loads(config.read_text(encoding="utf-8")).get("mcpServers", {})
-    value = servers.get("datacron", {}).get("env", {}).get("DATACRON_VAULT_ROOT")
+    value = servers.get("datacron", {}).get("env", {}).get(_ENV_VAULT_ROOT)
     return None if value is None else str(value)
+
+
+def _entry_memory(config: Path) -> str | None:
+    """Return the memory folder the Datacron entry of a JSON configuration names."""
+    servers = json.loads(config.read_text(encoding="utf-8")).get("mcpServers", {})
+    value = servers.get("datacron", {}).get("env", {}).get(_ENV_MEMORY_ROOT)
+    return None if value is None else str(value)
+
+
+def _entry_writes(config: Path) -> str | None:
+    """Return the folders the Datacron entry of a JSON configuration may write."""
+    if not config.is_file():
+        return None
+    servers = json.loads(config.read_text(encoding="utf-8")).get("mcpServers", {})
+    value = servers.get("datacron", {}).get("env", {}).get(_ENV_WRITE_PATHS)
+    return None if value is None else str(value)
+
+
+def _edit_entry(config: Path, name: str, value: str) -> None:
+    """Change one variable of the Datacron entry, as another program would."""
+    content = json.loads(config.read_text(encoding="utf-8"))
+    content["mcpServers"]["datacron"].setdefault("env", {})[name] = value
+    config.write_text(json.dumps(content, indent=2), encoding="utf-8")
+
+
+@contextlib.contextmanager
+def _cursor_assistant() -> Iterator[Path]:
+    """Give setup one assistant to write, on a machine that has none."""
+    cursor = Path.home() / ".cursor"
+    created = not cursor.exists()
+    cursor.mkdir(exist_ok=True)
+    try:
+        yield cursor / "mcp.json"
+    finally:
+        if created:
+            shutil.rmtree(cursor, ignore_errors=True)
 
 
 def scenario_refused_folder_change_keeps_the_previous_one(context: Context) -> dict[str, Any]:
@@ -1003,6 +1090,8 @@ class Control:
     text: str
     visible: bool = True
     enabled: bool = True
+    # Distance from the top of the screen: the heading of a page is the highest text.
+    top: int = 0
 
     @property
     def label(self) -> str:
@@ -1025,6 +1114,9 @@ class Desktop(Protocol):
     def set_text(self, control: Control, value: str) -> None:
         """Replace the text of an edit field."""
 
+    def answer(self, box: Control, choice: int) -> None:
+        """Post the press of one button of a message box."""
+
     def is_checked(self, control: Control) -> bool:
         """Tell whether a check box is ticked."""
 
@@ -1041,6 +1133,8 @@ if sys.platform == "win32":
     _WM_KEYDOWN: Final[int] = 0x0100
     _WM_KEYUP: Final[int] = 0x0101
     _WM_COMMAND: Final[int] = 0x0111
+    # The message box may be a task dialog, which takes its own message.
+    _TDM_CLICK_BUTTON: Final[int] = 0x0400 + 102
     _BM_GETCHECK: Final[int] = 0x00F0
     _LB_SETCURSEL: Final[int] = 0x0186
     _VK_SPACE: Final[int] = 0x20
@@ -1078,6 +1172,9 @@ if sys.platform == "win32":
             self._user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
             self._user32.IsWindowVisible.argtypes = [wintypes.HWND]
             self._user32.IsWindowEnabled.argtypes = [wintypes.HWND]
+            self._user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+            self._user32.GetDlgItem.argtypes = [wintypes.HWND, ctypes.c_int]
+            self._user32.GetDlgItem.restype = wintypes.HWND
             self._user32.GetParent.argtypes = [wintypes.HWND]
             self._user32.GetParent.restype = wintypes.HWND
             self._user32.GetWindowThreadProcessId.argtypes = [
@@ -1103,12 +1200,15 @@ if sys.platform == "win32":
             self._user32.GetClassNameW(handle, name, len(name))
             text = ctypes.create_unicode_buffer(_TEXT_CHARS)
             self._send(handle, _WM_GETTEXT, len(text), ctypes.cast(text, ctypes.c_void_p))
+            area = wintypes.RECT()
+            self._user32.GetWindowRect(handle, ctypes.byref(area))
             return Control(
                 handle,
                 name.value,
                 text.value,
                 visible=bool(self._user32.IsWindowVisible(handle)),
                 enabled=bool(self._user32.IsWindowEnabled(handle)),
+                top=int(area.top),
             )
 
         def _handles(self, parent: int | None) -> list[int]:
@@ -1144,6 +1244,15 @@ if sys.platform == "win32":
             parent = self._user32.GetParent(control.handle)
             self._user32.PostMessageW(parent, _WM_COMMAND, 0, control.handle)
 
+        def answer(self, box: Control, choice: int) -> None:
+            # A box with OK alone gives that button IDCANCEL and ignores IDOK.
+            command = choice
+            if choice == _ANSWER_OK and not self._user32.GetDlgItem(box.handle, choice):
+                command = _IDCANCEL
+            # A plain message box ignores the first, a task dialog closes on it.
+            self._user32.PostMessageW(box.handle, _TDM_CLICK_BUTTON, choice, 0)
+            self._user32.PostMessageW(box.handle, _WM_COMMAND, command, 0)
+
         def set_text(self, control: Control, value: str) -> None:
             buffer = ctypes.create_unicode_buffer(value)
             self._send(control.handle, _WM_SETTEXT, 0, ctypes.cast(buffer, ctypes.c_void_p))
@@ -1163,6 +1272,177 @@ def _desktop() -> Desktop:
     raise RuntimeError(_WINDOWS_ONLY)
 
 
+if sys.platform == "win32":
+    # PrintWindow draws what the window composes itself, not only its GDI parts.
+    _PW_RENDERFULLCONTENT: Final[int] = 2
+    _BITMAP_HEADER_BYTES: Final[int] = 40
+
+    class _BitmapInfo(ctypes.Structure):
+        _fields_ = (
+            ("size", wintypes.DWORD),
+            ("width", wintypes.LONG),
+            ("height", wintypes.LONG),
+            ("planes", wintypes.WORD),
+            ("bits", wintypes.WORD),
+            ("compression", wintypes.DWORD),
+            ("image_bytes", wintypes.DWORD),
+            ("x_per_metre", wintypes.LONG),
+            ("y_per_metre", wintypes.LONG),
+            ("colours", wintypes.DWORD),
+            ("important", wintypes.DWORD),
+        )
+
+    def _window_pixels(handle: int) -> tuple[int, int, bytes]:
+        """Return the size of a window and its pixels, top row first, as BGRA."""
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.GetDC.argtypes = [wintypes.HWND]
+        user32.GetDC.restype = wintypes.HDC
+        user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+        gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+        gdi32.CreateCompatibleDC.restype = wintypes.HDC
+        gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+        gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+        gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+        gdi32.SelectObject.restype = wintypes.HGDIOBJ
+        gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+        gdi32.DeleteDC.argtypes = [wintypes.HDC]
+        gdi32.GetDIBits.argtypes = [
+            wintypes.HDC,
+            wintypes.HBITMAP,
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            wintypes.UINT,
+        ]
+        area = wintypes.RECT()
+        if not user32.GetWindowRect(handle, ctypes.byref(area)):
+            raise OSError("the window has no rectangle")
+        width, height = area.right - area.left, area.bottom - area.top
+        if width <= 0 or height <= 0:
+            raise OSError(f"the window measures {width} x {height}")
+        screen = user32.GetDC(None)
+        memory = gdi32.CreateCompatibleDC(screen)
+        bitmap = gdi32.CreateCompatibleBitmap(screen, width, height)
+        try:
+            before = gdi32.SelectObject(memory, bitmap)
+            drawn = user32.PrintWindow(handle, memory, _PW_RENDERFULLCONTENT)
+            # A bitmap is read once no device context holds it.
+            gdi32.SelectObject(memory, before)
+            if not drawn:
+                raise OSError("the window could not be drawn")
+            # A negative height asks for the top row first.
+            info = _BitmapInfo(_BITMAP_HEADER_BYTES, width, -height, 1, 32)
+            pixels = ctypes.create_string_buffer(width * height * 4)
+            if gdi32.GetDIBits(memory, bitmap, 0, height, pixels, ctypes.byref(info), 0) != height:
+                raise OSError("the pixels of the window could not be read")
+            return width, height, pixels.raw
+        finally:
+            gdi32.DeleteObject(bitmap)
+            gdi32.DeleteDC(memory)
+            user32.ReleaseDC(None, screen)
+
+
+def _grab_window(handle: int) -> tuple[int, int, bytes]:
+    if sys.platform == "win32":
+        return _window_pixels(handle)
+    raise RuntimeError(_WINDOWS_ONLY)
+
+
+def _png(width: int, height: int, pixels: bytes) -> bytes:
+    """Write BGRA rows, top first, as a PNG picture without transparency."""
+    if len(pixels) != width * height * 4:
+        raise ValueError(f"{len(pixels)} bytes do not make {width} x {height} pixels")
+    colours = bytearray(width * height * 3)
+    colours[0::3] = pixels[2::4]
+    colours[1::3] = pixels[1::4]
+    colours[2::3] = pixels[0::4]
+    stride = width * 3
+    # Each row of a PNG starts with the filter it was written with: none here.
+    rows = b"".join(b"\x00" + colours[top : top + stride] for top in range(0, len(colours), stride))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        checked = kind + data
+        return len(data).to_bytes(4, "big") + checked + zlib.crc32(checked).to_bytes(4, "big")
+
+    header = width.to_bytes(4, "big") + height.to_bytes(4, "big") + bytes((8, 2, 0, 0, 0))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(rows, 1))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _picture_slug(text: str) -> str:
+    """Turn a heading into a part of a file name."""
+    plain = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    slug = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")
+    return slug[:_PICTURE_NAME_CHARS].rstrip("-") or "untitled"
+
+
+class Camera:
+    """Keep a picture of the windows a scenario goes through.
+
+    A picture is a convenience: one that cannot be taken is noted, and all of
+    them together never cost a scenario more than their budget.
+    """
+
+    def __init__(
+        self,
+        folder: Path,
+        scenario: str,
+        *,
+        grab: Callable[[int], tuple[int, int, bytes]] = _grab_window,
+        seconds: float = _PICTURE_SECONDS,
+    ) -> None:
+        self._folder = folder
+        self._scenario = scenario
+        self._grab = grab
+        self._left = seconds
+        self.records: list[dict[str, str]] = []
+
+    def shoot(self, handle: int, name: str, *, at_most: float | None = None) -> None:
+        """Save one window under the next number of this scenario.
+
+        ``at_most`` keeps one picture from spending the time left for the others.
+        """
+        file_name = f"{self._scenario}-{len(self.records) + 1:02d}-{_picture_slug(name)}.png"
+        record = {"picture": file_name}
+        self.records.append(record)
+        if self._left <= 0:
+            record["error"] = "not taken: the time for pictures is spent"
+            return
+        failure: list[str] = []
+
+        def take() -> None:
+            try:
+                width, height, pixels = self._grab(handle)
+                self._folder.mkdir(parents=True, exist_ok=True)
+                (self._folder / file_name).write_bytes(_png(width, height, pixels))
+            except Exception as exc:
+                failure.append(f"{type(exc).__name__}: {exc}")
+
+        # A window that stopped answering holds whoever asks it to draw itself.
+        thread = threading.Thread(target=take, daemon=True)
+        started = time.monotonic()
+        allowed = self._left if at_most is None else min(at_most, self._left)
+        thread.start()
+        thread.join(timeout=allowed)
+        spent = time.monotonic() - started
+        # A wait can end a moment early: a time out costs all it was allowed.
+        self._left -= allowed if thread.is_alive() else spent
+        if thread.is_alive():
+            record["error"] = "not taken in time"
+        elif failure:
+            record["error"] = failure[0]
+        if "error" in record:
+            _say(f"scenario {self._scenario}: picture {file_name}: {record['error']}")
+
+
 class Wizard:
     """Drive one visible setup, waiting on what it shows rather than on the clock."""
 
@@ -1174,8 +1454,10 @@ class Wizard:
         timeout: float,
         step: float = _PAGE_STEP_SECONDS,
         poll: float = _WIZARD_POLL_SECONDS,
+        camera: Camera | None = None,
     ) -> None:
         self._desktop = desktop
+        self._camera = camera
         self._running = running
         self._deadline = time.monotonic() + timeout
         self._step = step
@@ -1183,12 +1465,15 @@ class Wizard:
         self._handle = 0
         self._process = 0
         self.pages: list[list[str]] = []
+        # Headings of the pages that passed by themselves and have their picture.
+        self._passed: set[str] = set()
 
     def _wait(self, condition: Callable[[], bool], what: str, seconds: float) -> None:
         deadline = min(self._deadline, time.monotonic() + seconds)
         while not condition():
             if time.monotonic() >= deadline:
                 raise ScenarioError(f"timed out waiting for {what}", evidence=self.snapshot())
+            self._picture_passing()
             time.sleep(self._poll)
 
     def _find_wizard(self) -> bool:
@@ -1212,13 +1497,98 @@ class Wizard:
         """Return the texts that tell one page from another."""
         return sorted(control.text for control in self.controls(_STATIC_CLASS) if control.text)
 
-    def message_box(self) -> list[str] | None:
-        """Return the texts of a box the setup opened, or None."""
+    def _box(self) -> Control | None:
         for window, process in self._desktop.top_windows():
             if window.class_name == _DIALOG_CLASS and process == self._process:
-                inner = self._desktop.children(window.handle)
-                return [window.text, *(control.text for control in inner if control.text)]
+                return window
         return None
+
+    def message_box(self) -> list[str] | None:
+        """Return the texts of a box the setup opened, or None."""
+        window = self._box()
+        if window is None:
+            return None
+        inner = self._desktop.children(window.handle)
+        return [window.text, *(control.text for control in inner if control.text)]
+
+    def _heading(self) -> str:
+        texts = [control for control in self.controls(_STATIC_CLASS) if control.text]
+        return min(texts, key=lambda control: control.top).text if texts else ""
+
+    def _picture_page(self) -> None:
+        if self._camera is None:
+            return
+        self._camera.shoot(self._handle, self._heading() or "page")
+
+    def _picture_passing(self) -> None:
+        """Picture once a page that offers no button: it goes on by itself."""
+        if self._camera is None or not self._handle or self._box() is not None:
+            return
+        if any(button.label in _FORWARD_BUTTONS for button in self.controls(_BUTTON_CLASS)):
+            return
+        heading = self._heading()
+        if heading and heading not in self._passed:
+            self._passed.add(heading)
+            self._camera.shoot(self._handle, heading, at_most=_PASSING_PICTURE_SECONDS)
+
+    def picture_failure(self) -> None:
+        """Keep what a failing scenario was looking at; never hide its failure."""
+        with contextlib.suppress(Exception):
+            box = self._box()
+            if box is not None:
+                self._picture_box(box)
+            elif self._handle:
+                self._picture_page()
+
+    def _picture_box(self, window: Control) -> None:
+        if self._camera is None:
+            return
+        texts = [control.text for control in self._desktop.children(window.handle) if control.text]
+        self._camera.shoot(window.handle, f"box {max(texts, key=len, default='')}")
+
+    def ask(self) -> list[str]:
+        """Press Next and wait for the box it opens, even behind a progress page."""
+        box = self.forward()
+        if box is None:
+            self._wait(lambda: self.message_box() is not None, "a message box", self._step)
+            box = self.message_box()
+        return box or []
+
+    def answer(self, choice: int) -> None:
+        """Press one button of the open message box and wait for it to close."""
+        window = self._box()
+        if window is None:
+            raise ScenarioError("there is no message box to answer", evidence=self.snapshot())
+        self._picture_box(window)
+        self._desktop.answer(window, choice)
+        self._wait(lambda: self._box() is None, "the message box to close", self._step)
+
+    def wait_for_page(self, title: str) -> None:
+        self._wait(lambda: title in self.page(), f"the page {title!r}", self._step)
+
+    def back(self) -> None:
+        """Press Back once and wait for the page to change."""
+
+        def button() -> Control | None:
+            for control in self.controls(_BUTTON_CLASS):
+                if control.label.strip("< ") == _BACK_BUTTON and control.enabled:
+                    return control
+            return None
+
+        self._wait(lambda: button() is not None, "a Back button", self._step)
+        control = button()
+        if control is None:
+            raise ScenarioError("the Back button vanished", evidence=self.snapshot())
+        before = self.page()
+        self._picture_page()
+        self._desktop.click(control)
+        self._wait(lambda: self.page() != before, "the previous page", self._step)
+
+    def first_folder(self) -> str:
+        fields = self.controls(*_EDIT_CLASSES)
+        if not fields:
+            raise ScenarioError("this page has no folder field", evidence=self.snapshot())
+        return fields[0].text
 
     def _forward_button(self) -> Control | None:
         buttons = self.controls(_BUTTON_CLASS)
@@ -1249,8 +1619,9 @@ class Wizard:
             raise ScenarioError("the forward button vanished", evidence=self.snapshot())
         before = self.page()
         self.pages.append(before)
+        self._picture_page()
         self._desktop.click(button)
-        if button.label == _FORWARD_BUTTONS[-1]:
+        if button.label in _FINISH_BUTTONS:
             self._wait(lambda: not self._running(), "setup to exit", self._step)
             return None
         self._wait(
@@ -1327,13 +1698,14 @@ def _click_through(
     *,
     extra: tuple[str, ...],
     expect_exit: int | None = 0,
+    language: str = "english",
 ) -> dict[str, Any]:
     """Start the visible wizard, hand it to ``drive`` and always close it."""
     log = destination.with_suffix(".interactive.log")
     command = " ".join(
         [
             f'"{context.installer}"',
-            "/LANG=english",
+            f"/LANG={language}",
             "/SP-",
             "/NORESTART",
             f'/LOG="{log}"',
@@ -1342,17 +1714,32 @@ def _click_through(
         ]
     )
     _discard_log(log)
+    camera = None if context.pictures is None else Camera(context.pictures, context.scenario)
+    taken = [] if camera is None else camera.records
     with _followed(context, command, log):
         process = subprocess.Popen(  # noqa: S603 - hash-verified candidate on a disposable host
             command, env=context.env
         )
         try:
-            wizard = Wizard(_desktop(), lambda: process.poll() is None, timeout=context.limit())
+            wizard = Wizard(
+                _desktop(),
+                lambda: process.poll() is None,
+                timeout=context.limit(),
+                camera=camera,
+            )
             try:
-                wizard.open()
-                drive(wizard)
+                try:
+                    wizard.open()
+                    drive(wizard)
+                except Exception:
+                    wizard.picture_failure()
+                    raise
             except ScenarioError as exc:
-                evidence = {**(exc.evidence or {}), "installer_log_tail": _log_tail(log)}
+                evidence = {
+                    **(exc.evidence or {}),
+                    "installer_log_tail": _log_tail(log),
+                    "pictures": taken,
+                }
                 raise ScenarioError(str(exc), evidence=evidence) from exc
         finally:
             if process.poll() is None:
@@ -1360,9 +1747,9 @@ def _click_through(
     if expect_exit is not None and process.returncode != expect_exit:
         raise ScenarioError(
             f"setup exited with {process.returncode}",
-            evidence={"installer_log_tail": _log_tail(log)},
+            evidence={"installer_log_tail": _log_tail(log), "pictures": taken},
         )
-    return {"pages_left": len(wizard.pages), "exit_code": process.returncode}
+    return {"pages_left": len(wizard.pages), "exit_code": process.returncode, "pictures": taken}
 
 
 def _vault_folder(context: Context, name: str) -> Path:
@@ -1495,19 +1882,223 @@ def scenario_wizard_update_reaches_the_folder_probe(context: Context) -> dict[st
         evidence = _click_through(
             context, destination, lambda wizard: wizard.forward_until(None), extra=()
         )
-        log = destination.with_suffix(".interactive.log")
-        text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
-        lines = [line for line in text.splitlines() if _PROBE_LOG_MARK in line]
-        evidence["probe_log"] = lines
-        failures = [mark for mark in _PROBE_LOG_FAILURES if mark in text]
-        if not lines or failures:
-            raise ScenarioError(
-                f"the folder probe did not run cleanly: {failures}",
-                evidence={"installer_log_tail": _log_tail(log)},
-            )
+        evidence["probe_log"] = _clean_probe_log(destination)
         recorded = _registry_value(_STATE_KEY, _VAULT_VALUE)
         if recorded is None or not _same_location(Path(recorded), vault):
             raise ScenarioError(f"the recorded vault is {recorded!r}, expected {str(vault)!r}")
+    finally:
+        _uninstall(context, destination)
+    return evidence
+
+
+def _clean_probe_log(destination: Path) -> list[str]:
+    """Return the probe lines of the wizard log; the payload must have answered."""
+    log = destination.with_suffix(".interactive.log")
+    text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+    lines = [line for line in text.splitlines() if _PROBE_LOG_MARK in line]
+    failures = [mark for mark in _PROBE_LOG_FAILURES if mark in text]
+    if failures or not any(_PROBE_STATE_MARK in line for line in lines):
+        raise ScenarioError(
+            f"the folder probe did not run cleanly: {failures}",
+            evidence={"installer_log_tail": _log_tail(log)},
+        )
+    return lines
+
+
+def scenario_wizard_update_keeps_the_folder_of_the_assistants(context: Context) -> dict[str, Any]:
+    """An assistant moved since the last run: the update asks, and Yes keeps its folder."""
+    recorded_folder = _vault_folder(context, "recorded-vault")
+    theirs = _vault_folder(context, "assistant-vault")
+    destination = context.root / "app-moved"
+    with _cursor_assistant() as config:
+        try:
+            installed = _install(
+                context, destination=destination, vault_argument=f'/VAULT="{recorded_folder}"'
+            )
+            if installed.returncode != 0:
+                raise ScenarioError(
+                    f"the installation failed with exit code {installed.returncode}"
+                )
+            _edit_entry(config, _ENV_VAULT_ROOT, str(theirs))
+
+            def keep(wizard: Wizard) -> None:
+                wizard.ask()
+                wizard.answer(_ANSWER_YES)
+                shown = wizard.first_folder()
+                if not _same_location(Path(shown), theirs):
+                    raise ScenarioError(
+                        f"the page shows {shown!r} after Yes", evidence=wizard.snapshot()
+                    )
+                wizard.forward_until(None)
+
+            evidence = _click_through(context, destination, keep, extra=())
+            evidence["probe_log"] = _clean_probe_log(destination)
+            for label, value in (
+                ("recorded folder", _registry_value(_STATE_KEY, _VAULT_VALUE)),
+                ("assistant entry", _entry_vault(config)),
+            ):
+                if value is None or not _same_location(Path(value), theirs):
+                    raise ScenarioError(f"the {label} is {value!r}, expected {str(theirs)!r}")
+        finally:
+            _uninstall(context, destination)
+    return evidence
+
+
+def scenario_wizard_unrecorded_memory_box_is_a_choice(context: Context) -> dict[str, Any]:
+    """A memory folder only the assistants hold is shown, and unticking it removes it."""
+    vault = _vault_folder(context, "own-vault")
+    memory = _vault_folder(context, "their-memory")
+    destination = context.root / "app-their-memory"
+    with _cursor_assistant() as config:
+        try:
+            installed = _install(
+                context, destination=destination, vault_argument=f'/VAULT="{vault}"'
+            )
+            if installed.returncode != 0:
+                raise ScenarioError(
+                    f"the installation failed with exit code {installed.returncode}"
+                )
+            _edit_entry(config, _ENV_MEMORY_ROOT, str(memory))
+
+            def untick(wizard: Wizard) -> None:
+                wizard.forward()
+                wizard.wait_for_page(_MEMORY_PAGE_TITLE)
+                shown = wizard.first_folder()
+                if not _same_location(Path(shown), memory):
+                    raise ScenarioError(
+                        f"the memory page shows {shown!r}", evidence=wizard.snapshot()
+                    )
+                wizard.back()
+                box = wizard.checkbox(_MEMORY_CHECKBOX_LABEL)
+                if not wizard.is_checked(box):
+                    raise ScenarioError("the box of their memory folder is not ticked")
+                wizard.toggle(box)
+                wizard.forward_until(None)
+
+            evidence = _click_through(context, destination, untick, extra=())
+            evidence["probe_log"] = _clean_probe_log(destination)
+            left = _entry_memory(config)
+            if left is not None:
+                raise ScenarioError(f"the assistant entry still names the memory {left!r}")
+            recorded = _registry_value(_STATE_KEY, _MEMORY_VAULT_VALUE)
+            if recorded is not None:
+                raise ScenarioError(f"the memory folder is recorded: {recorded!r}")
+        finally:
+            _uninstall(context, destination)
+    return evidence
+
+
+def scenario_wizard_runbooks_outside_the_notes_refused(context: Context) -> dict[str, Any]:
+    """Runbooks left in a memory folder that is unticked are refused on their page."""
+    vault = _vault_folder(context, "notes-vault")
+    memory = _vault_folder(context, "runbook-memory")
+    runbooks = memory / "_runbooks"
+    destination = context.root / "app-runbooks"
+    try:
+        installed = _install(
+            context,
+            destination=destination,
+            vault_argument=f'/VAULT="{vault}"',
+            extra=(f'/MEMORYVAULT="{memory}"', f'/RUNBOOKVAULT="{runbooks}"'),
+        )
+        if installed.returncode != 0:
+            raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
+        for name in (_MEMORY_VAULT_VALUE, _RUNBOOK_VAULT_VALUE):
+            if _registry_value(_STATE_KEY, name) is None:
+                raise ScenarioError(f"{name} was not recorded, so nothing can be measured")
+
+        def refuse_then_drop(wizard: Wizard) -> None:
+            wizard.toggle(wizard.checkbox(_MEMORY_CHECKBOX_LABEL))
+            wizard.forward_until(_RUNBOOK_PAGE_TITLE)
+            if wizard.forward() is None:
+                raise ScenarioError(
+                    "runbooks outside the notes were accepted", evidence=wizard.snapshot()
+                )
+            wizard.answer(_ANSWER_OK)
+            if _RUNBOOK_PAGE_TITLE not in wizard.page():
+                raise ScenarioError("the refusal left the page", evidence=wizard.snapshot())
+            wizard.back()
+            wizard.toggle(wizard.checkbox(_RUNBOOK_CHECKBOX_LABEL))
+            wizard.forward_until(None)
+
+        evidence = _click_through(
+            context, destination, refuse_then_drop, extra=(f'/VAULT="{vault}"',)
+        )
+        log = destination.with_suffix(".interactive.log")
+        if _REFUSAL_LOG_MARK not in log.read_text(encoding="utf-8", errors="replace"):
+            raise ScenarioError("the box that was answered was not the folder refusal")
+        for name in (_MEMORY_VAULT_VALUE, _RUNBOOK_VAULT_VALUE):
+            value = _registry_value(_STATE_KEY, name)
+            if value is not None:
+                raise ScenarioError(f"{name} is still recorded: {value!r}")
+    finally:
+        _uninstall(context, destination)
+    return evidence
+
+
+def scenario_wizard_write_request_waits_for_an_assistant(context: Context) -> dict[str, Any]:
+    """Writing asked for with no assistant is granted by the run that finds one."""
+    vault = _vault_folder(context, "waiting-vault")
+    destination = context.root / "app-waiting"
+    try:
+        installed = _install(
+            context,
+            destination=destination,
+            vault_argument=f'/VAULT="{vault}"',
+            extra=("/ENABLEWRITE",),
+        )
+        if installed.returncode != 0:
+            raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
+        waiting = _registry_value(_STATE_KEY, _WRITE_TOOLS_VALUE)
+        if waiting != _WRITE_PENDING:
+            raise ScenarioError(f"with no assistant the write choice is {waiting!r}")
+        with _cursor_assistant() as config:
+            evidence = _click_through(
+                context, destination, lambda wizard: wizard.forward_until(None), extra=()
+            )
+            if not _entry_writes(config):
+                raise ScenarioError("the assistant found afterwards cannot write")
+        recorded = _registry_value(_STATE_KEY, _WRITE_TOOLS_VALUE)
+        if recorded != "1":
+            raise ScenarioError(f"the write choice is {recorded!r} after it was granted")
+    finally:
+        _uninstall(context, destination)
+    return evidence
+
+
+def scenario_wizard_french_pages(context: Context) -> dict[str, Any]:
+    """Go through the pages in French with every folder box ticked, for the pictures.
+
+    A first silent run asks for writing while there is no assistant: the request
+    left waiting gives the write page its longest text.
+    """
+    vault = _vault_folder(context, "coffre-notes")
+    memory = _vault_folder(context, "coffre-memoire")
+    destination = context.root / "app-french"
+    folders = (f'/MEMORYVAULT="{memory}"', f'/RUNBOOKVAULT="{memory / "_runbooks"}"')
+
+    def read(wizard: Wizard) -> None:
+        for label in (_FRENCH_MEMORY_CHECKBOX_LABEL, _FRENCH_RUNBOOK_CHECKBOX_LABEL):
+            if not wizard.is_checked(wizard.checkbox(label)):
+                raise ScenarioError(f"the box {label!r} is not ticked", evidence=wizard.snapshot())
+        wizard.forward_until(None)
+
+    try:
+        installed = _install(
+            context,
+            destination=destination,
+            vault_argument=f'/VAULT="{vault}"',
+            extra=(*folders, "/ENABLEWRITE"),
+        )
+        if installed.returncode != 0:
+            raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
+        evidence = _click_through(
+            context,
+            destination,
+            read,
+            extra=(f'/VAULT="{vault}"', *folders),
+            language=_PICTURE_FRENCH_LANGUAGE,
+        )
     finally:
         _uninstall(context, destination)
     return evidence
@@ -2041,6 +2632,23 @@ _INTERACTIVE_SCENARIOS: Final[tuple[tuple[str, Callable[[Context], dict[str, Any
     ("wizard_empty_notes_folder_refused", scenario_wizard_empty_folder_refused),
     ("wizard_keep_after_resetconfig", scenario_wizard_keep_after_resetconfig),
     ("wizard_update_reaches_the_folder_probe", scenario_wizard_update_reaches_the_folder_probe),
+    (
+        "wizard_update_keeps_the_folder_of_the_assistants",
+        scenario_wizard_update_keeps_the_folder_of_the_assistants,
+    ),
+    (
+        "wizard_unrecorded_memory_box_is_a_choice",
+        scenario_wizard_unrecorded_memory_box_is_a_choice,
+    ),
+    (
+        "wizard_runbooks_outside_the_notes_refused",
+        scenario_wizard_runbooks_outside_the_notes_refused,
+    ),
+    (
+        "wizard_write_request_waits_for_an_assistant",
+        scenario_wizard_write_request_waits_for_an_assistant,
+    ),
+    ("wizard_french_pages", scenario_wizard_french_pages),
 )
 
 
@@ -2212,7 +2820,7 @@ def main() -> int:
         # Replaced in one step: a run cut while writing keeps the previous report.
         partial = arguments.report.with_name(f"{arguments.report.name}.partial")
         partial.write_text(json.dumps(report, indent=2), encoding="utf-8")
-        partial.replace(arguments.report)
+        _replace_with_retry(partial, arguments.report)
         return failures, inconclusive
 
     write_report()
@@ -2225,6 +2833,12 @@ def main() -> int:
         ripgrep_notices_sha256=arguments.ripgrep_notices_sha256,
         no_ripgrep_installer=no_ripgrep_installer,
         no_ripgrep_sha256=arguments.no_ripgrep_sha256,
+        # Beside the report, so that the upload of the evidence can name both.
+        pictures=(
+            arguments.report.with_name(f"{arguments.report.stem}-pictures").resolve()
+            if arguments.interactive
+            else None
+        ),
     )
     # A wait inside Python has no limit of its own: the interpreter ends it.
     faulthandler.dump_traceback_later(
@@ -2245,6 +2859,19 @@ def main() -> int:
         )
     )
     return 1 if failures else 0
+
+
+def _replace_with_retry(source: Path, target: Path) -> None:
+    """Replace ``target``, waiting a moment while another program holds it."""
+    for attempt in range(1, _REPLACE_ATTEMPTS + 1):
+        try:
+            source.replace(target)
+        except PermissionError:
+            if attempt == _REPLACE_ATTEMPTS:
+                raise
+            time.sleep(_REPLACE_RETRY_SECONDS)
+        else:
+            return
 
 
 def _run_selected(
@@ -2284,7 +2911,11 @@ def _run_selected(
                     progress=functools.partial(keep_current, name),
                 )
                 results[name] = _run_scenario(run, context)
-        write_report()
+        try:
+            write_report()
+        except OSError as exc:
+            # The last write of the run stays strict: the next scenarios matter more.
+            _say(f"scenario {name}: the report could not be written yet: {exc!r}")
         for earlier in results[name].get("earlier_errors", []):
             _say(f"scenario {name}: earlier error: {earlier['error']}")
         for line in results[name].get("uninstaller_log_lines", []):

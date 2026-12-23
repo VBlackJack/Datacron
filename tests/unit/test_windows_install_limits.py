@@ -262,6 +262,10 @@ def test_only_processes_created_after_their_parent_are_taken_as_its_children() -
         "scenario_wizard_unticked_memory_box",
         "scenario_wizard_keep_after_resetconfig",
         "scenario_wizard_update_reaches_the_folder_probe",
+        "scenario_wizard_update_keeps_the_folder_of_the_assistants",
+        "scenario_wizard_unrecorded_memory_box_is_a_choice",
+        "scenario_wizard_runbooks_outside_the_notes_refused",
+        "scenario_wizard_write_request_waits_for_an_assistant",
     ],
 )
 def test_a_failed_first_installation_is_still_uninstalled(
@@ -277,6 +281,8 @@ def test_a_failed_first_installation_is_still_uninstalled(
         removed.append(destination)
         return 0
 
+    # A stand-in profile: some scenarios create an assistant folder in it.
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(module, "_install", install)
     # The silent refusal starts its installer itself, and a wizard may be first.
     monkeypatch.setattr(module, "_run_command", install)
@@ -308,12 +314,14 @@ def test_the_validator_ends_before_its_step_and_the_step_before_the_job() -> Non
         assert int(total.group(1)) + margin < step["timeout-minutes"] * 60
 
 
-def _context(module: ModuleType, root: Path, **fields: Any) -> Any:
+def _context(
+    module: ModuleType, root: Path, *, timeout: int = _LIMIT_SECONDS, **fields: Any
+) -> Any:
     return module.Context(
         installer=root / "s.exe",
         root=root,
         env=dict(os.environ),
-        timeout=_LIMIT_SECONDS,
+        timeout=timeout,
         scenario="stand_in",
         **fields,
     )
@@ -346,7 +354,8 @@ def test_the_log_of_a_running_program_is_printed_and_reported_before_it_ends(
         "    time.sleep(0.05)\n",
         encoding="utf-8",
     )
-    context = _context(module, tmp_path, progress=running.append)
+    # This program is expected to end: a slow Python start must not fail the test.
+    context = _context(module, tmp_path, timeout=_STAND_IN_SECONDS, progress=running.append)
 
     completed = module._run_command(
         context, [sys.executable, str(program), str(log), str(seen)], log=log
@@ -575,3 +584,61 @@ def test_setup_never_runs_datacron_with_a_console_it_could_read() -> None:
 
     assert not re.search(r"(?<![A-Za-z])Exec\(\s*ExecutablePath", source)
     assert source.count("RunDatacronLogged(ExecutablePath, Parameters, ResultCode)") == 4
+
+
+def test_the_report_holds_copies_of_the_stopped_programs(tmp_path: Path) -> None:
+    """The follower thread writes the report while the main thread adds keys."""
+    module = _module()
+    running: list[dict[str, Any]] = []
+    context = _context(module, tmp_path, progress=running.append)
+    record = {"command": "setup.exe"}
+    context.stopped.append(record)
+
+    context.note_progress("setup.exe", [])
+    record["windows"] = "added after the hand-over"
+
+    assert running[0]["stopped_programs"] == [{"command": "setup.exe"}]
+
+
+def test_a_report_held_by_another_program_is_replaced_at_a_later_attempt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = _module()
+    monkeypatch.setattr(module, "_REPLACE_RETRY_SECONDS", 0)
+    attempts: list[Path] = []
+
+    class Held:
+        def replace(self, target: Path) -> None:
+            attempts.append(target)
+            if len(attempts) < module._REPLACE_ATTEMPTS:
+                raise PermissionError("held")
+
+    module._replace_with_retry(Held(), tmp_path / "evidence.json")
+
+    assert len(attempts) == module._REPLACE_ATTEMPTS
+
+
+def test_a_report_that_cannot_be_written_does_not_stop_the_scenarios(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    module = _module()
+    replace = module._replace_with_retry
+    writes: list[int] = []
+
+    def held_once(source: Path, target: Path) -> None:
+        writes.append(1)
+        if len(writes) == 2:  # the write that follows the first scenario
+            raise PermissionError("held")
+        replace(source, target)
+
+    monkeypatch.setattr(module, "_replace_with_retry", held_once)
+
+    code, report = _run_main(
+        module, monkeypatch, tmp_path, [("first", lambda _c: {}), ("second", lambda _c: {})]
+    )
+
+    assert code == 0
+    content = json.loads(report.read_text(encoding="utf-8"))["scenarios"]
+    assert content["first"]["passed"]
+    assert content["second"]["passed"]
+    assert "could not be written yet" in capsys.readouterr().out

@@ -5,27 +5,29 @@
 Un runbook, c'est un dossier par projet, un fichier Markdown par thème numéroté
 (`00-architecture`, `50-troubleshooting`, `90-variables`, etc.) et un dossier
 `quickref/` de fiches de survie par service. Datacron range les runbooks dans un
-dossier de votre vault, le vault runbooks. Quand une conversation porte sur un
+dossier de ton vault, le vault runbooks. Quand une conversation porte sur un
 projet, `runbook_capture` range chaque fait durable dans le runbook de ce projet et
-dans la bonne section, dès que le travail l'établit, et crée le runbook depuis votre
+dans la bonne section, dès que le travail l'établit, et crée le runbook depuis ton
 gabarit quand le projet n'en a pas encore.
 
 ## Configurer le vault runbooks
 
 Le vault runbooks est facultatif. Sans lui, les runbooks vont dans `_runbooks`, à côté
-de `_memory` : dans le vault mémoire si vous en utilisez un, à la racine du vault sinon.
+de `_memory` : dans le vault mémoire si tu en utilises un, à la racine du vault sinon.
 
 Pour choisir un autre dossier, `datacron setup` en mode interactif le demande (Entrée
-conserve le réglage actuel ou le défaut), l'installateur Windows a un troisième champ
-de dossier, facultatif, sur sa page des vaults, et la ligne de commande le prend
-directement :
+conserve le réglage actuel ou le défaut). Dans l'installeur Windows, coche **Utiliser un dossier de
+runbooks dédié** sur la première page et choisis le dossier sur la page suivante : un dossier dans le
+dossier de notes, ou `_runbooks` (ou un dossier en dessous) dans le dossier de la mémoire, mais ni un
+dossier `.git` ni un dossier d'export Confluence et, avec une mémoire séparée, ni `_memory` ni
+`_runbooks` du dossier de notes. La ligne de commande le prend directement :
 
 ```powershell
 datacron setup --vault C:\Notes --runbook-vault C:\Notes\Runbooks
 ```
 
 `setup` écrit `DATACRON_RUNBOOK_VAULT` dans l'entrée du client ; une nouvelle
-exécution sans l'option le conserve. Vous pouvez aussi définir la variable vous-même :
+exécution sans l'option le conserve. Tu peux aussi définir la variable toi-même :
 
 | Variable | Défaut | Rôle |
 |---|---|---|
@@ -37,8 +39,8 @@ fichiers partagent alors les chemins, les verrous et le journal d'opérations du
 si bien qu'une reprise après incident les retrouve là où ils ont été écrits. Un autre
 dossier est refusé par `setup`, et le serveur journalise un avertissement et ne propose
 pas la capture. En mode Dual-Vault, un dossier `_runbooks` du vault de documentation est
-masqué par celui du vault mémoire, comme `_memory`. Le nom d'un dossier que vous
-choisissez vous appartient ; Datacron n'en connaît aucun d'avance.
+masqué par celui du vault mémoire, comme `_memory`. Le nom d'un dossier que tu
+choisis t'appartient ; Datacron n'en connaît aucun d'avance.
 
 ## Le bloc `runbooks`
 
@@ -182,7 +184,7 @@ qui n'était pas contrôlé jusqu'ici.
 
 Toute violation désactive la capture entière : `runbook_capture` n'est pas proposé, la raison
 est journalisée en avertissement, et `datacron doctor` la signale sous `write_boundary` (depuis
-un shell sans `DATACRON_RUNBOOK_VAULT`, passez `--runbook-vault <chemin>` pour que doctor
+un shell sans `DATACRON_RUNBOOK_VAULT`, passe `--runbook-vault <chemin>` pour que doctor
 vérifie le vault du serveur). Un serveur ne démarre jamais un ensemble de domaines à moitié configuré. Le seul cas partiel est la
 politique système verrouillée : un domaine dont la racine est hors de `allowed_write_roots` est
 écarté seul, avec un avertissement, et les autres domaines restent disponibles.
@@ -380,7 +382,7 @@ toutes ces conditions doivent tenir :
 
 La règle 5 est fixe : un vault ne peut pas la lever. Ces trois noms génériques sont les
 seuls noms de dossier que Datacron connaît d'avance ; tous les autres, chemins protégés
-compris, viennent de votre configuration. Les règles 4 et 5 se comparent sans tenir
+compris, viennent de ta configuration. Les règles 4 et 5 se comparent sans tenir
 compte de la casse sur tout système de fichiers. L'écriture passe ensuite par
 l'écrivain ordinaire, avec son verrou, son journal, son admission des notes et son
 refus d'un chemin qui traverse un lien symbolique ou une jonction. Les outils

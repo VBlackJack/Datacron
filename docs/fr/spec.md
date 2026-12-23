@@ -120,7 +120,7 @@ résultat : ce canal ne migre jamais une identité.
 `expected_hash`, parce qu'il change la façon dont toute recherche ultérieure classe la note. Une liste `rejected` vide supprime cette clé. Toute clé de
 frontmatter inconnue est préservée lors d'une sérialisation.
 
-`last_id` exige CAS et ne peut pas diminuer. Consultez les [opérations de section](note-sections.md)
+`last_id` exige CAS et ne peut pas diminuer. Consulte les [opérations de section](note-sections.md)
 pour la migration du compteur, la lecture par titres et les déplacements prévisualisés.
 
 Le ranking temporel observable est conservateur:
