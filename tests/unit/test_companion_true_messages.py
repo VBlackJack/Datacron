@@ -29,9 +29,16 @@ from datacron.backup.settings import (
     update_profile,
 )
 from datacron.bootstrap import initialize_vault
-from datacron.companion.api import get_companion_state, run_companion_sync
+from datacron.companion.api import (
+    get_companion_state,
+    run_companion_sync,
+    save_companion_topology,
+)
+from datacron.companion.folders import CompanionRefusalError
+from datacron.config_contract import read_companion_profile
 from datacron.core.config import reset_settings_cache
 from datacron.core.vault import FilesystemVaultReader
+from datacron.i18n import t
 
 from .backup_vaults import Vaults, make_vaults
 from .test_audit_20261221_companion import _profile, _run_page, needs_node
@@ -329,3 +336,196 @@ out.again = byId("vaults-output").textContent;
     assert "Indexed notes" not in out["box"]
     assert "not reconfigured" not in out["box"]
     assert out["again"] == out["box"]
+
+
+# -- saving the vaults ----------------------------------------------------------
+
+
+def _save(profile: Path, values: dict[str, Any]) -> dict[str, Any]:
+    return asyncio.run(
+        save_companion_topology(
+            {"expected_hash": read_companion_profile(profile).content_hash, "profile": values},
+            profile_path=profile,
+        )
+    )
+
+
+def test_an_empty_save_with_no_vault_anywhere_is_not_announced_as_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DATACRON_VAULT_ROOT", raising=False)
+    reset_settings_cache()
+    profile = _profile(tmp_path, ui_language="en")
+
+    with pytest.raises(CompanionRefusalError) as refused:
+        _save(profile, {"vault_path": "", "ui_language": "en"})
+
+    assert (refused.value.code, refused.value.field) == ("vault_path_required", "vault_path")
+
+
+def test_the_panel_says_the_personal_folder_in_plain_words(tmp_path: Path) -> None:
+    profile = _profile(tmp_path, ui_language="en")
+
+    with pytest.raises(CompanionRefusalError) as refused:
+        _save(profile, {"vault_path": str(Path.home()), "ui_language": "en"})
+
+    assert str(refused.value) == (
+        "This is your whole personal folder. Choose or create a folder inside it, "
+        "for example Notes."
+    )
+
+
+# The page saves another vault: entries of the previous one stay where they were.
+_MOVE_JS = r"""
+const entry = (registration, name, path) =>
+  ({ display_name: name, scope: "user", config_path: path, registration });
+STATE.mcp_targets = [entry("registered_this_vault", "Claude Code", "a"),
+  entry("registered_this_vault", "Claude Code", "b"),
+  entry("registered_this_vault", "Codex", "c")];
+await click("btn-global-refresh");
+const moved = copy(STATE);
+moved.profile_snapshot.profile.vault_path = "C:/elsewhere";
+moved.mcp_targets = [entry("registered_other_vault", "Claude Code", "a"),
+  entry("registered_this_vault", "Codex", "c")];
+routes["/api/topology"] = () => {
+  Object.assign(STATE, copy(moved));
+  return [200, copy(moved)];
+};
+const update = { mode: "incremental", stats: { checked_notes: 3 },
+  unreadable: { count: 0, paths: [] }, undecodable: { count: 0, paths: [] } };
+let synced = 0;
+routes["/api/sync"] = () => { synced += 1; return [200, update]; };
+byId("inp-vault").value = "C:/elsewhere";
+"""
+
+
+@needs_node
+def test_saving_another_vault_updates_the_index_and_names_the_assistants_left_behind(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _MOVE_JS
+        + """
+moved.readiness.index_stats.note_count = 3;
+await click("btn-save-topology");
+out.synced = synced;
+out.status = byId("status-message").textContent;
+out.lines = ["vaults-assistants-text", "mcp-assistants-text", "home-assistants-text"]
+  .map((id) => byId(id).textContent);
+await click("btn-save-topology");
+out.again = [synced, byId("status-message").textContent];
+STATE.mcp_targets = [entry("registered_this_vault", "Claude Code", "a")];
+await click("btn-global-refresh");
+out.after = [byId("vaults-assistants").hidden, byId("home-assistants").hidden];
+""",
+    )
+
+    previous = "These assistants still use the previous folder: Claude Code."
+    assert out["synced"] == 1
+    assert out["status"] == f"Folder saved. 3 notes indexed. {previous}"
+    assert out["lines"] == [previous] * 3
+    assert out["again"] == [1, f"Topology saved. {previous}"]
+    assert out["after"] == [True, True]
+
+
+@needs_node
+def test_a_failed_index_update_is_not_a_failed_save(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _MOVE_JS
+        + """
+routes["/api/sync"] = () => [400, { error: "The index is busy." }];
+await click("btn-save-topology");
+out.status = byId("status-message").textContent;
+out.error = byId("status-error").textContent;
+""",
+    )
+
+    assert out["status"].startswith("Folder saved. The index was not updated: The index is busy.")
+    assert out["error"] == ""
+
+
+@needs_node
+@pytest.mark.parametrize(
+    "setup",
+    [
+        'moved.readiness.folder_missing = { field: "vault_path", path: "C:/elsewhere" };',
+        "moved.readiness.vault_ready = false;",
+        'moved.policy.allowed_write_roots = ["C:/only"];',
+    ],
+)
+def test_no_index_update_follows_a_save_on_a_folder_the_server_would_not_take(
+    tmp_path: Path, setup: str
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _MOVE_JS
+        + setup
+        + """
+await click("btn-save-topology");
+out.synced = synced;
+out.status = byId("status-message").textContent;
+""",
+    )
+
+    assert out["synced"] == 0
+    assert out["status"].startswith("Topology saved.")
+
+
+@needs_node
+def test_typed_but_unsaved_folders_lock_the_index_update(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const state = () => [byId("btn-sync-inc").disabled, byId("btn-sync-rebuild").disabled,
+  byId("topology-unsaved").hidden, byId("btn-migrate-dual").disabled];
+const type = (id, value) => {
+  byId(id).value = value;
+  (byId(id).listeners.input || []).forEach((fn) => fn());
+};
+const saved = byId("inp-vault").value;
+out.start = state();
+type("inp-vault", saved + "x");
+out.typed = state();
+out.why = byId("btn-sync-inc").title;
+type("inp-vault", saved + "/");
+out.same = state();
+type("inp-extra-vaults", "ref=C:/r");
+out.extra = state();
+""",
+    )
+
+    assert out["start"] == out["same"] == [False, False, True, False]
+    assert out["typed"] == out["extra"] == [True, True, False, False]
+    assert out["why"] == t("companion.app.disabled_unsaved", locale="en")
+
+
+@needs_node
+def test_changed_excluded_folders_are_applied_to_the_index(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+let synced = 0;
+routes["/api/vault-config"] = (body) => {
+  Object.assign(STATE.vault_config_snapshot.values, body.values);
+  STATE.vault_config_snapshot.content_hash += "x";
+  return [200, {}];
+};
+routes["/api/sync"] = () => {
+  synced += 1;
+  STATE.readiness.index_stats.note_count = 14;
+  return [200, { mode: "incremental", stats: {} }];
+};
+byId("txt-excluded").value = "garden";
+await click("btn-save-vault-cfg");
+out.synced = synced;
+out.status = byId("status-message").textContent;
+byId("txt-archive-tags").value = "old";
+await click("btn-save-vault-cfg");
+out.again = synced;
+""",
+    )
+
+    assert out["synced"] == out["again"] == 1
+    assert out["status"] == "Settings saved. Index updated: 14 notes."

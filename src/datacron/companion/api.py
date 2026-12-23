@@ -261,6 +261,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "disabled_write_off",
             "disabled_preview_required",
             "disabled_folder_missing",
+            "disabled_unsaved",
             "locked_by_policy",
             "folder_banner",
             "folder_banner_both",
@@ -408,6 +409,14 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "cleanup_removed",
             "cleanup_not_removed",
             "topology_saved",
+            "unsaved",
+            "saved_indexing",
+            "saved_indexed_one",
+            "saved_indexed_other",
+            "saved_no_note",
+            "saved_not_indexed",
+            "index_updated_one",
+            "index_updated_other",
             "migration_done_one",
             "migration_done_other",
             "cleanup_done",
@@ -559,6 +568,9 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "status_failed",
             "target_detail",
             "targets_label",
+            "still_previous",
+            "use_other",
+            "open_page",
             "configure_done_one",
             "configure_done_other",
             "errors_title",
@@ -1424,7 +1436,7 @@ def _named_folders(
             raise _folder_refusal(state, candidate, field, locale)
         if candidate == home_root:
             raise CompanionRefusalError(
-                t("cli.migrate_memory.error.unsafe_home_root", locale=locale),
+                t("companion.errors.home_folder", locale=locale),
                 code="home_folder",
                 field=field,
                 path=str(candidate),
@@ -1648,9 +1660,10 @@ async def save_companion_topology(
         "vault_path" in values
         and isinstance(values["vault_path"], str)
         and not values["vault_path"]
-        and current.profile.vault_path
+        and (current.profile.vault_path or get_settings().vault_root is None)
     ):
-        # Saving it would disconnect the panel while the assistants keep the vault.
+        # Saving it would disconnect the panel while the assistants keep the vault, or
+        # announce a saved topology when nothing names a vault.
         raise CompanionRefusalError(
             t("companion.errors.vault_path_required", locale=locale),
             code="vault_path_required",

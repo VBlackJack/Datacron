@@ -370,6 +370,10 @@ _HTML_BODY: Final[str] = """
     </div>
     <section id="tab-home" class="page active">
       <h1 class="headline" tabindex="-1" data-i18n="home.headline"></h1>
+      <div class="row" id="home-assistants" hidden>
+        <p id="home-assistants-text"></p>
+        <button class="btn" data-jump="mcp" data-i18n="mcp.open_page"></button>
+      </div>
       <div class="card">
         <div class="row">
           <span id="home-status-badge" class="badge badge-ok"></span>
@@ -444,6 +448,11 @@ _HTML_BODY: Final[str] = """
             data-i18n="vaults.save_topology"></button>
           <button class="btn" id="btn-sync-inc" data-i18n="vaults.sync_now"></button>
           <button class="btn" id="btn-sync-rebuild" data-i18n="vaults.rebuild_now"></button>
+          <span class="hint" id="topology-unsaved" data-i18n="vaults.unsaved" hidden></span>
+        </div>
+        <div class="row" id="vaults-assistants" hidden>
+          <p id="vaults-assistants-text"></p>
+          <button class="btn" data-jump="mcp" data-i18n="mcp.open_page"></button>
         </div>
       </div>
       <div class="card">
@@ -540,6 +549,7 @@ _HTML_BODY: Final[str] = """
 
     <section id="tab-mcp" class="page">
       <h1 class="headline" tabindex="-1" data-i18n="mcp.headline"></h1>
+      <p id="mcp-assistants-text" hidden></p>
       <div class="card">
         <div class="grid-2">
           <div>
@@ -829,6 +839,10 @@ const FOLDER_LOCKED_IDS = [
   "btn-cleanup-only",
   "btn-compact-apply"
 ];
+// An index update takes the saved folders: it is locked while the fields show others.
+const UNSAVED_LOCKED_IDS = ["btn-sync-inc", "btn-sync-rebuild"];
+const PATH_INPUT_IDS = ["inp-vault", "inp-mem-vault", "inp-extra-vaults"];
+const UNSAVED_REASON_KEY = "app.disabled_unsaved";
 const POLICY_BANNER_ID = "policy-banner";
 const FOLDER_BANNER_ID = "folder-banner";
 const FOLDER_MISSING_REASON_KEY = "app.disabled_folder_missing";
@@ -848,6 +862,24 @@ function normalizeVaultPath(raw) {
     path = path.slice(0, -1);
   }
   return /^[a-z]:/i.test(path) ? path.toLowerCase() : path;
+}
+
+// One key for two spellings of the same folders, one per line, "name=path" or a path.
+function pathLines(text) {
+  return String(text || "").split("\\n").map((line) => {
+    const cut = line.indexOf("=");
+    return cut < 0 ? normalizeVaultPath(line)
+      : line.slice(0, cut).trim() + "=" + normalizeVaultPath(line.slice(cut + 1));
+  }).filter(Boolean).join("\\n");
+}
+
+// Fails open on purpose: without a remembered value nothing is known to be unsaved.
+function pathsUnsaved() {
+  return PATH_INPUT_IDS.some((id) => {
+    const el = document.getElementById(id);
+    if (!el || !el.dataset || el.dataset.serverValue === undefined) return false;
+    return pathLines(el.value) !== pathLines(el.dataset.serverValue);
+  });
 }
 
 function compactionDays() {
@@ -927,7 +959,8 @@ function serverGates() {
     strictDurability: Boolean(policy.require_strict_durability),
     profileWrite: st.profile_write_enabled !== false,
     folderMissing: Boolean(st.readiness && st.readiness.folder_missing),
-    previewMissing: compactionPreviewMissing()
+    previewMissing: compactionPreviewMissing(),
+    pathsUnsaved: pathsUnsaved()
   };
 }
 
@@ -935,6 +968,7 @@ function lockReasonKey(id, gates) {
   if (!READ_ONLY_LOCKED_IDS.includes(id)) return "";
   if (gates.readOnly) return READ_ONLY_REASON_KEY;
   if (gates.folderMissing && FOLDER_LOCKED_IDS.includes(id)) return FOLDER_MISSING_REASON_KEY;
+  if (gates.pathsUnsaved && UNSAVED_LOCKED_IDS.includes(id)) return UNSAVED_REASON_KEY;
   if (id === "btn-compact-apply" && !gates.profileWrite) return "app.disabled_write_off";
   if (id === "btn-compact-apply" && gates.previewMissing) return PREVIEW_REQUIRED_REASON_KEY;
   return "";
@@ -1020,6 +1054,8 @@ function applyServerGates() {
   READ_ONLY_LOCKED_IDS.forEach((id) => applyControlLock(id, gates));
   applyWriteCheckbox(gates);
   applyDurabilityLocks(gates);
+  const unsaved = document.getElementById("topology-unsaved");
+  if (unsaved) unsaved.hidden = !gates.pathsUnsaved;
 }
 
 function refreshActionAvailability() {
@@ -1201,6 +1237,61 @@ function renderFolderBanner(readiness) {
   banner.hidden = !missing;
 }
 
+// Assistants that were on the saved folders before a change made here and are not yet back.
+let STALE_ASSISTANTS = [];
+
+function assistantNames(targets) {
+  return Array.from(new Set(targets.map((target) => target.display_name)));
+}
+
+// Read from the state before the save and the one it answered: an entry counts when it
+// named the previous folders and no longer names the ones of the panel.
+function assistantsLeftBehind(before, after) {
+  const still = (old) => (after.mcp_targets || []).some((target) =>
+    target.config_path === old.config_path && target.registration === "registered_this_vault");
+  return assistantNames((before.mcp_targets || []).filter(
+    (target) => target.registration === "registered_this_vault" && !still(target)));
+}
+
+function savedFoldersChanged(before, after) {
+  const profileOf = (state) => (state.profile_snapshot && state.profile_snapshot.profile) || {};
+  const old = profileOf(before);
+  const now = profileOf(after);
+  return pathKey(old.vault_path) !== pathKey(now.vault_path) ||
+    pathKey(old.memory_vault_path) !== pathKey(now.memory_vault_path);
+}
+
+// An assistant configured again has an entry on these folders and none on others.
+function forgetReconnected(targets) {
+  STALE_ASSISTANTS = STALE_ASSISTANTS.filter((name) => {
+    const mine = targets.filter((target) => target.display_name === name)
+      .map((target) => target.registration);
+    return !mine.includes("registered_this_vault") || mine.includes("registered_other_vault");
+  });
+}
+
+function stillPreviousSentence() {
+  return STALE_ASSISTANTS.length
+    ? formatText(i18nText("mcp.still_previous"), { names: STALE_ASSISTANTS.join(", ") }) : "";
+}
+
+// The persistent line: what is left of a change made here, else a neutral statement.
+function renderAssistantLines(state) {
+  const targets = state.mcp_targets || [];
+  forgetReconnected(targets);
+  const previous = stillPreviousSentence();
+  const others = assistantNames(
+    targets.filter((target) => target.registration === "registered_other_vault"));
+  const line = previous || (others.length
+    ? formatText(i18nText("mcp.use_other"), { names: others.join(", ") }) : "");
+  [["home-assistants", "home-assistants-text", line],
+    ["vaults-assistants", "vaults-assistants-text", previous],
+    ["mcp-assistants-text", "mcp-assistants-text", line]].forEach(([boxId, textId, content]) => {
+    document.getElementById(textId).textContent = content;
+    document.getElementById(boxId).hidden = !content;
+  });
+}
+
 // Counts, mode, badge and banner of the current state. A vault that cannot be found has
 // no count and no mode: zero and "Unconfigured" would read as lost or never set up.
 function renderHome(state) {
@@ -1220,6 +1311,7 @@ function renderHome(state) {
   setBadge(document.getElementById("home-status-badge"), status.kind,
     formatText(i18nText(status.key), status.params));
   renderFolderBanner(rdy);
+  renderAssistantLines(state);
 }
 
 function vaultCfgStatus(vcfg) {
@@ -2502,9 +2594,69 @@ async function saveTopology() {
     throw err;
   }
   ACCEPTED_FOLDERS = [];
+  const before = APP_STATE || {};
+  const changed = Boolean(APP_STATE) && savedFoldersChanged(before, st);
+  if (changed) {
+    // Before the state is rendered: the lines of this change are drawn from the list.
+    STALE_ASSISTANTS = Array.from(new Set(
+      STALE_ASSISTANTS.concat(assistantsLeftBehind(before, st))));
+  }
   forgetEdits("topology");
   renderState(st);
   setStatus(i18nText("vaults.topology_saved"));
+  const result = changed && canIndexAfterSave(st) ? await indexSavedVault()
+    : i18nText("vaults.topology_saved");
+  setStatus([result, stillPreviousSentence()].filter(Boolean).join(" "));
+}
+
+// Never on a folder the server would refuse, nor where a policy confines the writes.
+function canIndexAfterSave(state) {
+  const readiness = state.readiness || {};
+  const roots = (state.policy && state.policy.allowed_write_roots) || [];
+  return Boolean(readiness.vault_ready && !readiness.folder_missing && !state.read_only &&
+    !roots.length);
+}
+
+async function updateIndex() {
+  const out = await apiCall("/api/sync", "POST", { rebuild: false });
+  await refreshState();
+  renderSync(out);
+  return out;
+}
+
+// The save is done: a failed update is told after it, never as a failed save.
+async function indexSavedVault() {
+  setStatus(i18nText("vaults.saved_indexing"));
+  try {
+    const out = await updateIndex();
+    const notes = APP_STATE.readiness.index_stats.note_count;
+    const first = notes === 0 && !(out.stats || {}).checked_notes
+      ? i18nText("vaults.saved_no_note") : pluralText("vaults.saved_indexed", notes, {});
+    return [first, ...leftOutSentences(out)].join(" ");
+  } catch (err) {
+    return formatText(i18nText("vaults.saved_not_indexed"), { message: err.message });
+  }
+}
+
+// Excluded folders are applied by an index update: it follows a save that changed them.
+async function saveSettings() {
+  const excluded = () => JSON.stringify(
+    (VAULT_CFG_BASE && VAULT_CFG_BASE.values.excluded_folders) || []);
+  const before = excluded();
+  await saveVaultConfig();
+  if (excluded() === before || !canIndexAfterSave(APP_STATE || {})) return;
+  const errorLine = document.getElementById("status-error");
+  const failed = Boolean(errorLine.textContent);
+  const saved = failed ? errorLine.textContent
+    : document.getElementById("status-message").textContent;
+  let update;
+  try {
+    await updateIndex();
+    update = pluralText("vaults.index_updated", APP_STATE.readiness.index_stats.note_count, {});
+  } catch (err) {
+    update = formatText(i18nText("vaults.saved_not_indexed"), { message: err.message });
+  }
+  setStatus(saved + " " + update, failed);
 }
 
 async function reloadActiveTab() {
@@ -3059,6 +3211,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const compactPrevBtn = document.getElementById("btn-compact-preview");
   compactPrevBtn.addEventListener("click", () => runAction(compactPrevBtn, runCompactionPreview));
   wireCompactionInputs();
+  document.getElementById("inp-extra-vaults").addEventListener("input", refreshActionAvailability);
   const compactApplyBtn = document.getElementById("btn-compact-apply");
   compactApplyBtn.addEventListener("click", () => runAction(compactApplyBtn, runCompactionApply));
   const mcpBtn = document.getElementById("btn-mcp-configure");
@@ -3139,7 +3292,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const inboxRevertBtn = document.getElementById("btn-inbox-revert");
   inboxRevertBtn.addEventListener("click", () => runAction(inboxRevertBtn, revertInboxRow));
   const saveVaultCfgBtn = document.getElementById("btn-save-vault-cfg");
-  saveVaultCfgBtn.addEventListener("click", () => runAction(saveVaultCfgBtn, saveVaultConfig));
+  saveVaultCfgBtn.addEventListener("click", () => runAction(saveVaultCfgBtn, saveSettings));
   document.getElementById("chk-vault-cfg-reset").addEventListener("change",
     updateVaultCfgSaveState);
   ["sel-durability", "sel-timeout"].forEach((controlId) => {
@@ -3154,7 +3307,7 @@ window.addEventListener("DOMContentLoaded", () => {
       if (activePage && activePage.id === "tab-vaults" && !saveTopoBtn.disabled) {
         runAction(saveTopoBtn, saveTopology);
       } else if (activePage && activePage.id === "tab-settings" && !saveVaultCfgBtn.disabled) {
-        runAction(saveVaultCfgBtn, saveVaultConfig);
+        runAction(saveVaultCfgBtn, saveSettings);
       }
     }
   });
