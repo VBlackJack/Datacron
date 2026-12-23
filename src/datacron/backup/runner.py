@@ -56,7 +56,7 @@ from datacron.backup.settings import (
     read_profiles,
     update_profile,
 )
-from datacron.backup.status import failure_of
+from datacron.backup.status import failure_of, note_error
 from datacron.core.config import Settings
 from datacron.core.vault_writer import VaultLockBusyError
 
@@ -324,9 +324,7 @@ def record_failure(key: str, moment: datetime, exc: Exception) -> None:
 
     def failed(held: BackupProfile | None) -> BackupProfile:
         current = _existing(held)
-        current.last_error = error
-        current.last_error_params = params
-        current.last_error_at = moment.isoformat(timespec="seconds")
+        note_error(current, error, params, moment.isoformat(timespec="seconds"))
         return current
 
     # Failing to note a failure must not replace it, nor stop the other vaults.

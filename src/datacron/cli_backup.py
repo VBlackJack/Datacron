@@ -100,6 +100,7 @@ from datacron.backup.status import (
     describe_emptied,
     describe_last_error,
     failure_of,
+    forget_refusal,
     late_after_hours,
     status_of,
 )
@@ -1463,16 +1464,13 @@ def _show_outcome(name: str, outcome: RunOutcome, profile: BackupProfile) -> Non
 def _forget_refused_start(key: str) -> None:
     """Drop the note of a refused start once a later run finds that nothing was missed.
 
-    Only that note: an error a backup met while it was being made stays.
+    Only that note: an error a backup met while it was being made stays, or comes back.
     """
 
     def cleared(held: BackupProfile | None) -> BackupProfile:
         if held is None:
             raise BackupError("backup.error.not_configured")
-        if BEFORE_START_PARAM in held.last_error_params:
-            held.last_error = None
-            held.last_error_params = {}
-            held.last_error_at = None
+        forget_refusal(held)
         return held
 
     with suppress(BackupError, OSError):

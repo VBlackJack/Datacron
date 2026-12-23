@@ -863,6 +863,36 @@ def test_a_run_with_nothing_due_keeps_an_error_met_during_a_backup(
     )
 
 
+def test_a_refused_start_gives_back_the_error_a_backup_had_met(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure(vaults, tmp_path / "backups")
+    _run(vaults, datetime.now(UTC))
+    (key,) = read_profiles()[0]
+    met = datetime.now(UTC) - timedelta(hours=1)
+    runner_module.record_failure(key, met, ValueError("met while saving"))
+    real = _profile()
+
+    # Refused twice: the second refusal must not take the first for the real error.
+    for _ in range(2):
+        with monkeypatch.context() as broken:
+            _break("value", tmp_path, broken)
+            assert _fresh_process("backup", "run", "--if-due").returncode == 1
+        assert _profile().last_error == "backup.error.configuration"
+        assert "DATACRON_MAX_RESULT_TOKENS" in _profile().last_error_params["detail"]
+    (shown,) = json.loads(_invoke("backup", "list", "--json").output)["vaults"]
+    assert set(shown["last_error_params"]) == {"detail"}
+
+    _invoke("backup", "run", "--if-due")
+
+    after = _profile()
+    assert (after.last_error, after.last_error_params, after.last_error_at) == (
+        real.last_error,
+        {"detail": "met while saving"},
+        real.last_error_at,
+    )
+
+
 @pytest.mark.parametrize(
     "arguments", [("backup", "list"), ("backup", "run", "--help"), ("status",)]
 )
