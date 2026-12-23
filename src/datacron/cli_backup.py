@@ -1004,6 +1004,7 @@ def _configured(
     if profile.destination != str(chosen.folder):
         profile.last_success = None
         profile.last_complete = None
+        profile.documents_left_out = None
     scope = _document_scope(profile)
     profile.vault_root = str(sources.vault_root)
     profile.memory_root = None if sources.memory_root is None else str(sources.memory_root)

@@ -343,9 +343,14 @@ def read_vault_config_snapshot(
         text = raw_bytes.decode("utf-8")
         # Same refusals as the server loader: duplicate keys, aliases, non-string keys.
         assert_unique_yaml_mapping_keys(text)
-        decoded = yaml.safe_load(text)
-        payload = {} if decoded is None else decoded
+        # An empty file is refused like any non-mapping: the server does not start on it.
+        payload = yaml.safe_load(text)
         if not isinstance(payload, dict):
+            reason = (
+                t("config_contract.vault_yaml_empty")
+                if payload is None
+                else "VAULT.yaml top-level value must be a mapping"
+            )
             return VaultConfigSnapshot(
                 contract_version=CONFIG_CONTRACT_VERSION,
                 config_path=str(cfg_path),
@@ -353,7 +358,7 @@ def read_vault_config_snapshot(
                 content_hash=content_hash,
                 valid=False,
                 values=_dump_vault_config_values(VaultConfig()),
-                errors=["VAULT.yaml top-level value must be a mapping"],
+                errors=[reason],
             )
         custom_archive = _extract_raw_archive_tags(payload)
         validated = VaultConfig.model_validate(payload)
