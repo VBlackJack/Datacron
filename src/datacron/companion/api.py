@@ -16,10 +16,12 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from functools import cache
 from http import HTTPStatus
 from pathlib import Path
@@ -33,9 +35,9 @@ from datacron.audit_export import (
     parse_audit_timestamp,
 )
 from datacron.backup import BackupError, printable
-from datacron.backup.runner import run_backup
+from datacron.backup.runner import KIND_DESTINATION, KIND_LOCAL, run_backup
 from datacron.backup.settings import BackupProfile
-from datacron.backup.status import describe_emptied, describe_last_error
+from datacron.backup.status import BackupStatus, describe_emptied, describe_last_error
 from datacron.backup_health import configure_command, find_profile, read_backup_health
 from datacron.bootstrap import initialize_vault
 from datacron.companion.folders import (
@@ -330,6 +332,20 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_no_vault",
             "backup_also_late",
             "backup_running",
+            "backup_badge_ok",
+            "backup_badge_late",
+            "backup_badge_failed",
+            "backup_badge_incomplete",
+            "backup_badge_waiting",
+            "backup_badge_none",
+            "backup_badge_moved",
+            "backup_badge_unreadable",
+            "backup_retry",
+            "backup_last",
+            "backup_last_in",
+            "backup_last_local",
+            "backup_last_none",
+            "backup_docs_excluded",
         ),
     ),
     (
@@ -1859,13 +1875,67 @@ def _backup_view(vault_root: Path | None, settings: Settings, lang: str) -> dict
         view["last_complete"] = status.last_complete
         view["last_success"] = status.last_success
         view["last_error_at"] = status.last_error_at
-        view["reason"] = describe_last_error(status, locale=lang)
+        view["reason"] = _panel_reason(status, lang)
         view["emptied"] = describe_emptied(status, locale=lang)
+        profile = _backup_profile(settings.memory_root or vault_root)
+        if profile is not None:
+            view["last_copy"] = _last_complete_copy(profile, status.last_complete)
+            view["documents_excluded"] = _documents_excluded(profile)
     else:
         view["command"] = configure_command(vault_root, settings.memory_root) or t(
             "backup.notice.invisible_name", locale=lang
         )
     return view
+
+
+def _backup_profile(memory_base: Path) -> BackupProfile | None:
+    """Return the backup settings of a vault, or nothing when they cannot be read."""
+    try:
+        found = find_profile(memory_base)
+    except (BackupError, OSError, ValueError, TypeError, OverflowError):
+        return None
+    return None if found is None else found[1]
+
+
+def _panel_reason(status: BackupStatus, lang: str) -> str | None:
+    """Return the last error without the command advice: the card has a button for that."""
+    sentence = describe_last_error(status, locale=lang)
+    if sentence is None:
+        return None
+    return sentence.removesuffix(" " + t("backup.advice.run_again", locale=lang))
+
+
+def _last_complete_copy(profile: BackupProfile, known: str | None) -> dict[str, Any] | None:
+    """Say where the newest complete archive of the catalog was written.
+
+    Nothing when no record proves it: an empty catalog, or a newest record older than
+    ``known``, the last complete backup the settings remember.
+    """
+    complete = [record for record in profile.archives if record.complete]
+    if not complete:
+        return None
+    newest = max(complete, key=lambda record: record.sequence)
+    copies = [record for record in complete if record.set_id == newest.set_id]
+    record = next((item for item in copies if item.kind == KIND_DESTINATION), newest)
+    try:
+        if known and datetime.fromisoformat(record.created) < datetime.fromisoformat(known):
+            return None
+    except (TypeError, ValueError):
+        return None
+    return {
+        "date": record.created,
+        "folder": printable(record.directory),
+        "only_local": record.kind == KIND_LOCAL,
+    }
+
+
+def _documents_excluded(profile: BackupProfile) -> bool:
+    """Whether the archives leave out the person's own notes; no folder is walked."""
+    if profile.include_documents:
+        return False
+    vault = os.path.normcase(os.path.abspath(profile.vault_root))
+    named = [*profile.write_folders, profile.runbook_vault]
+    return all(os.path.normcase(os.path.abspath(path)) != vault for path in named if path)
 
 
 def _backup_settings(profile: BackupProfile) -> Settings:

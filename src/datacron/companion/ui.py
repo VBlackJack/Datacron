@@ -210,6 +210,11 @@ textarea { font-family: var(--font-mono); min-height: 90px; resize: vertical; }
 .field-error { color: var(--error); overflow-wrap: anywhere; }
 .banner p { overflow-wrap: anywhere; }
 #folder-banner { border-color: var(--error); }
+#backup-card[data-state="failed"] { border-left: 4px solid var(--error); }
+#backup-card[data-state="late"], #backup-card[data-state="incomplete"] {
+  border-left: 4px solid var(--warning);
+}
+#backup-last, #backup-scope { overflow-wrap: anywhere; }
 .mono-box {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -391,9 +396,14 @@ _HTML_BODY: Final[str] = """
           </div>
         </div>
       </div>
-      <div class="card">
-        <h2 data-i18n="home.backup_title"></h2>
+      <div class="card" id="backup-card">
+        <div class="row">
+          <h2 data-i18n="home.backup_title"></h2>
+          <span id="backup-badge" class="badge" hidden></span>
+        </div>
         <p id="backup-status"></p>
+        <p id="backup-last" hidden></p>
+        <p id="backup-scope" hidden></p>
         <p class="hint" id="backup-emptied" hidden></p>
         <p class="mono-box" id="backup-command" hidden></p>
         <div class="row">
@@ -2118,6 +2128,34 @@ function backupDate(value) {
   return new Date(value).toLocaleString(document.documentElement.lang || "en");
 }
 
+const BACKUP_BADGES = {
+  ok: "ok", late: "warn", failed: "error", incomplete: "warn", waiting: "warn",
+  none: "info", moved: "warn", unreadable: "error"
+};
+const BACKUP_ATTENTION = ["failed", "incomplete", "late"];
+const BACKUP_COPY_STATES = ["ok", "late", "failed", "incomplete"];
+
+// The last complete copy, with its folder only when the server proves it for that copy.
+function backupLastCopy(view) {
+  if (!BACKUP_COPY_STATES.includes(view.state)) return "";
+  const copy = view.last_copy;
+  if (copy) {
+    return formatText(
+      i18nText(copy.only_local ? "home.backup_last_local" : "home.backup_last_in"),
+      { date: backupDate(copy.date), folder: copy.folder });
+  }
+  if (view.last_complete) {
+    return formatText(i18nText("home.backup_last"), { date: backupDate(view.last_complete) });
+  }
+  return i18nText("home.backup_last_none");
+}
+
+function setLine(id, text) {
+  const line = document.getElementById(id);
+  line.textContent = text;
+  line.hidden = !text;
+}
+
 function renderBackup(backup, readOnly) {
   const view = backup || { state: "none" };
   const status = document.getElementById("backup-status");
@@ -2127,24 +2165,32 @@ function renderBackup(backup, readOnly) {
   let text;
   if (view.state === "incomplete") {
     text = pluralText("home.backup_incomplete", view.problems || 0, {
-      date: backupDate(view.last_success), complete: backupDate(view.last_complete) });
+      date: backupDate(view.last_success) });
     if (view.late) text += " " + i18nText("home.backup_also_late");
   } else {
-    const date = view.state === "failed" ? view.last_error_at : view.last_complete;
     text = formatText(i18nText("home.backup_" + view.state), {
-      date: backupDate(date), reason: view.reason || "", old: view.old || "" });
+      date: backupDate(view.last_error_at), reason: view.reason || "", old: view.old || "" });
   }
   // Writing the same text again would make a screen reader repeat the alert.
   if (status.textContent !== text) status.textContent = text;
+  const badge = BACKUP_BADGES[view.state];
+  setBadge(document.getElementById("backup-badge"), badge || "info",
+    badge ? i18nText("home.backup_badge_" + view.state) : "");
+  document.getElementById("backup-card").setAttribute("data-state", view.state);
+  setLine("backup-last", backupLastCopy(view));
+  setLine("backup-scope",
+    view.documents_excluded ? i18nText("home.backup_docs_excluded") : "");
   const emptied = document.getElementById("backup-emptied");
   emptied.textContent = (view.emptied || []).join(" ");
   emptied.hidden = !emptied.textContent;
   const command = document.getElementById("backup-command");
   command.textContent = view.command || "";
   command.hidden = !view.command;
+  const run = document.getElementById("btn-backup-run");
   // The server refuses the run in read-only mode, and the banner says why.
-  document.getElementById("btn-backup-run").hidden = Boolean(
-    view.command || view.state === "no_vault" || readOnly);
+  run.hidden = Boolean(view.command || view.state === "no_vault" || readOnly);
+  run.textContent = i18nText(view.state === "failed" ? "home.backup_retry" : "home.backup_run");
+  run.className = BACKUP_ATTENTION.includes(view.state) ? "btn btn-primary" : "btn";
 }
 
 async function runBackupNow() {
@@ -2460,6 +2506,16 @@ async function savePreferences(preferences) {
   return res;
 }
 
+// The card mixes catalog sentences with ones the server wrote: it is asked for them again.
+async function redrawBackup() {
+  try {
+    APP_STATE.backup = (await apiCall("/api/state")).backup;
+  } catch (err) {
+    // The card keeps what it had: the language is saved either way.
+  }
+  renderBackup(APP_STATE.backup, APP_STATE.read_only);
+}
+
 async function saveLanguage() {
   const selectEl = document.getElementById("lang-select");
   const prevLang = APP_STATE && APP_STATE.profile_snapshot && APP_STATE.profile_snapshot.profile
@@ -2479,6 +2535,7 @@ async function saveLanguage() {
     applyTranslations(res.i18n, lang);
     setStatus(res.i18n.app.connected);
     renderHome(APP_STATE);
+    await redrawBackup();
     populateAllChoiceSelects(APP_STATE, true);
     applyDurabilityLocks(serverGates());
     if (MCP_SETUP_CACHE) renderMcpSetup(MCP_SETUP_CACHE);
