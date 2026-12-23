@@ -4245,13 +4245,16 @@ function verifyText(out) {
   if (!out) return "";
   const which = out.only_local
     ? formatText(i18nText("backups.checked_local"), { folder: out.folder }) : "";
+  // A result read again from the list says when it was found: it is not one just made.
+  const when = out.checked_at
+    ? formatText(i18nText("backups.checked_at"), { date: formatWhen(out.checked_at) }) : "";
   if (out.status === "verified") {
-    return [pluralText("backups.verified", out.files, {}), ...verifyReserves(out), which]
+    return [pluralText("backups.verified", out.files, {}), ...verifyReserves(out), which, when]
       .filter(Boolean).join(" ");
   }
   const text = formatText(i18nText("backups.check_" + out.status),
     { reason: out.reason || "" });
-  return [text, which].filter(Boolean).join(" ");
+  return [text, which, when].filter(Boolean).join(" ");
 }
 
 function verifyKind(out) {

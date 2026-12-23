@@ -26,6 +26,7 @@ import stat
 import threading
 import time
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -64,8 +65,13 @@ _ARCHIVE_MISSING_KEY: Final[str] = "backup.error.archive_missing"
 class _Check(threading.Thread):
     """One verification of one copy, kept until a request has been told what it found."""
 
+    # Set by the list once it has shown a finished result: the next check reads again.
+    told = False
+    ended = ""
+
     def __init__(self, record: ArchiveRecord, locale: str) -> None:
         super().__init__(daemon=True)
+        self.record = record
         self.path = record.path
         self.locale = locale
         self.outcome: dict[str, Any] = {}
@@ -76,9 +82,14 @@ class _Check(threading.Thread):
 
     def run(self) -> None:
         _check(self.path, self.locale, self.outcome)
+        self.ended = datetime.now(UTC).isoformat(timespec="seconds")
 
-    def answer(self) -> dict[str, Any]:
-        """Return what is known now of this check."""
+    def passed(self) -> bool:
+        """Whether this check has ended and found the archive sound."""
+        return not self.is_alive() and self.outcome.get("status") == "verified"
+
+    def answer(self, *, dated: bool = False) -> dict[str, Any]:
+        """Return what is known now of this check; ``dated`` for one that is not just done."""
         if self.is_alive():
             return {"status": _RUNNING}
         # A thread that died of something unforeseen found nothing: never read as verified.
@@ -86,12 +97,13 @@ class _Check(threading.Thread):
             "status": "failed",
             "reason": t("companion.errors.internal", locale=self.locale),
         }
-        return {**outcome, **self.copy}
+        when = {"checked_at": self.ended} if dated and self.ended else {}
+        return {**outcome, **self.copy, **when}
 
 
 # One look at a folder and one check of a backup at a time: a share that never
 # answers holds one thread, however often the person asks again.
-_LOOKING: dict[str, tuple[threading.Thread, dict[Path, str]]] = {}
+_LOOKING: dict[str, tuple[threading.Thread, dict[Path, str], frozenset[Path]]] = {}
 # By set id: the two copies of one run have different names and are one backup.
 _CHECKING: dict[str, _Check] = {}
 
@@ -137,22 +149,34 @@ def _presence(records: list[ArchiveRecord]) -> dict[Path, str]:
     folders: dict[str, list[ArchiveRecord]] = {}
     for record in records:
         folders.setdefault(record.directory, []).append(record)
-    looks: list[tuple[threading.Thread, dict[Path, str]]] = []
-    for directory, held in folders.items():
-        look = _LOOKING.get(directory)
-        # A look already going, from another window, is waited for and not doubled.
-        if look is None or not look[0].is_alive():
-            found: dict[Path, str] = {}
-            look = (threading.Thread(target=_look_at, args=(held, found), daemon=True), found)
-            _LOOKING[directory] = look
-            look[0].start()
-        looks.append(look)
     deadline = time.monotonic() + _PRESENCE_SECONDS
+    looks = [_look(directory, held) for directory, held in folders.items()]
     seen: dict[Path, str] = {}
-    for thread, found in looks:
+    for held, (thread, found, covered) in zip(folders.values(), looks, strict=True):
         thread.join(max(0.0, deadline - time.monotonic()))
         seen.update(dict(found))
+        # A look joined from another request may have been started for fewer archives.
+        rest = [record for record in held if record.path not in covered]
+        if rest and not thread.is_alive():
+            again, more, _covered = _look(rest[0].directory, rest)
+            again.join(max(0.0, deadline - time.monotonic()))
+            seen.update(dict(more))
     return seen
+
+
+def _look(
+    directory: str, records: list[ArchiveRecord]
+) -> tuple[threading.Thread, dict[Path, str], frozenset[Path]]:
+    """Return the look going at one folder, or start one for these archives."""
+    look = _LOOKING.get(directory)
+    # A look already going, from another window, is waited for and not doubled.
+    if look is None or not look[0].is_alive():
+        found: dict[Path, str] = {}
+        thread = threading.Thread(target=_look_at, args=(records, found), daemon=True)
+        look = (thread, found, frozenset(record.path for record in records))
+        _LOOKING[directory] = look
+        thread.start()
+    return look
 
 
 def _newest_copies(records: list[ArchiveRecord]) -> list[ArchiveRecord]:
@@ -201,7 +225,7 @@ async def list_companion_backups(
     check = _CHECKING.get(copies[0].set_id) if copies else None
     return {
         "state": "listed",
-        "check": None if check is None else check.answer(),
+        "check": _listed_check(check, seen),
         "last": copies[0].name if copies else None,
         "restore": _restore(profile, usable or copies[0]) if copies else None,
         "rows": [
@@ -220,6 +244,19 @@ async def list_companion_backups(
             for record in records
         ],
     }
+
+
+def _listed_check(check: _Check | None, seen: Mapping[Path, str]) -> dict[str, Any] | None:
+    """Return what the list says of a check, and count a finished one as told."""
+    if check is None:
+        return None
+    if check.is_alive():
+        return check.answer()
+    check.told = True
+    # A success says nothing of an archive that is no longer where it was read.
+    if check.passed() and seen.get(check.path) != _PRESENT:
+        return None
+    return check.answer(dated=True)
 
 
 def _check(path: Path, locale: str, outcome: dict[str, Any]) -> None:
@@ -271,6 +308,16 @@ async def verify_companion_backup(
         )
     set_id = max(named, key=lambda record: record.sequence).set_id
     check = _CHECKING.get(set_id)
+    if check is not None and not check.is_alive():
+        gone = (
+            check.passed()
+            and (await asyncio.to_thread(_presence, [check.record])).get(check.path) != _PRESENT
+        )
+        if check.told or gone:
+            _CHECKING.pop(set_id, None)
+            check = None
+    # A result that ended before this request is dated: it is not one just made.
+    earlier = check is not None and not check.is_alive()
     if check is None:
         # The copy of the backup folder first; the local one when that one is not there.
         copies = _newest_copies([record for record in archives if record.set_id == set_id])
@@ -281,7 +328,7 @@ async def verify_companion_backup(
         check = _CHECKING[set_id] = _Check(record, locale)
         check.start()
         await asyncio.to_thread(check.join, _VERIFY_SECONDS)
-    out = check.answer()
+    out = check.answer(dated=earlier)
     # A finished result is told once; the next request reads the archive again.
     if out["status"] != _RUNNING:
         _CHECKING.pop(set_id, None)

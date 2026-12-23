@@ -1912,6 +1912,7 @@
       "check_denied": "L'accès à l'archive a été refusé : rien n'a été vérifié.",
       "presence_denied": "accès refusé",
       "checked_local": "C'est la copie locale dans {folder}.",
+      "checked_at": "Vérification faite le {date}.",
       "verified_partial": "Elle ne contient pas tout.",
       "verified_emptied_one": "{count} dossier a été vidé depuis une archive précédente : ce qu'il contenait n'est pas dans celle-ci.",
       "verified_emptied_other": "{count} dossiers ont été vidés depuis une archive précédente : ce qu'ils contenaient n'est pas dans celle-ci.",

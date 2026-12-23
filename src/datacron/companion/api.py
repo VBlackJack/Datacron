@@ -509,6 +509,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "check_denied",
             "presence_denied",
             "checked_local",
+            "checked_at",
             "verified_partial",
             "verified_emptied_one",
             "verified_emptied_other",

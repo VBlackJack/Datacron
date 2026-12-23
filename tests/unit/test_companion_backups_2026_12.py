@@ -21,6 +21,7 @@ import os
 import threading
 import time
 from collections.abc import Iterator
+from datetime import datetime
 from http.client import HTTPConnection
 from pathlib import Path
 from types import SimpleNamespace
@@ -357,13 +358,128 @@ def test_a_check_longer_than_the_wait_is_still_told_once(
         thread.join(30)
 
     assert first == second == during == {"status": "running"}
-    assert machine.listed()["check"]["status"] == "verified"
     assert machine.verify(_LIGHT)["status"] == "verified"
     assert len(reads) == 1
     # Told once: the next request reads the archive again.
     assert machine.listed()["check"] is None
     assert machine.verify(_LIGHT)["status"] == "verified"
     assert len(reads) == 2
+
+
+def _slow_check(machine: _Machine, monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Start a check that outlasts its request, let it end, and return what was read."""
+    release = threading.Event()
+    reads: list[Path] = []
+
+    def slow(path: Path) -> SimpleNamespace:
+        reads.append(path)
+        release.wait(30)
+        return _manifest()
+
+    monkeypatch.setattr(runner, "verify_archive", slow)
+    monkeypatch.setattr(backups, "_VERIFY_SECONDS", 0.2)
+    try:
+        assert machine.verify(_LIGHT) == {"status": "running"}
+    finally:
+        release.set()
+    for thread in list(backups._CHECKING.values()):
+        thread.join(30)
+    return reads
+
+
+def test_a_result_the_list_has_shown_is_not_replayed_as_a_new_check(
+    machine: _Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads = _slow_check(machine, monkeypatch)
+
+    first = machine.listed()["check"]
+    again = machine.listed()["check"]
+    out = machine.verify(_LIGHT)
+
+    assert first["status"] == "verified"
+    # The list keeps saying it, with the time it was found.
+    assert first == again
+    assert datetime.fromisoformat(first["checked_at"]).tzinfo is not None
+    assert out["status"] == "verified"
+    assert "checked_at" not in out
+    assert len(reads) == 2
+
+
+@pytest.mark.parametrize("listed_first", [True, False])
+def test_an_archive_removed_after_its_check_is_no_longer_called_sound(
+    machine: _Machine, monkeypatch: pytest.MonkeyPatch, listed_first: bool
+) -> None:
+    _slow_check(machine, monkeypatch)
+    if listed_first:
+        assert machine.listed()["check"]["status"] == "verified"
+    (machine.copies / _LIGHT).unlink()
+    (machine.local / _FULL).unlink()
+
+    assert machine.verify(_LIGHT) == {"status": "missing"}
+    assert machine.listed()["check"] is None
+
+
+def test_the_list_hides_the_success_of_a_copy_that_is_gone(
+    machine: _Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _slow_check(machine, monkeypatch)
+    (machine.copies / _LIGHT).unlink()
+
+    assert machine.listed()["check"] is None
+
+
+def test_a_result_nobody_has_seen_is_told_with_its_time(
+    machine: _Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads = _slow_check(machine, monkeypatch)
+
+    out = machine.verify(_LIGHT)
+
+    assert out["status"] == "verified"
+    assert out["checked_at"]
+    assert len(reads) == 1
+
+
+def test_a_look_joined_for_fewer_archives_looks_at_the_others_too(
+    machine: _Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = threading.Event()
+    release = threading.Event()
+    real = backups._look_at
+
+    def slow(records: list[ArchiveRecord], found: dict[Path, str]) -> None:
+        asked.set()
+        release.wait(30)
+        real(records, found)
+
+    monkeypatch.setattr(backups, "_look_at", slow)
+    records = sorted(read_profiles()[0][profile_key(machine.vault)].archives, key=lambda r: r.name)
+    old, light = (r for r in records if r.directory == str(machine.copies))
+    first = threading.Thread(target=backups._presence, args=([light],))
+    first.start()
+    assert asked.wait(30)
+    threading.Timer(0.2, release.set).start()
+    seen = backups._presence([light, old])
+    first.join(30)
+
+    assert seen == {light.path: "present", old.path: "present"}
+
+
+@needs_node
+def test_a_dated_result_says_when_it_was_found(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _OPEN
+        + """
+await answers({ status: "missing", checked_at: "2026-12-20T10:00:00+00:00" });
+out.text = verdict();
+out.when = formatWhen("2026-12-20T10:00:00+00:00");
+""",
+    )
+
+    words = companion_i18n_bundle("en")["backups"]
+    dated = words["checked_at"].format(date=out["when"])
+    assert out["text"] == f"{words['check_missing']} {dated}"
 
 
 def test_a_check_that_dies_is_never_read_as_verified(

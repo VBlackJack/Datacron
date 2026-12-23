@@ -1912,6 +1912,7 @@
       "check_denied": "Access to the archive was refused, so nothing was checked.",
       "presence_denied": "access refused",
       "checked_local": "It is the local copy in {folder}.",
+      "checked_at": "Check made on {date}.",
       "verified_partial": "It does not hold everything.",
       "verified_emptied_one": "{count} folder had been emptied since an earlier archive: what it held before is not in this one.",
       "verified_emptied_other": "{count} folders had been emptied since an earlier archive: what they held before is not in this one.",
