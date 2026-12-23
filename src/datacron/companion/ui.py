@@ -207,6 +207,9 @@ textarea { font-family: var(--font-mono); min-height: 90px; resize: vertical; }
 .badge-ok { color: var(--success); }
 .badge-warn { color: var(--warning); }
 .badge-err { color: var(--error); }
+.field-error { color: var(--error); overflow-wrap: anywhere; }
+.banner p { overflow-wrap: anywhere; }
+#folder-banner { border-color: var(--error); }
 .mono-box {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -269,6 +272,11 @@ html { scroll-padding-bottom: var(--status-bar-clearance); }
   color: var(--text-secondary);
   border-color: var(--card);
   cursor: not-allowed;
+}
+.btn[data-locked]:disabled {
+  background: transparent;
+  border: 1px dashed var(--text-secondary);
+  opacity: 0.5;
 }
 .list-item.selected {
   border-color: var(--accent);
@@ -350,6 +358,11 @@ _HTML_BODY: Final[str] = """
       <p id="banner-policy-active" data-i18n="app.banner_policy_active" hidden></p>
     </div>
     <div id="profile-banner" class="banner" role="alert" hidden></div>
+    <div id="folder-banner" class="banner" hidden>
+      <p id="folder-banner-text" role="alert"></p>
+      <p data-i18n="app.folder_banner_locks"></p>
+      <button class="btn" id="btn-folder-recheck" data-i18n="app.folder_check_again"></button>
+    </div>
     <section id="tab-home" class="page active">
       <h1 class="headline" tabindex="-1" data-i18n="home.headline"></h1>
       <div class="card">
@@ -406,12 +419,16 @@ _HTML_BODY: Final[str] = """
       <h1 class="headline" tabindex="-1" data-i18n="vaults.headline"></h1>
       <div class="card">
         <label for="inp-vault" data-i18n="vaults.docs_vault_label"></label>
-        <input type="text" id="inp-vault" />
+        <input type="text" id="inp-vault" aria-describedby="err-inp-vault" />
+        <p class="field-error" id="err-inp-vault" hidden></p>
         <label for="inp-mem-vault" data-i18n="vaults.memory_vault_label"></label>
-        <input type="text" id="inp-mem-vault" aria-describedby="mem-env-hint" />
+        <input type="text" id="inp-mem-vault"
+          aria-describedby="mem-env-hint err-inp-mem-vault" />
         <p class="hint" id="mem-env-hint" hidden></p>
+        <p class="field-error" id="err-inp-mem-vault" hidden></p>
         <label for="inp-extra-vaults" data-i18n="vaults.extra_vaults_label"></label>
-        <textarea id="inp-extra-vaults"></textarea>
+        <textarea id="inp-extra-vaults" aria-describedby="err-inp-extra-vaults"></textarea>
+        <p class="field-error" id="err-inp-extra-vaults" hidden></p>
         <div class="row">
           <button class="btn btn-primary" id="btn-save-topology"
             data-i18n="vaults.save_topology"></button>
@@ -653,16 +670,20 @@ _HTML_BODY: Final[str] = """
           <h2 id="vault-cfg-errors-title" data-i18n="settings.errors_title"></h2>
           <ul id="vault-cfg-error-list"></ul>
         </div>
+        <p class="hint" id="vault-cfg-stale" role="status"
+          data-i18n="settings.values_not_from_vault" hidden></p>
         <label class="row check-row" id="row-vault-cfg-reset" hidden>
           <input type="checkbox" id="chk-vault-cfg-reset" />
           <span data-i18n="settings.reset_label"></span>
         </label>
         <label for="txt-excluded" data-i18n="settings.excluded_folders_label"></label>
-        <textarea id="txt-excluded"></textarea>
+        <textarea id="txt-excluded" aria-describedby="err-txt-excluded"></textarea>
+        <p class="field-error" id="err-txt-excluded" hidden></p>
         <label for="txt-archive-tags" data-i18n="settings.archive_tags_label"></label>
         <textarea id="txt-archive-tags"></textarea>
         <label for="txt-query-exp" data-i18n="settings.query_expansion_label"></label>
-        <textarea id="txt-query-exp"></textarea>
+        <textarea id="txt-query-exp" aria-describedby="err-txt-query-exp"></textarea>
+        <p class="field-error" id="err-txt-query-exp" hidden></p>
         <div class="grid-2">
           <div>
             <label for="sel-durability" data-i18n="settings.durability_label"></label>
@@ -762,6 +783,13 @@ async function apiCall(path, method = "GET", body = null) {
     const failure = new Error((data && data.error) || fallbackErr);
     failure.status = res.status;
     failure.payload = data;
+    failure.code = data && data.code;
+    failure.field = data && data.field;
+    // The server wrote or restored the profile before refusing: follow its hash, or the
+    // next save of this page is taken for a conflict.
+    if (data && data.profile_hash && APP_STATE && APP_STATE.profile_snapshot) {
+      APP_STATE.profile_snapshot.content_hash = data.profile_hash;
+    }
     throw failure;
   }
   return data;
@@ -781,7 +809,19 @@ const READ_ONLY_LOCKED_IDS = [
   "btn-compact-apply",
   "btn-inbox-review"
 ];
+// Controls that write to a vault the server refuses while one of its folders is gone. Save
+// stays open: it is the way to correct the path.
+const FOLDER_LOCKED_IDS = [
+  "btn-sync-inc",
+  "btn-sync-rebuild",
+  "home-cta-sync",
+  "btn-migrate-dual",
+  "btn-cleanup-only",
+  "btn-compact-apply"
+];
 const POLICY_BANNER_ID = "policy-banner";
+const FOLDER_BANNER_ID = "folder-banner";
+const FOLDER_MISSING_REASON_KEY = "app.disabled_folder_missing";
 const READ_ONLY_REASON_KEY = "app.disabled_read_only";
 const PREVIEW_REQUIRED_REASON_KEY = "app.disabled_preview_required";
 const BACKSLASH = "\\\\";
@@ -876,6 +916,7 @@ function serverGates() {
     policyActive: Boolean(policy.active),
     strictDurability: Boolean(policy.require_strict_durability),
     profileWrite: st.profile_write_enabled !== false,
+    folderMissing: Boolean(st.readiness && st.readiness.folder_missing),
     previewMissing: compactionPreviewMissing()
   };
 }
@@ -883,6 +924,7 @@ function serverGates() {
 function lockReasonKey(id, gates) {
   if (!READ_ONLY_LOCKED_IDS.includes(id)) return "";
   if (gates.readOnly) return READ_ONLY_REASON_KEY;
+  if (gates.folderMissing && FOLDER_LOCKED_IDS.includes(id)) return FOLDER_MISSING_REASON_KEY;
   if (id === "btn-compact-apply" && !gates.profileWrite) return "app.disabled_write_off";
   if (id === "btn-compact-apply" && gates.previewMissing) return PREVIEW_REQUIRED_REASON_KEY;
   return "";
@@ -894,6 +936,8 @@ function setLockExplanation(el, reasonKey) {
   el.title = i18nText(reasonKey);
   if (reasonKey === READ_ONLY_REASON_KEY) {
     el.setAttribute("aria-describedby", POLICY_BANNER_ID);
+  } else if (reasonKey === FOLDER_MISSING_REASON_KEY) {
+    el.setAttribute("aria-describedby", FOLDER_BANNER_ID);
   } else {
     el.removeAttribute("aria-describedby");
   }
@@ -979,6 +1023,40 @@ function focusAfterAction(el) {
   PENDING_FOCUS = el;
 }
 
+// Input of each field a refusal can name.
+const FIELD_INPUTS = {
+  vault_path: "inp-vault",
+  memory_vault_path: "inp-mem-vault",
+  extra_read_vaults: "inp-extra-vaults",
+  excluded_folders: "txt-excluded",
+  query_expansion: "txt-query-exp"
+};
+
+function setFieldError(inputId, text) {
+  const input = inputId ? document.getElementById(inputId) : null;
+  const box = input ? document.getElementById("err-" + inputId) : null;
+  if (!box) return;
+  input.setAttribute("aria-invalid", "true");
+  box.textContent = text;
+  box.hidden = false;
+  // A field of a page that is not shown cannot take the focus.
+  const page = input.closest ? input.closest(".page") : null;
+  if (!page || page.classList.contains("active")) focusAfterAction(input);
+}
+
+function clearFieldError(inputId) {
+  const input = document.getElementById(inputId);
+  const box = document.getElementById("err-" + inputId);
+  if (!input || !box) return;
+  input.removeAttribute("aria-invalid");
+  box.textContent = "";
+  box.hidden = true;
+}
+
+function clearFieldErrors() {
+  Object.values(FIELD_INPUTS).forEach(clearFieldError);
+}
+
 function isFocusable(el) {
   return Boolean(el && el.isConnected && !el.disabled && !el.hidden);
 }
@@ -990,6 +1068,8 @@ async function runAction(btn, fn) {
   }
   BUSY = true;
   PENDING_FOCUS = null;
+  // A new action supersedes the refusal an earlier one left under a field.
+  clearFieldErrors();
   const activeEl = document.activeElement;
   const buttons = Array.from(document.querySelectorAll("button.btn"));
   buttons.forEach((b) => { b.disabled = true; });
@@ -1010,6 +1090,7 @@ async function runAction(btn, fn) {
     await fn();
   } catch (err) {
     setStatus(err && err.message ? err.message : String(err), true);
+    if (err && err.field) setFieldError(FIELD_INPUTS[err.field], err.message);
   } finally {
     buttons.forEach((b) => { b.disabled = false; });
     extraControls.forEach((el) => { el.disabled = false; });
@@ -1043,6 +1124,122 @@ function resolveI18n(i18n, dotted) {
     cur = cur[p];
   }
   return typeof cur === "string" ? cur : "";
+}
+
+const BADGE_CLASSES = { ok: "badge-ok", warn: "badge-warn", error: "badge-err", info: "" };
+
+// A badge always says a word: the colour alone never carries the state.
+function setBadge(el, kind, text) {
+  if (!el) return;
+  el.className = ("badge " + (BADGE_CLASSES[kind] || "")).trim();
+  el.textContent = text;
+  el.hidden = !text;
+}
+
+function createBadge(kind, text) {
+  const el = document.createElement("span");
+  setBadge(el, kind, text);
+  return el;
+}
+
+const CONFIGURED_REGISTRATIONS = ["registered_this_vault", "registered_vault_unspecified"];
+
+// The Home badge, worst state first.
+function homeStatus(state) {
+  const rdy = state.readiness || {};
+  const status = (kind, key) => ({ kind: kind, key: key, params: {} });
+  if (state.profile_snapshot && state.profile_snapshot.valid === false) {
+    return status("error", "home.status_profile_invalid");
+  }
+  if (rdy.folder_missing) return status("error", "home.status_folder_missing");
+  const dual = rdy.vault_mode === "dual";
+  if (!dual && !rdy.vault_ready) return status("info", "home.status_unconfigured");
+  if (rdy.index_stats && rdy.index_stats.note_count === 0) {
+    return status("warn", "home.status_no_note");
+  }
+  const registrations = (state.mcp_targets || []).map((target) => target.registration);
+  if (!registrations.some((value) => CONFIGURED_REGISTRATIONS.includes(value))) {
+    // An entry that exists is never reported as no assistant at all.
+    if (registrations.includes("registered_other_vault")) {
+      return status("warn", "home.status_assistant_other_folders");
+    }
+    if (registrations.includes("unreadable")) {
+      return status("warn", "home.status_assistant_unreadable");
+    }
+    return status("warn", "home.status_no_assistant");
+  }
+  return status("ok", dual ? "home.status_dual" : "home.status_single");
+}
+
+// The notice naming every folder that is gone, one or both.
+function folderNotice(readiness, prefix) {
+  const first = readiness.folder_missing;
+  const all = readiness.folders_missing || [first];
+  return all.length > 1
+    ? formatText(i18nText(prefix + "_both"), { path: all[0].path, other: all[1].path })
+    : formatText(i18nText(prefix), { path: first.path });
+}
+
+function renderFolderBanner(readiness) {
+  const missing = readiness.folder_missing || null;
+  const banner = document.getElementById(FOLDER_BANNER_ID);
+  const line = document.getElementById("folder-banner-text");
+  if (!banner || !line) return;
+  const notice = missing ? folderNotice(readiness, "app.folder_banner") : "";
+  // An alert region announces each write: a refresh must not repeat the same notice.
+  if (line.textContent !== notice) line.textContent = notice;
+  banner.hidden = !missing;
+}
+
+// Counts, mode, badge and banner of the current state. A vault that cannot be found has
+// no count and no mode: zero and "Unconfigured" would read as lost or never set up.
+function renderHome(state) {
+  const rdy = state.readiness;
+  const missing = rdy.folder_missing || null;
+  [["stat-notes", "note_count"], ["stat-chunks", "chunk_count"], ["stat-gen", "generation"]]
+    .forEach(([id, name]) => {
+      document.getElementById(id).textContent =
+        missing ? "-" : String(rdy.index_stats[name]);
+    });
+  document.getElementById("stat-mode").textContent = missing ? "-" : i18nText(
+    rdy.vault_mode === "dual"
+      ? "home.mode_dual"
+      : (rdy.vault_ready ? "home.mode_single" : "home.mode_unconfigured")
+  );
+  const status = homeStatus(state);
+  setBadge(document.getElementById("home-status-badge"), status.kind,
+    formatText(i18nText(status.key), status.params));
+  renderFolderBanner(rdy);
+}
+
+function vaultCfgStatus(vcfg) {
+  if (!vcfg.valid) return { kind: "error", key: "settings.config_invalid" };
+  if (vcfg.present) return { kind: "ok", key: "settings.config_valid" };
+  if (APP_STATE && APP_STATE.readiness && APP_STATE.readiness.folder_missing) {
+    return { kind: "error", key: "home.status_folder_missing" };
+  }
+  // Nothing was checked: neutral, never the green of a valid file.
+  return { kind: "info", key: "settings.config_absent" };
+}
+
+// Sends a request that names folders, asking once for each folder the server is unsure of.
+// The same body goes again with the same hash, so the conflict check still holds.
+async function postWithFolderAnswer(path, body) {
+  const answers = { folder_missing: "create_missing", extra_missing: "keep_missing" };
+  for (;;) {
+    try {
+      return await apiCall(path, "POST", body);
+    } catch (err) {
+      const list = err.status === 409 ? answers[err.code] : "";
+      const asked = err.payload && err.payload.path;
+      if (!list || !asked || (body[list] || []).includes(asked)) throw err;
+      if (!window.confirm(err.message)) {
+        err.message = i18nText("vaults.not_saved");
+        throw err;
+      }
+      body[list] = (body[list] || []).concat([asked]);
+    }
+  }
 }
 
 function applyTranslations(i18n, currentLang) {
@@ -1301,7 +1498,9 @@ function renderHistory(out) {
   box.replaceChildren();
   const ops = out.operations || [];
   if (!ops.length) {
-    box.textContent = i18nText("history.empty_log");
+    // With a folder gone, nothing can be said about what was written.
+    const missing = Boolean(APP_STATE && APP_STATE.readiness && APP_STATE.readiness.folder_missing);
+    box.textContent = missing ? "" : i18nText("history.empty_log");
     return;
   }
   appendList(box, null,
@@ -1318,14 +1517,35 @@ function doctorStatusLabel(status) {
   return i18nText("doctor.status_ok") || "OK";
 }
 
-function renderDoctorEmptyHint() {
-  const badge = document.getElementById("doctor-overall-badge");
-  if (badge) {
-    badge.textContent = "";
-    badge.className = "badge";
-  }
+// With a folder gone there is no result to show and nothing to run: the badge says why.
+function renderDoctorEmptyHint(refused) {
+  const missing = refused || Boolean(
+    APP_STATE && APP_STATE.readiness && APP_STATE.readiness.folder_missing);
+  setBadge(document.getElementById("doctor-overall-badge"), missing ? "error" : "info",
+    missing ? i18nText("home.status_folder_missing") : "");
   const box = document.getElementById("doctor-output");
-  if (box) box.textContent = i18nText("doctor.empty_hint");
+  if (box) box.textContent = missing ? "" : i18nText("doctor.empty_hint");
+}
+
+function forgetDiagnosis() {
+  DOCTOR_LOADED = false;
+  DOCTOR_CACHE = null;
+  STATS_CACHE = null;
+  const stats = document.getElementById("doctor-stats-output");
+  if (stats) stats.replaceChildren();
+}
+
+// A diagnosis or metrics the server refuses leave no earlier result on screen.
+const FOLDER_REFUSAL_CODES = ["folder_missing", "not_folder", "unreachable"];
+
+async function fetchDiagnosis(path) {
+  try {
+    return await apiCall(path);
+  } catch (err) {
+    forgetDiagnosis();
+    renderDoctorEmptyHint(FOLDER_REFUSAL_CODES.includes(err.code));
+    throw err;
+  }
 }
 
 function renderDoctor(report) {
@@ -1338,6 +1558,7 @@ function renderDoctor(report) {
   });
   badge.className = "badge " + (overall === "error"
     ? "badge-err" : (overall === "warn" ? "badge-warn" : "badge-ok"));
+  badge.hidden = false;
   const box = document.getElementById("doctor-output");
   box.replaceChildren();
   const list = document.createElement("ul");
@@ -1355,7 +1576,7 @@ function renderDoctor(report) {
 }
 
 async function loadDoctor() {
-  renderDoctor(await apiCall("/api/doctor"));
+  renderDoctor(await fetchDiagnosis("/api/doctor"));
 }
 
 function renderStats(stats) {
@@ -1410,7 +1631,7 @@ function renderStats(stats) {
 }
 
 async function loadStats() {
-  renderStats(await apiCall("/api/stats"));
+  renderStats(await fetchDiagnosis("/api/stats"));
 }
 
 async function downloadAuditExport(fmt) {
@@ -1480,8 +1701,10 @@ function renderInboxList() {
   const focusedId = active && active !== list && list.contains(active)
     ? active.getAttribute("data-operation-id") : null;
   list.replaceChildren();
+  // With a folder gone, nothing can be said about what there is to review.
+  const missing = Boolean(APP_STATE && APP_STATE.readiness && APP_STATE.readiness.folder_missing);
   if (!INBOX.rows.length) {
-    list.textContent = i18nText("inbox.empty");
+    list.textContent = missing ? "" : i18nText("inbox.empty");
   }
   INBOX.rows.forEach((row, index) => {
     const item = document.createElement("button");
@@ -1510,7 +1733,7 @@ function renderInboxList() {
     item.addEventListener("click", () => runAction(null, () => openInboxRow(row.operation_id)));
     list.appendChild(item);
   });
-  document.getElementById("inbox-summary").textContent = formatText(
+  document.getElementById("inbox-summary").textContent = missing ? "" : formatText(
     i18nText("inbox.summary"), { returned: INBOX.rows.length, total: INBOX.total });
   document.getElementById("btn-inbox-more").hidden = INBOX.rows.length >= INBOX.total;
   document.getElementById("inbox-writes-hint").hidden = INBOX.writesEnabled;
@@ -1742,7 +1965,9 @@ function vaultCfgFieldValues() {
     qexp = null;
   }
   if (qexp === null || typeof qexp !== "object" || Array.isArray(qexp)) {
-    throw new Error(i18nText("settings.query_expansion_invalid"));
+    const failure = new Error(i18nText("settings.query_expansion_invalid"));
+    failure.field = "query_expansion";
+    throw failure;
   }
   return { excluded_folders: excluded, archive_tags: archive, query_expansion: qexp };
 }
@@ -1802,9 +2027,9 @@ function renderVaultCfg(vcfg) {
   const resetRow = document.getElementById("row-vault-cfg-reset");
   errorList.replaceChildren();
   document.getElementById("chk-vault-cfg-reset").checked = false;
+  const summary = vaultCfgStatus(vcfg);
+  setBadge(status, summary.kind, i18nText(summary.key));
   if (!vcfg.valid) {
-    status.textContent = i18nText("settings.config_invalid");
-    status.className = "badge badge-err";
     (vcfg.errors || []).forEach((msg) => {
       const item = document.createElement("li");
       item.textContent = msg;
@@ -1813,9 +2038,6 @@ function renderVaultCfg(vcfg) {
     errorsBox.hidden = false;
     resetRow.hidden = false;
   } else {
-    const statusKey = vcfg.present ? "settings.config_valid" : "settings.config_absent";
-    status.textContent = i18nText(statusKey);
-    status.className = "badge badge-ok";
     errorsBox.hidden = true;
     resetRow.hidden = true;
   }
@@ -1953,37 +2175,17 @@ function renderState(state) {
   const prof = state.profile_snapshot.profile;
   applyTranslations(state.i18n, prof.ui_language);
   const rdy = state.readiness;
+  // Once nothing is missing, an accepted folder that disappears later is asked about again.
+  if (!rdy.folder_missing) ACCEPTED_FOLDERS = [];
 
   document.getElementById("lang-select").value = prof.ui_language;
   if (!CONNECTED_ANNOUNCED) {
     CONNECTED_ANNOUNCED = true;
     setStatus(state.i18n.app.connected);
   }
-  document.getElementById("stat-notes").textContent = String(rdy.index_stats.note_count);
-  document.getElementById("stat-chunks").textContent = String(rdy.index_stats.chunk_count);
-  document.getElementById("stat-gen").textContent = String(rdy.index_stats.generation);
-  document.getElementById("stat-mode").textContent = i18nText(
-    rdy.vault_mode === "dual"
-      ? "home.mode_dual"
-      : (rdy.vault_ready ? "home.mode_single" : "home.mode_unconfigured")
-  );
-
   renderBackup(state.backup, state.read_only);
   renderProfileBanner(state.profile_snapshot);
-  const badge = document.getElementById("home-status-badge");
-  if (state.profile_snapshot.valid === false) {
-    badge.textContent = state.i18n.home.status_profile_invalid;
-    badge.className = "badge badge-err";
-  } else if (rdy.vault_mode === "dual") {
-    badge.textContent = state.i18n.home.status_dual;
-    badge.className = "badge badge-ok";
-  } else if (rdy.vault_ready) {
-    badge.textContent = state.i18n.home.status_single;
-    badge.className = "badge badge-ok";
-  } else {
-    badge.textContent = state.i18n.home.status_unconfigured;
-    badge.className = "badge badge-warn";
-  }
+  renderHome(state);
 
   document.getElementById("inp-vault").value = prof.vault_path || "";
   const memInput = document.getElementById("inp-mem-vault");
@@ -2018,7 +2220,18 @@ function renderState(state) {
   const keepVaultCfg = Boolean(VAULT_CFG_BASE &&
     VAULT_CFG_BASE.hash !== state.vault_config_snapshot.content_hash &&
     VAULT_CFG_FIELDS.some((id) => id in kept));
-  if (!keepVaultCfg) renderVaultCfg(state.vault_config_snapshot);
+  if (keepVaultCfg) {
+    const summary = vaultCfgStatus(state.vault_config_snapshot);
+    setBadge(document.getElementById("lbl-vault-cfg-status"), summary.kind,
+      i18nText(summary.key));
+    document.getElementById("lbl-cas-hash").textContent =
+      state.vault_config_snapshot.content_hash;
+  } else {
+    renderVaultCfg(state.vault_config_snapshot);
+  }
+  // With a folder gone the badge and the notice already say why.
+  document.getElementById("vault-cfg-stale").hidden = !keepVaultCfg ||
+    Boolean(rdy.folder_missing);
 
   // The client and scope lists are choices of the user, not server values: keep them.
   const choices = ["sel-mcp-client", "sel-mcp-scope", "sel-migrate-scope"]
@@ -2071,6 +2284,8 @@ function renderState(state) {
   });
   refreshActionAvailability();
   renderInboxAll();
+  if (HISTORY_CACHE) renderHistory(HISTORY_CACHE);
+  if (rdy.folder_missing) forgetDiagnosis();
   if (DOCTOR_LOADED && DOCTOR_CACHE) {
     renderDoctor(DOCTOR_CACHE);
   } else {
@@ -2096,7 +2311,9 @@ function collectProfileDraft() {
       : (Object.prototype.hasOwnProperty.call(extraMap, prefix)
         ? "vaults.extra_line_duplicate" : "");
     if (refusal) {
-      throw new Error(formatText(i18nText(refusal), { line: index + 1, text: t }));
+      const failure = new Error(formatText(i18nText(refusal), { line: index + 1, text: t }));
+      failure.field = "extra_read_vaults";
+      throw failure;
     }
     extraMap[prefix] = t.slice(idx + 1).trim();
   });
@@ -2139,6 +2356,10 @@ function confirmVaultChange(vaultPath, memoryPath) {
   return window.confirm(i18nText("vaults.vault_change_discards_settings"));
 }
 
+// Folders the user accepted to create in a save that failed. The profile may already store
+// them, so the server would neither ask again nor create them without this list.
+let ACCEPTED_FOLDERS = [];
+
 async function saveTopology() {
   const draft = collectProfileDraft();
   if (!confirmVaultChange(draft.vault_path, draft.memory_vault_path)) return;
@@ -2162,7 +2383,24 @@ async function saveTopology() {
     if (!window.confirm(i18nText("vaults.profile_reset_confirm"))) return;
     body.reset_profile = true;
   }
-  const st = await apiCall("/api/topology", "POST", body);
+  if (ACCEPTED_FOLDERS.length) body.create_missing = ACCEPTED_FOLDERS.slice();
+  let st = null;
+  try {
+    st = await postWithFolderAnswer("/api/topology", body);
+  } catch (err) {
+    if (err.code === "folder_failed") {
+      // Show what the server kept, under the fields still being edited.
+      try {
+        await refreshState("");
+      } catch (refreshErr) {
+        // The refusal matters more than a failed refresh.
+      }
+      // Kept after the refresh, which empties the list when it finds no folder missing.
+      ACCEPTED_FOLDERS = body.create_missing || [];
+    }
+    throw err;
+  }
+  ACCEPTED_FOLDERS = [];
   forgetEdits("topology");
   renderState(st);
   setStatus(i18nText("vaults.topology_saved"));
@@ -2186,12 +2424,24 @@ async function reloadActiveTab() {
   }
 }
 
-async function refreshAndAnnounce() {
+async function refreshAndAnnounce(recheck) {
   const discard = STATE_FIELDS.some(fieldEdited) &&
     window.confirm(i18nText("app.discard_edits_confirm"));
   await refreshState(discard ? "all" : "");
+  const readiness = (APP_STATE && APP_STATE.readiness) || {};
+  // Asked about the folder: answer about it, and do not reload a page the server would refuse.
+  if (recheck && readiness.folder_missing) {
+    setStatus(folderNotice(readiness, "app.folder_still_missing"));
+    return;
+  }
   await reloadActiveTab();
   setStatus(i18nText("app.refreshed"));
+  if (recheck) {
+    // The button leaves with the notice: the focus goes to the title of the page shown.
+    const page = document.querySelector(".page.active");
+    const heading = page ? page.querySelector(".headline") : null;
+    if (heading) focusAfterAction(heading);
+  }
 }
 
 function announceMigration(mig) {
@@ -2226,18 +2476,9 @@ async function saveLanguage() {
   if (APP_STATE) {
     APP_STATE.i18n = res.i18n;
     APP_STATE.profile_snapshot = res.profile_snapshot;
-    const rdy = APP_STATE.readiness;
     applyTranslations(res.i18n, lang);
     setStatus(res.i18n.app.connected);
-    document.getElementById("stat-mode").textContent = i18nText(
-      rdy.vault_mode === "dual"
-        ? "home.mode_dual"
-        : (rdy.vault_ready ? "home.mode_single" : "home.mode_unconfigured")
-    );
-    const badge = document.getElementById("home-status-badge");
-    if (rdy.vault_mode === "dual") badge.textContent = res.i18n.home.status_dual;
-    else if (rdy.vault_ready) badge.textContent = res.i18n.home.status_single;
-    else badge.textContent = res.i18n.home.status_unconfigured;
+    renderHome(APP_STATE);
     populateAllChoiceSelects(APP_STATE, true);
     applyDurabilityLocks(serverGates());
     if (MCP_SETUP_CACHE) renderMcpSetup(MCP_SETUP_CACHE);
@@ -2245,10 +2486,8 @@ async function saveLanguage() {
     const cfgStatus = document.getElementById("lbl-vault-cfg-status");
     const vcfg = APP_STATE.vault_config_snapshot;
     if (cfgStatus && vcfg) {
-      cfgStatus.textContent = i18nText(
-        !vcfg.valid ? "settings.config_invalid"
-          : (vcfg.present ? "settings.config_valid" : "settings.config_absent")
-      );
+      const summary = vaultCfgStatus(vcfg);
+      setBadge(cfgStatus, summary.kind, i18nText(summary.key));
     }
   } else {
     applyTranslations(res.i18n, lang);
@@ -2310,9 +2549,11 @@ async function saveVaultConfig() {
       await savePreferences(preferences);
     } catch (err) {
       if (!vaultConfigSaved) throw err;
-      const partial = formatText(i18nText("settings.partial_saved"), {
-        error: err && err.message ? err.message : String(err)
-      });
+      // The full conflict sentence says nothing was saved, which is false for this half.
+      const reason = err && err.code === "settings_changed"
+        ? i18nText("settings.partial_conflict_reason")
+        : (err && err.message ? err.message : String(err));
+      const partial = formatText(i18nText("settings.partial_saved"), { error: reason });
       try {
         await refreshState("vault-config");
       } catch (refreshErr) {
@@ -2652,6 +2893,11 @@ window.addEventListener("DOMContentLoaded", () => {
   });
   const globalRefreshBtn = document.getElementById("btn-global-refresh");
   globalRefreshBtn.addEventListener("click", () => runAction(globalRefreshBtn, refreshAndAnnounce));
+  const recheckBtn = document.getElementById("btn-folder-recheck");
+  recheckBtn.addEventListener("click", () => runAction(recheckBtn, () => refreshAndAnnounce(true)));
+  Object.values(FIELD_INPUTS).forEach((inputId) => {
+    document.getElementById(inputId).addEventListener("input", () => clearFieldError(inputId));
+  });
   document.getElementById("lang-select").addEventListener("change", () =>
     runAction(null, saveLanguage)
   );
