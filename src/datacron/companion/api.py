@@ -424,6 +424,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "migrate_confirm_rights_generic_folder",
             "migrate_confirm_rights_generic_machine",
             "migrate_confirm_rights_generic_folder_machine",
+            "migrate_confirm_rights_generic_both",
             "migrate_confirm_rights_generic_both_machine",
             "vault_required",
             "memory_required",

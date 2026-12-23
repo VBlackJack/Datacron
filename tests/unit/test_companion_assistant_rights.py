@@ -1452,7 +1452,7 @@ out.typed = await askMigration("both");
     )
 
     _assert_names_the_folder_readers(out["both"])
-    generic = t("companion.vaults.migrate_confirm_rights_generic_folder", locale="en")
+    generic = t("companion.vaults.migrate_confirm_rights_generic_both", locale="en")
     assert generic in out["typed"], out["typed"]
     assert "does not change" not in out["typed"]
 
@@ -2130,6 +2130,9 @@ def test_the_generic_sentence_of_a_migration_claims_only_the_places_it_writes(
         _ROWS_JS
         + _ASK_JS
         + """
+await show([]);
+out.plainFolder = await askMigration("project");
+out.plainBoth = await askMigration("both");
 STATE.machine_write = true;
 await show([]);
 out.folder = await askMigration("project");
@@ -2137,6 +2140,19 @@ out.both = await askMigration("both");
 """,
     )
 
+    for lang, place in (("en", "In that folder, a"), ("fr", "Dans ce dossier, u")):
+        folder = t("companion.vaults.migrate_confirm_rights_generic_folder", locale=lang)
+        both = t("companion.vaults.migrate_confirm_rights_generic_both", locale=lang)
+        first, second = folder.split(". ")
+        assert second.startswith(place), folder
+        assert both == f"{first}. {both.split('. ')[1]}", both
+        assert second.endswith(both.split(". ")[1][1:]), folder
+    plain_folder = t("companion.vaults.migrate_confirm_rights_generic_folder", locale="en")
+    plain_both = t("companion.vaults.migrate_confirm_rights_generic_both", locale="en")
+    assert plain_both.split(". ")[1].startswith("An assistant whose entry")
+    assert plain_folder in out["plainFolder"], out["plainFolder"]
+    assert plain_both in out["plainBoth"], out["plainBoth"]
+    assert "In that folder" not in out["plainBoth"], out["plainBoth"]
     for lang in ("en", "fr"):
         folder = t("companion.vaults.migrate_confirm_rights_generic_folder_machine", locale=lang)
         both = t("companion.vaults.migrate_confirm_rights_generic_both_machine", locale=lang)
@@ -2173,13 +2189,21 @@ out.question = await askFor("windsurf", "project");
 
 
 @pytest.mark.parametrize("key", ["confirm_machine_keep_other", "confirm_machine_refuse_other"])
-def test_a_variable_just_removed_from_the_account_only_needs_a_restart(key: str) -> None:
-    assert t(f"companion.mcp.{key}", locale="en").endswith(
-        "If you have just removed it from your account, restarting this panel is enough."
+def test_after_a_removal_from_the_account_the_assistants_restart_too(key: str) -> None:
+    english = t(f"companion.mcp.{key}", locale="en")
+    french = t(f"companion.mcp.{key}", locale="fr")
+
+    assert english.endswith(
+        "If you have just removed it from your account, first restart this panel and your "
+        "assistants: there may be nothing else to remove."
     )
-    assert t(f"companion.mcp.{key}", locale="fr").endswith(
-        "Si vous venez de la supprimer de votre compte, il suffit de redémarrer ce panneau."
+    assert french.endswith(
+        "Si vous venez de la supprimer de votre compte, redémarrez d'abord ce panneau et vos "
+        "assistants : il n'y a peut-être rien d'autre à supprimer."
     )
+    # An assistant already open still carries the removed variable: its server can still write.
+    assert "your assistants" in english.rsplit(". ", 1)[-1]
+    assert "vos assistants" in french.rsplit(". ", 1)[-1]
 
 
 @needs_node

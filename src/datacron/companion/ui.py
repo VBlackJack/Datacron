@@ -1283,8 +1283,9 @@ function migrationSentences(reconfigure, memory, memoryMissing) {
       : "vaults.migrate_confirm_rights_generic_folder") +
       (machineGrantsWrite() ? "_machine" : "");
     // Both places are written: the sentence that names the vault folder alone would not do.
-    if (scope === "both" && machineGrantsWrite()) {
-      generic = "vaults.migrate_confirm_rights_generic_both_machine";
+    if (scope === "both") {
+      generic = "vaults.migrate_confirm_rights_generic_both" +
+        (machineGrantsWrite() ? "_machine" : "");
     }
     lines.push(...(targets.length ? keptRightSentences(targets, folderReaders("all", scope))
       : [i18nText(generic), newEntrySentence()]));
@@ -3800,9 +3801,6 @@ function clearSearch() {
   renderSearchPreview(null);
 }
 
-// Client names are listed only when the form still holds the saved vault: the targets in the
-// state were discovered for that vault, not for another one typed in the field.
-// The rows a migration rewrites: the chosen scope, and every entry already on this vault.
 // The rows of the state are read for the saved vault only.
 function savedVaultTyped() {
   const profile = APP_STATE && APP_STATE.profile_snapshot && APP_STATE.profile_snapshot.profile;
@@ -3810,6 +3808,9 @@ function savedVaultTyped() {
   return Boolean(profile && typed && typed === normalizeVaultPath(profile.vault_path));
 }
 
+// Client names are listed only when the form still holds the saved vault: the targets in the
+// state were discovered for that vault, not for another one typed in the field.
+// The rows a migration rewrites: the chosen scope, and every entry already on this vault.
 function affectedTargets() {
   if (!savedVaultTyped()) return [];
   const scope = document.getElementById("sel-migrate-scope").value;

@@ -1189,12 +1189,13 @@
       "sync_stat_db_path": "Index database",
       "migrate_confirm_creates": "This memory folder does not exist and will be created: {path}",
       "migrate_confirm_rights_generic": "Write access does not change for an assistant whose entry names this documentation vault. One whose entry names another folder can no longer write.",
-      "migrate_confirm_rights_generic_folder": "In your vault folder, an assistant that has no setting there yet will only be able to read. One whose entry names another folder can no longer write.",
+      "migrate_confirm_rights_generic_folder": "In your vault folder, an assistant that has no setting there yet will only be able to read. In that folder, an assistant whose entry names another folder can no longer write.",
       "vault_required": "Enter the documentation folder.",
       "memory_required": "Enter the memory folder.",
       "kept_previous": "Nothing was saved. The previous folders are still used.",
       "migrate_confirm_rights_generic_machine": "Write access does not change for an assistant whose entry names this documentation vault. One whose entry sets write folders for another folder can no longer write.",
       "migrate_confirm_rights_generic_folder_machine": "In your vault folder, an assistant whose entry sets write folders for another folder can no longer write.",
+      "migrate_confirm_rights_generic_both": "In your vault folder, an assistant that has no setting there yet will only be able to read. An assistant whose entry names another folder can no longer write.",
       "migrate_confirm_rights_generic_both_machine": "An assistant whose entry sets write folders for another folder can no longer write."
     },
     "search": {
@@ -1413,8 +1414,8 @@
       "write_mixed_hint_machine": "Some assistants can write, others cannot. Nothing changes unless you touch this box. A write permission set for the whole computer (DATACRON_WRITE_PATHS) applies, so unticking this box does not remove it: the variable has to be removed from the computer, and the question of Configure says how.",
       "write_mixed_one_hint_machine": "This assistant can write in one place and not in another. Nothing changes unless you touch this box. A write permission set for the whole computer (DATACRON_WRITE_PATHS) applies, so unticking this box does not remove it: the variable has to be removed from the computer, and the question of Configure says how.",
       "write_unknown_hint_machine": "Datacron cannot tell whether every assistant can write. Nothing changes unless you touch this box. A write permission set for the whole computer (DATACRON_WRITE_PATHS) applies, so unticking this box does not remove it: the variable has to be removed from the computer, and the question of Configure says how.",
-      "confirm_machine_keep_other": "A write permission is set for the whole computer (DATACRON_WRITE_PATHS): an assistant whose entry sets no write folders of its own, such as one connected for the first time, can still write where it allows. This variable is not in the variables of your account: it is set for all users of this computer, or by the program that started this panel, and removing it may need an administrator. Then restart this panel and your assistants. If you have just removed it from your account, restarting this panel is enough.",
-      "confirm_machine_refuse_other": "A write permission is set for the whole computer (DATACRON_WRITE_PATHS): after this, these assistants can still write where it allows. This variable is not in the variables of your account: it is set for all users of this computer, or by the program that started this panel, and removing it may need an administrator. Then restart this panel and your assistants. If you have just removed it from your account, restarting this panel is enough."
+      "confirm_machine_keep_other": "A write permission is set for the whole computer (DATACRON_WRITE_PATHS): an assistant whose entry sets no write folders of its own, such as one connected for the first time, can still write where it allows. This variable is not in the variables of your account: it is set for all users of this computer, or by the program that started this panel, and removing it may need an administrator. Then restart this panel and your assistants. If you have just removed it from your account, first restart this panel and your assistants: there may be nothing else to remove.",
+      "confirm_machine_refuse_other": "A write permission is set for the whole computer (DATACRON_WRITE_PATHS): after this, these assistants can still write where it allows. This variable is not in the variables of your account: it is set for all users of this computer, or by the program that started this panel, and removing it may need an administrator. Then restart this panel and your assistants. If you have just removed it from your account, first restart this panel and your assistants: there may be nothing else to remove."
     },
     "history": {
       "headline": "Operation Log & Reliability Audit",
