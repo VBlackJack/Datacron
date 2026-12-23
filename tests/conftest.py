@@ -20,6 +20,8 @@ into a per-test temporary directory so mutations stay isolated.
 
 from __future__ import annotations
 
+import contextlib
+import logging
 import os
 import shutil
 import tempfile
@@ -30,6 +32,7 @@ from typing import Any, Final, NoReturn
 
 import pytest
 from pydantic.fields import FieldInfo
+from typer.testing import CliRunner
 from ulid import ULID
 
 from _env_guard import (
@@ -140,6 +143,29 @@ def _no_real_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
         raise OSError("tests never reach the real scheduler")
 
     monkeypatch.setattr("datacron.backup.schedule._execute", refuse)
+
+
+@pytest.fixture(autouse=True)
+def _logging_ends_with_the_invocation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stop the logging a command line invocation configured, while its stream is open.
+
+    The logger binds the error stream of the moment for the life of the process. A real
+    process keeps it open to its end; ``CliRunner`` closes it after each invocation, and a
+    later record was then written to a closed file by the listener thread.
+    """
+    isolation = CliRunner.isolation
+
+    @contextlib.contextmanager
+    def stopping(runner: CliRunner, *args: Any, **kwargs: Any) -> Iterator[Any]:
+        configured = bool(logging.getLogger("datacron").handlers)
+        with isolation(runner, *args, **kwargs) as streams:
+            try:
+                yield streams
+            finally:
+                if not configured:
+                    shutdown_logging()
+
+    monkeypatch.setattr(CliRunner, "isolation", stopping)
 
 
 @pytest.fixture(autouse=True)

@@ -20,7 +20,9 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
+from datacron.cli import app
 from datacron.core import logger as logger_module
 from datacron.core.config import Settings
 from datacron.core.logger import configure_logging, get_logger, shutdown_logging
@@ -114,3 +116,16 @@ class TestLogger:
 
         assert root.handlers == []
         assert root.propagate is True
+
+
+def test_a_record_after_an_invocation_is_not_written_to_a_closed_stream(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``CliRunner`` closes the stream the logger bound during the invocation."""
+    shutdown_logging()
+    CliRunner().invoke(app, ["graph-health", "--vault", str(tmp_path)])
+
+    get_logger("test.after").warning("written after the invocation")
+    shutdown_logging()
+
+    assert "Logging error" not in capsys.readouterr().err
