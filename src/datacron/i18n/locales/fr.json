@@ -917,7 +917,7 @@
     "recovery_unexpected_summary": "{count} entrée(s) inattendue(s) dans le répertoire de récupération bloquent les écritures.",
     "recovery_error_summary": "Impossible d'inspecter l'état de récupération : {detail}",
     "recovery_fix": "Exécutez `datacron ops inspect` pour examiner les opérations en attente ou bloquées avant réparation.",
-    "backup_moved_summary": "La sauvegarde régulière porte encore sur {old}, pas le vault mémoire utilisé.",
+    "backup_moved_summary": "La sauvegarde régulière porte encore sur {old}, pas sur le vault mémoire utilisé.",
     "backup_moved_bundle": "La sauvegarde régulière porte encore sur un autre vault mémoire.",
     "backup_moved_fix": "Lancez : {command}",
     "backup_never": "jamais",

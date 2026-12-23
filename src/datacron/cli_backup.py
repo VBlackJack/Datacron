@@ -1423,7 +1423,7 @@ def _archive_standing(profile: BackupProfile) -> tuple[str, str | None]:
         headline = "cli.backup.status"
     elif any(r.kind == KIND_DESTINATION and r.created >= last for r in failed):
         headline = "cli.backup.status_damaged"
-    elif best is None and local is not None:
+    elif _newer_copy(local, best) is not None:
         headline = "cli.backup.status_missing_at_destination"
     else:
         headline = "cli.backup.status_missing"
@@ -1431,6 +1431,13 @@ def _archive_standing(profile: BackupProfile) -> tuple[str, str | None]:
     if remains is not None:
         lines.append(remains)
     return headline, "\n".join(lines) or None
+
+
+def _newer_copy(local: ArchiveRecord | None, best: ArchiveRecord | None) -> ArchiveRecord | None:
+    """Return the local copy when it is newer than what a destination folder still holds."""
+    if local is None or (best is not None and local.created <= best.created):
+        return None
+    return local
 
 
 def _what_remains(
@@ -1441,10 +1448,18 @@ def _what_remains(
     current: bool,
     failed: bool,
 ) -> str | None:
-    """Return the sentence about the newest archive that can still be used."""
+    """Return the sentences about the newest archive that can still be used."""
     if best is not None:
+        former = best.directory != str(destination)
+        copy = _newer_copy(local, best)
+        # A newer copy here: the older archive is not the newest one left.
+        if copy is not None and not current:
+            lines = [_text("cli.backup.local_copy_present", {"path": copy.path})]
+            if not former:
+                lines.append(_text("cli.backup.newest_missing", {"date": best.created}))
+            return "\n".join(lines)
         # A former folder holds it: say where, so nobody looks at the destination.
-        if best.directory != str(destination):
+        if former:
             return _text("cli.backup.in_former_folder", {"path": destination, "archive": best.path})
         return None if current else _text("cli.backup.newest_missing", {"date": best.created})
     if local is not None:

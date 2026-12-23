@@ -785,6 +785,72 @@ def test_an_archive_of_a_former_folder_is_named_with_its_path(
     assert t("cli.backup.newest_missing", date=_created(first)) not in result.output
 
 
+def _move_to_a_synced_folder(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """Send the next archives to a synced folder, which keeps complete copies here."""
+    cloud = tmp_path / "OneDrive - Acme"
+    cloud.mkdir()
+    monkeypatch.setenv("OneDriveCommercial", str(cloud))
+    _invoke(
+        "backup", "configure", "--destination", "onedrive", "--acknowledge-cleartext",
+        *_flags(vaults),
+    )  # fmt: skip
+    return cloud
+
+
+def _local_copies() -> list[Path]:
+    (profile,) = read_profiles()[0].values()
+    records = sorted(profile.archives, key=lambda record: record.created)
+    return [record.path for record in records if record.kind == "local"]
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_a_newer_local_copy_is_named_before_an_archive_of_a_former_folder(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    first = _configured(vaults, tmp_path / "first")
+    cloud = _move_to_a_synced_folder(vaults, tmp_path, monkeypatch)
+    _later_run(vaults, 1)
+    for sent in cloud.rglob("*.zip"):
+        sent.unlink()
+    monkeypatch.setenv(ENV_CLI_LANG, language)
+
+    result = _invoke("backup", "list")
+
+    (profile,) = read_profiles()[0].values()
+    (copy,) = _local_copies()
+    path = profile.destination
+    assert _headline(language, "cli.backup.status_missing_at_destination") in result.output
+    assert t("cli.backup.local_copy_present", locale=language, path=copy) in result.output
+    former = t("cli.backup.in_former_folder", locale=language, path=path, archive=first)
+    assert former not in result.output
+
+
+def test_a_newer_local_copy_is_named_beside_an_older_archive_of_the_destination(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cloud = _move_to_a_synced_folder(vaults, tmp_path, monkeypatch)
+    _invoke("backup", "run")
+    (first,) = cloud.rglob("*.zip")
+    _later_run(vaults, 1)
+    (second,) = [path for path in cloud.rglob("*.zip") if path != first]
+    second.unlink()
+
+    result = _invoke("backup", "list")
+
+    newest = _local_copies()[-1]
+    assert _headline("en", "cli.backup.status_missing_at_destination") in result.output
+    assert t("cli.backup.local_copy_present", path=newest) in result.output
+    assert t("cli.backup.newest_missing", date=_created(first)) in result.output
+
+
+def test_the_french_moved_backup_sentence_repeats_its_preposition() -> None:
+    text = t("doctor_check.backup_moved_summary", locale="fr", old="x")
+
+    assert "porte encore sur x, pas sur le vault mémoire utilisé" in text
+
+
 @pytest.mark.parametrize("language", ["en", "fr"])
 def test_an_archive_that_failed_its_check_does_not_count(
     vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str
