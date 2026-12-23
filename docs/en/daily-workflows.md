@@ -127,18 +127,20 @@ connection. Manual runs also record concurrent-session benchmarks as artifacts.
 `scripts/verify_windows_install.py` refuses normal machines unless explicitly opted
 in with both `--allow-install` and `DATACRON_DISPOSABLE_MACHINE=1`, and refuses an
 existing Datacron installation/registry entry. Never use it on a working desktop.
-Hosted Windows is not a pristine retail Windows image. Interactive installer pages,
+Hosted Windows is not a pristine retail Windows image. With `--interactive`, the workflow also
+clicks through the installer pages and keeps their pictures in the `runtime-evidence` artifact;
 accessibility and a true clean-image bootstrap still require separate VM evidence.
 No successful remote run is implied by adding this workflow.
 
-It runs seven scenarios, each in its own installation, and writes one entry per
-scenario into the report. Six of them exist because a default install never
+It runs eight silent scenarios, each in its own installation, and writes one entry per
+scenario into the report. Seven of them exist because a default install never
 reaches the state that breaks: a vault path carrying an ampersand, one given with
 a trailing backslash, one containing a double quote, a PATH entry the user wrote
-by hand, a superseded vault whose unregistration fails, and a silent install with
-no `/VAULT=`. Run a subset with `--only <scenario>`, repeated. The report lists
-what it did not cover: choosing "Keep my current configuration" after passing
-`/RESETCONFIG` is a wizard interaction and still needs a person.
+by hand, a superseded vault whose unregistration fails, a change of folder that setup
+refuses, and a silent install with no `/VAULT=`. With `--interactive`, further scenarios click
+through the visible wizard; choosing "Keep my current Datacron configuration" after passing
+`/RESETCONFIG` is one of them (`wizard_keep_after_resetconfig`). Run a subset with
+`--only <scenario>`, repeated.
 
 Two more scenarios exist for the bundled ripgrep. They run only when their inputs are
 given (`--ripgrep-sha256` and `--ripgrep-notices-sha256`, or `--no-ripgrep-installer`

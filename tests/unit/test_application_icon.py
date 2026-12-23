@@ -41,6 +41,11 @@ _ICO_ENTRY: Final[struct.Struct] = struct.Struct("<BBBBHHII")
 _ICO_TYPE_ICON: Final[int] = 1
 _PNG_SIGNATURE: Final[bytes] = b"\x89PNG\r\n\x1a\n"
 _DIB_HEADER_SIZE: Final[int] = 40
+_BMP_HEADER: Final[struct.Struct] = struct.Struct("<2sIHHIIiiHHIIiiII")
+_BMP_INFO_SIZE: Final[int] = 40
+# The area Setup gives the large image keeps this shape; the small one is square.
+_LARGE_SHAPE: Final[float] = 164 / 314
+_LARGEST_IMAGE_BYTES: Final[int] = 256 * 1024
 _FAVICON_LINK: Final[re.Pattern[str]] = re.compile(
     r'<link rel="icon" type="image/png" href="data:image/png;base64,([A-Za-z0-9+/=]+)" />'
 )
@@ -96,6 +101,41 @@ def test_the_installer_names_the_icon_and_its_shortcuts_show_it() -> None:
         assert 'Filename: "{app}\\datacron.exe"' in line or (
             'IconFilename: "{app}\\datacron.exe"' in line
         ), line
+
+
+@pytest.mark.parametrize(
+    ("directive", "shape", "smallest", "largest"),
+    [("WizardImageFile", _LARGE_SHAPE, 164, 328), ("WizardSmallImageFile", 1.0, 58, 159)],
+)
+def test_the_wizard_shows_the_icon_at_several_sizes(
+    directive: str, shape: float, smallest: int, largest: int
+) -> None:
+    text = _INSTALLER.read_text(encoding="utf-8")
+    (declared,) = re.findall(rf"^{directive}=(.+)$", text, re.MULTILINE)
+    widths: list[int] = []
+    for name in declared.strip().split(","):
+        raw = (_INSTALLER.parent / name).read_bytes()
+        header = _BMP_HEADER.unpack_from(raw)
+        magic, size, _, _, offset, info, width, height, planes, bits, packed = header[:11]
+        colours = header[14]
+        # Plain BMP, which every Inno Setup 6 reads: no compression, a palette.
+        assert (magic, info, planes, bits, packed) == (b"BM", _BMP_INFO_SIZE, 1, 8, 0), name
+        assert size == len(raw) <= _LARGEST_IMAGE_BYTES, name
+        assert width / height == pytest.approx(shape, abs=0.005), name
+        stride = (width + 3) & ~3
+        assert len(raw) == offset + stride * height, name
+        assert offset == _BMP_HEADER.size + 4 * colours, name
+        pixels = raw[offset:]
+        corners = {
+            pixels[row * stride + column] for row in (0, height - 1) for column in (0, width - 1)
+        }
+        middle = pixels[height // 2 * stride : height // 2 * stride + width]
+        assert len(corners) == 1, f"{name}: the background is not plain"
+        assert len(set(middle)) > 8, f"{name}: no picture in the middle"
+        widths.append(width)
+    assert widths == sorted(widths)
+    assert (widths[0], widths[-1]) == (smallest, largest)
+    assert len(widths) >= 3
 
 
 def test_the_companion_page_declares_the_packaged_favicon() -> None:

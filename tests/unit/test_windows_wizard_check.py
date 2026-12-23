@@ -20,6 +20,7 @@ and never starts on a computer that did not opt in.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import sys
 import threading
@@ -515,7 +516,9 @@ def test_a_picture_is_a_png_of_the_pixels_of_the_window() -> None:
 def test_every_page_and_answered_box_is_kept_as_a_picture(tmp_path: Path) -> None:
     module = _module()
     setup = _FakeSetup(module, refusing=(1,))
-    camera = module.Camera(tmp_path / "pictures", "demo", grab=lambda _h: (1, 1, bytes(4)))
+    camera = module.Camera(
+        tmp_path / "pictures", "demo", grab=lambda _h: (1, 1, bytes(4)), seconds=30
+    )
     wizard = module.Wizard(
         setup, lambda: setup.running, timeout=2, step=0.2, poll=0.01, camera=camera
     )
@@ -537,6 +540,77 @@ def test_every_page_and_answered_box_is_kept_as_a_picture(tmp_path: Path) -> Non
     assert all(set(record) == {"picture"} for record in camera.records)
 
 
+class _BusySetup(_FakeSetup):
+    """A page without a button stands between the first page and the next one."""
+
+    def __init__(self, module: ModuleType) -> None:
+        super().__init__(module)
+        self.busy = 0
+
+    def click(self, control: Any) -> None:
+        super().click(control)
+        if self.index == 1:
+            self.busy = 20
+
+    def children(self, handle: int) -> list[Any]:
+        if handle == 1 and self.busy:
+            self.busy -= 1
+            return [self.control(30, "TNewStaticText", "Installing")]
+        return super().children(handle)
+
+
+def test_a_page_that_passes_by_itself_is_pictured_once(tmp_path: Path) -> None:
+    module = _module()
+    setup = _BusySetup(module)
+    camera = module.Camera(tmp_path, "demo", grab=lambda _h: (1, 1, bytes(4)), seconds=30)
+    wizard = module.Wizard(
+        setup, lambda: setup.running, timeout=5, step=2, poll=0.01, camera=camera
+    )
+    wizard.open()
+
+    wizard.forward_until(None)
+
+    names = [record["picture"] for record in camera.records]
+    assert [name for name in names if "installing" in name] == ["demo-02-installing.png"]
+
+
+@pytest.mark.parametrize("failure", [None, RuntimeError("boom")])
+def test_a_failing_scenario_keeps_a_picture_of_what_it_saw(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: Exception | None
+) -> None:
+    module = _module()
+    setup = _FakeSetup(module)
+    process = SimpleNamespace(poll=lambda: None, returncode=None)
+    monkeypatch.setattr(module, "_desktop", lambda: setup)
+    monkeypatch.setattr(module.subprocess, "Popen", lambda *_a, **_k: process)
+    monkeypatch.setattr(module, "_stop_tree", lambda _p: None)
+    real = module.Camera
+    monkeypatch.setattr(
+        module,
+        "Camera",
+        lambda folder, name: real(folder, name, grab=lambda _h: (1, 1, bytes(4)), seconds=30),
+    )
+    pictures = tmp_path / "pictures"
+    context = dataclasses.replace(
+        _probe_context(module, tmp_path), pictures=pictures, scenario="demo"
+    )
+
+    def fail(_wizard: Any) -> None:
+        raise failure or module.ScenarioError("not what was expected")
+
+    with pytest.raises(type(failure) if failure else module.ScenarioError):
+        module._click_through(context, tmp_path / "app", fail, extra=())
+
+    assert [path.name for path in pictures.iterdir()] == ["demo-01-folders.png"]
+
+
+def test_the_check_does_not_claim_to_take_no_picture() -> None:
+    text = " ".join((_module().__doc__ or "").split())
+
+    assert "no screenshot" not in text
+    assert "keeps a picture of the wizard's own windows" in text
+
+
 def test_a_picture_that_cannot_be_taken_is_noted_and_costs_no_more_than_its_budget(
     tmp_path: Path,
 ) -> None:
@@ -545,7 +619,7 @@ def test_a_picture_that_cannot_be_taken_is_noted_and_costs_no_more_than_its_budg
     def refuse(_handle: int) -> tuple[int, int, bytes]:
         raise OSError("the window could not be drawn")
 
-    failing = module.Camera(tmp_path, "demo", grab=refuse)
+    failing = module.Camera(tmp_path, "demo", grab=refuse, seconds=30)
     failing.shoot(1, "Dossier de la mémoire")
     assert failing.records == [
         {
@@ -578,6 +652,51 @@ def test_a_picture_that_cannot_be_taken_is_noted_and_costs_no_more_than_its_budg
         "not taken: the time for pictures is spent",
     ]
     assert module._PICTURE_SECONDS <= 1.0
+
+
+def test_a_passing_page_that_hangs_leaves_time_for_the_later_pictures(tmp_path: Path) -> None:
+    module = _module()
+    release = threading.Event()
+
+    def grab(handle: int) -> tuple[int, int, bytes]:
+        if handle == 1:
+            release.wait(30)
+        return 1, 1, bytes(4)
+
+    camera = module.Camera(tmp_path, "demo", grab=grab, seconds=30)
+    started = time.monotonic()
+    try:
+        camera.shoot(1, "installing", at_most=0.2)
+        spent = time.monotonic() - started
+        camera.shoot(2, "finished")
+    finally:
+        release.set()
+
+    assert spent < 5, "a passing page waits for its own part, not for the whole budget"
+    assert camera.records[0]["error"] == "not taken in time"
+    assert camera.records[1] == {"picture": "demo-02-finished.png"}
+    assert 0 < module._PASSING_PICTURE_SECONDS < module._PICTURE_SECONDS / 2
+
+
+def test_only_a_passing_page_is_held_to_a_part_of_the_time(tmp_path: Path) -> None:
+    module = _module()
+    setup = _BusySetup(module)
+    limits: list[tuple[str, float | None]] = []
+
+    def record(_handle: int, name: str, *, at_most: float | None = None) -> None:
+        limits.append((name, at_most))
+
+    camera = module.Camera(tmp_path, "demo")
+    camera.shoot = record
+    wizard = module.Wizard(
+        setup, lambda: setup.running, timeout=5, step=2, poll=0.01, camera=camera
+    )
+    wizard.open()
+
+    wizard.forward_until(None)
+
+    assert ("Installing", module._PASSING_PICTURE_SECONDS) in limits
+    assert {limit for name, limit in limits if name != "Installing"} == {None}
 
 
 def test_the_pictures_are_uploaded_with_the_evidence_of_the_wizard() -> None:
