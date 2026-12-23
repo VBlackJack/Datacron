@@ -1336,8 +1336,8 @@ def snapshot_vault(
 ) -> Iterator[Snapshot]:
     """Copy a live vault into a staging folder that is removed on exit.
 
-    ``on_phase`` is told ``history``, ``copied``, ``locked`` and ``released``; a hold
-    taken again after a file moved by hand is ``relocked``.
+    ``on_phase`` is told ``reading``, ``history``, ``copied``, ``locked`` and ``released``;
+    a hold taken again after a file moved by hand is ``relocked``.
     """
 
     def phase(name: str) -> None:
@@ -1352,6 +1352,7 @@ def snapshot_vault(
         snapshot = Snapshot(sources, now or datetime.now(UTC), uuid4().hex, spool)
         sink = spool.open("x+b")
         stager = _Stager(sink, snapshot)
+        phase("reading")
         if include_history:
             for _role, relative, source in iter_history(sources):
                 stager.copy_blob(relative, source)
@@ -1509,8 +1510,19 @@ def _compression(snapshot: Snapshot, item: _Staged) -> int:
     return zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED
 
 
-def write_archive(snapshot: Snapshot, target: Path, *, include_history: bool) -> Manifest:
-    """Write the snapshot as a ZIP at ``target`` and prove it restorable before returning."""
+def write_archive(
+    snapshot: Snapshot,
+    target: Path,
+    *,
+    include_history: bool,
+    on_phase: PhaseHook | None = None,
+) -> Manifest:
+    """Write the snapshot as a ZIP at ``target`` and prove it restorable before returning.
+
+    ``on_phase`` is told ``writing`` and ``checking``.
+    """
+    if on_phase is not None:
+        on_phase("writing")
     needed = {f"{_HISTORY_PREFIX}{digest}" for digest in _pending_needs(snapshot)[0]}
     staged = [
         item
@@ -1560,6 +1572,8 @@ def write_archive(snapshot: Snapshot, target: Path, *, include_history: bool) ->
                 for chunk in snapshot.chunks(item):
                     member.write(chunk)
         archive.writestr(MANIFEST_NAME, manifest.to_bytes())
+    if on_phase is not None:
+        on_phase("checking")
     verify_archive(target)
     return manifest
 

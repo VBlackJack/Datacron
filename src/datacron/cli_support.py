@@ -21,12 +21,14 @@ which the enterprise module reached through lazy imports of the root CLI.
 from __future__ import annotations
 
 import codecs
+import ctypes
 import importlib
 import io
 import os
 import shlex
 import sys
 import time
+import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -280,10 +282,16 @@ def _vault_hint() -> list[str]:
         and any(_MEMORY_VAULT_OPTION in param.opts for param in context.command.params)
     )
     command = context.info_name if context is not None else None
-    lines: list[str] = []
+    answers: list[list[str]] = []
     registrations: list[str] = []
-    named = 0
     for vault, memory in known:
+        if (
+            memory is None
+            and command == _DESKTOP_INSTALL
+            and any(other is not None and same_folder(vault, held) for held, other in known)
+        ):
+            # Registering this vault alone would leave its memory vault behind.
+            continue
         if memory is not None and command == _DESKTOP_INSTALL:
             # `mcp install` cannot name a memory vault and reads none: setup can.
             registration = command_lines(
@@ -300,14 +308,19 @@ def _vault_hint() -> list[str]:
         options = [("--vault", vault)]
         if memory is not None and takes_memory:
             options.append((_MEMORY_VAULT_OPTION, memory))
-        added = command_lines([], options)
-        lines.extend(added)
-        named += bool(added)
+        answer = command_lines([], options)
+        if not answer:
+            continue
         # Only the server binds the memory vault the environment names.
-        if added and memory is not None and command == _SERVE:
-            lines.append(t("cli.error.memory_by_variable", memory=memory))
+        if memory is not None and command == _SERVE:
+            answer.append(t("cli.error.memory_by_variable", memory=memory))
+        # Two assistants may hold one vault differently and still give one answer here.
+        # Whole answers are compared: the PowerShell notice belongs to each line after it.
+        if answer not in answers:
+            answers.append(answer)
+    lines = [line for answer in answers for line in answer]
     if lines:
-        header = "cli.error.known_vaults" if named == 1 else "cli.error.known_vaults_many"
+        header = "cli.error.known_vaults" if len(answers) == 1 else "cli.error.known_vaults_many"
         lines.insert(0, t(header))
     return [*lines, *registrations, *unread]
 
@@ -623,3 +636,31 @@ def tolerate_unwritable_output() -> None:
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(errors=_ESCAPE_HANDLER)
+
+
+# The identifier Windows gives the Documents folder of the current user.
+_DOCUMENTS_ID: Final[str] = "FDD39AD0-238F-46AF-ADB4-6C85480369C7"
+# KF_FLAG_DONT_VERIFY: the path is wanted even while the folder is missing or offline.
+_DOCUMENTS_FLAGS: Final[int] = 0x4000
+
+
+def _windows_documents() -> Path | None:
+    """Ask Windows where Documents is: OneDrive or a company policy can move it."""
+    documents: Path | None = None
+    if sys.platform == "win32":
+        folder_id = ctypes.create_string_buffer(uuid.UUID(_DOCUMENTS_ID).bytes_le)
+        found = ctypes.c_wchar_p()
+        shell32 = ctypes.windll.shell32
+        if (
+            shell32.SHGetKnownFolderPath(folder_id, _DOCUMENTS_FLAGS, None, ctypes.byref(found))
+            == 0
+        ):
+            documents = Path(found.value) if found.value else None
+        # The caller frees the text, whether or not the folder was found.
+        ctypes.windll.ole32.CoTaskMemFree(found)
+    return documents
+
+
+def documents_folder() -> Path:
+    """Return the Documents folder of the current user."""
+    return _windows_documents() or Path.home() / "Documents"
