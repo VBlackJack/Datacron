@@ -920,6 +920,7 @@ out.after = locked("btn-sync-inc");
         "btn-migrate-dual",
         "btn-cleanup-only",
         "btn-compact-apply",
+        "btn-backup-run",
         "btn-save-vault-cfg",
         "btn-mcp-configure",
     ]

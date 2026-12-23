@@ -63,6 +63,7 @@ def _private_machine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterato
     monkeypatch.setenv(ENV_BACKUP_CONFIG, str(tmp_path / "machine" / "backup.json"))
     backups._LOOKING.clear()
     backups._CHECKING.clear()
+    backups._FAILED.clear()
     reset_settings_cache()
     yield
     reset_settings_cache()
@@ -151,7 +152,8 @@ def test_the_list_says_size_completeness_and_presence(machine: _Machine) -> None
     view = machine.listed()
 
     assert view["state"] == "listed"
-    assert view["last"] == _LIGHT
+    # The one rule: the copy of the newest backup that is complete, there and not failed.
+    assert view["last"] == _FULL
     assert [
         (row["name"], row["size"], row["complete"], row["only_local"], row["presence"])
         for row in view["rows"]
@@ -161,7 +163,7 @@ def test_the_list_says_size_completeness_and_presence(machine: _Machine) -> None
         (_OLD, 1_500_000, True, False, "missing"),
     ]
     assert view["restore"] == {
-        "archive": f"'{machine.copies / _LIGHT}'",
+        "archive": f"'{machine.local / _FULL}'",
         "separate_memory": False,
     }
 
@@ -279,6 +281,8 @@ def test_a_sound_archive_is_reported_as_verified(
 
     assert machine.verify(_LIGHT) == {
         **_SOUND,
+        "name": _LIGHT,
+        "date": "2026-12-02T10:00:00+00:00",
         "only_local": False,
         "folder": str(machine.copies),
     }
@@ -638,7 +642,7 @@ out.none = byId("row-backup-list").hidden;
 
     assert out["loaded"] == 0
     assert out["offered"] is False
-    assert out["opened"] == [1, False, 5, False, "7 archives listed."]
+    assert out["opened"] == [1, False, 5, False, "7 backups listed."]
     assert "2.4 MB" in out["first"]
     assert "incomplete: 1 file missing" in out["first"]
     assert "not known" in out["first"]

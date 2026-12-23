@@ -253,12 +253,14 @@ input:disabled, textarea:disabled, select:disabled {
 .field-error { color: var(--error); overflow-wrap: anywhere; }
 .banner p { overflow-wrap: anywhere; }
 #folder-banner { border-color: var(--error); }
-#stopped-banner { border-color: var(--error); }
+#stopped-banner { border-color: var(--error); position: sticky; top: 0; z-index: 10; }
 #backup-card[data-state="failed"] { border-left: 4px solid var(--error); }
 #backup-card[data-state="late"], #backup-card[data-state="incomplete"] {
   border-left: 4px solid var(--warning);
 }
 #backup-last, #backup-scope, #backup-command, #backup-docs-command { overflow-wrap: anywhere; }
+#backup-verify-result, #backup-verify-detail, #backup-restore-choice, #status-message,
+#status-error { overflow-wrap: anywhere; }
 /* An empty line stays a live region and takes no room in the card. */
 #backup-status:empty, #backup-result:empty { position: absolute; }
 #backup-list-view { display: flex; flex-direction: column; gap: 10px; }
@@ -428,6 +430,7 @@ _HTML_BODY: Final[str] = """
     <div id="policy-banner" class="banner" role="note" hidden>
       <p id="banner-read-only-settings" data-i18n="app.banner_read_only_settings" hidden></p>
       <p id="banner-read-only-policy" data-i18n="app.banner_read_only_policy" hidden></p>
+      <p id="banner-read-only-way" hidden></p>
       <p id="banner-read-only-configure" data-i18n="app.banner_read_only_configure" hidden></p>
       <p id="banner-policy-active" data-i18n="app.banner_policy_active" hidden></p>
     </div>
@@ -458,6 +461,7 @@ _HTML_BODY: Final[str] = """
           <button class="btn" id="home-cta-search" data-i18n="home.cta_search"></button>
           <button class="btn" id="home-cta-settings" data-i18n="home.cta_settings"></button>
         </div>
+        <p class="hint" id="why-home" hidden></p>
         <div class="row" id="home-restart" hidden>
           <p id="home-restart-text"></p>
           <button type="button" class="btn" id="btn-restart-dismiss"
@@ -509,6 +513,7 @@ _HTML_BODY: Final[str] = """
         <div class="row" id="row-backup-run">
           <button class="btn" id="btn-backup-run" data-i18n="home.backup_run" hidden></button>
         </div>
+        <p class="hint" id="why-backup" hidden></p>
         <p id="backup-result" role="status"></p>
         <div class="row" id="row-backup-list" hidden>
           <button type="button" class="btn" id="btn-backup-list" aria-expanded="false"
@@ -523,19 +528,25 @@ _HTML_BODY: Final[str] = """
             <button type="button" class="btn" id="btn-backup-list-all"
               data-i18n="backups.show_all" hidden></button>
             <button type="button" class="btn" id="btn-backup-verify"
-              data-i18n="backups.verify" hidden></button>
+              hidden></button>
             <button type="button" class="btn" id="btn-backup-list-refresh"
               data-i18n="backups.refresh"></button>
           </div>
+          <p class="hint" id="why-backup-verify" hidden></p>
           <p id="backup-verify-result" role="status"></p>
-          <p class="hint" id="backup-restore-hint" data-i18n="backups.restore_hint" hidden></p>
+          <details id="backup-verify-details" hidden>
+            <summary data-i18n="backups.details"></summary>
+            <p id="backup-verify-detail"></p>
+          </details>
+          <p id="backup-restore-choice" hidden></p>
+          <p class="hint" id="backup-restore-hint" hidden></p>
           <p class="mono-box" id="backup-restore-command" hidden></p>
-          <p class="hint" id="backup-restore-where" data-i18n="home.backup_where" hidden></p>
           <div class="row">
             <button type="button" class="btn" id="btn-copy-restore-command"
               data-i18n="home.backup_copy" data-i18n-aria="backups.copy_restore_label"
               aria-label="" hidden></button>
           </div>
+          <p class="hint" id="backup-restore-where" data-i18n="home.backup_where" hidden></p>
         </div>
         <p class="hint" data-i18n="home.backup_cli_only"></p>
         <p><a class="link" id="backup-help-link" target="_blank" rel="noopener noreferrer"
@@ -585,6 +596,7 @@ _HTML_BODY: Final[str] = """
           <button class="btn" id="btn-sync-rebuild" data-i18n="vaults.rebuild_now"></button>
           <span class="hint" id="topology-unsaved" data-i18n="vaults.unsaved" hidden></span>
         </div>
+        <p class="hint" id="why-vaults" hidden></p>
         <p class="hint" id="vaults-output-hint" data-i18n="vaults.output_hint"></p>
         <div tabindex="0" role="region" aria-label="" data-i18n-aria="vaults.output_label"
           id="vaults-output" class="mono-box panel" hidden></div>
@@ -615,6 +627,7 @@ _HTML_BODY: Final[str] = """
           <button class="btn btn-danger" id="btn-cleanup-only"
             data-i18n="vaults.cleanup_only_button"></button>
         </div>
+        <p class="hint" id="why-migrate" hidden></p>
       </div>
     </section>
 
@@ -694,6 +707,7 @@ _HTML_BODY: Final[str] = """
           <button class="btn btn-danger" id="btn-compact-apply"
             data-i18n="graph.compaction_apply_btn"></button>
         </div>
+        <p class="hint" id="why-compaction" hidden></p>
         <p class="hint" id="compact-preview-required" data-i18n="app.disabled_preview_required"
           hidden></p>
         <p class="hint" id="compact-write-off" data-i18n="app.disabled_write_off" hidden></p>
@@ -841,6 +855,7 @@ _HTML_BODY: Final[str] = """
             <div class="mono-box diff-box" id="inbox-full-diff" tabindex="0" role="region"
               aria-label="" data-i18n-aria="inbox.technical_detail" hidden></div>
           </details>
+          <p class="hint" id="why-inbox" hidden></p>
           <div class="row">
             <button class="btn" id="btn-inbox-review"
               data-i18n-aria="inbox.mark_reviewed_aria" hidden></button>
@@ -936,6 +951,7 @@ _HTML_BODY: Final[str] = """
           <span class="hint" id="lbl-cas-hash-title" data-i18n="settings.cas_hash_label"></span>
           <span class="badge" id="lbl-cas-hash" aria-labelledby="lbl-cas-hash-title"></span>
         </div>
+        <p class="hint" id="why-settings" hidden></p>
       </div>
     </section>
   </main>
@@ -1165,6 +1181,16 @@ const READ_ONLY_LOCKED_IDS = [
   "btn-inbox-review",
   "btn-inbox-review-all"
 ];
+// The buttons that would read or change the archives while a check reads one of them.
+let BACKUP_CHECKING = false;
+const BACKUP_CHECK_LOCKED_IDS = [
+  "btn-backup-verify",
+  "btn-backup-run",
+  "btn-backup-list",
+  "btn-backup-list-refresh"
+];
+// The check buttons of the rows now drawn, locked as the other check button is.
+let ROW_CHECKS = [];
 // The form of a preview that found nothing to archive: there is nothing to write.
 let COMPACT_EMPTY = null;
 // Set by the inbox while a typed filter is not applied.
@@ -1178,6 +1204,7 @@ const FOLDER_LOCKED_IDS = [
   "btn-migrate-dual",
   "btn-cleanup-only",
   "btn-compact-apply",
+  "btn-backup-run",
   "btn-save-vault-cfg",
   "btn-mcp-configure"
 ];
@@ -1191,6 +1218,11 @@ const POLICY_BANNER_ID = "policy-banner";
 const FOLDER_BANNER_ID = "folder-banner";
 const FOLDER_MISSING_REASON_KEY = "app.disabled_folder_missing";
 const READ_ONLY_REASON_KEY = "app.disabled_read_only";
+// Where the way out of read-only mode is written, each beside the buttons it locks.
+const READ_ONLY_WHY_IDS = [
+  "banner-read-only-way", "why-home", "why-backup", "why-backup-verify", "why-vaults",
+  "why-migrate", "why-compaction", "why-inbox", "why-settings"
+];
 const PREVIEW_REQUIRED_REASON_KEY = "app.disabled_preview_required";
 const BACKSLASH = "\\\\";
 // The saved vaults and the days a compaction preview ran with; Apply stays locked until they
@@ -1323,6 +1355,7 @@ function serverGates() {
 
 function lockReasonKey(id, gates) {
   if (gates.readOnly && READ_ONLY_LOCKED_IDS.includes(id)) return READ_ONLY_REASON_KEY;
+  if (BACKUP_CHECKING && BACKUP_CHECK_LOCKED_IDS.includes(id)) return "app.disabled_checking";
   if (gates.folderMissing &&
       (FOLDER_LOCKED_IDS.includes(id) || FOLDER_LOCKED_CHOICES.includes(id))) {
     return FOLDER_MISSING_REASON_KEY;
@@ -1374,8 +1407,11 @@ function showLockHint(reasonKey) {
   return ids[reasonKey] || "";
 }
 
-function applyControlLock(id, gates) {
-  const el = document.getElementById(id);
+function applyRowCheckLocks(gates) {
+  ROW_CHECKS.forEach((el) => applyControlLock("btn-backup-verify", gates, el));
+}
+
+function applyControlLock(id, gates, el = document.getElementById(id)) {
   if (!el) return;
   const reasonKey = lockReasonKey(id, gates);
   if (reasonKey) {
@@ -1401,6 +1437,20 @@ function applyBanner(gates) {
   const configure = document.getElementById("banner-read-only-configure");
   if (configure) configure.hidden = !gates.readOnly || gates.folderMissing;
   banner.hidden = !(gates.readOnly || gates.policyActive);
+  // The one sentence, the same everywhere, on where read-only mode was set and what to do.
+  const way = gates.readOnly ? i18nText(gates.readOnlySource === "policy"
+    ? "app.read_only_way_policy" : "app.read_only_way_settings") : "";
+  READ_ONLY_WHY_IDS.forEach((id) => {
+    const line = document.getElementById(id);
+    if (!line) return;
+    line.textContent = way;
+    line.hidden = !way;
+  });
+}
+
+function readOnlyWay() {
+  const why = document.getElementById("banner-read-only-way");
+  return why.textContent;
 }
 
 // Until the person touches the write box, it shows what the entries of this vault allow and
@@ -1766,8 +1816,9 @@ function applyServerGates() {
   const gates = serverGates();
   applyBanner(gates);
   FOLDER_LOCKED_CHOICES.forEach((id) => applyControlLock(id, gates));
-  new Set(READ_ONLY_LOCKED_IDS.concat(FOLDER_LOCKED_IDS))
+  new Set(READ_ONLY_LOCKED_IDS.concat(FOLDER_LOCKED_IDS, BACKUP_CHECK_LOCKED_IDS))
     .forEach((id) => applyControlLock(id, gates));
+  applyRowCheckLocks(gates);
   applyWriteCheckbox(gates);
   applyDurabilityLocks(gates);
   const unsaved = document.getElementById("topology-unsaved");
@@ -1994,9 +2045,18 @@ function homeStatus(state) {
   if (registrations.includes("registered_other_vault") || STALE_ASSISTANTS.length) {
     return elsewhere();
   }
+  // Another one that cannot be read is not settled either: the line above the card says
+  // which, and the verdict is not a plain green one.
+  if (registrations.includes("unreadable")) {
+    return status("warn", "home.status_assistant_unreadable", "verdict_ready",
+      "home-cta-connect");
+  }
   return status("ok", dual ? "home.status_dual" : "home.status_single", "verdict_ready",
     "home-cta-search");
 }
+
+// What an entry can be that neither proves nor disproves the folders it serves.
+const ASSISTANT_TROUBLES = ["unreadable", "registered_vault_unspecified"];
 
 // The notice naming every folder that is gone, one or both.
 function folderNotice(readiness, prefix) {
@@ -2086,7 +2146,8 @@ function alsoSentence(targets) {
 }
 
 // The entries that cannot be read, or name no folder: which assistant, and what to do.
-function troubleSentence(targets, registration) {
+// The page that holds the button does not send to itself: it has its own wording.
+function troubleSentence(targets, registration, here) {
   const hit = targets.filter((target) => target.registration === registration);
   if (!hit.length) return "";
   const names = assistantNames(hit);
@@ -2095,8 +2156,11 @@ function troubleSentence(targets, registration) {
     names: names.join(", "), paths: paths.join(", "),
     button: i18nText("mcp.configure_button"), page: i18nText("nav.mcp")
   };
-  return registration === "unreadable"
-    ? pluralText("home.verdict_unreadable", paths.length, words)
+  if (registration === "unreadable") {
+    return here ? pluralText("mcp.unreadable_here", paths.length, words)
+      : pluralText("home.verdict_unreadable", paths.length, words);
+  }
+  return here ? pluralText("mcp.unnamed_here", names.length, words)
     : pluralText("home.verdict_unnamed", names.length, words);
 }
 
@@ -2105,31 +2169,43 @@ function troubleSentence(targets, registration) {
 function connectSentences(state) {
   if ((state.readiness || {}).folder_missing) return [];
   const profile = (state.profile_snapshot && state.profile_snapshot.profile) || {};
-  const reachable = (state.mcp_targets || []).some((target) =>
+  const reachable = (state.mcp_targets || []).filter((target) =>
     target.registration === "registered_other_vault" &&
     (target.same_vault ? Boolean(profile.memory_vault_path) : target.scope === "user"));
-  return [reachable ? formatText(i18nText("mcp.press_configure"), {
+  const words = {
     all: translateChoice("client", "all"), choice: translateChoice("scope", "user"),
     section: i18nText("mcp.advanced"), button: i18nText("mcp.configure_button")
-  }) : "", folderElsewhereSentence("all", "user", "mcp.folder_elsewhere")];
+  };
+  const one = assistantNames(reachable).length === 1;
+  return [reachable.length ? formatText(
+    one ? i18nText("mcp.press_configure_one") : i18nText("mcp.press_configure"), words) : "",
+  folderElsewhereSentence("all", "user", "mcp.folder_elsewhere")];
 }
 
 // The persistent line of the assistants that are elsewhere.
-function renderAssistantLines(state) {
+function renderAssistantLines(state, covered) {
   const targets = state.mcp_targets || [];
   const line = assistantSentences(targets);
   // The page that configures also says which settings file or entry is in trouble.
-  const troubles = (state.readiness || {}).folder_missing ? []
-    : ["unreadable", "registered_vault_unspecified"]
-      .map((registration) => troubleSentence(targets, registration));
-  [["home-assistants", "home-assistants-text", line],
+  const trouble = (here) => (state.readiness || {}).folder_missing ? []
+    : ASSISTANT_TROUBLES.map((registration) => troubleSentence(targets, registration, here));
+  // Home names them when its verdict speaks of another assistant: otherwise it does.
+  const beside = targets.some((target) =>
+    ["registered_this_vault", "registered_other_vault"].includes(target.registration));
+  const unread = beside && trouble(false).length
+    ? troubleSentence(targets, "unreadable") : "";
+  // A verdict that names the folders already says the first line.
+  const home = [covered && unread ? "" : line, unread].filter(Boolean).join(" ");
+  [["home-assistants", "home-assistants-text", home],
     ["vaults-assistants", "vaults-assistants-text", line],
     ["mcp-assistants-text", "mcp-assistants-text",
-      [line, ...(line ? connectSentences(state) : []), ...troubles].filter(Boolean).join(" ")]
+      [line, ...(line ? connectSentences(state) : []), ...trouble(true)]
+        .filter(Boolean).join(" ")]
   ].forEach(([boxId, textId, content]) => {
     document.getElementById(textId).textContent = content;
     document.getElementById(boxId).hidden = !content;
   });
+  if (covered && !unread) document.getElementById("home-assistants").hidden = true;
 }
 
 // Where the memory folder of an empty field comes from, or why the variable is not used.
@@ -2350,11 +2426,11 @@ function renderHome(state) {
   renderGuide(state);
   renderReviewCount();
   renderFolderBanner(rdy);
-  renderAssistantLines(state);
-  if (status.covers) document.getElementById("home-assistants").hidden = true;
+  renderAssistantLines(state, status.covers);
   renderRestart();
   // A redraw of what was last read must not read as the present state.
   if (PANEL_STOPPED) showPanelStopped(STOPPED_KEY);
+  else if (STATE_OLD) markHomeOld();
 }
 
 function vaultCfgStatus(vcfg) {
@@ -2448,6 +2524,7 @@ function activateTab(tabName, moveFocus) {
     const heading = page ? page.querySelector(".headline") : null;
     if (heading) heading.focus();
   }
+  loadRepaired(tabName);
 }
 
 function populateSelect(id, items, selectedVal, labelFn) {
@@ -3082,12 +3159,41 @@ function configStops(boxId) {
   return !PANEL_STOPPED && boxId !== "backup-list-rows" && configInvalid();
 }
 
-// Trying again cannot succeed: the way on is the page that corrects the file.
+// The boxes that blame VAULT.yaml, each with the line it was given.
+const CONFIG_BLAMED = new Map();
+// The boxes emptied by a repair: each is loaded again when its page is next opened.
+const REPAIRED = new Set();
+
+// Trying again cannot succeed: the way on is the page that corrects the file. In
+// read-only mode that page is locked too, so the sentence of Home is the one that holds.
 function renderConfigInvalid(box) {
   const line = document.createElement("p");
+  CONFIG_BLAMED.set(box.id, line);
+  if (serverGates().readOnly) {
+    line.textContent = i18nText("home.verdict_config_invalid_read_only") + " " + readOnlyWay();
+    box.replaceChildren(line);
+    return;
+  }
   line.setAttribute("data-i18n", "app.config_invalid_page");
   line.textContent = i18nText("app.config_invalid_page");
   box.replaceChildren(line, pageButton("home.cta_settings", "settings"));
+}
+
+// The file is good again: a box that still blames it would read as a failed repair.
+function forgetConfigBlame() {
+  CONFIG_BLAMED.forEach((line, boxId) => {
+    const box = document.getElementById(boxId);
+    if (box.children[0] !== line) return;
+    // Still marked as to be loaded: Refresh, or opening the page, asks again.
+    REPAIRED.add(boxId);
+    if (boxId === "search-results-list") {
+      emptyResultsList();
+      return;
+    }
+    box.replaceChildren();
+    showPanel(boxId, false);
+  });
+  CONFIG_BLAMED.clear();
 }
 
 function pageButton(labelKey, tab) {
@@ -3103,7 +3209,15 @@ function pageButton(labelKey, tab) {
 // The boxes whose last load failed: nothing is held of them, so Refresh asks again.
 const LOAD_FAILED = {};
 
+// A page that only loads on a button would stay empty after its repair.
+function loadRepaired(tabName) {
+  const load = { graph: ["graph-output", loadGraph],
+    search: ["search-results-list", reloadSearch] }[tabName];
+  if (load && !BUSY && REPAIRED.has(load[0])) runAction(null, load[1]);
+}
+
 async function loadInto(boxId, retry, load) {
+  REPAIRED.delete(boxId);
   const box = document.getElementById(boxId);
   const waiting = i18nText(boxId === "doctor-output" ? "doctor.checking" : "app.loading");
   box.textContent = waiting;
@@ -3577,7 +3691,14 @@ function renderInboxList() {
   document.getElementById("inbox-summary").textContent = missing ? "" : formatText(
     i18nText("inbox.summary"), { returned: INBOX.rows.length, total: INBOX.total });
   document.getElementById("btn-inbox-more").hidden = INBOX.rows.length >= INBOX.total;
-  document.getElementById("inbox-writes-hint").hidden = INBOX.writesEnabled;
+  const writes = document.getElementById("inbox-writes-hint");
+  writes.hidden = INBOX.writesEnabled;
+  // In read-only mode the write box is not the cause, and ticking it would change nothing.
+  const readOnly = serverGates().readOnly;
+  writes.setAttribute("data-i18n",
+    readOnly ? "inbox.writes_read_only_hint" : "inbox.writes_disabled_hint");
+  writes.textContent = i18nText(
+    readOnly ? "inbox.writes_read_only_hint" : "inbox.writes_disabled_hint");
   if (focusedId) focusInboxRow(focusedId);
   else if (active === list) list.focus({ preventScroll: true });
 }
@@ -4299,7 +4420,7 @@ function renderProfileBanner(snapshot) {
 
 function backupDate(value) {
   if (!value) return i18nText("home.backup_never");
-  return new Date(value).toLocaleString(document.documentElement.lang || "en");
+  return formatWhen(value);
 }
 
 const BACKUP_BADGES = {
@@ -4310,30 +4431,85 @@ const BACKUP_ATTENTION = ["failed", "incomplete", "late"];
 const BACKUP_COPY_STATES = ["ok", "late", "failed", "incomplete"];
 const BACKUP_NAMES_SHOWN = 3;
 
+// Why a copy is not offered for a restore: the same words on the card, in the list and
+// beside the command.
+function backupWhy(why) {
+  return i18nText("backups.why_" + why);
+}
+
+function newerSentence(newer) {
+  return newer ? formatText(i18nText("backups.newer"),
+    { date: formatWhen(newer.date), why: backupWhy(newer.why) }) : "";
+}
+
+// The complete run that is newer than the copy named, and why it cannot be restored.
+function lostSentence(lost) {
+  if (!lost) return "";
+  const key = lost.why === "missing"
+    ? "home.backup_last_missing" : "home.backup_last_refused";
+  return formatText(i18nText(key),
+    { date: formatWhen(lost.date), folder: lost.folder, why: backupWhy(lost.why) });
+}
+
 // The last complete copy, with its folder only when the server proves it for that copy.
 function backupLastCopy(view) {
+  // What no setting of today names is still on the disk: said from the list this computer
+  // keeps, and no folder is looked at.
+  if (view.state === "unreadable") return i18nText("home.backup_earlier_unread");
+  if (view.earlier) {
+    return pluralText("home.backup_earlier", view.earlier.count,
+      { folder: view.earlier.folder });
+  }
   const copy = view.last_copy;
   // A new destination that holds nothing yet still has the copies of the earlier one.
   const elsewhere = view.state === "waiting" && view.new_destination && copy;
   if (!elsewhere && !BACKUP_COPY_STATES.includes(view.state)) return "";
-  if (copy && copy.missing) {
-    return formatText(i18nText("home.backup_last_missing"),
-      { date: backupDate(copy.date), folder: copy.folder });
-  }
-  if (copy && copy.without_history) {
-    const key = copy.full_folder ? "home.backup_last_light_full" : "home.backup_last_light";
-    return formatText(i18nText(key),
-      { date: backupDate(copy.date), folder: copy.folder, full: copy.full_folder });
-  }
   if (copy) {
-    return formatText(
-      i18nText(copy.only_local ? "home.backup_last_local" : "home.backup_last_in"),
-      { date: backupDate(copy.date), folder: copy.folder });
+    const words = { date: formatWhen(copy.date), folder: copy.folder,
+      light: copy.light_folder, why: copy.why ? backupWhy(copy.why) : "" };
+    let key = copy.only_local ? "home.backup_last_local" : "home.backup_last_in";
+    if (copy.without_history) key = "home.backup_last_light";
+    if (copy.light_folder) key = "home.backup_last_full_light";
+    if (copy.older) {
+      key = copy.only_local ? "home.backup_older_local" : "home.backup_older_in";
+      if (copy.light_folder) key = "home.backup_older_full_light";
+    }
+    if (copy.why) key = "home.backup_last_refused";
+    if (copy.missing) key = "home.backup_last_missing";
+    const failed = copy.check_failed && !copy.check_failed.said
+      ? formatText(i18nText("home.backup_check_failed_copy"),
+        { date: formatWhen(copy.check_failed.date), folder: copy.check_failed.folder }) : "";
+    return [formatText(i18nText(key), words),
+      copy.older && copy.without_history ? i18nText("backups.verified_no_history") : "",
+      copy.notes ? i18nText("backups.verified_" + copy.notes) : "",
+      lostSentence(copy.lost), newerSentence(copy.newer), failed]
+      .filter(Boolean).join(" ");
   }
   if (view.last_complete) {
-    return formatText(i18nText("home.backup_last"), { date: backupDate(view.last_complete) });
+    return formatText(i18nText("home.backup_last"), { date: formatWhen(view.last_complete) });
   }
   return i18nText("home.backup_last_none");
+}
+
+// What the badge says in place of the state of the runs, when the copy to restore is in
+// doubt: the runs may be fine and the file not.
+const COPY_BADGES = {
+  failed_check: ["error", "check_failed"], missing: ["warn", "missing"],
+  unreachable: ["warn", "unreachable"], unknown: ["warn", "silent"],
+  unseen: ["warn", "silent"], denied: ["warn", "denied"], incomplete: ["warn", "incomplete"]
+};
+
+function backupBadge(view) {
+  const copy = view.last_copy;
+  if (copy && view.state !== "failed") {
+    if (copy.check_failed) return COPY_BADGES.failed_check;
+    const why = copy.why || (copy.missing ? "missing" : "") ||
+      (copy.lost ? copy.lost.why : "") || (copy.newer ? copy.newer.why : "");
+    // "Up to date" over a copy that cannot be found would say the opposite of the line
+    // below.
+    if (view.state === "ok" && why) return COPY_BADGES[why];
+  }
+  return [BACKUP_BADGES[view.state], view.state];
 }
 
 function setLine(id, text) {
@@ -4388,24 +4564,24 @@ function renderBackup(backup, readOnly) {
   } else {
     // The badge already says that a backup is up to date.
     const key = view.command_hidden ? view.state + "_no_command" : view.state;
-    text = view.state === "ok" ? "" : formatText(i18nText("home.backup_" + key), {
+    const said = view.state === "ok" || view.state === "late";
+    text = said ? "" : formatText(i18nText("home.backup_" + key), {
       date: backupDate(view.last_error_at), reason: view.reason || "", old: view.old || "" });
   }
   // Writing the same text again would make a screen reader repeat the alert.
   if (status.textContent !== text) status.textContent = text;
-  // "Up to date" over a copy that cannot be found would say the opposite of the line below.
-  const lost = view.state === "ok" && view.last_copy && view.last_copy.missing;
-  const badge = lost ? "warn" : BACKUP_BADGES[view.state];
-  setBadge(document.getElementById("backup-badge"), badge || "info",
-    badge && !PANEL_STOPPED
-      ? i18nText("home.backup_badge_" + (lost ? "missing" : view.state)) : "");
+  const [kind, word] = backupBadge(view);
+  setBadge(document.getElementById("backup-badge"), kind || "info",
+    kind && !PANEL_STOPPED ? i18nText("home.backup_badge_" + word) : "");
   document.getElementById("backup-card").setAttribute("data-state", view.state);
   setLine("backup-last", backupLastCopy(view));
-  setLine("backup-scope", view.documents_excluded
-    ? [i18nText(view.left_out_by_last_run
+  let scope = view.documents_pending ? i18nText("home.backup_docs_pending") : "";
+  if (view.documents_excluded) {
+    scope = [i18nText(view.left_out_by_last_run
       ? "home.backup_docs_left_out" : "home.backup_docs_excluded"),
-      view.docs_command ? i18nText("home.backup_docs_run") : ""].filter(Boolean).join(" ")
-    : "");
+    view.docs_command ? i18nText("home.backup_docs_run") : ""].filter(Boolean).join(" ");
+  }
+  setLine("backup-scope", scope);
   setDocsCommand(view.docs_command || "");
   const emptied = document.getElementById("backup-emptied");
   emptied.textContent = (view.emptied || []).join(" ");
@@ -4426,7 +4602,8 @@ function renderBackup(backup, readOnly) {
   run.hidden = Boolean(
     view.command || view.command_hidden || view.state === "no_vault" || readOnly);
   run.textContent = i18nText(view.state === "failed" ? "home.backup_retry" : "home.backup_run");
-  run.className = BACKUP_ATTENTION.includes(view.state) ? "btn btn-primary" : "btn";
+  run.className = BACKUP_ATTENTION.includes(view.state) || view.documents_pending
+    ? "btn btn-primary" : "btn";
   // A row whose button is hidden would still leave its gap in the card.
   const listable = BACKUP_LIST_STATES.includes(view.state);
   document.getElementById("row-backup-list").hidden = !listable;
@@ -4436,6 +4613,7 @@ function renderBackup(backup, readOnly) {
     document.getElementById("row-" + name).hidden =
       document.getElementById("btn-" + name).hidden;
   });
+  if (STATE_OLD && !PANEL_STOPPED) markBackupOld();
 }
 
 // The list of archives of the backup card. The folders are looked at by the server only for
@@ -4443,6 +4621,8 @@ function renderBackup(backup, readOnly) {
 let BACKUP_LIST = null;
 let BACKUP_LIST_ALL = false;
 let BACKUP_VERIFIED = null;
+let BACKUP_POLL_MS = 2000;
+const STATUS_MAX_CHARS = 200;
 const BACKUP_ROWS_SHOWN = 5;
 const BACKUP_LIST_STATES = ["ok", "late", "failed", "incomplete", "waiting"];
 const PRESENCE_BADGES = {
@@ -4461,28 +4641,74 @@ function archiveSize(bytes) {
   return formatText(i18nText(key), { size: value });
 }
 
-function archiveItem(row) {
-  const item = document.createElement("li");
-  const head = document.createElement("strong");
-  head.textContent = formatText(i18nText("backups.row"),
-    { date: formatWhen(row.created), size: archiveSize(row.size) });
-  item.appendChild(head);
-  item.appendChild(createBadge(row.complete ? "ok" : "warn",
+// One backup with its places under it: the two copies of a run are one backup.
+function backupRuns(rows) {
+  const runs = new Map();
+  rows.forEach((row) => {
+    const key = row.set || row.name;
+    if (!runs.has(key)) runs.set(key, []);
+    runs.get(key).push(row);
+  });
+  return Array.from(runs.values());
+}
+
+const NOTES_WORDS = {
+  left_out: "backups.notes_left_out", by_settings: "backups.notes_by_settings",
+  unknown: "backups.notes_unknown"
+};
+
+function copyLine(row, size) {
+  const line = document.createElement("div");
+  line.className = "list-line";
+  // "Complete" never stands alone, nor in green, over an archive that may lack notes.
+  line.appendChild(createBadge(row.complete && !row.notes ? "ok" : "warn",
     row.complete ? i18nText("backups.complete")
       : pluralText("backups.incomplete", row.problems, {})));
-  item.appendChild(createBadge(PRESENCE_BADGES[row.presence],
+  if (row.notes) line.appendChild(createBadge("warn", i18nText(NOTES_WORDS[row.notes])));
+  line.appendChild(createBadge(PRESENCE_BADGES[row.presence],
     i18nText("backups.presence_" + row.presence)));
   if (row.failed_check) {
-    item.appendChild(createBadge("error", i18nText("backups.failed_check")));
+    line.appendChild(createBadge("error", i18nText("backups.failed_check")));
   }
+  if (row.offered) line.appendChild(createBadge("info", i18nText("backups.offered")));
   const where = document.createElement("span");
-  where.className = "list-line list-meta";
+  where.className = "list-meta";
   where.textContent = [
     formatText(i18nText(row.only_local ? "backups.in_local" : "backups.in_folder"),
       { folder: row.folder }),
+    size ? archiveSize(row.size) : "",
     row.history ? "" : i18nText("backups.without_history"), row.name
   ].filter(Boolean).join(" - ");
-  item.appendChild(where);
+  line.appendChild(where);
+  // The offered copy changes once a check fails: this is the way back for that one.
+  if (row.failed_check) line.appendChild(rowCheckButton(row));
+  return line;
+}
+
+function rowCheckButton(row) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn";
+  button.textContent = i18nText("backups.verify_row");
+  button.setAttribute("aria-label", formatText(i18nText("backups.verify_row_label"),
+    { date: formatWhen(row.created), folder: row.folder }));
+  button.addEventListener("click", () => verifyBackup(row.name, true));
+  ROW_CHECKS.push(button);
+  return button;
+}
+
+function archiveItem(run) {
+  const item = document.createElement("li");
+  // Reachable by the script only: "Show all" leads to the first row it adds.
+  item.tabIndex = -1;
+  const head = document.createElement("strong");
+  const alone = run.length === 1;
+  head.textContent = alone
+    ? formatText(i18nText("backups.row"),
+      { date: formatWhen(run[0].created), size: archiveSize(run[0].size) })
+    : formatWhen(run[0].created);
+  item.appendChild(head);
+  run.forEach((row) => item.appendChild(copyLine(row, !alone)));
   return item;
 }
 
@@ -4518,8 +4744,40 @@ function verifyReserves(out) {
       { count: out.missing_history }));
   }
   if (out.history_included === false) held.push(i18nText("backups.verified_no_history"));
+  if (out.notes === "left_out" || out.notes === "by_settings") {
+    held.push(i18nText("backups.verified_" + out.notes));
+  }
   if (held.length && !out.incomplete) held.unshift(i18nText("backups.verified_partial"));
+  if (out.notes === "unknown") held.push(i18nText("backups.verified_unknown"));
   return held;
+}
+
+// The copy offered is not the newest: every sentence about it says which one it is.
+function offeredIsOlder() {
+  return Boolean(BACKUP_LIST && BACKUP_LIST.offered && BACKUP_LIST.newer);
+}
+
+// The date of the copy a check reads, when it is not of the newest backup.
+function olderTarget() {
+  return (BACKUP_LIST && BACKUP_LIST.older_target) || null;
+}
+
+// Said of the copy that was read, never of the one the list names now: a drive may have
+// been connected, or a backup made, since the check started.
+function verifiedSentence(out) {
+  const list = BACKUP_LIST;
+  const rows = (list && list.rows) || [];
+  const row = rows.find((item) => item.name === out.name);
+  if (offeredIsOlder() && list.offered.name === out.name) {
+    return pluralText("backups.verified_offered", out.files, {});
+  }
+  // The rows are newest first.
+  if (row && row.set === rows[0].set) return pluralText("backups.verified", out.files, {});
+  const date = out.date || (row && row.created);
+  // "Older" is said only when the list shows the copy behind a newer backup.
+  const words = { date: formatWhen(date) };
+  return row ? pluralText("backups.verified_dated", out.files, words)
+    : pluralText("backups.verified_copy", out.files, words);
 }
 
 function verifyText(out) {
@@ -4530,49 +4788,95 @@ function verifyText(out) {
   const when = out.checked_at
     ? formatText(i18nText("backups.checked_at"), { date: formatWhen(out.checked_at) }) : "";
   if (out.status === "verified") {
-    return [pluralText("backups.verified", out.files, {}), ...verifyReserves(out), which, when]
+    return [verifiedSentence(out), ...verifyReserves(out), which, when]
       .filter(Boolean).join(" ");
   }
+  const lang = document.documentElement.lang || "en";
   const text = formatText(i18nText("backups.check_" + out.status),
-    { reason: out.reason || "" });
-  return [text, which, when].filter(Boolean).join(" ");
+    { reason: (out.reasons && out.reasons[lang]) || out.reason || "" });
+  // Never the copy that has just failed, which an old list may still offer.
+  const offered = out.status === "failed" && BACKUP_LIST && BACKUP_LIST.offered &&
+    BACKUP_LIST.offered.name !== out.name && BACKUP_LIST.offered;
+  const instead = offered ? formatText(i18nText("backups.offered_now"),
+    { date: formatWhen(offered.date), folder: offered.folder }) : "";
+  return [text, which, when, instead].filter(Boolean).join(" ");
 }
 
 function verifyKind(out) {
   return out.status === "verified" && !verifyReserves(out).length ? false : "warn";
 }
 
+function renderVerdictLine() {
+  // While a check starts, what the list still shows of an earlier one is not its answer.
+  const out = BACKUP_VERIFIED ||
+    (!BACKUP_CHECKING && BACKUP_LIST && BACKUP_LIST.check) || null;
+  document.getElementById("backup-verify-result").textContent =
+    BACKUP_CHECKING && !out ? i18nText("backups.checking") : verifyText(out);
+  const detail = (out && out.detail) || "";
+  document.getElementById("backup-verify-detail").textContent = detail;
+  document.getElementById("backup-verify-details").hidden = !detail;
+}
+
+// What the command names, and why it is not the newest copy or lacks something.
+function restoreChoice(list) {
+  const offered = list && list.offered;
+  if (!offered) return "";
+  return [
+    list.newer ? formatText(i18nText("backups.restore_choice"),
+      { date: formatWhen(offered.date), folder: offered.folder }) : "",
+    newerSentence(list.newer),
+    offered.history === false ? i18nText("backups.verified_no_history") : "",
+    offered.notes ? i18nText("backups.verified_" + offered.notes) : ""
+  ].filter(Boolean).join(" ");
+}
+
 function renderBackupList() {
   const list = BACKUP_LIST;
   const rows = (list && list.rows) || [];
+  const runs = backupRuns(rows);
   const box = document.getElementById("backup-list-rows");
   const summary = document.getElementById("backup-list-summary");
   box.replaceChildren();
+  ROW_CHECKS = [];
   summary.textContent = "";
   if (list) {
     summary.textContent = list.state !== "listed" ? i18nText("backups.state_" + list.state)
-      : (rows.length ? pluralText("backups.count", rows.length, {})
+      : (runs.length ? pluralText("backups.count", runs.length, {})
         : i18nText("backups.empty"));
   }
-  if (rows.length) {
+  if (runs.length) {
     const items = document.createElement("ul");
-    (BACKUP_LIST_ALL ? rows : rows.slice(0, BACKUP_ROWS_SHOWN))
-      .forEach((row) => items.appendChild(archiveItem(row)));
+    (BACKUP_LIST_ALL ? runs : runs.slice(0, BACKUP_ROWS_SHOWN))
+      .forEach((run) => items.appendChild(archiveItem(run)));
     box.appendChild(items);
   }
   document.getElementById("btn-backup-list-all").hidden =
-    BACKUP_LIST_ALL || rows.length <= BACKUP_ROWS_SHOWN;
-  document.getElementById("btn-backup-verify").hidden = !(list && list.last);
+    BACKUP_LIST_ALL || runs.length <= BACKUP_ROWS_SHOWN;
+  const verify = document.getElementById("btn-backup-verify");
+  verify.hidden = !(list && list.last);
+  verify.textContent = offeredIsOlder() ? i18nText("backups.verify_offered")
+    : (olderTarget()
+      ? formatText(i18nText("backups.verify_dated"), { date: formatWhen(olderTarget().date) })
+      : i18nText("backups.verify"));
+  applyRowCheckLocks(serverGates());
   // A check still going, or one that ended after its request gave up, is told by the list.
-  document.getElementById("backup-verify-result").textContent =
-    verifyText(BACKUP_VERIFIED || (list && list.check));
+  renderVerdictLine();
   const restore = list && list.last ? list.restore : null;
+  // No copy fits: said with the reason, and no command.
+  const none = Boolean(list && list.last && !list.offered && list.newer);
+  const choice = restoreChoice(list);
+  setLine("backup-restore-choice", choice);
   const hint = document.getElementById("backup-restore-hint");
   hint.hidden = !(list && list.last);
   const hintKey = !restore ? "backups.restore_hidden"
     : (restore.separate_memory ? "backups.restore_hint_two" : "backups.restore_hint");
-  hint.setAttribute("data-i18n", hintKey);
-  setWithWholeOptions(hint, i18nText(hintKey));
+  if (none) {
+    hint.textContent = [formatText(i18nText("backups.restore_none"),
+      { date: formatWhen(list.newer.date), why: backupWhy(list.newer.why) }),
+    list.older ? i18nText("backups.restore_none_older") : ""].filter(Boolean).join(" ");
+  } else {
+    setWithWholeOptions(hint, i18nText(hintKey));
+  }
   const command = document.getElementById("backup-restore-command");
   setWithWholeOptions(command, restore ? restoreCommand(restore) : "");
   command.hidden = !restore;
@@ -4582,7 +4886,11 @@ function renderBackupList() {
 
 function showBackupList(open) {
   document.getElementById("backup-list-view").hidden = !open;
-  document.getElementById("btn-backup-list").setAttribute("aria-expanded", String(open));
+  const button = document.getElementById("btn-backup-list");
+  button.setAttribute("aria-expanded", String(open));
+  const key = open ? "backups.hide" : "backups.show";
+  button.setAttribute("data-i18n", key);
+  button.textContent = i18nText(key);
 }
 
 // Another vault, or a new archive: what was listed no longer holds.
@@ -4602,29 +4910,110 @@ async function loadBackupList() {
   await loadInto("backup-list-rows", loadBackupList, async () => {
     BACKUP_LIST = await apiCall("/api/backup/archives");
     renderBackupList();
+    // A check started before this page was loaded, or in another window: followed here
+    // too, so that its result is said and the backup buttons wait.
+    const running = BACKUP_LIST.running;
+    if (running && !BACKUP_CHECKING) {
+      followBackupCheck(running, () => askBackupCheck(running));
+    }
   });
 }
 
-async function verifyLastBackup() {
-  if (!BACKUP_LIST || !BACKUP_LIST.last) return;
+// An open list is read again: a file may have gone, or a check may have marked one.
+async function reloadOpenBackupList() {
+  if (document.getElementById("backup-list-view").hidden || !BACKUP_LIST) return;
+  // The list says its own failure in its place.
+  await loadBackupList().catch(() => {});
+}
+
+const backupPause = () => new Promise((resolve) => setTimeout(resolve, BACKUP_POLL_MS));
+
+const askBackupCheck = (name) => apiCall(
+  "/api/backup/check?name=" + encodeURIComponent(name), "GET", null, true);
+
+async function verifyBackup(name, only) {
+  if (BUSY) {
+    setStatus(i18nText("app.busy"));
+    return;
+  }
+  if (BACKUP_CHECKING || !name) return;
+  await followBackupCheck(name,
+    () => apiCall("/api/backup/verify", "POST",
+      only ? { name: name, only: true } : { name: name }, true));
+  // The lock took the focus from the pressed button, and a row that passed has none left.
+  const focused = document.activeElement;
+  if (focused && focused !== document.body) return;
+  const button = ["btn-backup-verify", "btn-backup-list-refresh"]
+    .map((id) => document.getElementById(id)).find(isFocusable);
+  if (button) button.focus();
+}
+
+const verifyLastBackup = () => verifyBackup(BACKUP_LIST && BACKUP_LIST.last);
+
+// The bar holds one line: a long result is read under the list, and the bar gives its
+// outcome and says where.
+function sayBackupCheck(result) {
+  const said = verifyText(result);
+  let key = "check_see_list_unread";
+  if (result.status === "failed") key = "check_see_list_failed";
+  else if (result.status === "verified") {
+    key = verifyReserves(result).length ? "check_see_list_reserves" : "check_see_list";
+  }
+  setStatus(said.length > STATUS_MAX_CHARS ? i18nText("backups." + key) : said,
+    verifyKind(result));
+}
+
+// A check reads a whole archive, which can take minutes: only the backup buttons wait for
+// it, and its end is said in the status bar wherever the person is by then.
+async function followBackupCheck(name, ask) {
+  const vault = LAST_VAULT_KEY;
+  const row = (BACKUP_LIST.rows || []).find((item) => item.name === name) || {};
+  BACKUP_CHECKING = true;
   BACKUP_VERIFIED = null;
-  document.getElementById("backup-verify-result").textContent = i18nText("backups.checking");
-  let out;
+  refreshActionAvailability();
+  renderVerdictLine();
   try {
-    out = await apiCall("/api/backup/verify", "POST", { name: BACKUP_LIST.last });
+    let out = await ask();
+    if (out.status === "running") {
+      BACKUP_VERIFIED = out;
+      renderVerdictLine();
+      setStatus(i18nText("backups.check_running"));
+    }
+    while (out.status === "running") {
+      await backupPause();
+      out = await askBackupCheck(name);
+    }
+    while (BUSY) await backupPause();
+    // The panel shows another vault by now: the result is not about it.
+    if (vault !== LAST_VAULT_KEY) {
+      BACKUP_VERIFIED = null;
+      return;
+    }
+    // Held here too: Refresh may drop the shown one while the list is read again.
+    // The server names the copy it read, which may be the other copy of the run.
+    const read = (BACKUP_LIST && (BACKUP_LIST.rows || [])
+      .find((item) => item.name === out.name)) || row;
+    const result = Object.assign({ notes: read.notes, name: name }, out);
+    // Written before anything else is asked: a list that fails to reload must not lose it.
+    BACKUP_VERIFIED = result;
+    renderBackupList();
+    await reloadOpenBackupList();
+    // The card names a copy too, and a failed check is recorded in the catalog.
+    if (BACKUP_LIST_STATES.includes(((APP_STATE && APP_STATE.backup) || {}).state)) {
+      await redrawBackup();
+    }
+    // Another action may have started meanwhile: the end of the check is said after it.
+    while (BUSY) await backupPause();
+    sayBackupCheck(result);
   } catch (err) {
-    document.getElementById("backup-verify-result").textContent = "";
-    throw err;
+    BACKUP_VERIFIED = null;
+    // These requests are quiet: a panel that no longer answers gives the browser's words.
+    setStatus(PANEL_STOPPED ? i18nText("app.no_answer") : err.message, true);
+  } finally {
+    BACKUP_CHECKING = false;
+    refreshActionAvailability();
+    renderVerdictLine();
   }
-  // Written before anything else is asked: a list that fails to reload must not lose it.
-  BACKUP_VERIFIED = out;
-  renderBackupList();
-  // A failed check is recorded in the catalog: the rows say it too.
-  if (out.status === "failed") {
-    // The list says its own failure in its place; the verdict stays the one announced.
-    await loadBackupList().catch(() => {});
-  }
-  setStatus(verifyText(out), verifyKind(out));
 }
 
 async function runBackupNow() {
@@ -4646,20 +5035,29 @@ async function runBackupNow() {
   } else {
     text = i18nText("home.backup_done");
   }
-  result.textContent = [text, ...(out.notices || [])].join(" ");
+  // The card shows the command with its copy button: the answer of the run says the fact.
+  const command = APP_STATE && APP_STATE.backup && APP_STATE.backup.docs_command;
+  const notices = (out.notices || []).map((notice) => command && notice.includes(command)
+    ? i18nText("home.backup_documents_left_out_short") : notice);
+  result.textContent = [text, ...notices].join(" ");
   setStatus(text);
 }
 
 function renderState(state) {
   const kept = editedFieldValues();
+  STATE_OLD = false;
   APP_STATE = state;
+  if (!configInvalid()) forgetConfigBlame();
   const prof = state.profile_snapshot.profile;
-  applyTranslations(state.i18n, prof.ui_language);
+  // A language that could not be saved still holds for this window.
+  const language = WINDOW_LANG || prof.ui_language;
+  if (WINDOW_LANG) state.i18n = OTHER_I18N[WINDOW_LANG];
+  applyTranslations(state.i18n, language);
   const rdy = state.readiness;
   // Once nothing is missing, an accepted folder that disappears later is asked about again.
   if (!rdy.folder_missing) ACCEPTED_FOLDERS = [];
 
-  document.getElementById("lang-select").value = prof.ui_language;
+  document.getElementById("lang-select").value = language;
   if (!CONNECTED_ANNOUNCED) {
     CONNECTED_ANNOUNCED = true;
     setStatus(state.i18n.app.connected);
@@ -4742,6 +5140,7 @@ function renderState(state) {
     });
     emptyResultsList();
     forgetBackupList();
+    REPAIRED.clear();
   }
   // Another vault has another journal: the count of the previous one does not follow.
   if (LAST_VAULT_KEY && vaultKey !== LAST_VAULT_KEY) loadReviewCount();
@@ -4764,8 +5163,36 @@ function renderState(state) {
   }
 }
 
+// The last read of the state failed: every redraw of what is held says so.
+let STATE_OLD = false;
+
+// What is on screen was true when it was read: it must not pass for the present state.
+function markStateOld() {
+  STATE_OLD = true;
+  markHomeOld();
+  markBackupOld();
+}
+
+function markBackupOld() {
+  const backup = document.getElementById("backup-badge");
+  if (!backup.hidden) setBadge(backup, "warn", i18nText("home.state_old"));
+}
+
+function markHomeOld() {
+  setBadge(document.getElementById("home-status-badge"), "warn", i18nText("home.state_old"));
+  document.getElementById("home-verdict").textContent = i18nText("home.verdict_old");
+  document.getElementById("home-cta-retry").hidden = false;
+  showNextStep("home-cta-retry");
+}
+
 async function refreshState(saved) {
-  const st = await apiCall("/api/state");
+  let st;
+  try {
+    st = await apiCall("/api/state");
+  } catch (err) {
+    if (APP_STATE && !PANEL_STOPPED) markStateOld();
+    throw err;
+  }
   forgetEdits(saved);
   renderState(st);
 }
@@ -5054,6 +5481,9 @@ async function refreshAndAnnounce(recheck) {
     return;
   }
   await reloadActiveTab();
+  // A result shown before this refresh may be about a file that is gone.
+  if (!BACKUP_CHECKING) BACKUP_VERIFIED = null;
+  await reloadOpenBackupList();
   loadReviewCount();
   setStatus(i18nText("app.refreshed"));
   if (recheck) {
@@ -5085,26 +5515,43 @@ async function redrawBackup() {
   try {
     APP_STATE.backup = (await apiCall("/api/state")).backup;
   } catch (err) {
-    // The card keeps what it had: the language is saved either way.
+    // The card keeps what it had, and says that it is old.
+    if (!PANEL_STOPPED) markStateOld();
   }
   // Written in the previous language.
   document.getElementById("backup-result").textContent = "";
   renderBackup(APP_STATE.backup, APP_STATE.read_only);
 }
 
+// The language chosen in this window when saving it was refused.
+let WINDOW_LANG = "";
+
 async function saveLanguage() {
   const selectEl = document.getElementById("lang-select");
-  const prevLang = APP_STATE && APP_STATE.profile_snapshot && APP_STATE.profile_snapshot.profile
-    ? APP_STATE.profile_snapshot.profile.ui_language
-    : null;
   const lang = selectEl.value;
-  let res = null;
+  const prevLang = document.documentElement.lang;
+  let res;
   try {
     res = await savePreferences({ ui_language: lang });
   } catch (err) {
-    if (prevLang) selectEl.value = prevLang;
-    throw err;
+    // The page holds every language: the window changes, and says nothing was saved.
+    const bundle = OTHER_I18N[lang];
+    if (!bundle) {
+      selectEl.value = prevLang;
+      throw err;
+    }
+    WINDOW_LANG = lang;
+    await applyLanguage({ i18n: bundle,
+      profile_snapshot: APP_STATE && APP_STATE.profile_snapshot }, lang);
+    setStatus(formatText(i18nText("app.language_not_saved"),
+      { message: asSentence(err.message) }), "warn");
+    return;
   }
+  WINDOW_LANG = "";
+  await applyLanguage(res, lang);
+}
+
+async function applyLanguage(res, lang) {
   if (APP_STATE) {
     APP_STATE.i18n = res.i18n;
     APP_STATE.profile_snapshot = res.profile_snapshot;
@@ -5828,7 +6275,10 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!document.getElementById("backup-list-view").hidden && BACKUP_LIST) {
       forgetBackupList();
     } else {
-      runAction(listBtn, loadBackupList);
+      runAction(listBtn, async () => {
+        await loadBackupList();
+        bringIntoView("backup-list-view");
+      });
     }
   });
   const listRefreshBtn = document.getElementById("btn-backup-list-refresh");
@@ -5839,9 +6289,11 @@ window.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btn-backup-list-all").addEventListener("click", () => {
     BACKUP_LIST_ALL = true;
     renderBackupList();
+    // The pressed button is gone: the focus goes to the first row it added.
+    const items = document.getElementById("backup-list-rows").children[0];
+    if (items) items.children[BACKUP_ROWS_SHOWN].focus();
   });
-  const verifyBtn = document.getElementById("btn-backup-verify");
-  verifyBtn.addEventListener("click", () => runAction(verifyBtn, verifyLastBackup));
+  document.getElementById("btn-backup-verify").addEventListener("click", verifyLastBackup);
   [["btn-copy-restore-command", "backup-restore-command"],
     ["btn-copy-backup-command", "backup-command"],
     ["btn-copy-docs-command", "backup-docs-command"]].forEach(([buttonId, lineId]) => {
@@ -6121,6 +6573,7 @@ def render_companion_html(
     i18n: Mapping[str, Mapping[str, str]] | None = None,
     lang: str = _DEFAULT_HTML_LANG,
     nonce: str | None = None,
+    other_i18n: Mapping[str, Mapping[str, Mapping[str, str]]] | None = None,
 ) -> str:
     """Render the self-contained Dracula-themed Companion HTML shell.
 
@@ -6147,6 +6600,7 @@ def render_companion_html(
         f"{body}\n"
         f"  <script{nonce_attr}>const SESSION_TOKEN = {_script_json(session_token)};\n"
         f"const FALLBACK_I18N = {_script_json(dict(bundle))};\n"
+        f"const OTHER_I18N = {_script_json(dict(other_i18n or {}))};\n"
         f"const BACKUP_HELP_URL = {_script_json(_BACKUP_HELP_URL)};\n"
         f"const INBOX_MARK_MAX = {INBOX_MAX_LIMIT};\n"
         f"const INBOX_PAGE_SIZE = {INBOX_DEFAULT_LIMIT};\n"

@@ -294,18 +294,19 @@ await click("btn-global-refresh");
 routes["/api/preferences"] = () => {
   STATE.backup = { state: "late", emptied: ["phrase neuve"] };
   const i18n = copy(STATE.i18n);
-  i18n.home.backup_late = "La sauvegarde est en retard.";
+  i18n.home.backup_badge_late = "En retard";
   return [200, { i18n, profile_snapshot: copy(STATE.profile_snapshot) }];
 };
 byId("lang-select").value = "fr";
 byId("lang-select").listeners.change.forEach((fn) => fn());
 await settle();
+out.badge = byId("backup-badge").textContent;
 out.text = byId("backup-status").textContent;
 out.emptied = byId("backup-emptied").textContent;
 """,
     )
 
-    assert out == {"text": "La sauvegarde est en retard.", "emptied": "phrase neuve"}
+    assert out == {"badge": "En retard", "text": "", "emptied": "phrase neuve"}
 
 
 # -- the index update and the cleanup -------------------------------------------
@@ -491,7 +492,7 @@ out.after = [byId("vaults-assistants").hidden, byId("home-assistants").hidden];
     assert out["status"] == f"Folder saved. 3 notes indexed. {previous}"
     # The page that holds the button also says what to do about it.
     way_on = (
-        'To connect them to this vault, choose "All detected assistants" in the assistant '
+        'To connect it to this vault, choose "All detected assistants" in the assistant '
         'list, then "Whole computer (recommended)" in "Advanced options", then click Configure.'
     )
     assert out["lines"] == [previous, f"{previous} {way_on}", previous]
@@ -1029,7 +1030,7 @@ out.third = synced;
         (
             '[entry("unreadable", "Claude Code", "a")]',
             "The settings file of Claude Code cannot be read: a. Repair it, or rename it "
-            'to keep a copy, then click "Configure" on the MCP Clients page.',
+            'to keep a copy, then click "Configure".',
         ),
         ("[]", ""),
     ],
@@ -1151,16 +1152,18 @@ def test_a_copy_without_the_history_is_said_to_be_one(vaults: Vaults, tmp_path: 
     _with_records(vaults, _record(local, kind="local", sequence=1, created=_ago(hours=1)), light)
 
     copy = _view(vaults, tmp_path)["last_copy"]
-    assert (copy["folder"], copy["without_history"], copy["full_folder"]) == (
-        str(sent),
-        True,
+    # The copy with the history is the one named; the one without is said beside it.
+    assert (copy["folder"], copy["only_local"], copy["light_folder"]) == (
         str(local),
+        True,
+        str(sent),
     )
+    assert "without_history" not in copy
 
     _with_records(vaults, light)
     copy = _view(vaults, tmp_path)["last_copy"]
-    assert copy["without_history"] is True
-    assert "full_folder" not in copy
+    assert (copy["folder"], copy["without_history"]) == (str(sent), True)
+    assert "light_folder" not in copy
 
 
 @needs_node
@@ -1172,13 +1175,16 @@ const copy1 = { date: "2026-12-20T10:00:00+00:00", folder: "E:/Sent", only_local
   without_history: true };
 renderBackup({ state: "ok", last_copy: copy1 });
 out.alone = byId("backup-last").textContent;
-renderBackup({ state: "ok", last_copy: Object.assign({ full_folder: "C:/Local" }, copy1) });
+renderBackup({ state: "ok", last_copy: { date: copy1.date, folder: "C:/Local",
+  only_local: true, light_folder: "E:/Sent" } });
 out.both = byId("backup-last").textContent;
 """,
     )
 
     assert out["alone"].endswith("in E:/Sent, without the change history.")
-    assert out["both"].endswith("on this computer, in C:/Local.")
+    assert out["both"].endswith(
+        "on this computer, in C:/Local. A copy without the change history is also in E:/Sent."
+    )
 
 
 @pytest.mark.parametrize("field", ["vault_path", "memory_vault_path"])

@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""The archives of the vault's backup, for the panel: list them and check the last one.
+"""The archives of the vault's backup, for the panel: list them and check one.
 
 Nothing is configured, restored or deleted here, and no request names a path: the
 catalog of this computer says where each archive is. The folders are looked at only
@@ -25,31 +25,41 @@ import os
 import stat
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Final
 
 from datacron.backup import BackupError, powershell_quoted, printable, shows_as_is
-from datacron.backup.runner import KIND_DESTINATION, verify_named_archive
+from datacron.backup.runner import KIND_DESTINATION, KIND_LOCAL, verify_named_archive
 from datacron.backup.settings import ArchiveRecord, BackupProfile
 from datacron.backup_health import find_profile, read_backup_health
-from datacron.companion.api import (
-    _build_runtime_settings,
-    _require_valid_profile,
-    _require_writable_companion,
-    companion_locale,
-)
+
+# The two modules import each other: the card of the state names a copy by the rule
+# below. Each therefore takes the other as a module and reads it only when called.
+from datacron.companion import api
 from datacron.companion.folders import CompanionRefusalError
 from datacron.config_contract import read_companion_profile
-from datacron.i18n import t
+from datacron.core.config import Settings
+from datacron.i18n import SUPPORTED_LOCALES, t
 
-__all__ = ["list_companion_backups", "verify_companion_backup"]
+__all__ = [
+    "backing_up",
+    "card_copy",
+    "checking",
+    "get_companion_backup_check",
+    "list_companion_backups",
+    "verify_companion_backup",
+]
 
 # How long a list waits for the folders, all together, before saying "unknown".
 _PRESENCE_SECONDS: Final[float] = 3.0
-# How long a request waits for a check; a longer one goes on and marks the catalog.
-_VERIFY_SECONDS: Final[float] = 300.0
+# How long a request waits for a check; a longer one goes on, marks the catalog, and
+# the page asks for its result: the panel is not held for the time a big archive takes.
+_VERIFY_SECONDS: Final[float] = 5.0
 _PRESENT: Final[str] = "present"
 _MISSING: Final[str] = "missing"
 _UNREACHABLE: Final[str] = "unreachable"
@@ -60,6 +70,28 @@ _RUNNING: Final[str] = "running"
 _WINERROR_ACCESS_DENIED: Final[int] = 5
 _WINERROR_NOT_READY: Final[int] = 21
 _ARCHIVE_MISSING_KEY: Final[str] = "backup.error.archive_missing"
+# Why a copy is not offered for a restore, beside the presence words above.
+_INCOMPLETE: Final[str] = "incomplete"
+_FAILED_CHECK: Final[str] = "failed_check"
+# The card looks at the current folders only: a copy elsewhere was not looked at.
+_UNSEEN: Final[str] = "unseen"
+# What an archive holds of the person's own notes; nothing is said when it holds them.
+_NOTES_LEFT_OUT: Final[str] = "left_out"
+_NOTES_BY_SETTINGS: Final[str] = "by_settings"
+_NOTES_UNKNOWN: Final[str] = "unknown"
+# Refusals of an archive that was read and found wrong. Their own words send the person
+# to another file of the same folder, which may hold none: the panel names the copy to
+# use instead, and keeps the words of the check under the details.
+_DAMAGED_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "backup.error.config_invalid",
+        "backup.error.content_differs",
+        "backup.error.corrupt",
+        "backup.error.entries_differ",
+        "backup.error.identities_invalid",
+        "backup.error.invalid_manifest",
+    }
+)
 
 
 class _Check(threading.Thread):
@@ -75,13 +107,25 @@ class _Check(threading.Thread):
         self.path = record.path
         self.locale = locale
         self.outcome: dict[str, Any] = {}
+        # The copy that is read: what is offered may have changed by the time it is told.
         self.copy = {
+            "name": record.name,
+            "date": record.created,
             "only_local": record.kind != KIND_DESTINATION,
             "folder": printable(record.directory),
         }
 
     def run(self) -> None:
-        _check(self.path, self.locale, self.outcome)
+        try:
+            _check(self.path, self.locale, self.outcome)
+        finally:
+            status = self.outcome.get("status")
+            # A read error marks nothing in the catalog, nor does a busy settings file:
+            # the panel holds the failure until the same copy passes.
+            if status == "verified":
+                _FAILED.discard(self.path)
+            elif status != _MISSING:
+                _FAILED.add(self.path)
         self.ended = datetime.now(UTC).isoformat(timespec="seconds")
 
     def passed(self) -> bool:
@@ -106,6 +150,39 @@ class _Check(threading.Thread):
 _LOOKING: dict[str, tuple[threading.Thread, dict[Path, str], frozenset[Path]]] = {}
 # By set id: the two copies of one run have different names and are one backup.
 _CHECKING: dict[str, _Check] = {}
+_STARTING = threading.Lock()
+# The copies whose last check in this panel process did not pass, whatever stopped it.
+_FAILED: set[Path] = set()
+# The vaults, by profile key, whose backup this panel process is running.
+_BACKING_UP: set[str] = set()
+
+
+def checking(records: list[ArchiveRecord]) -> bool:
+    """Whether a check is reading one of these archives."""
+    paths = {record.path for record in records}
+    return any(check.is_alive() and check.path in paths for check in list(_CHECKING.values()))
+
+
+@contextmanager
+def backing_up(key: str, records: list[ArchiveRecord]) -> Iterator[bool]:
+    """Hold new checks of one vault off while its backup runs.
+
+    Yields False, and holds nothing, when a check is reading one of its archives.
+    """
+    with _STARTING:
+        free = not checking(records)
+        if free:
+            _BACKING_UP.add(key)
+    try:
+        yield free
+    finally:
+        if free:
+            _BACKING_UP.discard(key)
+
+
+def _sound(record: ArchiveRecord) -> bool:
+    """Whether no check of this copy, recorded or made by this panel, has failed."""
+    return record.verified and record.path not in _FAILED
 
 
 def _refused(error: Exception) -> bool:
@@ -179,13 +256,179 @@ def _look(
     return look
 
 
-def _newest_copies(records: list[ArchiveRecord]) -> list[ArchiveRecord]:
-    """Return the copies of the newest archive, the one of the backup folder first."""
-    if not records:
-        return []
-    newest = max(records, key=lambda record: record.sequence)
-    copies = [record for record in records if record.set_id == newest.set_id]
-    return sorted(copies, key=lambda record: record.kind != KIND_DESTINATION)
+def _runs(records: list[ArchiveRecord]) -> list[list[ArchiveRecord]]:
+    """Group the copies by run, newest run first.
+
+    Inside a run the copy with the change history comes first, then the one of the
+    backup folder. Insertion order tells which run is newer, never the clock.
+    """
+    runs: dict[str, list[ArchiveRecord]] = {}
+    for record in sorted(records, key=lambda item: item.sequence, reverse=True):
+        runs.setdefault(record.set_id, []).append(record)
+    return [
+        sorted(run, key=lambda item: (not item.history, item.kind != KIND_DESTINATION))
+        for run in runs.values()
+    ]
+
+
+def _usable(record: ArchiveRecord, seen: Mapping[Path, str]) -> bool:
+    return record.complete and _sound(record) and seen.get(record.path) == _PRESENT
+
+
+def _why_not(run: list[ArchiveRecord], seen: Mapping[Path, str]) -> tuple[str, ArchiveRecord]:
+    """Say why no copy of a run can be offered for a restore, and which copy that is about."""
+    complete = [record for record in run if record.complete]
+    if not complete:
+        return _INCOMPLETE, run[0]
+    failed = next((record for record in complete if not _sound(record)), None)
+    if failed is not None:
+        return _FAILED_CHECK, failed
+    return seen.get(complete[0].path, _UNKNOWN), complete[0]
+
+
+@dataclass(frozen=True)
+class _Choice:
+    """The one rule for "which copy", for the card, the list, the check and the command.
+
+    The copy offered for a restore is in the newest run that holds a complete copy,
+    seen now, whose last check did not fail.
+    """
+
+    newest: list[ArchiveRecord]
+    offered: ArchiveRecord | None
+    # Why the newest run is not the one offered; None when it is.
+    why: str | None
+    # The copy a check reads: the offered one, else what is left to read again.
+    target: ArchiveRecord
+
+
+def _choose(records: list[ArchiveRecord], seen: Mapping[Path, str]) -> _Choice | None:
+    runs = _runs(records)
+    if not runs:
+        return None
+    ordered = [record for run in runs for record in run]
+    offered = next((record for record in ordered if _usable(record, seen)), None)
+    newest = runs[0]
+    why = None
+    if offered is None or offered.set_id != newest[0].set_id:
+        why = _why_not(newest, seen)[0]
+    present = [record for record in ordered if seen.get(record.path) == _PRESENT]
+    target = offered or next(
+        (record for record in present if record.complete),
+        present[0] if present else newest[0],
+    )
+    return _Choice(newest, offered, why, target)
+
+
+def _notes(profile: BackupProfile, record: ArchiveRecord, settings: Settings) -> str | None:
+    """Say what is known of the person's own notes in one archive.
+
+    Only the last run that succeeded recorded what it left out, and only of its own
+    archives. For any other one the settings of today give a guess, said as one, and
+    never that it holds everything: they may have changed since it was written.
+    """
+    left_out = profile.documents_left_out
+    if left_out is not None and record.created == profile.last_success:
+        return _NOTES_LEFT_OUT if left_out else None
+    if not profile.include_documents and api._settings_leave_documents_out(profile, settings):
+        return _NOTES_BY_SETTINGS
+    return _NOTES_UNKNOWN
+
+
+def _named_copy(
+    record: ArchiveRecord,
+    records: list[ArchiveRecord],
+    seen: Mapping[Path, str],
+    *,
+    offered: bool,
+) -> dict[str, Any]:
+    """Say what the card says of the copy it names, offered for a restore or not."""
+    view: dict[str, Any] = {
+        "date": record.created,
+        "folder": printable(record.directory),
+        "only_local": record.kind == KIND_LOCAL,
+    }
+    run = [item for item in records if item.set_id == record.set_id]
+    if not offered:
+        why = view["why"] = _why_not([item for item in run if item.complete], seen)[0]
+        if why == _MISSING:
+            view["missing"] = True
+    elif not record.history:
+        view["without_history"] = True
+    else:
+        # A synced destination takes an archive without the stored change history.
+        light = next((c for c in run if not c.history and _usable(c, seen)), None)
+        if light is not None:
+            view["light_folder"] = printable(light.directory)
+    return view
+
+
+def card_copy(
+    profile: BackupProfile, known: str | None, settings: Settings
+) -> dict[str, Any] | None:
+    """Say which complete copy the Home card can name, by the rule of the list.
+
+    Nothing when no record proves it: an empty catalog, or a newest complete record
+    older than ``known``, the last complete backup the settings remember. Only the
+    folders of the newest run and of the newest complete one are looked at, for a
+    set time: the page load tests no other disk.
+    """
+    complete = [record for record in profile.archives if record.complete]
+    if not complete:
+        return None
+    last = max(complete, key=lambda record: record.sequence)
+    try:
+        if known and datetime.fromisoformat(last.created) < datetime.fromisoformat(known):
+            return None
+    except (TypeError, ValueError):
+        return None
+    newest = _runs(profile.archives)[0]
+    folders = {record.directory for record in newest} | {
+        record.directory for record in complete if record.set_id == last.set_id
+    }
+    seen = _presence([record for record in profile.archives if record.directory in folders])
+    for record in profile.archives:
+        if record.directory not in folders:
+            seen[record.path] = _UNSEEN
+    choice = _choose(profile.archives, seen)
+    if choice is None:
+        return None
+    complete_runs = ([c for c in run if c.complete] for run in _runs(profile.archives))
+    last_run = next(run for run in complete_runs if run)
+    # With nothing to offer, the card names the copy that the reason is about.
+    record = choice.offered or _why_not(last_run, seen)[1]
+    view = _named_copy(record, profile.archives, seen, offered=choice.offered is not None)
+    notes = _notes(profile, record, settings)
+    if notes is not None:
+        view["notes"] = notes
+    if choice.why is not None and record.set_id != newest[0].set_id:
+        view["newer"] = {"date": newest[0].created, "why": choice.why}
+    # The failed copies that a sentence of the card already names.
+    told = [record] if view.get("why") == _FAILED_CHECK else []
+    if record.set_id != last.set_id:
+        # An older copy is never called the last one, and a complete run that no longer
+        # fits is said even when a newer, incomplete one is named as passed over.
+        view["older"] = True
+        if last.set_id != newest[0].set_id:
+            why, lost = _why_not(last_run, seen)
+            view["lost"] = {
+                "date": lost.created,
+                "folder": printable(lost.directory),
+                "why": why,
+            }
+            if why == _FAILED_CHECK:
+                told.append(lost)
+    failed = [item for item in newest if not _sound(item)]
+    failed += [c for c in profile.archives if c.set_id == last.set_id and not _sound(c)]
+    if failed:
+        other = next((item for item in failed if item not in told), None)
+        shown = other or failed[0]
+        view["check_failed"] = {
+            "date": shown.created,
+            "folder": printable(shown.directory),
+            "said": other is None,
+        }
+    return view
 
 
 def _restore(profile: BackupProfile, record: ArchiveRecord) -> dict[str, Any] | None:
@@ -206,7 +449,7 @@ async def list_companion_backups(
 ) -> dict[str, Any]:
     """List the archives of the catalog, newest first, and what is at each one now."""
     snapshot = read_companion_profile(profile_path)
-    vault_root, settings = _build_runtime_settings(snapshot.profile)
+    vault_root, settings = api._build_runtime_settings(snapshot.profile)
     empty: dict[str, Any] = {"rows": [], "last": None, "restore": None}
     if vault_root is None:
         return {"state": "no_vault", **empty}
@@ -220,33 +463,74 @@ async def list_companion_backups(
     profile = found[1]
     records = sorted(profile.archives, key=lambda record: record.sequence, reverse=True)
     seen = await asyncio.to_thread(_presence, records)
-    copies = _newest_copies(records)
-    usable = next((c for c in copies if seen.get(c.path) == _PRESENT), None)
-    check = _CHECKING.get(copies[0].set_id) if copies else None
+    choice = _choose(records, seen)
+    offered = choice.offered if choice else None
+    check = None
+    older_target = None
+    if choice is not None:
+        check = _going(records) or (
+            _CHECKING.get(choice.target.set_id) or _CHECKING.get(choice.newest[0].set_id)
+        )
+        if choice.target.set_id != choice.newest[0].set_id:
+            older_target = {"date": choice.target.created}
+    notes = {record.path: _notes(profile, record, settings) for record in records}
+    newer = None
+    if choice is not None and choice.why is not None:
+        newer = {"date": choice.newest[0].created, "why": choice.why}
     return {
         "state": "listed",
-        "check": _listed_check(check, seen),
-        "last": copies[0].name if copies else None,
-        "restore": _restore(profile, usable or copies[0]) if copies else None,
+        "check": _listed_check(check, seen, notes),
+        "last": choice.target.name if choice else None,
+        "offered": None if offered is None else _offered(offered, notes),
+        "newer": newer,
+        "older_target": older_target,
+        # The copy being read, so that a page can follow a check it did not start.
+        "running": check.record.name if check is not None and check.is_alive() else None,
+        "older": bool(choice) and len(_runs(records)) > 1,
+        "restore": None if offered is None else _restore(profile, offered),
         "rows": [
             {
                 "name": printable(record.name),
+                "set": record.set_id,
                 "folder": printable(record.directory),
                 "created": record.created,
                 "size": record.size,
                 "complete": record.complete,
                 "problems": record.problems,
-                "failed_check": not record.verified,
+                "failed_check": not _sound(record),
                 "only_local": record.kind != KIND_DESTINATION,
                 "history": record.history,
                 "presence": seen.get(record.path, _UNKNOWN),
+                "notes": notes[record.path],
+                "offered": record is offered,
             }
             for record in records
         ],
     }
 
 
-def _listed_check(check: _Check | None, seen: Mapping[Path, str]) -> dict[str, Any] | None:
+def _going(records: list[ArchiveRecord]) -> _Check | None:
+    """Return a check still reading one of these backups, whichever is offered now."""
+    for record in records:
+        check = _CHECKING.get(record.set_id)
+        if check is not None and check.is_alive():
+            return check
+    return None
+
+
+def _offered(record: ArchiveRecord, notes: Mapping[Path, str | None]) -> dict[str, Any]:
+    return {
+        "name": record.name,
+        "date": record.created,
+        "folder": printable(record.directory),
+        "history": record.history,
+        "notes": notes[record.path],
+    }
+
+
+def _listed_check(
+    check: _Check | None, seen: Mapping[Path, str], notes: Mapping[Path, str | None]
+) -> dict[str, Any] | None:
     """Return what the list says of a check, and count a finished one as told."""
     if check is None:
         return None
@@ -256,7 +540,22 @@ def _listed_check(check: _Check | None, seen: Mapping[Path, str]) -> dict[str, A
     # A success says nothing of an archive that is no longer where it was read.
     if check.passed() and seen.get(check.path) != _PRESENT:
         return None
-    return check.answer(dated=True)
+    return {**check.answer(dated=True), "notes": notes.get(check.path)}
+
+
+def _failure(key: str, params: Mapping[str, object], locale: str) -> dict[str, Any]:
+    """Describe a failed check in every language: the person may switch after it."""
+    damaged = key in _DAMAGED_KEYS
+    reasons = {
+        code: t("companion.backups.damaged", locale=code)
+        if damaged
+        else t(key, locale=code, **params)
+        for code in SUPPORTED_LOCALES
+    }
+    failure: dict[str, Any] = {"status": "failed", "reason": reasons[locale], "reasons": reasons}
+    if damaged:
+        failure["detail"] = t(key, locale=locale, **params)
+    return failure
 
 
 def _check(path: Path, locale: str, outcome: dict[str, Any]) -> None:
@@ -267,9 +566,9 @@ def _check(path: Path, locale: str, outcome: dict[str, Any]) -> None:
         if exc.key == _ARCHIVE_MISSING_KEY:
             outcome["status"] = _MISSING
         else:
-            outcome.update(status="failed", reason=t(exc.key, locale=locale, **exc.params))
+            outcome.update(_failure(exc.key, exc.params, locale))
     except OSError as exc:
-        outcome.update(status="failed", reason=t("backup.error.io", locale=locale, detail=str(exc)))
+        outcome.update(_failure("backup.error.io", {"detail": str(exc)}, locale))
     else:
         outcome.update(
             status="verified",
@@ -287,12 +586,12 @@ async def verify_companion_backup(
     profile_path: Path | None = None,
 ) -> dict[str, Any]:
     """Verify a backup of this vault's catalog, asked for by the name of one of its copies."""
-    locale = companion_locale(profile_path)
+    locale = api.companion_locale(profile_path)
     snapshot = read_companion_profile(profile_path)
-    vault_root, settings = _build_runtime_settings(snapshot.profile)
-    _require_valid_profile(snapshot, locale)
+    vault_root, settings = api._build_runtime_settings(snapshot.profile)
+    api._require_valid_profile(snapshot, locale)
     # A check writes its result in the catalog.
-    _require_writable_companion(settings, locale)
+    api._require_writable_companion(settings, locale)
     # The vault is not looked at: a copy matters most when its vault is gone.
     if vault_root is None:
         raise CompanionRefusalError(
@@ -302,34 +601,82 @@ async def verify_companion_backup(
     name = payload.get("name")
     archives = [] if found is None else found[1].archives
     named = [record for record in archives if record.name == name]
-    if not named:
+    if found is None or not named:
         raise CompanionRefusalError(
             t("companion.errors.backup_unknown_archive", locale=locale), code="unknown_archive"
         )
-    set_id = max(named, key=lambda record: record.sequence).set_id
+    asked = max(named, key=lambda record: record.sequence)
+    set_id = asked.set_id
     check = _CHECKING.get(set_id)
     if check is not None and not check.is_alive():
         gone = (
             check.passed()
             and (await asyncio.to_thread(_presence, [check.record])).get(check.path) != _PRESENT
         )
-        if check.told or gone:
+        # A result about the other copy of the run does not answer for the one asked for.
+        if check.told or gone or check.record.name != asked.name:
             _CHECKING.pop(set_id, None)
             check = None
     # A result that ended before this request is dated: it is not one just made.
     earlier = check is not None and not check.is_alive()
     if check is None:
-        # The copy of the backup folder first; the local one when that one is not there.
-        copies = _newest_copies([record for record in archives if record.set_id == set_id])
+        # The copy asked for, which is the one the page names; another copy of the same
+        # backup only when that one is not there.
+        run = _runs([record for record in archives if record.set_id == set_id])[0]
+        # A row of the list asks for its own copy alone: another one would leave its mark.
+        others = [] if payload.get("only") is True else [r for r in run if r is not asked]
+        copies = [asked, *others]
         seen = await asyncio.to_thread(_presence, copies)
         record = next((c for c in copies if seen.get(c.path) == _PRESENT), None)
         if record is None:
-            return {"status": seen.get(copies[0].path, _UNKNOWN)}
-        check = _CHECKING[set_id] = _Check(record, locale)
-        check.start()
-        await asyncio.to_thread(check.join, _VERIFY_SECONDS)
+            return {"status": seen.get(asked.path, _UNKNOWN)}
+        check, started = _start(found[0], set_id, record, locale)
+        if check is None:
+            raise CompanionRefusalError(
+                t("companion.errors.backup_running", locale=locale),
+                code="busy",
+                http_status=HTTPStatus.CONFLICT,
+            )
+        if started:
+            await asyncio.to_thread(check.join, _VERIFY_SECONDS)
     out = check.answer(dated=earlier)
     # A finished result is told once; the next request reads the archive again.
     if out["status"] != _RUNNING:
         _CHECKING.pop(set_id, None)
     return out
+
+
+def _start(key: str, set_id: str, record: ArchiveRecord, locale: str) -> tuple[_Check | None, bool]:
+    """Start the check of one backup, unless another request has just started it.
+
+    None while the vault is being backed up: that run may remove the archive read.
+    """
+    with _STARTING:
+        check = _CHECKING.get(set_id)
+        if check is not None:
+            return check, False
+        if key in _BACKING_UP:
+            return None, False
+        check = _CHECKING[set_id] = _Check(record, locale)
+        check.start()
+    return check, True
+
+
+async def get_companion_backup_check(
+    query: Mapping[str, Any] | None = None,
+    *,
+    profile_path: Path | None = None,
+) -> dict[str, Any]:
+    """Say how the check of one archive of the catalog is doing; no folder is looked at."""
+    snapshot = read_companion_profile(profile_path)
+    vault_root, settings = api._build_runtime_settings(snapshot.profile)
+    found = None if vault_root is None else find_profile(settings.memory_root or vault_root)
+    name = (query or {}).get("name")
+    named = [r for r in (found[1].archives if found else []) if r.name == name]
+    check = _CHECKING.get(named[0].set_id) if named else None
+    if check is None:
+        return {"status": "none"}
+    if check.is_alive():
+        return check.answer()
+    check.told = True
+    return check.answer()
