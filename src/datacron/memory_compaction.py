@@ -100,6 +100,12 @@ _DIGEST_TAGS: Final[tuple[str, ...]] = (
     _MEMORY_ARCHIVE_TAG,
 )
 _DATE_STEM_RE: Final[re.Pattern[str]] = re.compile(r"^(?P<ymd>\d{4}-\d{2}-\d{2})\b")
+_TOP_HEADING_RE: Final[re.Pattern[str]] = re.compile(r"^ {0,3}#(?:[ \t]+(?P<text>.*))?$")
+_CLOSING_HASHES_RE: Final[re.Pattern[str]] = re.compile(r"(?:^|[ \t]+)#+$")
+# The level a note's first heading takes in the digest, under its entry heading.
+_KEPT_HEADING_PREFIX: Final[str] = "### "
+# Line breaks between the text already in a digest and a section added to it.
+_SECTION_GAP: Final[int] = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,8 +150,9 @@ class MemoryCompactionReport:
     - the months whose digest is refused (it cannot be read, it is not UTF-8, its
       frontmatter cannot be read or edited, or the secret guard blocks it), each
       with its notes;
-    - on apply only, a note that changed or disappeared during the run, which is
-      not marked, and a month whose digest changed during the run.
+    - on apply only, a note that changed or disappeared during the run, or whose
+      text the digest no longer holds when it is to be marked, and a month whose
+      digest changed before it was written, or after its notes were marked.
 
     The first two are left untouched and kept out of the digest.
 
@@ -282,11 +289,36 @@ def _find_candidates(
     return candidates, grouped_notes
 
 
-def _strip_top_heading(body: str) -> str:
-    lines = body.strip().splitlines()
-    if lines and lines[0].lstrip().startswith("# "):
-        return "\n".join(lines[1:]).strip()
-    return body.strip()
+def _without_leading_blank_lines(lines: list[str]) -> list[str]:
+    first = next((index for index, line in enumerate(lines) if line.strip()), len(lines))
+    return lines[first:]
+
+
+def _section_body(body: str, entry_date: str) -> str:
+    """Return the text of a note as its digest section holds it.
+
+    The indentation of the first line is kept. A first ``# `` heading moves one
+    level under the entry heading, and is left out only when it is the entry date.
+    """
+    lines = _without_leading_blank_lines(_unix_eols(body).rstrip().split("\n"))
+    match = _TOP_HEADING_RE.match(lines[0]) if lines else None
+    if match is not None:
+        text = _CLOSING_HASHES_RE.sub("", (match.group("text") or "").strip())
+        kept = [f"{_KEPT_HEADING_PREFIX}{text}"] if text and text != entry_date else []
+        lines = _without_leading_blank_lines(kept + lines[1:])
+    return "\n".join(lines)
+
+
+def _note_section(note: Note) -> tuple[str, str]:
+    """Return the head of the digest section of ``note``, and the whole section."""
+    entry_date_obj = _extract_journal_date(note)
+    entry_date = entry_date_obj.isoformat() if entry_date_obj else note.title
+    target_no_ext = note.rel_path.removesuffix(".md")
+    source_line = f"Source: [[{target_no_ext}|{note.rel_path}]] (id: `{note.id}`)"
+    head = f"## {entry_date} ({note.id})\n\n{source_line}"
+    # From the file's own text: the parsed content has lost its outer whitespace.
+    body = parse_preserving_bom_and_body_eols(note.raw_content)[1]
+    return head, f"{head}\n\n{_section_body(body, entry_date)}"
 
 
 def _verify_memory_paths_without_links(resolved_root: Path, settings: Settings) -> Path:
@@ -325,16 +357,14 @@ def _build_digest_content(
     *,
     existing_meta: dict[str, Any],
     existing_body: str,
+    locale: str,
 ) -> tuple[str, dict[str, Any], str]:
     """Return the digest id, its frontmatter and its body; the caller renders them."""
     digest_id = str(existing_meta.get("id") or ULID())
     prev_compacted = coerce_string_list(existing_meta.get("compacted_notes"), split_delimited=False)
     compacted_list: list[str] = list(prev_compacted)
-    sections: list[str] = []
-    if existing_body.strip():
-        sections.append(existing_body.strip())
-    else:
-        sections.append(f"# Journal Digest {month_bucket}")
+    held_body = _unix_eols(existing_body)
+    added: list[str] = []
 
     sorted_notes = sorted(
         bucket_notes,
@@ -343,26 +373,22 @@ def _build_digest_content(
     for note in sorted_notes:
         if note.rel_path not in compacted_list:
             compacted_list.append(note.rel_path)
-        entry_date_obj = _extract_journal_date(note)
-        entry_date_str = entry_date_obj.isoformat() if entry_date_obj else note.title
-        heading = f"## {entry_date_str} ({note.id})"
-        cleaned_body = _strip_top_heading(note.content)
-        target_no_ext = note.rel_path.removesuffix(".md")
-        source_line = f"Source: [[{target_no_ext}|{note.rel_path}]] (id: `{note.id}`)"
-        section_text = f"{heading}\n\n{source_line}\n\n{cleaned_body}"
-        if not _holds_section(existing_body, section_text):
-            sections.append(section_text)
+        head, section = _note_section(note)
+        if _holds_section(existing_body, section):
+            continue
+        if head in held_body:
+            # An older text of this note stays above: say which one is current.
+            revised = t("cli.compact_memory.digest_revised", locale=locale, date=now_iso[:10])
+            section = f"{section.rstrip()}\n\n{revised}"
+        added.append(section.rstrip())
 
-    existing_tags = coerce_string_list(existing_meta.get("tags"))
-    merged_tags = list(existing_tags)
-    for req_tag in _DIGEST_TAGS:
-        if not any(t.casefold() == req_tag.casefold() for t in merged_tags):
-            merged_tags.append(req_tag)
+    merged_tags = _with_tags(existing_meta.get("tags"), _DIGEST_TAGS)
 
     metadata: dict[str, Any] = {
         **existing_meta,
         "id": digest_id,
-        "title": f"Journal Digest {month_bucket}",
+        # A title the person gave the digest is theirs.
+        "title": existing_meta.get("title") or f"Journal Digest {month_bucket}",
         # An existing value is kept as parsed: turning a YAML date into its
         # string form would rewrite a key compaction has no reason to touch.
         "created": existing_meta.get("created") or now_iso,
@@ -371,18 +397,33 @@ def _build_digest_content(
         "compacted_notes": compacted_list,
         _ARCHIVED_KEY: True,
     }
-    body_text = "\n\n".join(sections).strip() + "\n"
-    return digest_id, metadata, body_text
+    return digest_id, metadata, _completed_body(existing_body, month_bucket, added)
 
 
-def _with_trailing_newline(rendered: str, raw_text: str) -> str:
-    if rendered.endswith(("\n", "\r\n")):
-        return rendered
-    return rendered + ("\r\n" if "\r\n" in raw_text else "\n")
+def _completed_body(existing_body: str, month_bucket: str, added: list[str]) -> str:
+    """Return the digest body with ``added`` after it, its own text untouched."""
+    if not existing_body.strip():
+        return "\n\n".join([f"# Journal Digest {month_bucket}", *added]) + "\n"
+    if not added:
+        return existing_body
+    breaks = _unix_eols(existing_body[len(existing_body.rstrip("\r\n")) :]).count("\n")
+    gap = "\n" * max(0, _SECTION_GAP - breaks)
+    return existing_body + gap + "\n\n".join(added) + "\n"
+
+
+def _with_tags(value: Any, required: tuple[str, ...]) -> list[Any]:
+    """Return the tags of ``value`` with the ``required`` ones it lacks.
+
+    A written list keeps its own items, so that the edit only adds lines to it.
+    """
+    tags: list[Any] = list(value) if isinstance(value, list) else list(coerce_string_list(value))
+    held = {str(tag).strip().casefold() for tag in tags}
+    tags.extend(tag for tag in required if tag.casefold() not in held)
+    return tags
 
 
 def _render_existing_digest(
-    raw_existing: str, month_bucket: str, bucket_notes: list[Note], now_iso: str
+    raw_existing: str, month_bucket: str, bucket_notes: list[Note], now_iso: str, locale: str
 ) -> str:
     """Return the existing digest with the sections of ``bucket_notes`` added."""
     existing_meta, existing_body, has_bom = parse_preserving_bom_and_body_eols(raw_existing)
@@ -392,15 +433,15 @@ def _render_existing_digest(
         now_iso,
         existing_meta=existing_meta,
         existing_body=existing_body,
+        locale=locale,
     )
     # Only the keys compaction sets are rendered again; the rest of the
     # digest's frontmatter keeps its bytes, comments and key order.
-    rendered = serialize_preserving_frontmatter(raw_existing, metadata, body_text, has_bom=has_bom)
-    return _with_trailing_newline(rendered, raw_existing)
+    return serialize_preserving_frontmatter(raw_existing, metadata, body_text, has_bom=has_bom)
 
 
 def _render_new_digest(
-    month_bucket: str, bucket_notes: list[Note], now_iso: str
+    month_bucket: str, bucket_notes: list[Note], now_iso: str, locale: str
 ) -> tuple[str, str]:
     """Return the id and the text of a digest that does not exist yet."""
     digest_id, metadata, body_text = _build_digest_content(
@@ -409,8 +450,9 @@ def _render_new_digest(
         now_iso,
         existing_meta={},
         existing_body="",
+        locale=locale,
     )
-    return digest_id, _with_trailing_newline(serialize(metadata, body_text), "")
+    return digest_id, serialize(metadata, body_text)
 
 
 def _digest_refusal(
@@ -430,6 +472,9 @@ def _digest_refusal(
         vault_root, f"{_ARCHIVE_REL_DIR}/journal-{month_bucket}.md", settings=settings
     )
     read_hash: str | None = None
+    # Said here so that the preview refuses what the write would.
+    if target_path.parent.exists() and not target_path.parent.is_dir():
+        return _reason("archive_not_folder", locale), read_hash
     try:
         before: str | None = None
         if target_path.is_file():
@@ -437,9 +482,9 @@ def _digest_refusal(
             read_hash = sha256_bytes(raw)
             before = raw.decode("utf-8")
         if before is None:
-            after = _render_new_digest(month_bucket, bucket_notes, now_iso)[1]
+            after = _render_new_digest(month_bucket, bucket_notes, now_iso, locale)[1]
         else:
-            after = _render_existing_digest(before, month_bucket, bucket_notes, now_iso)
+            after = _render_existing_digest(before, month_bucket, bucket_notes, now_iso, locale)
     except (FrontmatterEditRefusedError, FrontmatterError, UnicodeDecodeError, OSError) as exc:
         return _cause(exc, locale), read_hash
     if not settings.block_secret_writes:
@@ -506,6 +551,7 @@ async def _write_monthly_digest(
     bucket_notes: list[Note],
     now_iso: str,
     read_hash: str | None,
+    locale: str,
 ) -> str:
     digest_rel_path = f"{_ARCHIVE_REL_DIR}/journal-{month_bucket}.md"
     op_ctx = OperationContext(
@@ -519,7 +565,9 @@ async def _write_monthly_digest(
     if read_hash is not None:
 
         def _mutate_digest(raw_existing: str) -> str:
-            return _render_existing_digest(raw_existing, month_bucket, bucket_notes, now_iso)
+            return _render_existing_digest(
+                raw_existing, month_bucket, bucket_notes, now_iso, locale
+            )
 
         await writer.mutate_note_atomic(
             digest_rel_path,
@@ -528,7 +576,7 @@ async def _write_monthly_digest(
             operation=op_ctx,
         )
     else:
-        digest_id, rendered = _render_new_digest(month_bucket, bucket_notes, now_iso)
+        digest_id, rendered = _render_new_digest(month_bucket, bucket_notes, now_iso, locale)
         await writer.write_note_atomic(
             digest_rel_path,
             rendered,
@@ -553,17 +601,13 @@ def _render_compacted_source(
     cannot be edited that way raises :class:`FrontmatterEditRefusedError`.
     """
     meta, body, has_bom = parse_preserving_bom_and_body_eols(raw_text)
-    tags = coerce_string_list(meta.get("tags"))
-    for required_tag in (_COMPACTED_TAG, _MEMORY_ARCHIVE_TAG):
-        if not any(t.casefold() == required_tag.casefold() for t in tags):
-            tags.append(required_tag)
+    tags = _with_tags(meta.get("tags"), (_COMPACTED_TAG, _MEMORY_ARCHIVE_TAG))
     meta["id"] = meta.get("id") or note_id
     meta["tags"] = tags
     meta["compacted_into"] = digest_rel_path
     meta["updated"] = now_iso
     meta[_ARCHIVED_KEY] = True
-    rendered = serialize_preserving_frontmatter(raw_text, meta, body, has_bom=has_bom)
-    return _with_trailing_newline(rendered, raw_text)
+    return serialize_preserving_frontmatter(raw_text, meta, body, has_bom=has_bom)
 
 
 def _partition_markable(
@@ -589,6 +633,21 @@ def _partition_markable(
     return markable, skipped
 
 
+class _DigestLostTextError(Exception):
+    """The digest on disk no longer holds the text of the note about to be marked."""
+
+
+def _digest_holds(vault_root: Path, settings: Settings, digest_rel_path: str, note: Note) -> bool:
+    """Whether the digest, as it is on disk now, holds the section of ``note``."""
+    target_path = resolve_vault_rel_target(vault_root, digest_rel_path, settings=settings)
+    try:
+        raw_text = read_bytes_with_windows_retry(target_path).decode("utf-8")
+        body = parse_preserving_bom_and_body_eols(raw_text)[1]
+    except (FrontmatterError, UnicodeDecodeError, OSError):
+        return False
+    return _holds_section(body, _note_section(note)[1])
+
+
 async def _mark_source_note_compacted(
     vault_root: Path,
     settings: Settings,
@@ -603,6 +662,10 @@ async def _mark_source_note_compacted(
         return False
 
     def _mutate_source(raw_text: str) -> str:
+        # Under the writer's locks, so that no Datacron process changes the digest
+        # between this look and the write of the mark.
+        if not _digest_holds(vault_root, settings, digest_rel_path, note):
+            raise _DigestLostTextError
         return _render_compacted_source(raw_text, note.id, digest_rel_path, now_iso)
 
     await writer.mutate_note_atomic(
@@ -636,6 +699,8 @@ def _conflict_reason(
         return _reason("note_vanished", locale, month=month_bucket)
     try:
         raw_text = read_bytes_with_windows_retry(target_path).decode("utf-8")
+        if parse_preserving_bom_and_body_eols(raw_text)[0].get("compacted_into") == digest_rel_path:
+            return _reason("note_marked_elsewhere", locale)
         _render_compacted_source(raw_text, note.id, digest_rel_path, now_iso)
     except (FrontmatterEditRefusedError, FrontmatterError, UnicodeDecodeError, OSError) as exc:
         return _reason("note_changed", locale, cause=_cause(exc, locale), month=month_bucket)
@@ -665,11 +730,16 @@ async def _apply_month(
         return None, skipped + _skipped_month(month_bucket, bucket_notes, refusal, locale)
     try:
         digest_rel = await _write_monthly_digest(
-            vault_root, settings, writer, month_bucket, bucket_notes, now_iso, read_hash
+            vault_root, settings, writer, month_bucket, bucket_notes, now_iso, read_hash, locale
         )
-    except (WriteConflictError, FileExistsError):
-        # Edited, created or removed by someone else since the check.
-        reason = _reason("summary_changed", locale, month=month_bucket)
+    except (WriteConflictError, FileExistsError) as exc:
+        # Edited, created or removed by someone else since the check. A folder
+        # that cannot be made raises the same error as a file already there.
+        digest_path = resolve_vault_rel_target(vault_root, digest_rel_path, settings=settings)
+        if isinstance(exc, FileExistsError) and not digest_path.is_file():
+            reason = str(exc)
+        else:
+            reason = _reason("summary_changed", locale, month=month_bucket)
         return None, skipped + _skipped_month(month_bucket, bucket_notes, reason, locale)
     except (
         FrontmatterEditRefusedError,
@@ -683,6 +753,24 @@ async def _apply_month(
         return None, skipped + _skipped_month(
             month_bucket, bucket_notes, _cause(exc, locale), locale
         )
+    marked, unmarked = await _mark_month(
+        vault_root, settings, writer, month_bucket, bucket_notes, digest_rel, now_iso, locale
+    )
+    return marked, skipped + unmarked
+
+
+async def _mark_month(
+    vault_root: Path,
+    settings: Settings,
+    writer: FilesystemVaultWriter,
+    month_bucket: str,
+    bucket_notes: list[Note],
+    digest_rel: str,
+    now_iso: str,
+    locale: str,
+) -> tuple[list[Note], list[SkippedCompactionNote]]:
+    """Mark the notes of a written digest; return those marked and what to report."""
+    skipped: list[SkippedCompactionNote] = []
     marked: list[Note] = []
     for note in bucket_notes:
         try:
@@ -691,6 +779,10 @@ async def _apply_month(
             )
         except FileNotFoundError:
             done = False
+        except _DigestLostTextError:
+            reason = _reason("summary_lost_text", locale, month=month_bucket)
+            skipped.append(SkippedCompactionNote(note.rel_path, reason))
+            continue
         except WriteConflictError:
             reason = _conflict_reason(
                 vault_root, settings, note, month_bucket, digest_rel, now_iso, locale
@@ -714,6 +806,11 @@ async def _apply_month(
         else:
             reason = _reason("note_vanished", locale, month=month_bucket)
             skipped.append(SkippedCompactionNote(note.rel_path, reason))
+    lost = [n for n in marked if not _digest_holds(vault_root, settings, digest_rel, n)]
+    if lost:
+        names = ", ".join(n.rel_path for n in lost)
+        reason = _reason("summary_lost_after", locale, notes=names)
+        skipped.append(SkippedCompactionNote(digest_rel, reason))
     return marked, skipped
 
 

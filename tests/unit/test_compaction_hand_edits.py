@@ -165,7 +165,7 @@ async def test_a_digest_edited_by_hand_is_completed_and_keeps_its_text(
     assert _figures(preview) == (1, [("2026-01", 1)], [])
     assert _figures(applied) == (1, [("2026-01", 1)], [])
     completed = digest.read_bytes()
-    assert _body(completed).startswith(_body(edited).rstrip())
+    assert _body(completed).startswith(_body(edited))
     assert b"Second entry." in completed
 
 
@@ -275,6 +275,8 @@ async def test_a_run_interrupted_before_the_marking_loses_no_text(
     assert (b"Added after the interruption." in digest) is edited
     # An unchanged note is not written twice.
     assert digest.count(b"First text.") == (2 if edited else 1)
+    # An older text stays, and the newer one says that it replaces it.
+    assert (b"it replaces the earlier section" in digest) is edited
 
 
 async def test_a_copy_made_after_its_original_was_archived_is_not_marked_unread(
@@ -294,3 +296,235 @@ async def test_a_copy_made_after_its_original_was_archived_is_not_marked_unread(
     digest = vaults.path(_DIGEST_REL).read_bytes()
     assert b"Original text." in digest
     assert b"Text of the copy." in digest
+
+
+async def _interrupted(vaults: _Vaults, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Archive up to the digest, then stop before the first note is marked."""
+
+    def stop() -> None:
+        raise RuntimeError("interrupted")
+
+    with monkeypatch.context() as patch:
+        _before_call(patch, "_mark_source_note_compacted", stop)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            await vaults.run()
+
+
+def _lose_digest(digest: Path, change: str) -> None:
+    if change == "deleted":
+        digest.unlink()
+    else:
+        digest.write_bytes(b"My text of January\r\n")
+
+
+@pytest.mark.parametrize("dual", [False, True])
+@pytest.mark.parametrize("change", ["overwritten", "deleted"])
+@pytest.mark.parametrize("marks_before", [0, 1])
+async def test_a_digest_lost_after_its_write_stops_the_marking(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    dual: bool,
+    change: str,
+    marks_before: int,
+) -> None:
+    vaults = _Vaults(tmp_path, dual=dual)
+    first = await vaults.write(_NOTE_REL, 1, "First entry.")
+    second = await vaults.write("_memory/journal/2026-01-20.md", 2, "Second entry.")
+    untouched = second.read_bytes()
+    digest = vaults.path(_DIGEST_REL)
+    calls: list[int] = []
+
+    def act() -> None:
+        if len(calls) == marks_before:
+            _lose_digest(digest, change)
+        calls.append(1)
+
+    with monkeypatch.context() as patch:
+        _before_call(patch, "_mark_source_note_compacted", act)
+        report = await vaults.run()
+
+    lost = _reason("summary_lost_text", month="2026-01")
+    assert _reasons(report)["_memory/journal/2026-01-20.md"] == lost
+    assert second.read_bytes() == untouched
+    assert report.compacted_count == marks_before
+    if marks_before:
+        # The note marked before the loss is named with the digest that lost it.
+        assert _reasons(report)[_DIGEST_REL] == _reason("summary_lost_after", notes=_NOTE_REL)
+    else:
+        assert _reasons(report)[_NOTE_REL] == lost
+        assert b"compacted_into" not in first.read_bytes()
+
+    await vaults.run()
+
+    assert b"compacted_into" in second.read_bytes()
+    assert b"Second entry." in digest.read_bytes()
+
+
+@pytest.mark.parametrize("change", ["overwritten", "deleted"])
+async def test_a_digest_lost_after_the_last_mark_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    vaults = _Vaults(tmp_path)
+    await vaults.write(_NOTE_REL, 1)
+    mark = memory_compaction._mark_source_note_compacted
+
+    async def mark_then_lose(*args: Any) -> bool:
+        done = await mark(*args)
+        _lose_digest(vaults.path(_DIGEST_REL), change)
+        return done
+
+    monkeypatch.setattr(memory_compaction, "_mark_source_note_compacted", mark_then_lose)
+
+    report = await vaults.run()
+
+    assert _reasons(report) == {_DIGEST_REL: _reason("summary_lost_after", notes=_NOTE_REL)}
+    assert report.compacted_count == 1
+
+
+@pytest.mark.parametrize("shape", _SHAPES)
+async def test_a_digest_keeps_its_title_its_properties_and_its_indentation(
+    tmp_path: Path, shape: str
+) -> None:
+    vaults = _Vaults(tmp_path)
+    await vaults.write(_NOTE_REL, 1)
+    await vaults.run()
+    digest = vaults.path(_DIGEST_REL)
+    head, body = digest.read_bytes().split(b"\n---\n", 1)
+    lines = [
+        b"title: January, the trip to Lyon" if line.startswith(b"title:") else line
+        for line in head.split(b"\n")
+    ]
+    data = b"\n".join([*lines, b"mood: good  # by hand"])
+    data += b"\n---\n    code by hand\n" + body + b"last line  "
+    if shape == "crlf":
+        data = data.replace(b"\n", b"\r\n")
+    if shape == "bom":
+        data = _BOM + data
+    digest.write_bytes(data)
+    await vaults.write("_memory/journal/2026-01-20.md", 2, "Second entry.")
+
+    await vaults.run()
+
+    completed = digest.read_bytes()
+    assert b"title: January, the trip to Lyon" in completed
+    assert b"mood: good  # by hand" in completed
+    assert _body(completed).startswith(_body(data))
+    assert b"Second entry." in completed
+
+
+@pytest.mark.parametrize(
+    ("body", "kept"),
+    [
+        ("# Call Paul back before Friday", "### Call Paul back before Friday"),
+        ("# Monday ##\n\nText.", "### Monday\n\nText."),
+        ("    code by hand\nand text", "    code by hand\nand text"),
+        ("# 2026-01-10\n\nText.", "(id: `01J00000000000000000000901`)\n\nText."),
+    ],
+)
+async def test_the_digest_holds_the_first_heading_and_the_indentation(
+    tmp_path: Path, body: str, kept: str
+) -> None:
+    vaults = _Vaults(tmp_path)
+    await vaults.write(_NOTE_REL, 1, body)
+
+    report = await vaults.run()
+
+    assert report.compacted_count == 1
+    assert kept in vaults.path(_DIGEST_REL).read_text(encoding="utf-8")
+
+
+async def test_a_heading_edited_after_a_stopped_run_reaches_the_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vaults = _Vaults(tmp_path)
+    note = await vaults.write(_NOTE_REL, 1, "# Monday")
+    await _interrupted(vaults, monkeypatch)
+    note.write_bytes(note.read_bytes().replace(b"# Monday", b"# Meeting moved, room 4"))
+
+    await vaults.run()
+
+    digest = vaults.path(_DIGEST_REL).read_text(encoding="utf-8")
+    assert "### Meeting moved, room 4" in digest
+    assert digest.count("it replaces the earlier section") == 1
+    assert digest.index("### Monday") < digest.index("### Meeting moved")
+
+
+async def test_a_digest_that_cannot_be_created_gives_the_system_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vaults = _Vaults(tmp_path)
+    await vaults.write(_NOTE_REL, 1)
+
+    async def refuse(*args: Any) -> str:
+        raise FileExistsError("cannot make the folder")
+
+    monkeypatch.setattr(memory_compaction, "_write_monthly_digest", refuse)
+
+    report = await vaults.run()
+
+    assert _reasons(report)[_DIGEST_REL] == "cannot make the folder"
+
+
+async def test_an_archive_folder_that_is_a_file_is_named_by_preview_and_run(
+    tmp_path: Path,
+) -> None:
+    vaults = _Vaults(tmp_path)
+    note = await vaults.write(_NOTE_REL, 1)
+    before = note.read_bytes()
+    vaults.path("_memory/archive").write_text("a file\n", encoding="utf-8")
+
+    for dry_run in (True, False):
+        report = await vaults.run(dry_run=dry_run)
+        assert _reasons(report)[_DIGEST_REL] == _reason("archive_not_folder")
+        assert report.compacted_count == 0
+    assert note.read_bytes() == before
+
+
+async def test_a_note_marked_by_another_run_is_said_to_be(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vaults = _Vaults(tmp_path)
+    note = await vaults.write(_NOTE_REL, 1)
+
+    def other_run() -> None:
+        marked = memory_compaction._render_compacted_source(
+            note.read_bytes().decode("utf-8"), "unused", _DIGEST_REL, "2026-06-01T00:00:00+00:00"
+        )
+        note.write_bytes(marked.encode("utf-8"))
+
+    _before_call(monkeypatch, "_mark_source_note_compacted", other_run)
+
+    report = await vaults.run()
+
+    assert _reasons(report) == {_NOTE_REL: _reason("note_marked_elsewhere")}
+
+
+@pytest.mark.parametrize("eol", [b"\n", b"\r\n"])
+async def test_marking_adds_lines_to_the_header_and_nothing_else(
+    tmp_path: Path, eol: bytes
+) -> None:
+    vaults = _Vaults(tmp_path)
+    note = vaults.path(_NOTE_REL)
+    note.parent.mkdir(parents=True)
+    written = [
+        b"---",
+        b"id: 01J000000000000000000009001",
+        b"tags:",
+        b"  - trip  # booked by Anna",
+        b"  # ask Paul",
+        b"  - 2026",
+        b"---",
+        b"No final newline.",
+    ]
+    note.write_bytes(eol.join(written))
+
+    report = await vaults.run()
+
+    assert report.compacted_count == 1
+    marked = note.read_bytes()
+    assert not marked.endswith(b"\n")
+    lines = marked.split(eol)
+    remaining = iter(lines)
+    # Every written line is still there, in its order.
+    assert all(line in remaining for line in written)
+    assert b"  - archive/compacted" in lines

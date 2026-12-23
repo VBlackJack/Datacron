@@ -531,7 +531,6 @@ _SPLITLINES_ALLOWED_CALLS = {
     "core/operation_log.py": 3,
     "indexing/ripgrep.py": 1,
     "mcp/tools/write_validation.py": 2,
-    "memory_compaction.py": 1,
     "organization/library.py": 1,
     "organization/library_workbench.py": 3,
     "organization/planner.py": 1,

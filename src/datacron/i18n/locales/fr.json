@@ -368,8 +368,13 @@
         "note_vanished": "son texte est dans le digest de {month}, mais le fichier n'était plus là pour être marqué",
         "note_changed": "{cause} ; le digest de {month} contient le texte lu avant ce changement",
         "note_edited": "ce fichier a changé pendant l'exécution, elle l'a donc laissé tel quel (le digest de {month} contient le texte lu avant ce changement) ; relancez l'archivage pour ce qui reste",
-        "summary_changed": "le digest de {month} a changé pendant l'exécution, rien n'y a donc été ajouté ; relancez"
+        "summary_changed": "le digest de {month} a changé pendant l'exécution, rien n'y a donc été ajouté ; relancez l'archivage",
+        "summary_lost_text": "le digest de {month} a changé pendant l'exécution et ne contient plus ce texte, ce fichier n'a donc pas été marqué ; relancez l'archivage",
+        "summary_lost_after": "ce digest a changé pendant l'exécution et ne contient plus le texte de notes déjà marquées comme archivées : {notes}. Leur texte est toujours dans ces fichiers : recopiez-le dans le digest",
+        "note_marked_elsewhere": "une autre exécution a marqué ce fichier comme archivé pendant celle-ci",
+        "archive_not_folder": "le dossier d'archive de la mémoire est un fichier, aucun digest ne peut y être écrit"
       },
+      "digest_revised": "_Texte de cette note tel qu'archivé le {date} ; il remplace la section précédente de même titre._",
       "skipped_item": "  [ignoré] {rel_path} : {reason}",
       "help": "Consolide les anciennes notes de _memory/journal/ en digests d'archive mensuels.",
       "older_than_help": "Consolide les notes de journal plus anciennes que ce nombre de jours.",
