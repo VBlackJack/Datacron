@@ -14,6 +14,9 @@ This guide explains how to use Datacron day to day from Claude, once installatio
 graphical control panel (`datacron companion` on `127.0.0.1`). You work in natural
 language, and your assistant calls the Datacron tools for you.
 
+Looking for what to say to your assistant? Start with [Concrete requests](#concrete-requests),
+then [Review and undo](#review-what-was-written-the-companion-memory-inbox).
+
 ## The mental model in one minute
 
 Datacron gives your AI assistant a memory that lasts between conversations: it saves

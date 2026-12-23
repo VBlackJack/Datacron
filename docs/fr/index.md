@@ -12,12 +12,13 @@ maintient un vault Markdown depuis Claude, sans envoyer le vault complet dans le
 
 | Document | Pour quoi |
 |---|---|
+| [Installer sous Windows (commence ici)](installation-windows.md) | Installeur `Datacron-Setup.exe` : double-clic, sans Python, enregistrement automatique des clients, raccourci `Datacron Companion`, réinstallation, silencieux, désinstallation. |
+| [Guide utilisateur](user-guide.md) | Usage quotidien depuis ton assistant : recherche, lecture, écriture, supervision, métadonnées de provenance (`source_vault`, `writable`) et exemples de demandes. |
+| [Sauvegarde, export et import](backup-and-transfer.md) | `datacron export`, `import` et `backup` : contenu des archives, destinations, planification, rétention et restauration. |
+| [Questions fréquentes](faq.md) | Correctifs par symptôme pour le choix du vault, l'écriture, les clients, la fraîcheur de l'index, reset, la désinstallation et les logs. |
 | [README](../../README.fr.md) | Vue d'ensemble, capacités, mesures actuelles. |
 | [Guide d'installation et de configuration](setup.md) | Installer, initialiser un vault (Single-Vault, Dual-Vault ou Multi-Vault), brancher les clients MCP, lancer `datacron companion`, exécuter `migrate-memory`, `graph-health`, `compact-memory` et `config get/set`. |
 | [Utiliser Datacron avec Ollama](ollama.md) | Relier Ollama au serveur MCP stdio de Datacron avec un pont explicite et des limites de preuve documentées. |
-| [Installation sous Windows (installeur)](installation-windows.md) | Installeur `Datacron-Setup.exe` : double-clic, sans Python, enregistrement automatique des clients, raccourci `Datacron Companion`, réinstallation, silencieux, désinstallation. |
-| [Questions fréquentes](faq.md) | Correctifs par symptôme pour le choix du vault, l'écriture, les clients, la fraîcheur de l'index, reset, la désinstallation et les logs. |
-| [Guide utilisateur](user-guide.md) | Usage quotidien depuis ton assistant : recherche, lecture, écriture, supervision, métadonnées de provenance (`source_vault`, `writable`) et exemples de demandes. |
 | [Discipline mémoire](memory-discipline.md) | Initialisation commune, fiches personnes, suivi sourcé et diagnostic des clients. |
 | [Profil d'outils essentiel](essential-profile.md) | La surface de 5 outils (`remember`, `recall`, `what_changed`, `get_note`, `get_health`), choisie avec `DATACRON_TOOL_PROFILE` ou `datacron setup --tool-profile`. |
 
@@ -38,7 +39,6 @@ maintient un vault Markdown depuis Claude, sans envoyer le vault complet dans le
 | [Frontière de sécurité](security-boundary.md) | Confinement lecture/écriture, plafonds verrouillés `policy.yaml`, `block_secret_writes`, garanties, modèle de menace local. |
 | [Scrubber d'intégrité](integrity-scrubber.md) | Détection de corruption silencieuse, sentinelles, passes de scrub. |
 | [Santé opérationnelle et durabilité](operational-health.md) | Mode lecture seule certifié, politique de durabilité, `get_health`, `doctor`, `stats`, `scan-secrets`, `check`. |
-| [Sauvegarde, export et import](backup-and-transfer.md) | `datacron export`, `import` et `backup` : contenu des archives, destinations, planification, rétention et restauration. |
 | [Guide d'adoption en entreprise](enterprise-adoption.md) | Profils de déploiement (`enterprise-readonly`, `team-runbook`), `policy`/`template`, `doctor --support-bundle`, `stats`, `scan-secrets`, `check`, `audit export` et gabarit de gouvernance. |
 
 ## Travailler au quotidien

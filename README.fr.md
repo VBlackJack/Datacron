@@ -559,10 +559,12 @@ Sommaire complet : [docs/fr/index.md](https://github.com/VBlackJack/Datacron/blo
 
 Pour démarrer :
 
+- [Installer sous Windows (commence ici)](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/installation-windows.md)
+- [Guide utilisateur](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/user-guide.md)
+- [Sauvegarde, export et import](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/backup-and-transfer.md)
+- [Questions fréquentes](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/faq.md)
 - [Guide d'installation et de configuration](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/setup.md)
 - [Utiliser Datacron avec Ollama](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/ollama.md)
-- [Questions fréquentes](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/faq.md)
-- [Guide utilisateur](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/user-guide.md)
 - [Bibliothèque hors ligne et consolidation des notes](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/human-library.md)
 - [Mémoire quotidienne, personnes et engagements](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/memory-discipline.md)
 - [Profil d'outils essentiel](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/essential-profile.md)
@@ -577,7 +579,6 @@ Références techniques :
 - [Frontière de sécurité](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/security-boundary.md)
 - [Scrubber d'intégrité](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/integrity-scrubber.md)
 - [Santé opérationnelle et durabilité](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/operational-health.md)
-- [Sauvegarde, export et import](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/backup-and-transfer.md)
 - [Guide d'adoption en entreprise](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/enterprise-adoption.md)
 - [Contrat de fraîcheur](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/freshness-contract-v1.md)
 

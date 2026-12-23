@@ -552,10 +552,12 @@ Full index: [docs/en/index.md](https://github.com/VBlackJack/Datacron/blob/main/
 
 To get started:
 
+- [Install on Windows (start here)](https://github.com/VBlackJack/Datacron/blob/main/docs/en/installation-windows.md)
+- [User guide](https://github.com/VBlackJack/Datacron/blob/main/docs/en/user-guide.md)
+- [Backup, export and import](https://github.com/VBlackJack/Datacron/blob/main/docs/en/backup-and-transfer.md)
+- [Frequently asked questions](https://github.com/VBlackJack/Datacron/blob/main/docs/en/faq.md)
 - [Installation and configuration guide](https://github.com/VBlackJack/Datacron/blob/main/docs/en/setup.md)
 - [Use Datacron with Ollama](https://github.com/VBlackJack/Datacron/blob/main/docs/en/ollama.md)
-- [Frequently asked questions](https://github.com/VBlackJack/Datacron/blob/main/docs/en/faq.md)
-- [User guide](https://github.com/VBlackJack/Datacron/blob/main/docs/en/user-guide.md)
 - [Offline library and note consolidation](https://github.com/VBlackJack/Datacron/blob/main/docs/en/human-library.md)
 - [Daily memory, people, and commitments](https://github.com/VBlackJack/Datacron/blob/main/docs/en/memory-discipline.md)
 - [Essential tool profile](https://github.com/VBlackJack/Datacron/blob/main/docs/en/essential-profile.md)
@@ -570,7 +572,6 @@ Technical references:
 - [Security boundary](https://github.com/VBlackJack/Datacron/blob/main/docs/en/security-boundary.md)
 - [Integrity scrubber](https://github.com/VBlackJack/Datacron/blob/main/docs/en/integrity-scrubber.md)
 - [Operational health and durability](https://github.com/VBlackJack/Datacron/blob/main/docs/en/operational-health.md)
-- [Backup, export and import](https://github.com/VBlackJack/Datacron/blob/main/docs/en/backup-and-transfer.md)
 - [Enterprise adoption guide](https://github.com/VBlackJack/Datacron/blob/main/docs/en/enterprise-adoption.md)
 - [Freshness contract](https://github.com/VBlackJack/Datacron/blob/main/docs/en/freshness-contract-v1.md)
 
