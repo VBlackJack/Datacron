@@ -24,11 +24,12 @@ import contextlib
 import logging
 import os
 import shutil
+import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final, NoReturn
+from typing import Any, Final, NoReturn, cast
 
 import pytest
 from pydantic.fields import FieldInfo
@@ -46,6 +47,7 @@ from datacron import setup_wizard
 from datacron.cli_locale import ENV_CLI_LANG
 from datacron.companion import api as companion_api
 from datacron.config_contract import ENV_COMPANION_CONFIG
+from datacron.core import logger as logger_module
 from datacron.core import policy as policy_mod
 from datacron.core.config import Settings, reset_settings_cache
 from datacron.core.hashing import hash_text
@@ -146,8 +148,8 @@ def _no_real_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _logging_ends_with_the_invocation(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Stop the logging a command line invocation configured, while its stream is open.
+def _logging_outlives_no_captured_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hand the logger's error stream back before ``CliRunner`` closes the one it captured.
 
     The logger binds the error stream of the moment for the life of the process. A real
     process keeps it open to its end; ``CliRunner`` closes it after each invocation, and a
@@ -156,16 +158,19 @@ def _logging_ends_with_the_invocation(monkeypatch: pytest.MonkeyPatch) -> None:
     isolation = CliRunner.isolation
 
     @contextlib.contextmanager
-    def stopping(runner: CliRunner, *args: Any, **kwargs: Any) -> Iterator[Any]:
-        configured = bool(logging.getLogger("datacron").handlers)
+    def handing_back(runner: CliRunner, *args: Any, **kwargs: Any) -> Iterator[Any]:
+        outside = sys.stderr
         with isolation(runner, *args, **kwargs) as streams:
+            captured = sys.stderr
             try:
                 yield streams
             finally:
-                if not configured:
-                    shutdown_logging()
+                listener = logger_module._listener
+                for handler in listener.handlers if listener is not None else ():
+                    if getattr(handler, "stream", None) is captured:
+                        cast("logging.StreamHandler[Any]", handler).setStream(outside)
 
-    monkeypatch.setattr(CliRunner, "isolation", stopping)
+    monkeypatch.setattr(CliRunner, "isolation", handing_back)
 
 
 @pytest.fixture(autouse=True)
