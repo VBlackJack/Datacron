@@ -47,7 +47,8 @@ function home(notes, targets, changes) {
   Object.assign(state.readiness, changes || {});
   return state;
 }
-const ids = ["home-cta-vaults", "home-cta-sync", "home-cta-connect", "home-cta-search"];
+const ids = ["home-cta-vaults", "home-cta-sync", "home-cta-connect", "home-cta-search",
+  "home-cta-settings"];
 const shown = () => ({
   verdict: byId("home-verdict").textContent,
   primary: ids.filter((id) => byId(id).className === "btn btn-primary"),
@@ -74,6 +75,14 @@ out.ready = draw(home(2, [entry("A", "registered_this_vault"),
   entry("A", "registered_this_vault"), entry("B", "registered_this_vault")]));
 out.clients = byId("stat-clients").textContent;
 out.unnamed = draw(home(1, [entry("A", "registered_vault_unspecified")]));
+out.unnamedKind = byId("home-status-badge").className;
+const invalid = home(2, [entry("A", "registered_this_vault")]);
+invalid.vault_config_snapshot.valid = false;
+out.invalid = draw(invalid);
+const went = [];
+activateTab = (name) => went.push(name);
+await click("home-cta-settings");
+out.went = went;
 out.gone = draw(home(2, [entry("A", "registered_this_vault")],
   { folder_missing: { path: "D:/gone" } }));
 """,
@@ -95,8 +104,14 @@ out.gone = draw(home(2, [entry("A", "registered_this_vault")],
     assert out["ready"]["steps"] == ["Done", "Optional", "Done", "Done"]
     assert out["ready"]["open"] is False
     assert out["clients"] == "2"
-    assert out["unnamed"]["verdict"].startswith("Ready: 1 note in the index.")
-    assert "does not name its folder" in out["unnamed"]["verdict"]
+    assert out["unnamed"]["verdict"] == (
+        "The entry of your AI assistant does not name its folder, so it may serve another one."
+    )
+    assert out["unnamed"]["primary"] == ["home-cta-connect"]
+    assert out["unnamedKind"] == "badge badge-warn"
+    assert out["invalid"]["verdict"].startswith("VAULT.yaml is invalid")
+    assert out["invalid"]["primary"] == ["home-cta-settings"]
+    assert out["went"] == ["settings"]
     assert out["gone"]["steps"] == ["", "Optional", "", ""]
     assert out["gone"]["primary"] == ["home-cta-vaults"]
 
@@ -123,8 +138,21 @@ out.failed = [...read(), byId("status-error").textContent];
 routes["/api/inbox"] = () => answer(1);
 await click("btn-global-refresh");
 out.refreshed = read();
+// The person had narrowed the inbox earlier: Review shows what Home counted.
+byId("chk-inbox-unreviewed").checked = false;
+byId("sel-inbox-since").value = "24h";
+byId("inp-inbox-actor").value = "someone";
+byId("inp-inbox-note").value = "a.md";
+byId("inp-inbox-tool").value = "append_journal";
+const asked = [];
+const served = apiCall;
+apiCall = (path, ...rest) => { asked.push(path); return served(path, ...rest); };
+const went = [];
+const open = activateTab;
+activateTab = (name, focus) => { went.push(name); open(name, focus); };
 await click("home-cta-inbox");
-out.asked = calls.filter((c) => c[0] === "/api/inbox").length;
+out.asked = asked;
+out.went = went;
 """,
     )
 
@@ -133,7 +161,50 @@ out.asked = calls.filter((c) => c[0] === "/api/inbox").length;
     assert out["none"] == [False, "Nothing to review."]
     assert out["failed"] == [True, "", ""]
     assert out["refreshed"] == [False, "1 change to review."]
-    assert out["asked"] >= 5
+    assert out["asked"] == ["/api/inbox?unreviewed=true&since=all"]
+    assert out["went"] == ["inbox"]
+
+
+@needs_node
+def test_the_count_is_a_light_read_and_leaves_with_a_missing_folder(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const asked = [];
+const served = apiCall;
+apiCall = (path, ...rest) => { asked.push(path); return served(path, ...rest); };
+routes["/api/inbox"] = () => [200, { total: 3 }];
+await loadReviewCount();
+out.query = asked[asked.length - 1];
+out.before = byId("home-review").hidden;
+const gone = copy(STATE);
+gone.readiness.folder_missing = { field: "vault_path", path: "D:/gone" };
+gone.readiness.vault_ready = false;
+routes["/api/state"] = () => [200, gone];
+routes["/api/sync"] = () => [400, { error: "gone", code: "folder_missing" }];
+await click("btn-sync-inc");
+out.after = [byId("home-review").hidden, byId("home-review-text").textContent];
+""",
+    )
+
+    assert out["query"] == "/api/inbox?unreviewed=true&since=all&count_only=true"
+    assert out["before"] is False
+    assert out["after"] == [True, ""]
+
+
+@needs_node
+def test_a_count_that_finds_no_panel_says_it_has_stopped(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+routes["/api/inbox"] = () => { throw new TypeError("Failed to fetch"); };
+await loadReviewCount();
+out.stopped = [byId("stopped-banner").hidden, byId("home-status-badge").textContent,
+  byId("status-error").textContent, byId("home-review").hidden];
+""",
+    )
+
+    assert out["stopped"] == [False, "Disconnected", "", True]
 
 
 def test_home_says_what_datacron_is_and_names_the_languages() -> None:

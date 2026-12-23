@@ -303,6 +303,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "progress_sync",
             "progress_rebuild",
             "progress_migration",
+            "progress_cleanup",
             "progress_compaction",
             "progress_named",
             "progress",
@@ -338,6 +339,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "status_dual",
             "status_single",
             "status_profile_invalid",
+            "status_config_invalid",
+            "status_assistant_unnamed",
             "status_folder_missing",
             "status_no_note",
             "status_no_assistant",
@@ -415,7 +418,9 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "verdict_other_folders",
             "verdict_unreadable",
             "verdict_ready",
-            "verdict_ready_unnamed",
+            "verdict_unnamed",
+            "verdict_config_invalid",
+            "cta_settings",
             "verdict_notes_one",
             "verdict_notes_other",
             "verdict_assistants_one",
@@ -2301,15 +2306,18 @@ def _backup_view(
             # A command naming a folder that is gone would configure the wrong thing.
             if view["documents_excluded"] and not folder_gone:
                 view["docs_command"] = _include_documents_command(profile, lang)
+                if configure_command(profile.vault_root, profile.memory_root) is None:
+                    view["docs_command_is_notice"] = True
             if health.state == "incomplete":
                 view["missing"] = _missing_names(profile, settings)
     if status is None or health.state == "moved":
         if folder_gone:
             view["command_hidden"] = True
         else:
-            view["command"] = configure_command(vault_root, settings.memory_root) or t(
-                "backup.notice.invisible_name", locale=lang
-            )
+            command = configure_command(vault_root, settings.memory_root)
+            view["command"] = command or t("backup.notice.invisible_name", locale=lang)
+            if command is None:
+                view["command_is_notice"] = True
     return view
 
 

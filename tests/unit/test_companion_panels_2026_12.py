@@ -20,9 +20,11 @@ from pathlib import Path
 
 import pytest
 
+from datacron.companion import api as companion_api
 from datacron.companion.api import companion_i18n_bundle
 from datacron.companion.theme import verify_theme_wcag_aa
 from datacron.companion.ui import render_companion_html
+from datacron.core.config import Settings
 
 from .test_audit_20261221_companion import _run_page, needs_node
 
@@ -207,3 +209,38 @@ out.fine = [rows(), byId("doctor-todo").textContent, byId("doctor-todo").hidden]
     assert "OK" in out["none"][2]
     assert [row[0] for row in out["fine"][0]] == ["OK", "OK"]
     assert out["fine"][1:] == ["", True]
+
+
+@needs_node
+def test_a_notice_in_place_of_a_command_has_no_copy_button(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const read = () => ["btn-copy-backup-command", "btn-copy-docs-command", "backup-command-where"]
+  .map((id) => byId(id).hidden);
+renderBackup({ state: "none", command: "A folder name...", command_is_notice: true });
+out.command = read();
+renderBackup({ state: "ok", documents_excluded: true, docs_command: "A folder name...",
+  docs_command_is_notice: true });
+out.docs = read();
+""",
+    )
+
+    assert out["command"] == [True, True, True]
+    assert out["docs"] == [True, True, True]
+
+
+@pytest.mark.parametrize("shown", [True, False])
+def test_the_backup_view_says_when_it_holds_no_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shown: bool
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    if not shown:
+        # A folder name with an invisible character, without creating one on disk.
+        monkeypatch.setattr(companion_api, "configure_command", lambda _vault, _memory: None)
+
+    view = companion_api._backup_view(vault, Settings(vault_root=vault), "en")
+
+    assert view["state"] == "none"
+    assert view.get("command_is_notice", False) is not shown

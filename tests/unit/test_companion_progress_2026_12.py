@@ -15,12 +15,14 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
 from datacron.companion.api import companion_i18n_bundle
 from datacron.companion.ui import render_companion_html
+from datacron.i18n import t
 
 from .test_audit_20261221_companion import _run_page, needs_node
 
@@ -160,7 +162,7 @@ out.tries = tries;
 """,
     )
 
-    assert out["said"] == ["This list could not be loaded.", "Try again"]
+    assert out["said"] == ["This could not be loaded.", "Try again"]
     assert out["tries"] == 2
 
 
@@ -182,3 +184,171 @@ out.banner = byId("profile-banner").textContent;
     )
 
     assert out["banner"] == "Autre C:/p.json bad"
+
+
+@needs_node
+def test_another_panel_on_the_same_port_does_not_clear_the_notice(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+routes["/api/state"] = () => { throw new TypeError("Failed to fetch"); };
+await click("btn-global-refresh");
+routes["/api/state"] = () => [403, { error: "Old page." }];
+await click("btn-global-refresh");
+out.after = [byId("stopped-banner").hidden, byId("home-status-badge").textContent,
+  byId("status-error").textContent];
+""",
+    )
+
+    assert out["after"] == [False, "Disconnected", "Error: Old page."]
+    assert t("companion.errors.invalid_token", locale="en") == (
+        "This page belongs to an earlier Companion. Close it and use the newest window."
+    )
+    assert "Companion précédent" in t("companion.errors.invalid_token", locale="fr")
+
+
+@needs_node
+def test_removing_the_migrated_source_is_not_called_a_copy(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+routes["/api/migrate"] = () => {
+  out.line = byId("status-progress").textContent;
+  return [200, { migration: { source_cleaned: true } }];
+};
+await click("btn-cleanup-only");
+""",
+    )
+
+    assert out["line"] == (
+        "Checking the memory vault, then removing the source. Keep this window open."
+    )
+
+
+@needs_node
+def test_a_failed_search_leaves_nothing_of_the_one_before(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+routes["/api/search"] = () => [200, { results: [{ note_rel_path: "about-A.md" }] }];
+await click("btn-search-run");
+out.first = byId("search-preview-box").hidden;
+let focused = 0;
+byId("search-results-list").focus = () => { focused += 1; };
+routes["/api/search"] = () => {
+  out.label = byId("status-progress").textContent;
+  return [500, { error: "boom" }];
+};
+await click("btn-search-run");
+out.failed = [byId("search-preview-box").hidden, LAST_SEARCH_RES];
+byId("search-results-list").children[1].listeners.click.forEach((fn) => fn());
+await settle();
+out.retried = [out.label, focused];
+""",
+    )
+
+    assert out["first"] is False
+    assert out["failed"] == [True, None]
+    assert out["retried"] == ["Loading...", 1]
+    html = render_companion_html("t", i18n=companion_i18n_bundle("en"), nonce="n")
+    assert 'id="search-results-list" tabindex="-1"' in html
+
+
+@needs_node
+@pytest.mark.parametrize(
+    ("tab", "route", "button", "box", "filled", "cache"),
+    [
+        (
+            "history",
+            "/api/history",
+            "btn-history-reload",
+            "history-output",
+            {"operations": [{"timestamp": "t", "tool": "x", "rel_path": "a.md"}]},
+            "HISTORY_CACHE",
+        ),
+        (
+            "graph",
+            "/api/graph-health",
+            "btn-graph-analyze",
+            "graph-output",
+            {"broken_link_count": 0, "orphan_note_count": 0, "cross_vault_link_count": 0},
+            "GRAPH_CACHE",
+        ),
+        (
+            "search",
+            "/api/search",
+            "btn-search-run",
+            "search-results-list",
+            {"results": [{"note_rel_path": "a.md"}]},
+            "LAST_SEARCH_RES",
+        ),
+    ],
+)
+def test_a_reload_that_fails_says_so_in_the_page(
+    tmp_path: Path,
+    tab: str,
+    route: str,
+    button: str,
+    box: str,
+    filled: dict[str, object],
+    cache: str,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        f"""
+routes["{route}"] = () => [200, {json.dumps(filled)}];
+await click("{button}");
+activePage = {{ id: "tab-{tab}" }};
+routes["{route}"] = () => [500, {{ error: "boom" }}];
+await click("btn-global-refresh");
+out.said = byId("{box}").children.map((c) => c.textContent);
+out.cache = {cache};
+""",
+    )
+
+    assert out["said"] == ["This could not be loaded.", "Try again"]
+    assert out["cache"] is None
+
+
+@needs_node
+@pytest.mark.parametrize(
+    ("route", "button", "box"),
+    [
+        ("/api/doctor", "btn-doctor-run", "doctor-output"),
+        ("/api/graph-health", "btn-graph-analyze", "graph-output"),
+        ("/api/search", "btn-search-run", "search-results-list"),
+    ],
+)
+def test_with_no_vault_a_failed_load_asks_for_a_folder(
+    tmp_path: Path, route: str, button: str, box: str
+) -> None:
+    out = _run_page(
+        tmp_path,
+        f"""
+APP_STATE.readiness.vault_ready = false;
+routes["{route}"] = () => [400, {{ error: "no vault" }}];
+await click("{button}");
+out.said = byId("{box}").textContent;
+""",
+    )
+
+    assert out["said"] == "Choose a notes folder first."
+
+
+@needs_node
+def test_a_folder_that_is_gone_offers_no_retry_and_blanks_no_card(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const refuse = () => [400, { error: "gone", code: "folder_missing" }];
+routes["/api/inbox"] = refuse;
+routes["/api/search"] = refuse;
+await click("btn-inbox-reload");
+out.inbox = [byId("inbox-list").textContent, byId("inbox-list").children.length];
+await click("btn-search-run");
+out.search = byId("search-results-list").children.map((c) => c.getAttribute("data-i18n"));
+""",
+    )
+
+    assert out["inbox"] == ["", 0]
+    assert out["search"] == ["search.results_hint"]

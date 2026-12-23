@@ -410,6 +410,7 @@ _HTML_BODY: Final[str] = """
           <button class="btn" id="home-cta-sync" data-i18n="home.cta_sync"></button>
           <button class="btn" id="home-cta-connect" data-i18n="home.cta_connect"></button>
           <button class="btn" id="home-cta-search" data-i18n="home.cta_search"></button>
+          <button class="btn" id="home-cta-settings" data-i18n="home.cta_settings"></button>
         </div>
         <div class="row" id="home-review" hidden>
           <p id="home-review-text"></p>
@@ -570,7 +571,7 @@ _HTML_BODY: Final[str] = """
         </div>
       </div>
       <div class="grid-2">
-        <div class="card" id="search-results-list" role="group" aria-label=""
+        <div class="card" id="search-results-list" tabindex="-1" role="group" aria-label=""
           data-i18n-aria="search.results_label">
           <p class="hint" data-i18n="search.results_hint"></p>
         </div>
@@ -882,17 +883,23 @@ function markStatusAsError() {
   if (statusEl) setStatus(statusEl.textContent, true);
 }
 
+// Requests sent with POST that only read.
+const READING_PATHS = ["/api/history", "/api/graph-health", "/api/search"];
+
 // What a request is doing, in words. A migration preview says nothing: a question follows it.
 function progressText(path, method, body) {
   const data = body || {};
   if (path === "/api/sync") {
     return i18nText(data.rebuild ? "app.progress_rebuild" : "app.progress_sync");
   }
-  if (path === "/api/migrate") return data.preview ? "" : i18nText("app.progress_migration");
+  if (path === "/api/migrate") {
+    if (data.preview) return "";
+    return i18nText(data.cleanup_only ? "app.progress_cleanup" : "app.progress_migration");
+  }
   // The backup button has said its own sentence before the request.
   if (path === "/api/backup") return "";
   if (path === "/api/compact-memory" && !data.dry_run) return i18nText("app.progress_compaction");
-  if (method === "GET") return i18nText("app.loading");
+  if (method === "GET" || READING_PATHS.includes(path)) return i18nText("app.loading");
   return ACTION_LABEL
     ? formatText(i18nText("app.progress_named"), { action: ACTION_LABEL })
     : i18nText("app.progress");
@@ -931,7 +938,8 @@ function hidePanelStopped() {
   if (APP_STATE) renderHome(APP_STATE);
 }
 
-// "quiet" is for a request nobody asked for: its failure is left to the caller, unannounced.
+// "quiet" is for a request nobody asked for: its failure stays out of the status bar, but a
+// panel that no longer answers is still said in the banner.
 async function apiCall(path, method = "GET", body = null, quiet = false) {
   const headers = { "X-Datacron-Token": SESSION_TOKEN };
   if (body !== null) headers["Content-Type"] = "application/json";
@@ -946,11 +954,12 @@ async function apiCall(path, method = "GET", body = null, quiet = false) {
     });
     rawText = await res.text();
   } catch (networkErr) {
-    if (quiet) throw networkErr;
     showPanelStopped();
+    if (quiet) throw networkErr;
     throw new Error(i18nText("app.no_answer"));
   }
-  if (PANEL_STOPPED) hidePanelStopped();
+  // A 403 can be another panel on the same port refusing this page: the notice stays.
+  if (PANEL_STOPPED && res.status !== 403) hidePanelStopped();
   let data = {};
   if (rawText) {
     try {
@@ -1711,8 +1720,6 @@ function createBadge(kind, text) {
   return el;
 }
 
-const CONFIGURED_REGISTRATIONS = ["registered_this_vault", "registered_vault_unspecified"];
-
 // The assistants whose entry names these folders, each counted once however many entries.
 function configuredAssistants(targets) {
   return new Set((targets || [])
@@ -1735,6 +1742,11 @@ function homeStatus(state) {
     return status("error", "home.status_folder_missing", "verdict_folder_missing",
       "home-cta-vaults");
   }
+  // The server of an assistant does not start on such a file.
+  if (state.vault_config_snapshot && state.vault_config_snapshot.valid === false) {
+    return status("error", "home.status_config_invalid", "verdict_config_invalid",
+      "home-cta-settings");
+  }
   const dual = rdy.vault_mode === "dual";
   if (!dual && !rdy.vault_ready) {
     return status("info", "home.status_unconfigured", "verdict_unconfigured",
@@ -1749,9 +1761,14 @@ function homeStatus(state) {
   const registrations = (state.mcp_targets || []).map((target) => target.registration);
   const elsewhere = status("warn", "home.status_assistant_other_folders",
     "verdict_other_folders", "home-cta-connect");
-  if (!registrations.some((value) => CONFIGURED_REGISTRATIONS.includes(value))) {
+  if (!registrations.includes("registered_this_vault")) {
     // An entry that exists is never reported as no assistant at all.
     if (registrations.includes("registered_other_vault")) return elsewhere;
+    // Such an entry alone cannot say which folder it serves.
+    if (registrations.includes("registered_vault_unspecified")) {
+      return status("warn", "home.status_assistant_unnamed", "verdict_unnamed",
+        "home-cta-connect");
+    }
     if (registrations.includes("unreadable")) {
       return status("warn", "home.status_assistant_unreadable", "verdict_unreadable",
         "home-cta-connect");
@@ -1763,8 +1780,7 @@ function homeStatus(state) {
   if (registrations.includes("registered_other_vault") || STALE_ASSISTANTS.length) {
     return elsewhere;
   }
-  return status("ok", dual ? "home.status_dual" : "home.status_single",
-    configuredAssistants(state.mcp_targets) ? "verdict_ready" : "verdict_ready_unnamed",
+  return status("ok", dual ? "home.status_dual" : "home.status_single", "verdict_ready",
     "home-cta-search");
 }
 
@@ -1888,7 +1904,8 @@ function renderMemoryHint(state) {
 }
 
 const HOME_STEP_BUTTONS = [
-  "home-cta-vaults", "home-cta-sync", "home-cta-connect", "home-cta-search", "home-cta-retry"
+  "home-cta-vaults", "home-cta-sync", "home-cta-connect", "home-cta-search", "home-cta-retry",
+  "home-cta-settings"
 ];
 // Whether every step needed was done when the guide was last drawn: it is folded or opened
 // only when that changes, so a choice made by hand stays.
@@ -1942,10 +1959,15 @@ let REVIEW_REQUEST = 0;
 function renderReviewCount() {
   const box = document.getElementById("home-review");
   if (!box) return;
-  box.hidden = REVIEW_COUNT === null;
+  // With a folder gone, nothing can be said about what there is to review.
+  const rdy = APP_STATE && APP_STATE.readiness;
+  const known = REVIEW_COUNT !== null && Boolean(rdy && rdy.vault_ready && !rdy.folder_missing);
+  box.hidden = !known;
   let content = "";
-  if (REVIEW_COUNT === 0) content = i18nText("home.review_none");
-  else if (REVIEW_COUNT !== null) content = pluralText("home.review_waiting", REVIEW_COUNT, {});
+  if (known) {
+    content = REVIEW_COUNT === 0
+      ? i18nText("home.review_none") : pluralText("home.review_waiting", REVIEW_COUNT, {});
+  }
   document.getElementById("home-review-text").textContent = content;
 }
 
@@ -1960,7 +1982,7 @@ async function loadReviewCount() {
   if (!rdy || !rdy.vault_ready || rdy.folder_missing) return;
   try {
     const res = await apiCall(
-      "/api/inbox?unreviewed=true&since=all&limit=1", "GET", null, true);
+      "/api/inbox?unreviewed=true&since=all&count_only=true", "GET", null, true);
     if (request !== REVIEW_REQUEST || typeof res.total !== "number") return;
     REVIEW_COUNT = res.total;
   } catch (err) {
@@ -2659,8 +2681,12 @@ function renderLoadFailure(box, retry) {
   again.setAttribute("data-i18n", "app.retry");
   again.textContent = i18nText("app.retry");
   again.addEventListener("click", () => runAction(again, async () => {
-    await retry();
-    focusAfterAction(box);
+    try {
+      await retry();
+    } finally {
+      // The pressed button is gone, whether the retry succeeded or not.
+      focusAfterAction(box);
+    }
   }));
   box.replaceChildren(line, again);
 }
@@ -2673,13 +2699,35 @@ async function loadInto(boxId, retry, load) {
   try {
     await load();
   } catch (err) {
-    // A folder that is gone has its own notice: trying again would not answer it.
-    if (!FOLDER_REFUSAL_CODES.includes(err.code)) renderLoadFailure(box, retry);
+    forgetResult(boxId);
+    // With no folder chosen, and with a folder gone, which has its own notice, trying
+    // again would not answer.
+    if (noVault()) sayChooseFolder(box);
+    else if (!FOLDER_REFUSAL_CODES.includes(err.code)) renderLoadFailure(box, retry);
+    else if (boxId === "search-results-list") emptyResultsList();
     else if (box.textContent === waiting) {
       box.textContent = "";
       showPanel(boxId, false);
     }
     throw err;
+  }
+}
+
+// Marked for translation: a language switch redraws it.
+function sayChooseFolder(box) {
+  const line = document.createElement("p");
+  line.setAttribute("data-i18n", "app.choose_folder_first");
+  line.textContent = i18nText("app.choose_folder_first");
+  box.replaceChildren(line);
+}
+
+// What an earlier load left in memory or beside the box would read as the answer.
+function forgetResult(boxId) {
+  if (boxId === "history-output") HISTORY_CACHE = null;
+  if (boxId === "graph-output") GRAPH_CACHE = null;
+  if (boxId === "search-results-list") {
+    LAST_SEARCH_RES = null;
+    renderSearchPreview(null);
   }
 }
 
@@ -2833,6 +2881,15 @@ const INBOX = {
   rows: [], total: 0, stateHash: null, writesEnabled: false, selected: null, loaded: false,
   diff: null
 };
+
+// The filters of the count shown on Home.
+function resetInboxFilters() {
+  document.getElementById("chk-inbox-unreviewed").checked = true;
+  document.getElementById("sel-inbox-since").value = "all";
+  ["inp-inbox-note", "inp-inbox-tool", "inp-inbox-actor"].forEach((id) => {
+    document.getElementById(id).value = "";
+  });
+}
 
 function inboxFilterParams(offset) {
   const params = new URLSearchParams();
@@ -3066,7 +3123,8 @@ async function loadInbox(append) {
     // Rows already shown stay when only the next ones fail.
     if (!append) {
       forgetInbox();
-      renderLoadFailure(list, () => loadInbox(false));
+      if (FOLDER_REFUSAL_CODES.includes(err.code)) list.textContent = "";
+      else renderLoadFailure(list, () => loadInbox(false));
     }
     throw err;
   }
@@ -3466,10 +3524,12 @@ function renderBackup(backup, readOnly) {
   const command = document.getElementById("backup-command");
   command.textContent = view.command || "";
   command.hidden = !view.command;
-  document.getElementById("btn-copy-backup-command").hidden = !view.command;
-  document.getElementById("btn-copy-docs-command").hidden = !view.docs_command;
-  document.getElementById("backup-command-where").hidden =
-    !(view.command || view.docs_command);
+  // A folder name that cannot be shown gives a notice in place of the command.
+  const copyable = Boolean(view.command) && !view.command_is_notice;
+  const docsCopyable = Boolean(view.docs_command) && !view.docs_command_is_notice;
+  document.getElementById("btn-copy-backup-command").hidden = !copyable;
+  document.getElementById("btn-copy-docs-command").hidden = !docsCopyable;
+  document.getElementById("backup-command-where").hidden = !(copyable || docsCopyable);
   document.getElementById("backup-help-link").setAttribute("href", BACKUP_HELP_URL.replace(
     "{lang}", document.documentElement.lang === "fr" ? "fr" : "en"));
   const run = document.getElementById("btn-backup-run");
@@ -3877,12 +3937,18 @@ async function reloadActiveTab() {
     await loadDoctor();
     await loadStats();
   } else if (tab === "history" && HISTORY_CACHE) {
-    renderHistory(await apiCall("/api/history", "POST", {}));
+    await loadHistory();
   } else if (tab === "graph" && GRAPH_CACHE) {
-    renderGraph(await apiCall("/api/graph-health", "POST", {}));
+    await loadGraph();
   } else if (tab === "search" && LAST_SEARCH_RES && LAST_SEARCH_REQUEST) {
-    renderSearchResults(await apiCall("/api/search", "POST", LAST_SEARCH_REQUEST));
+    await reloadSearch();
   }
+}
+
+// The last search again, as it was sent: the fields may hold another one by now.
+async function reloadSearch() {
+  await loadInto("search-results-list", executeSearch, async () => renderSearchResults(
+    await apiCall("/api/search", "POST", LAST_SEARCH_REQUEST)));
 }
 
 async function refreshAndAnnounce(recheck) {
@@ -4403,10 +4469,13 @@ window.addEventListener("DOMContentLoaded", () => {
     () => activateTab("search", true));
   document.getElementById("home-cta-connect").addEventListener("click",
     () => activateTab("mcp", true));
+  document.getElementById("home-cta-settings").addEventListener("click",
+    () => activateTab("settings", true));
   const retryBtn = document.getElementById("home-cta-retry");
   retryBtn.addEventListener("click", () => runAction(retryBtn, loadFirstState));
   document.getElementById("home-cta-inbox").addEventListener("click", () => {
     activateTab("inbox", true);
+    if (!BUSY) resetInboxFilters();
     runAction(null, () => loadInbox(false));
   });
   const homeSyncBtn = document.getElementById("home-cta-sync");
