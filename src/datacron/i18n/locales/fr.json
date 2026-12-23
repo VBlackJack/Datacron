@@ -372,7 +372,7 @@
         "summary_changed": "le digest de {month} a changé pendant l'exécution, rien n'y a donc été ajouté ; relancez l'archivage",
         "summary_lost_text": "le digest de {month} a changé pendant l'exécution et ne contient plus ce texte, ce fichier n'a donc pas été marqué ; relancez l'archivage",
         "summary_lost_after": "ce digest a changé pendant l'exécution et ne contient plus le texte de notes déjà marquées comme archivées : {notes}. Leur texte est toujours dans ces fichiers : recopiez-le dans le digest",
-        "summary_unread": "le digest de {month} n'a pas pu être relu ({cause}), ce fichier n'a donc pas été marqué ; relancez l'archivage",
+        "summary_unread": "cette note n'a pas été marquée, car le digest de {month} n'a pas pu être relu. Au sujet du digest : {cause}. Corrigez-le si nécessaire, puis relancez l'archivage",
         "summary_unread_after": "ce digest n'a pas pu être relu ({cause}), rien ne montre donc qu'il contient encore le texte de notes déjà marquées comme archivées : {notes}. Leur texte est toujours dans ces fichiers : vérifiez le digest",
         "note_marked_elsewhere": "une autre exécution a marqué ce fichier comme archivé pendant celle-ci",
         "archive_not_folder": "le dossier d'archive de la mémoire est un fichier, aucun digest ne peut y être écrit"
@@ -2297,7 +2297,7 @@
       "target_in_vault": "{path} est à l'intérieur d'un vault en service ({vault}). Choisissez un dossier hors de tout vault.",
       "client_setup": "Les fichiers sont restaurés, mais {client} n'a pas pu être configuré : {detail}. Lancez 'datacron setup'.",
       "configuration": "La configuration ou la politique d'entreprise est inutilisable : {detail}. Lancez 'datacron doctor'.",
-      "home_unresolved": "La configuration ou la politique d'entreprise est inutilisable : {variable} commence par '~' et ce dossier personnel est introuvable : {value}. Lancez 'datacron doctor'.",
+      "home_unresolved": "La configuration ou la politique d'entreprise est inutilisable : {variable} commence par '~' et ce dossier personnel est introuvable : {value}.",
       "unschedule_failed": "La tâche planifiée '{name}' n'a pas pu être supprimée ({detail}). Elle existe toujours : supprimez-la dans le Planificateur de tâches Windows.",
       "unexpected": "La sauvegarde a échoué de façon inattendue : {detail}",
       "interval_too_long": "L'intervalle ne peut pas dépasser {maximum} heures, soit un an.",

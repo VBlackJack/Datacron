@@ -21,6 +21,7 @@ from typing import Final
 import pytest
 
 from datacron.config_contract import (
+    VAULT_CONFIG_MAX_BYTES,
     ConfigValidationError,
     read_vault_config_snapshot,
     write_vault_config_cas,
@@ -77,3 +78,24 @@ def test_a_file_that_holds_nothing_is_replaced_only_on_request(
 def test_a_missing_file_stays_valid_for_both(tmp_path: Path) -> None:
     assert load_vault_config(sidecar_vault_config(tmp_path.resolve())) is None
     assert read_vault_config_snapshot(tmp_path).valid
+
+
+@pytest.mark.parametrize(
+    ("content", "key"),
+    [
+        ("", "config_contract.vault_yaml_empty"),
+        ("#" * (VAULT_CONFIG_MAX_BYTES + 1), "config_contract.vault_yaml_too_large"),
+    ],
+    ids=["empty", "oversized"],
+)
+@pytest.mark.parametrize("locale", ["en", "fr"])
+def test_the_snapshot_words_its_refusal_in_the_asked_language(
+    tmp_path: Path, locale: str, content: str, key: str
+) -> None:
+    _written(tmp_path, content)
+
+    snapshot = read_vault_config_snapshot(tmp_path, locale=locale)
+
+    wanted = t(key, locale=locale, limit=VAULT_CONFIG_MAX_BYTES)
+    assert snapshot.errors == [wanted]
+    assert (wanted == t(key, limit=VAULT_CONFIG_MAX_BYTES)) == (locale == "en")

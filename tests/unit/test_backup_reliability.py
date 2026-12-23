@@ -61,10 +61,12 @@ from datacron.bootstrap import initialize_vault
 from datacron.cli import app
 from datacron.cli_backup import refuse_backup_run
 from datacron.companion.api import get_companion_state
+from datacron.config_contract import ENV_COMPANION_CONFIG
 from datacron.core.config import (
     Settings,
     named_configuration_error_detail,
     reset_settings_cache,
+    unresolved_home_setting,
 )
 from datacron.core.logger import configure_logging, shutdown_logging
 from datacron.core.policy import ENV_POLICY_FILE
@@ -2462,3 +2464,81 @@ def test_a_nul_in_a_client_path_counts_as_an_unreadable_entry(
     _invoke("backup", "run")
 
     assert _profile().last_complete is not None
+
+
+def test_an_unresolved_home_before_the_policy_path_still_names_the_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("USERNAME", "datacron-nobody")
+    monkeypatch.setenv(ENV_POLICY_FILE, " ~nobody-here/policy.yaml ")
+    reset_settings_cache()
+    with pytest.raises(RuntimeError) as refused:
+        Settings()
+
+    assert unresolved_home_setting(refused.value) == (ENV_POLICY_FILE, "~nobody-here/policy.yaml")
+
+
+def test_the_companion_profile_under_an_unresolved_home_is_said_not_raised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("USERNAME", "datacron-nobody")
+    monkeypatch.delenv(ENV_BACKUP_CONFIG, raising=False)
+    monkeypatch.setenv(ENV_COMPANION_CONFIG, "~nobody-here/companion.json")
+
+    with pytest.raises(BackupError) as refused:
+        backup_config_path()
+
+    assert refused.value.key == "backup.error.home_unresolved"
+    assert refused.value.params == {
+        "variable": ENV_COMPANION_CONFIG,
+        "value": "~nobody-here/companion.json",
+    }
+
+
+@pytest.mark.parametrize("variable", [ENV_BACKUP_CONFIG, ENV_COMPANION_CONFIG])
+def test_a_link_loop_is_not_said_to_be_an_unresolved_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    monkeypatch.delenv(ENV_BACKUP_CONFIG, raising=False)
+    monkeypatch.delenv(ENV_COMPANION_CONFIG, raising=False)
+    monkeypatch.setenv(variable, str(tmp_path / "loop.json"))
+
+    def looping(path: Path, strict: bool = False) -> Path:
+        # What Path.resolve raises for a link loop before Python 3.13.
+        raise RuntimeError(f"Symlink loop from {path.name!r}")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(Path, "resolve", looping)
+        with pytest.raises(BackupError) as refused:
+            backup_config_path()
+
+    assert refused.value.key == "backup.error.configuration"
+    assert refused.value.params == {"detail": f"{variable}: Symlink loop from 'loop.json'"}
+
+
+@pytest.mark.parametrize("variable", ["DATACRON_LOG_DIR", "DATACRON_WRITE_PATHS"])
+@pytest.mark.parametrize(
+    "command", [("doctor",), ("status",), ("backup", "list")], ids=["doctor", "status", "list"]
+)
+def test_a_command_stopped_by_an_unresolved_home_names_the_setting(
+    monkeypatch: pytest.MonkeyPatch, command: tuple[str, ...], variable: str
+) -> None:
+    monkeypatch.setenv("USERNAME", "datacron-nobody")
+    monkeypatch.setenv(variable, "~nobody-here/x")
+    # Logging that an earlier test left set up would not read the settings again.
+    shutdown_logging()
+    reset_settings_cache()
+
+    result = _invoke(*command, expect=1)
+
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    wanted = f"{variable} starts with '~' and that home directory cannot be found: ~nobody-here/x"
+    assert wanted in result.output
+
+
+@pytest.mark.parametrize("locale", ["en", "fr"])
+def test_an_unresolved_home_sends_to_no_command_that_stops_on_it(locale: str) -> None:
+    said = i18n_t("backup.error.home_unresolved", locale=locale, variable="V", value="~x")
+
+    assert "datacron doctor" not in said
+    assert said.endswith("~x.")
