@@ -1423,11 +1423,11 @@ def _archive_standing(profile: BackupProfile) -> tuple[str, str | None]:
         headline = "cli.backup.status"
     elif any(r.kind == KIND_DESTINATION and r.created >= last for r in failed):
         headline = "cli.backup.status_damaged"
-    elif _newer_copy(local, best) is not None:
+    elif local is not None and local.created >= last and _newer_copy(local, best) is not None:
         headline = "cli.backup.status_missing_at_destination"
     else:
         headline = "cli.backup.status_missing"
-    remains = _what_remains(destination, best, local, current=current, failed=bool(failed))
+    remains = _what_remains(destination, good, current=current, failed=bool(failed))
     if remains is not None:
         lines.append(remains)
     return headline, "\n".join(lines) or None
@@ -1442,21 +1442,28 @@ def _newer_copy(local: ArchiveRecord | None, best: ArchiveRecord | None) -> Arch
 
 def _what_remains(
     destination: Path,
-    best: ArchiveRecord | None,
-    local: ArchiveRecord | None,
+    good: Sequence[ArchiveRecord],
     *,
     current: bool,
     failed: bool,
 ) -> str | None:
     """Return the sentences about the newest archive that can still be used."""
+    local = _newest([record for record in good if record.kind == KIND_LOCAL])
+    kept = [record for record in good if record.kind == KIND_DESTINATION]
+    best = _newest(kept)
+    # What the folder in use holds; an older archive elsewhere does not speak for it.
+    here = _newest([record for record in kept if record.directory == str(destination)])
+    nothing = "cli.backup.none_usable" if failed else "cli.backup.none_present"
     if best is not None:
         former = best.directory != str(destination)
         copy = _newer_copy(local, best)
         # A newer copy here: the older archive is not the newest one left.
         if copy is not None and not current:
             lines = [_text("cli.backup.local_copy_present", {"path": copy.path})]
-            if not former:
-                lines.append(_text("cli.backup.newest_missing", {"date": best.created}))
+            if here is not None:
+                lines.append(_text("cli.backup.newest_missing", {"date": here.created}))
+            else:
+                lines.append(_text(nothing, {"path": destination}))
             return "\n".join(lines)
         # A former folder holds it: say where, so nobody looks at the destination.
         if former:
@@ -1464,8 +1471,7 @@ def _what_remains(
         return None if current else _text("cli.backup.newest_missing", {"date": best.created})
     if local is not None:
         return _text("cli.backup.only_local", {"path": destination, "copy": local.path})
-    key = "cli.backup.none_usable" if failed else "cli.backup.none_present"
-    return _text(key, {"path": destination})
+    return _text(nothing, {"path": destination})
 
 
 def _show_status(status: BackupStatus, profile: BackupProfile) -> None:
