@@ -84,6 +84,21 @@ from datacron.i18n import t
 _PYDANTIC_VALUE_ERROR_PREFIX: Final[str] = "Value error, "
 # How pydantic-settings names the field whose environment value it cannot decode.
 _SETTINGS_FIELD_RE: Final[re.Pattern[str]] = re.compile(r'field "(\w+)"')
+# What the settings source adds to its sentence, which repeats the variable.
+_SETTINGS_SOURCE_RE: Final[re.Pattern[str]] = re.compile(r' for field "\w+" from source "\w+"')
+# The variables whose value names folders or files, so that ``~`` is expanded in it.
+_PATH_VARIABLES: Final[frozenset[str]] = frozenset(
+    {
+        "DATACRON_EXTRA_READ_VAULTS",
+        "DATACRON_LOG_DIR",
+        "DATACRON_MEMORY_ROOT",
+        "DATACRON_POLICY_FILE",
+        "DATACRON_READ_PATHS",
+        "DATACRON_RUNBOOK_VAULT",
+        "DATACRON_VAULT_ROOT",
+        "DATACRON_WRITE_PATHS",
+    }
+)
 
 ULID_LENGTH: Final[int] = 26
 CANONICAL_ULID_REGEX: Final[str] = rf"^[0-9A-HJKMNP-TV-Z]{{{ULID_LENGTH}}}$"
@@ -1887,18 +1902,50 @@ def configuration_error_detail(error: ValidationError) -> str:
     return "; ".join(details) or str(error)
 
 
-def named_configuration_error_detail(error: Exception) -> str:
+def _path_values(raw: str) -> list[str]:
+    """Return the paths one variable names, in any of the forms the settings accept."""
+    try:
+        decoded = json.loads(raw)
+    except (ValueError, RecursionError):
+        decoded = None
+    if isinstance(decoded, dict):
+        return [str(value) for value in decoded.values()]
+    if isinstance(decoded, list):
+        return [str(value) for value in decoded]
+    # ``prefix=path`` entries name their path after the sign.
+    return [part.strip().split("=", 1)[-1] for part in raw.split(os.pathsep)]
+
+
+def _unresolved_home() -> tuple[str, str] | None:
+    """Return the variable and the path whose ``~`` home folder cannot be found."""
+    for name, raw in sorted(os.environ.items()):
+        if name.upper() not in _PATH_VARIABLES:
+            continue
+        for value in _path_values(raw):
+            if not value.startswith("~"):
+                continue
+            try:
+                Path(value).expanduser()
+            except RuntimeError:
+                return name.upper(), value
+    return None
+
+
+def named_configuration_error_detail(error: Exception, *, locale: str) -> str:
     """Like ``configuration_error_detail``, with the variable that carries each value.
 
     For a run nobody watches: its owner reads the sentence later and has to know
-    which setting to correct.
+    which setting to correct. No final period: the sentence around it brings one.
     """
     prefix = str(Settings.model_config.get("env_prefix", ""))
 
     def named(field: object, message: str) -> str:
+        message = message.rstrip(".")
         if field not in Settings.model_fields:
             return message
-        return f"{prefix}{str(field).upper()}: {message}"
+        variable = f"{prefix}{str(field).upper()}"
+        # Some validators name their own variable.
+        return message if variable in message else f"{variable}: {message}"
 
     if isinstance(error, ValidationError):
         details = [
@@ -1909,9 +1956,13 @@ def named_configuration_error_detail(error: Exception) -> str:
             for item in error.errors()
         ]
         return "; ".join(details) or str(error)
+    # ``expanduser`` says neither the setting nor the path it gave up on.
+    if isinstance(error, RuntimeError) and (found := _unresolved_home()) is not None:
+        variable, value = found
+        return t("cli.config.home_unresolved", locale=locale, variable=variable, value=value)
     # The settings source names the field in its sentence only.
     match = _SETTINGS_FIELD_RE.search(str(error))
-    return named(match.group(1) if match else None, str(error))
+    return named(match.group(1) if match else None, _SETTINGS_SOURCE_RE.sub("", str(error)))
 
 
 def validate_root_topology(

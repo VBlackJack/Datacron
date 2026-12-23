@@ -392,7 +392,7 @@ def main(
             if not refused_run and not isinstance(exc, (ValidationError, SystemPolicyError)):
                 raise
             if refused_run:
-                refuse_backup_run(named_configuration_error_detail(exc))
+                refuse_backup_run(named_configuration_error_detail(exc, locale=cli_locale()))
             if ctx.invoked_subcommand not in {
                 "doctor",
                 "policy",
