@@ -405,7 +405,9 @@ async def test_a_digest_that_cannot_be_read_back_is_not_said_to_have_lost_its_te
         _before_call(patch, "_mark_source_note_compacted", lambda: _hold_digest(patch))
         report = await vaults.run()
 
-    assert _reasons(report) == {_NOTE_REL: _reason("summary_unread", month="2026-01")}
+    assert _reasons(report) == {
+        _NOTE_REL: _reason("summary_unread", month="2026-01", cause=_reason("unreadable"))
+    }
     assert note.read_bytes() == untouched
     assert report.compacted_count == 0
 
@@ -426,7 +428,65 @@ async def test_a_digest_that_cannot_be_read_after_the_last_mark_is_said_to_be(
 
     report = await vaults.run()
 
-    assert _reasons(report) == {_DIGEST_REL: _reason("summary_unread_after", notes=_NOTE_REL)}
+    assert _reasons(report) == {
+        _DIGEST_REL: _reason("summary_unread_after", notes=_NOTE_REL, cause=_reason("unreadable"))
+    }
+    assert report.compacted_count == 1
+
+
+def _break_digest(digest: Path, fault: str) -> None:
+    """Make the digest unreadable while its text stays in it."""
+    text = digest.read_bytes().decode("utf-8")
+    if fault == "header":
+        digest.write_bytes(text.replace("title: ", "title: Journal: ", 1).encode("utf-8"))
+    else:
+        digest.write_bytes(text.encode("utf-16"))
+
+
+_BROKEN: Final[dict[str, str]] = {"header": "bad_frontmatter", "encoding": "not_utf8"}
+
+
+@pytest.mark.parametrize("fault", sorted(_BROKEN))
+async def test_a_digest_broken_during_the_run_is_not_said_to_have_lost_its_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    vaults = _Vaults(tmp_path)
+    note = await vaults.write(_NOTE_REL, 1)
+    untouched = note.read_bytes()
+
+    with monkeypatch.context() as patch:
+        _before_call(
+            patch,
+            "_mark_source_note_compacted",
+            lambda: _break_digest(vaults.path(_DIGEST_REL), fault),
+        )
+        report = await vaults.run()
+
+    unread = _reason("summary_unread", month="2026-01", cause=_reason(_BROKEN[fault]))
+    assert _reasons(report) == {_NOTE_REL: unread}
+    assert note.read_bytes() == untouched
+    assert report.compacted_count == 0
+
+
+@pytest.mark.parametrize("fault", sorted(_BROKEN))
+async def test_a_digest_broken_after_the_last_mark_is_said_to_be_unread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    vaults = _Vaults(tmp_path)
+    await vaults.write(_NOTE_REL, 1)
+    mark = memory_compaction._mark_source_note_compacted
+
+    async def mark_then_break(*args: Any) -> bool:
+        done = await mark(*args)
+        _break_digest(vaults.path(_DIGEST_REL), fault)
+        return done
+
+    monkeypatch.setattr(memory_compaction, "_mark_source_note_compacted", mark_then_break)
+
+    report = await vaults.run()
+
+    unread = _reason("summary_unread_after", notes=_NOTE_REL, cause=_reason(_BROKEN[fault]))
+    assert _reasons(report) == {_DIGEST_REL: unread}
     assert report.compacted_count == 1
 
 

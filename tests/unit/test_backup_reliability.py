@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import typer
 from pydantic_settings import SettingsError
 from typer.testing import CliRunner, Result
 
@@ -58,6 +59,7 @@ from datacron.backup.settings import (
 from datacron.backup_health import configure_command, read_backup_health
 from datacron.bootstrap import initialize_vault
 from datacron.cli import app
+from datacron.cli_backup import refuse_backup_run
 from datacron.companion.api import get_companion_state
 from datacron.core.config import (
     Settings,
@@ -818,12 +820,19 @@ def test_a_fresh_process_records_the_run_its_configuration_refuses(
         _break(cause, tmp_path, broken)
         result = _fresh_process("backup", "run", "--if-due")
 
+    from datacron.backup.status import describe_last_error, status_of
+
     after = _profile()
     assert result.returncode == 1, result.stdout + result.stderr
     assert "Traceback" not in result.stderr
     assert "configuration or enterprise policy cannot be used" in result.stderr
-    assert after.last_error == "backup.error.configuration"
-    assert reason in after.last_error_params["detail"]
+    # An unresolved home folder is kept as its own error, translated when shown.
+    home = cause == "home"
+    key = "backup.error.home_unresolved" if home else "backup.error.configuration"
+    assert after.last_error == key
+    said = describe_last_error(status_of(after, datetime.now(UTC)), locale="en")
+    assert said is not None
+    assert reason in said
     assert after.last_error_at
     assert (after.last_success, after.last_complete) == (before.last_success, before.last_complete)
     assert read_backup_health(vaults.base).state == "failed"
@@ -831,10 +840,10 @@ def test_a_fresh_process_records_the_run_its_configuration_refuses(
     listed = _invoke("backup", "list").output
     assert "configuration or enterprise policy cannot be used" in listed
     (shown,) = json.loads(_invoke("backup", "list", "--json").output)["vaults"]
-    assert set(shown["last_error_params"]) == {"detail"}
+    assert set(shown["last_error_params"]) == ({"variable", "value"} if home else {"detail"})
     report = run_doctor(vaults.vault, settings=vaults.settings, clients=[])
     checked = next(check for check in report.checks if check.name == "backup")
-    assert checked.details["last_error"] == "backup.error.configuration"
+    assert checked.details["last_error"] == key
 
 
 @pytest.mark.parametrize(
@@ -851,16 +860,14 @@ def test_a_fresh_process_records_the_run_its_configuration_refuses(
             "DATACRON_SESSION_CONTEXT_PATHS: error parsing value",
         ),
         (
-            "DATACRON_WRITE_PATHS",
-            "~nobody-here/notes",
-            "DATACRON_WRITE_PATHS starts with '~' and that home directory cannot be found: "
-            "~nobody-here/notes",
+            "DATACRON_SESSION_CONTEXT_PATHS",
+            "[1, 2]",
+            "DATACRON_SESSION_CONTEXT_PATHS: Input should be a valid string",
         ),
         (
-            "DATACRON_EXTRA_READ_VAULTS",
-            "team=~nobody-here/notes",
-            "DATACRON_EXTRA_READ_VAULTS starts with '~' and that home directory cannot be "
-            "found: ~nobody-here/notes",
+            "DATACRON_SESSION_CONTEXT_SECTIONS",
+            '{"a": 1, "b": 2}',
+            "DATACRON_SESSION_CONTEXT_SECTIONS: Input should be a valid list",
         ),
     ],
 )
@@ -873,7 +880,7 @@ def test_a_configuration_fault_names_its_variable_once_and_ends_once(
     with pytest.raises((ValueError, RuntimeError, SettingsError)) as refused:
         Settings()
 
-    detail = named_configuration_error_detail(refused.value, locale="en")
+    detail = named_configuration_error_detail(refused.value)
 
     assert detail == wanted
     sentence = i18n_t("backup.error.configuration", locale="en", detail=detail)
@@ -881,16 +888,89 @@ def test_a_configuration_fault_names_its_variable_once_and_ends_once(
     assert sentence.count(variable) == 1
 
 
-def test_an_unresolved_home_is_said_in_french_too(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("variable", "value", "path"),
+    [
+        ("DATACRON_LOG_DIR", "~nobody-here/logs", "~nobody-here/logs"),
+        ("DATACRON_WRITE_PATHS", "~nobody-here/notes", "~nobody-here/notes"),
+        ("DATACRON_WRITE_PATHS", "~nobody-here/a=b", "~nobody-here/a=b"),
+        ("DATACRON_EXTRA_READ_VAULTS", "team=~nobody-here/notes", "~nobody-here/notes"),
+        ("DATACRON_EXTRA_READ_VAULTS", "team= ~nobody-here/notes", "~nobody-here/notes"),
+        ("DATACRON_EXTRA_READ_VAULTS", '{"team": " ~nobody-here/notes"}', "~nobody-here/notes"),
+    ],
+)
+def test_an_unresolved_home_is_recorded_with_its_setting_in_the_readers_language(
+    vaults: Vaults,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    variable: str,
+    value: str,
+    path: str,
+) -> None:
+    _configure(vaults, tmp_path / "backups")
     monkeypatch.setenv("USERNAME", "datacron-nobody")
-    monkeypatch.setenv("DATACRON_LOG_DIR", "~nobody-here/logs")
+    monkeypatch.setenv(variable, value)
+    reset_settings_cache()
     with pytest.raises(RuntimeError) as refused:
         Settings()
 
-    assert named_configuration_error_detail(refused.value, locale="fr") == (
-        "DATACRON_LOG_DIR commence par '~' et ce dossier personnel est introuvable : "
-        "~nobody-here/logs"
-    )
+    with pytest.raises(typer.Exit):
+        refuse_backup_run(refused.value)
+
+    from datacron.backup.status import backup_status, describe_last_error
+
+    monkeypatch.delenv(variable)
+    status = backup_status(vaults.base)
+    assert status is not None
+    assert status.last_error == "backup.error.home_unresolved"
+    assert status.last_error_params == {"variable": variable, "value": path}
+    wanted = {
+        "en": f"{variable} starts with '~' and that home directory cannot be found: {path}.",
+        "fr": f"{variable} commence par '~' et ce dossier personnel est introuvable : {path}.",
+    }
+    for locale, sentence in wanted.items():
+        said = describe_last_error(status, locale=locale)
+        assert said is not None
+        assert sentence in said
+        assert said.count(variable) == 1
+        assert ".." not in said
+
+
+@pytest.mark.parametrize("value", ["~nobody-here/x", " ~nobody-here/x "])
+def test_an_unresolved_home_in_the_policy_names_the_file_and_the_field(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    policy = tmp_path / "policy.yaml"
+    policy.write_text(f"allowed_write_roots:\n  - '{value}'\n", encoding="utf-8")
+    monkeypatch.setenv("USERNAME", "datacron-nobody")
+    monkeypatch.setenv("DATACRON_POLICY_FILE", str(policy))
+    reset_settings_cache()
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError) as refused:
+        Settings()
+
+    detail = named_configuration_error_detail(refused.value)
+    assert "policy.yaml" in detail
+    assert "allowed_write_roots starts with '~'" in detail
+    assert "~nobody-here/x" in detail
+
+
+def test_backup_settings_under_an_unresolved_home_are_said_not_raised(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("USERNAME", "datacron-nobody")
+    monkeypatch.setenv("DATACRON_BACKUP_CONFIG", "~nobody-here/backup.json")
+
+    with pytest.raises(BackupError) as refused:
+        read_profiles()
+    assert refused.value.key == "backup.error.home_unresolved"
+    with pytest.raises(typer.Exit):
+        refuse_backup_run(ValueError("boom"))
+
+    said = capsys.readouterr().err
+    assert "DATACRON_BACKUP_CONFIG starts with '~'" in said
+    assert "boom" in said
 
 
 def test_a_later_run_with_nothing_due_forgets_a_refused_start(

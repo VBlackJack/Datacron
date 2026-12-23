@@ -142,7 +142,12 @@ class BackupProfile:
 def backup_config_path() -> Path:
     override = os.environ.get(ENV_BACKUP_CONFIG, "").strip()
     if override:
-        return Path(override).expanduser().resolve()
+        try:
+            return Path(override).expanduser().resolve()
+        except RuntimeError as exc:
+            raise BackupError(
+                "backup.error.home_unresolved", variable=ENV_BACKUP_CONFIG, value=override
+            ) from exc
     return companion_config_path().with_name(_FILENAME)
 
 

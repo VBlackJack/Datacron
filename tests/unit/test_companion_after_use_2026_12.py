@@ -1104,6 +1104,12 @@ out.gone = [after.hidden, after.textContent];
             "Preview finished, 1 journal note would be archived.",
         ),
         ("[]", True, "Preview finished, 0 journal notes would be archived."),
+        # The same path in both lists: the old subtraction said 0 and locked.
+        (
+            '[{ rel_path: "j/two.md" }]',
+            False,
+            "Preview finished, 1 journal note would be archived.",
+        ),
     ],
 )
 def test_a_note_left_aside_is_never_taken_off_the_candidates(

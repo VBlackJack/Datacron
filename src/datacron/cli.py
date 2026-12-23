@@ -68,7 +68,6 @@ from datacron.core.config import (
     enforce_system_policy,
     get_settings,
     load_vault_config,
-    named_configuration_error_detail,
 )
 from datacron.core.durability import (
     WritePolicy,
@@ -392,7 +391,7 @@ def main(
             if not refused_run and not isinstance(exc, (ValidationError, SystemPolicyError)):
                 raise
             if refused_run:
-                refuse_backup_run(named_configuration_error_detail(exc, locale=cli_locale()))
+                refuse_backup_run(exc)
             if ctx.invoked_subcommand not in {
                 "doctor",
                 "policy",
@@ -3998,6 +3997,7 @@ def compact_memory_cmd(
             t(
                 f"cli.compact_memory.{summary}",
                 skipped_count=report.left_aside_count,
+                digest_count=len(report.skipped_notes) - report.left_aside_count,
                 compacted_count=report.compacted_count,
                 digests_written=report.digests_written,
             )

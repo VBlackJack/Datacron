@@ -126,6 +126,8 @@ from datacron.core.config import (
     enforce_system_policy,
     get_settings,
     load_vault_config,
+    named_configuration_error_detail,
+    unresolved_home_setting,
 )
 from datacron.core.logger import get_logger
 from datacron.core.paths import is_within, sidecar_vault_config
@@ -1477,11 +1479,25 @@ def _forget_refused_start(key: str) -> None:
         update_profile(key, cleared)
 
 
-def refuse_backup_run(detail: str) -> NoReturn:
+def _configuration_refusal(error: Exception) -> BackupError:
+    """Describe why the configuration does not let a run begin.
+
+    An unresolved home folder is kept as its own sentence with the setting and the
+    path, so that each reader gets it in their language.
+    """
+    home = unresolved_home_setting(error)
+    if home is not None:
+        variable, value = home
+        return BackupError("backup.error.home_unresolved", variable=variable, value=value)
+    return BackupError("backup.error.configuration", detail=named_configuration_error_detail(error))
+
+
+def refuse_backup_run(error: Exception) -> NoReturn:
     """Stop a run the configuration forbids to begin, and note it on every backup.
 
     A settings file of the backups that cannot be read is said and left as it is.
     """
+    refusal = _configuration_refusal(error)
     try:
         profiles = read_profiles()[0]
     except BackupError as exc:
@@ -1489,12 +1505,10 @@ def refuse_backup_run(detail: str) -> NoReturn:
     except OSError as exc:
         typer.secho(t("backup.error.io", detail=str(exc)), fg=typer.colors.RED, err=True)
     else:
-        refusal = BackupError(
-            "backup.error.configuration", detail=detail, **{BEFORE_START_PARAM: "yes"}
-        )
+        recorded = BackupError(refusal.key, **refusal.params, **{BEFORE_START_PARAM: "yes"})
         for key in profiles:
-            record_failure(key, datetime.now(UTC), refusal)
-    fail(t("backup.error.configuration", detail=printable(detail)))
+            record_failure(key, datetime.now(UTC), recorded)
+    fail(_text(refusal.key, refusal.params))
 
 
 @backup_app.command("run", help=t("cli.backup.run_help"))

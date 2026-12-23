@@ -644,23 +644,26 @@ class _DigestLostTextError(Exception):
 class _DigestUnreadableError(Exception):
     """The digest cannot be read back, so nothing proves what it holds."""
 
+    def __init__(self, cause: Exception) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
 
-def _digest_holds(
-    vault_root: Path, settings: Settings, digest_rel_path: str, note: Note
-) -> bool | None:
+
+def _digest_holds(vault_root: Path, settings: Settings, digest_rel_path: str, note: Note) -> bool:
     """Whether the digest, as it is on disk now, holds the section of ``note``.
 
-    ``None`` when it cannot be read: held by another program, it may well still
-    hold the text. A digest that is gone does not.
+    Raises :class:`_DigestUnreadableError` when it cannot be read: held by another
+    program, or with a header or an encoding broken since, it may well still hold
+    the text. A digest that is gone does not.
     """
     target_path = resolve_vault_rel_target(vault_root, digest_rel_path, settings=settings)
     try:
         raw_text = read_bytes_with_windows_retry(target_path).decode("utf-8")
         body = parse_preserving_bom_and_body_eols(raw_text)[1]
-    except (FrontmatterError, UnicodeDecodeError, FileNotFoundError):
+    except FileNotFoundError:
         return False
-    except OSError:
-        return None
+    except (FrontmatterError, UnicodeDecodeError, OSError) as exc:
+        raise _DigestUnreadableError(exc) from exc
     return _holds_section(body, _note_section(note)[1])
 
 
@@ -680,10 +683,7 @@ async def _mark_source_note_compacted(
     def _mutate_source(raw_text: str) -> str:
         # Under the writer's locks, so that no Datacron process changes the digest
         # between this look and the write of the mark.
-        held = _digest_holds(vault_root, settings, digest_rel_path, note)
-        if held is None:
-            raise _DigestUnreadableError
-        if not held:
+        if not _digest_holds(vault_root, settings, digest_rel_path, note):
             raise _DigestLostTextError
         return _render_compacted_source(raw_text, note.id, digest_rel_path, now_iso)
 
@@ -798,9 +798,13 @@ async def _mark_month(
             )
         except FileNotFoundError:
             done = False
-        except (_DigestLostTextError, _DigestUnreadableError) as exc:
-            key = "summary_lost_text" if isinstance(exc, _DigestLostTextError) else "summary_unread"
-            reason = _reason(key, locale, month=month_bucket)
+        except _DigestLostTextError:
+            reason = _reason("summary_lost_text", locale, month=month_bucket)
+            skipped.append(SkippedCompactionNote(note.rel_path, reason))
+            continue
+        except _DigestUnreadableError as exc:
+            cause = _cause(exc.cause, locale)
+            reason = _reason("summary_unread", locale, month=month_bucket, cause=cause)
             skipped.append(SkippedCompactionNote(note.rel_path, reason))
             continue
         except WriteConflictError:
@@ -826,13 +830,31 @@ async def _mark_month(
         else:
             reason = _reason("note_vanished", locale, month=month_bucket)
             skipped.append(SkippedCompactionNote(note.rel_path, reason))
-    held = [(n, _digest_holds(vault_root, settings, digest_rel, n)) for n in marked]
-    for key, state in (("summary_lost_after", False), ("summary_unread_after", None)):
-        names = ", ".join(n.rel_path for n, holds in held if holds is state)
-        if names:
-            reason = _reason(key, locale, notes=names)
-            skipped.append(SkippedCompactionNote(digest_rel, reason))
+    skipped.extend(_checked_after_marking(vault_root, settings, digest_rel, marked, locale))
     return marked, skipped
+
+
+def _checked_after_marking(
+    vault_root: Path, settings: Settings, digest_rel: str, marked: list[Note], locale: str
+) -> list[SkippedCompactionNote]:
+    """Name the digest when it no longer shows the text of the notes just marked."""
+    lost: list[str] = []
+    unread: list[str] = []
+    cause = ""
+    for note in marked:
+        try:
+            if not _digest_holds(vault_root, settings, digest_rel, note):
+                lost.append(note.rel_path)
+        except _DigestUnreadableError as exc:
+            unread.append(note.rel_path)
+            cause = _cause(exc.cause, locale)
+    reasons: list[str] = []
+    if lost:
+        reasons.append(_reason("summary_lost_after", locale, notes=", ".join(lost)))
+    if unread:
+        names = ", ".join(unread)
+        reasons.append(_reason("summary_unread_after", locale, notes=names, cause=cause))
+    return [SkippedCompactionNote(digest_rel, reason) for reason in reasons]
 
 
 async def _reconcile_if_indexed(

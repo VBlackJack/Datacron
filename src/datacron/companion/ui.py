@@ -1286,9 +1286,12 @@ async function runCompactionApply() {
   focusAfterAction(document.getElementById("compact-output"));
   // A skipped month or note means the run did only part of what the preview offered.
   const count = out.compacted_count || 0;
-  setStatus((out.skipped_notes || []).length
-    ? pluralText("graph.compaction_apply_partial", count, {})
-    : pluralText("graph.compaction_apply_done", count, {}));
+  const skipped = out.skipped_notes || [];
+  // A digest can be listed with every note archived: no note was left aside then.
+  const digests = new Set((out.digests_planned || []).map((digest) => digest.digest_rel_path));
+  const partial = skipped.every((entry) => digests.has(entry.rel_path))
+    ? "graph.compaction_apply_check" : "graph.compaction_apply_partial";
+  setStatus(pluralText(skipped.length ? partial : "graph.compaction_apply_done", count, {}));
 }
 
 function wireCompactionInputs() {

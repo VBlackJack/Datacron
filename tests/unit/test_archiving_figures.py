@@ -209,7 +209,12 @@ def test_the_command_counts_no_note_when_only_a_digest_is_at_fault(
     result = CliRunner().invoke(app, ["compact-memory", "--vault", str(memory), "--apply"])
 
     assert result.exit_code == 3, result.output
-    summary = t("cli.compact_memory.digest_summary", compacted_count=1, digests_written=1)
+    summary = t(
+        "cli.compact_memory.digest_summary",
+        compacted_count=1,
+        digests_written=1,
+        digest_count=1,
+    )
     assert summary in result.stdout
     assert ": 0." not in result.stdout
 
@@ -399,3 +404,31 @@ def test_the_command_reports_a_system_error_instead_of_crashing(
     assert result.exit_code == 1
     assert isinstance(result.exception, SystemExit)
     assert "the file is not available" in result.output
+
+
+def test_the_command_counts_every_digest_at_fault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    memory = _vault(tmp_path)
+    _journal(memory, "2026-01-10", 1)
+    _journal(memory, "2026-02-10", 2)
+    mark = memory_compaction._mark_source_note_compacted
+
+    async def mark_then_lose(*args: Any) -> bool:
+        done = await mark(*args)
+        for digest in (memory / "_memory" / "archive").glob("journal-*.md"):
+            digest.unlink()
+        return done
+
+    monkeypatch.setattr(memory_compaction, "_mark_source_note_compacted", mark_then_lose)
+
+    result = CliRunner().invoke(app, ["compact-memory", "--vault", str(memory), "--apply"])
+
+    assert result.exit_code == 3, result.output
+    summary = t(
+        "cli.compact_memory.digest_summary",
+        compacted_count=2,
+        digests_written=2,
+        digest_count=2,
+    )
+    assert summary in result.stdout

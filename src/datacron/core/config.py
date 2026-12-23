@@ -1902,67 +1902,76 @@ def configuration_error_detail(error: ValidationError) -> str:
     return "; ".join(details) or str(error)
 
 
-def _path_values(raw: str) -> list[str]:
+def _path_values(name: str, raw: str) -> list[str]:
     """Return the paths one variable names, in any of the forms the settings accept."""
     try:
         decoded = json.loads(raw)
     except (ValueError, RecursionError):
         decoded = None
+    mounts = name == "DATACRON_EXTRA_READ_VAULTS"
     if isinstance(decoded, dict):
-        return [str(value) for value in decoded.values()]
-    if isinstance(decoded, list):
-        return [str(value) for value in decoded]
-    # ``prefix=path`` entries name their path after the sign.
-    return [part.strip().split("=", 1)[-1] for part in raw.split(os.pathsep)]
+        values = [str(value) for value in decoded.values()]
+    elif isinstance(decoded, list):
+        values = [str(value) for value in decoded]
+    else:
+        values = raw.split(os.pathsep)
+        if mounts:  # ``prefix=path``; elsewhere ``=`` is part of the path
+            values = [part.split("=", 1)[-1] for part in values]
+    # Only the mounts are stripped by the settings themselves.
+    return [value.strip() for value in values] if mounts else values
 
 
-def _unresolved_home() -> tuple[str, str] | None:
-    """Return the variable and the path whose ``~`` home folder cannot be found."""
+def unresolved_home_setting(error: Exception) -> tuple[str, str] | None:
+    """Return the variable and the path whose ``~`` home folder cannot be found.
+
+    ``expanduser`` says neither of them in the ``RuntimeError`` it gives up with.
+    """
+    if not isinstance(error, RuntimeError):
+        return None
     for name, raw in sorted(os.environ.items()):
-        if name.upper() not in _PATH_VARIABLES:
+        variable = name.upper()
+        if variable not in _PATH_VARIABLES:
             continue
-        for value in _path_values(raw):
+        for value in _path_values(variable, raw):
             if not value.startswith("~"):
                 continue
             try:
                 Path(value).expanduser()
             except RuntimeError:
-                return name.upper(), value
+                return variable, value
     return None
 
 
-def named_configuration_error_detail(error: Exception, *, locale: str) -> str:
+def named_configuration_error_detail(error: Exception) -> str:
     """Like ``configuration_error_detail``, with the variable that carries each value.
 
     For a run nobody watches: its owner reads the sentence later and has to know
-    which setting to correct. No final period: the sentence around it brings one.
+    which setting to correct. Each variable is written once, and no final period:
+    the sentence around it brings one.
     """
     prefix = str(Settings.model_config.get("env_prefix", ""))
 
-    def named(field: object, message: str) -> str:
-        message = message.rstrip(".")
+    def named(field: object, messages: list[str]) -> str:
+        sentence = "; ".join(messages)
         if field not in Settings.model_fields:
-            return message
+            return sentence
         variable = f"{prefix}{str(field).upper()}"
         # Some validators name their own variable.
-        return message if variable in message else f"{variable}: {message}"
+        return sentence if variable in sentence else f"{variable}: {sentence}"
 
     if isinstance(error, ValidationError):
-        details = [
-            named(
-                item["loc"][0] if item.get("loc") else None,
-                str(item.get("msg", "")).removeprefix(_PYDANTIC_VALUE_ERROR_PREFIX),
-            )
-            for item in error.errors()
-        ]
+        # One error for each wrong item of a list or a mapping: group them by setting.
+        by_field: dict[object, dict[str, None]] = {}
+        for item in error.errors():
+            field = item["loc"][0] if item.get("loc") else None
+            message = str(item.get("msg", "")).removeprefix(_PYDANTIC_VALUE_ERROR_PREFIX)
+            by_field.setdefault(field, {})[message.rstrip(".")] = None
+        details = [named(field, list(messages)) for field, messages in by_field.items()]
         return "; ".join(details) or str(error)
-    # ``expanduser`` says neither the setting nor the path it gave up on.
-    if isinstance(error, RuntimeError) and (found := _unresolved_home()) is not None:
-        variable, value = found
-        return t("cli.config.home_unresolved", locale=locale, variable=variable, value=value)
     # The settings source names the field in its sentence only.
     match = _SETTINGS_FIELD_RE.search(str(error))
-    return named(match.group(1) if match else None, _SETTINGS_SOURCE_RE.sub("", str(error)))
+    message = _SETTINGS_SOURCE_RE.sub("", str(error)).rstrip(".")
+    return named(match.group(1) if match else None, [message])
 
 
 def validate_root_topology(
