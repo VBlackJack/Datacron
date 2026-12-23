@@ -672,7 +672,8 @@ def test_cli_help_documents_every_option_and_the_exit_codes(
     assert "review bundle" in prepare_help
     assert "editorial recipe" in prepare_help
     assert "library options" in prepare_help
-    assert "H2 section notes" in _invoke("split", "--help").output
+    # The plain help of a narrow window wraps sentences where the window ends.
+    assert "H2 section notes" in " ".join(_invoke("split", "--help").output.split())
 
 
 def test_cli_prepare_and_check_succeed_then_refuse_a_reused_output(

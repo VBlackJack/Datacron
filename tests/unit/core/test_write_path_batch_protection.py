@@ -197,7 +197,7 @@ async def test_glossary_import_is_refused_without_a_traceback(tmp_path: Path) ->
     ("locale", "steps"),
     [
         ("en", ("Write a note or start", "`datacron ops inspect`", "close that program")),
-        ("fr", ("Écrire une note ou démarrer", "`datacron ops inspect`", "fermer ce programme")),
+        ("fr", ("Écrivez une note ou démarrez", "`datacron ops inspect`", "fermez ce programme")),
     ],
 )
 def test_a_pending_batch_refusal_covers_each_way_out(
