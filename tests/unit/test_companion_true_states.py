@@ -206,6 +206,19 @@ def test_a_single_vault_that_is_gone_is_reported_missing(tmp_path: Path) -> None
     assert not (tmp_path / "gone").exists()
 
 
+def test_an_environment_memory_folder_is_not_missed_without_a_vault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DATACRON_MEMORY_ROOT", str(tmp_path / "gone"))
+    reset_settings_cache()
+
+    readiness = asyncio.run(get_companion_state(_profile(tmp_path)))["readiness"]
+
+    assert readiness["folder_missing"] is None
+    assert readiness["vault_mode"] == "unconfigured"
+    assert not (tmp_path / "gone").exists()
+
+
 def test_a_quoted_path_is_stored_clean(tmp_path: Path) -> None:
     profile = _profile(tmp_path)
     docs, extra = tmp_path / "docs", tmp_path / "extra"
@@ -908,6 +921,7 @@ out.after = locked("btn-sync-inc");
     assert out["after"] is False
 
 
+@needs_node
 def test_an_inbox_loaded_empty_says_nothing_once_a_folder_is_gone(tmp_path: Path) -> None:
     out = _run_page(
         tmp_path,
@@ -966,6 +980,64 @@ out.later = sent[3].create_missing || null;
     assert "reset_profile" not in out["retry"]
     assert out["askedOnRetry"] == 0
     assert out["later"] is None
+
+
+@needs_node
+def test_an_accepted_folder_is_forgotten_once_nothing_is_missing(tmp_path: Path) -> None:
+    _docs, _memory, profile = _vaults(tmp_path)
+    served = json.dumps(asyncio.run(get_companion_state(profile)))
+    out = _run_page(
+        tmp_path,
+        f"const served = {served};"
+        + r"""
+APP_STATE = served;
+collectProfileDraft = () => ({ vault_path: "D:/new" });
+confirmVaultChange = () => true;
+const sent = [];
+const gone = Object.assign({}, served.readiness,
+  { folder_missing: { field: "vault_path", path: "D:/new" } });
+let states = [Object.assign({}, served, { readiness: gone }), served];
+let script = [Object.assign(new Error("failed"), { status: 400, code: "folder_failed" })];
+apiCall = async (path, method, body) => {
+  if (path === "/api/state") return states.shift();
+  sent.push(JSON.parse(JSON.stringify(body)));
+  if (script.length) throw script.shift();
+  return served;
+};
+ACCEPTED_FOLDERS = ["D:/new"];
+try { await saveTopology(); } catch (err) { out.failed = err.code; }
+out.kept = ACCEPTED_FOLDERS;
+await refreshState("");
+await saveTopology();
+out.first = sent[0].create_missing;
+out.later = sent[1].create_missing || null;
+""",
+    )
+    assert out["failed"] == "folder_failed"
+    assert out["first"] == out["kept"] == ["D:/new"]
+    assert out["later"] is None
+
+
+@needs_node
+def test_an_empty_history_says_nothing_once_a_folder_is_gone(tmp_path: Path) -> None:
+    _docs, _memory, profile = _vaults(tmp_path)
+    served = json.dumps(asyncio.run(get_companion_state(profile)))
+    out = _run_page(
+        tmp_path,
+        f"const served = {served};"
+        + r"""
+const read = () => document.getElementById("history-output").textContent;
+renderState(served);
+renderHistory({ operations: [] });
+out.before = read();
+const gone = Object.assign({}, served.readiness,
+  { folder_missing: { field: "vault_path", path: "D:/gone" } });
+renderState(Object.assign({}, served, { readiness: gone }));
+out.gone = read();
+""",
+    )
+    assert out["before"] == t("companion.history.empty_log", locale="fr")
+    assert out["gone"] == ""
 
 
 @needs_node

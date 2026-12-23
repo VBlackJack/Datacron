@@ -880,7 +880,12 @@ def _missing_folder(
     memory_root: Path | None,
     is_folder: Callable[[Path], bool] = _is_folder,
 ) -> tuple[str, Path] | None:
-    """Return the field and path of the first configured vault that is not a folder."""
+    """Return the field and path of the first configured vault that is not a folder.
+
+    With no vault there is nothing to miss: a memory folder the environment names is not used.
+    """
+    if vault_root is None:
+        return None
     for field, path in zip(_FOLDER_FIELDS, (vault_root, memory_root), strict=True):
         if path is not None and not is_folder(path):
             return field, path

@@ -1479,7 +1479,9 @@ function renderHistory(out) {
   box.replaceChildren();
   const ops = out.operations || [];
   if (!ops.length) {
-    box.textContent = i18nText("history.empty_log");
+    // With a folder gone, nothing can be said about what was written.
+    const missing = Boolean(APP_STATE && APP_STATE.readiness && APP_STATE.readiness.folder_missing);
+    box.textContent = missing ? "" : i18nText("history.empty_log");
     return;
   }
   appendList(box, null,
@@ -2132,6 +2134,8 @@ function renderState(state) {
   const prof = state.profile_snapshot.profile;
   applyTranslations(state.i18n, prof.ui_language);
   const rdy = state.readiness;
+  // Once nothing is missing, an accepted folder that disappears later is asked about again.
+  if (!rdy.folder_missing) ACCEPTED_FOLDERS = [];
 
   document.getElementById("lang-select").value = prof.ui_language;
   if (!CONNECTED_ANNOUNCED) {
@@ -2228,6 +2232,7 @@ function renderState(state) {
   });
   refreshActionAvailability();
   renderInboxAll();
+  if (HISTORY_CACHE) renderHistory(HISTORY_CACHE);
   if (DOCTOR_LOADED && DOCTOR_CACHE) {
     renderDoctor(DOCTOR_CACHE);
   } else {
@@ -2331,13 +2336,14 @@ async function saveTopology() {
     st = await postWithFolderAnswer("/api/topology", body);
   } catch (err) {
     if (err.code === "folder_failed") {
-      ACCEPTED_FOLDERS = body.create_missing || [];
       // Show what the server kept, under the fields still being edited.
       try {
         await refreshState("");
       } catch (refreshErr) {
         // The refusal matters more than a failed refresh.
       }
+      // Kept after the refresh, which empties the list when it finds no folder missing.
+      ACCEPTED_FOLDERS = body.create_missing || [];
     }
     throw err;
   }
