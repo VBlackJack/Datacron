@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import inspect
 import os
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any, Final
@@ -36,6 +37,7 @@ from rich.console import Console
 from typer.core import TyperCommand, TyperGroup
 from typer.main import get_command_name
 
+from datacron import cli_pipe
 from datacron.cli_locale import ct as t
 
 VAULT_ROOT_HELP: Final[str] = t("cli.help.vault_root")
@@ -97,7 +99,19 @@ class _ReadableGroup(TyperGroup):
             super().format_help(ctx, formatter)
 
 
+# The server owns its standard output, which carries the protocol and not text.
+_SERVER_WORDS: Final[list[str]] = ["mcp", "serve"]
+
+
 class _RootGroup(_ReadableGroup):
+    def main(self, args: Any = None, *positional: Any, **extra: Any) -> Any:
+        """Run every command, help included, behind the one guard for a closed pipe."""
+        words = sys.argv[1:] if args is None else list(args)
+        if words[: len(_SERVER_WORDS)] == _SERVER_WORDS:
+            return super().main(args, *positional, **extra)
+        with cli_pipe.ending_quietly():
+            return super().main(args, *positional, **extra)
+
     def list_commands(self, ctx: Any) -> list[str]:
         """List the commands group by group; the tables follow the same order."""
         order = [name for _group, names in COMMAND_GROUPS for name in names]
