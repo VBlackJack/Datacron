@@ -66,6 +66,7 @@ _LOCKED_IDS: Final[tuple[str, ...]] = (
     "btn-cleanup-only",
     "btn-compact-apply",
     "btn-inbox-review",
+    "btn-inbox-review-all",
 )
 _STAYS_ENABLED_IDS: Final[tuple[str, ...]] = (
     "btn-mcp-configure",

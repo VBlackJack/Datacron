@@ -15,15 +15,37 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+from http import HTTPStatus
 from pathlib import Path
+from typing import Any, Final
 
 import pytest
 
 from datacron.backup.settings import ENV_BACKUP_CONFIG, BackupProfile, profile_key, update_profile
 from datacron.companion import api as companion_api
-from datacron.core.config import Settings, reset_settings_cache
+from datacron.companion.inbox import (
+    InboxError,
+    get_companion_inbox_diff,
+    list_companion_inbox,
+    review_companion_inbox,
+)
+from datacron.core.config import INBOX_MAX_LIMIT, Settings, reset_settings_cache
 
 from .test_audit_20261221_companion import _run_page, needs_node
+from .test_companion_inbox import (
+    NOTE_REL,
+    _ids_by_tool,
+    _list,
+    _patch_section,
+    _replace_text,
+    _seed_four,
+    _vault,
+)
+from .test_companion_inbox import (
+    _profile as _inbox_profile,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -78,6 +100,7 @@ def test_refresh_brings_back_an_inbox_whose_load_failed(tmp_path: Path) -> None:
         tmp_path,
         """
 activePage = { id: "tab-inbox" };
+byId("chk-inbox-unreviewed").checked = true;
 let broken = false;
 routes["/api/inbox"] = () => (broken
   ? [500, { error: "boom" }]
@@ -170,3 +193,353 @@ def test_a_stored_backup_without_a_nameable_command_says_it_holds_a_notice(
 
     assert view["documents_excluded"] is True
     assert view["docs_command_is_notice"] is True
+
+
+# --- inbox: what happened to a change ------------------------------------------------
+
+
+def _seeded(tmp_path: Path) -> tuple[Path, Path]:
+    vault = _vault(tmp_path)
+    asyncio.run(_seed_four(vault))
+    return vault, _inbox_profile(tmp_path, vault)
+
+
+def _by_tool(profile: Path) -> dict[str, dict[str, Any]]:
+    """The oldest row of each tool, reviewed or not."""
+    rows = _list(profile, unreviewed="false")["operations"]
+    return {row["tool"]: row for row in rows}
+
+
+def test_a_change_taken_back_by_a_restore_is_marked_undone(tmp_path: Path) -> None:
+    _vault_path, profile = _seeded(tmp_path)
+
+    rows = _by_tool(profile)
+
+    assert {tool: row["undone"] for tool, row in rows.items()} == {
+        "create_note_ai": False,
+        "append_journal": False,
+        "patch_note_section": True,
+        "revert_note": False,
+    }
+    # The restored patch is not counted as a newer change a restore would remove.
+    assert rows["append_journal"]["newer_changes"] == 0
+    assert rows["append_journal"]["after_current"] is True
+    assert rows["create_note_ai"]["newer_changes"] == 1
+    assert rows["append_journal"]["edited_outside"] is False
+
+
+def test_an_edit_that_writes_the_old_text_back_undoes_nothing(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    asyncio.run(_seed_four(vault))
+    asyncio.run(_patch_section(vault, "one\n"))
+    asyncio.run(_replace_text(vault, "one", "two"))
+    asyncio.run(_replace_text(vault, "two", "one"))
+    profile = _inbox_profile(tmp_path, vault)
+
+    rows = _list(profile, unreviewed="false")["operations"]
+
+    assert [row["undone"] for row in rows[:3]] == [False, False, False]
+    assert rows[2]["newer_changes"] == 2
+
+
+def test_an_edit_made_outside_datacron_is_reported_on_every_row(tmp_path: Path) -> None:
+    vault, profile = _seeded(tmp_path)
+    note = vault / NOTE_REL
+    note.write_bytes(note.read_bytes() + b"\nwritten in another editor\n")
+
+    rows = _list(profile, unreviewed="false")["operations"]
+
+    assert all(row["edited_outside"] for row in rows)
+    assert not any(row["after_current"] for row in rows)
+
+
+def test_filters_take_a_part_of_a_name_and_the_list_offers_the_names(tmp_path: Path) -> None:
+    _vault_path, profile = _seeded(tmp_path)
+
+    assert _list(profile, tool="APPEND")["total"] == 1
+    assert _list(profile, actor="Agent-C")["total"] == 1
+    listing = _list(profile, tool="nothing-like-it")
+    assert listing["total"] == 0
+    assert listing["actors"] == ["agent-a", "agent-b", "agent-c", "agent-d"]
+    assert "append_journal" in listing["tools"]
+
+
+def test_a_bulk_mark_covers_exactly_the_ids_it_names(tmp_path: Path) -> None:
+    vault, profile = _seeded(tmp_path)
+    shown = _list(profile)
+    ids = [row["operation_id"] for row in shown["operations"]]
+    asyncio.run(_patch_section(vault, "written after the list was drawn\n"))
+
+    done = asyncio.run(
+        review_companion_inbox(
+            {"operation_ids": ids, "reviewed": True, "expected_state_hash": shown["state_hash"]},
+            profile_path=profile,
+        )
+    )
+
+    assert done["marked"] == len(ids)
+    left = asyncio.run(list_companion_inbox({}, profile_path=profile))["operations"]
+    assert len(left) == 1
+    assert left[0]["operation_id"] not in ids
+
+
+@pytest.mark.parametrize(
+    ("ids", "status"),
+    [
+        ([], HTTPStatus.BAD_REQUEST),
+        (["x"] * (INBOX_MAX_LIMIT + 1), HTTPStatus.BAD_REQUEST),
+        ("all", HTTPStatus.BAD_REQUEST),
+        (["01J00000000000000000000000"], HTTPStatus.NOT_FOUND),
+    ],
+)
+def test_a_bulk_mark_refuses_what_it_cannot_name_and_marks_nothing(
+    tmp_path: Path, ids: object, status: HTTPStatus
+) -> None:
+    _vault_path, profile = _seeded(tmp_path)
+    if status == HTTPStatus.NOT_FOUND:
+        ids = [next(iter(_ids_by_tool(profile).values())), "01J00000000000000000000000"]
+
+    with pytest.raises(InboxError) as refused:
+        asyncio.run(
+            review_companion_inbox({"operation_ids": ids, "reviewed": True}, profile_path=profile)
+        )
+
+    assert refused.value.http_status == status
+    assert _list(profile)["total"] == 4
+
+
+def _diff(profile: Path, operation_id: str) -> dict[str, Any]:
+    query = {"operation_id": operation_id}
+    return asyncio.run(get_companion_inbox_diff(query, profile_path=profile))
+
+
+def test_the_text_of_a_change_is_given_apart_from_the_header(tmp_path: Path) -> None:
+    _vault_path, profile = _seeded(tmp_path)
+
+    result = _diff(profile, _ids_by_tool(profile)["append_journal"])
+
+    added = [block["text"] for block in result["text_changes"] if block["kind"] == "added"]
+    assert "second line" in "\n".join(added)
+    assert "updated:" not in "\n".join(added)
+    assert result["technical_changed"] is True
+    assert result["technical_date_only"] is True
+    assert result["technical_fields"] == []
+    # The whole diff is still there, header included.
+    assert "updated:" in result["diff"]
+
+
+def test_a_change_of_the_header_alone_is_named(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    asyncio.run(_seed_four(vault))
+    asyncio.run(_replace_text(vault, "confidence: high", "confidence: low"))
+    profile = _inbox_profile(tmp_path, vault)
+
+    result = _diff(profile, _list(profile)["operations"][0]["operation_id"])
+
+    assert result["text_changes"] == []
+    assert (result["text_added"], result["text_removed"]) == (0, 0)
+    assert result["technical_fields"] == ["confidence"]
+    assert result["technical_date_only"] is False
+
+
+def test_a_creation_gives_its_text_and_the_whole_path_of_its_file(tmp_path: Path) -> None:
+    vault, profile = _seeded(tmp_path)
+
+    result = _diff(profile, _ids_by_tool(profile)["create_note_ai"])
+
+    assert result["text"].startswith("# Inbox note")
+    assert result["content"].startswith("---")
+    assert Path(result["file_path"]) == (vault / NOTE_REL).resolve()
+
+
+# --- inbox: the page ----------------------------------------------------------------
+
+_ROW: Final[str] = """
+const row = (over) => Object.assign({ operation_id: "op-1", timestamp: "2020-01-05T10:00:00+00:00",
+  rel_path: "a.md", title: "A", op: "append", tool: "append_journal", actor: "agent",
+  reviewed: false, can_revert: true, content_hash: "h", own: false, undone: false,
+  newer_changes: 0, edited_outside: false, after_current: true }, over || {});
+const listing = (rows) => [200, { operations: rows, total: rows.length, state_hash: "s",
+  writes_enabled: true, tools: ["append_journal"], actors: ["agent"] }];
+byId("chk-inbox-unreviewed").checked = true;
+byId("sel-inbox-since").value = "all";
+"""
+
+
+@needs_node
+def test_the_restore_question_says_what_else_it_replaces(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROW
+        + """
+window.answer = false;
+INBOX.selected = "op-1";
+for (const over of [{}, { newer_changes: 2 }, { edited_outside: true, after_current: false },
+    { after_current: false }]) {
+  INBOX.rows = [row(over)];
+  await revertInboxRow();
+}
+out.asked = window.asked;
+""",
+    )
+
+    plain, newer, outside, unsure = out["asked"]
+    start = "Put a.md back as it was before this change? "
+    end = "The revert is itself recorded and can be reverted."
+    assert plain == start + end
+    assert "this also removes 2 newer changes to this note" in newer
+    assert "edited outside Datacron" in outside
+    assert "including edits made outside Datacron" in unsure
+
+
+@needs_node
+def test_a_restored_change_is_reviewed_and_the_figures_are_read_again(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROW
+        + """
+const marks = [];
+routes["/api/inbox"] = () => listing([row()]);
+routes["/api/inbox/revert"] = () => [200, { indexed: true, replayed: false }];
+routes["/api/inbox/diff"] = () => [200, { status: "unavailable" }];
+routes["/api/inbox/review"] = (body) => { marks.push(body); return [200, { state_hash: "s2" }]; };
+await click("btn-inbox-reload");
+INBOX.selected = "op-1";
+calls.length = 0;
+await runAction(null, revertInboxRow);
+out.marks = marks.map((m) => [m.operation_id, m.reviewed]);
+out.states = calls.filter((c) => c[0] === "/api/state").length;
+""",
+    )
+
+    assert out["marks"] == [["op-1", True]]
+    assert out["states"] == 1
+
+
+@needs_node
+def test_mark_all_sends_the_rows_on_screen_and_asks_first(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROW
+        + """
+const marks = [];
+routes["/api/inbox"] = () => listing([row(), row({ operation_id: "op-2", reviewed: true }),
+  row({ operation_id: "op-3" }), row({ operation_id: "op-4", own: true })]);
+routes["/api/inbox/review"] = (body) => { marks.push(body);
+  return [200, { marked: body.operation_ids.length, state_hash: "s2" }]; };
+await click("btn-inbox-reload");
+out.label = byId("btn-inbox-review-all").textContent;
+window.answer = false;
+await click("btn-inbox-review-all");
+out.refused = marks.length;
+window.answer = true;
+await click("btn-inbox-review-all");
+out.sent = marks.map((m) => [m.operation_ids, m.reviewed, m.expected_state_hash]);
+out.said = byId("status-message").textContent;
+""",
+    )
+
+    assert out["label"] == "Mark all as reviewed (2)"
+    assert out["refused"] == 0
+    assert out["sent"] == [[["op-1", "op-3"], True, "s"]]
+    assert out["said"] == "2 changes marked as reviewed."
+
+
+@needs_node
+def test_a_filter_that_hides_everything_offers_to_clear_it(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROW
+        + """
+const asked = [];
+routes["/api/inbox"] = () => listing([]);
+byId("inp-inbox-tool").value = "append";
+await click("btn-inbox-reload");
+const list = byId("inbox-list");
+out.shown = list.children.map((c) => c.textContent);
+list.children[1].listeners.click.forEach((fn) => fn());
+await settle();
+out.after = [byId("inp-inbox-tool").value, list.textContent];
+out.options = byId("inbox-actor-options").children.map((o) => o.value);
+""",
+    )
+
+    assert out["shown"] == ["No change matches these filters.", "Clear the filters"]
+    assert out["after"] == ["", "No changes to review."]
+    assert out["options"] == ["agent"]
+
+
+@needs_node
+def test_a_row_reads_in_words_with_the_exact_time_kept(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROW
+        + """
+const now = new Date().toISOString();
+routes["/api/inbox"] = () => listing([row({ timestamp: now }),
+  row({ operation_id: "op-2", undone: true }),
+  row({ operation_id: "op-3", own: true, actor: "companion:local-operator",
+    tool: "revert_note" }),
+  row({ operation_id: "op-4", tool: "new_tool" })]);
+routes["/api/inbox/diff"] = () => [200, { status: "unavailable" }];
+await click("btn-inbox-reload");
+const rows = byId("inbox-list").children;
+out.rows = rows.map((r) => [r.title, r.children[1].textContent, r.children[2].textContent]);
+rows[1].listeners.click.forEach((fn) => fn());
+await settle();
+out.hint = byId("inbox-revert-hint").textContent;
+const redrawn = byId("inbox-list").children;
+out.skip = [redrawn[2].className, redrawn[2].textContent];
+out.facts = byId("inbox-technical-meta").textContent;
+""",
+    )
+
+    today, undone, own, unknown = out["rows"]
+    assert today[1] == "To review"
+    assert today[2].startswith("Addition, today at ")
+    assert today[2].endswith(", by agent - a.md")
+    assert today[0] not in today[2]
+    assert undone[1] == "Undone, to review"
+    assert own[1] == "Done by you"
+    assert own[2].startswith("Restore, ")
+    assert own[2].endswith(", by you - a.md")
+    assert unknown[2].startswith("Change (new_tool), ")
+    assert "later restore" in out["hint"]
+    assert out["skip"] == ["skip-link", "Go to the change"]
+    assert "Date (UTC): 2020-01-05T10:00:00+00:00" in out["facts"]
+
+
+@needs_node
+def test_a_change_shows_its_text_first_and_announces_the_header(tmp_path: Path) -> None:
+    result = {
+        "status": "diff",
+        "diff": "--- before\n+++ after\n@@ -1 +1 @@\n-status: draft\n+status: done",
+        "added": 1,
+        "removed": 1,
+        "text_changes": [{"kind": "added", "text": "A new sentence."}],
+        "text_added": 1,
+        "text_removed": 0,
+        "technical_changed": True,
+        "technical_fields": ["status"],
+        "technical_date_only": False,
+    }
+    out = _run_page(
+        tmp_path,
+        _ROW
+        + f"""
+INBOX.rows = [row()];
+INBOX.selected = "op-1";
+INBOX.diff = {json.dumps(result)};
+renderInboxDiff(INBOX.diff);
+out.note = byId("inbox-detail-note").textContent;
+out.text = byId("inbox-diff").children.map((c) => c.textContent);
+out.full = byId("inbox-full-diff").children.map((c) => c.textContent).slice(0, 2);
+""",
+    )
+
+    assert out["text"] == ["Added", "A new sentence."]
+    assert out["note"] == (
+        "1 line of text added, 0 lines of text removed. "
+        "The technical information of the note changed too. Changed: status."
+    )
+    assert out["full"] == ["--- before", "+++ after"]

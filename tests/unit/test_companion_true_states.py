@@ -948,7 +948,7 @@ renderInboxAll();
 out.gone = read();
 """,
     )
-    assert out["before"] == ["No changes to review.", "0 of 0 changes shown."]
+    assert out["before"] == ["No changes to review.", "Shown: 0 of 0."]
     assert out["gone"] == ["", ""]
 
 

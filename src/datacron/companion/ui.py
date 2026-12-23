@@ -24,6 +24,7 @@ from importlib import resources
 from typing import Final
 
 from datacron.companion.theme import DARK_THEME_COLORS, LAYOUT_TOKENS
+from datacron.core.config import INBOX_MAX_LIMIT
 
 __all__ = ["render_companion_html"]
 
@@ -160,6 +161,25 @@ select:focus-visible, textarea:focus-visible, .list-item:focus-visible,
 .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
 .grid-4 > *, .grid-2 > * { min-width: 0; }
+#inbox-detail, #search-preview-card {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  max-height: calc(100vh - var(--status-bar-clearance));
+  overflow-y: auto;
+}
+#inbox-detail > *, #search-preview-card > * { flex-shrink: 0; }
+.skip-link { position: absolute; left: -10000px; }
+.skip-link:focus {
+  position: static;
+  align-self: flex-start;
+  margin-bottom: 8px;
+  padding: 4px 8px;
+  background: var(--highlight);
+  color: var(--info);
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+}
 .stat-box {
   background: var(--highlight);
   border-radius: var(--control-radius);
@@ -338,6 +358,7 @@ summary h2 { display: inline; }
   body { height: auto; min-height: 100vh; overflow-y: auto; }
   .shell { overflow: visible; }
   .grid-4, .grid-2 { grid-template-columns: 1fr; }
+  #inbox-detail, #search-preview-card { position: static; max-height: none; }
 }
 @media (max-width: 900px) {
   .shell { flex-direction: column; }
@@ -678,6 +699,10 @@ _HTML_BODY: Final[str] = """
             data-i18n-aria="inbox.filter_unreviewed" checked />
           <span data-i18n="inbox.filter_unreviewed"></span>
         </label>
+        <details id="inbox-filters">
+        <summary data-i18n="inbox.filters_more"></summary>
+        <datalist id="inbox-tool-options"></datalist>
+        <datalist id="inbox-actor-options"></datalist>
         <div class="grid-2">
           <div>
             <label for="inp-inbox-note" data-i18n="inbox.filter_note"></label>
@@ -687,12 +712,12 @@ _HTML_BODY: Final[str] = """
           <div>
             <label for="inp-inbox-tool" data-i18n="inbox.filter_tool"></label>
             <input type="text" id="inp-inbox-tool" aria-label="Tool filter"
-              data-i18n-aria="inbox.filter_tool" />
+              list="inbox-tool-options" data-i18n-aria="inbox.filter_tool" />
           </div>
           <div>
             <label for="inp-inbox-actor" data-i18n="inbox.filter_actor"></label>
             <input type="text" id="inp-inbox-actor" aria-label="Actor filter"
-              data-i18n-aria="inbox.filter_actor" />
+              list="inbox-actor-options" data-i18n-aria="inbox.filter_actor" />
           </div>
           <div>
             <label for="sel-inbox-since" data-i18n="inbox.filter_since"></label>
@@ -704,6 +729,7 @@ _HTML_BODY: Final[str] = """
             </select>
           </div>
         </div>
+        </details>
         <div class="row">
           <button class="btn btn-primary" id="btn-inbox-reload" aria-label="Reload the inbox"
             data-i18n-aria="inbox.reload_button" data-i18n="inbox.reload_button"></button>
@@ -714,16 +740,28 @@ _HTML_BODY: Final[str] = """
       </div>
       <div class="grid-2">
         <div class="card">
+          <button type="button" class="btn" id="btn-inbox-review-all"
+            data-i18n-aria="inbox.review_all_aria" hidden></button>
           <div id="inbox-list" tabindex="-1" role="group" aria-label="Journaled changes"
             data-i18n-aria="inbox.list_label"></div>
           <button class="btn" id="btn-inbox-more" aria-label="Load more"
             data-i18n-aria="inbox.load_more" data-i18n="inbox.load_more" hidden></button>
         </div>
         <div class="card" id="inbox-detail">
-          <h2 data-i18n="inbox.diff_title"></h2>
+          <div class="row">
+            <button type="button" class="btn" id="btn-inbox-back" aria-label=""
+              data-i18n-aria="inbox.back_to_list" data-i18n="inbox.back_to_list" hidden></button>
+          </div>
+          <h2 id="inbox-detail-title" tabindex="-1" data-i18n="inbox.diff_title"></h2>
           <p class="hint" id="inbox-detail-note" role="status" data-i18n="inbox.diff_hint"></p>
           <div class="mono-box diff-box" id="inbox-diff" tabindex="0" role="region"
             aria-label="Change" data-i18n-aria="inbox.diff_title" hidden></div>
+          <details id="inbox-technical" hidden>
+            <summary data-i18n="inbox.technical_detail"></summary>
+            <p class="hint" id="inbox-technical-meta"></p>
+            <div class="mono-box diff-box" id="inbox-full-diff" tabindex="0" role="region"
+              aria-label="" data-i18n-aria="inbox.technical_detail" hidden></div>
+          </details>
           <div class="row">
             <button class="btn" id="btn-inbox-review"
               data-i18n-aria="inbox.mark_reviewed_aria" hidden></button>
@@ -732,6 +770,11 @@ _HTML_BODY: Final[str] = """
               data-i18n="inbox.revert_button" hidden></button>
           </div>
           <p class="hint" id="inbox-revert-hint" hidden></p>
+          <p class="mono-box" id="inbox-file-path" hidden></p>
+          <div class="row">
+            <button type="button" class="btn" id="btn-copy-inbox-path" aria-label=""
+              data-i18n-aria="inbox.copy_path" data-i18n="inbox.copy_path" hidden></button>
+          </div>
         </div>
       </div>
     </section>
@@ -1007,7 +1050,8 @@ const READ_ONLY_LOCKED_IDS = [
   "btn-migrate-dual",
   "btn-cleanup-only",
   "btn-compact-apply",
-  "btn-inbox-review"
+  "btn-inbox-review",
+  "btn-inbox-review-all"
 ];
 // Controls the server refuses, or that would show or write what cannot be read, while a vault
 // folder is gone. Saving the folders stays open: it is the way to correct the path.
@@ -1966,6 +2010,54 @@ function renderGuide(state) {
 let REVIEW_COUNT = null;
 let REVIEW_REQUEST = 0;
 
+// Dates are read in local time; the exact UTC stays in the technical details and titles.
+function formatWhen(value) {
+  const when = new Date(value);
+  if (!value || Number.isNaN(when.getTime())) return value || "";
+  const lang = document.documentElement.lang || "en";
+  const now = new Date();
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const time = when.toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
+  if (when.toDateString() === now.toDateString()) {
+    return formatText(i18nText("app.when_today"), { time: time });
+  }
+  if (when.toDateString() === yesterday.toDateString()) {
+    return formatText(i18nText("app.when_yesterday"), { time: time });
+  }
+  return when.toLocaleString(lang, { dateStyle: "medium", timeStyle: "short" });
+}
+
+// The word of each writing tool; a tool without one is shown by its own name.
+const TOOL_WORDS = {
+  create_note_ai: () => i18nText("inbox.op_create"),
+  append_journal: () => i18nText("inbox.op_append"),
+  patch_note_section: () => i18nText("inbox.op_edit"),
+  patch_note_preamble: () => i18nText("inbox.op_edit"),
+  rename_note_section: () => i18nText("inbox.op_edit"),
+  delete_note_section: () => i18nText("inbox.op_edit"),
+  move_note_section: () => i18nText("inbox.op_edit"),
+  set_frontmatter: () => i18nText("inbox.op_edit"),
+  revert_note: () => i18nText("inbox.op_restore"),
+  apply_organization_manifest: () => i18nText("inbox.op_move"),
+  compact_vault_memory: () => i18nText("inbox.op_summary"),
+  datacron_ops_repair: () => i18nText("inbox.op_repair"),
+  datacron_ops_repair_id: () => i18nText("inbox.op_repair")
+};
+
+function toolWord(tool) {
+  const word = TOOL_WORDS[tool];
+  return word ? word() : formatText(i18nText("inbox.op_other"), { tool: tool || "" });
+}
+
+// One line of the inbox or the history: what was done, when, by whom, to which note.
+function changeLine(change, own) {
+  const actor = own ? i18nText("inbox.by_you") : change.actor;
+  return formatText(i18nText(actor ? "inbox.row_meta" : "inbox.row_meta_no_actor"), {
+    op: toolWord(change.tool), when: formatWhen(change.timestamp), actor: actor,
+    path: change.rel_path
+  });
+}
+
 function renderReviewCount() {
   const box = document.getElementById("home-review");
   if (!box) return;
@@ -2905,16 +2997,21 @@ async function downloadAuditExport(fmt) {
 const INBOX_ROW_ID_PREFIX = "inbox-row-";
 const INBOX = {
   rows: [], total: 0, stateHash: null, writesEnabled: false, selected: null, loaded: false,
-  diff: null
+  diff: null, filtered: false, unreviewedOnly: true, tools: [], actors: []
 };
 
-// The filters of the count shown on Home.
-function resetInboxFilters() {
-  document.getElementById("chk-inbox-unreviewed").checked = true;
+// Clears every filter but the one that shows what is left to review.
+function clearInboxFilters() {
   document.getElementById("sel-inbox-since").value = "all";
   ["inp-inbox-note", "inp-inbox-tool", "inp-inbox-actor"].forEach((id) => {
     document.getElementById(id).value = "";
   });
+}
+
+// The filters of the count shown on Home.
+function resetInboxFilters() {
+  document.getElementById("chk-inbox-unreviewed").checked = true;
+  clearInboxFilters();
 }
 
 function inboxFilterParams(offset) {
@@ -2947,6 +3044,78 @@ function focusInboxRow(operationId) {
   target.focus({ preventScroll: true });
 }
 
+// On a narrow window the detail sits below the list: show it without moving the focus.
+function bringIntoView(id) {
+  const el = document.getElementById(id);
+  if (!el || typeof el.getBoundingClientRect !== "function") return;
+  const top = el.getBoundingClientRect().top;
+  if (top < 0 || top > window.innerHeight / 2) el.scrollIntoView({ block: "start" });
+}
+
+// Seen on focus only: the keyboard goes from a row to its detail without the rows below.
+function skipLink(key, targetId) {
+  const link = document.createElement("button");
+  link.type = "button";
+  link.className = "skip-link";
+  link.textContent = i18nText(key);
+  link.addEventListener("click", () => {
+    document.getElementById(targetId).focus();
+    bringIntoView(targetId);
+  });
+  return link;
+}
+
+function inboxRowStateKey(row) {
+  if (row.undone) return row.reviewed ? "inbox.row_undone" : "inbox.row_undone_unreviewed";
+  if (row.own) return "inbox.row_own";
+  return row.reviewed ? "inbox.row_reviewed" : "inbox.row_unreviewed";
+}
+
+// The changes on screen still to review: the only ones a bulk mark names.
+function shownToReview() {
+  return INBOX.rows.filter((row) => !row.reviewed && !row.own)
+    .map((row) => row.operation_id).slice(0, INBOX_MARK_MAX);
+}
+
+function renderReviewAll() {
+  const button = document.getElementById("btn-inbox-review-all");
+  const count = shownToReview().length;
+  const label = formatText(i18nText("inbox.review_all"), { count: count });
+  button.textContent = label;
+  button.setAttribute("aria-label", label);
+  button.hidden = !count;
+}
+
+function fillOptions(listId, values) {
+  const list = document.getElementById(listId);
+  list.replaceChildren();
+  values.forEach((value) => {
+    const option = document.createElement("option");
+    option.value = value;
+    list.appendChild(option);
+  });
+}
+
+// An empty list says why: filters that hide changes are not "nothing to review".
+function renderInboxEmpty(list) {
+  if (!INBOX.filtered) {
+    list.textContent = i18nText(INBOX.unreviewedOnly ? "inbox.empty" : "inbox.empty_all");
+    return;
+  }
+  const line = document.createElement("p");
+  line.textContent = i18nText("inbox.empty_filtered");
+  const clear = document.createElement("button");
+  clear.type = "button";
+  clear.className = "btn";
+  clear.textContent = i18nText("inbox.clear_filters");
+  clear.addEventListener("click", () => runAction(clear, async () => {
+    clearInboxFilters();
+    await loadInbox(false);
+    focusAfterAction(list);
+  }));
+  list.replaceChildren(line, clear);
+}
+
 // No folder was chosen yet: a list then has nothing to be empty about.
 function noVault() {
   const rdy = APP_STATE && APP_STATE.readiness;
@@ -2964,12 +3133,14 @@ function renderInboxList() {
     document.getElementById("inbox-summary").textContent = "";
     document.getElementById("btn-inbox-more").hidden = true;
     document.getElementById("inbox-writes-hint").hidden = true;
+    document.getElementById("btn-inbox-review-all").hidden = true;
     return;
   }
   // With a folder gone, nothing can be said about what there is to review.
   const missing = Boolean(APP_STATE && APP_STATE.readiness && APP_STATE.readiness.folder_missing);
   if (!INBOX.rows.length) {
-    list.textContent = missing ? "" : i18nText("inbox.empty");
+    if (missing) list.textContent = "";
+    else renderInboxEmpty(list);
   }
   INBOX.rows.forEach((row, index) => {
     const item = document.createElement("button");
@@ -2985,19 +3156,27 @@ function renderInboxList() {
     const state = document.createElement("span");
     state.id = idBase + "-state";
     state.className = "list-line list-meta";
-    state.textContent = i18nText(row.reviewed ? "inbox.row_reviewed" : "inbox.row_unreviewed");
+    state.textContent = i18nText(inboxRowStateKey(row));
     const meta = document.createElement("span");
     meta.id = idBase + "-meta";
     meta.className = "list-line list-meta";
-    meta.textContent = [row.timestamp, row.op, row.tool, row.actor, row.rel_path].join("  |  ");
+    meta.textContent = changeLine(row, row.own);
+    item.title = row.timestamp;
     item.setAttribute("aria-labelledby", title.id + " " + state.id);
     item.setAttribute("aria-describedby", meta.id);
     item.appendChild(title);
     item.appendChild(state);
     item.appendChild(meta);
-    item.addEventListener("click", () => runAction(null, () => openInboxRow(row.operation_id)));
+    item.addEventListener("click", () => runAction(null, async () => {
+      await openInboxRow(row.operation_id);
+      bringIntoView("inbox-detail");
+    }));
     list.appendChild(item);
+    if (row.operation_id === INBOX.selected) {
+      list.appendChild(skipLink("inbox.go_to_change", "inbox-detail-title"));
+    }
   });
+  renderReviewAll();
   document.getElementById("inbox-summary").textContent = missing ? "" : formatText(
     i18nText("inbox.summary"), { returned: INBOX.rows.length, total: INBOX.total });
   document.getElementById("btn-inbox-more").hidden = INBOX.rows.length >= INBOX.total;
@@ -3012,6 +3191,7 @@ function renderInboxDiff(result) {
   box.replaceChildren();
   box.hidden = true;
   note.textContent = "";
+  renderTechnical(result);
   if (result.status === "unavailable") {
     note.textContent = i18nText("inbox.diff_unavailable");
     return;
@@ -3020,35 +3200,90 @@ function renderInboxDiff(result) {
     note.textContent = i18nText("inbox.diff_too_large");
     return;
   }
-  box.hidden = false;
   if (result.status === "created") {
+    box.hidden = false;
     note.textContent = i18nText("inbox.diff_created");
-    box.textContent = result.content;
+    box.textContent = result.text;
   } else {
-    const lines = result.diff ? result.diff.split("\\n") : [];
-    lines.forEach((line, index) => {
-      const span = document.createElement("span");
-      let kind = "diff-line";
-      if (index < 2) kind += " diff-meta";
-      else if (line.startsWith("+")) kind += " diff-add";
-      else if (line.startsWith("-")) kind += " diff-del";
-      else if (line.startsWith("@")) kind += " diff-hunk";
-      span.className = kind;
-      span.textContent = line === "" ? " " : line;
-      box.appendChild(span);
+    // The text first; the header lines are announced below, never silently left out.
+    const blocks = result.text_changes || [];
+    box.hidden = !blocks.length;
+    blocks.forEach((block) => {
+      const kind = "diff-line " + (block.kind === "added" ? "diff-add" : "diff-del");
+      appendDiffLine(box, kind, i18nText("inbox.text_block_" + block.kind));
+      block.text.split("\\n").forEach((line) => appendDiffLine(box, kind, line));
     });
     if (result.redacted_change_only) {
       note.textContent = i18nText("inbox.diff_redacted_change_only");
     } else if (result.line_endings_only) {
       note.textContent = i18nText("inbox.diff_line_endings_only");
-    } else if (!lines.length) {
+    } else if (!result.diff) {
       note.textContent = i18nText("inbox.diff_empty");
     } else {
-      note.textContent = inboxPlural("inbox.diff_added", result.added) + ", " +
-        inboxPlural("inbox.diff_removed", result.removed);
+      note.textContent = changeSummary(result);
     }
   }
-  if (result.truncated) note.textContent += " " + i18nText("inbox.diff_truncated");
+  const cut = result.status === "created" ? result.text_truncated
+    : (result.truncated || result.text_truncated);
+  if (cut) note.textContent += " " + i18nText("inbox.diff_truncated");
+}
+
+function appendDiffLine(box, className, text) {
+  const span = document.createElement("span");
+  span.className = className;
+  span.textContent = text === "" ? " " : text;
+  box.appendChild(span);
+}
+
+// Counts of text lines, then what changed outside the text.
+function changeSummary(result) {
+  const textChanged = Boolean(result.text_added || result.text_removed);
+  const parts = [];
+  if (textChanged) {
+    parts.push(inboxPlural("inbox.diff_added", result.text_added) + ", " +
+      inboxPlural("inbox.diff_removed", result.text_removed) + ".");
+  }
+  if (result.technical_changed) {
+    parts.push(i18nText(textChanged ? "inbox.technical_too" : "inbox.technical_only"));
+    const fields = (result.technical_fields || []).join(", ") ||
+      (result.technical_date_only ? i18nText("inbox.technical_date") : "");
+    if (fields) parts.push(formatText(i18nText("inbox.technical_fields"), { fields: fields }));
+  }
+  return parts.join(" ");
+}
+
+// The exact facts and the whole diff, header included, folded away.
+function renderTechnical(result) {
+  const row = inboxSelectedRow();
+  const holder = document.getElementById("inbox-technical");
+  const full = document.getElementById("inbox-full-diff");
+  full.replaceChildren();
+  full.hidden = true;
+  holder.hidden = !row;
+  const facts = row ? [
+    ["inbox.detail_when", row.timestamp], ["inbox.detail_tool", row.tool],
+    ["inbox.detail_actor", row.actor], ["inbox.detail_path", row.rel_path]
+  ].filter(([_key, value]) => value)
+    .map(([key, value]) => formatText(i18nText(key), { value: value })) : [];
+  document.getElementById("inbox-technical-meta").textContent = facts.join(" | ");
+  if (result && result.status === "created") {
+    full.hidden = false;
+    full.textContent = result.content;
+    return;
+  }
+  const lines = result && result.diff ? result.diff.split("\\n") : [];
+  full.hidden = !lines.length;
+  lines.forEach((line, index) => {
+    let kind = "diff-line";
+    let text = line;
+    if (index < 2) {
+      kind += " diff-meta";
+      text = line.slice(0, 4) + i18nText(index ? "inbox.diff_after" : "inbox.diff_before");
+    } else if (line.startsWith("+")) kind += " diff-add";
+    else if (line.startsWith("-")) kind += " diff-del";
+    else if (line.startsWith("@")) kind += " diff-hunk";
+    appendDiffLine(full, kind, text);
+  });
 }
 
 function pluralText(keyPrefix, count, extraParams) {
@@ -3068,6 +3303,7 @@ function clearInboxDetail() {
   box.replaceChildren();
   box.hidden = true;
   document.getElementById("inbox-detail-note").textContent = i18nText("inbox.diff_hint");
+  renderTechnical(null);
   renderInboxActions("");
 }
 
@@ -3080,6 +3316,7 @@ function forgetInbox() {
   document.getElementById("inbox-summary").textContent = "";
   document.getElementById("btn-inbox-more").hidden = true;
   document.getElementById("inbox-writes-hint").hidden = true;
+  document.getElementById("btn-inbox-review-all").hidden = true;
 }
 
 // Redraws what the inbox shows from its held state, so a language switch retranslates it.
@@ -3101,6 +3338,12 @@ function renderInboxActions(diffStatus) {
   const hint = document.getElementById("inbox-revert-hint");
   hint.hidden = true;
   hint.textContent = "";
+  const path = document.getElementById("inbox-file-path");
+  const copyBtn = document.getElementById("btn-copy-inbox-path");
+  path.hidden = true;
+  path.textContent = "";
+  copyBtn.hidden = true;
+  document.getElementById("btn-inbox-back").hidden = !row;
   if (!row) {
     reviewBtn.hidden = true;
     revertBtn.hidden = true;
@@ -3111,13 +3354,22 @@ function renderInboxActions(diffStatus) {
   reviewBtn.setAttribute("aria-label", i18nText(reviewKey + "_aria"));
   reviewBtn.hidden = false;
   revertBtn.hidden = !row.can_revert;
-  if (!row.can_revert && INBOX.writesEnabled) {
-    const key = diffStatus === "created" ? "inbox.revert_unavailable_creation"
-      : (diffStatus === "unavailable" ? "inbox.revert_unavailable_history" : "");
-    if (key) {
-      hint.textContent = i18nText(key);
-      hint.hidden = false;
-    }
+  let key = "";
+  if (row.undone) key = "inbox.undone_hint";
+  else if (diffStatus === "created") key = "inbox.revert_unavailable_creation";
+  else if (diffStatus === "unavailable" && !row.can_revert && INBOX.writesEnabled) {
+    key = "inbox.revert_unavailable_history";
+  }
+  if (key) {
+    hint.textContent = i18nText(key);
+    hint.hidden = false;
+  }
+  // A creation is removed by hand: give the whole path, with the root it really has.
+  const filePath = diffStatus === "created" && INBOX.diff ? INBOX.diff.file_path : "";
+  if (filePath) {
+    path.textContent = filePath;
+    path.hidden = false;
+    copyBtn.hidden = false;
   }
 }
 
@@ -3142,9 +3394,10 @@ async function loadInbox(append) {
   const offset = append ? INBOX.rows.length : 0;
   const list = document.getElementById("inbox-list");
   if (!append && !INBOX.rows.length) list.textContent = i18nText("app.loading");
+  const params = inboxFilterParams(offset);
   let res = null;
   try {
-    res = await apiCall("/api/inbox?" + inboxFilterParams(offset).toString());
+    res = await apiCall("/api/inbox?" + params.toString());
   } catch (err) {
     // Rows already shown stay when only the next ones fail.
     if (!append) {
@@ -3162,17 +3415,25 @@ async function loadInbox(append) {
   INBOX.stateHash = res.state_hash;
   INBOX.writesEnabled = Boolean(res.writes_enabled);
   INBOX.loaded = true;
+  // What the rows were asked with: the fields may be edited before the next load.
+  INBOX.unreviewedOnly = params.get("unreviewed") === "true";
+  INBOX.filtered = (params.get("since") || "all") !== "all" ||
+    ["note", "tool", "actor"].some((name) => params.has(name));
+  INBOX.tools = res.tools || [];
+  INBOX.actors = res.actors || [];
+  fillOptions("inbox-tool-options", INBOX.tools);
+  fillOptions("inbox-actor-options", INBOX.actors);
   if (!inboxSelectedRow()) clearInboxDetail();
   renderInboxList();
   if (firstAppended && INBOX.rows.length >= INBOX.total) focusInboxRow(firstAppended);
 }
 
 async function postInboxReview(row) {
-  const body = {
-    operation_id: row.operation_id,
-    reviewed: !row.reviewed,
-    expected_state_hash: INBOX.stateHash
-  };
+  return postReviewMarks({ operation_id: row.operation_id, reviewed: !row.reviewed });
+}
+
+async function postReviewMarks(marks) {
+  const body = Object.assign({ expected_state_hash: INBOX.stateHash }, marks);
   try {
     return await apiCall("/api/inbox/review", "POST", body);
   } catch (err) {
@@ -3208,10 +3469,35 @@ async function toggleInboxReview() {
   renderInboxList();
 }
 
+// Exactly the ids on screen: a change written meanwhile has not been seen.
+async function reviewShownChanges() {
+  const ids = shownToReview();
+  if (!ids.length) return;
+  if (!window.confirm(pluralText("inbox.review_all_confirm", ids.length, {}))) return;
+  const res = await postReviewMarks({ operation_ids: ids, reviewed: true });
+  clearInboxDetail();
+  await loadInbox(false);
+  loadReviewCount();
+  focusAfterAction(document.getElementById("inbox-list"));
+  setStatus(pluralText("inbox.review_all_done", res.marked, {}));
+}
+
+// What the restore takes with it. The short question only when nothing else is proved.
+function revertWarning(row) {
+  const parts = [];
+  if (row.newer_changes) parts.push(pluralText("inbox.revert_newer", row.newer_changes, {}));
+  if (row.edited_outside) parts.push(i18nText("inbox.revert_edited_outside"));
+  if (!parts.length && !(row.newer_changes === 0 && row.after_current)) {
+    parts.push(i18nText("inbox.revert_unsure"));
+  }
+  return parts.join("");
+}
+
 async function revertInboxRow() {
   const row = inboxSelectedRow();
   if (!row || !row.can_revert) return;
-  if (!window.confirm(formatText(i18nText("inbox.revert_confirm"), { path: row.rel_path }))) {
+  if (!window.confirm(formatText(i18nText("inbox.revert_confirm"),
+      { path: row.rel_path, warning: revertWarning(row) }))) {
     return;
   }
   // The hash the person saw is sent as it is. A conflict ends the attempt: the list is
@@ -3237,9 +3523,25 @@ async function revertInboxRow() {
   let key = "inbox.revert_done";
   if (res.replayed) key = "inbox.revert_replayed";
   else if (!res.indexed) key = "inbox.revert_index_incomplete";
+  // The change taken back was on screen: it is reviewed. A mark that fails leaves it
+  // to review, and the restore is still done.
+  try {
+    INBOX.stateHash = (await postReviewMarks(
+      { operation_id: row.operation_id, reviewed: true })).state_hash;
+  } catch (markErr) {
+    // The restore is what is announced.
+  }
   await loadInbox(false);
   loadReviewCount();
   if (INBOX.selected) await openInboxRow(INBOX.selected);
+  forgetResult("history-output");
+  showPanel("history-output", false);
+  // The figures of Home changed with the note. A failed read of them undoes nothing.
+  try {
+    await refreshState("");
+  } catch (refreshErr) {
+    // The restore is what is announced.
+  }
   focusAfterAction(inboxSelectedRow()
     ? document.getElementById("btn-inbox-review")
     : document.getElementById("inbox-list"));
@@ -4622,6 +4924,15 @@ window.addEventListener("DOMContentLoaded", () => {
   inboxMoreBtn.addEventListener("click", () => runAction(inboxMoreBtn, () => loadInbox(true)));
   const inboxReviewBtn = document.getElementById("btn-inbox-review");
   inboxReviewBtn.addEventListener("click", () => runAction(inboxReviewBtn, toggleInboxReview));
+  const reviewAllBtn = document.getElementById("btn-inbox-review-all");
+  reviewAllBtn.addEventListener("click", () => runAction(reviewAllBtn, reviewShownChanges));
+  document.getElementById("btn-copy-inbox-path")
+    .addEventListener("click", () => copyCommand("inbox-file-path"));
+  document.getElementById("btn-inbox-back").addEventListener("click", () => {
+    focusInboxRow(INBOX.selected);
+    const row = inboxRowElement(INBOX.selected);
+    if (row && row.scrollIntoView) row.scrollIntoView({ block: "nearest" });
+  });
   const inboxRevertBtn = document.getElementById("btn-inbox-revert");
   inboxRevertBtn.addEventListener("click", () => runAction(inboxRevertBtn, revertInboxRow));
   const saveVaultCfgBtn = document.getElementById("btn-save-vault-cfg");
@@ -4765,7 +5076,8 @@ def render_companion_html(
         f"{body}\n"
         f"  <script{nonce_attr}>const SESSION_TOKEN = {_script_json(session_token)};\n"
         f"const FALLBACK_I18N = {_script_json(dict(bundle))};\n"
-        f"const BACKUP_HELP_URL = {_script_json(_BACKUP_HELP_URL)};\n{_JS_APP}</script>\n"
+        f"const BACKUP_HELP_URL = {_script_json(_BACKUP_HELP_URL)};\n"
+        f"const INBOX_MARK_MAX = {INBOX_MAX_LIMIT};\n{_JS_APP}</script>\n"
         "</body>\n"
         "</html>\n"
     )

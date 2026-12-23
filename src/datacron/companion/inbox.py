@@ -25,10 +25,13 @@ import asyncio
 import difflib
 import re
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
+
+import yaml
 
 from datacron.companion.api import (
     _build_runtime_settings,
@@ -38,6 +41,7 @@ from datacron.companion.api import (
     companion_locale,
 )
 from datacron.companion.review_state import (
+    ReviewState,
     ReviewStateConflictError,
     read_review_state,
     update_review_state,
@@ -119,6 +123,10 @@ _STATUS_TOO_LARGE: Final[str] = "too_large"
 _STATUS_REVERTED: Final[str] = "reverted"
 _STATUS_CONFLICT: Final[str] = "conflict"
 _COMMITTED_INDEX_INCOMPLETE: Final[str] = "committed_index_incomplete"
+_REVERT_OP: Final[str] = "revert"
+_HEADER_FENCE: Final[str] = "---"
+# Rewritten by every edit: it says nothing about what an edit changed.
+_UPDATED_FIELD: Final[str] = "updated"
 _WRITE_CONFLICT_ERROR_TYPE: Final[str] = WriteConflictError.__name__
 # Error type reported by the revert tool -> (Companion error key, HTTP status).
 _REVERT_FAILURES: Final[dict[str, tuple[str, HTTPStatus]]] = {
@@ -230,6 +238,11 @@ def _operation_id(payload: Mapping[str, Any], locale: str) -> str:
     return value
 
 
+def _contains(value: str | None, part: str | None) -> bool:
+    """Whether a filter is empty or names a part of the value, whatever the case."""
+    return part is None or part.casefold() in (value or "").casefold()
+
+
 def _redact_path(app: DatacronApp, rel_path: str) -> str:
     if SecretRedactor.retrieval_enabled(app.settings):
         return app.secret_redactor.redact_text(rel_path)
@@ -291,12 +304,57 @@ async def _current_note(app: DatacronApp, rel_path: str) -> tuple[str | None, st
     return protect_note_title(app, note), note.content_hash
 
 
+@dataclass(frozen=True)
+class _Timeline:
+    """What the journal says happened to each change after it was made."""
+
+    undone: frozenset[str]
+    newer: Mapping[str, int]
+    latest_hash: Mapping[str, str]
+
+
+def _timeline(records: list[OperationRecord]) -> _Timeline:
+    """Replay the journal, oldest first, to know which changes a restore took back.
+
+    A change is in effect until a later restore brings its note back to a content the
+    note held before it. Restoring a restore puts the change in effect again. A later
+    edit that writes the old text back takes nothing back.
+    """
+    by_path: dict[str, list[OperationRecord]] = {}
+    for rec in records:
+        by_path.setdefault(rec.rel_path, []).append(rec)
+    undone: set[str] = set()
+    newer: dict[str, int] = {}
+    latest_hash: dict[str, str] = {}
+    for rel_path, history in by_path.items():
+        in_effect: frozenset[str] = frozenset()
+        at_content: dict[str, frozenset[str]] = {}
+        for rec in history:
+            if rec.before_hash is not None:
+                at_content[rec.before_hash] = in_effect
+            base = in_effect
+            if rec.op == _REVERT_OP:
+                base = at_content.get(rec.after_hash, in_effect)
+            in_effect = base | {rec.operation_id}
+            at_content[rec.after_hash] = in_effect
+            latest_hash[rel_path] = rec.after_hash
+        later = 0
+        for rec in reversed(history):
+            newer[rec.operation_id] = later
+            if rec.operation_id not in in_effect:
+                undone.add(rec.operation_id)
+            elif rec.op != _REVERT_OP:
+                later += 1
+    return _Timeline(frozenset(undone), newer, latest_hash)
+
+
 async def _build_inbox_rows(
     app: DatacronApp,
     page: list[tuple[OperationRecord, str, str]],
     *,
     reviewed_ids: Mapping[str, str],
     writes_enabled: bool,
+    timeline: _Timeline,
 ) -> list[dict[str, Any]]:
     present = await _present(app, (rec.before_hash for rec, _safe_path, _safe_actor in page))
     rows: list[dict[str, Any]] = []
@@ -339,6 +397,13 @@ async def _build_inbox_rows(
                 "reviewed": rec.operation_id in reviewed_ids,
                 "can_revert": can_revert,
                 "content_hash": content_hash,
+                "own": rec.actor == COMPANION_REVERT_ACTOR,
+                "undone": rec.operation_id in timeline.undone,
+                "newer_changes": timeline.newer[rec.operation_id],
+                # What a restore would also replace: an edit the journal never saw.
+                "edited_outside": content_hash is not None
+                and content_hash != timeline.latest_hash[rec.rel_path],
+                "after_current": content_hash == rec.after_hash,
             }
         )
     return rows
@@ -390,6 +455,8 @@ async def list_companion_inbox(
             "offset": offset,
             "state_hash": None,
             "writes_enabled": False,
+            "tools": [],
+            "actors": [],
         }
     app, vault_root, settings = opened
     state = await asyncio.to_thread(read_review_state, vault_root, settings)
@@ -401,16 +468,22 @@ async def list_companion_inbox(
     matching: list[tuple[OperationRecord, str, str]] = []
     redact = SecretRedactor.retrieval_enabled(app.settings)
     peeked = await asyncio.to_thread(_peek_records, vault_root, settings) if count_only else None
-    for rec in reversed(await _admitted_records(app, peeked)):
+    admitted = await _admitted_records(app, peeked)
+    # What the filter lists offer: the values the journal holds, as they are displayed.
+    tools: set[str] = set()
+    actors: set[str] = set()
+    for rec in reversed(admitted):
+        safe_actor = app.secret_redactor.redact_text(rec.actor) if redact else rec.actor
+        if rec.tool:
+            tools.add(rec.tool)
+        if safe_actor:
+            actors.add(safe_actor)
         # The raw actor, not the displayed one: redaction must not hide a change.
         if unreviewed_only and (
             rec.operation_id in state.reviewed or rec.actor == COMPANION_REVERT_ACTOR
         ):
             continue
-        if tool_filter is not None and rec.tool != tool_filter:
-            continue
-        safe_actor = app.secret_redactor.redact_text(rec.actor) if redact else rec.actor
-        if actor_filter is not None and safe_actor != actor_filter:
+        if not (_contains(rec.tool, tool_filter) and _contains(safe_actor, actor_filter)):
             continue
         safe_path = _redact_path(app, rec.rel_path)
         if needle is not None and needle not in safe_path.casefold():
@@ -430,6 +503,7 @@ async def list_companion_inbox(
         page,
         reviewed_ids=state.reviewed,
         writes_enabled=writes_enabled,
+        timeline=_timeline(admitted),
     )
     return {
         "operations": rows,
@@ -439,6 +513,8 @@ async def list_companion_inbox(
         "offset": offset,
         "state_hash": state.state_hash,
         "writes_enabled": writes_enabled,
+        "tools": sorted(tools),
+        "actors": sorted(actors),
     }
 
 
@@ -487,10 +563,81 @@ def _diff_lines(text: str) -> list[str]:
     return [line.rstrip("\r\n") for line in split_markdown_lines(text)]
 
 
-def _limit_text(text: str) -> tuple[str, bool]:
-    if len(text) <= INBOX_DIFF_MAX_CHARS:
+def _split_header(lines: list[str]) -> tuple[list[str], list[str]]:
+    """Separate the technical header of a note from its text."""
+    if lines and lines[0].lstrip("\ufeff").rstrip() == _HEADER_FENCE:
+        for index in range(1, len(lines)):
+            if lines[index].rstrip() == _HEADER_FENCE:
+                return lines[1:index], lines[index + 1 :]
+    return [], lines
+
+
+def _header_fields(lines: list[str]) -> dict[str, Any]:
+    try:
+        loaded = yaml.safe_load("\n".join(lines))
+    except (yaml.YAMLError, ValueError):
+        return {}
+    return {str(key): value for key, value in loaded.items()} if isinstance(loaded, dict) else {}
+
+
+def _technical_changes(before: list[str], after: list[str]) -> dict[str, Any]:
+    """Say what changed in the header, so a text view never hides a change of it."""
+    old, new = _header_fields(before), _header_fields(after)
+    absent = object()
+    changed = {key for key in {*old, *new} if old.get(key, absent) != new.get(key, absent)}
+    return {
+        "technical_changed": before != after,
+        "technical_fields": sorted(changed - {_UPDATED_FIELD}),
+        "technical_date_only": changed == {_UPDATED_FIELD},
+    }
+
+
+def _text_changes(before: list[str], after: list[str]) -> dict[str, Any]:
+    """Return the removed and added lines of the text, in reading order."""
+    blocks: list[dict[str, Any]] = []
+    added = removed = 0
+    room = INBOX_DIFF_MAX_CHARS
+    truncated = False
+    matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
+    for tag, old_start, old_end, new_start, new_end in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        removed += old_end - old_start
+        added += new_end - new_start
+        for kind, lines in (
+            ("removed", before[old_start:old_end]),
+            ("added", after[new_start:new_end]),
+        ):
+            if not lines:
+                continue
+            text, cut = _limit_text("\n".join(lines), room)
+            truncated = truncated or cut
+            room -= len(text)
+            if text or not cut:
+                blocks.append({"kind": kind, "text": text})
+    return {
+        "text_changes": blocks,
+        "text_added": added,
+        "text_removed": removed,
+        "text_truncated": truncated,
+    }
+
+
+def _file_path(app: DatacronApp, rel_path: str) -> str | None:
+    """Return where the note is on disk, or nothing when that would show a hidden name."""
+    if _redact_path(app, rel_path) != rel_path:
+        return None
+    try:
+        path = app.scope.authorize_note_rel_path(rel_path)
+    except (OSError, ValueError, NoteAdmissionError, PathConfinementError):
+        return None
+    return str(path) if path.is_file() else None
+
+
+def _limit_text(text: str, maximum: int = INBOX_DIFF_MAX_CHARS) -> tuple[str, bool]:
+    if len(text) <= maximum:
         return text, False
-    return text[:INBOX_DIFF_MAX_CHARS], True
+    return text[:maximum], True
 
 
 async def _is_sealed(app: DatacronApp, rec: OperationRecord, vault_root: Path) -> bool:
@@ -551,7 +698,16 @@ async def get_companion_inbox_diff(
         after_text = app.secret_redactor.redact_text(after_text)
     if before is None:
         content, truncated = _limit_text(after_text)
-        return {"status": _STATUS_CREATED, "content": content, "truncated": truncated}
+        _header, body_lines = _split_header(_diff_lines(after_text))
+        text, text_truncated = _limit_text("\n".join(body_lines).strip("\n"))
+        return {
+            "status": _STATUS_CREATED,
+            "content": content,
+            "truncated": truncated,
+            "text": text,
+            "text_truncated": text_truncated,
+            "file_path": _file_path(app, rec.rel_path),
+        }
 
     before_text = _decode(before)
     if redact:
@@ -572,7 +728,11 @@ async def get_companion_inbox_diff(
     added = sum(1 for line in body if line.startswith("+"))
     removed = sum(1 for line in body if line.startswith("-"))
     diff_text, truncated = _limit_text("\n".join(lines))
+    old_header, old_body = _split_header(before_lines)
+    new_header, new_body = _split_header(after_lines)
     return {
+        **_text_changes(old_body, new_body),
+        **_technical_changes(old_header, new_header),
         "status": _STATUS_DIFF,
         "diff": diff_text,
         "added": added,
@@ -586,14 +746,50 @@ async def get_companion_inbox_diff(
     }
 
 
+def _operation_ids(payload: Mapping[str, Any], locale: str) -> list[str]:
+    """Return the changes a mark names: the one, or exactly the list the page shows."""
+    if "operation_ids" not in payload:
+        return [_operation_id(payload, locale)]
+    raw = payload.get("operation_ids")
+    if not isinstance(raw, list) or not 0 < len(raw) <= INBOX_MAX_LIMIT:
+        raise _refuse(locale, "operation_id_required", HTTPStatus.BAD_REQUEST)
+    return [_operation_id({"operation_id": item}, locale) for item in raw]
+
+
+def _write_marks(
+    app: DatacronApp,
+    vault_root: Path,
+    settings: Settings,
+    changes: Mapping[str, bool],
+    expected: str | None,
+) -> ReviewState:
+    def journal_ids() -> list[str]:
+        # Read inside the review lock, so an operation committed while this request
+        # waited for the lock is never mistaken for one the journal no longer holds.
+        records = asyncio.run(app.vault_writer.list_operations())
+        return [rec.operation_id for rec in records]
+
+    return update_review_state(
+        vault_root,
+        settings,
+        changes=changes,
+        journal_ids=journal_ids,
+        expected_state_hash=expected,
+    )
+
+
 async def review_companion_inbox(
     payload: Mapping[str, Any],
     *,
     profile_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Mark or unmark one operation as reviewed, under compare-and-swap on the state."""
+    """Mark or unmark operations as reviewed, under compare-and-swap on the state.
+
+    Several changes are named one by one, never by a filter or a date: a change written
+    since the list was drawn has not been seen and stays to review.
+    """
     locale = companion_locale(profile_path)
-    operation_id = _operation_id(payload, locale)
+    operation_ids = _operation_ids(payload, locale)
     reviewed = payload.get("reviewed")
     if not isinstance(reviewed, bool):
         raise InboxError(
@@ -606,23 +802,18 @@ async def review_companion_inbox(
     app, vault_root, settings = _open_required(profile_path, locale)
     if settings.read_only:
         raise _refuse(locale, "read_only_policy", HTTPStatus.FORBIDDEN)
-    await _find_record(app, operation_id, locale)
-
-    def journal_ids() -> list[str]:
-        # Read inside the review lock, so an operation committed while this request
-        # waited for the lock is never mistaken for one the journal no longer holds.
-        records = asyncio.run(app.vault_writer.list_operations())
-        return [rec.operation_id for rec in records]
+    known = {rec.operation_id for rec in await _admitted_records(app)}
+    if not known.issuperset(operation_ids):
+        raise _refuse(locale, "inbox_not_found", HTTPStatus.NOT_FOUND)
 
     try:
         state = await asyncio.to_thread(
-            lambda: update_review_state(
-                vault_root,
-                settings,
-                changes={operation_id: reviewed},
-                journal_ids=journal_ids,
-                expected_state_hash=expected,
-            )
+            _write_marks,
+            app,
+            vault_root,
+            settings,
+            dict.fromkeys(operation_ids, reviewed),
+            expected,
         )
     except ReviewStateConflictError as exc:
         raise _refuse(
@@ -636,9 +827,15 @@ async def review_companion_inbox(
         raise _refuse(
             locale, "inbox_lock_busy", HTTPStatus.SERVICE_UNAVAILABLE, retryable=True
         ) from exc
+    if "operation_ids" in payload:
+        return {
+            "marked": len(set(operation_ids)),
+            "reviewed": reviewed,
+            "state_hash": state.state_hash,
+        }
     return {
-        "operation_id": operation_id,
-        "reviewed": operation_id in state.reviewed,
+        "operation_id": operation_ids[0],
+        "reviewed": operation_ids[0] in state.reviewed,
         "state_hash": state.state_hash,
     }
 
