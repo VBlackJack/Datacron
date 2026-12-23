@@ -604,7 +604,7 @@ _HTML_BODY: Final[str] = """
         <p class="hint" id="why-vaults" hidden></p>
         <p class="hint" id="vaults-output-hint" data-i18n="vaults.output_hint"></p>
         <div tabindex="0" role="region" aria-label="" data-i18n-aria="vaults.output_label"
-          id="vaults-output" class="mono-box panel" hidden></div>
+          id="vaults-output" class="mono-box panel" tabindex="-1" hidden></div>
         <div class="row" id="vaults-assistants" hidden>
           <p id="vaults-assistants-text"></p>
           <button class="btn" data-jump="mcp" data-i18n="mcp.open_page"></button>
@@ -893,7 +893,6 @@ _HTML_BODY: Final[str] = """
           <button class="btn btn-primary" id="btn-doctor-run"
             data-i18n="doctor.run_button"></button>
           <span id="doctor-overall-badge" class="badge" role="status"></span>
-          <span id="doctor-todo" class="badge badge-warn" hidden></span>
         </div>
         <div tabindex="0" role="region" aria-label="" data-i18n-aria="doctor.output_label"
           id="doctor-output" class="mono-box panel" aria-live="polite"></div>
@@ -1014,6 +1013,11 @@ function formatText(template, params) {
   return template.replace(/\\{(\\w+)\\}/g, (whole, name) =>
     Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : whole
   );
+}
+
+// The colon belongs to the language: French puts a space before it.
+function labelled(key, value) {
+  return formatText(i18nText("app.labelled"), { label: i18nText(key), value: value });
 }
 
 // "warn" is for an action that worked with a reserve: announced, but not called an error.
@@ -3123,12 +3127,6 @@ function isToDo(check) {
     DOCTOR_TODO_STATES.includes((check.details || {}).state);
 }
 
-function renderToDo(count) {
-  const line = document.getElementById("doctor-todo");
-  line.textContent = count ? formatText(i18nText("doctor.todo_count"), { count: count }) : "";
-  line.hidden = !count;
-}
-
 function doctorStatusLabel(status) {
   if (status === "error") return i18nText("doctor.status_error") || "ERROR";
   if (status === "warn") return i18nText("doctor.status_warn") || "WARN";
@@ -3141,7 +3139,6 @@ function renderDoctorEmptyHint(refused) {
     APP_STATE && APP_STATE.readiness && APP_STATE.readiness.folder_missing);
   setBadge(document.getElementById("doctor-overall-badge"), missing ? "error" : "info",
     missing ? i18nText("home.status_folder_missing") : "");
-  renderToDo(0);
   forgetChecks();
   const box = document.getElementById("doctor-output");
   if (!box) return;
@@ -3324,11 +3321,20 @@ async function fetchDiagnosis(path) {
   }
 }
 
+// What the panel counts: an optional check does not make the installation one to check.
+function panelOverall(report) {
+  const checks = report.checks || [];
+  if (!checks.some((check) => check.optional)) return String(report.overall || "ok");
+  const states = checks.filter((check) => !check.optional).map((check) => check.status);
+  if (states.includes("error")) return "error";
+  return states.includes("warn") ? "warn" : "ok";
+}
+
 function renderDoctor(report) {
   DOCTOR_CACHE = report;
   DOCTOR_LOADED = true;
   const badge = document.getElementById("doctor-overall-badge");
-  const overall = String(report.overall || "ok");
+  const overall = panelOverall(report);
   badge.textContent = formatText(i18nText("doctor.overall_label"), {
     status: doctorStatusLabel(overall)
   });
@@ -3337,10 +3343,9 @@ function renderDoctor(report) {
   badge.hidden = false;
   const checks = report.checks || [];
   const toDo = checks.filter(isToDo);
-  renderToDo(toDo.length);
   const errors = checks.filter((check) => check.status === "error");
   const others = toDo.concat(checks.filter((check) => check.status !== "error" &&
-    !isToDo(check) && (check.status !== "ok" || check.manual_step)));
+    !isToDo(check) && !check.optional && (check.status !== "ok" || check.manual_step)));
   const passed = checks.filter((check) => !errors.includes(check) && !others.includes(check));
   // The live region says the verdict alone: thirty checks read aloud would be noise.
   document.getElementById("doctor-output").textContent = errors.length || others.length
@@ -3375,6 +3380,10 @@ function doctorItem(check) {
     ? i18nText("doctor.status_manual") : doctorStatusLabel(check.status);
   if (toDo) status = i18nText("doctor.status_todo");
   let kind = toDo || check.manual_step ? "warn" : check.status;
+  if (check.optional) {
+    status = doctorStatusLabel("ok");
+    kind = "ok";
+  }
   const item = document.createElement("li");
   item.className = "doctor-item";
   item.appendChild(createBadge(kind, status));
@@ -3388,7 +3397,7 @@ function doctorItem(check) {
   if (check.remediation) {
     const fix = document.createElement("div");
     fix.className = "list-line";
-    fix.textContent = i18nText("doctor.remediation_label") + ": " + check.remediation;
+    fix.textContent = labelled("doctor.remediation_label", check.remediation);
     item.appendChild(fix);
   }
   return item;
@@ -3445,37 +3454,43 @@ function renderStats(stats) {
     warning.textContent = pluralText("doctor.stats_review_needed", reviewNeeded, {});
     box.appendChild(warning);
   }
+  const yesNo = (flag) => i18nText(flag ? "app.bool_true" : "app.bool_false");
+  const listed = (parts, separator) =>
+    parts.map((part) => labelled(part[0], part[1])).join(separator);
   appendRows(box, null, [
     [
       i18nText("doctor.stats_notes"),
-      stats.total_notes + " (" +
-        i18nText("doctor.stats_field_docs") + ": " + stats.docs_notes + ", " +
-        i18nText("doctor.stats_field_memory") + ": " + stats.memory_notes + ", " +
-        i18nText("doctor.stats_field_runbooks") + ": " + stats.runbook_notes + ")"
+      stats.total_notes + " (" + listed([
+        ["doctor.stats_field_docs", stats.docs_notes],
+        ["doctor.stats_field_memory", stats.memory_notes],
+        ["doctor.stats_field_runbooks", stats.runbook_notes]
+      ], ", ") + ")"
     ],
     [
       i18nText("doctor.stats_freshness"),
-      i18nText("doctor.stats_field_fresh") + ": " + (fr.fresh || 0) + "; " +
-        i18nText("doctor.stats_field_stale") + ": " + (fr.stale || 0) + "; " +
-        i18nText("doctor.stats_field_unverified") + ": " + (fr.unverified || 0) + "; " +
-        i18nText("doctor.stats_field_invalid") + ": " + (fr.invalid || 0)
+      listed([
+        ["doctor.stats_field_fresh", fr.fresh || 0],
+        ["doctor.stats_field_stale", fr.stale || 0],
+        ["doctor.stats_field_unverified", fr.unverified || 0],
+        ["doctor.stats_field_invalid", fr.invalid || 0]
+      ], "; ")
     ],
     [
       i18nText("doctor.stats_audit"),
-      i18nText("doctor.stats_field_ops") + ": " + (audit.total_operations || 0) + "; " +
-        i18nText("doctor.stats_field_notes") + ": " + (audit.unique_notes_modified || 0) +
-        "; " + i18nText("doctor.stats_field_chain_verified") + ": " +
-        i18nText(audit.chain_verified ? "app.bool_true" : "app.bool_false")
+      listed([
+        ["doctor.stats_field_ops", audit.total_operations || 0],
+        ["doctor.stats_field_notes", audit.unique_notes_modified || 0],
+        ["doctor.stats_field_chain_verified", yesNo(audit.chain_verified)]
+      ], "; ")
     ],
     [
       i18nText("doctor.stats_governance"),
-      i18nText("doctor.stats_field_read_only") + ": " +
-        i18nText(stats.read_only ? "app.bool_true" : "app.bool_false") + "; " +
-        i18nText("doctor.stats_field_durability") + ": " +
-        translateChoice("durability", stats.durability) + "; " +
-        i18nText("doctor.stats_field_redaction") + ": " +
-        translateChoice("redaction", stats.secret_redaction) + "; " +
-        i18nText("doctor.stats_field_policy") + ": " + policyLabel
+      listed([
+        ["doctor.stats_field_read_only", yesNo(stats.read_only)],
+        ["doctor.stats_field_durability", translateChoice("durability", stats.durability)],
+        ["doctor.stats_field_redaction", translateChoice("redaction", stats.secret_redaction)],
+        ["doctor.stats_field_policy", policyLabel]
+      ], "; ")
     ]
   ]);
 }
@@ -5649,11 +5664,16 @@ async function redrawBackup() {
 // The language chosen in this window when saving it was refused.
 let WINDOW_LANG = "";
 
+// The warning of a language change that was not saved: a later change must not bring it back.
+let LANGUAGE_WARNING = "";
+
 // What the bar says now, unless it only says that the page is connected.
 function lastBarMessage() {
   const said = document.getElementById("status-message").textContent;
-  const failed = document.getElementById("status-error").textContent;
-  return { said: said === i18nText("app.connected") ? "" : said, failed: failed };
+  const errorEl = document.getElementById("status-error");
+  const failed = errorEl.textContent === LANGUAGE_WARNING ? "" : errorEl.textContent;
+  return { said: said === i18nText("app.connected") ? "" : said, failed: failed,
+    kind: errorEl.getAttribute("data-kind") };
 }
 
 async function saveLanguage(last) {
@@ -5675,6 +5695,7 @@ async function saveLanguage(last) {
       profile_snapshot: APP_STATE && APP_STATE.profile_snapshot }, lang);
     setStatus(formatText(i18nText("app.language_not_saved"),
       { message: asSentence(err.message) }), "warn");
+    LANGUAGE_WARNING = document.getElementById("status-error").textContent;
     return;
   }
   WINDOW_LANG = "";
@@ -5682,7 +5703,10 @@ async function saveLanguage(last) {
   // The result of the last action stays: it is not lost with the old language.
   if (last && (last.said || last.failed)) {
     document.getElementById("status-message").textContent = last.said;
-    document.getElementById("status-error").textContent = last.failed;
+    const errorEl = document.getElementById("status-error");
+    errorEl.textContent = last.failed;
+    // A warning stays a warning: the colour says whether the action worked.
+    if (last.failed) errorEl.setAttribute("data-kind", last.kind);
   }
 }
 
@@ -6253,8 +6277,14 @@ async function runCleanupOnly() {
   } catch (err) {
     // The bar holds one line: a long refusal is written on the page, in full.
     if (!err.status || err.message.length <= STATUS_MAX_CHARS) throw err;
+    // An earlier result kept here would be drawn over the refusal at the next change of
+    // language.
+    MIGRATION_CACHE = null;
+    SYNC_CACHE = null;
     showPanel("vaults-output", true);
-    document.getElementById("vaults-output").textContent = err.message;
+    const output = document.getElementById("vaults-output");
+    output.textContent = err.message;
+    focusAfterAction(output);
     throw new Error(i18nText("vaults.cleanup_refused_see"));
   }
   await refreshState();
@@ -6535,7 +6565,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if (noVault() && !DOCTOR_CACHE) return;
     // doctor-output stays a live region (a test pins it), so the result may be spoken twice.
     setStatus(formatText(i18nText("doctor.announce_done"), {
-      status: doctorStatusLabel(String(DOCTOR_CACHE.overall || "ok"))
+      status: doctorStatusLabel(panelOverall(DOCTOR_CACHE))
     }));
   }));
   const statsReloadBtn = document.getElementById("btn-stats-reload");

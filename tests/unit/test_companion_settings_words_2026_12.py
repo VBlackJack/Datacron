@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 
 from datacron.backup.settings import ENV_BACKUP_CONFIG
-from datacron.companion import backups
+from datacron.companion import api, backups
 from datacron.companion.api import (
     companion_i18n_bundle,
     get_companion_doctor,
@@ -34,6 +34,7 @@ from datacron.companion.api import (
 from datacron.companion.inbox import _split_header, _technical_changes
 from datacron.companion.ui import render_companion_html
 from datacron.core.config import reset_settings_cache
+from datacron.i18n import t
 
 from .test_audit_20261221_companion import _run_page as _run_wired
 from .test_companion_backups_2026_12 import _LIGHT, _Machine
@@ -200,7 +201,8 @@ def test_diagnostics_point_to_the_pages_of_the_panel(tmp_path: Path) -> None:
     assert "datacron" not in index["remediation"]
     settings_file = checks["vault_config"]
     assert settings_file["status"] == "warn"
-    assert settings_file["remediation"] == "Nothing to do: this file is optional."
+    assert settings_file["optional"] is True
+    assert "remediation" not in settings_file
     assert settings_file["summary"] == "No VAULT.yaml file: the default settings apply."
 
 
@@ -351,7 +353,7 @@ out.after = [box.hidden, box.children.length];
     assert out["verdict"] == "Errors: 1. Warnings and things to do: 1."
     assert out["heading"] == "What to do (2)"
     assert out["work"] == [
-        ["ERROR", " Write recovery", "broken"],
+        ["ERROR", " Interrupted writes", "broken"],
         ["TO CHECK", " Search index", "old", "What to do: Do it."],
     ]
     assert (out["summary"], out["open"], out["passed"]) == ("1 check passed", False, 1)
@@ -572,14 +574,192 @@ out.none = document.getElementById("txt-excluded").disabled;
 
 
 @pytest.mark.parametrize(
-    ("section", "key", "next_step"),
+    ("name", "english", "french"),
     [
-        ("search", "error_glob_no_files", "empty the folder field"),
-        ("errors", "inbox_note_missing", "Reload the inbox."),
-        ("errors", "inbox_not_found", "Reload the inbox."),
-        ("errors", "inbox_revert_secret_blocked", "password, key"),
-        ("history", "export_chain_broken", "Open Diagnostics."),
+        ("search.error_glob_no_files", "empty the folder field", "videz le champ dossier"),
+        ("errors.inbox_note_missing", "Reload the inbox.", "Rechargez la boîte de réception."),
+        ("errors.inbox_not_found", "Reload the inbox.", "Rechargez la boîte de réception."),
+        ("errors.inbox_revert_secret_blocked", "password, key", "mot de passe, clé"),
+        ("history.export_chain_broken", "Open Diagnostics.", "Ouvrez Diagnostics."),
     ],
 )
-def test_a_failure_says_what_to_do_next(section: str, key: str, next_step: str) -> None:
-    assert next_step in companion_i18n_bundle("en")[section][key]
+def test_a_failure_says_what_to_do_next(name: str, english: str, french: str) -> None:
+    # Read as the server reads them: the errors are not sent to the page with its words.
+    assert english in t(f"companion.{name}", locale="en")
+    assert french in t(f"companion.{name}", locale="fr")
+
+
+@needs_node
+def test_a_saved_language_change_drops_the_warning_of_the_refused_one(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _STATE_JS
+        + _QUIET
+        + r"""
+APP_STATE = state({});
+renderDoctorEmptyHint = () => {};
+redrawBackup = async () => {};
+const select = document.getElementById("lang-select");
+const errorEl = document.getElementById("status-error");
+OTHER_I18N.fr = FALLBACK_I18N;
+savePreferences = async () => { throw new Error("busy"); };
+select.value = "fr";
+await saveLanguage(lastBarMessage());
+out.refused = [errorEl.textContent !== "", errorEl.getAttribute("data-kind")];
+savePreferences = async () => ({ i18n: FALLBACK_I18N, profile_snapshot:
+  APP_STATE.profile_snapshot });
+select.value = "en";
+await saveLanguage(lastBarMessage());
+out.saved = errorEl.textContent;
+setStatus("half done", "warn");
+await saveLanguage(lastBarMessage());
+out.kept = [errorEl.textContent.includes("half done"), errorEl.getAttribute("data-kind")];
+""",
+    )
+
+    assert out["refused"] == [True, "warn"]
+    assert out["saved"] == ""
+    assert out["kept"] == [True, "warn"]
+
+
+@needs_node
+def test_a_refused_cleanup_stays_on_the_page_after_a_change_of_language(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _STATE_JS
+        + _QUIET
+        + r"""
+APP_STATE = state({});
+redrawBackup = async () => {};
+value("inp-vault", "/docs"); value("inp-mem-vault", "/mem");
+renderMigration({ vault_path: "/docs", memory_vault_path: "/mem", verified_files: 7,
+  resumed_files: 0, indexed_notes: 7, source_cleaned: false, warnings: [] }, false);
+const long = "The originals stay. ".repeat(20);
+apiCall = async () => { const err = new Error(long); err.status = 409; throw err; };
+try { await runCleanupOnly(); } catch (err) { out.bar = err.message; }
+const box = document.getElementById("vaults-output");
+await applyLanguage({ i18n: FALLBACK_I18N, profile_snapshot: APP_STATE.profile_snapshot }, "fr");
+out.kept = [box.textContent === long, PENDING_FOCUS === box];
+""",
+    )
+
+    assert "written on this page" in out["bar"]
+    assert out["kept"] == [True, True]
+
+
+@pytest.mark.parametrize("granted", [False, True])
+def test_the_write_check_does_not_forget_the_permission_of_the_computer(
+    monkeypatch: pytest.MonkeyPatch, granted: bool
+) -> None:
+    if granted:
+        monkeypatch.setenv("DATACRON_WRITE_PATHS", "elsewhere")
+    monkeypatch.setattr(api, "get_user_write_env", lambda: None)
+    check = {
+        "name": "write_boundary",
+        "status": "warn",
+        "summary": t("doctor_check.write_empty_summary", locale="en"),
+        "remediation": t("doctor_check.write_empty_fix", locale="en"),
+    }
+
+    api._word_checks_for_panel({"checks": [check]}, "en", read_only=False)
+
+    said = check["summary"] + " " + check["remediation"]
+    assert ("neither this panel nor an AI assistant" in said) is not granted
+    assert ("there is nothing to do" in said) is not granted
+    assert ("whole computer (DATACRON_WRITE_PATHS)" in said) is granted
+    assert check["status"] == "warn"
+
+
+_NO_SETTINGS_FILE = {
+    "name": "vault_config",
+    "status": "warn",
+    "summary": t("doctor_check.config_absent_summary", locale="en"),
+    "remediation": t("doctor_check.config_absent_fix", locale="en"),
+}
+
+
+def test_a_vault_without_a_settings_file_is_marked_as_nothing_to_do() -> None:
+    check = dict(_NO_SETTINGS_FILE)
+
+    api._word_checks_for_panel({"checks": [check]}, "en", read_only=False)
+
+    assert check["optional"] is True
+    assert "remediation" not in check
+    assert check["status"] == "warn"
+
+
+@needs_node
+def test_an_optional_check_is_among_the_passed_ones_and_keeps_the_verdict_clean(
+    tmp_path: Path,
+) -> None:
+    out = _run_wired(
+        tmp_path,
+        r"""
+renderDoctor({ overall: "warn", checks: [
+  { name: "vault_config", status: "warn", summary: "No file.", optional: true } ] });
+const box = byId("doctor-checks");
+out.verdict = byId("doctor-output").textContent;
+out.badge = byId("doctor-overall-badge").className;
+out.blocks = [box.children.length, box.children[0].children[0].textContent];
+out.item = box.children[0].children[1].children[0].children[0].className;
+out.announced = panelOverall(DOCTOR_CACHE);
+""",
+    )
+
+    assert out == {
+        "verdict": "Every check passed.",
+        "badge": "badge badge-ok",
+        "blocks": [1, "1 check passed"],
+        "item": "badge badge-ok",
+        "announced": "ok",
+    }
+
+
+@pytest.mark.parametrize(
+    ("fix", "button", "read_only_keeps_the_command"),
+    [
+        ("health_failed_fix", "Run Diagnostics", False),
+        ("health_issues_fix", "Graph & Memory page", False),
+        ("client_config_unreadable_fix", "Run Diagnostics", False),
+        ("memory_root_clients_disagree_fix", "Save the vaults", True),
+        ("memory_root_client_missing_fix", "click Configure", True),
+        ("backup_waiting_fix", 'click "Back up now"', True),
+        ("backup_late_fix", 'click "Back up now"', True),
+        ("backup_failed_fix", 'click "Try again"', True),
+        ("backup_incomplete_fix", 'click "Back up now"', True),
+    ],
+)
+def test_advice_names_a_button_of_the_panel_only_where_it_can_be_pressed(
+    fix: str, button: str, read_only_keeps_the_command: bool
+) -> None:
+    command_line = t(f"doctor_check.{fix}", locale="en")
+    said = {}
+    for read_only in (False, True):
+        check = {"name": "any", "status": "warn", "remediation": command_line}
+        api._word_checks_for_panel({"checks": [check]}, "en", read_only=read_only)
+        said[read_only] = check["remediation"]
+
+    assert button in said[False]
+    assert (said[True] == command_line) is read_only_keeps_the_command
+
+
+@needs_node
+def test_the_french_colons_come_from_the_catalog(tmp_path: Path) -> None:
+    french = json.dumps(companion_i18n_bundle("fr"))
+    out = _run_wired(
+        tmp_path,
+        f"APP_STATE = {{ i18n: {french} }};"
+        + r"""
+renderDoctor({ overall: "warn", checks: [
+  { name: "recovery", status: "warn", summary: "x", remediation: "y" } ] });
+const items = (node) => node.children.flatMap(
+  (c) => c.className === "doctor-item" ? [c] : items(c));
+out.fix = items(byId("doctor-checks"))[0].children[3].textContent;
+renderStats({ total_notes: 1, docs_notes: 1, memory_notes: 0, runbook_notes: 0 });
+const text = (node) => node.textContent + node.children.map(text).join(" ");
+out.stats = text(byId("doctor-stats-output"));
+""",
+    )
+
+    assert out["fix"] == "À faire : y"
+    assert "à jour : 0; à revérifier : 0" in out["stats"]

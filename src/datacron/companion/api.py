@@ -288,6 +288,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "title",
             "subtitle",
             "connected",
+            "labelled",
             "refresh",
             "language_label",
             "busy",
@@ -1046,7 +1047,6 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "checking",
             "checks_title",
             "status_todo",
-            "todo_count",
         ),
     ),
     (
@@ -3133,11 +3133,23 @@ def _word_manual_protocols(report: dict[str, Any], locale: str) -> None:
 
 # Advice of a check that names a command, and what the panel offers for it instead.
 _PANEL_DOCTOR_FIXES: Final[Mapping[str, str]] = {
-    "config_absent_fix": "companion.doctor.fix_config_absent",
     "config_invalid_fix": "companion.doctor.fix_config_invalid",
     "index_absent_fix": "companion.doctor.fix_index_absent",
     "index_invalid_fix": "companion.doctor.fix_index_invalid",
     "write_empty_fix": "companion.doctor.fix_write_empty",
+    "health_failed_fix": "companion.doctor.fix_health_failed",
+    "health_issues_fix": "companion.doctor.fix_health_issues",
+    "client_config_unreadable_fix": "companion.doctor.fix_client_config",
+}
+# Advice that points to a button the panel refuses or hides in read-only mode: the command
+# line stays the only way there.
+_PANEL_DOCTOR_BUTTON_FIXES: Final[Mapping[str, str]] = {
+    "memory_root_clients_disagree_fix": "companion.doctor.fix_memory_disagree",
+    "memory_root_client_missing_fix": "companion.doctor.fix_memory_missing",
+    "backup_waiting_fix": "companion.doctor.fix_backup_waiting",
+    "backup_late_fix": "companion.doctor.fix_backup_late",
+    "backup_failed_fix": "companion.doctor.fix_backup_failed",
+    "backup_incomplete_fix": "companion.doctor.fix_backup_incomplete",
 }
 # Sentences of passed checks written for a shell or for a developer.
 _PANEL_DOCTOR_SUMMARIES: Final[Mapping[str, str]] = {
@@ -3147,28 +3159,56 @@ _PANEL_DOCTOR_SUMMARIES: Final[Mapping[str, str]] = {
 }
 
 
-def _word_checks_for_panel(report: dict[str, Any], locale: str) -> None:
+def _word_checks_for_panel(report: dict[str, Any], locale: str, *, read_only: bool) -> None:
     """Reword for the panel the checks that speak of a shell or give a command.
 
     Only the words change: the name, the state and the details of a check are those of
     the command line.
     """
-    fixes = {
-        t(f"doctor_check.{key}", locale=locale): value for key, value in _PANEL_DOCTOR_FIXES.items()
-    }
+    offered = dict(_PANEL_DOCTOR_FIXES)
+    if not read_only:
+        offered.update(_PANEL_DOCTOR_BUTTON_FIXES)
+    fixes = {t(f"doctor_check.{key}", locale=locale): value for key, value in offered.items()}
     summaries = {
         t(f"doctor_check.{key}", locale=locale): value
         for key, value in _PANEL_DOCTOR_SUMMARIES.items()
     }
+    no_folder = t("doctor_check.write_empty_summary", locale=locale)
+    no_settings_file = t("doctor_check.config_absent_fix", locale=locale)
     for check in report.get("checks", []):
+        if check.get("summary") == no_folder and _machine_grants_write():
+            _word_machine_write(check, locale)
+            continue
         summary = summaries.get(check.get("summary"))
         if summary is not None:
             check["summary"] = t(summary, locale=locale)
+        if check.get("remediation") == no_settings_file:
+            # A vault without VAULT.yaml works: nothing is left to do, whatever the state.
+            check["optional"] = True
+            del check["remediation"]
         remediation = fixes.get(check.get("remediation"))
         if remediation is not None:
-            check["remediation"] = t(remediation, locale=locale)
+            # Only the sentences that name a button of the panel hold these places.
+            check["remediation"] = t(
+                remediation,
+                locale=locale,
+                run=t("companion.home.backup_run", locale=locale),
+                retry=t("companion.home.backup_retry", locale=locale),
+            )
         if check.get("name") == "write_boundary" and check.get("status") == "ok":
             _word_write_folders(check, locale)
+
+
+def _word_machine_write(check: dict[str, Any], locale: str) -> None:
+    """Say that no folder is open in the settings, yet the computer may let assistants write.
+
+    The entries and the profile were read; the permission of the whole computer reaches
+    past both, so "nobody can write" would be false. The way to remove it is the one the
+    MCP Clients page gives.
+    """
+    where = "" if _machine_write_in_account() else "_other"
+    check["summary"] = t("companion.doctor.summary_write_empty_machine", locale=locale)
+    check["remediation"] = t(f"companion.mcp.confirm_machine_keep{where}", locale=locale)
 
 
 def _word_write_folders(check: dict[str, Any], locale: str) -> None:
@@ -4280,7 +4320,7 @@ async def get_companion_doctor(
     report = await run_doctor_async(resolved_root, settings=settings, locale=locale)
     payload_dict = report.to_dict()
     _word_manual_protocols(payload_dict, locale)
-    _word_checks_for_panel(payload_dict, locale)
+    _word_checks_for_panel(payload_dict, locale, read_only=settings.read_only)
     if SecretRedactor.retrieval_enabled(settings):
         redactor = SecretRedactor.from_settings(settings)
         payload_dict = redactor.redact_value(payload_dict)
