@@ -1613,7 +1613,12 @@
       "still_previous_one": "{names} still uses the previous folder.",
       "still_previous_other": "These assistants still use the previous folder: {names}.",
       "use_other_one": "{names} uses other folders than this panel.",
-      "use_other_other": "These assistants use other folders than this panel: {names}."
+      "use_other_other": "These assistants use other folders than this panel: {names}.",
+      "unreadable_here_one": "The settings file of {names} cannot be read: {paths}. Repair it, or rename it to keep a copy, then click \"{button}\".",
+      "unreadable_here_other": "The settings files of {names} cannot be read: {paths}. Repair them, or rename them to keep a copy, then click \"{button}\".",
+      "unnamed_here_one": "{names} does not say which notes folder it uses, so it may use another one. Click \"{button}\".",
+      "unnamed_here_other": "{names} do not say which notes folder they use, so they may use another one. Click \"{button}\".",
+      "press_configure_one": "To connect it to this vault, choose \"{all}\" in the assistant list, then \"{choice}\" in \"{section}\", then click {button}."
     },
     "history": {
       "headline": "What was written in this vault, and the audit export",

@@ -1613,7 +1613,12 @@
       "still_previous_one": "{names} utilise encore le dossier précédent.",
       "still_previous_other": "Ces assistants utilisent encore le dossier précédent : {names}.",
       "use_other_one": "{names} utilise d'autres dossiers que ce panneau.",
-      "use_other_other": "Ces assistants utilisent d'autres dossiers que ce panneau : {names}."
+      "use_other_other": "Ces assistants utilisent d'autres dossiers que ce panneau : {names}.",
+      "unreadable_here_one": "Le fichier de réglages de {names} est illisible : {paths}. Réparez-le, ou renommez-le pour en garder une copie, puis cliquez sur \"{button}\".",
+      "unreadable_here_other": "Les fichiers de réglages de {names} sont illisibles : {paths}. Réparez-les, ou renommez-les pour en garder une copie, puis cliquez sur \"{button}\".",
+      "unnamed_here_one": "{names} n'indique pas quel dossier de notes il utilise : il peut en utiliser un autre. Cliquez sur \"{button}\".",
+      "unnamed_here_other": "{names} n'indiquent pas quel dossier de notes ils utilisent : ils peuvent en utiliser un autre. Cliquez sur \"{button}\".",
+      "press_configure_one": "Pour le connecter à ce vault, choisissez \"{all}\" dans la liste des assistants, puis \"{choice}\" dans \"{section}\", puis cliquez sur {button}."
     },
     "history": {
       "headline": "Ce qui a été écrit dans ce vault, et l'export d'audit",

@@ -2033,9 +2033,20 @@ function homeStatus(state) {
   if (registrations.includes("registered_other_vault") || STALE_ASSISTANTS.length) {
     return elsewhere();
   }
+  // Another one that cannot be read is not settled either: the line above the card says
+  // which, and the verdict is not a plain green one.
+  const trouble = ASSISTANT_TROUBLES.find((name) => registrations.includes(name));
+  if (trouble) {
+    return status("warn", trouble === "unreadable"
+      ? "home.status_assistant_unreadable" : "home.status_assistant_unnamed",
+    "verdict_ready", "home-cta-connect");
+  }
   return status("ok", dual ? "home.status_dual" : "home.status_single", "verdict_ready",
     "home-cta-search");
 }
+
+// What an entry can be that neither proves nor disproves the folders it serves.
+const ASSISTANT_TROUBLES = ["unreadable", "registered_vault_unspecified"];
 
 // The notice naming every folder that is gone, one or both.
 function folderNotice(readiness, prefix) {
@@ -2125,7 +2136,8 @@ function alsoSentence(targets) {
 }
 
 // The entries that cannot be read, or name no folder: which assistant, and what to do.
-function troubleSentence(targets, registration) {
+// The page that holds the button does not send to itself: it has its own wording.
+function troubleSentence(targets, registration, here) {
   const hit = targets.filter((target) => target.registration === registration);
   if (!hit.length) return "";
   const names = assistantNames(hit);
@@ -2134,8 +2146,11 @@ function troubleSentence(targets, registration) {
     names: names.join(", "), paths: paths.join(", "),
     button: i18nText("mcp.configure_button"), page: i18nText("nav.mcp")
   };
-  return registration === "unreadable"
-    ? pluralText("home.verdict_unreadable", paths.length, words)
+  if (registration === "unreadable") {
+    return here ? pluralText("mcp.unreadable_here", paths.length, words)
+      : pluralText("home.verdict_unreadable", paths.length, words);
+  }
+  return here ? pluralText("mcp.unnamed_here", names.length, words)
     : pluralText("home.verdict_unnamed", names.length, words);
 }
 
@@ -2144,27 +2159,37 @@ function troubleSentence(targets, registration) {
 function connectSentences(state) {
   if ((state.readiness || {}).folder_missing) return [];
   const profile = (state.profile_snapshot && state.profile_snapshot.profile) || {};
-  const reachable = (state.mcp_targets || []).some((target) =>
+  const reachable = (state.mcp_targets || []).filter((target) =>
     target.registration === "registered_other_vault" &&
     (target.same_vault ? Boolean(profile.memory_vault_path) : target.scope === "user"));
-  return [reachable ? formatText(i18nText("mcp.press_configure"), {
+  const words = {
     all: translateChoice("client", "all"), choice: translateChoice("scope", "user"),
     section: i18nText("mcp.advanced"), button: i18nText("mcp.configure_button")
-  }) : "", folderElsewhereSentence("all", "user", "mcp.folder_elsewhere")];
+  };
+  const one = assistantNames(reachable).length === 1;
+  return [reachable.length ? formatText(
+    one ? i18nText("mcp.press_configure_one") : i18nText("mcp.press_configure"), words) : "",
+  folderElsewhereSentence("all", "user", "mcp.folder_elsewhere")];
 }
 
 // The persistent line of the assistants that are elsewhere.
-function renderAssistantLines(state) {
+function renderAssistantLines(state, covered) {
   const targets = state.mcp_targets || [];
   const line = assistantSentences(targets);
   // The page that configures also says which settings file or entry is in trouble.
-  const troubles = (state.readiness || {}).folder_missing ? []
-    : ["unreadable", "registered_vault_unspecified"]
-      .map((registration) => troubleSentence(targets, registration));
-  [["home-assistants", "home-assistants-text", line],
+  const trouble = (here) => (state.readiness || {}).folder_missing ? []
+    : ASSISTANT_TROUBLES.map((registration) => troubleSentence(targets, registration, here));
+  // Home names them when its verdict speaks of another assistant: otherwise it does.
+  const beside = targets.some((target) =>
+    ["registered_this_vault", "registered_other_vault"].includes(target.registration));
+  // A verdict that names the folders already says the first line.
+  const home = [covered ? "" : line, ...(beside ? trouble(false) : [])]
+    .filter(Boolean).join(" ");
+  [["home-assistants", "home-assistants-text", home],
     ["vaults-assistants", "vaults-assistants-text", line],
     ["mcp-assistants-text", "mcp-assistants-text",
-      [line, ...(line ? connectSentences(state) : []), ...troubles].filter(Boolean).join(" ")]
+      [line, ...(line ? connectSentences(state) : []), ...trouble(true)]
+        .filter(Boolean).join(" ")]
   ].forEach(([boxId, textId, content]) => {
     document.getElementById(textId).textContent = content;
     document.getElementById(boxId).hidden = !content;
@@ -2389,8 +2414,7 @@ function renderHome(state) {
   renderGuide(state);
   renderReviewCount();
   renderFolderBanner(rdy);
-  renderAssistantLines(state);
-  if (status.covers) document.getElementById("home-assistants").hidden = true;
+  renderAssistantLines(state, status.covers);
   renderRestart();
   // A redraw of what was last read must not read as the present state.
   if (PANEL_STOPPED) showPanelStopped(STOPPED_KEY);

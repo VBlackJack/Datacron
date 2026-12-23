@@ -928,6 +928,11 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "warnings_title",
             "stdio_config_title",
             "setup_title",
+            "unreadable_here_one",
+            "unreadable_here_other",
+            "unnamed_here_one",
+            "unnamed_here_other",
+            "press_configure_one",
         ),
     ),
     (

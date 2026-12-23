@@ -1739,7 +1739,7 @@ out.folder = line();
     )
 
     press = t(
-        "companion.mcp.press_configure",
+        "companion.mcp.press_configure_one",
         locale="en",
         all=t("companion.choices.client_all", locale="en"),
         choice=t("companion.choices.scope_user", locale="en"),

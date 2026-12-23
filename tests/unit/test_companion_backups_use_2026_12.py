@@ -677,3 +677,63 @@ out.bar = byId("status-error").textContent;
 
     assert out["after"] == [False, False, False, False]
     assert "Broken." in out["bar"]
+
+
+# -- assistants ----------------------------------------------------------------------
+
+
+def _targets(*entries: tuple[str, str]) -> str:
+    return json.dumps(
+        [
+            {
+                "client_id": name.lower(),
+                "display_name": name,
+                "registration": registration,
+                "config_path": f"C:/{name}.json",
+                "scope": "user",
+                "same_vault": False,
+                "vault_path": "D:/old",
+            }
+            for name, registration in entries
+        ]
+    )
+
+
+@needs_node
+@pytest.mark.parametrize("first", ["registered_this_vault", "registered_other_vault"])
+def test_home_names_an_unreadable_assistant_beside_another_one(tmp_path: Path, first: str) -> None:
+    out = _run_page(
+        tmp_path,
+        f"""
+STATE.readiness.vault_ready = true;
+STATE.mcp_targets = {_targets(("Alpha", first), ("Beta", "unreadable"))};
+await click("btn-global-refresh");
+out.line = byId("home-assistants-text").textContent;
+out.hidden = byId("home-assistants").hidden;
+out.badge = byId("home-status-badge").className;
+out.mcp = byId("mcp-assistants-text").textContent;
+""",
+    )
+
+    said = "The settings file of Beta cannot be read: C:/Beta.json."
+    assert said in out["line"]
+    assert out["hidden"] is False
+    assert out["badge"] == "badge badge-warn"
+    assert said in out["mcp"]
+    assert "MCP Clients" not in out["mcp"]
+
+
+@needs_node
+def test_one_assistant_elsewhere_is_spoken_of_in_the_singular(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        f"""
+STATE.readiness.vault_ready = true;
+STATE.mcp_targets = {_targets(("Alpha", "registered_other_vault"))};
+await click("btn-global-refresh");
+out.mcp = byId("mcp-assistants-text").textContent;
+""",
+    )
+
+    assert "To connect it to this vault" in out["mcp"]
+    assert "connect them" not in out["mcp"]
