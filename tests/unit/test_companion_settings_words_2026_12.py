@@ -550,3 +550,23 @@ def test_the_panel_uses_one_word_for_one_thing(
 
     assert [word for word in gone if word in words] == []
     assert [word for word in said if word not in words] == []
+
+
+@needs_node
+def test_the_badge_shows_only_what_blocks_and_the_fields_wait_for_a_vault(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _STATE_JS
+        + r"""
+const badge = document.getElementById("lbl-vault-cfg-status");
+renderVaultCfgBadge({ valid: true, present: true });
+out.fine = badge.hidden;
+renderVaultCfgBadge({ valid: false, present: true });
+out.broken = badge.hidden;
+APP_STATE = state({ readiness: unset });
+showVaultCfgReadable(false, {});
+out.none = document.getElementById("txt-excluded").disabled;
+""",
+    )
+
+    assert out == {"fine": True, "broken": False, "none": True}

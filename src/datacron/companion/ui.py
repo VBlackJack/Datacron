@@ -4390,10 +4390,19 @@ function vaultCfgText(id) {
 // With a folder gone the settings cannot be read: defaults must not pass for those of the
 // vault. Fields are emptied and locked, except what the person typed; once readable again, a
 // field not reloaded from the file gets its loaded value back.
+// A file that can be used says nothing: the badge is for what blocks the page.
+function renderVaultCfgBadge(vcfg) {
+  const el = document.getElementById("lbl-vault-cfg-status");
+  const summary = vaultCfgStatus(vcfg);
+  setBadge(el, summary.kind, i18nText(summary.key));
+  if (summary.kind === "ok" || summary.key === "settings.config_absent") el.hidden = true;
+}
+
 function showVaultCfgReadable(missing, kept) {
   VAULT_CFG_FIELDS.forEach((id) => {
     const el = document.getElementById(id);
-    el.disabled = missing;
+    // With no vault there is no file to fill: the badge says to choose a folder.
+    el.disabled = missing || noVault();
     if (missing && !(id in kept)) {
       el.value = "";
       delete el.dataset.serverValue;
@@ -4426,14 +4435,12 @@ function renderVaultCfg(vcfg) {
     document.getElementById(id).value = vaultCfgText(id);
   });
   document.getElementById("lbl-cas-hash").textContent = vcfg.content_hash;
-  const status = document.getElementById("lbl-vault-cfg-status");
   const errorsBox = document.getElementById("vault-cfg-errors");
   const errorList = document.getElementById("vault-cfg-error-list");
   const resetRow = document.getElementById("row-vault-cfg-reset");
   errorList.replaceChildren();
   document.getElementById("chk-vault-cfg-reset").checked = false;
-  const summary = vaultCfgStatus(vcfg);
-  setBadge(status, summary.kind, i18nText(summary.key));
+  renderVaultCfgBadge(vcfg);
   if (!vcfg.valid) {
     (vcfg.errors || []).forEach((msg) => {
       const item = document.createElement("li");
@@ -5201,9 +5208,7 @@ function renderState(state) {
     VAULT_CFG_BASE.hash !== state.vault_config_snapshot.content_hash &&
     VAULT_CFG_FIELDS.some((id) => id in kept));
   if (keepVaultCfg) {
-    const summary = vaultCfgStatus(state.vault_config_snapshot);
-    setBadge(document.getElementById("lbl-vault-cfg-status"), summary.kind,
-      i18nText(summary.key));
+    renderVaultCfgBadge(state.vault_config_snapshot);
     document.getElementById("lbl-cas-hash").textContent =
       state.vault_config_snapshot.content_hash;
   } else {
@@ -5698,12 +5703,8 @@ async function applyLanguage(res, lang) {
     else renderMcpTargets(APP_STATE.mcp_targets);
     renderWriteBox(APP_STATE.mcp_targets);
     renderManualSteps(APP_STATE.manual_steps || []);
-    const cfgStatus = document.getElementById("lbl-vault-cfg-status");
     const vcfg = APP_STATE.vault_config_snapshot;
-    if (cfgStatus && vcfg) {
-      const summary = vaultCfgStatus(vcfg);
-      setBadge(cfgStatus, summary.kind, i18nText(summary.key));
-    }
+    if (vcfg) renderVaultCfgBadge(vcfg);
   } else {
     applyTranslations(res.i18n, lang);
   }
