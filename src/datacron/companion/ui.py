@@ -1289,9 +1289,13 @@ async function runCompactionApply() {
   const skipped = out.skipped_notes || [];
   // A digest can be listed with every note archived: no note was left aside then.
   const digests = new Set((out.digests_planned || []).map((digest) => digest.digest_rel_path));
-  const partial = skipped.every((entry) => digests.has(entry.rel_path))
-    ? "graph.compaction_apply_check" : "graph.compaction_apply_partial";
-  setStatus(pluralText(skipped.length ? partial : "graph.compaction_apply_done", count, {}));
+  if (!skipped.length) {
+    setStatus(pluralText("graph.compaction_apply_done", count, {}));
+  } else if (skipped.every((entry) => digests.has(entry.rel_path))) {
+    setStatus(pluralText("graph.compaction_apply_check", count, {}));
+  } else {
+    setStatus(pluralText("graph.compaction_apply_partial", count, {}));
+  }
 }
 
 function wireCompactionInputs() {
