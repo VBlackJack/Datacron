@@ -659,6 +659,8 @@ async def test_marking_adds_lines_to_the_header_and_nothing_else(
 def test_an_unread_digest_is_named_apart_from_the_note(locale: str, start: str, end: str) -> None:
     cause = t("cli.compact_memory.reason.unreadable", locale=locale)
 
-    said = t("cli.compact_memory.reason.summary_unread", locale=locale, month="2026-01", cause=cause)
+    said = t(
+        "cli.compact_memory.reason.summary_unread", locale=locale, month="2026-01", cause=cause
+    )
 
     assert said == f"{start}{cause}{end}"
