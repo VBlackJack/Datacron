@@ -485,19 +485,23 @@ def test_a_long_refusal_of_the_cleanup_is_written_on_the_page(tmp_path: Path) ->
         + r"""
 const long = "The source was kept. " + "x".repeat(400);
 apiCall = async () => {
-  const failure = new Error(long); failure.status = 400; throw failure;
+  const failure = new Error(long); failure.status = 400; failure.field = "vault_path";
+  throw failure;
 };
 value("inp-vault", "D:/docs"); value("inp-mem-vault", "D:/memory");
 window.confirm = () => true;
 await runAction(null, runCleanupOnly);
 out.bar = bar();
 out.page = document.getElementById("vaults-output").textContent === long;
+out.field = document.getElementById("err-inp-vault").textContent === long;
 """,
     )
 
     assert out["bar"].endswith("the reason is written on this page.")
     assert len(out["bar"]) < 100
     assert out["page"] is True
+    # The focus goes to the field: the reason is there too, not only a pointer to it.
+    assert out["field"] is True
 
 
 # --- the words ---------------------------------------------------------------------
@@ -1027,7 +1031,7 @@ out.field = document.getElementById("err-inp-vault").textContent;
     )
 
     assert out["reloaded"] == 1
-    assert out["field"].endswith("the reason is written on this page.")
+    assert out["field"] == "Folder not found. " + "x" * 400
 
 
 def test_no_tag_of_the_page_writes_an_attribute_twice() -> None:

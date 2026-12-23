@@ -1964,7 +1964,8 @@ async function runAction(btn, fn) {
     await reloadIfFolderMissing(err);
     const kind = err && err.declined ? false : (err && err.warn ? "warn" : true);
     setStatus(err && err.message ? err.message : String(err), kind);
-    if (err && err.field) setFieldError(FIELD_INPUTS[err.field], err.message);
+    // The bar may hold a short sentence: the field keeps the whole one.
+    if (err && err.field) setFieldError(FIELD_INPUTS[err.field], err.detail || err.message);
   } finally {
     buttons.forEach((b) => { b.disabled = false; });
     extraControls.forEach((el) => { el.disabled = false; });
@@ -6424,6 +6425,7 @@ async function runCleanupOnly() {
     refused.code = err.code;
     refused.field = err.field;
     refused.status = err.status;
+    refused.detail = err.message;
     throw refused;
   }
   await refreshState();
