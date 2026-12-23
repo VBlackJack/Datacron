@@ -223,6 +223,15 @@ out.guess = byId("backup-scope").textContent;
     home = companion_i18n_bundle("en")["home"]
     assert out["fact"] == home["backup_docs_left_out"]
     assert out["guess"] == home["backup_docs_excluded"]
+    assert out["guess"] == (
+        "According to its settings, the backup takes only the memory and the folders your "
+        "assistants write in: the next backups will not take the notes you keep elsewhere."
+    )
+    assert companion_i18n_bundle("fr")["home"]["backup_docs_excluded"] == (
+        "D'après ses réglages, la sauvegarde ne prend que la mémoire et les dossiers où vos "
+        "assistants écrivent : les prochaines sauvegardes ne prendront pas les notes que vous "
+        "gardez ailleurs."
+    )
 
 
 @needs_node
@@ -278,7 +287,7 @@ for (const [name, view] of Object.entries(views)) {
     assert out["waiting"]["last"] == out["no_vault"]["last"] == ""
     assert "has saved nothing yet" in out["waiting"]["text"]
     assert out["ok"]["scope"].startswith("According to its settings, the backup takes only ")
-    assert "the next backups will not take your other notes." in out["ok"]["scope"]
+    assert "the next backups will not take the notes you keep elsewhere." in out["ok"]["scope"]
     assert out["waiting"]["scope"] == ""
     assert out["failed"]["run"] == ["Try again", "btn btn-primary"]
     assert out["ok"]["run"] == ["Back up now", "btn"]

@@ -1215,7 +1215,7 @@
       "backup_last_local": "Last complete copy: {date}, on this computer only, in {folder}.",
       "backup_last_light": "Last complete copy: {date}, in {folder}, without the change history.",
       "backup_last_none": "No complete copy yet.",
-      "backup_docs_excluded": "According to its settings, the backup takes only the memory and the folders your assistants write in: the next backups will not take your other notes.",
+      "backup_docs_excluded": "According to its settings, the backup takes only the memory and the folders your assistants write in: the next backups will not take the notes you keep elsewhere.",
       "backup_docs_left_out": "The last backup left some files of your vaults out: they are not in it.",
       "backup_docs_run": "To take them, run this command:",
       "backup_new_destination": "Nothing has been written in the new destination yet.",
