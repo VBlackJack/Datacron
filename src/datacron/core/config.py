@@ -82,6 +82,8 @@ from datacron.i18n import t
 
 # Pydantic's prefix on a ValueError raised by a validator; dropped from CLI messages.
 _PYDANTIC_VALUE_ERROR_PREFIX: Final[str] = "Value error, "
+# How pydantic-settings names the field whose environment value it cannot decode.
+_SETTINGS_FIELD_RE: Final[re.Pattern[str]] = re.compile(r'field "(\w+)"')
 
 ULID_LENGTH: Final[int] = 26
 CANONICAL_ULID_REGEX: Final[str] = rf"^[0-9A-HJKMNP-TV-Z]{{{ULID_LENGTH}}}$"
@@ -1883,6 +1885,33 @@ def configuration_error_detail(error: ValidationError) -> str:
         message = str(item.get("msg", ""))
         details.append(message.removeprefix(_PYDANTIC_VALUE_ERROR_PREFIX))
     return "; ".join(details) or str(error)
+
+
+def named_configuration_error_detail(error: Exception) -> str:
+    """Like ``configuration_error_detail``, with the variable that carries each value.
+
+    For a run nobody watches: its owner reads the sentence later and has to know
+    which setting to correct.
+    """
+    prefix = str(Settings.model_config.get("env_prefix", ""))
+
+    def named(field: object, message: str) -> str:
+        if field not in Settings.model_fields:
+            return message
+        return f"{prefix}{str(field).upper()}: {message}"
+
+    if isinstance(error, ValidationError):
+        details = [
+            named(
+                item["loc"][0] if item.get("loc") else None,
+                str(item.get("msg", "")).removeprefix(_PYDANTIC_VALUE_ERROR_PREFIX),
+            )
+            for item in error.errors()
+        ]
+        return "; ".join(details) or str(error)
+    # The settings source names the field in its sentence only.
+    match = _SETTINGS_FIELD_RE.search(str(error))
+    return named(match.group(1) if match else None, str(error))
 
 
 def validate_root_topology(

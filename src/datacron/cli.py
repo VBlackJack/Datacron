@@ -68,6 +68,7 @@ from datacron.core.config import (
     enforce_system_policy,
     get_settings,
     load_vault_config,
+    named_configuration_error_detail,
 )
 from datacron.core.durability import (
     WritePolicy,
@@ -384,12 +385,14 @@ def main(
     if ctx.invoked_subcommand not in _QUIET_COMMANDS:
         try:
             configure_logging()
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             # A scheduled backup stopped here would leave its owner with no trace of it,
             # whatever the configuration fault is. Other commands answer as before.
             refused_run = _is_backup_run(ctx)
             if not refused_run and not isinstance(exc, (ValidationError, SystemPolicyError)):
                 raise
+            if refused_run:
+                refuse_backup_run(named_configuration_error_detail(exc))
             if ctx.invoked_subcommand not in {
                 "doctor",
                 "policy",
@@ -400,8 +403,6 @@ def main(
                     if isinstance(exc, ValidationError)
                     else str(exc)
                 )
-                if refused_run:
-                    refuse_backup_run(detail)
                 _error(t("cli.config.invalid", detail=detail))
 
 

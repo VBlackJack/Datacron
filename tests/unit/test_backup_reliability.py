@@ -775,6 +775,11 @@ def _break(cause: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(ENV_POLICY_FILE, str(policy))
     elif cause == "value":
         monkeypatch.setenv("DATACRON_MAX_RESULT_TOKENS", "plenty")
+    elif cause == "home":
+        # A "~name" folder nobody can resolve. Windows guesses it for a profile
+        # folder named after its user, so the user is renamed too.
+        monkeypatch.setenv("USERNAME", "datacron-nobody")
+        monkeypatch.setenv("DATACRON_LOG_DIR", "~nobody-here/logs")
     elif cause == "list":
         monkeypatch.setenv("DATACRON_SESSION_CONTEXT_PATHS", "not json")
     else:
@@ -787,8 +792,9 @@ def _break(cause: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ("cause", "reason"),
     [
         ("policy", "policy_version"),
-        ("value", "valid integer"),
-        ("list", "session_context_paths"),
+        ("value", "DATACRON_MAX_RESULT_TOKENS: Input should be a valid integer"),
+        ("list", "DATACRON_SESSION_CONTEXT_PATHS: "),
+        ("home", "home directory"),
         ("logs", "occupied"),
     ],
 )
@@ -815,11 +821,46 @@ def test_a_fresh_process_records_the_run_its_configuration_refuses(
     assert after.last_error_at
     assert (after.last_success, after.last_complete) == (before.last_success, before.last_complete)
     assert read_backup_health(vaults.base).state == "failed"
+    # Read once the fault is gone: while it lasts, these commands are refused too.
     listed = _invoke("backup", "list").output
     assert "configuration or enterprise policy cannot be used" in listed
+    (shown,) = json.loads(_invoke("backup", "list", "--json").output)["vaults"]
+    assert set(shown["last_error_params"]) == {"detail"}
     report = run_doctor(vaults.vault, settings=vaults.settings, clients=[])
     checked = next(check for check in report.checks if check.name == "backup")
     assert checked.details["last_error"] == "backup.error.configuration"
+
+
+def test_a_later_run_with_nothing_due_forgets_a_refused_start(
+    vaults: Vaults, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure(vaults, tmp_path / "backups")
+    _run(vaults, datetime.now(UTC))
+    with monkeypatch.context() as broken:
+        _break("value", tmp_path, broken)
+        assert _fresh_process("backup", "run", "--if-due").returncode == 1
+    assert _profile().last_error == "backup.error.configuration"
+
+    _invoke("backup", "run", "--if-due")
+
+    after = _profile()
+    assert (after.last_error, after.last_error_params, after.last_error_at) == (None, {}, None)
+
+
+def test_a_run_with_nothing_due_keeps_an_error_met_during_a_backup(
+    vaults: Vaults, tmp_path: Path
+) -> None:
+    _configure(vaults, tmp_path / "backups")
+    _run(vaults, datetime.now(UTC))
+    (key,) = read_profiles()[0]
+    runner_module.record_failure(key, datetime.now(UTC), ValueError("met while saving"))
+    stored = _profile()
+
+    _invoke("backup", "run", "--if-due")
+
+    assert (
+        _profile().last_error_params == stored.last_error_params == {"detail": "met while saving"}
+    )
 
 
 @pytest.mark.parametrize(

@@ -21,7 +21,7 @@ import json
 import os
 import sys
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -95,6 +95,7 @@ from datacron.backup.settings import (
     update_profile,
 )
 from datacron.backup.status import (
+    BEFORE_START_PARAM,
     BackupStatus,
     describe_emptied,
     describe_last_error,
@@ -1459,6 +1460,25 @@ def _show_outcome(name: str, outcome: RunOutcome, profile: BackupProfile) -> Non
             _show_command(_INCLUDE_DOCS_COMMAND, profile.vault_root, profile.memory_root, err=False)
 
 
+def _forget_refused_start(key: str) -> None:
+    """Drop the note of a refused start once a later run finds that nothing was missed.
+
+    Only that note: an error a backup met while it was being made stays.
+    """
+
+    def cleared(held: BackupProfile | None) -> BackupProfile:
+        if held is None:
+            raise BackupError("backup.error.not_configured")
+        if BEFORE_START_PARAM in held.last_error_params:
+            held.last_error = None
+            held.last_error_params = {}
+            held.last_error_at = None
+        return held
+
+    with suppress(BackupError, OSError):
+        update_profile(key, cleared)
+
+
 def refuse_backup_run(detail: str) -> NoReturn:
     """Stop a run the configuration forbids to begin, and note it on every backup.
 
@@ -1471,8 +1491,11 @@ def refuse_backup_run(detail: str) -> NoReturn:
     except OSError as exc:
         typer.secho(t("backup.error.io", detail=str(exc)), fg=typer.colors.RED, err=True)
     else:
+        refusal = BackupError(
+            "backup.error.configuration", detail=detail, **{BEFORE_START_PARAM: "yes"}
+        )
         for key in profiles:
-            record_failure(key, datetime.now(UTC), ValueError(detail))
+            record_failure(key, datetime.now(UTC), refusal)
     fail(t("backup.error.configuration", detail=printable(detail)))
 
 
@@ -1511,6 +1534,8 @@ def run_command(
             if isinstance(exc, BackupError):
                 _warn(exc.notices)
             continue
+        if outcome.status == STATUS_NOT_DUE and BEFORE_START_PARAM in profile.last_error_params:
+            _forget_refused_start(key)
         rows.append(
             {
                 "vault": name,

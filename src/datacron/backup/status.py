@@ -35,6 +35,7 @@ from datacron.backup.settings import (
 from datacron.i18n import t
 
 __all__ = [
+    "BEFORE_START_PARAM",
     "BackupStatus",
     "backup_status",
     "describe_emptied",
@@ -45,6 +46,10 @@ __all__ = [
     "profiles_of_documents",
     "status_of",
 ]
+
+# Marks, in a stored error, a run that the configuration stopped before it began.
+# It is not a word of the sentence, so no status shows it.
+BEFORE_START_PARAM: Final[str] = "before_start"
 
 _IO_KEY: Final[str] = "backup.error.io"
 _CONFIGURATION_KEY: Final[str] = "backup.error.configuration"
@@ -114,6 +119,7 @@ def _stored_error(profile: BackupProfile) -> tuple[str | None, dict[str, str]]:
     if match is None:
         return _IO_KEY, {"detail": stored}
     params = dict(profile.last_error_params)
+    params.pop(BEFORE_START_PARAM, None)
     if match.group(2) is not None:
         try:
             old = ast.literal_eval(match.group(2))
