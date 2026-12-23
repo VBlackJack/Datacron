@@ -1402,3 +1402,11 @@ out.lists = ["sel-durability", "sel-timeout"].map((id) => byId(id).disabled);
     )
 
     assert out == {"focused": "recheck", "lists": [True, True]}
+
+
+@pytest.mark.parametrize("locale", ["en", "fr"])
+@pytest.mark.parametrize("form", ["one", "other"])
+def test_a_note_with_invalid_content_comes_with_what_to_do(locale: str, form: str) -> None:
+    said = t(f"companion.vaults.sync_undecodable_{form}", locale=locale, count=2, names="a.md")
+
+    assert "UTF-8" in said.split("a.md")[1]
