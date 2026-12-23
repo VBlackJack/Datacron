@@ -1310,3 +1310,250 @@ def test_a_refused_run_of_a_migration_keeps_the_result(tmp_path: Path) -> None:
     failed = [row for row in out["client_installs"] if not row["installed"]]
     assert [(row["scope"], row["detail"]) for row in failed] == [("project", "REFUSED")]
     assert out["profile_updated"] is True
+
+
+# -- the way out touches the assistant concerned only ----------------------------------
+
+
+def _two_writers(tmp_path: Path) -> tuple[Path, Path]:
+    """Cursor and Claude Code write everywhere; only Cursor's folder entry names another."""
+    vault, old = _vault(tmp_path), _vault(tmp_path, "old-notes")
+    writable = {_WRITE: str(vault / "_drafts")}
+    _entry(_config("cursor"), vault, writable)
+    _entry(Path.home() / ".claude.json", vault, writable)
+    _entry(vault / ".cursor" / "mcp.json", old, {_WRITE: str(old / "_drafts")})
+    return vault, old
+
+
+def _rights(profile: Path) -> dict[tuple[str, str], tuple[str, bool | None]]:
+    rows = asyncio.run(get_companion_state(profile))["mcp_targets"]
+    return {
+        (row["client_id"], row["scope"]): (row["registration"], row["write"])
+        for row in rows
+        if row["client_id"] in ("cursor", "claude-code")
+    }
+
+
+def _folder_reads(names: str) -> str:
+    return t("companion.mcp.confirm_folder_reads", locale="en", names=names)
+
+
+_ASK_JS = r"""
+const askFor = async (client, scope) => {
+  byId("sel-mcp-client").value = client;
+  byId("sel-mcp-scope").value = scope;
+  return ask();
+};
+const askMigration = async (scope) => {
+  routes["/api/migrate"] = () => [200, { preview: { memory_missing: false } }];
+  byId("inp-mem-vault").value = "D:/new-memory";
+  byId("chk-migrate-clients").checked = true;
+  byId("sel-migrate-scope").value = scope;
+  window.answer = false;
+  await click("btn-migrate-dual");
+  return window.asked[window.asked.length - 1];
+};
+"""
+
+
+def _assert_names_the_folder_readers(question: str) -> None:
+    assert _folder_reads("Claude Code") in question, question
+    assert "Write access does not change." not in question
+    assert "The other assistants keep" not in question
+    assert "still will: Claude Code" not in question
+
+
+@needs_node
+def test_the_questions_name_who_will_only_read_in_the_vault_folder(tmp_path: Path) -> None:
+    vault, _old = _two_writers(tmp_path)
+    profile = _profile(tmp_path, vault)
+    before = asyncio.run(get_companion_state(profile))["mcp_targets"]
+
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + _ASK_JS
+        + f"""
+await show({json.dumps(before)});
+out.everywhere = await askFor("all", "user");
+out.wayOut = await askFor("cursor", "project");
+out.folder = await askFor("all", "project");
+out.both = await askFor("all", "both");
+out.migrateFolder = await askMigration("project");
+out.migrateBoth = await askMigration("both");
+out.migrateUser = await askMigration("user");
+STATE.machine_write = true;
+await show({json.dumps(before)});
+out.machine = await askFor("all", "both");
+""",
+    )
+
+    sentence = t(
+        "companion.mcp.folder_elsewhere",
+        locale="en",
+        names="Cursor",
+        choice=t("companion.choices.scope_project", locale="en"),
+        section=t("companion.mcp.advanced", locale="en"),
+    )
+    assert "choose Cursor in the assistant list" in sentence
+    assert sentence in out["everywhere"], out["everywhere"]
+    assert "Claude Code" not in out["wayOut"]
+    for name in ("folder", "both", "migrateFolder", "migrateBoth"):
+        _assert_names_the_folder_readers(out[name])
+    assert "only be able to read:" not in out["everywhere"]
+    assert "only be able to read:" not in out["migrateUser"]
+    # A permission of the whole computer may still allow writing: nothing is promised.
+    assert "only be able to read:" not in out["machine"]
+    assert "Write access does not change." not in out["machine"]
+
+
+@needs_node
+def test_without_a_loss_a_new_folder_entry_still_is_not_called_unchanged(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + _ASK_JS
+        + """
+const missing = (entry) => Object.assign(entry,
+  { scope: "project", registration: "no_config_file", same_vault: false, write: null });
+await show([row("claude-code", "Claude Code", true),
+  missing(row("claude-code", "Claude Code", true))]);
+out.both = await askFor("all", "both");
+byId("inp-vault").value = "D:/another-vault";
+out.typed = await askMigration("both");
+""",
+    )
+
+    _assert_names_the_folder_readers(out["both"])
+    generic = t("companion.vaults.migrate_confirm_rights_generic_folder", locale="en")
+    assert generic in out["typed"], out["typed"]
+    assert "does not change" not in out["typed"]
+
+
+def test_the_way_out_changes_the_entry_of_the_assistant_concerned_only(tmp_path: Path) -> None:
+    vault, _old = _two_writers(tmp_path)
+    profile = _profile(tmp_path, vault)
+    user_files = [_config("cursor"), Path.home() / ".claude.json"]
+    held = [path.read_bytes() for path in user_files]
+    other_folder = ("registered_other_vault", True)
+    assert _rights(profile) == {
+        ("cursor", "user"): ("registered_this_vault", True),
+        ("cursor", "project"): other_folder,
+        ("claude-code", "user"): ("registered_this_vault", True),
+        ("claude-code", "project"): ("no_config_file", None),
+    }
+
+    out = _configure(profile, client="cursor", install_scope="project", keep_write=True)
+
+    assert out["errors"] == []
+    assert not (vault / ".mcp.json").exists()
+    assert [path.read_bytes() for path in user_files] == held
+    rights = _rights(profile)
+    assert rights[("cursor", "project")] == ("registered_this_vault", False)
+    assert rights[("claude-code", "project")] == ("no_config_file", None)
+    assert rights[("claude-code", "user")] == ("registered_this_vault", True)
+
+    # What the question announces for every assistant at once is what setup does.
+    _configure(profile, install_scope="project", keep_write=True)
+
+    assert _rights(profile)[("claude-code", "project")] == ("registered_this_vault", False)
+
+
+@pytest.mark.parametrize("operation", ["configure", "migrate"])
+def test_several_folder_entries_are_taken_one_assistant_at_a_time(
+    tmp_path: Path, operation: str
+) -> None:
+    vault, old = _two_writers(tmp_path)
+    _entry(vault / ".mcp.json", old)
+    profile = _profile(tmp_path, vault)
+
+    if operation == "configure":
+        warnings = _configure(profile, keep_write=True)["warnings"]
+        key = "folder_elsewhere_several"
+    else:
+        warnings = _migrate(profile, vault, tmp_path / "memory")["migration"]["warnings"]
+        key = "folder_elsewhere_after_migration_several"
+
+    (line,) = [item for item in warnings if "name another folder" in item]
+    assert "one assistant at a time" in line
+    assert line == t(
+        f"companion.mcp.{key}",
+        locale="en",
+        names="Claude Code, Cursor",
+        choice=t("companion.choices.scope_project", locale="en"),
+        section=t("companion.mcp.advanced", locale="en"),
+        page=t("companion.nav.mcp", locale="en"),
+        button=t("companion.mcp.configure_button", locale="en"),
+    )
+
+
+@needs_node
+def test_the_page_says_to_take_several_assistants_one_at_a_time(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + _ASK_JS
+        + """
+const elsewhere = (id, name) =>
+  Object.assign(row(id, name, true, false), { scope: "project" });
+await show([row("cursor", "Cursor", true), elsewhere("cursor", "Cursor"),
+  elsewhere("claude-code", "Claude Code")]);
+out.ask = await askFor("all", "user");
+""",
+    )
+
+    assert "take one assistant at a time" in out["ask"], out["ask"]
+
+
+# -- a memory vault only an entry names -------------------------------------------------
+
+
+def test_the_way_out_of_a_kept_memory_vault_works(tmp_path: Path) -> None:
+    vault, memory = _vault(tmp_path), _vault(tmp_path, "memory")
+    profile = _profile(tmp_path, vault)
+    writable = str(memory / "_drafts")
+    _entry(_config("cursor"), vault, {"DATACRON_MEMORY_ROOT": str(memory), _WRITE: writable})
+
+    first = _configure(profile, keep_write=True)
+
+    page = t("companion.nav.vaults", locale="en")
+    assert (
+        t("companion.mcp.warn_memory_kept", locale="en", path=str(memory), page=page)
+        in first["warnings"]
+    )
+    assert any("save, then configure again." in item for item in first["warnings"])
+    assert _rights(profile)[("cursor", "user")][0] == "registered_other_vault"
+
+    # What the page sends on Save: the whole profile.
+    stored = read_companion_profile(profile)
+    body = {
+        "profile": {**asdict(stored.profile), "memory_vault_path": str(memory)},
+        "expected_hash": stored.content_hash,
+    }
+    asyncio.run(save_companion_topology(body, profile_path=profile))
+    second = _configure(profile, keep_write=True)
+
+    assert not any(str(memory) in item for item in second["warnings"]), second["warnings"]
+    assert _rights(profile)[("cursor", "user")] == ("registered_this_vault", True)
+    assert _env(_config("cursor"))[_WRITE] == writable
+
+
+# -- a refusal of the first run ---------------------------------------------------------
+
+
+def test_a_settings_file_that_does_not_load_is_refused_in_the_words_of_the_panel(
+    tmp_path: Path,
+) -> None:
+    vault = _vault(tmp_path)
+    profile = _profile(tmp_path, vault)
+    _entry(_config("cursor"), vault)
+    (vault / ".datacron" / "VAULT.yaml").write_text("- not a mapping\n", encoding="utf-8")
+    before = _config("cursor").read_bytes()
+
+    with pytest.raises(ValueError) as refusal:
+        _configure(profile, keep_write=True)
+
+    text = str(refusal.value)
+    assert "--" not in text, text
+    assert "Correct this file, then configure again." in text
+    assert _config("cursor").read_bytes() == before

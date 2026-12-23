@@ -371,7 +371,8 @@ def test_configure_claude_code_inherits_the_memory_vault_of_its_entry(
 
     result = _configure(profile, _CLAUDE_CODE, "user")
 
-    kept = t("companion.mcp.warn_memory_kept", locale="en", path=str(memory))
+    page = t("companion.nav.vaults", locale="en")
+    kept = t("companion.mcp.warn_memory_kept", locale="en", path=str(memory), page=page)
     assert kept in result["warnings"]
     assert _datacron_env(claude_config)[_ENV_MEMORY_ROOT] == str(memory)
 

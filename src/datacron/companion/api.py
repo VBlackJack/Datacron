@@ -418,6 +418,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "migrate_confirm_stop_clients",
             "migrate_confirm_creates",
             "migrate_confirm_rights_generic",
+            "migrate_confirm_rights_generic_folder",
             "vault_required",
             "memory_required",
             "migrate_clients_reminder",
@@ -612,6 +613,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "confirm_keep_lose",
             "confirm_keep_unknown",
             "confirm_keep_others",
+            "confirm_folder_reads",
             "confirm_new_reads",
             "confirm_machine_keep",
             "confirm_machine_refuse",
@@ -620,6 +622,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "confirm_also_folder",
             "folder_elsewhere",
             "folder_elsewhere_after_migration",
+            "folder_elsewhere_several",
+            "folder_elsewhere_after_migration_several",
             "write_touched_on",
             "write_touched_off",
             "write_undo_off_hint",
@@ -2659,7 +2663,7 @@ def _folder_elsewhere_warnings(
         return []
     return [
         t(
-            key,
+            f"{key}_several" if len(names) > 1 else key,
             locale=locale,
             names=", ".join(names),
             choice=t("companion.choices.scope_project", locale=locale),
@@ -3458,7 +3462,14 @@ async def run_companion_mcp_setup(
         inherited = _inherit_memory_vault(each, []).memory_vault_path
         if inherited is not None and check_folder(inherited) != "ready":
             raise _folder_unavailable(inherited, None, locale)
-    results, refused = await _run_in_turn(plans, locale=locale)
+    try:
+        results, refused = await _run_in_turn(plans, locale=locale)
+    except ValueError as exc:
+        # The first run refuses in the words of the command line, which the page is not.
+        worded = _without_command_line_advice(str(exc), locale)
+        if worded == str(exc):
+            raise
+        raise type(exc)(worded) from exc
     installs = [item for res in results for item in res.client_installs] + refused
     differ = None
     if not keep_write:

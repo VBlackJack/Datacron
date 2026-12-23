@@ -1128,18 +1128,37 @@ function newEntrySentence() {
   return i18nText(machineGrantsWrite() ? "mcp.confirm_machine_keep" : "mcp.confirm_new_reads");
 }
 
+const NO_ENTRY_REGISTRATIONS = ["not_registered", "no_config_file"];
+
+// Setup gives a new entry of the vault folder no write folders, and it overrides the entry of
+// the whole computer there: these assistants lose writing in that folder.
+function folderReaders(client, scope) {
+  if (scope === "user") return [];
+  const rows = (APP_STATE && APP_STATE.mcp_targets) || [];
+  return rows.filter((target) => (client === "all" || target.client_id === client) &&
+    target.scope === "project" && NO_ENTRY_REGISTRATIONS.includes(target.registration) &&
+    rows.some((other) => other.client_id === target.client_id && other.scope === "user" &&
+      other.same_vault && other.write === true));
+}
+
 // What a configuration that keeps each right does, from what the entries hold today.
-function keptRightSentences(targets) {
+function keptRightSentences(targets, readers) {
   const named = (target) => target.registration !== "not_registered" &&
     target.registration !== "no_config_file" && target.registration !== "unreadable";
   const losers = targets.filter((target) => target.write === true && !target.same_vault);
+  const narrowed = new Set(readers.map((target) => target.client_id));
   // A loss comes first: "does not change" would be false beside it.
-  const head = losers.length
-    ? [namedSentence("mcp.confirm_keep_lose", losers), i18nText("mcp.confirm_keep_others")]
-    : [i18nText("mcp.confirm_keep")];
+  let head = [i18nText("mcp.confirm_keep")];
+  if (readers.length) {
+    // A permission of the whole computer may still let them write: the last line says it.
+    head = [namedSentence("mcp.confirm_keep_lose", losers),
+      machineGrantsWrite() ? "" : namedSentence("mcp.confirm_folder_reads", readers)];
+  } else if (losers.length) {
+    head = [namedSentence("mcp.confirm_keep_lose", losers), i18nText("mcp.confirm_keep_others")];
+  }
   return head.concat([
-    namedSentence("mcp.confirm_keep_writers",
-      targets.filter((target) => target.write === true && target.same_vault)),
+    namedSentence("mcp.confirm_keep_writers", targets.filter((target) =>
+      target.write === true && target.same_vault && !narrowed.has(target.client_id))),
     namedSentence("mcp.confirm_keep_unknown",
       targets.filter((target) => named(target) && target.write === null)),
     newEntrySentence()
@@ -1153,7 +1172,9 @@ function folderElsewhereSentence(client, scope, key) {
   const elsewhere = ((APP_STATE && APP_STATE.mcp_targets) || []).filter((target) =>
     (client === "all" || target.client_id === client) && target.scope === "project" &&
     target.registration === "registered_other_vault" && !target.same_vault);
-  return elsewhere.length ? formatText(i18nText(key), {
+  // Choosing the folder for every assistant would also create entries that can only read.
+  const several = assistantNames(elsewhere).length > 1 ? "_several" : "";
+  return elsewhere.length ? formatText(i18nText(key + several), {
     names: joinNames(elsewhere),
     choice: translateChoice("scope", "project"),
     section: i18nText("mcp.advanced"),
@@ -1168,9 +1189,11 @@ function migrationSentences(reconfigure, memory, memoryMissing) {
     ? formatText(i18nText("vaults.migrate_confirm_creates"), { path: memory }) : ""];
   if (reconfigure) {
     const targets = affectedTargets();
-    lines.push(...(targets.length ? keptRightSentences(targets)
-      : [i18nText("vaults.migrate_confirm_rights_generic"), newEntrySentence()]));
     const scope = document.getElementById("sel-migrate-scope").value;
+    const generic = scope === "user" ? "vaults.migrate_confirm_rights_generic"
+      : "vaults.migrate_confirm_rights_generic_folder";
+    lines.push(...(targets.length ? keptRightSentences(targets, folderReaders("all", scope))
+      : [i18nText(generic), newEntrySentence()]));
     if (scope !== "user") lines.push(i18nText("mcp.confirm_project_files"));
     // The rows of the state are those of the saved vault: none when another one is typed.
     if (targets.length) {
@@ -1183,12 +1206,12 @@ function migrationSentences(reconfigure, memory, memoryMissing) {
 
 // Built from the request that will be sent, never from the box alone. `others` are the
 // entries of the chosen assistants that the request does not write.
-function writeSentences(targets, body, others) {
+function writeSentences(targets, body, others, readers) {
   const writers = targets.filter((target) => target.write === true);
   if (serverGates().readOnly) {
     return [i18nText("mcp.confirm_read_only"), namedSentence("mcp.confirm_lose", writers)];
   }
-  if (body.keep_write) return keptRightSentences(targets);
+  if (body.keep_write) return keptRightSentences(targets, readers);
   if (body.enable_write) {
     return [i18nText("mcp.configure_confirm_write"),
       namedSentence("mcp.confirm_gain", targets.filter((target) => target.write !== true)),
@@ -1223,7 +1246,8 @@ function configureConfirmText(client, scope, body) {
     ? namedSentence("mcp.confirm_also_folder", rows.filter((target) => target.scope !== scope))
     : i18nText("mcp.confirm_project_files");
   const elsewhere = folderElsewhereSentence(client, scope, "mcp.folder_elsewhere");
-  return [intro].concat(writeSentences(rows, body, others), [files, elsewhere])
+  const readers = folderReaders(client, scope);
+  return [intro].concat(writeSentences(rows, body, others, readers), [files, elsewhere])
     .filter(Boolean).join("\\n\\n");
 }
 
