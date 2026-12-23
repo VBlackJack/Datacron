@@ -86,6 +86,7 @@ ResetFailed=La réinitialisation ou la configuration n'est pas allée au bout. L
 UnregisterFailed=Datacron a signalé une erreur pendant le retrait de ses entrées de vos assistants IA. L'opération continue ; vérifiez les réglages de vos assistants IA.
 UnregisterNotRun=Datacron n'a pas pu être lancé pour retirer ses entrées de vos assistants IA : elles n'ont pas été retirées. L'opération continue ; vérifiez les réglages de vos assistants IA.
 OldFilesNotRemoved=Datacron n'a pas pu être lancé pour nettoyer l'ancien dossier de notes : d'anciens fichiers de Datacron peuvent y rester : %1
+OldFilesCleanupFailed=Datacron a signalé une erreur pendant le nettoyage de l'ancien dossier de notes : d'anciens fichiers de Datacron peuvent y rester : %1
 ProtocolRemoveNotRun=Datacron n'a pas pu être lancé pour retirer ses blocs d'instructions mémoire : ils n'ont pas été retirés. L'opération continue ; vérifiez les réglages de vos assistants IA.
 ProtocolFailed=Datacron est configuré, mais ses instructions mémoire n'ont pas pu être écrites pour tous les assistants IA. Pour les ajouter plus tard, lancez "datacron protocol install --client all".
 ProtocolRemoveFailed=Datacron a signalé une erreur pendant le retrait des blocs d'instructions mémoire. L'opération continue ; vérifiez les réglages de vos assistants IA.
@@ -104,6 +105,7 @@ PresetWriteConflict=/PRESET=enterprise-readonly ne peut pas être combiné avec 
 PresetRunbookWriteConflict=/PRESET=team-runbook ne peut pas être combiné avec /DISABLEWRITE.
 PresetReadOnlyRunbookDrop=Le dossier des runbooks saisi sera ignoré : une installation d'entreprise en lecture seule n'utilise pas de runbooks. Continuer avec ce type d'utilisation ?
 PresetReadOnlyRunbookConflict=/PRESET=enterprise-readonly ne peut pas être combiné avec /RUNBOOKVAULT=. Le preset Enterprise Read-Only n'utilise pas de dossier de runbooks.
+WriteStillWaiting=Vous l'avez demandé avant qu'un assistant IA soit installé : laissez la case cochée pour l'autoriser maintenant.
 FirstInstallNoMemory=Tant que l'écriture n'est pas autorisée, Datacron ne retient rien d'une conversation à l'autre.
 ProgressNotes=Connexion de vos assistants IA et lecture de vos notes. Cela peut prendre plusieurs minutes.
 ProgressConnect=Connexion de vos assistants IA.

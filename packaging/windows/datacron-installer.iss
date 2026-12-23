@@ -147,6 +147,7 @@ english.ResetFailed=The reset or the setup did not finish. The reason is below. 
 english.UnregisterFailed=Datacron reported an error while removing its entries from your AI assistants. The operation will continue; check the settings of your AI assistants.
 english.UnregisterNotRun=Datacron could not be started to remove its entries from your AI assistants, so they were not removed. The operation will continue; check the settings of your AI assistants.
 english.OldFilesNotRemoved=Datacron could not be started to clean up the previous notes folder, so old Datacron files may remain there: %1
+english.OldFilesCleanupFailed=Datacron reported an error while cleaning up the previous notes folder, so old Datacron files may remain there: %1
 english.ProtocolRemoveNotRun=Datacron could not be started to remove its memory-instruction blocks, so they were not removed. The operation will continue; check the settings of your AI assistants.
 english.ProtocolFailed=Datacron is set up, but its memory instructions could not be written for every AI assistant. To add them later, run "datacron protocol install --client all".
 english.ProtocolRemoveFailed=Datacron reported an error while removing the memory-instruction blocks. The operation will continue; check the settings of your AI assistants.
@@ -165,6 +166,7 @@ english.PresetWriteConflict=/PRESET=enterprise-readonly cannot be combined with 
 english.PresetRunbookWriteConflict=/PRESET=team-runbook cannot be combined with /DISABLEWRITE.
 english.PresetReadOnlyRunbookDrop=The runbooks folder you entered will be ignored: a company, read-only installation does not use runbooks. Continue with this type of use?
 english.PresetReadOnlyRunbookConflict=/PRESET=enterprise-readonly cannot be combined with /RUNBOOKVAULT=. The Enterprise Read-Only preset does not use a runbooks folder.
+english.WriteStillWaiting=You asked for this before an AI assistant was installed: leave the box ticked to allow it now.
 english.FirstInstallNoMemory=While writing is not allowed, Datacron remembers nothing from one conversation to the next.
 english.ProgressNotes=Connecting your AI assistants and reading your notes. This can take several minutes.
 english.ProgressConnect=Connecting your AI assistants.
@@ -885,6 +887,8 @@ begin
   WriteSubCaption := CustomMessage('WritePageSubCaption');
   if (Trim(PreviousVaultPath) = '') or WriteRequestPending then
     WriteSubCaption := CustomMessage('FirstInstallNoMemory') + ' ' + WriteSubCaption;
+  if WriteRequestPending then
+    WriteSubCaption := CustomMessage('WriteStillWaiting') + ' ' + WriteSubCaption;
 
   WritePage := CreateInputOptionPage(
     PresetPage.ID,
@@ -1176,9 +1180,12 @@ begin
   VaultPage.Values[0] := Folder;
   UseAssistantMemory(Folder, Memory);
   { The box shows what the assistants can do there today, so leaving it alone
-    changes nothing for them. }
+    changes nothing for them. A request still waiting stays ticked: these may be
+    the first assistants it can be given to. }
   InitialWriteEnabled := Writable = 'yes';
   WritePage.Values[0] := InitialWriteEnabled;
+  if WriteRequestPending then
+    WritePage.Values[0] := True;
 end;
 
 { The assistants use the folder shown: an untouched write box shows what they can
@@ -2157,7 +2164,9 @@ begin
           'Datacron old-vault unregistration returned exit code ' +
           IntToStr(ResultCode) + '.'
         );
-        MarkSetupWarning(CustomMessage('UnregisterFailed'));
+        MarkSetupWarning(FmtMessage(
+          CustomMessage('OldFilesCleanupFailed'), [NormalizePathEntry(PreviousVaultPath)]
+        ));
       end;
     end;
   end;

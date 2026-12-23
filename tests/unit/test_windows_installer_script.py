@@ -171,8 +171,11 @@ def test_resetconfig_seeds_the_wizard_rather_than_overriding_it() -> None:
 def test_a_stale_unregister_is_a_warning_and_not_a_failed_install() -> None:
     """Exit 20 must mean the product is unconfigured, not that a cleanup step failed."""
     body = _source()
-    assert "MarkSetupWarning(CustomMessage('UnregisterFailed'))" in body
-    assert "MarkSetupFailure(CustomMessage('UnregisterFailed'))" not in body
+    assert re.search(
+        r"MarkSetupWarning\(FmtMessage\(\s*CustomMessage\('OldFilesCleanupFailed'\)", body
+    )
+    for name in ("OldFilesCleanupFailed", "UnregisterFailed"):
+        assert not re.search(rf"MarkSetupFailure\([^;]*'{name}'", body), name
     assert "procedure MarkSetupWarning" in body
     warning = body[
         body.index("procedure MarkSetupWarning") : body.index("procedure MarkSetupFailure")
@@ -209,13 +212,23 @@ def test_a_removal_that_reported_an_error_is_not_announced_as_lost() -> None:
         setup,
     )
     assert "CustomMessage('UnregisterNotRun')" not in setup
-    old_files = _message("OldFilesNotRemoved")
-    for text in old_files:
-        assert "%1" in text
-    for word in ("entries", "settings", "assistant"):
-        assert word not in old_files[0]
-    for word in ("entrées", "réglages", "assistant"):
-        assert word not in old_files[1]
+    assert "UnregisterFailed" not in setup, "the entries are not what failed there"
+    # The clean-up ran and returned an error: the same folder, another cause.
+    assert re.search(
+        r"else if ResultCode <> 0 then\s+begin\s+Log\(\s*"
+        r"'Datacron old-vault unregistration returned exit code '[^;]*;\s+"
+        r"MarkSetupWarning\(FmtMessage\(\s*CustomMessage\('OldFilesCleanupFailed'\), "
+        r"\[NormalizePathEntry\(PreviousVaultPath\)\]",
+        setup,
+    )
+    for key in ("OldFilesNotRemoved", "OldFilesCleanupFailed"):
+        old_files = _message(key)
+        for text in old_files:
+            assert "%1" in text, key
+        for word in ("entries", "settings", "assistant"):
+            assert word not in old_files[0], key
+        for word in ("entrées", "réglages", "assistant"):
+            assert word not in old_files[1], key
     for key in ("UnregisterFailed", "ProtocolRemoveFailed"):
         (english,) = re.findall(rf"^english\.{key}=(.+)$", _source(), re.M)
         (translated,) = re.findall(rf"^{key}=(.+)$", french, re.M)
@@ -1072,3 +1085,24 @@ def test_the_first_page_names_what_datacron_adds_to_a_notes_folder() -> None:
     for text in _message("VaultPageSubCaption"):
         for folder in (".datacron", "_memory", "_drafts", "_journal"):
             assert folder in text
+
+
+def test_a_waiting_request_is_named_and_survives_the_folder_of_the_assistants() -> None:
+    """ "Leaving it as it is keeps the current permission" says nothing of a request."""
+    wizard = _routine_text("InitializeWizard")
+    assert re.search(
+        r"if WriteRequestPending then\s+WriteSubCaption := "
+        r"CustomMessage\('WriteStillWaiting'\) \+ ' ' \+ WriteSubCaption;",
+        wizard,
+    )
+    assert wizard.index("'WriteStillWaiting'") < wizard.index("WritePage := CreateInputOptionPage")
+    english, french = _message("WriteStillWaiting")
+    assert "leave the box ticked" in english
+    assert "laissez la case cochée" in french
+    # An unticked box withdraws the request, so adopting their folder must not untick it.
+    adopt = _routine_text("UseAssistantFolders")
+    assert re.search(
+        r"WritePage\.Values\[0\] := InitialWriteEnabled;\s+"
+        r"if WriteRequestPending then\s+WritePage\.Values\[0\] := True;",
+        adopt,
+    )
