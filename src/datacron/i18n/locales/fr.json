@@ -358,6 +358,7 @@
       "applied_summary": "Compaction mémoire terminée : {compacted_count} notes de journal consolidées dans {digests_written} digests mensuels.",
       "digest_item": "  [digest] {digest_rel_path} ({source_note_count} notes sources)",
       "incomplete_summary": "Compaction mémoire partielle : {compacted_count} notes de journal consolidées dans {digests_written} digests mensuels. Notes de journal laissées de côté, listées ci-dessous avec la raison : {skipped_count}.",
+      "digest_summary": "Compaction mémoire partielle : {compacted_count} notes de journal consolidées dans {digests_written} digests mensuels. Un digest, listé ci-dessous avec la raison, demande votre attention.",
       "left_aside": "Notes de journal laissées de côté, non comptées ci-dessus et listées ci-dessous avec la raison : {skipped_count}.",
       "reason": {
         "bad_frontmatter": "l'en-tête de ce fichier ne peut pas être lu : YAML invalide, ou nom de propriété qui n'est pas du texte",

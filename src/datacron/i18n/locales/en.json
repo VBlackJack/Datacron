@@ -358,6 +358,7 @@
       "applied_summary": "Memory compaction complete: compacted {compacted_count} journal notes into {digests_written} monthly digests.",
       "digest_item": "  [digest] {digest_rel_path} ({source_note_count} source notes)",
       "incomplete_summary": "Memory compaction done in part: compacted {compacted_count} journal notes into {digests_written} monthly digests. Journal notes left aside, listed below with the reason: {skipped_count}.",
+      "digest_summary": "Memory compaction done in part: compacted {compacted_count} journal notes into {digests_written} monthly digests. A digest, listed below with the reason, needs your attention.",
       "left_aside": "Journal notes left aside, not counted above and listed below with the reason: {skipped_count}.",
       "reason": {
         "bad_frontmatter": "this file's frontmatter cannot be read: invalid YAML, or a property name that is not text",

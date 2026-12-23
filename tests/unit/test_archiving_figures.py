@@ -192,6 +192,28 @@ def test_the_command_counts_the_notes_left_aside_apart(tmp_path: Path, apply: bo
         assert len(payload["candidate_journals"]) == 1
 
 
+def test_the_command_counts_no_note_when_only_a_digest_is_at_fault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    memory = _vault(tmp_path)
+    _journal(memory, "2026-01-10", 1)
+    mark = memory_compaction._mark_source_note_compacted
+
+    async def mark_then_lose(*args: Any) -> bool:
+        done = await mark(*args)
+        (memory / "_memory" / "archive" / "journal-2026-01.md").unlink()
+        return done
+
+    monkeypatch.setattr(memory_compaction, "_mark_source_note_compacted", mark_then_lose)
+
+    result = CliRunner().invoke(app, ["compact-memory", "--vault", str(memory), "--apply"])
+
+    assert result.exit_code == 3, result.output
+    summary = t("cli.compact_memory.digest_summary", compacted_count=1, digests_written=1)
+    assert summary in result.stdout
+    assert ": 0." not in result.stdout
+
+
 _DIGEST_REL: Final[str] = "_memory/archive/journal-2026-01.md"
 
 

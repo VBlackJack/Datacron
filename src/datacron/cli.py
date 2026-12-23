@@ -3990,11 +3990,13 @@ def compact_memory_cmd(
         if report.left_aside_count:
             _print(t("cli.compact_memory.left_aside", skipped_count=report.left_aside_count))
     else:
+        summary = "applied_summary"
+        if incomplete:
+            # Only a digest can be listed with every note archived: no "0 left aside".
+            summary = "incomplete_summary" if report.left_aside_count else "digest_summary"
         _print(
             t(
-                "cli.compact_memory.incomplete_summary"
-                if incomplete
-                else "cli.compact_memory.applied_summary",
+                f"cli.compact_memory.{summary}",
                 skipped_count=report.left_aside_count,
                 compacted_count=report.compacted_count,
                 digests_written=report.digests_written,
