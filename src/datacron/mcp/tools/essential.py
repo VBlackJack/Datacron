@@ -167,8 +167,9 @@ _REFUSAL_NO_WRITABLE_PATH: Final[str] = (
     "remember cannot create a new note without organization rules because no writable path "
     "is configured inside the vault; configure DATACRON_WRITE_PATHS or pass 'about' as an "
     "existing note path or id; to turn writes on, the user reruns the Datacron installer "
-    "and chooses write access, or opens Datacron Companion > MCP Clients, ticks Enable "
-    "confined write tools and clicks Configure Selected Client, then restarts the MCP client"
+    "and chooses write access, or opens Datacron Companion > MCP Clients, ticks Let these "
+    "assistants write notes (only in _memory, _drafts and _journal) and clicks Configure, "
+    "then restarts the MCP client"
 )
 _ZERO_CONVENTION_COLLISION_LIMIT: Final[int] = 10
 _REFUSAL_NO_TAG_POLICY: Final[str] = (

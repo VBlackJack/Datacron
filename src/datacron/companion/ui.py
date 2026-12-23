@@ -209,6 +209,8 @@ input:disabled, textarea:disabled, select:disabled {
   border-style: dashed;
   cursor: not-allowed;
 }
+#mcp-targets-box li > * { margin-right: 8px; }
+#mcp-targets-box details { margin: 4px 0 8px; overflow-wrap: anywhere; }
 .badge-ok { color: var(--success); }
 .badge-warn { color: var(--warning); }
 .badge-err { color: var(--error); }
@@ -578,7 +580,7 @@ _HTML_BODY: Final[str] = """
             data-i18n="mcp.configure_button"></button>
         </div>
         <div tabindex="0" role="region" aria-label="" data-i18n-aria="mcp.targets_label"
-          id="mcp-targets-box" class="mono-box panel"></div>
+          id="mcp-targets-box" class="panel"></div>
       </div>
     </section>
 
@@ -1149,7 +1151,7 @@ function chosenTargets(client, scope) {
 
 function configureConfirmText(client, scope, body) {
   const intro = formatText(i18nText("mcp.configure_confirm"), {
-    client: translateChoice("client", client),
+    client: client === "all" ? i18nText("mcp.all_inline") : translateChoice("client", client),
     scope: translateChoice("scope", scope)
   });
   const files = scope === "user" ? "" : i18nText("mcp.confirm_project_files");
@@ -1599,6 +1601,8 @@ function populateSelect(id, items, selectedVal, labelFn) {
 function translateChoice(prefix, value) {
   const raw = String(value || "");
   const norm = raw.replace(/-/g, "_");
+  const names = APP_STATE && APP_STATE.choices && APP_STATE.choices.client_names;
+  if (prefix === "client" && names && names[raw]) return names[raw];
   return i18nText("choices." + prefix + "_" + norm) || raw;
 }
 
@@ -1709,14 +1713,93 @@ function mcpRegistrationLabel(state) {
   return label ? label() : i18nText("mcp.status_unknown");
 }
 
+// Worst first: what an assistant is told as a whole when its two places differ.
+const REGISTRATION_ORDER = [
+  "unreadable", "registered_other_vault", "registered_vault_unspecified",
+  "registered_this_vault", "not_registered", "no_config_file"
+];
+const REGISTRATION_BADGES = {
+  unreadable: "error", registered_other_vault: "warn", registered_vault_unspecified: "warn",
+  registered_this_vault: "ok"
+};
+const ENTRY_REGISTRATIONS = [
+  "registered_other_vault", "registered_vault_unspecified", "registered_this_vault"
+];
+
+function assistantRows(targets) {
+  const rows = new Map();
+  targets.forEach((target) => {
+    const key = target.client_id || target.display_name;
+    if (!rows.has(key)) rows.set(key, { name: target.display_name, entries: [] });
+    rows.get(key).entries.push(target);
+  });
+  const rank = (entry) => REGISTRATION_ORDER.indexOf(entry.registration);
+  return Array.from(rows.values()).map((row) => ({
+    name: row.name,
+    entries: row.entries,
+    state: row.entries.slice().sort((left, right) => rank(left) - rank(right))[0].registration
+  }));
+}
+
+// What the entries of one assistant allow, or nothing when it has no entry.
+function rowWriteText(entries) {
+  const values = entries
+    .filter((entry) => ENTRY_REGISTRATIONS.includes(entry.registration))
+    .map((entry) => entry.write);
+  if (!values.length) return "";
+  if (values.some((value) => value !== true && value !== false)) {
+    return i18nText("mcp.row_write_unknown");
+  }
+  if (values.every((value) => value === true)) return i18nText("mcp.row_can_write");
+  return i18nText(values.includes(true) ? "mcp.row_write_mixed" : "mcp.row_read_only");
+}
+
+function scopeName(scope) {
+  return translateChoice("scope_short", scope);
+}
+
+function assistantItem(row) {
+  const item = document.createElement("li");
+  const name = document.createElement("strong");
+  name.textContent = row.name;
+  item.appendChild(name);
+  item.appendChild(createBadge(
+    REGISTRATION_BADGES[row.state] || "info", mcpRegistrationLabel(row.state)));
+  const write = document.createElement("span");
+  write.textContent = rowWriteText(row.entries);
+  item.appendChild(write);
+  const details = document.createElement("details");
+  const summary = document.createElement("summary");
+  summary.textContent = i18nText("mcp.details");
+  details.appendChild(summary);
+  appendList(details, null, row.entries.map((entry) => [
+    scopeName(entry.scope) + ": " + mcpRegistrationLabel(entry.registration),
+    rowWriteText([entry]), entry.config_path
+  ].filter(Boolean).join(" - ")));
+  item.appendChild(details);
+  return item;
+}
+
 function renderMcpTargets(targets) {
   MCP_SETUP_CACHE = null;
   const box = document.getElementById("mcp-targets-box");
   box.replaceChildren();
-  appendList(box, null, (targets || []).map((tgt) =>
-    tgt.display_name + " (" + translateChoice("scope", tgt.scope) + "): " +
-    mcpRegistrationLabel(tgt.registration) +
-    " - " + tgt.config_path));
+  const rows = assistantRows(targets || []);
+  const found = rows.filter((row) => row.state !== "no_config_file");
+  if (found.length) {
+    const list = document.createElement("ul");
+    found.forEach((row) => list.appendChild(assistantItem(row)));
+    box.appendChild(list);
+  }
+  const missing = rows.filter((row) => row.state === "no_config_file").map((row) => row.name);
+  const note = document.createElement("p");
+  note.className = "hint";
+  if (missing.length) {
+    note.textContent = formatText(i18nText("mcp.no_settings_for"), { names: missing.join(", ") });
+  } else if (!found.length) {
+    note.textContent = i18nText("graph.none_found");
+  }
+  if (note.textContent) box.appendChild(note);
 }
 
 const WRITE_LABELS = new Map([
@@ -1734,7 +1817,7 @@ function renderMcpSetup(out) {
   const box = document.getElementById("mcp-targets-box");
   box.replaceChildren();
   appendList(box, null, (out.installed || []).map((item) =>
-    item.display_name + " (" + translateChoice("scope", item.scope) + "): " +
+    item.display_name + " (" + scopeName(item.scope) + "): " +
     i18nText(item.installed ? "mcp.status_installed" : "mcp.status_failed") +
     writeSuffix(item) +
     (item.detail ? formatText(i18nText("mcp.target_detail"), { detail: item.detail }) : "")));
@@ -1889,7 +1972,7 @@ function renderMigration(mig, clientsRequested, cleanup) {
     appendList(box, i18nText("vaults.result_clients"), (mig.client_installs || []).map((item) => {
       const detail = !item.installed && item.detail
         ? formatText(i18nText("vaults.result_client_detail"), { detail: item.detail }) : "";
-      return item.display_name + " (" + translateChoice("scope", item.scope) + "): " +
+      return item.display_name + " (" + scopeName(item.scope) + "): " +
         i18nText(item.installed ? "mcp.status_installed" : "mcp.status_failed") +
         writeSuffix(item) + detail;
     }));

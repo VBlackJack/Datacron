@@ -110,11 +110,14 @@ from datacron.installers.env_merge import (
     split_env_paths,
 )
 from datacron.installers.mcp_clients import (
+    ALL_CLIENT_IDS,
     SCOPE_PROJECT,
     SCOPE_USER,
     ClientTarget,
     InstallOutcome,
     MCPClientError,
+    client_display_name,
+    detect_clients,
     discover_targets,
     discover_unregistration_targets,
     read_datacron_env,
@@ -573,6 +576,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "scope_both",
             "scope_user",
             "scope_project",
+            "scope_short_user",
+            "scope_short_project",
             "durability_best_effort",
             "durability_strict",
             "redaction_all",
@@ -606,6 +611,10 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "row_can_write",
             "row_read_only",
             "row_write_unknown",
+            "row_write_mixed",
+            "details",
+            "no_settings_for",
+            "all_inline",
             "write_mixed_hint",
             "write_unknown_hint",
             "status_registered_this_vault",
@@ -1388,6 +1397,9 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
         ),
         "choices": {
             "clients": list(CLIENT_CHOICES),
+            "client_names": {
+                client_id: client_display_name(client_id) for client_id in ALL_CLIENT_IDS
+            },
             "scopes": list(INSTALL_SCOPE_CHOICES),
             "durability_modes": sorted(VALID_DURABILITY_MODES),
             "timeouts": list(ALLOWED_CLI_TIMEOUTS),
@@ -2546,6 +2558,45 @@ async def _reconfigure_clients(
     return installs, errors, list(dict.fromkeys(warnings))
 
 
+def _companion_messages(messages: list[str], *, client: str, locale: str) -> list[str]:
+    """Word the setup messages with the names the panel shows, not ids or scope codes."""
+    known: dict[str, str] = {}
+    if client == CLIENT_NONE:
+        detected: tuple[str, ...] = ()
+    else:
+        detected = detect_clients(include=None if client == CLIENT_ALL else (client,))
+    if detected:
+        names = ", ".join(client_display_name(client_id) for client_id in detected)
+        known[no_target_warning(client, INSTALL_SCOPE_PROJECT, locale=locale)] = t(
+            "companion.mcp.warn_no_project_settings", locale=locale, names=names
+        )
+    if client not in (CLIENT_ALL, CLIENT_NONE):
+        for scope in INSTALL_SCOPE_CHOICES:
+            known.setdefault(
+                no_target_warning(client, scope, locale=locale),
+                t(
+                    "companion.mcp.warn_not_found",
+                    locale=locale,
+                    names=client_display_name(client),
+                ),
+            )
+    scoped = {
+        f"{client_display_name(client_id)} ({scope})": (
+            f"{client_display_name(client_id)} "
+            f"({t(f'companion.choices.scope_short_{scope}', locale=locale)})"
+        )
+        for client_id in ALL_CLIENT_IDS
+        for scope in (SCOPE_USER, SCOPE_PROJECT)
+    }
+    worded: list[str] = []
+    for message in messages:
+        text = known.get(message, message)
+        for raw, readable in scoped.items():
+            text = text.replace(raw, readable)
+        worded.append(text)
+    return worded
+
+
 def _migration_payload(
     result: MigrationResult,
     *,
@@ -2713,7 +2764,7 @@ async def run_companion_migration(
             install_scope=options.install_scope,
             locale=locale,
         )
-        warnings.extend(client_warnings)
+        warnings.extend(_companion_messages(client_warnings, client=options.client, locale=locale))
     source_cleaned = False
     if not options.keep_source and client_reconfiguration_failed(installs, client_errors):
         warnings.append(t("migration.warning.cleanup_skipped_client_errors", locale=locale))
@@ -3061,8 +3112,8 @@ async def run_companion_mcp_setup(
             }
             for item in res.client_installs
         ],
-        "errors": list(res.client_errors),
-        "warnings": warnings,
+        "errors": _companion_messages(list(res.client_errors), client=client, locale=locale),
+        "warnings": _companion_messages(warnings, client=client, locale=locale),
         "stdio_config": res.stdio_config,
     }
 

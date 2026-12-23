@@ -53,8 +53,8 @@ _RESTORE_SENTENCE = (
 _WRITE_STEP_FRAGMENTS = (
     "the user reruns the Datacron installer",
     "Datacron Companion > MCP Clients",
-    "Enable confined write tools",
-    "Configure Selected Client",
+    "Let these assistants write notes (only in _memory, _drafts and _journal)",
+    "clicks Configure,",
     "restarts the MCP client",
 )
 _ROUTING_SENTENCE = "goes to create_note_ai or append_journal"

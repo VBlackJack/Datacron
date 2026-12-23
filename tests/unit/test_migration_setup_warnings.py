@@ -256,7 +256,8 @@ def test_companion_all_project_scope_with_only_claude_desktop_names_the_scope(
 
     migration = _companion_all_project(tmp_path)
 
-    assert _unsupported(_CLAUDE_DESKTOP) in migration["warnings"]
+    expected = t("companion.mcp.warn_no_project_settings", names="Claude Desktop")
+    assert expected in migration["warnings"]
     assert migration["client_installs"] == []
     assert migration["client_errors"] == []
 

@@ -566,7 +566,7 @@ out.again = synced;
             True,
         ),
         ("all", "[]", "Nothing was configured: no AI assistant was found", True),
-        ("claude-desktop", "[]", "Nothing was configured: claude-desktop was not found", True),
+        ("claude-desktop", "[]", "Nothing was configured: Claude Desktop was not found", True),
         ("all", '[["a", false], ["a", false]]', "Nothing was configured. See the details", True),
     ],
 )

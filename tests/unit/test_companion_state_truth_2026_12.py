@@ -223,7 +223,7 @@ def test_registration_labels_use_literal_keys(html: str) -> None:
     for key in _NEW_COMPANION_KEYS["mcp"]:
         assert f'i18nText("mcp.{key}")' in html
     assert "already_configured" not in html
-    assert "tgt.registration" in html
+    assert "entry.registration" in html
 
 
 def test_search_error_paths_use_literal_keys(html: str) -> None:

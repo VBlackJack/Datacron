@@ -37,7 +37,7 @@ from datacron.installers.claude_desktop import (
     MCPServerInvocation,
     config_path_for_platform,
 )
-from datacron.installers.mcp_clients import InstallOutcome
+from datacron.installers.mcp_clients import InstallOutcome, client_display_name
 from datacron.migration import (
     MigrationResult,
     client_reconfiguration_failed,
@@ -218,13 +218,8 @@ def test_configure_reports_a_claude_client_that_is_not_detected(
 
     assert result["installed"] == []
     assert result["errors"] == []
-    expected = t(
-        "cli.setup.client_not_detected",
-        locale=locale,
-        client=repr(client),
-        scope=repr("both"),
-    )
-    assert expected in result["warnings"]
+    expected = t("companion.mcp.warn_not_found", locale=locale, names=client_display_name(client))
+    assert result["warnings"] == [expected]
 
 
 # --- d. Command resolution failure --------------------------------------------------------

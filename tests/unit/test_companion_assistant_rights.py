@@ -411,3 +411,62 @@ out.both = window.asked[window.asked.length - 1];
     assert "Settings files will be added to your notes folder." in out["both"]
     assert out["sent"] == [True]
     assert out["scopes"] == ["user", "user"]
+
+
+# -- the screen ------------------------------------------------------------------------
+
+
+@needs_node
+def test_the_list_has_one_row_per_assistant_with_the_worst_state(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + """
+const project = (entry) => Object.assign(entry, { scope: "project" });
+await show([row("cursor", "Cursor", true), project(row("cursor", "Cursor", false, false)),
+  { client_id: "codex", display_name: "Codex CLI", scope: "user", config_path: "c",
+    registration: "no_config_file", write: false, same_vault: false }]);
+const box = byId("mcp-targets-box");
+const items = box.children[0].children;
+out.count = items.length;
+out.head = items[0].children.slice(0, 3).map((child) => child.textContent);
+out.closed = !items[0].children[3].open;
+out.note = box.children[1].textContent;
+out.details = items[0].children[3].textContent;
+""",
+    )
+
+    assert out["count"] == 1
+    assert out["head"] == ["Cursor", "connected to another vault", "can write in some places only"]
+    assert out["closed"] is True
+    assert out["note"] == "No settings file found for: Codex CLI."
+    assert "this computer: connected to this vault - can read and write - cursor" in out["details"]
+    assert "vault folder: connected to another vault - can only read" in out["details"]
+
+
+@needs_node
+def test_the_page_names_assistants_and_scopes_in_words(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const labels = (id) => byId(id).children.map((option) => option.textContent);
+out.clients = labels("sel-mcp-client");
+out.scopes = labels("sel-mcp-scope");
+window.answer = false;
+await click("btn-mcp-configure");
+out.question = window.asked[0];
+""",
+    )
+
+    assert "Claude Desktop" in out["clients"]
+    assert "Windsurf" in out["clients"]
+    assert not {"claude-desktop", "windsurf", "user", "both"} & set(out["clients"] + out["scopes"])
+    assert out["question"].startswith("Connect all detected assistants to this vault?")
+
+
+def test_a_setup_message_names_the_scope_in_words(tmp_path: Path) -> None:
+    messages = companion_api._companion_messages(
+        ["Cursor (project): kept", "C:/cursor/(x)"], client="all", locale="fr"
+    )
+
+    assert messages == ["Cursor (le dossier du vault): kept", "C:/cursor/(x)"]
