@@ -587,7 +587,6 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "other_holds_incomplete_one",
             "other_holds_incomplete_other",
             "other_compared",
-            "damaged",
             "details",
             "check_see_list",
             "check_see_list_failed",
