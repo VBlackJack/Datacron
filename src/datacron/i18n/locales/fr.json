@@ -259,16 +259,20 @@
       "settings_differ_item": "{label} : écriture {paths}, lecture seule {read_only}",
       "write_disabled": "désactivée",
       "create_vault_prompt": "Ce dossier n'existe pas : {path}. Y créer un nouveau vault vide ?",
-      "create_memory_prompt": "Ce dossier mémoire n'existe pas : {path}. S'il contenait votre mémoire, vérifiez que le disque est branché ou que le dossier n'a pas été renommé. Y créer un nouveau vault mémoire vide ?",
+      "create_memory_prompt": "Ce vault mémoire n'existe pas : {path}. S'il contenait votre mémoire, vérifiez que le disque est branché ou que le dossier n'a pas été renommé. Y créer un nouveau vault mémoire vide ?",
       "created_vault": "Nouveau vault vide créé : {path}",
-      "created_memory": "Nouveau dossier mémoire vide créé : {path}",
+      "created_memory": "Nouveau vault mémoire vide créé : {path}",
       "no_note_found": "Aucune note trouvée dans {path}. Si vos notes sont ailleurs, relancez setup avec le bon dossier.",
       "switch_notice": "Vos assistants IA utilisent aujourd'hui un autre dossier : {old}. Cette configuration les fait passer sur : {new}",
       "switch_back": "Pour revenir plus tard au dossier précédent :",
       "switch_prompt": "Faire passer vos assistants IA sur le nouveau dossier ?",
       "installer_record_failed": "Les dossiers mémorisés par l'installeur Windows n'ont pas pu être mis à jour ({detail}). À la prochaine mise à jour, vérifiez le dossier sur la première page de l'installeur.",
       "shortcuts_note": "L'installeur Windows mémorise maintenant ce dossier. Les raccourcis du menu Démarrer ouvrent encore le précédent tant que vous n'avez pas relancé l'installeur.",
-      "installer_markers_help": "Ajoute les lignes fixes lues par l'installeur Windows."
+      "installer_markers_help": "Ajoute les lignes fixes lues par l'installeur Windows.",
+      "create_folder_prompt": "Ce dossier n'existe pas : {path}. Le créer ?",
+      "created_folder": "Nouveau dossier vide créé : {path}",
+      "switch_back_write_paths": "    Il pouvait aussi écrire dans : {paths}. Autorisez de nouveau ces dossiers à la main.",
+      "shortcuts_note_memory": "L'installeur Windows mémorise maintenant le nouveau réglage de la mémoire. Les raccourcis du menu Démarrer gardent le précédent tant que vous n'avez pas relancé l'installeur."
     },
     "status": {
       "memory_root": "  memory_root: {memory_root}",
@@ -286,10 +290,10 @@
       "regex_ripgrep": "ripgrep ({path}, {source})",
       "regex_fallback": "repli sur l'index - ripgrep introuvable ({path}) ; installez-le ou définissez DATACRON_RIPGREP_PATH avec un chemin absolu",
       "vault_missing_hint": "Vos notes n'ont pas été touchées. Le disque est-il branché, ou le dossier renommé ?",
-      "memory_unreachable": "inconnu : le dossier mémoire est introuvable. Le disque est-il branché, ou le dossier renommé ?",
+      "memory_unreachable": "inconnu : le vault mémoire est introuvable. Le disque est-il branché, ou le dossier renommé ?",
       "memory_elsewhere": "pas dans ce dossier : vos assistants IA gardent la mémoire ailleurs, rien à faire",
       "assistant_memory": "  mémoire utilisée par vos assistants IA : {path}",
-      "assistant_memory_missing": "  Ce dossier mémoire est introuvable. Le disque est-il branché, ou le dossier renommé ?"
+      "assistant_memory_missing": "  Ce vault mémoire est introuvable. Le disque est-il branché, ou le dossier renommé ?"
     },
     "migrate_memory": {
       "help": "Migrer .datacron/, _memory/ et _runbooks/ d'un vault unique vers un répertoire mémoire Dual-Vault dédié.",
@@ -401,8 +405,10 @@
       "self_contained_vault_with_env_memory": "{vault} a son propre .datacron/VAULT.yaml, mais DATACRON_MEMORY_ROOT ({memory_root}) le lierait à un autre vault mémoire, et DATACRON_VAULT_ROOT n'est pas défini. Passer --memory-vault (datacron setup accepte aussi --single-vault), ou définir DATACRON_VAULT_ROOT sur le vault auquel appartient ce vault mémoire.",
       "init_with_unbound_env_memory": "DATACRON_MEMORY_ROOT ({memory_root}) est défini alors que DATACRON_VAULT_ROOT ne l'est pas : init pourrait écrire la configuration de ce vault mémoire au lieu de celui que vous avez nommé. Supprimer DATACRON_MEMORY_ROOT, définir DATACRON_VAULT_ROOT sur le vault auquel appartient ce vault mémoire, ou utiliser datacron setup avec --memory-vault ou --single-vault.",
       "setup_force_with_unbound_env_memory": "DATACRON_MEMORY_ROOT ({memory_root}) est défini alors que DATACRON_VAULT_ROOT ne l'est pas : setup utiliserait ce vault mémoire, et --force ou --reset écraserait ou supprimerait sa configuration et son index. Passer --memory-vault explicitement, passer --single-vault, ou supprimer DATACRON_MEMORY_ROOT.",
-      "known_vaults": "Vos assistants IA utilisent le vault ci-dessous. Nommez-le pour lancer la commande dessus :",
-      "no_vault_known": "Aucun assistant IA de cet ordinateur ne désigne un vault. Pour en créer un : datacron setup"
+      "known_vaults": "Datacron connaît le vault ci-dessous. Pour lancer la commande dessus, ajoutez ceci à votre commande :",
+      "no_vault_known": "Aucun vault trouvé dans les réglages de vos assistants IA ni du panneau. Si vous n'en avez pas encore : datacron setup",
+      "settings_unreadable": "Ces réglages n'ont pas pu être lus, un vault qu'ils désignent n'est donc pas affiché : {files}",
+      "memory_by_variable": "  Ce vault garde sa mémoire dans {memory}. Cette commande n'a pas d'option --memory-vault : définissez d'abord DATACRON_MEMORY_ROOT sur ce dossier."
     },
     "eval": {
       "failed": "Échec de l'évaluation : {detail}",
@@ -656,16 +662,18 @@
       "yes_help": "Retire les entrées sans confirmation.",
       "unknown_client": "Client inconnu {client}. Valeurs attendues : 'all' ou l'un de {choices}.",
       "nothing": "Aucune configuration de client trouvée ; rien à désinscrire.",
-      "confirm": "Supprimer Datacron de {count} configuration(s) de client ?",
+      "confirm": "Retirer Datacron de {count} réglage(s) d'assistant IA ?",
       "aborted": "Abandon ; rien n'a changé.",
       "header": "Configurations des clients MCP :",
       "state_removed": "supprimé",
       "state_already": "déjà désinscrit",
-      "listing": "Datacron sera retiré de ces configurations de client, là où il s'y trouve :",
-      "listing_item": "  - {client} ({scope}) : {path}",
+      "listing": "Datacron sera retiré de ces assistants IA :",
+      "listing_item": "  - {client} [{name}] ({scope}) : {path}",
       "notes_untouched": "Vos notes ne sont pas touchées.",
-      "one_client": "Pour ne retirer qu'un assistant : datacron unregister --client cursor --scope user (avec son nom).",
-      "user_scope_hint": "Pour ne retirer que les entrées de votre compte utilisateur, lancez :"
+      "one_client": "Pour ne retirer qu'un assistant, donnez à --client le nom entre crochets, par exemple : datacron unregister --client cursor --scope user",
+      "user_scope_hint": "Pour ne retirer que les entrées de votre compte utilisateur, lancez :",
+      "listing_unreadable": "  - {client} [{name}] ({scope}) : {path} (ce fichier n'a pas pu être lu)",
+      "no_entry": "Datacron n'est dans aucun réglage d'assistant IA ; rien à retirer."
     },
     "protocol": {
       "status_help": "Inspecte la distribution du protocole en JSON sans modifier les fichiers des clients.",
@@ -873,7 +881,8 @@
       }
     },
     "command": {
-      "powershell_only": "  (collez la commande suivante dans PowerShell)"
+      "powershell_only": "  (collez la commande suivante dans PowerShell)",
+      "add_this": "Ajoutez ceci à votre commande :"
     },
     "search": {
       "help": "Indique où se fait la recherche.",

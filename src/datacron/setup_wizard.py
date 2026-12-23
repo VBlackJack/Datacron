@@ -84,6 +84,7 @@ from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.indexing.reconcile import reconcile
 from datacron.installer_state import (
     AssistantEntries,
+    AssistantEntry,
     RegistryModule,
     read_assistant_entries,
     record_folders,
@@ -138,7 +139,9 @@ __all__ = [
     "DEFAULT_WRITE_SUBFOLDERS",
     "DURABILITY_MIXED",
     "FOLDER_MEMORY",
+    "FOLDER_RUNBOOK",
     "FOLDER_VAULT",
+    "FOLDER_WRITE",
     "INSTALL_SCOPE_CHOICES",
     "SETUP_PRESET_CHOICES",
     "SETUP_PRESET_ENTERPRISE_READONLY",
@@ -226,6 +229,8 @@ _ENV_EXTRA_READ_VAULTS: Final[str] = "DATACRON_EXTRA_READ_VAULTS"
 _ENV_READ_ONLY: Final[str] = ENV_READ_ONLY
 FOLDER_VAULT: Final[str] = "vault"
 FOLDER_MEMORY: Final[str] = "memory"
+FOLDER_RUNBOOK: Final[str] = "runbook"
+FOLDER_WRITE: Final[str] = "write"
 _ENV_TRUE: Final[str] = "true"
 
 _WINDOWS_ENVIRONMENT_KEY: Final[str] = "Environment"
@@ -402,8 +407,9 @@ class SetupResult:
         entries_written: Whether at least one user-scope client entry was written.
         read_only_kept: Whether a written entry stays read-only although the run
             did not ask for it.
-        installer_record_moved: Whether the folders the Windows installer
-            remembered were replaced.
+        installer_record_moved: Which folder the Windows installer remembered
+            was replaced (``"vault"`` or ``"memory"``), or ``None``.
+        created_folders: The runbooks and write folders this run created.
     """
 
     bootstrap: BootstrapResult
@@ -428,7 +434,8 @@ class SetupResult:
     no_client_found: bool = False
     entries_written: bool = False
     read_only_kept: bool = False
-    installer_record_moved: bool = False
+    installer_record_moved: str | None = None
+    created_folders: tuple[Path, ...] = ()
 
 
 def apply_setup_preset(
@@ -1137,17 +1144,42 @@ def _enforce_setup_policy(
     return _apply_policy_ceilings(updated, policy, warnings)
 
 
+def _wanted_write_folders(plan: SetupPlan) -> list[tuple[str, Path]]:
+    """Return the folders writing would use that a person named, by kind.
+
+    Datacron's own default subfolders are not among them.
+    """
+    if not plan.enable_write:
+        return []
+    vault = plan.vault_path.expanduser().resolve()
+    memory = plan.memory_vault_path
+    own = set(default_write_paths(vault))
+    if memory is not None:
+        own.update(default_write_paths(vault, memory.expanduser().resolve()))
+    wanted: list[tuple[str, Path]] = []
+    if plan.runbook_vault_path is not None:
+        wanted.append((FOLDER_RUNBOOK, plan.runbook_vault_path))
+    wanted.extend(
+        (FOLDER_WRITE, path) for path in plan.write_paths if path.expanduser().resolve() not in own
+    )
+    return wanted
+
+
 def _missing_folders(plan: SetupPlan) -> list[tuple[str, Path]]:
-    """Return the vault folders of ``plan`` that do not exist yet, by kind."""
-    wanted = [(FOLDER_VAULT, plan.vault_path), (FOLDER_MEMORY, plan.memory_vault_path)]
-    missing: list[tuple[str, Path]] = []
+    """Return the folders of ``plan`` that do not exist yet, by kind."""
+    wanted: list[tuple[str, Path | None]] = [
+        (FOLDER_VAULT, plan.vault_path),
+        (FOLDER_MEMORY, plan.memory_vault_path),
+        *_wanted_write_folders(plan),
+    ]
+    missing: dict[Path, str] = {}
     for kind, folder in wanted:
         if folder is None:
             continue
         resolved = folder.expanduser().resolve()
         if not resolved.exists():
-            missing.append((kind, resolved))
-    return missing
+            missing.setdefault(resolved, kind)
+    return [(kind, folder) for folder, kind in missing.items()]
 
 
 def folders_to_create(plan: SetupPlan) -> list[tuple[str, Path]]:
@@ -1176,35 +1208,34 @@ def assistant_entries(vault_root: Path) -> AssistantEntries:
     return read_assistant_entries(_user_targets(vault_root))
 
 
-def vaults_being_left(plan: SetupPlan) -> list[tuple[Path, Path | None]]:
-    """Return the ``(vault, memory)`` folders a run would move the user entries away from.
+def vaults_being_left(plan: SetupPlan) -> list[AssistantEntry]:
+    """Return the user entries a run would move away from their vault.
 
     Empty unless every user-scope entry this run writes names another vault.
     """
     if plan.client == CLIENT_NONE or SCOPE_USER not in _scopes_for(plan.install_scope):
         return []
+    # Setup only prints a snippet for Claude Code then: nothing is moved.
+    if plan.client == CLIENT_CLAUDE_CODE and not plan.claude_clients_as_detected:
+        return []
     include = None if plan.client == CLIENT_ALL else (plan.client,)
     found = read_assistant_entries(_user_targets(plan.vault_path, include))
     if any(same_folder(entry.vault, plan.vault_path) for entry in found.entries):
         return []
-    left: list[tuple[Path, Path | None]] = []
-    for entry in found.entries:
-        if not any(same_folder(entry.vault, vault) for vault, _memory in left):
-            left.append((entry.vault, entry.memory))
-    return left
+    return list(found.entries)
 
 
-def record_installer_folders(vault_root: Path) -> bool:
+def record_installer_folders(vault_root: Path) -> str | None:
     """Keep the Windows installer's remembered folders in step with the assistants.
 
     Only the installed program writes, and only when every user-scope entry agrees.
-    Return whether a remembered folder was replaced.
+    Return which remembered folder was replaced, see :func:`record_folders`.
 
     Raises:
         OSError: If the registry refuses a read or a write.
     """
     if not (_is_windows() and getattr(sys, "frozen", False)):
-        return False
+        return None
     return record_folders(_load_winreg, Path(sys.executable), assistant_entries(vault_root))
 
 
@@ -1248,7 +1279,8 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
         plan.memory_vault_path,
         plan.client,
     )
-    missing = dict(_missing_folders(plan))
+    missing = _missing_folders(plan)
+    vault_folders = dict(missing)
     vault_root, memory_root, bootstrap, reset_result = _bootstrap_setup_vaults(plan)
     _require_loadable_vault_config(
         vault_root, memory_root=memory_root or vault_root, locale=plan.locale
@@ -1317,7 +1349,7 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
     entries_written = client_config_path is not None or any(
         outcome.installed and outcome.scope == SCOPE_USER for outcome in client_installs
     )
-    moved = False
+    moved: str | None = None
     if (
         entries_written
         and not client_errors
@@ -1332,8 +1364,11 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
 
     _LOGGER.info("cli.setup completed for %s", vault_root)
     return SetupResult(
-        created_vault=missing.get(FOLDER_VAULT),
-        created_memory_vault=missing.get(FOLDER_MEMORY),
+        created_vault=vault_folders.get(FOLDER_VAULT),
+        created_memory_vault=vault_folders.get(FOLDER_MEMORY),
+        created_folders=tuple(
+            folder for kind, folder in missing if kind in {FOLDER_RUNBOOK, FOLDER_WRITE}
+        ),
         memory_hidden=memory_hidden,
         no_client_found=(
             plan.client != CLIENT_NONE

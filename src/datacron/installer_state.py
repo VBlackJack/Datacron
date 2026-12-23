@@ -26,7 +26,7 @@ import os
 import re
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final, Protocol
 
@@ -40,6 +40,8 @@ __all__ = [
     "MARKER_MEMORY_HIDDEN",
     "MARKER_NO_CLIENTS",
     "MARKER_READ_ONLY_KEPT",
+    "MOVED_MEMORY",
+    "MOVED_VAULT",
     "AssistantEntries",
     "AssistantEntry",
     "RegistryModule",
@@ -57,6 +59,10 @@ MARKER_MEMORY_HIDDEN: Final[str] = "@@datacron:memory_hidden"
 MARKER_INDEX_NOT_BUILT: Final[str] = "@@datacron:index_not_built"
 MARKER_ENTRIES_WRITTEN: Final[str] = "@@datacron:entries_written"
 MARKER_READ_ONLY_KEPT: Final[str] = "@@datacron:read_only_kept"
+
+# Which remembered folder a run replaced.
+MOVED_VAULT: Final[str] = "vault"
+MOVED_MEMORY: Final[str] = "memory"
 
 STATE_KEY: Final[str] = "Software\\Datacron"
 UNINSTALL_KEY: Final[str] = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Datacron_is1"
@@ -98,6 +104,8 @@ class AssistantEntry:
     memory: Path | None
     runbook: Path | None
     can_write: bool
+    write_paths: tuple[Path, ...] = ()
+    client_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,12 +148,13 @@ def _entry(env: Mapping[str, object]) -> AssistantEntry | None:
     if memory is not None and same_folder(memory, vault):
         memory = None
     write_value = env.get(_ENV_WRITE)
-    writes = isinstance(write_value, str) and bool(split_env_paths(write_value))
+    written = split_env_paths(write_value) if isinstance(write_value, str) else []
     return AssistantEntry(
         vault=vault,
         memory=memory,
         runbook=runbook,
-        can_write=writes and not env_flag_enabled(env.get(_ENV_READ_ONLY)),
+        can_write=bool(written) and not env_flag_enabled(env.get(_ENV_READ_ONLY)),
+        write_paths=tuple(Path(path) for path in written),
     )
 
 
@@ -166,7 +175,7 @@ def read_assistant_entries(targets: Sequence[ClientTarget]) -> AssistantEntries:
         if entry is None:
             uncertain = True
         else:
-            entries.append(entry)
+            entries.append(replace(entry, client_id=target.client_id))
     return AssistantEntries(tuple(entries), uncertain)
 
 
@@ -244,10 +253,11 @@ def _record_folder(winreg: RegistryModule, key: object, name: str, folder: Path 
 
 def record_folders(
     load_winreg: Callable[[], RegistryModule], executable: Path, found: AssistantEntries
-) -> bool:
+) -> str | None:
     """Keep the installer's remembered folders in step with the assistants.
 
-    Return whether a folder remembered from before was replaced. Nothing is written
+    Return :data:`MOVED_VAULT` or :data:`MOVED_MEMORY` when a setting remembered
+    from before was replaced, the vault first, else ``None``. Nothing is written
     unless every entry was read and names the same vault and memory folder, the
     running program is the installed copy, and the installer's key already exists.
 
@@ -256,27 +266,30 @@ def record_folders(
     """
     entries = found.entries
     if found.uncertain or not entries or not _shared_folders(entries):
-        return False
+        return None
     winreg = load_winreg()
     if not _installed_copy(winreg, executable):
-        return False
+        return None
     access = winreg.KEY_READ | winreg.KEY_SET_VALUE
     try:
         opened = winreg.OpenKey(winreg.HKEY_CURRENT_USER, STATE_KEY, 0, access)
     except FileNotFoundError:
-        return False
+        return None
     first = entries[0]
     with opened as key:
         remembered = _recorded(winreg, key, _VALUE_VAULT) is not None
-        changed = [
-            _record_folder(winreg, key, _VALUE_VAULT, first.vault),
-            _record_folder(winreg, key, _VALUE_MEMORY, first.memory),
-        ]
+        vault_moved = _record_folder(winreg, key, _VALUE_VAULT, first.vault)
+        memory_moved = _record_folder(winreg, key, _VALUE_MEMORY, first.memory)
         if all(_same_optional(entry.runbook, first.runbook) for entry in entries):
-            changed.append(_record_folder(winreg, key, _VALUE_RUNBOOK, first.runbook))
+            # The shortcuts hold no runbooks folder, so nothing has to be said of it.
+            _record_folder(winreg, key, _VALUE_RUNBOOK, first.runbook)
         write = _write_state(entries)
         if write != "mixed":
             value = "1" if write == "yes" else "0"
             if _recorded(winreg, key, _VALUE_WRITE) != value:
                 winreg.SetValueEx(key, _VALUE_WRITE, 0, winreg.REG_SZ, value)
-    return remembered and any(changed)
+    if not remembered:
+        return None
+    if vault_moved:
+        return MOVED_VAULT
+    return MOVED_MEMORY if memory_moved else None

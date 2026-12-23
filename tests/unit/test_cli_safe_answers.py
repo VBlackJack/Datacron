@@ -952,6 +952,8 @@ def test_a_stopped_unregister_removes_nothing(
     monkeypatch.setenv(ENV_CLI_LANG, language)
     removed: list[object] = []
     monkeypatch.setattr(cli, "discover_unregistration_targets", lambda **_kwargs: [_TARGET])
+    # The file holds a Datacron entry, so there is something to ask about.
+    monkeypatch.setattr(cli, "read_datacron_env", lambda _target: {})
     monkeypatch.setattr(cli, "unregister_targets", removed.append)
 
     result = _invoke("unregister", "--scope", "user", keys="", expect=1)

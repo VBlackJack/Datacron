@@ -30,12 +30,12 @@ import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Final, NoReturn
+from typing import Any, Final, NoReturn
 
 import typer
 from pydantic import ValidationError
 
-from datacron.backup import powershell_quoted, shows_as_is
+from datacron.backup import powershell_quoted, printable, shows_as_is
 from datacron.cli_locale import cli_locale
 from datacron.cli_locale import ct as t
 from datacron.core.config import (
@@ -77,10 +77,15 @@ __all__ = [
 
 EXIT_FAILURE: Final[int] = 1
 EXIT_USAGE_ERROR: Final[int] = 2
-# Inside double quotes, cmd or PowerShell still reads these.
-_UNSAFE_IN_DOUBLE_QUOTES: Final[frozenset[str]] = frozenset('"%!$`')
+# Inside double quotes, cmd or PowerShell still reads these. PowerShell takes the
+# curly double quotes for the straight one.
+_UNSAFE_IN_DOUBLE_QUOTES: Final[frozenset[str]] = frozenset('"%!$`\u201c\u201d\u201e')
 _COMMAND_INDENT: Final[str] = "    "
-_TYPER_CLICK_GLOBALS: Final[str] = "typer._click.globals"
+# Typer carries its own click in recent releases and uses the external one before.
+_CLICK_GLOBALS: Final[tuple[str, ...]] = ("typer._click.globals", "click.globals")
+_MEMORY_VAULT_OPTION: Final[str] = "--memory-vault"
+# There, --memory-vault names the new folder to fill, not the one in use.
+_MEMORY_IS_DESTINATION: Final[str] = "migrate-memory"
 # The English answers stay accepted in French: scripts and habits type them.
 _YES_ANSWERS: Final[frozenset[str]] = frozenset({"o", "oui", "y", "yes"})
 _NO_ANSWERS: Final[frozenset[str]] = frozenset({"n", "non", "no"})
@@ -169,52 +174,82 @@ def stopping_on_abort(message: str) -> Iterator[None]:
         fail(message)
 
 
-def _running_command() -> list[str] | None:
-    """Return the words of the command being run, such as ``datacron backup run``."""
-    try:
-        context = importlib.import_module(_TYPER_CLICK_GLOBALS).get_current_context(silent=True)
-    except (ImportError, AttributeError):
-        return None
-    names: list[str] = []
-    while context is not None and context.parent is not None:
-        names.insert(0, str(context.info_name))
-        context = context.parent
-    return ["datacron", *names] if names else None
+def _running_context() -> Any:
+    """Return the context of the command being run, or ``None`` when it cannot be told."""
+    for name in _CLICK_GLOBALS:
+        try:
+            return importlib.import_module(name).get_current_context(silent=True)
+        except (ImportError, AttributeError):
+            continue
+    return None
 
 
-def _known_vaults() -> list[tuple[str, str | None]]:
-    """Return the ``(vault, memory)`` folders the client entries of this account name."""
+def _known_vaults() -> tuple[list[tuple[str, str | None]], list[str]]:
+    """Return the ``(vault, memory)`` folders Datacron knows, and the files it could not read.
+
+    They come from the user-scope client entries and the Companion profile. Project
+    files of the current folder are left out: whoever wrote the folder wrote them.
+    """
+    from datacron.config_contract import read_companion_profile  # noqa: PLC0415
+
     known: dict[tuple[str, str | None], None] = {}
+    unreadable: list[str] = []
+
+    def add(vault: object, memory: object) -> None:
+        if isinstance(vault, str) and vault and Path(vault).is_absolute():
+            dedicated = memory if isinstance(memory, str) and memory != vault else None
+            known[(vault, dedicated or None)] = None
+
     for target in discover_unregistration_targets(scopes=(SCOPE_USER,)):
         try:
             env = read_datacron_env(target) or {}
         except (MCPClientError, OSError, ValueError, RuntimeError) as exc:
             _LOGGER.warning("cli could not read %s: %s", target.config_path, exc)
+            unreadable.append(str(target.config_path))
             continue
-        vault, memory = env.get("DATACRON_VAULT_ROOT"), env.get("DATACRON_MEMORY_ROOT")
-        if isinstance(vault, str) and Path(vault).is_absolute():
-            dedicated = memory if isinstance(memory, str) and memory != vault else None
-            known[(vault, dedicated or None)] = None
-    return list(known)
+        add(env.get("DATACRON_VAULT_ROOT"), env.get("DATACRON_MEMORY_ROOT"))
+    try:
+        snapshot = read_companion_profile()
+    except (OSError, ValueError, RuntimeError) as exc:
+        _LOGGER.warning("cli could not read the Companion profile: %s", exc)
+    else:
+        if snapshot.valid:
+            add(snapshot.profile.vault_path, snapshot.profile.memory_vault_path)
+        else:
+            unreadable.append(snapshot.config_path)
+    return list(known), unreadable
 
 
 def _vault_hint() -> list[str]:
-    """Name the vaults Datacron knows, without ever choosing one."""
+    """Say what to add to the command for each vault Datacron knows, never choosing one."""
     try:
-        known = _known_vaults()
+        known, unreadable = _known_vaults()
     except Exception as exc:  # a hint must never replace the error it follows
         _LOGGER.warning("cli could not look for known vaults: %s", exc)
         return []
+    unread = []
+    if unreadable:
+        files = ", ".join(printable(path) for path in unreadable)
+        unread.append(t("cli.error.settings_unreadable", files=files))
     if not known:
-        return [t("cli.error.no_vault_known")]
-    command = _running_command() or ["datacron"]
+        return unread or [t("cli.error.no_vault_known")]
+    context = _running_context()
+    destination = context is not None and context.info_name == _MEMORY_IS_DESTINATION
+    takes_memory = (
+        context is not None
+        and not destination
+        and any(_MEMORY_VAULT_OPTION in param.opts for param in context.command.params)
+    )
     lines: list[str] = []
     for vault, memory in known:
         options = [("--vault", vault)]
-        if memory is not None:
-            options.append(("--memory-vault", memory))
-        lines.extend(command_lines(command, options))
-    return [t("cli.error.known_vaults"), *lines] if lines else []
+        if memory is not None and takes_memory:
+            options.append((_MEMORY_VAULT_OPTION, memory))
+        added = command_lines([], options)
+        lines.extend(added)
+        if added and memory is not None and not takes_memory and not destination:
+            lines.append(t("cli.error.memory_by_variable", memory=memory))
+    return [*([t("cli.error.known_vaults"), *lines] if lines else []), *unread]
 
 
 def _fail_without_vault(exit_code: int, hint: Sequence[str] | None) -> NoReturn:

@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated
 
@@ -226,13 +227,28 @@ def _doctor_label_key(item: DoctorCheck) -> str:
     return f"cli.doctor.status_{item.status}"
 
 
-def _doctor_command(remediation: str, vault: Path, memory: Path | None) -> list[str]:
+def _doctor_command(
+    remediation: str, vault: Path, memory: Path | None, checks: Sequence[DoctorCheck]
+) -> list[str]:
     """Return the complete command behind a short fix, for the terminal only.
 
     The diagnostic itself keeps the short form: it also goes to the panel and to
-    the support bundle, which hold no folder name.
+    the support bundle, which hold no folder name. No command is printed when a
+    folder it would name is missing, or when the assistants do not agree on a
+    usable memory vault: pasting it would start an empty one somewhere else.
     """
+    if not vault.is_dir():
+        return []
+    if memory is None:
+        # The shell names no memory vault: what doctor found in the client entries decides.
+        row = next((check for check in checks if check.name == "memory_root"), None)
+        if row is not None:
+            if "conflict" in row.details:
+                return []
+            memory = Path(str(row.details["memory_root"]))
     dedicated = memory if memory is not None and memory != vault else None
+    if dedicated is not None and not dedicated.is_dir():
+        return []
     options: list[tuple[str, Path | str]] = [("--vault", vault)]
     if dedicated is not None:
         options.append(("--memory-vault", dedicated))
@@ -291,7 +307,9 @@ def doctor(
             echo_line(f"  [{status_label}] {item.name}: {item.summary}")
             if item.remediation:
                 echo_line(t("cli.doctor.remediation", remediation=item.remediation))
-                for line in _doctor_command(item.remediation, vault_root, settings.memory_root):
+                for line in _doctor_command(
+                    item.remediation, vault_root, settings.memory_root, report.checks
+                ):
                     echo_line(line)
         echo_line(t("cli.doctor.overall", status=t(f"cli.doctor.status_{report.overall}")))
     log_completion("doctor", started)

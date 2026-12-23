@@ -259,16 +259,20 @@
       "settings_differ_item": "{label}: writing {paths}, read-only {read_only}",
       "write_disabled": "disabled",
       "create_vault_prompt": "This folder does not exist: {path}. Create a new empty vault there?",
-      "create_memory_prompt": "This memory folder does not exist: {path}. If it held your memory, check that the drive is connected or that the folder was not renamed. Create a new empty memory vault there?",
+      "create_memory_prompt": "This memory vault does not exist: {path}. If it held your memory, check that the drive is connected or that the folder was not renamed. Create a new empty memory vault there?",
       "created_vault": "New empty vault created: {path}",
-      "created_memory": "New empty memory folder created: {path}",
+      "created_memory": "New empty memory vault created: {path}",
       "no_note_found": "No note was found in {path}. If your notes are elsewhere, run setup again with the right folder.",
       "switch_notice": "Your AI assistants use another folder today: {old}. This run moves them to: {new}",
       "switch_back": "To go back to the previous folder later:",
       "switch_prompt": "Move your AI assistants to the new folder?",
       "installer_record_failed": "The folders remembered by the Windows installer could not be updated ({detail}). Check the folder on the first page of the installer at the next update.",
       "shortcuts_note": "The Windows installer now remembers this folder. The Start menu shortcuts still open the previous one until you run the installer again.",
-      "installer_markers_help": "Add the fixed lines the Windows installer reads."
+      "installer_markers_help": "Add the fixed lines the Windows installer reads.",
+      "create_folder_prompt": "This folder does not exist: {path}. Create it?",
+      "created_folder": "New empty folder created: {path}",
+      "switch_back_write_paths": "    It could also write in: {paths}. Allow these folders again by hand.",
+      "shortcuts_note_memory": "The Windows installer now remembers the new memory setting. The Start menu shortcuts keep the previous one until you run the installer again."
     },
     "status": {
       "memory_root": "  memory_root: {memory_root}",
@@ -286,10 +290,10 @@
       "regex_ripgrep": "ripgrep ({path}, {source})",
       "regex_fallback": "indexed fallback - ripgrep not found ({path}); install it or set DATACRON_RIPGREP_PATH to an absolute path",
       "vault_missing_hint": "Your notes were not touched. Is the drive connected, or was the folder renamed?",
-      "memory_unreachable": "unknown: the memory folder was not found. Is the drive connected, or was the folder renamed?",
+      "memory_unreachable": "unknown: the memory vault was not found. Is the drive connected, or was the folder renamed?",
       "memory_elsewhere": "not in this folder: your AI assistants keep the memory elsewhere, nothing to do",
       "assistant_memory": "  memory used by your AI assistants: {path}",
-      "assistant_memory_missing": "  This memory folder was not found. Is the drive connected, or was the folder renamed?"
+      "assistant_memory_missing": "  This memory vault was not found. Is the drive connected, or was the folder renamed?"
     },
     "migrate_memory": {
       "help": "Migrate .datacron/, _memory/ and _runbooks/ from a single vault into a dedicated Dual-Vault memory directory.",
@@ -401,8 +405,10 @@
       "self_contained_vault_with_env_memory": "{vault} has its own .datacron/VAULT.yaml, but DATACRON_MEMORY_ROOT ({memory_root}) would bind it to another memory vault, and DATACRON_VAULT_ROOT is unset. Pass --memory-vault (datacron setup also accepts --single-vault), or set DATACRON_VAULT_ROOT to the vault that memory root belongs to.",
       "init_with_unbound_env_memory": "DATACRON_MEMORY_ROOT ({memory_root}) is set while DATACRON_VAULT_ROOT is unset, so init could write the configuration of that memory vault instead of the one you named. Unset DATACRON_MEMORY_ROOT, set DATACRON_VAULT_ROOT to the vault that memory root belongs to, or use datacron setup with --memory-vault or --single-vault.",
       "setup_force_with_unbound_env_memory": "DATACRON_MEMORY_ROOT ({memory_root}) is set while DATACRON_VAULT_ROOT is unset, so setup would use that memory vault, and --force or --reset would overwrite or delete its configuration and index. Pass --memory-vault explicitly, pass --single-vault, or unset DATACRON_MEMORY_ROOT.",
-      "known_vaults": "Your AI assistants use the vault below. Name it to run the command on it:",
-      "no_vault_known": "No AI assistant on this computer points to a vault. To create one: datacron setup"
+      "known_vaults": "Datacron knows the vault below. To run the command on it, add this to your command:",
+      "no_vault_known": "No vault was found in the settings of your AI assistants or of the panel. If you have none yet: datacron setup",
+      "settings_unreadable": "These settings could not be read, so a vault they name is not shown: {files}",
+      "memory_by_variable": "  This vault keeps its memory in {memory}. This command has no --memory-vault option: set DATACRON_MEMORY_ROOT to that folder first."
     },
     "eval": {
       "failed": "Evaluation failed: {detail}",
@@ -656,16 +662,18 @@
       "yes_help": "Remove entries without confirmation.",
       "unknown_client": "Unknown client {client}. Expected 'all' or one of {choices}.",
       "nothing": "No client config found; nothing to unregister.",
-      "confirm": "Remove Datacron from {count} client config(s)?",
+      "confirm": "Remove Datacron from {count} AI assistant setting(s)?",
       "aborted": "Aborted; nothing changed.",
       "header": "MCP client configs:",
       "state_removed": "removed",
       "state_already": "already unregistered",
-      "listing": "Datacron will be removed from these client configurations, where it is there:",
-      "listing_item": "  - {client} ({scope}): {path}",
+      "listing": "Datacron will be removed from these AI assistants:",
+      "listing_item": "  - {client} [{name}] ({scope}): {path}",
       "notes_untouched": "Your notes are not touched.",
-      "one_client": "To remove one assistant only: datacron unregister --client cursor --scope user (with its own name).",
-      "user_scope_hint": "To remove only the entries of your user account, run:"
+      "one_client": "To remove one assistant only, give --client the name in brackets, for example: datacron unregister --client cursor --scope user",
+      "user_scope_hint": "To remove only the entries of your user account, run:",
+      "listing_unreadable": "  - {client} [{name}] ({scope}): {path} (this file could not be read)",
+      "no_entry": "Datacron is in none of the AI assistant settings; nothing to remove."
     },
     "protocol": {
       "status_help": "Inspect protocol distribution as JSON without modifying client files.",
@@ -873,7 +881,8 @@
       }
     },
     "command": {
-      "powershell_only": "  (paste the next command in PowerShell)"
+      "powershell_only": "  (paste the next command in PowerShell)",
+      "add_this": "Add this to your command:"
     },
     "search": {
       "help": "Say where searching happens.",

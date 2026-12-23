@@ -107,7 +107,9 @@ from datacron.installer_state import (
     MARKER_MEMORY_HIDDEN,
     MARKER_NO_CLIENTS,
     MARKER_READ_ONLY_KEPT,
+    MOVED_VAULT,
     AssistantEntries,
+    AssistantEntry,
     same_folder,
     shared_state_lines,
 )
@@ -115,7 +117,10 @@ from datacron.installers.mcp_clients import (
     ALL_CLIENT_IDS,
     SCOPE_PROJECT,
     SCOPE_USER,
+    ClientTarget,
+    MCPClientError,
     discover_unregistration_targets,
+    read_datacron_env,
     unregister_targets,
 )
 from datacron.installers.protocol import (
@@ -146,6 +151,7 @@ from datacron.setup_wizard import (
     DEFAULT_WRITE_SUBFOLDERS,
     DURABILITY_MIXED,
     FOLDER_MEMORY,
+    FOLDER_VAULT,
     INSTALL_SCOPE_BOTH,
     INSTALL_SCOPE_CHOICES,
     INSTALL_SCOPE_USER,
@@ -337,13 +343,6 @@ _QUIET_COMMANDS: Final[frozenset[str]] = frozenset({"reorganize", "library", "in
 # Command words, not prose: they are typed, so they are never translated.
 _INIT_COMMAND: Final[tuple[str, ...]] = ("datacron", "init")
 _SETUP_COMMAND: Final[tuple[str, ...]] = ("datacron", "setup")
-_SWITCH_BACK_COMMAND: Final[tuple[str, ...]] = (
-    *_SETUP_COMMAND,
-    "--client",
-    "all",
-    "--scope",
-    "user",
-)
 _INDEX_COMMAND: Final[tuple[str, ...]] = ("datacron", "index")
 _REINDEX_COMMAND: Final[tuple[str, ...]] = ("datacron", "reindex")
 _STATUS_COMMAND: Final[tuple[str, ...]] = ("datacron", "status")
@@ -532,6 +531,7 @@ def init(
 
     from datacron.config_contract import ConfigPendingBatchError  # noqa: PLC0415
 
+    creating = not vault_path.exists()
     try:
         result = initialize_vault(vault_path, force=force, memory_root=sidecar_memory_root)
     except ConfigPendingBatchError as exc:
@@ -544,6 +544,8 @@ def init(
         _log_completion("init", started)
         return
 
+    if creating:
+        _print(t("cli.setup.created_vault", path=result.vault_path))
     _print(t("cli.init.initialized", vault_path=result.vault_path))
     _print(t("cli.init.sidecar_line", path=result.sidecar_path))
     _print(t("cli.init.config_line", path=result.config_path))
@@ -647,9 +649,10 @@ def _print_initialized(
     gets no command: ``init`` would start an empty one beside the notes.
     """
     unreachable = dedicated is not None and not dedicated.is_dir()
+    lost = any(not root.is_dir() for root in elsewhere)
     if initialized:
         state = t("cli.setup.answer_yes")
-    elif unreachable:
+    elif unreachable or lost:
         state = t("cli.status.memory_unreachable")
     elif elsewhere:
         state = t("cli.status.memory_elsewhere")
@@ -2454,8 +2457,11 @@ def _confirm_before_writing(plan: SetupPlan, *, assume_yes: bool) -> None:
         if assume_yes:
             return
         for kind, folder in folders_to_create(plan):
+            # The vault itself was asked about before the other questions.
             if kind == FOLDER_MEMORY:
                 _confirm_or_stop(t("cli.setup.create_memory_prompt", path=folder))
+            elif kind != FOLDER_VAULT:
+                _confirm_or_stop(t("cli.setup.create_folder_prompt", path=folder))
 
 
 def _confirm_or_stop(question: str) -> None:
@@ -2465,17 +2471,50 @@ def _confirm_or_stop(question: str) -> None:
 
 
 def _announce_switch(plan: SetupPlan, *, assume_yes: bool) -> None:
-    """Name both folders before every assistant is moved to another vault."""
+    """Name both folders before the assistants are moved to another vault."""
     left = vaults_being_left(plan)
     if not left:
         return
-    for vault, memory in left:
-        _print(t("cli.setup.switch_notice", old=vault, new=plan.vault_path))
-        if vault.is_dir():
-            _print(t("cli.setup.switch_back"))
-            _print_command(_SWITCH_BACK_COMMAND, _vault_options(vault, memory))
+    named: list[Path] = []
+    for entry in left:
+        if not any(same_folder(entry.vault, vault) for vault in named):
+            named.append(entry.vault)
+            _print(t("cli.setup.switch_notice", old=entry.vault, new=plan.vault_path))
+    _print_switch_back(left, plan.client)
     if not assume_yes:
         _confirm_or_stop(t("cli.setup.switch_prompt"))
+
+
+def _print_switch_back(left: Sequence[AssistantEntry], client: str) -> None:
+    """Print the commands that give each assistant its folders and write right again.
+
+    One command moves every assistant only when the run does and they all held the
+    same settings. A folder that cannot be reached gets no command.
+    """
+    reachable = [
+        entry
+        for entry in left
+        if entry.vault.is_dir() and (entry.memory is None or entry.memory.is_dir())
+    ]
+    if not reachable:
+        return
+    settings = {(e.vault, e.memory, e.runbook, e.can_write, e.write_paths) for e in left}
+    together = client == CLIENT_ALL and len(settings) == 1
+    _print(t("cli.setup.switch_back"))
+    for entry in reachable[:1] if together else reachable:
+        command = [*_SETUP_COMMAND, "--client", CLIENT_ALL if together else entry.client_id]
+        command += ["--scope", INSTALL_SCOPE_USER]
+        if entry.can_write:
+            command.append("--enable-write")
+        options = _vault_options(entry.vault, entry.memory)
+        if entry.runbook is not None:
+            options.append(("--runbook-vault", entry.runbook))
+        _print_command(command, options)
+        own = default_write_paths(entry.vault, entry.memory)
+        custom = [p for p in entry.write_paths if not any(same_folder(p, d) for d in own)]
+        if entry.can_write and custom:
+            paths = ", ".join(str(path) for path in custom)
+            _print(t("cli.setup.switch_back_write_paths", paths=paths))
 
 
 def _print_installer_markers(result: SetupResult, *, wanted: bool) -> None:
@@ -3075,11 +3114,13 @@ def _render_setup_problems(result: SetupResult) -> None:
 
 
 def _render_created_folders(result: SetupResult) -> None:
-    """Name every vault folder the run created: none appears without being said."""
+    """Name every folder the person chose and the run created."""
     if result.created_vault is not None:
         _print(t("cli.setup.created_vault", path=result.created_vault))
     if result.created_memory_vault is not None:
         _print(t("cli.setup.created_memory", path=result.created_memory_vault))
+    for folder in result.created_folders:
+        _print(t("cli.setup.created_folder", path=folder))
 
 
 def _render_setup_index(result: SetupResult) -> None:
@@ -3106,8 +3147,10 @@ def _render_setup_index(result: SetupResult) -> None:
 
 def _render_setup_closing(result: SetupResult, *, failed: bool) -> None:
     """Print the problems, then what to do next."""
-    if result.installer_record_moved:
-        _print(t("cli.setup.shortcuts_note"))
+    if result.installer_record_moved is not None:
+        vault_moved = result.installer_record_moved == MOVED_VAULT
+        key = "shortcuts_note" if vault_moved else "shortcuts_note_memory"
+        _print(t(f"cli.setup.{key}"))
     _render_setup_problems(result)
     if result.machine_write_env is not None:
         _print(t("cli.setup.restart_clients"))
@@ -3181,6 +3224,37 @@ def _render_setup_result(result: SetupResult, *, failed: bool = False) -> None:
     _render_setup_closing(result, failed=failed)
 
 
+def _list_unregistration(targets: Sequence[ClientTarget], *, one_client_hint: bool) -> int:
+    """Name the files that hold a Datacron entry, or cannot be read; return how many."""
+    lines: list[str] = []
+    for target in targets:
+        key = "cli.unregister.listing_item"
+        try:
+            if read_datacron_env(target) is None:
+                continue
+        except (MCPClientError, OSError, ValueError, RuntimeError) as exc:
+            _LOGGER.warning("cli.unregister could not read %s: %s", target.config_path, exc)
+            key = "cli.unregister.listing_unreadable"
+        lines.append(
+            t(
+                key,
+                client=target.display_name,
+                name=target.client_id,
+                scope=target.scope,
+                path=target.config_path,
+            )
+        )
+    if not lines:
+        return 0
+    _print(t("cli.unregister.listing"))
+    for line in lines:
+        _print(line)
+    _print(t("cli.unregister.notes_untouched"))
+    if one_client_hint:
+        _print(t("cli.unregister.one_client"))
+    return len(lines)
+
+
 @app.command(help=t("cli.unregister.help"))
 def unregister(
     client: str | None = typer.Option(
@@ -3252,25 +3326,17 @@ def unregister(
         _log_completion("unregister", started)
         return
 
+    confirmed = assume_yes
     if not assume_yes:
-        _print(t("cli.unregister.listing"))
-        for target in targets:
-            _print(
-                t(
-                    "cli.unregister.listing_item",
-                    client=target.display_name,
-                    scope=target.scope,
-                    path=target.config_path,
-                )
+        holding = _list_unregistration(targets, one_client_hint=resolved_client == CLIENT_ALL)
+        if not holding:
+            _print(t("cli.unregister.no_entry"))
+            _log_completion("unregister", started)
+            return
+        with cli_support.stopping_on_abort(t("cli.setup.stopped")):
+            confirmed = cli_support.confirm(
+                t("cli.unregister.confirm", count=holding), default=False
             )
-        _print(t("cli.unregister.notes_untouched"))
-        if resolved_client == CLIENT_ALL:
-            _print(t("cli.unregister.one_client"))
-    with cli_support.stopping_on_abort(t("cli.setup.stopped")):
-        confirmed = assume_yes or cli_support.confirm(
-            t("cli.unregister.confirm", count=len(targets)),
-            default=False,
-        )
     if not confirmed:
         _print(t("cli.unregister.aborted"))
         _log_completion("unregister", started)
