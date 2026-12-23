@@ -23,7 +23,8 @@ its own installation, so the answer is a receipt rather than a recollection.
 A silent run never shows a page, so it cannot see a page that refuses to be
 left. ``--interactive`` runs a second set of scenarios that click through the
 visible wizard by posting window messages to its own controls: no mouse, no
-keyboard, no screenshot.
+keyboard. It keeps a picture of the wizard's own windows, each drawn by the window
+itself, never of the screen.
 
 Choosing "Keep my current configuration" on the reinstall page after passing
 ``/RESETCONFIG`` is one of those scenarios. The silent report still lists it as
@@ -1457,12 +1458,15 @@ class Wizard:
         self._handle = 0
         self._process = 0
         self.pages: list[list[str]] = []
+        # Headings of the pages that passed by themselves and have their picture.
+        self._passed: set[str] = set()
 
     def _wait(self, condition: Callable[[], bool], what: str, seconds: float) -> None:
         deadline = min(self._deadline, time.monotonic() + seconds)
         while not condition():
             if time.monotonic() >= deadline:
                 raise ScenarioError(f"timed out waiting for {what}", evidence=self.snapshot())
+            self._picture_passing()
             time.sleep(self._poll)
 
     def _find_wizard(self) -> bool:
@@ -1500,12 +1504,34 @@ class Wizard:
         inner = self._desktop.children(window.handle)
         return [window.text, *(control.text for control in inner if control.text)]
 
+    def _heading(self) -> str:
+        texts = [control for control in self.controls(_STATIC_CLASS) if control.text]
+        return min(texts, key=lambda control: control.top).text if texts else ""
+
     def _picture_page(self) -> None:
         if self._camera is None:
             return
-        texts = [control for control in self.controls(_STATIC_CLASS) if control.text]
-        heading = min(texts, key=lambda control: control.top).text if texts else "page"
-        self._camera.shoot(self._handle, heading)
+        self._camera.shoot(self._handle, self._heading() or "page")
+
+    def _picture_passing(self) -> None:
+        """Picture once a page that offers no button: it goes on by itself."""
+        if self._camera is None or not self._handle or self._box() is not None:
+            return
+        if any(button.label in _FORWARD_BUTTONS for button in self.controls(_BUTTON_CLASS)):
+            return
+        heading = self._heading()
+        if heading and heading not in self._passed:
+            self._passed.add(heading)
+            self._camera.shoot(self._handle, heading)
+
+    def picture_failure(self) -> None:
+        """Keep what a failing scenario was looking at; never hide its failure."""
+        with contextlib.suppress(Exception):
+            box = self._box()
+            if box is not None:
+                self._picture_box(box)
+            elif self._handle:
+                self._picture_page()
 
     def _picture_box(self, window: Control) -> None:
         if self._camera is None:
@@ -1695,8 +1721,12 @@ def _click_through(
                 camera=camera,
             )
             try:
-                wizard.open()
-                drive(wizard)
+                try:
+                    wizard.open()
+                    drive(wizard)
+                except Exception:
+                    wizard.picture_failure()
+                    raise
             except ScenarioError as exc:
                 evidence = {
                     **(exc.evidence or {}),
