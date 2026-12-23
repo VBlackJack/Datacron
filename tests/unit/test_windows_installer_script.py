@@ -1002,6 +1002,13 @@ def test_the_page_texts_say_what_the_pages_do() -> None:
     assert "l'autorisation actuelle quand Datacron peut la lire" in french
     assert "are optional. On a first install" in body
     assert "sont facultatives. À la première installation" in french
+    # Writing creates folders among the notes, so the memory page must not call
+    # their folder untouched.
+    memory_english, memory_french = _message("MemoryPageSubCaption")
+    assert "untouched" not in memory_english
+    assert "sans toucher" not in memory_french
+    assert "Your notes stay in their own folder." in memory_english
+    assert "Vos notes restent dans leur propre dossier." in memory_french
 
 
 _BASE_ARGUMENTS: Final[list[str]] = [
