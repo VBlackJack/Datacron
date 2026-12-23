@@ -32,6 +32,10 @@ le vault documents lui-même, tous les fichiers sont déjà pris, et `--without-
 qu'il laisserait des runbooks de côté. `export` et `backup run` disent combien de fichiers ils ont
 laissés.
 
+Dans un terminal, `export` demande s'il faut prendre ces fichiers, et la touche Entrée les prend.
+`--include-docs` et `--without-docs` répondent à l'avance, et `--json` ne demande jamais. Un script
+qui lance `export` dans un terminal doit passer l'une de ces deux options.
+
 ### Dépôts git
 
 Un dossier `.git` est copié fichier par fichier, avec ses commits, ses branches, sa configuration et
@@ -109,6 +113,8 @@ Tu peux vider n'importe quel autre de ces dossiers : l'archive est complète. Ta
 contient pas de nouveau des fichiers et fait partie de ta configuration, le passage, `--json`,
 `backup verify`, `backup list`, `datacron doctor` et le Companion disent depuis quelle archive il
 est vide et combien de fichiers il contenait : c'est l'archive à ouvrir si tu veux les récupérer.
+`backup verify` et `import --dry-run` disent alors que ses fichiers sont intacts et qu'elle ne
+contient pas tout.
 
 Un autre cas est un problème : un volume était monté sur le dossier lors d'une sauvegarde
 précédente, et le dossier est maintenant vide et n'est plus un point de montage. Remonte le volume.
@@ -120,7 +126,18 @@ dossiers qu'il n'attend plus.
 
 ## Changer d'ordinateur
 
-Sur l'ancien ordinateur :
+Tout le déménagement dans l'ordre, pour ne rien oublier :
+
+1. **Ancien ordinateur :** arrête tes clients IA.
+2. **Ancien ordinateur :** exporte avec `--include-docs`, pour que tous tes fichiers partent, pas
+   seulement la mémoire.
+3. **Nouvel ordinateur :** installe Datacron.
+4. **Nouvel ordinateur :** importe dans de nouveaux dossiers.
+5. **Nouvel ordinateur :** fais pointer tes clients IA sur ces dossiers.
+6. **Nouvel ordinateur :** configure de nouveau la sauvegarde. Ses réglages ne voyagent pas.
+7. **Ancien ordinateur :** arrête sa sauvegarde planifiée.
+
+Le détail suit. Sur l'ancien ordinateur :
 
 1. Arrête tes clients IA, pour que rien ne change après la copie.
 2. Exporte vers une clé USB ou un partage :
@@ -135,8 +152,9 @@ Les dépôts git gardent quand même leur historique.
 
 Sur le nouvel ordinateur :
 
-3. Installe Datacron. Dans l'installeur Windows, donne-lui un dossier vide temporaire comme vault
-   et laisse décochée la case qui autorise tes assistants IA à écrire des notes.
+3. Installe Datacron. Dans l'installeur Windows, donne-lui un dossier vide temporaire sur la
+   première page et laisse décochée la case **Autoriser mes assistants IA à écrire des notes (dans 3
+   sous-dossiers dédiés uniquement)**.
 4. Contrôle l'archive, puis importe-la dans de nouveaux dossiers vides ou inexistants :
 
 ```powershell
@@ -145,13 +163,21 @@ datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Not
 ```
 
 5. Fais pointer tes clients sur les dossiers restaurés.
-   - **Installé avec l'installeur Windows :** relance l'installeur et choisis les dossiers
-     restaurés (un dossier de runbooks personnalisé va dans le troisième champ), garde la
-     configuration actuelle (choix recommandé) et coche l'autorisation d'écriture.
-   - **Installé sans l'installeur :** lance la commande `datacron setup` affichée par l'import.
-     Ne l'utilise pas sur une installation faite par l'installeur : elle ne met pas à jour le vault
-     que l'installeur mémorise, et la mise à jour suivante ferait repointer tes clients vers le
-     dossier temporaire.
+   - **Installé avec l'installeur Windows :** relance l'installeur.
+     - Sur la première page, choisis le dossier de notes restauré.
+     - Avec une mémoire séparée, coche **Garder la mémoire dans un dossier séparé** et choisis le
+       dossier de mémoire restauré sur la page suivante.
+     - Avec un dossier de runbooks personnalisé, coche **Utiliser un dossier de runbooks dédié** et
+       choisis-le sur la page suivante. S'il est dans le dossier de la mémoire, la case de la mémoire
+       doit être cochée aussi, sinon la page le refuse.
+     - Garde **Garder ma configuration Datacron actuelle (recommandé)**.
+     - Coche **Autoriser mes assistants IA à écrire des notes (dans 3 sous-dossiers dédiés
+       uniquement)**.
+   - **Installé sans l'installeur :** lance la commande `datacron setup` affichée par l'import. Avec
+     le programme installé, cette commande met aussi à jour les dossiers que l'installeur mémorise,
+     quand toutes les entrées des assistants de ton compte sont lisibles et nomment les mêmes
+     dossiers de notes et de mémoire. Les raccourcis du menu Démarrer ouvrent encore l'ancien
+     dossier tant que l'installeur n'a pas été relancé.
 6. Si l'import a listé d'autres dossiers d'écriture, ajoute-les à `DATACRON_WRITE_PATHS` dans
    l'entrée du client.
 7. Ouvre ton client IA et demande-lui de chercher une note que tu connais.
@@ -195,8 +221,11 @@ datacron backup configure --vault C:\Notes\docs --memory-vault C:\Notes\memory
 ```
 
 La destination est toujours ton choix. Dans un terminal, la commande propose les dossiers trouvés
-(OneDrive d'entreprise, OneDrive personnel, autres disques fixes) et accepte tout chemin saisi. Il
-peut aussi être donné directement :
+(OneDrive d'entreprise, OneDrive personnel, autres disques fixes). Tape le numéro de l'un d'eux, un
+chemin complet (y compris un chemin qui commence par `~`, ou un chemin réseau) ou `onedrive` : tout
+autre mot, numéro ou chemin relatif est redemandé. Quand une destination est déjà enregistrée et que
+son dossier contient toujours son fichier témoin, la touche Entrée la garde. La destination peut aussi
+être donnée directement :
 
 ```powershell
 datacron backup configure --destination E:\Backups --vault C:\Notes\docs --memory-vault C:\Notes\memory
@@ -253,7 +282,8 @@ n'est alors gardée. Quand il y a une copie locale, elle est écrite en premier 
 quand la destination est indisponible. Datacron écrit dans le
 dossier mais ne peut pas confirmer l'envoi : vérifie ton client de synchronisation.
 
-Relancer `configure` sur le même dossier garde `--synced`, `--with-history` et l'intervalle tant que
+Sans `--destination`, `configure` garde la destination enregistrée tant que son dossier contient le
+fichier témoin. Relancer `configure` sur le même dossier garde `--synced`, `--with-history` et l'intervalle tant que
 tu ne donnes pas d'option, et dit ce qui a été repris (`--include-docs` aussi). `--not-synced`,
 `--without-history` et `--without-docs` les annulent.
 
@@ -265,7 +295,9 @@ encore l'ancien vault mémoire, et `setup` et `migrate-memory` affichent la comm
 
 `configure` ne remplace une ancienne sauvegarde qu'après une vraie migration : l'ancienne
 enregistrait un vault unique, la nouvelle un vault de documentation et un vault mémoire séparé.
-Elle reprend alors sa destination et ses options, sauf si tu en donnes d'autres, et dit que les
+Elle reprend alors ses options, sauf si tu en donnes d'autres, et sa destination seulement tant que
+ce dossier est là avec son fichier témoin : sinon elle demande un dossier dans un terminal, ou sort
+avec le code `2` sans terminal. Elle dit que les
 archives déjà écrites sont conservées et ne sont plus purgées. Dans tous les autres cas, les deux
 sauvegardes sont conservées, les deux tournent, et la commande qui retire l'autre est affichée.
 
@@ -304,7 +336,11 @@ datacron backup verify datacron-1a2b3c4d-20261221T123000Z-5e6f7a8b-full.zip
 ```
 
 `list` montre, par vault, la dernière sauvegarde complète, le dernier succès, la dernière erreur,
-et **EN RETARD** quand aucune sauvegarde complète n'a eu lieu depuis deux intervalles. Il lit
+et **EN RETARD** quand aucune sauvegarde complète n'a eu lieu depuis deux intervalles. Il cherche
+aussi la dernière archive complète : il dit quand elle est absente ou a échoué à son contrôle, et ce
+qui reste, ou que la destination n'est pas branchée ou n'est pas le dossier préparé. Une copie
+complète plus récente présente sur cet ordinateur est nommée en premier. La date seule n'est que
+celle qui a été enregistrée. Il lit
 seulement la table des matières de chaque archive, pour signaler celle qui ne s'ouvre pas, et laisse
 de côté les fichiers disponibles uniquement dans le cloud : rien n'est téléchargé. `verify NOM` en ouvre une et montre ce qui manque à une archive incomplète. Teste une restauration de temps en temps : importe une archive
 dans un dossier temporaire.

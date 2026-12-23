@@ -31,6 +31,10 @@ separate, and links, which make the archive incomplete. When your runbook vault 
 vault itself, every file is already taken, and `--without-docs` is refused because it would leave
 runbooks out. `export` and `backup run` say how many files they left out.
 
+In a terminal, `export` asks whether to take these files, and Enter takes them. `--include-docs` and
+`--without-docs` answer in advance, and `--json` never asks. A script that runs `export` in a
+terminal must pass one of the two options.
+
 ### Git repositories
 
 A `.git` folder is copied file by file, with its commits, branches, configuration and hooks. On
@@ -111,7 +115,17 @@ it no longer expects.
 
 ## Move to another computer
 
-On the old computer:
+The whole move in order, so that nothing is forgotten:
+
+1. **Old computer:** stop your AI clients.
+2. **Old computer:** export with `--include-docs`, so that all your files travel, not only the memory.
+3. **New computer:** install Datacron.
+4. **New computer:** import into new folders.
+5. **New computer:** point your AI clients at these folders.
+6. **New computer:** set up the backup again. Its settings do not travel.
+7. **Old computer:** stop its scheduled backup.
+
+The details follow. On the old computer:
 
 1. Stop your AI clients, so that nothing changes after the copy.
 2. Export to a USB disk or a share:
@@ -126,8 +140,8 @@ repositories keep their history all the same.
 
 On the new computer:
 
-3. Install Datacron. In the Windows installer, give it a temporary empty folder as vault and leave
-   "Let my AI assistants write notes" unticked.
+3. Install Datacron. In the Windows installer, give it a temporary empty folder on the first page
+   and leave **Let my AI assistants write notes (in 3 dedicated subfolders only)** unticked.
 4. Check the archive, then import it into new empty or missing folders:
 
 ```powershell
@@ -136,12 +150,20 @@ datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Not
 ```
 
 5. Point your clients at the restored folders.
-   - **Installed with the Windows installer:** run the installer again and choose the restored
-     folders (a custom runbook folder goes in the third field, "Runbooks folder"), keep "Keep my
-     current Datacron configuration", and tick "Let my AI assistants write notes".
+   - **Installed with the Windows installer:** run the installer again.
+     - On the first page, choose the restored notes folder.
+     - With a separate memory, tick **Keep the memory in a separate folder** and choose the restored
+       memory folder on the next page.
+     - With a custom runbooks folder, tick **Use a dedicated runbooks folder** and choose it on the
+       next page. If that folder is in the memory folder, the memory box must be ticked too,
+       otherwise the page refuses it.
+     - Keep **Keep my current Datacron configuration (recommended)**.
+     - Tick **Let my AI assistants write notes (in 3 dedicated subfolders only)**.
    - **Installed without the installer:** run the `datacron setup` command that the import printed.
-     Do not use it on an installer setup: it does not update the vault the installer remembers, so
-     the next upgrade would point your clients back to the temporary folder.
+     With the installed program, this command also updates the folders the installer remembers,
+     when every assistant entry of your account can be read and names the same notes and memory
+     folders. The Start menu shortcuts still open the previous folder until the installer runs
+     again.
 6. If the import listed other write folders, add them to `DATACRON_WRITE_PATHS` in the client
    entry.
 7. Open your AI client and ask it to search for a note you know.
@@ -184,8 +206,10 @@ datacron backup configure --vault C:\Notes\docs --memory-vault C:\Notes\memory
 ```
 
 The destination is always your choice. In a terminal, the command proposes the folders it found
-(company OneDrive, personal OneDrive, other fixed drives) and accepts any path you type. It can
-also be given directly:
+(company OneDrive, personal OneDrive, other fixed drives). Type the number of one of them, a full
+path (also one that starts with `~`, or a network path) or `onedrive`: any other word, number or
+relative path is asked again. When a destination is already stored and its folder still holds its
+marker file, Enter keeps it. The destination can also be given directly:
 
 ```powershell
 datacron backup configure --destination E:\Backups --vault C:\Notes\docs --memory-vault C:\Notes\memory
@@ -238,7 +262,8 @@ kept then. When there is a local copy, it is written first, so it exists even wh
 is unavailable. Datacron writes into the
 folder but cannot confirm that the upload happened: check your sync client.
 
-Running `configure` again on the same folder keeps `--synced`, `--with-history` and the interval
+Without `--destination`, `configure` keeps the stored destination as long as its folder still holds
+the marker file. Running `configure` again on the same folder keeps `--synced`, `--with-history` and the interval
 unless you give an option, and says what it kept (`--include-docs` too). `--not-synced`,
 `--without-history` and `--without-docs` undo them.
 
@@ -249,8 +274,9 @@ Companion and `session_context` say that the regular backup still saves the form
 and `setup` and `migrate-memory` print the command.
 
 `configure` replaces a former backup only after a real migration: the former one saved a single
-vault, the new one a documents vault and a separate memory vault. It then takes its destination and
-options unless you give others, and says that the archives already written are kept and no longer
+vault, the new one a documents vault and a separate memory vault. It then takes its options unless
+you give others, and its destination only while that folder is there with its marker file: otherwise
+it asks for a folder in a terminal, or exits with code `2` without one. It says that the archives already written are kept and no longer
 rotated. In every other case it keeps both backups, both run, and it prints the command that
 removes the other one.
 
@@ -288,7 +314,10 @@ datacron backup verify datacron-1a2b3c4d-20261221T123000Z-5e6f7a8b-full.zip
 ```
 
 `list` shows, per vault, the last complete backup, the last success, the last error, and **LATE**
-when no complete backup happened within twice the interval. It reads only the table of contents
+when no complete backup happened within twice the interval. It also looks for the last complete
+archive: it says when that archive is missing or failed its check, and what is left, or that the
+destination is not connected or is not the folder that was prepared. A newer complete copy on this
+computer is named first. The date alone is only the recorded one. It reads only the table of contents
 of each archive, to mark one that cannot be opened, and leaves cloud-only files alone so that
 nothing is downloaded. `verify NAME` opens one, and shows what an incomplete archive
 lacks. Test a restore now and then: import an
