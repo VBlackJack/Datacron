@@ -45,9 +45,14 @@ from rich.progress import Progress, TaskID, TextColumn
 from datacron import __version__, cli_support
 from datacron.backup_health import moved_notice
 from datacron.bootstrap import initialize_vault
-from datacron.cli_backup import register_backup_commands
+from datacron.cli_backup import refuse_backup_run, register_backup_commands
 from datacron.cli_enterprise import register_enterprise_commands
-from datacron.cli_help import MEMORY_VAULT_HELP, VAULT_ROOT_HELP, apply_help_layout
+from datacron.cli_help import (
+    MEMORY_VAULT_HELP,
+    REMAINING_WORDS,
+    VAULT_ROOT_HELP,
+    apply_help_layout,
+)
 from datacron.cli_library import app as library_app
 from datacron.cli_locale import ENV_CLI_LANG, cli_locale, resolve_cli_locale
 from datacron.cli_locale import ct as t
@@ -379,7 +384,12 @@ def main(
     if ctx.invoked_subcommand not in _QUIET_COMMANDS:
         try:
             configure_logging()
-        except (ValidationError, SystemPolicyError) as exc:
+        except (ValueError, OSError) as exc:
+            # A scheduled backup stopped here would leave its owner with no trace of it,
+            # whatever the configuration fault is. Other commands answer as before.
+            refused_run = _is_backup_run(ctx)
+            if not refused_run and not isinstance(exc, (ValidationError, SystemPolicyError)):
+                raise
             if ctx.invoked_subcommand not in {
                 "doctor",
                 "policy",
@@ -390,7 +400,15 @@ def main(
                     if isinstance(exc, ValidationError)
                     else str(exc)
                 )
+                if refused_run:
+                    refuse_backup_run(detail)
                 _error(t("cli.config.invalid", detail=detail))
+
+
+def _is_backup_run(ctx: typer.Context) -> bool:
+    """Return whether the command line asks for a backup to be made, not for its help."""
+    words = ctx.meta.get(REMAINING_WORDS, [])
+    return ctx.invoked_subcommand == "backup" and words[:1] == ["run"] and "--help" not in words
 
 
 def _unknown_client_text(client: str) -> str:

@@ -144,7 +144,7 @@ from datacron.setup_wizard import (
 if sys.platform == "win32":
     import msvcrt
 
-__all__ = ["register_backup_commands"]
+__all__ = ["refuse_backup_run", "register_backup_commands"]
 
 # Replaced by tests so that no command ever reaches the real task scheduler.
 _SCHEDULE_RUNNER: scheduler.Runner | None = None
@@ -1457,6 +1457,23 @@ def _show_outcome(name: str, outcome: RunOutcome, profile: BackupProfile) -> Non
         if outcome.documents_left_out:
             typer.echo(t("cli.backup.documents_left_out", count=outcome.documents_left_out))
             _show_command(_INCLUDE_DOCS_COMMAND, profile.vault_root, profile.memory_root, err=False)
+
+
+def refuse_backup_run(detail: str) -> NoReturn:
+    """Stop a run the configuration forbids to begin, and note it on every backup.
+
+    A settings file of the backups that cannot be read is said and left as it is.
+    """
+    try:
+        profiles = read_profiles()[0]
+    except BackupError as exc:
+        typer.secho(_text(exc.key, exc.params), fg=typer.colors.RED, err=True)
+    except OSError as exc:
+        typer.secho(t("backup.error.io", detail=str(exc)), fg=typer.colors.RED, err=True)
+    else:
+        for key in profiles:
+            record_failure(key, datetime.now(UTC), ValueError(detail))
+    fail(t("backup.error.configuration", detail=printable(detail)))
 
 
 @backup_app.command("run", help=t("cli.backup.run_help"))
