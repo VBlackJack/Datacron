@@ -32,6 +32,7 @@ from datacron.backup.status import BackupStatus
 from datacron.backup_health import BackupHealth
 from datacron.cli import app
 from datacron.config_contract import read_companion_profile
+from datacron.core.logger import configure_logging
 from datacron.i18n import t
 from datacron.installers.claude_desktop import MCPServerInvocation, config_path_for_platform
 
@@ -467,6 +468,9 @@ def _init_commands(output: str) -> list[str]:
 def test_doctor_and_status_print_no_init_when_a_client_file_is_unreadable(
     tmp_path: Path,
 ) -> None:
+    # Bind the log handler to a stream that stays open: bound by the first run below, it
+    # would write the warnings of the later runs to a closed one, and its thread dies.
+    configure_logging()
     vault = _folder(tmp_path, "notes")
     command = f'datacron init "{vault.resolve()}"'
     assert command in _init_commands(_invoke("doctor", "--vault", vault).output)
