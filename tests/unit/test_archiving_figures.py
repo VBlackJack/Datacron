@@ -432,3 +432,4 @@ def test_the_command_counts_every_digest_at_fault(
         digest_count=2,
     )
     assert summary in result.stdout
+    assert "with the reason: 2." in result.stdout
