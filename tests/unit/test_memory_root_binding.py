@@ -34,6 +34,7 @@ from datacron import cli_support
 from datacron.bootstrap import initialize_vault
 from datacron.cli import app
 from datacron.companion.api import run_companion_sync
+from datacron.companion.folders import CompanionRefusalError
 from datacron.config_contract import write_companion_profile_cas
 from datacron.core.config import Settings, get_settings, reset_settings_cache
 from datacron.core.paths import (
@@ -262,6 +263,14 @@ class TestSetupAndCompanion:
             path=profile_path,
             expect_absent=True,
         )
+        # A stored folder that is not there is never created by the index update.
+        with pytest.raises(CompanionRefusalError) as refused:
+            asyncio.run(run_companion_sync({"rebuild": False}, profile_path=profile_path))
+        assert (refused.value.code, refused.value.field) == ("folder_missing", "memory_vault_path")
+        assert not chosen.exists()
+        assert _config_bytes(env_memory) == before
+
+        chosen.mkdir()
         asyncio.run(run_companion_sync({"rebuild": False}, profile_path=profile_path))
         assert _config_bytes(env_memory) == before
         assert (chosen / ".datacron" / "VAULT.yaml").is_file()

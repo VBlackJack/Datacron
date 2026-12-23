@@ -51,6 +51,7 @@ from datacron.companion.api import (
     save_companion_topology,
     save_vault_config,
 )
+from datacron.companion.folders import CompanionRefusalError
 from datacron.companion.inbox import (
     InboxError,
     get_companion_inbox_diff,
@@ -184,6 +185,20 @@ def _html_csp(nonce: str) -> str:
         "form-action 'self'; "
         "frame-ancestors 'none'"
     )
+
+
+def _conflict_key(path: str, exc: ConfigCasConflictError) -> str:
+    """Name the message of a CAS conflict.
+
+    The same error is raised when the settings lock is held, where "changed
+    elsewhere" would be false. The Settings page keeps its old hash while edits
+    exist, so only discarding them gets past its conflict.
+    """
+    if isinstance(exc.__cause__, VaultLockBusyError):
+        return "busy"
+    if path == "/api/vault-config":
+        return "settings_changed_discard"
+    return "settings_changed"
 
 
 class _RequestBodyError(ValueError):
@@ -378,7 +393,8 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
                 handler(arguments, profile_path=self._companion_server.profile_path)
             )
             self._send_json(HTTPStatus.OK, result)
-        except InboxError as exc:
+        except (InboxError, CompanionRefusalError) as exc:
+            # Before the ValueError branch: a folder refusal is one too.
             self._send_json(HTTPStatus(exc.http_status), exc.payload())
         except (
             ReadOnlyModeError,
@@ -392,7 +408,7 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
             else:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except (ConfigCasConflictError, ConfigPendingBatchError, OperationLogError) as exc:
-            self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+            self._send_conflict(path, exc)
         except (ConfigValidationError, MigrationError, ValueError, FileNotFoundError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except IndexRebuildError as exc:
@@ -409,6 +425,15 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, self._error("vault_busy"))
         except Exception:
             self._send_internal_error(path)
+
+    def _send_conflict(self, path: str, exc: Exception) -> None:
+        """Answer 409, saying in the user's language when the settings moved."""
+        if not isinstance(exc, ConfigCasConflictError):
+            self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+            return
+        _LOGGER.warning("Companion settings conflict on %s: %s", path, exc)
+        key = _conflict_key(path, exc)
+        self._send_json(HTTPStatus.CONFLICT, {**self._error(key), "code": key})
 
     def _send_internal_error(self, path: str) -> None:
         """Log the active exception and answer without its detail."""

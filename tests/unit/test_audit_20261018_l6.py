@@ -701,6 +701,8 @@ def test_migration_keeps_the_source_when_client_reconfiguration_fails(
 
 
 def _fake_result(vault: Path, memory: Path, *, source_cleaned: bool = False) -> MigrationResult:
+    # The engine leaves the memory folder behind, and the next request finds it in use.
+    memory.mkdir(exist_ok=True)
     return MigrationResult(
         vault_path=vault,
         memory_vault_path=memory,
@@ -815,6 +817,8 @@ def test_companion_cleanup_only_is_exposed_and_needs_confirmation(
     vault = tmp_path / "vault"
     initialize_vault(vault)
     memory = tmp_path / "memory"
+    # A cleanup finishes an earlier migration, so its memory folder is there.
+    memory.mkdir()
     profile_path = _profile(tmp_path, vault)
     calls: list[dict[str, Any]] = []
 

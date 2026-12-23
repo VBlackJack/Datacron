@@ -20,11 +20,16 @@ backslash or a double quote, a PATH entry the user wrote by hand, and a
 superseded vault whose unregistration fails. Each is a scenario here, run in
 its own installation, so the answer is a receipt rather than a recollection.
 
-One step of the plan is not here. Choosing "Keep my current configuration" on
-the reinstall page after passing ``/RESETCONFIG`` is a wizard interaction, and
-this script only drives silent installs; it is listed in the report as owed. It
-was run by hand in Windows Sandbox on 2026-09-21, together with the double quote
-the command line cannot carry, and both results are recorded in
+A silent run never shows a page, so it cannot see a page that refuses to be
+left. ``--interactive`` runs a second set of scenarios that click through the
+visible wizard by posting window messages to its own controls: no mouse, no
+keyboard, no screenshot.
+
+Choosing "Keep my current configuration" on the reinstall page after passing
+``/RESETCONFIG`` is one of those scenarios. The silent report still lists it as
+owed until the owner accepts the automated run in its place. It was run by hand
+in Windows Sandbox on 2026-09-21, together with the double quote the command
+line cannot carry, and both results are recorded in
 ``docs/en/daily-workflows.md``.
 
 Two more scenarios cover the installer that bundles ripgrep, and they need
@@ -34,35 +39,68 @@ the report as not covered rather than run, so a bundle prepared for Windows
 Sandbox with only a local installer keeps working unchanged. A pipeline that
 means to test the bundle passes ``--require-ripgrep-scenarios`` so a forgotten
 input is a failure and not a silent gap.
+
+No run can silence the report. It is written before the first scenario with
+every scenario failed as not run, again as each program writes its log, and
+after each scenario. Each program started here is named in the live output with
+the lines of its log, as they come. Each has a limit, the whole run has one too,
+and a program that reaches its limit is described there and in the report, then
+stopped with its process tree. Should this script itself stop answering, the
+interpreter ends it shortly after the total limit and prints where it was.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import dataclasses
+import faulthandler
+import functools
 import hashlib
 import json
+import locale
+import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections import deque
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 from mcp.client import Client
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.types import TextContent
 
 _DEFAULT_TIMEOUT = 300
+# For the whole run, under the limit the workflow gives its step.
+_DEFAULT_TOTAL_TIMEOUT: Final[int] = 660
+# Past the total limit by this much, the interpreter ends a script stuck in Python.
+_HARD_EXIT_MARGIN_SECONDS: Final[int] = 120
+_STANDARD_ERROR: Final[int] = 2
+# How often the log of a running program is echoed.
+_FOLLOW_SECONDS: Final[float] = 1.0
+_STOPPED_DURING: Final[str] = "ScenarioError: the run stopped during this scenario"
+# What the uninstaller writes about a removal step that reported an error.
+_UNINSTALL_MARKS: Final[tuple[str, ...]] = ("could not start", "returned exit code")
+# How long describing, then stopping, a hung program may each take.
+_DIAGNOSTIC_SECONDS: Final[int] = 30
+_NOT_RUN: Final[str] = "ScenarioError: not run: the run stopped before this scenario"
+# What the installer exits with when the files are in place but setup refused.
+_SETUP_FAILED_EXIT: Final[int] = 20
 _DISPOSABLE_FLAG = "DATACRON_DISPOSABLE_MACHINE"
 _STATE_KEY: Final[str] = r"Software\Datacron"
 _VAULT_VALUE: Final[str] = "VaultRoot"
+_MEMORY_VAULT_VALUE: Final[str] = "MemoryVaultRoot"
+_RUNBOOK_VAULT_VALUE: Final[str] = "RunbookVaultRoot"
 _PATH_RECEIPT_VALUE: Final[str] = "PathEntryAdded"
 _ENVIRONMENT_KEY: Final[str] = "Environment"
 _SILENT: Final[tuple[str, ...]] = ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
@@ -129,8 +167,34 @@ _OPTION_NO_RIPGREP_INSTALLER: Final[str] = "--no-ripgrep-installer"
 _OPTION_NO_RIPGREP_SHA256: Final[str] = "--no-ripgrep-sha256"
 _MANUAL_STEP: Final[str] = (
     "/RESETCONFIG followed by choosing Keep my current configuration on the reinstall "
-    "page: a wizard interaction, not covered by this script. Run by hand in Windows "
-    "Sandbox on 2026-09-21: the configuration was byte for byte unchanged"
+    "page: a wizard interaction, not covered by the silent scenarios; --interactive has a "
+    "scenario for it. Run by hand in Windows Sandbox on 2026-09-21: the configuration was "
+    "byte for byte unchanged"
+)
+# The wizard as a user reads it, in English (the run passes /LANG=english). Inno
+# names its window classes after its own control types.
+_WIZARD_CLASS: Final[str] = "TWizardForm"
+_DIALOG_CLASS: Final[str] = "#32770"
+_STATIC_CLASS: Final[str] = "TNewStaticText"
+_BUTTON_CLASS: Final[str] = "TNewButton"
+# Folder fields: Inno 6.7 shows TNewPathEdit, the 6.6 runtime only has TNewEdit.
+_EDIT_CLASSES: Final[tuple[str, ...]] = ("TNewPathEdit", "TNewEdit")
+_CHECKBOX_CLASS: Final[str] = "TNewCheckBox"
+_OPTION_LIST_CLASS: Final[str] = "TNewCheckListBox"
+_FORWARD_BUTTONS: Final[tuple[str, ...]] = ("Next", "Install", "Finish")
+_REINSTALL_PAGE_TITLE: Final[str] = "Existing Datacron configuration"
+_MEMORY_CHECKBOX_LABEL: Final[str] = "Keep the memory in a separate folder"
+_PAGE_STEP_SECONDS: Final[float] = 60
+_WIZARD_POLL_SECONDS: Final[float] = 0.2
+_LOG_TAIL_LINES: Final[int] = 80
+# What the installer log holds around the folder probe of an update.
+_PROBE_LOG_MARK: Final[str] = "Datacron folder probe"
+_PROBE_LOG_FAILURES: Final[tuple[str, ...]] = (
+    "Datacron folder probe failed",
+    "Datacron folder probe could not start",
+    "Datacron folder probe timed out",
+    "Datacron folder resolve failed",
+    "Datacron folder refused",
 )
 if sys.platform == "win32":
     _CREATION_FLAGS = subprocess.CREATE_NO_WINDOW
@@ -219,20 +283,16 @@ def _start_menu_shortcut(name: str) -> Path:
     )
 
 
-def _shortcut_arguments(shortcut: Path, timeout: int) -> str:
+def _shortcut_arguments(context: Context, shortcut: Path) -> str:
     """Read a shortcut's argument string through the shell's own resolver."""
     script = (
         "$shell = New-Object -ComObject WScript.Shell; "
         f"$shell.CreateShortcut('{shortcut}').Arguments"
     )
-    completed = subprocess.run(  # noqa: S603 - fixed interpreter, path from this process
-        [_POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", script],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=timeout,
-        creationflags=_CREATION_FLAGS,
+    completed = _run_command(
+        context, [_POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", script]
     )
+    completed.check_returncode()
     return completed.stdout.strip()
 
 
@@ -248,6 +308,273 @@ class Context:
     ripgrep_notices_sha256: str | None = None
     no_ripgrep_installer: Path | None = None
     no_ripgrep_sha256: str | None = None
+    # When the whole run must be over, on the monotonic clock.
+    deadline: float = math.inf
+    # The programs of this scenario that had to be stopped.
+    stopped: list[dict[str, Any]] = field(default_factory=list)
+    scenario: str = ""
+    # Keeps the report current while a program runs.
+    progress: Callable[[dict[str, Any]], None] | None = None
+
+    def note_progress(self, command: str, log_tail: list[str]) -> None:
+        """Hand the report what runs now and the last lines of its log."""
+        if self.progress is not None:
+            running: dict[str, Any] = {"command": command, "log_tail": log_tail}
+            if self.stopped:
+                running["stopped_programs"] = self.stopped
+            self.progress(running)
+
+    def limit(self) -> float:
+        """Return the seconds the next step may take, never past the total limit."""
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise ScenarioError("the total time limit of this run is spent")
+        return min(self.timeout, remaining)
+
+
+def _say(text: str) -> None:
+    """Print one line at once; a character the output cannot hold is escaped."""
+    encoding = sys.stdout.encoding or "utf-8"
+    print(text.encode(encoding, "backslashreplace").decode(encoding), flush=True)
+
+
+@contextlib.contextmanager
+def _followed(context: Context, command: str, log: Path | None) -> Iterator[None]:
+    """Name a program in the live output and echo its log while it runs.
+
+    The machine may die with the program: what was not printed by then is lost,
+    and the report with it.
+    """
+    _say(f"scenario {context.scenario}: running {command}")
+    context.note_progress(command, [])
+    tail: deque[str] = deque(maxlen=_LOG_TAIL_LINES)
+    offset = 0
+    rest = b""
+
+    def echo(*, last: bool = False) -> None:
+        nonlocal offset, rest
+        if log is None:
+            return
+        try:
+            with log.open("rb") as handle:
+                handle.seek(offset)
+                data = handle.read()
+        except OSError:
+            return
+        offset += len(data)
+        *lines, rest = (rest + data).split(b"\n")
+        if last and rest:
+            lines, rest = [*lines, rest], b""
+        if not lines:
+            return
+        for raw in lines:
+            line = raw.decode("utf-8", "replace").lstrip("\ufeff").rstrip("\r")
+            tail.append(line)
+            _say(f"scenario {context.scenario}: log {line}")
+        context.note_progress(command, list(tail))
+
+    done = threading.Event()
+
+    def follow() -> None:
+        while not done.wait(_FOLLOW_SECONDS):
+            echo()
+
+    thread = threading.Thread(target=follow, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join(timeout=_DIAGNOSTIC_SECONDS)
+        echo(last=True)
+
+
+def _discard_log(log: Path) -> None:
+    """Remove the log of an earlier program, so that only the new one is echoed."""
+    with contextlib.suppress(OSError):
+        log.unlink(missing_ok=True)
+
+
+def _process_tree(root: int) -> list[dict[str, Any]]:
+    """Return the process ``root`` and its descendants, with their command lines."""
+    script = (
+        "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine,"
+        "@{n='Created';e={$_.CreationDate.Ticks}} | ConvertTo-Json -Compress"
+    )
+    completed = subprocess.run(  # noqa: S603 - fixed interpreter and script
+        [_POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", script],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
+        timeout=_DIAGNOSTIC_SECONDS,
+        creationflags=_CREATION_FLAGS,
+    )
+    return _descendants(json.loads(completed.stdout), root, os.getpid())
+
+
+def _descendants(
+    processes: list[dict[str, Any]], root: int, this_script: int
+) -> list[dict[str, Any]]:
+    """Keep ``root`` and what it started.
+
+    Windows keeps the parent id of a process whose parent is gone, and gives ids
+    again: only a process created after its parent counts. When ``root`` has
+    already exited, the creation of this script is the floor.
+    """
+    created = {item["ProcessId"]: item["Created"] or 0 for item in processes}
+    wanted = {root: created.get(root, created.get(this_script, 0))}
+    while True:
+        found = {
+            item["ProcessId"]: created[item["ProcessId"]]
+            for item in processes
+            if item["ProcessId"] not in wanted
+            and item["ParentProcessId"] in wanted
+            and created[item["ProcessId"]] >= wanted[item["ParentProcessId"]]
+        }
+        if not found:
+            return [item for item in processes if item["ProcessId"] in wanted]
+        wanted |= found
+
+
+def _window_texts(desktop: Desktop, processes: set[int]) -> list[dict[str, Any]]:
+    """Describe every setup window or box, and every window of ``processes``."""
+    windows = []
+    for window, process in desktop.top_windows():
+        if window.class_name not in (_WIZARD_CLASS, _DIALOG_CLASS) and process not in processes:
+            continue
+        windows.append(
+            {
+                "class": window.class_name,
+                "title": window.text,
+                "process": process,
+                "texts": [
+                    f"{control.class_name}: {control.text}"
+                    for control in desktop.children(window.handle)
+                    # An empty folder field is what a refusal is about.
+                    if control.visible and (control.text or control.class_name in _EDIT_CLASSES)
+                ],
+            }
+        )
+    return windows
+
+
+def _stop_tree(process: subprocess.Popen[bytes]) -> None:
+    """Stop a program this run started, and everything it started itself.
+
+    Setup runs as two processes and datacron as two more: stopping the first one
+    alone would leave the others running beside the next scenario.
+    """
+    taskkill = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "taskkill.exe"
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(  # noqa: S603 - fixed program, a process id of this run
+            [str(taskkill), "/T", "/F", "/PID", str(process.pid)],
+            capture_output=True,
+            check=False,
+            timeout=_DIAGNOSTIC_SECONDS,
+            creationflags=_CREATION_FLAGS,
+        )
+    if process.poll() is None:
+        process.kill()
+    process.wait(timeout=_DIAGNOSTIC_SECONDS)
+
+
+def _describe_and_stop(
+    context: Context,
+    process: subprocess.Popen[bytes],
+    command: str,
+    log: Path | None,
+    reason: str,
+) -> dict[str, Any]:
+    """Record what a program that does not finish shows, then stop its tree.
+
+    It is printed before anything is stopped, since the report may never be
+    collected. A description that cannot be obtained is noted and never keeps
+    the program running.
+    """
+    record: dict[str, Any] = {"command": command, "reason": reason, "log_tail": []}
+    context.stopped.append(record)
+    named = f"scenario {context.scenario}:"
+    tree: list[dict[str, Any]] = []
+    try:
+        _say(f"{named} {reason}: {command}")
+        if log is not None:
+            try:
+                record["log_tail"] = _log_tail(log)
+            except OSError as exc:
+                record["log_error"] = repr(exc)
+                _say(f"{named} the log could not be read: {exc!r}")
+        for line in record["log_tail"]:
+            _say(f"{named} last log line: {line}")
+        try:
+            tree = _process_tree(process.pid)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            record["processes_error"] = repr(exc)
+        record["processes"] = tree
+        for item in tree:
+            _say(f"{named} process {item['ProcessId']}: {item.get('CommandLine')}")
+        try:
+            record["windows"] = _window_texts(_desktop(), {item["ProcessId"] for item in tree})
+        except (OSError, RuntimeError) as exc:
+            record["windows_error"] = repr(exc)
+        for window in record.get("windows", []):
+            _say(f"{named} window {window['title']!r}: {window['texts']}")
+        context.note_progress(command, record["log_tail"])
+    finally:
+        _stop_tree(process)
+        # A child whose parent had already exited is not reached through the tree.
+        for item in tree:
+            if item["ProcessId"] != process.pid:
+                with contextlib.suppress(OSError):
+                    os.kill(item["ProcessId"], signal.SIGTERM)
+    return record
+
+
+def _run_command(
+    context: Context,
+    command: str | list[str],
+    *,
+    log: Path | None = None,
+    env: dict[str, str] | None = None,
+    cwd: Path | None = None,
+    encoding: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run one program of this check to its end, without raising on its code.
+
+    Its output goes to files, not pipes: a surviving child holding a pipe would
+    keep this script waiting after the limit.
+    """
+    seconds = context.limit()
+    shown = command if isinstance(command, str) else " ".join(command)
+    with (
+        tempfile.TemporaryFile() as out,
+        tempfile.TemporaryFile() as err,
+        _followed(context, shown, log),
+    ):
+        process = subprocess.Popen(  # noqa: S603 - hash-verified candidate on a disposable host
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=err,
+            env=context.env if env is None else env,
+            cwd=cwd,
+            creationflags=_CREATION_FLAGS,
+        )
+        try:
+            code = process.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            reason = f"did not finish in {seconds:.0f} s"
+            record = _describe_and_stop(context, process, shown, log, reason)
+            for name, stream in (("stdout", out), ("stderr", err)):
+                stream.seek(0)
+                record[name] = _excerpt(stream.read().decode("utf-8", "replace"))
+            raise ScenarioError(f"{reason}: {shown}", evidence=record) from None
+        texts = []
+        for stream in (out, err):
+            stream.seek(0)
+            raw = stream.read().decode(encoding or locale.getpreferredencoding(False), "replace")
+            texts.append(raw.replace("\r\n", "\n"))
+    return subprocess.CompletedProcess(command, code, texts[0], texts[1])
 
 
 def _install(
@@ -264,6 +591,7 @@ def _install(
     would hand that decision to Python instead of measuring the installer.
     """
     log = destination.with_suffix(".log")
+    _discard_log(log)
     parts = [
         f'"{context.installer}"',
         *_SILENT,
@@ -272,15 +600,7 @@ def _install(
         vault_argument,
         *extra,
     ]
-    return subprocess.run(  # noqa: S603 - hash-verified candidate on a disposable host
-        " ".join(parts),
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=context.timeout,
-        env=context.env,
-        creationflags=_CREATION_FLAGS,
-    )
+    return _run_command(context, " ".join(parts), log=log)
 
 
 def _uninstall(context: Context, destination: Path) -> int:
@@ -305,17 +625,33 @@ def _uninstall_settled(context: Context, destination: Path) -> tuple[int, bool]:
     uninstaller = destination / "unins000.exe"
     if not uninstaller.is_file():
         return -1, False
-    completed = subprocess.run(  # noqa: S603 - the uninstaller this test just installed
-        [str(uninstaller), *_SILENT],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=context.timeout,
-        env=context.env,
-        creationflags=_CREATION_FLAGS,
-    )
-    settled = _wait_until_removed(destination, min(context.timeout, _UNINSTALL_SETTLE_SECONDS))
-    return completed.returncode, settled
+    log = destination.with_suffix(".uninstall.log")
+    command = " ".join([f'"{uninstaller}"', *_SILENT, f'/LOG="{log}"'])
+    seconds = context.limit()
+    _discard_log(log)
+    with _followed(context, command, log):
+        process = subprocess.Popen(  # noqa: S603 - the uninstaller this run installed
+            command, env=context.env, creationflags=_CREATION_FLAGS
+        )
+        try:
+            code = process.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            reason = f"did not finish in {seconds:.0f} s"
+            record = _describe_and_stop(context, process, command, log, reason)
+            raise ScenarioError(f"{reason}: {command}", evidence=record) from None
+        settled = _wait_until_removed(destination, min(context.timeout, _UNINSTALL_SETTLE_SECONDS))
+        # The copy that does the removal outlives the process started here.
+        if not settled and len(_surviving_tree(process.pid)) > 0:
+            _describe_and_stop(context, process, command, log, "the removal did not finish")
+    return code, settled
+
+
+def _surviving_tree(root: int) -> list[dict[str, Any]]:
+    """Return what still runs below ``root``; nothing when that cannot be asked."""
+    try:
+        return [item for item in _process_tree(root) if item["ProcessId"] != root]
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return []
 
 
 def _wait_until_removed(destination: Path, seconds: int) -> bool:
@@ -380,15 +716,7 @@ def _expected_shortcut_arguments(destination: Path, subcommand: str, vault: str)
 def _status_through_the_shortcut(context: Context, arguments: str) -> str:
     """Run what the shortcut runs, with /c so it terminates, and return its output."""
     command = "cmd.exe " + arguments.replace("/s /k", "/s /c", 1)
-    completed = subprocess.run(  # noqa: S603 - the argument string under test
-        command,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=context.timeout,
-        env=context.env,
-        creationflags=_CREATION_FLAGS,
-    )
+    completed = _run_command(context, command)
     return completed.stdout + completed.stderr
 
 
@@ -411,15 +739,14 @@ def scenario_ampersand_vault(context: Context) -> dict[str, Any]:
     vault = context.root / "notes&more"
     vault.mkdir()
     destination = context.root / "app-ampersand"
-    installed = _install(context, destination=destination, vault_argument=f'/VAULT="{vault}"')
-    if installed.returncode != 0:
-        raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
-
     evidence: dict[str, Any] = {"vault": str(vault), "shortcuts": {}}
     try:
+        installed = _install(context, destination=destination, vault_argument=f'/VAULT="{vault}"')
+        if installed.returncode != 0:
+            raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
         for name, subcommand in (("Datacron Status", "status"), ("Datacron Setup", "setup")):
             shortcut = _start_menu_shortcut(name)
-            arguments = _shortcut_arguments(shortcut, context.timeout)
+            arguments = _shortcut_arguments(context, shortcut)
             expected = _expected_shortcut_arguments(destination, subcommand, str(vault))
             if arguments != expected:
                 raise ScenarioError(f"{name} carries {arguments!r}, expected {expected!r}")
@@ -447,18 +774,17 @@ def scenario_trailing_backslash(context: Context) -> dict[str, Any]:
     vault = context.root / "trailing"
     vault.mkdir()
     destination = context.root / "app-trailing"
-    installed = _install(context, destination=destination, vault_argument=f'/VAULT="{vault}\\"')
-    if installed.returncode != 0:
-        raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
-
     evidence: dict[str, Any] = {"vault_as_typed": f"{vault}\\"}
     try:
+        installed = _install(context, destination=destination, vault_argument=f'/VAULT="{vault}\\"')
+        if installed.returncode != 0:
+            raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
         recorded = _registry_value(_STATE_KEY, _VAULT_VALUE)
         if recorded != str(vault):
             raise ScenarioError(f"the recorded vault is {recorded!r}, expected {str(vault)!r}")
         evidence["recorded_vault"] = recorded
         for name, subcommand in (("Datacron Status", "status"), ("Datacron Setup", "setup")):
-            arguments = _shortcut_arguments(_start_menu_shortcut(name), context.timeout)
+            arguments = _shortcut_arguments(context, _start_menu_shortcut(name))
             expected = _expected_shortcut_arguments(destination, subcommand, str(vault))
             if arguments != expected:
                 raise ScenarioError(f"{name} carries {arguments!r}, expected {expected!r}")
@@ -487,7 +813,11 @@ def scenario_quote_in_vault_path(context: Context) -> dict[str, Any]:
         )
     ):
         destination = context.root / f"app-quoted-{index}"
-        installed = _install(context, destination=destination, vault_argument=spelling)
+        try:
+            installed = _install(context, destination=destination, vault_argument=spelling)
+        except ScenarioError:
+            _uninstall(context, destination)
+            raise
         footprint = _footprint(destination)
         recorded = footprint["recorded_vault"]
         delivered = recorded is not None and '"' in recorded
@@ -528,15 +858,21 @@ def scenario_user_path_entry_is_preserved(context: Context) -> dict[str, Any]:
 
     vault = context.root / "path-vault"
     vault.mkdir()
-    installed = _install(context, destination=destination, vault_argument=f'/VAULT="{vault}"')
-    if installed.returncode != 0:
+    try:
+        try:
+            installed = _install(
+                context, destination=destination, vault_argument=f'/VAULT="{vault}"'
+            )
+            if installed.returncode != 0:
+                raise ScenarioError(
+                    f"the installation failed with exit code {installed.returncode}"
+                )
+            receipt = _registry_value(_STATE_KEY, _PATH_RECEIPT_VALUE)
+        finally:
+            uninstall_code = _uninstall(context, destination)
+        after = _registry_value(_ENVIRONMENT_KEY, "Path") or ""
+    finally:
         _set_user_path(before)
-        raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
-
-    receipt = _registry_value(_STATE_KEY, _PATH_RECEIPT_VALUE)
-    uninstall_code = _uninstall(context, destination)
-    after = _registry_value(_ENVIRONMENT_KEY, "Path") or ""
-    _set_user_path(before)
     if str(destination).casefold() not in after.casefold():
         raise ScenarioError("uninstalling removed a PATH entry the installer did not add")
     return {
@@ -547,19 +883,23 @@ def scenario_user_path_entry_is_preserved(context: Context) -> dict[str, Any]:
 
 
 def scenario_superseded_unregistration_warns(context: Context) -> dict[str, Any]:
-    """A failed unregistration of a superseded vault is a warning, not exit 20."""
+    """A failed unregistration of a superseded vault is a warning, not exit 20.
+
+    Only the files inside the superseded folder are unregistered, so the failure
+    is provoked there: a project configuration that is not JSON.
+    """
     first_vault = context.root / "first-vault"
     first_vault.mkdir()
     destination = context.root / "app-superseded"
-    first = _install(context, destination=destination, vault_argument=f'/VAULT="{first_vault}"')
-    if first.returncode != 0:
-        raise ScenarioError(f"the first installation failed with exit code {first.returncode}")
-
     evidence: dict[str, Any] = {}
     try:
-        unreachable = "Z:\\datacron-does-not-exist"
-        _set_registry_string(_STATE_KEY, _VAULT_VALUE, unreachable)
-        evidence["superseded_vault"] = unreachable
+        first = _install(context, destination=destination, vault_argument=f'/VAULT="{first_vault}"')
+        if first.returncode != 0:
+            raise ScenarioError(f"the first installation failed with exit code {first.returncode}")
+        superseded = _vault_folder(context, "superseded-vault")
+        (superseded / ".mcp.json").write_text("{ not json", encoding="utf-8")
+        _set_registry_string(_STATE_KEY, _VAULT_VALUE, str(superseded))
+        evidence["superseded_vault"] = str(superseded)
 
         second_vault = context.root / "second-vault"
         second_vault.mkdir()
@@ -573,19 +913,58 @@ def scenario_superseded_unregistration_warns(context: Context) -> dict[str, Any]
         evidence["reported_as_warning"] = "Datacron post-install warning" in text
         if second.returncode != 0:
             raise ScenarioError(f"a superseded vault left the install at exit {second.returncode}")
-        if evidence["unregistration_failed"]:
-            if not evidence["reported_as_warning"]:
-                raise ScenarioError("the failed unregistration was not reported as a warning")
-        else:
-            # Pointing the recorded vault at an unreachable drive was meant to
-            # make `datacron unregister` exit non-zero. It did not, so the
-            # install stayed at exit 0 for the ordinary reason and the warning
-            # path was never entered. Passing on that would claim the fix was
-            # measured when only its absence was.
-            evidence["inconclusive"] = True
-            evidence["note"] = "the unregistration succeeded, so the warning path was not exercised"
+        if not evidence["unregistration_failed"]:
+            raise ScenarioError(
+                "the unregistration did not fail, so the warning path was not measured"
+            )
+        if not evidence["reported_as_warning"]:
+            raise ScenarioError("the failed unregistration was not reported as a warning")
     finally:
         evidence["uninstall_exit_code"] = _uninstall(context, destination)
+    return evidence
+
+
+def _entry_vault(config: Path) -> str | None:
+    """Return the vault the Datacron entry of a JSON client configuration names."""
+    if not config.is_file():
+        return None
+    servers = json.loads(config.read_text(encoding="utf-8")).get("mcpServers", {})
+    value = servers.get("datacron", {}).get("env", {}).get("DATACRON_VAULT_ROOT")
+    return None if value is None else str(value)
+
+
+def scenario_refused_folder_change_keeps_the_previous_one(context: Context) -> dict[str, Any]:
+    """A setup refused after a change of folder leaves the assistants and the record alone."""
+    kept = _vault_folder(context, "kept-vault")
+    refused = _vault_folder(context, "refused-vault")
+    outside = _vault_folder(context, "outside-runbooks")
+    # One assistant for setup to write, on a machine that has none.
+    cursor = Path.home() / ".cursor"
+    created = not cursor.exists()
+    cursor.mkdir(exist_ok=True)
+    destination = context.root / "app-refused-change"
+    try:
+        first = _install(context, destination=destination, vault_argument=f'/VAULT="{kept}"')
+        if first.returncode != 0:
+            raise ScenarioError(f"the first installation failed with exit code {first.returncode}")
+        second = _install(
+            context,
+            destination=destination,
+            vault_argument=f'/VAULT="{refused}"',
+            extra=(f'/RUNBOOKVAULT="{outside}"',),
+        )
+        recorded = _registry_value(_STATE_KEY, _VAULT_VALUE)
+        named = _entry_vault(cursor / "mcp.json")
+        evidence = {"exit_code": second.returncode, "recorded": recorded, "entry": named}
+        if second.returncode != _SETUP_FAILED_EXIT:
+            raise ScenarioError("setup did not refuse the folders", evidence=evidence)
+        for label, value in (("recorded folder", recorded), ("assistant entry", named)):
+            if value is None or not _same_location(Path(value), kept):
+                raise ScenarioError(f"the {label} moved to {value!r}", evidence=evidence)
+    finally:
+        _uninstall(context, destination)
+        if created:
+            shutil.rmtree(cursor, ignore_errors=True)
     return evidence
 
 
@@ -596,15 +975,11 @@ def scenario_silent_without_vault(context: Context) -> dict[str, Any]:
     command = " ".join(
         [f'"{context.installer}"', *_SILENT, f'/LOG="{log}"', f'/DIR="{destination}"']
     )
-    completed = subprocess.run(  # noqa: S603 - hash-verified candidate, disposable host
-        command,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=context.timeout,
-        env=context.env,
-        creationflags=_CREATION_FLAGS,
-    )
+    try:
+        completed = _run_command(context, command, log=log)
+    except ScenarioError:
+        _uninstall(context, destination)
+        raise
     footprint = _footprint(destination)
     if completed.returncode == 0:
         _uninstall(context, destination)
@@ -617,6 +992,525 @@ def scenario_silent_without_vault(context: Context) -> dict[str, Any]:
         "returned_within_timeout": True,
         "footprint": footprint,
     }
+
+
+@dataclass(frozen=True)
+class Control:
+    """One window of the running wizard, as read at the time of the call."""
+
+    handle: int
+    class_name: str
+    text: str
+    visible: bool = True
+    enabled: bool = True
+
+    @property
+    def label(self) -> str:
+        """Return the text without the accelerator marker."""
+        return self.text.replace("&", "").strip(" >")
+
+
+class Desktop(Protocol):
+    """The few window operations the wizard driver needs; tests supply a fake."""
+
+    def top_windows(self) -> list[tuple[Control, int]]:
+        """Return the visible top-level windows with the id of their process."""
+
+    def children(self, handle: int) -> list[Control]:
+        """Return every descendant window of ``handle``."""
+
+    def click(self, control: Control) -> None:
+        """Post the click notification of a button or check box."""
+
+    def set_text(self, control: Control, value: str) -> None:
+        """Replace the text of an edit field."""
+
+    def is_checked(self, control: Control) -> bool:
+        """Tell whether a check box is ticked."""
+
+    def choose_option(self, control: Control, index: int) -> None:
+        """Select one radio entry of an option list."""
+
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    _WM_SETTEXT: Final[int] = 0x000C
+    _WM_GETTEXT: Final[int] = 0x000D
+    _WM_KEYDOWN: Final[int] = 0x0100
+    _WM_KEYUP: Final[int] = 0x0101
+    _WM_COMMAND: Final[int] = 0x0111
+    _BM_GETCHECK: Final[int] = 0x00F0
+    _LB_SETCURSEL: Final[int] = 0x0186
+    _VK_SPACE: Final[int] = 0x20
+    _SMTO_ABORTIFHUNG: Final[int] = 0x0002
+    _MESSAGE_TIMEOUT_MS: Final[int] = 5000
+    _TEXT_CHARS: Final[int] = 4096
+
+    class _Win32Desktop:
+        """Standard library only: the wizard's controls are ordinary windows."""
+
+        def __init__(self) -> None:
+            self._user32 = ctypes.WinDLL("user32", use_last_error=True)
+            self._callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+            self._user32.EnumWindows.argtypes = [self._callback, wintypes.LPARAM]
+            self._user32.EnumChildWindows.argtypes = [
+                wintypes.HWND,
+                self._callback,
+                wintypes.LPARAM,
+            ]
+            self._user32.SendMessageTimeoutW.argtypes = [
+                wintypes.HWND,
+                wintypes.UINT,
+                wintypes.WPARAM,
+                ctypes.c_void_p,
+                wintypes.UINT,
+                wintypes.UINT,
+                ctypes.POINTER(ctypes.c_size_t),
+            ]
+            self._user32.PostMessageW.argtypes = [
+                wintypes.HWND,
+                wintypes.UINT,
+                wintypes.WPARAM,
+                wintypes.LPARAM,
+            ]
+            self._user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+            self._user32.IsWindowVisible.argtypes = [wintypes.HWND]
+            self._user32.IsWindowEnabled.argtypes = [wintypes.HWND]
+            self._user32.GetParent.argtypes = [wintypes.HWND]
+            self._user32.GetParent.restype = wintypes.HWND
+            self._user32.GetWindowThreadProcessId.argtypes = [
+                wintypes.HWND,
+                ctypes.POINTER(wintypes.DWORD),
+            ]
+
+        def _send(self, handle: int, message: int, wparam: int, lparam: object) -> int:
+            result = ctypes.c_size_t(0)
+            self._user32.SendMessageTimeoutW(
+                handle,
+                message,
+                wparam,
+                lparam,
+                _SMTO_ABORTIFHUNG,
+                _MESSAGE_TIMEOUT_MS,
+                ctypes.byref(result),
+            )
+            return int(result.value)
+
+        def _control(self, handle: int) -> Control:
+            name = ctypes.create_unicode_buffer(256)
+            self._user32.GetClassNameW(handle, name, len(name))
+            text = ctypes.create_unicode_buffer(_TEXT_CHARS)
+            self._send(handle, _WM_GETTEXT, len(text), ctypes.cast(text, ctypes.c_void_p))
+            return Control(
+                handle,
+                name.value,
+                text.value,
+                visible=bool(self._user32.IsWindowVisible(handle)),
+                enabled=bool(self._user32.IsWindowEnabled(handle)),
+            )
+
+        def _handles(self, parent: int | None) -> list[int]:
+            found: list[int] = []
+
+            def collect(handle: int, _parameter: int) -> bool:
+                found.append(handle)
+                return True
+
+            callback = self._callback(collect)
+            if parent is None:
+                self._user32.EnumWindows(callback, 0)
+            else:
+                self._user32.EnumChildWindows(parent, callback, 0)
+            return found
+
+        def top_windows(self) -> list[tuple[Control, int]]:
+            windows: list[tuple[Control, int]] = []
+            for handle in self._handles(None):
+                if not self._user32.IsWindowVisible(handle):
+                    continue
+                process = wintypes.DWORD(0)
+                self._user32.GetWindowThreadProcessId(handle, ctypes.byref(process))
+                windows.append((self._control(handle), int(process.value)))
+            return windows
+
+        def children(self, handle: int) -> list[Control]:
+            return [self._control(child) for child in self._handles(handle)]
+
+        def click(self, control: Control) -> None:
+            # Posted, never sent: a click can open a message box, and a sent
+            # message would not return before that box is closed.
+            parent = self._user32.GetParent(control.handle)
+            self._user32.PostMessageW(parent, _WM_COMMAND, 0, control.handle)
+
+        def set_text(self, control: Control, value: str) -> None:
+            buffer = ctypes.create_unicode_buffer(value)
+            self._send(control.handle, _WM_SETTEXT, 0, ctypes.cast(buffer, ctypes.c_void_p))
+
+        def is_checked(self, control: Control) -> bool:
+            return self._send(control.handle, _BM_GETCHECK, 0, None) == 1
+
+        def choose_option(self, control: Control, index: int) -> None:
+            self._send(control.handle, _LB_SETCURSEL, index, None)
+            self._user32.PostMessageW(control.handle, _WM_KEYDOWN, _VK_SPACE, 0)
+            self._user32.PostMessageW(control.handle, _WM_KEYUP, _VK_SPACE, 0)
+
+
+def _desktop() -> Desktop:
+    if sys.platform == "win32":
+        return _Win32Desktop()
+    raise RuntimeError(_WINDOWS_ONLY)
+
+
+class Wizard:
+    """Drive one visible setup, waiting on what it shows rather than on the clock."""
+
+    def __init__(
+        self,
+        desktop: Desktop,
+        running: Callable[[], bool],
+        *,
+        timeout: float,
+        step: float = _PAGE_STEP_SECONDS,
+        poll: float = _WIZARD_POLL_SECONDS,
+    ) -> None:
+        self._desktop = desktop
+        self._running = running
+        self._deadline = time.monotonic() + timeout
+        self._step = step
+        self._poll = poll
+        self._handle = 0
+        self._process = 0
+        self.pages: list[list[str]] = []
+
+    def _wait(self, condition: Callable[[], bool], what: str, seconds: float) -> None:
+        deadline = min(self._deadline, time.monotonic() + seconds)
+        while not condition():
+            if time.monotonic() >= deadline:
+                raise ScenarioError(f"timed out waiting for {what}", evidence=self.snapshot())
+            time.sleep(self._poll)
+
+    def _find_wizard(self) -> bool:
+        for window, process in self._desktop.top_windows():
+            if window.class_name == _WIZARD_CLASS:
+                self._handle, self._process = window.handle, process
+                return True
+        return False
+
+    def open(self) -> None:
+        self._wait(self._find_wizard, "the setup wizard", self._step)
+
+    def controls(self, *class_names: str) -> list[Control]:
+        return [
+            control
+            for control in self._desktop.children(self._handle)
+            if control.class_name in class_names and control.visible
+        ]
+
+    def page(self) -> list[str]:
+        """Return the texts that tell one page from another."""
+        return sorted(control.text for control in self.controls(_STATIC_CLASS) if control.text)
+
+    def message_box(self) -> list[str] | None:
+        """Return the texts of a box the setup opened, or None."""
+        for window, process in self._desktop.top_windows():
+            if window.class_name == _DIALOG_CLASS and process == self._process:
+                inner = self._desktop.children(window.handle)
+                return [window.text, *(control.text for control in inner if control.text)]
+        return None
+
+    def _forward_button(self) -> Control | None:
+        buttons = self.controls(_BUTTON_CLASS)
+        for label in _FORWARD_BUTTONS:
+            for button in buttons:
+                if button.label == label and button.enabled:
+                    return button
+        return None
+
+    def forward(self) -> list[str] | None:
+        """Press Next, Install or Finish once; return a message box if one answers."""
+        self._wait(
+            lambda: (
+                not self._running()
+                or self.message_box() is not None
+                or self._forward_button() is not None
+            ),
+            "a Next, Install or Finish button",
+            self._deadline - time.monotonic(),
+        )
+        box = self.message_box()
+        if box is not None:
+            return box
+        button = self._forward_button()
+        if button is None:
+            if not self._running():
+                return None
+            raise ScenarioError("the forward button vanished", evidence=self.snapshot())
+        before = self.page()
+        self.pages.append(before)
+        self._desktop.click(button)
+        if button.label == _FORWARD_BUTTONS[-1]:
+            self._wait(lambda: not self._running(), "setup to exit", self._step)
+            return None
+        self._wait(
+            lambda: self.message_box() is not None or self.page() != before,
+            "the next page",
+            self._step,
+        )
+        return self.message_box()
+
+    def forward_until(self, title: str | None) -> None:
+        """Advance until ``title`` is shown, or until setup exits when None.
+
+        A message box on the way is a refusal the caller did not ask for.
+        """
+        while self._running():
+            if title is not None and title in self.page():
+                return
+            box = self.forward()
+            if box is not None:
+                raise ScenarioError(
+                    f"the wizard stopped on a message box: {box}", evidence=self.snapshot()
+                )
+        if title is not None:
+            raise ScenarioError(f"setup exited before the page {title!r}")
+
+    def checkbox(self, label: str) -> Control:
+        for control in self.controls(_CHECKBOX_CLASS):
+            if control.label == label:
+                return control
+        raise ScenarioError(f"no check box {label!r} on this page", evidence=self.snapshot())
+
+    def is_checked(self, control: Control) -> bool:
+        return self._desktop.is_checked(control)
+
+    def toggle(self, control: Control) -> None:
+        before = self._desktop.is_checked(control)
+        self._desktop.click(control)
+        self._wait(
+            lambda: self._desktop.is_checked(control) is not before,
+            f"the check box {control.label!r} to change",
+            self._step,
+        )
+
+    def empty_first_folder(self) -> None:
+        fields = self.controls(*_EDIT_CLASSES)
+        if not fields:
+            raise ScenarioError("this page has no folder field", evidence=self.snapshot())
+        self._desktop.set_text(fields[0], "")
+
+    def choose_option(self, index: int) -> None:
+        lists = self.controls(_OPTION_LIST_CLASS)
+        if not lists:
+            raise ScenarioError("this page has no option list", evidence=self.snapshot())
+        self._desktop.choose_option(lists[0], index)
+
+    def snapshot(self) -> dict[str, Any]:
+        """Keep every setup window and its texts: a failed run cannot be watched."""
+        return {
+            "windows": _window_texts(self._desktop, set()),
+            "pages_left": list(self.pages),
+        }
+
+
+def _log_tail(log: Path) -> list[str]:
+    if not log.is_file():
+        return []
+    return log.read_text(encoding="utf-8", errors="replace").splitlines()[-_LOG_TAIL_LINES:]
+
+
+def _click_through(
+    context: Context,
+    destination: Path,
+    drive: Callable[[Wizard], None],
+    *,
+    extra: tuple[str, ...],
+    expect_exit: int | None = 0,
+) -> dict[str, Any]:
+    """Start the visible wizard, hand it to ``drive`` and always close it."""
+    log = destination.with_suffix(".interactive.log")
+    command = " ".join(
+        [
+            f'"{context.installer}"',
+            "/LANG=english",
+            "/SP-",
+            "/NORESTART",
+            f'/LOG="{log}"',
+            f'/DIR="{destination}"',
+            *extra,
+        ]
+    )
+    _discard_log(log)
+    with _followed(context, command, log):
+        process = subprocess.Popen(  # noqa: S603 - hash-verified candidate on a disposable host
+            command, env=context.env
+        )
+        try:
+            wizard = Wizard(_desktop(), lambda: process.poll() is None, timeout=context.limit())
+            try:
+                wizard.open()
+                drive(wizard)
+            except ScenarioError as exc:
+                evidence = {**(exc.evidence or {}), "installer_log_tail": _log_tail(log)}
+                raise ScenarioError(str(exc), evidence=evidence) from exc
+        finally:
+            if process.poll() is None:
+                _stop_tree(process)
+    if expect_exit is not None and process.returncode != expect_exit:
+        raise ScenarioError(
+            f"setup exited with {process.returncode}",
+            evidence={"installer_log_tail": _log_tail(log)},
+        )
+    return {"pages_left": len(wizard.pages), "exit_code": process.returncode}
+
+
+def _vault_folder(context: Context, name: str) -> Path:
+    folder = context.root / name
+    folder.mkdir()
+    return folder
+
+
+def scenario_wizard_default_choices(context: Context) -> dict[str, Any]:
+    """A new user presses Next to the end without changing anything."""
+    vault = _vault_folder(context, "default-vault")
+    destination = context.root / "app-default"
+    try:
+        evidence = _click_through(
+            context,
+            destination,
+            lambda wizard: wizard.forward_until(None),
+            extra=(f'/VAULT="{vault}"',),
+        )
+        recorded = _registry_value(_STATE_KEY, _VAULT_VALUE)
+        if recorded is None or not _same_location(Path(recorded), vault):
+            raise ScenarioError(f"the recorded vault is {recorded!r}, expected {str(vault)!r}")
+        for name in (_MEMORY_VAULT_VALUE, _RUNBOOK_VAULT_VALUE):
+            value = _registry_value(_STATE_KEY, name)
+            if value is not None:
+                raise ScenarioError(f"default choices recorded {name} = {value!r}")
+    finally:
+        _uninstall(context, destination)
+    return evidence
+
+
+def scenario_wizard_unticked_memory_box(context: Context) -> dict[str, Any]:
+    """Unticking the separate memory folder is the way back to one folder."""
+    vault = _vault_folder(context, "docs-vault")
+    memory = _vault_folder(context, "memory-vault")
+    destination = context.root / "app-memory"
+    try:
+        installed = _install(
+            context,
+            destination=destination,
+            vault_argument=f'/VAULT="{vault}"',
+            extra=(f'/MEMORYVAULT="{memory}"',),
+        )
+        if installed.returncode != 0:
+            raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
+        if _registry_value(_STATE_KEY, _MEMORY_VAULT_VALUE) is None:
+            raise ScenarioError("the memory folder was not recorded, so nothing can be measured")
+
+        def untick(wizard: Wizard) -> None:
+            box = wizard.checkbox(_MEMORY_CHECKBOX_LABEL)
+            if not wizard.is_checked(box):
+                raise ScenarioError("the recorded memory folder did not tick its box")
+            wizard.toggle(box)
+            wizard.forward_until(None)
+
+        evidence = _click_through(context, destination, untick, extra=(f'/VAULT="{vault}"',))
+        left = _registry_value(_STATE_KEY, _MEMORY_VAULT_VALUE)
+        if left is not None:
+            raise ScenarioError(f"the memory folder is still recorded: {left!r}")
+    finally:
+        _uninstall(context, destination)
+    return evidence
+
+
+def scenario_wizard_empty_folder_refused(context: Context) -> dict[str, Any]:
+    """Negative control: proves that this check can see a refusal."""
+    vault = _vault_folder(context, "refused-vault")
+    destination = context.root / "app-refused"
+    refusal: list[str] = []
+
+    def empty(wizard: Wizard) -> None:
+        first = wizard.page()
+        wizard.empty_first_folder()
+        box = wizard.forward()
+        if box is None:
+            raise ScenarioError("an empty notes folder was accepted", evidence=wizard.snapshot())
+        refusal.extend(box)
+        if wizard.page() != first:
+            raise ScenarioError("the refusal left the page", evidence=wizard.snapshot())
+
+    # The wizard is closed by force while its box is open, so there is no exit code to hold.
+    evidence = _click_through(
+        context, destination, empty, extra=(f'/VAULT="{vault}"',), expect_exit=None
+    )
+    if (destination / "datacron.exe").exists():
+        _uninstall(context, destination)
+        raise ScenarioError("a refused page still installed the application")
+    return {**evidence, "refusal": refusal}
+
+
+def scenario_wizard_keep_after_resetconfig(context: Context) -> dict[str, Any]:
+    """/RESETCONFIG only preselects: choosing Keep must leave VAULT.yaml alone."""
+    vault = _vault_folder(context, "keep-vault")
+    destination = context.root / "app-keep"
+    try:
+        installed = _install(context, destination=destination, vault_argument=f'/VAULT="{vault}"')
+        if installed.returncode != 0:
+            raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
+        config = vault / ".datacron" / "VAULT.yaml"
+        # A reset writes the same default bytes: mark them so it cannot go unnoticed.
+        config.write_bytes(config.read_bytes() + b"# kept by the wizard check\n")
+        before = digest(config)
+
+        def keep(wizard: Wizard) -> None:
+            wizard.forward_until(_REINSTALL_PAGE_TITLE)
+            wizard.choose_option(0)
+            wizard.forward_until(None)
+
+        evidence = _click_through(
+            context, destination, keep, extra=(f'/VAULT="{vault}"', "/RESETCONFIG")
+        )
+        if digest(config) != before:
+            raise ScenarioError("choosing Keep did not keep the configuration")
+    finally:
+        _uninstall(context, destination)
+    return evidence
+
+
+def scenario_wizard_update_reaches_the_folder_probe(context: Context) -> dict[str, Any]:
+    """An update without /VAULT= asks the payload which folder the assistants use.
+
+    Every other scenario passes /VAULT=, which skips the question and the probe.
+    """
+    vault = _vault_folder(context, "probe-vault")
+    destination = context.root / "app-probe"
+    try:
+        installed = _install(context, destination=destination, vault_argument=f'/VAULT="{vault}"')
+        if installed.returncode != 0:
+            raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
+        evidence = _click_through(
+            context, destination, lambda wizard: wizard.forward_until(None), extra=()
+        )
+        log = destination.with_suffix(".interactive.log")
+        text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+        lines = [line for line in text.splitlines() if _PROBE_LOG_MARK in line]
+        evidence["probe_log"] = lines
+        failures = [mark for mark in _PROBE_LOG_FAILURES if mark in text]
+        if not lines or failures:
+            raise ScenarioError(
+                f"the folder probe did not run cleanly: {failures}",
+                evidence={"installer_log_tail": _log_tail(log)},
+            )
+        recorded = _registry_value(_STATE_KEY, _VAULT_VALUE)
+        if recorded is None or not _same_location(Path(recorded), vault):
+            raise ScenarioError(f"the recorded vault is {recorded!r}, expected {str(vault)!r}")
+    finally:
+        _uninstall(context, destination)
+    return evidence
 
 
 async def smoke(executable: Path, vault: Path, env: dict[str, str]) -> dict[str, Any]:
@@ -645,7 +1539,7 @@ async def smoke(executable: Path, vault: Path, env: dict[str, str]) -> dict[str,
 
 
 async def bounded_smoke(
-    executable: Path, vault: Path, env: dict[str, str], seconds: int
+    executable: Path, vault: Path, env: dict[str, str], seconds: float
 ) -> dict[str, Any]:
     async with asyncio.timeout(seconds):
         return await smoke(executable, vault, env)
@@ -660,18 +1554,18 @@ def scenario_install_reinstall_and_serve(context: Context) -> dict[str, Any]:
     before = digest(fixture)
     destination = context.root / "app-smoke"
 
-    first_run = _install(
-        context, destination=destination, vault_argument=f'/VAULT="{vault}"', extra=("/INDEX",)
-    )
-    if first_run.returncode != 0:
-        raise ScenarioError(f"the installation failed with exit code {first_run.returncode}")
     config = vault / ".datacron" / "VAULT.yaml"
-    config_before = digest(config)
     executable = destination / "datacron.exe"
     evidence: dict[str, Any] = {}
     try:
+        first_run = _install(
+            context, destination=destination, vault_argument=f'/VAULT="{vault}"', extra=("/INDEX",)
+        )
+        if first_run.returncode != 0:
+            raise ScenarioError(f"the installation failed with exit code {first_run.returncode}")
+        config_before = digest(config)
         evidence["first_install"] = asyncio.run(
-            bounded_smoke(executable, vault, context.env, context.timeout)
+            bounded_smoke(executable, vault, context.env, context.limit())
         )
         second_run = _install(
             context,
@@ -682,7 +1576,7 @@ def scenario_install_reinstall_and_serve(context: Context) -> dict[str, Any]:
         if second_run.returncode != 0:
             raise ScenarioError(f"the reinstall failed with exit code {second_run.returncode}")
         evidence["reinstall"] = asyncio.run(
-            bounded_smoke(executable, vault, context.env, context.timeout)
+            bounded_smoke(executable, vault, context.env, context.limit())
         )
         if digest(config) != config_before or digest(fixture) != before:
             raise ScenarioError("Reinstallation changed vault configuration or fixture bytes")
@@ -810,16 +1704,12 @@ def _doctor_runtime_details(
     JSON is read whatever it was. The working directory is the scenario root:
     Windows looks in it for a bare ``rg`` before it looks at PATH.
     """
-    completed = subprocess.run(  # noqa: S603 - the binary this test just installed
+    completed = _run_command(
+        context,
         [str(executable), "doctor", "--vault", str(vault), "--json"],
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-        timeout=context.timeout,
         env=environment,
         cwd=context.root,
-        creationflags=_CREATION_FLAGS,
+        encoding="utf-8",
     )
     try:
         report = json.loads(completed.stdout)
@@ -850,7 +1740,7 @@ def _doctor_runtime_details(
 
 
 async def regex_probe(
-    executable: Path, vault: Path, env: dict[str, str], cwd: Path, seconds: int
+    executable: Path, vault: Path, env: dict[str, str], cwd: Path, seconds: float
 ) -> dict[str, Any]:
     """Call ``search_regex`` with the probe pattern through a fresh MCP session."""
     params = StdioServerParameters(
@@ -876,7 +1766,7 @@ async def regex_probe(
 
 
 def _run_regex_probe(
-    executable: Path, vault: Path, env: dict[str, str], cwd: Path, seconds: int
+    executable: Path, vault: Path, env: dict[str, str], cwd: Path, seconds: float
 ) -> dict[str, Any]:
     """Run ``regex_probe`` and fold any client-side failure into ``RuntimeError``.
 
@@ -949,17 +1839,21 @@ def scenario_bundled_ripgrep_used(context: Context) -> dict[str, Any]:
     expected_notices = _require(context.ripgrep_notices_sha256, _OPTION_RIPGREP_NOTICES_SHA256)
     vault, _fixture = _write_canary_vault(context, "ripgrep-vault")
     destination = context.root / "app-ripgrep"
-    installed = _install(
-        context, destination=destination, vault_argument=f'/VAULT="{vault}"', extra=("/INDEX",)
-    )
-    if installed.returncode != 0:
-        raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
-
     ripgrep_folder = destination / _RIPGREP_DIR
     executable = destination / "datacron.exe"
     evidence: dict[str, Any] = {}
     try:
         try:
+            installed = _install(
+                context,
+                destination=destination,
+                vault_argument=f'/VAULT="{vault}"',
+                extra=("/INDEX",),
+            )
+            if installed.returncode != 0:
+                raise ScenarioError(
+                    f"the installation failed with exit code {installed.returncode}"
+                )
             evidence["rg_sha256"] = _assert_digest(
                 ripgrep_folder / _RIPGREP_EXE, expected_exe, "the bundled rg.exe"
             )
@@ -993,7 +1887,7 @@ def scenario_bundled_ripgrep_used(context: Context) -> dict[str, Any]:
                 raise ScenarioError(f"doctor reports the ripgrep path {reported_path!r}")
 
             payload = _run_regex_probe(
-                executable, vault, environment, context.root, context.timeout
+                executable, vault, environment, context.root, context.limit()
             )
             summary = _probe_summary(payload)
             evidence["regex_probe"] = summary
@@ -1038,17 +1932,18 @@ def scenario_no_ripgrep_overlay_removes_bundled_copy(context: Context) -> dict[s
     vault, _fixture = _write_canary_vault(context, "overlay-vault")
     destination = context.root / "app-overlay"
     vault_argument = f'/VAULT="{vault}"'
-    first = _install(
-        context, destination=destination, vault_argument=vault_argument, extra=("/INDEX",)
-    )
-    if first.returncode != 0:
-        raise ScenarioError(f"the ripgrep installation failed with exit code {first.returncode}")
-
     ripgrep_folder = destination / _RIPGREP_DIR
     executable = destination / "datacron.exe"
     evidence: dict[str, Any] = {}
     try:
         try:
+            first = _install(
+                context, destination=destination, vault_argument=vault_argument, extra=("/INDEX",)
+            )
+            if first.returncode != 0:
+                raise ScenarioError(
+                    f"the ripgrep installation failed with exit code {first.returncode}"
+                )
             if not (ripgrep_folder / _RIPGREP_EXE).is_file():
                 raise ScenarioError("the installer under test did not bundle ripgrep to begin with")
             evidence["bundled_before_overlay"] = True
@@ -1086,7 +1981,7 @@ def scenario_no_ripgrep_overlay_removes_bundled_copy(context: Context) -> dict[s
                 raise ScenarioError(f"doctor reports the ripgrep source {source!r}, not 'missing'")
 
             payload = _run_regex_probe(
-                executable, vault, environment, context.root, context.timeout
+                executable, vault, environment, context.root, context.limit()
             )
             summary = _probe_summary(payload)
             evidence["regex_probe"] = summary
@@ -1112,6 +2007,10 @@ _SCENARIOS: Final[tuple[tuple[str, Callable[[Context], dict[str, Any]]], ...]] =
     ("quote_in_vault_path_refused", scenario_quote_in_vault_path),
     ("user_path_entry_preserved", scenario_user_path_entry_is_preserved),
     ("superseded_unregistration_warns", scenario_superseded_unregistration_warns),
+    (
+        "refused_folder_change_keeps_the_previous_one",
+        scenario_refused_folder_change_keeps_the_previous_one,
+    ),
     ("silent_without_vault_refused", scenario_silent_without_vault),
 )
 
@@ -1134,6 +2033,17 @@ _OPTIONAL_SCENARIOS: Final[
 )
 
 
+# Run by --interactive only: they show the wizard, so they are kept apart from the
+# silent round trip and report to their own file.
+_INTERACTIVE_SCENARIOS: Final[tuple[tuple[str, Callable[[Context], dict[str, Any]]], ...]] = (
+    ("wizard_default_choices_install", scenario_wizard_default_choices),
+    ("wizard_unticked_memory_box_returns_to_one_folder", scenario_wizard_unticked_memory_box),
+    ("wizard_empty_notes_folder_refused", scenario_wizard_empty_folder_refused),
+    ("wizard_keep_after_resetconfig", scenario_wizard_keep_after_resetconfig),
+    ("wizard_update_reaches_the_folder_probe", scenario_wizard_update_reaches_the_folder_probe),
+)
+
+
 def _clean_environment() -> dict[str, str]:
     """Serve from a PATH that cannot reach a development Python or this checkout."""
     env = {
@@ -1152,7 +2062,18 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--report", required=True, type=Path)
     parser.add_argument("--allow-install", action="store_true")
+    parser.add_argument(
+        "--interactive",
+        action="store_true",
+        help="Click through the visible wizard instead of running the silent scenarios.",
+    )
     parser.add_argument("--timeout", type=int, default=_DEFAULT_TIMEOUT)
+    parser.add_argument(
+        "--total-timeout",
+        type=int,
+        default=_DEFAULT_TOTAL_TIMEOUT,
+        help="Seconds for the whole run; scenarios not reached are reported as failed.",
+    )
     parser.add_argument(
         "--only",
         action="append",
@@ -1194,7 +2115,7 @@ def _missing_options(arguments: argparse.Namespace, required: tuple[str, ...]) -
 
 def _validate_arguments(parser: argparse.ArgumentParser, arguments: argparse.Namespace) -> None:
     """Refuse inconsistent options before anything is installed."""
-    if arguments.timeout < 1:
+    if arguments.timeout < 1 or arguments.total_timeout < 1:
         parser.error("timeout must be positive")
     if (arguments.no_ripgrep_installer is None) != (arguments.no_ripgrep_sha256 is None):
         parser.error(f"{_OPTION_NO_RIPGREP_INSTALLER} and {_OPTION_NO_RIPGREP_SHA256} go together")
@@ -1217,6 +2138,9 @@ def _select_scenarios(
 ) -> tuple[list[tuple[str, Callable[[Context], dict[str, Any]]]], dict[str, list[str]]]:
     """Return the scenarios to run and, for those without inputs, the missing options."""
     wanted = set(arguments.only)
+    if arguments.interactive:
+        chosen = [(n, r) for n, r in _INTERACTIVE_SCENARIOS if not wanted or n in wanted]
+        return chosen, {}
     selected = [(name, run) for name, run in _SCENARIOS if not wanted or name in wanted]
     unavailable: dict[str, list[str]] = {}
     for name, run, required in _OPTIONAL_SCENARIOS:
@@ -1250,60 +2174,67 @@ def main() -> int:
         parser.error("no scenario matches --only")
 
     results: dict[str, Any] = {}
-    failures: list[str] = []
-    inconclusive: list[str] = []
-    not_covered: list[str] = [_MANUAL_STEP]
+    not_covered: list[str] = [] if arguments.interactive else [_MANUAL_STEP]
     for name, missing in unavailable.items():
         reason = f"{name}: not run, missing {', '.join(missing)}"
         if arguments.require_ripgrep_scenarios:
             results[name] = {"passed": False, "error": f"ScenarioError: {reason}"}
-            failures.append(name)
         else:
             not_covered.append(reason)
+    # Failed until it has run: a run that is cut leaves no scenario unaccounted.
+    for name, _run in selected:
+        results[name] = {"passed": False, "error": _NOT_RUN}
     environment = _clean_environment()
-    for name, run in selected:
-        with tempfile.TemporaryDirectory(
-            prefix=f"datacron-{name}-", ignore_cleanup_errors=True
-        ) as directory:
-            context = Context(
-                installer=installer,
-                root=Path(directory),
-                env=environment,
-                timeout=arguments.timeout,
-                ripgrep_sha256=arguments.ripgrep_sha256,
-                ripgrep_notices_sha256=arguments.ripgrep_notices_sha256,
-                no_ripgrep_installer=no_ripgrep_installer,
-                no_ripgrep_sha256=arguments.no_ripgrep_sha256,
-            )
-            leftover = _forget_installer_state()
-            try:
-                results[name] = {"passed": True, "evidence": run(context)}
-            except (ScenarioError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
-                results[name] = {"passed": False, "error": f"{type(exc).__name__}: {exc}"}
-                if isinstance(exc, ScenarioError) and exc.evidence is not None:
-                    results[name]["evidence"] = exc.evidence
-                failures.append(name)
-            if any(value is not None and value is not False for value in leftover.values()):
-                results[name]["state_left_by_an_earlier_scenario"] = leftover
-            evidence = results[name].get("evidence")
-            if (
-                results[name]["passed"]
-                and isinstance(evidence, dict)
-                and evidence.get("inconclusive")
-            ):
-                inconclusive.append(name)
 
-    report = {
-        "installer_sha256": arguments.sha256,
-        "runtime_path": environment["PATH"],
-        "scenarios": results,
-        "failed": failures,
-        "inconclusive": inconclusive,
-        "not_covered": not_covered,
-        "scope": "disposable_windows_silent_install_not_interactive_gui",
-    }
-    arguments.report.parent.mkdir(parents=True, exist_ok=True)
-    arguments.report.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    def write_report() -> tuple[list[str], list[str]]:
+        failures = [name for name, result in results.items() if not result["passed"]]
+        inconclusive = [
+            name
+            for name, result in results.items()
+            if result["passed"]
+            and isinstance(result.get("evidence"), dict)
+            and result["evidence"].get("inconclusive")
+        ]
+        report = {
+            "installer_sha256": arguments.sha256,
+            "runtime_path": environment["PATH"],
+            "scenarios": results,
+            "failed": failures,
+            "inconclusive": inconclusive,
+            "not_covered": not_covered,
+            "scope": (
+                "disposable_windows_interactive_wizard"
+                if arguments.interactive
+                else "disposable_windows_silent_install_not_interactive_gui"
+            ),
+        }
+        arguments.report.parent.mkdir(parents=True, exist_ok=True)
+        # Replaced in one step: a run cut while writing keeps the previous report.
+        partial = arguments.report.with_name(f"{arguments.report.name}.partial")
+        partial.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        partial.replace(arguments.report)
+        return failures, inconclusive
+
+    write_report()
+    make_context = functools.partial(
+        Context,
+        installer=installer,
+        env=environment,
+        timeout=arguments.timeout,
+        ripgrep_sha256=arguments.ripgrep_sha256,
+        ripgrep_notices_sha256=arguments.ripgrep_notices_sha256,
+        no_ripgrep_installer=no_ripgrep_installer,
+        no_ripgrep_sha256=arguments.no_ripgrep_sha256,
+    )
+    # A wait inside Python has no limit of its own: the interpreter ends it.
+    faulthandler.dump_traceback_later(
+        arguments.total_timeout + _HARD_EXIT_MARGIN_SECONDS, exit=True, file=_STANDARD_ERROR
+    )
+    try:
+        _run_selected(selected, results, write_report, make_context, arguments.total_timeout)
+    finally:
+        faulthandler.cancel_dump_traceback_later()
+    failures, inconclusive = write_report()
     print(
         json.dumps(
             {
@@ -1314,6 +2245,126 @@ def main() -> int:
         )
     )
     return 1 if failures else 0
+
+
+def _run_selected(
+    selected: list[tuple[str, Callable[[Context], dict[str, Any]]]],
+    results: dict[str, Any],
+    write_report: Callable[[], object],
+    make_context: Callable[..., Context],
+    total_timeout: int,
+) -> None:
+    """Run each scenario in a folder of its own, keeping the report current."""
+
+    # The log of a program is followed from a thread of its own.
+    writing = threading.Lock()
+
+    def keep_current(name: str, running: dict[str, Any]) -> None:
+        results[name] = {"passed": False, "error": _STOPPED_DURING, "running": running}
+        # The report is a convenience here: the program that runs comes first.
+        with writing, contextlib.suppress(OSError):
+            write_report()
+
+    deadline = time.monotonic() + total_timeout
+    for name, run in selected:
+        _say(f"scenario {name}: start")
+        started = time.monotonic()
+        if started >= deadline:
+            results[name]["error"] = (
+                f"ScenarioError: not run: the total limit of {total_timeout} s was spent"
+            )
+        else:
+            with tempfile.TemporaryDirectory(
+                prefix=f"datacron-{name}-", ignore_cleanup_errors=True
+            ) as directory:
+                context = make_context(
+                    root=Path(directory),
+                    deadline=deadline,
+                    scenario=name,
+                    progress=functools.partial(keep_current, name),
+                )
+                results[name] = _run_scenario(run, context)
+        write_report()
+        for earlier in results[name].get("earlier_errors", []):
+            _say(f"scenario {name}: earlier error: {earlier['error']}")
+        for line in results[name].get("uninstaller_log_lines", []):
+            _say(f"scenario {name}: uninstaller: {line}")
+        verdict = "passed" if results[name]["passed"] else f"FAILED {results[name]['error']}"
+        _say(f"scenario {name}: end after {time.monotonic() - started:.1f} s, {verdict}")
+
+
+def _earlier_errors(exc: BaseException) -> list[dict[str, Any]]:
+    """Return what was being handled when ``exc`` was raised, nearest first."""
+    found: list[dict[str, Any]] = []
+    link = exc.__context__
+    while link is not None:
+        evidence = link.evidence if isinstance(link, ScenarioError) else None
+        repeated = str(link) == str(exc) and evidence is None
+        if not isinstance(link, subprocess.TimeoutExpired) and not repeated:
+            entry: dict[str, Any] = {"error": f"{type(link).__name__}: {link}"}
+            if evidence is not None:
+                entry["evidence"] = evidence
+            found.append(entry)
+        link = link.__context__
+    return found
+
+
+def _readable_tail(log: Path) -> list[str]:
+    """Return the tail of ``log``, or why it cannot be read."""
+    try:
+        return _log_tail(log)
+    except OSError as exc:
+        return [f"could not be read: {exc!r}"]
+
+
+def _uninstaller_errors(root: Path) -> list[str]:
+    """Return the lines in which an uninstaller of this scenario reported an error."""
+    found: list[str] = []
+    for log in sorted(root.glob("*.uninstall.log")):
+        with contextlib.suppress(OSError):
+            text = log.read_text(encoding="utf-8", errors="replace")
+            found.extend(
+                line for line in text.splitlines() if any(mark in line for mark in _UNINSTALL_MARKS)
+            )
+    return found
+
+
+def _run_scenario(run: Callable[[Context], dict[str, Any]], context: Context) -> dict[str, Any]:
+    """Run one scenario and turn whatever happens into its entry of the report.
+
+    Every exception is a failure of that scenario alone: the MCP client raises
+    types of its own, and one escaping would lose the scenarios that follow.
+    """
+    leftover: dict[str, Any] = {}
+    result: dict[str, Any]
+    try:
+        leftover = _forget_installer_state()
+        result = {"passed": True, "evidence": run(context)}
+    except Exception as exc:
+        result = {"passed": False, "error": f"{type(exc).__name__}: {exc}"}
+        if isinstance(exc, ScenarioError) and exc.evidence is not None:
+            result["evidence"] = exc.evidence
+        # A failing uninstall in a ``finally`` replaces the error that led there.
+        earlier = _earlier_errors(exc)
+        if earlier:
+            result["earlier_errors"] = earlier
+    if context.stopped:
+        # A program that had to be stopped fails its scenario, whatever it concluded.
+        if result["passed"]:
+            result["passed"] = False
+            result["error"] = "ScenarioError: a program had to be stopped"
+        result["stopped_programs"] = context.stopped
+    # Read while the folder of the scenario still exists: it goes with its logs.
+    if not result["passed"]:
+        logs = {path.name: _readable_tail(path) for path in sorted(context.root.glob("*.log"))}
+        if logs:
+            result["logs"] = logs
+    removal = _uninstaller_errors(context.root)
+    if removal:
+        result["uninstaller_log_lines"] = removal
+    if any(value is not None and value is not False for value in leftover.values()):
+        result["state_left_by_an_earlier_scenario"] = leftover
+    return result
 
 
 if __name__ == "__main__":

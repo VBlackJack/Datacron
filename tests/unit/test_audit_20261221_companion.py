@@ -48,6 +48,7 @@ from datacron.companion.api import (
     save_companion_topology,
     save_vault_config,
 )
+from datacron.companion.folders import CompanionRefusalError
 from datacron.companion.inbox import revert_companion_inbox, review_companion_inbox
 from datacron.companion.ui import render_companion_html
 from datacron.config_contract import ConfigValidationError
@@ -227,7 +228,11 @@ def test_installer_shows_what_setup_reported() -> None:
     assert "ExecAndLogOutput(" in capture
     assert "Log('datacron: ' + S);" in _routine("CaptureSetupLine")
     setup = _routine("RunDatacronSetup")
-    assert setup.count("RunDatacronCaptured(") == 2
+    # One run of setup, through the helper that retries without the marker option,
+    # and one of the protocol install.
+    assert setup.count("RunSetupCommand(") == 1
+    assert setup.count("RunDatacronCaptured(") == 1
+    assert _routine("RunSetupCommand").count("RunDatacronCaptured(") == 2
     assert setup.count("WithOutputTail(") == 3
 
 
@@ -236,8 +241,9 @@ def test_installer_refusal_does_not_claim_an_installation() -> None:
     assert "MarkSetupFailure(" not in prepare
     assert prepare.count("MarkSetupRefusal(") == 7
     assert "CustomMessage('SetupRefused')" in _routine("MarkSetupRefusal")
-    for language in ("english", "french"):
-        assert f"{language}.SetupRefused=" in _iss()
+    assert "english.SetupRefused=" in _iss()
+    french = _INSTALLER.with_name("datacron-french.isl").read_text(encoding="utf-8")
+    assert "\nSetupRefused=Rien n'a été installé." in french
 
 
 # --- refused or locked index -------------------------------------------------------
@@ -393,8 +399,21 @@ def test_a_damaged_profile_is_reported_and_replaced_only_on_request(tmp_path: Pa
         _save(profile, snapshot["content_hash"], vault_path=str(vault))
     assert profile.read_text("utf-8") == "{damaged"
 
-    _save(profile, snapshot["content_hash"], vault_path=str(vault), reset=True)
+    with pytest.raises(CompanionRefusalError) as question:
+        _save(profile, snapshot["content_hash"], vault_path=str(vault), reset=True)
+    assert (question.value.code, question.value.http_status) == ("folder_missing", 409)
+    assert profile.read_bytes() == b"{damaged"
+    assert not vault.exists()
+
+    payload = {
+        "expected_hash": snapshot["content_hash"],
+        "profile": {"vault_path": str(vault)},
+        "reset_profile": True,
+        "create_missing": [question.value.path],
+    }
+    asyncio.run(save_companion_topology(payload, profile_path=profile))
     assert _stored(tmp_path)["vault_path"] == str(vault)
+    assert vault.is_dir()
 
 
 def test_a_damaged_profile_blocks_every_action_that_writes(

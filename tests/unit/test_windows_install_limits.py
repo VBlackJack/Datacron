@@ -1,0 +1,577 @@
+# Copyright 2026 Julien Bombled
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""The installer check cannot be silenced, and setup never hands datacron a console.
+
+Run 51219638158 was cut by the job limit after 27 minutes in one step, with no
+report and no log. These tests replace the installer by stand-ins: nothing is
+installed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+from types import ModuleType
+from typing import Any, Final
+
+import pytest
+import yaml
+
+_REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
+_VALIDATOR: Final[Path] = _REPO_ROOT / "scripts" / "verify_windows_install.py"
+_WORKFLOW: Final[Path] = _REPO_ROOT / ".github" / "workflows" / "runtime-validation.yml"
+_INSTALLER: Final[Path] = _REPO_ROOT / "packaging" / "windows" / "datacron-installer.iss"
+_STAND_IN_SECONDS: Final[int] = 60
+_LIMIT_SECONDS: Final[int] = 5
+
+
+def _module() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("verify_windows_limits", _VALIDATOR)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _run_main(
+    module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    scenarios: list[tuple[str, Callable[[Any], dict[str, Any]]]],
+    *options: str,
+) -> tuple[int, Path]:
+    """Run ``main`` over stand-in scenarios, with the machine left alone."""
+    installer = tmp_path / "setup.exe"
+    installer.write_bytes(b"stand-in")
+    report = tmp_path / "evidence.json"
+    monkeypatch.setattr(module, "installation_guard", lambda _allow: None)
+    monkeypatch.setattr(module, "_clean_environment", lambda: {"PATH": ""})
+    monkeypatch.setattr(module, "_forget_installer_state", dict)
+    monkeypatch.setattr(module, "_select_scenarios", lambda _arguments: (scenarios, {}))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "verify",
+            "--installer",
+            str(installer),
+            "--sha256",
+            hashlib.sha256(b"stand-in").hexdigest(),
+            "--report",
+            str(report),
+            *options,
+        ],
+    )
+    return module.main(), report
+
+
+def test_a_run_that_is_cut_leaves_every_unrun_scenario_failed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = _module()
+    seen: list[dict[str, Any]] = []
+
+    def cut(_context: Any) -> dict[str, Any]:
+        seen.append(json.loads((tmp_path / "evidence.json").read_text(encoding="utf-8")))
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        _run_main(
+            module,
+            monkeypatch,
+            tmp_path,
+            [("first", lambda _c: {}), ("second", cut), ("third", lambda _c: {})],
+        )
+
+    (report,) = seen
+    assert report["scenarios"]["first"]["passed"] is True
+    assert report["failed"] == ["second", "third"]
+    assert "not run" in report["scenarios"]["third"]["error"]
+
+
+def test_each_scenario_prints_its_start_and_its_duration(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    module = _module()
+
+    code, _report = _run_main(module, monkeypatch, tmp_path, [("only", lambda _c: {})])
+
+    printed = capsys.readouterr().out
+    assert code == 0
+    assert "scenario only: start" in printed
+    assert re.search(r"scenario only: end after \d+\.\d s, passed", printed)
+
+
+def test_the_total_limit_fails_every_scenario_it_does_not_reach(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = _module()
+    ran: list[str] = []
+
+    def slow(_context: Any) -> dict[str, Any]:
+        time.sleep(1.2)
+        return {}
+
+    def later(_context: Any) -> dict[str, Any]:
+        ran.append("later")
+        return {}
+
+    code, report = _run_main(
+        module, monkeypatch, tmp_path, [("slow", slow), ("later", later)], "--total-timeout", "1"
+    )
+
+    content = json.loads(report.read_text(encoding="utf-8"))
+    assert code == 1
+    assert not ran
+    assert content["failed"] == ["later"]
+    assert "total limit of 1 s" in content["scenarios"]["later"]["error"]
+
+
+def test_an_exception_of_another_type_fails_its_scenario_and_no_other(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The MCP client raises exception groups, which used to lose the whole report."""
+    module = _module()
+
+    def group(_context: Any) -> dict[str, Any]:
+        raise ExceptionGroup("client", [ValueError("boom")])
+
+    code, report = _run_main(
+        module, monkeypatch, tmp_path, [("group", group), ("after", lambda _c: {})]
+    )
+
+    content = json.loads(report.read_text(encoding="utf-8"))
+    assert code == 1
+    assert content["failed"] == ["group"]
+    assert content["scenarios"]["after"]["passed"] is True
+
+
+def test_a_scenario_that_had_to_stop_a_program_never_passes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = _module()
+
+    def swallowed(context: Any) -> dict[str, Any]:
+        context.stopped.append({"command": "setup.exe"})
+        return {}
+
+    code, report = _run_main(module, monkeypatch, tmp_path, [("swallowed", swallowed)])
+
+    content = json.loads(report.read_text(encoding="utf-8"))
+    assert code == 1
+    assert content["scenarios"]["swallowed"]["stopped_programs"] == [{"command": "setup.exe"}]
+
+
+class _BoxDesktop:
+    def top_windows(self) -> list[tuple[Any, int]]:
+        return [(_module().Control(1, "#32770", "Setup"), 7)]
+
+    def children(self, _handle: int) -> list[Any]:
+        return [_module().Control(2, "Static", "Waiting for an answer")]
+
+
+def test_a_hung_program_is_described_and_stopped_with_what_it_started(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = _module()
+    monkeypatch.setattr(module, "_desktop", _BoxDesktop)
+    beat = tmp_path / "beat.txt"
+    child = tmp_path / "child.py"
+    child.write_text(
+        "import pathlib, sys, time\n"
+        f"for turn in range({_STAND_IN_SECONDS * 10}):\n"
+        "    pathlib.Path(sys.argv[1]).write_text(str(turn))\n"
+        "    time.sleep(0.1)\n",
+        encoding="utf-8",
+    )
+    parent = tmp_path / "parent.py"
+    parent.write_text(
+        "import subprocess, sys\n"
+        "subprocess.run([sys.executable, sys.argv[1], sys.argv[2]], check=False)\n",
+        encoding="utf-8",
+    )
+    log = tmp_path / "setup.log"
+    log.write_text("first line\nthe last thing setup did\n", encoding="utf-8")
+    context = module.Context(
+        installer=tmp_path / "s.exe", root=tmp_path, env=dict(os.environ), timeout=_LIMIT_SECONDS
+    )
+    started = time.monotonic()
+
+    with pytest.raises(module.ScenarioError, match="did not finish"):
+        module._run_command(context, [sys.executable, str(parent), str(child), str(beat)], log=log)
+
+    assert time.monotonic() - started < _STAND_IN_SECONDS
+    (record,) = context.stopped
+    assert record["log_tail"][-1] == "the last thing setup did"
+    assert record["windows"][0]["texts"] == ["Static: Waiting for an answer"]
+    if sys.platform == "win32":
+        assert any("child.py" in item["CommandLine"] for item in record["processes"])
+        left = beat.read_text()
+        time.sleep(1)
+        assert beat.read_text() == left, "the grandchild is still running"
+
+
+def test_only_processes_created_after_their_parent_are_taken_as_its_children() -> None:
+    module = _module()
+    processes = [
+        {"ProcessId": 1, "ParentProcessId": 0, "Created": 100},
+        {"ProcessId": 10, "ParentProcessId": 1, "Created": 200},
+        {"ProcessId": 11, "ParentProcessId": 10, "Created": 300},
+        {"ProcessId": 12, "ParentProcessId": 10, "Created": 50},
+    ]
+
+    assert [item["ProcessId"] for item in module._descendants(processes, 10, 1)] == [10, 11]
+    # The parent has exited: nothing older than this script can be its child.
+    gone = [item for item in processes if item["ProcessId"] != 10]
+    assert [item["ProcessId"] for item in module._descendants(gone, 10, 1)] == [11]
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "scenario_ampersand_vault",
+        "scenario_trailing_backslash",
+        "scenario_superseded_unregistration_warns",
+        "scenario_install_reinstall_and_serve",
+        "scenario_quote_in_vault_path",
+        "scenario_user_path_entry_is_preserved",
+        "scenario_silent_without_vault",
+        "scenario_wizard_default_choices",
+        "scenario_wizard_unticked_memory_box",
+        "scenario_wizard_keep_after_resetconfig",
+        "scenario_wizard_update_reaches_the_folder_probe",
+    ],
+)
+def test_a_failed_first_installation_is_still_uninstalled(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scenario: str
+) -> None:
+    module = _module()
+    removed: list[Path] = []
+
+    def install(*_args: object, **_kwargs: object) -> Any:
+        raise module.ScenarioError("did not finish")
+
+    def uninstall(_context: object, destination: Path) -> int:
+        removed.append(destination)
+        return 0
+
+    monkeypatch.setattr(module, "_install", install)
+    # The silent refusal starts its installer itself, and a wizard may be first.
+    monkeypatch.setattr(module, "_run_command", install)
+    monkeypatch.setattr(module, "_click_through", install)
+    monkeypatch.setattr(module, "_registry_value", lambda _key, _name: None)
+    monkeypatch.setattr(module, "_set_user_path", lambda _value: None)
+    monkeypatch.setattr(module, "_uninstall", uninstall)
+    monkeypatch.setattr(module, "_footprint", lambda _destination: {})
+    context = module.Context(installer=tmp_path / "s.exe", root=tmp_path, env={}, timeout=5)
+
+    with pytest.raises(module.ScenarioError, match="did not finish"):
+        getattr(module, scenario)(context)
+
+    assert len(removed) == 1
+
+
+def test_the_validator_ends_before_its_step_and_the_step_before_the_job() -> None:
+    job = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["windows-install"]
+    steps = [step for step in job["steps"] if "verify_windows_install.py --" in step.get("run", "")]
+
+    assert len(steps) == 2
+    assert sum(step["timeout-minutes"] for step in steps) < job["timeout-minutes"]
+    margin = _module()._HARD_EXIT_MARGIN_SECONDS
+    for step in steps:
+        total = re.search(r"--total-timeout (\d+)", step["run"])
+        assert total is not None
+        assert int(total.group(1)) < step["timeout-minutes"] * 60
+        # The interpreter ends a stuck validator before the step limit does.
+        assert int(total.group(1)) + margin < step["timeout-minutes"] * 60
+
+
+def _context(module: ModuleType, root: Path, **fields: Any) -> Any:
+    return module.Context(
+        installer=root / "s.exe",
+        root=root,
+        env=dict(os.environ),
+        timeout=_LIMIT_SECONDS,
+        scenario="stand_in",
+        **fields,
+    )
+
+
+def test_the_log_of_a_running_program_is_printed_and_reported_before_it_ends(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A machine that dies with the program keeps only what was already printed."""
+    module = _module()
+    monkeypatch.setattr(module, "_FOLLOW_SECONDS", 0.05)
+    log = tmp_path / "setup.log"
+    seen = tmp_path / "seen"
+    printed: list[str] = []
+    running: list[dict[str, Any]] = []
+
+    def say(line: str) -> None:
+        printed.append(line)
+        if "log the step that hangs" in line:
+            seen.write_text("yes", encoding="utf-8")
+
+    monkeypatch.setattr(module, "_say", say)
+    program = tmp_path / "program.py"
+    # Ends only once the test has seen the line: an echo after its end is too late.
+    program.write_text(
+        "import pathlib, sys, time\n"
+        "pathlib.Path(sys.argv[1]).write_bytes(b'the step that hangs\\r\\n')\n"
+        f"for _ in range({_STAND_IN_SECONDS * 20}):\n"
+        "    if pathlib.Path(sys.argv[2]).exists(): break\n"
+        "    time.sleep(0.05)\n",
+        encoding="utf-8",
+    )
+    context = _context(module, tmp_path, progress=running.append)
+
+    completed = module._run_command(
+        context, [sys.executable, str(program), str(log), str(seen)], log=log
+    )
+
+    assert completed.returncode == 0
+    assert "scenario stand_in: running " in printed[0]
+    assert "program.py" in printed[0]
+    assert "scenario stand_in: log the step that hangs" in printed
+    assert running[-1]["log_tail"] == ["the step that hangs"]
+    assert "program.py" in running[-1]["command"]
+
+
+def test_a_hung_program_is_printed_before_it_is_stopped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    module = _module()
+    monkeypatch.setattr(module, "_desktop", _BoxDesktop)
+    monkeypatch.setattr(
+        module,
+        "_process_tree",
+        lambda root: [{"ProcessId": root, "CommandLine": "datacron.exe setup --yes"}],
+    )
+    stop = module._stop_tree
+    printed: list[str] = []
+
+    def stopping(process: Any) -> None:
+        printed.append(capsys.readouterr().out)
+        stop(process)
+
+    monkeypatch.setattr(module, "_stop_tree", stopping)
+    log = tmp_path / "setup.log"
+    log.write_text("the last thing setup did\n", encoding="utf-8")
+    context = _context(module, tmp_path)
+    process = subprocess.Popen(
+        [sys.executable, "-c", f"import time; time.sleep({_STAND_IN_SECONDS})"]
+    )
+
+    module._describe_and_stop(context, process, "setup.exe /X", log, "did not finish")
+
+    assert "scenario stand_in: did not finish: setup.exe /X" in printed[0]
+    assert "scenario stand_in: last log line: the last thing setup did" in printed[0]
+    assert "datacron.exe setup --yes" in printed[0]
+    assert process.poll() is not None
+
+
+def test_a_log_that_cannot_be_read_does_not_leave_the_program_running(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = _module()
+    monkeypatch.setattr(module, "_desktop", _BoxDesktop)
+    monkeypatch.setattr(module, "_process_tree", lambda _root: [])
+
+    def locked(_log: Path) -> list[str]:
+        raise PermissionError("held by setup")
+
+    monkeypatch.setattr(module, "_log_tail", locked)
+    process = subprocess.Popen(
+        [sys.executable, "-c", f"import time; time.sleep({_STAND_IN_SECONDS})"]
+    )
+
+    record = module._describe_and_stop(
+        _context(module, tmp_path), process, "setup.exe", tmp_path / "setup.log", "stuck"
+    )
+
+    assert "held by setup" in record["log_error"]
+    assert process.poll() is not None
+
+
+def test_a_character_the_output_cannot_hold_does_not_stop_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = _module()
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252", newline="\n"))
+
+    module._say("vault \u03b1 caf\u00e9")
+
+    assert raw.getvalue() == b"vault \\u03b1 caf\xe9\n"
+
+
+def test_an_installation_drops_the_log_of_the_one_before(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = _module()
+    old = (tmp_path / "app").with_suffix(".log")
+    old.write_text("the first installation\n", encoding="utf-8")
+    present: list[bool] = []
+    monkeypatch.setattr(module, "_run_command", lambda *_a, **_k: present.append(old.exists()))
+
+    module._install(_context(module, tmp_path), destination=tmp_path / "app", vault_argument="")
+
+    assert present == [False]
+
+
+def test_a_failed_scenario_keeps_the_tail_of_its_logs_and_the_uninstaller_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    module = _module()
+    removal = "Datacron protocol removal returned exit code 1 during uninstall."
+
+    def scenario(code: int) -> Callable[[Any], dict[str, Any]]:
+        def run(context: Any) -> dict[str, Any]:
+            (context.root / "app.log").write_text("datacron: no room left\n", encoding="utf-8")
+            (context.root / "app.uninstall.log").write_text(
+                f"Deleting file\n{removal}\n", encoding="utf-8"
+            )
+            if code:
+                raise module.ScenarioError(f"the installation failed with exit code {code}")
+            return {}
+
+        return run
+
+    _code, report = _run_main(
+        module, monkeypatch, tmp_path, [("fails", scenario(20)), ("passes", scenario(0))]
+    )
+
+    content = json.loads(report.read_text(encoding="utf-8"))["scenarios"]
+    assert content["fails"]["logs"]["app.log"] == ["datacron: no room left"]
+    assert content["fails"]["uninstaller_log_lines"] == [removal]
+    assert content["passes"]["uninstaller_log_lines"] == [removal]
+    assert "logs" not in content["passes"]
+    assert f"scenario passes: uninstaller: {removal}" in capsys.readouterr().out
+
+
+def test_an_uninstall_that_fails_too_does_not_hide_the_first_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = _module()
+
+    def both(_context: Any) -> dict[str, Any]:
+        try:
+            raise module.ScenarioError("the shortcut is wrong", evidence={"seen": "x"})
+        finally:
+            try:
+                raise subprocess.TimeoutExpired("unins000.exe", 1)
+            except subprocess.TimeoutExpired:
+                raise module.ScenarioError("did not finish: unins000.exe") from None
+
+    _code, report = _run_main(module, monkeypatch, tmp_path, [("both", both)])
+
+    result = json.loads(report.read_text(encoding="utf-8"))["scenarios"]["both"]
+    assert result["error"] == "ScenarioError: did not finish: unins000.exe"
+    assert result["earlier_errors"] == [
+        {"error": "ScenarioError: the shortcut is wrong", "evidence": {"seen": "x"}}
+    ]
+
+
+def test_the_report_names_the_program_that_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = _module()
+    seen: list[dict[str, Any]] = []
+
+    def running(context: Any) -> dict[str, Any]:
+        context.note_progress("Datacron-Setup.exe /VERYSILENT", ["last line"])
+        seen.append(json.loads((tmp_path / "evidence.json").read_text(encoding="utf-8")))
+        return {}
+
+    code, _report = _run_main(module, monkeypatch, tmp_path, [("only", running)])
+
+    assert code == 0
+    entry = seen[0]["scenarios"]["only"]
+    assert entry["passed"] is False
+    assert "stopped during this scenario" in entry["error"]
+    assert entry["running"] == {
+        "command": "Datacron-Setup.exe /VERYSILENT",
+        "log_tail": ["last line"],
+    }
+
+
+def test_a_validator_stuck_inside_python_ends_by_itself_with_its_report(tmp_path: Path) -> None:
+    """No limit of a program covers a wait of the interpreter itself."""
+    driver = tmp_path / "driver.py"
+    driver.write_text(
+        "import importlib.util, sys, time\n"
+        f"spec = importlib.util.spec_from_file_location('v', {str(_VALIDATOR)!r})\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "sys.modules['v'] = module\n"
+        "spec.loader.exec_module(module)\n"
+        "def stuck(context):\n"
+        "    context.note_progress('setup.exe', [])\n"
+        f"    time.sleep({_STAND_IN_SECONDS})\n"
+        "module.installation_guard = lambda allow: None\n"
+        "module._clean_environment = lambda: {'PATH': ''}\n"
+        "module._forget_installer_state = dict\n"
+        "module._select_scenarios = lambda arguments: ([('stuck', stuck)], {})\n"
+        "module._HARD_EXIT_MARGIN_SECONDS = 1\n"
+        "raise SystemExit(module.main())\n",
+        encoding="utf-8",
+    )
+    installer = tmp_path / "setup.exe"
+    installer.write_bytes(b"stand-in")
+    report = tmp_path / "evidence.json"
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            str(driver),
+            "--installer",
+            str(installer),
+            "--sha256",
+            hashlib.sha256(b"stand-in").hexdigest(),
+            "--report",
+            str(report),
+            "--total-timeout",
+            "1",
+        ],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=_STAND_IN_SECONDS - 5,
+    )
+
+    assert completed.returncode != 0
+    assert "Timeout" in completed.stderr
+    assert "in stuck" in completed.stderr
+    assert "scenario stuck: start" in completed.stdout
+    content = json.loads(report.read_text(encoding="utf-8"))
+    assert content["scenarios"]["stuck"]["running"]["command"] == "setup.exe"
+
+
+def test_setup_never_runs_datacron_with_a_console_it_could_read() -> None:
+    source = _INSTALLER.read_text(encoding="utf-8")
+
+    assert not re.search(r"(?<![A-Za-z])Exec\(\s*ExecutablePath", source)
+    assert source.count("RunDatacronLogged(ExecutablePath, Parameters, ResultCode)") == 4
