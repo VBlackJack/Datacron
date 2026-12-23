@@ -30,7 +30,22 @@ LM Studio, Codex CLI, Windsurf et VS Code. Chaque config est fusionnée sans éc
 présents (JSON ou TOML selon le client). Elle pose des questions avec des valeurs par défaut
 (emplacement du vault, client, portée, écriture, durabilité, lecture seule), puis exécute
 `init`, enregistre les clients, indexe, et affiche un récapitulatif par client. Un échec
-d'indexation est différé et n'annule jamais l'enregistrement des clients. Options utiles :
+d'indexation est différé et n'annule jamais l'enregistrement des clients.
+
+Elle demande aussi avant deux actions, et la réponse proposée aux deux est **non**, ce qui termine
+sans rien écrire :
+
+- créer un dossier de notes, de mémoire, de runbooks ou d'écriture qui n'existe pas. Les
+  sous-dossiers par défaut `_memory`, `_drafts`, `_journal` et `_runbooks` sont créés sans question ;
+- déplacer tes assistants IA vers un autre dossier, quand tous ceux qu'elle configure en utilisent
+  un autre aujourd'hui. Elle nomme les deux dossiers et affiche la commande qui renvoie chaque
+  assistant en arrière.
+
+Avec `--yes`, elle crée les dossiers absents et le dit, et elle ne fait que nommer les dossiers quand
+les assistants se déplacent. Un script qui lance `setup` sans `--yes` et avec une entrée fermée
+s'arrête désormais à ces questions.
+
+Options utiles :
 
 - `datacron setup --yes --vault CHEMIN` - accepte tous les défauts, sans question (installation automatique). `--yes` doit connaître le vault : passe `--vault`, définis `DATACRON_VAULT_ROOT`, ou lance-le depuis un dossier qui contient déjà `.datacron/VAULT.yaml`.
 - `datacron setup --scope both` - écrit la config au niveau **utilisateur** et **projet** (défaut) ; `user` ou `project` pour restreindre.
@@ -201,7 +216,11 @@ Datacron 2026.0714.00
   log file:   ~/.datacron/logs/datacron_20260714.log
 ```
 
-Si `initialized: no` apparaît, relance `datacron init`. Si `index: not built` ou `empty`,
+Si `initialized: no` apparaît, lance la commande que `status` affiche sous cette ligne :
+`datacron init`, ou `datacron setup` avec un vault mémoire séparé. Quand elle n'affiche aucune
+commande, ne lance pas `init` : le vault mémoire est absent ou tes assistants IA le gardent ailleurs,
+ou le fichier de réglages d'un assistant est illisible (répare d'abord le fichier qu'elle nomme). Un
+dossier qui n'existe pas est signalé absent, avec le code de sortie `2`. Si `index: not built` ou `empty`,
 relance `datacron index`. Quand ripgrep est introuvable, la ligne `regex:` affiche
 `indexed fallback - ripgrep not found (rg)` et indique comment corriger.
 
@@ -214,7 +233,8 @@ datacron mcp install --client claude-desktop --vault /chemin/vers/vault
 ```
 
 La commande écrit l'entrée serveur dans la configuration de Claude Desktop et fixe
-l'allowlist de lecture sur le vault. **Redémarre Claude Desktop** pour que le changement
+l'allowlist de lecture sur le vault. Elle ne peut pas nommer un vault mémoire séparé : pour cette
+disposition, lance `datacron setup --client claude-desktop --scope user --vault V --memory-vault M`. **Redémarre Claude Desktop** pour que le changement
 prenne effet. La commande `mcp install` ne vise que `claude-desktop` ; pour enregistrer
 Datacron dans **tous** les clients détectés d'un coup, utilise plutôt `datacron setup`
 (voir "Parcours guidé" plus haut).
@@ -419,7 +439,7 @@ Pour la suite, passe au [guide utilisateur](user-guide.md).
 
 ## 12. Datacron Companion, migration Dual-Vault et maintenance CLI
 
-- **Panneau de contrôle graphique (`datacron companion`)** : ouvre un panneau de contrôle local dans une fenêtre de navigateur, servi sur `127.0.0.1` uniquement. Il compte 9 onglets : Accueil, Vaults & Index, Recherche, Graphe & Mémoire, Clients MCP, Historique & Audit (avec export JSON et CSV), Boîte de réception mémoire, Diagnostics (avec le panneau Métriques locales d'adoption & gouvernance) et Réglages. L'interface passe de l'anglais au français sans redémarrage. La compaction respecte les plafonds `policy.yaml`. La façon dont le panneau protège son serveur HTTP local est décrite dans la [frontière de sécurité](security-boundary.md). `--vault` et `--memory-vault` sont enregistrés dans le profil Companion avant le démarrage ; `--vault` sans `--memory-vault` est un choix Single-Vault et efface le vault mémoire enregistré. `--preset-vault` (ce que passe le raccourci du menu Démarrer de Windows, avec `--memory-vault` en Dual-Vault) ne fait que remplir un profil qui ne désigne encore aucun vault : un vault choisi dans le Companion est conservé au lancement suivant. Il ne se combine pas avec `--vault`. Avec `--switch-to-preset` (ce que passe la dernière page de l'installeur), un vault enregistré différent est aussi remplacé ; un profil déjà sur ce vault garde tout, vault mémoire compris. Un profil invalide est refusé plutôt que remplacé : le panneau nomme le fichier endommagé et demande confirmation avant qu'un enregistrement le remplace.
+- **Panneau de contrôle graphique (`datacron companion`)** : ouvre un panneau de contrôle local dans une fenêtre de navigateur, servi sur `127.0.0.1` uniquement. Il compte 9 onglets : Accueil, Vaults & Index, Recherche, Graphe & Mémoire, Clients MCP, Historique & Audit (avec export JSON et CSV), Boîte de réception mémoire, Diagnostics (avec le panneau Métriques locales d'adoption & gouvernance) et Réglages. L'interface passe de l'anglais au français sans redémarrage. La compaction respecte les plafonds `policy.yaml`. La façon dont le panneau protège son serveur HTTP local est décrite dans la [frontière de sécurité](security-boundary.md). `--vault` et `--memory-vault` sont enregistrés dans le profil Companion avant le démarrage (un dossier qui n'existe pas est refusé avec le code de sortie `2`, et rien n'est enregistré) ; `--vault` sans `--memory-vault` est un choix Single-Vault et efface le vault mémoire enregistré. `--preset-vault` (ce que passe le raccourci du menu Démarrer de Windows, avec `--memory-vault` en Dual-Vault) ne fait que remplir un profil qui ne désigne encore aucun vault : un vault choisi dans le Companion est conservé au lancement suivant. Il ne se combine pas avec `--vault`. Avec `--switch-to-preset` (ce que passe la dernière page de l'installeur), un vault enregistré différent est aussi remplacé ; un profil déjà sur ce vault garde tout, vault mémoire compris. Un profil invalide est refusé plutôt que remplacé : le panneau nomme le fichier endommagé et demande confirmation avant qu'un enregistrement le remplace.
   ```bash
   datacron companion --vault /chemin/vers/vault
   ```
