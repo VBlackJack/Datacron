@@ -23,7 +23,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any, Final
 
 import pytest
@@ -46,7 +46,14 @@ def _module() -> ModuleType:
 class _FakeSetup:
     """Pages of texts and buttons; ``refusing`` pages answer Next with a box."""
 
-    def __init__(self, module: ModuleType, *, refusing: tuple[int, ...] = ()) -> None:
+    def __init__(
+        self,
+        module: ModuleType,
+        *,
+        refusing: tuple[int, ...] = (),
+        edit_class: str = "TNewPathEdit",
+    ) -> None:
+        self.edit_class = edit_class
         self.control = module.Control
         self.pages = [("Folders", "Next"), ("Ready", "Install"), ("Done", "Finish")]
         self.refusing = set(refusing)
@@ -68,7 +75,7 @@ class _FakeSetup:
         title, button = self.pages[self.index]
         return [
             self.control(10, "TNewStaticText", title),
-            self.control(11, "TNewEdit", self.field),
+            self.control(11, self.edit_class, self.field),
             self.control(12, "TNewButton", f"&{button}"),
         ]
 
@@ -120,9 +127,10 @@ def test_a_refusing_first_page_fails_the_run_and_keeps_its_texts() -> None:
     assert "TNewStaticText: Folders" in texts
 
 
-def test_an_emptied_folder_is_reported_as_a_refusal_on_the_same_page() -> None:
+@pytest.mark.parametrize("edit_class", ["TNewPathEdit", "TNewEdit"])
+def test_an_emptied_folder_is_reported_as_a_refusal_on_the_same_page(edit_class: str) -> None:
     module = _module()
-    wizard = _wizard(module, _FakeSetup(module))
+    wizard = _wizard(module, _FakeSetup(module, edit_class=edit_class))
     first = wizard.page()
 
     wizard.empty_first_folder()
@@ -131,6 +139,8 @@ def test_an_emptied_folder_is_reported_as_a_refusal_on_the_same_page() -> None:
     assert box is not None
     assert "You must enter a full path" in box
     assert wizard.page() == first
+    texts = [text for window in wizard.snapshot()["windows"] for text in window["texts"]]
+    assert f"{edit_class}: " in texts, "the emptied field is part of the evidence"
 
 
 def test_a_page_that_never_changes_times_out_instead_of_passing() -> None:
@@ -155,6 +165,7 @@ def test_interactive_runs_its_own_scenarios_and_leaves_the_silent_ones_alone() -
         "wizard_unticked_memory_box_returns_to_one_folder",
         "wizard_empty_notes_folder_refused",
         "wizard_keep_after_resetconfig",
+        "wizard_update_reaches_the_folder_probe",
     ]
     assert not unavailable
     assert not {name for name, _run in silent} & {name for name, _run in selected}
@@ -171,6 +182,7 @@ def test_interactive_refuses_a_computer_that_did_not_opt_in(
         [
             "verify",
             "--interactive",
+            "--allow-install",
             "--installer",
             str(tmp_path / "missing.exe"),
             "--sha256",
@@ -203,6 +215,47 @@ def test_the_driver_looks_for_the_texts_the_installer_shows() -> None:
 
     assert f"english.MemoryCheck={module._MEMORY_CHECKBOX_LABEL}\n" in installer
     assert f"english.ReinstallCaption={module._REINSTALL_PAGE_TITLE}\n" in installer
+
+
+def _probe_context(module: ModuleType, tmp_path: Path) -> Any:
+    return module.Context(installer=tmp_path / "s.exe", root=tmp_path, env={}, timeout=5)
+
+
+@pytest.mark.parametrize(
+    ("log", "passes"),
+    [
+        ("Datacron folder probe returned a failure.", True),
+        ("Datacron folder probe state: none", True),
+        ("Datacron folder probe failed: boom", False),
+        ("Datacron folder probe timed out.", False),
+        ("nothing was asked", False),
+    ],
+)
+def test_the_probe_scenario_requires_a_clean_probe_in_the_log(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: str, passes: bool
+) -> None:
+    module = _module()
+    started: list[tuple[str, ...]] = []
+
+    def click_through(
+        _context: object, destination: Path, _drive: object, *, extra: tuple[str, ...]
+    ) -> dict[str, Any]:
+        started.append(extra)
+        destination.with_suffix(".interactive.log").write_text(log, encoding="utf-8")
+        return {}
+
+    monkeypatch.setattr(module, "_install", lambda *_a, **_k: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(module, "_click_through", click_through)
+    monkeypatch.setattr(module, "_uninstall", lambda *_a: 0)
+    monkeypatch.setattr(module, "_registry_value", lambda *_a: str(tmp_path / "probe-vault"))
+    scenario = module.scenario_wizard_update_reaches_the_folder_probe
+
+    if passes:
+        assert scenario(_probe_context(module, tmp_path))["probe_log"] == [log]
+    else:
+        with pytest.raises(module.ScenarioError, match="did not run cleanly"):
+            scenario(_probe_context(module, tmp_path))
+    assert started == [()], "no /VAULT=, or the installer never probes"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="reads a real Win32 window")

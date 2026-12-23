@@ -138,8 +138,9 @@ _OPTION_NO_RIPGREP_INSTALLER: Final[str] = "--no-ripgrep-installer"
 _OPTION_NO_RIPGREP_SHA256: Final[str] = "--no-ripgrep-sha256"
 _MANUAL_STEP: Final[str] = (
     "/RESETCONFIG followed by choosing Keep my current configuration on the reinstall "
-    "page: a wizard interaction, not covered by this script. Run by hand in Windows "
-    "Sandbox on 2026-09-21: the configuration was byte for byte unchanged"
+    "page: a wizard interaction, not covered by the silent scenarios; --interactive has a "
+    "scenario for it. Run by hand in Windows Sandbox on 2026-09-21: the configuration was "
+    "byte for byte unchanged"
 )
 # The wizard as a user reads it, in English (the run passes /LANG=english). Inno
 # names its window classes after its own control types.
@@ -147,7 +148,8 @@ _WIZARD_CLASS: Final[str] = "TWizardForm"
 _DIALOG_CLASS: Final[str] = "#32770"
 _STATIC_CLASS: Final[str] = "TNewStaticText"
 _BUTTON_CLASS: Final[str] = "TNewButton"
-_EDIT_CLASS: Final[str] = "TNewEdit"
+# Folder fields: Inno 6.7 shows TNewPathEdit, the 6.6 runtime only has TNewEdit.
+_EDIT_CLASSES: Final[tuple[str, ...]] = ("TNewPathEdit", "TNewEdit")
 _CHECKBOX_CLASS: Final[str] = "TNewCheckBox"
 _OPTION_LIST_CLASS: Final[str] = "TNewCheckListBox"
 _FORWARD_BUTTONS: Final[tuple[str, ...]] = ("Next", "Install", "Finish")
@@ -156,6 +158,15 @@ _MEMORY_CHECKBOX_LABEL: Final[str] = "Keep the memory in a separate folder"
 _PAGE_STEP_SECONDS: Final[float] = 60
 _WIZARD_POLL_SECONDS: Final[float] = 0.2
 _LOG_TAIL_LINES: Final[int] = 80
+# What the installer log holds around the folder probe of an update.
+_PROBE_LOG_MARK: Final[str] = "Datacron folder probe"
+_PROBE_LOG_FAILURES: Final[tuple[str, ...]] = (
+    "Datacron folder probe failed",
+    "Datacron folder probe could not start",
+    "Datacron folder probe timed out",
+    "Datacron folder resolve failed",
+    "Datacron folder refused",
+)
 if sys.platform == "win32":
     _CREATION_FLAGS = subprocess.CREATE_NO_WINDOW
 else:
@@ -883,11 +894,11 @@ class Wizard:
     def open(self) -> None:
         self._wait(self._find_wizard, "the setup wizard", self._step)
 
-    def controls(self, class_name: str) -> list[Control]:
+    def controls(self, *class_names: str) -> list[Control]:
         return [
             control
             for control in self._desktop.children(self._handle)
-            if control.class_name == class_name and control.visible
+            if control.class_name in class_names and control.visible
         ]
 
     def page(self) -> list[str]:
@@ -977,7 +988,7 @@ class Wizard:
         )
 
     def empty_first_folder(self) -> None:
-        fields = self.controls(_EDIT_CLASS)
+        fields = self.controls(*_EDIT_CLASSES)
         if not fields:
             raise ScenarioError("this page has no folder field", evidence=self.snapshot())
         self._desktop.set_text(fields[0], "")
@@ -1002,7 +1013,8 @@ class Wizard:
                     "texts": [
                         f"{control.class_name}: {control.text}"
                         for control in self._desktop.children(window.handle)
-                        if control.visible and control.text
+                        # An empty folder field is what a refusal is about.
+                        if control.visible and (control.text or control.class_name in _EDIT_CLASSES)
                     ],
                 }
             )
@@ -1177,6 +1189,38 @@ def scenario_wizard_keep_after_resetconfig(context: Context) -> dict[str, Any]:
         )
         if digest(config) != before:
             raise ScenarioError("choosing Keep did not keep the configuration")
+    finally:
+        _uninstall(context, destination)
+    return evidence
+
+
+def scenario_wizard_update_reaches_the_folder_probe(context: Context) -> dict[str, Any]:
+    """An update without /VAULT= asks the payload which folder the assistants use.
+
+    Every other scenario passes /VAULT=, which skips the question and the probe.
+    """
+    vault = _vault_folder(context, "probe-vault")
+    destination = context.root / "app-probe"
+    installed = _install(context, destination=destination, vault_argument=f'/VAULT="{vault}"')
+    try:
+        if installed.returncode != 0:
+            raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
+        evidence = _click_through(
+            context, destination, lambda wizard: wizard.forward_until(None), extra=()
+        )
+        log = destination.with_suffix(".interactive.log")
+        text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+        lines = [line for line in text.splitlines() if _PROBE_LOG_MARK in line]
+        evidence["probe_log"] = lines
+        failures = [mark for mark in _PROBE_LOG_FAILURES if mark in text]
+        if not lines or failures:
+            raise ScenarioError(
+                f"the folder probe did not run cleanly: {failures}",
+                evidence={"installer_log_tail": _log_tail(log)},
+            )
+        recorded = _registry_value(_STATE_KEY, _VAULT_VALUE)
+        if recorded is None or not _same_location(Path(recorded), vault):
+            raise ScenarioError(f"the recorded vault is {recorded!r}, expected {str(vault)!r}")
     finally:
         _uninstall(context, destination)
     return evidence
@@ -1708,6 +1752,7 @@ _INTERACTIVE_SCENARIOS: Final[tuple[tuple[str, Callable[[Context], dict[str, Any
     ("wizard_unticked_memory_box_returns_to_one_folder", scenario_wizard_unticked_memory_box),
     ("wizard_empty_notes_folder_refused", scenario_wizard_empty_folder_refused),
     ("wizard_keep_after_resetconfig", scenario_wizard_keep_after_resetconfig),
+    ("wizard_update_reaches_the_folder_probe", scenario_wizard_update_reaches_the_folder_probe),
 )
 
 
