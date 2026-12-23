@@ -209,6 +209,8 @@ _ANSWER_YES: Final[int] = 6
 _IDCANCEL: Final[int] = 2
 # How long the pictures of one scenario may take altogether.
 _PICTURE_SECONDS: Final[float] = 1.0
+# The part of it for a page that passes by itself: later pages say more.
+_PASSING_PICTURE_SECONDS: Final[float] = 0.3
 _PICTURE_NAME_CHARS: Final[int] = 48
 _PICTURE_FRENCH_LANGUAGE: Final[str] = "french"
 _FRENCH_MEMORY_CHECKBOX_LABEL: Final[str] = "Garder la mémoire dans un dossier séparé"
@@ -1403,8 +1405,11 @@ class Camera:
         self._left = seconds
         self.records: list[dict[str, str]] = []
 
-    def shoot(self, handle: int, name: str) -> None:
-        """Save one window under the next number of this scenario."""
+    def shoot(self, handle: int, name: str, *, at_most: float | None = None) -> None:
+        """Save one window under the next number of this scenario.
+
+        ``at_most`` keeps one picture from spending the time left for the others.
+        """
         file_name = f"{self._scenario}-{len(self.records) + 1:02d}-{_picture_slug(name)}.png"
         record = {"picture": file_name}
         self.records.append(record)
@@ -1424,11 +1429,13 @@ class Camera:
         # A window that stopped answering holds whoever asks it to draw itself.
         thread = threading.Thread(target=take, daemon=True)
         started = time.monotonic()
+        allowed = self._left if at_most is None else min(at_most, self._left)
         thread.start()
-        thread.join(timeout=self._left)
-        self._left -= time.monotonic() - started
+        thread.join(timeout=allowed)
+        spent = time.monotonic() - started
+        # A wait can end a moment early: a time out costs all it was allowed.
+        self._left -= allowed if thread.is_alive() else spent
         if thread.is_alive():
-            self._left = 0
             record["error"] = "not taken in time"
         elif failure:
             record["error"] = failure[0]
@@ -1522,7 +1529,7 @@ class Wizard:
         heading = self._heading()
         if heading and heading not in self._passed:
             self._passed.add(heading)
-            self._camera.shoot(self._handle, heading)
+            self._camera.shoot(self._handle, heading, at_most=_PASSING_PICTURE_SECONDS)
 
     def picture_failure(self) -> None:
         """Keep what a failing scenario was looking at; never hide its failure."""

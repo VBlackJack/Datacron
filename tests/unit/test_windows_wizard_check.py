@@ -654,6 +654,51 @@ def test_a_picture_that_cannot_be_taken_is_noted_and_costs_no_more_than_its_budg
     assert module._PICTURE_SECONDS <= 1.0
 
 
+def test_a_passing_page_that_hangs_leaves_time_for_the_later_pictures(tmp_path: Path) -> None:
+    module = _module()
+    release = threading.Event()
+
+    def grab(handle: int) -> tuple[int, int, bytes]:
+        if handle == 1:
+            release.wait(30)
+        return 1, 1, bytes(4)
+
+    camera = module.Camera(tmp_path, "demo", grab=grab, seconds=30)
+    started = time.monotonic()
+    try:
+        camera.shoot(1, "installing", at_most=0.2)
+        spent = time.monotonic() - started
+        camera.shoot(2, "finished")
+    finally:
+        release.set()
+
+    assert spent < 5, "a passing page waits for its own part, not for the whole budget"
+    assert camera.records[0]["error"] == "not taken in time"
+    assert camera.records[1] == {"picture": "demo-02-finished.png"}
+    assert 0 < module._PASSING_PICTURE_SECONDS < module._PICTURE_SECONDS / 2
+
+
+def test_only_a_passing_page_is_held_to_a_part_of_the_time(tmp_path: Path) -> None:
+    module = _module()
+    setup = _BusySetup(module)
+    limits: list[tuple[str, float | None]] = []
+
+    def record(_handle: int, name: str, *, at_most: float | None = None) -> None:
+        limits.append((name, at_most))
+
+    camera = module.Camera(tmp_path, "demo")
+    camera.shoot = record
+    wizard = module.Wizard(
+        setup, lambda: setup.running, timeout=5, step=2, poll=0.01, camera=camera
+    )
+    wizard.open()
+
+    wizard.forward_until(None)
+
+    assert ("Installing", module._PASSING_PICTURE_SECONDS) in limits
+    assert {limit for name, limit in limits if name != "Installing"} == {None}
+
+
 def test_the_pictures_are_uploaded_with_the_evidence_of_the_wizard() -> None:
     steps = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["windows-install"][
         "steps"
