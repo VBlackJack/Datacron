@@ -88,8 +88,8 @@ jobs:
             dist-installer/Datacron-Setup.exe
           retention-days: 7
       - name: Verify install and reinstall with runtime PATH restricted
-        # Shorter than the job, so that the evidence is uploaded whatever happens,
-        # and longer than --total-timeout, so that the validator ends by itself.
+        # Shorter than the job, to leave time for the upload, and longer than
+        # --total-timeout plus the 120 s after which the validator is ended.
         timeout-minutes: 15
         shell: pwsh
         env:
@@ -100,7 +100,7 @@ jobs:
           $lockExe = (Select-String -LiteralPath packaging\windows\ripgrep.lock -Pattern '^exe_sha256=([0-9a-f]{64})\s*$').Matches[0].Groups[1].Value
           if ([string]::IsNullOrEmpty($lockExe)) { throw 'No exe_sha256 found in packaging\windows\ripgrep.lock.' }
           $noticesHash = (Get-FileHash -LiteralPath packaging\windows\ripgrep-notices.txt -Algorithm SHA256).Hash.ToLowerInvariant()
-          uv run --frozen --no-sync --extra build --extra dev python scripts/verify_windows_install.py --allow-install --installer dist-installer/Datacron-Setup.exe --sha256 $candidateHash --ripgrep-sha256 $lockExe --ripgrep-notices-sha256 $noticesHash --no-ripgrep-installer dist-installer/Datacron-Setup-no-ripgrep.exe --no-ripgrep-sha256 $noRipgrepHash --require-ripgrep-scenarios --timeout 120 --total-timeout 720 --report install-evidence.json
+          uv run --frozen --no-sync --extra build --extra dev python scripts/verify_windows_install.py --allow-install --installer dist-installer/Datacron-Setup.exe --sha256 $candidateHash --ripgrep-sha256 $lockExe --ripgrep-notices-sha256 $noticesHash --no-ripgrep-installer dist-installer/Datacron-Setup-no-ripgrep.exe --no-ripgrep-sha256 $noRipgrepHash --require-ripgrep-scenarios --timeout 120 --total-timeout 660 --report install-evidence.json
           if ($LASTEXITCODE -ne 0) { throw 'Installer verification failed.' }
       - name: Verify the wizard can be clicked through
         timeout-minutes: 8
@@ -109,7 +109,7 @@ jobs:
           DATACRON_DISPOSABLE_MACHINE: '1'
         run: |
           $candidateHash = (Get-FileHash -LiteralPath dist-installer/Datacron-Setup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          uv run --frozen --no-sync --extra build --extra dev python scripts/verify_windows_install.py --allow-install --interactive --installer dist-installer/Datacron-Setup.exe --sha256 $candidateHash --timeout 120 --total-timeout 360 --report install-interactive-evidence.json
+          uv run --frozen --no-sync --extra build --extra dev python scripts/verify_windows_install.py --allow-install --interactive --installer dist-installer/Datacron-Setup.exe --sha256 $candidateHash --timeout 120 --total-timeout 300 --report install-interactive-evidence.json
           if ($LASTEXITCODE -ne 0) { throw 'Interactive installer verification failed.' }
       - name: Measure concurrent sessions
         if: github.event_name != 'pull_request'

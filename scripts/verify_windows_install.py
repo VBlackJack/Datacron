@@ -41,9 +41,12 @@ means to test the bundle passes ``--require-ripgrep-scenarios`` so a forgotten
 input is a failure and not a silent gap.
 
 No run can silence the report. It is written before the first scenario with
-every scenario failed as not run, and again after each one. Each program started
-here has a limit, the whole run has one too, and a program that reaches its
-limit is described in the report and then stopped with its process tree.
+every scenario failed as not run, again as each program writes its log, and
+after each scenario. Each program started here is named in the live output with
+the lines of its log, as they come. Each has a limit, the whole run has one too,
+and a program that reaches its limit is described there and in the report, then
+stopped with its process tree. Should this script itself stop answering, the
+interpreter ends it shortly after the total limit and prints where it was.
 """
 
 from __future__ import annotations
@@ -52,6 +55,8 @@ import argparse
 import asyncio
 import contextlib
 import dataclasses
+import faulthandler
+import functools
 import hashlib
 import json
 import locale
@@ -63,8 +68,10 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, Protocol
@@ -75,7 +82,15 @@ from mcp.types import TextContent
 
 _DEFAULT_TIMEOUT = 300
 # For the whole run, under the limit the workflow gives its step.
-_DEFAULT_TOTAL_TIMEOUT: Final[int] = 720
+_DEFAULT_TOTAL_TIMEOUT: Final[int] = 660
+# Past the total limit by this much, the interpreter ends a script stuck in Python.
+_HARD_EXIT_MARGIN_SECONDS: Final[int] = 120
+_STANDARD_ERROR: Final[int] = 2
+# How often the log of a running program is echoed.
+_FOLLOW_SECONDS: Final[float] = 1.0
+_STOPPED_DURING: Final[str] = "ScenarioError: the run stopped during this scenario"
+# What the uninstaller writes about a removal step that reported an error.
+_UNINSTALL_MARKS: Final[tuple[str, ...]] = ("could not start", "returned exit code")
 # How long describing, then stopping, a hung program may each take.
 _DIAGNOSTIC_SECONDS: Final[int] = 30
 _NOT_RUN: Final[str] = "ScenarioError: not run: the run stopped before this scenario"
@@ -297,6 +312,17 @@ class Context:
     deadline: float = math.inf
     # The programs of this scenario that had to be stopped.
     stopped: list[dict[str, Any]] = field(default_factory=list)
+    scenario: str = ""
+    # Keeps the report current while a program runs.
+    progress: Callable[[dict[str, Any]], None] | None = None
+
+    def note_progress(self, command: str, log_tail: list[str]) -> None:
+        """Hand the report what runs now and the last lines of its log."""
+        if self.progress is not None:
+            running: dict[str, Any] = {"command": command, "log_tail": log_tail}
+            if self.stopped:
+                running["stopped_programs"] = self.stopped
+            self.progress(running)
 
     def limit(self) -> float:
         """Return the seconds the next step may take, never past the total limit."""
@@ -304,6 +330,69 @@ class Context:
         if remaining <= 0:
             raise ScenarioError("the total time limit of this run is spent")
         return min(self.timeout, remaining)
+
+
+def _say(text: str) -> None:
+    """Print one line at once; a character the output cannot hold is escaped."""
+    encoding = sys.stdout.encoding or "utf-8"
+    print(text.encode(encoding, "backslashreplace").decode(encoding), flush=True)
+
+
+@contextlib.contextmanager
+def _followed(context: Context, command: str, log: Path | None) -> Iterator[None]:
+    """Name a program in the live output and echo its log while it runs.
+
+    The machine may die with the program: what was not printed by then is lost,
+    and the report with it.
+    """
+    _say(f"scenario {context.scenario}: running {command}")
+    context.note_progress(command, [])
+    tail: deque[str] = deque(maxlen=_LOG_TAIL_LINES)
+    offset = 0
+    rest = b""
+
+    def echo(*, last: bool = False) -> None:
+        nonlocal offset, rest
+        if log is None:
+            return
+        try:
+            with log.open("rb") as handle:
+                handle.seek(offset)
+                data = handle.read()
+        except OSError:
+            return
+        offset += len(data)
+        *lines, rest = (rest + data).split(b"\n")
+        if last and rest:
+            lines, rest = [*lines, rest], b""
+        if not lines:
+            return
+        for raw in lines:
+            line = raw.decode("utf-8", "replace").lstrip("\ufeff").rstrip("\r")
+            tail.append(line)
+            _say(f"scenario {context.scenario}: log {line}")
+        context.note_progress(command, list(tail))
+
+    done = threading.Event()
+
+    def follow() -> None:
+        while not done.wait(_FOLLOW_SECONDS):
+            echo()
+
+    thread = threading.Thread(target=follow, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join(timeout=_DIAGNOSTIC_SECONDS)
+        echo(last=True)
+
+
+def _discard_log(log: Path) -> None:
+    """Remove the log of an earlier program, so that only the new one is echoed."""
+    with contextlib.suppress(OSError):
+        log.unlink(missing_ok=True)
 
 
 def _process_tree(root: int) -> list[dict[str, Any]]:
@@ -399,31 +488,45 @@ def _describe_and_stop(
 ) -> dict[str, Any]:
     """Record what a program that does not finish shows, then stop its tree.
 
-    A description that cannot be obtained is noted and never keeps the program
-    running.
+    It is printed before anything is stopped, since the report may never be
+    collected. A description that cannot be obtained is noted and never keeps
+    the program running.
     """
-    record: dict[str, Any] = {
-        "command": command,
-        "reason": reason,
-        "log_tail": [] if log is None else _log_tail(log),
-    }
+    record: dict[str, Any] = {"command": command, "reason": reason, "log_tail": []}
     context.stopped.append(record)
+    named = f"scenario {context.scenario}:"
     tree: list[dict[str, Any]] = []
     try:
-        tree = _process_tree(process.pid)
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
-        record["processes_error"] = repr(exc)
-    record["processes"] = tree
-    try:
-        record["windows"] = _window_texts(_desktop(), {item["ProcessId"] for item in tree})
-    except (OSError, RuntimeError) as exc:
-        record["windows_error"] = repr(exc)
-    _stop_tree(process)
-    # A child whose parent had already exited is not reached through the tree.
-    for item in tree:
-        if item["ProcessId"] != process.pid:
-            with contextlib.suppress(OSError):
-                os.kill(item["ProcessId"], signal.SIGTERM)
+        _say(f"{named} {reason}: {command}")
+        if log is not None:
+            try:
+                record["log_tail"] = _log_tail(log)
+            except OSError as exc:
+                record["log_error"] = repr(exc)
+                _say(f"{named} the log could not be read: {exc!r}")
+        for line in record["log_tail"]:
+            _say(f"{named} last log line: {line}")
+        try:
+            tree = _process_tree(process.pid)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            record["processes_error"] = repr(exc)
+        record["processes"] = tree
+        for item in tree:
+            _say(f"{named} process {item['ProcessId']}: {item.get('CommandLine')}")
+        try:
+            record["windows"] = _window_texts(_desktop(), {item["ProcessId"] for item in tree})
+        except (OSError, RuntimeError) as exc:
+            record["windows_error"] = repr(exc)
+        for window in record.get("windows", []):
+            _say(f"{named} window {window['title']!r}: {window['texts']}")
+        context.note_progress(command, record["log_tail"])
+    finally:
+        _stop_tree(process)
+        # A child whose parent had already exited is not reached through the tree.
+        for item in tree:
+            if item["ProcessId"] != process.pid:
+                with contextlib.suppress(OSError):
+                    os.kill(item["ProcessId"], signal.SIGTERM)
     return record
 
 
@@ -443,7 +546,11 @@ def _run_command(
     """
     seconds = context.limit()
     shown = command if isinstance(command, str) else " ".join(command)
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+    with (
+        tempfile.TemporaryFile() as out,
+        tempfile.TemporaryFile() as err,
+        _followed(context, shown, log),
+    ):
         process = subprocess.Popen(  # noqa: S603 - hash-verified candidate on a disposable host
             command,
             stdin=subprocess.DEVNULL,
@@ -484,6 +591,7 @@ def _install(
     would hand that decision to Python instead of measuring the installer.
     """
     log = destination.with_suffix(".log")
+    _discard_log(log)
     parts = [
         f'"{context.installer}"',
         *_SILENT,
@@ -520,19 +628,21 @@ def _uninstall_settled(context: Context, destination: Path) -> tuple[int, bool]:
     log = destination.with_suffix(".uninstall.log")
     command = " ".join([f'"{uninstaller}"', *_SILENT, f'/LOG="{log}"'])
     seconds = context.limit()
-    process = subprocess.Popen(  # noqa: S603 - the uninstaller this run installed
-        command, env=context.env, creationflags=_CREATION_FLAGS
-    )
-    try:
-        code = process.wait(timeout=seconds)
-    except subprocess.TimeoutExpired:
-        reason = f"did not finish in {seconds:.0f} s"
-        record = _describe_and_stop(context, process, command, log, reason)
-        raise ScenarioError(f"{reason}: {command}", evidence=record) from None
-    settled = _wait_until_removed(destination, min(context.timeout, _UNINSTALL_SETTLE_SECONDS))
-    # The copy that does the removal outlives the process started here.
-    if not settled and len(_surviving_tree(process.pid)) > 0:
-        _describe_and_stop(context, process, command, log, "the removal did not finish")
+    _discard_log(log)
+    with _followed(context, command, log):
+        process = subprocess.Popen(  # noqa: S603 - the uninstaller this run installed
+            command, env=context.env, creationflags=_CREATION_FLAGS
+        )
+        try:
+            code = process.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            reason = f"did not finish in {seconds:.0f} s"
+            record = _describe_and_stop(context, process, command, log, reason)
+            raise ScenarioError(f"{reason}: {command}", evidence=record) from None
+        settled = _wait_until_removed(destination, min(context.timeout, _UNINSTALL_SETTLE_SECONDS))
+        # The copy that does the removal outlives the process started here.
+        if not settled and len(_surviving_tree(process.pid)) > 0:
+            _describe_and_stop(context, process, command, log, "the removal did not finish")
     return code, settled
 
 
@@ -703,7 +813,11 @@ def scenario_quote_in_vault_path(context: Context) -> dict[str, Any]:
         )
     ):
         destination = context.root / f"app-quoted-{index}"
-        installed = _install(context, destination=destination, vault_argument=spelling)
+        try:
+            installed = _install(context, destination=destination, vault_argument=spelling)
+        except ScenarioError:
+            _uninstall(context, destination)
+            raise
         footprint = _footprint(destination)
         recorded = footprint["recorded_vault"]
         delivered = recorded is not None and '"' in recorded
@@ -745,12 +859,17 @@ def scenario_user_path_entry_is_preserved(context: Context) -> dict[str, Any]:
     vault = context.root / "path-vault"
     vault.mkdir()
     try:
-        installed = _install(context, destination=destination, vault_argument=f'/VAULT="{vault}"')
-        if installed.returncode != 0:
-            _uninstall(context, destination)
-            raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
-        receipt = _registry_value(_STATE_KEY, _PATH_RECEIPT_VALUE)
-        uninstall_code = _uninstall(context, destination)
+        try:
+            installed = _install(
+                context, destination=destination, vault_argument=f'/VAULT="{vault}"'
+            )
+            if installed.returncode != 0:
+                raise ScenarioError(
+                    f"the installation failed with exit code {installed.returncode}"
+                )
+            receipt = _registry_value(_STATE_KEY, _PATH_RECEIPT_VALUE)
+        finally:
+            uninstall_code = _uninstall(context, destination)
         after = _registry_value(_ENVIRONMENT_KEY, "Path") or ""
     finally:
         _set_user_path(before)
@@ -856,7 +975,11 @@ def scenario_silent_without_vault(context: Context) -> dict[str, Any]:
     command = " ".join(
         [f'"{context.installer}"', *_SILENT, f'/LOG="{log}"', f'/DIR="{destination}"']
     )
-    completed = _run_command(context, command)
+    try:
+        completed = _run_command(context, command, log=log)
+    except ScenarioError:
+        _uninstall(context, destination)
+        raise
     footprint = _footprint(destination)
     if completed.returncode == 0:
         _uninstall(context, destination)
@@ -1218,20 +1341,22 @@ def _click_through(
             *extra,
         ]
     )
-    process = subprocess.Popen(  # noqa: S603 - hash-verified candidate on a disposable host
-        command, env=context.env
-    )
-    try:
-        wizard = Wizard(_desktop(), lambda: process.poll() is None, timeout=context.limit())
+    _discard_log(log)
+    with _followed(context, command, log):
+        process = subprocess.Popen(  # noqa: S603 - hash-verified candidate on a disposable host
+            command, env=context.env
+        )
         try:
-            wizard.open()
-            drive(wizard)
-        except ScenarioError as exc:
-            evidence = {**(exc.evidence or {}), "installer_log_tail": _log_tail(log)}
-            raise ScenarioError(str(exc), evidence=evidence) from exc
-    finally:
-        if process.poll() is None:
-            _stop_tree(process)
+            wizard = Wizard(_desktop(), lambda: process.poll() is None, timeout=context.limit())
+            try:
+                wizard.open()
+                drive(wizard)
+            except ScenarioError as exc:
+                evidence = {**(exc.evidence or {}), "installer_log_tail": _log_tail(log)}
+                raise ScenarioError(str(exc), evidence=evidence) from exc
+        finally:
+            if process.poll() is None:
+                _stop_tree(process)
     if expect_exit is not None and process.returncode != expect_exit:
         raise ScenarioError(
             f"setup exited with {process.returncode}",
@@ -1274,13 +1399,13 @@ def scenario_wizard_unticked_memory_box(context: Context) -> dict[str, Any]:
     vault = _vault_folder(context, "docs-vault")
     memory = _vault_folder(context, "memory-vault")
     destination = context.root / "app-memory"
-    installed = _install(
-        context,
-        destination=destination,
-        vault_argument=f'/VAULT="{vault}"',
-        extra=(f'/MEMORYVAULT="{memory}"',),
-    )
     try:
+        installed = _install(
+            context,
+            destination=destination,
+            vault_argument=f'/VAULT="{vault}"',
+            extra=(f'/MEMORYVAULT="{memory}"',),
+        )
         if installed.returncode != 0:
             raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
         if _registry_value(_STATE_KEY, _MEMORY_VAULT_VALUE) is None:
@@ -1332,8 +1457,8 @@ def scenario_wizard_keep_after_resetconfig(context: Context) -> dict[str, Any]:
     """/RESETCONFIG only preselects: choosing Keep must leave VAULT.yaml alone."""
     vault = _vault_folder(context, "keep-vault")
     destination = context.root / "app-keep"
-    installed = _install(context, destination=destination, vault_argument=f'/VAULT="{vault}"')
     try:
+        installed = _install(context, destination=destination, vault_argument=f'/VAULT="{vault}"')
         if installed.returncode != 0:
             raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
         config = vault / ".datacron" / "VAULT.yaml"
@@ -1363,8 +1488,8 @@ def scenario_wizard_update_reaches_the_folder_probe(context: Context) -> dict[st
     """
     vault = _vault_folder(context, "probe-vault")
     destination = context.root / "app-probe"
-    installed = _install(context, destination=destination, vault_argument=f'/VAULT="{vault}"')
     try:
+        installed = _install(context, destination=destination, vault_argument=f'/VAULT="{vault}"')
         if installed.returncode != 0:
             raise ScenarioError(f"the installation failed with exit code {installed.returncode}")
         evidence = _click_through(
@@ -2090,36 +2215,25 @@ def main() -> int:
         partial.replace(arguments.report)
         return failures, inconclusive
 
-    failures, inconclusive = write_report()
-    deadline = time.monotonic() + arguments.total_timeout
-    for name, run in selected:
-        print(f"scenario {name}: start", flush=True)
-        started = time.monotonic()
-        if started >= deadline:
-            results[name]["error"] = (
-                f"ScenarioError: not run: the total limit of {arguments.total_timeout} s was spent"
-            )
-        else:
-            with tempfile.TemporaryDirectory(
-                prefix=f"datacron-{name}-", ignore_cleanup_errors=True
-            ) as directory:
-                context = Context(
-                    installer=installer,
-                    root=Path(directory),
-                    env=environment,
-                    timeout=arguments.timeout,
-                    ripgrep_sha256=arguments.ripgrep_sha256,
-                    ripgrep_notices_sha256=arguments.ripgrep_notices_sha256,
-                    no_ripgrep_installer=no_ripgrep_installer,
-                    no_ripgrep_sha256=arguments.no_ripgrep_sha256,
-                    deadline=deadline,
-                )
-                results[name] = _run_scenario(run, context)
-        write_report()
-        verdict = "passed" if results[name]["passed"] else f"FAILED {results[name]['error']}"
-        print(
-            f"scenario {name}: end after {time.monotonic() - started:.1f} s, {verdict}", flush=True
-        )
+    write_report()
+    make_context = functools.partial(
+        Context,
+        installer=installer,
+        env=environment,
+        timeout=arguments.timeout,
+        ripgrep_sha256=arguments.ripgrep_sha256,
+        ripgrep_notices_sha256=arguments.ripgrep_notices_sha256,
+        no_ripgrep_installer=no_ripgrep_installer,
+        no_ripgrep_sha256=arguments.no_ripgrep_sha256,
+    )
+    # A wait inside Python has no limit of its own: the interpreter ends it.
+    faulthandler.dump_traceback_later(
+        arguments.total_timeout + _HARD_EXIT_MARGIN_SECONDS, exit=True, file=_STANDARD_ERROR
+    )
+    try:
+        _run_selected(selected, results, write_report, make_context, arguments.total_timeout)
+    finally:
+        faulthandler.cancel_dump_traceback_later()
     failures, inconclusive = write_report()
     print(
         json.dumps(
@@ -2131,6 +2245,88 @@ def main() -> int:
         )
     )
     return 1 if failures else 0
+
+
+def _run_selected(
+    selected: list[tuple[str, Callable[[Context], dict[str, Any]]]],
+    results: dict[str, Any],
+    write_report: Callable[[], object],
+    make_context: Callable[..., Context],
+    total_timeout: int,
+) -> None:
+    """Run each scenario in a folder of its own, keeping the report current."""
+
+    # The log of a program is followed from a thread of its own.
+    writing = threading.Lock()
+
+    def keep_current(name: str, running: dict[str, Any]) -> None:
+        results[name] = {"passed": False, "error": _STOPPED_DURING, "running": running}
+        # The report is a convenience here: the program that runs comes first.
+        with writing, contextlib.suppress(OSError):
+            write_report()
+
+    deadline = time.monotonic() + total_timeout
+    for name, run in selected:
+        _say(f"scenario {name}: start")
+        started = time.monotonic()
+        if started >= deadline:
+            results[name]["error"] = (
+                f"ScenarioError: not run: the total limit of {total_timeout} s was spent"
+            )
+        else:
+            with tempfile.TemporaryDirectory(
+                prefix=f"datacron-{name}-", ignore_cleanup_errors=True
+            ) as directory:
+                context = make_context(
+                    root=Path(directory),
+                    deadline=deadline,
+                    scenario=name,
+                    progress=functools.partial(keep_current, name),
+                )
+                results[name] = _run_scenario(run, context)
+        write_report()
+        for earlier in results[name].get("earlier_errors", []):
+            _say(f"scenario {name}: earlier error: {earlier['error']}")
+        for line in results[name].get("uninstaller_log_lines", []):
+            _say(f"scenario {name}: uninstaller: {line}")
+        verdict = "passed" if results[name]["passed"] else f"FAILED {results[name]['error']}"
+        _say(f"scenario {name}: end after {time.monotonic() - started:.1f} s, {verdict}")
+
+
+def _earlier_errors(exc: BaseException) -> list[dict[str, Any]]:
+    """Return what was being handled when ``exc`` was raised, nearest first."""
+    found: list[dict[str, Any]] = []
+    link = exc.__context__
+    while link is not None:
+        evidence = link.evidence if isinstance(link, ScenarioError) else None
+        repeated = str(link) == str(exc) and evidence is None
+        if not isinstance(link, subprocess.TimeoutExpired) and not repeated:
+            entry: dict[str, Any] = {"error": f"{type(link).__name__}: {link}"}
+            if evidence is not None:
+                entry["evidence"] = evidence
+            found.append(entry)
+        link = link.__context__
+    return found
+
+
+def _readable_tail(log: Path) -> list[str]:
+    """Return the tail of ``log``, or why it cannot be read."""
+    try:
+        return _log_tail(log)
+    except OSError as exc:
+        return [f"could not be read: {exc!r}"]
+
+
+def _uninstaller_errors(root: Path) -> list[str]:
+    """Return the lines in which an uninstaller of this scenario reported an error."""
+    found: list[str] = []
+    for log in sorted(root.glob("*.uninstall.log")):
+        with contextlib.suppress(OSError):
+            text = log.read_text(encoding="utf-8", errors="replace")
+            found.extend(
+                line for line in text.splitlines() if any(mark in line for mark in _UNINSTALL_MARKS)
+            )
+    return found
 
 
 def _run_scenario(run: Callable[[Context], dict[str, Any]], context: Context) -> dict[str, Any]:
@@ -2148,12 +2344,24 @@ def _run_scenario(run: Callable[[Context], dict[str, Any]], context: Context) ->
         result = {"passed": False, "error": f"{type(exc).__name__}: {exc}"}
         if isinstance(exc, ScenarioError) and exc.evidence is not None:
             result["evidence"] = exc.evidence
+        # A failing uninstall in a ``finally`` replaces the error that led there.
+        earlier = _earlier_errors(exc)
+        if earlier:
+            result["earlier_errors"] = earlier
     if context.stopped:
         # A program that had to be stopped fails its scenario, whatever it concluded.
         if result["passed"]:
             result["passed"] = False
             result["error"] = "ScenarioError: a program had to be stopped"
         result["stopped_programs"] = context.stopped
+    # Read while the folder of the scenario still exists: it goes with its logs.
+    if not result["passed"]:
+        logs = {path.name: _readable_tail(path) for path in sorted(context.root.glob("*.log"))}
+        if logs:
+            result["logs"] = logs
+    removal = _uninstaller_errors(context.root)
+    if removal:
+        result["uninstaller_log_lines"] = removal
     if any(value is not None and value is not False for value in leftover.values()):
         result["state_left_by_an_earlier_scenario"] = leftover
     return result
