@@ -569,3 +569,17 @@ out.none = document.getElementById("txt-excluded").disabled;
     )
 
     assert out == {"fine": True, "broken": False, "none": True}
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "next_step"),
+    [
+        ("search", "error_glob_no_files", "empty the folder field"),
+        ("errors", "inbox_note_missing", "Reload the inbox."),
+        ("errors", "inbox_not_found", "Reload the inbox."),
+        ("errors", "inbox_revert_secret_blocked", "password, key"),
+        ("history", "export_chain_broken", "Open Diagnostics."),
+    ],
+)
+def test_a_failure_says_what_to_do_next(section: str, key: str, next_step: str) -> None:
+    assert next_step in companion_i18n_bundle("en")[section][key]
