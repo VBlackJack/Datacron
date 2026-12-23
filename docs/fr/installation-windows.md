@@ -19,42 +19,138 @@ consulte les [questions fréquentes](faq.md).
 
 ## 1. Installer
 
-1. Télécharge `Datacron-Setup.exe` depuis la page **Releases** du dépôt.
-2. Double-clique dessus. L'installation est **par utilisateur** : aucun droit
-   administrateur, aucune élévation (UAC).
-3. **Choisis ton vault (Single-Vault ou Dual-Vault)** :
-   - **Vault de documentation principal** : le dossier de notes Markdown que tu ouvres déjà dans Obsidian.
-   - **Vault Mémoire dédié (mode Dual-Vault optionnel)** : laisse ce second champ vide pour tout garder dans un seul dossier, ou choisis un second dossier dédié pour que Datacron y stocke `.datacron/` (index, config, audit) et `_memory/` séparément sans jamais toucher à ton dossier de documentation.
-     Lors d'une réinstallation, le champ affiche le Vault Mémoire enregistré par
-     l'installation précédente. Le vider est la façon de revenir à un vault unique ;
-     sinon le setup conserve le Vault Mémoire que tes entrées clientes nomment déjà.
-   - **Dossier des runbooks dans le vault (optionnel)** : laisse vide pour le dossier `_runbooks` par défaut à côté de `_memory`, ou indique un dossier dédié aux runbooks projet.
-4. Laisse cochée la case **Indexer ce vault maintenant** pour construire l'index tout de
-   suite (recommandé), ou décoche-la pour le faire plus tard.
-5. **Choisir un profil de déploiement** (page **Profil de déploiement**, optionnel) : choisis **Configuration personnalisée** pour régler manuellement les droits d'écriture à l'étape suivante, **Enterprise Read-Only** pour la lecture seule certifiée, la durabilité stricte et le [profil essentiel](essential-profile.md) en lecture seule (4 outils : `recall`, `what_changed`, `get_note`, `get_health`), ou **Team Runbook** pour la durabilité stricte avec écritures confinées, les 23 outils standard et des runbooks partagés. Choisir **Enterprise Read-Only** ou **Team Runbook** saute la page d'écriture manuelle et ignore une éventuelle case machine précédente.
-6. **Autoriser l'écriture de notes** (facultatif, profil personnalisé) : par défaut, tes assistants IA peuvent
-   lire tes notes mais jamais les modifier. À la première installation, les deux cases
-   sont décochées ; lors d'une réinstallation, la première case reprend le choix
-   enregistré par l'installation précédente. Coche
-   **Autoriser mes assistants IA à écrire des notes (dans 3 sous-dossiers dédiés
-   uniquement)** pour leur permettre de créer et mettre à jour des notes uniquement dans
-   `_memory`, `_drafts` et `_journal` (en mode Dual-Vault, `_memory` est placé dans ton
-   Vault Mémoire dédié) ; tout le reste reste intouchable. Coche **Retenir
-   cette autorisation pour les assistants IA installés plus tard** pour réutiliser la même
-   autorisation avec les assistants ajoutés à l'avenir. Laisser la première case telle
-   que tu l'as trouvée conserve l'autorisation actuelle de tes clients ; décocher une case
-   cochée la retire. Laisser la seconde case décochée ne modifie pas une autorisation déjà
-   mémorisée.
-7. Termine. L'installeur ajoute `datacron.exe` à ton **PATH utilisateur**, crée les
-   raccourcis du menu Démarrer, puis lance la configuration : il enregistre Datacron
-   dans chaque client IA détecté, installe les instructions mémoire globales prises en charge
-   et indexe le vault. Cursor affiche encore une étape manuelle dans **Settings > Rules** ;
-   Claude Desktop n'a pas de fichier de règles et son chat ne présente pas les instructions
-   du serveur au modèle : colle la ligne de démarrage de session affichée par l'installation
-   dans tes préférences Claude (voir [mémoire quotidienne](memory-discipline.md)).
+Les libellés ci-dessous sont copiés de l'installeur en français.
 
-Après l'installation, redémarre Claude Desktop (ou ton client) pour qu'il charge le
-serveur Datacron.
+### Récupérer l'installeur
+
+1. Ouvre la page officielle : <https://github.com/VBlackJack/datacron/releases/latest>.
+2. Clique sur `Datacron-Setup.exe`. Ton navigateur l'enregistre, en général dans ton dossier
+   **Téléchargements**.
+
+### Contrôler le fichier (recommandé)
+
+L'installeur n'est pas signé. Tu peux vérifier que ta copie est bien celle qui est publiée.
+
+1. Sur la même page, clique sur `SHA256SUMS`, puis ouvre le fichier enregistré avec le
+   Bloc-notes.
+2. Ouvre le menu Démarrer, tape `PowerShell` et ouvre-le.
+3. Copie cette ligne dans la fenêtre, puis appuie sur Entrée :
+
+   ```powershell
+   (Get-FileHash "$HOME\Downloads\Datacron-Setup.exe" -Algorithm SHA256).Hash
+   ```
+
+4. Compare les caractères affichés avec ceux placés devant `Datacron-Setup.exe` dans
+   `SHA256SUMS`. Les majuscules et les minuscules ne comptent pas.
+5. S'ils diffèrent, supprime le fichier et ne le lance pas.
+
+### Le lancer
+
+1. Double-clique sur `Datacron-Setup.exe`. L'installation ne concerne que ton compte : aucun
+   droit administrateur n'est demandé.
+2. Windows peut afficher une fenêtre bleue parce que l'installeur n'est pas signé. Uniquement
+   pour ce fichier, téléchargé depuis la page ci-dessus : clique sur **Informations
+   complémentaires**, puis sur **Exécuter quand même**.
+3. Une petite fenêtre, **Langue de l'assistant d'installation**, demande la langue. Choisis-la et
+   clique sur **OK**.
+
+### Page "Où sont vos notes ?"
+
+1. Sous **Dossier du vault de documentation :**, garde le dossier proposé, ou clique sur
+   **Parcourir...** et choisis le dossier des notes que tu as déjà (Obsidian, fichiers `.md`).
+   Tout ton dossier utilisateur est refusé.
+2. Laisse cochée la case **Indexer ce vault maintenant**, pour que ton assistant puisse chercher
+   dans tes notes tout de suite.
+3. Laisse décochée la case **Garder la mémoire dans un dossier séparé**, sauf si tu veux que ce
+   que Datacron retient soit rangé à part de tes notes.
+4. Laisse décochée la case **Utiliser un dossier de runbooks dédié**, sauf si tu ranges des
+   runbooks de projet dans un dossier à toi.
+5. Clique sur **Suivant**.
+
+### Page "Dossier de la mémoire" (seulement si tu as coché la case de la mémoire)
+
+1. Sous **Dossier du vault mémoire :**, clique sur **Parcourir...** et choisis un dossier en
+   dehors de ton dossier de notes. Datacron y garde `.datacron/` (index, configuration,
+   historique) et `_memory/`, et laisse ton dossier de notes intact.
+2. Clique sur **Suivant**.
+
+### Page "Dossier des runbooks" (seulement si tu as coché la case des runbooks)
+
+1. Sous **Dossier des runbooks :**, choisis un dossier dans ton dossier de notes, ou `_runbooks`
+   (ou un dossier en dessous) dans le dossier de la mémoire. Un dossier `.git` et un dossier
+   d'export Confluence sont refusés. Avec une mémoire séparée, `_memory` et `_runbooks` du
+   dossier de notes le sont aussi.
+2. Clique sur **Suivant**.
+
+### Page "Configuration Datacron existante" (seulement si le dossier a déjà servi avec Datacron)
+
+1. Garde **Garder ma configuration Datacron actuelle (recommandé)**. Voir la
+   [section 3](#3-réinstaller-garder-ou-réinitialiser) pour l'autre choix.
+2. Clique sur **Suivant**.
+
+### Page "Type d'utilisation"
+
+1. Garde **Standard (recommandé pour la plupart des personnes)**. Les deux autres choix sont
+   destinés aux entreprises et aux équipes :
+   - **Entreprise, lecture seule (Enterprise Read-Only) : les assistants n'écrivent jamais** :
+     lecture seule certifiée, durabilité stricte et [profil essentiel](essential-profile.md) en
+     lecture seule (4 outils : `recall`, `what_changed`, `get_note`, `get_health`) ;
+   - **Équipe (Team Runbook) : runbooks partagés, écriture autorisée** : durabilité stricte,
+     écritures confinées, les 23 outils standard et des runbooks partagés.
+2. Clique sur **Suivant**. Avec l'un des deux autres choix, la page suivante est sautée.
+
+### Page "Autoriser l'écriture de notes" (Standard seulement)
+
+1. Pour permettre à tes assistants IA de créer et de mettre à jour des notes, coche **Autoriser
+   mes assistants IA à écrire des notes (dans 3 sous-dossiers dédiés uniquement)**. Ils écrivent
+   alors seulement dans `_memory`, `_drafts` et `_journal` (et dans le dossier des runbooks, si
+   ton vault en utilise). Case décochée, ils peuvent seulement lire tes notes, et Datacron ne
+   retient rien d'une conversation à l'autre.
+2. Coche **Retenir cette autorisation pour les assistants IA installés plus tard** seulement si tu
+   veux donner la même autorisation aux assistants que tu ajouteras ensuite.
+3. Clique sur **Suivant**.
+
+### Page "Dossier de destination" (première installation seulement)
+
+1. Garde le dossier proposé et clique sur **Suivant**.
+
+### Page "Prêt à installer"
+
+1. Lis le résumé : **Vos notes :**, **Dossier de la mémoire :** et **Dossier des runbooks :** si
+   tu les as choisis, et une ligne qui commence par **Les assistants IA peuvent écrire :**.
+2. Pour changer quelque chose, clique sur **Précédent**. Sinon, clique sur **Installer**.
+3. Patiente. Avec l'indexation cochée, la fenêtre indique **Connexion de vos assistants IA et
+   lecture de vos notes. Cela peut prendre plusieurs minutes.**
+
+### Dernière page, "Fin de l'installation de Datacron"
+
+1. Lis le message. **Datacron est prêt** signifie que la configuration a réussi. Il peut aussi
+   dire qu'aucun assistant IA n'a été trouvé sur cet ordinateur (installes-en un, puis relance
+   l'installeur), que la configuration n'est pas allée au bout, ou que les instructions mémoire
+   n'ont pas pu être écrites.
+2. **Ouvrir Datacron Companion** est décochée : coche-la pour ouvrir le panneau de contrôle
+   maintenant.
+3. Clique sur **Terminer**.
+
+### Après l'installation
+
+1. Ferme complètement ton assistant IA, puis rouvre-le, pour qu'il charge Datacron.
+2. **Claude Desktop seulement :** son chat ne reçoit pas les instructions du serveur. Copie cette
+   ligne dans les préférences de Claude (dans ses réglages). L'installeur ne l'affiche pas :
+
+   ```text
+   Begin memory-dependent work with session_context; if unavailable, read _memory/INIT.md with get_note.
+   ```
+
+3. **Cursor seulement :** ses règles pour tous les projets se collent à la main. Ouvre
+   PowerShell, lance la commande ci-dessous, puis colle dans Cursor, dans **Settings > Rules**, le
+   bloc qu'elle affiche :
+
+   ```powershell
+   datacron protocol install --client cursor --scope user
+   ```
+
+   Voir [mémoire quotidienne](memory-discipline.md) pour le rôle de ces instructions.
 
 **Ce qui est installé** (dans `%LOCALAPPDATA%\Programs\Datacron`, sauf si tu as choisi un
 autre dossier) :
@@ -82,27 +178,74 @@ sont placés dans le Vault Mémoire dédié pour que ton dossier de notes princi
 
 ## 3. Réinstaller (Garder ou Réinitialiser)
 
+Lance le nouveau `Datacron-Setup.exe` par-dessus l'ancienne installation. Les pages reviennent avec
+les dossiers de la dernière fois, et **Dossier de destination** n'est pas réaffichée.
+
+Avant la page suivante, l'installeur peut poser une question :
+
+- **Vos assistants IA utilisent `A`, et non `B`. Garder `A` ?** Tous tes assistants utilisent un
+  autre dossier de notes que celui que l'installeur mémorise (tu les as déplacés avec le panneau ou
+  avec `datacron setup`). **Oui**, la réponse proposée, place leurs dossiers sur la page :
+  vérifie-les, puis clique encore sur **Suivant**. **Non** garde le dossier affiché.
+- **Vos assistants IA gardent leur mémoire dans `A`, et non dans `B`. Garder `A` ?** La même chose
+  pour le dossier de la mémoire. Les installations silencieuses ne posent aucune des deux
+  questions.
+
+Si tu as changé de dossier de notes avant cette version et qu'aucune question n'apparaît, vérifie
+le dossier sur la première page.
+
 Si une configuration Datacron existe déjà dans le vault choisi, l'installeur propose :
 
 - **Garder** (par défaut) : rien n'est écrasé, ta configuration et ton index sont
   conservés, ainsi que l'autorisation d'écriture et la disposition Dual-Vault de tes
   entrées clientes, sauf si tu les modifies sur les autres pages.
-- **Réinitialiser** : efface la config (`VAULT.yaml`) et l'index, puis les
-  reconstruit. Sont **préservés** : tes notes `.md`, l'identité stable des notes,
-  l'historique et le journal d'audit.
+- **Réinitialiser** : efface la config (`VAULT.yaml`) et l'index, puis les reconstruit : tes
+  synonymes et tes règles de dossiers sont effacés. Sont **préservés** : tes notes `.md`,
+  l'identité stable des notes, l'historique et le journal d'audit.
 
-Si tu réinstalles en pointant vers un **autre vault**, l'installeur désenregistre
-d'abord l'ancien vault de tes clients, pour éviter les entrées fantômes.
+Sur les dossiers et la case d'écriture lors d'une réinstallation :
+
+- La case de la mémoire est cochée quand un dossier de mémoire est enregistré ou utilisé par tes
+  assistants. La décocher est la façon de revenir à un seul dossier ; une case qui n'a jamais été
+  cochée laisse le dossier de mémoire que tes assistants utilisent déjà.
+- Décocher une case de runbooks cochée ramène au dossier `_runbooks` par défaut, sauf si une
+  politique système est en place.
+- La case d'écriture montre l'autorisation actuelle quand Datacron peut la lire, sinon ton dernier
+  choix dans l'installeur. Elle est décochée quand tu passes à un dossier de notes où les droits de
+  tes assistants diffèrent. La laisser telle quelle conserve l'autorisation ; la décocher la retire.
+  Après un changement de dossier de notes, une case cochée autorise l'écriture dans le nouveau
+  dossier et une case décochée n'y donne aucune autorisation.
+- Quand tu as demandé l'écriture avant qu'un assistant soit installé, la case s'ouvre cochée et la
+  page le dit. La laisser cochée autorise l'écriture.
+- Après un changement de dossier de notes, une autorisation retenue pour les assistants installés
+  plus tard, et créée par cet installeur, est retirée : recoche la seconde case si tu la veux.
+- Après une installation **Entreprise, lecture seule**, cocher la case d'écriture fait demander
+  **Vos assistants sont en lecture seule. Les autoriser à écrire des notes ?** La réponse proposée
+  est **Non**. Rien n'est demandé quand une politique système impose la lecture seule.
+
+Si tu pointes vers un **autre vault**, la configuration remplace d'abord les entrées de tes
+assistants, et seulement ensuite les anciens fichiers Datacron rangés dans l'ancien dossier sont
+supprimés. Une configuration qui échoue laisse tes assistants et le dossier mémorisé tels quels.
 
 ## 4. Raccourcis du menu Démarrer
 
 - **Datacron Companion** : ouvre le panneau de contrôle graphique local (`127.0.0.1`) dans ton navigateur pour gérer la topologie des vaults, la recherche, la santé du graphe, la compaction, les clients MCP, l'historique d'audit et les réglages. Le raccourci ne remplit le profil Companion avec le vault de l'installeur que si le profil n'en désigne encore aucun : les vaults choisis dans le panneau sont donc conservés ; pour faire passer le panneau sur un autre vault après une réinstallation, change-le dans **Vaults & Index**. Un raccourci laissé par une version antérieure est réécrit quand tu relances l'installeur. La dernière page de l'installeur propose aussi d'ouvrir le Companion (case décochée). Cette case fait passer le Companion sur le vault que tu viens de choisir quand son profil en désigne un autre ; un profil déjà sur ce vault n'est pas modifié.
 - **Datacron Status** : ouvre une console sur l'état du vault, de l'index et de la santé.
-- **Datacron Setup** : relance la configuration (par exemple pour réenregistrer un client).
+- **Datacron Setup** : relance la configuration pour tous les assistants IA détectés, pour ton
+  compte utilisateur, avec les instructions mémoire (par exemple après avoir installé un nouvel
+  assistant).
+
+Après une installation en français, **Datacron Status** et **Datacron Setup** parlent français. Les
+deux ouvrent les dossiers choisis à l'installation : relance l'installeur après avoir déplacé tes
+notes.
 
 ## 5. Installation silencieuse (déploiement)
 
-Pour un déploiement scripté, `/VAULT=` est **obligatoire** en mode silencieux. Passer
+Pour un déploiement scripté, `/VAULT=` est **obligatoire** en mode silencieux. Un script qui passe
+`/VAULT=` doit aussi passer `/MEMORYVAULT=` (et `/RUNBOOKVAULT=`) quand il les utilise : les dossiers
+que l'installeur mémorise suivent désormais un déplacement fait avec le panneau ou `datacron setup`,
+donc un script qui nomme encore l'ancien dossier y renvoie tes assistants sans le dossier de mémoire
+enregistré depuis. Passe
 `/SUPPRESSMSGBOXES` avec lui : sans ce commutateur, un échec de configuration, par exemple
 un `/VAULT=` absent ou vide, ouvre une boîte de dialogue modale qu'une exécution sans
 surveillance ne peut pas fermer, et le déploiement se bloque jusqu'au délai d'attente de la
@@ -121,8 +264,9 @@ Options :
   `/SINGLEVAULT` efface aussi un `RunbookVaultRoot` hérité s'il se trouvait dans le Vault
   Mémoire retiré). Incompatible avec `/MEMORYVAULT=`.
 - `/RUNBOOKVAULT="C:\Users\moi\Notes\_runbooks"` : dossier optionnel des runbooks dans le vault
-  (conservé en mise à jour silencieuse seulement si `/VAULT=` désigne le même vault ; le
-  vider supprime la valeur de registre HKCU `RunbookVaultRoot`).
+  (conservé en mise à jour silencieuse seulement si `/VAULT=` désigne le même vault ; une
+  exécution silencieuse qui désigne un autre vault sans ce commutateur oublie le dossier
+  enregistré). Dans les pages, décocher la case des runbooks le retire.
 - `/RESETCONFIG` : réinitialise la config et l'index (au lieu de garder).
 - `/INDEX` : indexe pendant l'installation. Sans ce commutateur, l'index n'est pas
   construit à ce moment-là.
@@ -132,20 +276,31 @@ Options :
   Incompatible avec `/ENABLEWRITE`.
 - Sans aucun de ces deux commutateurs, l'installeur ne transmet aucun choix d'écriture
   au setup : chaque entrée cliente conserve l'autorisation d'écriture qu'elle a déjà, et
-  une variable utilisateur `DATACRON_WRITE_PATHS` existante reste inchangée.
+  une variable utilisateur `DATACRON_WRITE_PATHS` existante reste inchangée, à une exception
+  près : quand `/VAULT=` désigne un autre dossier que celui enregistré, la valeur que cet
+  installeur avait créée est supprimée après une configuration réussie.
 - `/MACHINEWIDEWRITE` : applique aussi la liste d'autorisation d'écriture à
   l'environnement utilisateur. Pris en compte avec `/ENABLEWRITE` ou `/PRESET=team-runbook` ;
   désactiver l'écriture via `/DISABLEWRITE` ou `/PRESET=enterprise-readonly` supprime une
   entrée `DATACRON_WRITE_PATHS` créée par l'installeur.
 - `/PRESET=enterprise-readonly` ou `/PRESET=team-runbook` : applique le preset de déploiement
-  correspondant pendant la configuration (également sélectionnable sur la page Profil de
-  déploiement) et enregistre l'état d'écriture effectif dans l'installeur.
+  correspondant pendant la configuration (également sélectionnable sur la page **Type
+  d'utilisation**) et enregistre l'état d'écriture effectif dans l'installeur.
   `/PRESET=enterprise-readonly` est incompatible avec `/ENABLEWRITE` et `/MACHINEWIDEWRITE` ;
   `/PRESET=team-runbook` est incompatible avec `/DISABLEWRITE`.
 
 ## 6. Désinstaller
 
-Désinstalle depuis **Paramètres Windows > Applications**. L'opération, dans l'ordre :
+Avant de commencer :
+
+1. Ferme Claude et tes autres assistants IA, ainsi que le panneau de contrôle de Datacron.
+2. Si tu as collé une ligne Datacron dans les préférences de Claude, supprime-la.
+
+Désinstalle ensuite depuis **Paramètres Windows > Applications**. L'installeur demande **Retirer
+Datacron de cet ordinateur ? Vos notes, leur historique et vos sauvegardes restent où ils sont. La
+sauvegarde programmée, si vous en avez créé une, s'arrête.** Si Datacron est encore en cours
+d'exécution, il prévient d'abord que des fichiers peuvent rester sur l'ordinateur (un retrait
+silencieux ne prévient pas). L'opération, dans l'ordre :
 retire l'entrée MCP `datacron` de tes clients, retire la tâche de sauvegarde quotidienne
 créée par `datacron backup schedule` (tes archives et les réglages de sauvegarde sont
 conservés), retire les blocs d'instructions gérés par Datacron, retire `datacron.exe` de ton PATH utilisateur, retire la variable

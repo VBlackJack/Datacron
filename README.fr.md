@@ -21,11 +21,22 @@ stdio d'interroger et de maintenir un vault Markdown sans envoyer tout le vault 
 
 1. Télécharge `Datacron-Setup.exe` depuis la
    [dernière Release](https://github.com/VBlackJack/datacron/releases/latest) et double-clique
-   dessus. Aucun Python, aucun terminal, aucun droit administrateur.
+   dessus. Aucun Python, aucun terminal, aucun droit administrateur. L'installeur n'est pas signé,
+   Windows peut donc afficher une fenêtre bleue : uniquement pour ce fichier venu de cette page,
+   après l'avoir [comparé à `SHA256SUMS`](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/installation-windows.md#contrôler-le-fichier-recommandé),
+   clique sur **Informations complémentaires**, puis sur **Exécuter quand même**.
 2. Choisis ton dossier de notes comme vault et laisse cochée la case **Indexer ce vault maintenant**. Ton
    assistant peut lire les notes mais pas les modifier : l'écriture reste désactivée tant que tu
    ne la coches pas.
-3. Termine, puis redémarre Claude Desktop (ou ton client) pour qu'il charge Datacron. Claude Desktop ne présente pas les instructions du serveur : colle la ligne de démarrage de session affichée par l'installation dans tes préférences Claude.
+3. Termine, puis redémarre Claude Desktop (ou ton client) pour qu'il charge Datacron. Claude
+   Desktop ne présente pas les instructions du serveur : copie cette ligne dans les préférences de
+   Claude (l'installeur ne l'affiche pas) :
+
+   ```text
+   Begin memory-dependent work with session_context; if unavailable, read _memory/INIT.md with get_note.
+   ```
+
+   Avec Cursor, [un bloc de règles se colle à la main](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/installation-windows.md#après-linstallation).
 4. Demande : "Retrouve les notes de mon projet et résume son état avec les sources."
 5. Facultatif : dans un nouveau terminal, lance `datacron demo`. Il crée un vault d'exemple
    temporaire, y fait une écriture confinée, une mise à jour auditée et une annulation, puis
@@ -126,7 +137,8 @@ Ils valent pour toutes les voies d'installation :
 1. Choisis ton dossier de notes avec l'installeur ou `datacron setup`.
 2. Reconnecte Datacron dans ton client MCP pour charger les outils et les instructions. Le
    chat de Claude Desktop ne présente pas les instructions du serveur : colle la ligne de
-   démarrage de session affichée par l'installation dans tes préférences Claude (voir
+   démarrage de session montrée plus haut dans tes préférences Claude ;
+   `datacron protocol install --client claude-desktop` l'affiche aussi (voir
    [setup](https://github.com/VBlackJack/Datacron/blob/main/docs/fr/setup.md)).
 3. Demande : "Retrouve les notes de mon projet et résume son état avec les sources."
 
@@ -170,7 +182,9 @@ datacron status --vault /path/to/vault
 datacron mcp install --client claude-desktop --vault /path/to/vault
 ```
 
-La sous-commande `mcp install` ci-dessus est dédiée à Claude Desktop. Pour Codex CLI,
+La sous-commande `mcp install` ci-dessus est dédiée à Claude Desktop et ne peut pas nommer un vault
+mémoire séparé : pour cette disposition, lance
+`datacron setup --client claude-desktop --scope user --vault V --memory-vault M`. Pour Codex CLI,
 Gemini CLI, Antigravity, LM Studio, Cursor et les autres clients, utilise le setup multi-client avec
 `datacron setup --client <identifiant>` ou l'auto-détection avec `--client all`.
 
