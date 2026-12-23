@@ -1000,8 +1000,8 @@
       "refreshed": "État actualisé.",
       "bool_true": "vrai",
       "bool_false": "faux",
-      "banner_read_only_settings": "Le mode lecture seule est activé dans les réglages. Les actions qui modifient le vault, l'index ou les réglages sont indisponibles, sauf Configurer sur la page Clients MCP : ce bouton reste disponible et laisse les assistants seulement capables de lire.",
-      "banner_read_only_policy": "Le mode lecture seule est imposé par une politique système. Les actions qui modifient le vault, l'index ou les réglages sont indisponibles, sauf Configurer sur la page Clients MCP : ce bouton reste disponible et laisse les assistants seulement capables de lire.",
+      "banner_read_only_settings": "Le mode lecture seule est activé dans les réglages. Les actions qui modifient le vault, l'index ou les réglages sont indisponibles.",
+      "banner_read_only_policy": "Le mode lecture seule est imposé par une politique système. Les actions qui modifient le vault, l'index ou les réglages sont indisponibles.",
       "banner_policy_active": "Une politique système est active : certaines options sont verrouillées par votre administrateur.",
       "banner_profile_invalid": "Le profil Companion {path} est endommagé et n'a pas été modifié : {errors}. Corrigez le fichier, ou enregistrez à nouveau les vaults pour le remplacer.",
       "error_status": "Erreur : {message}",
@@ -1018,7 +1018,8 @@
       "folder_check_again": "Vérifier de nouveau",
       "disabled_folder_missing": "Indisponible : un dossier de vault est introuvable. Voir l'avis en haut de la page.",
       "disabled_unsaved": "Indisponible : enregistrez d'abord les dossiers.",
-      "locked_by_policy": "{label} (verrouillé par la politique)"
+      "locked_by_policy": "{label} (verrouillé par la politique)",
+      "banner_read_only_configure": "Une exception : Configurer sur la page Clients MCP reste disponible, et laisse les assistants seulement capables de lire."
     },
     "nav": {
       "primary_aria": "Navigation principale",
@@ -1191,7 +1192,9 @@
       "migrate_confirm_rights_generic_folder": "Dans le dossier de votre vault, un assistant qui n'y a pas encore de réglage pourra seulement lire. Un assistant dont l'entrée nomme un autre dossier ne pourra plus écrire.",
       "vault_required": "Indiquez le dossier de documentation.",
       "memory_required": "Indiquez le dossier de mémoire.",
-      "kept_previous": "Rien n'a été enregistré. Les dossiers précédents sont toujours utilisés."
+      "kept_previous": "Rien n'a été enregistré. Les dossiers précédents sont toujours utilisés.",
+      "migrate_confirm_rights_generic_machine": "L'accès en écriture ne change pas pour un assistant dont l'entrée nomme ce vault de documentation. Un assistant dont l'entrée fixe des dossiers d'écriture pour un autre dossier ne pourra plus écrire.",
+      "migrate_confirm_rights_generic_folder_machine": "Un assistant dont l'entrée fixe des dossiers d'écriture pour un autre dossier ne pourra plus écrire."
     },
     "search": {
       "headline": "Recherche interactive dans le Vault",
@@ -1387,17 +1390,29 @@
       "manual_claude_desktop": "Claude Desktop : collez cette ligne dans les instructions personnalisées de votre projet ou dans vos préférences, pour que l'assistant lise votre mémoire au début de chaque conversation. Sans cela, une conversation peut commencer sans votre mémoire. Datacron ne peut ni le faire ni vérifier que c'est fait.",
       "manual_cursor": "Cursor : collez ce bloc dans Settings > Rules, pour que l'assistant lise votre mémoire au début de chaque conversation. Sans cela, une conversation peut commencer sans votre mémoire. Datacron ne peut ni le faire ni vérifier que c'est fait.",
       "confirm_keep_split": "{name} : pourra encore écrire {kept}, pourra seulement lire {lost}.",
-      "confirm_keep_split_machine": "{name} : pourra encore écrire {kept}, et ne reçoit aucun dossier d'écriture propre {lost}.",
       "place_user": "sur cet ordinateur",
       "place_project": "dans le dossier de ce vault",
-      "press_configure": "Pour les connecter à ce vault, choisissez \"{all}\" dans la liste des assistants, puis cliquez sur {button}.",
+      "press_configure": "Pour les connecter à ce vault, choisissez \"{all}\" dans la liste des assistants, puis \"{choice}\" dans \"{section}\", puis cliquez sur {button}.",
       "write_mixed_one_hint": "Cet assistant peut écrire à un endroit et pas à un autre. Rien ne change tant que vous ne touchez pas cette case. Pour retirer le droit, cochez la case, puis décochez-la.",
       "copy_button": "Copier",
       "copy_label": "Copier le texte pour {name}",
       "copied": "Copié.",
       "copy_failed": "La copie n'a pas fonctionné. Le texte est sélectionné : copiez-le au clavier.",
       "result_line": "{name} ({scope}) : {status}",
-      "detail_line": "{scope} : {state}"
+      "detail_line": "{scope} : {state}",
+      "confirm_machine_gain": "Cette autorisation s'appliquera aussi à ceux-ci, qui ne peuvent que lire aujourd'hui : {names}.",
+      "confirm_lose_own_folders": "Leurs propres dossiers d'écriture sont retirés : {names}.",
+      "confirm_folder_updated": "Les réglages déjà présents dans le dossier de votre vault sont mis à jour : {names}.",
+      "write_folder_reads_untick": "Pour les laisser y écrire, décochez cette case, puis cochez-la de nouveau.",
+      "write_folder_reads_tick": "Pour les laisser y écrire, cochez cette case.",
+      "write_touch_dropped": "Votre changement de la case a été abandonné avec le changement d'assistant : elle montre le nouveau choix.",
+      "write_touched_off_machine": "Configurer retirera les dossiers d'écriture des réglages des assistants choisis. L'autorisation posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) s'appliquera alors à eux.",
+      "messages_left_out": "Les messages de ce résultat ont été écrits dans l'autre langue et ne sont plus affichés.",
+      "write_mixed_hint_machine": "Certains assistants peuvent écrire, d'autres non. Rien ne change tant que vous ne touchez pas cette case. Une autorisation d'écriture posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) s'applique, donc décocher cette case ne la retire pas : la variable doit être supprimée de l'ordinateur, et la question de Configurer dit comment.",
+      "write_mixed_one_hint_machine": "Cet assistant peut écrire à un endroit et pas à un autre. Rien ne change tant que vous ne touchez pas cette case. Une autorisation d'écriture posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) s'applique, donc décocher cette case ne la retire pas : la variable doit être supprimée de l'ordinateur, et la question de Configurer dit comment.",
+      "write_unknown_hint_machine": "Datacron ne peut pas dire si chaque assistant peut écrire. Rien ne change tant que vous ne touchez pas cette case. Une autorisation d'écriture posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) s'applique, donc décocher cette case ne la retire pas : la variable doit être supprimée de l'ordinateur, et la question de Configurer dit comment.",
+      "confirm_machine_keep_other": "Une autorisation d'écriture est posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) : un assistant dont l'entrée ne fixe aucun dossier d'écriture, comme un assistant connecté pour la première fois, peut quand même écrire là où elle le permet. Cette variable n'est pas dans les variables de votre compte : elle est posée pour tous les utilisateurs de cet ordinateur, ou par le programme qui a lancé ce panneau, et il faudra peut-être un administrateur pour la supprimer. Redémarrez ensuite ce panneau et vos assistants.",
+      "confirm_machine_refuse_other": "Une autorisation d'écriture est posée pour tout l'ordinateur (DATACRON_WRITE_PATHS) : après cela, ces assistants peuvent quand même écrire là où elle le permet. Cette variable n'est pas dans les variables de votre compte : elle est posée pour tous les utilisateurs de cet ordinateur, ou par le programme qui a lancé ce panneau, et il faudra peut-être un administrateur pour la supprimer. Redémarrez ensuite ce panneau et vos assistants."
     },
     "history": {
       "headline": "Journal des opérations & Audit de fiabilité",

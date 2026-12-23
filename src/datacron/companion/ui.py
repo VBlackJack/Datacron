@@ -369,6 +369,7 @@ _HTML_BODY: Final[str] = """
     <div id="policy-banner" class="banner" role="note" hidden>
       <p id="banner-read-only-settings" data-i18n="app.banner_read_only_settings" hidden></p>
       <p id="banner-read-only-policy" data-i18n="app.banner_read_only_policy" hidden></p>
+      <p id="banner-read-only-configure" data-i18n="app.banner_read_only_configure" hidden></p>
       <p id="banner-policy-active" data-i18n="app.banner_policy_active" hidden></p>
     </div>
     <div id="profile-banner" class="banner" role="alert" hidden></div>
@@ -768,7 +769,9 @@ let HISTORY_CACHE = null;
 let STATS_CACHE = null;
 let SYNC_CACHE = null;
 let MIGRATION_CACHE = null;
+let MIGRATION_LANG = "";
 let MCP_SETUP_CACHE = null;
+let MCP_SETUP_LANG = "";
 let LAST_SEARCH_REQUEST = null;
 let COMPACT_CACHE = null;
 let LAST_SEARCH_RES = null;
@@ -1046,12 +1049,17 @@ function applyBanner(gates) {
   document.getElementById("banner-read-only-settings").hidden = !bySettings;
   document.getElementById("banner-read-only-policy").hidden = !byPolicy;
   document.getElementById("banner-policy-active").hidden = !gates.policyActive;
+  // A missing folder locks Configure too: nothing then says that it stays available.
+  const configure = document.getElementById("banner-read-only-configure");
+  if (configure) configure.hidden = !gates.readOnly || gates.folderMissing;
   banner.hidden = !(gates.readOnly || gates.policyActive);
 }
 
 // Until the person touches the write box, it shows what the entries of this vault allow and
 // a configuration keeps the right of each one. A touched box is a choice for all of them.
 let WRITE_TOUCHED = false;
+// Set when another choice of assistants dropped a touch, so the line under the box says it.
+let WRITE_DROPPED = false;
 
 function writeBoxState(targets) {
   const client = document.getElementById("sel-mcp-client").value;
@@ -1066,6 +1074,8 @@ function writeBoxState(targets) {
   } else if (values.includes(true) && values.includes(false)) {
     hint = one ? "mcp.write_mixed_one_hint" : "mcp.write_mixed_hint";
   }
+  // Unticking removes the key of an entry, so a permission of the whole computer then applies.
+  if (hint && machineGrantsWrite()) hint += "_machine";
   return { checked: values.length > 0 && values.every((value) => value === true), hint: hint };
 }
 
@@ -1073,8 +1083,8 @@ function writeBoxState(targets) {
 function writeHintKey(shown) {
   if (serverGates().readOnly) return "";
   if (WRITE_TOUCHED) {
-    return document.getElementById("chk-mcp-write").checked
-      ? "mcp.write_touched_on" : "mcp.write_touched_off";
+    if (document.getElementById("chk-mcp-write").checked) return "mcp.write_touched_on";
+    return machineGrantsWrite() ? "mcp.write_touched_off_machine" : "mcp.write_touched_off";
   }
   const profile = APP_STATE && APP_STATE.profile_snapshot && APP_STATE.profile_snapshot.profile;
   // The box shows the entries; undo in the inbox follows the profile.
@@ -1082,10 +1092,23 @@ function writeHintKey(shown) {
   return shown.hint;
 }
 
+// An untouched box can be ticked from the whole computer while the vault folder would get an
+// entry that can only read: the way to change that is not obvious.
+function folderReadsHint() {
+  if (WRITE_TOUCHED || serverGates().readOnly || machineGrantsWrite()) return "";
+  const readers = folderReaders(document.getElementById("sel-mcp-client").value,
+    document.getElementById("sel-mcp-scope").value);
+  if (!readers.length) return "";
+  const way = document.getElementById("chk-mcp-write").checked
+    ? "mcp.write_folder_reads_untick" : "mcp.write_folder_reads_tick";
+  return namedSentence("mcp.confirm_folder_reads", readers) + " " + i18nText(way);
+}
+
 function renderWriteHint(shown) {
   const hint = document.getElementById("mcp-write-hint");
   const key = writeHintKey(shown);
-  const content = key ? i18nText(key) : "";
+  const content = [WRITE_DROPPED ? i18nText("mcp.write_touch_dropped") : "",
+    key ? i18nText(key) : "", folderReadsHint()].filter(Boolean).join(" ");
   if (hint.textContent !== content) hint.textContent = content;
   hint.hidden = !content;
   document.getElementById("btn-mcp-write-keep").hidden = !WRITE_TOUCHED;
@@ -1099,7 +1122,15 @@ function renderWriteBox(targets) {
   renderWriteHint(shown);
 }
 
+// A choice made while the box showed one assistant is not a choice for another.
+function onClientChanged() {
+  WRITE_DROPPED = WRITE_TOUCHED;
+  WRITE_TOUCHED = false;
+  renderWriteBox(APP_STATE && APP_STATE.mcp_targets);
+}
+
 function onWriteBoxChanged() {
+  WRITE_DROPPED = false;
   WRITE_TOUCHED = true;
   renderWriteBox(APP_STATE && APP_STATE.mcp_targets);
 }
@@ -1133,7 +1164,14 @@ function machineGrantsWrite() {
 
 // An assistant with no entry of its own can only read, unless the computer says otherwise.
 function newEntrySentence() {
-  return i18nText(machineGrantsWrite() ? "mcp.confirm_machine_keep" : "mcp.confirm_new_reads");
+  return machineGrantsWrite()
+    ? machineSentence("mcp.confirm_machine_keep") : i18nText("mcp.confirm_new_reads");
+}
+
+// The steps of Windows lead to the variables of the account: they are given only when the
+// variable is there.
+function machineSentence(key) {
+  return i18nText(APP_STATE && APP_STATE.machine_write_in_account ? key : key + "_other");
 }
 
 const NO_ENTRY_REGISTRATIONS = ["not_registered", "no_config_file"];
@@ -1155,13 +1193,12 @@ function splitSentences(losers) {
   const rows = (APP_STATE && APP_STATE.mcp_targets) || [];
   const places = (entries) => entries.map((entry) => i18nText("mcp.place_" + entry.scope))
     .join(", ");
-  const key = machineGrantsWrite() ? "mcp.confirm_keep_split_machine" : "mcp.confirm_keep_split";
   const lines = new Map();
   losers.forEach((loser) => {
     const kept = rows.filter((row) => row.client_id === loser.client_id &&
       row.write === true && row.same_vault);
     if (!kept.length) return;
-    lines.set(loser.client_id, formatText(i18nText(key), {
+    lines.set(loser.client_id, formatText(i18nText("mcp.confirm_keep_split"), {
       name: loser.display_name,
       kept: places(kept),
       lost: places(losers.filter((other) => other.client_id === loser.client_id))
@@ -1216,6 +1253,18 @@ function folderElsewhereSentence(client, scope, key) {
   }) : "";
 }
 
+// Which settings files of the vault folder are new and which are only updated. Without a
+// row to read, as for a vault that is typed and not saved, files may be added.
+function folderFileSentences(rows) {
+  const folder = rows.filter((target) => target.scope === "project");
+  const added = !folder.length ||
+    folder.some((target) => target.registration === "no_config_file");
+  const updated = folder.filter((target) =>
+    target.registration !== "no_config_file" && target.registration !== "unreadable");
+  return [added ? i18nText("mcp.confirm_project_files") : "",
+    namedSentence("mcp.confirm_folder_updated", updated)].filter(Boolean);
+}
+
 // What the question of a migration adds: the folder it creates and who can write after it.
 function migrationSentences(reconfigure, memory, memoryMissing) {
   const lines = [memoryMissing
@@ -1223,11 +1272,13 @@ function migrationSentences(reconfigure, memory, memoryMissing) {
   if (reconfigure) {
     const targets = affectedTargets();
     const scope = document.getElementById("sel-migrate-scope").value;
-    const generic = scope === "user" ? "vaults.migrate_confirm_rights_generic"
-      : "vaults.migrate_confirm_rights_generic_folder";
+    // Under the computer's permission only an entry with write folders of its own is blocked.
+    const generic = (scope === "user" ? "vaults.migrate_confirm_rights_generic"
+      : "vaults.migrate_confirm_rights_generic_folder") +
+      (machineGrantsWrite() ? "_machine" : "");
     lines.push(...(targets.length ? keptRightSentences(targets, folderReaders("all", scope))
       : [i18nText(generic), newEntrySentence()]));
-    if (scope !== "user") lines.push(i18nText("mcp.confirm_project_files"));
+    if (scope !== "user") lines.push(...folderFileSentences(targets));
     // The rows of the state are those of the saved vault: none when another one is typed.
     if (targets.length) {
       lines.push(folderElsewhereSentence(
@@ -1251,9 +1302,16 @@ function writeSentences(targets, body, others, readers) {
       namedSentence("mcp.confirm_lift_read_only", targets.filter((target) => target.read_only)),
       policyLimitsWrites() ? i18nText("mcp.confirm_policy_roots") : ""];
   }
+  // Without the computer's permission the losers are named. With it, an entry loses its own
+  // folders, and one that was blocked by an empty value is no longer blocked.
+  const rights = machineGrantsWrite()
+    ? [namedSentence("mcp.confirm_lose_own_folders", writers),
+      machineSentence("mcp.confirm_machine_refuse"),
+      namedSentence("mcp.confirm_machine_gain",
+        targets.filter((target) => target.write === false && !target.read_only))]
+    : [namedSentence("mcp.confirm_lose", writers)];
   return [i18nText("mcp.configure_confirm_no_write"),
-    machineGrantsWrite() ? i18nText("mcp.confirm_machine_refuse")
-      : namedSentence("mcp.confirm_lose", writers),
+    ...rights,
     namedSentence("mcp.confirm_other_writers",
       others.filter((target) => target.write === true && target.same_vault)),
     i18nText("mcp.confirm_undo_lost")];
@@ -1276,11 +1334,11 @@ function configureConfirmText(client, scope, body) {
   const others = ((APP_STATE && APP_STATE.mcp_targets) || []).filter((target) =>
     (client === "all" || target.client_id === client) && !rows.includes(target));
   const files = scope === "user"
-    ? namedSentence("mcp.confirm_also_folder", rows.filter((target) => target.scope !== scope))
-    : i18nText("mcp.confirm_project_files");
+    ? [namedSentence("mcp.confirm_also_folder", rows.filter((target) => target.scope !== scope))]
+    : folderFileSentences(rows);
   const elsewhere = folderElsewhereSentence(client, scope, "mcp.folder_elsewhere");
   const readers = folderReaders(client, scope);
-  return [intro].concat(writeSentences(rows, body, others, readers), [files, elsewhere])
+  return [intro].concat(writeSentences(rows, body, others, readers), files, [elsewhere])
     .filter(Boolean).join("\\n\\n");
 }
 
@@ -1294,6 +1352,7 @@ async function runMcpSetup() {
     body.keep_write = true;
   }
   if (!window.confirm(configureConfirmText(client, scope, body))) return;
+  WRITE_DROPPED = false;
   const out = await apiCall("/api/mcp-setup", "POST", body);
   const rows = out.installed || [];
   // A run that did not write everything keeps the choice, for the retry.
@@ -1620,7 +1679,8 @@ function connectSentences(state) {
     target.registration === "registered_other_vault" &&
     (target.same_vault ? Boolean(profile.memory_vault_path) : target.scope === "user"));
   return [reachable ? formatText(i18nText("mcp.press_configure"), {
-    all: translateChoice("client", "all"), button: i18nText("mcp.configure_button")
+    all: translateChoice("client", "all"), choice: translateChoice("scope", "user"),
+    section: i18nText("mcp.advanced"), button: i18nText("mcp.configure_button")
   }) : "", folderElsewhereSentence("all", "user", "mcp.folder_elsewhere")];
 }
 
@@ -1635,6 +1695,24 @@ function renderAssistantLines(state) {
     document.getElementById(textId).textContent = content;
     document.getElementById(boxId).hidden = !content;
   });
+}
+
+// Where the memory folder of an empty field comes from, or why the variable is not used.
+function renderMemoryHint(state) {
+  const rdy = state.readiness || {};
+  const input = document.getElementById("inp-mem-vault");
+  const hint = document.getElementById("mem-env-hint");
+  let content = "";
+  input.removeAttribute("placeholder");
+  if (rdy.memory_source === "environment" && rdy.memory_root) {
+    input.setAttribute("placeholder", rdy.memory_root);
+    content = formatText(state.i18n.vaults.memory_from_env_hint, { path: rdy.memory_root });
+  } else if (rdy.memory_env_unused_root) {
+    content = formatText(state.i18n.vaults.memory_env_not_applied_hint,
+      { path: rdy.memory_env_unused_root });
+  }
+  hint.textContent = content;
+  hint.hidden = !content;
 }
 
 // Counts, mode, badge and banner of the current state. A vault that cannot be found has
@@ -2005,7 +2083,10 @@ function writeSuffix(item) {
 }
 
 function renderMcpSetup(out) {
+  if (out !== MCP_SETUP_CACHE) MCP_SETUP_LANG = document.documentElement.lang;
   MCP_SETUP_CACHE = out;
+  // The server wrote its sentences once: after a change of language they are left out.
+  const worded = MCP_SETUP_LANG === document.documentElement.lang;
   const box = document.getElementById("mcp-targets-box");
   box.replaceChildren();
   appendList(box, null, (out.installed || []).map((item) =>
@@ -2015,11 +2096,15 @@ function renderMcpSetup(out) {
       status: i18nText(item.installed ? "mcp.status_installed" : "mcp.status_failed")
     }) +
     writeSuffix(item) +
-    (item.detail ? formatText(i18nText("mcp.target_detail"), { detail: item.detail }) : "")));
-  if (out.warnings && out.warnings.length) {
+    (worded && item.detail
+      ? formatText(i18nText("mcp.target_detail"), { detail: item.detail }) : "")));
+  const sentences = (out.warnings || []).length + (out.errors || []).length +
+    (out.installed || []).filter((item) => item.detail).length;
+  if (!worded && sentences) appendList(box, null, [i18nText("mcp.messages_left_out")]);
+  if (worded && out.warnings && out.warnings.length) {
     appendList(box, i18nText("mcp.warnings_title"), out.warnings);
   }
-  if (out.errors && out.errors.length) {
+  if (worded && out.errors && out.errors.length) {
     appendList(box, i18nText("mcp.errors_title"), out.errors);
   }
   if (out.stdio_config) {
@@ -2133,23 +2218,28 @@ function renderSync(out) {
 }
 
 // A cleanup copies nothing and configures no assistant: it has its own, shorter result.
-function renderCleanup(box, mig) {
+function renderCleanup(box, mig, worded) {
   const outcome = document.createElement("h2");
   outcome.textContent = formatText(i18nText(mig.source_cleaned
     ? "vaults.cleanup_removed" : "vaults.cleanup_not_removed"),
   { memory: mig.memory_vault_path });
   box.appendChild(outcome);
-  const warnings = mig.warnings || [];
+  const sent = mig.warnings || [];
+  const warnings = worded || !sent.length ? sent : [i18nText("mcp.messages_left_out")];
   if (warnings.length) appendList(box, i18nText("vaults.result_warnings"), warnings);
 }
 
 function renderMigration(mig, clientsRequested, cleanup) {
+  if (!MIGRATION_CACHE || MIGRATION_CACHE.mig !== mig) {
+    MIGRATION_LANG = document.documentElement.lang;
+  }
+  const worded = MIGRATION_LANG === document.documentElement.lang;
   MIGRATION_CACHE = { mig: mig, clientsRequested: clientsRequested, cleanup: cleanup };
   SYNC_CACHE = null;
   const box = document.getElementById("vaults-output");
   box.replaceChildren();
   if (cleanup) {
-    renderCleanup(box, mig);
+    renderCleanup(box, mig, worded);
     return;
   }
   appendRows(box, null, [
@@ -2165,14 +2255,15 @@ function renderMigration(mig, clientsRequested, cleanup) {
   box.appendChild(sourceState);
   if (clientsRequested) {
     appendList(box, i18nText("vaults.result_clients"), (mig.client_installs || []).map((item) => {
-      const detail = !item.installed && item.detail
+      const detail = worded && !item.installed && item.detail
         ? formatText(i18nText("vaults.result_client_detail"), { detail: item.detail }) : "";
       return item.display_name + " (" + scopeName(item.scope) + "): " +
         i18nText(item.installed ? "mcp.status_installed" : "mcp.status_failed") +
         writeSuffix(item) + detail;
     }));
   }
-  const warnings = [...(mig.warnings || []), ...(mig.client_errors || [])];
+  const sent = [...(mig.warnings || []), ...(mig.client_errors || [])];
+  const warnings = worded ? sent : (sent.length ? [i18nText("mcp.messages_left_out")] : []);
   if (!clientsRequested) warnings.push(i18nText("vaults.migrate_clients_reminder"));
   if (warnings.length) appendList(box, i18nText("vaults.result_warnings"), warnings);
 }
@@ -3008,24 +3099,7 @@ function renderState(state) {
   document.getElementById("inp-vault").value = prof.vault_path || "";
   const memInput = document.getElementById("inp-mem-vault");
   memInput.value = prof.memory_vault_path || "";
-  const memHint = document.getElementById("mem-env-hint");
-  if (rdy.memory_source === "environment" && rdy.memory_root) {
-    memInput.setAttribute("placeholder", rdy.memory_root);
-    memHint.textContent = formatText(state.i18n.vaults.memory_from_env_hint, {
-      path: rdy.memory_root
-    });
-    memHint.hidden = false;
-  } else if (rdy.memory_env_unused_root) {
-    memInput.removeAttribute("placeholder");
-    memHint.textContent = formatText(state.i18n.vaults.memory_env_not_applied_hint, {
-      path: rdy.memory_env_unused_root
-    });
-    memHint.hidden = false;
-  } else {
-    memInput.removeAttribute("placeholder");
-    memHint.textContent = "";
-    memHint.hidden = true;
-  }
+  renderMemoryHint(state);
   const extraLines = Object.entries(prof.extra_read_vaults || {}).map(([k, v]) => k + "=" + v);
   document.getElementById("inp-extra-vaults").value = extraLines.join("\\n");
 
@@ -3060,7 +3134,7 @@ function renderState(state) {
     if (value) document.getElementById(id).value = value;
   });
   // A choice made for one vault is not one for another.
-  if (LAST_VAULT_KEY && vaultKey !== LAST_VAULT_KEY) WRITE_TOUCHED = false;
+  if (LAST_VAULT_KEY && vaultKey !== LAST_VAULT_KEY) WRITE_TOUCHED = WRITE_DROPPED = false;
   renderWriteBox(state.mcp_targets);
   renderManualSteps(state.manual_steps || []);
   renderMcpTargets(state.mcp_targets);
@@ -3434,6 +3508,7 @@ async function saveLanguage() {
     applyTranslations(res.i18n, lang);
     setStatus(res.i18n.app.connected);
     renderHome(APP_STATE);
+    renderMemoryHint(APP_STATE);
     await redrawBackup();
     populateAllChoiceSelects(APP_STATE, true);
     applyDurabilityLocks(serverGates());
@@ -3921,6 +3996,9 @@ window.addEventListener("DOMContentLoaded", () => {
   const mcpBtn = document.getElementById("btn-mcp-configure");
   mcpBtn.addEventListener("click", () => runAction(mcpBtn, runMcpSetup));
   document.getElementById("sel-mcp-client").addEventListener("change", () => {
+    if (APP_STATE) onClientChanged();
+  });
+  document.getElementById("sel-mcp-scope").addEventListener("change", () => {
     if (APP_STATE) renderWriteBox(APP_STATE.mcp_targets);
   });
   document.getElementById("chk-mcp-write").addEventListener("change", onWriteBoxChanged);

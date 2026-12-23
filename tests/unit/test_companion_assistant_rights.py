@@ -811,12 +811,20 @@ out.migrate = window.asked[window.asked.length - 1];
 byId("inp-vault").value = "D:/typed-and-not-saved";
 await click("btn-migrate-dual");
 out.generic = window.asked[window.asked.length - 1];
+for (const scope of ["project", "both"]) {
+  byId("sel-migrate-scope").value = scope;
+  await click("btn-migrate-dual");
+  out[scope] = window.asked[window.asked.length - 1];
+}
 """,
     )
 
-    for key in ("keep", "migrate", "generic"):
+    for key in ("keep", "migrate", "generic", "project", "both"):
         assert "set for the whole computer" in out[key], key
         assert "can only read" not in out[key], key
+        assert "only be able to read" not in out[key], key
+    for key in ("generic", "project", "both"):
+        assert "sets write folders for another folder can no longer write" in out[key], key
     assert "these assistants can still write where it allows" in out["refuse"]
     assert "Losing write access" not in out["refuse"]
 
@@ -1604,14 +1612,9 @@ out.machine = await askFor("cursor", "both");
         assert split in out[name], out[name]
         assert "Will no longer be able to write" not in out[name]
         assert "still will" not in out[name]
-    machine = t(
-        "companion.mcp.confirm_keep_split_machine",
-        locale="en",
-        name="Cursor",
-        kept="on this computer",
-        lost="in this vault folder",
-    )
-    assert machine in out["machine"], out["machine"]
+    # The entry that loses writing gets an empty value, which the computer does not lift.
+    assert split in out["machine"], out["machine"]
+    assert "gets no write folder of its own" not in out["machine"]
     assert "still will: Cursor" not in out["machine"]
 
 
@@ -1677,8 +1680,9 @@ def test_read_only_says_that_the_loss_stays_and_that_configure_stays_open(lang: 
     button = t("companion.mcp.configure_button", locale=lang)
 
     assert after[lang] in t("companion.mcp.confirm_read_only", locale=lang)
+    assert button in t("companion.app.banner_read_only_configure", locale=lang)
     for source in ("settings", "policy"):
-        assert button in t(f"companion.app.banner_read_only_{source}", locale=lang)
+        assert button not in t(f"companion.app.banner_read_only_{source}", locale=lang)
 
 
 @needs_node
@@ -1728,6 +1732,8 @@ out.folder = line();
         "companion.mcp.press_configure",
         locale="en",
         all=t("companion.choices.client_all", locale="en"),
+        choice=t("companion.choices.scope_user", locale="en"),
+        section=t("companion.mcp.advanced", locale="en"),
         button=t("companion.mcp.configure_button", locale="en"),
     )
     assert press in out["user"], out["user"]
@@ -1804,3 +1810,298 @@ def test_the_button_that_leaves_each_access_has_the_width_of_its_text() -> None:
 
     # A button placed straight in the card, a column, is stretched across it.
     assert re.search(r'<div class="row">\s*<button[^>]*id="btn-mcp-write-keep"', html)
+
+
+# -- the permission of the computer, in the hints and when the box is unticked ---------
+
+
+def test_unticking_removes_an_empty_value_that_blocked_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = _vault(tmp_path)
+    profile = _profile(tmp_path, vault)
+    _entry(_config("cursor"), vault, {_WRITE: ""})
+    monkeypatch.setattr(companion_api, "get_user_write_env", lambda: "D:/machine")
+    before = asyncio.run(get_companion_state(profile))["mcp_targets"][0]["write"]
+
+    _configure(profile, enable_write=False)
+
+    # What the question has to announce: this entry was blocked and no longer is.
+    assert before is False
+    assert _WRITE not in _env(_config("cursor"))
+
+
+@needs_node
+@pytest.mark.parametrize(
+    ("values", "key"),
+    [
+        ("[null, false]", "write_unknown_hint"),
+        ("[true, false]", "write_mixed_hint"),
+    ],
+)
+def test_under_the_computer_permission_no_hint_says_that_unticking_removes_the_right(
+    tmp_path: Path, values: str, key: str
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + _ASK_JS
+        + f"""
+STATE.machine_write = true;
+const [first, second] = {values};
+out.hint = (await show([row("cursor", "Cursor", first),
+  row("codex-cli", "Codex CLI", second)]))[2];
+touch(true);
+touch(false);
+out.touched = byId("mcp-write-hint").textContent;
+out.confirm = await ask();
+""",
+    )
+
+    assert out["hint"] == t(f"companion.mcp.{key}_machine", locale="en")
+    assert "untick it" not in out["hint"]
+    assert out["touched"] == t("companion.mcp.write_touched_off_machine", locale="en")
+    gain = t("companion.mcp.confirm_machine_gain", locale="en", names="Codex CLI")
+    assert gain in out["confirm"], out["confirm"]
+    if values == "[true, false]":
+        lost = t("companion.mcp.confirm_lose_own_folders", locale="en", names="Cursor")
+        assert lost in out["confirm"], out["confirm"]
+
+
+@needs_node
+def test_the_steps_of_windows_are_given_only_for_a_variable_of_the_account(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + """
+STATE.machine_write = true;
+for (const inAccount of [true, false]) {
+  STATE.machine_write_in_account = inAccount;
+  await show([row("cursor", "Cursor", true)]);
+  keepEachRight();
+  out["keep" + inAccount] = await ask();
+  touch(false);
+  out["refuse" + inAccount] = await ask();
+}
+""",
+    )
+
+    for name in ("keep", "refuse"):
+        assert "Edit environment variables for your account" in out[f"{name}true"]
+        assert "Edit environment variables" not in out[f"{name}false"]
+        assert "may need an administrator" in out[f"{name}false"]
+
+
+@pytest.mark.parametrize(("user", "expected"), [("D:/machine", True), (None, False), ("", False)])
+def test_the_state_says_whether_the_variable_is_one_of_the_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, user: str | None, expected: bool
+) -> None:
+    profile = _profile(tmp_path, _vault(tmp_path))
+    monkeypatch.setattr(companion_api, "get_user_write_env", lambda: user)
+    monkeypatch.setenv(_WRITE, "D:/system")
+
+    state = asyncio.run(get_companion_state(profile))
+
+    assert state["machine_write_in_account"] is expected
+
+
+# -- the other assistants, one scope at a time -----------------------------------------
+
+
+@needs_node
+def test_the_way_to_the_other_assistants_names_the_scope_that_stays_chosen(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + """
+byId("sel-mcp-scope").value = "project";
+await show([row("claude-code", "Claude Code", true, false)]);
+out.line = byId("mcp-assistants-text").textContent;
+out.scope = byId("sel-mcp-scope").value;
+""",
+    )
+
+    assert out["scope"] == "project"
+    choice = t("companion.choices.scope_user", locale="en")
+    assert f'"{choice}" in "Advanced options", then click Configure.' in out["line"]
+
+
+def test_following_both_ways_out_leaves_no_entry_elsewhere(tmp_path: Path) -> None:
+    vault, old = _vault(tmp_path), _vault(tmp_path, "old-notes")
+    profile = _profile(tmp_path, vault)
+    _entry(vault / ".cursor" / "mcp.json", old)
+    _entry(Path.home() / ".claude.json", old)
+
+    _configure(profile, client="cursor", install_scope="project", keep_write=True)
+    _configure(profile, client="all", install_scope="user", keep_write=True)
+
+    rows = asyncio.run(get_companion_state(profile))["mcp_targets"]
+    assert not any(row["registration"] == "registered_other_vault" for row in rows)
+
+
+# -- a touched box and another choice of assistants ------------------------------------
+
+
+@needs_node
+@pytest.mark.parametrize(("first", "then"), [("cursor", "all"), ("cursor", "codex-cli")])
+def test_a_touched_box_does_not_follow_to_another_choice(
+    tmp_path: Path, first: str, then: str
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + _ASK_JS
+        + f"""
+const choose = (id) => {{
+  byId("sel-mcp-client").value = id;
+  byId("sel-mcp-client").listeners.change.forEach((fn) => fn());
+}};
+await show([row("cursor", "Cursor", true), row("codex-cli", "Codex CLI", false)]);
+choose("{first}");
+touch(false);
+choose("{then}");
+out.box = [chk.checked, byId("btn-mcp-write-keep").hidden,
+  byId("mcp-write-hint").textContent];
+await ask();
+out.body = body;
+""",
+    )
+
+    assert out["box"][:2] == [False, True]
+    assert t("companion.mcp.write_touch_dropped", locale="en") in out["box"][2]
+    assert out["body"] == {"client": then, "install_scope": "user", "keep_write": True}
+
+
+# -- the box and the vault folder ------------------------------------------------------
+
+
+@needs_node
+def test_the_box_says_how_to_let_an_assistant_write_in_the_vault_folder(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + _ASK_JS
+        + """
+const missing = (entry) => Object.assign(entry,
+  { scope: "project", registration: "no_config_file", same_vault: false, write: null });
+const rows = () => [row("claude-code", "Claude Code", true),
+  missing(row("claude-code", "Claude Code", true))];
+const scope = (value) => {
+  byId("sel-mcp-scope").value = value;
+  byId("sel-mcp-scope").listeners.change.forEach((fn) => fn());
+  return byId("mcp-write-hint").textContent;
+};
+await show(rows());
+out.folder = scope("project");
+out.box = chk.checked;
+out.user = scope("user");
+STATE.machine_write = true;
+await show(rows());
+out.machine = scope("project");
+""",
+    )
+
+    assert out["box"] is True
+    assert out["folder"] == " ".join(
+        (
+            _folder_reads("Claude Code"),
+            t("companion.mcp.write_folder_reads_untick", locale="en"),
+        )
+    )
+    assert out["user"] == ""
+    assert out["machine"] == ""
+
+
+# -- settings files that are already there ----------------------------------------------
+
+
+@needs_node
+def test_a_file_that_is_already_in_the_folder_is_said_updated_not_added(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _ROWS_JS
+        + _ASK_JS
+        + """
+const project = (entry) => Object.assign(entry, { scope: "project" });
+await show([row("cursor", "Cursor", true), project(row("cursor", "Cursor", true, false))]);
+out.configure = await askFor("cursor", "project");
+out.migrate = await askMigration("project");
+""",
+    )
+
+    updated = t("companion.mcp.confirm_folder_updated", locale="en", names="Cursor")
+    for name in ("configure", "migrate"):
+        assert updated in out[name], out[name]
+        assert "Settings files will be added" not in out[name], out[name]
+
+
+# -- read-only mode with a folder gone ---------------------------------------------------
+
+
+@needs_node
+def test_the_banner_does_not_offer_a_configure_button_that_is_locked(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const line = () => byId("banner-read-only-configure").hidden;
+STATE.read_only = true;
+await click("btn-global-refresh");
+out.open = line();
+STATE.readiness.folder_missing = { path: "D:/gone" };
+await click("btn-global-refresh");
+out.locked = [line(), byId("btn-mcp-configure").disabled];
+""",
+    )
+
+    assert out["open"] is False
+    assert out["locked"] == [True, True]
+
+
+# -- a change of language ----------------------------------------------------------------
+
+
+@needs_node
+def test_no_sentence_stays_in_the_previous_language(tmp_path: Path) -> None:
+    french = companion_api.companion_i18n_bundle("fr")
+
+    out = _run_page(
+        tmp_path,
+        f"""
+STATE.readiness.memory_source = "environment";
+STATE.readiness.memory_root = "D:/mem";
+await click("btn-global-refresh");
+routes["/api/mcp-setup"] = () => [200, {{ installed: [{{ display_name: "Cursor",
+  scope: "user", installed: false, detail: "DETAIL-EN" }}], warnings: ["WARNING-EN"],
+  errors: ["ERROR-EN"] }}];
+await click("btn-mcp-configure");
+out.before = byId("mcp-targets-box").textContent;
+routes["/api/preferences"] = () => [200, {{
+  i18n: {json.dumps(french)}, profile_snapshot: STATE.profile_snapshot }}];
+byId("lang-select").value = "fr";
+byId("lang-select").listeners.change.forEach((fn) => fn());
+await settle();
+out.after = byId("mcp-targets-box").textContent;
+out.memory = byId("mem-env-hint").textContent;
+renderMigration({{ warnings: ["MIGRATION-FR"] }}, false, true);
+APP_STATE.i18n = STATE.i18n;
+document.documentElement.lang = "en";
+renderMigration(MIGRATION_CACHE.mig, false, true);
+out.migration = byId("vaults-output").textContent;
+""",
+    )
+
+    for sent in ("DETAIL-EN", "WARNING-EN", "ERROR-EN"):
+        assert sent in out["before"]
+        assert sent not in out["after"]
+    assert t("companion.mcp.messages_left_out", locale="fr") in out["after"]
+    assert "Cursor" in out["after"]
+    assert out["memory"] == t("companion.vaults.memory_from_env_hint", locale="fr", path="D:/mem")
+    assert "MIGRATION-FR" not in out["migration"]

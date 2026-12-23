@@ -435,7 +435,7 @@ out.after = [byId("vaults-assistants").hidden, byId("home-assistants").hidden];
     # The page that holds the button also says what to do about it.
     way_on = (
         'To connect them to this vault, choose "All detected assistants" in the assistant '
-        "list, then click Configure."
+        'list, then "Whole computer (recommended)" in "Advanced options", then click Configure.'
     )
     assert out["lines"] == [previous, f"{previous} {way_on}", previous]
     assert out["again"] == [1, f"Topology saved. {previous}"]

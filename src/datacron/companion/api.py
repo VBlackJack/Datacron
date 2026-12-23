@@ -279,6 +279,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "bool_false",
             "banner_read_only_settings",
             "banner_read_only_policy",
+            "banner_read_only_configure",
             "banner_policy_active",
             "banner_profile_invalid",
             "error_status",
@@ -421,6 +422,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "migrate_confirm_creates",
             "migrate_confirm_rights_generic",
             "migrate_confirm_rights_generic_folder",
+            "migrate_confirm_rights_generic_machine",
+            "migrate_confirm_rights_generic_folder_machine",
             "vault_required",
             "memory_required",
             "migrate_clients_reminder",
@@ -619,6 +622,19 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "confirm_new_reads",
             "confirm_machine_keep",
             "confirm_machine_refuse",
+            "confirm_machine_keep_other",
+            "confirm_machine_refuse_other",
+            "confirm_machine_gain",
+            "confirm_lose_own_folders",
+            "confirm_folder_updated",
+            "write_folder_reads_untick",
+            "write_folder_reads_tick",
+            "write_touch_dropped",
+            "write_touched_off_machine",
+            "write_mixed_hint_machine",
+            "write_mixed_one_hint_machine",
+            "write_unknown_hint_machine",
+            "messages_left_out",
             "confirm_lift_read_only",
             "confirm_other_writers",
             "confirm_also_folder",
@@ -641,7 +657,6 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "details",
             "press_configure",
             "confirm_keep_split",
-            "confirm_keep_split_machine",
             "place_user",
             "place_project",
             "write_mixed_one_hint",
@@ -1301,6 +1316,14 @@ def _machine_grants_write() -> bool:
         return True  # It cannot be read: no entry is then told it can only read.
 
 
+def _machine_write_in_account() -> bool:
+    """Say whether that permission can be removed from the variables of this account."""
+    try:
+        return bool((get_user_write_env() or "").strip())
+    except OSError:
+        return True  # It cannot be read: the list of the account is the place to look.
+
+
 def _within_roots(text: str, roots: tuple[Path, ...]) -> bool:
     candidate = Path(text).expanduser()
     try:
@@ -1449,6 +1472,7 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
             vault_root, settings.memory_root if is_dual else None, active_policy
         ),
         "machine_write": _machine_grants_write(),
+        "machine_write_in_account": _machine_write_in_account(),
         "manual_steps": _manual_steps(),
         "choices": {
             "clients": list(CLIENT_CHOICES),

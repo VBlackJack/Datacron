@@ -1000,8 +1000,8 @@
       "refreshed": "Status refreshed.",
       "bool_true": "true",
       "bool_false": "false",
-      "banner_read_only_settings": "Read-only mode is on in the settings. Actions that change the vault, the index or the settings are unavailable, except Configure on the MCP Clients page: it stays available and leaves the assistants able only to read.",
-      "banner_read_only_policy": "Read-only mode is enforced by a system policy. Actions that change the vault, the index or the settings are unavailable, except Configure on the MCP Clients page: it stays available and leaves the assistants able only to read.",
+      "banner_read_only_settings": "Read-only mode is on in the settings. Actions that change the vault, the index or the settings are unavailable.",
+      "banner_read_only_policy": "Read-only mode is enforced by a system policy. Actions that change the vault, the index or the settings are unavailable.",
       "banner_policy_active": "A system policy is active: some options are locked by your administrator.",
       "banner_profile_invalid": "The Companion profile {path} is damaged and was not changed: {errors}. Fix the file, or save the vaults again to replace it.",
       "error_status": "Error: {message}",
@@ -1018,7 +1018,8 @@
       "folder_check_again": "Check again",
       "disabled_folder_missing": "Unavailable: a vault folder cannot be found. See the notice at the top of the page.",
       "disabled_unsaved": "Unavailable: save the folders first.",
-      "locked_by_policy": "{label} (locked by policy)"
+      "locked_by_policy": "{label} (locked by policy)",
+      "banner_read_only_configure": "One exception: Configure on the MCP Clients page stays available, and leaves the assistants able only to read."
     },
     "nav": {
       "primary_aria": "Primary navigation",
@@ -1191,7 +1192,9 @@
       "migrate_confirm_rights_generic_folder": "In your vault folder, an assistant that has no setting there yet will only be able to read. One whose entry names another folder can no longer write.",
       "vault_required": "Enter the documentation folder.",
       "memory_required": "Enter the memory folder.",
-      "kept_previous": "Nothing was saved. The previous folders are still used."
+      "kept_previous": "Nothing was saved. The previous folders are still used.",
+      "migrate_confirm_rights_generic_machine": "Write access does not change for an assistant whose entry names this documentation vault. One whose entry sets write folders for another folder can no longer write.",
+      "migrate_confirm_rights_generic_folder_machine": "One whose entry sets write folders for another folder can no longer write."
     },
     "search": {
       "headline": "Interactive Vault Search",
@@ -1387,17 +1390,29 @@
       "manual_claude_desktop": "Claude Desktop: paste this line in the custom instructions of your project or in your preferences, so that the assistant reads your memory at the start of each conversation. Without it, a conversation can start without your memory. Datacron cannot do it, nor check that it was done.",
       "manual_cursor": "Cursor: paste this block in Settings > Rules, so that the assistant reads your memory at the start of each conversation. Without it, a conversation can start without your memory. Datacron cannot do it, nor check that it was done.",
       "confirm_keep_split": "{name}: can still write {kept}, will only be able to read {lost}.",
-      "confirm_keep_split_machine": "{name}: can still write {kept}, and gets no write folder of its own {lost}.",
       "place_user": "on this computer",
       "place_project": "in this vault folder",
-      "press_configure": "To connect them to this vault, choose \"{all}\" in the assistant list, then click {button}.",
+      "press_configure": "To connect them to this vault, choose \"{all}\" in the assistant list, then \"{choice}\" in \"{section}\", then click {button}.",
       "write_mixed_one_hint": "This assistant can write in one place and not in another. Nothing changes unless you touch this box. To remove the right, tick the box, then untick it.",
       "copy_button": "Copy",
       "copy_label": "Copy the text for {name}",
       "copied": "Copied.",
       "copy_failed": "The copy did not work. The text is selected: copy it with the keyboard.",
       "result_line": "{name} ({scope}): {status}",
-      "detail_line": "{scope}: {state}"
+      "detail_line": "{scope}: {state}",
+      "confirm_machine_gain": "That permission will also apply to these, which can only read today: {names}.",
+      "confirm_lose_own_folders": "Their own write folders are removed: {names}.",
+      "confirm_folder_updated": "The settings already in your vault folder are updated: {names}.",
+      "write_folder_reads_untick": "To let them write there, untick this box, then tick it again.",
+      "write_folder_reads_tick": "To let them write there, tick this box.",
+      "write_touch_dropped": "Your change to the box was dropped with the change of assistant: it shows the new choice.",
+      "write_touched_off_machine": "Configure will remove the write folders from the settings of the chosen assistants. The permission set for the whole computer (DATACRON_WRITE_PATHS) then applies to them.",
+      "messages_left_out": "The messages of this result were written in the other language and are no longer shown.",
+      "write_mixed_hint_machine": "Some assistants can write, others cannot. Nothing changes unless you touch this box. A write permission set for the whole computer (DATACRON_WRITE_PATHS) applies, so unticking this box does not remove it: the variable has to be removed from the computer, and the question of Configure says how.",
+      "write_mixed_one_hint_machine": "This assistant can write in one place and not in another. Nothing changes unless you touch this box. A write permission set for the whole computer (DATACRON_WRITE_PATHS) applies, so unticking this box does not remove it: the variable has to be removed from the computer, and the question of Configure says how.",
+      "write_unknown_hint_machine": "Datacron cannot tell whether every assistant can write. Nothing changes unless you touch this box. A write permission set for the whole computer (DATACRON_WRITE_PATHS) applies, so unticking this box does not remove it: the variable has to be removed from the computer, and the question of Configure says how.",
+      "confirm_machine_keep_other": "A write permission is set for the whole computer (DATACRON_WRITE_PATHS): an assistant whose entry sets no write folders of its own, such as one connected for the first time, can still write where it allows. This variable is not in the variables of your account: it is set for all users of this computer, or by the program that started this panel, and removing it may need an administrator. Then restart this panel and your assistants.",
+      "confirm_machine_refuse_other": "A write permission is set for the whole computer (DATACRON_WRITE_PATHS): after this, these assistants can still write where it allows. This variable is not in the variables of your account: it is set for all users of this computer, or by the program that started this panel, and removing it may need an administrator. Then restart this panel and your assistants."
     },
     "history": {
       "headline": "Operation Log & Reliability Audit",
