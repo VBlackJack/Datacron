@@ -94,7 +94,7 @@ from datacron.core.paths import (
 )
 from datacron.core.policy import EnterprisePolicy, SystemPolicyError, load_system_policy
 from datacron.core.sandbox import unwrap_vault_content
-from datacron.core.scope import admits_note_path
+from datacron.core.scope import NoteAdmissionError, admits_note_path
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import build_configured_reader
 from datacron.doctor import run_doctor_async
@@ -128,8 +128,9 @@ from datacron.installers.mcp_clients import (
     discover_unregistration_targets,
     read_datacron_env,
 )
-from datacron.mcp.server import build_app
+from datacron.mcp.server import DatacronApp, build_app
 from datacron.mcp.tools.read import list_notes_impl
+from datacron.mcp.tools.retrieval import protect_note_title
 from datacron.mcp.tools.search import search_regex_impl, search_text_impl
 from datacron.memory_compaction import DEFAULT_COMPACTION_DAYS, compact_vault_memory
 from datacron.migration import (
@@ -573,16 +574,27 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "results_unreadable_one",
             "results_unreadable_other",
             "preview_title",
-            "preview_chunk_id",
             "preview_section",
             "preview_source",
-            "preview_score",
             "source_docs",
             "source_memory",
             "source_extra",
             "results_label",
             "results_hint",
             "preview_hint",
+            "type_word",
+            "empty_pattern",
+            "inside_words",
+            "folder_unknown",
+            "passages_one",
+            "passages_other",
+            "passages_floor_one",
+            "passages_floor_other",
+            "others_one",
+            "others_other",
+            "copy_path",
+            "go_to_preview",
+            "back_to_list",
         ),
     ),
     (
@@ -1151,6 +1163,40 @@ def _cap_search_payload(
         "limit_reached": reached,
         "dropped_notes": dropped_notes,
     }
+
+
+def _group_pattern_matches(payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Keep one row per note of a pattern search, with the number of its passages.
+
+    The second value says that the engine stopped early, so the numbers are a floor.
+    """
+    rows: dict[str, dict[str, Any]] = {}
+    for item in payload.get("results") or []:
+        row = rows.setdefault(str(item.get("note_rel_path")), {**item, "note_matches": 0})
+        row["note_matches"] += 1
+    partial = bool(payload.get("limit_reached") or payload.get("truncated_for_tokens"))
+    return {**payload, "results": list(rows.values()), "matches_partial": partial}, partial
+
+
+async def _describe_search_results(app: DatacronApp, payload: dict[str, Any]) -> None:
+    """Give each result the title of its note and, when nothing is hidden, its file."""
+    for item in payload.get("results") or []:
+        rel_path = str(item.get("note_rel_path") or "")
+        item["note_title"] = Path(rel_path).stem
+        try:
+            path = app.scope.authorize_note_rel_path(rel_path)
+            note = await app.vault_reader.read_note(path)
+        except (OSError, ValueError, NoteAdmissionError, PathConfinementError):
+            continue
+        item["note_title"] = protect_note_title(app, note).strip() or item["note_title"]
+        item["file_path"] = str(path)
+
+
+async def _is_unknown_folder(app: DatacronApp, folder: str) -> bool:
+    """Say whether no indexed note lies under the folder that was typed."""
+    prefix = folder.replace("\\", "/").strip("/").casefold() + "/"
+    indexed = await app.store.list_indexed_notes()
+    return not any(rel.replace("\\", "/").casefold().startswith(prefix) for rel in indexed)
 
 
 def _is_folder(path: Path) -> bool:
@@ -3436,7 +3482,8 @@ async def run_companion_search(
                 app,
                 pattern=query,
                 glob=_folder_to_regex_glob(folder),
-                limit=probe_limit,
+                # Grouping by note needs the passages, not only the notes shown.
+                limit=_SEARCH_MAX_LIMIT,
             )
         else:
             raw_result = await search_text_impl(
@@ -3447,7 +3494,7 @@ async def run_companion_search(
                 folder=folder,
                 tags=None,
                 frontmatter=None,
-                group_by_note=False,
+                group_by_note=True,
             )
         if app.repair_state.last_sweep_completed_at is not None:
             if (
@@ -3460,6 +3507,9 @@ async def run_companion_search(
                 app.repair_state.last_sweep_completed_at,
             )
         if "error" not in raw_result:
+            partial = False
+            if mode == "regex":
+                raw_result, partial = _group_pattern_matches(raw_result)
             raw_result = _cap_search_payload(
                 raw_result,
                 limit=limit,
@@ -3467,6 +3517,10 @@ async def run_companion_search(
                 # notes whose hits were just left out because they changed on disk.
                 dropped_notes=len(app.repair_state.stale_note_paths),
             )
+            raw_result["limit_reached"] = raw_result["limit_reached"] or partial
+            await _describe_search_results(app, raw_result)
+            if folder and not raw_result["results"]:
+                raw_result["folder_unknown"] = await _is_unknown_folder(app, folder)
         return _unwrap_companion_search_payload(raw_result)
     finally:
         await app.store.close()

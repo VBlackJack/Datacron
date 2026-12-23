@@ -596,11 +596,20 @@ _HTML_BODY: Final[str] = """
           data-i18n-aria="search.results_label">
           <p class="hint" data-i18n="search.results_hint"></p>
         </div>
-        <div class="card">
-          <h2 id="search-preview-title" data-i18n="search.preview_title"></h2>
+        <div class="card" id="search-preview-card">
+          <div class="row">
+            <button type="button" class="btn" id="btn-search-back" aria-label=""
+              data-i18n-aria="search.back_to_list" data-i18n="search.back_to_list" hidden></button>
+          </div>
+          <h2 id="search-preview-title" tabindex="-1" data-i18n="search.preview_title"></h2>
           <p class="hint" id="search-preview-box-hint" data-i18n="search.preview_hint"></p>
           <div id="search-preview-box" tabindex="0" role="region"
             aria-labelledby="search-preview-title" class="mono-box panel" hidden></div>
+          <p class="mono-box" id="search-file-path" hidden></p>
+          <div class="row">
+            <button type="button" class="btn" id="btn-copy-search-path" aria-label=""
+              data-i18n-aria="search.copy_path" data-i18n="search.copy_path" hidden></button>
+          </div>
         </div>
       </div>
     </section>
@@ -4458,21 +4467,28 @@ function renderSearchPreview(item) {
   const box = document.getElementById("search-preview-box");
   box.replaceChildren();
   showPanel("search-preview-box", Boolean(item));
+  const path = document.getElementById("search-file-path");
+  const filePath = (item && item.file_path) || "";
+  path.textContent = filePath;
+  path.hidden = !filePath;
+  document.getElementById("btn-copy-search-path").hidden = !filePath;
+  document.getElementById("btn-search-back").hidden = !item;
   if (!item) return;
-  appendRows(box, item.note_rel_path || "", [
-    [i18nText("search.preview_chunk_id") || "chunk_id", item.chunk_id || "-"],
+  appendRows(box, item.note_title || item.note_rel_path || "", [
     [i18nText("search.preview_section") || "section", item.section_title || "-"],
-    [i18nText("search.preview_source") || "source", translateSourceVault(item.source_vault)],
-    [
-      i18nText("search.preview_score") || "score",
-      item.score !== undefined ? item.score : "-"
-    ]
+    [i18nText("search.preview_source") || "source", translateSourceVault(item.source_vault)]
   ]);
   const text = item.text || item.snippet || item.content || "";
   if (text) {
     const body = document.createElement("p");
     body.textContent = text;
     box.appendChild(body);
+  }
+  if (item.note_matches > 1) {
+    const more = document.createElement("p");
+    more.className = "hint";
+    more.textContent = pluralText("search.others", item.note_matches - 1, {});
+    box.appendChild(more);
   }
 }
 
@@ -4563,7 +4579,7 @@ function renderSearchResults(res) {
   const items = (res && res.results) || [];
   if (!items.length) {
     SELECTED_SEARCH_INDEX = 0;
-    listEl.textContent = [i18nText("search.empty_state"), ...searchCaveats(res)].join(" ");
+    renderSearchEmpty(listEl, res);
     renderSearchPreview(null);
     return;
   }
@@ -4577,14 +4593,18 @@ function renderSearchResults(res) {
     listEl.appendChild(note);
   });
   const buttons = [];
+  const skips = [];
   items.forEach((item, index) => {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "list-item" + (index === SELECTED_SEARCH_INDEX ? " selected" : "");
     if (index === SELECTED_SEARCH_INDEX) btn.setAttribute("aria-current", "true");
-    const src = translateSourceVault(item.source_vault);
-    const sec = item.section_title || "-";
-    btn.textContent = `[${src}] ${item.note_rel_path} (${sec})`;
+    searchRowLines(item, Boolean(res.matches_partial)).forEach((text, line) => {
+      const span = document.createElement("span");
+      span.className = line ? "list-line list-meta" : "list-line";
+      span.textContent = text;
+      btn.appendChild(span);
+    });
     btn.addEventListener("click", () => {
       SELECTED_SEARCH_INDEX = index;
       buttons.forEach((b) => {
@@ -4594,11 +4614,55 @@ function renderSearchResults(res) {
       btn.classList.add("selected");
       btn.setAttribute("aria-current", "true");
       renderSearchPreview(item);
+      skips.forEach((skip, other) => { skip.hidden = other !== index; });
+      bringIntoView("search-preview-card");
     });
     buttons.push(btn);
     listEl.appendChild(btn);
+    // One per row, shown after the selected one only, so the keyboard meets one.
+    const skip = skipLink("search.go_to_preview", "search-preview-title");
+    skip.hidden = index !== SELECTED_SEARCH_INDEX;
+    skips.push(skip);
+    listEl.appendChild(skip);
   });
   renderSearchPreview(items[SELECTED_SEARCH_INDEX]);
+}
+
+function searchRowLines(item, floor) {
+  const source = translateSourceVault(item.source_vault);
+  const lines = [item.note_title || item.note_rel_path, `[${source}] ${item.note_rel_path}`];
+  if (item.note_matches) {
+    lines.push(pluralText(floor ? "search.passages_floor" : "search.passages",
+      item.note_matches, {}));
+  }
+  return lines;
+}
+
+// Nothing found: say why it can happen, and offer the wider look as a choice.
+function renderSearchEmpty(listEl, res) {
+  const request = LAST_SEARCH_REQUEST || {};
+  if (res && res.folder_unknown) {
+    listEl.textContent = [formatText(i18nText("search.folder_unknown"),
+      { folder: request.folder }), ...searchCaveats(res)].join(" ");
+    return;
+  }
+  const words = request.mode === "regex" ? [] : String(request.query || "").trim().split(/\\s+/)
+    .filter(Boolean);
+  const line = document.createElement("p");
+  line.textContent = [i18nText(request.mode === "regex" ? "search.empty_pattern"
+    : "search.empty_state"), ...searchCaveats(res)].join(" ");
+  listEl.appendChild(line);
+  if (!words.length) return;
+  const inside = document.createElement("button");
+  inside.type = "button";
+  inside.className = "btn";
+  inside.textContent = i18nText("search.inside_words");
+  inside.addEventListener("click", () => runAction(inside, async () => {
+    const escaped = words.map((word) => word.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&"));
+    await runSearch({ query: "(?i)" + escaped.join("|"), folder: request.folder, mode: "regex" });
+    focusAfterAction(document.getElementById("search-results-list"));
+  }));
+  listEl.appendChild(inside);
 }
 
 async function loadHistory() {
@@ -4612,14 +4676,30 @@ async function loadGraph() {
 }
 
 async function executeSearch() {
-  SELECTED_SEARCH_INDEX = 0;
-  LAST_SEARCH_REQUEST = {
-    query: document.getElementById("inp-search-query").value,
+  const field = document.getElementById("inp-search-query");
+  if (!field.value.trim()) {
+    // Nothing was asked: no request, and no "nothing found".
+    LAST_SEARCH_REQUEST = null;
+    LAST_SEARCH_RES = null;
+    SELECTED_SEARCH_INDEX = 0;
+    document.getElementById("search-results-list").textContent = i18nText("search.type_word");
+    renderSearchPreview(null);
+    setStatus(i18nText("search.type_word"));
+    field.focus();
+    return;
+  }
+  await runSearch({
+    query: field.value,
     folder: document.getElementById("inp-search-folder").value,
     mode: document.getElementById("sel-search-mode").value
-  };
+  });
+}
+
+async function runSearch(request) {
+  SELECTED_SEARCH_INDEX = 0;
+  LAST_SEARCH_REQUEST = request;
   let res = null;
-  await loadInto("search-results-list", executeSearch, async () => {
+  await loadInto("search-results-list", () => runSearch(request), async () => {
     res = await apiCall("/api/search", "POST", LAST_SEARCH_REQUEST);
     renderSearchResults(res);
   });
@@ -4926,6 +5006,16 @@ window.addEventListener("DOMContentLoaded", () => {
   inboxReviewBtn.addEventListener("click", () => runAction(inboxReviewBtn, toggleInboxReview));
   const reviewAllBtn = document.getElementById("btn-inbox-review-all");
   reviewAllBtn.addEventListener("click", () => runAction(reviewAllBtn, reviewShownChanges));
+  document.getElementById("btn-copy-search-path")
+    .addEventListener("click", () => copyCommand("search-file-path"));
+  document.getElementById("btn-search-back").addEventListener("click", () => {
+    const rows = Array.from(document.getElementById("search-results-list").children)
+      .filter((child) => String(child.className).startsWith("list-item"));
+    const row = rows[SELECTED_SEARCH_INDEX];
+    if (!row) return;
+    row.focus();
+    if (row.scrollIntoView) row.scrollIntoView({ block: "nearest" });
+  });
   document.getElementById("btn-copy-inbox-path")
     .addEventListener("click", () => copyCommand("inbox-file-path"));
   document.getElementById("btn-inbox-back").addEventListener("click", () => {

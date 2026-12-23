@@ -543,3 +543,122 @@ out.full = byId("inbox-full-diff").children.map((c) => c.textContent).slice(0, 2
         "The technical information of the note changed too. Changed: status."
     )
     assert out["full"] == ["--- before", "+++ after"]
+
+
+# --- search ---------------------------------------------------------------------------
+
+
+def _search_vault(tmp_path: Path) -> Path:
+    """A vault with one long note and one short one, saved as the profile and indexed."""
+    vault = tmp_path / "searched"
+    (vault / "Notes").mkdir(parents=True)
+    sections = "".join(f"## Part {index}\n\nThe server is backed up.\n\n" for index in range(3))
+    (vault / "Notes" / "long.md").write_text(
+        f"# Long plan\n\n{sections}", encoding="utf-8", newline="\n"
+    )
+    (vault / "Notes" / "short.md").write_text(
+        "# Short\n\nOne server.\n", encoding="utf-8", newline="\n"
+    )
+    profile = _inbox_profile(tmp_path, vault)
+    asyncio.run(companion_api.run_companion_sync({}, profile_path=profile))
+    return profile
+
+
+def _search(profile: Path, **payload: object) -> dict[str, Any]:
+    return asyncio.run(companion_api.run_companion_search(payload, profile_path=profile))
+
+
+@pytest.mark.parametrize(("mode", "query"), [("fts", "server"), ("regex", "(?i)server")])
+def test_a_search_gives_one_row_per_note_with_its_title_and_count(
+    tmp_path: Path, mode: str, query: str
+) -> None:
+    profile = _search_vault(tmp_path)
+
+    result = _search(profile, query=query, mode=mode)
+
+    rows = {row["note_rel_path"]: row for row in result["results"]}
+    assert len(result["results"]) == 2
+    assert rows["Notes/long.md"]["note_matches"] == 3
+    assert rows["Notes/short.md"]["note_matches"] == 1
+    assert rows["Notes/long.md"]["note_title"] == "Long plan"
+    assert Path(rows["Notes/long.md"]["file_path"]).name == "long.md"
+    assert result["limit_reached"] is False
+
+
+def test_a_folder_that_holds_no_indexed_note_is_said_to_be_unknown(tmp_path: Path) -> None:
+    profile = _search_vault(tmp_path)
+
+    unknown = _search(profile, query="server", folder="Elsewhere")
+    empty = _search(profile, query="absentword", folder="Notes")
+
+    assert unknown["results"] == []
+    assert unknown["folder_unknown"] is True
+    assert empty["folder_unknown"] is False
+
+
+@needs_node
+def test_an_empty_search_box_asks_for_a_word_and_sends_nothing(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+byId("inp-search-query").value = "   ";
+calls.length = 0;
+await click("btn-search-run");
+out.sent = calls.filter((c) => c[0] === "/api/search").length;
+out.said = byId("search-results-list").textContent;
+""",
+    )
+
+    assert out["sent"] == 0
+    assert out["said"] == "Type a word to search for, then press Enter."
+
+
+@needs_node
+def test_nothing_found_offers_to_look_inside_words_and_waits_for_the_click(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const asked = [];
+routes["/api/search"] = (body) => { asked.push(body); return [200, { results: [] }]; };
+byId("inp-search-query").value = "tomate v1.2";
+byId("sel-search-mode").value = "fts";
+await click("btn-search-run");
+const list = byId("search-results-list");
+out.first = [asked.length, list.children[0].textContent, list.children[1].textContent];
+list.children[1].listeners.click.forEach((fn) => fn());
+await settle();
+out.second = [asked[1].mode, asked[1].query, byId("inp-search-query").value];
+""",
+    )
+
+    assert out["first"][0] == 1
+    assert "try the singular" in out["first"][1]
+    assert out["first"][2] == "Search inside words"
+    assert out["second"] == ["regex", "(?i)tomate|v1\\.2", "tomate v1.2"]
+
+
+@needs_node
+def test_a_result_row_shows_no_id_and_no_score(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+routes["/api/search"] = () => [200, { results: [{ note_rel_path: "a.md", note_title: "A plan",
+  note_matches: 4, section_title: "Part", snippet: "text", chunk_id: "CHUNK-ID", score: 12.5,
+  file_path: "C:/vault/a.md" }] }];
+byId("inp-search-query").value = "text";
+await click("btn-search-run");
+out.row = byId("search-results-list").children[0].textContent;
+out.preview = byId("search-preview-box").textContent;
+out.path = [byId("search-file-path").textContent, byId("btn-copy-search-path").hidden];
+""",
+    )
+
+    assert out["row"].split("\n")[0] == "A plan"
+    assert out["row"].split("\n")[2] == "4 passages"
+    for shown in (out["row"], out["preview"]):
+        assert "CHUNK-ID" not in shown
+        assert "12.5" not in shown
+    assert "3 other passages match" in out["preview"]
+    assert out["path"] == ["C:/vault/a.md", False]
