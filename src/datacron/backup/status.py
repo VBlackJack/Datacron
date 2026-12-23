@@ -40,6 +40,7 @@ __all__ = [
     "describe_emptied",
     "describe_last_error",
     "failure_of",
+    "last_run_left_documents_out",
     "late_after_hours",
     "profiles_of_documents",
     "status_of",
@@ -162,6 +163,15 @@ def status_of(profile: BackupProfile, now: datetime) -> BackupStatus:
         late=late,
         emptied=tuple(profile.emptied),
     )
+
+
+def last_run_left_documents_out(profile: BackupProfile) -> bool | None:
+    """Return whether the last successful run left files of the vaults out of its archive.
+
+    ``None`` when no run has recorded it: the caller then judges from the settings.
+    """
+    count = profile.documents_left_out
+    return None if count is None else count > 0
 
 
 def _lexical(path: str | Path) -> str:

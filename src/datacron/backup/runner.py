@@ -96,6 +96,8 @@ class RunOutcome:
     archives: list[ArchiveRecord] = field(default_factory=list)
     notices: list[Notice] = field(default_factory=list)
     documents_left_out: int = 0
+    # The same count for the settings file, or None when it could not be made.
+    left_out_to_record: int | None = None
     problems: tuple[Problem, ...] = ()
     held_folders: tuple[Path, ...] = ()
     held_mounts: tuple[Path, ...] = ()
@@ -358,6 +360,7 @@ def run_backup(
             def succeeded(held: BackupProfile | None) -> BackupProfile:
                 current = _existing(held)
                 current.last_success = moment.isoformat(timespec="seconds")
+                current.documents_left_out = outcome.left_out_to_record
                 current.last_error = None
                 current.last_error_params = {}
                 current.last_error_at = None
@@ -463,16 +466,7 @@ def _run_locked(
             raise failure from exc
         outcome.archives.append(sent)
         outcome.notices.extend(snapshot.notices)
-        outcome.documents_left_out = snapshot.documents_left_out
-        outcome.problems = snapshot.listed_problems()
-        outcome.held_folders = snapshot.held_folders
-        outcome.held_mounts = snapshot.held_mounts
-        outcome.held_files = snapshot.held_files
-        outcome.held_since = snapshot.held_since
-        outcome.emptied = [
-            EmptiedRecord(str(folder), item.label, item.since, item.files)
-            for folder, item in zip(snapshot.emptied_folders, snapshot.emptied, strict=True)
-        ]
+        _take_findings(outcome, snapshot)
     if synced:
         outcome.notices.append(
             Notice("backup.notice.upload_unconfirmed", {"path": str(destination)})
@@ -481,6 +475,22 @@ def _run_locked(
         _rotate(key, destination, KIND_DESTINATION, {sent.name}, snapshot.lacking)
     )
     return outcome
+
+
+def _take_findings(outcome: RunOutcome, snapshot: Snapshot) -> None:
+    """Copy to ``outcome`` what the snapshot found, for the report and the settings."""
+    outcome.documents_left_out = snapshot.documents_left_out
+    if snapshot.documents_counted:
+        outcome.left_out_to_record = snapshot.documents_left_out
+    outcome.problems = snapshot.listed_problems()
+    outcome.held_folders = snapshot.held_folders
+    outcome.held_mounts = snapshot.held_mounts
+    outcome.held_files = snapshot.held_files
+    outcome.held_since = snapshot.held_since
+    outcome.emptied = [
+        EmptiedRecord(str(folder), item.label, item.since, item.files)
+        for folder, item in zip(snapshot.emptied_folders, snapshot.emptied, strict=True)
+    ]
 
 
 def verify_named_archive(target: str) -> tuple[Path, Manifest]:

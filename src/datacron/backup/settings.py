@@ -63,6 +63,9 @@ _LOCAL_DIR_NAME: Final[str] = "backups"
 _SETTINGS_LOCK_KEY: Final[str] = "backup-settings"
 _RUN_LOCK_PREFIX: Final[str] = "backup-run:"
 _FORMAT_VERSION: Final[int] = 1
+# Beside "vaults", not inside a profile: the first version with backups refuses a
+# profile that holds a key it does not know, and ignores what stands beside them.
+_LEFT_OUT_KEY: Final[str] = "documents_left_out"
 _KEY_DIGEST_CHARS: Final[int] = 8
 _ASIDE_STAMP: Final[str] = "%Y%m%dT%H%M%S%fZ"
 _Row = TypeVar("_Row")
@@ -132,6 +135,8 @@ class BackupProfile:
     include_documents: bool = False
     # The synced destination was accepted knowing that git histories go with it.
     git_acknowledged: bool = False
+    # Files the last successful run did not take; None when no run has recorded it.
+    documents_left_out: int | None = None
 
 
 def backup_config_path() -> Path:
@@ -171,10 +176,19 @@ def _profile(value: dict[str, Any]) -> BackupProfile:
 def _stored(profile: BackupProfile) -> dict[str, Any]:
     """Render one profile. A false new setting is left out: older versions refuse the key."""
     value = asdict(profile)
+    del value[_LEFT_OUT_KEY]
     for name in ("include_documents", "git_acknowledged"):
         if not value[name]:
             del value[name]
     return value
+
+
+def _read_left_out(profiles: dict[str, BackupProfile], stored: object) -> None:
+    """Give each profile the count of its last run; anything but a count means unknown."""
+    counts = stored if isinstance(stored, dict) else {}
+    for key, profile in profiles.items():
+        count = counts.get(key)
+        profile.documents_left_out = count if type(count) is int and count >= 0 else None
 
 
 def _read(path: Path) -> tuple[dict[str, BackupProfile], str]:
@@ -187,6 +201,7 @@ def _read(path: Path) -> tuple[dict[str, BackupProfile], str]:
         if payload["version"] != _FORMAT_VERSION:
             raise BackupError("backup.error.settings_invalid", path=str(path))
         profiles = {key: _profile(value) for key, value in payload["vaults"].items()}
+        _read_left_out(profiles, payload.get(_LEFT_OUT_KEY))
     except (UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError) as exc:
         if isinstance(exc, BackupError):
             raise
@@ -260,6 +275,13 @@ def _rewrite(
                 "version": _FORMAT_VERSION,
                 "vaults": {name: _stored(value) for name, value in profiles.items()},
             }
+            counts = {
+                name: value.documents_left_out
+                for name, value in profiles.items()
+                if value.documents_left_out is not None
+            }
+            if counts:
+                payload[_LEFT_OUT_KEY] = counts
             rendered = json.dumps(payload, indent=2, sort_keys=True) + "\n"
             atomic_durable_write(path, rendered.encode("utf-8"))
     except VaultLockBusyError as exc:

@@ -985,6 +985,16 @@ def _warn_dropped_folders(previous: BackupProfile | None, sources: VaultSources)
     )
 
 
+def _document_scope(profile: BackupProfile) -> tuple[object, ...]:
+    """Return the settings that decide which documents a run takes."""
+    return (
+        profile.vault_root,
+        profile.include_documents,
+        sorted(profile.write_folders),
+        profile.runbook_vault,
+    )
+
+
 def _configured(
     current: BackupProfile | None, sources: VaultSources, chosen: _Choice
 ) -> BackupProfile:
@@ -994,6 +1004,7 @@ def _configured(
     if profile.destination != str(chosen.folder):
         profile.last_success = None
         profile.last_complete = None
+    scope = _document_scope(profile)
     profile.vault_root = str(sources.vault_root)
     profile.memory_root = None if sources.memory_root is None else str(sources.memory_root)
     profile.destination = str(chosen.folder)
@@ -1007,6 +1018,8 @@ def _configured(
     profile.configured_at = datetime.now(UTC).isoformat(timespec="seconds")
     profile.write_folders = [str(path) for path in sources.write_folders]
     profile.runbook_vault = None if sources.runbook_vault is None else str(sources.runbook_vault)
+    if _document_scope(profile) != scope:
+        profile.documents_left_out = None  # what the last run took no longer tells
     profile.last_error = None
     profile.last_error_params = {}
     profile.last_error_at = None
