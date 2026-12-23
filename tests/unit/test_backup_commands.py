@@ -46,6 +46,7 @@ from datacron.cli import app
 from datacron.core.config import reset_settings_cache
 from datacron.core.paths import sidecar_index_db
 from datacron.core.policy import ENV_POLICY_FILE
+from datacron.i18n import t as translate
 from datacron.indexing.chunker import MarkdownChunker
 from datacron.indexing.fts5_store import SQLiteFTS5Store
 from datacron.mcp.server import DatacronApp, build_app
@@ -604,8 +605,10 @@ def test_list_and_verify(vaults: Vaults, tmp_path: Path) -> None:
     assert row["present"]
     assert row["age_days"] == 0
 
-    assert "valid" in _invoke("backup", "verify", row["name"]).output
     path = tmp_path / "dest" / row["name"]
+    files = json.loads(_invoke("backup", "verify", row["name"], "--json").output)["files"]
+    verdict = translate("cli.backup.verified", path=path.resolve(), count=files)
+    assert verdict in _invoke("backup", "verify", row["name"]).output
     path.write_bytes(path.read_bytes()[:-30])
     _invoke("backup", "verify", path, expect=1)
 
@@ -718,3 +721,15 @@ def test_schedule_refuses_a_bad_time(
     assert not scheduler.calls
     with pytest.raises(BackupError):
         resolve_destination("  ")
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_the_command_without_a_terminal_names_the_folder_in_the_language(
+    vaults: Vaults, monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    monkeypatch.setenv("DATACRON_LANG", language)
+
+    result = _invoke("backup", "configure", *_flags(vaults), expect=2)
+
+    placeholder = translate("cli.backup.folder_placeholder", locale=language)
+    assert f'datacron backup configure --destination "{placeholder}"' in result.output

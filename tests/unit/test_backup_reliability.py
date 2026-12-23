@@ -1854,7 +1854,8 @@ def test_configure_for_the_same_documents_vault_replaces_the_former_backup(
     assert profile.interval_hours == 48
     assert profile.archives == []
     assert profile.last_complete is None
-    assert "no longer rotated" in result.output
+    assert "archives already written are kept" in result.output
+    assert "old archives are no longer deleted automatically" in result.output
     assert all(name in result.output for name in kept)
     assert _archives(destination) == kept
 

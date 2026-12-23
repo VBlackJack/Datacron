@@ -87,6 +87,7 @@ _IDENTICAL_HELP_ALLOWLIST: Final[frozenset[tuple[str, str]]] = frozenset()
 
 _CLI_MODULES: Final[tuple[str, ...]] = (
     "cli.py",
+    "cli_backup.py",
     "cli_enterprise.py",
     "cli_support.py",
     "cli_help.py",

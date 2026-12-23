@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
+import json
+from importlib.resources import files
 from typing import Any
 
 import pytest
@@ -39,6 +41,23 @@ def test_locales_have_matching_leaf_keys() -> None:
     assert baseline
     for locale in SUPPORTED_LOCALES:
         assert _leaf_keys(load_locale(locale)) == baseline
+
+
+def test_no_catalog_writes_a_key_twice() -> None:
+    """A JSON parser keeps the last of two equal keys, so the first text is lost in silence."""
+    repeated: list[str] = []
+
+    def collect(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        keys = [key for key, _value in pairs]
+        repeated.extend(sorted({key for key in keys if keys.count(key) > 1}))
+        return dict(pairs)
+
+    catalogs = files("datacron.i18n") / "locales"
+    for locale in SUPPORTED_LOCALES:
+        text = (catalogs / f"{locale}.json").read_text(encoding="utf-8")
+        json.loads(text, object_pairs_hook=collect)
+
+    assert not repeated
 
 
 def test_get_section_returns_localized_library_strings() -> None:
