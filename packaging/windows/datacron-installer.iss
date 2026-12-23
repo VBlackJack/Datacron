@@ -1389,6 +1389,35 @@ begin
   end;
 end;
 
+procedure LogDatacronLine(const S: String; const Error, FirstLine: Boolean);
+begin
+  Log('datacron: ' + S);
+end;
+
+{ Runs datacron hidden for a command whose output only goes to the log. A plain
+  Exec hands it a hidden console: a program reading it would wait for ever. Here
+  its input is empty. It keeps no list, so the uninstaller can call it. }
+function RunDatacronLogged(
+  const ExecutablePath, Parameters: String;
+  var ResultCode: Integer
+): Boolean;
+begin
+  try
+    Result := ExecAndLogOutput(
+      ExecutablePath,
+      Parameters,
+      ExpandConstant('{app}'),
+      SW_HIDE,
+      ewWaitUntilTerminated,
+      ResultCode,
+      @LogDatacronLine
+    );
+  except
+    Log(GetExceptionMessage);
+    Result := False;
+  end;
+end;
+
 { Ask for the markers, and run exactly as before with a datacron without them. }
 function RunSetupCommand(
   const ExecutablePath, Parameters: String;
@@ -1952,14 +1981,7 @@ begin
       Parameters :=
         'unregister --yes --client all --scope project --vault ' +
         QuotedArgument(NormalizePathEntry(PreviousVaultPath));
-      if not Exec(
-        ExecutablePath,
-        Parameters,
-        ExpandConstant('{app}'),
-        SW_HIDE,
-        ewWaitUntilTerminated,
-        ResultCode
-      ) then
+      if not RunDatacronLogged(ExecutablePath, Parameters, ResultCode) then
         MarkSetupWarning(CustomMessage('UnregisterFailed'))
       else if ResultCode <> 0 then
       begin
@@ -2107,14 +2129,7 @@ begin
       else
         Parameters := 'unregister --yes --client all --scope user';
 
-      if not Exec(
-        ExecutablePath,
-        Parameters,
-        ExpandConstant('{app}'),
-        SW_HIDE,
-        ewWaitUntilTerminated,
-        ResultCode
-      ) then
+      if not RunDatacronLogged(ExecutablePath, Parameters, ResultCode) then
         ShowUnregisterFailure(
           'Datacron client unregistration could not start during uninstall.'
         )
@@ -2128,14 +2143,7 @@ begin
         Only the task "datacron backup schedule" creates is removed; archives and
         backup settings stay, and a failure only leaves a line in the log. }
       Parameters := 'backup schedule --remove';
-      if not Exec(
-        ExecutablePath,
-        Parameters,
-        ExpandConstant('{app}'),
-        SW_HIDE,
-        ewWaitUntilTerminated,
-        ResultCode
-      ) then
+      if not RunDatacronLogged(ExecutablePath, Parameters, ResultCode) then
         Log('Datacron scheduled backup removal could not start during uninstall.')
       else if ResultCode <> 0 then
         Log(
@@ -2144,14 +2152,7 @@ begin
         );
 
       Parameters := 'protocol uninstall --client all --scope user';
-      if not Exec(
-        ExecutablePath,
-        Parameters,
-        ExpandConstant('{app}'),
-        SW_HIDE,
-        ewWaitUntilTerminated,
-        ResultCode
-      ) then
+      if not RunDatacronLogged(ExecutablePath, Parameters, ResultCode) then
         ShowProtocolRemoveFailure(
           'Datacron protocol removal could not start during uninstall.'
         )
