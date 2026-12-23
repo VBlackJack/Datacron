@@ -362,7 +362,8 @@ def test_the_kept_sentence_promises_no_more_than_retention_keeps(
         weeks=WEEKLY_KEPT,
     )
     for last in range(7):
-        newest = datetime(2026, 6, 1, 12, 0, tzinfo=UTC) + timedelta(days=last)
+        # Retention counts local days: noon here, not noon in UTC.
+        newest = datetime(2026, 6, 1, 12, 0).astimezone() + timedelta(days=last)
         records = [
             ArchiveRecord(
                 name=str(age),

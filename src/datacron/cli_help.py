@@ -26,13 +26,13 @@ each, and a narrow window gets the help without tables, which cut option names.
 from __future__ import annotations
 
 import inspect
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any, Final
 
 import typer
 from rich.console import Console
-from typer import rich_utils
 from typer.core import TyperCommand, TyperGroup
 from typer.main import get_command_name
 
@@ -43,6 +43,9 @@ MEMORY_VAULT_HELP: Final[str] = t("cli.help.memory_vault")
 
 # Below this width the tables of the rich help cut option names, which then cannot be typed.
 _TABLE_COLUMNS: Final[int] = 100
+# The variable typer takes its help width from. Importing typer's rich module to ask
+# it would load rich.markdown at every start, the server's included.
+_ENV_HELP_WIDTH: Final[str] = "TERMINAL_WIDTH"
 
 # The groups of the root help, in the order shown. A command listed nowhere goes last.
 _LAST_GROUP: Final[str] = "advanced"
@@ -58,7 +61,8 @@ COMMAND_GROUPS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
 
 def _is_narrow() -> bool:
     # Read at each call: ``COLUMNS`` or a resized window counts at once.
-    return (rich_utils.MAX_WIDTH or Console().width) < _TABLE_COLUMNS
+    width = os.getenv(_ENV_HELP_WIDTH)
+    return ((int(width) if width else 0) or Console().width) < _TABLE_COLUMNS
 
 
 @contextmanager

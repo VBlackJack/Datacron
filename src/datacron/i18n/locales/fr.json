@@ -306,7 +306,7 @@
       "search_line": "  recherche:  {state}"
     },
     "migrate_memory": {
-      "help": "Déplace .datacron/, _memory/ et _runbooks/ d'un vault unique vers un vault mémoire dédié.",
+      "help": "Copie .datacron/, _memory/ et _runbooks/ d'un vault unique vers un vault mémoire dédié.",
       "completed": "Migration mémoire Dual-Vault terminée.",
       "vault_line": "  vault docs:    {vault}",
       "memory_line": "  vault mémoire: {memory_vault}",
@@ -943,7 +943,7 @@
       "index": "Met à jour l'index de recherche.",
       "reindex": "Reconstruit tout l'index de recherche.",
       "compact-memory": "Regroupe l'ancien journal en synthèses mensuelles.",
-      "migrate-memory": "Déplace la mémoire dans son propre vault.",
+      "migrate-memory": "Donne à la mémoire son propre vault.",
       "graph-health": "Trouve les liens cassés et les notes isolées.",
       "reorganize": "Compare le vault à l'organisation qu'il déclare.",
       "library": "Prépare la lecture hors ligne et des revues.",

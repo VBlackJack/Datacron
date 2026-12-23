@@ -282,9 +282,8 @@ def _vault_hint() -> list[str]:
         and any(_MEMORY_VAULT_OPTION in param.opts for param in context.command.params)
     )
     command = context.info_name if context is not None else None
-    lines: list[str] = []
+    answers: list[list[str]] = []
     registrations: list[str] = []
-    named = 0
     for vault, memory in known:
         if (
             memory is None
@@ -309,16 +308,19 @@ def _vault_hint() -> list[str]:
         options = [("--vault", vault)]
         if memory is not None and takes_memory:
             options.append((_MEMORY_VAULT_OPTION, memory))
-        added = command_lines([], options)
-        # Two assistants may hold one vault differently and still give one line here.
-        unsaid = [line for line in added if line not in lines]
-        lines.extend(unsaid)
-        named += bool(unsaid)
+        answer = command_lines([], options)
+        if not answer:
+            continue
         # Only the server binds the memory vault the environment names.
-        if added and memory is not None and command == _SERVE:
-            lines.append(t("cli.error.memory_by_variable", memory=memory))
+        if memory is not None and command == _SERVE:
+            answer.append(t("cli.error.memory_by_variable", memory=memory))
+        # Two assistants may hold one vault differently and still give one answer here.
+        # Whole answers are compared: the PowerShell notice belongs to each line after it.
+        if answer not in answers:
+            answers.append(answer)
+    lines = [line for answer in answers for line in answer]
     if lines:
-        header = "cli.error.known_vaults" if named == 1 else "cli.error.known_vaults_many"
+        header = "cli.error.known_vaults" if len(answers) == 1 else "cli.error.known_vaults_many"
         lines.insert(0, t(header))
     return [*lines, *registrations, *unread]
 

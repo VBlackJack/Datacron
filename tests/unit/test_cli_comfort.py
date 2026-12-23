@@ -15,8 +15,11 @@
 
 from __future__ import annotations
 
+import functools
 import re
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +27,7 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
-from datacron import cli_support
+from datacron import cli_help, cli_support
 from datacron.cli import app
 from datacron.cli_help import COMMAND_GROUPS
 from datacron.i18n import t
@@ -101,6 +104,61 @@ def test_the_hint_prints_one_line_once(
     assert len(options) == len(set(options)), lines
     if command[0] == "migrate-memory":
         assert t("cli.error.known_vaults") in lines
+
+
+def test_each_vault_that_needs_powershell_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = _folder(tmp_path, "R$D"), _folder(tmp_path, "100%")
+    _register(first.resolve())
+    _register(second.resolve(), name="gemini")
+    monkeypatch.chdir(tmp_path)
+    windows_form = functools.partial(cli_support.command_lines, windows=True)
+    monkeypatch.setattr(cli_support, "command_lines", windows_form)
+
+    lines = _invoke("index", expect=1).stderr.splitlines()
+
+    notice = t("cli.command.powershell_only")
+    assert lines.count(notice) == 2, lines
+    for vault in (first, second):
+        command = windows_form([], [("--vault", vault.resolve())])[-1]
+        assert lines[lines.index(command) - 1] == notice, lines
+
+
+@pytest.mark.parametrize(
+    ("locale", "copies", "line"),
+    [
+        ("en", "Copy ", "Give the memory its own vault."),
+        ("fr", "Copie ", "Donne \u00e0 la m\u00e9moire son propre vault."),
+    ],
+)
+def test_migrate_memory_is_not_announced_as_a_move(locale: str, copies: str, line: str) -> None:
+    # The source folders are kept unless the cleanup is asked for.
+    assert t("cli.migrate_memory.help", locale=locale).startswith(copies)
+    assert t("cli.command_line.migrate-memory", locale=locale) == line
+
+
+def test_starting_the_command_line_does_not_load_the_markdown_renderer() -> None:
+    # A fresh interpreter: this one has loaded it for other tests.
+    probe = "import sys, datacron.cli; print('rich.markdown' in sys.modules)"
+
+    result = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, timeout=120, check=True
+    )
+
+    assert result.stdout.strip() == "False"
+
+
+@pytest.mark.parametrize(
+    ("terminal", "columns", "narrow"), [("200", "40", False), ("40", "200", True)]
+)
+def test_the_help_width_typer_was_given_wins_over_the_window(
+    monkeypatch: pytest.MonkeyPatch, terminal: str, columns: str, narrow: bool
+) -> None:
+    monkeypatch.setenv("TERMINAL_WIDTH", terminal)
+    monkeypatch.setenv("COLUMNS", columns)
+
+    assert cli_help._is_narrow() is narrow
 
 
 def test_an_unknown_client_is_refused_before_any_advice_about_a_vault(
