@@ -501,7 +501,7 @@ out.after = [byId("vaults-assistants").hidden, byId("home-assistants").hidden];
     assert out["lines"] == [previous, f"{previous} {way_on}", previous]
     # Home says it once, in the verdict: the line above the card is left out there.
     assert out["home"] == [f"{previous} Codex uses the folders of this panel.", True]
-    assert out["again"] == [1, f"Topology saved. {previous}"]
+    assert out["again"] == [1, f"Vaults saved. {previous}"]
     assert out["after"] == [True, True]
 
 
@@ -546,7 +546,7 @@ out.status = byId("status-message").textContent;
     )
 
     assert out["synced"] == 0
-    assert out["status"].startswith("Topology saved.")
+    assert out["status"].startswith("Vaults saved.")
 
 
 @needs_node

@@ -3042,8 +3042,8 @@ function renderMigration(mig, clientsRequested, cleanup) {
     return;
   }
   appendRows(box, null, [
-    [i18nText("vaults.docs_vault_label"), mig.vault_path],
-    [i18nText("vaults.memory_vault_label"), mig.memory_vault_path],
+    [i18nText("vaults.result_docs_label"), mig.vault_path],
+    [i18nText("vaults.result_memory_label"), mig.memory_vault_path],
     [i18nText("vaults.result_verified"), mig.verified_files],
     [i18nText("vaults.result_resumed"), mig.resumed_files],
     [i18nText("vaults.result_indexed"), mig.indexed_notes]
@@ -4314,7 +4314,9 @@ function vaultCfgFieldValues() {
   const written = document.getElementById("txt-excluded").value.split("\\n");
   written.forEach((line, index) => {
     const name = line.trim();
-    if (!/[\\/\\\\]/.test(name)) return;
+    // One trailing separator is only how a folder is often written: the program drops it.
+    const bare = /[\\/\\\\]$/.test(name) ? name.slice(0, -1).trim() : name;
+    if (!/[\\/\\\\]/.test(bare) && (bare || !name)) return;
     const failure = new Error(formatText(i18nText("settings.excluded_folders_path"),
       { line: index + 1, name: name }));
     failure.field = "excluded_folders";

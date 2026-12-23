@@ -27,7 +27,12 @@ from datacron.companion.ui import render_companion_html
 
 _LOCALES_DIR = Path(datacron.__file__).parent / "i18n" / "locales"
 
-_MIGRATION_KEYS = ("migrate_desc", "cleanup_only_confirm")
+_MIGRATION_KEYS = (
+    "migrate_desc",
+    "cleanup_only_confirm",
+    "migrate_confirm_keep",
+    "migrate_confirm_remove",
+)
 _FR_REVERT_COMPANION_KEYS = (
     "revert_button",
     "revert_aria",

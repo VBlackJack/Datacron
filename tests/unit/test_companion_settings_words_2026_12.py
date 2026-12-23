@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -512,6 +513,11 @@ out.page = document.getElementById("vaults-output").textContent === long;
                 "Documentation Vault",
                 "Save VAULT.yaml",
                 "Save Topology",
+                "Topolog",
+                "topolog",
+                "Single-Vault",
+                "dedicated",
+                "Durability Mode",
                 "Remove the migrated source",
                 "Command Timeout",
             ),
@@ -531,6 +537,11 @@ out.page = document.getElementById("vaults-output").textContent === long;
                 "FTS5",
                 "Enregistrer VAULT.yaml",
                 "Enregistrer la topologie",
+                "Topolog",
+                "topolog",
+                "Single-Vault",
+                "dédié",
+                "durabilité",
                 "Supprimer la source migrée",
                 "résumés mensuels",
             ),
@@ -547,7 +558,10 @@ out.page = document.getElementById("vaults-output").textContent === long;
 def test_the_panel_uses_one_word_for_one_thing(
     lang: str, gone: tuple[str, ...], said: tuple[str, ...]
 ) -> None:
-    words = json.dumps(companion_i18n_bundle(lang), ensure_ascii=False)
+    # The words a person reads: a key may keep an older name.
+    words = "\n".join(
+        value for section in companion_i18n_bundle(lang).values() for value in section.values()
+    )
 
     assert [word for word in gone if word in words] == []
     assert [word for word in said if word not in words] == []
@@ -763,3 +777,69 @@ out.stats = text(byId("doctor-stats-output"));
 
     assert out["fix"] == "À faire : y"
     assert "à jour : 0; à revérifier : 0" in out["stats"]
+
+
+@needs_node
+def test_a_folder_written_with_its_trailing_separator_is_accepted(tmp_path: Path) -> None:
+    out = _run_wired(
+        tmp_path,
+        r"""
+const field = byId("txt-excluded");
+const read = (text) => {
+  field.value = text;
+  try { return vaultCfgFieldValues().excluded_folders; } catch (err) { return err.field; }
+};
+out.slash = read("Private/\nOld\\");
+out.path = read("Notes/garden");
+out.deep = read("Notes/garden/");
+out.alone = read("/");
+""",
+    )
+
+    assert out == {
+        "slash": ["Private/", "Old\\"],
+        "path": "excluded_folders",
+        "deep": "excluded_folders",
+        "alone": "excluded_folders",
+    }
+
+
+@needs_node
+def test_the_result_of_a_migration_names_the_vaults_without_the_hints_of_the_form(
+    tmp_path: Path,
+) -> None:
+    out = _run_wired(
+        tmp_path,
+        r"""
+renderMigration({ vault_path: "/docs", memory_vault_path: "/mem", warnings: [] }, false);
+const text = (node) => node.own + " " + node.children.map(text).join(" ");
+out.text = text(byId("vaults-output"));
+""",
+    )
+
+    assert "Memory vault" in out["text"]
+    assert "leave empty" not in out["text"]
+    assert "(your notes)" not in out["text"]
+
+
+# Names the page script puts together, which a plain search of it cannot find.
+_BUILT_NAMES = ("choices.", "home.verdict_", "inbox.actor_")
+_BUILT_ENDINGS = ("_machine", "_several")
+
+
+def test_every_word_sent_to_the_page_is_used_by_it() -> None:
+    script = render_companion_html("t", i18n={}, nonce="n", lang="en")
+    families = (*re.findall(r'"([a-z_]+\.[a-z0-9_]*[._])"\s*\+', script), *_BUILT_NAMES)
+    endings = (*re.findall(r'\+\s*"(_[a-z_]+)"', script), *_BUILT_ENDINGS)
+
+    def used(name: str) -> bool:
+        plain = re.sub(r"_(one|other)$", "", name)
+        if any(re.search(re.escape(n) + r"(?![a-z0-9_])", script) for n in (name, plain)):
+            return True
+        if name.startswith(families):
+            return True
+        return any(name.endswith(end) and used(name.removesuffix(end)) for end in endings)
+
+    sent = [f"{s}.{key}" for s, words in companion_i18n_bundle("en").items() for key in words]
+
+    assert [name for name in sent if not used(name)] == []

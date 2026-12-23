@@ -39,7 +39,7 @@ _UNRELATED_KEY: Final[str] = "UNRELATED_KEY"
 _CANARY: Final[str] = "canary-value-7f3a91c2"
 _SINGLE_VAULT_FLAG: Final[str] = "--single-vault"
 _SETUP_COMMAND: Final[str] = "datacron setup"
-_FR_KEPT_PREFIX: Final[str] = "Vault mémoire dédié"
+_FR_KEPT_PREFIX: Final[str] = "Vault mémoire "
 
 
 def _write_profile(tmp_path: Path, vault: Path, *, language: str = "en") -> Path:
@@ -131,6 +131,7 @@ def test_configure_warning_follows_the_companion_locale(
     kept = [warning for warning in result["warnings"] if str(memory) in warning]
     assert kept
     assert kept[0].startswith(_FR_KEPT_PREFIX)
+    assert " conservé, tel que l'entrée cliente existante le nomme." in kept[0]
 
 
 @pytest.mark.parametrize("locale", ["en", "fr"])
