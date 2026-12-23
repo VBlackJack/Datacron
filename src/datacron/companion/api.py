@@ -69,6 +69,7 @@ from datacron.config_contract import (
     write_vault_config_cas,
 )
 from datacron.core.config import (
+    COMPANION_REVERT_ACTOR,
     MEMORY_SUBFOLDER_NAME,
     SIDECAR_DIR_NAME,
     VALID_DURABILITY_MODES,
@@ -652,6 +653,12 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "check_title",
             "output_hint",
             "compaction_hint",
+            "orphan_hint",
+            "hub_counts",
+            "compaction_nothing",
+            "compact_planned_item_one",
+            "compact_planned_item_other",
+            "compact_skipped_item",
         ),
     ),
     (
@@ -792,6 +799,9 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "reloaded_other",
             "recent_title",
             "output_hint",
+            "latest_one",
+            "latest_other",
+            "open_inbox",
         ),
     ),
     (
@@ -3810,7 +3820,7 @@ async def get_companion_history(
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
     _require_folders_present(settings, vault_root, companion_locale(profile_path))
     if vault_root is None:
-        return {"operations": []}
+        return {"operations": [], "total": 0}
     app = build_app(settings=settings, vault_root=vault_root)
     records = await app.vault_writer.list_operations()
     admitted = [rec for rec in records if admits_note_path(app.scope, rec.rel_path)]
@@ -3833,9 +3843,11 @@ async def get_companion_history(
                 ),
                 "before_hash": rec.before_hash,
                 "after_hash": rec.after_hash,
+                "own": rec.actor == COMPANION_REVERT_ACTOR,
             }
             for rec in recent
-        ]
+        ],
+        "total": len(admitted),
     }
 
 

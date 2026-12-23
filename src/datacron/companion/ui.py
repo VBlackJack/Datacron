@@ -637,6 +637,9 @@ _HTML_BODY: Final[str] = """
           <button class="btn btn-danger" id="btn-compact-apply"
             data-i18n="graph.compaction_apply_btn"></button>
         </div>
+        <p class="hint" id="compact-preview-required" data-i18n="app.disabled_preview_required"
+          hidden></p>
+        <p class="hint" id="compact-write-off" data-i18n="app.disabled_write_off" hidden></p>
         <p class="hint" id="compact-output-hint" data-i18n="graph.compaction_hint"></p>
         <div id="compact-output" tabindex="0" role="region" aria-labelledby="compact-title"
           class="mono-box panel" hidden></div>
@@ -695,6 +698,10 @@ _HTML_BODY: Final[str] = """
         <p class="hint" id="history-output-hint" data-i18n="history.output_hint"></p>
         <div tabindex="0" role="region" aria-label="" data-i18n-aria="history.output_label"
           id="history-output" class="mono-box panel" hidden></div>
+        <div class="row">
+          <button type="button" class="btn" id="btn-history-all" aria-label=""
+            data-i18n-aria="history.open_inbox" data-i18n="history.open_inbox"></button>
+        </div>
       </div>
     </section>
 
@@ -1217,7 +1224,10 @@ function lockReasonKey(id, gates) {
 // itself states the reason (it is hidden for the write-off reason).
 function setLockExplanation(el, reasonKey) {
   el.title = i18nText(reasonKey);
-  if (reasonKey === READ_ONLY_REASON_KEY) {
+  const hintId = el.id === "btn-compact-apply" ? showLockHint(reasonKey) : "";
+  if (hintId) {
+    el.setAttribute("aria-describedby", hintId);
+  } else if (reasonKey === READ_ONLY_REASON_KEY) {
     el.setAttribute("aria-describedby", POLICY_BANNER_ID);
   } else if (reasonKey === FOLDER_MISSING_REASON_KEY) {
     el.setAttribute("aria-describedby", FOLDER_BANNER_ID);
@@ -1229,6 +1239,21 @@ function setLockExplanation(el, reasonKey) {
 function clearLockExplanation(el) {
   el.removeAttribute("title");
   el.removeAttribute("aria-describedby");
+  if (el.id === "btn-compact-apply") showLockHint("");
+}
+
+// The two reasons with no banner are written under the compaction buttons: a tooltip is out
+// of reach of a keyboard or a finger. Returns the id of the sentence now shown, if any.
+function showLockHint(reasonKey) {
+  const ids = {
+    [PREVIEW_REQUIRED_REASON_KEY]: "compact-preview-required",
+    "app.disabled_write_off": "compact-write-off"
+  };
+  Object.values(ids).forEach((id) => {
+    const hint = document.getElementById(id);
+    if (hint) hint.hidden = id !== ids[reasonKey];
+  });
+  return ids[reasonKey] || "";
 }
 
 function applyControlLock(id, gates) {
@@ -2329,9 +2354,19 @@ function renderGraph(out) {
     (out.broken_links || []).map((b) => b.source_rel_path + " -> [[" + b.target_alias + "]]"));
   appendList(box, i18nText("graph.orphan_notes_title") + " (" + out.orphan_note_count + ")",
     (out.orphan_notes || []).map((o) => o.rel_path));
+  if (out.orphan_note_count) {
+    const fine = document.createElement("p");
+    fine.textContent = i18nText("graph.orphan_hint");
+    box.appendChild(fine);
+  }
   appendList(box, i18nText("graph.hub_notes_title"),
-    (out.hub_notes || []).map((h) =>
-      h.rel_path + " (" + h.incoming_count + " / " + h.outgoing_count + ")"));
+    (out.hub_notes || []).map((h) => h.rel_path + " - " + formatText(
+      i18nText("graph.hub_counts"),
+      { incoming: h.incoming_count, outgoing: h.outgoing_count })));
+  // With one vault there is nothing to link across.
+  const dual = Boolean(APP_STATE && APP_STATE.readiness &&
+    APP_STATE.readiness.vault_mode === "dual");
+  if (!out.cross_vault_link_count && !dual) return;
   appendList(box, i18nText("graph.cross_vault_title") + " (" + out.cross_vault_link_count + ")",
     (out.cross_vault_links || []).map((c) =>
       c.source_vault + ":" + c.source_rel_path + " -> " +
@@ -2708,8 +2743,18 @@ function renderHistory(out) {
     box.textContent = missing ? "" : empty;
     return;
   }
-  appendList(box, null,
-    ops.map((op) => op.timestamp + "  " + op.tool + "  " + op.rel_path));
+  const latest = document.createElement("p");
+  latest.textContent = pluralText("history.latest", ops.length,
+    { total: out.total === undefined ? ops.length : out.total });
+  box.appendChild(latest);
+  const list = document.createElement("ul");
+  ops.forEach((op) => {
+    const item = document.createElement("li");
+    item.textContent = changeLine(op, op.own);
+    item.title = op.timestamp;
+    list.appendChild(item);
+  });
+  box.appendChild(list);
 }
 
 // The result boxes are empty until an action fills them: meanwhile a sentence says what
@@ -4838,21 +4883,45 @@ function renderCompaction(out) {
   showPanel("compact-output", true);
   const box = document.getElementById("compact-output");
   box.replaceChildren();
-  const rows = Object.entries(out || {})
-    .filter(([_k, v]) => !Array.isArray(v) && (v === null || typeof v !== "object"))
+  const report = out || {};
+  const candidates = report.candidate_journals;
+  if (report.dry_run && Array.isArray(candidates) && !candidates.length &&
+      !(report.skipped_notes || []).length) {
+    const nothing = document.createElement("p");
+    nothing.textContent = formatText(i18nText("graph.compaction_nothing"),
+      { days: report.older_than_days });
+    box.appendChild(nothing);
+    return;
+  }
+  // A preview archives and writes nothing: its two zero counts would only confuse.
+  const unsaid = report.dry_run ? ["dry_run", "compacted_count", "digests_written"] : ["dry_run"];
+  const rows = Object.entries(report)
+    .filter(([k, v]) => !unsaid.includes(k) && !Array.isArray(v) &&
+      (v === null || typeof v !== "object"))
     .map(([k, v]) => [translateCompactionField(k), formatCompactionValue(v)]);
   if (rows.length) appendRows(box, null, rows);
-  Object.entries(out || {}).forEach(([k, v]) => {
-    if (Array.isArray(v)) {
-      appendList(box, translateCompactionField(k), v.map((entry) =>
-        typeof entry === "string"
-          ? entry
-          : Object.entries(entry)
-            .map(([ek, ev]) => translateCompactionField(ek) + "=" + formatCompactionValue(ev))
-            .join(", ")
-      ));
+  Object.entries(report).forEach(([k, v]) => {
+    if (Array.isArray(v) && v.length) {
+      appendList(box, translateCompactionField(k), v.map((entry) => compactionLine(k, entry)));
     }
   });
+}
+
+// One entry of a compaction list, as a sentence or the path alone.
+function compactionLine(field, entry) {
+  if (typeof entry === "string") return entry;
+  if (field === "candidate_journals") return entry.rel_path;
+  if (field === "skipped_notes") {
+    return formatText(i18nText("graph.compact_skipped_item"),
+      { path: entry.rel_path, reason: entry.reason });
+  }
+  if (field === "digests_planned") {
+    return pluralText("graph.compact_planned_item", entry.source_note_count,
+      { month: entry.month_bucket, path: entry.digest_rel_path });
+  }
+  return Object.entries(entry)
+    .map(([key, value]) => translateCompactionField(key) + ": " + formatCompactionValue(value))
+    .join(", ");
 }
 
 window.addEventListener("DOMContentLoaded", () => {
@@ -4864,6 +4933,7 @@ window.addEventListener("DOMContentLoaded", () => {
       // Assistants write while the panel is open: coming back Home counts again.
       if (tabName === "home" && APP_STATE) loadReviewCount();
       if (tabName === "inbox" && !INBOX.loaded) runAction(null, () => loadInbox(false));
+      if (tabName === "history" && !HISTORY_CACHE) runAction(null, loadHistory);
       if (tabName === "doctor" && !DOCTOR_LOADED) {
         runAction(null, loadDiagnostics);
       }
@@ -4967,6 +5037,14 @@ window.addEventListener("DOMContentLoaded", () => {
     await loadHistory();
     setStatus(pluralText("history.reloaded", (HISTORY_CACHE.operations || []).length, {}));
   }));
+  document.getElementById("btn-history-all").addEventListener("click", () => {
+    activateTab("inbox", true);
+    if (!BUSY) {
+      resetInboxFilters();
+      document.getElementById("chk-inbox-unreviewed").checked = false;
+    }
+    runAction(null, () => loadInbox(false));
+  });
   const auditJsonBtn = document.getElementById("btn-audit-export-json");
   auditJsonBtn.addEventListener("click", () => runAction(auditJsonBtn, () =>
     downloadAuditExport("json")));

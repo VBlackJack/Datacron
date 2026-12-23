@@ -455,9 +455,9 @@ def test_gates_survive_run_action_reenable(html: str, tmp_path: Path) -> None:
     assert out["busyAfter"] is False
     assert out["roCheckbox"] == [False, "RO", "policy-banner"]
     assert out["liftedCheckbox"] == [True, False, "", None]
-    assert out["writeOffDescribed"] is None
+    assert out["writeOffDescribed"] == "compact-write-off"
     assert out["roDescribed"] == "policy-banner"
-    assert out["staleDescribed"] is None
+    assert out["staleDescribed"] == "compact-write-off"
 
 
 _NODE_SAVE_HARNESS: Final[str] = r"""

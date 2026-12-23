@@ -31,6 +31,7 @@ from datacron.companion.inbox import (
     list_companion_inbox,
     review_companion_inbox,
 )
+from datacron.companion.ui import render_companion_html
 from datacron.core.config import INBOX_MAX_LIMIT, Settings, reset_settings_cache
 
 from .test_audit_20261221_companion import _run_page, needs_node
@@ -193,6 +194,11 @@ def test_a_stored_backup_without_a_nameable_command_says_it_holds_a_notice(
 
     assert view["documents_excluded"] is True
     assert view["docs_command_is_notice"] is True
+
+
+@pytest.fixture(scope="module")
+def html() -> str:
+    return render_companion_html("t", i18n=companion_api.companion_i18n_bundle("en"), nonce="n")
 
 
 # --- inbox: what happened to a change ------------------------------------------------
@@ -662,3 +668,100 @@ out.path = [byId("search-file-path").textContent, byId("btn-copy-search-path").h
         assert "12.5" not in shown
     assert "3 other passages match" in out["preview"]
     assert out["path"] == ["C:/vault/a.md", False]
+
+
+# --- history, links and old journal notes ---------------------------------------------
+
+
+def test_the_history_says_how_many_operations_there_are_in_all(tmp_path: Path) -> None:
+    _vault_path, profile = _seeded(tmp_path)
+
+    result = asyncio.run(companion_api.get_companion_history({"limit": 2}, profile_path=profile))
+
+    assert result["total"] == 4
+    assert len(result["operations"]) == 2
+    assert result["operations"][0]["own"] is False
+
+
+@needs_node
+def test_the_history_loads_on_opening_and_names_who_wrote(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+routes["/api/history"] = () => [200, { total: 40, operations: [
+  { timestamp: "2020-01-05T10:00:00+00:00", tool: "append_journal", rel_path: "a.md",
+    actor: "agent" }] }];
+renderHistory(await apiCall("/api/history", "POST", {}));
+const box = byId("history-output");
+out.said = box.children[0].textContent;
+const line = box.children[1].children[0];
+out.line = [line.textContent, line.title];
+""",
+    )
+
+    assert out["said"] == "Latest 1 of 40 operations."
+    assert out["line"][0].startswith("Addition, ")
+    assert out["line"][0].endswith(", by agent - a.md")
+    assert out["line"][1] == "2020-01-05T10:00:00+00:00"
+
+
+def test_opening_the_history_page_loads_it(html: str) -> None:
+    assert 'if (tabName === "history" && !HISTORY_CACHE) runAction(null, loadHistory);' in html
+
+
+@needs_node
+def test_the_link_check_reads_in_sentences_and_hides_what_one_vault_cannot_have(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const report = { total_notes: 3, broken_link_count: 0, orphan_note_count: 1,
+  cross_vault_link_count: 0, orphan_notes: [{ rel_path: "alone.md" }],
+  hub_notes: [{ rel_path: "hub.md", incoming_count: 3, outgoing_count: 5 }] };
+APP_STATE.readiness.vault_mode = "single";
+renderGraph(report);
+out.single = byId("graph-output").textContent;
+APP_STATE.readiness.vault_mode = "dual";
+renderGraph(report);
+out.dual = byId("graph-output").textContent;
+""",
+    )
+
+    assert "This is not an error." in out["single"]
+    assert "hub.md - 3 links to it, 5 from it" in out["single"]
+    assert "Broken links (0)" in out["single"]
+    assert "Links from one vault to another" not in out["single"]
+    assert "Links from one vault to another" in out["dual"]
+
+
+@needs_node
+def test_old_journal_results_are_sentences_and_an_empty_preview_says_so(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+renderCompaction({ dry_run: true, older_than_days: 30, compacted_count: 0,
+  candidate_journals: [], digests_planned: [], skipped_notes: [] });
+out.nothing = byId("compact-output").textContent;
+renderCompaction({ dry_run: true, older_than_days: 30, compacted_count: 0,
+  candidate_journals: [{ rel_path: "j/one.md", note_id: "NOTE-ID" }],
+  digests_planned: [{ month_bucket: "2020-01", source_note_count: 1,
+    digest_rel_path: "a/journal-2020-01.md" }],
+  skipped_notes: [{ rel_path: "j/two.md", reason: "locked" }] });
+out.some = byId("compact-output").textContent;
+""",
+    )
+
+    assert out["nothing"] == "Nothing to archive: no journal note is older than 30 days."
+    some = out["some"]
+    assert "2020-01: 1 note into a/journal-2020-01.md" in some
+    assert "j/one.md" in some
+    assert "j/two.md: locked" in some
+    assert "NOTE-ID" not in some
+    assert "=" not in some
+
+
+def test_the_archive_question_says_the_notes_stay() -> None:
+    for locale, kept in (("en", "stay in place with their text"), ("fr", "restent en place")):
+        bundle = companion_api.companion_i18n_bundle(locale)["graph"]
+        assert kept in bundle["compaction_apply_confirm"]

@@ -369,7 +369,7 @@ def test_real_preview_and_apply_handlers_drive_the_lock(html: str, tmp_path: Pat
 
     out = _run_node(script, json.dumps(_IDS))
 
-    locked = [True, "PREVIEW", None]
+    locked = [True, "PREVIEW", "compact-preview-required"]
     assert out["driveRoot"] == ["c:/", "c:"]
     assert out["trailing"] == "c:/vault"
     assert out["initial"] == locked
@@ -391,7 +391,7 @@ def test_real_preview_and_apply_handlers_drive_the_lock(html: str, tmp_path: Pat
     assert out["rejectedApplyKey"] is None
     assert out["rejectedApplyState"] == locked
     assert out["readOnlyWins"] == [True, "RO", "policy-banner"]
-    assert out["writeOffWins"] == [True, "WOFF", None]
+    assert out["writeOffWins"] == [True, "WOFF", "compact-write-off"]
     assert out["readOnlyNoPreview"] == [True, "RO", "policy-banner"]
 
 
