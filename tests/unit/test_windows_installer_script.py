@@ -181,6 +181,22 @@ def test_a_stale_unregister_is_a_warning_and_not_a_failed_install() -> None:
     assert "CustomMessage('SetupFailed')" not in warning
 
 
+def test_a_removal_that_reported_an_error_is_not_announced_as_lost() -> None:
+    """The exit code cannot say whether the entries are gone: say what is known."""
+    for name in ("ShowUnregisterFailure", "ShowProtocolRemoveFailure"):
+        box = _routine_text(name)
+        assert "mbInformation" in box, name
+        assert "mbError" not in box, name
+    french = _FRENCH.read_text(encoding="utf-8")
+    for key in ("UnregisterFailed", "ProtocolRemoveFailed"):
+        (english,) = re.findall(rf"^english\.{key}=(.+)$", _source(), re.M)
+        (translated,) = re.findall(rf"^{key}=(.+)$", french, re.M)
+        assert english.startswith("Datacron reported an error"), key
+        assert "could not" not in english, key
+        assert translated.startswith("Datacron a signalé une erreur"), key
+        assert "n'a pas pu" not in translated, key
+
+
 def _validator_module() -> ModuleType:
     """Load the disposable-machine validator without installing anything.
 

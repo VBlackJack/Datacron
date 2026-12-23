@@ -135,9 +135,9 @@ english.ReadyWriteReadOnly=AI assistants can write: no (read-only mode)
 english.ReadyReset=Your synonyms and folder rules will be erased. Your notes stay.
 english.WriteEnvRemoved=The permission to write that was remembered for AI assistants installed later named the previous notes folder, so it was removed.
 english.ResetFailed=Datacron could not reset its configuration and generated index. Close every AI application using Datacron, then run the installer again.
-english.UnregisterFailed=Datacron could not remove every MCP client entry. The operation will continue; review the client configurations manually.
+english.UnregisterFailed=Datacron reported an error while removing MCP client entries. The operation will continue; check the client configurations manually.
 english.ProtocolFailed=Datacron was registered, but its memory instructions could not be installed in every detected AI client. Run Datacron Setup again or use "datacron protocol install --client all".
-english.ProtocolRemoveFailed=Datacron could not remove every installed memory-instruction block. The operation will continue; review the client instruction files manually.
+english.ProtocolRemoveFailed=Datacron reported an error while removing the memory-instruction blocks. The operation will continue; check the client instruction files manually.
 english.SetupStartFailed=Could not start datacron.exe.
 english.SetupExitCode=datacron setup returned exit code %1.
 english.WriteSwitchConflict=/ENABLEWRITE and /DISABLEWRITE cannot be combined.
@@ -2081,10 +2081,11 @@ end;
 
 procedure ShowUnregisterFailure(const LogMessage: String);
 begin
+  { A warning: the exit code does not say whether the removal itself was done. }
   Log(LogMessage);
   SuppressibleMsgBox(
     CustomMessage('UnregisterFailed'),
-    mbError,
+    mbInformation,
     MB_OK,
     IDOK
   );
@@ -2092,10 +2093,11 @@ end;
 
 procedure ShowProtocolRemoveFailure(const LogMessage: String);
 begin
+  { A warning: the exit code does not say whether the removal itself was done. }
   Log(LogMessage);
   SuppressibleMsgBox(
     CustomMessage('ProtocolRemoveFailed'),
-    mbError,
+    mbInformation,
     MB_OK,
     IDOK
   );
