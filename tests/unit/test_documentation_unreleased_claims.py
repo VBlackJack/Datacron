@@ -84,6 +84,18 @@ def _flat(relative: str) -> str:
             "and asks again for your user folder itself or a file",
             "asks the question again when you type your user folder itself or a file",
         ),
+        (
+            "and when an assistant changes a note's properties",
+            "keep the comments between its lines when notes are archived",
+        ),
+        (
+            "Diagnostics lists a backup that is not configured or has not run yet first",
+            "**Diagnostics lists the errors first**",
+        ),
+        (
+            "Changes that your own restore took back are no longer to review",
+            "A restore made by an assistant never hides a change",
+        ),
     ],
 )
 def test_a_changelog_promise_keeps_its_limit(too_wide: str, limited: str) -> None:
