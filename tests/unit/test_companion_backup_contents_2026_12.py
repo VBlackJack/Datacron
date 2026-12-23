@@ -52,6 +52,7 @@ from .test_companion_backups_use_2026_12 import _LISTED
 
 _FIRST_DAY = datetime(2026, 12, 1, 10, tzinfo=UTC)
 _SECOND_DAY = datetime(2026, 12, 2, 10, tzinfo=UTC)
+_THIRD_DAY = datetime(2026, 12, 3, 10, tzinfo=UTC)
 
 
 @pytest.fixture(autouse=True)
@@ -445,6 +446,59 @@ def test_an_older_backup_is_named_for_the_notes_the_newest_lacks(tmp_path: Path)
         "held": 3,
     }
     assert view["rows"][0]["notes"]["lacking"] is True
+
+
+@pytest.mark.parametrize("newest_complete", [True, False], ids=["complete", "incomplete"])
+@pytest.mark.parametrize("change", ["renamed", "deleted"])
+def test_one_note_changed_in_an_opened_folder_does_not_hide_the_backup_with_all(
+    tmp_path: Path, change: str, newest_complete: bool
+) -> None:
+    real = _Real(tmp_path, dual=False)
+    for number in range(99):
+        real.note(f"other/n{number:02}.md")
+    real.configure("--include-docs")
+    real.run(_FIRST_DAY)
+    real.configure("--without-docs")
+    _declare(real, write="projects")
+    # A second folder of the assistants: once it is gone, a run is incomplete.
+    (real.vaults.vault / "inbox").mkdir()
+    _declare(real, write="inbox")
+    real.run(_SECOND_DAY)
+    if not newest_complete:
+        (real.vaults.vault / "inbox").rmdir()
+    note = real.vaults.vault / "projects" / "b.md"
+    if change == "renamed":
+        note.rename(note.with_name("c.md"))
+    else:
+        note.unlink()
+    real.run(_THIRD_DAY)
+
+    view = real.listed()
+
+    assert view["rows"][0]["complete"] is newest_complete
+    assert view["offered"]["date"] == (_THIRD_DAY if newest_complete else _SECOND_DAY).isoformat()
+    expected = {
+        "date": _FIRST_DAY.isoformat(),
+        "folder": str(tmp_path / "dest"),
+        "held": 102,
+    }
+    assert view["holding"] == expected
+    assert view["card"]["holding"] == expected
+
+
+def test_a_note_deleted_on_purpose_does_not_name_an_older_full_backup(tmp_path: Path) -> None:
+    real = _Real(tmp_path, dual=False)
+    real.configure("--include-docs")
+    real.run(_FIRST_DAY)
+    (real.vaults.vault / "top.md").unlink()
+    real.run(_SECOND_DAY)
+
+    view = real.listed()
+
+    # The copy in view holds notes outside the assistants' folders: nothing is said.
+    assert _held(view) == [2, 3]
+    assert view["holding"] is None
+    assert "holding" not in view["card"]
 
 
 @pytest.mark.parametrize("counted", [True, False], ids=["counted", "not-counted"])

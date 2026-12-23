@@ -615,7 +615,9 @@ def _holding(
 
     Said when the newest backup, or the copy named, holds nothing but what the assistants
     write in. The two archives are compared name by name: a folder of the person's own
-    that was opened to the assistants since is still in the newer one.
+    that was opened to the assistants since is still in the newer one. A backup with
+    notes outside those folders is named before a newer one that only differs inside
+    them: one note renamed there must not hide the backup that holds all the others.
     """
     runs = _runs(records)
     if not runs:
@@ -626,25 +628,26 @@ def _holding(
         return None
     base = about[0]
     own = None if named is None else held.get(named.path)
+    more: list[ArchiveRecord] = []
     for run in runs:
-        for copy in run:
-            # The sentences about the copy named already say what it holds.
-            if named is not None and copy.set_id == named.set_id and (own is None or own.apart):
-                return None
-            if not _holds_more(copy, base, seen, held):
-                continue
-            holding: dict[str, Any] = {
-                "date": copy.created,
-                "folder": printable(copy.directory),
-                "held": len(held[copy.path].paths),
-            }
-            if not copy.complete:
-                holding["incomplete"] = True
-            # With no copy named, the sentence says which backup it was compared with.
-            if named is None:
-                holding["compared"] = base.created
-            return holding
-    return None
+        # The sentences about the copy named already say what it holds.
+        if named is not None and run[0].set_id == named.set_id and (own is None or own.apart):
+            break
+        more += [copy for copy in run if _holds_more(copy, base, seen, held)]
+    if not more:
+        return None
+    copy = next((item for item in more if held[item.path].apart), more[0])
+    holding: dict[str, Any] = {
+        "date": copy.created,
+        "folder": printable(copy.directory),
+        "held": len(held[copy.path].paths),
+    }
+    if not copy.complete:
+        holding["incomplete"] = True
+    # With no copy named, the sentence says which backup it was compared with.
+    if named is None:
+        holding["compared"] = base.created
+    return holding
 
 
 def _named_copy(
