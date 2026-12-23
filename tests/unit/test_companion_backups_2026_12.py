@@ -67,6 +67,16 @@ def _private_machine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterato
     reset_settings_cache()
 
 
+def _name(set_id: str, variant: str) -> str:
+    """Name an archive as a run does: the two copies of one run differ by their variant."""
+    return f"datacron-0123456789ab-20261220T100000Z-{set_id * 8}-{variant}.zip"
+
+
+_OLD: str = _name("a", "light")
+_LIGHT: str = _name("b", "light")
+_FULL: str = _name("b", "full")
+
+
 class _Machine:
     """A vault, its panel profile and a catalog of three archives in two folders."""
 
@@ -83,9 +93,9 @@ class _Machine:
             expect_absent=True,
         )
         records = [
-            self._record(self.copies, "old.zip", 1, "a", KIND_DESTINATION),
-            self._record(self.copies, "new.zip", 2, "b", KIND_DESTINATION, problems=2),
-            self._record(self.local, "new.zip", 3, "b", KIND_LOCAL),
+            self._record(self.copies, _OLD, 1, "a", KIND_DESTINATION),
+            self._record(self.copies, _LIGHT, 2, "b", KIND_DESTINATION, problems=2),
+            self._record(self.local, _FULL, 3, "b", KIND_LOCAL),
         ]
         stored = BackupProfile(
             vault_root=str(self.vault),
@@ -135,22 +145,22 @@ def _machine(tmp_path: Path) -> _Machine:
 
 
 def test_the_list_says_size_completeness_and_presence(machine: _Machine) -> None:
-    (machine.copies / "old.zip").unlink()
+    (machine.copies / _OLD).unlink()
 
     view = machine.listed()
 
     assert view["state"] == "listed"
-    assert view["last"] == "new.zip"
+    assert view["last"] == _LIGHT
     assert [
         (row["name"], row["size"], row["complete"], row["only_local"], row["presence"])
         for row in view["rows"]
     ] == [
-        ("new.zip", 1_500_000, True, True, "present"),
-        ("new.zip", 1_500_000, False, False, "present"),
-        ("old.zip", 1_500_000, True, False, "missing"),
+        (_FULL, 1_500_000, True, True, "present"),
+        (_LIGHT, 1_500_000, False, False, "present"),
+        (_OLD, 1_500_000, True, False, "missing"),
     ]
     assert view["restore"] == {
-        "archive": f"'{machine.copies / 'new.zip'}'",
+        "archive": f"'{machine.copies / _LIGHT}'",
         "separate_memory": False,
     }
 
@@ -204,7 +214,7 @@ def test_a_name_outside_the_catalog_is_refused_and_nothing_is_read(
     outside = tmp_path / "outside.zip"
     outside.write_bytes(b"x")
 
-    for name in (str(outside), str(machine.copies / "new.zip"), "../copies/new.zip", None, 3):
+    for name in (str(outside), str(machine.copies / _LIGHT), f"../copies/{_LIGHT}", None, 3):
         with pytest.raises(CompanionRefusalError) as refused:
             machine.verify(name)
         assert refused.value.code == "unknown_archive"
@@ -215,63 +225,196 @@ def test_a_name_outside_the_catalog_is_refused_and_nothing_is_read(
 def test_checking_passes_the_path_of_the_record_and_records_the_result(
     machine: _Machine,
 ) -> None:
-    out = machine.verify("new.zip")
+    out = machine.verify(_LIGHT)
 
     assert out["status"] == "failed"
     assert out["reason"]
-    # The record that was checked is marked, with its copy of the same name, as
-    # ``backup verify`` does; the older archive is untouched.
-    assert machine.verified_flags() == [True, False, False]
+    assert out["only_local"] is False
+    # The record that was checked is marked, as ``backup verify`` does; its other copy
+    # and the older archive are untouched.
+    assert machine.verified_flags() == [True, False, True]
     assert machine.listed()["rows"][1]["failed_check"] is True
 
 
 def test_an_archive_that_is_gone_is_not_called_damaged(machine: _Machine) -> None:
-    (machine.copies / "old.zip").unlink()
+    (machine.copies / _OLD).unlink()
 
-    assert machine.verify("old.zip") == {"status": "missing"}
+    assert machine.verify(_OLD) == {"status": "missing"}
     assert machine.verified_flags() == [True, True, True]
+
+
+def _manifest(**changes: Any) -> SimpleNamespace:
+    """Return what a verification reads of a manifest, sound unless told otherwise."""
+    held: dict[str, Any] = {
+        "files": (1, 2, 3),
+        "incomplete": False,
+        "history_included": True,
+        "missing_history": 0,
+        "emptied": (),
+    }
+    return SimpleNamespace(**{**held, **changes})
+
+
+_SOUND: dict[str, Any] = {
+    "status": "verified",
+    "files": 3,
+    "incomplete": False,
+    "history_included": True,
+    "missing_history": 0,
+    "emptied": 0,
+}
 
 
 def test_a_sound_archive_is_reported_as_verified(
     machine: _Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    class Manifest:
-        files = (1, 2, 3)
-        incomplete = False
-
     seen: list[Path] = []
 
-    def verify(target: str) -> tuple[Path, Manifest]:
+    def verify(target: str) -> tuple[Path, SimpleNamespace]:
         seen.append(Path(target))
-        return Path(target), Manifest()
+        return Path(target), _manifest()
 
     monkeypatch.setattr(backups, "verify_named_archive", verify)
 
-    assert machine.verify("new.zip") == {"status": "verified", "files": 3, "incomplete": False}
-    assert seen == [machine.copies / "new.zip"]
+    assert machine.verify(_LIGHT) == {
+        **_SOUND,
+        "only_local": False,
+        "folder": str(machine.copies),
+    }
+    assert seen == [machine.copies / _LIGHT]
 
 
-def test_a_long_check_is_waited_for_a_set_time(
+@pytest.mark.parametrize(
+    ("changes", "reported"),
+    [
+        ({"missing_history": 4}, {"missing_history": 4}),
+        ({"emptied": (object(),)}, {"emptied": 1}),
+        ({"history_included": False}, {"history_included": False}),
+    ],
+)
+def test_a_check_reports_what_the_archive_does_not_hold(
+    machine: _Machine,
+    monkeypatch: pytest.MonkeyPatch,
+    changes: dict[str, Any],
+    reported: dict[str, Any],
+) -> None:
+    monkeypatch.setattr(
+        backups, "verify_named_archive", lambda target: (Path(target), _manifest(**changes))
+    )
+
+    out = machine.verify(_LIGHT)
+
+    assert {key: out[key] for key in _SOUND} == {**_SOUND, **reported}
+
+
+def test_the_other_copy_is_checked_when_the_folder_of_the_first_is_gone(
+    machine: _Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for item in machine.copies.iterdir():
+        item.unlink()
+    machine.copies.rmdir()
+    seen: list[Path] = []
+
+    def verify(target: str) -> tuple[Path, SimpleNamespace]:
+        seen.append(Path(target))
+        return Path(target), _manifest()
+
+    monkeypatch.setattr(backups, "verify_named_archive", verify)
+
+    out = machine.verify(machine.listed()["last"])
+
+    assert seen == [machine.local / _FULL]
+    assert (out["status"], out["only_local"], out["folder"]) == (
+        "verified",
+        True,
+        str(machine.local),
+    )
+
+
+def test_a_check_longer_than_the_wait_is_still_told_once(
     machine: _Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     release = threading.Event()
+    reads: list[Path] = []
 
-    def slow(_path: Path) -> SimpleNamespace:
+    def slow(path: Path) -> SimpleNamespace:
+        reads.append(path)
         release.wait(30)
-        return SimpleNamespace(files=(), incomplete=False)
+        return _manifest()
 
     monkeypatch.setattr(runner, "verify_archive", slow)
-    monkeypatch.setattr(backups, "_VERIFY_SECONDS", 0.5)
+    monkeypatch.setattr(backups, "_VERIFY_SECONDS", 0.2)
 
     try:
-        first = machine.verify("new.zip")
-        second = machine.verify("new.zip")
+        assert machine.listed()["check"] is None
+        first = machine.verify(_LIGHT)
+        # The name of the other copy of the same run asks about the same check.
+        second = machine.verify(_FULL)
+        during = machine.listed()["check"]
     finally:
         release.set()
-    for thread in backups._CHECKING.values():
+    for thread in list(backups._CHECKING.values()):
         thread.join(30)
 
-    assert first == second == {"status": "running"}
+    assert first == second == during == {"status": "running"}
+    assert machine.listed()["check"]["status"] == "verified"
+    assert machine.verify(_LIGHT)["status"] == "verified"
+    assert len(reads) == 1
+    # Told once: the next request reads the archive again.
+    assert machine.listed()["check"] is None
+    assert machine.verify(_LIGHT)["status"] == "verified"
+    assert len(reads) == 2
+
+
+def test_a_check_that_dies_is_never_read_as_verified(
+    machine: _Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(backups, "_check", lambda *_args: None)
+
+    assert machine.verify(_LIGHT)["status"] == "failed"
+
+
+def test_a_refused_access_is_not_called_a_slow_folder(
+    machine: _Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = os.stat
+
+    def refusing(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if str(path).startswith(str(machine.copies)):
+            raise PermissionError(13, "denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", refusing)
+    rows = machine.listed()["rows"]
+    machine.local.joinpath(_FULL).unlink()
+    out = machine.verify(_LIGHT)
+    monkeypatch.undo()
+
+    assert [row["presence"] for row in rows] == ["present", "denied", "denied"]
+    assert out == {"status": "denied"}
+
+
+def test_a_second_window_waits_for_the_look_already_going(
+    machine: _Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = threading.Event()
+    real = backups._look_at
+
+    def slow(records: list[ArchiveRecord], found: dict[Path, str]) -> None:
+        asked.set()
+        time.sleep(0.5)
+        real(records, found)
+
+    monkeypatch.setattr(backups, "_look_at", slow)
+    first: list[dict[str, Any]] = []
+    window = threading.Thread(target=lambda: first.append(machine.listed()))
+    window.start()
+    assert asked.wait(30)
+    second = machine.listed()
+    window.join(30)
+
+    for view in (*first, second):
+        assert [row["presence"] for row in view["rows"]] == ["present"] * 3
 
 
 def test_read_only_mode_lists_but_does_not_check(
@@ -282,7 +425,7 @@ def test_read_only_mode_lists_but_does_not_check(
 
     assert machine.listed()["state"] == "listed"
     with pytest.raises(ReadOnlyModeError):
-        machine.verify("new.zip")
+        machine.verify(_LIGHT)
 
 
 def test_the_list_needs_the_session_token_and_takes_no_path(
@@ -305,7 +448,7 @@ def test_the_list_needs_the_session_token_and_takes_no_path(
         status, body = get({"X-Datacron-Token": token}, f"?path={tmp_path}")
         assert (status, [row["name"] for row in body["rows"]]) == (
             200,
-            ["new.zip", "new.zip", "old.zip"],
+            [_FULL, _LIGHT, _OLD],
         )
     finally:
         server.shutdown()
@@ -320,6 +463,10 @@ const rows = (count) => Array.from({ length: count }, (_, index) => ({
 const listed = (count) => ({ state: "listed", last: "a0.zip", rows: rows(count),
   restore: { archive: "'D:/copies/a0.zip'", separate_memory: true } });
 const items = () => byId("backup-list-rows").children[0].children;
+// The page sets a line with options in pieces; the fake page joins pieces by a newline.
+const line = (id) => byId(id).children.map((piece) => piece.textContent).join("");
+const whole = (id) => byId(id).children
+  .filter((piece) => piece.className === "nowrap").map((piece) => piece.textContent);
 """
 
 
@@ -344,7 +491,9 @@ await click("btn-backup-list-all");
 out.all = [items().length, byId("btn-backup-list-all").hidden, asked];
 await click("btn-backup-list-refresh");
 out.refreshed = asked;
-out.command = byId("backup-restore-command").textContent;
+out.command = line("backup-restore-command");
+out.whole = [whole("backup-restore-command"), whole("backup-restore-hint")];
+out.hint = [line("backup-restore-hint"), byId("backup-restore-where").hidden];
 await click("btn-backup-list");
 out.closed = [byId("backup-list-view").hidden, asked];
 renderBackup({ state: "none" });
@@ -355,7 +504,7 @@ out.none = byId("row-backup-list").hidden;
     assert out["loaded"] == 0
     assert out["offered"] is False
     assert out["opened"] == [1, False, 5, False, "7 archives listed."]
-    assert "2.5 MB" in out["first"]
+    assert "2.4 MB" in out["first"]
     assert "incomplete: 1 file missing" in out["first"]
     assert "not known" in out["first"]
     assert out["all"] == [7, True, 1]
@@ -366,6 +515,8 @@ out.none = byId("row-backup-list").hidden;
     )
     assert out["closed"] == [True, 2]
     assert out["none"] is True
+    assert out["whole"] == [["--vault", "--memory-vault", "--dry-run"], ["--dry-run"]]
+    assert out["hint"] == [companion_i18n_bundle("en")["backups"]["restore_hint_two"], False]
 
 
 @needs_node
@@ -398,8 +549,192 @@ out.sent = calls.filter((c) => c[0] === "/api/backup/verify")[0][1];
 @pytest.mark.parametrize("locale", ["en", "fr"])
 def test_every_answer_of_the_list_has_its_words(locale: str) -> None:
     words = companion_i18n_bundle(locale)["backups"]
-    keys = [f"check_{name}" for name in ("failed", "missing", "unreachable", "unknown", "running")]
-    keys += [f"presence_{name}" for name in ("present", "missing", "unreachable", "unknown")]
+    checks = ("failed", "missing", "unreachable", "unknown", "running", "denied")
+    keys = [f"check_{name}" for name in checks]
+    presences = ("present", "missing", "unreachable", "unknown", "denied")
+    keys += [f"presence_{name}" for name in presences]
     keys += [f"state_{name}" for name in ("no_vault", "none", "moved", "unreadable")]
 
     assert not [key for key in keys if not words.get(key)]
+
+
+_OPEN = (
+    _LISTING
+    + """
+routes["/api/backup/archives"] = () => [200, listed(1)];
+renderBackup({ state: "ok" });
+await click("btn-backup-list");
+const verdict = () => byId("backup-verify-result").textContent;
+const answers = async (body) => {
+  routes["/api/backup/verify"] = () => [200, body];
+  await click("btn-backup-verify");
+};
+"""
+)
+
+
+@needs_node
+def test_a_passed_check_says_what_the_archive_does_not_hold(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _OPEN
+        + """
+const base = { status: "verified", files: 3, incomplete: false, history_included: true,
+  missing_history: 0, emptied: 0 };
+out.all = [];
+for (const change of [{}, { missing_history: 4 }, { emptied: 1 }, { history_included: false },
+    { only_local: true, folder: "E:/here" }]) {
+  await answers(Object.assign({}, base, change));
+  out.all.push([verdict(), byId("status-error").textContent]);
+}
+""",
+    )
+
+    words = companion_i18n_bundle("en")["backups"]
+    sound = "The last copy was checked: 3 files read back as written."
+    partial = f"{sound} {words['verified_partial']} "
+    assert [text for text, _kind in out["all"]] == [
+        sound,
+        partial + "Previous versions of notes missing from it: 4.",
+        partial + words["verified_emptied_one"].format(count=1),
+        partial + words["verified_no_history"],
+        f"{sound} It is the local copy in E:/here.",
+    ]
+    # A warning is raised in the status bar only when the archive holds less than the vault.
+    assert [bool(warned) for _text, warned in out["all"]] == [False, True, True, True, False]
+
+
+@needs_node
+def test_a_verdict_outlives_a_list_that_fails_to_reload(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _OPEN
+        + """
+routes["/api/backup/archives"] = () => [500, { error: "boom" }];
+await answers({ status: "failed", reason: "Broken." });
+out.verdict = verdict();
+out.status = byId("status-error").textContent;
+out.left = ["btn-backup-verify", "backup-restore-hint", "backup-restore-command",
+  "btn-copy-restore-command", "backup-restore-where"].map((id) => byId(id).hidden);
+""",
+    )
+
+    assert out["verdict"] == "The check failed: Broken."
+    assert "The check failed: Broken." in out["status"]
+    assert out["left"] == [True] * 5
+
+
+@needs_node
+def test_a_failed_refresh_leaves_nothing_of_the_old_list_to_press(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _OPEN
+        + """
+routes["/api/backup/archives"] = () => [500, { error: "boom" }];
+await click("btn-backup-list-refresh");
+out.left = ["btn-backup-verify", "backup-restore-hint", "backup-restore-command",
+  "btn-copy-restore-command"].map((id) => byId(id).hidden);
+""",
+    )
+
+    assert out["left"] == [True] * 4
+
+
+@needs_node
+def test_an_open_list_goes_with_the_backup_it_listed(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _OPEN
+        + """
+renderBackup({ state: "none" });
+out.view = byId("backup-list-view").hidden;
+out.rows = byId("backup-list-rows").children.length;
+""",
+    )
+
+    assert out == {"view": True, "rows": 0}
+
+
+@needs_node
+def test_the_list_says_the_check_that_is_going_or_has_ended(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _LISTING
+        + """
+let check = { status: "running" };
+routes["/api/backup/archives"] = () => [200, Object.assign(listed(1), { check: check })];
+renderBackup({ state: "ok" });
+await click("btn-backup-list");
+out.going = byId("backup-verify-result").textContent;
+check = { status: "missing" };
+await click("btn-backup-list-refresh");
+out.done = byId("backup-verify-result").textContent;
+""",
+    )
+
+    words = companion_i18n_bundle("en")["backups"]
+    assert out == {"going": words["check_running"], "done": words["check_missing"]}
+
+
+@needs_node
+def test_a_size_is_counted_as_the_command_line_counts_it(tmp_path: Path) -> None:
+    out = _run_page(tmp_path, "out.size = archiveSize(123456789);\n")
+
+    assert out["size"] == "117.7 MB"
+
+
+@needs_node
+@pytest.mark.parametrize("stopped", [False, True])
+def test_vault_yaml_is_blamed_only_for_what_it_stops(tmp_path: Path, stopped: bool) -> None:
+    out = _run_page(
+        tmp_path,
+        f"const stopped = {json.dumps(stopped)};\n"
+        + """
+APP_STATE.readiness.vault_ready = true;
+APP_STATE.vault_config_snapshot = { valid: false };
+routes["/api/history"] = () => {
+  if (stopped) throw new Error("no answer");
+  return [500, { error: "boom" }];
+};
+routes["/api/backup/archives"] = () => [500, { error: "boom" }];
+await click("btn-history-reload");
+out.history = byId("history-output").textContent;
+await loadBackupList().catch(() => {});
+out.list = byId("backup-list-rows").textContent;
+""",
+    )
+
+    blamed = companion_i18n_bundle("en")["app"]["config_invalid_page"]
+    assert (blamed in out["history"]) is (not stopped)
+    assert blamed not in out["list"]
+
+
+@needs_node
+def test_a_stopped_panel_no_longer_says_the_backup_is_up_to_date(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        """
+const badge = () => byId("backup-badge").hidden;
+APP_STATE.backup = { state: "ok" };
+renderBackup(APP_STATE.backup);
+out.before = badge();
+showPanelStopped();
+out.stopped = badge();
+renderBackup(APP_STATE.backup);
+out.redrawn = badge();
+hidePanelStopped();
+out.after = badge();
+""",
+    )
+
+    assert out == {"before": False, "stopped": True, "redrawn": True, "after": False}
+
+
+@pytest.mark.parametrize(
+    ("locale", "opening"), [("en", "According to its settings"), ("fr", "D'après ses réglages")]
+)
+def test_an_unrecorded_run_is_not_stated_as_a_fact(locale: str, opening: str) -> None:
+    words = companion_i18n_bundle(locale)["home"]
+
+    assert words["backup_docs_excluded"].startswith(opening)
+    assert not words["backup_docs_left_out"].startswith(opening)

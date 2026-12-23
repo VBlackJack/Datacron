@@ -277,7 +277,8 @@ for (const [name, view] of Object.entries(views)) {
     assert out["never"]["last"] == "No complete copy yet."
     assert out["waiting"]["last"] == out["no_vault"]["last"] == ""
     assert "has saved nothing yet" in out["waiting"]["text"]
-    assert "Your other notes are not saved." in out["ok"]["scope"]
+    assert out["ok"]["scope"].startswith("According to its settings, the backup takes only ")
+    assert "your other notes are not saved." in out["ok"]["scope"]
     assert out["waiting"]["scope"] == ""
     assert out["failed"]["run"] == ["Try again", "btn btn-primary"]
     assert out["ok"]["run"] == ["Back up now", "btn"]
@@ -495,7 +496,7 @@ out.after = [byId("vaults-assistants").hidden, byId("home-assistants").hidden];
     )
     assert out["lines"] == [previous, f"{previous} {way_on}", previous]
     # Home says it once, in the verdict: the line above the card is left out there.
-    assert out["home"] == [f"{previous} Codex uses these folders.", True]
+    assert out["home"] == [f"{previous} Codex uses the folders of this panel.", True]
     assert out["again"] == [1, f"Topology saved. {previous}"]
     assert out["after"] == [True, True]
 

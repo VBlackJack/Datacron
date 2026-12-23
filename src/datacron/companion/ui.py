@@ -260,7 +260,7 @@ input:disabled, textarea:disabled, select:disabled {
 #backup-status:empty, #backup-result:empty { position: absolute; }
 #backup-list-view { display: flex; flex-direction: column; gap: 10px; }
 #backup-list-summary:empty, #backup-verify-result:empty { position: absolute; }
-#backup-restore-command { overflow-wrap: anywhere; }
+#backup-restore-command, #mcp-assistants-text { overflow-wrap: anywhere; }
 #backup-list-rows li > * { margin-right: 8px; }
 .nowrap { white-space: nowrap; }
 .step-done::before { content: "\\2713  "; }
@@ -521,6 +521,7 @@ _HTML_BODY: Final[str] = """
           <p id="backup-verify-result" role="status"></p>
           <p class="hint" id="backup-restore-hint" data-i18n="backups.restore_hint" hidden></p>
           <p class="mono-box" id="backup-restore-command" hidden></p>
+          <p class="hint" id="backup-restore-where" data-i18n="home.backup_where" hidden></p>
           <div class="row">
             <button type="button" class="btn" id="btn-copy-restore-command"
               data-i18n="home.backup_copy" data-i18n-aria="backups.copy_restore_label"
@@ -1052,6 +1053,8 @@ function showPanelStopped(key) {
   document.getElementById("home-cta-retry").hidden = true;
   document.getElementById("btn-backup-run").className = "btn";
   document.getElementById("home-restart").hidden = true;
+  // "Up to date" was true of the last answer, not of now.
+  setBadge(document.getElementById("backup-badge"), "info", "");
   // A count and ticks of earlier would read as known now. A late answer is dropped too.
   REVIEW_REQUEST += 1;
   REVIEW_COUNT = null;
@@ -2997,6 +3000,12 @@ function configInvalid() {
   return Boolean(config && config.valid === false);
 }
 
+// Whether that file is why a box failed: not when the panel did not answer, nor for the
+// list of backups, which does not read it.
+function configStops(boxId) {
+  return !PANEL_STOPPED && boxId !== "backup-list-rows" && configInvalid();
+}
+
 // Trying again cannot succeed: the way on is the page that corrects the file.
 function renderConfigInvalid(box) {
   const line = document.createElement("p");
@@ -3035,7 +3044,7 @@ async function loadInto(boxId, retry, load) {
       return;
     }
     // With a folder gone, which has its own notice, trying again would not answer.
-    if (!FOLDER_REFUSAL_CODES.includes(err.code) && configInvalid()) {
+    if (!FOLDER_REFUSAL_CODES.includes(err.code) && configStops(boxId)) {
       renderConfigInvalid(box);
       throw new Error(i18nText("app.config_invalid_page"));
     }
@@ -3649,7 +3658,7 @@ async function loadInbox(append) {
       forgetInbox();
       LOAD_FAILED["inbox-list"] = !noVault();
       if (FOLDER_REFUSAL_CODES.includes(err.code)) list.textContent = "";
-      else if (configInvalid()) {
+      else if (configStops("inbox-list")) {
         renderConfigInvalid(list);
         throw new Error(i18nText("app.config_invalid_page"));
       } else renderLoadFailure(list, () => loadInbox(false));
@@ -4107,7 +4116,8 @@ function renderBackup(backup, readOnly) {
   const lost = view.state === "ok" && view.last_copy && view.last_copy.missing;
   const badge = lost ? "warn" : BACKUP_BADGES[view.state];
   setBadge(document.getElementById("backup-badge"), badge || "info",
-    badge ? i18nText("home.backup_badge_" + (lost ? "missing" : view.state)) : "");
+    badge && !PANEL_STOPPED
+      ? i18nText("home.backup_badge_" + (lost ? "missing" : view.state)) : "");
   document.getElementById("backup-card").setAttribute("data-state", view.state);
   setLine("backup-last", backupLastCopy(view));
   setLine("backup-scope", view.documents_excluded
@@ -4137,8 +4147,10 @@ function renderBackup(backup, readOnly) {
   run.textContent = i18nText(view.state === "failed" ? "home.backup_retry" : "home.backup_run");
   run.className = BACKUP_ATTENTION.includes(view.state) ? "btn btn-primary" : "btn";
   // A row whose button is hidden would still leave its gap in the card.
-  document.getElementById("row-backup-list").hidden =
-    !BACKUP_LIST_STATES.includes(view.state);
+  const listable = BACKUP_LIST_STATES.includes(view.state);
+  document.getElementById("row-backup-list").hidden = !listable;
+  // An open list would keep its rows and command with no button left to close it.
+  if (!listable) forgetBackupList();
   ["copy-docs-command", "copy-backup-command", "backup-run"].forEach((name) => {
     document.getElementById("row-" + name).hidden =
       document.getElementById("btn-" + name).hidden;
@@ -4153,9 +4165,12 @@ let BACKUP_VERIFIED = null;
 const BACKUP_ROWS_SHOWN = 5;
 const BACKUP_LIST_STATES = ["ok", "late", "failed", "incomplete", "waiting"];
 const PRESENCE_BADGES = {
-  present: "ok", missing: "error", unreachable: "warn", unknown: "info"
+  present: "ok", missing: "error", unreachable: "warn", denied: "warn", unknown: "info"
 };
-const SIZE_UNITS = [["backups.size_gb", 1e9], ["backups.size_mb", 1e6], ["backups.size_kb", 1e3]];
+// Steps of 1024, as "datacron backup list" counts them: one archive has one size.
+const SIZE_STEP = 1024;
+const SIZE_UNITS = [["backups.size_gb", SIZE_STEP ** 3], ["backups.size_mb", SIZE_STEP ** 2],
+  ["backups.size_kb", SIZE_STEP]];
 
 function archiveSize(bytes) {
   const [key, unit] = SIZE_UNITS.find(([_key, size]) => bytes >= size) ||
@@ -4190,6 +4205,18 @@ function archiveItem(row) {
   return item;
 }
 
+// Each option stays on one piece: a line cut at one of its hyphens reads as two options.
+const COMMAND_OPTIONS = /(--(?:memory-vault|vault|dry-run))/;
+
+function setWithWholeOptions(line, text) {
+  line.replaceChildren(...text.split(COMMAND_OPTIONS).map((piece, index) => {
+    const span = document.createElement("span");
+    span.textContent = piece;
+    if (index % 2) span.className = "nowrap";
+    return span;
+  }));
+}
+
 // The command to restore the last copy, as a preview that writes nothing.
 function restoreCommand(restore) {
   const folder = (key) => "'" + i18nText(key) + "'";
@@ -4199,13 +4226,36 @@ function restoreCommand(restore) {
     "--dry-run"].join(" ");
 }
 
+// A check passed, and yet the archive does not hold all of the vault: said as the command
+// line says it.
+function verifyReserves(out) {
+  const held = [];
+  if (out.incomplete) held.push(i18nText("backups.verified_incomplete"));
+  if (out.emptied) held.push(pluralText("backups.verified_emptied", out.emptied, {}));
+  if (out.missing_history) {
+    held.push(formatText(i18nText("backups.verified_missing_history"),
+      { count: out.missing_history }));
+  }
+  if (out.history_included === false) held.push(i18nText("backups.verified_no_history"));
+  if (held.length && !out.incomplete) held.unshift(i18nText("backups.verified_partial"));
+  return held;
+}
+
 function verifyText(out) {
   if (!out) return "";
+  const which = out.only_local
+    ? formatText(i18nText("backups.checked_local"), { folder: out.folder }) : "";
   if (out.status === "verified") {
-    const done = pluralText("backups.verified", out.files, {});
-    return out.incomplete ? done + " " + i18nText("backups.verified_incomplete") : done;
+    return [pluralText("backups.verified", out.files, {}), ...verifyReserves(out), which]
+      .filter(Boolean).join(" ");
   }
-  return formatText(i18nText("backups.check_" + out.status), { reason: out.reason || "" });
+  const text = formatText(i18nText("backups.check_" + out.status),
+    { reason: out.reason || "" });
+  return [text, which].filter(Boolean).join(" ");
+}
+
+function verifyKind(out) {
+  return out.status === "verified" && !verifyReserves(out).length ? false : "warn";
 }
 
 function renderBackupList() {
@@ -4229,16 +4279,20 @@ function renderBackupList() {
   document.getElementById("btn-backup-list-all").hidden =
     BACKUP_LIST_ALL || rows.length <= BACKUP_ROWS_SHOWN;
   document.getElementById("btn-backup-verify").hidden = !(list && list.last);
-  document.getElementById("backup-verify-result").textContent = verifyText(BACKUP_VERIFIED);
+  // A check still going, or one that ended after its request gave up, is told by the list.
+  document.getElementById("backup-verify-result").textContent =
+    verifyText(BACKUP_VERIFIED || (list && list.check));
   const restore = list && list.last ? list.restore : null;
   const hint = document.getElementById("backup-restore-hint");
   hint.hidden = !(list && list.last);
-  hint.setAttribute("data-i18n",
-    restore ? "backups.restore_hint" : "backups.restore_hidden");
-  hint.textContent = i18nText(restore ? "backups.restore_hint" : "backups.restore_hidden");
+  const hintKey = !restore ? "backups.restore_hidden"
+    : (restore.separate_memory ? "backups.restore_hint_two" : "backups.restore_hint");
+  hint.setAttribute("data-i18n", hintKey);
+  setWithWholeOptions(hint, i18nText(hintKey));
   const command = document.getElementById("backup-restore-command");
-  command.textContent = restore ? restoreCommand(restore) : "";
+  setWithWholeOptions(command, restore ? restoreCommand(restore) : "");
   command.hidden = !restore;
+  document.getElementById("backup-restore-where").hidden = !restore;
   document.getElementById("btn-copy-restore-command").hidden = !restore;
 }
 
@@ -4259,7 +4313,8 @@ function forgetBackupList() {
 async function loadBackupList() {
   showBackupList(true);
   BACKUP_LIST = null;
-  document.getElementById("backup-list-summary").textContent = "";
+  // Nothing of the last answer stays to be pressed or copied while this one is awaited.
+  renderBackupList();
   await loadInto("backup-list-rows", loadBackupList, async () => {
     BACKUP_LIST = await apiCall("/api/backup/archives");
     renderBackupList();
@@ -4277,11 +4332,15 @@ async function verifyLastBackup() {
     document.getElementById("backup-verify-result").textContent = "";
     throw err;
   }
-  // A failed check is recorded in the catalog: the rows say it too.
-  if (out.status === "failed") await loadBackupList();
+  // Written before anything else is asked: a list that fails to reload must not lose it.
   BACKUP_VERIFIED = out;
   renderBackupList();
-  setStatus(verifyText(out), out.status === "verified" ? false : "warn");
+  // A failed check is recorded in the catalog: the rows say it too.
+  if (out.status === "failed") {
+    // The list says its own failure in its place; the verdict stays the one announced.
+    await loadBackupList().catch(() => {});
+  }
+  setStatus(verifyText(out), verifyKind(out));
 }
 
 async function runBackupNow() {

@@ -127,7 +127,7 @@ out.two = draw(ready([entry("A", "registered_other_vault"),
     )
 
     assert out["one"] == [
-        "A uses other folders than this panel. B uses these folders.",
+        "A uses other folders than this panel. B uses the folders of this panel.",
         ["home-cta-connect"],
     ]
     assert out["line"] is True
@@ -223,12 +223,16 @@ def test_the_server_marks_a_wrong_session_token(tmp_path: Path) -> None:
 def test_a_state_that_cannot_be_read_leaves_no_empty_card_and_keeps_the_focus(
     tmp_path: Path,
 ) -> None:
+    # The fake page holds no markup: the card starts as the served HTML starts it.
+    served_hidden = 'id="backup-card" hidden' in render_companion_html(
+        "t", i18n=companion_i18n_bundle("en"), nonce="n"
+    )
     out = _run_page(
         tmp_path,
-        """
+        f"byId('backup-card').hidden = {json.dumps(served_hidden)};\n"
+        + """
 const served = routes["/api/state"];
 APP_STATE = null;
-byId("backup-card").hidden = true;
 routes["/api/state"] = () => [500, { error: "boom" }];
 await click("home-cta-retry");
 out.card = byId("backup-card").hidden;
@@ -294,6 +298,8 @@ def test_the_page_lays_out_as_seen(html: str) -> None:
     assert html.index('id="btn-copy-backup-command"') < html.index('id="backup-command-where"')
     assert '<div class="card" id="backup-card" hidden>' in html
     assert '<div class="brand-row">' in html
+    # A settings file named by its full path must not push the page sideways.
+    assert "#backup-restore-command, #mcp-assistants-text { overflow-wrap: anywhere; }" in html
     assert ".next-steps .btn-primary { order: -1; }" in html
     assert ".nav-btn:not(.active):disabled:hover { background: transparent;" in html
     assert "a:focus-visible, summary:focus-visible" in html

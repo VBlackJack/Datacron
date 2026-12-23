@@ -1124,15 +1124,19 @@ def test_the_named_tools_are_matched_exactly(tmp_path: Path) -> None:
 
 
 def test_a_fully_rewritten_note_near_the_limit_is_still_compared_exactly() -> None:
-    lines = inbox._EXACT_DIFF_MAX_LINES // 2
-    before = [f"old line {index}" for index in range(lines)]
-    after = [f"new line {index}" for index in range(lines)]
+    lines = inbox._EXACT_DIFF_MAX_LINES // 2 - 2
 
-    changes = _text_changes(before, after)
+    # Every text line rewritten, between blank lines that stay: the slow case.
+    def note(word: str) -> list[str]:
+        return ["" if index % 2 else f"{word} line {index}" for index in range(lines)]
 
-    assert (changes["text_removed"], changes["text_added"]) == (lines, lines)
-    assert [block["kind"] for block in changes["text_changes"]] == ["removed", "added"]
-    # Past this size a fully rewritten note takes seconds to compare line by line.
+    changes = _text_changes(note("old"), note("new"))
+
+    # Compared line by line, each rewritten line is its own change; cut short, the whole
+    # note would be one block removed and one added.
+    assert len(changes["text_changes"]) == lines
+    assert (changes["text_removed"], changes["text_added"]) == (lines // 2, lines // 2)
+    # Past this size such a note takes seconds to compare.
     assert inbox._EXACT_DIFF_MAX_LINES <= 800
 
 

@@ -53,21 +53,70 @@ _PRESENT: Final[str] = "present"
 _MISSING: Final[str] = "missing"
 _UNREACHABLE: Final[str] = "unreachable"
 _UNKNOWN: Final[str] = "unknown"
+_DENIED: Final[str] = "denied"
 _RUNNING: Final[str] = "running"
+# Windows error numbers that reach Python as a refused access, and what each one is.
+_WINERROR_ACCESS_DENIED: Final[int] = 5
+_WINERROR_NOT_READY: Final[int] = 21
 _ARCHIVE_MISSING_KEY: Final[str] = "backup.error.archive_missing"
 
-# One look at a folder and one check of an archive at a time: a share that never
+
+class _Check(threading.Thread):
+    """One verification of one copy, kept until a request has been told what it found."""
+
+    def __init__(self, record: ArchiveRecord, locale: str) -> None:
+        super().__init__(daemon=True)
+        self.path = record.path
+        self.locale = locale
+        self.outcome: dict[str, Any] = {}
+        self.copy = {
+            "only_local": record.kind != KIND_DESTINATION,
+            "folder": printable(record.directory),
+        }
+
+    def run(self) -> None:
+        _check(self.path, self.locale, self.outcome)
+
+    def answer(self) -> dict[str, Any]:
+        """Return what is known now of this check."""
+        if self.is_alive():
+            return {"status": _RUNNING}
+        # A thread that died of something unforeseen found nothing: never read as verified.
+        outcome = self.outcome or {
+            "status": "failed",
+            "reason": t("companion.errors.internal", locale=self.locale),
+        }
+        return {**outcome, **self.copy}
+
+
+# One look at a folder and one check of a backup at a time: a share that never
 # answers holds one thread, however often the person asks again.
-_LOOKING: dict[str, threading.Thread] = {}
-_CHECKING: dict[str, threading.Thread] = {}
+_LOOKING: dict[str, tuple[threading.Thread, dict[Path, str]]] = {}
+# By set id: the two copies of one run have different names and are one backup.
+_CHECKING: dict[str, _Check] = {}
+
+
+def _refused(error: Exception) -> bool:
+    """Whether the system answered that access is refused, rather than not at all."""
+    return isinstance(error, PermissionError) and getattr(error, "winerror", None) in (
+        None,
+        _WINERROR_ACCESS_DENIED,
+    )
 
 
 def _look_at(records: list[ArchiveRecord], found: dict[Path, str]) -> None:
     """Note what is at each archive of one folder, one answer at a time."""
     try:
-        there = Path(records[0].directory).is_dir()
-    except (OSError, ValueError):
-        return
+        there = stat.S_ISDIR(os.stat(records[0].directory).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        there = False
+    except (OSError, ValueError) as exc:
+        if _refused(exc):
+            found.update({record.path: _DENIED for record in records})
+            return
+        if getattr(exc, "winerror", None) != _WINERROR_NOT_READY:
+            return
+        there = False
     for record in records:
         if not there:
             found[record.path] = _UNREACHABLE
@@ -76,7 +125,9 @@ def _look_at(records: list[ArchiveRecord], found: dict[Path, str]) -> None:
             is_file = stat.S_ISREG(os.stat(record.path).st_mode)
         except FileNotFoundError:
             is_file = False
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            if _refused(exc):
+                found[record.path] = _DENIED
             continue
         found[record.path] = _PRESENT if is_file else _MISSING
 
@@ -86,20 +137,22 @@ def _presence(records: list[ArchiveRecord]) -> dict[Path, str]:
     folders: dict[str, list[ArchiveRecord]] = {}
     for record in records:
         folders.setdefault(record.directory, []).append(record)
-    found: dict[Path, str] = {}
-    started: list[threading.Thread] = []
+    looks: list[tuple[threading.Thread, dict[Path, str]]] = []
     for directory, held in folders.items():
-        earlier = _LOOKING.get(directory)
-        if earlier is not None and earlier.is_alive():
-            continue
-        thread = threading.Thread(target=_look_at, args=(held, found), daemon=True)
-        _LOOKING[directory] = thread
-        thread.start()
-        started.append(thread)
+        look = _LOOKING.get(directory)
+        # A look already going, from another window, is waited for and not doubled.
+        if look is None or not look[0].is_alive():
+            found: dict[Path, str] = {}
+            look = (threading.Thread(target=_look_at, args=(held, found), daemon=True), found)
+            _LOOKING[directory] = look
+            look[0].start()
+        looks.append(look)
     deadline = time.monotonic() + _PRESENCE_SECONDS
-    for thread in started:
+    seen: dict[Path, str] = {}
+    for thread, found in looks:
         thread.join(max(0.0, deadline - time.monotonic()))
-    return dict(found)
+        seen.update(dict(found))
+    return seen
 
 
 def _newest_copies(records: list[ArchiveRecord]) -> list[ArchiveRecord]:
@@ -145,8 +198,10 @@ async def list_companion_backups(
     seen = await asyncio.to_thread(_presence, records)
     copies = _newest_copies(records)
     usable = next((c for c in copies if seen.get(c.path) == _PRESENT), None)
+    check = _CHECKING.get(copies[0].set_id) if copies else None
     return {
         "state": "listed",
+        "check": None if check is None else check.answer(),
         "last": copies[0].name if copies else None,
         "restore": _restore(profile, usable or copies[0]) if copies else None,
         "rows": [
@@ -179,7 +234,14 @@ def _check(path: Path, locale: str, outcome: dict[str, Any]) -> None:
     except OSError as exc:
         outcome.update(status="failed", reason=t("backup.error.io", locale=locale, detail=str(exc)))
     else:
-        outcome.update(status="verified", files=len(manifest.files), incomplete=manifest.incomplete)
+        outcome.update(
+            status="verified",
+            files=len(manifest.files),
+            incomplete=manifest.incomplete,
+            history_included=manifest.history_included,
+            missing_history=manifest.missing_history,
+            emptied=len(manifest.emptied),
+        )
 
 
 async def verify_companion_backup(
@@ -187,7 +249,7 @@ async def verify_companion_backup(
     *,
     profile_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Verify an archive of this vault's catalog, asked for by its name only."""
+    """Verify a backup of this vault's catalog, asked for by the name of one of its copies."""
     locale = companion_locale(profile_path)
     snapshot = read_companion_profile(profile_path)
     vault_root, settings = _build_runtime_settings(snapshot.profile)
@@ -201,25 +263,26 @@ async def verify_companion_backup(
         )
     found = find_profile(settings.memory_root or vault_root)
     name = payload.get("name")
-    records = [] if found is None else [r for r in found[1].archives if r.name == name]
-    if not records:
+    archives = [] if found is None else found[1].archives
+    named = [record for record in archives if record.name == name]
+    if not named:
         raise CompanionRefusalError(
             t("companion.errors.backup_unknown_archive", locale=locale), code="unknown_archive"
         )
-    records.sort(key=lambda record: (record.kind != KIND_DESTINATION, -record.sequence))
-    earlier = _CHECKING.get(records[0].name)
-    if earlier is not None and earlier.is_alive():
-        return {"status": _RUNNING}
-    seen = await asyncio.to_thread(_presence, records)
-    record = next((r for r in records if seen.get(r.path) == _PRESENT), None)
-    if record is None:
-        return {"status": seen.get(records[0].path, _UNKNOWN)}
-    outcome: dict[str, Any] = {}
-    thread = threading.Thread(target=_check, args=(record.path, locale, outcome), daemon=True)
-    _CHECKING[record.name] = thread
-    thread.start()
-    await asyncio.to_thread(thread.join, _VERIFY_SECONDS)
-    if thread.is_alive():
-        return {"status": _RUNNING}
-    # A thread that died of something unforeseen answers nothing: never read as verified.
-    return outcome or {"status": "failed", "reason": t("companion.errors.internal", locale=locale)}
+    set_id = max(named, key=lambda record: record.sequence).set_id
+    check = _CHECKING.get(set_id)
+    if check is None:
+        # The copy of the backup folder first; the local one when that one is not there.
+        copies = _newest_copies([record for record in archives if record.set_id == set_id])
+        seen = await asyncio.to_thread(_presence, copies)
+        record = next((c for c in copies if seen.get(c.path) == _PRESENT), None)
+        if record is None:
+            return {"status": seen.get(copies[0].path, _UNKNOWN)}
+        check = _CHECKING[set_id] = _Check(record, locale)
+        check.start()
+        await asyncio.to_thread(check.join, _VERIFY_SECONDS)
+    out = check.answer()
+    # A finished result is told once; the next request reads the archive again.
+    if out["status"] != _RUNNING:
+        _CHECKING.pop(set_id, None)
+    return out
