@@ -306,7 +306,7 @@ async def _read_index_count(db_path: Path) -> int:
         await store.close()
 
 
-def _quick_check_index(db_path: Path) -> str | None:
+def quick_check_index(db_path: Path) -> str | None:
     """Return the first problem SQLite finds in the pages of the index, or ``None``.
 
     Counting the notes reads one table, so damage anywhere else passed as healthy.
@@ -361,7 +361,7 @@ async def _check_search_index(
         )
     try:
         count = await _read_index_count(db_path)
-        finding = await asyncio.to_thread(_quick_check_index, db_path)
+        finding = await asyncio.to_thread(quick_check_index, db_path)
     except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
         if is_index_busy(exc):
             return DoctorCheck(

@@ -2063,6 +2063,11 @@ function homeStatus(state) {
     return locked("info", "home.status_unconfigured", "verdict_unconfigured",
       "home-cta-vaults");
   }
+  // Before the count: a damaged index counts nothing, which is not an empty one.
+  if (rdy.index_stats && rdy.index_stats.problem === "damaged") {
+    return locked("error", "home.status_index_damaged", "verdict_index_damaged",
+      "home-cta-vaults");
+  }
   if (rdy.index_stats && rdy.index_stats.note_count === 0) {
     return locked("warn", "home.status_no_note", "verdict_no_note", "home-cta-sync");
   }
@@ -2456,7 +2461,7 @@ function renderHome(state) {
   [["stat-notes", "note_count"], ["stat-chunks", "chunk_count"]]
     .forEach(([id, name]) => {
       document.getElementById(id).textContent =
-        missing ? "-" : String(rdy.index_stats[name]);
+        missing || rdy.index_stats.problem ? "-" : String(rdy.index_stats[name]);
     });
   document.getElementById("stat-clients").textContent =
     missing ? "-" : String(configuredAssistants(state.mcp_targets));
