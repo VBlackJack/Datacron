@@ -43,7 +43,7 @@ from datacron.backup_health import find_profile, read_backup_health
 from datacron.companion import api
 from datacron.companion.folders import CompanionRefusalError
 from datacron.config_contract import read_companion_profile
-from datacron.core.config import Settings
+from datacron.core.config import Settings, get_settings
 from datacron.i18n import SUPPORTED_LOCALES, t
 
 __all__ = [
@@ -139,7 +139,9 @@ class _Check(threading.Thread):
         # A thread that died of something unforeseen found nothing: never read as verified.
         outcome = self.outcome or {
             "status": "failed",
-            "reason": t("companion.errors.internal", locale=self.locale),
+            "reason": t(
+                "companion.errors.internal", locale=self.locale, folder=get_settings().log_dir
+            ),
         }
         when = {"checked_at": self.ended} if dated and self.ended else {}
         return {**outcome, **self.copy, **when}

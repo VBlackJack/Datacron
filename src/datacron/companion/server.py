@@ -70,6 +70,7 @@ from datacron.config_contract import (
     ConfigPendingBatchError,
     ConfigValidationError,
 )
+from datacron.core.config import get_settings
 from datacron.core.durability import ReadOnlyModeError, VaultLockBusyError
 from datacron.core.logger import get_logger
 from datacron.core.operation_log import OperationLogError
@@ -452,7 +453,14 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
     def _send_internal_error(self, path: str) -> None:
         """Log the active exception and answer without its detail."""
         _LOGGER.exception("Companion internal error on %s", path)
-        self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, self._error("internal"))
+        payload = {
+            "error": t(
+                "companion.errors.internal",
+                locale=self._locale(),
+                folder=get_settings().log_dir,
+            )
+        }
+        self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, payload)
 
 
 def create_companion_server(

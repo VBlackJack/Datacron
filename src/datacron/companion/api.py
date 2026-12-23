@@ -107,7 +107,7 @@ from datacron.core.policy import EnterprisePolicy, SystemPolicyError, load_syste
 from datacron.core.sandbox import unwrap_vault_content
 from datacron.core.scope import NoteAdmissionError, admits_note_path
 from datacron.core.security import SecretRedactor
-from datacron.core.vault import build_configured_reader
+from datacron.core.vault import NoteAdmissionPolicy, build_configured_reader
 from datacron.doctor import run_doctor_async
 from datacron.graph_health import analyze_vault_graph
 from datacron.i18n import DEFAULT_LOCALE, SUPPORTED_LOCALES, t
@@ -1227,6 +1227,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "partial_saved",
             "partial_conflict_reason",
             "nothing_to_save",
+            "folder_not_found",
             "values_not_from_vault",
             "vault_title",
         ),
@@ -1947,6 +1948,7 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
         "machine_write": _machine_grants_write(),
         "machine_write_in_account": _machine_write_in_account(),
         "manual_steps": _manual_steps(),
+        "log_folder": str(env_settings.log_dir),
         "choices": {
             "clients": list(CLIENT_CHOICES),
             "client_names": {
@@ -2622,6 +2624,31 @@ def _write_vault_config(
     )
 
 
+def _folders_found_nowhere(vault_root: Path, names: Sequence[str]) -> list[str]:
+    """Return the names no folder of the vault bears, compared as admission compares them.
+
+    Nothing is said when a part of the vault cannot be read: the folder may be there.
+    """
+    missing = {
+        name: NoteAdmissionPolicy(excluded_folders=frozenset({name}), excluded_files=frozenset())
+        for name in names
+    }
+
+    def _unread(exc: OSError) -> None:
+        raise exc
+
+    try:
+        for _current, folders, _files in os.walk(vault_root, onerror=_unread):
+            for folder in folders:
+                for name in [n for n, policy in missing.items() if policy.excludes_folder(folder)]:
+                    del missing[name]
+            if not missing:
+                break
+    except OSError:
+        return []
+    return list(missing)
+
+
 async def save_vault_config(
     payload: Mapping[str, Any],
     *,
@@ -2681,7 +2708,19 @@ async def save_vault_config(
         if field is None:
             raise
         raise CompanionRefusalError(str(exc), code="invalid_value", field=field) from exc
-    return {"vault_config_snapshot": vault_snap.to_dict()}
+    saved: dict[str, Any] = {"vault_config_snapshot": vault_snap.to_dict()}
+    listed = current.values.get("excluded_folders") or []
+    added = [
+        name
+        for name in vault_snap.values.get("excluded_folders") or []
+        if "excluded_folders" in to_write and name not in listed
+    ]
+    if added:
+        # A note, never a refusal: the folder may be created later.
+        nowhere = await asyncio.to_thread(_folders_found_nowhere, resolved_root, added)
+        if nowhere:
+            saved["folders_not_found"] = nowhere
+    return saved
 
 
 def _backup_view(

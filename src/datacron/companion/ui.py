@@ -5748,6 +5748,8 @@ async function applyLanguage(res, lang) {
   if (STATS_CACHE) renderStats(STATS_CACHE);
   if (DOCTOR_LOADED) await loadDoctor();
   else renderDoctorEmptyHint();
+  // Read again, not only relabelled: the notes may have changed since they were counted.
+  if (STATS_CACHE) await loadStats();
 }
 
 async function saveVaultConfig() {
@@ -5777,12 +5779,14 @@ async function saveVaultConfig() {
   if (reset && !window.confirm(i18nText(VAULT_CFG_BASE.empty
     ? "settings.reset_empty_confirm" : "settings.reset_confirm"))) return;
   let vaultConfigSaved = false;
+  let nowhere = [];
   if (Object.keys(edited).length) {
-    await apiCall("/api/vault-config", "POST", {
+    const written = await apiCall("/api/vault-config", "POST", {
       expected_hash: VAULT_CFG_BASE.hash,
       values: edited,
       reset
     });
+    nowhere = (written && written.folders_not_found) || [];
     vaultConfigSaved = true;
   }
   if (Object.keys(preferences).length) {
@@ -5807,8 +5811,12 @@ async function saveVaultConfig() {
     }
   }
   await refreshState("settings");
-  setStatus(i18nText("settings.saved"));
-  return { text: i18nText("settings.saved"), failed: false };
+  const said = [i18nText("settings.saved")];
+  if (nowhere.length) {
+    said.push(formatText(i18nText("settings.folder_not_found"), { names: nowhere.join(", ") }));
+  }
+  setStatus(said.join(" "));
+  return { text: said.join(" "), failed: false };
 }
 
 function translateSourceVault(rawSource) {
@@ -5889,7 +5897,8 @@ const SEARCH_ERROR_KEYS_BY_CODE = {
   regex_glob_no_files: () => i18nText("search.error_glob_no_files"),
   duplicate_note_identity: () => i18nText("search.error_duplicate_identity"),
   regex_frame_too_large: () => i18nText("search.error_frame_too_large"),
-  internal_error: () => i18nText("search.error_internal")
+  internal_error: () => formatText(i18nText("search.error_internal"),
+    { folder: (APP_STATE && APP_STATE.log_folder) || "" })
 };
 const SEARCH_ERROR_KEYS_BY_TYPE = {
   ValueError: () => i18nText("search.error_invalid_pattern"),

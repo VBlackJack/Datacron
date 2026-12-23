@@ -843,3 +843,79 @@ def test_every_word_sent_to_the_page_is_used_by_it() -> None:
     sent = [f"{s}.{key}" for s, words in companion_i18n_bundle("en").items() for key in words]
 
     assert [name for name in sent if not used(name)] == []
+
+
+@pytest.mark.parametrize(
+    ("added", "nowhere"),
+    [(["private", "Nowhere"], ["Nowhere"]), (["private"], [])],
+)
+def test_a_folder_name_found_nowhere_is_noted_after_the_save(
+    tmp_path: Path, added: list[str], nowhere: list[str]
+) -> None:
+    vault = tmp_path / "vault"
+    (vault / "deep" / "Private").mkdir(parents=True)
+    profile = _profile(tmp_path, vault_path=str(vault))
+
+    out = asyncio.run(
+        api.save_vault_config(
+            {"values": {"excluded_folders": added}, "expected_hash": None}, profile_path=profile
+        )
+    )
+
+    assert out.get("folders_not_found", []) == nowhere
+    assert out["vault_config_snapshot"]["values"]["excluded_folders"] == added
+    again = asyncio.run(
+        api.save_vault_config({"values": {"excluded_folders": added}}, profile_path=profile)
+    )
+    assert "folders_not_found" not in again
+
+
+@needs_node
+def test_the_page_says_which_folder_name_was_found_nowhere(tmp_path: Path) -> None:
+    out = _run_wired(
+        tmp_path,
+        r"""
+APP_STATE = { profile_snapshot: { profile: { durability: "best-effort" } } };
+byId("sel-durability").value = "best-effort";
+VAULT_CFG_BASE = { valid: true, hash: "h", values: { excluded_folders: [] } };
+refreshState = async () => {};
+byId("txt-excluded").value = "Nowhere";
+apiCall = async () => ({ folders_not_found: ["Nowhere"] });
+out.said = (await saveVaultConfig()).text;
+""",
+    )
+
+    assert out["said"].endswith("No folder of the documentation vault is named: Nowhere.")
+
+
+@needs_node
+def test_a_failed_search_names_the_folder_of_the_log(tmp_path: Path) -> None:
+    out = _run_wired(
+        tmp_path,
+        r"""
+APP_STATE = { log_folder: "/var/log-folder" };
+out.headline = searchErrorParts({ code: "internal_error" }).headline;
+""",
+    )
+
+    assert "/var/log-folder" in out["headline"]
+
+
+@needs_node
+def test_a_change_of_language_reads_the_figures_again(tmp_path: Path) -> None:
+    out = _run_wired(
+        tmp_path,
+        r"""
+const read = [];
+APP_STATE = null;
+STATS_CACHE = { total_notes: 1 };
+renderInboxAll = () => {};
+renderDoctorEmptyHint = () => {};
+applyTranslations = () => {};
+loadStats = async () => { read.push("stats"); };
+await applyLanguage({ i18n: {} }, "fr");
+out.read = read;
+""",
+    )
+
+    assert out["read"] == ["stats"]
