@@ -167,7 +167,8 @@ Les deux vérifications qui passent par l'assistant ont été exécutées à la 
 Windows Sandbox le 2026-09-21, sur l'installeur construit depuis `ec25335`.
 
 - `/RESETCONFIG`, puis "Garder ma configuration Datacron actuelle" sur la page de
-  réinstallation : la page s'ouvre avec Réinitialiser présélectionné, ce qui est bien
+  réinstallation : la page s'ouvre avec **Réinitialiser ces réglages (valeurs par défaut)**
+  présélectionné, ce qui est bien
   le switch qui amorce le choix sans le faire, et `VAULT.yaml` est ressorti identique
   au bit près (`88f8f004...`, avant et après).
 - Un chemin de vault contenant un guillemet double, livré par le vault enregistré

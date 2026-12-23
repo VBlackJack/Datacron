@@ -342,7 +342,7 @@ depuis, puis supprime le programme.
 - lance **Datacron Status** au menu Démarrer (ou `datacron status --vault "<vault>"`).
 
 L'installeur inclut ripgrep (voir **Ce qui est installé** plus haut) : tu n'as donc pas à
-l'installer toi-même. La ligne `regex:` de **Datacron Status** indique le backend de recherche
+l'installer toi-même. La ligne `recherche:` de **Datacron Status** (`regex:` quand il parle anglais) indique le backend de recherche
 utilisé ; voir [Ai-je besoin de ripgrep ?](faq.md#ai-je-besoin-de-ripgrep-) si elle signale le
 balayage intégré.
 
