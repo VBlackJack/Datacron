@@ -76,7 +76,7 @@ from datacron.core.runbook_scope import (
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import build_configured_reader
 from datacron.i18n import DEFAULT_LOCALE, t
-from datacron.indexing.fts5_store import SQLiteFTS5Store, is_index_busy
+from datacron.indexing.fts5_store import SQLiteFTS5Store, is_index_busy, is_index_unreadable
 from datacron.indexing.ripgrep import effective_ripgrep_path
 from datacron.installers.protocol import PROTOCOL_ALL, ProtocolInstallError
 from datacron.installers.protocol_status import protocol_status
@@ -350,13 +350,14 @@ def quick_check_index(db_path: Path, *, thorough: bool = False) -> str | None:
         connection.close()
 
 
-def _index_failure(db_path: Path, detail: str, locale: str) -> DoctorCheck:
+def _index_failure(db_path: Path, detail: str, locale: str, *, damaged: bool) -> DoctorCheck:
     return DoctorCheck(
         name="search_index",
         status="error",
         summary=t("doctor_check.index_invalid_summary", locale=locale, detail=detail),
         remediation=t("doctor_check.index_invalid_fix", locale=locale),
-        details={"db_path": str(db_path), "present": True},
+        # An index that only cannot be opened is in error too, and is not damaged.
+        details={"db_path": str(db_path), "present": True, "damaged": damaged},
     )
 
 
@@ -384,9 +385,10 @@ async def _check_search_index(
                 remediation=t("doctor_check.index_busy_fix", locale=locale),
                 details={"db_path": str(db_path), "present": True},
             )
-        return _index_failure(db_path, str(exc), locale)
+        damaged = isinstance(exc, ValueError) or is_index_unreadable(exc)
+        return _index_failure(db_path, str(exc), locale, damaged=damaged)
     if finding is not None:
-        return _index_failure(db_path, finding, locale)
+        return _index_failure(db_path, finding, locale, damaged=True)
     return DoctorCheck(
         name="search_index",
         status="ok",
