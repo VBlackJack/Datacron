@@ -1251,3 +1251,16 @@ out.backup = byId("backup-result").textContent;
     # A change of language writes the line of the backup off before any diagnosis.
     backup = "LEFT OUT" if path == "diagnosis" else ""
     assert out == {"damaged": True, "configure": [True] * 3, "backup": backup}
+
+
+def test_a_row_of_several_findings_gives_each_of_them_and_no_empty_one() -> None:
+    rows = [f"*** in database main ***\n{_NEVER_USED}\n{_NO_PAGE}\n", "ok\n"]
+    values = ", ".join(f"('{row}')" for row in rows)
+
+    connection = sqlite3.connect(":memory:")
+    try:
+        findings = list(doctor._quick_check_lines(connection, [f"VALUES {values};"]))
+    finally:
+        connection.close()
+
+    assert findings == [_NEVER_USED, _NO_PAGE]

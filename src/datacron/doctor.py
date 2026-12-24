@@ -346,9 +346,9 @@ def _quick_check_lines(connection: sqlite3.Connection, pragmas: list[str]) -> It
     """
     for pragma in pragmas:
         for (row,) in connection.execute(pragma).fetchall():
-            # An older SQLite puts several findings in one row, under a heading.
-            for finding in str(row).splitlines():
-                if finding != "ok" and not finding.startswith("***"):
+            # An older SQLite puts several findings in one row, under a heading, one per "\n".
+            for finding in str(row).split("\n"):
+                if finding not in ("", "ok") and not finding.startswith("***"):
                     yield finding
 
 
