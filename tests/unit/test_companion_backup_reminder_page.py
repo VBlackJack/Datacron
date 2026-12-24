@@ -28,7 +28,7 @@ _HOME: dict[str, str] = companion_i18n_bundle("en")["home"]
 _WORDS: dict[str, str] = companion_i18n_bundle("en")["backups"]
 
 _REMINDED = r"""
-const reminder = (selected, first) => ({ selected: selected, options: [
+const reminder = (selected, first) => ({ selected: selected, vault: "notes-a", options: [
   ...(first ? [{ value: null, days: first }] : []),
   { value: 7, days: 7 }, { value: 30, days: 30 }, { value: 90, days: 90 },
   { value: 0, days: 0 }] });
@@ -144,7 +144,7 @@ out.after = [list.value, said("status-error")];
 """,
     )
 
-    assert out["sent"] == [{"days": 7}, {"days": None}]
+    assert out["sent"] == [{"days": 7, "vault": "notes-a"}, {"days": None, "vault": "notes-a"}]
     assert out["bar"] == _HOME["backup_remind_saved"]
     assert out["after"][0] == "30"
     assert "Refused." in out["after"][1]
@@ -197,3 +197,24 @@ out.after = [row(), said("status-error")];
 
     assert out["after"][0] is True
     assert "Gone." in out["after"][1]
+
+
+def test_a_card_of_other_notes_is_read_again(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        _REMINDED
+        + """
+routes["/api/backup/reminder"] = () => [409, { code: "reminder_other_vault", error: "Other." }];
+show(card({ reminder: reminder(30) }));
+// The panel moved to other notes, which keep another delay.
+STATE.backup = card({ reminder: Object.assign(reminder(90), { vault: "notes-b" }) });
+await pick("7");
+out.after = [list.value, said("status-error")];
+await pick("7");
+out.sent = sent("/api/backup/reminder").map((body) => body.vault);
+""",
+    )
+
+    assert out["after"][0] == "90"
+    assert "Other." in out["after"][1]
+    assert out["sent"] == ["notes-a", "notes-b"]

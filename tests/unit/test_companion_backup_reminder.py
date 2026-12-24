@@ -30,6 +30,7 @@ from datacron.backup.settings import (
     update_profile,
 )
 from datacron.backup.status import status_of
+from datacron.bootstrap import initialize_vault
 from datacron.companion import api, destination
 from datacron.companion import server as server_module
 from datacron.companion.folders import CompanionRefusalError
@@ -46,6 +47,7 @@ from .test_backup_commands import (
     _schedule_on,
     vaults,
 )
+from .test_backup_visibility import _profile as _panel_on
 from .test_companion_destination import (
     _answered,
     _card,
@@ -86,8 +88,13 @@ def _backed_up(vaults: Vaults, *, days: int, complete: int | None = None) -> Non
     _change(vaults, change)
 
 
-def _remind(panel: Path, days: object) -> dict[str, Any]:
-    payload = {"days": days}
+def _shown(panel: Path) -> str:
+    """The vault the card of ``panel`` shows, which the page sends with a line."""
+    return str(_card(panel)["reminder"]["vault"])
+
+
+def _remind(panel: Path, days: object, shown: str | None = None) -> dict[str, Any]:
+    payload = {"days": days, "vault": shown or _shown(panel)}
     return asyncio.run(destination.save_backup_reminder(payload, profile_path=panel))
 
 
@@ -356,10 +363,11 @@ def test_a_line_of_a_backup_that_is_gone_says_so(
     vaults: Vaults, panel: Path, tmp_path: Path
 ) -> None:
     _choose(panel, tmp_path / "dest")
+    shown = _shown(panel)
     _invoke("backup", "configure", "--remove", *_flags(vaults))
 
     with pytest.raises(CompanionRefusalError) as caught:
-        _remind(panel, 7)
+        _remind(panel, 7, shown)
 
     assert (caught.value.code, caught.value.http_status) == ("reminder_gone", 409)
     assert str(caught.value) == t("companion.errors.backup_reminder_gone", locale="en")
@@ -381,3 +389,35 @@ def test_read_only_diagnostics_names_no_list_that_is_hidden(
     assert "datacron backup run" in said
     assert "datacron backup schedule" in said
     assert "Companion" not in said
+
+
+# A window left on another vault
+
+
+@pytest.mark.parametrize("backed_up", [False, True])
+def test_a_line_of_a_card_of_other_notes_changes_nothing(
+    panel: Path, tmp_path: Path, backed_up: bool
+) -> None:
+    _choose(panel, tmp_path / "dest")
+    shown = _shown(panel)
+    other = tmp_path / "other_notes"
+    other.mkdir()
+    initialize_vault(other)
+    (other / "_memory").mkdir(exist_ok=True)
+    moved = _panel_on(
+        tmp_path, vault_path=str(other), memory_vault_path=str(other), ui_language="en"
+    )
+    assert moved == panel
+    if backed_up:
+        _choose(panel, tmp_path / "dest_of_the_others")
+        assert _shown(panel) != shown
+    before = backup_config_path().read_bytes()
+
+    with pytest.raises(CompanionRefusalError) as caught:
+        _remind(panel, 7, shown)
+
+    assert (caught.value.code, caught.value.http_status) == ("reminder_other_vault", 409)
+    for locale in ("en", "fr"):
+        assert t("companion.errors.backup_reminder_other_vault", locale=locale)
+    assert str(caught.value) == t("companion.errors.backup_reminder_other_vault", locale="en")
+    assert backup_config_path().read_bytes() == before

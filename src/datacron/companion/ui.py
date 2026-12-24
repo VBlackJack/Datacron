@@ -5153,10 +5153,14 @@ async function saveBackupReminder() {
   const list = document.getElementById("sel-backup-remind");
   const days = list.value === "" ? null : Number(list.value);
   try {
-    await apiCall("/api/backup/reminder", "POST", { days: days });
+    await apiCall("/api/backup/reminder", "POST",
+      { days: days, vault: BACKUP_REMINDER.vault });
   } catch (err) {
-    // A backup removed elsewhere must leave the card; the refusal stays the answer.
-    if (err.code === "reminder_gone") await refreshState().catch(() => {});
+    // A backup removed elsewhere, or a panel moved to other notes: the card is read
+    // again, and the refusal stays the answer.
+    if (err.code === "reminder_gone" || err.code === "reminder_other_vault") {
+      await refreshState().catch(() => {});
+    }
     renderBackupReminder();
     throw err;
   }

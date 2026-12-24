@@ -2093,6 +2093,7 @@
       "backup_choice_changed": "What would be saved changed since this check. Check the folder again.",
       "backup_settings_changed": "The backup settings changed since this check. Check the folder again.",
       "backup_reminder_gone": "This backup is no longer configured. Nothing was changed.",
+      "backup_reminder_other_vault": "The panel is now on other notes. Nothing was changed.",
       "backup_reminder_invalid": "Choose 7, 30 or 90 days, or no reminder. Nothing was changed.",
       "backup_running_choose": "A backup of this vault is running: change the folder when it has ended.",
       "backup_checking_choose": "A backup of this vault is being checked: change the folder when the check has ended.",

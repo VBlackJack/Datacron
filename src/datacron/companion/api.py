@@ -61,7 +61,9 @@ from datacron.backup.settings import (
     REMINDER_DAYS,
     ArchiveRecord,
     BackupProfile,
+    key_digest,
     local_backups_dir,
+    profile_key,
     read_profiles,
 )
 from datacron.backup.status import (
@@ -3075,6 +3077,11 @@ async def save_vault_config(
     return saved
 
 
+def shown_vault(memory_base: Path) -> str:
+    """Name the vault of the backup card, for the page to send back with a change."""
+    return key_digest(profile_key(memory_base))
+
+
 def _backup_view(
     vault_root: Path | None, settings: Settings, lang: str, *, folder_gone: bool = False
 ) -> dict[str, Any]:
@@ -3114,6 +3121,7 @@ def _backup_view(
             look = None if ahead is None else ahead(deadline)
             view.update(_destination_view(key, profile, status, look))
             view.update(_reminder_view(profile, health.state, status.late, view["away"]))
+            view["reminder"]["vault"] = shown_vault(settings.memory_root or vault_root)
             view["last_copy"] = last_copy
             view["new_destination"] = _nothing_in_destination(profile)
             # Records alone never show that the folder holds a file.

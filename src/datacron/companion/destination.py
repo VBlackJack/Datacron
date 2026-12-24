@@ -108,6 +108,7 @@ _DESTINATION_FIELD: Final[str] = "destination"
 _UPLOADS_FIELD: Final[str] = "uploads"
 _ACCEPT_FIELD: Final[str] = "accept"
 _DAYS_FIELD: Final[str] = "days"
+_SHOWN_FIELD: Final[str] = "vault"
 # The lines of the list of the card: never, or one of the offered numbers of days.
 _REMINDER_CHOICES: Final[frozenset[int]] = frozenset({0, DAILY_LATE_DAYS, *REMINDER_DAYS})
 # Refusals of the backup package: their code, their status and the field to correct.
@@ -739,14 +740,21 @@ async def save_backup_reminder(
     *,
     profile_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Store after how long without a complete backup the person is reminded."""
+    """Store after how long without a complete backup the person is reminded.
+
+    The request names the vault its card shows: a window left on another one changes
+    nothing.
+    """
     vault_root, memory_root, locale = _for_change(profile_path)
     days = payload.get(_DAYS_FIELD)
     offered = days is None or (type(days) is int and days in _REMINDER_CHOICES)
     if _DAYS_FIELD not in payload or not offered:
         raise _refusal("reminder_invalid", locale)
+    memory_base = memory_root or vault_root
+    if payload.get(_SHOWN_FIELD) != api.shown_vault(memory_base):
+        raise _refusal("reminder_other_vault", locale, status=HTTPStatus.CONFLICT)
     try:
-        await asyncio.to_thread(_store_reminder, memory_root or vault_root, days, locale)
+        await asyncio.to_thread(_store_reminder, memory_base, days, locale)
     except BackupError as exc:
         raise _backup_refusal(exc, locale) from exc
     return {"status": "saved"}

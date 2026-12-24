@@ -2093,6 +2093,7 @@
       "backup_choice_changed": "Ce qui serait sauvegardé a changé depuis cette vérification. Vérifiez à nouveau le dossier.",
       "backup_settings_changed": "Les réglages de sauvegarde ont changé depuis cette vérification. Vérifiez à nouveau le dossier.",
       "backup_reminder_gone": "Cette sauvegarde n'est plus configurée. Rien n'a été modifié.",
+      "backup_reminder_other_vault": "Le panneau est maintenant sur d'autres notes. Rien n'a été modifié.",
       "backup_reminder_invalid": "Choisissez 7, 30 ou 90 jours, ou aucun rappel. Rien n'a été modifié.",
       "backup_running_choose": "Une sauvegarde de ce vault est en cours : changez de dossier quand elle sera terminée.",
       "backup_checking_choose": "Une sauvegarde de ce vault est en cours de vérification : changez de dossier quand la vérification sera terminée.",
