@@ -1231,6 +1231,8 @@
       "backup_docs_left_out": "The last backup left some files of your vaults out: they are not in it.",
       "backup_docs_run": "To take them, run this command:",
       "backup_new_destination": "Nothing has been written in the new destination yet.",
+      "backup_again": "This folder already holds backups. None has been made since it was chosen again.",
+      "backup_none_since": "No backup has been made since this folder was chosen.",
       "backup_last_missing": "The last complete copy ({date}) was written in {folder}, but it cannot be found now.",
       "backup_badge_missing": "Copy not found",
       "backup_badge_other_disk": "Copy on another disk",

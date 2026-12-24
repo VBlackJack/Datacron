@@ -477,6 +477,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_docs_left_out",
             "backup_docs_run",
             "backup_new_destination",
+            "backup_again",
+            "backup_none_since",
             "backup_last_missing",
             "backup_badge_missing",
             "backup_missing_names",

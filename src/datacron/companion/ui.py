@@ -4788,9 +4788,9 @@ function backupLastCopy(view) {
       { folder: view.earlier.folder });
   }
   const copy = view.last_copy;
-  // A new destination that holds nothing yet still has the copies of the earlier one.
-  const elsewhere = view.state === "waiting" && view.new_destination && copy;
-  if (!elsewhere && !BACKUP_COPY_STATES.includes(view.state)) return "";
+  // Waiting for a first run since the choice, a copy made before it is still on a disk.
+  const earlierCopy = view.state === "waiting" && copy;
+  if (!earlierCopy && !BACKUP_COPY_STATES.includes(view.state)) return "";
   // A folder that is away cannot be looked into: the settings of this computer say what
   // was written there last. A complete copy that is still found elsewhere comes first.
   const usable = copy && !copy.why && !copy.missing && !copy.older;
@@ -4998,6 +4998,11 @@ function renderBackup(backup, readOnly) {
     if (view.away) text += " " + backupAwayText(view, !runHidden, choosable);
   } else if (view.state === "waiting" && view.new_destination && view.last_copy) {
     text = i18nText("home.backup_new_destination");
+  } else if (view.state === "waiting" && view.new_destination === false) {
+    // The folder has records: that it holds them is said only when its copy is offered.
+    const copy = view.last_copy;
+    text = i18nText(copy && !copy.why && !copy.missing
+      ? "home.backup_again" : "home.backup_none_since");
   } else {
     // The badge already says that a backup is up to date.
     const key = view.command_hidden ? view.state + "_no_command" : view.state;

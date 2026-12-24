@@ -284,6 +284,42 @@ out.facts = facts();
     assert _WORDS["review_local_stay"].format(local="C:/Local") in out["facts"]
 
 
+def test_a_folder_that_holds_backups_is_never_said_to_hold_nothing(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        """
+const when = "2026-12-20T10:00:00+00:00";
+const copy = (more) => Object.assign({ date: when, folder: "H:/Saved" }, more || {});
+const waiting = (lastCopy, more) => show(card(Object.assign({ state: "waiting",
+  new_destination: false, last_copy: lastCopy }, more || {})));
+const read = () => [said("backup-status"), said("backup-last")];
+// Disk A, then disk B, then disk A again under one letter.
+waiting(copy({ older: true, newer: { date: when, why: "other_disk" } }));
+out.back = read();
+waiting(copy({ why: "other_disk" }));
+out.other = read();
+waiting(copy({ missing: true }));
+out.missing = read();
+waiting(copy({ why: "unreachable" }), { away: { normal: false, tried_at: null },
+  last_known: { date: when, folder: "H:/Saved", only_local: false } });
+out.away = read();
+""",
+    )
+
+    status, line = out["back"]
+    assert status == _HOME["backup_again"]
+    assert line.startswith("Older complete copy: ")
+    assert _WORDS["why_other_disk"] in line
+    assert "cannot be found" not in line
+    for name in ("other", "missing"):
+        status, line = out[name]
+        assert status == _HOME["backup_none_since"], name
+        assert line, name
+    status, line = out["away"]
+    assert _HOME["backup_waiting"] not in status
+    assert line.startswith("Last complete copy: ")
+
+
 def test_the_question_must_be_answered_and_a_changed_setting_checks_again(
     tmp_path: Path,
 ) -> None:

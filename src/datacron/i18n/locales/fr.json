@@ -1231,6 +1231,8 @@
       "backup_docs_left_out": "La dernière sauvegarde a laissé de côté des fichiers de vos vaults : ils n'y sont pas.",
       "backup_docs_run": "Pour les prendre, lancez cette commande :",
       "backup_new_destination": "Rien n'a encore été écrit dans la nouvelle destination.",
+      "backup_again": "Ce dossier contient déjà des sauvegardes. Aucune n'a été faite depuis qu'il a été choisi de nouveau.",
+      "backup_none_since": "Aucune sauvegarde n'a été faite depuis que ce dossier a été choisi.",
       "backup_last_missing": "La dernière copie complète ({date}) a été écrite dans {folder}, mais elle est introuvable maintenant.",
       "backup_badge_missing": "Copie introuvable",
       "backup_badge_other_disk": "Copie sur un autre disque",
