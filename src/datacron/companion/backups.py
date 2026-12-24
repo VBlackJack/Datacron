@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import IO, Any, Final, TypeAlias, TypeVar
 
 from datacron.backup import BackupError, powershell_quoted, printable, shows_as_is
-from datacron.backup.archive import MANIFEST_NAME, cloud_only
+from datacron.backup.archive import MANIFEST_NAME, MAX_MANIFEST_BYTES, cloud_only
 from datacron.backup.layout import DOCS_ROLE, LAYOUT_SINGLE, MEMORY_ROLE
 from datacron.backup.runner import KIND_DESTINATION, KIND_LOCAL, verify_named_archive
 from datacron.backup.settings import ArchiveRecord, BackupProfile
@@ -350,6 +350,16 @@ def _documents_prefix(folders: list[dict[str, str]]) -> str:
     return ""
 
 
+def _real_names(archive: zipfile.ZipFile) -> dict[str, str]:
+    """Return the real name of every member stored under a shorter one.
+
+    Only the rows of the files say it, so the whole manifest is read.
+    """
+    with archive.open(MANIFEST_NAME) as member:
+        rows = json.loads(member.read(MAX_MANIFEST_BYTES))["files"]
+    return {row["stored"]: f"{row['role']}/{row['path']}" for row in rows if "stored" in row}
+
+
 def _other_notes(path: Path) -> _Counted | None:
     """Count the person's other notes in the directory of an archive; None when not known.
 
@@ -363,6 +373,11 @@ def _other_notes(path: Path) -> _Counted | None:
                 manifest = _manifest_head(member)
         if manifest is None:
             return None
+        # Format 2 means that some names were shortened: count and compare the real ones.
+        if manifest["format_version"] > 1:
+            with zipfile.ZipFile(path) as archive:
+                real = _real_names(archive)
+            names = [real.get(name, name) for name in names]
         # In a single vault one root serves both roles: the role of a folder says nothing.
         single = manifest["layout"] == LAYOUT_SINGLE
         named = [*manifest["write_folders"], manifest["runbook_vault"]]

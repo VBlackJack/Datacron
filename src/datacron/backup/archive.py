@@ -38,7 +38,7 @@ import zlib
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -100,12 +100,16 @@ from datacron.core.operation_log import OperationJournal, OperationLogError
 from datacron.core.paths import is_link_stat, read_ulid_mappings
 from datacron.core.vault import MIGRATED_ULID_SIDECAR_FILENAME, ULID_SIDECAR_FILENAME
 from datacron.core.vault_writer import VaultLockBusyError, hold_sidecar_lock
+from datacron.i18n import t
 from datacron.migration import TOMBSTONE_PREFIX, holds_notes
 
 __all__ = [
     "FORMAT_NAME",
     "FORMAT_VERSION",
     "MANIFEST_NAME",
+    "MAX_ENTRY_NAME_BYTES",
+    "MAX_MANIFEST_BYTES",
+    "SHORTENED_LIST_NAME",
     "ArchiveEntry",
     "Manifest",
     "Problem",
@@ -118,6 +122,8 @@ __all__ = [
     "publish_file",
     "remove_partial_copies",
     "repositories_in",
+    "shortened_list",
+    "shortened_names",
     "snapshot_vault",
     "validate_entry_path",
     "verify_archive",
@@ -125,8 +131,20 @@ __all__ = [
 ]
 
 FORMAT_NAME: Final[str] = "datacron-backup"
-FORMAT_VERSION: Final[int] = 1
+# The highest format read. An archive is written in format 2 only when it holds a
+# shortened name; otherwise in format 1, which earlier releases read.
+FORMAT_VERSION: Final[int] = 2
+_PLAIN_FORMAT_VERSION: Final[int] = 1
+_SHORTENED_FORMAT_VERSION: Final[int] = 2
 MANIFEST_NAME: Final[str] = "manifest.json"
+# The longest entry name, in UTF-8 bytes, that the Windows shell shows: past it, a
+# double click on the archive says that the folder is not valid.
+MAX_ENTRY_NAME_BYTES: Final[int] = 259
+# At the root of an archive that holds shortened names, for a person to read.
+SHORTENED_LIST_NAME: Final[str] = "NOMS-RACCOURCIS_SHORTENED-NAMES.txt"
+_SHORTENED_LIST_LOCALES: Final[tuple[str, ...]] = ("fr", "en")
+_SHORT_DIGEST_CHARS: Final[int] = 8
+_MAX_KEPT_SUFFIX_BYTES: Final[int] = 16
 _PARTIAL_SUFFIX: Final[str] = ".partial"
 # A manifest folder that is the root of its vault.
 _ROOT_FOLDER: Final[str] = "."
@@ -228,10 +246,16 @@ class ArchiveEntry:
     size: int
     sha256: str
     mtime_ns: int
+    # The shorter name of the member inside the archive; empty when it is ``name``.
+    stored: str = ""
 
     @property
     def name(self) -> str:
         return f"{self.role}/{self.path}"
+
+    @property
+    def member(self) -> str:
+        return self.stored or self.name
 
 
 @dataclass(frozen=True, slots=True)
@@ -317,6 +341,7 @@ class Manifest:
                 {
                     "role": entry.role,
                     "path": entry.path,
+                    **({"stored": entry.stored} if entry.stored else {}),
                     "size": entry.size,
                     "sha256": entry.sha256,
                     "mtime_ns": entry.mtime_ns,
@@ -426,6 +451,7 @@ def _validate_inventory(entries: tuple[ArchiveEntry, ...]) -> None:
     """
     files: set[tuple[str, str]] = set()
     folders: set[tuple[str, str]] = set()
+    members: set[str] = set()
     for entry in entries:
         if entry.role not in {MEMORY_ROLE, DOCS_ROLE}:
             raise BackupError("backup.error.invalid_manifest", detail=ascii(entry.role))
@@ -437,6 +463,9 @@ def _validate_inventory(entries: tuple[ArchiveEntry, ...]) -> None:
         if (entry.role, entry.path) in files:
             raise BackupError("backup.error.name_collision", path=entry.name)
         files.add((entry.role, entry.path))
+        if entry.member in members:
+            raise BackupError("backup.error.invalid_manifest", detail="stored")
+        members.add(entry.member)
     clashes = files & folders
     if clashes:
         raise BackupError("backup.error.name_collision", path=min(clashes)[1])
@@ -1480,6 +1509,59 @@ def _relative_folder(sources: VaultSources, folder: Path) -> tuple[str, str] | N
     return None
 
 
+def shortened_names(names: Iterable[str]) -> dict[str, str]:
+    """Return a shorter name for every name the Windows shell cannot show, by real name.
+
+    The mark is taken from the real name, so that a short name keeps meaning the same
+    file from one archive to the next.
+    """
+    names = tuple(names)
+    taken: set[str] = set()
+    for name in names:
+        parts = name.split("/")
+        taken.update(_folded("/".join(parts[:depth])) for depth in range(1, len(parts) + 1))
+    short: dict[str, str] = {}
+    for name in sorted(names):
+        if len(name.encode("utf-8", "surrogatepass")) <= MAX_ENTRY_NAME_BYTES:
+            continue
+        digest = hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()
+        suffix = PurePosixPath(name).suffix
+        if len(suffix.encode("utf-8", "surrogatepass")) > _MAX_KEPT_SUFFIX_BYTES:
+            suffix = ""
+        for chars in range(_SHORT_DIGEST_CHARS, len(digest) + 1):
+            candidate = _cut_name(name.removesuffix(suffix), digest[:chars], suffix)
+            if _folded(candidate) not in taken:
+                break
+        else:
+            raise BackupError("backup.error.name_collision", path=name)
+        taken.add(_folded(candidate))
+        short[name] = candidate
+    return short
+
+
+def _cut_name(stem: str, mark: str, suffix: str) -> str:
+    """Cut ``stem`` on a whole character so that the marked name fits the limit."""
+    room = MAX_ENTRY_NAME_BYTES - len(f" ({mark}){suffix}".encode())
+    head = stem.encode("utf-8", "surrogatepass")[:room].decode("utf-8", "ignore").rstrip(" .")
+    # Cut right after a folder: the mark is the whole name of the file.
+    space = "" if head.endswith("/") else " "
+    return f"{head}{space}({mark}){suffix}"
+
+
+def shortened_list(short: Mapping[str, str]) -> bytes:
+    """Return the text that gives the real name of every short one, in both languages."""
+    lines: list[str] = []
+    for locale in _SHORTENED_LIST_LOCALES:
+        lines += [t("backup.shortened_list.intro", locale=locale), ""]
+        for real, stored in sorted(short.items(), key=lambda pair: pair[1]):
+            lines += [
+                t("backup.shortened_list.stored", locale=locale, name=stored),
+                t("backup.shortened_list.real", locale=locale, name=real),
+                "",
+            ]
+    return "\r\n".join(lines).encode("utf-8-sig")
+
+
 def _zip_info(entry: ArchiveEntry) -> zipfile.ZipInfo:
     moment = time.localtime(entry.mtime_ns / 1e9)
     date_time = (
@@ -1490,7 +1572,7 @@ def _zip_info(entry: ArchiveEntry) -> zipfile.ZipInfo:
         moment.tm_min,
         moment.tm_sec,
     )
-    info = zipfile.ZipInfo(entry.name, date_time=date_time)
+    info = zipfile.ZipInfo(entry.member, date_time=date_time)
     info.external_attr = (stat.S_IFREG | 0o600) << 16
     return info
 
@@ -1512,6 +1594,15 @@ def _compression(snapshot: Snapshot, item: _Staged) -> int:
     packed += len(probe.flush())
     stored = size > packed * MAX_COMPRESSION_RATIO // 2
     return zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED
+
+
+def _write_shortened_list(archive: zipfile.ZipFile, text: bytes, created: datetime) -> None:
+    info = zipfile.ZipInfo(SHORTENED_LIST_NAME, date_time=created.astimezone().timetuple()[:6])
+    info.external_attr = (stat.S_IFREG | 0o600) << 16
+    # Stored when it compresses past the ceiling, so that an import accepts it.
+    bloated = len(text) > len(zlib.compress(text)) * MAX_COMPRESSION_RATIO // 2
+    info.compress_type = zipfile.ZIP_STORED if bloated else zipfile.ZIP_DEFLATED
+    archive.writestr(info, text)
 
 
 def write_archive(
@@ -1549,8 +1640,11 @@ def write_archive(
         snapshot.notices.append(notice)
     sources = snapshot.sources
     folders = [_relative_folder(sources, folder) for folder in sources.write_folders]
+    # Each archive of a snapshot has its own names: the staged entries stay as they are.
+    short = shortened_names(entry.name for entry in entries)
+    entries = tuple(replace(entry, stored=short.get(entry.name, "")) for entry in entries)
     manifest = Manifest(
-        format_version=FORMAT_VERSION,
+        format_version=_SHORTENED_FORMAT_VERSION if short else _PLAIN_FORMAT_VERSION,
         datacron_version=__version__,
         created=snapshot.created.isoformat(timespec="seconds"),
         set_id=snapshot.set_id,
@@ -1568,13 +1662,15 @@ def write_archive(
         emptied=tuple(snapshot.emptied),
     )
     with zipfile.ZipFile(target, "x", compression=zipfile.ZIP_DEFLATED) as archive:
-        for item in staged:
-            info = _zip_info(item.entry)
+        for item, entry in zip(staged, entries, strict=True):
+            info = _zip_info(entry)
             info.compress_type = _compression(snapshot, item)
             info.file_size = item.entry.size
             with archive.open(info, "w") as member:
                 for chunk in snapshot.chunks(item):
                     member.write(chunk)
+        if short:
+            _write_shortened_list(archive, shortened_list(short), snapshot.created)
         archive.writestr(MANIFEST_NAME, manifest.to_bytes())
     if on_phase is not None:
         on_phase("checking")
@@ -1597,7 +1693,20 @@ def _folder(value: object) -> tuple[str, str]:
     return str(role), str(path)
 
 
-def _entry(row: object) -> ArchiveEntry:
+def _stored_name(row: Mapping[str, object], role: str, version: int) -> str:
+    """Return the short name a row gives its member, or nothing."""
+    if "stored" not in row:
+        return ""
+    stored = row["stored"]
+    _require(version >= _SHORTENED_FORMAT_VERSION and isinstance(stored, str), "stored")
+    name = str(stored)
+    _require(name.startswith(f"{role}/"), "stored")
+    validate_entry_path(name)
+    _require(len(name.encode("utf-8")) <= MAX_ENTRY_NAME_BYTES, "stored")
+    return name
+
+
+def _entry(row: object, version: int) -> ArchiveEntry:
     if not isinstance(row, dict):
         raise BackupError("backup.error.invalid_manifest", detail="files")
     role, path, size = row.get("role"), row.get("path"), row.get("size")
@@ -1612,7 +1721,7 @@ def _entry(row: object) -> ArchiveEntry:
         and _MIN_MTIME_NS <= mtime_ns <= _MAX_MTIME_NS
     ):
         raise BackupError("backup.error.invalid_manifest", detail="files")
-    return ArchiveEntry(role, path, size, digest, mtime_ns)
+    return ArchiveEntry(role, path, size, digest, mtime_ns, _stored_name(row, role, version))
 
 
 def _problem(row: object) -> Problem:
@@ -1680,7 +1789,7 @@ def _parse_manifest(raw: bytes) -> Manifest:
         missing_history=missing,
         write_folders=tuple(_folder(folder) for folder in folders),
         runbook_vault=None if runbooks is None else _folder(runbooks),
-        files=tuple(_entry(row) for row in rows),
+        files=tuple(_entry(row, version) for row in rows),
         problems=tuple(_problem(row) for row in problems),
         emptied=tuple(_emptied(row) for row in emptied),
     )
@@ -1693,7 +1802,9 @@ def _bloated(size: int, packed: int) -> bool:
 def _read_members(archive: zipfile.ZipFile) -> Manifest:
     """Check the member list against the manifest before any member is extracted."""
     infos = archive.infolist()
-    if len(infos) > MAX_ENTRIES + 1:
+    # The manifest, and the list of shortened names, are no file of the vaults.
+    listed = any(info.filename == SHORTENED_LIST_NAME for info in infos)
+    if len(infos) > MAX_ENTRIES + 1 + listed:
         raise BackupError("backup.error.too_large", detail=str(len(infos)))
     members = {info.filename: info for info in infos}
     _require(len(members) == len(infos), "duplicate entry")
@@ -1711,20 +1822,32 @@ def _read_members(archive: zipfile.ZipFile) -> Manifest:
         raise BackupError("backup.error.invalid_manifest", detail="encrypted")
     manifest = _parse_manifest(archive.read(header))
     _validate_inventory(manifest.files)
-    expected = {entry.name: entry for entry in manifest.files}
+    expected = {entry.member: entry for entry in manifest.files}
+    if manifest.format_version >= _SHORTENED_FORMAT_VERSION:
+        text = members.pop(SHORTENED_LIST_NAME, None)
+        if text is not None:
+            _check_header(text, SHORTENED_LIST_NAME)
+            if text.file_size > MAX_MANIFEST_BYTES or _bloated(text.file_size, text.compress_size):
+                raise BackupError("backup.error.too_large", detail=SHORTENED_LIST_NAME)
     differing = sorted(set(members) ^ set(expected))
     if differing:
-        raise BackupError("backup.error.entries_differ", names=ascii(differing[:_MAX_LISTED])[1:-1])
-    for name, info in members.items():
-        entry = expected[name]
-        mode = info.external_attr >> 16
-        if info.is_dir() or stat.S_ISLNK(mode) or info.flag_bits & _ZIP_ENCRYPTED_FLAG:
-            raise BackupError("backup.error.unsafe_name", path=ascii(name)[1:-1])
+        names = [expected[m].name if m in expected else m for m in differing[:_MAX_LISTED]]
+        raise BackupError("backup.error.entries_differ", names=ascii(names)[1:-1])
+    for member, info in members.items():
+        entry = expected[member]
+        _check_header(info, entry.name)
         if info.file_size != entry.size:
-            raise BackupError("backup.error.content_differs", path=name)
+            raise BackupError("backup.error.content_differs", path=entry.name)
         if _bloated(entry.size, info.compress_size):
-            raise BackupError("backup.error.too_large", detail=printable(name))
+            raise BackupError("backup.error.too_large", detail=printable(entry.name))
     return manifest
+
+
+def _check_header(info: zipfile.ZipInfo, name: str) -> None:
+    """Refuse a member that is not a plain, readable file."""
+    mode = info.external_attr >> 16
+    if info.is_dir() or stat.S_ISLNK(mode) or info.flag_bits & _ZIP_ENCRYPTED_FLAG:
+        raise BackupError("backup.error.unsafe_name", path=ascii(name)[1:-1])
 
 
 def _is_checked_sidecar(entry: ArchiveEntry) -> bool:
@@ -1742,7 +1865,7 @@ def _copy_member(archive: zipfile.ZipFile, entry: ArchiveEntry, stream: IO[bytes
     kept = bytearray()
     is_blob = entry.path.startswith(_HISTORY_PREFIX)
     keep = _is_checked_sidecar(entry)
-    with archive.open(entry.name) as source:
+    with archive.open(entry.member) as source:
         while chunk := source.read(_CHUNK_BYTES):
             size += len(chunk)
             if size > entry.size:
@@ -1856,6 +1979,11 @@ def _verify_members(
     written: dict[ArchiveEntry, Path] = {}
     renamed: list[tuple[str, str]] = []
     merged: list[tuple[str, str]] = []
+    if SHORTENED_LIST_NAME in archive.namelist():
+        # Read only for its checksum: it is for a person, and is never restored.
+        with archive.open(SHORTENED_LIST_NAME) as text:
+            while text.read(_CHUNK_BYTES):
+                pass
     # Both roles share one folder in a single vault, hence one record per folder.
     made: dict[Path, dict[str, Path]] = {}
     for entry in manifest.files:

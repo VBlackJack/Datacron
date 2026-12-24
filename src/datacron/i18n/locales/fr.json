@@ -2279,6 +2279,11 @@
     "empty_filter": "Le filtre d'horodatage ne doit pas être vide."
   },
   "backup": {
+    "shortened_list": {
+      "intro": "Certains noms sont trop longs pour que Windows les affiche dans un ZIP : ces fichiers portent donc un nom plus court dans cette archive. Leur contenu est inchangé, et un import avec Datacron leur rend leur vrai nom.",
+      "stored": "Dans le ZIP : {name}",
+      "real": "Vrai nom : {name}"
+    },
     "error": {
       "output_is_folder": "{path} est un dossier. Donnez un nom de fichier, par exemple {example}",
       "read_only": "Le mode lecture seule est actif : une sauvegarde, un export ou un import doit écrire. Rien n'a été fait.",

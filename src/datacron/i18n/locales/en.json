@@ -2279,6 +2279,11 @@
     "empty_filter": "Timestamp filter must not be empty."
   },
   "backup": {
+    "shortened_list": {
+      "intro": "Some names are too long for Windows to show them inside a ZIP, so these files carry a shorter name in this archive. Their content is unchanged, and an import with Datacron gives them their real name back.",
+      "stored": "In the ZIP: {name}",
+      "real": "Real name: {name}"
+    },
     "error": {
       "output_is_folder": "{path} is a folder. Give a file name, for example {example}",
       "read_only": "Read-only mode is active: a backup, export or import needs to write. Nothing was done.",
