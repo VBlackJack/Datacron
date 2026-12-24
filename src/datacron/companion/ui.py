@@ -5903,6 +5903,21 @@ async function applyLanguage(res, lang) {
   }
 }
 
+// The page could not be read again after a save: the answer of the save holds what the
+// file says now. Without it the fields keep an old base, and what is typed next is no edit.
+function loadSavedVaultCfg(written) {
+  const snapshot = written && written.vault_config_snapshot;
+  if (!snapshot || !snapshot.values || !snapshot.content_hash) return;
+  APP_STATE.vault_config_snapshot = Object.assign({ empty: false }, snapshot);
+  renderVaultCfg(APP_STATE.vault_config_snapshot);
+  VAULT_CFG_FIELDS.forEach((id) => {
+    const el = document.getElementById(id);
+    el.dataset.serverValue = fieldValue(el);
+  });
+  lockVaultCfgFields(false);
+  document.getElementById("vault-cfg-stale").hidden = true;
+}
+
 async function saveVaultConfig() {
   if (!APP_STATE || !VAULT_CFG_BASE) return;
   const reset = vaultCfgResetRequested();
@@ -5931,13 +5946,14 @@ async function saveVaultConfig() {
   if (reset && !window.confirm(i18nText(VAULT_CFG_BASE.empty
     ? "settings.reset_empty_confirm" : "settings.reset_confirm"))) return;
   let vaultConfigSaved = false;
+  let written = null;
   // The server found that the file already says what was sent.
   let unwritten = false;
   let nowhere = [];
   // What the save says of the copy it kept of the previous VAULT.yaml, when it made one.
   let copied = "";
   if (Object.keys(edited).length) {
-    const written = await apiCall("/api/vault-config", "POST", {
+    written = await apiCall("/api/vault-config", "POST", {
       expected_hash: VAULT_CFG_BASE.hash,
       values: edited,
       reset
@@ -5969,6 +5985,7 @@ async function saveVaultConfig() {
         await refreshState("vault-config");
       } catch (refreshErr) {
         // The partial-save message matters more than a failed refresh.
+        loadSavedVaultCfg(written);
       }
       setStatus(partial, true);
       return { text: partial, failed: true };
@@ -5984,6 +6001,12 @@ async function saveVaultConfig() {
   } catch (err) {
     // What was written stays written: say so, and do not keep it as a pending edit.
     forgetEdits(scope);
+    loadSavedVaultCfg(written);
+    if (preferences.durability) {
+      APP_STATE.profile_snapshot.profile.durability = preferences.durability;
+      const select = document.getElementById("sel-durability");
+      select.dataset.serverValue = fieldValue(select);
+    }
     stale = i18nText("vaults.page_not_reloaded");
   }
   // The pressed button can be locked again: the next step takes the focus.
