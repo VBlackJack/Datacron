@@ -14,7 +14,8 @@
 """Where backups go: always the owner's choice, with OneDrive and other drives as suggestions.
 
 A network path is handled by its spelling alone until something is written to it, so
-checking a destination never waits on a server.
+checking a destination never waits on a server. A look, which does reach the disk or the
+server, is never waited for longer than a set time.
 """
 
 from __future__ import annotations
@@ -23,10 +24,14 @@ import ctypes
 import os
 import re
 import sys
+import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path, PurePath
-from typing import Final
+from functools import partial
+from itertools import pairwise
+from pathlib import Path, PurePath, PureWindowsPath
+from typing import Final, Literal
 from uuid import uuid4
 
 from datacron.backup import BackupError
@@ -34,16 +39,24 @@ from datacron.backup.layout import ensure_allowed_path
 from datacron.core.paths import is_within
 
 __all__ = [
+    "ASKED_LOOK_SECONDS",
     "BACKUPS_SUBFOLDER",
     "MARKER_NAME",
     "ONEDRIVE_SHORTCUT",
+    "PAGE_LOOK_SECONDS",
+    "FolderLook",
     "Suggestion",
     "check_destination",
     "fixed_drives",
     "is_network_path",
     "is_synced",
+    "is_synced_for_panel",
+    "look_at_folder",
     "mark_destination",
+    "on_disk_volume",
     "onedrive_accounts",
+    "panel_suggestions",
+    "removable_drives",
     "require_marked",
     "resolve_destination",
     "same_volume",
@@ -56,6 +69,7 @@ KIND_COMPANY: Final[str] = "onedrive_company"
 KIND_PERSONAL: Final[str] = "onedrive_personal"
 KIND_ONEDRIVE: Final[str] = "onedrive"
 KIND_DRIVE: Final[str] = "drive"
+KIND_REMOVABLE: Final[str] = "removable"
 
 _ENV_COMPANY: Final[str] = "OneDriveCommercial"
 _ENV_PERSONAL: Final[str] = "OneDriveConsumer"
@@ -69,13 +83,31 @@ _ONEDRIVE_VARIABLES: Final[tuple[tuple[str, str], ...]] = (
 # the mistake that costs is publishing the history to a cloud, not keeping it local.
 _ONEDRIVE_FOLDER: Final[str] = "onedrive"
 _ONEDRIVE_FOLDER_PREFIX: Final[str] = "onedrive - "
+# Where macOS keeps what OneDrive, Dropbox, Google Drive and iCloud upload, casefolded.
+_LIBRARY_FOLDER: Final[str] = "library"
+_SYNCED_LIBRARY_FOLDERS: Final[frozenset[str]] = frozenset({"cloudstorage", "mobile documents"})
 _NETWORK_PREFIXES: Final[tuple[str, ...]] = ("\\\\", "//")
+_DRIVE_REMOVABLE: Final[int] = 2
 _DRIVE_FIXED: Final[int] = 3
+# The device of a real disk. A cloud drive that looks like a USB stick in every other
+# way, a mapped share and a substituted folder each have another one.
+_VOLUME_DEVICE: Final[re.Pattern[str]] = re.compile(r"\\Device\\HarddiskVolume\d+")
+_DEVICE_CHARS: Final[int] = 1024
+# A drive named by a letter, such as "C:"; a share has a longer one.
+_LETTER_DRIVE_CHARS: Final[int] = 2
 MARKER_NAME: Final[str] = ".datacron-backup-destination"
 _MARKER_PATTERN: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{32}")
 _DRIVE_LETTERS: Final[str] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+# How long a look is waited for: when a page loads, and when a person pressed a button.
+PAGE_LOOK_SECONDS: Final[float] = 3.0
+ASKED_LOOK_SECONDS: Final[float] = 20.0
+# The looks still running or last made, one per subject: a disk or a share that never
+# answers holds one thread, however often it is asked about.
+_LOOKS: dict[tuple[str, ...], tuple[threading.Thread, list[bool]]] = {}
+_LOOKS_LOCK: Final = threading.Lock()
 
 DriveLister = Callable[[], Sequence[Path]]
+FolderLook = Literal["ready", "absent", "unknown"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,17 +154,64 @@ def is_synced(path: Path, environ: Mapping[str, str] | None = None) -> bool:
     )
 
 
+def is_synced_for_panel(path: Path, environ: Mapping[str, str] | None = None) -> bool:
+    """Return whether the panel takes ``path`` for a folder that is uploaded.
+
+    It knows more folders than the command, whose rule and output do not change.
+    """
+    if is_synced(path, environ):
+        return True
+    parts = [part.casefold() for part in path.parts]
+    return any(
+        first == _LIBRARY_FOLDER and second in _SYNCED_LIBRARY_FOLDERS
+        for first, second in pairwise(parts)
+    )
+
+
 def fixed_drives() -> list[Path]:
     """Return the fixed drives of a Windows computer; elsewhere none is guessed."""
+    return _drives_of_type(_DRIVE_FIXED)
+
+
+def removable_drives() -> list[Path]:
+    """Return the removable drives of a Windows computer, whatever stands behind them."""
+    return _drives_of_type(_DRIVE_REMOVABLE)
+
+
+def _drives_of_type(kind: int) -> list[Path]:
+    """Return the letters of one type; no disk is read to tell it."""
     drives: list[Path] = []
     if sys.platform == "win32":
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         mask = kernel32.GetLogicalDrives()
         for index, letter in enumerate(_DRIVE_LETTERS):
             root = f"{letter}:\\"
-            if mask & (1 << index) and kernel32.GetDriveTypeW(root) == _DRIVE_FIXED:
+            if mask & (1 << index) and kernel32.GetDriveTypeW(root) == kind:
                 drives.append(Path(root))
     return drives
+
+
+def _query_device(letter: str) -> str | None:
+    """Return the device behind a letter such as ``C:``; only Windows has one."""
+    if sys.platform == "win32":
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        found = ctypes.create_unicode_buffer(_DEVICE_CHARS)
+        if kernel32.QueryDosDeviceW(letter, found, _DEVICE_CHARS):
+            return found.value
+    return None
+
+
+def on_disk_volume(path: Path) -> bool:
+    """Return whether the drive letter of ``path`` is a volume of a disk of this computer.
+
+    Asks the system about the letter only: nothing is read on the drive, which may be
+    locked. A path without a letter is on none.
+    """
+    drive = PureWindowsPath(path).drive
+    if len(drive) != _LETTER_DRIVE_CHARS or not drive.endswith(":"):
+        return False
+    device = _query_device(drive.upper())
+    return device is not None and _VOLUME_DEVICE.fullmatch(device) is not None
 
 
 def same_volume(path: Path, other: Path) -> bool:
@@ -165,6 +244,102 @@ def suggestions(
     for drive in (drives or fixed_drives)():
         if not any(same_volume(drive, root) for root in vault_roots):
             found.append(Suggestion(KIND_DRIVE, drive / BACKUPS_SUBFOLDER))
+    return found
+
+
+def _begin_look(
+    subject: tuple[str, ...], probe: Callable[[], bool]
+) -> tuple[threading.Thread, list[bool]]:
+    """Start ``probe`` in its own thread, or join the one still running on ``subject``."""
+    with _LOOKS_LOCK:
+        held = _LOOKS.get(subject)
+        if held is not None and held[0].is_alive():
+            return held
+        found: list[bool] = []
+        thread = threading.Thread(target=lambda: found.append(probe()), daemon=True)
+        thread.start()
+        _LOOKS[subject] = (thread, found)
+    return thread, found
+
+
+def _is_prepared(folder: Path, identifier: str) -> bool:
+    try:
+        require_marked(folder, identifier)
+    except (OSError, ValueError):  # a refusal, a locked volume, a disk that went away
+        return False
+    return True
+
+
+def look_at_folder(folder: Path, identifier: str, *, seconds: float) -> FolderLook:
+    """Say whether the folder prepared for a backup is there; never raises nor writes.
+
+    ``absent`` covers every reason alike: an unplugged or locked disk, another disk
+    under the letter, a folder that is gone. ``unknown`` means that no answer came
+    within ``seconds``, which is no proof of absence: a sleeping disk may need longer.
+    """
+    thread, found = _begin_look(
+        ("folder", str(folder), identifier), partial(_is_prepared, folder, identifier)
+    )
+    thread.join(seconds)
+    if not found:
+        return "unknown"
+    return "ready" if found[0] else "absent"
+
+
+def _can_be_proposed(drive: Path, vault_roots: Sequence[Path]) -> bool:
+    try:
+        # An empty card reader is no folder, and a locked disk raises.
+        return drive.is_dir() and not any(same_volume(drive, root) for root in vault_roots)
+    except (OSError, ValueError):
+        return False
+
+
+def _onedrive_rows(environ: Mapping[str, str]) -> list[Suggestion]:
+    """Like ``onedrive_accounts``, one variable at a time: one that fails hides no other."""
+    rows: list[Suggestion] = []
+    seen: set[PurePath] = set()
+    for variable, _kind in _ONEDRIVE_VARIABLES:
+        try:
+            accounts = onedrive_accounts({variable: environ.get(variable, "")})
+        except (OSError, ValueError, RuntimeError):
+            continue
+        for item in accounts:
+            if _spelled(item.path) not in seen:
+                seen.add(_spelled(item.path))
+                rows.append(Suggestion(item.kind, item.path / BACKUPS_SUBFOLDER))
+    return rows
+
+
+def panel_suggestions(
+    vault_roots: Sequence[Path],
+    *,
+    seconds: float,
+    environ: Mapping[str, str] | None = None,
+) -> list[Suggestion]:
+    """List the OneDrive folders, then the other disks and removable disks, for the panel.
+
+    Only a letter that is a volume of a disk is looked at. Each is looked at in its own
+    thread: one that raises or does not answer within ``seconds`` is left out.
+    """
+    found = _onedrive_rows(os.environ if environ is None else environ)
+    listed = [(KIND_DRIVE, drive) for drive in fixed_drives()]
+    listed += [(KIND_REMOVABLE, drive) for drive in removable_drives()]
+    roots = tuple(str(root) for root in vault_roots)
+    looks = [
+        (
+            Suggestion(kind, drive / BACKUPS_SUBFOLDER),
+            _begin_look(
+                ("drive", str(drive), *roots), partial(_can_be_proposed, drive, vault_roots)
+            ),
+        )
+        for kind, drive in listed
+        if on_disk_volume(drive)
+    ]
+    deadline = time.monotonic() + seconds
+    for row, (thread, answer) in looks:
+        thread.join(max(0.0, deadline - time.monotonic()))
+        if answer == [True]:
+            found.append(row)
     return found
 
 
