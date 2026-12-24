@@ -129,13 +129,14 @@ _RIPGREP_NOTICES: Final[str] = "THIRD-PARTY-NOTICES.txt"
 # their own folder. {app} is on the user
 # PATH, so a stray rg.exe, rg.cmd or rg.bat anywhere in it would make ripgrep
 # resolvable by name, which is the one thing the separate folder exists to
-# prevent. The [Files] section writes the payload, the two texts and the ripgrep
-# folder, and the [Code] section writes nothing else there:
+# prevent. The [Files] section writes the payload, a copy of the installer itself,
+# the two texts and the ripgrep folder, and the [Code] section writes nothing else there:
 # logs go beside the folder (/LOG), and the vault and its index live in the
 # vault.
 _EXPECTED_APP_FILES: Final[frozenset[str]] = frozenset(
     {
         "datacron.exe",
+        "datacron-setup.exe",
         "license.txt",
         "third-party-notices.txt",
         "unins000.exe",
