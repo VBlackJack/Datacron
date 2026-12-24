@@ -39,6 +39,7 @@ from datacron.config_contract import VAULT_CONFIG_MAX_BYTES, ConfigValidationErr
 from datacron.core.config import get_settings, reset_settings_cache
 from datacron.core.scope import SingleTenantVaultScope
 from datacron.i18n import t
+from datacron.installers.mcp_clients import client_display_name
 
 from .test_audit_20261221_companion import _run_page as _run_wired
 from .test_companion_backups_2026_12 import _LIGHT, _Machine
@@ -485,19 +486,23 @@ def test_a_long_refusal_of_the_cleanup_is_written_on_the_page(tmp_path: Path) ->
         + r"""
 const long = "The source was kept. " + "x".repeat(400);
 apiCall = async () => {
-  const failure = new Error(long); failure.status = 400; throw failure;
+  const failure = new Error(long); failure.status = 400; failure.field = "vault_path";
+  throw failure;
 };
 value("inp-vault", "D:/docs"); value("inp-mem-vault", "D:/memory");
 window.confirm = () => true;
 await runAction(null, runCleanupOnly);
 out.bar = bar();
 out.page = document.getElementById("vaults-output").textContent === long;
+out.field = document.getElementById("err-inp-vault").textContent === long;
 """,
     )
 
     assert out["bar"].endswith("the reason is written on this page.")
     assert len(out["bar"]) < 100
     assert out["page"] is True
+    # The focus goes to the field: the reason is there too, not only a pointer to it.
+    assert out["field"] is True
 
 
 # --- the words ---------------------------------------------------------------------
@@ -737,7 +742,7 @@ out.announced = panelOverall(DOCTOR_CACHE);
     [
         ("config_invalid_fix", "The Settings page", True),
         ("index_absent_fix", "click Update the index", True),
-        ("index_invalid_fix", "click Rebuild the whole index", True),
+        ("index_invalid_fix", "click Rebuild the whole index", False),
         ("health_failed_fix", "Run Diagnostics", False),
         ("health_issues_fix", "Graph & Memory page", False),
         ("client_config_unreadable_fix", "Run Diagnostics", False),
@@ -761,6 +766,10 @@ def test_advice_names_a_button_of_the_panel_only_where_it_can_be_pressed(
 
     assert button in said[False]
     assert (said[True] == command_line) is read_only_keeps_the_command
+    if fix == "index_invalid_fix":
+        # Its command is refused while read-only: the mode has to come off first.
+        assert said[True] == t("companion.doctor.fix_index_invalid_read_only", locale="en")
+        assert said[True].startswith("Turn read-only mode off")
 
 
 @needs_node
@@ -1027,7 +1036,7 @@ out.field = document.getElementById("err-inp-vault").textContent;
     )
 
     assert out["reloaded"] == 1
-    assert out["field"].endswith("the reason is written on this page.")
+    assert out["field"] == "Folder not found. " + "x" * 400
 
 
 def test_no_tag_of_the_page_writes_an_attribute_twice() -> None:
@@ -1041,3 +1050,255 @@ def test_no_tag_of_the_page_writes_an_attribute_twice() -> None:
     _Tags().feed(_page())
 
     assert twice == []
+
+
+# --- the last reading of the settings page -------------------------------------------
+
+_NOT_SAVED = (
+    "Writing mode saved. The other settings of this page were not saved: VAULT.yaml cannot "
+    "be used. What you typed stays in the fields."
+)
+
+# A settings file that cannot be used, and a writing mode the server accepts.
+_BROKEN_SETTINGS = r"""
+routes["/api/preferences"] = () => [200, {
+  i18n: STATE.i18n, profile_snapshot: STATE.profile_snapshot }];
+const field = byId("txt-excluded");
+const reset = (ticked) => {
+  byId("chk-vault-cfg-reset").checked = ticked;
+  byId("chk-vault-cfg-reset").listeners.change.forEach((fn) => fn());
+};
+const said = () => [byId("status-message").textContent, byId("status-error").textContent];
+"""
+
+
+def _broken_settings_page(tmp_path: Path, scenario: str) -> dict[str, Any]:
+    vault = tmp_path / "vault"
+    (vault / ".datacron").mkdir(parents=True)
+    (vault / ".datacron" / "VAULT.yaml").write_text("excluded_folders: [\n", "utf-8")
+    return _run_wired(tmp_path, _BROKEN_SETTINGS + scenario)
+
+
+@needs_node
+def test_a_save_that_left_typed_settings_out_does_not_say_saved(tmp_path: Path) -> None:
+    out = _broken_settings_page(
+        tmp_path,
+        r"""
+reset(true);
+field.value = "Private";
+reset(false);
+byId("sel-durability").value = "strict";
+await click("btn-save-vault-cfg");
+out.said = said();
+out.kind = byId("status-error").getAttribute("data-kind");
+out.kept = field.value;
+out.sent = calls.filter((c) => c[0] === "/api/vault-config").length;
+""",
+    )
+
+    assert out["said"] == ["", f"Warning: {_NOT_SAVED}"]
+    assert out["kind"] == "warn"
+    assert out["kept"] == "Private"
+    assert out["sent"] == 0
+
+
+@needs_node
+def test_a_writing_mode_saved_alone_beside_a_broken_file_is_said_saved(tmp_path: Path) -> None:
+    out = _broken_settings_page(
+        tmp_path,
+        r"""
+byId("sel-durability").value = "strict";
+await click("btn-save-vault-cfg");
+out.said = said();
+""",
+    )
+
+    assert out["said"] == ["Settings saved.", ""]
+
+
+def test_the_french_sentence_says_which_settings_were_saved() -> None:
+    assert t("companion.settings.vault_config_not_saved", locale="fr") == (
+        "Mode d'écriture enregistré. Les autres réglages de cette page ne sont pas "
+        "enregistrés : VAULT.yaml ne peut pas être utilisé. Ce que vous avez saisi reste "
+        "dans les champs."
+    )
+
+
+_FIELDS_LOCKED = (
+    '["txt-excluded", "txt-archive-tags", "txt-query-exp"].map((id) => byId(id).disabled)'
+)
+
+
+@needs_node
+def test_the_settings_of_a_broken_file_wait_for_the_reset_box(tmp_path: Path) -> None:
+    out = _broken_settings_page(
+        tmp_path,
+        rf"""
+out.loaded = {_FIELDS_LOCKED};
+reset(true);
+out.ticked = {_FIELDS_LOCKED};
+reset(false);
+out.unticked = {_FIELDS_LOCKED};
+""",
+    )
+
+    assert out == {
+        "loaded": [True, True, True],
+        "ticked": [False, False, False],
+        "unticked": [True, True, True],
+    }
+
+
+@needs_node
+def test_a_setting_typed_before_the_file_broke_stays_open_and_is_refused(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "vault").mkdir()
+    out = _run_wired(
+        tmp_path,
+        r"""
+const field = byId("txt-excluded");
+field.value = "Private";
+STATE.vault_config_snapshot = Object.assign({}, STATE.vault_config_snapshot,
+  { valid: false, present: true, content_hash: "broken" });
+routes["/api/vault-config"] = () => [400, { error: "VAULT.yaml is invalid" }];
+await refreshState();
+await click("btn-save-vault-cfg");
+out.field = [field.value, field.disabled];
+out.bar = byId("status-error").textContent;
+""",
+    )
+
+    assert out["field"] == ["Private", False]
+    assert "VAULT.yaml is invalid" in out["bar"]
+
+
+@pytest.mark.parametrize(
+    ("lang", "expected"),
+    [
+        (
+            "en",
+            "This panel can change notes only in: {folders}. What each AI assistant can do is "
+            "on the MCP Clients page.",
+        ),
+        (
+            "fr",
+            "Ce panneau ne peut modifier des notes que dans : {folders}. Ce que chaque "
+            "assistant IA peut faire est indiqué sur la page Clients MCP.",
+        ),
+    ],
+)
+@pytest.mark.parametrize("folders", [1, 3, 4], ids=["one", "three", "dual"])
+def test_the_write_check_names_the_folders_of_this_panel(
+    lang: str, expected: str, folders: int
+) -> None:
+    paths = ["D:/docs/a", "D:/docs/b", "D:/docs/c", "E:/memory/_memory"][:folders]
+    check = {
+        "summary": t("doctor_check.write_ok_summary", locale=lang, count=folders),
+        "details": {"write_paths": paths},
+    }
+
+    api._word_write_folders(check, lang)
+
+    assert check["summary"] == expected.format(folders=", ".join(paths))
+
+
+@pytest.mark.parametrize(
+    ("lang", "expected"),
+    [
+        (
+            "en",
+            "As set for Claude Code, notes can be changed only in: D:/docs/a, D:/docs/b. "
+            "What each AI assistant can do is on the MCP Clients page.",
+        ),
+        (
+            "fr",
+            "D'après les réglages de Claude Code, les notes ne peuvent être modifiées que "
+            "dans : D:/docs/a, D:/docs/b. Ce que chaque assistant IA peut faire est indiqué "
+            "sur la page Clients MCP.",
+        ),
+    ],
+)
+def test_the_write_check_names_the_folders_of_the_assistants(lang: str, expected: str) -> None:
+    names = client_display_name("claude-code")
+    check = {
+        "summary": t("doctor_check.write_client_summary", locale=lang, count=2, clients=names),
+        "details": {"write_paths": ["D:/docs/a", "D:/docs/b"], "clients": ["claude-code"]},
+    }
+
+    api._word_write_folders(check, lang)
+
+    assert names == "Claude Code"
+    assert check["summary"] == expected
+
+
+@needs_node
+def test_a_failed_diagnosis_does_not_lose_the_result_of_a_language_change(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _STATE_JS
+        + _QUIET
+        + r"""
+APP_STATE = state({});
+redrawBackup = async () => {};
+OTHER_I18N.fr = FALLBACK_I18N;
+savePreferences = async () => { throw new Error("busy"); };
+DOCTOR_LOADED = true;
+STATS_CACHE = {};
+loadDoctor = async () => { throw new Error("no diagnosis"); };
+let figures = 0;
+loadStats = async () => { figures += 1; };
+renderStats = () => {};
+const select = document.getElementById("lang-select");
+const errorEl = document.getElementById("status-error");
+select.value = "fr";
+await saveLanguage(lastBarMessage());
+out.said = [errorEl.textContent.includes("busy"), errorEl.getAttribute("data-kind")];
+out.figures = figures;
+""",
+    )
+
+    assert out == {"said": [True, "warn"], "figures": 1}
+
+
+@pytest.mark.parametrize(
+    ("lang", "warning"),
+    [
+        (
+            "en",
+            "The search no longer shows these folders after the save. An AI assistant that is "
+            "open still sees them until you restart it. A backup can still take them.",
+        ),
+        (
+            "fr",
+            "La recherche ne montre plus ces dossiers après l'enregistrement. Un assistant IA "
+            "déjà ouvert les voit encore jusqu'à son redémarrage. Une sauvegarde peut quand "
+            "même les prendre.",
+        ),
+    ],
+)
+def test_the_hint_of_the_left_out_folders_says_that_backups_can_take_them(
+    lang: str, warning: str
+) -> None:
+    assert t("companion.settings.excluded_folders_hint", locale=lang).endswith(warning)
+
+
+@pytest.mark.parametrize("dual", [False, True], ids=["single", "dual"])
+def test_the_diagnosis_itself_names_the_folders_of_this_panel(tmp_path: Path, dual: bool) -> None:
+    vault, memory = tmp_path / "vault", tmp_path / "memory"
+    vault.mkdir()
+    memory.mkdir()
+    values: dict[str, Any] = {"vault_path": str(vault), "enable_write": True, "ui_language": "en"}
+    if dual:
+        values["memory_vault_path"] = str(memory)
+
+    report = asyncio.run(get_companion_doctor({}, profile_path=_profile(tmp_path, **values)))
+
+    check = next(item for item in report["checks"] if item["name"] == "write_boundary")
+    paths = check["details"]["write_paths"]
+    assert paths
+    assert ", ".join(paths) in check["summary"]
+    assert check["summary"].startswith("This panel can change notes only in: ")
+    assert any(str(memory.resolve()) in path for path in paths) is dual

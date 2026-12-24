@@ -34,6 +34,7 @@ from pydantic import ValidationError
 from datacron.companion.api import (
     companion_i18n_bundle,
     companion_locale,
+    companion_read_only,
     export_companion_audit,
     get_companion_doctor,
     get_companion_history,
@@ -77,6 +78,7 @@ from datacron.core.operation_log import OperationLogError
 from datacron.core.paths import PathConfinementError
 from datacron.core.policy import SystemPolicyError
 from datacron.i18n import SUPPORTED_LOCALES, t
+from datacron.indexing.fts5_store import is_index_damaged
 from datacron.indexing.rebuild import IndexRebuildError
 from datacron.migration import MigrationError
 
@@ -432,13 +434,28 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
         except VaultLockBusyError as exc:
             _LOGGER.warning("Companion found the vault locked on %s: %s", path, exc)
             self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, self._error("vault_busy"))
-        except sqlite3.OperationalError as exc:
-            if _SQLITE_LOCKED_MARKER not in str(exc):
-                self._send_internal_error(path)
-                return
+        except sqlite3.DatabaseError as exc:
+            self._send_index_error(path, exc)
+        except Exception:
+            self._send_internal_error(path)
+
+    def _send_index_error(self, path: str, exc: sqlite3.DatabaseError) -> None:
+        """Answer for the index: locked, damaged, or a failure with nothing to advise."""
+        if isinstance(exc, sqlite3.OperationalError) and _SQLITE_LOCKED_MARKER in str(exc):
             _LOGGER.warning("Companion found the index locked on %s: %s", path, exc)
             self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, self._error("vault_busy"))
-        except Exception:
+        elif is_index_damaged(exc):
+            _LOGGER.warning("Companion found the index damaged on %s: %s", path, exc)
+            payload = self._error("index_damaged")
+            if companion_read_only(self._companion_server.profile_path):
+                payload = {
+                    "error": t(
+                        "companion.home.verdict_index_damaged_read_only", locale=self._locale()
+                    )
+                }
+            payload = {**payload, "code": "index_damaged"}
+            self._send_json(HTTPStatus.CONFLICT, payload)
+        else:
             self._send_internal_error(path)
 
     def _send_conflict(self, path: str, exc: Exception) -> None:

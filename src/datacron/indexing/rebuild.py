@@ -36,13 +36,14 @@ from datacron.core.protocols import VaultReader
 from datacron.core.vault import build_configured_reader
 from datacron.core.vault_writer import durable_flush_directory
 from datacron.indexing.chunker import MarkdownChunker
-from datacron.indexing.fts5_store import SQLiteFTS5Store
+from datacron.indexing.fts5_store import SQLiteFTS5Store, is_index_damaged
 from datacron.indexing.reconcile import IndexProgress, reconcile
 
 __all__ = [
     "REBUILD_FAULT_POINTS",
     "IndexRebuildError",
     "RebuildStats",
+    "has_sqlite_sidecars",
     "rebuild_index_atomic",
 ]
 
@@ -243,12 +244,24 @@ async def rebuild_index_atomic(
 
 
 async def _read_generation(db_path: Path) -> int:
+    """Return the live index's generation, or zero when it cannot be had from it.
+
+    The rebuild is the way out of a damaged index, so it must not need one that reads.
+    Every other failure, a lock or a refused access, is raised as it came.
+    """
     if not db_path.is_file():
         return 0
     store = SQLiteFTS5Store()
-    await store.open(db_path, read_only=True)
     try:
-        return await store.get_generation()
+        await store.open(db_path, read_only=True)
+        # A negative value could only come from damage, and would be refused.
+        return max(0, await store.get_generation())
+    except ValueError:
+        return 0
+    except sqlite3.DatabaseError as exc:
+        if is_index_damaged(exc):
+            return 0
+        raise
     finally:
         await store.close()
 
@@ -361,6 +374,11 @@ def _assert_no_sqlite_sidecars(db_path: Path) -> None:
         raise IndexRebuildError(
             f"atomic reindex requires an offline index without sidecars; found {rendered}"
         )
+
+
+def has_sqlite_sidecars(db_path: Path) -> bool:
+    """Say whether SQLite left a file beside the index, which refuses a rebuild."""
+    return any(path.exists() for path in _sqlite_sidecars(db_path))
 
 
 def _sqlite_sidecars(db_path: Path) -> tuple[Path, ...]:

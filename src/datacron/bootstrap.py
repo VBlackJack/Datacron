@@ -61,14 +61,25 @@ from datacron.core.query_expansion import query_expansion_seed
 from datacron.core.scope import assert_path_chain_without_links
 from datacron.core.vault import has_pending_batch_receipt
 from datacron.i18n import t
+from datacron.installers.foreign_files import keep_backup
 
-__all__ = ["DEFAULT_DRAFTS_FOLDER", "DEFAULT_JOURNAL_FOLDER", "BootstrapResult", "initialize_vault"]
+__all__ = [
+    "DEFAULT_DRAFTS_FOLDER",
+    "DEFAULT_JOURNAL_FOLDER",
+    "BootstrapResult",
+    "ConfigCopyError",
+    "initialize_vault",
+]
 
 _LOGGER = get_logger(__name__)
 
 DEFAULT_DRAFTS_FOLDER: Final[str] = "_drafts"
 DEFAULT_JOURNAL_FOLDER: Final[str] = "_journal"
 _LOGS_DIR_NAME: Final[str] = "logs"
+
+
+class ConfigCopyError(RuntimeError):
+    """Raised when VAULT.yaml cannot be copied aside, so it is not replaced."""
 
 
 @dataclass(frozen=True)
@@ -83,6 +94,8 @@ class BootstrapResult:
             kept (``created`` is then ``False``).
         created: ``True`` when a fresh ``VAULT.yaml`` was written, ``False``
             when an existing config was preserved.
+        previous_copy: The copy kept of the ``VAULT.yaml`` that ``force``
+            replaced, ``None`` when nothing was copied.
     """
 
     vault_path: Path
@@ -90,6 +103,7 @@ class BootstrapResult:
     config_path: Path
     vault_id: str | None
     created: bool
+    previous_copy: Path | None = None
 
 
 def _format_vault_yaml(vault_id: str, created: datetime) -> str:
@@ -129,7 +143,8 @@ def initialize_vault(
     Args:
         vault_path: Path to the Markdown vault to initialize. It is expanded and
             resolved to an absolute path.
-        force: When ``True``, overwrite an existing ``VAULT.yaml``.
+        force: When ``True``, overwrite an existing ``VAULT.yaml``, after copying
+            it beside itself.
         memory_root: Physical folder that hosts the ``.datacron/`` sidecar when it
             differs from the vault. It is never read from the environment or the
             process settings, so a stray ``DATACRON_MEMORY_ROOT`` cannot redirect
@@ -141,6 +156,7 @@ def initialize_vault(
 
     Raises:
         NotADirectoryError: If ``vault_path`` exists and is not a directory.
+        ConfigCopyError: If ``force`` would replace a file that cannot be copied.
     """
     resolved = vault_path.expanduser().resolve()
     if resolved.exists() and not resolved.is_dir():
@@ -188,6 +204,15 @@ def initialize_vault(
         if has_pending_batch_receipt(sidecar):
             raise ConfigPendingBatchError(t("config_contract.pending_batch"))
         assert_path_chain_without_links(config_path, anchor=sidecar_host, allow_missing=True)
+        # Comments and organization rules go with the file: a forced one is copied first.
+        previous_copy: Path | None = None
+        if force and config_path.is_file() and config_path.stat().st_size:
+            try:
+                previous_copy = keep_backup(config_path)
+            except OSError as exc:
+                raise ConfigCopyError(
+                    t("config_contract.copy_failed", path=config_path, detail=exc)
+                ) from exc
         atomic_durable_write(
             config_path,
             _format_vault_yaml(vault_id, now).encode(DEFAULT_ENCODING),
@@ -200,4 +225,5 @@ def initialize_vault(
         config_path=config_path,
         vault_id=vault_id,
         created=True,
+        previous_copy=previous_copy,
     )

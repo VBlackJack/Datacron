@@ -15,7 +15,11 @@
 
 from __future__ import annotations
 
+import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Final
 from uuid import uuid4
 
@@ -73,6 +77,26 @@ def _error_response(tool: str, exc: BaseException, started: float, **fields: Any
     return {"error": error}
 
 
+_INTERNAL_CAUSES: ContextVar[list[BaseException] | None] = ContextVar(
+    "datacron_internal_causes", default=None
+)
+
+
+@contextmanager
+def collect_internal_causes() -> Iterator[list[BaseException]]:
+    """Collect what the opaque ``internal error`` answers of this scope hide.
+
+    For a caller on this machine that has to name a way out. Nothing is added to
+    any answer: the causes stay in the process.
+    """
+    found: list[BaseException] = []
+    token = _INTERNAL_CAUSES.set(found)
+    try:
+        yield found
+    finally:
+        _INTERNAL_CAUSES.reset(token)
+
+
 def _internal_error_response(tool: str, started: float, **fields: Any) -> dict[str, Any]:
     """Log the real cause locally, and return a payload that can be joined to it.
 
@@ -88,6 +112,10 @@ def _internal_error_response(tool: str, started: float, **fields: Any) -> dict[s
     exception context.
     """
     correlation_id = uuid4().hex[:12]
+    causes = _INTERNAL_CAUSES.get()
+    cause = sys.exc_info()[1]
+    if causes is not None and cause is not None:
+        causes.append(cause)
     _LOGGER.exception("%s failed correlation_id=%s %s", tool, correlation_id, fields or "")
     payload = _error_response(
         tool,

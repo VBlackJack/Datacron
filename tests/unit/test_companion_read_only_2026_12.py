@@ -496,6 +496,9 @@ const vaultCfgFieldValues = () => ({ a: 1 });
 const vaultCfgResetRequested = () => false;
 const refreshState = async () => {};
 const window = { confirm: () => true };
+const SAVED_SCOPES = { settings: ["sel-durability"] };
+const VAULT_CFG_FIELDS = [];
+const fieldValue = (el) => String(el.value);
 async function apiCall(path, method, body) {
   calls.push([path, body]);
   return { profile_snapshot: { content_hash: "n" } };

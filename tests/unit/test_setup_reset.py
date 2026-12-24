@@ -206,10 +206,14 @@ def test_reset_removes_only_config_and_index(tmp_path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
     (index / "datacron.db").write_bytes(b"generated index")
+    content = config.read_bytes()
+    assert content
+    copy = config.with_name(f"{config.name}.datacron-backup")
 
     result = reset_user_state(vault)
 
-    assert result == ResetResult(config_removed=True, index_removed=True)
+    assert result == ResetResult(config_removed=True, index_removed=True, previous_copy=copy)
+    assert copy.read_bytes() == content
     assert not config.exists()
     assert not index.exists()
     for path, content in preserved_files.items():

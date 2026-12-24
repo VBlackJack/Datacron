@@ -489,16 +489,18 @@ function element(id) {
     removeAttribute(k) { delete this.attrs[k]; },
     addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); },
     appendChild(c) { this.children.push(c); return c; },
-    replaceChildren(...c) { this.own = ""; this.children = c; },
+    replaceChildren(...c) { this.own = ""; this.children = c; forget(); },
     contains() { return false; }, focus() {}, querySelector() { return null; },
     querySelectorAll() { return []; },
     classList: { add() {}, remove() {}, toggle() {} },
     get textContent() { return this.own + this.children.map((c) => c.textContent).join("\n"); },
     set textContent(v) { this.own = String(v); this.children = []; },
-    set innerHTML(v) { this.own = ""; this.children = []; },
+    set innerHTML(v) { this.own = ""; this.children = []; forget(); },
     get options() { return this.children; },
   };
   let value = "";
+  // As a real select does when its options are replaced.
+  function forget() { if (/^sel-/.test(el.id)) value = ""; }
   Object.defineProperty(el, "value", {
     get() {
       if (!/^sel-/.test(el.id) || !el.children.length) return value;

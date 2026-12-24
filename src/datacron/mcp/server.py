@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -886,7 +887,18 @@ def create_server(app: DatacronApp) -> MCPServer[DatacronApp]:
             settings=app.settings,
         )
         index_read_only = not app.write_policy.writes_allowed
-        await app.store.open(db_path, read_only=index_read_only)
+        from datacron.indexing.fts5_store import is_index_damaged  # noqa: PLC0415
+
+        try:
+            await app.store.open(db_path, read_only=index_read_only)
+        except sqlite3.DatabaseError as exc:
+            if is_index_damaged(exc):
+                _LOGGER.error(
+                    "The search index at %s is damaged. Close the AI assistants, "
+                    "then run `datacron reindex`.",
+                    db_path,
+                )
+            raise
         _LOGGER.info(
             "FTS5 store opened at %s (read_only=%s)",
             db_path,
