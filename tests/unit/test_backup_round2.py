@@ -21,7 +21,7 @@ import logging
 import os
 import shutil
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import pytest
@@ -134,7 +134,9 @@ def test_dots_as_whole_names_and_a_relative_target_still_work(
 
 
 def _refusal(path: Path) -> PermissionError:
-    return PermissionError(13, "refused", f"{_PREFIX}{path}")
+    # The prefix stands before a drive or a share only: elsewhere, a drive is named.
+    named = path if sys.platform == "win32" else PureWindowsPath("C:/") / path.name
+    return PermissionError(13, "refused", f"{_PREFIX}{named}")
 
 
 def _assert_plain(text: str) -> None:
