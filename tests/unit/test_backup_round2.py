@@ -30,6 +30,7 @@ from datacron.backup import BackupError
 from datacron.backup import restore as restore_module
 from datacron.backup import runner as runner_module
 from datacron.backup.archive import snapshot_vault, write_archive
+from datacron.backup.destinations import resolve_destination
 from datacron.backup.restore import import_archive
 from datacron.backup.status import failure_of
 from datacron.companion import backups
@@ -369,3 +370,72 @@ def test_an_archive_typed_with_the_prefix_is_named_plain(tmp_path: Path, damaged
 
     assert str(archive) in done.output.replace("\n", "")
     assert _PREFIX not in done.output
+
+
+# A path typed with the prefix: named plain on success, and judged like the plain one.
+
+
+@_ON_WINDOWS
+def test_successes_name_a_typed_archive_plain(tmp_path: Path) -> None:
+    source = _configured(tmp_path)
+    flags = ["--vault", source.vault]
+    first, second = tmp_path / "first.zip", tmp_path / "second.zip"
+
+    text = _invoke("export", f"{_PREFIX}{first}", *flags, "--without-docs").output
+    exported = _invoke("export", f"{_PREFIX}{second}", *flags, "--without-docs", "--json")
+    checked = _invoke("backup", "verify", f"{_PREFIX}{first}").output
+    as_json = _invoke("backup", "verify", f"{_PREFIX}{first}", "--json")
+    dry = ["import", f"{_PREFIX}{first}", "--vault", f"{_PREFIX}{tmp_path}\\new", "--dry-run"]
+    imported = _invoke(*dry).output
+    imported_json = _invoke(*dry, "--json").output
+
+    for output, named in ((text, first), (checked, first), (imported, first)):
+        assert str(named) in output.replace("\n", "")
+    assert json.loads(exported.stdout)["archive"] == str(second)
+    assert json.loads(as_json.stdout)["archive"] == str(first)
+    for output in (text, exported.output, checked, as_json.output, imported, imported_json):
+        assert "?" not in output
+
+
+@_ON_WINDOWS
+def test_an_export_into_the_vault_is_refused_with_the_prefix_too(tmp_path: Path) -> None:
+    source = _configured(tmp_path)
+    inside = source.vault / "inside.zip"
+
+    done = _invoke(
+        "export", f"{_PREFIX}{inside}", "--vault", source.vault, "--without-docs", expect=1
+    )
+
+    expected = t("backup.error.inside_vault", path=str(inside), vault=str(source.vault))
+    assert expected.replace("\n", "") in done.output.replace("\n", "")
+    assert not inside.exists()
+
+
+@_ON_WINDOWS
+def test_a_destination_in_the_vault_is_refused_with_the_prefix_too(tmp_path: Path) -> None:
+    source = _configured(tmp_path)
+    inside = source.vault / "saves"
+
+    done = _invoke(
+        "backup",
+        "configure",
+        "--destination",
+        f"{_PREFIX}{inside}",
+        "--vault",
+        source.vault,
+        expect=1,
+    )
+
+    expected = t("backup.error.inside_vault", path=str(inside), vault=str(source.vault))
+    assert expected.replace("\n", "") in done.output.replace("\n", "")
+    assert not inside.exists()
+
+
+@_ON_WINDOWS
+def test_a_destination_typed_with_the_prefix_is_the_plain_folder(tmp_path: Path) -> None:
+    folder = tmp_path / "saves"
+
+    assert resolve_destination(f"{_PREFIX}{folder}") == folder
+    # A volume has no plain form: the prefix is part of its name.
+    volume = f"{_PREFIX}Volume{{00000000-0000-0000-0000-000000000000}}\\saves"
+    assert str(resolve_destination(volume)) == volume

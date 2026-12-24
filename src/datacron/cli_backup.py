@@ -134,6 +134,7 @@ from datacron.core.paths import (
     is_within,
     openable_path,
     sidecar_vault_config,
+    strip_extended_length_prefix,
     strip_prefix_from_error,
 )
 from datacron.core.security import SecretRedactor
@@ -388,6 +389,8 @@ def export_command(
     with _reported(), stopping_on_abort(t("cli.backup.export_cancelled")):
         sources, notices, settings = _bound_sources(vault, memory_vault)
         _check_documents_option(include_docs, sources)
+        # A typed extended-length prefix is dropped: the file is judged like the plain one.
+        output = strip_extended_length_prefix(output)
         # Refused before the question, or it would have to be answered again.
         export_target(output, sources)
         if include_docs is None and not as_json and _interactive():
@@ -441,6 +444,7 @@ def export_command(
 def _show_verdict(manifest: Manifest, path: Path) -> None:
     """Say once, and first, what a checked archive holds; the details follow."""
     count = len(manifest.files)
+    path = strip_extended_length_prefix(path)
     if manifest.incomplete:
         missing = len(manifest.problems)
         message = t(
@@ -1801,7 +1805,7 @@ def verify_command(
             notices = [item.notice for item in manifest.emptied]
             _echo_json(
                 {
-                    "archive": str(path),
+                    "archive": str(strip_extended_length_prefix(path)),
                     "valid": True,
                     "files": len(manifest.files),
                     "created": manifest.created,
