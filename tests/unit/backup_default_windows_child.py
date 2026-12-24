@@ -19,7 +19,6 @@ Windows left at its default gives every program. The registry is never touched.
 
 from __future__ import annotations
 
-import _winapi
 import ctypes
 import json
 import os
@@ -54,12 +53,20 @@ _PEB_BIT_FIELD = 3
 
 
 def _turn_long_paths_off() -> None:
-    ntdll = ctypes.WinDLL("ntdll")
-    ntdll.RtlGetCurrentPeb.restype = ctypes.c_void_p
-    ntdll.RtlAreLongPathsEnabled.restype = ctypes.c_ubyte
-    field = ctypes.c_ubyte.from_address(ntdll.RtlGetCurrentPeb() + _PEB_BIT_FIELD)
-    field.value &= ~_LONG_PATHS_BIT & 0xFF
-    assert ntdll.RtlAreLongPathsEnabled() == 0
+    if sys.platform == "win32":
+        ntdll = ctypes.WinDLL("ntdll")
+        ntdll.RtlGetCurrentPeb.restype = ctypes.c_void_p
+        ntdll.RtlAreLongPathsEnabled.restype = ctypes.c_ubyte
+        field = ctypes.c_ubyte.from_address(ntdll.RtlGetCurrentPeb() + _PEB_BIT_FIELD)
+        field.value &= ~_LONG_PATHS_BIT & 0xFF
+        assert ntdll.RtlAreLongPathsEnabled() == 0
+
+
+def _junction(link: Path, target: Path) -> None:
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
 
 
 def _wide(path: Path) -> Path:
@@ -202,7 +209,7 @@ def long_archive_path(root: Path) -> None:
     verify_named_archive(str(far))
     # A link given as a target is seen, however long its path.
     link = root / ("z" * 120) / ("j" * 130)
-    _winapi.CreateJunction(str(_wide(root / "s")), str(_wide(link)))
+    _junction(_wide(link), _wide(root / "s"))
     with pytest.raises(BackupError) as refused:
         import_archive(far, link, None, Settings())
     os.rmdir(_wide(link))
