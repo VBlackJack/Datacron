@@ -24,7 +24,7 @@ import os
 import re
 import shutil
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 from uuid import uuid4
@@ -76,7 +76,7 @@ class ImportResult:
     restored: bool
     renamed: tuple[tuple[str, str], ...] = ()
     merged_folders: tuple[tuple[str, str], ...] = ()
-    # Restored files a program cannot open while long paths are off.
+    # Restored files, or files to restore, a program cannot open while long paths are off.
     over_path_limit: int = 0
 
 
@@ -140,6 +140,16 @@ def _count_over_limit(extracted: Path, target: Path) -> int:
         is_over_path_limit(str(target / Path(folder).relative_to(extracted) / name))
         for folder, _folders, names in os.walk(extracted)
         for name in names
+    )
+
+
+def _count_expected(result: ImportResult) -> int:
+    """Count the files of the manifest a plain program would not open once restored."""
+    if not long_paths_off():
+        return 0
+    return sum(
+        is_over_path_limit(str(role_path(result, entry.role, entry.path)))
+        for entry in result.manifest.files
     )
 
 
@@ -207,7 +217,8 @@ def import_archive(
         raise BackupError("backup.error.memory_target_refused")
     vault_root, memory_root = _checked_targets(vault, memory_vault, live_roots)
     if dry_run:
-        return ImportResult(manifest, vault_root, memory_root, restored=False)
+        checked = ImportResult(manifest, vault_root, memory_root, restored=False)
+        return replace(checked, over_path_limit=_count_expected(checked))
 
     targets = [vault_root] if memory_root is None else [vault_root, memory_root]
     created: list[Path] = []

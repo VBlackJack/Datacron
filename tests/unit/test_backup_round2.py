@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import logging
 import os
 import shutil
 import sys
@@ -455,3 +456,55 @@ def test_the_way_out_follows_the_count_of_long_files(
     text = page.read_text(encoding="utf-8")
 
     assert text.index(listed) < text.index(way_out) < text.index(destination)
+
+
+@pytest.mark.parametrize("off", [True, False])
+def test_a_dry_run_counts_what_plain_programs_would_not_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, off: bool
+) -> None:
+    archive = _archive(tmp_path, dual=True)
+    monkeypatch.setattr(restore_module, "long_paths_off", lambda: off)
+    base = _deep(tmp_path)
+    targets = ["--vault", str(base / "docs"), "--memory-vault", str(base / "memory")]
+
+    said = _invoke("import", str(archive), *targets, "--dry-run")
+    body = json.loads(_invoke("import", str(archive), *targets, "--dry-run", "--json").stdout)
+
+    assert not (tmp_path / ("t" * 120)).exists()
+    assert body["over_path_limit"] == (body["files"] if off else 0)
+    expected = t("backup.notice.long_paths_expected", count=body["files"])
+    assert (expected in said.output) is off
+    assert t("backup.notice.long_paths", count=body["files"]) not in said.output
+
+
+@_ON_WINDOWS
+def test_the_log_of_an_import_shows_plain_paths(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    archive = _archive(tmp_path)
+
+    with caplog.at_level(logging.INFO):
+        import_archive(archive, tmp_path / "r", None, Settings())
+
+    assert "already present" in caplog.text
+    assert _PREFIX not in caplog.text
+
+
+@pytest.mark.parametrize(("off", "deep"), [(True, False), (False, True)])
+def test_an_index_failure_not_explained_by_the_length_keeps_its_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, off: bool, deep: bool
+) -> None:
+    archive = _archive(tmp_path)
+    monkeypatch.setattr(cli_backup, "long_paths_off", lambda: off, raising=False)
+
+    async def fail(*_: object, **__: object) -> None:
+        raise OSError("no space left")
+
+    monkeypatch.setattr(cli_backup, "rebuild_index_atomic", fail)
+    target = _deep(tmp_path) / "a" if deep else tmp_path / "r"
+    try:
+        said = _invoke("import", str(archive), "--vault", str(target))
+
+        assert t("backup.notice.index_failed", detail="no space left") in said.output
+    finally:
+        _delete_deep(tmp_path)

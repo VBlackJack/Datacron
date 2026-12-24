@@ -2360,6 +2360,8 @@
       "restored_pending": "The archive holds a pending operation, restored as is. Run 'datacron ops inspect' on the restored vault.",
       "restored_without_history": "This archive has no previous versions of notes: earlier changes can no longer be reverted.",
       "long_paths": "Files restored with a path too long for this Windows: {count}; Datacron and other programs cannot open them until long paths are allowed, or import again into a shorter folder.",
+      "long_paths_expected": "Files that would be restored with a path too long for this Windows: {count}; Datacron and other programs would not be able to open them until long paths are allowed, or import into a shorter folder.",
+      "index_path_too_long": "Files are restored but the index was not built: the folder's path is too long for the search index on this Windows. Import again into a shorter folder such as C:\\Vault, or allow long paths and then run 'datacron reindex'.",
       "index_failed": "Files are restored but the index was not built ({detail}). Run 'datacron reindex'.",
       "folders_merged": "{name} and {other} are one folder on this disk: their files were restored together.",
       "renamed": "{name} was restored as {restored}: this disk cannot hold both names.",

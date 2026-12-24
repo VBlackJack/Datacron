@@ -19,6 +19,7 @@ import asyncio
 import ctypes
 import json
 import os
+import sqlite3
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
@@ -133,15 +134,18 @@ from datacron.core.config import (
 )
 from datacron.core.logger import get_logger
 from datacron.core.paths import (
+    is_over_path_limit,
     is_within,
+    long_paths_off,
     openable_path,
+    sidecar_index_db,
     sidecar_vault_config,
     strip_extended_length_prefix,
     strip_prefix_from_error,
 )
 from datacron.core.security import SecretRedactor
 from datacron.core.vault_writer import VaultLockBusyError
-from datacron.indexing.rebuild import rebuild_index_atomic
+from datacron.indexing.rebuild import longest_rebuild_path, rebuild_index_atomic
 from datacron.installers.env_merge import ENV_MEMORY_ROOT, ENV_VAULT_ROOT
 from datacron.secret_scan import read_bounded_note_bytes, scan_note_bytes_for_secrets
 from datacron.setup_wizard import (
@@ -172,6 +176,7 @@ _LOGGER = get_logger("cli.backup")
 EXIT_BACKUP_INCOMPLETE: Final[int] = 3
 # Another run held the vault: nothing was written, and nothing failed.
 EXIT_BACKUP_BUSY: Final[int] = 4
+_INDEX_PATH_TOO_LONG: Final[str] = "backup.notice.index_path_too_long"
 _PRINTED_CLIENT: Final[str] = "all"
 _PRINTED_SCOPE: Final[str] = "user"
 _SIZE_UNITS: Final[tuple[str, ...]] = ("bytes", "kilobytes", "megabytes", "gigabytes")
@@ -484,6 +489,17 @@ def _restored_settings(result: ImportResult) -> Settings:
     )
 
 
+def _index_path_too_long(result: ImportResult) -> bool:
+    """Whether this Windows leaves the index of the restored vault no room."""
+    if not long_paths_off():
+        return False
+    database = sidecar_index_db(
+        result.vault_root, memory_root=result.memory_root or result.vault_root
+    )
+    paths = (result.vault_root, longest_rebuild_path(database))
+    return any(is_over_path_limit(str(path)) for path in paths)
+
+
 def _rebuild(result: ImportResult) -> tuple[int | None, str | None]:
     """Build the index of the restored vault; a failure leaves the restored files in place."""
     try:
@@ -493,6 +509,8 @@ def _rebuild(result: ImportResult) -> tuple[int | None, str | None]:
             rebuild_index_atomic(result.vault_root, settings, config or VaultConfig())
         )
     except Exception as exc:  # the restore succeeded; report and name the command to run
+        if isinstance(exc, OSError | sqlite3.Error) and _index_path_too_long(result):
+            return None, t(_INDEX_PATH_TOO_LONG)
         return None, strip_prefix_from_error(exc)
     return int(stats["reindexed_notes"]), None
 
@@ -589,7 +607,8 @@ def _show_import_warnings(result: ImportResult) -> None:
         params = {"name": printable(name), "other": printable(other)}
         _warn([Notice("backup.notice.folders_merged", params)])
     if result.over_path_limit:
-        _warn([Notice("backup.notice.long_paths", {"count": result.over_path_limit})])
+        key = "long_paths" if result.restored else "long_paths_expected"
+        _warn([Notice(f"backup.notice.{key}", {"count": result.over_path_limit})])
     if manifest.pending_operation:
         _warn([Notice("backup.notice.restored_pending")])
         if result.restored:
@@ -610,7 +629,10 @@ def _show_restored(
     if index_error is None:
         typer.echo(t("cli.backup.indexed", count=notes))
     else:
-        _warn([Notice("backup.notice.index_failed", {"detail": index_error})])
+        # The cause Datacron names itself is a whole sentence; anything else is a detail.
+        named = index_error == t(_INDEX_PATH_TOO_LONG)
+        failed = Notice("backup.notice.index_failed", {"detail": index_error})
+        _warn([Notice(_INDEX_PATH_TOO_LONG) if named else failed])
         _show_command(("datacron", "reindex"), result.vault_root, result.memory_root)
     for message in client_messages:
         typer.secho(message, fg=typer.colors.YELLOW, err=True)
