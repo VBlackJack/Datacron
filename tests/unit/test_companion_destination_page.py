@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from datacron.companion.api import companion_i18n_bundle
+from datacron.companion.ui import render_companion_html
 
 from .test_audit_20261221_companion import _run_page, needs_node
 
@@ -346,3 +347,236 @@ out.said = said("backup-result");
     )
 
     assert out["said"] == f"Backup written. {_HOME['backup_eject']}"
+
+
+def test_the_review_says_what_stays_and_what_will_follow(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        """
+answer = (body) => [200, synced(body.destination, {
+  documents: { count: 0, bytes: 0, chosen: true }, other_disk: { count: 2 },
+  local_stay: "C:/Local",
+  left_behind: { count: 1, folder: "D:/Old", others: [{ count: 3, folder: "C:/Older" }] } })];
+show(card());
+await click("btn-backup-choose");
+await click("btn-backup-dest-check");
+out.facts = facts();
+out.documents = [byId("row-backup-docs").hidden, byId("chk-backup-docs").checked,
+  said("backup-docs-label")];
+""",
+    )
+
+    for fact in (
+        _WORDS["review_git_none"],
+        _WORDS["review_docs_later"],
+        _WORDS["review_other_disk_other"].format(count=2),
+        _WORDS["review_local_stay"].format(local="C:/Local"),
+        "1 earlier archive stays in D:/Old: nothing is deleted.",
+        "3 earlier archives stay in C:/Older: nothing is deleted.",
+    ):
+        assert fact in out["facts"]
+    assert out["documents"] == [False, True, _WORDS["docs_label_none"]]
+
+
+def test_the_review_never_calls_light_archives_complete(tmp_path: Path) -> None:
+    for locale, word in (("en", "complete"), ("fr", "compl")):
+        assert word not in companion_i18n_bundle(locale)["backups"]["review_kept"]
+
+
+def test_the_line_of_a_synced_folder_that_is_away_names_the_complete_copy(
+    tmp_path: Path,
+) -> None:
+    out = _page(
+        tmp_path,
+        """
+const when = "2026-12-20T10:00:00+00:00";
+show(card({ away: { normal: true, tried_at: null }, place: "absent",
+  destination: { path: "P:/Saved", synced: true, light: true, local_folder: "C:/Local" },
+  last_known: { date: when, folder: "P:/Saved", only_local: false },
+  last_copy: { date: when, folder: "C:/Local", only_local: true } }));
+out.last = said("backup-last");
+""",
+    )
+
+    assert "on this computer only, in C:/Local." in out["last"]
+    assert "P:/Saved" not in out["last"]
+
+
+def test_the_answers_are_locked_while_an_action_runs(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        """
+const boxes = ["rad-backup-uploads-yes", "rad-backup-uploads-no", "chk-backup-docs",
+  "chk-backup-yes"];
+const locked = () => boxes.map((id) => byId(id).disabled);
+answer = (body) => { out.during = locked(); return [200, review(body.destination,
+  { uploads: body.uploads, documents: { count: 2, bytes: 10,
+    chosen: body.documents !== false } })]; };
+show(card());
+await click("btn-backup-choose");
+await click("btn-backup-dest-check");
+out.after = locked();
+await change("rad-backup-uploads-no", true);
+// Changed with no check, as when the panel was busy: what is on screen is checked first.
+byId("rad-backup-uploads-no").checked = false;
+byId("rad-backup-uploads-yes").checked = true;
+await click("btn-backup-dest-save");
+out.saved = sent("/api/backup/destination").length;
+out.again = sent("/api/backup/destination/check").pop().uploads;
+byId("chk-backup-docs").checked = false;
+await click("btn-backup-dest-save");
+out.documents = [sent("/api/backup/destination").length,
+  sent("/api/backup/destination/check").pop().documents];
+""",
+    )
+
+    assert out["during"] == [True, True, True, True]
+    assert out["after"] == [False, False, False, False]
+    assert (out["saved"], out["again"]) == (0, True)
+    assert out["documents"] == [0, False]
+
+
+def test_a_proposal_pressed_during_a_check_changes_nothing(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        """
+show(card());
+await click("btn-backup-choose");
+answer = (body) => {
+  const row = byId("backup-dest-rows").children[1];
+  row.listeners.click.forEach((fn) => fn());
+  out.field = byId("inp-backup-dest").value;
+  renderBackupProposals();
+  out.drawn = byId("backup-dest-rows").children.map((b) => b.disabled);
+  return [200, review(body.destination)];
+};
+await click("btn-backup-dest-check");
+out.title = said("backup-review-title");
+out.enabled = byId("backup-dest-rows").children.map((b) => b.disabled);
+out.checks = sent("/api/backup/destination/check").length;
+answer = (body) => {
+  byId("inp-backup-dest").listeners.input.forEach((fn) => fn());
+  return [200, review(body.destination)];
+};
+await click("btn-backup-dest-check");
+out.stale = byId("backup-review").hidden;
+""",
+    )
+
+    assert out["field"] == "H:/Saved"
+    assert out["drawn"] == [True, True]
+    assert out["enabled"] == [False, False]
+    assert out["title"].endswith("H:/Saved")
+    assert out["checks"] == 1
+    assert out["stale"] is True
+
+
+def test_looking_again_keeps_its_button_and_says_what_it_found(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        """
+const list = routes["/api/backup/destinations"];
+show(card());
+await click("btn-backup-choose");
+out.first = [byId("backup-dest-none").hidden, said("backup-dest-none")];
+routes["/api/backup/destinations"] = () => {
+  out.during = [byId("btn-backup-dest-again").hidden, said("backup-dest-status")];
+  return list();
+};
+await click("btn-backup-dest-again");
+out.after = [byId("btn-backup-dest-again").hidden, said("backup-dest-status")];
+routes["/api/backup/destinations"] = () => [200, { current: null, look_again: true,
+  example: "E:/x", rows: [] }];
+await click("btn-backup-dest-again");
+out.none = [said("backup-dest-status"), said("backup-dest-none")];
+out.rows = byId("backup-dest-rows").getAttribute("tabindex");
+""",
+    )
+
+    assert out["first"] == [False, _WORDS["choose_missing"]]
+    assert out["during"] == [False, _WORDS["choose_loading"]]
+    assert out["after"] == [False, "2 folders are proposed."]
+    assert out["none"] == [_WORDS["choose_none"], _WORDS["choose_none"]]
+    assert "unlock" in _WORDS["choose_none"]
+
+
+def test_the_box_of_the_proposals_can_take_the_focus() -> None:
+    html = render_companion_html("t", i18n=companion_i18n_bundle("en"), nonce="n")
+
+    assert '<div id="backup-dest-rows" tabindex="-1"></div>' in html
+
+
+def test_a_folder_that_is_back_is_told_in_the_past(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        """
+const when = "2026-12-20T10:00:00+00:00";
+show(card({ state: "failed", way_out: "retry", reason: "[WinError -2144272384]",
+  last_error_at: when, back: { tried_at: when } }));
+out.read = [said("backup-status"), said("backup-badge"), byId("backup-badge").className,
+  byId("backup-status").getAttribute("role"), buttons()[0]];
+""",
+    )
+
+    text, badge, kind, role, run = out["read"]
+    assert text.startswith("A backup tried on ")
+    assert text.endswith(_HOME["backup_back"])
+    assert "WinError" not in text
+    assert (badge, kind, role) == ("Folder found", "badge", None)
+    assert run == ["Back up now", "btn btn-primary"]
+
+
+def test_a_folder_never_accepted_offers_the_review_and_no_run(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        """
+show(card({ unaccepted: true }));
+out.shown = [said("backup-status"), buttons()];
+show(card({ unaccepted: true }), true);
+out.readOnly = [said("backup-status"), buttons()];
+""",
+    )
+
+    assert out["shown"][0] == _HOME["backup_unaccepted"]
+    run, accept, _choose = out["shown"][1]
+    assert run is None
+    assert accept == ["", "btn btn-primary"]
+    assert out["readOnly"] == [_HOME["backup_unaccepted"], [None, None, None]]
+
+
+def test_read_only_mode_names_no_button_in_any_state(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        """
+const when = "2026-12-20T10:00:00+00:00";
+const tried = { normal: false, tried_at: when };
+const views = {
+  none: { state: "none", can_choose: true, command: "datacron backup configure" },
+  waiting: card({ state: "waiting" }),
+  late: card({ state: "late", late: true }),
+  incomplete: card({ state: "incomplete", problems: 2, late: true, away: tried }),
+  away: card({ state: "failed", way_out: "retry", away: tried, place: "absent" }),
+  destination: card({ state: "failed", way_out: "destination", reason: "Inside." }),
+  retry: card({ state: "failed", way_out: "retry", reason: "Full." }),
+  back: card({ state: "failed", way_out: "retry", back: { tried_at: when } }),
+  documents: card({ documents_excluded: true, docs_command: "datacron backup configure" })
+};
+Object.keys(views).forEach((name) => {
+  show(views[name], true);
+  out[name] = [["backup-status", "backup-destination", "backup-last", "backup-scope"]
+    .map(said).join(" "), byId("row-backup-run").hidden];
+});
+""",
+    )
+
+    named = [
+        _HOME["backup_run"],
+        _HOME["backup_retry"],
+        _HOME["backup_choose"],
+        _HOME["backup_change"],
+        _HOME["backup_accept"],
+    ]
+    assert len(out) == 9
+    for state, (text, hidden) in out.items():
+        assert hidden is True, state
+        assert not [label for label in named if label in text], state
