@@ -116,6 +116,9 @@ d'abord écrite sous un nom temporaire, plus long de 42 caractères que le sien.
 longs, garde le dossier d'une sauvegarde régulière sous environ 160 caractères, et le chemin complet
 d'une archive d'`export` sous environ 210.
 
+`import` dit alors combien de fichiers restaurés sont dans ce cas (`over_path_limit` avec
+`--json`).
+
 Pour l'éviter, restaure dans un dossier court comme `C:\Coffre`. Sinon autorise les chemins longs,
 redémarre, et lance `datacron reindex`.
 
@@ -216,6 +219,10 @@ Sur le nouvel ordinateur :
 datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Notes\memory --dry-run
 datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Notes\memory
 ```
+
+   Sous Windows, `import` refuse une cible dont un nom de dossier finit par une espace ou un point,
+   que ce dossier existe ou non : les autres programmes le retireraient et ouvriraient le dossier
+   voisin.
 
 5. Fais pointer tes clients sur les dossiers restaurés.
    - **Installé avec l'installeur Windows :** relance l'installeur.
