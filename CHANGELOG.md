@@ -9,6 +9,11 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+### Changed
+
+- **The Companion does not start a backup when the disk or share of its folder is not there**: an unplugged or locked disk is said as such and no failure is recorded. A folder missing from a disk that is there is still reported as a failed backup. A synced folder that keeps a complete copy on this computer still gets that copy.
+- **The Companion words the refusals of a backup for the panel**, without a command to type: a synced folder that has not been accepted, a folder that is not there or is not the prepared one, a folder refused by your organization.
+
 ### Fixed
 
 - **The Companion no longer says that all is well after it has met a damaged search index**: when an update, a search or a diagnosis finds the damage, the Home and Vaults & Index pages name it without a Refresh, and an earlier result of Diagnostics is no longer kept. The panel forgets this damage when it closes, when the index is rebuilt, when the index file has changed and a full check finds nothing, or, for damage that only a check had found, when a new diagnosis finds nothing.
