@@ -5162,8 +5162,9 @@ async function loadBackupProposals(again) {
   } catch (err) {
     if (asked === BACKUP_CHOICE_ASKED) {
       if (again) status.textContent = "";
-      document.getElementById("btn-backup-dest-again").removeAttribute("aria-disabled");
-      renderLoadFailure(document.getElementById("backup-dest-rows"), loadBackupProposals);
+      // Kept: a card drawn again must not say that a search is still running.
+      BACKUP_CHOICE = { failed: true };
+      renderBackupProposals();
     }
     return;
   }
@@ -5200,6 +5201,13 @@ function backupProposal(row) {
 function renderBackupProposals() {
   const list = BACKUP_CHOICE;
   const box = document.getElementById("backup-dest-rows");
+  if (list && list.failed) {
+    renderLoadFailure(box, loadBackupProposals);
+    document.getElementById("btn-backup-dest-again").removeAttribute("aria-disabled");
+    setLine("backup-dest-none", "");
+    setLine("backup-dest-hint", "");
+    return;
+  }
   if (list) box.replaceChildren(...list.rows.map(backupProposal));
   else box.textContent = i18nText("backups.choose_loading");
   // A locked disk is left out of the list without a word: say what to do about one.

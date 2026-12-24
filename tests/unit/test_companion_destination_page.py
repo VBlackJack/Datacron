@@ -27,6 +27,7 @@ pytestmark = needs_node
 
 _HOME: dict[str, str] = companion_i18n_bundle("en")["home"]
 _WORDS: dict[str, str] = companion_i18n_bundle("en")["backups"]
+_APP: dict[str, str] = companion_i18n_bundle("en")["app"]
 
 # A card with a backup on a disk, the answers of the three routes and a few helpers.
 _SETUP = r"""
@@ -346,6 +347,33 @@ out.open = byId("backup-choice").hidden;
     assert out["bar"].endswith("The vault changed.")
     assert out["checks"] == 2
     assert out["open"] is True
+
+
+def test_a_failed_search_stays_said_when_the_card_is_drawn_again(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        """
+const list = routes["/api/backup/destinations"];
+routes["/api/backup/destinations"] = () => [500, { error: "no list" }];
+show(card());
+await click("btn-backup-choose");
+const read = () => [byId("backup-dest-rows").children.map((c) => c.textContent),
+  byId("btn-backup-dest-again").getAttribute("aria-disabled") || null];
+out.failed = read();
+STATE.backup = card();
+await redrawBackup();
+out.redrawn = read();
+routes["/api/backup/destinations"] = list;
+byId("backup-dest-rows").children[1].listeners.click.forEach((fn) => fn());
+await settle();
+out.retried = byId("backup-dest-rows").children.length;
+""",
+    )
+
+    failed = [[_APP["load_failed"], _APP["retry"]], None]
+    assert out["failed"] == failed
+    assert out["redrawn"] == failed
+    assert out["retried"] == 2
 
 
 def test_the_question_must_be_answered_and_a_changed_setting_checks_again(
