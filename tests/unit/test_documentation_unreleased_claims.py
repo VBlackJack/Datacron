@@ -148,6 +148,11 @@ def _flat(relative: str) -> str:
             "also from the search",
         ),
         (
+            "for an empty index file. - **",
+            "Damage inside the full-text data alone is not seen by those two pages, "
+            '"Update the index", `datacron index` or `setup`',
+        ),
+        (
             "after `--reset` or `--force`, it still names the copy",
             "after `--reset`, `--force` or a team template (`--from-template`) replaced the "
             "file, it still names the copy",
