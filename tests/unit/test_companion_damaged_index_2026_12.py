@@ -742,7 +742,7 @@ out.sent = calls.filter((c) => c[0] === "/api/sync").length;
 
 def _count_checks(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     checked: list[Path] = []
-    real = companion_api.quick_check_index
+    real = doctor.quick_check_index
 
     def counted(db_path: Path) -> str | None:
         checked.append(db_path)

@@ -1683,8 +1683,8 @@ def _validate_runtime_topology(
         raise ConfigValidationError(message) from exc
 
 
-# The last index this process checked and found healthy: (path, size, mtime in ns).
-_HEALTHY_INDEX: tuple[str, int, int] | None = None
+# The last index this process checked and found healthy: path to (size, mtime in ns).
+_HEALTHY_INDEX: dict[str, tuple[int, int]] = {}
 
 
 async def _read_index_stats(
@@ -1699,7 +1699,6 @@ async def _read_index_stats(
     against the assistants: with ``trust_last_check``, a file that has not moved since
     it was found healthy is only counted. A damaged verdict is never remembered.
     """
-    global _HEALTHY_INDEX
     empty: dict[str, Any] = {"note_count": 0, "chunk_count": 0, "generation": 0}
     damaged: dict[str, Any] = {**empty, "problem": _INDEX_PROBLEM_DAMAGED}
     db_path = None if vault_root is None else sidecar_index_db(vault_root, settings=settings)
@@ -1709,15 +1708,16 @@ async def _read_index_stats(
     try:
         # Taken before the reads: a change during the check is seen the next time.
         status = db_path.stat()
-        seen = (str(db_path), status.st_size, status.st_mtime_ns)
+        seen = (status.st_size, status.st_mtime_ns)
         await store.open(db_path, read_only=True)
         stats = await store.stats()
         # The counts read a few pages only: damage elsewhere would read as ready.
-        if not (trust_last_check and seen == _HEALTHY_INDEX):
+        if not (trust_last_check and _HEALTHY_INDEX.get(str(db_path)) == seen):
             if await asyncio.to_thread(quick_check_index, db_path) is not None:
-                _HEALTHY_INDEX = None
+                _HEALTHY_INDEX.clear()
                 return damaged
-            _HEALTHY_INDEX = seen
+            _HEALTHY_INDEX.clear()
+            _HEALTHY_INDEX[str(db_path)] = seen
         return {
             "note_count": stats.note_count,
             "chunk_count": stats.chunk_count,
@@ -1726,7 +1726,7 @@ async def _read_index_stats(
     except (ValueError, sqlite3.DatabaseError) as exc:
         # A value that does not read is damage too.
         if isinstance(exc, ValueError) or is_index_unreadable(exc):
-            _HEALTHY_INDEX = None
+            _HEALTHY_INDEX.clear()
             return damaged
         # An empty file holds no index at all: an update creates it.
         if is_index_without_tables(exc):
