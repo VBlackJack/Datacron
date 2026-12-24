@@ -486,6 +486,6 @@ note; an empty successful result means the pattern did not produce a visible mat
 - Run `datacron stats` for local read-only adoption, `vault_config_valid`/`index_error` health, freshness distribution, and admitted operation-journal counts (`--json` supported, zero outbound telemetry).
 - Run `datacron demo` to execute a self-contained 4-step sandbox walkthrough with automatic cleanup.
 - Run `datacron audit export --format json|csv` to export sanitized operation metadata for compliance reviews (`--until YYYY-MM-DD` inclusive through end-of-day UTC; JSON reports accurate `chain_verified` for v1/v2 journals and redacted `request_key_hash`; CSV neutralizes spreadsheet formula prefixes).
-- Run `datacron glossary import <file>` to import internal acronyms, phrases, and synonyms from CSV (with or without UTF-8 BOM), YAML, or JSON into `.datacron/VAULT.yaml` under CAS protection.
+- Run `datacron glossary import <file>` to import internal acronyms, phrases, and synonyms from CSV (with or without UTF-8 BOM), YAML, or JSON into `.datacron/VAULT.yaml` under CAS protection. If that file holds comments, the previous one is kept as `VAULT.yaml.datacron-backup` (later copies get a date).
 - Run `datacron setup --from-template <file>` to initialize workspaces from a versioned YAML team template.
 - See the [Enterprise adoption guide](enterprise-adoption.md) for deployment presets (`--preset enterprise-readonly` and `--preset team-runbook`).

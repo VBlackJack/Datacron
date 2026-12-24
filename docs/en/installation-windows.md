@@ -200,7 +200,8 @@ If a Datacron configuration already exists in the chosen vault, the installer of
   the Dual-Vault layout of your client entries unless you change them on the other pages.
 - **Reset these settings to the default ones**: erases the configuration (`VAULT.yaml`) and the
   index and starts again from the default settings: your synonyms and folder rules are erased. The
-  index is rebuilt at once if **Index my notes now (recommended)** is ticked. **Preserved**: your
+  previous `VAULT.yaml` is kept beside it as `VAULT.yaml.datacron-backup` (a later copy gets a
+  date). The index is rebuilt at once if **Index my notes now (recommended)** is ticked. **Preserved**: your
   `.md` notes, the stable note identities, the history and the audit log.
 
 About the folders and the write box on a reinstall:

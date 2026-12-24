@@ -213,7 +213,8 @@ Si une configuration Datacron existe déjà dans le vault choisi, l'installeur p
   disposition Dual-Vault de tes entrées clientes, sauf si tu les modifies sur les autres pages.
 - **Réinitialiser ces réglages (valeurs par défaut)** : efface la configuration (`VAULT.yaml`) et
   l'index et repart des réglages par défaut : tes synonymes et tes règles de dossiers sont effacés.
-  L'index est reconstruit tout de suite si **Indexer mes notes maintenant (recommandé)** est coché.
+  Le `VAULT.yaml` précédent est conservé à côté sous le nom `VAULT.yaml.datacron-backup` (une
+  copie suivante porte une date). L'index est reconstruit tout de suite si **Indexer mes notes maintenant (recommandé)** est coché.
   Sont **préservés** : tes notes `.md`, l'identité stable des notes, l'historique et le journal
   d'audit.
 

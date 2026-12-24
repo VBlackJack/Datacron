@@ -510,6 +510,6 @@ note indexée admise ; un succès vide signifie que le motif n'a produit aucun r
 - Exécuter `datacron stats` pour afficher localement les métriques d'adoption, l'état `vault_config_valid`/`index_error`, la fraîcheur et les compteurs admis du journal d'opérations (`--json` disponible, sans aucune télémétrie sortante).
 - Exécuter `datacron demo` pour lancer une démonstration autonome en 4 étapes dans un bac à sable nettoyé automatiquement.
 - Exécuter `datacron audit export --format json|csv` pour exporter les métadonnées d'opérations assainies en revue de conformité (`--until YYYY-MM-DD` inclusif jusqu'à fin de journée UTC ; le JSON fournit `chain_verified` exact v1/v2 et `request_key_hash` expurgé ; le CSV neutralise les formules).
-- Exécuter `datacron glossary import <fichier>` pour importer des acronymes, locutions et synonymes depuis CSV (avec ou sans BOM UTF-8), YAML ou JSON dans `.datacron/VAULT.yaml` sous protection CAS.
+- Exécuter `datacron glossary import <fichier>` pour importer des acronymes, locutions et synonymes depuis CSV (avec ou sans BOM UTF-8), YAML ou JSON dans `.datacron/VAULT.yaml` sous protection CAS. Si ce fichier contient des commentaires, le précédent est conservé sous le nom `VAULT.yaml.datacron-backup` (les copies suivantes portent une date).
 - Exécuter `datacron setup --from-template <fichier>` pour initialiser un poste à partir d'un gabarit YAML d'équipe versionné.
 - Voir le [Guide d'adoption en entreprise](enterprise-adoption.md) pour les presets de déploiement (`--preset enterprise-readonly` et `--preset team-runbook`).

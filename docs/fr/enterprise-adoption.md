@@ -74,6 +74,11 @@ datacron template validate .\team-template.yaml --json
 datacron policy validate .\policy.yaml --json
 ```
 
+Un import de glossaire réécrit `VAULT.yaml` sans ses commentaires. Quand le fichier en contient, il
+est d'abord copié à côté sous le nom `VAULT.yaml.datacron-backup` (les copies suivantes portent une
+date) et la commande nomme la copie (`previous_copy` avec `--json`). `--dry-run` n'écrit rien, et un
+import qui ne change rien laisse le fichier tel quel.
+
 ## Évaluation rapide et diagnostic de parc
 
 Essayer Datacron sans risque avant de brancher un dépôt réel, puis contrôler chaque poste ou dépôt CI en lecture seule :
