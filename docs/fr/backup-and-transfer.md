@@ -36,6 +36,15 @@ La page le dit en premier quand la copie n'est pas complète, et nomme ce qui ma
 ne peut pas faire son archive habituelle (un fichier de réglages abîmé, par exemple), il écrit un
 simple ZIP de tous les fichiers qu'il arrive à lire.
 
+Un fichier dont l'archive habituelle ne peut pas prendre le nom (un nom très long, ou contenant `?`
+ou `:`) n'est pas laissé de côté : il va dans `Datacron-files.zip`, à côté de la copie, sous un nom
+que tous les ordinateurs savent écrire.
+
+Sous macOS et Linux, seul un disque que le système dit amovible, ou que le bureau Linux a monté
+tout seul sous `/media` ou `/run/media`, est choisi pour toi. Les autres indiquent qu'ils sont
+peut-être à l'intérieur de cet ordinateur. La copie est relue après l'écriture, mais pas sur le
+disque lui-même.
+
 **Pour retrouver les notes dans Datacron**, le panneau n'a pas encore de bouton : utilise la
 commande `datacron import` écrite dans le texte du disque, ou suis
 [Changer d'ordinateur](#changer-dordinateur).
