@@ -1985,6 +1985,19 @@
       "profile_not_updated": "The migration succeeded but the Companion profile could not be updated; set the documentation vault to {vault} and the memory vault to {memory_vault}, then save the vaults."
     },
     "errors": {
+      "emergency_job_running": "A copy is already running in this panel.",
+      "emergency_disk_left": "This disk is no longer there, or can no longer receive the copy. Look for the disks again.",
+      "emergency_no_vault": "No folder of notes is chosen yet: there is nothing to copy.",
+      "emergency_folders_missing": "None of the folders of your notes can be found. Plug in the disk that holds them, or check that they were not renamed.",
+      "emergency_fail_protected": "This disk is write-protected. Move the small switch on its side if it has one, or use another disk.",
+      "emergency_fail_denied": "Windows or your organization does not allow writing on this disk. Use another disk, or ask whoever manages this computer.",
+      "emergency_fail_full": "There is not enough room on this disk. Free some room on it yourself, or use another disk.",
+      "emergency_fail_fat32": "The copy is larger than 4 GB, which this disk cannot hold in one file. Use another disk. Formatting this one in exFAT would work, but erases everything on it.",
+      "emergency_fail_gone": "The disk is no longer there: it was unplugged, or it stopped answering. The copy is not finished.",
+      "emergency_fail_differs": "What was read back from this disk is not what was written. Do not trust this disk: use another one.",
+      "emergency_fail_disk": "The disk refused the copy: {detail}. Try again, or use another disk.",
+      "emergency_fail_no_folder": "None of the folders of your notes can be found: there is nothing to copy.",
+      "emergency_fail_other": "The copy could not be made: {detail}",
       "vault_required": "Configure a valid documentation vault first.",
       "profile_mapping_missing": "Missing 'profile' mapping in request payload.",
       "values_mapping_missing": "Missing 'values' mapping in request payload.",
@@ -2396,6 +2409,28 @@
     "empty_filter": "Timestamp filter must not be empty."
   },
   "backup": {
+    "emergency": {
+      "disk_stick": "USB stick",
+      "disk_unnamed": "Disk",
+      "unread_intro": "These files or folders could not be read and are not in this copy:",
+      "unread_folder": "folder",
+      "readme_title": "DATACRON EMERGENCY COPY",
+      "readme_made": "This is a copy of notes and of what AI assistants remember, made with Datacron on {date} (version {version}). The copy is the file \"{file}\", beside this text. It was made from:",
+      "readme_at_once_title": "TO READ THE NOTES AT ONCE, WITHOUT INSTALLING ANYTHING",
+      "readme_at_once": "Right-click \"{file}\", choose \"Extract All\", and give a very short folder, for example C:\\Notes. The notes are ordinary text files, in the folders \"docs\" and \"memory\". Check what you need: do not take it that every file came out.",
+      "readme_plain": "Datacron could not make its usual copy. The files are on this disk as they are, in \"{file}\": right-click it, choose \"Extract All\", and give a very short folder, for example C:\\Notes. The notes are ordinary text files, in the folders \"docs\" and \"memory\". Check what you need: do not take it that every file came out.",
+      "readme_open_to_all": "Whoever has this disk can read everything on it: the notes are not locked.",
+      "readme_missing": "WARNING: {count} file(s) or folder(s) could not be read and are not in this copy. The list is in {list}, inside the copy.",
+      "readme_not_copied": "Not copied, although Datacron on the first computer could also read them:",
+      "readme_install_title": "TO GET EVERYTHING BACK IN DATACRON, ON ANOTHER WINDOWS COMPUTER",
+      "readme_already": "1. If Datacron Companion is already in the Start menu, go to step 4.",
+      "readme_installer": "2. Double-click \"{installer}\" in this folder. If Windows shows a blue window, click \"More info\", then \"Run anyway\", only if this disk has never been in other hands.",
+      "readme_download": "2. The installer is not on this disk. Download {installer}, version {version} or newer, from {address} and run it.",
+      "readme_no_assistant": "3. If it says that no AI assistant was found, go on: your notes do not need one.",
+      "readme_command": "4. Open PowerShell from the Start menu. If this disk is not {drive} on this computer, change the letter in the line below. Type the line, then press Enter:",
+      "readme_nothing_lost": "Nothing is erased: the notes go to new folders. Keep this disk until you have seen your notes on the new computer.",
+      "readme_other_system": "ON A MAC OR ON LINUX\nOpen the copy file to read the notes at once.\nInstalling Datacron there needs internet and a terminal.\nThe steps are at https://github.com/VBlackJack/datacron"
+    },
     "shortened_list": {
       "intro": "Some names are too long for Windows to show them inside a ZIP, so these files carry a shorter name in this archive. Their content is unchanged, and an import with Datacron gives them their real name back.",
       "stored": "In the ZIP: {name}",

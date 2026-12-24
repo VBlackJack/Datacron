@@ -55,8 +55,11 @@ from datacron.backup.configure import (
 from datacron.backup.destinations import (
     ASKED_LOOK_SECONDS,
     BACKUPS_SUBFOLDER,
+    KIND_DRIVE,
+    KIND_REMOVABLE,
     bounded_look,
     check_destination,
+    disk_label,
     is_network_path,
     is_synced_for_panel,
     mark_destination,
@@ -66,6 +69,7 @@ from datacron.backup.destinations import (
     panel_suggestions,
     resolve_destination,
     same_volume,
+    volume_name,
 )
 from datacron.backup.layout import VaultSources, discover_sources
 from datacron.backup.rotation import DAILY_KEPT, WEEKLY_KEPT
@@ -799,8 +803,17 @@ async def save_backup_destination(
         raise
 
 
+def _label_of(kind: str, folder: Path, locale: str) -> str:
+    """Return the name of the disk of a proposal, or nothing for a OneDrive folder."""
+    if kind not in (KIND_DRIVE, KIND_REMOVABLE):
+        return ""
+    facts = volume_name(folder)
+    name = "" if facts is None else facts[0]
+    return disk_label(name, folder.drive, removable=kind == KIND_REMOVABLE, locale=locale)
+
+
 def _rows(
-    roots: Sequence[Path], current: str | None
+    roots: Sequence[Path], current: str | None, locale: str
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """Return the proposals that a check would accept, and what the policy refuses."""
     rows: list[dict[str, Any]] = []
@@ -819,6 +832,7 @@ def _rows(
             {
                 "kind": item.kind,
                 "path": path,
+                "label": _label_of(item.kind, item.path, locale),
                 "synced": is_synced_for_panel(item.path),
                 "current": path == current,
             }
@@ -842,7 +856,9 @@ async def list_backup_destinations(
     current = None if found is None else found[1].destination
     windows = _platform() == "win32"
     rows, refused = (
-        await asyncio.to_thread(_rows, [vault_root, base], current) if windows else ([], None)
+        await asyncio.to_thread(_rows, [vault_root, base], current, locale)
+        if windows
+        else ([], None)
     )
     return {
         "current": None
