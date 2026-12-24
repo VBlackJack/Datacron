@@ -1057,6 +1057,15 @@ def _link_on_the_way(
     return (relative if is_link_stat(status) else None), status
 
 
+def _is_there(path: Path) -> bool:
+    """Whether the disk holds something under this name; a name it cannot hold is not there."""
+    try:
+        os.lstat(openable_path(path))
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def _copy_named(
     sources: VaultSources,
     stager: _Stager,
@@ -1081,13 +1090,16 @@ def _copy_named(
         role, root = _place(sources, name)
         if role in lost or is_listed_under_locks(role, name):
             continue
+        target = root / name
+        taken = any(target.is_relative_to(folder) for folder in covered)
         try:
             validate_entry_path(name)
         except BackupError:
-            stager.report(role, name, REASON_UNSAFE_NAME)
+            # A note renamed or deleted since it was written is nothing to report.
+            if taken and _is_there(target):
+                stager.report(role, name, REASON_UNSAFE_NAME)
             continue
-        target = root / name
-        if any(target.is_relative_to(folder) for folder in covered):
+        if taken:
             same = spelled.get((role, os.path.normcase(name)), [])
             _copy_one_named(stager, snapshot, listed, (role, name), root, same, plain)
 

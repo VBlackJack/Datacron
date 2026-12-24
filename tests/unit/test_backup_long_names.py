@@ -580,3 +580,20 @@ def test_a_refused_name_is_given_the_reason_that_applies(
 @pytest.mark.parametrize("locale", ["en", "fr"])
 def test_the_reason_of_a_name_over_255_bytes_is_written(locale: str) -> None:
     assert "255" in t("cli.backup.reason.name_too_long", locale=locale)
+
+
+@pytest.mark.parametrize("renamed", [True, False], ids=["gone", "still-there"])
+@pytest.mark.skipif(sys.platform != "win32", reason="other systems cannot hold such a name")
+def test_a_journal_name_over_255_bytes_is_reported_only_while_its_file_is_there(
+    tmp_path: Path, renamed: bool
+) -> None:
+    vaults = make_vaults(tmp_path / "s")
+    name = f"_drafts/{_JAPANESE_NAME}"
+    vaults.write(name, "content\n")
+    if renamed:
+        (vaults.vault / name).rename(vaults.vault / "_drafts" / "short.md")
+
+    with snapshot_vault(vaults.sources()) as snapshot:
+        manifest = write_archive(snapshot, tmp_path / "a.zip", include_history=True)
+
+    assert [problem.path for problem in manifest.problems] == ([] if renamed else [name])
