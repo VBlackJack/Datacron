@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The changelog keeps the condition of each promise it makes about data and scripts.
+"""The changelog and the guides keep the condition of each promise about data and scripts.
 
 Each pair is a sentence that was wider than the program, and the words that limit
 it. The whole file is read, so the check survives the release that renames the
@@ -84,6 +84,117 @@ def _flat(relative: str) -> str:
             "and asks again for your user folder itself or a file",
             "asks the question again when you type your user folder itself or a file",
         ),
+        (
+            "and when an assistant changes a note's properties",
+            "keep the comments between its lines when notes are archived",
+        ),
+        (
+            "Diagnostics lists a backup that is not configured or has not run yet first",
+            "**Diagnostics lists the errors first**",
+        ),
+        (
+            "Changes that your own restore took back are no longer to review",
+            "A restore made by an assistant never hides a change",
+        ),
+        (
+            "A note is marked as archived only when its digest really holds its text.",
+            "`compact-memory --apply` now exits `3` (done in part) when an old journal note "
+            "or a monthly digest cannot be read; an unreadable note used to be ignored "
+            "with exit code `0`",
+        ),
+        (
+            "other `status` labels are translated in French",
+            "(translated with `DATACRON_LANG=fr`, where `vault_id` and `regex` are also now "
+            "`id vault` and `recherche`)",
+        ),
+        (
+            "names the note and moves on, or offers",
+            "when the change leaves the list, the inbox moves to the next one and offers",
+        ),
+        (
+            "load when you open them",
+            "ask for the current list each time you open them",
+        ),
+        (
+            "The folders are looked at only when you ask.",
+            "The Home page itself only looks in the folders of the newest backup and of the "
+            "newest complete one; the other folders are looked at when you open or refresh the "
+            "list.",
+        ),
+        (
+            "It also says when the settings of an assistant cannot be read",
+            "The Home page also says when the settings of an assistant cannot be read",
+        ),
+        (
+            "the result names the copy read",
+            "when the check passes, the result says which copy was read",
+        ),
+        (
+            "appears under its buttons",
+            "appears under the two index buttons of the Vaults & Index page",
+        ),
+        (
+            "The preview shows the words found in bold, without Markdown marks",
+            "unless bold text of the note itself gets in the way, and headings without their "
+            "`#` marks",
+        ),
+        (
+            "except inside a passage the note already has in bold",
+            "The preview shows the words found in bold, unless bold text of the note itself",
+        ),
+        (
+            "names that button, also from the search",
+            "outside read-only mode, names that button on the Home and Vaults & Index pages, "
+            "also from the search",
+        ),
+        (
+            "for an empty index file. - **",
+            "Damage inside the full-text data alone is not seen by those two pages, "
+            '"Update the index", `datacron index` or `setup`',
+        ),
+        (
+            "after `--reset` or `--force`, it still names the copy",
+            "after `--reset`, `--force` or a team template (`--from-template`) replaced the "
+            "file, it still names the copy",
+        ),
+        (
+            "says when it is still there. Linux",
+            "says when it is still there after the last backup is removed",
+        ),
+        (
+            "the date of the last complete copy, what is not saved",
+            "the folder of the last complete copy when it is known (and its date after a failed "
+            "backup too)",
+        ),
+        (
+            "One name is used for each thing",
+            'The button that updates the index is called "Update the index" everywhere',
+        ),
+        (
+            "An open change or search preview stays in view while you scroll the list.",
+            "In a window wide and tall enough, an open change or search preview stays in view",
+        ),
+        (
+            "must add `--reset-invalid`. -",
+            "`glossary import` on such a file now exits with code `1` until it is reset, and "
+            "`config get --json` answers `valid: false` for it",
+        ),
+        (
+            "(later copies get a date) and name it",
+            "(later copies get a date; the first one and the five newest are kept)",
+        ),
+        (
+            "before its comments are lost**: saving in the Companion",
+            "when the file holds comments, saving in the Companion",
+        ),
+        (
+            "the `status` values of `--json` and the exit code do not change",
+            "the `status` values of `--json` for a backup, and the exit code, do not change",
+        ),
+        (
+            "and a busy index alone no longer makes it exit with `1`",
+            "its `search_index` check is `error` with `--json`; a busy index is `warn`",
+        ),
     ],
 )
 def test_a_changelog_promise_keeps_its_limit(too_wide: str, limited: str) -> None:
@@ -92,6 +203,90 @@ def test_a_changelog_promise_keeps_its_limit(too_wide: str, limited: str) -> Non
     still_there, said = too_wide in changelog, limited in changelog
     assert not still_there
     assert said
+
+
+@pytest.mark.parametrize(
+    ("page", "too_wide", "limited"),
+    [
+        (
+            "docs/en/faq.md",
+            "To see which folders are open",
+            "the folders where the panel itself can change notes: this does not mean",
+        ),
+        (
+            "docs/fr/faq.md",
+            "Pour voir quels dossiers sont ouverts",
+            "les dossiers où le panneau lui-même peut modifier des notes",
+        ),
+        (
+            "docs/fr/faq.md",
+            "`datacron status` affiche `illisible`",
+            "`datacron index` dit `The search index is damaged`",
+        ),
+        (
+            "docs/fr/setup.md",
+            "(`unreadable` en anglais)",
+            "`The search index is damaged` (`L'index de recherche est endommagé`)",
+        ),
+        (
+            "docs/en/setup.md",
+            "No other folder is looked at",
+            "the count of superseded notes covers the whole `_memory` folder",
+        ),
+        (
+            "docs/fr/setup.md",
+            "Aucun autre dossier n'est regardé",
+            "le nombre de notes remplacées porte sur tout le dossier `_memory`",
+        ),
+        (
+            "docs/en/operational-health.md",
+            "a live `-wal` or `-shm` sidecar",
+            "a `-wal`, `-shm` or `-journal` file lies beside the index",
+        ),
+        (
+            "docs/fr/operational-health.md",
+            "un sidecar `-wal` ou `-shm` vivant",
+            "un fichier `-wal`, `-shm` ou `-journal` se trouve à côté de l'index",
+        ),
+    ],
+)
+def test_a_guide_promise_keeps_its_limit(page: str, too_wide: str, limited: str) -> None:
+    text = _flat(page)
+    still_there, said = too_wide in text, limited in text
+    assert not still_there
+    assert said
+
+
+@pytest.mark.parametrize(
+    ("language", "said"),
+    [
+        ("en", "delete the file `datacron.db-journal`, and only that one"),
+        ("fr", "supprime le fichier `datacron.db-journal`, et lui seul"),
+    ],
+)
+def test_the_faq_gets_past_a_journal_the_update_cannot_remove(language: str, said: str) -> None:
+    found = said in _flat(f"docs/{language}/faq.md")
+    assert found
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "It shows the state of `VAULT.yaml` only when something blocks saving",
+        "now says whether a folder name or a file name is expected",
+    ],
+)
+def test_the_changelog_says_what_changed_in_the_settings(said: str) -> None:
+    found = said in _flat("CHANGELOG.md")
+    assert found
+
+
+def test_the_changelog_says_the_diagnosis_is_run_again() -> None:
+    found = (
+        "changed something else it checks from the Companion, opening the page runs the "
+        "checks again"
+    ) in _flat("CHANGELOG.md")
+    assert found
 
 
 @pytest.mark.parametrize("name", ["scope_user", "scope_project", "scope_both"])

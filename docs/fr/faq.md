@@ -51,6 +51,11 @@ Par la voie graphique, ouvre Datacron Companion > Clients MCP, choisis l'assista
 _memory, _drafts et _journal)**, clique sur **Configurer**, confirme, puis redémarre l'assistant IA.
 Si la case est déjà cochée, l'assistant choisi peut déjà écrire.
 
+En mode Dual-Vault, `_memory` se trouve dans le vault mémoire. La page **Clients MCP** du
+Companion dit ce que chaque assistant peut faire. **Diagnostics** nomme, sous **Dossiers où
+l'écriture est autorisée**, les dossiers où le panneau lui-même peut modifier des notes : cela ne
+veut pas dire qu'un assistant peut y écrire.
+
 Tu peux aussi activer l'écriture plus tard en relançant le setup, puis redémarrer l'assistant IA
 pour qu'il recharge la configuration :
 
@@ -163,7 +168,48 @@ datacron reindex --vault "CHEMIN_VAULT"
 [`datacron export`](backup-and-transfer.md) produit une archive vérifiée de la mémoire, de `.datacron` et des dossiers d'écriture.
 
 `reindex` est une maintenance hors ligne. Il valide et publie atomiquement un remplacement
-complet, et échoue de manière fermée tant que des sidecars SQLite `-wal` ou `-shm` actifs existent.
+complet, et échoue de manière fermée tant qu'un fichier SQLite `-wal`, `-shm` ou `-journal` se
+trouve à côté de l'index.
+
+## L'index de recherche est endommagé, que faire ?
+
+Reconstruis-le. L'index est fabriqué à partir de tes notes, donc rien n'est perdu : tes notes ne
+sont pas modifiées, et leur historique comme le journal des opérations ne sont pas stockés dans
+l'index.
+
+Ce que tu peux voir :
+
+- le Companion dit `L'index de recherche est endommagé` ;
+- `datacron status` affiche `unreadable` (`illisible` avec `DATACRON_LANG=fr`) sur la ligne
+  `index`, et `datacron index` dit `The search index is damaged` (`L'index de recherche est
+  endommagé`) ;
+- `datacron doctor` signale `Search index could not be read` (`L'index de recherche n'a pas pu
+  être lu`) ;
+- ton assistant IA peut ne plus démarrer Datacron, ou sa recherche échouer.
+
+Ce qu'il faut faire :
+
+1. Ferme tes assistants IA.
+2. Reconstruis, de l'une de ces deux façons :
+   - dans le Companion, ouvre la page **Vaults & Index**, clique sur **Reconstruire tout l'index**
+     et confirme ;
+   - ou lance la commande ci-dessous (ajoute `--memory-vault "CHEMIN_MEMOIRE"` quand la mémoire a
+     son propre vault).
+3. Rouvre ton assistant IA.
+
+```bash
+datacron reindex --vault "CHEMIN_VAULT"
+```
+
+Le mode lecture seule refuse la reconstruction : désactive-le d'abord. Si la reconstruction nomme
+un fichier qui finit par `-journal`, un programme a été arrêté pendant une écriture : lance une
+fois `datacron index` avec les mêmes options, puis reconstruis de nouveau. Dans le Companion, le
+message est `La reconstruction de l'index n'a pas été publiée` : assistants fermés, clique une fois
+sur **Mettre l'index à jour**, puis reconstruis de nouveau.
+
+Si l'index est encore signalé endommagé après cela et que la reconstruction est toujours refusée,
+supprime le fichier `datacron.db-journal`, et lui seul, dans le dossier `.datacron/index` de ton
+vault (du vault mémoire quand la mémoire a le sien), puis reconstruis.
 
 ## Pourquoi ma note n'est-elle pas gouvernée par l'organisation ?
 
@@ -193,7 +239,9 @@ attendu. Voir [Organisation du vault](organization.md).
 
 Reset supprime exactement deux cibles autorisées sous le vault sélectionné :
 `.datacron/VAULT.yaml` et le dossier `.datacron/index/` complet. Le setup recrée ensuite la
-configuration et l'index selon les options courantes. Les gardes contre les symlinks et reparse
+configuration et l'index selon les options courantes. Le `VAULT.yaml` précédent, sauf s'il est
+vide, est d'abord copié à côté de lui-même sous le nom `VAULT.yaml.datacron-backup` (les copies
+suivantes portent une date) ; s'il ne peut pas être copié, rien n'est supprimé. Les gardes contre les symlinks et reparse
 points empêchent reset de suivre une cible redirigée.
 
 Reset préserve les notes Markdown, les identités stables des notes, l'historique, les journaux

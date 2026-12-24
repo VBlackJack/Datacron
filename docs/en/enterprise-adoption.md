@@ -74,6 +74,11 @@ datacron template validate .\team-template.yaml --json
 datacron policy validate .\policy.yaml --json
 ```
 
+A glossary import rewrites `VAULT.yaml` without its comments. When the file holds any, it is first
+copied beside it as `VAULT.yaml.datacron-backup` (later copies get a date) and the command names the
+copy (`previous_copy` with `--json`). `--dry-run` writes nothing, and an import that changes nothing
+leaves the file as it is.
+
 ## Fast evaluation and fleet diagnostics
 
 Try Datacron safely before wiring a production repository, then check every workstation or CI repository read-only:
@@ -108,7 +113,7 @@ one bundle: a reader cannot confirm a guessed path, and path, actor and vault id
 cannot be matched across two bundles. The Datacron version, platform, Python version and note
 counts stay in clear. Review it before sharing it outside your organization.
 
-Datacron Companion (`datacron companion`) shows the same diagnostics in its **Diagnostics** tab, with a **Local Adoption & Governance Metrics** panel, and offers **Export Audit (JSON)** and **Export Audit (CSV)** buttons in the **History & Audit** tab. For Claude Desktop and Cursor, the panel shows the memory protocol check as **To do by hand**, because Datacron cannot check the line you paste yourself; `datacron doctor` can still show that check as passed.
+Datacron Companion (`datacron companion`) shows the same diagnostics in its **Diagnostics** tab: one verdict, then **What to do**, which names the page and button to use when the panel can do the repair and gives a command otherwise, and the passed checks in a closed list. The tab also shows the installed version, a link to the latest one and a **Figures of this vault** panel. The Companion offers **Export Audit (JSON)** and **Export Audit (CSV)** buttons in the **History & Audit** tab. For Claude Desktop and Cursor, the panel shows the memory protocol check as **To do by hand**, because Datacron cannot check the line you paste yourself; `datacron doctor` can still show that check as passed.
 
 ## Governance, freshness, and point-in-time auditability
 
@@ -116,7 +121,7 @@ Teams maintain living knowledge reliably over time by combining three primitives
 
 - **Per-type review windows (`review_after_days`)**: `search_text`, `recall`, `session_context`, and `get_note` attach a structured `freshness` verdict (`fresh`, `stale`, `unverified`, `invalid`) so outdated procedures are re-verified before reuse.
 - **Point-in-time reads (`get_note(as_of=...)`)**: inspect what a note contained on a given UTC date or timestamp using `.datacron/history/` (with ULID isolation across reused paths, deleted-note recovery reads, inline `#tag` retention, and live-note fallback for the current version), preserving the same redaction, confinement, and sandbox wrapping as live reads.
-- **Human supervision (`datacron companion`)**: review unreviewed changes per actor, inspect unified diffs, or execute a one-click atomic revert back to the exact prior bytes.
+- **Human supervision (`datacron companion`)**: review unreviewed changes per author, read the text of each change (the unified diff is under **Technical details**), and use **Restore the earlier text**, which asks for a confirmation and puts back the exact prior bytes.
 
 ## Reusable team instruction snippet
 

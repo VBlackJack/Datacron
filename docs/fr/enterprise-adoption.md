@@ -74,6 +74,11 @@ datacron template validate .\team-template.yaml --json
 datacron policy validate .\policy.yaml --json
 ```
 
+Un import de glossaire réécrit `VAULT.yaml` sans ses commentaires. Quand le fichier en contient, il
+est d'abord copié à côté sous le nom `VAULT.yaml.datacron-backup` (les copies suivantes portent une
+date) et la commande nomme la copie (`previous_copy` avec `--json`). `--dry-run` n'écrit rien, et un
+import qui ne change rien laisse le fichier tel quel.
+
 ## Évaluation rapide et diagnostic de parc
 
 Essayer Datacron sans risque avant de brancher un dépôt réel, puis contrôler chaque poste ou dépôt CI en lecture seule :
@@ -110,7 +115,7 @@ bundle à l'autre. La version de Datacron, la plateforme, la version de Python e
 notes restent en clair. Relis-le avant
 de le partager hors de ton organisation.
 
-Datacron Companion (`datacron companion`) affiche les mêmes diagnostics dans son onglet **Diagnostics**, avec un panneau **Métriques locales d'adoption & gouvernance**, et propose les boutons **Exporter l'audit (JSON)** et **Exporter l'audit (CSV)** dans l'onglet **Historique & Audit**. Pour Claude Desktop et Cursor, le panneau affiche le contrôle du protocole mémoire comme **À faire à la main**, parce que Datacron ne peut pas vérifier la ligne que tu colles toi-même ; `datacron doctor` peut encore montrer ce contrôle comme réussi.
+Datacron Companion (`datacron companion`) affiche les mêmes diagnostics dans son onglet **Diagnostics** : un verdict, puis la liste **À faire**, qui nomme la page et le bouton à utiliser quand le panneau peut faire la réparation et donne une commande sinon, et les vérifications réussies dans une liste repliée. L'onglet montre aussi la version installée, un lien vers la plus récente et un panneau **Chiffres de ce vault**. Le Companion propose les boutons **Exporter l'audit (JSON)** et **Exporter l'audit (CSV)** dans l'onglet **Historique & Audit**. Pour Claude Desktop et Cursor, le panneau affiche le contrôle du protocole mémoire comme **À faire à la main**, parce que Datacron ne peut pas vérifier la ligne que tu colles toi-même ; `datacron doctor` peut encore montrer ce contrôle comme réussi.
 
 ## Gouvernance, fraîcheur et audit temporel
 
@@ -118,7 +123,7 @@ Les équipes gardent une base de connaissances fiable dans la durée grâce à t
 
 - **Fenêtres de revérification par type (`review_after_days`)** : `search_text`, `recall`, `session_context` et `get_note` joignent un verdict `freshness` (`fresh`, `stale`, `unverified`, `invalid`) afin de revérifier une procédure ancienne avant usage.
 - **Lecture temporelle (`get_note(as_of=...)`)** : consulter l'état exact d'une note à une date ou un horodatage UTC donné depuis `.datacron/history/` (avec isolation par ULID sur chemins réutilisés, lecture de notes supprimées, conservation des `#tags` en ligne et repli sur la note courante pour la dernière version), avec les mêmes garanties de rédaction, confinement et sandbox que la lecture courante.
-- **Supervision humaine (`datacron companion`)** : passer en revue les écritures par acteur, inspecter les diffs unifiés ou déclencher une restauration atomique en un clic vers les octets exacts d'origine.
+- **Supervision humaine (`datacron companion`)** : passer en revue les changements non relus par auteur, lire le texte de chaque changement (le diff unifié est sous **Détails techniques**), et utiliser **Restaurer l'état antérieur**, qui demande une confirmation et remet les octets exacts d'avant.
 
 ## Gabarit d'instructions réutilisable par équipe
 

@@ -458,6 +458,20 @@ def test_a_search_names_damage_the_check_of_the_pages_passes(tmp_path: Path) -> 
     assert _cause(searched) == _damaged_answer()
 
 
+def test_the_pages_and_the_update_stay_silent_on_full_text_damage(tmp_path: Path) -> None:
+    # The limit the release notes state: only a search or a diagnosis reads those words.
+    _vault, profile, db_path = _indexed(tmp_path)
+    _break_full_text(db_path)
+
+    state = asyncio.run(get_companion_state(profile))
+    with _serve(profile) as post:
+        status, body = post("/api/sync", {})
+
+    if sqlite3.sqlite_version_info >= (3, 33, 0):
+        assert "problem" not in state["readiness"]["index_stats"]
+        assert (status, body["mode"]) == (200, "incremental")
+
+
 @pytest.mark.parametrize(
     "statement",
     [

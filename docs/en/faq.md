@@ -50,6 +50,11 @@ From the graphical route, open Datacron Companion > MCP Clients, choose the assi
 _journal)**, click **Configure**, confirm, then restart the AI assistant. If the box is already
 ticked, the assistant you chose can already write.
 
+In Dual-Vault mode, `_memory` is in the memory vault. The **MCP Clients** page of the Companion
+says what each assistant can do. **Diagnostics** names, under **Folders where writing is allowed**,
+the folders where the panel itself can change notes: this does not mean that an assistant can write
+there.
+
 You can also enable writing later by running setup again, then restarting the AI assistant so it
 reloads the configuration:
 
@@ -156,7 +161,40 @@ datacron reindex --vault "VAULT_PATH"
 [`datacron export`](backup-and-transfer.md) makes a verified archive of the memory, `.datacron` and the write folders.
 
 `reindex` is offline maintenance. It validates and atomically publishes a complete replacement,
-and fails closed while live SQLite `-wal` or `-shm` sidecars exist.
+and fails closed while a SQLite `-wal`, `-shm` or `-journal` file lies beside the index.
+
+## The search index is damaged. What do I do?
+
+Rebuild it. The index is made from your notes, so nothing is lost: your notes are not changed, and
+their history and the operation journal are not stored in the index.
+
+What you may see:
+
+- the Companion says `The search index is damaged`;
+- `datacron status` shows `index: unreadable`, and `datacron index` says that the index is damaged;
+- `datacron doctor` reports `Search index could not be read`;
+- your AI assistant may no longer start Datacron, or its search may fail.
+
+What to do:
+
+1. Close your AI assistants.
+2. Rebuild, in one of these two ways:
+   - in the Companion, open the **Vaults & Index** page, click **Rebuild the whole index** and confirm;
+   - or run the command below (add `--memory-vault "MEMORY_PATH"` when the memory has its own vault).
+3. Open your AI assistant again.
+
+```bash
+datacron reindex --vault "VAULT_PATH"
+```
+
+Read-only mode refuses the rebuild: turn it off first. If the rebuild names a file ending in
+`-journal`, a program was stopped while writing: run `datacron index` once with the same options,
+then rebuild again. In the Companion, the message is `The index rebuild was not published`: with
+your assistants closed, click **Update the index** once, then rebuild again.
+
+If the index is still reported as damaged after that and the rebuild is still refused, delete the
+file `datacron.db-journal`, and only that one, in the `.datacron/index` folder of your vault (of
+the memory vault when the memory has its own), then rebuild.
 
 ## Why is my note not governed by the organization?
 
@@ -186,7 +224,9 @@ See [Vault organization](organization.md).
 
 Reset deletes exactly two allowlisted targets under the selected vault: `.datacron/VAULT.yaml`
 and the complete `.datacron/index/` directory. Setup then recreates the configuration and index
-according to the current options. Symlink and reparse-point guards prevent reset from following a
+according to the current options. The previous `VAULT.yaml`, unless it is empty, is first copied
+beside itself as `VAULT.yaml.datacron-backup` (later copies get a date); if it cannot be copied,
+nothing is removed. Symlink and reparse-point guards prevent reset from following a
 redirected target.
 
 Reset preserves Markdown notes, stable note identities, history, operation journals, audit data,

@@ -133,48 +133,127 @@ seulement après validation. Voir [Organisation du vault](organization.md).
 
 ### Relire ce qui a été écrit : la boîte de réception mémoire du Companion
 
-L'onglet **Boîte de réception mémoire** du Companion liste les écritures enregistrées dans le
-journal d'opérations, de la plus récente à la plus ancienne, pour que tu puisses relire ce que
-ton assistant a stocké et restaurer l'état antérieur quand c'est faux.
+La page **Boîte de réception mémoire** du Companion liste les écritures enregistrées dans le journal
+d'opérations, de la plus récente à la plus ancienne, pour que tu puisses relire ce que ton assistant
+a stocké et le défaire quand c'est faux. Sur l'Accueil, le bouton **Relire** l'ouvre sur les
+changements qui t'attendent.
 
-- **Ce qu'elle liste** : une ligne par écriture journalisée (création, ajout, remplacement de
-  section, restauration, etc.) avec son heure, son outil, son acteur, sa note et son état de
-  relecture. Seuls les changements que la portée du vault admet apparaissent : une note d'un
-  dossier exclu n'est jamais listée, et son opération est signalée comme introuvable. Par défaut,
-  seuls les changements non relus sont affichés. Les filtres sont le chemin de la note, l'outil,
-  l'acteur et une période (dernières 24 heures, 7 jours, 30 jours, ou depuis toujours).
-- **Diff** : ouvrir une ligne affiche un diff unifié entre le texte exact avant et après le
-  changement, avec les lignes ajoutées et supprimées marquées. Quand l'expurgation des secrets est
-  active, chaque texte entier est expurgé avant la comparaison : une clé privée sur plusieurs
-  lignes n'apparaît donc que sous forme de marqueur, et si seul un contenu expurgé a changé, la
-  vue le dit. Une création affiche le contenu créé. Quand le texte exact n'est plus conservé (la
-  rétention de l'historique l'a purgé, ou le vault garde un historique expurgé), la ligne reste
-  dans la liste avec sa marque de relecture, n'affiche aucun diff et son état antérieur ne peut pas être restauré.
-- **Marquer comme relu** : une bascule sur chaque changement. La marque est stockée dans
-  `.datacron/companion/review-state.json`, à côté du journal d'opérations : dans le sidecar du
-  vault mémoire en mode Dual-Vault, dans le sidecar du vault lui-même en mode Single-Vault. Elle
-  n'est écrite ni dans le journal d'opérations ni dans une note. Les marques venant de deux
-  fenêtres ou de deux processus sont fusionnées sous un verrou de fichier, une vue périmée de
-  l'état est refusée puis rechargée, les marques d'opérations que le journal ne contient plus sont
-  supprimées, et le fichier garde au plus 10 000 marques. Le marquage fonctionne quand les
-  écritures sont désactivées, car il ne modifie aucune note.
-- **Restaurer l'état antérieur** : après une confirmation, restaure les octets exacts que la note avait avant le
-  changement, par le même chemin que l'outil `revert_note`. La restauration est elle-même
-  journalisée (acteur `companion:local-operator`), apparaît dans la boîte de réception, son propre état
-  antérieur peut à son tour être restauré, et elle rafraîchit l'index de recherche. Envoyer deux fois la même demande ne
-  l'applique qu'une fois.
+#### Ce que montre la liste
 
-Le bouton Restaurer l'état antérieur est masqué, et la demande refusée, quand les écritures sont désactivées (le
-profil Companion les coupe, `DATACRON_READ_ONLY` est défini, une politique `policy.yaml` impose
-`force_read_only` ou restreint `allowed_write_roots`, ou la durabilité stricte ne peut pas
-être assurée) ; quand le changement vise un runbook non réversible ou une création (pas de texte
-antérieur à restaurer) ; et quand le texte antérieur n'est plus conservé. Si tu as coupé l'écriture sur la page **Clients MCP**,
-coche à nouveau la case d'écriture (si elle est déjà cochée, décoche-la d'abord), puis configure tes
-assistants. Si la note a changé après le
-chargement de la liste, rien n'est écrit : le Companion signale un conflit et te demande de
-recharger et de relire le changement, sans jamais réessayer de lui-même avec un nouveau hash. Si
-un autre écrivain Datacron tient le verrou du vault, rien n'est modifié et le message te demande
+- Une ligne par écriture : le titre de la note, son état (**À relire**, **Relu**, **Annulé**,
+  **Fait par vous**...), ce qui a été fait (**Création**, **Ajout**, **Modification**,
+  **Restauration**, **Marquage d'archivage**...), quand en heure locale, qui a écrit, et le chemin
+  de la note.
+- Un changement qu'un assistant a retiré par une restauration affiche **Annulé, à relire** tant que
+  tu ne l'as pas marqué.
+- Par défaut, la case **Afficher seulement les changements non relus** est cochée. La liste laisse alors de
+  côté ce que tu as marqué, tes propres restaurations faites dans le Companion, et les changements
+  que ces restaurations ont retirés.
+- **Charger plus de changements** affiche les lignes plus anciennes.
+- Une note d'un dossier exclu n'est jamais listée.
+
+#### Lire un changement
+
+1. Clique sur une ligne.
+2. Lis le texte retiré et ajouté, avec le nom de la section.
+3. Ouvre **Détails techniques** pour l'outil, le code de l'auteur, la date UTC et le diff complet.
+
+Une note nouvelle montre son premier texte et le chemin de son fichier, avec
+**Copier le chemin du fichier**. Une phrase dit quand les informations techniques de la note ont
+changé, et nomme les propriétés modifiées avec leur ancienne et leur nouvelle valeur. Quand
+l'expurgation des secrets est active, chaque texte entier est expurgé avant la comparaison : une clé
+privée sur plusieurs lignes n'apparaît donc que sous forme de marqueur, et si seul un contenu expurgé
+a changé, la vue le dit.
+
+Le texte exact n'est pas toujours conservé (la rétention de l'historique l'a purgé, le vault garde un
+historique expurgé, ou la note a été modifiée à la main depuis). La ligne reste alors dans la liste.
+Une création dit toujours qu'elle a créé la note. Une modification suivie d'un changement fait à la
+main montre le texte que la note avait avant la modification. Sinon, la vue dit que le texte n'est
+plus conservé.
+
+#### Marquer comme relu
+
+1. Ouvre le changement.
+2. Clique sur **Marquer comme relu**.
+
+Pour retirer une marque, décoche **Afficher seulement les changements non relus**, ouvre le
+changement, puis clique sur **Marquer comme non relu**.
+
+Pour marquer plusieurs changements d'un coup :
+
+1. Lis les lignes.
+2. Clique sur le bouton au-dessus de la liste, par exemple **Marquer ces 50 comme relus**.
+3. Lis la question : s'il reste des changements à relire, elle dit combien, ou que les changements
+   non chargés ne sont pas marqués.
+4. Confirme.
+
+Le bouton ne marque que des changements affichés sur la page, 200 au plus, et attend tant qu'un
+filtre que tu as saisi n'est pas appliqué. Tes propres restaurations et les changements qu'elles ont
+retirés ne sont jamais à relire : **Marquer comme relu** n'est donc pas proposé sur eux.
+
+La marque est stockée dans `.datacron/companion/review-state.json`, à côté du journal d'opérations :
+dans le sidecar du vault mémoire en mode Dual-Vault, dans le sidecar du vault lui-même en mode
+Single-Vault. Elle n'est écrite ni dans le journal d'opérations ni dans une note. Les marques venant
+de deux fenêtres ou de deux processus sont fusionnées sous un verrou de fichier, une vue périmée de
+l'état est refusée puis rechargée, les marques d'opérations que le journal ne contient plus sont
+supprimées, et le fichier garde au plus 10 000 marques. Le marquage fonctionne quand l'écriture est
+désactivée dans ton profil, mais pas en mode lecture seule.
+
+#### Restaurer l'état antérieur
+
+1. Ouvre le changement.
+2. Clique sur **Restaurer l'état antérieur**.
+3. Lis la question. Elle dit quand la restauration retire aussi des changements plus récents de la
+   note, ou des modifications faites hors de Datacron.
+4. Confirme.
+
+La note retrouve les octets exacts qu'elle avait avant ce changement, par le même chemin que l'outil
+`revert_note`. Le changement est marqué comme relu. Quand il quitte la liste,
+**Voir cette restauration** montre ta restauration. Une restauration est elle-même journalisée
+(auteur `companion:local-operator`) : son état antérieur peut donc à son tour être restauré, et elle
+rafraîchit l'index de recherche. Envoyer deux fois la même demande ne l'applique qu'une fois.
+
+#### Quand le bouton n'est pas là
+
+La vue dit pourquoi quand :
+
+- une restauration plus récente a déjà retiré le changement (**Annulé**) ;
+- la note contient déjà le texte d'avant ce changement ;
+- la note n'est plus lisible à cet endroit (déplacée, supprimée ou verrouillée) ;
+- le changement a créé la note : il n'y a pas d'état antérieur. Datacron ne supprime pas les notes,
+  supprime donc son fichier, puis mets l'index à jour ;
+- le texte antérieur n'est plus conservé.
+
+Le bouton est aussi masqué quand l'écriture n'est pas possible : le profil Companion la coupe,
+`DATACRON_READ_ONLY` est défini, une politique `policy.yaml` impose `force_read_only` ou restreint
+`allowed_write_roots`, ou la durabilité stricte ne peut pas être assurée. Il en va de même pour une
+note hors des dossiers où l'écriture est permise, et pour un changement de runbook non réversible.
+Si tu as coupé l'écriture sur la page **Clients MCP**, coche à nouveau la case d'écriture (si elle
+est déjà cochée, décoche-la d'abord), puis configure tes assistants.
+
+Si la note a changé après le chargement de la liste, rien n'est écrit : le Companion recharge la
+liste et te demande de relire le changement. Il ne réessaie jamais de lui-même avec un nouveau hash.
+Si un autre écrivain Datacron tient le verrou du vault, rien n'est modifié et le message te demande
 de réessayer dans un instant.
+
+#### Retrouver un changement
+
+Ouvre **Filtres**, puis utilise :
+
+- **Le chemin ou le titre de la note contient** ;
+- **Action** et **Auteur** : une partie d'un nom ou le mot affiché dans la liste suffit ;
+- **Période** : **Depuis toujours**, **Dernières 24 heures**, **7 derniers jours** ou
+  **30 derniers jours**.
+
+Les majuscules et les accents ne comptent pas. Un filtre de texte s'applique quand tu appuies sur
+Entrée ou quittes son champ. **Effacer les filtres** les vide tous. Quand les filtres masquent tous
+les changements, la liste dit qu'aucun changement ne leur correspond.
+
+#### Notes de journal archivées
+
+L'archivage des anciennes notes de journal (page **Graphe & Mémoire**, ou `datacron compact-memory`)
+modifie aussi des notes : ses écritures apparaissent donc dans cette liste, comme
+**Synthèse mensuelle** et **Marquage d'archivage**, par **Archivage des notes de journal**.
 
 ## Comment fonctionne la recherche
 
@@ -431,6 +510,6 @@ note indexée admise ; un succès vide signifie que le motif n'a produit aucun r
 - Exécuter `datacron stats` pour afficher localement les métriques d'adoption, l'état `vault_config_valid`/`index_error`, la fraîcheur et les compteurs admis du journal d'opérations (`--json` disponible, sans aucune télémétrie sortante).
 - Exécuter `datacron demo` pour lancer une démonstration autonome en 4 étapes dans un bac à sable nettoyé automatiquement.
 - Exécuter `datacron audit export --format json|csv` pour exporter les métadonnées d'opérations assainies en revue de conformité (`--until YYYY-MM-DD` inclusif jusqu'à fin de journée UTC ; le JSON fournit `chain_verified` exact v1/v2 et `request_key_hash` expurgé ; le CSV neutralise les formules).
-- Exécuter `datacron glossary import <fichier>` pour importer des acronymes, locutions et synonymes depuis CSV (avec ou sans BOM UTF-8), YAML ou JSON dans `.datacron/VAULT.yaml` sous protection CAS.
+- Exécuter `datacron glossary import <fichier>` pour importer des acronymes, locutions et synonymes depuis CSV (avec ou sans BOM UTF-8), YAML ou JSON dans `.datacron/VAULT.yaml` sous protection CAS. Si ce fichier contient des commentaires, le précédent est conservé sous le nom `VAULT.yaml.datacron-backup` (les copies suivantes portent une date).
 - Exécuter `datacron setup --from-template <fichier>` pour initialiser un poste à partir d'un gabarit YAML d'équipe versionné.
 - Voir le [Guide d'adoption en entreprise](enterprise-adoption.md) pour les presets de déploiement (`--preset enterprise-readonly` et `--preset team-runbook`).

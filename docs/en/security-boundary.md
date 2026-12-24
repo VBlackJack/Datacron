@@ -51,9 +51,9 @@ Reads are **not** permitted throughout the vault. Every note read also passes no
 admission: the path must end in `.md`, no parent component may start with a dot or appear
 in `excluded_folders`, and the filename must not appear in `excluded_files`, both taken
 from `VAULT.yaml` and compared casefolded. A file the vault holds but the policy excludes
-is refused to every read tool. Each entry of `excluded_folders` and `excluded_files` is a
-single name, matched against one path component anywhere in the vault: a trailing `/` is
-dropped, and an entry that still holds a `/` or a `\` is refused at startup, naming it,
+is refused to every read tool. Each entry is a single name: one of `excluded_folders` is
+compared with the parent folders of a note, one of `excluded_files` with its file name,
+anywhere in the vault. A trailing `/` is dropped, and an entry that still holds a `/` or a `\` is refused at startup, naming it,
 instead of loading as an exclusion that would never match. On Windows, a path component
 holding `:` is refused, since it names an NTFS alternate data stream.
 

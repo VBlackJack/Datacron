@@ -213,7 +213,8 @@ Si une configuration Datacron existe déjà dans le vault choisi, l'installeur p
   disposition Dual-Vault de tes entrées clientes, sauf si tu les modifies sur les autres pages.
 - **Réinitialiser ces réglages (valeurs par défaut)** : efface la configuration (`VAULT.yaml`) et
   l'index et repart des réglages par défaut : tes synonymes et tes règles de dossiers sont effacés.
-  L'index est reconstruit tout de suite si **Indexer mes notes maintenant (recommandé)** est coché.
+  Le `VAULT.yaml` précédent est conservé à côté sous le nom `VAULT.yaml.datacron-backup` (une
+  copie suivante porte une date). L'index est reconstruit tout de suite si **Indexer mes notes maintenant (recommandé)** est coché.
   Sont **préservés** : tes notes `.md`, l'identité stable des notes, l'historique et le journal
   d'audit.
 
@@ -256,7 +257,7 @@ nomme, puis relance l'installeur.
 
 ## 4. Raccourcis du menu Démarrer
 
-- **Datacron Companion** : ouvre le panneau de contrôle graphique local (`127.0.0.1`) dans ton navigateur pour gérer la topologie des vaults, la recherche, la santé du graphe, la compaction, les clients MCP, l'historique d'audit et les réglages. Le raccourci ne remplit le profil Companion avec le vault de l'installeur que si le profil n'en désigne encore aucun : les vaults choisis dans le panneau sont donc conservés ; pour faire passer le panneau sur un autre vault après une réinstallation, change-le dans **Vaults & Index**. Un raccourci laissé par une version antérieure est réécrit quand tu relances l'installeur. La dernière page de l'installeur propose aussi d'ouvrir le Companion (case décochée). Cette case fait passer le Companion sur le vault que tu viens de choisir quand son profil en désigne un autre ; un profil déjà sur ce vault n'est pas modifié.
+- **Datacron Companion** : ouvre le panneau de contrôle graphique local (`127.0.0.1`) dans ton navigateur pour gérer la topologie des vaults, la recherche, la santé du graphe, l'archivage des anciennes notes de journal, les clients MCP, l'historique d'audit et les réglages. Sa page d'accueil dit si Datacron est prêt, donne l'étape suivante et montre l'état de la sauvegarde. Le raccourci ne remplit le profil Companion avec le vault de l'installeur que si le profil n'en désigne encore aucun : les vaults choisis dans le panneau sont donc conservés ; pour faire passer le panneau sur un autre vault après une réinstallation, change-le dans **Vaults & Index**. Un raccourci laissé par une version antérieure est réécrit quand tu relances l'installeur. La dernière page de l'installeur propose aussi d'ouvrir le Companion (case décochée). Cette case fait passer le Companion sur le vault que tu viens de choisir quand son profil en désigne un autre ; un profil déjà sur ce vault n'est pas modifié.
 - **Datacron Status** : ouvre une console sur l'état du vault, de l'index et de la santé.
 - **Datacron Setup** : relance la configuration pour tous les assistants IA détectés, pour ton
   compte utilisateur, avec les instructions mémoire (par exemple après avoir installé un nouvel
