@@ -5227,8 +5227,10 @@ function backupReviewFacts(review) {
     facts.push(pluralText("backups.review_left_behind", review.left_behind.count,
       { folder: review.left_behind.folder }));
   }
-  if (!review.light && former && former.light && view.last_known &&
-      view.last_known.only_local) {
+  // A run to such a folder names both of its copies: the complete one is on this computer.
+  const copy = view.last_copy;
+  if (!review.light && former && former.light && copy &&
+      (copy.light_folder || copy.only_local)) {
     facts.push(say("backups.review_local_stay", { local: former.local_folder }));
   }
   if (review.replaced.length) {

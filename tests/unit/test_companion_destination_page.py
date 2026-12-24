@@ -266,6 +266,23 @@ out.closed = [byId("backup-choice").hidden,
     assert out["closed"] == [True, "false"]
 
 
+def test_the_complete_copies_left_on_this_computer_are_named(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        """
+show(card({ destination: { path: "C:/Cloud", synced: true, light: true,
+  local_folder: "C:/Local" }, last_copy: { date: "2026-12-20T10:00:00+00:00",
+  folder: "C:/Local", light_folder: "C:/Cloud" } }));
+await click("btn-backup-choose");
+byId("inp-backup-dest").value = "E:/New";
+await click("btn-backup-dest-check");
+out.facts = facts();
+""",
+    )
+
+    assert _WORDS["review_local_stay"].format(local="C:/Local") in out["facts"]
+
+
 def test_the_question_must_be_answered_and_a_changed_setting_checks_again(
     tmp_path: Path,
 ) -> None:
