@@ -37,6 +37,7 @@ from datacron.backup.restore import import_archive
 from datacron.backup.runner import verify_named_archive
 from datacron.cli_backup import _count_secrets, _say_what_a_run_takes
 from datacron.core.config import Settings
+from datacron.core.paths import is_over_path_limit
 from datacron.migration import TOMBSTONE_PREFIX
 
 from .backup_vaults import Vaults, make_vaults
@@ -384,6 +385,43 @@ def files_over_the_limit(root: Path) -> None:
     assert import_archive(root / "h.zip", root / "m", None, Settings()).over_path_limit == 0
 
 
+def two_unit_characters(root: Path) -> None:
+    """Paths under the limit in characters and over it in the units Windows counts."""
+    face, chars, faces = "\U0001f600", 245, 20
+    vaults = make_vaults(root / "s")
+    folder = vaults.vault / "_drafts"
+    plain = chars - len(str(folder / ".md"))
+    assert plain >= faces, "the temporary folder is too deep for this scenario"
+    name = f"{face * faces}{'a' * (plain - faces)}.md"
+    note = folder / name
+    assert len(str(note)) == chars
+    assert is_over_path_limit(str(note))
+    _put(note)
+    # A target of the same kind: it is the folder itself that Windows refuses.
+    target = root / (face * 120) / "t"
+    assert len(str(target)) < 248
+    assert is_over_path_limit(str(target))
+    _wide(target).mkdir(parents=True)
+    _control(root)
+    for path in (note, target):
+        with pytest.raises(FileNotFoundError):
+            os.stat(path)
+
+    archive = root / "a.zip"
+    with snapshot_vault(vaults.sources()) as snapshot:
+        manifest = write_archive(snapshot, archive, include_history=True)
+    assert not manifest.problems, manifest.problems
+    assert f"_drafts/{name}" in {entry.path for entry in manifest.files}
+
+    result = import_archive(archive, target, None, Settings())
+
+    assert _tree(result.vault_root / "_drafts") == _tree(folder)
+    _no_temporary(target.parent)
+    with pytest.raises(BackupError) as refused:
+        import_archive(archive, target, None, Settings())
+    assert refused.value.key == "backup.error.target_not_empty"
+
+
 def _control(root: Path) -> None:
     """Turn long paths off, and show that a long plain path is refused from here on."""
     _turn_long_paths_off()
@@ -410,6 +448,7 @@ def main() -> None:
             deep_tombstone,
             named_and_pointed,
             expected_folders,
+            two_unit_characters,
         )
         scenarios = (*early, *late)
         if name in {scenario.__name__ for scenario in early}:

@@ -96,6 +96,7 @@ __all__ = [
     "strict_json_loads",
     "strip_extended_length_prefix",
     "strip_prefix_from_error",
+    "strip_prefix_from_text",
 ]
 
 AccessKind = Literal["read", "write"]
@@ -116,7 +117,7 @@ _PREFIX_IN_TEXT: Final = re.compile(r"(\\{1,2})\1\?\1(?:(?=[A-Za-z]:)|((?i:UNC))
 _MAX_PLAIN_PATH_UNITS: Final[int] = 259
 # The shortest path a Windows with long paths off may refuse: a new folder must
 # leave room in it for a file name of the old eight-and-three form.
-_SHORT_PATH_CHARS: Final[int] = 248
+_SHORT_PATH_UNITS: Final[int] = 248
 ASCII_CONTROL_CHAR_BOUNDARY: Final[int] = 32
 WINDOWS_RESERVED_NAMES: Final[frozenset[str]] = frozenset(
     {
@@ -260,15 +261,24 @@ def strip_prefix_from_error(failure: BaseException) -> str:
                 setattr(failure, attribute, str(strip_extended_length_prefix(Path(name))))
     # A refusal of Datacron's own holds its path inside its text.
     failure.args = tuple(
-        _PREFIX_IN_TEXT.sub(_plain_start, part) if isinstance(part, str) else part
-        for part in failure.args
+        strip_prefix_from_text(part) if isinstance(part, str) else part for part in failure.args
     )
-    return _PREFIX_IN_TEXT.sub(_plain_start, str(failure))
+    return strip_prefix_from_text(str(failure))
+
+
+def strip_prefix_from_text(text: str) -> str:
+    """Return ``text`` with every path it names written without the extended-length prefix."""
+    return _PREFIX_IN_TEXT.sub(_plain_start, text)
 
 
 def is_over_path_limit(path: str) -> bool:
     """Whether a full path is too long for a program on a Windows with long paths off."""
-    return len(path.encode("utf-16-le", "surrogatepass")) // 2 > _MAX_PLAIN_PATH_UNITS
+    return _path_units(path) > _MAX_PLAIN_PATH_UNITS
+
+
+def _path_units(path: str) -> int:
+    """Length of ``path`` as Windows counts it: two units for some characters, as an emoji."""
+    return len(path.encode("utf-16-le", "surrogatepass")) // 2
 
 
 def long_paths_off() -> bool:
@@ -306,7 +316,7 @@ def openable_path(path: Path) -> Path:
 
     A short path stays as it is; a long one takes the form of :func:`extended_length_path`.
     """
-    if os.name == "nt" and len(os.path.abspath(path)) >= _SHORT_PATH_CHARS:
+    if os.name == "nt" and _path_units(os.path.abspath(path)) >= _SHORT_PATH_UNITS:
         return extended_length_path(path)
     return path
 

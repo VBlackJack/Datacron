@@ -43,6 +43,7 @@ _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
         "named_and_pointed",
         "expected_folders",
         "files_over_the_limit",
+        "two_unit_characters",
     ],
 )
 def test_long_paths_off(tmp_path: Path, scenario: str) -> None:
