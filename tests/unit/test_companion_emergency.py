@@ -35,6 +35,7 @@ from datacron.i18n import t
 
 from .backup_vaults import Vaults, make_vaults
 from .emergency_disks import (
+    JOB_SECONDS,
     Disks,
     call,
     copy_to,
@@ -105,7 +106,7 @@ def _hold_the_copy(
         real(job, name)
         if name == step and not reached.is_set():
             reached.set()
-            released.wait(30)
+            released.wait(JOB_SECONDS * 2)
 
     monkeypatch.setattr(panel_emergency._Job, "step", stepped)
     return reached
@@ -543,8 +544,10 @@ def test_the_silence_of_the_disk_is_counted_only_while_it_is_used(
 
     answer = call(panel_emergency.get_emergency_progress, panel)
 
-    assert (answer["stalled_seconds"] >= 120) is stalled
-    assert (answer["stalled_seconds"] == 0) is not stalled
+    assert (answer["status"], job.current) == ("running", step), answer
+    # One second under what was taken off: the difference of two clock readings is not exact.
+    assert (answer["stalled_seconds"] >= 119) is stalled, answer
+    assert (answer["stalled_seconds"] == 0) is not stalled, answer
 
 
 def test_the_computer_is_kept_awake_for_the_time_of_the_copy(
