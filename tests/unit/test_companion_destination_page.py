@@ -320,6 +320,34 @@ out.away = read();
     assert line.startswith("Last complete copy: ")
 
 
+def test_a_save_refused_after_a_change_of_vault_says_so(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        """
+routes["/api/backup/destination"] = () => {
+  STATE.profile_snapshot.profile.vault_path = "D:/Another";
+  return [409, { code: "choice_changed", error: "The vault changed." }];
+};
+const check = answer;
+answer = (body) => body.destination ? check(body)
+  : [400, { code: "destination_empty", error: "Type the full path of a folder." }];
+show(card());
+await click("btn-backup-choose");
+byId("inp-backup-dest").value = "E:/New";
+await click("btn-backup-dest-check");
+await change("rad-backup-uploads-no", true);
+await click("btn-backup-dest-save");
+out.bar = said("status-error");
+out.checks = sent("/api/backup/destination/check").length;
+out.open = byId("backup-choice").hidden;
+""",
+    )
+
+    assert out["bar"].endswith("The vault changed.")
+    assert out["checks"] == 2
+    assert out["open"] is True
+
+
 def test_the_question_must_be_answered_and_a_changed_setting_checks_again(
     tmp_path: Path,
 ) -> None:

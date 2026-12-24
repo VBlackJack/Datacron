@@ -5367,7 +5367,10 @@ async function saveBackupFolder() {
   } catch (err) {
     if (BACKUP_CHECK_AGAIN.includes(err.code)) {
       await refreshState();
-      await checkBackupFolder(true);
+      // Another vault has closed the block: there is no folder left to check again.
+      if (BACKUP_REVIEW && !document.getElementById("backup-choice").hidden) {
+        await checkBackupFolder(true);
+      }
       err.warn = true;
     }
     throw err;
