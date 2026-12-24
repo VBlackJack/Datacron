@@ -266,6 +266,9 @@ refused.
 
 ### 1. Choose where they go
 
+You can do it without a terminal from the Companion: see
+[Choose the folder in the Companion](#choose-the-folder-in-the-companion). The command is:
+
 ```powershell
 datacron backup configure --vault C:\Notes\docs --memory-vault C:\Notes\memory
 ```
@@ -415,6 +418,36 @@ For each copy, the list gives its date, size and folder, then:
 - how many files were left out, when the last run recorded it;
 - whether it failed its last check.
 
+#### Choose the folder in the Companion
+
+The backup card always says where the backups go.
+
+1. Click **Choose where to save** (or **Change the folder** when a backup is already set up).
+2. Click a proposal, or type the full path of a folder and click **Check this folder**. The
+   proposals are your OneDrive accounts and, on Windows, your other disks and removable disks. A
+   drive letter that is not a disk (a cloud client's drive, for example) is not proposed.
+3. Read what would be saved.
+4. For a folder that is not recognised as synced, answer whether a program sends it to the
+   internet. **Yes** treats it as a synced folder.
+5. For a synced folder, tick the box that accepts unencrypted archives there. It is never ticked in
+   advance, and a yes given for one folder does not count for another.
+6. Click **Use this folder**. Nothing is backed up yet: click **Back up now**.
+
+Only the last folder of the path is created. When a synced folder was accepted before backups took
+git histories, the card shows **See what would be sent** instead of a button to try again.
+Choosing a folder deletes no archive.
+
+**A disk plugged in only for a backup.** While the folder is not there, the card shows no alarm: it
+says to connect the disk, unlock it if needed, then back up. **Back up now** does not start when
+the disk or the share cannot be reached, and records no failure. After a backup on another disk,
+the card says that you can eject it. The reminder of a late backup still follows the interval of
+the settings.
+
+**Another disk in the same place** is taken as another folder: the review says that the recorded
+archives are not in it, and they stay listed for the disk that holds them. A folder that the
+Companion knows as synced, such as one under `Library/CloudStorage`, and that was never accepted
+receives nothing from **Back up now** until you accept it on the card.
+
 #### Which copy to restore
 
 The panel offers one copy, marked **offered for a restore**: it is complete, its file is found, and
@@ -452,6 +485,8 @@ The panel says so, gives the reason, and shows no command.
 
 - File not found, or folder not reachable or refused: plug in the disk, or reconnect the share or
   the synced folder, then click **Refresh the list**.
+- Not in this folder: it was written on another disk under the same path, or before the folder was
+  emptied. Plug in the disk that holds the copy, if there is one.
 - Failed check: do not restore that copy. You can check it again from its row.
 - Incomplete: see [When an archive is incomplete](#when-an-archive-is-incomplete).
 
@@ -464,8 +499,8 @@ The panel says so, gives the reason, and shows no command.
 3. Replace each folder name in capitals with an empty folder.
 4. Press Enter.
 
-The command ends with `--dry-run`: nothing is written while it does. Configuring a backup and
-restoring stay on the command line.
+The command ends with `--dry-run`: nothing is written while it does. Restoring stays on the
+command line.
 
 ## How many are kept
 
@@ -496,7 +531,8 @@ ones, and the one being written.
 ## An external disk as destination
 
 A disk used only for backups protects from the failure of the disk that holds the vault. Plug it in
-and give a folder on it to `configure`, for example `--destination E:\DatacronBackups`.
+and give a folder on it to `configure`, for example `--destination E:\DatacronBackups`,
+or choose it on the backup card of the Companion.
 
 **Formatting a disk erases everything on it.** It is not needed for a disk that already works. Only
 format a new or empty disk, and check its name and size before you do.
@@ -505,7 +541,8 @@ format a new or empty disk, and check its name and size before you do.
   disk unplugged, or another disk under that letter, the run fails and writes nothing there.
 - Windows can give the disk another letter. The run then fails: give the disk its former letter
   again, or run `configure --destination` with the new path. Archives recorded under the former path
-  are no longer rotated.
+  are no longer rotated. Choosing the new path on the backup card of the Companion instead records
+  the archives found there under that path, and they are rotated as before.
 - Archives are not encrypted: encrypt the disk itself, with BitLocker or another disk encryption.
   Keep the recovery key somewhere else than on this computer.
 

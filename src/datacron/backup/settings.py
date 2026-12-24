@@ -66,6 +66,10 @@ _FORMAT_VERSION: Final[int] = 1
 # Beside "vaults", not inside a profile: the first version with backups refuses a
 # profile that holds a key it does not know, and ignores what stands beside them.
 _LEFT_OUT_KEY: Final[str] = "documents_left_out"
+# The marks of the records stand there too, by archive name: that version builds a record
+# from every key it holds.
+_MARKS_KEY: Final[str] = "archive_destinations"
+_MARKED_KIND: Final[str] = "destination"
 _KEY_DIGEST_CHARS: Final[int] = 8
 _ASIDE_STAMP: Final[str] = "%Y%m%dT%H%M%S%fZ"
 _Row = TypeVar("_Row")
@@ -88,6 +92,8 @@ class ArchiveRecord:
     sequence: int = 0
     complete: bool = True
     problems: int = 0
+    # The mark of the destination it was written in; empty when nothing tells.
+    destination_id: str = ""
 
     @property
     def path(self) -> Path:
@@ -196,7 +202,29 @@ def _stored(profile: BackupProfile) -> dict[str, Any]:
     for name in ("include_documents", "git_acknowledged"):
         if not value[name]:
             del value[name]
+    for row in value["archives"]:
+        del row["destination_id"]
     return value
+
+
+def _marks(profile: BackupProfile) -> dict[str, str]:
+    """Return the mark each archive of a destination was written under, by its name."""
+    return {
+        record.name: record.destination_id
+        for record in profile.archives
+        if record.kind == _MARKED_KIND and record.destination_id
+    }
+
+
+def _read_marks(profiles: dict[str, BackupProfile], stored: object) -> None:
+    """Give each record of a destination its mark; anything but a text means unknown."""
+    vaults = stored if isinstance(stored, dict) else {}
+    for key, profile in profiles.items():
+        marks = vaults.get(key)
+        marks = marks if isinstance(marks, dict) else {}
+        for record in profile.archives:
+            mark = marks.get(record.name) if record.kind == _MARKED_KIND else None
+            record.destination_id = mark if isinstance(mark, str) else ""
 
 
 def _read_left_out(profiles: dict[str, BackupProfile], stored: object) -> None:
@@ -218,6 +246,7 @@ def _read(path: Path) -> tuple[dict[str, BackupProfile], str]:
             raise BackupError("backup.error.settings_invalid", path=str(path))
         profiles = {key: _profile(value) for key, value in payload["vaults"].items()}
         _read_left_out(profiles, payload.get(_LEFT_OUT_KEY))
+        _read_marks(profiles, payload.get(_MARKS_KEY))
     except (UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError) as exc:
         if isinstance(exc, BackupError):
             raise
@@ -298,6 +327,9 @@ def _rewrite(
             }
             if counts:
                 payload[_LEFT_OUT_KEY] = counts
+            marks = {name: found for name, value in profiles.items() if (found := _marks(value))}
+            if marks:
+                payload[_MARKS_KEY] = marks
             rendered = json.dumps(payload, indent=2, sort_keys=True) + "\n"
             atomic_durable_write(path, rendered.encode("utf-8"))
     except VaultLockBusyError as exc:

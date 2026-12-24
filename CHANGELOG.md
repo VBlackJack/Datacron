@@ -9,6 +9,19 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+### Added
+
+- **The Companion lets you choose where the backups go**, from the backup card of the Home page: proposals (your OneDrive accounts and, on Windows, other disks and removable disks) or a typed path, then what would be saved there before you confirm. For a folder that is not recognised as synced, it asks whether a program sends it to the internet. A synced folder is saved only after you tick the box that accepts unencrypted archives there. Choosing deletes no archive. When you choose the same disk under another letter, the archives found there stay with the backup under the new path.
+- **The card says where the backups go**, how old the last complete copy is, and, after a backup on another disk, that you can eject it.
+
+### Changed
+
+- **A backup folder that is not there is no longer shown as a failure in the Companion**: the card says to connect the disk, unlock it if needed, then back up, and when a backup last did not find it.
+- **No "Try again" where it cannot succeed**: after the refusal of a synced folder that was accepted before git histories, the card offers to see what would be sent; where only another folder helps, it offers to change it.
+- **The Companion does not start a backup when the disk or share of its folder is not there**: an unplugged or locked disk is said as such and no failure is recorded. A folder missing from a disk that is there is still reported as a failed backup. A synced folder that keeps a complete copy on this computer still gets that copy.
+- **The Companion words the refusals of a backup for the panel**, without a command to type: a synced folder that has not been accepted, a folder that is not there or is not the prepared one, a folder refused by your organization.
+- **The Companion does not send to a folder it knows as synced and that was never accepted**, such as one under `Library/CloudStorage` configured from the command line: the card offers to see what would be sent. The command line does not change.
+
 ### Fixed
 
 - **An archive that holds very long names can be listed by Windows again**: a double click could answer that the folder is not valid when a name in the ZIP, folders included, passed 259 bytes. Such a file is now stored under a shorter name, with a mark taken from its real one; `NOMS-RACCOURCIS_SHORTENED-NAMES.txt`, at the root of the archive, gives the real names in French and English, and `import` restores them. Archives already written do not change: restore them with Datacron, or open them with 7-Zip or WinRAR. **Upgrade**: an archive with a shortened name is in format 2, which Datacron 2026.1224.00 and earlier releases refuse; update before you import it. An archive without one stays in format 1. A file or folder name over 255 bytes in UTF-8, which other systems cannot hold, is still left out of the archive: the message now says so and asks to shorten it, instead of saying that the name cannot be restored on Windows.

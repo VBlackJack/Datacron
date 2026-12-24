@@ -193,6 +193,7 @@ def _publish(
     *,
     history: bool,
     on_phase: PhaseHook | None,
+    destination_id: str = "",
 ) -> ArchiveRecord:
     name = (
         f"datacron-{key_digest(key)}-{snapshot.created.strftime(_STAMP)}-"
@@ -214,6 +215,8 @@ def _publish(
         pending=manifest.pending_operation,
         complete=not manifest.incomplete,
         problems=len(manifest.problems),
+        # Of the folder written in: the settings may name another one by now.
+        destination_id=destination_id,
     )
 
     def add(current: BackupProfile | None) -> BackupProfile:
@@ -252,7 +255,9 @@ def _rotate(
         try:
             size = record.path.stat().st_size
         except FileNotFoundError:
-            forgotten.add(record.name)
+            # One written on another disk under this path is not here to be missed.
+            if record.destination_id in ("", profile.destination_id):
+                forgotten.add(record.name)
             continue
         except OSError:
             continue
@@ -451,6 +456,7 @@ def _run_locked(
                 KIND_DESTINATION,
                 history=not light,
                 on_phase=on_phase,
+                destination_id=profile.destination_id,
             )
             if light:
                 outcome.notices.extend(_git_history_notices(taken))

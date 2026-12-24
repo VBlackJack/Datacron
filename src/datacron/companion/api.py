@@ -24,7 +24,7 @@ import threading
 import time
 import zipfile
 import zlib
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
@@ -45,14 +45,31 @@ from datacron.audit_export import (
 )
 from datacron.backup import BackupError, printable
 from datacron.backup.archive import MANIFEST_NAME
-from datacron.backup.runner import KIND_DESTINATION, run_backup
-from datacron.backup.settings import ArchiveRecord, BackupProfile, read_profiles
+from datacron.backup.configure import local_copy_refused
+from datacron.backup.destinations import (
+    ASKED_LOOK_SECONDS,
+    FolderLook,
+    is_network_path,
+    is_synced,
+    is_synced_for_panel,
+    on_other_disk,
+    unreachable_folder,
+)
+from datacron.backup.runner import KIND_DESTINATION, STATUS_DONE, run_backup
+from datacron.backup.settings import (
+    ArchiveRecord,
+    BackupProfile,
+    local_backups_dir,
+    read_profiles,
+)
 from datacron.backup.status import (
     BackupStatus,
     describe_emptied,
     describe_last_error,
+    is_absent_folder_error,
     last_run_left_documents_out,
     profiles_of_documents,
+    way_out,
 )
 from datacron.backup_health import configure_command, find_profile, read_backup_health
 from datacron.bootstrap import _format_vault_yaml, initialize_vault
@@ -242,6 +259,19 @@ _READ_ONLY_SOURCE_SETTINGS: Final[str] = "settings"
 _READ_ONLY_SOURCE_POLICY: Final[str] = "policy"
 
 _BACKUP_NO_VAULT: Final[str] = "no_vault"
+# States in which the panel does not offer to choose a folder: the command stays the way.
+_BACKUP_NO_CHOICE: Final[frozenset[str]] = frozenset({"moved", "unreadable"})
+_PANEL_BACKUP_REASONS: Final[Mapping[str, str]] = {
+    "backup.error.scope_not_acknowledged": "backup_scope",
+    "backup.error.acknowledge_required": "backup_not_accepted",
+    "backup.error.destination_unavailable": "backup_unavailable",
+    "backup.error.destination_unmarked": "backup_unmarked",
+    "backup.error.destination_lost": "backup_lost",
+    "backup.error.inside_vault": "backup_inside_vault",
+    "backup.error.outside_allowed_roots": "backup_policy",
+    "backup.error.not_a_vault": "backup_not_a_vault",
+    "backup.error.settings_invalid": "backup_settings_unreadable",
+}
 
 _FOLDER_FIELDS: Final[tuple[str, str]] = ("vault_path", "memory_vault_path")
 _EXTRA_FIELD: Final[str] = "extra_read_vaults"
@@ -432,6 +462,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_badge_failed",
             "backup_badge_incomplete",
             "backup_badge_waiting",
+            "backup_badge_waiting_again",
             "backup_badge_none",
             "backup_badge_moved",
             "backup_badge_unreadable",
@@ -448,6 +479,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_docs_left_out",
             "backup_docs_run",
             "backup_new_destination",
+            "backup_again",
+            "backup_none_since",
             "backup_last_missing",
             "backup_badge_missing",
             "backup_missing_names",
@@ -499,11 +532,13 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_help_link",
             "backup_last_full_light",
             "backup_last_refused",
+            "backup_last_elsewhere",
             "backup_check_failed_copy",
             "backup_badge_check_failed",
             "backup_badge_unreachable",
             "backup_badge_silent",
             "backup_badge_denied",
+            "backup_badge_other_disk",
             "backup_docs_pending",
             "backup_earlier_unread",
             "backup_earlier_one",
@@ -511,6 +546,28 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_documents_left_out_short",
             "state_old",
             "verdict_old",
+            "backup_choose",
+            "backup_change",
+            "backup_accept",
+            "backup_none_choose",
+            "backup_to",
+            "backup_to_synced",
+            "backup_to_light",
+            "backup_away",
+            "backup_away_run",
+            "backup_away_plain",
+            "backup_away_normal",
+            "backup_away_tried",
+            "backup_away_tried_light",
+            "backup_back",
+            "backup_badge_back",
+            "backup_unaccepted",
+            "backup_badge_away",
+            "backup_when_one",
+            "backup_when_other",
+            "backup_eject",
+            "backup_docs_choose",
+            "backup_documents_left_out_choose",
         ),
     ),
     (
@@ -537,6 +594,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "presence_missing",
             "presence_unreachable",
             "presence_unknown",
+            "presence_other_disk",
             "failed_check",
             "in_folder",
             "in_local",
@@ -588,6 +646,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "why_denied",
             "why_unknown",
             "why_unseen",
+            "why_other_disk",
             "newer",
             "restore_choice",
             "restore_none",
@@ -616,6 +675,72 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "verified_dated_one",
             "verified_dated_other",
             "check_none",
+            "choose_title",
+            "choose_intro",
+            "choose_loading",
+            "choose_none",
+            "choose_refused_one",
+            "choose_refused_other",
+            "choose_refused_more_one",
+            "choose_refused_more_other",
+            "choose_again",
+            "choose_missing",
+            "choose_found_one",
+            "choose_found_other",
+            "choose_row",
+            "choose_row_current",
+            "kind_onedrive_company",
+            "kind_onedrive_personal",
+            "kind_onedrive",
+            "kind_drive",
+            "kind_removable",
+            "folder_label",
+            "folder_hint",
+            "check_folder",
+            "checking_folder",
+            "checked_folder",
+            "review_title",
+            "review_create",
+            "review_moved",
+            "review_other_disk_one",
+            "review_other_disk_other",
+            "review_docs_later",
+            "review_files_one",
+            "review_files_other",
+            "review_kept",
+            "review_same_disk",
+            "review_disk",
+            "review_network",
+            "review_other",
+            "review_synced",
+            "review_git_found",
+            "review_git_none",
+            "review_light",
+            "review_local_refused",
+            "review_history",
+            "review_secrets_none",
+            "review_secrets_one",
+            "review_secrets_other",
+            "review_searched",
+            "review_left_behind_one",
+            "review_left_behind_other",
+            "review_local_stay",
+            "review_replaced",
+            "docs_label_one",
+            "docs_label_other",
+            "docs_label_none",
+            "docs_hint",
+            "uploads_question",
+            "uploads_yes",
+            "uploads_no",
+            "answer_required",
+            "yes_label",
+            "yes_required",
+            "use_folder",
+            "cancel",
+            "saving_folder",
+            "saved",
+            "saved_short",
         ),
     ),
     (
@@ -2945,7 +3070,11 @@ def _backup_view(
         # Saying "none" here would be false when a backup exists for the vault to come.
         return {"state": _BACKUP_NO_VAULT, "problems": 0}
     health = read_backup_health(settings.memory_root or vault_root, vault_root)
-    view: dict[str, Any] = {"state": health.state, "problems": health.problems}
+    view: dict[str, Any] = {
+        "state": health.state,
+        "problems": health.problems,
+        "can_choose": not folder_gone and health.state not in _BACKUP_NO_CHOICE,
+    }
     status = health.status
     if health.state == "moved" and status is not None:
         view["old"] = printable(status.vault)
@@ -2956,10 +3085,26 @@ def _backup_view(
         view["last_error_at"] = status.last_error_at
         view["reason"] = _panel_reason(status, lang)
         view["emptied"] = describe_emptied(status, locale=lang)
-        profile = _backup_profile(settings.memory_root or vault_root)
-        if profile is not None:
-            view["last_copy"] = backups.card_copy(profile, status.last_complete)
+        view["way_out"] = None if status.last_error is None else way_out(status)
+        found = _found_backup(settings.memory_root or vault_root)
+        if found is not None:
+            key, profile = found
+            # One look per folder for a page load; a network folder is left to the card.
+            deadline = backups.card_deadline()
+            ahead = None
+            if not is_network_path(profile.destination):
+                ahead = backups.begin_destination_look(profile)
+            # The other folders of the card are looked at while the destination is.
+            last_copy = backups.card_copy(
+                profile, status.last_complete, ahead=ahead, deadline=deadline
+            )
+            look = None if ahead is None else ahead(deadline)
+            view.update(_destination_view(key, profile, status, look))
+            view["last_copy"] = last_copy
             view["new_destination"] = _nothing_in_destination(profile)
+            # Records alone never show that the folder holds a file.
+            view["holds_here"] = look is not None and look.holds_archives
+            view["has_archives"] = bool(profile.archives)
             view["documents_excluded"] = _documents_excluded(profile, settings)
             # The settings now take every note, and no run has said what it took since.
             view["documents_pending"] = bool(
@@ -3020,7 +3165,10 @@ def _nothing_in_destination(profile: BackupProfile) -> bool:
     """Whether no archive is recorded in the folder the backup now goes to."""
     current = os.path.normcase(profile.destination)
     return not any(
-        record.kind == KIND_DESTINATION and os.path.normcase(record.directory) == current
+        record.kind == KIND_DESTINATION
+        and os.path.normcase(record.directory) == current
+        # Not one of another disk that had this path.
+        and record.destination_id in ("", profile.destination_id)
         for record in profile.archives
     )
 
@@ -3074,17 +3222,109 @@ def _missing_names(profile: BackupProfile, settings: Settings) -> dict[str, Any]
     return _left_out_notes(names, settings) if names else None
 
 
-def _backup_profile(memory_base: Path) -> BackupProfile | None:
-    """Return the backup settings of a vault, or nothing when they cannot be read."""
+def _found_backup(memory_base: Path) -> tuple[str, BackupProfile] | None:
+    """Return the backup of a vault and its key, or nothing when it cannot be read."""
     try:
-        found = find_profile(memory_base)
+        return find_profile(memory_base)
     except (BackupError, OSError, ValueError, TypeError, OverflowError):
         return None
-    return None if found is None else found[1]
+
+
+def _sends_light(key: str, profile: BackupProfile) -> bool:
+    """Whether a run keeps a complete copy here and sends a lighter one, as the runner does."""
+    synced = profile.synced or is_synced(Path(profile.destination))
+    if not synced or profile.with_history:
+        return False
+    roots = [Path(profile.vault_root), Path(profile.memory_root or profile.vault_root)]
+    try:
+        return not local_copy_refused(key, roots)
+    except (BackupError, OSError):
+        return False
+
+
+def _unaccepted(profile: BackupProfile) -> bool:
+    """Whether the folder is one the panel knows as synced and nobody accepted.
+
+    The command takes some of those for ordinary folders, so its runner would send.
+    """
+    folder = Path(profile.destination)
+    return (
+        is_synced_for_panel(folder)
+        and not (profile.synced or is_synced(folder))
+        and not profile.cleartext_acknowledged
+    )
+
+
+def _destination_view(
+    key: str,
+    profile: BackupProfile,
+    status: BackupStatus,
+    look: backups.DestinationLook | None,
+) -> dict[str, Any]:
+    """Say where the backups go, and whether that folder is there.
+
+    A network folder has no ``look``; one without an answer in time is ``unknown``
+    too, which proves nothing.
+    """
+    folder = Path(profile.destination)
+    light = _sends_light(key, profile)
+    place: FolderLook = "unknown"
+    if look is not None and look.prepared is not None:
+        place = "ready" if look.prepared else "absent"
+    back = None
+    # Once the folder is there again, what a run did not find is a thing of the past.
+    if place == "ready" and status.last_error is not None and is_absent_folder_error(status):
+        back = {"tried_at": status.last_error_at}
+    away = None
+    # A folder that is not there is no failure, unless a run met something else.
+    if place == "absent" and (status.last_error is None or is_absent_folder_error(status)):
+        away = {
+            "normal": status.last_complete is not None and status.last_error is None,
+            "tried_at": None if status.last_error is None else status.last_error_at,
+        }
+    complete = [record for record in profile.archives if record.complete]
+    newest = max(complete, key=lambda record: record.sequence, default=None)
+    return {
+        "destination": {
+            "path": printable(profile.destination),
+            "synced": profile.synced or is_synced_for_panel(folder),
+            "light": light,
+            "local_folder": printable(str(local_backups_dir(key))) if light else None,
+        },
+        "place": place,
+        "away": away,
+        "back": back,
+        "unaccepted": _unaccepted(profile),
+        "last_known": None
+        if newest is None
+        else {
+            "date": newest.created,
+            "folder": printable(newest.directory),
+            "only_local": newest.kind != KIND_DESTINATION,
+            # Written under another mark than the folder asked for: not to be placed in it.
+            "other_disk": newest.kind == KIND_DESTINATION
+            and newest.directory == profile.destination
+            and newest.destination_id not in ("", profile.destination_id),
+        },
+    }
+
+
+def _panel_backup_sentence(key: str, params: Mapping[str, object], lang: str) -> str | None:
+    """Return the panel's own words for a backup refusal, when the command's do not fit."""
+    name = _PANEL_BACKUP_REASONS.get(key)
+    if name is None:
+        return None
+    shown = {param: printable(str(value)) for param, value in params.items()}
+    template = t(f"companion.errors.{name}", locale=lang)
+    return template.format_map(defaultdict(lambda: "?", shown))
 
 
 def _panel_reason(status: BackupStatus, lang: str) -> str | None:
     """Return the last error without the command advice: the card has a button for that."""
+    if status.last_error is not None:
+        worded = _panel_backup_sentence(status.last_error, status.last_error_params, lang)
+        if worded is not None:
+            return worded
     sentence = describe_last_error(status, locale=lang)
     if sentence is None:
         return None
@@ -3116,8 +3356,12 @@ def _settings_leave_documents_out(profile: BackupProfile, settings: Settings) ->
 
 def _backup_settings(profile: BackupProfile) -> Settings:
     """Bind the settings to the vault of a backup, as ``datacron backup run`` does."""
-    vault_root = Path(profile.vault_root)
     memory_root = None if profile.memory_root is None else Path(profile.memory_root)
+    return _settings_bound_to(Path(profile.vault_root), memory_root)
+
+
+def _settings_bound_to(vault_root: Path, memory_root: Path | None) -> Settings:
+    """Bind the settings to a vault and its memory vault, under the enterprise policy."""
     return enforce_system_policy(
         get_settings().model_copy(
             update={
@@ -3136,7 +3380,9 @@ async def run_companion_backup(
 ) -> dict[str, Any]:
     """Run the configured backup of the vault now, with the runner of the command line.
 
-    It only adds an archive; configuring and restoring stay on the command line.
+    It only adds an archive. A destination that is clearly not there refuses the run
+    before it starts, and no failure is recorded; a light destination does not, since
+    the run still makes the complete copy of this computer.
     """
     profile_snap = read_companion_profile(profile_path)
     locale = companion_locale(profile_path)
@@ -3146,13 +3392,30 @@ async def run_companion_backup(
     resolved_root = _require_vault(vault_root, locale)
 
     def _message(key: str, params: Mapping[str, object]) -> str:
-        return t(key, locale=locale, **params)
+        return _panel_backup_sentence(key, params, locale) or t(key, locale=locale, **params)
 
     try:
         found = find_profile(settings.memory_root or resolved_root)
         if found is None:
             raise BackupError("backup.error.not_configured")
         key, profile = found
+        folder = Path(profile.destination)
+        if _unaccepted(profile):
+            raise CompanionRefusalError(
+                _message("backup.error.acknowledge_required", {"path": profile.destination}),
+                code="acknowledge_required",
+                path=profile.destination,
+                http_status=HTTPStatus.CONFLICT,
+            )
+        if not _sends_light(key, profile) and await asyncio.to_thread(
+            unreachable_folder, folder, seconds=ASKED_LOOK_SECONDS
+        ):
+            raise CompanionRefusalError(
+                _message("backup.error.destination_unavailable", {"path": profile.destination}),
+                code="destination_absent",
+                path=profile.destination,
+                http_status=HTTPStatus.CONFLICT,
+            )
         # Removing old archives cannot delete the one a check holds open.
         with backups.backing_up(key, profile.archives) as free:
             if not free:
@@ -3181,7 +3444,19 @@ async def run_companion_backup(
                 },
             )
         )
+    # Said so that the person can unplug: only for a disk that holds none of the vaults.
+    eject = (
+        outcome.status == STATUS_DONE
+        and any(record.kind == KIND_DESTINATION for record in outcome.archives)
+        and not (profile.synced or is_synced_for_panel(folder))
+        and await asyncio.to_thread(
+            on_other_disk,
+            folder,
+            [Path(profile.vault_root), Path(profile.memory_root or profile.vault_root)],
+        )
+    )
     return {
+        "eject": eject,
         "status": outcome.status,
         "problems": len(outcome.problems),
         "documents_left_out": outcome.documents_left_out,
