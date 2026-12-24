@@ -88,6 +88,8 @@ class ArchiveRecord:
     sequence: int = 0
     complete: bool = True
     problems: int = 0
+    # The mark of the destination it was written in; empty when nothing tells.
+    destination_id: str = ""
 
     @property
     def path(self) -> Path:
@@ -196,6 +198,9 @@ def _stored(profile: BackupProfile) -> dict[str, Any]:
     for name in ("include_documents", "git_acknowledged"):
         if not value[name]:
             del value[name]
+    for row in value["archives"]:
+        if not row["destination_id"]:
+            del row["destination_id"]
     return value
 
 

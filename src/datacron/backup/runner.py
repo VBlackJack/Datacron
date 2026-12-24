@@ -218,6 +218,8 @@ def _publish(
     def add(current: BackupProfile | None) -> BackupProfile:
         profile = _existing(current)
         record.sequence = 1 + max((held.sequence for held in profile.archives), default=0)
+        if kind == KIND_DESTINATION:
+            record.destination_id = profile.destination_id
         profile.archives.append(record)
         return profile
 
@@ -251,7 +253,9 @@ def _rotate(
         try:
             size = record.path.stat().st_size
         except FileNotFoundError:
-            forgotten.add(record.name)
+            # One written on another disk under this path is not here to be missed.
+            if record.destination_id in ("", profile.destination_id):
+                forgotten.add(record.name)
             continue
         except OSError:
             continue

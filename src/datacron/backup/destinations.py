@@ -39,6 +39,7 @@ from datacron.backup.layout import ensure_allowed_path
 from datacron.core.paths import is_within
 
 __all__ = [
+    "ABSENT_WINERRORS",
     "ASKED_LOOK_SECONDS",
     "BACKUPS_SUBFOLDER",
     "MARKER_NAME",
@@ -49,6 +50,7 @@ __all__ = [
     "bounded_look",
     "check_destination",
     "fixed_drives",
+    "is_absent_winerror",
     "is_network_path",
     "is_synced",
     "is_synced_for_panel",
@@ -114,6 +116,24 @@ ASKED_LOOK_SECONDS: Final[float] = 20.0
 _LOOKS: dict[tuple[str, ...], tuple[threading.Thread, list[Any]]] = {}
 _LOOKS_LOCK: Final = threading.Lock()
 
+# Windows errors of a device or share that is missing or locked, as unsigned numbers. A
+# path that is merely not found, and a disk that is full or refuses access, are not.
+ABSENT_WINERRORS: Final[frozenset[int]] = frozenset(
+    {
+        15,  # the system cannot find the drive
+        21,  # the device is not ready
+        53,  # the network path was not found
+        55,  # the network resource or device is no longer available
+        64,  # the network name is no longer available
+        67,  # the network name cannot be found
+        433,  # a device which does not exist was specified
+        1006,  # the volume has been externally altered
+        1117,  # the request could not be performed because of an I/O device error
+        1167,  # the device is not connected
+        0x80310000,  # the volume is locked by BitLocker
+    }
+)
+_UNSIGNED_MASK: Final[int] = 0xFFFFFFFF
 _Seen = TypeVar("_Seen")
 DriveLister = Callable[[], Sequence[Path]]
 FolderLook = Literal["ready", "absent", "unknown"]
@@ -284,6 +304,19 @@ def bounded_look(
     return cast("_Seen", found[0]) if found else None
 
 
+def is_absent_winerror(number: int) -> bool:
+    """Whether a Windows error says that a device or a share is missing or locked."""
+    return number & _UNSIGNED_MASK in ABSENT_WINERRORS
+
+
+def _says_absent(exc: OSError) -> bool:
+    """Whether ``exc`` says that the disk or share is not there, not that it refuses."""
+    number = getattr(exc, "winerror", None)
+    if number is None:  # outside Windows
+        return not isinstance(exc, PermissionError)
+    return is_absent_winerror(number)
+
+
 def _is_unreachable(folder: Path) -> bool:
     try:
         os.stat(folder)
@@ -291,10 +324,12 @@ def _is_unreachable(folder: Path) -> bool:
         # A folder gone from a disk that answers is left for the run to report.
         try:
             os.stat(folder.anchor or folder)
-        except OSError:
+        except FileNotFoundError:
             return True
-    except OSError:  # a locked volume, a device that is not ready, a silent share
-        return True
+        except OSError as exc:
+            return _says_absent(exc)
+    except OSError as exc:  # a refused access is left for the run to record
+        return _says_absent(exc)
     return False
 
 

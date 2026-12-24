@@ -335,12 +335,23 @@ def _document_scope(profile: BackupProfile) -> tuple[object, ...]:
 
 
 def _configured(
-    current: BackupProfile | None, sources: VaultSources, chosen: Choice, now: datetime
+    current: BackupProfile | None,
+    sources: VaultSources,
+    chosen: Choice,
+    now: datetime,
+    same_folder: bool | None,
+    another_disk: bool,
 ) -> BackupProfile:
     profile = current or BackupProfile(vault_root="", memory_root=None, destination="")
     profile.held_folders = _still_expected(profile, sources)
     profile.emptied = [row for row in profile.emptied if row.folder in profile.held_folders]
-    if profile.destination != str(chosen.folder):
+    if another_disk:  # what was written under this path stays on the former disk
+        for record in profile.archives:
+            if record.kind == "destination" and record.directory == profile.destination:
+                record.destination_id = record.destination_id or profile.destination_id
+    if same_folder is None:
+        same_folder = profile.destination == str(chosen.folder)
+    if not same_folder:
         profile.last_success = None
         profile.last_complete = None
         profile.documents_left_out = None
@@ -374,14 +385,19 @@ def store_choice(
     now: datetime,
     expected_hash: str,
     replacing: Collection[str],
+    same_folder: bool | None = None,
+    another_disk: bool = False,
 ) -> BackupProfile:
     """Store ``choice`` as the backup of ``key``, unless the settings changed since read.
 
     ``now`` is an aware UTC time, and ``replacing`` names the backups this one replaces.
+    ``same_folder`` says whether what the last run recorded is still about the folder
+    chosen, by default when its path did not change. ``another_disk`` says that the
+    stored path now leads to another disk.
     """
     return update_profile(
         key,
-        lambda current: _configured(current, sources, choice, now),
+        lambda current: _configured(current, sources, choice, now, same_folder, another_disk),
         expected_hash=expected_hash,
         replacing=replacing,
     )

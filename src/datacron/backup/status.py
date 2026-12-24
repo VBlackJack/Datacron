@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Final, Literal
 
 from datacron.backup import BackupError, printable
+from datacron.backup.destinations import is_absent_winerror
 from datacron.backup.settings import (
     MAX_INTERVAL_HOURS,
     BackupProfile,
@@ -84,25 +85,7 @@ _OTHER_FOLDER_KEYS: Final[frozenset[str]] = frozenset(
 _ABSENT_KEYS: Final[frozenset[str]] = frozenset(
     {"backup.error.destination_unavailable", "backup.error.destination_unmarked"}
 )
-# Windows errors of a device or share that is missing or locked, as unsigned numbers. A
-# path that is merely not found, and a disk that is full or refuses access, are not.
-_ABSENT_WINERRORS: Final[frozenset[int]] = frozenset(
-    {
-        15,  # the system cannot find the drive
-        21,  # the device is not ready
-        53,  # the network path was not found
-        55,  # the network resource or device is no longer available
-        64,  # the network name is no longer available
-        67,  # the network name cannot be found
-        433,  # a device which does not exist was specified
-        1006,  # the volume has been externally altered
-        1117,  # the request could not be performed because of an I/O device error
-        1167,  # the device is not connected
-        0x80310000,  # the volume is locked by BitLocker
-    }
-)
 _WINERROR: Final[re.Pattern[str]] = re.compile(r"\[WinError (-?\d+)\]")
-_UNSIGNED_MASK: Final[int] = 0xFFFFFFFF
 _UNKNOWN_VALUE: Final[str] = "?"
 # The day of an ISO 8601 timestamp.
 _DATE_CHARS: Final[int] = 10
@@ -253,7 +236,7 @@ def is_absent_folder_error(status: BackupStatus) -> bool:
     if status.last_error != _IO_KEY:
         return False
     return any(
-        int(number) & _UNSIGNED_MASK in _ABSENT_WINERRORS
+        is_absent_winerror(int(number))
         for number in _WINERROR.findall(status.last_error_params.get("detail", ""))
     )
 
