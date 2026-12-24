@@ -102,12 +102,14 @@ After a restore, **the files are there, but some programs cannot open them** unt
 allowed. With long paths off:
 
 - Datacron's index leaves out the notes whose full path is too long, and it is not built at all when
-  the restored folder itself is that long;
+  the path of the restored folder that holds the index is about 180 characters or more, since the
+  index file and its temporary name need the rest;
 - Datacron cannot write a note there;
 - git needs `core.longpaths`, set to `true`, to read the long files of a restored repository, and it
   may still fail to enter a folder that is too long.
 
-`import` then says how many restored files are in that case (`over_path_limit` with `--json`).
+`import` then says how many restored files are in that case (`over_path_limit` with `--json`), and
+`import --dry-run` how many would be.
 
 To avoid it, restore into a short folder such as `C:\Vault`. Otherwise allow long paths, restart, and
 run `datacron reindex`.
@@ -209,6 +211,9 @@ datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Not
 
    On Windows, `import` refuses a target in which a folder name ends with a space or a dot, whether
    that folder exists or not: other programs would drop it and open the folder beside it.
+
+   An import that was killed (power cut, closed window) can leave a folder named `.dc-import-...`
+   beside the target: you can delete it.
 
 5. Point your clients at the restored folders.
    - **Installed with the Windows installer:** run the installer again.

@@ -112,13 +112,14 @@ Après une restauration, **les fichiers sont là, mais certains programmes ne pe
 tant que les chemins longs ne sont pas autorisés. Sans les chemins longs :
 
 - l'index de Datacron laisse de côté les notes dont le chemin complet est trop long, et il n'est pas
-  construit du tout quand le dossier restauré est lui-même aussi long ;
+  construit du tout quand le chemin du dossier restauré qui porte l'index atteint environ 180
+  caractères ou plus, car le fichier d'index et son nom temporaire ont besoin du reste ;
 - Datacron ne peut pas y écrire une note ;
 - git a besoin de `core.longpaths`, réglé sur `true`, pour lire les fichiers longs d'un dépôt
   restauré, et il peut encore échouer à entrer dans un dossier trop long.
 
 `import` dit alors combien de fichiers restaurés sont dans ce cas (`over_path_limit` avec
-`--json`).
+`--json`), et `import --dry-run` combien le seraient.
 
 Pour l'éviter, restaure dans un dossier court comme `C:\Coffre`. Sinon autorise les chemins longs,
 redémarre, et lance `datacron reindex`.
@@ -229,6 +230,9 @@ datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Not
    Sous Windows, `import` refuse une cible dont un nom de dossier finit par une espace ou un point,
    que ce dossier existe ou non : les autres programmes le retireraient et ouvriraient le dossier
    voisin.
+
+   Un import interrompu net (coupure de courant, fenêtre fermée) peut laisser un dossier nommé
+   `.dc-import-...` à côté de la cible : tu peux le supprimer.
 
 5. Fais pointer tes clients sur les dossiers restaurés.
    - **Installé avec l'installeur Windows :** relance l'installeur.
