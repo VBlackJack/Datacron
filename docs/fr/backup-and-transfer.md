@@ -68,6 +68,28 @@ depuis.
 L'export et la sauvegarde sont refusés en mode lecture seule : une copie cohérente a besoin du
 verrou d'écriture placé dans `.datacron`.
 
+### Noms trop longs pour Windows
+
+Windows n'affiche le contenu d'un ZIP au double-clic que si les noms qu'il contient sont assez
+courts : au-delà de 259 octets (dossiers compris, une lettre accentuée comptant pour deux), il peut
+dire que le dossier n'est pas valide. Un fichier dont le nom dans l'archive serait plus long y est
+donc rangé sous un nom plus court, fait du début du nom, d'une marque de 8 caractères tirée du vrai
+nom et de l'extension : `docs/.../Début du nom (a8086a9b).docx`. La marque reste la même d'une
+archive à l'autre. Le contenu du fichier ne change pas.
+
+Une telle archive porte aussi, à sa racine, `NOMS-RACCOURCIS_SHORTENED-NAMES.txt`, qui donne le
+vrai nom de chaque nom raccourci, en français et en anglais. `import` rend à chaque fichier son
+vrai nom, et le Companion compte les notes par leurs vrais noms. La liste n'est jamais restaurée.
+
+Une archive qui contient un nom raccourci est au **format 2**. Datacron 2026.1224.00 et les
+versions antérieures ne savent pas le lire : ils disent qu'elle vient d'un Datacron plus récent et
+n'écrivent rien. Mets Datacron à jour avant de l'importer. Une archive sans nom raccourci reste au
+format 1, qu'ils lisent.
+
+**Les archives déjà écrites** gardent leurs noms longs : Datacron les vérifie et les restaure
+toujours. Pour en ouvrir une que Windows refuse, utilise Datacron, 7-Zip ou WinRAR, jamais la
+commande `tar` de Windows. La sauvegarde suivante porte les noms courts.
+
 ## Quand une archive est incomplète
 
 Datacron ne cache jamais qu'il manque quelque chose. Un fichier illisible, un lien, un nom que

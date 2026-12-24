@@ -62,6 +62,27 @@ the history of your git repositories, which may contain secrets you have since r
 Export and backup are refused in read-only mode: a consistent copy needs the writer lock inside
 `.datacron`.
 
+### Names too long for Windows
+
+Windows lists the content of a ZIP on a double click only when the names in it are short enough:
+past 259 bytes (folders included, an accented letter counting for two), it can say that the folder
+is not valid. A file whose name in the archive would be longer is therefore stored under a shorter
+one, made of the beginning of the name, a mark of 8 characters taken from the real name, and the
+extension: `docs/.../Beginning of the name (a8086a9b).docx`. The mark stays the same from one
+archive to the next. The content of the file does not change.
+
+Such an archive also holds, at its root, `NOMS-RACCOURCIS_SHORTENED-NAMES.txt`, which gives the
+real name of every shortened one, in French and in English. `import` gives each file its real name
+back, and the Companion counts notes by their real names. The list is never restored.
+
+An archive with a shortened name is in **format 2**. Datacron 2026.1224.00 and earlier releases
+cannot read it: they say that it was written by a newer Datacron and write nothing. Update Datacron
+before you import it. An archive without a shortened name stays in format 1, which they read.
+
+**Archives already written** keep their long names: Datacron still checks and restores them. To
+open one that Windows refuses, use Datacron, 7-Zip or WinRAR, never the `tar` command of Windows.
+The next backup holds the short names.
+
 ## When an archive is incomplete
 
 Datacron never hides that something is missing. A file it cannot read, a link, a name that

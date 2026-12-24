@@ -11,6 +11,8 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ### Fixed
 
+- **An archive that holds very long names can be listed by Windows again**: a double click could answer that the folder is not valid when a name in the ZIP, folders included, passed 259 bytes. Such a file is now stored under a shorter name, with a mark taken from its real one; `NOMS-RACCOURCIS_SHORTENED-NAMES.txt`, at the root of the archive, gives the real names in French and English, and `import` restores them. Archives already written do not change: restore them with Datacron, or open them with 7-Zip or WinRAR. **Upgrade**: an archive with a shortened name is in format 2, which Datacron 2026.1224.00 and earlier releases refuse; update before you import it. An archive without one stays in format 1.
+- **`backup verify` no longer records a failed check for an archive written by a newer Datacron**: the archive is not damaged.
 - **The Companion no longer says that all is well after it has met a damaged search index**: when an update, a search or a diagnosis finds the damage, the Home and Vaults & Index pages name it without a Refresh, and an earlier result of Diagnostics is no longer kept. The panel forgets this damage when it closes, when the index is rebuilt, when the index file has changed and a full check finds nothing, or, for damage that only a check had found, when a new diagnosis finds nothing.
 
 ## [2026.1224.00] - 2026-12-24
