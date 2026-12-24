@@ -24,7 +24,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 from datacron.backup import BackupError, printable
 from datacron.backup.settings import (
@@ -38,16 +38,19 @@ from datacron.i18n import t
 __all__ = [
     "BEFORE_START_PARAM",
     "BackupStatus",
+    "WayOut",
     "backup_status",
     "describe_emptied",
     "describe_last_error",
     "failure_of",
     "forget_refusal",
+    "is_absent_folder_error",
     "last_run_left_documents_out",
     "late_after_hours",
     "note_error",
     "profiles_of_documents",
     "status_of",
+    "way_out",
 ]
 
 # Marks, in a stored error, a run that the configuration stopped before it began.
@@ -70,6 +73,36 @@ _UNEXPECTED_KEY: Final[str] = "backup.error.unexpected"
 _ADVICE_KEY: Final[str] = "backup.advice.run_again"
 # Refusals that running again cannot lift: their sentence already says what to do.
 _NO_RETRY_KEYS: Final[frozenset[str]] = frozenset({"backup.error.scope_not_acknowledged"})
+# What lifts a refusal: a yes for the folder, another folder, or simply another run.
+WayOut = Literal["accept", "destination", "retry"]
+_ACCEPT_KEYS: Final[frozenset[str]] = frozenset(
+    {"backup.error.acknowledge_required", "backup.error.scope_not_acknowledged"}
+)
+_OTHER_FOLDER_KEYS: Final[frozenset[str]] = frozenset(
+    {"backup.error.inside_vault", "backup.error.outside_allowed_roots"}
+)
+_ABSENT_KEYS: Final[frozenset[str]] = frozenset(
+    {"backup.error.destination_unavailable", "backup.error.destination_unmarked"}
+)
+# Windows errors of a device or share that is missing or locked, as unsigned numbers. A
+# path that is merely not found, and a disk that is full or refuses access, are not.
+_ABSENT_WINERRORS: Final[frozenset[int]] = frozenset(
+    {
+        15,  # the system cannot find the drive
+        21,  # the device is not ready
+        53,  # the network path was not found
+        55,  # the network resource or device is no longer available
+        64,  # the network name is no longer available
+        67,  # the network name cannot be found
+        433,  # a device which does not exist was specified
+        1006,  # the volume has been externally altered
+        1117,  # the request could not be performed because of an I/O device error
+        1167,  # the device is not connected
+        0x80310000,  # the volume is locked by BitLocker
+    }
+)
+_WINERROR: Final[re.Pattern[str]] = re.compile(r"\[WinError (-?\d+)\]")
+_UNSIGNED_MASK: Final[int] = 0xFFFFFFFF
 _UNKNOWN_VALUE: Final[str] = "?"
 # The day of an ISO 8601 timestamp.
 _DATE_CHARS: Final[int] = 10
@@ -198,6 +231,31 @@ def describe_last_error(status: BackupStatus, *, locale: str) -> str | None:
     if status.last_error in _NO_RETRY_KEYS:
         return sentence
     return f"{sentence} {t(_ADVICE_KEY, locale=locale)}"
+
+
+def way_out(status: BackupStatus) -> WayOut:
+    """Return what lifts the last error of ``status``."""
+    if status.last_error in _ACCEPT_KEYS:
+        return "accept"
+    if status.last_error in _OTHER_FOLDER_KEYS:
+        return "destination"
+    return "retry"
+
+
+def is_absent_folder_error(status: BackupStatus) -> bool:
+    """Whether the last error only says that the folder, or its disk, was not there.
+
+    The caller must also find that the folder is not there now: once it is back, the
+    error is one like any other.
+    """
+    if status.last_error in _ABSENT_KEYS:
+        return True
+    if status.last_error != _IO_KEY:
+        return False
+    return any(
+        int(number) & _UNSIGNED_MASK in _ABSENT_WINERRORS
+        for number in _WINERROR.findall(status.last_error_params.get("detail", ""))
+    )
 
 
 def late_after_hours(profile: BackupProfile) -> int:
