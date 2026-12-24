@@ -77,14 +77,18 @@ donc rangé sous un nom plus court, fait du début du nom, d'une marque de 8 car
 nom et de l'extension : `docs/.../Début du nom (a8086a9b).docx`. La marque reste la même d'une
 archive à l'autre. Le contenu du fichier ne change pas.
 
-Une telle archive porte aussi, à sa racine, `NOMS-RACCOURCIS_SHORTENED-NAMES.txt`, qui donne le
-vrai nom de chaque nom raccourci, en français et en anglais. `import` rend à chaque fichier son
-vrai nom, et le Companion compte les notes par leurs vrais noms. La liste n'est jamais restaurée.
+Une telle archive porte aussi, à sa racine, `NOMS-RACCOURCIS_SHORTENED-NAMES.txt`, qui donne le vrai
+nom de chaque nom raccourci, en français et en anglais. `import` rend à chaque fichier son vrai nom,
+et le Companion compte les notes par leurs vrais noms. La liste n'est jamais restaurée. Elle n'est
+omise que si elle devait dépasser 256 Mio, ce qui demande des centaines de milliers de noms
+raccourcis.
 
-Une archive qui contient un nom raccourci est au **format 2**. Datacron 2026.1224.00 et les
-versions antérieures ne savent pas le lire : ils disent qu'elle vient d'un Datacron plus récent et
-n'écrivent rien. Mets Datacron à jour avant de l'importer. Une archive sans nom raccourci reste au
-format 1, qu'ils lisent.
+Une archive qui contient un nom raccourci est au **format 2**. Datacron 2026.1224.00 et les versions
+antérieures ne savent pas le lire : ils disent qu'elle vient d'un Datacron plus récent, et un import
+n'écrit rien. Mets Datacron à jour avant de l'importer. Une vérification faite par l'une de ces
+versions (`backup verify`, ou le bouton de vérification du Companion) note aussi cette archive en
+échec alors qu'elle est saine : vérifie-la de nouveau après la mise à jour. Une archive sans nom
+raccourci reste au format 1, qu'ils lisent.
 
 **Les archives déjà écrites** gardent leurs noms longs : Datacron les vérifie et les restaure
 toujours. Pour en ouvrir une que Windows refuse, utilise Datacron, 7-Zip ou WinRAR, jamais la
@@ -105,8 +109,12 @@ tant que les chemins longs ne sont pas autorisés. Sans les chemins longs :
   construit du tout quand le dossier restauré est lui-même aussi long ;
 - Datacron ne peut pas y écrire une note ;
 - git a besoin de `core.longpaths`, réglé sur `true`, pour lire les fichiers longs d'un dépôt
-  restauré, et il peut encore échouer à entrer dans un dossier trop long ;
-- `export` ne peut pas écrire son archive à un chemin aussi long.
+  restauré, et il peut encore échouer à entrer dans un dossier trop long.
+
+La destination d'une sauvegarde et d'un `export` doit être courte elle aussi : une archive est
+d'abord écrite sous un nom temporaire, plus long de 42 caractères que le sien. Sans les chemins
+longs, garde le dossier d'une sauvegarde régulière sous environ 160 caractères, et le chemin complet
+d'une archive d'`export` sous environ 210.
 
 Pour l'éviter, restaure dans un dossier court comme `C:\Coffre`. Sinon autorise les chemins longs,
 redémarre, et lance `datacron reindex`.

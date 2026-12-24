@@ -71,13 +71,16 @@ one, made of the beginning of the name, a mark of 8 characters taken from the re
 extension: `docs/.../Beginning of the name (a8086a9b).docx`. The mark stays the same from one
 archive to the next. The content of the file does not change.
 
-Such an archive also holds, at its root, `NOMS-RACCOURCIS_SHORTENED-NAMES.txt`, which gives the
-real name of every shortened one, in French and in English. `import` gives each file its real name
-back, and the Companion counts notes by their real names. The list is never restored.
+Such an archive also holds, at its root, `NOMS-RACCOURCIS_SHORTENED-NAMES.txt`, which gives the real
+name of every shortened one, in French and in English. `import` gives each file its real name back,
+and the Companion counts notes by their real names. The list is never restored. It is left out only
+if it would pass 256 MiB, which takes hundreds of thousands of shortened names.
 
 An archive with a shortened name is in **format 2**. Datacron 2026.1224.00 and earlier releases
-cannot read it: they say that it was written by a newer Datacron and write nothing. Update Datacron
-before you import it. An archive without a shortened name stays in format 1, which they read.
+cannot read it: they say that it was written by a newer Datacron, and an import writes nothing.
+Update Datacron before you import it. A check made by one of these releases (`backup verify`, or the
+check button of the Companion) also marks such an archive as failed although it is sound: check it
+again after the update. An archive without a shortened name stays in format 1, which they read.
 
 **Archives already written** keep their long names: Datacron still checks and restores them. To
 open one that Windows refuses, use Datacron, 7-Zip or WinRAR, never the `tar` command of Windows.
@@ -97,8 +100,11 @@ allowed. With long paths off:
   the restored folder itself is that long;
 - Datacron cannot write a note there;
 - git needs `core.longpaths`, set to `true`, to read the long files of a restored repository, and it
-  may still fail to enter a folder that is too long;
-- `export` cannot write its archive to a path that long.
+  may still fail to enter a folder that is too long.
+
+The destination of a backup and of an `export` must be short too: an archive is first written under
+a temporary name, 42 characters longer than its own. With long paths off, keep the folder of a
+regular backup under about 160 characters, and the full path of an `export` archive under about 210.
 
 To avoid it, restore into a short folder such as `C:\Vault`. Otherwise allow long paths, restart, and
 run `datacron reindex`.
