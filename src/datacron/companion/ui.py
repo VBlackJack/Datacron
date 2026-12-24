@@ -1925,14 +1925,35 @@ function shownDamage() {
   return !STATE_OLD && stats.problem === "damaged";
 }
 
-// Typed fields are kept. A failed read stays quiet: what called for it matters more.
+// A read for a refusal or a diagnosis is not the result of an action: what earlier ones left
+// on the page stays, as do typed fields. A failed read stays quiet: what called for it
+// matters more.
 async function readStateAgain() {
+  const vault = LAST_VAULT_KEY;
+  const configured = MCP_SETUP_CACHE;
+  const backup = document.getElementById("backup-result");
+  const said = backup.textContent;
+  const reset = vaultCfgResetRequested();
+  const hash = reset ? APP_STATE.vault_config_snapshot.content_hash : null;
   try {
     await refreshState("");
-    return true;
   } catch (refreshErr) {
     return false;
   }
+  // None of it is about another vault.
+  if (LAST_VAULT_KEY !== vault) return true;
+  backup.textContent = said;
+  if (configured) {
+    MCP_SETUP_CACHE = configured;
+    renderMcpSetup(configured);
+  }
+  // The reset asked for is that of the file still on disk.
+  if (reset && configInvalid() && APP_STATE.vault_config_snapshot.content_hash === hash) {
+    document.getElementById("chk-vault-cfg-reset").checked = true;
+    lockVaultCfgFields(Boolean(APP_STATE.readiness.folder_missing));
+    updateVaultCfgSaveState();
+  }
+  return true;
 }
 
 // A refusal that denies what the page shows brings the state again: badge, notices and
@@ -3327,14 +3348,15 @@ async function loadInto(boxId, retry, load) {
       sayChooseFolder(box);
       return;
     }
+    // Before VAULT.yaml is blamed: the server reads that file before it can find damage.
+    if (err.code === "index_damaged") {
+      renderIndexDamaged(box);
+      throw err;
+    }
     // With a folder gone, which has its own notice, trying again would not answer.
     if (!FOLDER_REFUSAL_CODES.includes(err.code) && configStops(boxId)) {
       renderConfigInvalid(box);
       throw new Error(i18nText("app.config_invalid_page"));
-    }
-    if (err.code === "index_damaged") {
-      renderIndexDamaged(box);
-      throw err;
     }
     if (!FOLDER_REFUSAL_CODES.includes(err.code)) renderLoadFailure(box, retry);
     else if (boxId === "search-results-list") emptyResultsList();

@@ -35,13 +35,13 @@ from datacron.companion.api import (
     companion_i18n_bundle,
     companion_locale,
     companion_read_only,
-    doubt_companion_index,
     export_companion_audit,
     get_companion_doctor,
     get_companion_history,
     get_companion_state,
     get_companion_stats,
     list_companion_notes,
+    remember_companion_damage,
     run_companion_backup,
     run_companion_compaction,
     run_companion_graph_health,
@@ -449,7 +449,7 @@ class _CompanionRequestHandler(BaseHTTPRequestHandler):
             _LOGGER.warning("Companion found the index damaged on %s: %s", path, exc)
             payload = self._error("index_damaged")
             # The state must not deny afterwards what this answer says.
-            doubt_companion_index(self._companion_server.profile_path)
+            remember_companion_damage(str(exc), self._companion_server.profile_path)
             if companion_read_only(self._companion_server.profile_path):
                 payload = {
                     "error": t(

@@ -21,6 +21,7 @@ import os
 import sqlite3
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Final
 
 import pytest
@@ -138,7 +139,7 @@ def test_the_state_says_what_a_search_met_at_no_further_cost(
     assert made == []
 
 
-def test_damage_met_by_any_request_is_confirmed_by_one_thorough_check(
+def test_damage_met_by_any_request_is_said_until_the_file_moves(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _vault, profile, db_path = _indexed(tmp_path)
@@ -147,16 +148,22 @@ def test_damage_met_by_any_request_is_confirmed_by_one_thorough_check(
     made = _checks(monkeypatch)
 
     assert [_problem(profile), _problem(profile)] == ["damaged", "damaged"]
+    assert made == []
+    _move(db_path)
+    assert [_problem(profile), _problem(profile)] == ["damaged", "damaged"]
     assert made == [True]
 
 
-def test_a_doubt_on_a_healthy_index_is_checked_once_and_forgotten(
+def test_damage_met_in_a_file_that_moved_and_reads_clean_is_forgotten(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _vault, profile, _db_path = _indexed(tmp_path)
+    _vault, profile, db_path = _indexed(tmp_path)
     _meet_damage_through_a_route(profile, monkeypatch)
     made = _checks(monkeypatch)
 
+    assert _problem(profile) == "damaged"
+    assert made == []
+    _move(db_path)
     assert _problem(profile) is None
     assert made == [True]
     assert _problem(profile) is None
@@ -769,3 +776,308 @@ out.reads = reads();
     )
 
     assert out == {"reads": reads}
+
+
+# --- damage that SQLite meets and its quick check passes ----------------------------
+
+
+def _stale_index_entry(db_path: Path) -> None:
+    """Change a row while its index is hidden: the index keeps the entry of the old value."""
+    connection = sqlite3.connect(db_path)
+    name = "notes_writer_version"
+    select = "SELECT type, name, tbl_name, rootpage, sql FROM sqlite_master WHERE name = ?;"
+    entry = connection.execute(select, (name,)).fetchone()
+    connection.execute("PRAGMA writable_schema = ON;")
+    connection.execute("DELETE FROM sqlite_master WHERE name = ?;", (name,))
+    connection.commit()
+    connection.close()
+    connection = sqlite3.connect(db_path)
+    connection.execute("UPDATE notes SET writer_version = writer_version || 'x';")
+    connection.execute("PRAGMA writable_schema = ON;")
+    connection.execute("INSERT INTO sqlite_master VALUES (?, ?, ?, ?, ?);", entry)
+    connection.commit()
+    connection.close()
+
+
+def _update_meets_damage(tmp_path: Path) -> tuple[Path, Path]:
+    vault, profile, db_path = _indexed(tmp_path)
+    _stale_index_entry(db_path)
+    assert doctor.quick_check_index(db_path, thorough=True) is None
+    assert _problem(profile) is None
+    (vault / "note-00.md").write_text("# Note 0\n\nchanged words\n", encoding="utf-8")
+    with _serve(profile) as post:
+        assert _cause(post("/api/sync", {})) == _damaged_answer()
+    return profile, db_path
+
+
+def test_the_state_keeps_the_damage_an_update_met(tmp_path: Path) -> None:
+    profile, _db_path = _update_meets_damage(tmp_path)
+
+    assert [_problem(profile), _problem(profile)] == ["damaged", "damaged"]
+
+
+def test_a_diagnosis_does_not_call_readable_what_a_request_could_not_read(
+    tmp_path: Path,
+) -> None:
+    profile, db_path = _update_meets_damage(tmp_path)
+
+    report = asyncio.run(get_companion_doctor({}, profile_path=profile))
+
+    check = next(item for item in report["checks"] if item["name"] == "search_index")
+    assert (report["overall"], check["status"], check["details"]["damaged"]) == (
+        "error",
+        "error",
+        True,
+    )
+    assert check["details"]["db_path"] == str(db_path)
+    assert check["remediation"] == (
+        "Close your AI assistants, open the Vaults & Index page, then click Rebuild the "
+        "whole index."
+    )
+    assert _problem(profile) == "damaged"
+
+
+def test_a_clean_diagnosis_ends_what_only_a_check_had_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _vault, profile, _db_path = _indexed(tmp_path)
+    with monkeypatch.context() as patched:
+        patched.setattr(doctor, "quick_check_index", lambda *_args, **_kwargs: "broken")
+        assert _search_check(profile)["details"]["damaged"] is True
+    assert _problem(profile) == "damaged"
+
+    assert _search_check(profile)["status"] == "ok"
+
+    assert _problem(profile) is None
+
+
+# --- a line that only says that SQLite could not look -------------------------------
+
+_IO_PAGE: Final[str] = f"Tree 3 page 9: unable to get the page. error code={sqlite3.SQLITE_IOERR}"
+_CORRUPT_PAGE: Final[str] = (
+    f"Tree 3 page 9: unable to get the page. error code={sqlite3.SQLITE_CORRUPT}"
+)
+_FTS_UNVALIDATED: Final[str] = (
+    "unable to validate the inverted index for FTS5 table main.chunks_fts: "
+)
+_FTS_READ_ONLY: Final[str] = _FTS_UNVALIDATED + "attempt to write a readonly database"
+_FTS_IO: Final[str] = _FTS_UNVALIDATED + "disk I/O error"
+
+
+def _sqlite_says(monkeypatch: pytest.MonkeyPatch, *rows: str) -> None:
+    """Make every quick_check of the doctor answer these rows."""
+
+    class Connection:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self._real = sqlite3.connect(*args, **kwargs)
+
+        def execute(self, sql: str) -> Any:
+            if sql.startswith("PRAGMA quick_check"):
+                marks = ", ".join(["(?)"] * len(rows))
+                return self._real.execute(f"VALUES {marks};", rows)
+            return self._real.execute(sql)
+
+        def close(self) -> None:
+            self._real.close()
+
+    monkeypatch.setattr(
+        doctor,
+        "sqlite3",
+        SimpleNamespace(**{**vars(sqlite3), "connect": Connection}),
+    )
+
+
+@pytest.mark.parametrize("line", [_IO_PAGE, _FTS_IO], ids=["page", "full-text"])
+def test_a_line_that_says_sqlite_could_not_look_is_not_damage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    _vault, profile, db_path = _indexed(tmp_path)
+    _sqlite_says(monkeypatch, line)
+
+    check = _search_check(profile)
+
+    assert (check["status"], check["details"]["damaged"]) == ("error", False)
+    assert str(db_path) not in companion_api._DAMAGED_INDEX
+    assert _problem(profile) is None
+    with _serve(profile) as post:
+        updated, _body = post("/api/sync", {})
+    assert updated == 200
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        (_CORRUPT_PAGE,),
+        (_IO_PAGE, "row 3 missing from index chunk_lookup_note_id"),
+        ("*** in database main ***\n" + _IO_PAGE + "\nPage 4 is never used",),
+    ],
+    ids=["corrupt-page", "a-later-row", "one-row"],
+)
+def test_damage_beside_a_line_that_could_not_look_is_still_damage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rows: tuple[str, ...]
+) -> None:
+    _vault, profile, _db_path = _indexed(tmp_path)
+    _sqlite_says(monkeypatch, *rows)
+
+    assert _search_check(profile)["details"]["damaged"] is True
+    assert _problem(profile) == "damaged"
+
+
+def test_a_full_text_check_refused_to_a_read_only_connection_walks_the_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    _vault, profile, _db_path = _indexed(tmp_path / "a")
+    _other, broken_profile, broken_db = _indexed(tmp_path / "b")
+    _break_full_text(broken_db)
+    _sqlite_says(monkeypatch, _FTS_READ_ONLY)
+
+    assert _search_check(profile)["status"] == "ok"
+    assert _search_check(broken_profile)["details"]["damaged"] is True
+
+
+def test_a_confirmation_that_could_not_look_forgets_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _vault, profile, db_path = _remembered(tmp_path)
+    _move(db_path)
+    made = _checks(monkeypatch, lambda _path: _IO_PAGE)
+
+    assert [_problem(profile), _problem(profile)] == ["damaged", "damaged"]
+    assert made == [True, True]
+
+
+def test_a_cold_journal_does_not_leave_the_two_buttons_refusing_each_other(
+    tmp_path: Path,
+) -> None:
+    _vault, profile, db_path = _remembered(tmp_path)
+    journal = db_path.with_name(f"{db_path.name}-journal")
+    journal.write_bytes(bytes(512))
+
+    with _serve(profile) as post:
+        first, _refusal = post("/api/sync", {"rebuild": True})
+        updated, _body = post("/api/sync", {})
+        gone = not journal.exists()
+        rebuilt, _stats = post("/api/sync", {"rebuild": True})
+
+    assert (first, updated, gone, rebuilt) == (409, 200, True, 200)
+    assert _problem(profile) is None
+
+
+# --- the page: what the read for a refusal or a diagnosis must leave -----------------
+
+
+@needs_node
+def test_a_refusal_for_damage_is_not_blamed_on_a_vault_yaml_repaired_since(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _PAGE_SETUP
+        + r"""
+STATE.vault_config_snapshot.valid = false;
+await click("btn-global-refresh");
+STATE.vault_config_snapshot.valid = true;
+calls.length = 0;
+routes["/api/search"] = refuse("REFUSED");
+byId("inp-search-query").value = "q";
+await click("btn-search-run");
+out.bar = byId("status-error").textContent;
+out.home = home();
+out.reads = reads();
+out.box = byId("search-results-list").textContent;
+""",
+    )
+
+    assert out["bar"].endswith("REFUSED")
+    assert (out["home"], out["reads"]) == (_damage_words(), 1)
+    assert out["box"].startswith(_damage_words()[1])
+
+
+@needs_node
+@pytest.mark.parametrize("path", ["diagnosis", "language"])
+def test_the_read_for_a_diagnosis_keeps_the_reset_that_was_asked_for(
+    tmp_path: Path, path: str
+) -> None:
+    run = (
+        'routes["/api/doctor"] = finds;\nawait click("btn-doctor-run");'
+        if path == "diagnosis"
+        else 'await click("btn-doctor-run");\nrouteDamage();\nawait changeLanguage("en");'
+    )
+    out = _run_page(
+        tmp_path,
+        _PAGE_SETUP
+        + r"""
+const routeDamage = () => { routes["/api/doctor"] = finds; };
+STATE.vault_config_snapshot.valid = false;
+await click("btn-global-refresh");
+const box = byId("chk-vault-cfg-reset");
+box.checked = true;
+(box.listeners.change || []).forEach((fn) => fn());
+byId("txt-excluded").value = "typed/**";
+"""
+        + run
+        + r"""
+out.damaged = shownDamage();
+out.ticked = box.checked;
+out.field = [byId("txt-excluded").value, Boolean(byId("txt-excluded").disabled)];
+out.save = Boolean(byId("btn-save-vault-cfg").disabled);
+""",
+    )
+
+    assert out == {"damaged": True, "ticked": True, "field": ["typed/**", False], "save": False}
+
+
+@needs_node
+def test_the_read_for_a_diagnosis_does_not_tick_the_reset_of_another_file(
+    tmp_path: Path,
+) -> None:
+    out = _run_page(
+        tmp_path,
+        _PAGE_SETUP
+        + r"""
+STATE.vault_config_snapshot.valid = false;
+await click("btn-global-refresh");
+byId("chk-vault-cfg-reset").checked = true;
+STATE.vault_config_snapshot.content_hash = "changed";
+routes["/api/doctor"] = finds;
+await click("btn-doctor-run");
+out.ticked = byId("chk-vault-cfg-reset").checked;
+""",
+    )
+
+    assert out == {"ticked": False}
+
+
+@needs_node
+@pytest.mark.parametrize("path", ["diagnosis", "language"])
+def test_the_read_for_a_diagnosis_keeps_what_earlier_actions_said(
+    tmp_path: Path, path: str
+) -> None:
+    run = (
+        'routes["/api/doctor"] = finds;\nawait click("btn-doctor-run");'
+        if path == "diagnosis"
+        else 'await click("btn-doctor-run");\nroutes["/api/doctor"] = finds;\n'
+        'await changeLanguage("en");'
+    )
+    out = _run_page(
+        tmp_path,
+        _PAGE_SETUP
+        + r"""
+renderMcpSetup({ installed: [{ display_name: "ASSISTANT", scope: "user", installed: false,
+  detail: "DETAIL" }], warnings: ["WARNING"] });
+byId("backup-result").textContent = "LEFT OUT";
+"""
+        + run
+        + r"""
+out.damaged = shownDamage();
+const said = byId("mcp-targets-box").textContent;
+out.configure = ["ASSISTANT", "DETAIL", "WARNING"].map((word) => said.includes(word));
+out.backup = byId("backup-result").textContent;
+""",
+    )
+
+    # A change of language writes the line of the backup off before any diagnosis.
+    backup = "LEFT OUT" if path == "diagnosis" else ""
+    assert out == {"damaged": True, "configure": [True] * 3, "backup": backup}

@@ -11,7 +11,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ### Fixed
 
-- **The Companion no longer says that all is well after it has met a damaged search index**: when an update, a search or a diagnosis finds the damage, the Home and Vaults & Index pages name it without a Refresh, and an earlier result of Diagnostics is no longer kept. The panel forgets this damage when it closes, when the index is rebuilt, or when the index file has changed and a full check finds nothing.
+- **The Companion no longer says that all is well after it has met a damaged search index**: when an update, a search or a diagnosis finds the damage, the Home and Vaults & Index pages name it without a Refresh, and an earlier result of Diagnostics is no longer kept. The panel forgets this damage when it closes, when the index is rebuilt, when the index file has changed and a full check finds nothing, or, for damage that only a check had found, when a new diagnosis finds nothing.
 
 ## [2026.1224.00] - 2026-12-24
 
