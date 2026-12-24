@@ -602,6 +602,7 @@ _HTML_BODY: Final[str] = """
           <span class="hint" id="topology-unsaved" data-i18n="vaults.unsaved" hidden></span>
         </div>
         <p class="hint" id="why-vaults" hidden></p>
+        <p class="field-error" id="vaults-index-damaged" hidden></p>
         <p class="hint" id="vaults-output-hint" data-i18n="vaults.output_hint"></p>
         <div tabindex="0" role="region" aria-label="" data-i18n-aria="vaults.output_label"
           id="vaults-output" class="mono-box panel" hidden></div>
@@ -2453,6 +2454,16 @@ async function loadReviewCount() {
   renderReviewCount();
 }
 
+// Home and Search send the person to this page: it says why, beside the buttons.
+function renderVaultsIndexDamage(state) {
+  const rdy = state.readiness;
+  const line = document.getElementById("vaults-index-damaged");
+  const key = state.read_only
+    ? "home.verdict_index_damaged_read_only" : "home.verdict_index_damaged";
+  line.hidden = Boolean(rdy.folder_missing) || rdy.index_stats.problem !== "damaged";
+  line.textContent = line.hidden ? "" : i18nText(key);
+}
+
 // Counts, mode, badge and banner of the current state. A vault that cannot be found has
 // no count and no mode: zero and "Unconfigured" would read as lost or never set up.
 function renderHome(state) {
@@ -2475,6 +2486,7 @@ function renderHome(state) {
   setBadge(document.getElementById("home-status-badge"), status.kind,
     formatText(i18nText(status.key), status.params));
   renderVerdict(state, status);
+  renderVaultsIndexDamage(state);
   renderGuide(state);
   renderReviewCount();
   renderFolderBanner(rdy);
@@ -3123,6 +3135,8 @@ function emptyResultsList() {
 
 let DOCTOR_LOADED = false;
 let DOCTOR_CACHE = null;
+// A result was dropped as no longer current, and the checks have not run since.
+let DOCTOR_DUE = false;
 let LAST_VAULT_KEY = "";
 
 // No backup is not a fault of the installation, but it is something left to do.
@@ -3156,6 +3170,15 @@ function forgetDiagnosis() {
   DOCTOR_LOADED = false;
   DOCTOR_CACHE = null;
   forgetStats();
+}
+
+// An action may have changed what the checks look at: the kept result is not shown again.
+function outdateDiagnosis() {
+  if (!DOCTOR_LOADED) return;
+  DOCTOR_DUE = true;
+  DOCTOR_LOADED = false;
+  DOCTOR_CACHE = null;
+  renderDoctorEmptyHint();
 }
 
 function forgetStats() {
@@ -3359,6 +3382,7 @@ function panelOverall(report) {
 function renderDoctor(report) {
   DOCTOR_CACHE = report;
   DOCTOR_LOADED = true;
+  DOCTOR_DUE = false;
   const badge = document.getElementById("doctor-overall-badge");
   const overall = panelOverall(report);
   badge.textContent = formatText(i18nText("doctor.overall_label"), {
@@ -5258,8 +5282,12 @@ async function followBackupCheck(name, ask, fromRow) {
     if (BACKUP_LIST_STATES.includes(((APP_STATE && APP_STATE.backup) || {}).state)) {
       await redrawBackup();
     }
+    // The diagnosis reads what the check has just recorded.
+    outdateDiagnosis();
     // Another action may have started meanwhile: the end of the check is said after it.
     while (BUSY) await backupPause();
+    const page = document.querySelector(".page.active");
+    if (DOCTOR_DUE && page && page.id === "tab-doctor") await runAction(null, loadDiagnostics);
     sayBackupCheck(result);
   } catch (err) {
     BACKUP_VERIFIED = null;
@@ -5384,8 +5412,6 @@ function renderState(state) {
   renderManualSteps(state.manual_steps || []);
   renderMcpTargets(state.mcp_targets);
   if (LAST_VAULT_KEY && vaultKey !== LAST_VAULT_KEY) {
-    DOCTOR_LOADED = false;
-    DOCTOR_CACHE = null;
     STATS_CACHE = null;
     GRAPH_CACHE = null;
     HISTORY_CACHE = null;
@@ -5429,11 +5455,9 @@ function renderState(state) {
   renderInboxAll();
   if (HISTORY_CACHE) renderHistory(HISTORY_CACHE);
   if (rdy.folder_missing) forgetDiagnosis();
-  if (DOCTOR_LOADED && DOCTOR_CACHE) {
-    renderDoctor(DOCTOR_CACHE);
-  } else {
-    renderDoctorEmptyHint();
-  }
+  // A state read again follows an action, or may say what the kept result denies.
+  outdateDiagnosis();
+  renderDoctorEmptyHint();
 }
 
 // The last read of the state failed: every redraw of what is held says so.
@@ -5452,6 +5476,8 @@ function markBackupOld() {
 }
 
 function markHomeOld() {
+  // A rebuild may have repaired the index that this line still calls damaged.
+  document.getElementById("vaults-index-damaged").hidden = true;
   setBadge(document.getElementById("home-status-badge"), "warn", i18nText("home.state_old"));
   document.getElementById("home-verdict").textContent = i18nText("home.verdict_old");
   document.getElementById("home-cta-retry").hidden = false;
@@ -5464,6 +5490,8 @@ async function refreshState(saved) {
     st = await apiCall("/api/state");
   } catch (err) {
     if (APP_STATE && !PANEL_STOPPED) markStateOld();
+    // The action is done all the same, though the page could not be read after it.
+    outdateDiagnosis();
     throw err;
   }
   forgetEdits(saved);
@@ -5563,6 +5591,8 @@ function acceptSavedTopology(draft) {
     el.dataset.serverValue = fieldValue(el);
   });
   ACCEPTED_FOLDERS = [];
+  // Saved, and no state is read: the checks looked at the folders of before.
+  outdateDiagnosis();
   if (savedFoldersChanged(before, APP_STATE)) INDEX_PENDING = true;
 }
 
@@ -5729,7 +5759,8 @@ async function reloadActiveTab() {
   if (tab === "inbox" && (INBOX.loaded || LOAD_FAILED["inbox-list"])) {
     await loadInbox(false);
     if (INBOX.selected) await openInboxRow(INBOX.selected);
-  } else if (tab === "doctor" && (DOCTOR_LOADED || LOAD_FAILED["doctor-output"])) {
+  } else if (tab === "doctor" &&
+      (DOCTOR_LOADED || DOCTOR_DUE || LOAD_FAILED["doctor-output"])) {
     await loadDiagnostics();
   } else if (tab === "history" && (HISTORY_CACHE || LOAD_FAILED["history-output"])) {
     await loadHistory();
