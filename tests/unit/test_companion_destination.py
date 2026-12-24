@@ -882,3 +882,36 @@ def test_a_folder_back_after_a_failed_run_is_said_in_the_past(
     view = _card(panel)
 
     assert view["back"] == {"tried_at": view["last_error_at"]}
+
+
+# What an older version reads
+
+_FIRST_BACKUP_PROFILE_KEYS = frozenset(
+    {
+        "vault_root", "memory_root", "destination", "with_history", "synced",
+        "cleartext_acknowledged", "interval_hours", "write_folders", "runbook_vault",
+        "last_success", "last_complete", "last_error", "last_error_params", "last_error_at",
+        "configured_at", "destination_id", "held_folders", "held_mounts", "held_files",
+        "held_since", "emptied", "archives",
+    }
+)  # fmt: skip
+_FIRST_BACKUP_RECORD_KEYS = frozenset(
+    {
+        "name", "directory", "size", "created", "set_id", "kind", "history", "pending",
+        "verified", "sequence", "complete", "problems",
+    }
+)  # fmt: skip
+
+
+def test_the_first_version_with_backups_still_reads_the_settings_after_a_backup(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    _configure(vaults, tmp_path / "dest")
+
+    _back_up(panel)
+
+    (stored,) = json.loads(backup_config_path().read_text(encoding="utf-8"))["vaults"].values()
+    assert set(stored) <= _FIRST_BACKUP_PROFILE_KEYS
+    assert [set(row) - _FIRST_BACKUP_RECORD_KEYS for row in stored["archives"]] == [set()]
+    # The mark of the folder each archive was written in is kept all the same.
+    assert _profile().archives[0].destination_id == _profile().destination_id != ""
