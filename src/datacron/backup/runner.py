@@ -18,7 +18,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Collection
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -31,6 +31,7 @@ from datacron.backup.archive import (
     PhaseHook,
     Problem,
     Snapshot,
+    Watch,
     git_repositories,
     holds_git,
     publish_file,
@@ -128,31 +129,41 @@ def export_archive(
     include_history: bool = True,
     include_documents: bool = False,
     on_phase: PhaseHook | None = None,
+    watch: Watch | None = None,
 ) -> tuple[Manifest, list[Notice], int]:
     """Write one verified archive at ``output``; return it, the notices, the notes left out.
 
     Raises :class:`VaultLockBusyError` when a run or another export of this vault is going:
     one after the other, they would leave a waiting writer no room.
+
+    With ``watch``, someone is waiting to leave with the archive: the run lock, which
+    only spaces two runs, is not taken, and :class:`~datacron.backup.archive.Watch` says
+    what else changes.
     """
     ensure_writable(settings)
     target = export_target(output, sources)
     target.parent.mkdir(parents=True, exist_ok=True)
     sources = replace(sources, include_documents=include_documents)
+    spaced = hold_run_lock(profile_key(sources.memory_base)) if watch is None else nullcontext()
     with (
-        hold_run_lock(profile_key(sources.memory_base)),
+        spaced,
         snapshot_vault(
             sources,
             include_history=include_history,
             lock_timeout_seconds=settings.vault_lock_timeout_seconds,
             on_phase=on_phase,
+            watch=watch,
         ) as snapshot,
     ):
         with temporary_folder() as work:
             built = work / "archive.zip"
             manifest = write_archive(
-                snapshot, built, include_history=include_history, on_phase=on_phase
+                snapshot, built, include_history=include_history, on_phase=on_phase, watch=watch
             )
-            publish_file(built, target)
+            if watch is None:
+                publish_file(built, target)
+            else:
+                publish_file(built, target, watch=watch)
         notices = list(snapshot.notices)
         if not include_history:
             notices.extend(_git_history_notices(manifest.files))

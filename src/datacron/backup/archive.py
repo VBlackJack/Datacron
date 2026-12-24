@@ -47,6 +47,11 @@ from uuid import uuid4
 
 from datacron import __version__
 from datacron.backup import BackupError, Notice, printable
+from datacron.backup.device import (
+    FLUSH_EVERY_BYTES,
+    device_digest,
+    flush_file,
+)
 from datacron.backup.layout import (
     DOCS_ROLE,
     LAYOUT_DUAL,
@@ -92,6 +97,7 @@ from datacron.core.config import (
     load_vault_config,
 )
 from datacron.core.durability import (
+    durable_flush_directory,
     is_os_metadata_file,
     read_bytes_with_windows_retry,
     replace_with_windows_retry,
@@ -121,12 +127,15 @@ __all__ = [
     "Manifest",
     "Problem",
     "Snapshot",
+    "Watch",
     "archive_readable",
     "cloud_only",
     "extract_archive",
     "git_repositories",
     "holds_git",
     "publish_file",
+    "publish_partial",
+    "read_manifest",
     "remove_partial_copies",
     "repositories_in",
     "shortened_list",
@@ -182,6 +191,8 @@ LOCKED_ATTEMPTS: Final[int] = 3
 LOCKED_LAST_FACTOR: Final[float] = 1.5
 # Longer than the pause of a waiting writer between two tries, so that it gets in.
 LOCKED_PAUSE_SECONDS: Final[float] = 0.25
+# For a copy that someone waits for: how long one try for the writer locks lasts.
+_LOCK_TRY_SECONDS: Final[float] = 0.5
 # Listings made without the locks before what still moves is said to keep changing.
 UNLOCKED_PASSES: Final[int] = 4
 # Journal records this much older than the snapshot name nothing left to copy again.
@@ -242,6 +253,34 @@ _LOCKED_ONLY: Final[tuple[str, ...]] = (
 )
 
 PhaseHook = Callable[[str], None]
+
+
+def _nothing(_value: int) -> None:
+    """Nobody follows the progress."""
+
+
+@dataclass(slots=True)
+class Watch:
+    """A copy that someone waits for: told the progress, able to stop it.
+
+    Given, it also changes two rules. The writer locks are tried in short holds for
+    ``lock_wait_seconds`` in all, after which the last pass is made without them; and the
+    file written at the target is read back from the disk and flushed.
+    """
+
+    # Raises to stop. Never called while the writer locks are held.
+    check: Callable[[], None]
+    # The exact size of the archive, before its first byte goes to the target.
+    on_send: Callable[[int], None] = _nothing
+    on_sent: Callable[[int], None] = _nothing
+    on_read: Callable[[int], None] = _nothing
+    # The number of files gathered so far.
+    on_file: Callable[[int], None] = _nothing
+    lock_wait_seconds: float = 10.0
+    # Set on the way: the last pass was made without the writer locks.
+    unlocked: bool = False
+    # Set on the way: what was compared had been read from the disk itself.
+    from_disk: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -575,11 +614,14 @@ def _is_essential(role: str, relative: str) -> bool:
 class _Stager:
     """Append source files to one spool file, kept beside no name of the vault."""
 
-    def __init__(self, sink: IO[bytes], snapshot: Snapshot) -> None:
+    def __init__(self, sink: IO[bytes], snapshot: Snapshot, watch: Watch | None) -> None:
         self._sink = sink
         self._snapshot = snapshot
         # Called between chunks, so that one large file cannot keep the writer locks.
-        self.check: Callable[[], None] = _no_check
+        self.check: Callable[[], None] = _no_check if watch is None else watch.check
+        # What stops the whole run, outside the writer locks.
+        self.base_check = self.check
+        self.on_file: Callable[[int], None] = _nothing if watch is None else watch.on_file
 
     def report(self, role: str, relative: str, reason: str) -> None:
         """Label one entry left aside; refuse when the archive cannot do without it."""
@@ -633,6 +675,7 @@ class _Stager:
         self._snapshot.files[key] = _Staged(
             entry, offset, source, source_stat.st_size, source_stat.st_mtime_ns
         )
+        self.on_file(len(self._snapshot.files))
         return True
 
     def copy_blob(self, relative: str, source: Path, listed: Listed | None = None) -> None:
@@ -957,7 +1000,7 @@ def _note_unsettled(
 
 def _settle(sources: VaultSources, stager: _Stager, snapshot: Snapshot) -> None:
     """List, copy and list again without the locks, until nothing is left to do."""
-    stager.check = _no_check
+    stager.check = stager.base_check
     snapshot.unsettled.clear()
     for number in range(1, UNLOCKED_PASSES + 1):
         since = stager.position()
@@ -1158,6 +1201,7 @@ def _catch_up(
     history: bool,
     deadline: float,
     last: bool,
+    check: Callable[[], None] = _no_check,
 ) -> None:
     """With the writer locks held, copy what is being committed and what just moved.
 
@@ -1168,6 +1212,7 @@ def _catch_up(
     listed: Listed = {}
 
     def check_budget() -> None:
+        check()  # Only given when no writer lock is held.
         if time.monotonic() > deadline:
             raise _OverBudgetError
 
@@ -1347,6 +1392,69 @@ def _locked_phase(
             _copy_history(sources, stager, snapshot, None)
 
 
+def _waited_phase(
+    sources: VaultSources,
+    stager: _Stager,
+    snapshot: Snapshot,
+    *,
+    history: bool,
+    watch: Watch,
+    phase: PhaseHook,
+) -> None:
+    """:func:`_locked_phase` for a copy that cannot wait: never give up, and stay stoppable.
+
+    When the locks stay held, or nothing settles under them, the last pass is made
+    without them; the archive is verified as usual, and ``watch.unlocked`` says so.
+    """
+    deadline = time.monotonic() + watch.lock_wait_seconds
+    held = "locked"
+    too_slow = moves = 0
+    while True:
+        watch.check()
+        try:
+            with _writer_locks(sources, _LOCK_TRY_SECONDS):
+                started = time.monotonic()
+                phase(held)
+                _catch_up(
+                    sources,
+                    stager,
+                    snapshot,
+                    history=history,
+                    deadline=started + LOCKED_BUDGET_SECONDS,
+                    last=moves == LOCKED_ATTEMPTS - 1,
+                )
+                snapshot.locked_seconds = time.monotonic() - started
+            return
+        except BackupError as exc:
+            if exc.key != "backup.error.lock_busy":
+                raise
+            if time.monotonic() >= deadline:
+                break
+        except _OverBudgetError:
+            phase("released")
+            too_slow += 1
+            if too_slow == LOCKED_ATTEMPTS:
+                break
+        except _MovedByHandError:
+            phase("released")
+            moves += 1
+            held = "relocked"
+        time.sleep(LOCKED_PAUSE_SECONDS)
+        _settle(sources, stager, snapshot)
+        if history:
+            _copy_history(sources, stager, snapshot, None)
+    watch.unlocked = True
+    _catch_up(
+        sources,
+        stager,
+        snapshot,
+        history=history,
+        deadline=float("inf"),
+        last=True,
+        check=watch.check,
+    )
+
+
 def _check_git_elsewhere(snapshot: Snapshot) -> None:
     """Say which repositories keep history outside what this archive holds."""
     pointers: list[tuple[_Staged, Path, str]] = []
@@ -1387,6 +1495,7 @@ def snapshot_vault(
     lock_timeout_seconds: float = DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
     now: datetime | None = None,
     on_phase: PhaseHook | None = None,
+    watch: Watch | None = None,
 ) -> Iterator[Snapshot]:
     """Copy a live vault into a staging folder that is removed on exit.
 
@@ -1405,7 +1514,7 @@ def snapshot_vault(
         spool = staging / "spool"
         snapshot = Snapshot(sources, now or datetime.now(UTC), uuid4().hex, spool)
         sink = spool.open("x+b")
-        stager = _Stager(sink, snapshot)
+        stager = _Stager(sink, snapshot, watch)
         phase("reading")
         if include_history:
             for _role, relative, source in iter_history(sources):
@@ -1413,14 +1522,13 @@ def snapshot_vault(
         phase("history")
         _settle(sources, stager, snapshot)
         phase("copied")
-        _locked_phase(
-            sources,
-            stager,
-            snapshot,
-            history=include_history,
-            timeout_seconds=lock_timeout_seconds,
-            phase=phase,
+        # A copy someone waits for has its own way with the writer locks.
+        hold = (
+            partial(_locked_phase, timeout_seconds=lock_timeout_seconds)
+            if watch is None
+            else partial(_waited_phase, watch=watch)
         )
+        hold(sources, stager, snapshot, history=include_history, phase=phase)
         phase("released")
         for key, reason in snapshot.unsettled.items():
             if key not in snapshot.files:
@@ -1633,6 +1741,7 @@ def write_archive(
     *,
     include_history: bool,
     on_phase: PhaseHook | None = None,
+    watch: Watch | None = None,
 ) -> Manifest:
     """Write the snapshot as a ZIP at ``target`` and prove it restorable before returning.
 
@@ -1685,6 +1794,8 @@ def write_archive(
     )
     with zipfile.ZipFile(target, "x", compression=zipfile.ZIP_DEFLATED) as archive:
         for item, entry in zip(staged, entries, strict=True):
+            if watch is not None:
+                watch.check()
             info = _zip_info(entry)
             info.compress_type = _compression(snapshot, item)
             info.file_size = item.entry.size
@@ -1699,7 +1810,10 @@ def write_archive(
         archive.writestr(MANIFEST_NAME, manifest.to_bytes())
     if on_phase is not None:
         on_phase("checking")
-    verify_archive(target)
+    if watch is None:
+        verify_archive(target)
+    else:
+        verify_archive(target, check=watch.check)
     return manifest
 
 
@@ -2001,6 +2115,7 @@ def _verify_members(
     archive: zipfile.ZipFile,
     manifest: Manifest,
     roots: Mapping[str, Path] | None,
+    check: Callable[[], None] = _no_check,
 ) -> tuple[dict[ArchiveEntry, Path], list[tuple[str, str]], list[tuple[str, str]]]:
     """Check every member, writing it under ``roots`` when given.
 
@@ -2019,6 +2134,7 @@ def _verify_members(
     # Both roles share one folder in a single vault, hence one record per folder.
     made: dict[Path, dict[str, Path]] = {}
     for entry in manifest.files:
+        check()
         if roots is None:
             content = _copy_member(archive, entry, None)
         else:
@@ -2065,12 +2181,21 @@ def archive_readable(path: Path) -> bool | None:
         return False
 
 
-def verify_archive(path: Path) -> Manifest:
-    """Prove every file, name, hash, and the journal, configuration and identities."""
+def verify_archive(path: Path, *, check: Callable[[], None] = _no_check) -> Manifest:
+    """Prove every file, name, hash, and the journal, configuration and identities.
+
+    ``check`` is called before each file, and may raise to stop.
+    """
     with _opened(path) as archive:
         manifest = _read_members(archive)
-        _verify_members(archive, manifest, None)
+        _verify_members(archive, manifest, None, check)
     return manifest
+
+
+def read_manifest(path: Path) -> tuple[Manifest, tuple[str, ...]]:
+    """Return what the manifest says and the entry names, without reading the files."""
+    with _opened(path) as archive:
+        return _read_members(archive), tuple(archive.namelist())
 
 
 def _make_git_folders(
@@ -2121,7 +2246,48 @@ def remove_partial_copies(folder: Path, target: str) -> None:
     remove_leftovers(folder, _partial_name(target))
 
 
-def publish_file(local: Path, target: Path) -> int:
+def publish_partial(partial: Path, target: Path, digest: str, watch: Watch) -> None:
+    """Give a written and flushed file its final name, proven on the disk.
+
+    It is read back from the disk and compared with ``digest``, renamed, then flushed
+    again under its final name. A flush that fails is a failed copy: nothing is left.
+    """
+    read, watch.from_disk = device_digest(partial, watch.on_read)
+    if read != digest:
+        raise BackupError("backup.error.content_differs", path=str(target))
+    replace_with_windows_retry(partial, target)
+    try:
+        flush_file(target)
+    except OSError:
+        with suppress(OSError):  # it must not hide what failed
+            target.unlink()
+        raise
+    durable_flush_directory(target.parent)
+
+
+def _send(local: Path, partial: Path, watch: Watch) -> str:
+    """Copy ``local`` to ``partial``, flushing on the way; return the digest of what was read."""
+    digest = hashlib.sha256()
+    total = flushed = 0
+    with local.open("rb") as source, partial.open("xb") as stream:
+        while chunk := source.read(_CHUNK_BYTES):
+            stream.write(chunk)
+            digest.update(chunk)
+            total += len(chunk)
+            if total - flushed >= FLUSH_EVERY_BYTES:
+                stream.flush()
+                os.fsync(stream.fileno())
+                flushed = total
+                watch.on_sent(total)
+                watch.check()
+        stream.flush()
+        os.fsync(stream.fileno())
+    watch.on_sent(total)
+    watch.check()
+    return digest.hexdigest()
+
+
+def publish_file(local: Path, target: Path, *, watch: Watch | None = None) -> int:
     """Copy a verified archive to ``target`` through a temporary name; return its size.
 
     The temporary name does not end in ``.zip``, so an interrupted copy is never
@@ -2131,6 +2297,14 @@ def publish_file(local: Path, target: Path) -> int:
         raise BackupError("backup.error.output_exists", path=str(target))
     remove_leftovers(target.parent, _partial_name(re.escape(target.name)))
     partial = target.with_name(f".{target.name}.{uuid4().hex}{_PARTIAL_SUFFIX}")
+    if watch is not None:
+        watch.on_send(local.stat().st_size)
+        try:
+            publish_partial(partial, target, _send(local, partial, watch), watch)
+        finally:
+            with suppress(OSError):  # a disk that is gone must not hide the first failure
+                partial.unlink(missing_ok=True)
+        return target.stat().st_size
     try:
         shutil.copyfile(local, partial)
         with partial.open("rb+") as stream:
