@@ -439,3 +439,19 @@ def test_a_destination_typed_with_the_prefix_is_the_plain_folder(tmp_path: Path)
     # A volume has no plain form: the prefix is part of its name.
     volume = f"{_PREFIX}Volume{{00000000-0000-0000-0000-000000000000}}\\saves"
     assert str(resolve_destination(volume)) == volume
+
+
+@pytest.mark.parametrize(
+    ("language", "listed", "way_out", "destination"),
+    [
+        ("en", "over_path_limit", "To avoid it", "The destination of a backup"),
+        ("fr", "over_path_limit", "Pour l'éviter", "La destination d'une sauvegarde"),
+    ],
+)
+def test_the_way_out_follows_the_count_of_long_files(
+    language: str, listed: str, way_out: str, destination: str
+) -> None:
+    page = Path(__file__).parents[2] / "docs" / language / "backup-and-transfer.md"
+    text = page.read_text(encoding="utf-8")
+
+    assert text.index(listed) < text.index(way_out) < text.index(destination)

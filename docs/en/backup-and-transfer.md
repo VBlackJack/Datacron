@@ -104,12 +104,12 @@ allowed. With long paths off:
 
 `import` then says how many restored files are in that case (`over_path_limit` with `--json`).
 
+To avoid it, restore into a short folder such as `C:\Vault`. Otherwise allow long paths, restart, and
+run `datacron reindex`.
+
 The destination of a backup and of an `export` must be short too: an archive is first written under
 a temporary name, 42 characters longer than its own. With long paths off, keep the folder of a
 regular backup under about 160 characters, and the full path of an `export` archive under about 210.
-
-To avoid it, restore into a short folder such as `C:\Vault`. Otherwise allow long paths, restart, and
-run `datacron reindex`.
 
 ## When an archive is incomplete
 

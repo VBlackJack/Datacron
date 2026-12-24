@@ -114,13 +114,13 @@ tant que les chemins longs ne sont pas autorisés. Sans les chemins longs :
 `import` dit alors combien de fichiers restaurés sont dans ce cas (`over_path_limit` avec
 `--json`).
 
+Pour l'éviter, restaure dans un dossier court comme `C:\Coffre`. Sinon autorise les chemins longs,
+redémarre, et lance `datacron reindex`.
+
 La destination d'une sauvegarde et d'un `export` doit être courte elle aussi : une archive est
 d'abord écrite sous un nom temporaire, plus long de 42 caractères que le sien. Sans les chemins
 longs, garde le dossier d'une sauvegarde régulière sous environ 160 caractères, et le chemin complet
 d'une archive d'`export` sous environ 210.
-
-Pour l'éviter, restaure dans un dossier court comme `C:\Coffre`. Sinon autorise les chemins longs,
-redémarre, et lance `datacron reindex`.
 
 ## Quand une archive est incomplète
 
