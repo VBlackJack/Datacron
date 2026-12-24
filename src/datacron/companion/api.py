@@ -461,6 +461,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_badge_failed",
             "backup_badge_incomplete",
             "backup_badge_waiting",
+            "backup_badge_waiting_again",
             "backup_badge_none",
             "backup_badge_moved",
             "backup_badge_unreadable",
@@ -676,6 +677,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "choose_intro",
             "choose_loading",
             "choose_none",
+            "choose_refused_one",
+            "choose_refused_other",
             "choose_again",
             "choose_missing",
             "choose_found_one",
@@ -3095,6 +3098,9 @@ def _backup_view(
             view.update(_destination_view(key, profile, status, look))
             view["last_copy"] = last_copy
             view["new_destination"] = _nothing_in_destination(profile)
+            # Records alone never show that the folder holds a file.
+            view["holds_here"] = look is not None and look.holds_archives
+            view["has_archives"] = bool(profile.archives)
             view["documents_excluded"] = _documents_excluded(profile, settings)
             # The settings now take every note, and no run has said what it took since.
             view["documents_pending"] = bool(
@@ -3291,6 +3297,10 @@ def _destination_view(
             "date": newest.created,
             "folder": printable(newest.directory),
             "only_local": newest.kind != KIND_DESTINATION,
+            # Written under another mark than the folder asked for: not to be placed in it.
+            "other_disk": newest.kind == KIND_DESTINATION
+            and newest.directory == profile.destination
+            and newest.destination_id not in ("", profile.destination_id),
         },
     }
 

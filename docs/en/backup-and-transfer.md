@@ -423,7 +423,8 @@ The panel says so, gives the reason, and shows no command.
 
 - File not found, or folder not reachable or refused: plug in the disk, or reconnect the share or
   the synced folder, then click **Refresh the list**.
-- On another disk: another disk now sits under the same path. Plug in the one that holds the copy.
+- Not in this folder: it was written on another disk under the same path, or before the folder was
+  emptied. Plug in the disk that holds the copy, if there is one.
 - Failed check: do not restore that copy. You can check it again from its row.
 - Incomplete: see [When an archive is incomplete](#when-an-archive-is-incomplete).
 

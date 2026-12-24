@@ -31,6 +31,7 @@ from typing import Any
 
 import pytest
 
+from datacron import doctor
 from datacron.backup import BackupError, destinations, runner
 from datacron.backup.settings import (
     ArchiveRecord,
@@ -1294,3 +1295,123 @@ def test_a_record_carries_the_mark_of_the_folder_the_run_wrote_in(
 def _back_up_directly(vaults: Vaults) -> None:
     ((key, _held),) = read_profiles()[0].items()
     runner.run_backup(key, api._settings_bound_to(vaults.vault, vaults.memory))
+
+
+# What is said of a copy that is not in the folder
+
+
+def test_an_emptied_folder_chosen_again_is_not_said_to_hold_backups(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    folder, other = _folders(tmp_path, "disk", "other")
+    _configure(vaults, folder)
+    _back_up(panel)
+    _choose_folder(panel, other)
+    _back_up(panel)
+    for archive in folder.glob("*.zip"):  # deleted by hand, the mark stays
+        archive.unlink()
+    _choose_folder(panel, folder)
+
+    view = _card(panel)
+
+    assert (view["state"], view["new_destination"]) == ("waiting", False)
+    assert view["holds_here"] is False
+
+
+def test_a_folder_chosen_again_with_its_archives_is_said_to_hold_them(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    folder, other = _folders(tmp_path, "disk", "other")
+    _configure(vaults, folder)
+    _back_up(panel)
+    _choose_folder(panel, other)
+    _choose_folder(panel, folder)
+
+    assert _card(panel)["holds_here"] is True
+
+
+def test_the_words_of_another_disk_keep_the_doubt_of_an_emptied_folder(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    folder = (tmp_path / "disk").resolve()
+    _configure(vaults, folder)
+    _back_up(panel)
+    shutil.rmtree(folder)
+    folder.mkdir()
+    _choose_folder(panel, folder)
+
+    listed = _listed(panel)
+
+    assert [row["presence"] for row in listed["rows"]] == ["other_disk"]
+    assert listed["card"]["why"] == _card(panel)["last_copy"]["why"] == "other_disk"
+    assert "emptied" in t("companion.backups.why_other_disk", locale="en")
+    assert "vidé" in t("companion.backups.why_other_disk", locale="fr")
+
+
+def test_the_list_says_another_disk_before_any_save(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    folder = (tmp_path / "disk").resolve()
+    _configure(vaults, folder)
+    _back_up(panel)
+    _swap(folder, tmp_path / "first-disk")
+    folder.mkdir()
+    _choose_folder(panel, folder)
+    _back_up(panel)
+    _swap(folder, tmp_path / "second-disk", tmp_path / "first-disk")
+
+    listed = _listed(panel)
+
+    assert [row["presence"] for row in listed["rows"]] == ["other_disk", "present"]
+    assert listed["newer"]["why"] == "other_disk"
+
+
+def test_the_last_copy_of_a_folder_that_is_away_is_not_placed_in_another_disk(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    folder = (tmp_path / "disk").resolve()
+    _configure(vaults, folder)
+    _back_up(panel)
+    _swap(folder, tmp_path / "first-disk")
+    folder.mkdir()
+    _choose_folder(panel, folder)
+    _back_up(panel)
+    _swap(folder, tmp_path / "second-disk", tmp_path / "first-disk")
+    _choose_folder(panel, folder)
+    _swap(folder, tmp_path / "first-disk")
+
+    assert _card(panel)["last_known"]["other_disk"] is True
+
+
+# The proposals, and the diagnosis
+
+
+def test_the_proposals_refused_by_the_policy_are_counted(
+    panel: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(path: Path, _roots: object) -> None:
+        raise BackupError("backup.error.outside_allowed_roots", path=str(path), roots="R:\\allowed")
+
+    items = [destinations.Suggestion("onedrive", tmp_path / "cloud")]
+    monkeypatch.setattr(destination, "panel_suggestions", lambda *_args, **_kwargs: items)
+    monkeypatch.setattr(destination, "check_destination", refuse)
+    monkeypatch.setattr(destination, "_platform", lambda: "win32")
+
+    out = asyncio.run(destination.list_backup_destinations(profile_path=panel))
+
+    assert out["rows"] == []
+    assert out["refused"] == {"count": 1, "roots": "R:\\allowed"}
+
+
+def test_the_diagnosis_does_not_say_that_a_backup_with_archives_saved_nothing(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    folder, other = _folders(tmp_path, "disk", "other")
+    _configure(vaults, folder)
+    _back_up(panel)
+    _choose_folder(panel, other)
+
+    for locale in ("en", "fr"):
+        check = doctor._check_backup(vaults.vault, vaults.memory, locale=locale)
+        assert check.summary == t("doctor_check.backup_waiting_again_summary", locale=locale)
+    assert _card(panel)["has_archives"] is True

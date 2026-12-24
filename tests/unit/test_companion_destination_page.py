@@ -302,7 +302,7 @@ const waiting = (lastCopy, more) => show(card(Object.assign({ state: "waiting",
   new_destination: false, last_copy: lastCopy }, more || {})));
 const read = () => [said("backup-status"), said("backup-last")];
 // Disk A, then disk B, then disk A again under one letter.
-waiting(copy({ older: true, newer: { date: when, why: "other_disk" } }));
+waiting(copy({ older: true, newer: { date: when, why: "other_disk" } }), { holds_here: true });
 out.back = read();
 waiting(copy({ why: "other_disk" }));
 out.other = read();
@@ -368,7 +368,7 @@ const read = () => [byId("backup-dest-rows").children.map((c) => c.textContent),
   byId("btn-backup-dest-again").getAttribute("aria-disabled") || null];
 out.failed = read();
 STATE.backup = card();
-await redrawBackup();
+await redrawBackup(true);
 out.redrawn = read();
 routes["/api/backup/destinations"] = list;
 byId("backup-dest-rows").children[1].listeners.click.forEach((fn) => fn());
@@ -679,3 +679,97 @@ Object.keys(views).forEach((name) => {
     for state, (text, hidden) in out.items():
         assert hidden is True, state
         assert not [label for label in named if label in text], state
+
+
+def test_the_card_says_only_what_was_seen_in_a_folder_chosen_again(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        """
+const when = "2026-12-20T10:00:00+00:00";
+show(card({ state: "waiting", new_destination: false, holds_here: false, has_archives: true,
+  last_copy: { date: when, folder: "D:/Saved" } }));
+out.elsewhere = [said("backup-status"), said("backup-badge")];
+show(card({ state: "waiting", new_destination: true, has_archives: false }));
+out.never = said("backup-badge");
+show(card({ state: "waiting", new_destination: false, holds_here: false, has_archives: true,
+  away: { normal: false, tried_at: null }, last_copy: { date: when, folder: "H:/Saved",
+    why: "unreachable" },
+  last_known: { date: when, folder: "H:/Saved", only_local: false, other_disk: true } }));
+out.away = said("backup-last");
+""",
+    )
+
+    assert out["elsewhere"] == [_HOME["backup_none_since"], _HOME["backup_badge_waiting_again"]]
+    assert out["never"] == _HOME["backup_badge_waiting"]
+    assert _WORDS["why_other_disk"] in out["away"]
+
+
+def test_the_proposals_refused_by_the_organization_are_said(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        """
+routes["/api/backup/destinations"] = () => [200, { current: null, look_again: true,
+  example: "E:/x", rows: [], refused: { count: 2, roots: "R:/allowed" } }];
+show(card());
+await click("btn-backup-choose");
+out.first = said("backup-dest-none");
+await click("btn-backup-dest-again");
+out.again = said("backup-dest-status");
+""",
+    )
+
+    words = companion_i18n_bundle("en")["backups"]["choose_refused_other"]
+    sentence = words.format(count=2, roots="R:/allowed")
+    assert out["first"] == out["again"] == sentence
+
+
+def test_a_save_that_the_page_cannot_read_back_is_still_said_saved(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        """
+routes["/api/backup/destination"] = (body) => {
+  routes["/api/state"] = () => [500, { error: "no state" }];
+  return [200, { status: "saved", folder: body.destination, synced: false, moved: false,
+    left_behind: null, replaced: [] }];
+};
+show(card());
+await click("btn-backup-choose");
+byId("inp-backup-dest").value = "E:/New";
+await click("btn-backup-dest-check");
+await change("rad-backup-uploads-no", true);
+await click("btn-backup-dest-save");
+out.open = byId("backup-choice").hidden;
+out.result = said("backup-result");
+out.bar = [said("status-error"), said("status-message")].join(" ");
+""",
+    )
+
+    assert out["open"] is True
+    assert out["result"] == _WORDS["saved"].format(folder="E:/New")
+    assert companion_i18n_bundle("en")["vaults"]["page_not_reloaded"] in out["bar"]
+
+
+def test_the_end_of_a_check_leaves_the_open_block_as_it_was(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        """
+answer = (body) => [200, synced(body.destination)];
+show(card());
+await click("btn-backup-choose");
+byId("inp-backup-dest").value = "E:/New";
+await click("btn-backup-dest-check");
+byId("chk-backup-yes").checked = true;
+const first = byId("backup-dest-rows").children[0];
+byId("backup-list-view").hidden = true;
+BACKUP_LIST = { rows: [] };
+await followBackupCheck("a.zip", () => Promise.resolve({ status: "missing", name: "a.zip" }));
+await settle();
+out.same = byId("backup-dest-rows").children[0] === first;
+out.ticked = byId("chk-backup-yes").checked;
+out.reread = sent("/api/state").length;
+""",
+    )
+
+    assert out["reread"] >= 1
+    assert out["same"] is True
+    assert out["ticked"] is True

@@ -452,7 +452,8 @@ Le panneau le dit, en donne la raison, et n'affiche aucune commande.
 
 - Fichier introuvable, dossier inaccessible ou refusé : branche le disque, ou reconnecte le partage
   ou le dossier synchronisé, puis clique sur **Actualiser la liste**.
-- Sur un autre disque : un autre disque occupe le même chemin. Branche celui qui porte la copie.
+- Absente de ce dossier : elle a été écrite sur un autre disque à la même place, ou avant que le
+  dossier ne soit vidé. Branche le disque qui porte la copie, s'il y en a un.
 - Vérification en échec : ne restaure pas cette copie. Tu peux la vérifier à nouveau depuis sa
   ligne.
 - Incomplète : voir [Quand une archive est incomplète](#quand-une-archive-est-incomplète).

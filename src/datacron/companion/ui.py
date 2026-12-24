@@ -4796,6 +4796,10 @@ function backupLastCopy(view) {
   const usable = copy && !copy.why && !copy.missing && !copy.older;
   const known = backupIsAway(view) && !(copy && copy.check_failed) && !usable &&
     view.last_known;
+  if (known && known.other_disk) {
+    return formatText(i18nText("home.backup_last_refused"),
+      { date: copyWhen(known.date), folder: known.folder, why: backupWhy("other_disk") });
+  }
   if (known) {
     return formatText(i18nText(known.only_local
       ? "home.backup_last_local" : "home.backup_last_in"),
@@ -4879,7 +4883,9 @@ function backupBadge(view) {
     // below.
     if (view.state === "ok" && why) return COPY_BADGES[why];
   }
-  return [BACKUP_BADGES[view.state], view.state];
+  // A folder chosen again has had no run, which is not to have never run.
+  const again = view.state === "waiting" && view.has_archives;
+  return [BACKUP_BADGES[view.state], again ? "waiting_again" : view.state];
 }
 
 function setLine(id, text) {
@@ -4999,10 +5005,8 @@ function renderBackup(backup, readOnly) {
   } else if (view.state === "waiting" && view.new_destination && view.last_copy) {
     text = i18nText("home.backup_new_destination");
   } else if (view.state === "waiting" && view.new_destination === false) {
-    // The folder has records: that it holds them is said only when its copy is offered.
-    const copy = view.last_copy;
-    text = i18nText(copy && !copy.why && !copy.missing
-      ? "home.backup_again" : "home.backup_none_since");
+    // The folder has records: that it holds archives is said only when one was seen in it.
+    text = i18nText(view.holds_here ? "home.backup_again" : "home.backup_none_since");
   } else {
     // The badge already says that a backup is up to date.
     const key = view.command_hidden ? view.state + "_no_command" : view.state;
@@ -5173,7 +5177,14 @@ async function loadBackupProposals(again) {
   renderBackupProposals();
   if (!again) return;
   status.textContent = out.rows.length
-    ? pluralText("backups.choose_found", out.rows.length, {}) : i18nText("backups.choose_none");
+    ? pluralText("backups.choose_found", out.rows.length, {})
+    : backupRefusedSentence(out) || i18nText("backups.choose_none");
+}
+
+// What the policy refuses is said: a list without it would send the person after disks.
+function backupRefusedSentence(list) {
+  return list.refused ? pluralText("backups.choose_refused", list.refused.count,
+    { roots: list.refused.roots }) : "";
 }
 
 function backupProposal(row) {
@@ -5211,8 +5222,13 @@ function renderBackupProposals() {
   if (list) box.replaceChildren(...list.rows.map(backupProposal));
   else box.textContent = i18nText("backups.choose_loading");
   // A locked disk is left out of the list without a word: say what to do about one.
-  setLine("backup-dest-none", list && list.look_again
-    ? i18nText(list.rows.length ? "backups.choose_missing" : "backups.choose_none") : "");
+  const refused = list ? backupRefusedSentence(list) : "";
+  let none = "";
+  if (list && list.look_again) {
+    if (list.rows.length) none = i18nText("backups.choose_missing");
+    else if (!refused) none = i18nText("backups.choose_none");
+  }
+  setLine("backup-dest-none", [refused, none].filter(Boolean).join(" "));
   // Kept while a search runs: a button that goes takes the keyboard focus with it.
   const again = document.getElementById("btn-backup-dest-again");
   if (list) {
@@ -5379,13 +5395,19 @@ async function saveBackupFolder() {
     }
     throw err;
   }
-  await refreshState();
+  let stale = "";
+  try {
+    await refreshState();
+  } catch (err) {
+    stale = i18nText("vaults.page_not_reloaded");
+  }
   forgetBackupChoice();
   const said = [formatText(i18nText("backups.saved"), { folder: out.folder }),
     out.moved ? i18nText("backups.review_moved") : "",
     ...leftBehindSentences(out.left_behind)].filter(Boolean).join(" ");
   document.getElementById("backup-result").textContent = said;
-  setStatus(formatText(i18nText("backups.saved_short"), { folder: out.folder }));
+  const short = formatText(i18nText("backups.saved_short"), { folder: out.folder });
+  setStatus([short, stale].filter(Boolean).join(" "), stale ? "warn" : undefined);
   const run = document.getElementById("btn-backup-run");
   focusAfterAction(run.hidden ? document.getElementById("btn-backup-choose") : run);
 }
@@ -6411,7 +6433,9 @@ async function savePreferences(preferences) {
 }
 
 // The card mixes catalog sentences with ones the server wrote: it is asked for them again.
-async function redrawBackup() {
+// "language" draws the open block again too. The end of a check does not: it would take
+// the focus from a proposal and untick the yes of a review that has not changed.
+async function redrawBackup(language) {
   // This can run beside an action: a late answer must not cover a newer state.
   const shown = APP_STATE;
   try {
@@ -6430,7 +6454,7 @@ async function redrawBackup() {
   // Written in the previous language.
   document.getElementById("backup-result").textContent = "";
   renderBackup(APP_STATE.backup, APP_STATE.read_only);
-  if (!document.getElementById("backup-choice").hidden) {
+  if (language && !document.getElementById("backup-choice").hidden) {
     document.getElementById("backup-dest-status").textContent = "";
     renderBackupProposals();
     renderBackupReview();
@@ -6496,7 +6520,7 @@ async function applyLanguage(res, lang) {
     renderHome(APP_STATE);
     renderMemoryHint(APP_STATE);
     renderVersion(APP_STATE);
-    await redrawBackup();
+    await redrawBackup(true);
     populateAllChoiceSelects(APP_STATE, true);
     applyDurabilityLocks(serverGates());
     if (MCP_SETUP_CACHE) renderMcpSetup(MCP_SETUP_CACHE);

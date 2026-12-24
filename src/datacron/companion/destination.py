@@ -763,13 +763,20 @@ async def save_backup_destination(
         raise _backup_refusal(exc, locale) from exc
 
 
-def _rows(roots: Sequence[Path], current: str | None) -> list[dict[str, Any]]:
-    """Return the proposals that a check would accept."""
+def _rows(
+    roots: Sequence[Path], current: str | None
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Return the proposals that a check would accept, and what the policy refuses."""
     rows: list[dict[str, Any]] = []
+    count, allowed = 0, ""
     for item in panel_suggestions(roots, seconds=ASKED_LOOK_SECONDS):
         try:
             check_destination(item.path, roots)
-        except (BackupError, OSError):
+        except BackupError as exc:
+            if exc.key == "backup.error.outside_allowed_roots":
+                count, allowed = count + 1, printable(str(exc.params["roots"]))
+            continue
+        except OSError:
             continue
         path = str(item.path)
         rows.append(
@@ -780,7 +787,7 @@ def _rows(roots: Sequence[Path], current: str | None) -> list[dict[str, Any]]:
                 "current": path == current,
             }
         )
-    return rows
+    return rows, {"count": count, "roots": allowed} if count else None
 
 
 async def list_backup_destinations(
@@ -798,7 +805,9 @@ async def list_backup_destinations(
     found = api._found_backup(base)
     current = None if found is None else found[1].destination
     windows = _platform() == "win32"
-    rows = await asyncio.to_thread(_rows, [vault_root, base], current) if windows else []
+    rows, refused = (
+        await asyncio.to_thread(_rows, [vault_root, base], current) if windows else ([], None)
+    )
     return {
         "current": None
         if found is None
@@ -807,6 +816,7 @@ async def list_backup_destinations(
             "synced": found[1].synced or is_synced_for_panel(Path(found[1].destination)),
         },
         "rows": rows,
+        "refused": refused,
         "look_again": windows,
         "example": _example(),
     }

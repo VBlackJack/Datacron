@@ -40,7 +40,7 @@ from typing import IO, Any, Final, TypeAlias, TypeVar
 
 from datacron.backup import BackupError, powershell_quoted, printable, shows_as_is
 from datacron.backup.archive import MANIFEST_NAME, cloud_only
-from datacron.backup.destinations import begin_look, require_marked
+from datacron.backup.destinations import begin_look, marker_of, require_marked
 from datacron.backup.layout import DOCS_ROLE, LAYOUT_SINGLE, MEMORY_ROLE
 from datacron.backup.runner import KIND_DESTINATION, KIND_LOCAL, verify_named_archive
 from datacron.backup.settings import ArchiveRecord, BackupProfile
@@ -743,6 +743,11 @@ class DestinationLook:
     prepared: bool | None
     seen: dict[Path, str]
 
+    @property
+    def holds_archives(self) -> bool:
+        """Whether a recorded archive was seen in the folder."""
+        return _PRESENT in self.seen.values()
+
 
 def _look_at_destination(
     folder: Path, identifier: str, records: list[ArchiveRecord]
@@ -874,13 +879,20 @@ def card_copy(
     return view
 
 
-def _name_other_disk(profile: BackupProfile, seen: dict[Path, str]) -> None:
-    """Say that an archive missing from the folder was written on another disk, not lost."""
+def _name_other_disk(
+    profile: BackupProfile, seen: dict[Path, str], mark: str | None = None
+) -> None:
+    """Say that an archive missing from the folder is not of what is there, rather than lost.
+
+    ``mark`` is the one the folder carries now, when it was read: with another one than
+    the folder in use, what is missing there was not written in it either.
+    """
+    elsewhere = mark not in (None, profile.destination_id)
     for record in profile.archives:
         if (
             record.kind == KIND_DESTINATION
             and record.directory == profile.destination
-            and record.destination_id not in ("", profile.destination_id)
+            and (elsewhere or record.destination_id not in ("", profile.destination_id))
             and seen.get(record.path) == _MISSING
         ):
             seen[record.path] = _OTHER_DISK
@@ -920,8 +932,12 @@ async def list_companion_backups(
     records = sorted(profile.archives, key=lambda record: record.sequence, reverse=True)
     # One time limit for the look and the count together.
     deadline = time.monotonic() + _PRESENCE_SECONDS
+    marked = begin_look(
+        ("mark", profile.destination), partial(marker_of, Path(profile.destination))
+    )
     seen, held = await _look_and_count(records, deadline)
-    _name_other_disk(profile, seen)
+    mark = await asyncio.to_thread(marked, max(0.0, deadline - time.monotonic()))
+    _name_other_disk(profile, seen, mark)
     choice = _choose(records, seen)
     offered = choice.offered if choice else None
     card = None
