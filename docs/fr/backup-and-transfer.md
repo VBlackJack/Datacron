@@ -331,6 +331,11 @@ Companion, pour tous les vaults : une sauvegarde est de nouveau en retard après
 l'intervalle, pour qu'un passage quotidien qui s'arrête se voie. Tu peux à nouveau choisir un rappel
 sur la carte.
 
+Seul `schedule` fait cela. Quand la tâche passe déjà chaque jour et que tu choisis ensuite le premier
+dossier d'un autre vault dans le Companion, ce vault reçoit les 30 jours d'un premier choix : une
+tâche qui s'arrête ne se voit donc pour lui qu'après 30 jours. Prends **2 jours** sur sa carte pour le
+voir après deux.
+
 Si ton poste est administré et que la tâche ne peut pas être enregistrée, tes réglages sont
 conservés et la commande à lancer autrement est affichée. Une politique d'entreprise qui restreint
 `allowed_write_roots` refuse une destination située ailleurs : un administrateur doit l'ajouter.
@@ -414,13 +419,15 @@ que tu peux l'éjecter.
 
 **Le rappel.** La liste **Me rappeler quand la dernière sauvegarde a plus de**, sur la carte
 **Sauvegarde**, propose 7, 30 ou 90 jours sans sauvegarde complète, ou **Ne jamais me le
-rappeler**. Le choix est enregistré dès que tu prends une ligne. Le premier dossier que tu choisis
+rappeler**. Le choix est enregistré dès que tu prends une ligne. Avec l'intervalle par défaut, la liste propose aussi **2 jours**, le délai
+d'un passage quotidien, et affiche **Aucun délai choisi** tant que rien n'est enregistré. Le premier dossier que tu choisis
 dans le Companion règle 30 jours, et la revue le dit. La carte affiche alors **Il est temps de
 sauvegarder.** Le rappel s'affiche quand tu ouvres le Companion, dans Diagnostics et dans
 `datacron backup list`, et un assistant IA connecté à ce vault peut t'en parler. Rien ne s'ouvre
-tout seul : ni fenêtre, ni message. Avant la première sauvegarde complète, et sans choix dans cette
-liste, une sauvegarde est en retard après deux fois l'intervalle des réglages, deux jours par défaut,
-ce qui convient à un passage quotidien. Quand tu as réglé ton propre intervalle, la liste montre le
+tout seul : ni fenêtre, ni message. Sans choix dans cette liste, et avant
+la première sauvegarde réussie, une sauvegarde est en retard après deux fois l'intervalle des
+réglages, deux jours par défaut, ce qui convient à un passage quotidien. Quand toutes les sauvegardes
+faites jusque-là sont incomplètes, le délai choisi compte depuis la dernière qui a réussi. Quand tu as réglé ton propre intervalle, la liste montre le
 délai qu'il donne.
 
 **Un autre disque à la même place** est traité comme un autre dossier : la revue dit que les archives

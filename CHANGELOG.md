@@ -13,7 +13,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 - **The Companion lets you choose where the backups go**, from the backup card of the Home page: proposals (your OneDrive accounts and, on Windows, other disks and removable disks) or a typed path, then what would be saved there before you confirm. For a folder that is not recognised as synced, it asks whether a program sends it to the internet. A synced folder is saved only after you tick the box that accepts unencrypted archives there. Choosing deletes no archive. When you choose the same disk under another letter, the archives found there stay with the backup under the new path.
 - **The card says where the backups go**, how old the last complete copy is, and, after a backup on another disk, that you can eject it.
-- **A reminder to back up, chosen on the backup card**: after 7, 30 or 90 days without a complete backup, or never. The first folder chosen in the Companion sets 30 days and says so before you confirm. The card says a due reminder calmly; it also shows in Diagnostics, in `datacron backup list` and to connected assistants. Nothing opens by itself. `datacron backup schedule` brings the daily rule back.
+- **A reminder to back up, chosen on the backup card**: after 7, 30 or 90 days without a complete backup, or never (2 days too with the default interval). The first folder chosen in the Companion sets 30 days and says so before you confirm. The card says a due reminder calmly; it also shows in Diagnostics, in `datacron backup list` and to connected assistants. Nothing opens by itself. `datacron backup schedule` brings the daily rule back.
 
 ### Changed
 
