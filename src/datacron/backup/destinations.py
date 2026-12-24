@@ -127,9 +127,15 @@ ABSENT_WINERRORS: Final[frozenset[int]] = frozenset(
         64,  # the network name is no longer available
         67,  # the network name cannot be found
         433,  # a device which does not exist was specified
+        51,  # the remote computer is not available
+        59,  # an unexpected network error occurred
+        121,  # the semaphore timeout period has expired
         1006,  # the volume has been externally altered
         1117,  # the request could not be performed because of an I/O device error
         1167,  # the device is not connected
+        1222,  # the network is not present or not started
+        1231,  # the network location cannot be reached
+        1232,  # the network location cannot be reached
         0x80310000,  # the volume is locked by BitLocker
     }
 )
