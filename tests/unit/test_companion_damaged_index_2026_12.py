@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import http.client
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -669,3 +670,154 @@ out.said = byId("status-message").textContent + byId("status-error").textContent
     assert out["save"] is False
     assert t("companion.settings.values_not_from_vault", locale="en") in out["refused"]
     assert t("companion.settings.vault_config_repaired_not_saved", locale="en") in out["said"]
+
+
+# --- a save the page could not be reloaded after ------------------------------------
+
+_SAVE_THEN_NO_STATE: Final[str] = r"""
+const saved = { present: true, valid: true, content_hash: "sha256:saved", errors: [],
+  values: { excluded_folders: ["private"], archive_tags: [], query_expansion: {} } };
+routes["/api/vault-config"] = () => {
+  STATE.vault_config_snapshot = Object.assign({}, saved);
+  routes["/api/state"] = () => [503, { error: "busy" }];
+  return [200, { vault_config_snapshot: saved }];
+};
+routes["/api/preferences"] = () => [200, {
+  i18n: STATE.i18n, profile_snapshot: STATE.profile_snapshot }];
+routes["/api/sync"] = () => [200, {}];
+const answer = () => { routes["/api/state"] = () => [200, copy(STATE)]; };
+"""
+
+
+@needs_node
+def test_what_is_typed_after_a_save_without_a_reload_is_an_edit(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _SAVE_THEN_NO_STATE
+        + r"""
+byId("txt-excluded").value = "private";
+byId("sel-durability").value = "strict";
+await click("btn-save-vault-cfg");
+answer();
+window.confirm = (message) => { window.asked.push(message); return false; };
+window.asked.length = 0;
+byId("txt-excluded").value = "private\ntyped";
+await click("btn-global-refresh");
+out.asked = window.asked.slice();
+out.text = byId("txt-excluded").value;
+byId("txt-excluded").value = "private";
+window.asked.length = 0;
+byId("sel-durability").value = "best-effort";
+await click("btn-global-refresh");
+out.mode = window.asked.slice();
+""",
+    )
+
+    question = t("companion.app.discard_edits_confirm", locale="en")
+    assert out == {"asked": [question], "text": "private\ntyped", "mode": [question]}
+
+
+@needs_node
+@pytest.mark.parametrize("mode_refused", [False, True], ids=["saved", "mode-refused"])
+def test_a_folder_saved_without_a_reload_is_still_indexed(
+    tmp_path: Path, mode_refused: bool
+) -> None:
+    refusal = 'routes["/api/preferences"] = () => [503, { error: "busy" }];\n'
+    out = _run_page(
+        tmp_path,
+        _SAVE_THEN_NO_STATE
+        + (refusal + 'byId("sel-durability").value = "strict";\n' if mode_refused else "")
+        + r"""
+byId("txt-excluded").value = "private";
+await click("btn-save-vault-cfg");
+out.sent = calls.filter((c) => c[0] === "/api/sync").length;
+""",
+    )
+
+    assert out["sent"] == 1
+
+
+# --- the check of the tables, not paid at each refresh -----------------------------
+
+
+def _count_checks(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    checked: list[Path] = []
+    real = companion_api.quick_check_index
+
+    def counted(db_path: Path) -> str | None:
+        checked.append(db_path)
+        return real(db_path)
+
+    monkeypatch.setattr(companion_api, "quick_check_index", counted)
+    return checked
+
+
+def _state_of(profile: Path) -> dict[str, Any]:
+    state = asyncio.run(get_companion_state(profile))
+    return dict(state["readiness"]["index_stats"])
+
+
+def test_an_index_that_did_not_move_is_checked_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _vault, profile, db_path = _indexed(tmp_path)
+    checked = _count_checks(monkeypatch)
+
+    first = _state_of(profile)
+    second = _state_of(profile)
+
+    assert first == second
+    assert first["note_count"] == _NOTES
+    assert checked == [db_path]
+
+    status = db_path.stat()
+    os.utime(db_path, ns=(status.st_atime_ns, status.st_mtime_ns + 1_000_000_000))
+    _state_of(profile)
+
+    assert checked == [db_path, db_path]
+
+
+def test_a_damaged_index_is_checked_at_every_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _vault, profile, _db_path = _indexed(tmp_path)
+    checked: list[Path] = []
+
+    def damaged(db_path: Path) -> str | None:
+        checked.append(db_path)
+        return "row 1 missing from index"
+
+    monkeypatch.setattr(companion_api, "quick_check_index", damaged)
+
+    assert _state_of(profile)["problem"] == "damaged"
+    assert _state_of(profile)["problem"] == "damaged"
+    assert len(checked) == 2
+
+
+def test_the_look_before_an_update_always_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _vault, profile, _db_path = _indexed(tmp_path)
+    _state_of(profile)
+    checked = _count_checks(monkeypatch)
+
+    asyncio.run(run_companion_sync({}, profile_path=profile))
+
+    assert len(checked) == 1
+
+
+# --- stored text that is no longer UTF-8 -------------------------------------------
+
+
+def test_a_search_names_the_damage_of_a_text_that_is_not_utf8(tmp_path: Path) -> None:
+    vault, profile, db_path = _indexed(tmp_path)
+    (vault / "marked.md").write_text("# Marked\n\nzulu passage Zyxqw here\n", encoding="utf-8")
+    asyncio.run(run_companion_sync({"rebuild": True}, profile_path=profile))
+    payload = db_path.read_bytes()
+    assert b"Zyxqw" in payload
+    db_path.write_bytes(payload.replace(b"Zyxqw", b"\xff\xfe\xfd\xfc\xfb"))
+
+    with _serve(profile) as post:
+        searched = post("/api/search", {"query": "zulu"})
+
+    assert _cause(searched) == _damaged_answer()

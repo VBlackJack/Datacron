@@ -1683,12 +1683,23 @@ def _validate_runtime_topology(
         raise ConfigValidationError(message) from exc
 
 
-async def _read_index_stats(vault_root: Path | None, settings: Settings) -> dict[str, Any]:
+# The last index this process checked and found healthy: (path, size, mtime in ns).
+_HEALTHY_INDEX: tuple[str, int, int] | None = None
+
+
+async def _read_index_stats(
+    vault_root: Path | None, settings: Settings, *, trust_last_check: bool = False
+) -> dict[str, Any]:
     """Count what the index holds, or say that it is damaged (``problem``).
 
     A damaged index must not take the whole state with it: the page that names the
     repair is drawn from that state. A lock is not damage and is raised as it came.
+
+    The check of the tables takes seconds on a large index and holds a read lock
+    against the assistants: with ``trust_last_check``, a file that has not moved since
+    it was found healthy is only counted. A damaged verdict is never remembered.
     """
+    global _HEALTHY_INDEX
     empty: dict[str, Any] = {"note_count": 0, "chunk_count": 0, "generation": 0}
     damaged: dict[str, Any] = {**empty, "problem": _INDEX_PROBLEM_DAMAGED}
     db_path = None if vault_root is None else sidecar_index_db(vault_root, settings=settings)
@@ -1696,11 +1707,17 @@ async def _read_index_stats(vault_root: Path | None, settings: Settings) -> dict
         return empty
     store = SQLiteFTS5Store()
     try:
+        # Taken before the reads: a change during the check is seen the next time.
+        status = db_path.stat()
+        seen = (str(db_path), status.st_size, status.st_mtime_ns)
         await store.open(db_path, read_only=True)
         stats = await store.stats()
         # The counts read a few pages only: damage elsewhere would read as ready.
-        if await asyncio.to_thread(quick_check_index, db_path) is not None:
-            return damaged
+        if not (trust_last_check and seen == _HEALTHY_INDEX):
+            if await asyncio.to_thread(quick_check_index, db_path) is not None:
+                _HEALTHY_INDEX = None
+                return damaged
+            _HEALTHY_INDEX = seen
         return {
             "note_count": stats.note_count,
             "chunk_count": stats.chunk_count,
@@ -1709,6 +1726,7 @@ async def _read_index_stats(vault_root: Path | None, settings: Settings) -> dict
     except (ValueError, sqlite3.DatabaseError) as exc:
         # A value that does not read is damage too.
         if isinstance(exc, ValueError) or is_index_unreadable(exc):
+            _HEALTHY_INDEX = None
             return damaged
         # An empty file holds no index at all: an update creates it.
         if is_index_without_tables(exc):
@@ -1750,6 +1768,18 @@ async def _refuse_damaged_index(vault_root: Path, settings: Settings, *, locale:
         return
     if "problem" in stats:
         raise _index_damaged_refusal(settings, locale)
+
+
+def _is_undecodable_text(cause: BaseException) -> bool:
+    """Say whether a stored text is no longer UTF-8: SQLite gives that no error code."""
+    return (
+        isinstance(cause, sqlite3.DatabaseError)
+        and getattr(cause, "sqlite_errorcode", None) is None
+        and str(cause).startswith(_UNDECODABLE_TEXT_PREFIX)
+    )
+
+
+_UNDECODABLE_TEXT_PREFIX: Final[str] = "Could not decode to UTF-8"
 
 
 def companion_read_only(profile_path: Path | None = None) -> bool:
@@ -1990,7 +2020,9 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
             errors=[],
         )
     )
-    index_stats = await _read_index_stats(vault_root if vault_ready else None, settings)
+    index_stats = await _read_index_stats(
+        vault_root if vault_ready else None, settings, trust_last_check=True
+    )
     is_dual = vault_root is not None and settings.memory_root is not None
     absent = _missing_folders(vault_root, settings.memory_root, is_folder)
     missing = absent[0] if absent else None
@@ -4120,7 +4152,7 @@ async def run_companion_search(
             # the search met counts first: damage inside the full-text index passes
             # the check of the pages. The panel's own settings say if it is read-only,
             # those of the search always are.
-            if any(is_index_damaged(cause) for cause in causes):
+            if any(is_index_damaged(cause) or _is_undecodable_text(cause) for cause in causes):
                 raise _index_damaged_refusal(settings, locale)
             await _refuse_damaged_index(resolved_root, settings, locale=locale)
         else:
