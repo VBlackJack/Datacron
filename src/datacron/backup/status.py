@@ -271,9 +271,9 @@ def status_of(profile: BackupProfile, now: datetime) -> BackupStatus:
     """Judge one profile.
 
     A backup never completed is measured from its configuration, or from its last
-    success when a reminder is stored.
+    success when the person chose the delay.
     """
-    success = None if profile.reminder_days is None else profile.last_success
+    success = profile.last_success if reminder_chosen(profile) else None
     reference = profile.last_complete or success or profile.configured_at
     hours = late_after_hours(profile)
     age = None if reference is None else now - datetime.fromisoformat(reference)

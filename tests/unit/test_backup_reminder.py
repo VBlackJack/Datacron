@@ -145,6 +145,18 @@ def test_without_a_stored_reminder_the_interval_decides(
     assert reminder_chosen(profile) is chosen
 
 
+def test_an_own_interval_counts_from_the_last_success_without_a_complete_backup() -> None:
+    profile = _made(days_since=31, interval=360)
+    now = datetime.now(UTC)
+    profile.last_complete = None
+    profile.last_success = now.isoformat()
+
+    assert not status_of(profile, now).late
+    # The default interval is no choice: it still counts from the configuration.
+    profile.interval_hours = 24
+    assert status_of(profile, now).late
+
+
 def test_a_stored_reminder_is_a_choice_of_the_person() -> None:
     assert reminder_chosen(_made(days_since=1, reminder=0))
     assert reminder_chosen(_made(days_since=1, reminder=30))
