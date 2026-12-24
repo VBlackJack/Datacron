@@ -2063,7 +2063,19 @@
       "stopped": "La copie a été arrêtée.",
       "full_need": "La copie demande {needed}, et {free} sont libres sur ce disque.",
       "left_nothing": "Il n'en reste rien sur le disque.",
-      "left_folder": "Un dossier incomplet \"{folder}\" est peut-être resté sur le disque : ne comptez pas dessus, et supprimez-le quand vous pourrez."
+      "left_folder": "Un dossier incomplet \"{folder}\" est peut-être resté sur le disque : ne comptez pas dessus, et supprimez-le quand vous pourrez.",
+      "typed_folder": "S'il n'apparaît toujours pas, la carte de sauvegarde ci-dessous accepte un dossier que vous tapez.",
+      "inside_only": "N'en choisissez un que si vous pouvez le débrancher et l'emporter.",
+      "all_refused": "Branchez une autre clé ou un autre disque, puis choisissez Chercher à nouveau.",
+      "switch_hint": "Ou déplacez le petit interrupteur sur son côté, s'il en a un.",
+      "chosen_disk": "{disk} est choisi.",
+      "choose_disk": "{count} disques trouvés : choisissez-en un.",
+      "lost": "Datacron ne répond plus. S'il a été fermé, cette copie n'est PAS terminée : ne comptez pas sur le dossier \"{folder}\" du disque. Rouvrez Datacron et relancez la copie.",
+      "done_reread": "Votre copie est terminée. Elle a été relue et elle est identique. Éjectez le disque avant de le débrancher.",
+      "step_rereading": "Nouvelle lecture de la copie.",
+      "eject_inside": "La copie est sur un disque qui est peut-être à l'intérieur de cet ordinateur. Pour l'emporter, vérifiez que vous pouvez le débrancher. Sinon, copiez sur une clé.",
+      "aside_one": "{count} fichier porte un nom que la copie ne peut pas prendre : il est à côté de la copie, dans \"{file}\".",
+      "aside_other": "{count} fichiers portent un nom que la copie ne peut pas prendre : ils sont à côté de la copie, dans \"{file}\"."
     },
     "errors": {
       "emergency_job_running": "Une copie est déjà en cours dans ce panneau.",

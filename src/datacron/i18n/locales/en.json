@@ -2063,7 +2063,19 @@
       "stopped": "The copy was stopped.",
       "full_need": "The copy needs {needed}, and {free} are free on this disk.",
       "left_nothing": "Nothing of it was left on the disk.",
-      "left_folder": "An incomplete folder \"{folder}\" may be on the disk: do not rely on it, and delete it when you can."
+      "left_folder": "An incomplete folder \"{folder}\" may be on the disk: do not rely on it, and delete it when you can.",
+      "typed_folder": "If it is still not listed, the backup card below accepts a folder that you type.",
+      "inside_only": "Choose one of these only if you can unplug it and take it with you.",
+      "all_refused": "Plug in another stick or disk, then choose Look again.",
+      "switch_hint": "Or move the small switch on its side, if it has one.",
+      "chosen_disk": "{disk} is chosen.",
+      "choose_disk": "{count} disks found: choose one.",
+      "lost": "Datacron no longer answers. If it was closed, this copy is NOT finished: do not rely on the folder \"{folder}\" of the disk. Open Datacron again and start the copy again.",
+      "done_reread": "Your copy is finished. It was read again and is the same. Eject the disk before you unplug it.",
+      "step_rereading": "Reading the copy again.",
+      "eject_inside": "The copy is on a disk that is perhaps inside this computer. To take it with you, check that you can unplug it. If not, copy to a stick.",
+      "aside_one": "{count} file has a name that the copy cannot take: it is beside the copy, in \"{file}\".",
+      "aside_other": "{count} files have a name that the copy cannot take: they are beside the copy, in \"{file}\"."
     },
     "errors": {
       "emergency_job_running": "A copy is already running in this panel.",

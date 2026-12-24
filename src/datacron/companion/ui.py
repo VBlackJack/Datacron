@@ -547,6 +547,7 @@ _HTML_BODY: Final[str] = """
           <p id="emergency-missing-title" hidden></p>
           <ul id="emergency-missing" hidden></ul>
           <div id="emergency-facts" hidden></div>
+          <p class="hint" id="emergency-typed" hidden></p>
           <details id="emergency-detail" hidden>
             <summary data-i18n="backups.details"></summary>
             <p id="emergency-detail-text"></p>
@@ -6092,6 +6093,36 @@ function renderEmergencyDisks(shown) {
   });
 }
 
+// Only these may pass for the stick or disk that was plugged in.
+function removableDisks() {
+  return listedDisks().filter((disk) => disk.removable);
+}
+
+// Said aloud once the search has ended: what was found, or what to do.
+function emergencyFound(chosen) {
+  const listed = listedDisks();
+  const usable = listed.filter((disk) => !disk.refused);
+  if (chosen) {
+    return emergencyText("emergency.chosen_disk",
+      { disk: usable.find((disk) => disk.id === chosen).label });
+  }
+  if (usable.length) {
+    return emergencyText("emergency.choose_disk", { count: usable.length });
+  }
+  if (!listed.length) return "";
+  const words = [i18nText("emergency.all_refused")];
+  if (listed.some((disk) => disk.refused === "read_only")) {
+    words.push(i18nText("emergency.switch_hint"));
+  }
+  return words.join(" ");
+}
+
+// The typed folder is offered only when the backup card below does take one.
+function typedFolderOffered() {
+  return !document.getElementById("backup-card").hidden &&
+    !document.getElementById("btn-backup-choose").hidden;
+}
+
 // What is true of the chosen disk, when its measure has come.
 function emergencyDiskFacts(chosen) {
   const facts = [];
@@ -6163,28 +6194,37 @@ function emergencyOutcome(job) {
   if (job.status === "stopped") return [i18nText("emergency.stopped"), false];
   if (job.status === "failed") return [job.message, true];
   if (job.missing_total) return [i18nText("emergency.done_incomplete"), "warn"];
-  if (!job.checked) return [i18nText("emergency.done_unchecked"), "warn"];
-  return [i18nText("emergency.done"), false];
+  if (job.checked) return [i18nText("emergency.done"), false];
+  // A system that cannot read from the disk itself has nothing to warn of.
+  return job.can_check === false ? [i18nText("emergency.done_reread"), false]
+    : [i18nText("emergency.done_unchecked"), "warn"];
 }
 
 function emergencyDoneFacts(job) {
   const facts = [];
-  if (job.missing_total && !job.checked) facts.push(i18nText("emergency.done_unchecked"));
+  if (job.missing_total && !job.checked) {
+    facts.push(i18nText(job.can_check === false ? "emergency.done_reread"
+      : "emergency.done_unchecked"));
+  }
   facts.push(pluralText("emergency.where", job.copied_files,
     { size: archiveSize(job.size), folder: job.folder, disk: job.disk_label }));
   if (job.plain) facts.push(emergencyText("emergency.plain", { file: job.archive }));
+  if (job.aside) {
+    facts.push(pluralText("emergency.aside", job.aside, { file: job.aside_file }));
+  }
   if (job.unlocked) facts.push(i18nText("emergency.unlocked"));
   if (job.outside.length) {
     facts.push(emergencyText("emergency.outside", { paths: job.outside.join(", ") }));
   }
-  const notCopied = (EMERGENCY.disks || {}).not_copied || [];
+  const notCopied = job.not_copied || (EMERGENCY.disks || {}).not_copied || [];
   if (notCopied.length) {
     facts.push(emergencyText("emergency.not_copied", { folders: notCopied.join(", ") }));
   }
   if (!job.installer && !job.plain) facts.push(i18nText("emergency.no_installer"));
   facts.push(job.text ? emergencyText("emergency.open_text", { file: EMERGENCY_TEXT_NAME })
     : emergencyText("emergency.no_text", { file: job.archive }));
-  facts.push(i18nText("emergency.eject"), i18nText("emergency.open_to_all"),
+  facts.push(i18nText(job.removable === false ? "emergency.eject_inside" : "emergency.eject"),
+    i18nText("emergency.open_to_all"),
     i18nText("emergency.password"));
   return facts;
 }
@@ -6247,14 +6287,19 @@ function renderEmergency() {
   emergencyShow("emergency-read-only", readOnly && !job);
   emergencyShow("emergency-view", shown);
   const looking = choosing && !EMERGENCY.error &&
-    (!EMERGENCY.disks || (look.looking && !listedDisks().length));
+    (!EMERGENCY.disks || (look.looking && !removableDisks().length));
   const none = choosing && !looking && EMERGENCY.disks && !look.blocked &&
-    !listedDisks().length;
+    !removableDisks().length;
+  const lost = running && EMERGENCY.lost;
+  const chosen = choosing && !look.blocked ? chosenDisk() : null;
   // An ended or running copy is introduced by its own first line.
   setLine("emergency-title", job ? "" : i18nText("emergency.choose_title"));
   let now = "";
-  if (running) {
-    now = emergencyText("emergency.step_" + job.step, { disk: job.disk_label });
+  if (lost) {
+    now = emergencyText("emergency.lost", { folder: job.folder });
+  } else if (running) {
+    const step = job.step === "checking" && job.can_check === false ? "rereading" : job.step;
+    now = emergencyText("emergency.step_" + step, { disk: job.disk_label });
   } else if (ended) {
     now = emergencyOutcome(job)[0];
   } else if (looking) {
@@ -6263,29 +6308,44 @@ function renderEmergency() {
     now = look.message;
   } else if (none) {
     now = i18nText("emergency.none");
+  } else if (choosing && EMERGENCY.disks) {
+    now = emergencyFound(chosen);
   }
   sayLine("emergency-now", now);
   sayLine("emergency-stalled",
-    running && job.stalled_seconds ? i18nText("emergency.stalled") : "");
+    running && !lost && job.stalled_seconds ? i18nText("emergency.stalled") : "");
   sayLine("emergency-error", EMERGENCY.error);
-  emergencyShow("emergency-bar", running);
-  const amount = running ? emergencyProgress(job) : "";
+  emergencyShow("emergency-bar", running && !lost);
+  const amount = running && !lost ? emergencyProgress(job) : "";
   document.getElementById("emergency-amount").textContent = amount;
   emergencyShow("emergency-amount", Boolean(amount));
   renderEmergencyDisks(choosing && !look.blocked);
   let facts = [];
-  if (running) facts = [i18nText("emergency.keep_open")];
-  else if (ended) facts = emergencyEndFacts(job);
-  else if (none) facts = [i18nText("emergency.none_hint")];
-  else if (choosing && !looking) facts = emergencyChoiceFacts();
+  if (running) {
+    facts = lost ? [] : [i18nText("emergency.keep_open")];
+  } else if (ended) {
+    facts = emergencyEndFacts(job);
+  } else if ((none || looking) && listedDisks().length) {
+    // Only disks that are perhaps inside this computer: said above their rows.
+    facts = [i18nText("emergency.inside_only")];
+    if (chosen) facts.push(...emergencyChoiceFacts());
+  } else if (none) {
+    facts = [i18nText("emergency.none_hint")];
+  } else if (choosing && !looking) {
+    facts = emergencyChoiceFacts();
+  }
   emergencyLines("emergency-facts", facts);
+  setLine("emergency-typed", none && !look.blocked && typedFolderOffered()
+    ? i18nText("emergency.typed_folder") : "");
   const missing = ended && job.status === "done" ? emergencyMissing(job) : [];
   setLine("emergency-missing-title",
     missing.length ? pluralText("emergency.missing", job.missing_total, {}) : "");
   emergencyLines("emergency-missing", missing);
-  const detail = ended ? job.detail || "" : "";
-  // A failure says its detail in its sentence already.
-  emergencyShow("emergency-detail", Boolean(detail) && job.status === "done");
+  const blocked = choosing && look.blocked ? look.detail || "" : "";
+  const detail = ended ? job.detail || "" : blocked;
+  // The sentence of another failure names its cause already.
+  emergencyShow("emergency-detail", Boolean(detail) && (!ended || job.status === "done" ||
+    ["disk", "other"].includes(job.reason)));
   document.getElementById("emergency-detail-text").textContent = detail;
   const start = document.getElementById("btn-emergency-start");
   start.hidden = !(choosing && !look.blocked && listedDisks().length);
@@ -6293,7 +6353,7 @@ function renderEmergency() {
   emergencyShow("btn-emergency-again",
     (choosing && Boolean(EMERGENCY.disks || EMERGENCY.error)) || (running && EMERGENCY.lost));
   const stop = document.getElementById("btn-emergency-stop");
-  stop.hidden = !(running && (job.can_stop || job.stopping));
+  stop.hidden = !(running && !lost && (job.can_stop || job.stopping));
   stop.disabled = running && (job.stopping || EMERGENCY.stopping);
   stop.textContent = i18nText(stop.disabled ? "emergency.cancelling" : "emergency.cancel");
   emergencyShow("btn-emergency-retry", ended && job.status !== "done");
