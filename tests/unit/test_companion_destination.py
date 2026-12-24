@@ -35,18 +35,19 @@ from datacron.backup.settings import (
     BackupProfile,
     backup_config_path,
     hold_run_lock,
+    local_backups_dir,
     profile_key,
     read_profiles,
     update_profile,
 )
-from datacron.companion import api, destination
+from datacron.companion import api, backups, destination
 from datacron.companion import server as server_module
 from datacron.companion.folders import CompanionRefusalError
 from datacron.core.config import reset_settings_cache
 from datacron.core.durability import ReadOnlyModeError
 from datacron.i18n import t
 
-from .backup_vaults import Vaults
+from .backup_vaults import Vaults, make_vaults
 from .test_backup_commands import _configure, _private_backup_settings, _profile, vaults
 from .test_backup_visibility import _companion_profile
 
@@ -620,3 +621,264 @@ def test_an_empty_mount_point_is_the_system_disk(
 
     # Windows has no mount points to look for.
     assert destinations.off_system_disk(tmp_path / "usb") is (sys.platform == "win32")
+
+
+# What a review must not let through
+
+
+def _cloud(panel: Path, folder: Path) -> None:
+    """Save ``folder`` as a synced folder, with its yes."""
+    _save(panel, _answered(panel, folder, uploads=True), accept=True)
+
+
+def test_a_yes_does_not_survive_a_change_of_vault(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    review = _answered(panel, (tmp_path / "cloud").resolve(), uploads=True)
+    other = make_vaults(tmp_path / "other", dual=True)
+    other.write("_memory/beta.md", "# Beta\n")
+    switched = _companion_profile(other, tmp_path)
+
+    refusal = _refused(lambda: _save(switched, review, accept=True))
+
+    assert refusal.code == "choice_changed"
+    assert not backup_config_path().exists()
+
+
+def _swap(folder: Path, away: Path, back: Path | None = None) -> None:
+    """Take the disk mounted at ``folder`` away and, maybe, plug another one in."""
+    folder.rename(away)
+    if back is not None:
+        back.rename(folder)
+
+
+@pytest.mark.parametrize("stamped", [True, False])
+def test_another_disk_under_the_same_path_is_another_folder(
+    vaults: Vaults, panel: Path, tmp_path: Path, stamped: bool
+) -> None:
+    folder = (tmp_path / "disk").resolve()
+    _configure(vaults, folder)
+    _back_up(panel)
+    first = _profile().archives[0].name
+    if not stamped:  # what an earlier version recorded says nothing of the disk
+        _strip_marks()
+    _swap(folder, tmp_path / "first-disk")
+
+    review = _answered(panel, folder, uploads=False)
+
+    assert review["other_disk"] == {"count": 1}
+    assert review["moved"] is False
+
+    _save(panel, review)
+
+    assert (_profile().last_success, _profile().last_complete) == (None, None)
+    assert _card(panel)["new_destination"] is True
+    _back_up(panel)
+    assert first in [record.name for record in _profile().archives]
+
+    # The first disk is back: what the second one holds is remembered too.
+    _swap(folder, tmp_path / "second-disk", tmp_path / "first-disk")
+    second = _profile().archives[-1].name
+    _save(panel, _answered(panel, folder, uploads=False))
+    _back_up(panel)
+
+    # The newer archive of the first disk replaces its older one, as retention does.
+    names = [record.name for record in _profile().archives]
+    assert (second in names, len(names)) == (True, 2)
+
+
+def _strip_marks() -> None:
+    def strip(held: BackupProfile | None) -> BackupProfile:
+        assert held is not None
+        for record in held.archives:
+            record.destination_id = ""
+        return held
+
+    ((key, _held),) = read_profiles()[0].items()
+    update_profile(key, strip)
+
+
+def test_a_folder_that_only_lost_its_mark_is_still_the_same(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    folder = (tmp_path / "disk").resolve()
+    _configure(vaults, folder)
+    _back_up(panel)
+    (folder / destinations.MARKER_NAME).unlink()
+
+    review = _answered(panel, folder, uploads=False)
+    _save(panel, review)
+
+    assert review["other_disk"] is None
+    assert _profile().last_success is not None
+
+
+def test_the_other_files_are_said_even_when_there_are_none_today(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    _configure(vaults, tmp_path / "former", "--include-docs")
+    folder = (tmp_path / "cloud").resolve()
+
+    review = _answered(panel, folder, uploads=True)
+    unticked = _check(panel, folder, answered_for=str(folder), uploads=True, documents=False)
+
+    assert review["documents"] == {"count": 0, "bytes": 0, "chosen": True}
+    assert review["git"] is False
+    assert unticked["documents"] == {"count": 0, "bytes": 0, "chosen": False}
+
+
+def test_the_count_for_a_light_folder_leaves_the_history_out(panel: Path, tmp_path: Path) -> None:
+    folder = (tmp_path / "chosen").resolve()
+
+    light = _answered(panel, folder, uploads=True)
+    whole = _answered(panel, folder, uploads=False)
+
+    assert light["light"] is True
+    assert light["files"] < whole["files"]
+    assert light["bytes"] < whole["bytes"]
+
+
+def test_every_former_folder_is_named_with_its_own_count(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    older, former = (tmp_path / "older").resolve(), (tmp_path / "former").resolve()
+    for folder in (older, former):
+        _configure(vaults, folder)
+        _back_up(panel)
+
+    review = _answered(panel, (tmp_path / "chosen").resolve(), uploads=False)
+
+    assert review["left_behind"] == {
+        "count": 1,
+        "folder": str(former),
+        "others": [{"count": 1, "folder": str(older)}],
+    }
+
+
+def test_the_complete_copies_of_an_earlier_folder_are_said_to_stay(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    _cloud(panel, (tmp_path / "cloud").resolve())
+    _back_up(panel)
+    _save(panel, _answered(panel, (tmp_path / "disk").resolve(), uploads=False))
+
+    review = _answered(panel, (tmp_path / "next").resolve(), uploads=False)
+
+    assert review["local_stay"] == str(backups_local_dir(vaults))
+
+
+def backups_local_dir(vaults: Vaults) -> Path:
+    return local_backups_dir(profile_key(vaults.base))
+
+
+def test_a_quoted_path_is_read_without_its_quotes(panel: Path, tmp_path: Path) -> None:
+    folder = (tmp_path / "new folder").resolve()
+
+    assert _check(panel, f' "{folder}" ')["folder"] == str(folder)
+
+
+def test_back_up_now_sends_nothing_to_a_synced_folder_never_accepted(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    folder = (tmp_path / "Library" / "CloudStorage" / "Dropbox" / "Backups").resolve()
+    _configure(vaults, folder)  # the command takes it for an ordinary folder
+    before = backup_config_path().read_bytes()
+
+    refusal = _refused(lambda: _back_up(panel))
+
+    assert (refusal.code, refusal.http_status) == ("acknowledge_required", 409)
+    assert not list(folder.glob("*.zip"))
+    assert backup_config_path().read_bytes() == before
+    assert _card(panel)["unaccepted"] is True
+
+    _cloud(panel, folder)
+
+    assert _card(panel)["unaccepted"] is False
+    assert _back_up(panel)["status"] == "done"
+
+
+def test_the_card_of_a_moved_disk_offers_what_is_in_it(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    former = (tmp_path / "former").resolve()
+    _configure(vaults, former)
+    _back_up(panel)
+    moved = former.rename(tmp_path / "letter").resolve()
+    _save(panel, _answered(panel, moved, uploads=False))
+
+    view = _card(panel)
+
+    assert (view["state"], view["new_destination"]) == ("ok", False)
+    assert view["last_copy"]["folder"] == str(moved)
+    assert "why" not in view["last_copy"]
+    assert view["last_known"]["folder"] == str(moved)
+    # The records themselves are not rewritten.
+    assert _profile().archives[0].directory == str(former)
+
+
+def test_a_page_load_looks_at_the_destination_once(
+    vaults: Vaults,
+    panel: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    disk = (tmp_path / "disk").resolve()
+    _configure(vaults, disk)
+    _back_up(panel)
+    released = threading.Event()
+    threads: set[int] = set()
+    real = os.stat
+
+    def stuck_stat(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(path, str | os.PathLike) and str(path).startswith(str(disk)):
+            threads.add(threading.get_ident())
+            released.wait(_SECONDS)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stuck_stat)
+    monkeypatch.setattr(backups, "_PRESENCE_SECONDS", 0.3)
+    monkeypatch.setattr(backups, "_LOOKING", {})
+    try:
+        view = _card(panel)
+        looking = len(threads)
+    finally:
+        released.set()
+
+    assert looking == 1
+    assert (view["place"], view["away"]) == ("unknown", None)
+
+
+def test_a_refused_access_is_a_failed_run_and_not_an_absent_disk(
+    vaults: Vaults, panel: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    share = (tmp_path / "share").resolve()
+    _configure(vaults, share)
+    real = os.stat
+
+    def refuse(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(path, str | os.PathLike) and str(path).startswith(str(share)):
+            raise PermissionError(errno.EACCES, "Access is denied", str(path), 5)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", refuse)
+
+    with pytest.raises(ValueError, match="share"):
+        _back_up(panel)
+
+    assert _profile().last_error == "backup.error.io"
+
+
+def test_a_folder_back_after_a_failed_run_is_said_in_the_past(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    folder = tmp_path / "dest"
+    _configure(vaults, folder)
+    folder.rename(tmp_path / "gone")
+    with pytest.raises(ValueError, match="dest"):
+        _back_up(panel)
+    assert _card(panel)["back"] is None
+
+    (tmp_path / "gone").rename(folder)
+    view = _card(panel)
+
+    assert view["back"] == {"tried_at": view["last_error_at"]}

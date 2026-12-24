@@ -31,14 +31,16 @@ import zipfile
 import zlib
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from http import HTTPStatus
 from pathlib import Path
 from typing import IO, Any, Final, TypeAlias, TypeVar
 
 from datacron.backup import BackupError, powershell_quoted, printable, shows_as_is
 from datacron.backup.archive import MANIFEST_NAME, cloud_only
+from datacron.backup.destinations import bounded_look, require_marked
 from datacron.backup.layout import DOCS_ROLE, LAYOUT_SINGLE, MEMORY_ROLE
 from datacron.backup.runner import KIND_DESTINATION, KIND_LOCAL, verify_named_archive
 from datacron.backup.settings import ArchiveRecord, BackupProfile
@@ -730,8 +732,99 @@ def _failed_copy(
     }
 
 
+@dataclass(frozen=True)
+class DestinationLook:
+    """What one look at the destination found, for the card of a page load."""
+
+    directory: str
+    # None when no answer came in time.
+    prepared: bool | None
+    seen: dict[Path, str]
+    # The profile with the archives found under another path of the same disk placed
+    # there, for the card only: nothing is stored.
+    profile: BackupProfile
+
+
+def _look_at_destination(
+    profile: BackupProfile,
+) -> tuple[bool, list[ArchiveRecord], dict[Path, str]]:
+    """Read the mark of the destination, then what is at each archive recorded in it."""
+    folder = Path(profile.destination)
+    try:
+        require_marked(folder, profile.destination_id)
+        prepared = True
+    except (OSError, ValueError):  # a refusal, a locked volume, a disk that went away
+        prepared = False
+    records = list(profile.archives)
+    if prepared:
+        # A disk that changed its path carries its archives with it.
+        records = [
+            replace(record, directory=profile.destination)
+            if record.kind == KIND_DESTINATION
+            and record.directory != profile.destination
+            and _is_there(folder / record.name)
+            else record
+            for record in records
+        ]
+    there = [record for record in records if record.directory == profile.destination]
+    seen: dict[Path, str] = {}
+    if there:
+        _look_at(there, seen)
+    return prepared, records, seen
+
+
+def _is_there(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def look_at_destination(profile: BackupProfile, deadline: float) -> DestinationLook:
+    """Look at the destination once, until ``deadline`` at most."""
+    found = bounded_look(
+        ("card", profile.destination, profile.destination_id),
+        partial(_look_at_destination, profile),
+        seconds=max(0.0, deadline - time.monotonic()),
+    )
+    if found is None:
+        return DestinationLook(profile.destination, None, {}, profile)
+    prepared, records, seen = found
+    return DestinationLook(profile.destination, prepared, seen, replace(profile, archives=records))
+
+
+def card_deadline() -> float:
+    """Return until when a page load waits for the folders of the card."""
+    return time.monotonic() + _PRESENCE_SECONDS
+
+
+def _card_seen(
+    profile: BackupProfile,
+    folders: set[str],
+    ahead: DestinationLook | None,
+    deadline: float | None,
+) -> dict[Path, str]:
+    """Look at ``folders``, taking what ``ahead`` saw of its own without another look."""
+    done = None if ahead is None else ahead.directory
+    seen = _presence(
+        [r for r in profile.archives if r.directory in folders and r.directory != done],
+        deadline,
+    )
+    if ahead is not None:
+        seen.update(ahead.seen)
+    for record in profile.archives:
+        if record.directory not in folders and record.directory != done:
+            seen[record.path] = _UNSEEN
+    return seen
+
+
 def card_copy(
-    profile: BackupProfile, known: str | None, looked: Mapping[Path, str] | None = None
+    profile: BackupProfile,
+    known: str | None,
+    looked: Mapping[Path, str] | None = None,
+    *,
+    ahead: DestinationLook | None = None,
+    deadline: float | None = None,
 ) -> dict[str, Any] | None:
     """Say which complete copy the Home card can name, by the rule of the list.
 
@@ -740,7 +833,8 @@ def card_copy(
     folders of the newest run and of the newest complete one are looked at, for a
     set time: the page load tests no other disk. No archive is opened: the notes come
     from a count already in memory. ``looked`` is what a list has just seen, in place
-    of a look of its own.
+    of a look of its own, and ``ahead`` the look already made at the destination, whose
+    folder is then not looked at again.
     """
     complete = [record for record in profile.archives if record.complete]
     if not complete:
@@ -755,13 +849,7 @@ def card_copy(
     folders = {record.directory for record in newest} | {
         record.directory for record in complete if record.set_id == last.set_id
     }
-    if looked is None:
-        seen = _presence([record for record in profile.archives if record.directory in folders])
-        for record in profile.archives:
-            if record.directory not in folders:
-                seen[record.path] = _UNSEEN
-    else:
-        seen = dict(looked)
+    seen = dict(looked) if looked is not None else _card_seen(profile, folders, ahead, deadline)
     choice = _choose(profile.archives, seen)
     if choice is None:
         return None

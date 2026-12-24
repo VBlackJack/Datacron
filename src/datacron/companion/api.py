@@ -48,12 +48,10 @@ from datacron.backup.archive import MANIFEST_NAME
 from datacron.backup.configure import local_copy_refused
 from datacron.backup.destinations import (
     ASKED_LOOK_SECONDS,
-    PAGE_LOOK_SECONDS,
     FolderLook,
     is_network_path,
     is_synced,
     is_synced_for_panel,
-    look_at_folder,
     on_other_disk,
     unreachable_folder,
 )
@@ -555,6 +553,9 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_away_normal",
             "backup_away_tried",
             "backup_away_tried_light",
+            "backup_back",
+            "backup_badge_back",
+            "backup_unaccepted",
             "backup_badge_away",
             "backup_when_one",
             "backup_when_other",
@@ -671,6 +672,9 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "choose_loading",
             "choose_none",
             "choose_again",
+            "choose_missing",
+            "choose_found_one",
+            "choose_found_other",
             "choose_row",
             "choose_row_current",
             "kind_onedrive_company",
@@ -686,6 +690,9 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "review_title",
             "review_create",
             "review_moved",
+            "review_other_disk_one",
+            "review_other_disk_other",
+            "review_docs_later",
             "review_files_one",
             "review_files_other",
             "review_kept",
@@ -709,6 +716,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "review_replaced",
             "docs_label_one",
             "docs_label_other",
+            "docs_label_none",
             "docs_hint",
             "uploads_question",
             "uploads_yes",
@@ -3069,9 +3077,17 @@ def _backup_view(
         found = _found_backup(settings.memory_root or vault_root)
         if found is not None:
             key, profile = found
-            view.update(_destination_view(key, profile, status))
-            view["last_copy"] = backups.card_copy(profile, status.last_complete)
-            view["new_destination"] = _nothing_in_destination(profile)
+            # One look per folder for a page load; a network folder is left to the card.
+            deadline = backups.card_deadline()
+            look = None
+            if not is_network_path(profile.destination):
+                look = backups.look_at_destination(profile, deadline)
+            shown = profile if look is None else look.profile
+            view.update(_destination_view(key, shown, status, look))
+            view["last_copy"] = backups.card_copy(
+                shown, status.last_complete, ahead=look, deadline=deadline
+            )
+            view["new_destination"] = _nothing_in_destination(shown)
             view["documents_excluded"] = _documents_excluded(profile, settings)
             # The settings now take every note, and no run has said what it took since.
             view["documents_pending"] = bool(
@@ -3089,7 +3105,7 @@ def _backup_view(
                 if configure_command(profile.vault_root, profile.memory_root) is None:
                     view["docs_command_is_notice"] = True
             if health.state == "incomplete":
-                view["missing"] = _missing_names(profile, settings)
+                view["missing"] = _missing_names(shown, settings)
     view.update(_earlier_archives(health.state, vault_root, settings.memory_root or vault_root))
     if status is None or health.state == "moved":
         if folder_gone:
@@ -3132,7 +3148,10 @@ def _nothing_in_destination(profile: BackupProfile) -> bool:
     """Whether no archive is recorded in the folder the backup now goes to."""
     current = os.path.normcase(profile.destination)
     return not any(
-        record.kind == KIND_DESTINATION and os.path.normcase(record.directory) == current
+        record.kind == KIND_DESTINATION
+        and os.path.normcase(record.directory) == current
+        # Not one of another disk that had this path.
+        and record.destination_id in ("", profile.destination_id)
         for record in profile.archives
     )
 
@@ -3206,17 +3225,39 @@ def _sends_light(key: str, profile: BackupProfile) -> bool:
         return False
 
 
-def _destination_view(key: str, profile: BackupProfile, status: BackupStatus) -> dict[str, Any]:
+def _unaccepted(profile: BackupProfile) -> bool:
+    """Whether the folder is one the panel knows as synced and nobody accepted.
+
+    The command takes some of those for ordinary folders, so its runner would send.
+    """
+    folder = Path(profile.destination)
+    return (
+        is_synced_for_panel(folder)
+        and not (profile.synced or is_synced(folder))
+        and not profile.cleartext_acknowledged
+    )
+
+
+def _destination_view(
+    key: str,
+    profile: BackupProfile,
+    status: BackupStatus,
+    look: backups.DestinationLook | None,
+) -> dict[str, Any]:
     """Say where the backups go, and whether that folder is there.
 
-    A network folder is not looked at when the page loads, and no look is waited for
-    longer than a few seconds: ``unknown`` then, which proves nothing.
+    A network folder has no ``look``; one without an answer in time is ``unknown``
+    too, which proves nothing.
     """
     folder = Path(profile.destination)
     light = _sends_light(key, profile)
     place: FolderLook = "unknown"
-    if not is_network_path(folder):
-        place = look_at_folder(folder, profile.destination_id, seconds=PAGE_LOOK_SECONDS)
+    if look is not None and look.prepared is not None:
+        place = "ready" if look.prepared else "absent"
+    back = None
+    # Once the folder is there again, what a run did not find is a thing of the past.
+    if place == "ready" and status.last_error is not None and is_absent_folder_error(status):
+        back = {"tried_at": status.last_error_at}
     away = None
     # A folder that is not there is no failure, unless a run met something else.
     if place == "absent" and (status.last_error is None or is_absent_folder_error(status)):
@@ -3235,6 +3276,8 @@ def _destination_view(key: str, profile: BackupProfile, status: BackupStatus) ->
         },
         "place": place,
         "away": away,
+        "back": back,
+        "unaccepted": _unaccepted(profile),
         "last_known": None
         if newest is None
         else {
@@ -3336,6 +3379,13 @@ async def run_companion_backup(
             raise BackupError("backup.error.not_configured")
         key, profile = found
         folder = Path(profile.destination)
+        if _unaccepted(profile):
+            raise CompanionRefusalError(
+                _message("backup.error.acknowledge_required", {"path": profile.destination}),
+                code="acknowledge_required",
+                path=profile.destination,
+                http_status=HTTPStatus.CONFLICT,
+            )
         if not _sends_light(key, profile) and await asyncio.to_thread(
             unreachable_folder, folder, seconds=ASKED_LOOK_SECONDS
         ):
