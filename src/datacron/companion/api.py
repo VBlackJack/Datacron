@@ -73,7 +73,7 @@ from datacron.backup.status import (
 )
 from datacron.backup_health import configure_command, find_profile, read_backup_health
 from datacron.bootstrap import _format_vault_yaml, initialize_vault
-from datacron.companion import backups
+from datacron.companion import backups, emergency
 from datacron.companion.folders import (
     CompanionRefusalError,
     FolderState,
@@ -2293,6 +2293,8 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
             "timeouts": list(ALLOWED_CLI_TIMEOUTS),
         },
         "i18n": companion_i18n_bundle(effective_profile.ui_language),
+        # Read from memory only: no disk is looked at when the page loads.
+        "emergency": {"job": emergency.current_job(effective_profile.ui_language)},
         "backup": _backup_view(
             None if profile_snap.present and not profile_snap.valid else vault_root,
             settings,

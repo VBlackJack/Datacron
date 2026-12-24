@@ -1,0 +1,624 @@
+# Copyright 2026 Julien Bombled
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""What an emergency copy holds, what it does when Datacron or the disk refuses."""
+
+from __future__ import annotations
+
+import errno
+import hashlib
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+from collections.abc import Iterator
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from datacron.backup import archive as archiving
+from datacron.backup import device
+from datacron.backup import emergency as copying
+from datacron.backup.archive import SHORTENED_LIST_NAME
+from datacron.cli import app
+from datacron.companion import emergency as panel_emergency
+from datacron.companion.folders import CompanionRefusalError
+from datacron.core.durability import VaultLockBusyError
+
+from .backup_vaults import Vaults, make_vaults
+from .emergency_disks import (
+    Disks,
+    call,
+    copy_to,
+    fail_writes,
+    make_people,
+    only_folder,
+    pretend,
+    readable,
+    wait_until,
+    windows_error,
+)
+from .test_audit_20261221_companion import _profile
+from .test_backup_commands import _private_backup_settings
+from .test_backup_visibility import _companion_profile
+
+__all__ = ["_private_backup_settings"]
+
+_NOTE = "docs/Adhérents.md"
+_HEAD = "docs/projet/.git/HEAD"
+
+
+@pytest.fixture
+def vaults(tmp_path: Path) -> Vaults:
+    made = make_vaults(tmp_path / "source", dual=True)
+    make_people(made)
+    return made
+
+
+@pytest.fixture
+def panel(vaults: Vaults, tmp_path: Path) -> Path:
+    return _companion_profile(vaults, tmp_path)
+
+
+@pytest.fixture
+def stick(tmp_path: Path) -> Path:
+    made = tmp_path / "stick"
+    made.mkdir()
+    return made.resolve()
+
+
+@pytest.fixture(autouse=True)
+def disks(monkeypatch: pytest.MonkeyPatch, stick: Path) -> Disks:
+    return pretend(monkeypatch, removable=[stick])
+
+
+@pytest.fixture
+def installer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    made = tmp_path / "app" / copying.INSTALLER_NAME
+    made.parent.mkdir()
+    made.write_bytes(os.urandom(4096))
+    monkeypatch.setattr(copying, "installer_here", lambda: made)
+    return made
+
+
+def _text(folder: Path) -> str:
+    return (folder / copying.README_NAME).read_bytes().decode("utf-8-sig")
+
+
+def _restore(folder: Path, target: Path) -> None:
+    """Run the command the text on the disk gives, with folders of this test."""
+    (line,) = {line.strip() for line in _text(folder).split("\r\n") if "datacron import" in line}
+    words = [word.strip("'") for word in shlex.split(line, posix=False)][1:]
+    words[1] = str(folder / copying.ARCHIVE_NAME)
+    words = [word.replace("C:\\Datacron", str(target)) for word in words]
+    result = CliRunner().invoke(app, words)
+    assert result.exit_code == 0, f"{result.output}\n{result.exception!r}"
+
+
+# What is copied
+
+
+def test_the_copy_holds_both_folders_their_history_and_git(
+    vaults: Vaults, panel: Path, stick: Path, tmp_path: Path
+) -> None:
+    done = copy_to(panel, stick)
+    folder = only_folder(stick)
+    entries = readable(folder, copying.ARCHIVE_NAME)
+
+    assert (done["status"], done["plain"], done["unlocked"]) == ("done", False, False)
+    assert done["checked"] is (sys.platform == "win32")
+    assert {_NOTE, _HEAD, "docs/photo.jpg", "memory/_memory/alpha.md"} <= set(entries)
+    assert any(name.startswith("memory/.datacron/history/") for name in entries)
+    _restore(folder, tmp_path / "other-computer")
+    restored = tmp_path / "other-computer" / "notes" / "Adhérents.md"
+    assert restored.read_bytes() == (vaults.vault / "Adhérents.md").read_bytes()
+
+
+def test_a_second_copy_gets_its_own_folder_and_touches_nothing(panel: Path, stick: Path) -> None:
+    copy_to(panel, stick)
+    first = only_folder(stick)
+    before = {path.name: path.read_bytes() for path in first.iterdir()}
+    call(panel_emergency.close_emergency_copy, panel)
+
+    second = copy_to(panel, stick)
+
+    assert second["folder"] != first.name
+    assert {path.name: path.read_bytes() for path in first.iterdir()} == before
+
+
+def test_two_folders_of_the_same_minute_are_numbered(stick: Path) -> None:
+    now = datetime.now().astimezone()
+
+    names = [copying.new_folder(stick, now).name for _ in range(3)]
+
+    assert names[1:] == [f"{names[0]} (2)", f"{names[0]} (3)"]
+
+
+def test_the_installer_goes_on_the_disk_and_the_text_names_it(
+    panel: Path, stick: Path, installer: Path
+) -> None:
+    done = copy_to(panel, stick)
+    folder = only_folder(stick)
+
+    assert done["installer"] is True
+    assert (folder / copying.INSTALLER_NAME).read_bytes() == installer.read_bytes()
+    assert 'Double-click "Datacron-Setup.exe"' in _text(folder)
+
+
+def test_without_the_installer_the_text_says_where_to_get_it(panel: Path, stick: Path) -> None:
+    done = copy_to(panel, stick)
+
+    assert done["installer"] is False
+    assert "releases/latest" in _text(only_folder(stick))
+
+
+def test_an_installer_that_cannot_be_read_never_fails_the_copy(
+    panel: Path, stick: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    broken = tmp_path / "broken" / copying.INSTALLER_NAME
+    broken.mkdir(parents=True)  # opening it fails
+    monkeypatch.setattr(copying, "installer_here", lambda: broken)
+
+    done = copy_to(panel, stick)
+
+    assert (done["status"], done["installer"]) == ("done", False)
+    assert not (only_folder(stick) / copying.INSTALLER_NAME).exists()
+
+
+def test_the_text_is_for_windows_notepad_in_both_languages_without_the_hard_words(
+    panel: Path, stick: Path
+) -> None:
+    copy_to(panel, stick)
+    raw = (only_folder(stick) / copying.README_NAME).read_bytes()
+    text = _text(only_folder(stick))
+    prose = "\n".join(line for line in text.split("\r\n") if "datacron import" not in line)
+
+    assert copying.README_NAME.isascii()
+    assert raw.startswith(b"\xef\xbb\xbf")
+    assert "\n" not in text.replace("\r\n", "")
+    assert text.index("DATACRON EMERGENCY COPY") < text.index("COPIE D'URGENCE")
+    assert text.index("TO READ THE NOTES AT ONCE") < text.index("GET EVERYTHING BACK")
+    assert "Whoever has this disk can read everything" in text
+    assert "Toute personne qui a ce disque peut tout lire" in text
+    for word in ("vault", "archive", "manifest", "repository"):
+        assert word not in prose.casefold()
+    assert not set(prose) & set("\u2013\u2014\u2019\u2026\u00ab\u00bb\u201c\u201d")
+
+
+def test_a_text_that_cannot_be_written_leaves_a_good_copy(
+    panel: Path, stick: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*_args: object) -> None:
+        raise OSError(errno.ENOSPC, "no room")
+
+    monkeypatch.setattr(copying, "_write_text", fail)
+
+    done = copy_to(panel, stick)
+
+    assert (done["status"], done["text"]) == ("done", False)
+    assert readable(only_folder(stick), copying.ARCHIVE_NAME)
+
+
+# The writers' locks
+
+
+@pytest.fixture
+def writer_holds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An assistant keeps the writers' locks for ever."""
+
+    def busy(*_args: object, **_kwargs: object) -> Any:
+        raise VaultLockBusyError("held")
+
+    monkeypatch.setattr(archiving, "hold_sidecar_lock", busy)
+
+
+def test_locks_that_stay_held_do_not_stop_the_copy_and_it_says_so(
+    panel: Path, stick: Path, writer_holds: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(copying, "_LOCK_WAIT_SECONDS", 0.3)
+
+    done = copy_to(panel, stick)
+
+    assert (done["status"], done["plain"], done["unlocked"]) == ("done", False, True)
+    assert _NOTE in readable(only_folder(stick), copying.ARCHIVE_NAME)
+
+
+def test_a_cancel_is_seen_while_the_locks_are_tried(
+    panel: Path, stick: Path, writer_holds: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(copying, "_LOCK_WAIT_SECONDS", 60.0)
+    tried = threading.Event()
+    real: Any = vars(archiving)["hold_sidecar_lock"]
+
+    def seen(*args: object, **kwargs: object) -> Any:
+        tried.set()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(archiving, "hold_sidecar_lock", seen)
+    call(panel_emergency.start_emergency_copy, panel, disk=str(stick))
+    assert tried.wait(30)
+
+    call(panel_emergency.cancel_emergency_copy, panel)
+
+    wait_until(lambda: call(panel_emergency.get_emergency_progress, panel)["status"] == "stopped")
+    assert list(stick.iterdir()) == []
+
+
+# Datacron refuses the vault: a plain ZIP of every readable file
+
+
+def _plain(panel: Path, stick: Path) -> tuple[dict[str, Any], dict[str, bytes]]:
+    done = copy_to(panel, stick)
+    assert (done["status"], done["plain"]) == ("done", True), done
+    assert done["archive"] == copying.PLAIN_NAME
+    assert done["detail"]
+    return done, readable(only_folder(stick), copying.PLAIN_NAME)
+
+
+def _config(vaults: Vaults) -> Path:
+    return vaults.base / ".datacron" / "VAULT.yaml"
+
+
+@pytest.mark.parametrize(
+    "broken",
+    ["configuration", "identities", "not a vault", "history"],
+)
+def test_a_vault_datacron_refuses_is_still_copied_file_by_file(
+    vaults: Vaults, panel: Path, stick: Path, broken: str
+) -> None:
+    sidecar = vaults.base / ".datacron"
+    if broken == "configuration":
+        _config(vaults).write_text("{ not: [yaml", encoding="utf-8")
+    elif broken == "identities":
+        (sidecar / "ulids.json").write_text("[[[", encoding="utf-8")
+    elif broken == "not a vault":
+        _config(vaults).unlink()
+    else:
+        shutil.rmtree(sidecar / "history")
+        (sidecar / "history").write_text("a file where a folder is expected", encoding="utf-8")
+
+    done, entries = _plain(panel, stick)
+
+    assert entries[_NOTE] == (vaults.vault / "Adhérents.md").read_bytes()
+    assert entries["memory/_memory/alpha.md"]
+    assert entries[_HEAD]
+    assert done["missing_total"] == 0
+    assert "datacron import" not in _text(only_folder(stick))
+
+
+@pytest.mark.parametrize("name", ["VAULT.yaml", "operations.jsonl"])
+def test_an_essential_file_datacron_cannot_read_does_not_stop_the_rest(
+    panel: Path, stick: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    real = archiving._stable_read
+
+    def read(path: Path, *args: Any) -> Any:
+        if path.name == name:
+            raise PermissionError(errno.EACCES, "bad sector")
+        return real(path, *args)
+
+    monkeypatch.setattr(archiving, "_stable_read", read)
+
+    _done, entries = _plain(panel, stick)
+
+    assert entries[_NOTE]
+
+
+@pytest.mark.parametrize("half", ["memory", "documents"])
+def test_half_of_a_pair_known_to_the_panel_takes_the_other_half_too(
+    vaults: Vaults, stick: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, half: str
+) -> None:
+    client = {"DATACRON_VAULT_ROOT": str(vaults.vault), "DATACRON_MEMORY_ROOT": str(vaults.base)}
+    monkeypatch.setattr(
+        "datacron.backup.layout.read_client_environments", lambda _vault: ([client], 0)
+    )
+    known = vaults.vault if half == "memory" else vaults.base
+    panel = _profile(tmp_path, vault_path=str(known), ui_language="en")
+
+    _done, entries = _plain(panel, stick)
+
+    assert _NOTE in entries or "docs-2/Adhérents.md" in entries
+    assert any(name.endswith("_memory/alpha.md") for name in entries)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        PermissionError(errno.EACCES, "refused"),
+        OSError(errno.ENOSPC, "the temporary disk is full"),
+        ValueError("unforeseen"),
+    ],
+)
+def test_whatever_stops_the_gathering_the_files_are_still_copied(
+    panel: Path, stick: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise failure
+
+    monkeypatch.setattr(archiving, "new_temporary_folder", fail)
+
+    _done, entries = _plain(panel, stick)
+
+    assert entries[_NOTE]
+
+
+def test_a_missing_folder_is_named_and_the_other_one_is_copied(
+    vaults: Vaults, panel: Path, stick: Path
+) -> None:
+    vaults.base.rename(vaults.base.with_name("unplugged"))
+
+    done, entries = _plain(panel, stick)
+
+    assert entries[_NOTE]
+    assert done["missing"] == [{"name": str(vaults.base), "folder": True}]
+    assert done["missing_total"] == 1
+
+
+def test_the_documents_folder_may_be_the_missing_one(
+    vaults: Vaults, panel: Path, stick: Path
+) -> None:
+    vaults.vault.rename(vaults.vault.with_name("unplugged"))
+
+    done, entries = _plain(panel, stick)
+
+    assert entries["memory/_memory/alpha.md"]
+    assert done["missing_total"] == 1
+
+
+def test_a_file_that_cannot_be_read_is_named_and_the_rest_is_copied(
+    vaults: Vaults, panel: Path, stick: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _config(vaults).unlink()
+    real = copying._source_chunks
+
+    def chunks(path: Path) -> Iterator[bytes]:
+        if path.name == "photo.jpg":
+            raise OSError(errno.EIO, "bad sector")
+        yield from real(path)
+
+    monkeypatch.setattr(copying, "_source_chunks", chunks)
+
+    done, entries = _plain(panel, stick)
+
+    assert entries[_NOTE]
+    assert "docs/photo.jpg" not in entries
+    assert done["missing"] == [{"name": "docs/photo.jpg", "folder": False}]
+    assert "docs/photo.jpg" in entries[copying.UNREAD_LIST_NAME].decode("utf-8-sig")
+
+
+def test_every_name_of_the_plain_copy_can_be_shown_by_windows(
+    vaults: Vaults, panel: Path, stick: Path
+) -> None:
+    _config(vaults).unlink()
+    deep = vaults.vault
+    for _level in range(3):
+        deep = deep / ("très long dossier " * 5).strip()
+    device_path = deep / ("n" * 40 + ".md")
+    if sys.platform == "win32":
+        device_path = Path("\\\\?\\" + str(device_path))
+    device_path.parent.mkdir(parents=True)
+    device_path.write_text("deep", encoding="utf-8")
+
+    _done, entries = _plain(panel, stick)
+
+    assert all(len(name.encode("utf-8")) <= 259 for name in entries)
+    assert b"deep" in entries.values()
+    assert SHORTENED_LIST_NAME in entries
+
+
+def test_a_name_windows_cannot_write_gets_a_safe_one() -> None:
+    names = ["docs/a:b.md", "docs/CON.txt", "docs/a_b.md", "docs/" + "é" * 200 + ".md"]
+
+    safe = copying._plain_names(names)
+
+    assert len(set(safe.values())) == len(names)
+    for name in safe.values():
+        archiving.validate_entry_path(name)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="asks the Windows shell")
+def test_the_windows_shell_opens_the_plain_copy(vaults: Vaults, panel: Path, stick: Path) -> None:
+    _config(vaults).unlink()
+    _plain(panel, stick)
+    path = str(only_folder(stick) / copying.PLAIN_NAME).replace("'", "''")
+    script = f"(New-Object -ComObject Shell.Application).NameSpace('{path}').Items().Count"
+
+    shell = shutil.which("powershell")
+    assert shell is not None
+    shown = subprocess.run(
+        [shell, "-NoProfile", "-NonInteractive", "-Command", script],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+
+    assert int(shown.stdout.strip()) >= 2
+
+
+# The disk
+
+
+def _failed(panel: Path, stick: Path, reason: str, left: str = "nothing") -> dict[str, Any]:
+    failed = copy_to(panel, stick)
+    assert (failed["status"], failed["reason"], failed["left"]) == ("failed", reason, left), failed
+    assert failed["message"]
+    assert not list(stick.rglob("*.zip"))
+    assert not list(stick.rglob(copying.README_NAME))
+    return failed
+
+
+@pytest.mark.parametrize(
+    ("number", "reason"), [(19, "protected"), (5, "denied"), (112, "full"), (1117, "disk")]
+)
+@pytest.mark.parametrize("plain", [False, True])
+def test_a_disk_that_refuses_a_write_says_why(
+    vaults: Vaults,
+    panel: Path,
+    stick: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    number: int,
+    reason: str,
+    plain: bool,
+) -> None:
+    if plain:
+        _config(vaults).unlink()
+
+    def refuse() -> None:
+        raise windows_error(number)
+
+    fail_writes(monkeypatch, stick, refuse)
+
+    _failed(panel, stick, reason)
+
+
+@pytest.mark.parametrize(("number", "reason"), [(19, "protected"), (5, "denied")])
+def test_a_disk_where_the_folder_cannot_be_made_is_an_immediate_answer(
+    panel: Path, stick: Path, monkeypatch: pytest.MonkeyPatch, number: int, reason: str
+) -> None:
+    real = Path.mkdir
+
+    def mkdir(path: Path, *args: Any, **kwargs: Any) -> None:
+        if path.parent == stick:
+            raise windows_error(number)
+        real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+
+    with pytest.raises(CompanionRefusalError) as caught:
+        call(panel_emergency.start_emergency_copy, panel, disk=str(stick))
+
+    assert caught.value.code == reason
+    assert list(stick.iterdir()) == []
+
+
+@pytest.mark.parametrize("plain", [False, True])
+def test_a_disk_pulled_out_is_named_as_such_whatever_windows_answers(
+    vaults: Vaults, panel: Path, stick: Path, monkeypatch: pytest.MonkeyPatch, plain: bool
+) -> None:
+    if plain:
+        _config(vaults).unlink()
+
+    def pull() -> None:
+        stick.rename(stick.with_name("pulled"))
+        raise OSError(errno.EINVAL, "invalid argument")
+
+    fail_writes(monkeypatch, stick, pull)
+
+    failed = copy_to(panel, stick)
+
+    assert (failed["status"], failed["reason"], failed["left"]) == ("failed", "gone", "folder")
+
+
+def test_the_exact_size_is_judged_before_the_first_byte(
+    panel: Path, stick: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = shutil.disk_usage
+
+    def full(path: Any) -> Any:
+        found = real(path)
+        return found._replace(free=10) if "stick" in str(path) else found
+
+    monkeypatch.setattr(shutil, "disk_usage", full)
+    written: list[bool] = []
+    fail_writes(monkeypatch, stick, lambda: written.append(True))
+
+    failed = _failed(panel, stick, "full")
+
+    assert written == []
+    assert failed["needed"] > failed["free"] == 10
+
+
+@pytest.mark.parametrize("plain", [False, True])
+def test_a_fat32_stick_refuses_a_file_above_its_limit(
+    vaults: Vaults,
+    panel: Path,
+    stick: Path,
+    disks: Disks,
+    monkeypatch: pytest.MonkeyPatch,
+    plain: bool,
+) -> None:
+    if plain:
+        _config(vaults).unlink()
+    disks.system = "FAT32"
+    monkeypatch.setattr(copying, "_FAT_LIMIT", 100)
+
+    _failed(panel, stick, "fat32")
+
+
+@pytest.mark.parametrize("plain", [False, True])
+def test_what_is_read_back_differently_is_never_kept(
+    vaults: Vaults, panel: Path, stick: Path, monkeypatch: pytest.MonkeyPatch, plain: bool
+) -> None:
+    if plain:
+        _config(vaults).unlink()
+    monkeypatch.setattr(archiving, "device_digest", lambda _path, _read: ("0" * 64, True))
+
+    _failed(panel, stick, "differs")
+
+
+def test_a_flush_that_fails_under_the_final_name_is_a_failed_copy(
+    panel: Path, stick: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(_path: Path) -> None:
+        raise OSError(errno.EIO, "flush failed")
+
+    monkeypatch.setattr(archiving, "flush_file", fail)
+
+    _failed(panel, stick, "disk")
+
+
+def test_the_file_is_flushed_when_the_folder_cannot_be(
+    panel: Path, stick: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flushed: list[str] = []
+    real = device.flush_file
+
+    def flush(path: Path) -> None:
+        flushed.append(path.name)
+        real(path)
+
+    monkeypatch.setattr(archiving, "flush_file", flush)
+    monkeypatch.setattr("datacron.core.durability.flush_directory_entry", lambda _path: False)
+
+    assert copy_to(panel, stick)["status"] == "done"
+    assert flushed == [copying.ARCHIVE_NAME]
+
+
+def test_a_disk_that_cannot_be_read_directly_is_not_said_to_be_checked(
+    panel: Path, stick: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(device, "_unbuffered", lambda _path: None)
+    monkeypatch.setattr(device, "_UNBUFFERED_TRY_SECONDS", 0.1)
+
+    done = copy_to(panel, stick)
+
+    assert (done["status"], done["checked"]) == ("done", False)
+
+
+@pytest.mark.parametrize("size", [0, 1, device.CHUNK_BYTES, device.CHUNK_BYTES + 1])
+def test_the_read_from_the_disk_gives_the_ordinary_digest(tmp_path: Path, size: int) -> None:
+    path = tmp_path / "file"
+    path.write_bytes(os.urandom(size))
+    read: list[int] = []
+
+    digest, direct = device.device_digest(path, read.append)
+
+    assert digest == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert direct is (sys.platform == "win32")
+    assert (read[-1] if read else 0) == size
