@@ -4865,7 +4865,8 @@ function holdingSentence(holding) {
 const COPY_BADGES = {
   failed_check: ["error", "check_failed"], missing: ["warn", "missing"],
   unreachable: ["warn", "unreachable"], unknown: ["warn", "silent"],
-  unseen: ["warn", "silent"], denied: ["warn", "denied"], incomplete: ["warn", "incomplete"]
+  unseen: ["warn", "silent"], denied: ["warn", "denied"], incomplete: ["warn", "incomplete"],
+  other_disk: ["warn", "other_disk"]
 };
 
 function backupBadge(view) {
@@ -5419,7 +5420,8 @@ const STATUS_MAX_CHARS = 200;
 const BACKUP_ROWS_SHOWN = 5;
 const BACKUP_LIST_STATES = ["ok", "late", "failed", "incomplete", "waiting"];
 const PRESENCE_BADGES = {
-  present: "ok", missing: "error", unreachable: "warn", denied: "warn", unknown: "info"
+  present: "ok", missing: "error", unreachable: "warn", denied: "warn", unknown: "info",
+  other_disk: "info"
 };
 // Steps of 1024, as "datacron backup list" counts them: one archive has one size.
 const SIZE_STEP = 1024;

@@ -22,6 +22,7 @@ import os
 import shutil
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from http.client import HTTPConnection
@@ -985,6 +986,112 @@ def test_rotation_after_a_moved_disk_counts_and_removes_its_own_files(
     (kept,) = _profile().archives
     assert kept.directory == str(moved)
     assert sorted(path.name for path in moved.glob("*.zip")) == sorted([kept.name, foreign.name])
+
+
+# One deadline, every folder at once
+
+
+def test_a_silent_destination_takes_no_time_from_the_other_folders(
+    vaults: Vaults, panel: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cloud = (tmp_path / "cloud").resolve()
+    _cloud(panel, cloud)
+    _back_up(panel)
+    released = threading.Event()
+    threads: set[int] = set()
+    real = os.stat
+
+    def stuck_stat(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(path, str | os.PathLike) and str(path).startswith(str(cloud)):
+            threads.add(threading.get_ident())
+            released.wait(_SECONDS)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stuck_stat)
+    monkeypatch.setattr(backups, "_PRESENCE_SECONDS", 0.5)
+    monkeypatch.setattr(backups, "_LOOKING", {})
+    try:
+        started = time.monotonic()
+        view = _card(panel)
+        took = time.monotonic() - started
+        looking = len(threads)
+    finally:
+        released.set()
+
+    assert view["last_copy"]["folder"] == str(backups_local_dir(vaults))
+    assert "why" not in view["last_copy"]
+    assert looking == 1
+    assert took < _SECONDS / 2
+
+
+def test_a_look_still_running_gives_nothing_of_what_was_recorded_before(
+    vaults: Vaults, panel: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    disk = (tmp_path / "disk").resolve()
+    _configure(vaults, disk)
+    _back_up(panel)
+    released = threading.Event()
+    real = backups.require_marked
+
+    def stuck_mark(folder: Path, identifier: str) -> None:
+        released.wait(_SECONDS)
+        real(folder, identifier)
+
+    monkeypatch.setattr(backups, "require_marked", stuck_mark)
+    monkeypatch.setattr(backups, "_PRESENCE_SECONDS", 0.2)
+    monkeypatch.setattr(backups, "_LOOKING", {})
+    _card(panel)  # gives up, and leaves its look running
+
+    def another(held: BackupProfile | None) -> BackupProfile:
+        assert held is not None
+        for record in held.archives:  # as another vault sharing the folder records its own
+            record.name = f"other-{record.name}"
+            record.created = "2030-01-01T00:00:00+00:00"
+        return held
+
+    ((key, _held),) = read_profiles()[0].items()
+    update_profile(key, another)
+    releases: list[threading.Timer] = []
+
+    def release_during_the_wait() -> float:
+        releases.append(threading.Timer(0.3, released.set))
+        releases[-1].start()
+        return time.monotonic() + _SECONDS
+
+    monkeypatch.setattr(backups, "card_deadline", release_during_the_wait)
+    try:
+        view = _card(panel)
+    finally:
+        released.set()
+
+    assert view["last_copy"]["date"] == "2030-01-01T00:00:00+00:00"
+
+
+# Two disks under one letter
+
+
+def test_a_newer_copy_on_the_other_disk_is_not_called_missing(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    folder = (tmp_path / "disk").resolve()
+    _configure(vaults, folder)
+    _back_up(panel)
+    _swap(folder, tmp_path / "first-disk")
+    folder.mkdir()
+    _save(panel, _answered(panel, folder, uploads=False))
+    _back_up(panel)
+    _swap(folder, tmp_path / "second-disk", tmp_path / "first-disk")
+    _save(panel, _answered(panel, folder, uploads=False))
+
+    view = _card(panel)
+    listed = _listed(panel)
+
+    assert (view["state"], view["new_destination"]) == ("waiting", False)
+    for copy in (view["last_copy"], listed["card"]):
+        assert "why" not in copy
+        assert copy["newer"]["why"] == "other_disk"
+    assert listed["newer"]["why"] == "other_disk"
+    assert [row["presence"] for row in listed["rows"]] == ["other_disk", "present"]
 
 
 # What an older version reads

@@ -44,9 +44,9 @@ __all__ = [
     "BACKUPS_SUBFOLDER",
     "MARKER_NAME",
     "ONEDRIVE_SHORTCUT",
-    "PAGE_LOOK_SECONDS",
     "FolderLook",
     "Suggestion",
+    "begin_look",
     "bounded_look",
     "check_destination",
     "fixed_drives",
@@ -54,7 +54,6 @@ __all__ = [
     "is_network_path",
     "is_synced",
     "is_synced_for_panel",
-    "look_at_folder",
     "mark_destination",
     "marker_of",
     "off_system_disk",
@@ -108,8 +107,7 @@ _DRIVE_LETTERS: Final[str] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 # Outside Windows, where disks are mounted: a folder there may be an empty mount point.
 _MOUNT_ROOTS: tuple[Path, ...] = tuple(map(Path, ("/Volumes", "/media", "/run/media", "/mnt")))
 _SYSTEM_ROOT: Path = Path("/")
-# How long a look is waited for: when a page loads, and when a person pressed a button.
-PAGE_LOOK_SECONDS: Final[float] = 3.0
+# How long a look is waited for when a person pressed a button.
 ASKED_LOOK_SECONDS: Final[float] = 20.0
 # The looks still running or last made, one per subject: a disk or a share that never
 # answers holds one thread, however often it is asked about.
@@ -297,17 +295,28 @@ def _begin_look(
     return thread, found
 
 
-def bounded_look(
-    subject: tuple[str, ...], probe: Callable[[], _Seen], *, seconds: float
-) -> _Seen | None:
-    """Return what ``probe`` saw, or ``None`` when no answer came within ``seconds``.
+def begin_look(
+    subject: tuple[str, ...], probe: Callable[[], _Seen]
+) -> Callable[[float], _Seen | None]:
+    """Start ``probe`` now and return what waits for it, so that looks can run together.
 
     ``probe`` only reads, since it may go on after the wait, and returns what it could
     not do rather than raising. One thread per ``subject`` runs at a time.
     """
     thread, found = _begin_look(subject, probe)
-    thread.join(seconds)
-    return cast("_Seen", found[0]) if found else None
+
+    def wait(seconds: float) -> _Seen | None:
+        thread.join(seconds)
+        return cast("_Seen", found[0]) if found else None
+
+    return wait
+
+
+def bounded_look(
+    subject: tuple[str, ...], probe: Callable[[], _Seen], *, seconds: float
+) -> _Seen | None:
+    """Return what ``probe`` saw, or ``None`` when no answer came within ``seconds``."""
+    return begin_look(subject, probe)(seconds)
 
 
 def is_absent_winerror(number: int) -> bool:
@@ -373,30 +382,6 @@ def on_other_disk(folder: Path, vault_roots: Sequence[Path]) -> bool:
     elif not (_under_mount_root(folder) and off_system_disk(folder)):
         return False
     return not any(same_volume(folder, root) for root in vault_roots)
-
-
-def _is_prepared(folder: Path, identifier: str) -> bool:
-    try:
-        require_marked(folder, identifier)
-    except (OSError, ValueError):  # a refusal, a locked volume, a disk that went away
-        return False
-    return True
-
-
-def look_at_folder(folder: Path, identifier: str, *, seconds: float) -> FolderLook:
-    """Say whether the folder prepared for a backup is there; never raises nor writes.
-
-    ``absent`` covers every reason alike: an unplugged or locked disk, another disk
-    under the letter, a folder that is gone. ``unknown`` means that no answer came
-    within ``seconds``, which is no proof of absence: a sleeping disk may need longer.
-    """
-    thread, found = _begin_look(
-        ("folder", str(folder), identifier), partial(_is_prepared, folder, identifier)
-    )
-    thread.join(seconds)
-    if not found:
-        return "unknown"
-    return "ready" if found[0] else "absent"
 
 
 def _can_be_proposed(drive: Path, vault_roots: Sequence[Path]) -> bool:

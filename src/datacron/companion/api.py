@@ -533,6 +533,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_badge_unreachable",
             "backup_badge_silent",
             "backup_badge_denied",
+            "backup_badge_other_disk",
             "backup_docs_pending",
             "backup_earlier_unread",
             "backup_earlier_one",
@@ -588,6 +589,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "presence_missing",
             "presence_unreachable",
             "presence_unknown",
+            "presence_other_disk",
             "failed_check",
             "in_folder",
             "in_local",
@@ -639,6 +641,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "why_denied",
             "why_unknown",
             "why_unseen",
+            "why_other_disk",
             "newer",
             "restore_choice",
             "restore_none",
@@ -3079,15 +3082,17 @@ def _backup_view(
             key, profile = found
             # One look per folder for a page load; a network folder is left to the card.
             deadline = backups.card_deadline()
-            look = None
+            ahead = None
             if not is_network_path(profile.destination):
-                look = backups.look_at_destination(profile, deadline)
-            shown = profile if look is None else look.profile
-            view.update(_destination_view(key, shown, status, look))
-            view["last_copy"] = backups.card_copy(
-                shown, status.last_complete, ahead=look, deadline=deadline
+                ahead = backups.begin_destination_look(profile)
+            # The other folders of the card are looked at while the destination is.
+            last_copy = backups.card_copy(
+                profile, status.last_complete, ahead=ahead, deadline=deadline
             )
-            view["new_destination"] = _nothing_in_destination(shown)
+            look = None if ahead is None else ahead(deadline)
+            view.update(_destination_view(key, profile, status, look))
+            view["last_copy"] = last_copy
+            view["new_destination"] = _nothing_in_destination(profile)
             view["documents_excluded"] = _documents_excluded(profile, settings)
             # The settings now take every note, and no run has said what it took since.
             view["documents_pending"] = bool(
@@ -3105,7 +3110,7 @@ def _backup_view(
                 if configure_command(profile.vault_root, profile.memory_root) is None:
                     view["docs_command_is_notice"] = True
             if health.state == "incomplete":
-                view["missing"] = _missing_names(shown, settings)
+                view["missing"] = _missing_names(profile, settings)
     view.update(_earlier_archives(health.state, vault_root, settings.memory_root or vault_root))
     if status is None or health.state == "moved":
         if folder_gone:

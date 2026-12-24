@@ -22,6 +22,7 @@ import errno
 import os
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,8 @@ from typing import Any
 import pytest
 
 from datacron.backup import destinations
+from datacron.backup.settings import BackupProfile
+from datacron.companion import backups
 
 # What Windows answers for a volume locked by BitLocker, as Python 3.11 shows it.
 _LOCKED_WINERROR = -2144272384
@@ -72,7 +75,14 @@ def _no_look_left_over(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _look(folder: Path, identifier: str, seconds: float = _SECONDS) -> str:
-    return destinations.look_at_folder(folder, identifier, seconds=seconds)
+    """The card's look at its destination, in words."""
+    profile = BackupProfile(
+        vault_root="v", memory_root=None, destination=str(folder), destination_id=identifier
+    )
+    prepared = backups.begin_destination_look(profile)(time.monotonic() + seconds).prepared
+    if prepared is None:
+        return "unknown"
+    return "ready" if prepared else "absent"
 
 
 # The look at a folder
@@ -123,7 +133,7 @@ def test_a_look_without_an_answer_is_unknown_and_holds_one_thread(
         asked.append(folder)
         stuck()
 
-    monkeypatch.setattr(destinations, "require_marked", silent)
+    monkeypatch.setattr(backups, "require_marked", silent)
 
     answers = [_look(tmp_path, "0" * 32, _SHORT_SECONDS) for _ in range(3)]
 
