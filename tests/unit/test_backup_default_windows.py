@@ -39,6 +39,7 @@ _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
         "before_a_run",
         "deep_memory_root",
         "deep_vault",
+        "deep_tombstone",
         "named_and_pointed",
         "expected_folders",
     ],

@@ -103,6 +103,7 @@ from datacron.core.paths import (
     openable_path,
     read_ulid_mappings,
     strip_extended_length_prefix,
+    strip_prefix_from_error,
 )
 from datacron.core.vault import MIGRATED_ULID_SIDECAR_FILENAME, ULID_SIDECAR_FILENAME
 from datacron.core.vault_writer import VaultLockBusyError, hold_sidecar_lock
@@ -651,9 +652,12 @@ class _Stager:
 @contextmanager
 def _writer_locks(sources: VaultSources, timeout_seconds: float) -> Iterator[None]:
     """Hold the writer's mutation then oplog locks, in the order the writer takes them."""
-    # The lock files may lie over the path limit of Windows under a deep vault.
-    sidecar = extended_length_path(sources.sidecar)
-    anchor = extended_length_path(sources.memory_base)
+    sidecar, anchor = sources.sidecar, sources.memory_base
+    # The lock files may lie over the path limit of Windows under a deep vault. A lock
+    # is named by 64 characters; a short path stays plain, and so do its errors.
+    longest = sidecar / "locks" / f"{'0' * 64}.lock"
+    if openable_path(longest) != longest:
+        sidecar, anchor = extended_length_path(sidecar), extended_length_path(anchor)
     try:
         with (
             hold_sidecar_lock(
@@ -672,6 +676,9 @@ def _writer_locks(sources: VaultSources, timeout_seconds: float) -> Iterator[Non
             yield
     except VaultLockBusyError as exc:
         raise BackupError("backup.error.lock_busy", path=str(sources.memory_base)) from exc
+    except OSError as exc:
+        strip_prefix_from_error(exc)
+        raise
 
 
 class _OverBudgetError(Exception):
@@ -751,14 +758,15 @@ def _check_tombstones(sources: VaultSources, snapshot: Snapshot) -> None:
     if sources.memory_root is not None:
         roots[DOCS_ROLE] = sources.vault_root
     for role, root in roots.items():
-        for folder in sorted((root / SIDECAR_DIR_NAME).glob(f"{TOMBSTONE_PREFIX}*")):
+        # Searched in the long form: a plain path over the limit finds nothing, silently.
+        sidecar = extended_length_path(root / SIDECAR_DIR_NAME)
+        for folder in sorted(sidecar.glob(f"{TOMBSTONE_PREFIX}*")):
             try:
-                long_form = extended_length_path(folder)
-                left = long_form.is_dir() and holds_notes(long_form)
+                left = folder.is_dir() and holds_notes(folder)
             except OSError:
                 left = True
             if left:
-                relative = folder.relative_to(root).as_posix()
+                relative = f"{SIDECAR_DIR_NAME}/{folder.name}"
                 snapshot.problems[(role, relative)] = REASON_LEFT_BY_MIGRATION
 
 
@@ -1104,13 +1112,15 @@ def _copy_one_named(
     except OSError:
         stager.report(role, name, REASON_UNREADABLE)
         return
-    if link is not None or not real.is_relative_to(root):
+    # A vault given in the extended form keeps it: compare the two without.
+    plain_root = strip_extended_length_prefix(root)
+    if link is not None or not real.is_relative_to(plain_root):
         stager.report(role, link or name, REASON_LINK)
         return
     if not stat.S_ISREG(status.st_mode) or is_os_metadata_file(real):
         return
     # The spelling of the disk: Windows ignores case, and there is one entry per file.
-    relative = real.relative_to(root).as_posix()
+    relative = real.relative_to(plain_root).as_posix()
     if is_listed_under_locks(role, relative):
         return
     forget([key for key in same if key != (role, relative)])
@@ -1680,8 +1690,11 @@ def write_archive(
             with archive.open(info, "w") as member:
                 for chunk in snapshot.chunks(item):
                     member.write(chunk)
-        if short:
-            _write_shortened_list(archive, shortened_list(short), snapshot.created)
+        text = shortened_list(short) if short else b""
+        # The list only helps a person: past what a reader accepts, it is left out, and
+        # the manifest keeps the real names.
+        if text and len(text) <= MAX_MANIFEST_BYTES:
+            _write_shortened_list(archive, text, snapshot.created)
         archive.writestr(MANIFEST_NAME, manifest.to_bytes())
     if on_phase is not None:
         on_phase("checking")
@@ -1876,16 +1889,23 @@ def _copy_member(archive: zipfile.ZipFile, entry: ArchiveEntry, stream: IO[bytes
     kept = bytearray()
     is_blob = entry.path.startswith(_HISTORY_PREFIX)
     keep = _is_checked_sidecar(entry)
-    with archive.open(entry.member) as source:
-        while chunk := source.read(_CHUNK_BYTES):
-            size += len(chunk)
-            if size > entry.size:
-                break
-            digest.update(chunk)
-            if keep:
-                kept.extend(chunk)
-            if stream is not None:
-                stream.write(chunk)
+    try:
+        with archive.open(entry.member) as source:
+            while chunk := source.read(_CHUNK_BYTES):
+                size += len(chunk)
+                if size > entry.size:
+                    break
+                digest.update(chunk)
+                if keep:
+                    kept.extend(chunk)
+                if stream is not None:
+                    stream.write(chunk)
+    except zipfile.BadZipFile as exc:
+        if not entry.stored:
+            raise
+        # zipfile names the member, and the person only knows the real name.
+        renamed = str(exc).replace(repr(entry.member), repr(entry.name))
+        raise zipfile.BadZipFile(renamed) from exc
     if size != entry.size or digest.hexdigest() != entry.sha256:
         raise BackupError("backup.error.content_differs", path=entry.name)
     if is_blob and entry.path != f"{_HISTORY_PREFIX}{entry.sha256}":

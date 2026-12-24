@@ -169,7 +169,8 @@ def failed_import(root: Path) -> None:
     def fail(memory: Path, **_: object) -> None:
         raise PermissionError(13, "refused", str(memory / _LONG_FILE))
 
-    restore_module.initialize_vault = fail  # type: ignore[assignment]
+    patch = pytest.MonkeyPatch()
+    patch.setattr(restore_module, "initialize_vault", fail)
     with pytest.raises(PermissionError) as failed:
         import_archive(archive, there / "docs", None, Settings())
     assert _PREFIX not in str(failed.value.filename)
@@ -179,7 +180,7 @@ def failed_import(root: Path) -> None:
     def clash(_archive: Path, roots: dict[str, Path]) -> None:
         raise FileExistsError(17, "exists", str(roots["docs"] / _LONG_FILE))
 
-    restore_module.extract_archive = clash  # type: ignore[assignment]
+    patch.setattr(restore_module, "extract_archive", clash)
     with pytest.raises(BackupError) as refused:
         import_archive(archive, there / "docs", None, Settings())
     assert refused.value.key == "backup.error.name_collision"
@@ -270,6 +271,20 @@ def deep_vault(root: Path) -> None:
         import_archive(archive, vaults.base / "inside", None, Settings())
     assert refused.value.key == "backup.error.target_in_vault"
     assert _PREFIX not in str(refused.value.params)
+
+
+def deep_tombstone(root: Path) -> None:
+    """Notes left by a migration are seen under a vault that is over the limit."""
+    vaults = make_vaults(root / ("v" * 130) / ("w" * 130))
+    tombstone = vaults.base / ".datacron" / f"{TOMBSTONE_PREFIX}one"
+    _put(tombstone / "_memory" / "left.md")
+    _control(root)
+
+    with snapshot_vault(vaults.sources()) as snapshot:
+        manifest = write_archive(snapshot, root / "a.zip", include_history=True)
+
+    reasons = [(problem.reason, problem.path) for problem in manifest.problems]
+    assert reasons == [("left_by_migration", f".datacron/{tombstone.name}")], reasons
 
 
 def named_and_pointed(root: Path) -> None:
@@ -366,7 +381,13 @@ def main() -> None:
     else:
         early = (failed_import, long_archive_path, before_a_run)
         # The vaults of the others are made while long paths are still on.
-        late = (deep_memory_root, deep_vault, named_and_pointed, expected_folders)
+        late = (
+            deep_memory_root,
+            deep_vault,
+            deep_tombstone,
+            named_and_pointed,
+            expected_folders,
+        )
         scenarios = (*early, *late)
         if name in {scenario.__name__ for scenario in early}:
             _control(root)
