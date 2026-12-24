@@ -1761,8 +1761,9 @@ async def _read_index_stats(
 
     The check of the tables takes seconds on a large index and holds a read lock
     against the assistants: with ``trust_last_check``, a file that has not moved since
-    it was found healthy is only counted. A damaged verdict of this check is never
-    remembered. Damage met by a stronger look is: this check can pass over it, so the
+    it was found healthy is only counted. For this read, any line of the check counts as
+    damage, one that only says SQLite could not read included. A damaged verdict of this
+    check is never remembered. Damage met by a stronger look is: this check can pass over it, so the
     file is called damaged until it moves and a thorough check finds nothing. Without
     ``use_memory`` only what this look finds counts.
     """
@@ -1788,10 +1789,9 @@ async def _read_index_stats(
         elif not (trust_last_check and _HEALTHY_INDEX.get(key) == seen):
             finding = await asyncio.to_thread(quick_check_index, db_path)
             _HEALTHY_INDEX.clear()
-            if finding is not None and finding_is_damage(finding):
+            if finding is not None:
                 return damaged
-            if finding is None:
-                _HEALTHY_INDEX[key] = seen
+            _HEALTHY_INDEX[key] = seen
         return {
             "note_count": stats.note_count,
             "chunk_count": stats.chunk_count,
@@ -4616,6 +4616,9 @@ async def get_companion_doctor(
         # The diagnosis can check another index than the one of the panel.
         if check["name"] != "search_index" or details.get("db_path") != key:
             continue
+        if check["status"] == "error":
+            # The next read of the state looks, instead of trusting its last check.
+            _HEALTHY_INDEX.pop(key, None)
         if details.get("damaged"):
             _DAMAGED_INDEX[key] = seen
         elif check["status"] == "ok":

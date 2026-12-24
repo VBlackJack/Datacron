@@ -25,7 +25,7 @@ import secrets
 import shutil
 import sqlite3
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -110,8 +110,9 @@ _WALK_FTS_CREATE_SQL: Final[str] = (
 _WALK_FTS_READ_SQL: Final[str] = "SELECT COUNT(*) FROM temp.fts_walk;"
 # Lines of quick_check that are not exceptions, as SQLite writes them.
 _UNVALIDATED_FTS_FINDING: Final[str] = "unable to validate the inverted index"
+# The second form, from the list of free pages, gives no error code.
 _UNREAD_PAGE_FINDING: Final[re.Pattern[str]] = re.compile(
-    r"unable to get the page\. error code=(\d+)"
+    r"unable to get the page\. error code=(\d+)|failed to get page \d+"
 )
 _READ_ONLY_REFUSAL: Final[str] = "attempt to write a readonly database"
 _WRITE_SOURCE_ENVIRONMENT: Final[str] = "environment"
@@ -320,25 +321,52 @@ async def _read_index_count(db_path: Path) -> int:
         await store.close()
 
 
+def _is_unread_page(finding: str) -> bool:
+    """Say whether a line of ``quick_check`` says that a page could not be read."""
+    unread = _UNREAD_PAGE_FINDING.search(finding)
+    if unread is None:
+        return False
+    code = unread.group(1)
+    return code is None or (int(code) & 0xFF) not in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}
+
+
 def finding_is_damage(finding: str) -> bool:
     """Say whether a line of ``quick_check`` reports damage.
 
     SQLite also answers with an ordinary line when it could not look: a read error,
     a refused access. That proves nothing about what the file holds.
     """
-    if _UNVALIDATED_FTS_FINDING in finding:
-        return False
-    unread = _UNREAD_PAGE_FINDING.search(finding)
-    if unread is None:
-        return True
-    return (int(unread.group(1)) & 0xFF) in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}
+    return _UNVALIDATED_FTS_FINDING not in finding and not _is_unread_page(finding)
+
+
+def _quick_check_lines(connection: sqlite3.Connection, pragmas: list[str]) -> Iterator[str]:
+    """Yield the lines that the checks report, one finding each.
+
+    A table that cannot be checked does not take back the damage another one showed.
+    """
+    damaged = False
+    for pragma in pragmas:
+        try:
+            rows = connection.execute(pragma).fetchall()
+        except sqlite3.DatabaseError:
+            if not damaged:
+                raise
+            return
+        for (row,) in rows:
+            # An older SQLite puts several findings in one row, under a heading.
+            for finding in str(row).splitlines():
+                if finding != "ok" and not finding.startswith("***"):
+                    damaged = damaged or finding_is_damage(finding)
+                    yield finding
 
 
 def quick_check_index(db_path: Path, *, thorough: bool = False) -> str | None:
-    """Return the first problem SQLite finds in the pages of the index, or ``None``.
+    """Return the problem SQLite finds in the pages of the index, or ``None``.
 
-    A line that reports damage comes before one that only says SQLite could not look:
-    :func:`finding_is_damage` tells them apart.
+    A line that says a page could not be read comes before every other one: the other
+    lines can be its consequences, worded like damage. Then a line that reports damage
+    comes before one that only says SQLite could not validate the full-text index.
+    :func:`finding_is_damage` tells what a returned line proves.
 
     Counting the notes reads one table, so damage anywhere else passed as healthy.
     Table by table leaves out the full-text content and the list of free pages, which
@@ -360,22 +388,22 @@ def quick_check_index(db_path: Path, *, thorough: bool = False) -> str | None:
                 'PRAGMA quick_check("{}");'.format(str(name).replace('"', '""'))
                 for (name,) in tables
             ]
+        damage: str | None = None
         unlooked: str | None = None
         walk = sqlite3.sqlite_version_info < _QUICK_CHECK_FTS_VERSION
-        for pragma in pragmas:
-            for (row,) in connection.execute(pragma).fetchall():
-                # An older SQLite puts several findings in one row, under a heading.
-                for finding in str(row).splitlines():
-                    if finding == "ok" or finding.startswith("***"):
-                        continue
-                    if finding_is_damage(finding):
-                        return finding
-                    # SQLite 3.44.0 to 3.45.0 cannot check a full-text index it
-                    # opened read-only, whatever it holds.
-                    if _UNVALIDATED_FTS_FINDING in finding and finding.endswith(_READ_ONLY_REFUSAL):
-                        walk = True
-                    else:
-                        unlooked = unlooked or finding
+        for finding in _quick_check_lines(connection, pragmas):
+            if _is_unread_page(finding):
+                return finding
+            if finding_is_damage(finding):
+                damage = damage or finding
+            # SQLite 3.44.0 to 3.45.0 cannot check a full-text index it opened
+            # read-only, whatever it holds.
+            elif _UNVALIDATED_FTS_FINDING in finding and finding.endswith(_READ_ONLY_REFUSAL):
+                walk = True
+            else:
+                unlooked = unlooked or finding
+        if damage is not None:
+            return damage
         if thorough and walk:
             # SQLite did not look inside the full-text index: walk its words.
             connection.execute(_WALK_FTS_CREATE_SQL)

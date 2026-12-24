@@ -19,7 +19,9 @@ import asyncio
 import json
 import os
 import sqlite3
-from collections.abc import Callable, Mapping
+import sys
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Final
@@ -862,6 +864,8 @@ _FTS_UNVALIDATED: Final[str] = (
 )
 _FTS_READ_ONLY: Final[str] = _FTS_UNVALIDATED + "attempt to write a readonly database"
 _FTS_IO: Final[str] = _FTS_UNVALIDATED + "disk I/O error"
+_NO_PAGE: Final[str] = "failed to get page 7"
+_NEVER_USED: Final[str] = "Page 4 is never used"
 
 
 def _sqlite_says(monkeypatch: pytest.MonkeyPatch, *rows: str) -> None:
@@ -888,17 +892,27 @@ def _sqlite_says(monkeypatch: pytest.MonkeyPatch, *rows: str) -> None:
 
 
 @pytest.mark.parametrize("line", [_IO_PAGE, _FTS_IO], ids=["page", "full-text"])
-def test_a_line_that_says_sqlite_could_not_look_is_not_damage(
+def test_a_line_that_says_sqlite_could_not_look_is_said_but_not_remembered(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str
 ) -> None:
     _vault, profile, db_path = _indexed(tmp_path)
-    _sqlite_says(monkeypatch, line)
 
-    check = _search_check(profile)
+    with monkeypatch.context() as patched:
+        _sqlite_says(patched, line)
+        check = _search_check(profile)
+        made = _checks(patched)
+        assert [_problem(profile), _problem(profile)] == ["damaged", "damaged"]
+        # No mark is stored for such a read: every read of the state looks again.
+        assert made == [False, False]
+        with _serve(profile) as post:
+            assert _cause(post("/api/sync", {})) == _damaged_answer()
 
     assert (check["status"], check["details"]["damaged"]) == ("error", False)
     assert str(db_path) not in companion_api._DAMAGED_INDEX
-    assert _problem(profile) is None
+    made = _checks(monkeypatch)
+    assert [_problem(profile), _problem(profile)] == [None, None]
+    # One look finds the index healthy, and the next read trusts it.
+    assert made == [False]
     with _serve(profile) as post:
         updated, _body = post("/api/sync", {})
     assert updated == 200
@@ -908,10 +922,10 @@ def test_a_line_that_says_sqlite_could_not_look_is_not_damage(
     "rows",
     [
         (_CORRUPT_PAGE,),
-        (_IO_PAGE, "row 3 missing from index chunk_lookup_note_id"),
-        ("*** in database main ***\n" + _IO_PAGE + "\nPage 4 is never used",),
+        (_FTS_IO, _NEVER_USED),
+        (_FTS_READ_ONLY, _NEVER_USED),
     ],
-    ids=["corrupt-page", "a-later-row", "one-row"],
+    ids=["corrupt-page", "beside-full-text", "beside-read-only-full-text"],
 )
 def test_damage_beside_a_line_that_could_not_look_is_still_damage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rows: tuple[str, ...]
@@ -921,6 +935,119 @@ def test_damage_beside_a_line_that_could_not_look_is_still_damage(
 
     assert _search_check(profile)["details"]["damaged"] is True
     assert _problem(profile) == "damaged"
+
+
+@pytest.mark.parametrize(
+    ("rows", "unread"),
+    [
+        ((_IO_PAGE, "row 3 missing from index chunk_lookup_note_id"), _IO_PAGE),
+        (("*** in database main ***\n" + _IO_PAGE + "\n" + _NEVER_USED,), _IO_PAGE),
+        (("wrong # of entries in index chunk_lookup_note_id", _IO_PAGE), _IO_PAGE),
+        (("*** in database main ***\n" + _NO_PAGE + "\n" + _NEVER_USED,), _NO_PAGE),
+        ((_FTS_IO, _NEVER_USED, _NO_PAGE), _NO_PAGE),
+    ],
+    ids=["a-later-row", "one-row", "an-earlier-row", "failed-to-get", "after-full-text"],
+)
+def test_the_lines_that_follow_a_page_not_read_are_not_damage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rows: tuple[str, ...], unread: str
+) -> None:
+    _vault, profile, db_path = _indexed(tmp_path)
+    _sqlite_says(monkeypatch, *rows)
+
+    check = _search_check(profile)
+
+    assert check["details"]["damaged"] is False
+    assert unread in check["summary"]
+    assert str(db_path) not in companion_api._DAMAGED_INDEX
+    assert _problem(profile) == "damaged"
+
+
+def test_a_table_that_cannot_be_checked_does_not_hide_the_damage_of_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _vault, profile, _db_path = _indexed(tmp_path)
+    checked: list[str] = []
+
+    class Connection:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self._real = sqlite3.connect(*args, **kwargs)
+
+        def execute(self, sql: str) -> Any:
+            if not sql.startswith("PRAGMA quick_check"):
+                return self._real.execute(sql)
+            checked.append(sql)
+            if len(checked) > 1:
+                raise _sqlite_error(sqlite3.SQLITE_IOERR)
+            return self._real.execute("VALUES (?);", (_NEVER_USED,))
+
+        def close(self) -> None:
+            self._real.close()
+
+    monkeypatch.setattr(
+        doctor, "sqlite3", SimpleNamespace(**{**vars(sqlite3), "connect": Connection})
+    )
+
+    assert _problem(profile) == "damaged"
+    assert len(checked) == 2
+
+
+def test_a_diagnosis_that_could_not_read_makes_the_next_state_look_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _vault, profile, db_path = _indexed(tmp_path)
+    assert _problem(profile) is None
+    made = _checks(monkeypatch)
+    assert _problem(profile) is None
+    assert made == []
+    mark = companion_api._index_mark(db_path)
+
+    with monkeypatch.context() as patched:
+        _sqlite_says(patched, _IO_PAGE)
+        assert _search_check(profile)["details"]["damaged"] is False
+        assert companion_api._index_mark(db_path) == mark
+        assert _problem(profile) == "damaged"
+
+    assert made == [False]
+
+
+def _lock_page(db_path: Path, name: str) -> Iterator[None]:
+    """Make Windows refuse every read of the first page of one table or index."""
+    import msvcrt
+
+    connection = sqlite3.connect(db_path)
+    size = connection.execute("PRAGMA page_size;").fetchone()[0]
+    select = "SELECT rootpage FROM sqlite_master WHERE name = ?;"
+    page = connection.execute(select, (name,)).fetchone()[0]
+    connection.close()
+    with db_path.open("r+b") as handle:
+        handle.seek((page - 1) * size)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, size)
+        try:
+            yield
+        finally:
+            handle.seek((page - 1) * size)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, size)
+
+
+# An empty index gives the line of the page alone. The other one gives also the lines
+# that follow from it, which SQLite words like damage.
+@pytest.mark.skipif(sys.platform != "win32", reason="needs the byte-range locks of Windows")
+@pytest.mark.parametrize("name", ["note_frontmatter_lookup", "sqlite_autoindex_ulid_paths_1"])
+def test_a_page_that_really_cannot_be_read_is_said_and_not_remembered(
+    tmp_path: Path, name: str
+) -> None:
+    _vault, profile, db_path = _indexed(tmp_path)
+    assert _problem(profile) is None
+
+    with contextmanager(_lock_page)(db_path, name):
+        check = _search_check(profile)
+        during = _problem(profile)
+
+    assert "unable to get the page" in check["summary"]
+    assert check["details"]["damaged"] is False
+    assert during == "damaged"
+    assert str(db_path) not in companion_api._DAMAGED_INDEX
+    assert _problem(profile) is None
 
 
 def test_a_full_text_check_refused_to_a_read_only_connection_walks_the_words(
