@@ -344,6 +344,8 @@ class SetupPlan:
         keep_own_memory_vaults: Set by setup itself when the existing entries
             disagree on the memory vault: each entry keeps its own, and a
             client with no entry for this vault is not registered.
+        on_copy_kept: Told each copy of ``VAULT.yaml`` made by the reset or the
+            forced initialization, as soon as it is made.
     """
 
     vault_path: Path
@@ -368,6 +370,7 @@ class SetupPlan:
     keep_client_write: bool = False
     default_durability: str | None = None
     keep_own_memory_vaults: bool = False
+    on_copy_kept: Callable[[Path], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -743,10 +746,12 @@ def reset_user_state(
         config_removed = True
 
     _LOGGER.info(
-        "cli.setup reset completed (vault=%s, config_removed=%s, index_removed=%s)",
+        "cli.setup reset completed (vault=%s, config_removed=%s, index_removed=%s, "
+        "previous_copy=%s)",
         vault_root,
         config_removed,
         index_removed,
+        previous_copy,
     )
     return ResetResult(
         config_removed=config_removed,
@@ -1000,11 +1005,19 @@ def _bootstrap_setup_vaults(
 ) -> tuple[Path, Path | None, BootstrapResult, ResetResult | None]:
     """Initialize single or dual vaults and optional reset state for ``plan``."""
     reset_result: ResetResult | None = None
+
+    def kept(copy: Path | None) -> None:
+        # Told at once: a later step can fail, and the summary would never name it.
+        if copy is not None and plan.on_copy_kept is not None:
+            plan.on_copy_kept(copy)
+
     if plan.memory_vault_path is not None:
         vault_root = _ensure_docs_vault_dir(plan.vault_path, locale=plan.locale)
         if plan.reset:
             reset_result = _reset_for_setup(plan.memory_vault_path, plan.locale)
+            kept(reset_result.previous_copy)
         mem_bootstrap = initialize_vault(plan.memory_vault_path, force=plan.force)
+        kept(mem_bootstrap.previous_copy)
         memory_root = mem_bootstrap.vault_path
         (memory_root / MEMORY_SUBFOLDER_NAME).mkdir(parents=True, exist_ok=True)
         bootstrap = BootstrapResult(
@@ -1013,12 +1026,15 @@ def _bootstrap_setup_vaults(
             config_path=mem_bootstrap.config_path,
             vault_id=mem_bootstrap.vault_id,
             created=mem_bootstrap.created,
+            previous_copy=mem_bootstrap.previous_copy,
         )
         return vault_root, memory_root, bootstrap, reset_result
 
     if plan.reset:
         reset_result = _reset_for_setup(plan.vault_path, plan.locale)
+        kept(reset_result.previous_copy)
     bootstrap = initialize_vault(plan.vault_path, force=plan.force)
+    kept(bootstrap.previous_copy)
     return bootstrap.vault_path, None, bootstrap, reset_result
 
 

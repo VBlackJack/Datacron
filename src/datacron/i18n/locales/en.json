@@ -74,7 +74,7 @@
       "reset_invalid": "Allow the write to replace an invalid or unreadable file with defaults plus the given values. Without it, an invalid file is refused, never reset.",
       "migrate_cleanup_only": "Copy nothing: verify the source _memory/ and _runbooks/ against the memory vault (or the copy manifest) of an earlier migration, then remove the source .datacron/, _memory/ and _runbooks/. The removal is refused while a client configuration found on this computer still uses the source. Cannot be combined with --keep-source/--cleanup-source, --client, --scope or --enable-write/--no-write.",
       "single_vault": "Return a Dual-Vault install to Single-Vault: the client entry drops DATACRON_MEMORY_ROOT instead of keeping it.",
-      "force": "Overwrite an existing .datacron/VAULT.yaml.",
+      "force": "Overwrite an existing .datacron/VAULT.yaml, after copying it beside itself.",
       "scope_choices": "For --client all, config scope ({choices}).",
       "json_output": "Emit machine-readable JSON output.",
       "config_target": "Configuration target ('vault' or 'companion').",
@@ -2229,6 +2229,7 @@
   },
   "config_contract": {
     "pending_batch": "An organization batch is still pending, so VAULT.yaml was not changed. Write a note or start the Datacron server to recover it; if it stays pending, run `datacron ops inspect` and undo the change it names; if a program holds a file the batch left behind, close that program, then write a note. Then try again.",
+    "copy_failed": "VAULT.yaml was not changed, because its previous content could not be copied beside it: '{path}' ({detail}).",
     "outside_allowed_write_roots": "Refusing to modify VAULT.yaml outside enterprise policy allowed_write_roots.",
     "vault_yaml_empty": "VAULT.yaml is empty or holds only comments.",
     "vault_yaml_too_large": "VAULT.yaml exceeds the {limit}-byte limit the server loads.",

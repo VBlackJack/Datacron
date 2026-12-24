@@ -61,7 +61,7 @@ Useful options:
   - Nested vault and memory roots are refused before any folder is created. A client whose entry would hold an overlapping `DATACRON_EXTRA_READ_VAULTS` mount is not written and is reported as failed.
   - The Claude Code snippet (and the Cursor fallback) is built on top of the entry already there, so pasting it keeps its write folders, tool profile and read-only mode.
   - Before a client file changes, it is copied to `<name>.datacron-backup`. That first copy is never overwritten; later versions get a dated name, and the five newest are kept.
-  - `.datacron/VAULT.yaml` is copied beside itself in the same way before a change that would drop its comments, and before `--reset` removes it.
+  - `.datacron/VAULT.yaml` is copied beside itself in the same way before a change that would drop its comments, before `--reset` removes it, and before `--force` (`init` or `setup`) replaces it.
 - `datacron setup --enable-write --machine-wide-write` - also opt in to the user environment allowlist for future clients.
 - `datacron setup --durability strict --read-only` - strict durability and certified read-only mode.
 - `datacron setup --preset enterprise-readonly` / `--preset team-runbook` - apply a preconfigured enterprise profile:

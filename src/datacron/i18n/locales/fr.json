@@ -74,7 +74,7 @@
       "reset_invalid": "Autorise l'écriture à remplacer un fichier invalide ou illisible par les valeurs par défaut et les valeurs fournies. Sans cette option, un fichier invalide est refusé, jamais réinitialisé.",
       "migrate_cleanup_only": "Ne copie rien : vérifie les _memory/ et _runbooks/ sources par rapport au vault mémoire (ou au manifeste de copie) d'une migration précédente, puis supprime les .datacron/, _memory/ et _runbooks/ sources. La suppression est refusée tant qu'une configuration de client trouvée sur cet ordinateur utilise encore la source. Incompatible avec --keep-source/--cleanup-source, --client, --scope et --enable-write/--no-write.",
       "single_vault": "Ramène une installation Dual-Vault en vault unique : l'entrée cliente perd DATACRON_MEMORY_ROOT au lieu de le conserver.",
-      "force": "Écrase un .datacron/VAULT.yaml existant.",
+      "force": "Écrase un .datacron/VAULT.yaml existant, après l'avoir copié à côté de lui-même.",
       "scope_choices": "Avec --client all, portée de la configuration ({choices}).",
       "json_output": "Émet une sortie JSON lisible par machine.",
       "config_target": "Cible de configuration ('vault' ou 'companion').",
@@ -2229,6 +2229,7 @@
   },
   "config_contract": {
     "pending_batch": "Un lot d'organisation est toujours en attente : VAULT.yaml n'a pas été modifié. Écrivez une note ou démarrez le serveur Datacron pour le récupérer ; s'il reste en attente, exécutez `datacron ops inspect` et annulez la modification qu'il nomme ; si un programme tient un fichier laissé par le lot, fermez ce programme, puis écrivez une note. Réessayez ensuite.",
+    "copy_failed": "VAULT.yaml n'a pas été modifié, car son contenu précédent n'a pas pu être copié à côté de lui : '{path}' ({detail}).",
     "outside_allowed_write_roots": "Refus de modifier VAULT.yaml hors de allowed_write_roots de la stratégie d'entreprise.",
     "vault_yaml_empty": "VAULT.yaml est vide ou ne contient que des commentaires.",
     "vault_yaml_too_large": "VAULT.yaml dépasse la limite de {limit} octets que le serveur accepte de charger.",

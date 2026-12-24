@@ -44,7 +44,7 @@ from rich.progress import Progress, TaskID, TextColumn
 
 from datacron import __version__, cli_support
 from datacron.backup_health import moved_notice
-from datacron.bootstrap import initialize_vault
+from datacron.bootstrap import ConfigCopyError, initialize_vault
 from datacron.cli_backup import refuse_backup_run, register_backup_commands
 from datacron.cli_enterprise import register_enterprise_commands
 from datacron.cli_help import (
@@ -569,7 +569,7 @@ def init(
         result = initialize_vault(vault_path, force=force, memory_root=sidecar_memory_root)
     except ConfigPendingBatchError as exc:
         _error(t("config_contract.pending_batch"), exit_code=exc.exit_code)
-    except (NotADirectoryError, LinkedPathError, VaultLockBusyError) as exc:
+    except (NotADirectoryError, LinkedPathError, VaultLockBusyError, ConfigCopyError) as exc:
         _error(str(exc))
 
     if not result.created:
@@ -583,6 +583,8 @@ def init(
     _print(t("cli.init.sidecar_line", path=result.sidecar_path))
     _print(t("cli.init.config_line", path=result.config_path))
     _print(t("cli.init.vault_id_line", vault_id=result.vault_id))
+    if result.previous_copy is not None:
+        _print(t("cli.config.previous_copy", name=result.previous_copy.name))
     _log_completion("init", started)
 
 
@@ -2503,7 +2505,7 @@ def setup(
     from datacron.installers.claude_desktop import ClaudeDesktopConfigError  # noqa: PLC0415
 
     try:
-        result = asyncio.run(run_setup(plan))
+        result = _run_setup_naming_copies(plan)
     except (
         ResetGuardError,
         ResetExecutionError,
@@ -2511,6 +2513,7 @@ def setup(
         NotADirectoryError,
         LinkedPathError,
         SystemPolicyError,
+        ConfigCopyError,
     ) as exc:
         # A pending batch is refused with the exit code `config set` uses.
         _error(str(exc), exit_code=getattr(exc, "exit_code", 1))
@@ -2531,6 +2534,17 @@ def setup(
     _log_completion("setup", started)
     if protocol_failed or clients_failed:
         raise typer.Exit(code=1)
+
+
+def _run_setup_naming_copies(plan: SetupPlan) -> SetupResult:
+    """Run setup; when it fails, still name the copies of VAULT.yaml it had made."""
+    copies: list[Path] = []
+    try:
+        return asyncio.run(run_setup(replace(plan, on_copy_kept=copies.append)))
+    except BaseException:
+        for copy in copies:
+            _print(t("cli.config.previous_copy", name=copy.name))
+        raise
 
 
 def _run_setup_protocol(client: str, scope: str) -> bool:
@@ -3338,6 +3352,8 @@ def _render_setup_result(result: SetupResult, *, failed: bool = False) -> None:
     if result.previous_copy is not None:
         name = Path(result.previous_copy).name
         _print(t("cli.config.previous_copy_comments", name=name))
+    if result.bootstrap.previous_copy is not None:
+        _print(t("cli.config.previous_copy", name=result.bootstrap.previous_copy.name))
     _render_setup_index(result)
     suffix = _unapplied_suffix(result)
     if result.write_paths:
