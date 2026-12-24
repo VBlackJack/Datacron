@@ -1291,6 +1291,7 @@
       "backup_last_full_light": "Dernière copie complète : {date}, sur cet ordinateur, dans {folder}. Une copie sans l'historique des changements est aussi dans {light}.",
       "backup_last_refused": "La dernière copie complète ({date}), dans {folder}, n'est pas proposée pour une restauration : {why}.",
       "backup_last_elsewhere": "La dernière copie complète ({date}) a été écrite sous {folder}, mais pas dans le dossier qui s'y trouve maintenant : sur un autre disque, ou avant qu'il ne soit vidé.",
+      "backup_last_elsewhere_away": "La dernière copie complète ({date}) a été écrite sous le même chemin {folder}, sur un autre disque ou avant que le dossier ne soit vidé.",
       "backup_check_failed_copy": "La dernière vérification d'une copie ({date}), dans {folder}, a échoué : ne la restaurez pas.",
       "backup_badge_check_failed": "Vérification en échec",
       "backup_badge_unreachable": "Dossier inaccessible",
@@ -1323,7 +1324,7 @@
       "backup_when_one": "{date} (il y a {count} jour)",
       "backup_when_other": "{date} (il y a {count} jours)",
       "backup_eject": "Datacron a terminé avec ce disque. Si vous le débranchez, éjectez-le d'abord.",
-      "backup_docs_choose": "Pour les prendre, cliquez sur \"Changer de dossier\", gardez le même dossier et cochez la case de vos autres fichiers.",
+      "backup_docs_choose": "Pour les prendre, cliquez sur \"Changer de dossier\", gardez le même dossier et cochez la case de vos autres fichiers, affichée quand il y en a.",
       "backup_documents_left_out_choose": "Des fichiers du vault ne sont pas dans l'archive : la façon de les prendre est indiquée ci-dessus."
     },
     "vaults": {
@@ -2065,7 +2066,7 @@
       "settings_change_other": "Les réglages du vault changent avec ce dossier. Les réglages viennent désormais de {new} au lieu de {old}. Les dossiers laissés hors de l'index ne changent pas. Réglages de VAULT.yaml qui diffèrent : {names}. Rien n'est copié d'un dossier à l'autre. Enregistrer et indexer avec les réglages du nouveau dossier ?",
       "backup_scope": "Rien n'a été envoyé dans ce dossier synchronisé : il a été accepté avant que les sauvegardes prennent les historiques git (toutes les anciennes versions des fichiers suivis par git).",
       "backup_not_accepted": "Rien n'a été envoyé dans {path} : le dossier est synchronisé, les archives ne sont pas chiffrées, et leur envoi n'a pas été accepté.",
-      "backup_unavailable": "Le dossier des sauvegardes est introuvable : {path}. Le disque est peut-être débranché ou verrouillé, ou le dossier a été déplacé ou supprimé.",
+      "backup_unavailable": "Le dossier des sauvegardes est introuvable : {path}. Le disque est peut-être débranché ou verrouillé, le réseau est peut-être coupé, ou le dossier a été déplacé ou supprimé.",
       "backup_unmarked": "{path} n'est pas le dossier préparé pour ces sauvegardes : un autre disque est peut-être à sa place, ou le dossier a été vidé.",
       "backup_lost": "Le dossier des sauvegardes a disparu pendant la sauvegarde : {path}. La nouvelle archive n'y est peut-être pas.",
       "backup_inside_vault": "{path} est dans le vault {vault}. Choisissez un dossier hors de tout vault.",
