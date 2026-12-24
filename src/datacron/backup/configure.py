@@ -57,7 +57,7 @@ from datacron.backup.settings import (
 from datacron.backup_health import former_backups
 from datacron.config_contract import HASH_ABSENT
 from datacron.core.config import SIDECAR_DIR_NAME, Settings
-from datacron.core.paths import is_within
+from datacron.core.paths import is_within, openable_path
 from datacron.core.security import SecretRedactor
 from datacron.secret_scan import read_bounded_note_bytes, scan_note_bytes_for_secrets
 
@@ -71,16 +71,19 @@ __all__ = [
     "former_look",
     "histories_accepted",
     "holds_git_history",
+    "holds_its_archives",
     "kept_options",
     "left_behind",
     "left_out",
     "local_copy_refused",
+    "mark_chosen",
     "marked_destination",
     "measure_run",
     "migrated_backups",
     "of_marked_disk",
     "settings_for_choice",
     "store_choice",
+    "written_there",
     "yes_needed",
 ]
 
@@ -229,7 +232,7 @@ def count_secrets(sources: VaultSources, settings: Settings) -> int:
         if not parts[-1].casefold().endswith(_NOTE_SUFFIX) or _NOT_NOTE_FOLDERS & set(parts):
             continue
         try:
-            raw = read_bounded_note_bytes(path)
+            raw = read_bounded_note_bytes(openable_path(path))
         except OSError:
             continue
         if raw is not None:
@@ -271,7 +274,7 @@ def measure_run(sources: VaultSources, *, history: bool) -> tuple[int, int, list
     if history:
         for _role, _relative, blob in iter_history(sources):
             count += 1
-            total += blob.stat().st_size
+            total += openable_path(blob).stat().st_size
     return count, total, list(problems.values())
 
 

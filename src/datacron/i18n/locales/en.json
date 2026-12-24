@@ -886,6 +886,7 @@
       "incomplete": "INCOMPLETE archive: {count} item(s) are missing from it.",
       "reason": {
         "unsafe_name": "name that cannot be restored on Windows",
+        "name_too_long": "a file or folder name over 255 bytes, which other systems cannot hold: shorten it to have it saved",
         "link": "link, not followed",
         "unreadable": "could not be read (locked or no permission)",
         "keeps_changing": "kept changing while being read",
@@ -1292,6 +1293,7 @@
       "backup_last_full_light": "Last complete copy: {date}, on this computer, in {folder}. A copy without the change history is also in {light}.",
       "backup_last_refused": "The last complete copy ({date}), in {folder}, is not offered for a restore: {why}.",
       "backup_last_elsewhere": "The last complete copy ({date}) was written under {folder}, but not in the folder that is there now: on another disk, or before it was emptied.",
+      "backup_last_elsewhere_away": "The last complete copy ({date}) was written under the same path {folder}, on another disk or before the folder was emptied.",
       "backup_check_failed_copy": "The last check of the copy of {date}, in {folder}, failed: do not restore it.",
       "backup_badge_check_failed": "Check failed",
       "backup_badge_unreachable": "Folder not reachable",
@@ -1315,8 +1317,8 @@
       "backup_away_run": "The backup folder is not there: connect its disk, unlock it if needed, then press \"Back up now\".",
       "backup_away_plain": "The backup folder is not there: its disk may be unplugged or locked.",
       "backup_away_normal": "This is normal between two backups.",
-      "backup_away_tried": "A backup tried on {date} did not find this folder and saved nothing.",
-      "backup_away_tried_light": "A backup tried on {date} did not find this folder and wrote nothing in it.",
+      "backup_away_tried": "A backup tried ({date}) did not find this folder and saved nothing.",
+      "backup_away_tried_light": "A backup tried ({date}) did not find this folder and wrote nothing in it.",
       "backup_back": "The folder is there now.",
       "backup_badge_back": "Folder found",
       "backup_unaccepted": "Nothing is sent to this synced folder from here until you accept it.",
@@ -1332,7 +1334,7 @@
       "backup_when_one": "{date} ({count} day ago)",
       "backup_when_other": "{date} ({count} days ago)",
       "backup_eject": "Datacron has finished with this disk. If you unplug it, eject it first.",
-      "backup_docs_choose": "To take them, press \"Change the folder\", keep the same folder and tick the box for your other files.",
+      "backup_docs_choose": "To take them, press \"Change the folder\", keep the same folder and tick the box for your other files, shown when there are some.",
       "backup_documents_left_out_choose": "Some files of the vault are not in the archive: the way to take them is above."
     },
     "vaults": {
@@ -2075,7 +2077,7 @@
       "settings_change_other": "The settings of the vault change with this folder. Settings now come from {new} instead of {old}. The folders left out of the index do not change. Settings of VAULT.yaml that differ: {names}. Nothing is copied from one folder to the other. Save and index with the settings of the new folder?",
       "backup_scope": "Nothing was sent to this synced folder: it was accepted before backups took git histories (every former version of the files that git follows).",
       "backup_not_accepted": "Nothing was sent to {path}: the folder is synced, the archives are not encrypted, and sending them there was not accepted.",
-      "backup_unavailable": "The backup folder is not there: {path}. The disk may be unplugged or locked, or the folder was moved or deleted.",
+      "backup_unavailable": "The backup folder is not there: {path}. The disk may be unplugged or locked, the network may be off, or the folder was moved or deleted.",
       "backup_unmarked": "{path} is not the folder prepared for these backups: another disk may be there, or the folder was emptied.",
       "backup_lost": "The backup folder went away during the backup: {path}. The new archive may not be there.",
       "backup_inside_vault": "{path} is inside the vault {vault}. Choose a folder outside every vault.",
@@ -2411,6 +2413,11 @@
     "empty_filter": "Timestamp filter must not be empty."
   },
   "backup": {
+    "shortened_list": {
+      "intro": "Some names are too long for Windows to show them inside a ZIP, so these files carry a shorter name in this archive. Their content is unchanged, and an import with Datacron gives them their real name back.",
+      "stored": "In the ZIP: {name}",
+      "real": "Real name: {name}"
+    },
     "error": {
       "output_is_folder": "{path} is a folder. Give a file name, for example {example}",
       "read_only": "Read-only mode is active: a backup, export or import needs to write. Nothing was done.",
@@ -2449,6 +2456,7 @@
       "memory_target_required": "This archive has a separate memory vault: pass --memory-vault.",
       "memory_target_refused": "This archive is a single vault: import it with --vault only, then use 'migrate-memory' to split it.",
       "target_unsafe": "This folder cannot receive the restored vault: {path}. Give a new, empty folder.",
+      "target_trailing": "Windows drops a space or a dot at the end of a folder name, so its programs would open another folder than this one: {path}. Nothing was changed. Give folder names that end with neither.",
       "target_not_empty": "The target is not an empty folder: {path}. Nothing was changed. Run the import again with new, empty folders (two of them when you give --vault and --memory-vault). Import never overwrites.",
       "targets_overlap": "The two targets must not contain each other: {vault} and {memory}.",
       "bad_time": "'{value}' is not a time in HH:MM form.",
@@ -2484,6 +2492,9 @@
       "same_volume": "{path} is on the same volume as the vault: a disk failure would take both.",
       "restored_pending": "The archive holds a pending operation, restored as is. Run 'datacron ops inspect' on the restored vault.",
       "restored_without_history": "This archive has no previous versions of notes: earlier changes can no longer be reverted.",
+      "long_paths": "Files restored with a path too long for this Windows: {count}; Datacron and other programs cannot open them until long paths are allowed, or import again into a shorter folder.",
+      "long_paths_expected": "Files that would be restored with a path too long for this Windows: {count}; Datacron and other programs would not be able to open them until long paths are allowed, or import into a shorter folder.",
+      "index_path_too_long": "Files are restored but the index was not built: the folder's path is too long for the search index on this Windows. Import again into a shorter folder such as C:\\Vault, or allow long paths and then run 'datacron reindex'.",
       "index_failed": "Files are restored but the index was not built ({detail}). Run 'datacron reindex'.",
       "folders_merged": "{name} and {other} are one folder on this disk: their files were restored together.",
       "renamed": "{name} was restored as {restored}: this disk cannot hold both names.",

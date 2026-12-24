@@ -92,6 +92,7 @@ from datacron.companion.folders import CompanionRefusalError, clean_folder_text
 from datacron.config_contract import read_companion_profile
 from datacron.core.config import Settings
 from datacron.core.durability import VaultLockBusyError
+from datacron.core.paths import strip_prefix_from_error, strip_prefix_from_text
 from datacron.i18n import t
 
 __all__ = [
@@ -293,7 +294,8 @@ def _spot_or_refusal(
 
 def _spot(raw: str, roots: list[Path], names: tuple[str, ...], locale: str) -> _Spot:
     """Look at the typed folder, for a set time."""
-    text = clean_folder_text(raw)
+    # A typed extended-length prefix is dropped, so no refusal shows it back.
+    text = strip_prefix_from_text(clean_folder_text(raw))
     if not text:
         raise _refusal("destination_empty", locale, field=_DESTINATION_FIELD)
     if not is_network_path(text) and not os.path.isabs(os.path.expanduser(text)):
@@ -703,6 +705,9 @@ async def check_backup_destination(
         return await asyncio.to_thread(work)
     except BackupError as exc:
         raise _backup_refusal(exc, locale) from exc
+    except OSError as exc:
+        strip_prefix_from_error(exc)  # its files are named as the person knows them
+        raise
 
 
 async def save_backup_destination(
@@ -717,6 +722,9 @@ async def save_backup_destination(
         return await asyncio.to_thread(_save, vault_root, memory_root, request, locale)
     except BackupError as exc:
         raise _backup_refusal(exc, locale) from exc
+    except OSError as exc:
+        strip_prefix_from_error(exc)  # its files are named as the person knows them
+        raise
 
 
 def _store_reminder(memory_base: Path, days: int | None, locale: str) -> None:

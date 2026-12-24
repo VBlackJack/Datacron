@@ -73,7 +73,8 @@ out.interval = read();
         "due",
         ["Back up now", "btn btn-primary"],
     ]
-    assert out["failed"][0].startswith(f"{due} {_HOME['backup_away']} A backup tried on ")
+    tried = _HOME["backup_away_tried"].partition("{date}")[0]
+    assert out["failed"][0].startswith(f"{due} {_HOME['backup_away']} {tried}")
     assert out["failed"][1:] == [*calm, "due", ["Back up now", "btn btn-primary"]]
     assert out["here"] == [due, *calm, "due", ["Back up now", "btn btn-primary"]]
     # The rule of the interval keeps its present look: a scheduled run has stopped.

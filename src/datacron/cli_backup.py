@@ -19,6 +19,7 @@ import asyncio
 import ctypes
 import json
 import os
+import sqlite3
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
@@ -43,6 +44,7 @@ from datacron.backup.archive import (
     Problem,
     archive_readable,
     git_repositories,
+    refused_for_length_alone,
 )
 from datacron.backup.configure import (
     Choice,
@@ -73,6 +75,7 @@ from datacron.backup.destinations import (
     suggestions,
 )
 from datacron.backup.layout import (
+    REASON_UNSAFE_NAME,
     VaultSources,
     discover_sources,
     ensure_writable,
@@ -139,9 +142,16 @@ from datacron.core.config import (
     unresolved_home_setting,
 )
 from datacron.core.logger import get_logger
-from datacron.core.paths import sidecar_vault_config
+from datacron.core.paths import (
+    is_over_path_limit,
+    long_paths_off,
+    sidecar_index_db,
+    sidecar_vault_config,
+    strip_extended_length_prefix,
+    strip_prefix_from_error,
+)
 from datacron.core.vault_writer import VaultLockBusyError
-from datacron.indexing.rebuild import rebuild_index_atomic
+from datacron.indexing.rebuild import longest_rebuild_path, rebuild_index_atomic
 from datacron.installers.env_merge import ENV_MEMORY_ROOT, ENV_VAULT_ROOT
 from datacron.setup_wizard import (
     CLIENT_CHOICES,
@@ -159,6 +169,8 @@ __all__ = ["refuse_backup_run", "register_backup_commands"]
 
 # Replaced by tests so that no command ever reaches the real task scheduler.
 _SCHEDULE_RUNNER: scheduler.Runner | None = None
+# Moved beside the other measures of a run; still reached here under its former name.
+_count_secrets = count_secrets
 _CONFIGURE_COMMAND: Final[tuple[str, ...]] = ("datacron", "backup", "configure", "--destination")
 _INCLUDE_DOCS_COMMAND: Final[tuple[str, ...]] = (
     "datacron",
@@ -171,6 +183,7 @@ _LOGGER = get_logger("cli.backup")
 EXIT_BACKUP_INCOMPLETE: Final[int] = 3
 # Another run held the vault: nothing was written, and nothing failed.
 EXIT_BACKUP_BUSY: Final[int] = 4
+_INDEX_PATH_TOO_LONG: Final[str] = "backup.notice.index_path_too_long"
 _PRINTED_CLIENT: Final[str] = "all"
 _PRINTED_SCOPE: Final[str] = "user"
 _SIZE_UNITS: Final[tuple[str, ...]] = ("bytes", "kilobytes", "megabytes", "gigabytes")
@@ -318,7 +331,11 @@ def _show_problems(problems: Sequence[Problem]) -> None:
 
 def _show_problem_rows(problems: Sequence[Problem]) -> None:
     for problem in problems:
-        reason = t(f"cli.backup.reason.{problem.reason}")
+        key = problem.reason
+        # The manifest keeps the reason older releases know; only the words differ.
+        if key == REASON_UNSAFE_NAME and refused_for_length_alone(problem.path):
+            key = "name_too_long"
+        reason = t(f"cli.backup.reason.{key}")
         typer.secho(f"  {printable(f'{problem.role}/{problem.path}')}: {reason}", err=True)
 
 
@@ -345,9 +362,10 @@ def _reported() -> Iterator[None]:
     except BackupError as exc:
         fail(_text(exc.key, exc.params))
     except OSError as exc:
-        fail(t("backup.error.io", detail=str(exc)))
+        fail(t("backup.error.io", detail=strip_prefix_from_error(exc)))
     except ValueError as exc:  # settings or the enterprise policy that do not load
-        fail(t("backup.error.configuration", detail=printable(str(exc))))
+        detail = printable(strip_prefix_from_error(exc))
+        fail(t("backup.error.configuration", detail=detail))
 
 
 def _bound_sources(
@@ -382,6 +400,8 @@ def export_command(
     with _reported(), stopping_on_abort(t("cli.backup.export_cancelled")):
         sources, notices, settings = _bound_sources(vault, memory_vault)
         _check_documents_option(include_docs, sources)
+        # A typed extended-length prefix is dropped: the file is judged like the plain one.
+        output = strip_extended_length_prefix(output)
         # Refused before the question, or it would have to be answered again.
         export_target(output, sources)
         if include_docs is None and not as_json and _interactive():
@@ -435,6 +455,7 @@ def export_command(
 def _show_verdict(manifest: Manifest, path: Path) -> None:
     """Say once, and first, what a checked archive holds; the details follow."""
     count = len(manifest.files)
+    path = strip_extended_length_prefix(path)
     if manifest.incomplete:
         missing = len(manifest.problems)
         message = t(
@@ -468,6 +489,17 @@ def _restored_settings(result: ImportResult) -> Settings:
     )
 
 
+def _index_path_too_long(result: ImportResult) -> bool:
+    """Whether this Windows leaves the index of the restored vault no room."""
+    if not long_paths_off():
+        return False
+    database = sidecar_index_db(
+        result.vault_root, memory_root=result.memory_root or result.vault_root
+    )
+    paths = (result.vault_root, longest_rebuild_path(database))
+    return any(is_over_path_limit(str(path)) for path in paths)
+
+
 def _rebuild(result: ImportResult) -> tuple[int | None, str | None]:
     """Build the index of the restored vault; a failure leaves the restored files in place."""
     try:
@@ -477,7 +509,9 @@ def _rebuild(result: ImportResult) -> tuple[int | None, str | None]:
             rebuild_index_atomic(result.vault_root, settings, config or VaultConfig())
         )
     except Exception as exc:  # the restore succeeded; report and name the command to run
-        return None, str(exc)
+        if isinstance(exc, OSError | sqlite3.Error) and _index_path_too_long(result):
+            return None, t(_INDEX_PATH_TOO_LONG)
+        return None, strip_prefix_from_error(exc)
     return int(stats["reindexed_notes"]), None
 
 
@@ -529,7 +563,9 @@ def _configure_client(result: ImportResult, client: str) -> tuple[list[str], boo
             )
         )
     except Exception as exc:  # whatever setup raises, the restored files stay
-        return [t("backup.error.client_setup", client=client, detail=str(exc))], True
+        return [
+            t("backup.error.client_setup", client=client, detail=strip_prefix_from_error(exc))
+        ], True
     failed = bool(setup.client_errors) or any(
         not outcome.installed for outcome in setup.client_installs
     )
@@ -570,6 +606,9 @@ def _show_import_warnings(result: ImportResult) -> None:
     for name, other in result.merged_folders:
         params = {"name": printable(name), "other": printable(other)}
         _warn([Notice("backup.notice.folders_merged", params)])
+    if result.over_path_limit:
+        key = "long_paths" if result.restored else "long_paths_expected"
+        _warn([Notice(f"backup.notice.{key}", {"count": result.over_path_limit})])
     if manifest.pending_operation:
         _warn([Notice("backup.notice.restored_pending")])
         if result.restored:
@@ -590,7 +629,10 @@ def _show_restored(
     if index_error is None:
         typer.echo(t("cli.backup.indexed", count=notes))
     else:
-        _warn([Notice("backup.notice.index_failed", {"detail": index_error})])
+        # The cause Datacron names itself is a whole sentence; anything else is a detail.
+        named = index_error == t(_INDEX_PATH_TOO_LONG)
+        failed = Notice("backup.notice.index_failed", {"detail": index_error})
+        _warn([Notice(_INDEX_PATH_TOO_LONG) if named else failed])
         _show_command(("datacron", "reindex"), result.vault_root, result.memory_root)
     for message in client_messages:
         typer.secho(message, fg=typer.colors.YELLOW, err=True)
@@ -663,6 +705,7 @@ def import_command(
                     "problems": _problem_rows(manifest.problems),
                     "renamed": [{"name": a, "restored_as": b} for a, b in result.renamed],
                     "merged_folders": [list(pair) for pair in result.merged_folders],
+                    "over_path_limit": result.over_path_limit,
                     "indexed_notes": notes,
                     "index_error": index_error,
                     "client_messages": client_messages,
@@ -820,7 +863,7 @@ def _acknowledge_synced(
     destination: Path, sources: VaultSources, settings: Settings, given: bool
 ) -> None:
     """Say once what publishing to a synced folder means, and require an explicit yes."""
-    findings = count_secrets(sources, settings)
+    findings = _count_secrets(sources, settings)
     typer.secho(t("cli.backup.cleartext", path=destination), fg=typer.colors.YELLOW, err=True)
     typer.secho(t("cli.backup.secret_count", count=findings), fg=typer.colors.YELLOW, err=True)
     if findings:
@@ -1274,7 +1317,8 @@ def refuse_backup_run(error: Exception) -> NoReturn:
     except BackupError as exc:
         typer.secho(_text(exc.key, exc.params), fg=typer.colors.RED, err=True)
     except OSError as exc:
-        typer.secho(t("backup.error.io", detail=str(exc)), fg=typer.colors.RED, err=True)
+        detail = strip_prefix_from_error(exc)
+        typer.secho(t("backup.error.io", detail=detail), fg=typer.colors.RED, err=True)
     else:
         recorded = BackupError(refusal.key, **refusal.params, **{BEFORE_START_PARAM: "yes"})
         for key in profiles:
@@ -1560,7 +1604,7 @@ def verify_command(
             notices = [item.notice for item in manifest.emptied]
             _echo_json(
                 {
-                    "archive": str(path),
+                    "archive": str(strip_extended_length_prefix(path)),
                     "valid": True,
                     "files": len(manifest.files),
                     "created": manifest.created,

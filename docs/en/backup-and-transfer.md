@@ -62,6 +62,62 @@ the history of your git repositories, which may contain secrets you have since r
 Export and backup are refused in read-only mode: a consistent copy needs the writer lock inside
 `.datacron`.
 
+### Names too long for Windows
+
+Windows lists the content of a ZIP on a double click only when the names in it are short enough:
+past 259 bytes (folders included, an accented letter counting for two), it can say that the folder
+is not valid. A file whose name in the archive would be longer is therefore stored under a shorter
+one, made of the beginning of the name, a mark of 8 characters taken from the real name, and the
+extension: `docs/.../Beginning of the name (a8086a9b).docx`. The mark stays the same from one
+archive to the next. The content of the file does not change.
+
+Such an archive also holds, at its root, `NOMS-RACCOURCIS_SHORTENED-NAMES.txt`, which gives the real
+name of every shortened one, in French and in English. `import` gives each file its real name back,
+and the Companion counts notes by their real names. The list is never restored. It is left out only
+if it would pass 256 MiB, which takes hundreds of thousands of shortened names.
+
+An archive with a shortened name is in **format 2**. Datacron 2026.1224.00 and earlier releases
+cannot read it: they say that it was written by a newer Datacron, and an import writes nothing.
+Update Datacron before you import it. A check made by one of these releases (`backup verify`, or the
+check button of the Companion) also marks such an archive as failed although it is sound: check it
+again after the update. An archive without a shortened name stays in format 1, which they read.
+
+**Archives already written** keep their long names: Datacron still checks and restores them. To
+open one that Windows refuses, use Datacron, 7-Zip or WinRAR, never the `tar` command of Windows.
+The next backup holds the short names.
+
+This applies to the whole name in the archive, not to one file or folder name. A file or folder name
+over 255 bytes in UTF-8 (about 85 Japanese characters or 127 accented letters) is one that other
+systems cannot hold: the file is **left out** of the archive, which is reported as incomplete.
+Shorten the name to have it saved.
+
+### Long paths on Windows
+
+A Windows left at its default refuses a full path of about 260 characters or more (folders and file
+name together), unless long paths are allowed (the `LongPathsEnabled` system setting, "Enable Win32
+long paths" in the group policies). On Windows, a backup and `import` reach such files anyway: they
+are copied into the archive, and restored, whether the setting is on or off.
+
+After a restore, **the files are there, but some programs cannot open them** until long paths are
+allowed. With long paths off:
+
+- Datacron's index leaves out the notes whose full path is too long, and it is not built at all when
+  the path of the restored folder that holds the index is about 180 characters or more, since the
+  index file and its temporary name need the rest;
+- Datacron cannot write a note there;
+- git needs `core.longpaths`, set to `true`, to read the long files of a restored repository, and it
+  may still fail to enter a folder that is too long.
+
+`import` then says how many restored files are in that case (`over_path_limit` with `--json`), and
+`import --dry-run` how many would be.
+
+To avoid it, restore into a short folder such as `C:\Vault`. Otherwise allow long paths, restart, and
+run `datacron reindex`.
+
+The destination of a backup and of an `export` must be short too: an archive is first written under
+a temporary name, 42 characters longer than its own. With long paths off, keep the folder of a
+regular backup under about 160 characters, and the full path of an `export` archive under about 210.
+
 ## When an archive is incomplete
 
 Datacron never hides that something is missing. A file it cannot read, a link, a name that
@@ -152,6 +208,12 @@ On the new computer:
 datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Notes\memory --dry-run
 datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Notes\memory
 ```
+
+   On Windows, `import` refuses a target in which a folder name ends with a space or a dot, whether
+   that folder exists or not: other programs would drop it and open the folder beside it.
+
+   An import that was killed (power cut, closed window) can leave a folder named `.dc-import-...`
+   beside the target: you can delete it.
 
 5. Point your clients at the restored folders.
    - **Installed with the Windows installer:** run the installer again.

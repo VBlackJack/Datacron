@@ -41,7 +41,7 @@ from datacron.core.config import (
     get_settings,
 )
 from datacron.core.logger import get_logger
-from datacron.core.paths import is_link_stat, is_within
+from datacron.core.paths import is_link_stat, is_within, openable_path
 from datacron.core.policy import load_system_policy
 from datacron.core.vault import SKIPPED_FOLDERS
 from datacron.installers.env_merge import (
@@ -363,10 +363,10 @@ def discover_sources(
     if memory is None:
         _refuse_half_of_a_dual_vault(vault, client_envs, matching)
     for root in (vault, memory):
-        if root is not None and not root.is_dir():
+        if root is not None and not openable_path(root).is_dir():
             raise BackupError("backup.error.vault_missing", path=str(root))
     base = memory or vault
-    if not (base / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).is_file():
+    if not openable_path(base / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).is_file():
         raise BackupError("backup.error.not_a_vault", path=str(base))
 
     defaults = default_write_paths(vault, memory)
@@ -380,7 +380,7 @@ def discover_sources(
         resolved = _resolved(folder)
         if is_within(resolved, vault) or is_within(resolved, base):
             kept.setdefault(os.path.normcase(resolved), resolved)
-        elif resolved.is_dir():
+        elif openable_path(resolved).is_dir():
             notices.append(Notice("backup.notice.write_folder_outside", {"path": str(resolved)}))
     by_default = {os.path.normcase(_resolved(path)) for path in defaults}
     required = [path for name, path in sorted(kept.items()) if name not in by_default]
@@ -417,7 +417,7 @@ def still_listed(path: Path, listed: Listed) -> bool:
         return False
     if parent not in listed:
         try:
-            with os.scandir(parent) as scan:
+            with os.scandir(openable_path(parent)) as scan:
                 listed[parent] = frozenset(entry.name for entry in scan)
         except FileNotFoundError:
             return still_listed(parent, listed)
@@ -430,7 +430,7 @@ def still_listed(path: Path, listed: Listed) -> bool:
 def _listing(folder: Path, report: Report) -> Iterator[tuple[Path, str, os.stat_result]]:
     """Yield the entries of one folder in name order, with their status."""
     try:
-        with os.scandir(folder) as scan:
+        with os.scandir(openable_path(folder)) as scan:
             entries = sorted(scan, key=lambda entry: entry.name)
     except FileNotFoundError:
         if still_listed(folder, {}):
@@ -479,7 +479,7 @@ def _is_git_dir(name: str) -> bool:
 def _is_walkable(root: Path, report: Report) -> bool:
     """Whether ``root`` is a folder to walk; say why when it should be and cannot."""
     try:
-        root_stat = os.lstat(root)
+        root_stat = os.lstat(openable_path(root))
     except FileNotFoundError:
         if still_listed(root, {}):
             report(root, REASON_UNREADABLE)
@@ -679,12 +679,12 @@ def iter_history(sources: VaultSources) -> Iterator[tuple[str, str, Path]]:
     """Yield the content-addressed history blobs, which never change once written."""
     history = sources.sidecar / HISTORY_DIR_NAME
     try:
-        history_stat = os.lstat(history)
+        history_stat = os.lstat(openable_path(history))
     except FileNotFoundError:
         return
     if is_link_stat(history_stat):
         raise BackupError("backup.error.link", path=str(history))
-    with os.scandir(history) as scan:
+    with os.scandir(openable_path(history)) as scan:
         names = sorted(entry.name for entry in scan)
     for name in names:
         if len(name) == _HISTORY_NAME_LENGTH and set(name) <= _HEX_DIGITS:

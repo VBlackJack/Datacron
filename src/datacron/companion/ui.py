@@ -4804,7 +4804,7 @@ function backupLastCopy(view) {
   const known = backupIsAway(view) && !(copy && copy.check_failed) && !usable &&
     view.last_known;
   if (known && known.other_disk) {
-    return formatText(i18nText("home.backup_last_elsewhere"),
+    return formatText(i18nText("home.backup_last_elsewhere_away"),
       { date: copyWhen(known.date), folder: known.folder });
   }
   if (known) {
@@ -5074,9 +5074,11 @@ function renderBackup(backup, readOnly) {
   run.hidden = runHidden;
   const retry = view.state === "failed" && !away && !back;
   run.textContent = i18nText(retry ? "home.backup_retry" : "home.backup_run");
-  run.className = due || (!away &&
-    (BACKUP_ATTENTION.includes(view.state) || view.documents_pending))
-    ? "btn btn-primary" : "btn";
+  // A folder chosen and never written to: running is the next thing to do. A reminder
+  // that is due makes it so with the disk away too.
+  const next = BACKUP_ATTENTION.includes(view.state) || view.state === "waiting" ||
+    view.documents_pending;
+  run.className = due || (!away && next) ? "btn btn-primary" : "btn";
   // What to do with the disk is read with the button, before it is pressed.
   if (view.away) {
     run.dataset.describedBy = "backup-status";
@@ -5235,7 +5237,7 @@ async function loadBackupProposals(again) {
     out = await apiCall("/api/backup/destinations", "GET", null, true);
   } catch (err) {
     if (asked === BACKUP_CHOICE_ASKED) {
-      if (again) status.textContent = "";
+      if (again) status.textContent = i18nText("app.load_failed");
       // Kept: a card drawn again must not say that a search is still running.
       BACKUP_CHOICE = { failed: true };
       renderBackupProposals();
