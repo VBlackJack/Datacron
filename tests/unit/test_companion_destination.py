@@ -31,7 +31,7 @@ from typing import Any
 
 import pytest
 
-from datacron.backup import BackupError, destinations
+from datacron.backup import BackupError, destinations, runner
 from datacron.backup.settings import (
     ArchiveRecord,
     BackupProfile,
@@ -1149,3 +1149,148 @@ def test_the_complete_copies_of_a_replaced_backup_are_named_where_they_are(
     review = _answered(panel, (tmp_path / "next").resolve(), uploads=False)
 
     assert review["local_stay"] == str(former)
+
+
+# A disk is known by its mark, whichever folder was used in between
+
+
+def _choose_folder(panel: Path, folder: Path) -> dict[str, Any]:
+    """Check a folder that no program sends away, then save it."""
+    review = _answered(panel, folder, uploads=False)
+    _save(panel, review)
+    return review
+
+
+def _folders(tmp_path: Path, *names: str) -> list[Path]:
+    return [(tmp_path / name).resolve() for name in names]
+
+
+def _directories() -> list[str]:
+    return [record.directory for record in _profile().archives]
+
+
+def test_a_disk_back_under_a_new_letter_after_another_folder_keeps_its_archives(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    former, between, moved = _folders(tmp_path, "e", "between", "f")
+    _configure(vaults, former)
+    _back_up(panel)
+    _choose_folder(panel, between)
+    former.rename(moved)
+
+    review = _answered(panel, moved, uploads=False)
+    saved = _save(panel, review)
+
+    assert review["left_behind"] is saved["left_behind"] is None
+    assert review["moved"] is False
+    assert _directories() == [str(moved)]
+    assert _card(panel)["last_copy"]["folder"] == str(moved)
+    assert _card(panel)["new_destination"] is False
+
+
+def test_a_disk_back_under_another_letter_while_the_second_disk_holds_its_letter(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    letter, drawer, moved = _folders(tmp_path, "h", "drawer", "i")
+    _configure(vaults, letter)
+    _back_up(panel)
+    letter.rename(drawer)  # disk A leaves, disk B takes its letter
+    letter.mkdir()
+    _choose_folder(panel, letter)
+    _back_up(panel)
+    drawer.rename(moved)  # disk A comes back beside it
+
+    review = _answered(panel, moved, uploads=False)
+    _save(panel, review)
+
+    assert review["left_behind"] == {"count": 1, "folder": str(letter)}
+    assert _directories() == [str(moved), str(letter)]
+    assert _answered(panel, moved, uploads=False)["left_behind"] == review["left_behind"]
+    assert [row["presence"] for row in _listed(panel)["rows"]] == ["present", "present"]
+    _back_up(panel)  # one rotation again for disk A
+    assert _directories().count(str(moved)) == 1
+    assert len(list(moved.glob("*.zip"))) == 1
+
+
+def test_a_folder_that_got_a_new_mark_gives_it_to_its_archives(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    folder, moved = _folders(tmp_path, "disk", "letter")
+    _configure(vaults, folder)
+    _back_up(panel)
+    (folder / destinations.MARKER_NAME).unlink()
+    _choose_folder(panel, folder)
+    folder.rename(moved)
+
+    review = _choose_folder(panel, moved)
+
+    assert review["left_behind"] is None
+    assert _directories() == [str(moved)]
+
+
+def test_archives_without_a_mark_get_it_before_the_destination_changes(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    folder, between = _folders(tmp_path, "disk", "between")
+    _configure(vaults, folder)
+    _back_up(panel)
+    _strip_marks()  # as an earlier version recorded them
+    first = _profile().archives[0].name
+    _choose_folder(panel, between)
+    _swap(folder, tmp_path / "first-disk")
+    folder.mkdir()
+    _choose_folder(panel, folder)
+
+    _back_up(panel)
+
+    assert first in [record.name for record in _profile().archives]
+    presences = {row["name"]: row["presence"] for row in _listed(panel)["rows"]}
+    assert presences[first] == "other_disk"
+
+
+def test_a_copy_of_the_folder_is_not_taken_for_the_moved_folder(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    former, copy = _folders(tmp_path, "disk", "bigger")
+    _configure(vaults, former)
+    _back_up(panel)
+    shutil.copytree(former, copy)
+
+    review = _answered(panel, copy, uploads=False)
+    saved = _save(panel, review)
+
+    assert review["moved"] is saved["moved"] is False
+    assert review["left_behind"] == saved["left_behind"] == {"count": 1, "folder": str(former)}
+    assert _directories() == [str(former)]
+
+
+def test_a_record_carries_the_mark_of_the_folder_the_run_wrote_in(
+    vaults: Vaults, panel: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure(vaults, tmp_path / "disk")
+    written = _profile().destination_id
+    real = runner.write_archive
+
+    def configured_meanwhile(*args: Any, **kwargs: Any) -> Any:
+        manifest = real(*args, **kwargs)
+
+        def change(held: BackupProfile | None) -> BackupProfile:
+            assert held is not None
+            held.destination_id = "f" * 32
+            return held
+
+        ((key, _held),) = read_profiles()[0].items()
+        update_profile(key, change)
+        return manifest
+
+    monkeypatch.setattr(runner, "write_archive", configured_meanwhile)
+
+    with pytest.raises(BackupError):
+        _back_up_directly(vaults)
+
+    assert [record.destination_id for record in _profile().archives] == [written]
+
+
+def _back_up_directly(vaults: Vaults) -> None:
+    ((key, _held),) = read_profiles()[0].items()
+    runner.run_backup(key, api._settings_bound_to(vaults.vault, vaults.memory))

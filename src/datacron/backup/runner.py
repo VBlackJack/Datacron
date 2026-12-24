@@ -192,6 +192,7 @@ def _publish(
     *,
     history: bool,
     on_phase: PhaseHook | None,
+    destination_id: str = "",
 ) -> ArchiveRecord:
     name = (
         f"datacron-{key_digest(key)}-{snapshot.created.strftime(_STAMP)}-"
@@ -213,13 +214,13 @@ def _publish(
         pending=manifest.pending_operation,
         complete=not manifest.incomplete,
         problems=len(manifest.problems),
+        # Of the folder written in: the settings may name another one by now.
+        destination_id=destination_id,
     )
 
     def add(current: BackupProfile | None) -> BackupProfile:
         profile = _existing(current)
         record.sequence = 1 + max((held.sequence for held in profile.archives), default=0)
-        if kind == KIND_DESTINATION:
-            record.destination_id = profile.destination_id
         profile.archives.append(record)
         return profile
 
@@ -454,6 +455,7 @@ def _run_locked(
                 KIND_DESTINATION,
                 history=not light,
                 on_phase=on_phase,
+                destination_id=profile.destination_id,
             )
             if light:
                 outcome.notices.extend(_git_history_notices(taken))

@@ -200,6 +200,8 @@ class _Spot:
     other_disk: bool
     # The size of each file of the folder that bears the name of a recorded archive.
     found: dict[str, int]
+    # The former folders that still answer with the mark of this one: it is a copy.
+    copied: frozenset[str] = frozenset()
 
 
 def _first_missing(folder: Path) -> Path:
@@ -305,22 +307,69 @@ def _example() -> str:
     return _EXAMPLE_PARENTS.get(_platform(), _EXAMPLE_PARENT_OTHER) + BACKUPS_SUBFOLDER
 
 
-def _of_this_disk(held: BackupProfile) -> list[ArchiveRecord]:
-    """Return the archives written in the folder prepared, wherever they are recorded."""
+def _written_there(held: BackupProfile) -> list[ArchiveRecord]:
+    """Return the archives recorded in the folder prepared for the held backup."""
+    return [
+        record
+        for record in held.archives
+        if record.kind == KIND_DESTINATION
+        and record.directory == held.destination
+        and record.destination_id in ("", held.destination_id)
+    ]
+
+
+def _of_marked_disk(held: BackupProfile, marker: str | None) -> list[ArchiveRecord]:
+    """Return the archives written in the folder that carries ``marker``, wherever recorded.
+
+    One without a mark is of the folder in use, when it is recorded there.
+    """
+    if marker is None:
+        return []
     return [
         record
         for record in held.archives
         if record.kind == KIND_DESTINATION
         and (
-            (bool(held.destination_id) and record.destination_id == held.destination_id)
-            or (record.destination_id == "" and record.directory == held.destination)
+            record.destination_id == marker
+            or (
+                record.destination_id == ""
+                and record.directory == held.destination
+                and marker == held.destination_id
+            )
         )
     ]
 
 
-def _written_there(held: BackupProfile) -> list[ArchiveRecord]:
-    """Return the archives recorded in the folder prepared for the held backup."""
-    return [record for record in _of_this_disk(held) if record.directory == held.destination]
+def _still_answering(folder: Path, directories: tuple[str, ...], marker: str) -> frozenset[str]:
+    """Name the former folders that carry ``marker`` while ``folder`` carries it too."""
+    answering: set[str] = set()
+    for directory in directories:
+        try:
+            # The same folder by another spelling is no copy.
+            if marker_of(Path(directory)) == marker and not os.path.samefile(directory, folder):
+                answering.add(directory)
+        except (OSError, ValueError):  # not there, or a locked volume
+            continue
+    return frozenset(answering)
+
+
+def _with_copies(held: BackupProfile | None, spot: _Spot) -> _Spot:
+    """Look for the former folders that the chosen one is only a copy of."""
+    if held is None or spot.marker is None:
+        return spot
+    former = {record.directory for record in _of_marked_disk(held, spot.marker)}
+    if spot.marker == held.destination_id:
+        former.add(held.destination)
+    former.discard(str(spot.folder))
+    if not former:
+        return spot
+    directories = tuple(sorted(former))
+    copied = bounded_look(
+        ("former", str(spot.folder), spot.marker, *directories),
+        partial(_still_answering, spot.folder, directories, spot.marker),
+        seconds=ASKED_LOOK_SECONDS,
+    )
+    return replace(spot, copied=copied or frozenset())
 
 
 def _is_other_disk(held: BackupProfile, spot: _Spot) -> bool:
@@ -409,8 +458,10 @@ def _gather(vault_root: Path, memory_root: Path | None, request: _Request, local
     replaced = migrated_backups(profiles, sources)
     held = previous or (replaced[-1][1] if replaced else None)
     roots = [sources.vault_root, sources.memory_base]
-    names = () if held is None else tuple(record.name for record in _of_this_disk(held))
-    spot = _spot(request.destination, roots, names, locale)
+    names = (
+        () if held is None else tuple(r.name for r in held.archives if r.kind == KIND_DESTINATION)
+    )
+    spot = _with_copies(held, _spot(request.destination, roots, names, locale))
     folder = str(spot.folder)
     answered = request.answered_for == folder
     uploads = request.uploads if answered else None
@@ -464,17 +515,20 @@ def _moved(chosen: _Chosen) -> bool:
         and str(chosen.spot.folder) != held.destination
         and chosen.spot.marker is not None
         and chosen.spot.marker == held.destination_id
+        and held.destination not in chosen.spot.copied
     )
 
 
 def _carried(chosen: _Chosen) -> frozenset[str]:
-    """Name the archives of a moved disk that are found in the folder chosen."""
+    """Name the archives of the disk of the chosen folder that are found in it."""
     held = chosen.held
-    if held is None or not _moved(chosen):
+    if held is None:
         return frozenset()
     found = chosen.spot.found
     return frozenset(
-        record.name for record in _of_this_disk(held) if found.get(record.name) == record.size
+        record.name
+        for record in _of_marked_disk(held, chosen.spot.marker)
+        if record.directory not in chosen.spot.copied and found.get(record.name) == record.size
     )
 
 

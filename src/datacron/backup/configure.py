@@ -346,10 +346,20 @@ def _configured(
     profile = current or BackupProfile(vault_root="", memory_root=None, destination="")
     profile.held_folders = _still_expected(profile, sources)
     profile.emptied = [row for row in profile.emptied if row.folder in profile.held_folders]
-    if another_disk:  # what was written under this path stays on the former disk
-        for record in profile.archives:
-            if record.kind == "destination" and record.directory == profile.destination:
-                record.destination_id = record.destination_id or profile.destination_id
+    # Before the path or the mark changes: an earlier version recorded no mark, and
+    # nothing else would tell later which disk holds these archives.
+    there = [
+        record
+        for record in profile.archives
+        if record.kind == "destination" and record.directory == profile.destination
+    ]
+    for record in there:
+        record.destination_id = record.destination_id or profile.destination_id
+    # The same folder under a new mark, having lost its own: its archives take it.
+    if same_folder and not another_disk and profile.destination == str(chosen.folder):
+        for record in there:
+            if record.destination_id == profile.destination_id:
+                record.destination_id = chosen.destination_id
     for record in profile.archives:  # found on the same disk under its new path
         if record.kind == "destination" and record.name in carried:
             record.directory = str(chosen.folder)
