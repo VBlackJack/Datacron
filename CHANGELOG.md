@@ -7,6 +7,12 @@ Releases use **Calendar Versioning**: `YYYY.MMDD.XX` - UTC year, zero-padded mon
 and a two-digit same-day build counter starting at `00` (e.g. `2026.0714.00`). Git tags are
 prefixed with `v` (e.g. `v2026.0714.00`).
 
+## [Unreleased]
+
+### Fixed
+
+- **The Companion no longer says that all is well after it has met a damaged search index**: when an update, a search or a diagnosis finds the damage, the Home and Vaults & Index pages name it without a Refresh, and an earlier result of Diagnostics is no longer kept. The panel forgets this damage when it closes, when the index is rebuilt, or when the index file has changed and a full check finds nothing.
+
 ## [2026.1224.00] - 2026-12-24
 
 ### Added
