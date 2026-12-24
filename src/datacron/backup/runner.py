@@ -519,7 +519,8 @@ def verify_named_archive(target: str) -> tuple[Path, Manifest]:
     try:
         manifest = verify_archive(path)
     except BackupError as exc:
-        if exc.key != "backup.error.archive_missing":
+        # An archive of a newer format is not damaged: this release cannot read it.
+        if exc.key not in {"backup.error.archive_missing", "backup.error.newer_format"}:
             mark(False)
         raise
     mark(True)

@@ -37,12 +37,14 @@ from datacron.backup.archive import (
     write_archive,
 )
 from datacron.backup.restore import import_archive
+from datacron.backup.runner import verify_named_archive
 from datacron.companion import backups
 from datacron.core.config import Settings
 from datacron.i18n import t
 
 from .backup_vaults import Vaults, make_vaults, tree
 from .test_backup_archive import _assert_refused, _export, _rewrite
+from .test_backup_reliability import _configure, _invoke, _profile
 
 LIMIT = 259
 LIST_NAME = "NOMS-RACCOURCIS_SHORTENED-NAMES.txt"
@@ -409,6 +411,26 @@ def test_the_panel_counts_and_compares_by_real_names(tmp_path: Path) -> None:
     assert counted is not None
     assert counted == backups._other_notes(old)
     assert f"docs/{note}" in counted.paths
+
+
+def test_a_newer_format_is_not_recorded_as_a_failed_check(tmp_path: Path) -> None:
+    source = _source(tmp_path / "s")
+    _configure(source, tmp_path / "dest")
+    _invoke("backup", "run")
+    record = _profile().archives[0]
+    before = record.verified
+
+    def mutate(manifest: dict[str, Any], members: dict[str, bytes]) -> None:
+        manifest["format_version"] = 99
+
+    _rewrite(record.path, tmp_path / "newer.zip", mutate)
+    record.path.write_bytes((tmp_path / "newer.zip").read_bytes())
+    with pytest.raises(BackupError) as refused:
+        verify_named_archive(record.name)
+
+    assert refused.value.key == "backup.error.newer_format"
+    assert _profile().archives[0].verified == before
+    assert before is not False
 
 
 # The Windows shell: what a double click on the archive shows.
