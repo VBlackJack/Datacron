@@ -39,6 +39,7 @@ from datacron.i18n import t
 
 __all__ = [
     "BEFORE_START_PARAM",
+    "DAILY_LATE_DAYS",
     "BackupStatus",
     "WayOut",
     "backup_status",
@@ -98,6 +99,8 @@ _STORED_KEY: Final[re.Pattern[str]] = re.compile(
 
 # A backup is late once this many intervals passed without a complete one.
 _LATE_INTERVALS: Final[int] = 2
+# The days that rule gives a daily run, which is the default interval.
+DAILY_LATE_DAYS: Final[int] = _LATE_INTERVALS * DEFAULT_INTERVAL_HOURS // 24
 # Further ahead than this, the clock moved and the reference says nothing.
 _CLOCK_TOLERANCE: Final[timedelta] = timedelta(hours=1)
 
@@ -251,21 +254,27 @@ def reminder_chosen(profile: BackupProfile) -> bool:
 def late_after_hours(profile: BackupProfile) -> int | None:
     """Return the hours without a complete backup after which one is late; None for never.
 
-    A stored reminder counts from a complete backup. Before the first one, the rule of
-    the interval still says that a folder was chosen and never used.
+    A stored reminder counts from the last complete backup, or from the last success
+    while there is none. Before the first successful run, the rule of the interval
+    still says that a folder was chosen and never used.
     """
     days = profile.reminder_days
     if days == 0:
         return None
-    if days is not None and profile.last_complete is not None:
+    if days is not None and (profile.last_complete or profile.last_success) is not None:
         return days * 24
     hours = min(profile.interval_hours, MAX_INTERVAL_HOURS)  # an earlier build stored any
     return _LATE_INTERVALS * hours
 
 
 def status_of(profile: BackupProfile, now: datetime) -> BackupStatus:
-    """Judge one profile. A backup never completed is measured from its configuration."""
-    reference = profile.last_complete or profile.configured_at
+    """Judge one profile.
+
+    A backup never completed is measured from its configuration, or from its last
+    success when a reminder is stored.
+    """
+    success = None if profile.reminder_days is None else profile.last_success
+    reference = profile.last_complete or success or profile.configured_at
     hours = late_after_hours(profile)
     age = None if reference is None else now - datetime.fromisoformat(reference)
     late = hours is not None and (

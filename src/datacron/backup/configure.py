@@ -358,8 +358,8 @@ def mark_chosen(
     a new mark would tell nothing of a moved disk.
     """
     same = True if _only_lost_its_mark(held, folder) else None
-    carried = _moved_with_the_folder(held, folder)
-    return mark_destination(folder), same, carried
+    carried, moved = _moved_with_the_folder(held, folder)
+    return mark_destination(folder), True if moved else same, carried
 
 
 def _only_lost_its_mark(held: BackupProfile | None, folder: Path) -> bool:
@@ -480,10 +480,20 @@ def carried_names(
     )
 
 
-def _moved_with_the_folder(held: BackupProfile | None, folder: Path) -> frozenset[str]:
-    """Name the archives recorded elsewhere that came with the disk of ``folder``."""
+def _moved_with_the_folder(held: BackupProfile | None, folder: Path) -> tuple[frozenset[str], bool]:
+    """Name the archives recorded elsewhere that came with the disk of ``folder``, and
+    tell whether it is the held folder under another path.
+
+    It is when it carries the held mark and is no copy of a former folder that still
+    answers with it.
+    """
+    nothing: frozenset[str] = frozenset()
     if held is None:
-        return frozenset()
+        return nothing, False
+    marker = marker_of(folder)
+    elsewhere = (
+        marker is not None and marker == held.destination_id and held.destination != str(folder)
+    )
     found: dict[str, int] = {}
     for record in held.archives:
         if record.kind != "destination":
@@ -492,11 +502,11 @@ def _moved_with_the_folder(held: BackupProfile | None, folder: Path) -> frozense
             found[record.name] = (folder / record.name).stat().st_size
         except (OSError, ValueError):  # not there, or a locked volume
             continue
-    if not found:  # no former folder is looked at for nothing
-        return frozenset()
-    marker = marker_of(folder)
+    if not found and not elsewhere:  # no former folder is looked at for nothing
+        return nothing, False
     copied, unheld = former_look(held, folder, marker, found)
-    return carried_names(held, marker, found, copied, unheld)
+    carried = carried_names(held, marker, found, copied, unheld)
+    return carried, elsewhere and held.destination not in copied
 
 
 def _still_expected(profile: BackupProfile, sources: VaultSources) -> list[str]:

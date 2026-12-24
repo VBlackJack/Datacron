@@ -415,3 +415,71 @@ def test_a_folder_of_another_disk_takes_nothing_over(vaults: Vaults, tmp_path: P
 
     records = _destination_records()
     assert {records[name].directory for name in names} == {str(former.resolve())}
+
+
+# When every archive is incomplete
+
+
+def test_a_stored_reminder_counts_from_the_last_success_without_a_complete_one() -> None:
+    now = datetime.now(UTC)
+    profile = _made(days_since=100, reminder=90)
+    profile.last_complete = None
+    profile.last_success = (now - timedelta(minutes=1)).isoformat()
+
+    assert not status_of(profile, now).late
+    assert late_after_hours(profile) == 90 * 24
+    profile.last_success = (now - timedelta(days=91)).isoformat()
+    assert status_of(profile, now).late
+
+
+def test_without_a_stored_reminder_incomplete_runs_do_not_hide_a_late_backup() -> None:
+    now = datetime.now(UTC)
+    profile = _made(days_since=3)
+    profile.last_complete = None
+    profile.last_success = (now - timedelta(minutes=1)).isoformat()
+
+    assert status_of(profile, now).late
+
+
+# The dates of a disk under a new letter
+
+
+def test_a_moved_disk_keeps_the_dates_of_its_backups(vaults: Vaults, tmp_path: Path) -> None:
+    former, moved = tmp_path / "disk_h", tmp_path / "disk_i"
+    _two_backups(vaults, former)
+    before = (_profile().last_success, _profile().last_complete)
+    assert None not in before
+    former.rename(moved)
+
+    _configure(vaults, moved)
+
+    assert (_profile().last_success, _profile().last_complete) == before
+
+
+def test_a_moved_disk_without_its_archives_keeps_the_dates(vaults: Vaults, tmp_path: Path) -> None:
+    former, moved = tmp_path / "disk_h", tmp_path / "disk_i"
+    _two_backups(vaults, former)
+    before = _profile().last_complete
+    former.rename(moved)
+    for archive in moved.glob("datacron-*.zip"):
+        archive.unlink()
+
+    _configure(vaults, moved)
+
+    assert _profile().last_complete == before
+
+
+@pytest.mark.parametrize("kind", ["copy", "another"])
+def test_a_folder_that_is_not_the_moved_disk_starts_again(
+    vaults: Vaults, tmp_path: Path, kind: str
+) -> None:
+    former, other = tmp_path / "disk_h", tmp_path / "other"
+    _two_backups(vaults, former)
+    shutil.copytree(former, other)
+    if kind == "another":
+        (other / ".datacron-backup-destination").write_text("0" * 32, encoding="ascii")
+        former.rename(tmp_path / "in_the_drawer")
+
+    _configure(vaults, other)
+
+    assert (_profile().last_success, _profile().last_complete) == (None, None)
