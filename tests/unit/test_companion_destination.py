@@ -276,7 +276,9 @@ def test_the_save_stores_what_the_command_stores(
     saved = _save(panel, _answered(panel, folder, uploads=False))
 
     assert saved["status"] == "saved"
-    assert _without_times(_profile()) == _without_times(by_command)
+    # The panel adds one thing: the reminder of a first choice, said in its review.
+    assert (by_command.reminder_days, _profile().reminder_days) == (None, 30)
+    assert _without_times(replace(_profile(), reminder_days=None)) == _without_times(by_command)
     assert _back_up(panel)["status"] == "done"
 
 

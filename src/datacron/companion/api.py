@@ -57,6 +57,7 @@ from datacron.backup.destinations import (
 )
 from datacron.backup.runner import KIND_DESTINATION, STATUS_DONE, run_backup
 from datacron.backup.settings import (
+    REMINDER_DAYS,
     ArchiveRecord,
     BackupProfile,
     local_backups_dir,
@@ -68,7 +69,9 @@ from datacron.backup.status import (
     describe_last_error,
     is_absent_folder_error,
     last_run_left_documents_out,
+    late_after_hours,
     profiles_of_documents,
+    reminder_chosen,
     way_out,
 )
 from datacron.backup_health import configure_command, find_profile, read_backup_health
@@ -567,6 +570,13 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_eject",
             "backup_docs_choose",
             "backup_documents_left_out_choose",
+            "backup_remind_label",
+            "backup_remind_days_one",
+            "backup_remind_days_other",
+            "backup_remind_never",
+            "backup_remind_hint",
+            "backup_remind_saved",
+            "backup_remind_due",
         ),
     ),
     (
@@ -724,6 +734,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "review_left_behind_one",
             "review_left_behind_other",
             "review_local_stay",
+            "review_reminder",
             "review_replaced",
             "docs_label_one",
             "docs_label_other",
@@ -3099,6 +3110,7 @@ def _backup_view(
             )
             look = None if ahead is None else ahead(deadline)
             view.update(_destination_view(key, profile, status, look))
+            view.update(_reminder_view(profile, health.state, status.late, view["away"]))
             view["last_copy"] = last_copy
             view["new_destination"] = _nothing_in_destination(profile)
             # Records alone never show that the folder holds a file.
@@ -3132,6 +3144,36 @@ def _backup_view(
             if command is None:
                 view["command_is_notice"] = True
     return view
+
+
+def _reminder_view(
+    profile: BackupProfile, state: str, late: bool, away: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Return the lines of the reminder list, the selected one, and whether it is due.
+
+    A line without a value follows the interval of the settings; 0 days is never. An
+    incomplete backup is never due: it has its own sentences.
+    """
+    passed = late and reminder_chosen(profile)
+    # Nothing is normal about a disk that is away once the chosen delay has passed.
+    if passed and away is not None:
+        away["normal"] = False
+    interval_hours = late_after_hours(replace(profile, reminder_days=None)) or 0
+    followed = interval_hours // 24 if interval_hours % 24 == 0 else None
+    stored = profile.reminder_days
+    days = [*REMINDER_DAYS, 0]
+    if stored is not None and stored not in days:
+        days.insert(0, stored)
+    options: list[dict[str, int | None]] = [{"value": value, "days": value} for value in days]
+    selected = stored
+    if followed in REMINDER_DAYS:
+        selected = followed if stored is None else stored
+    else:
+        options.insert(0, {"value": None, "days": -(-interval_hours // 24)})
+    return {
+        "reminder": {"options": options, "selected": selected},
+        "due": passed and (state == "late" or (state == "failed" and away is not None)),
+    }
 
 
 def _earlier_archives(state: str, documents: Path, memory_base: Path) -> dict[str, Any]:
@@ -3690,6 +3732,7 @@ _PANEL_DOCTOR_BUTTON_FIXES: Final[Mapping[str, str]] = {
     "memory_root_client_missing_fix": "companion.doctor.fix_memory_missing",
     "backup_waiting_fix": "companion.doctor.fix_backup_waiting",
     "backup_late_fix": "companion.doctor.fix_backup_late",
+    "backup_late_chosen_fix": "companion.doctor.fix_backup_late_chosen",
     "backup_failed_fix": "companion.doctor.fix_backup_failed",
     "backup_incomplete_fix": "companion.doctor.fix_backup_incomplete",
 }
