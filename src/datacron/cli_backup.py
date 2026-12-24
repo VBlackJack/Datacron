@@ -130,7 +130,7 @@ from datacron.core.config import (
     unresolved_home_setting,
 )
 from datacron.core.logger import get_logger
-from datacron.core.paths import is_within, sidecar_vault_config
+from datacron.core.paths import is_within, openable_path, sidecar_vault_config
 from datacron.core.security import SecretRedactor
 from datacron.core.vault_writer import VaultLockBusyError
 from datacron.indexing.rebuild import rebuild_index_atomic
@@ -754,7 +754,7 @@ def _count_secrets(sources: VaultSources, settings: Settings) -> int:
         if not parts[-1].casefold().endswith(_NOTE_SUFFIX) or _NOT_NOTE_FOLDERS & set(parts):
             continue
         try:
-            raw = read_bounded_note_bytes(path)
+            raw = read_bounded_note_bytes(openable_path(path))
         except OSError:
             continue
         if raw is not None:
@@ -778,7 +778,7 @@ def _say_what_a_run_takes(sources: VaultSources, *, history: bool, local_copies:
     if history:
         for _role, _relative, blob in iter_history(sources):
             count += 1
-            total += blob.stat().st_size
+            total += openable_path(blob).stat().st_size
     typer.echo(t("cli.backup.run_size", count=count, size=_size(total)))
     kept = DAILY_KEPT + WEEKLY_KEPT
     typer.echo(t("cli.backup.archives_kept", count=kept, days=DAILY_KEPT, weeks=WEEKLY_KEPT))

@@ -22,6 +22,7 @@ configured roots is rejected before it reaches the filesystem.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -68,6 +69,7 @@ __all__ = [
     "canonical_memory_root_rel_path",
     "effective_extra_read_vaults",
     "effective_memory_root",
+    "extended_length_path",
     "inspect_unlinked_host_path",
     "is_link_stat",
     "is_memory_rel_path",
@@ -76,6 +78,7 @@ __all__ = [
     "is_within",
     "normalize_rel_path_key",
     "note_source_vault",
+    "openable_path",
     "read_ulid_mappings",
     "read_ulid_sidecar_strict",
     "reject_duplicate_json_keys",
@@ -100,6 +103,10 @@ class PathConfinementError(PermissionError):
 
 _EXTENDED_LENGTH_PREFIX: Final = "\\\\?\\"
 _EXTENDED_LENGTH_UNC_PREFIX: Final = "\\\\?\\UNC\\"
+_DEVICE_PREFIX: Final = "\\\\.\\"
+# The shortest path a Windows with long paths off may refuse: a new folder must
+# leave room in it for a file name of the old eight-and-three form.
+_SHORT_PATH_CHARS: Final[int] = 248
 ASCII_CONTROL_CHAR_BOUNDARY: Final[int] = 32
 WINDOWS_RESERVED_NAMES: Final[frozenset[str]] = frozenset(
     {
@@ -226,6 +233,33 @@ def strip_extended_length_prefix(path: Path) -> Path:
         return Path("\\\\" + text[len(_EXTENDED_LENGTH_UNC_PREFIX) :])
     if text.startswith(_EXTENDED_LENGTH_PREFIX):
         return Path(text[len(_EXTENDED_LENGTH_PREFIX) :])
+    return path
+
+
+def extended_length_path(path: Path) -> Path:
+    """Return ``path`` in the form Windows opens whatever its length, long paths on or off.
+
+    For a folder under which files are reached. Elsewhere, ``path`` unchanged. Never
+    show the result to a person: see :func:`strip_extended_length_prefix`.
+    """
+    # Not sys.platform, which mypy narrows: one branch would be unreachable to it.
+    if os.name != "nt":
+        return path
+    text = os.path.abspath(path)
+    if text.startswith((_EXTENDED_LENGTH_PREFIX, _DEVICE_PREFIX)):
+        return Path(text)
+    if text.startswith("\\\\"):
+        return Path(_EXTENDED_LENGTH_UNC_PREFIX + text[2:])
+    return Path(_EXTENDED_LENGTH_PREFIX + text)
+
+
+def openable_path(path: Path) -> Path:
+    """Return ``path`` as it can be handed to one file operation, however long it is.
+
+    A short path stays as it is; a long one takes the form of :func:`extended_length_path`.
+    """
+    if os.name == "nt" and len(os.path.abspath(path)) >= _SHORT_PATH_CHARS:
+        return extended_length_path(path)
     return path
 
 

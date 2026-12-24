@@ -48,7 +48,13 @@ from datacron.core.config import (
     Settings,
 )
 from datacron.core.durability import replace_with_windows_retry
-from datacron.core.paths import is_link_stat, is_within
+from datacron.core.paths import (
+    extended_length_path,
+    is_link_stat,
+    is_within,
+    openable_path,
+    strip_extended_length_prefix,
+)
 
 __all__ = ["ImportResult", "import_archive", "role_path"]
 
@@ -77,17 +83,18 @@ def role_path(result: ImportResult, role: str, relative: str) -> Path:
 
 
 def _checked_target(target: Path, live_roots: Sequence[Path]) -> Path:
-    raw = target.expanduser()
+    raw = openable_path(target.expanduser())
     try:
         raw_stat = os.lstat(raw)
     except FileNotFoundError:
         raw_stat = None
     if raw_stat is not None and is_link_stat(raw_stat):
-        raise BackupError("backup.error.link", path=str(raw))
-    resolved = raw.resolve()
+        raise BackupError("backup.error.link", path=str(strip_extended_length_prefix(raw)))
+    resolved = strip_extended_length_prefix(raw.resolve())
     if resolved == Path.home().resolve() or resolved == resolved.parent:
         raise BackupError("backup.error.target_unsafe", path=str(resolved))
-    if resolved.exists() and (not resolved.is_dir() or any(resolved.iterdir())):
+    on_disk = openable_path(resolved)
+    if on_disk.exists() and (not on_disk.is_dir() or any(on_disk.iterdir())):
         raise BackupError("backup.error.target_not_empty", path=str(resolved))
     live = next((root for root in live_roots if is_within(resolved, root)), None)
     if live is None:
@@ -95,7 +102,7 @@ def _checked_target(target: Path, live_roots: Sequence[Path]) -> Path:
             (
                 folder
                 for folder in resolved.parents
-                if (folder / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).is_file()
+                if openable_path(folder / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).is_file()
             ),
             None,
         )
@@ -150,6 +157,14 @@ def _checked_targets(
     return vault_root, memory_root
 
 
+def _name_without_prefix(failure: OSError) -> None:
+    """Name the files of a failed restore the way the person knows them."""
+    for attribute in ("filename", "filename2"):
+        name = getattr(failure, attribute)
+        if name is not None:
+            setattr(failure, attribute, str(strip_extended_length_prefix(Path(name))))
+
+
 def import_archive(
     archive: Path,
     vault: Path,
@@ -177,11 +192,14 @@ def import_archive(
     committed = False
     renamed: list[tuple[str, str]] = []
     merged: list[tuple[str, str]] = []
+    # What is restored may lie over the path limit of Windows even when the target
+    # does not: every operation below goes through the form that has no limit.
+    places = [extended_length_path(target) for target in targets]
     try:
-        for target in targets:
-            _create_parents(target.parent, created)
-            remove_leftovers(target.parent, _TEMPORARY_NAME)
-            temporary = target.parent / (f"{_TEMPORARY_PREFIX}{uuid4().hex[:_TEMPORARY_ID_CHARS]}")
+        for place in places:
+            _create_parents(place.parent, created)
+            remove_leftovers(place.parent, _TEMPORARY_NAME)
+            temporary = place.parent / (f"{_TEMPORARY_PREFIX}{uuid4().hex[:_TEMPORARY_ID_CHARS]}")
             temporary.mkdir()
             temporaries.append(temporary)
         docs, memory = temporaries[0], temporaries[-1]
@@ -190,11 +208,15 @@ def import_archive(
                 source, {DOCS_ROLE: docs, MEMORY_ROLE: memory}
             )
         except FileExistsError as exc:
+            _name_without_prefix(exc)
             raise BackupError("backup.error.name_collision", path=str(exc.filename)) from exc
         initialize_vault(memory, force=False)
         (memory / MEMORY_SUBFOLDER_NAME).mkdir(exist_ok=True)
-        _commit(list(zip(temporaries, targets, strict=True)))
+        _commit(list(zip(temporaries, map(openable_path, targets), strict=True)))
         committed = True
+    except OSError as exc:
+        _name_without_prefix(exc)
+        raise
     finally:
         if not committed:
             for temporary in temporaries:

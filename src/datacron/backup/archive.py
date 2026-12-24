@@ -97,7 +97,13 @@ from datacron.core.durability import (
     replace_with_windows_retry,
 )
 from datacron.core.operation_log import OperationJournal, OperationLogError
-from datacron.core.paths import is_link_stat, read_ulid_mappings
+from datacron.core.paths import (
+    extended_length_path,
+    is_link_stat,
+    openable_path,
+    read_ulid_mappings,
+    strip_extended_length_prefix,
+)
 from datacron.core.vault import MIGRATED_ULID_SIDECAR_FILENAME, ULID_SIDECAR_FILENAME
 from datacron.core.vault_writer import VaultLockBusyError, hold_sidecar_lock
 from datacron.i18n import t
@@ -529,6 +535,7 @@ def _stable_read(
     """
     with _writing_spool():
         start = sink.seek(0, os.SEEK_END)
+    source = openable_path(path)
     for _attempt in range(_STABLE_READ_ATTEMPTS):
         with _writing_spool():
             sink.seek(start)
@@ -536,14 +543,14 @@ def _stable_read(
         digest = hashlib.sha256()
         size = 0
         try:
-            before = os.stat(path)
-            for chunk in _file_chunks(path, before.st_size):
+            before = os.stat(source)
+            for chunk in _file_chunks(source, before.st_size):
                 check()
                 with _writing_spool():
                     sink.write(chunk)
                 digest.update(chunk)
                 size += len(chunk)
-            after = os.stat(path)
+            after = os.stat(source)
         except FileNotFoundError:
             return None
         unchanged = (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns)
@@ -644,17 +651,20 @@ class _Stager:
 @contextmanager
 def _writer_locks(sources: VaultSources, timeout_seconds: float) -> Iterator[None]:
     """Hold the writer's mutation then oplog locks, in the order the writer takes them."""
+    # The lock files may lie over the path limit of Windows under a deep vault.
+    sidecar = extended_length_path(sources.sidecar)
+    anchor = extended_length_path(sources.memory_base)
     try:
         with (
             hold_sidecar_lock(
-                sources.sidecar,
-                anchor=sources.memory_base,
+                sidecar,
+                anchor=anchor,
                 key="mutation",
                 timeout_seconds=timeout_seconds,
             ),
             hold_sidecar_lock(
-                sources.sidecar,
-                anchor=sources.memory_base,
+                sidecar,
+                anchor=anchor,
                 key="oplog",
                 timeout_seconds=timeout_seconds,
             ),
@@ -743,7 +753,8 @@ def _check_tombstones(sources: VaultSources, snapshot: Snapshot) -> None:
     for role, root in roots.items():
         for folder in sorted((root / SIDECAR_DIR_NAME).glob(f"{TOMBSTONE_PREFIX}*")):
             try:
-                left = folder.is_dir() and holds_notes(folder)
+                long_form = extended_length_path(folder)
+                left = long_form.is_dir() and holds_notes(long_form)
             except OSError:
                 left = True
             if left:
@@ -836,7 +847,7 @@ def _forget_labels(
 
 def _holds_nothing(folder: Path) -> bool:
     try:
-        with os.scandir(folder) as scan:
+        with os.scandir(openable_path(folder)) as scan:
             return next(scan, None) is None
     except OSError:
         return False  # the listing says it could not be read
@@ -853,7 +864,7 @@ def _lost_roots(
     lost: set[str] = set()
     for role, root in ((DOCS_ROLE, sources.vault_root), (MEMORY_ROLE, sources.memory_base)):
         reason = None
-        if not root.is_dir():
+        if not openable_path(root).is_dir():
             reason = REASON_MISSING_FOLDER
         elif sources.takes_everything and any(
             key[0] == role and not key[1].startswith(_HISTORY_PREFIX) for key in snapshot.files
@@ -1014,11 +1025,11 @@ def _link_on_the_way(
         current /= part
         if current in plain:
             continue
-        status = os.lstat(current)
+        status = os.lstat(openable_path(current))
         if is_link_stat(status):
             return "/".join(folders[:depth]), status
         plain.add(current)
-    status = os.lstat(current / name)
+    status = os.lstat(openable_path(current / name))
     return (relative if is_link_stat(status) else None), status
 
 
@@ -1083,7 +1094,7 @@ def _copy_one_named(
         unchanged = same == [named] and not _needs_copy(snapshot, named, status, locked=False)
         if link is None and unchanged:
             return
-        real = Path(os.path.realpath(root / name))
+        real = strip_extended_length_prefix(Path(os.path.realpath(openable_path(root / name))))
     except FileNotFoundError:
         if still_listed(root / name, listed):
             stager.report(role, name, REASON_UNREADABLE)
@@ -1208,7 +1219,7 @@ def _expected_roots(sources: VaultSources) -> dict[str, tuple[str, Path]]:
 
 def _judge_root(snapshot: Snapshot, role: str, root: Path, *, held: bool) -> None:
     """Label a root that gave no file and is missing or gave some before: never a notice."""
-    if not root.is_dir():
+    if not openable_path(root).is_dir():
         snapshot.problems.setdefault((role, _ROOT_FOLDER), REASON_MISSING_FOLDER)
     elif held:
         snapshot.problems.setdefault((role, _ROOT_FOLDER), REASON_EMPTY_FOLDER)
@@ -1246,7 +1257,7 @@ def _check_folders(sources: VaultSources, snapshot: Snapshot) -> None:
         if key in given:
             continue
         # A folder no longer wanted but gone is still reported as missing.
-        if key in held and (key in wanted or not folder.is_dir()):
+        if key in held and (key in wanted or not openable_path(folder).is_dir()):
             snapshot.lacking.update(
                 then for name, then in sources.held_since.items() if os.path.normcase(name) == key
             )
@@ -1254,7 +1265,7 @@ def _check_folders(sources: VaultSources, snapshot: Snapshot) -> None:
             _judge_root(snapshot, *roots[key], held=key in held)
             continue
         role, relative = _relative_folder(sources, folder) or (DOCS_ROLE, str(folder))
-        if not folder.is_dir():
+        if not openable_path(folder).is_dir():
             snapshot.problems.setdefault((role, relative), REASON_MISSING_FOLDER)
         elif key in mounted and not os.path.ismount(folder):
             snapshot.problems.setdefault((role, relative), REASON_EMPTY_FOLDER)
@@ -1953,7 +1964,7 @@ def _create(
 def _opened(path: Path) -> Iterator[zipfile.ZipFile]:
     """Open an archive, turning every way a damaged ZIP fails into one refusal."""
     try:
-        with zipfile.ZipFile(path) as archive:
+        with zipfile.ZipFile(openable_path(path)) as archive:
             yield archive
     except FileNotFoundError as exc:
         raise BackupError("backup.error.archive_missing", path=str(path)) from exc
