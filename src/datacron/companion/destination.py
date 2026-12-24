@@ -1,0 +1,850 @@
+# Copyright 2026 Julien Bombled
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Choosing from the panel where the backups go: proposals, check, save.
+
+A choice is decided and stored by :mod:`datacron.backup.configure`, as for the command
+line. The check writes nothing. The save computes everything again from the request and
+never trusts the facts a page sends back. A folder is looked at for a set time, and
+nothing is ever written inside a bounded call. Choosing deletes no archive.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+import stat
+import sys
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from functools import partial
+from http import HTTPStatus
+from pathlib import Path
+from typing import Any, Final
+
+from datacron.backup import BackupError, printable
+from datacron.backup.configure import (
+    Choice,
+    count_secrets,
+    histories_accepted,
+    holds_git_history,
+    holds_its_archives,
+    kept_options,
+    left_behind,
+    left_out,
+    local_copy_refused,
+    measure_run,
+    migrated_backups,
+    settings_for_choice,
+    store_choice,
+    written_there,
+)
+from datacron.backup.destinations import (
+    ASKED_LOOK_SECONDS,
+    BACKUPS_SUBFOLDER,
+    bounded_look,
+    check_destination,
+    is_network_path,
+    is_synced_for_panel,
+    mark_destination,
+    marker_of,
+    off_system_disk,
+    on_other_disk,
+    panel_suggestions,
+    resolve_destination,
+    same_volume,
+)
+from datacron.backup.layout import VaultSources, discover_sources
+from datacron.backup.rotation import DAILY_KEPT, WEEKLY_KEPT
+from datacron.backup.runner import KIND_DESTINATION, KIND_LOCAL
+from datacron.backup.settings import (
+    ArchiveRecord,
+    BackupProfile,
+    backup_config_path,
+    hold_run_lock,
+    local_backups_dir,
+    profile_key,
+    read_profiles,
+)
+
+# The two modules import each other, as with the archives: taken as a module.
+from datacron.companion import api, backups
+from datacron.companion.folders import CompanionRefusalError, clean_folder_text
+from datacron.config_contract import read_companion_profile
+from datacron.core.config import Settings
+from datacron.core.durability import VaultLockBusyError
+from datacron.i18n import t
+
+__all__ = [
+    "check_backup_destination",
+    "list_backup_destinations",
+    "save_backup_destination",
+]
+
+# An example of a full path, for the field where a folder is typed.
+_EXAMPLE_PARENTS: Final[Mapping[str, str]] = {"win32": "E:\\", "darwin": "/Volumes/Backup/"}
+_EXAMPLE_PARENT_OTHER: Final[str] = "/media/backup/"
+_DESTINATION_FIELD: Final[str] = "destination"
+_UPLOADS_FIELD: Final[str] = "uploads"
+_ACCEPT_FIELD: Final[str] = "accept"
+# Refusals of the backup package: their code, their status and the field to correct.
+_BACKUP_REFUSALS: Final[Mapping[str, tuple[str, HTTPStatus, str | None]]] = {
+    "backup.error.inside_vault": ("inside_vault", HTTPStatus.BAD_REQUEST, _DESTINATION_FIELD),
+    "backup.error.outside_allowed_roots": (
+        "outside_allowed_roots",
+        HTTPStatus.BAD_REQUEST,
+        _DESTINATION_FIELD,
+    ),
+    "backup.error.settings_changed": ("backup_settings_changed", HTTPStatus.CONFLICT, None),
+    "backup.error.settings_busy": ("backup_settings_busy", HTTPStatus.SERVICE_UNAVAILABLE, None),
+    "backup.error.settings_invalid": ("backup_settings_unreadable", HTTPStatus.CONFLICT, None),
+}
+
+
+def _platform() -> str:
+    return sys.platform
+
+
+def _refusal(
+    code: str,
+    locale: str,
+    *,
+    field: str | None = None,
+    path: str | None = None,
+    status: HTTPStatus = HTTPStatus.BAD_REQUEST,
+    sentence: str | None = None,
+    **params: object,
+) -> CompanionRefusalError:
+    """Refuse with the panel's sentence ``companion.errors.<sentence or code>``."""
+    shown = {name: printable(str(value)) for name, value in params.items()}
+    if path is not None:
+        shown["path"] = printable(path)
+    message = t(f"companion.errors.{sentence or f'backup_{code}'}", locale=locale, **shown)
+    return CompanionRefusalError(message, code=code, field=field, path=path, http_status=status)
+
+
+def _backup_refusal(exc: BackupError, locale: str) -> CompanionRefusalError:
+    code, status, field = _BACKUP_REFUSALS.get(
+        exc.key, (exc.key.rsplit(".", 1)[-1], HTTPStatus.BAD_REQUEST, None)
+    )
+    message = api._panel_backup_sentence(exc.key, exc.params, locale) or t(
+        exc.key, locale=locale, **exc.params
+    )
+    if exc.key == "backup.error.settings_changed":
+        message = t("companion.errors.backup_settings_changed", locale=locale)
+    path = exc.params.get("path")
+    return CompanionRefusalError(
+        message,
+        code=code,
+        field=field,
+        path=None if path is None else str(path),
+        http_status=status,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Request:
+    """What a page asks: a folder, and the answers given for one folder."""
+
+    destination: str
+    # The folder the answers below are for; they count for no other.
+    answered_for: str | None
+    uploads: bool | None
+    documents: bool | None
+    accept: bool
+    settings_hash: str
+    review: str
+
+
+def _read_request(payload: Mapping[str, Any], locale: str) -> _Request:
+    def answer(name: str) -> bool | None:
+        value = payload.get(name)
+        if value is None or isinstance(value, bool):
+            return value
+        raise ValueError(t("companion.errors.boolean_required", locale=locale, field=name))
+
+    def text(name: str) -> str:
+        value = payload.get(name)
+        return value if isinstance(value, str) else ""
+
+    return _Request(
+        destination=text("destination"),
+        answered_for=text("answered_for") or None,
+        uploads=answer(_UPLOADS_FIELD),
+        documents=answer("documents"),
+        accept=answer(_ACCEPT_FIELD) is True,
+        settings_hash=text("settings_hash"),
+        review=text("review"),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Spot:
+    """What a look at the chosen folder found."""
+
+    folder: Path
+    exists: bool
+    marker: str | None
+    same_disk: bool
+    other_disk: bool
+    # The size of each file of the folder that bears the name of a recorded archive.
+    found: dict[str, int]
+    # The former folders that still answer with the mark of this one: it is a copy.
+    copied: frozenset[str] = frozenset()
+    # The archives without a mark that the folder they are recorded in does not hold.
+    unheld: frozenset[str] = frozenset()
+
+
+def _first_missing(folder: Path) -> Path:
+    for parent in reversed(folder.parents):
+        if not parent.is_dir():
+            return parent
+    return folder
+
+
+def _examine(text: str, roots: list[Path], names: tuple[str, ...], locale: str) -> _Spot:
+    """Read what the typed folder is, refusing one that cannot receive backups."""
+    folder = resolve_destination(text)
+    check_destination(folder, roots)
+    try:
+        mode: int | None = os.stat(folder).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        mode = None
+    if mode is not None and not stat.S_ISDIR(mode):
+        raise _refusal(
+            "not_folder",
+            locale,
+            field=_DESTINATION_FIELD,
+            path=str(folder),
+            sentence="not_folder",
+        )
+    if mode is None:
+        _require_creatable(folder, locale)
+    return _Spot(
+        folder=folder,
+        exists=mode is not None,
+        marker=None if mode is None else marker_of(folder),
+        same_disk=any(same_volume(folder, root) for root in roots),
+        other_disk=on_other_disk(folder, roots),
+        found={}
+        if mode is None
+        else {name: (folder / name).stat().st_size for name in names if (folder / name).is_file()},
+    )
+
+
+def _require_creatable(folder: Path, locale: str) -> None:
+    """Only the last level of a path is ever created."""
+    if not folder.parent.is_dir():
+        missing = _first_missing(folder)
+        # The drive or the share itself is not there: no folder of the path is at fault.
+        code = "folder_absent" if str(missing) == folder.anchor else "parent_missing"
+        sentence = "backup_unavailable" if code == "folder_absent" else None
+        raise _refusal(
+            code,
+            locale,
+            field=_DESTINATION_FIELD,
+            path=str(folder if code == "folder_absent" else missing),
+            sentence=sentence,
+        )
+    if not off_system_disk(folder):
+        raise _refusal("not_mounted", locale, field=_DESTINATION_FIELD, path=str(folder))
+
+
+def _spot_or_refusal(
+    text: str, roots: list[Path], names: tuple[str, ...], locale: str
+) -> _Spot | BackupError | CompanionRefusalError:
+    try:
+        return _examine(text, roots, names, locale)
+    except (BackupError, CompanionRefusalError) as exc:
+        return exc
+    except (OSError, ValueError, RuntimeError):  # a locked volume raises on any read
+        return _refusal(
+            "folder_absent",
+            locale,
+            field=_DESTINATION_FIELD,
+            path=text,
+            sentence="backup_unavailable",
+        )
+
+
+def _spot(raw: str, roots: list[Path], names: tuple[str, ...], locale: str) -> _Spot:
+    """Look at the typed folder, for a set time."""
+    text = clean_folder_text(raw)
+    if not text:
+        raise _refusal("destination_empty", locale, field=_DESTINATION_FIELD)
+    if not is_network_path(text) and not os.path.isabs(os.path.expanduser(text)):
+        raise _refusal(
+            "relative_path",
+            locale,
+            field=_DESTINATION_FIELD,
+            sentence="backup_relative",
+            example=_example(),
+        )
+    found = bounded_look(
+        ("choice", locale, text, *(str(root) for root in roots), *names),
+        partial(_spot_or_refusal, text, roots, names, locale),
+        seconds=ASKED_LOOK_SECONDS,
+    )
+    if found is None:
+        raise _refusal(
+            "folder_silent", locale, field=_DESTINATION_FIELD, path=text, sentence="backup_silent"
+        )
+    if isinstance(found, BackupError | CompanionRefusalError):
+        raise found
+    return found
+
+
+def _example() -> str:
+    return _EXAMPLE_PARENTS.get(_platform(), _EXAMPLE_PARENT_OTHER) + BACKUPS_SUBFOLDER
+
+
+def _of_marked_disk(held: BackupProfile, marker: str | None) -> list[ArchiveRecord]:
+    """Return the archives written in the folder that carries ``marker``, wherever recorded.
+
+    One without a mark is of the folder in use, when it is recorded there.
+    """
+    if marker is None:
+        return []
+    return [
+        record
+        for record in held.archives
+        if record.kind == KIND_DESTINATION
+        and (
+            record.destination_id == marker
+            or (
+                record.destination_id == ""
+                and record.directory == held.destination
+                and marker == held.destination_id
+            )
+        )
+    ]
+
+
+def _look_back(
+    folder: Path,
+    directories: tuple[str, ...],
+    marker: str | None,
+    unmarked: tuple[tuple[str, str], ...],
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Look at the folders where archives of ``folder`` are recorded.
+
+    Return those of ``directories`` that carry ``marker`` while ``folder`` carries it
+    too, and the names of ``unmarked``, directory and name, that are not where recorded.
+    """
+    answering: set[str] = set()
+    for directory in directories:
+        try:
+            # The same folder by another spelling is no copy.
+            if marker_of(Path(directory)) == marker and not os.path.samefile(directory, folder):
+                answering.add(directory)
+        except (OSError, ValueError):  # not there, or a locked volume
+            continue
+    unheld: set[str] = set()
+    for directory, name in unmarked:
+        try:
+            held = (Path(directory) / name).is_file()
+        except (OSError, ValueError):
+            held = False
+        if not held:
+            unheld.add(name)
+    return frozenset(answering), frozenset(unheld)
+
+
+def _with_copies(held: BackupProfile | None, spot: _Spot) -> _Spot:
+    """Look for the former folders that the chosen one is only a copy of.
+
+    The same look asks for the archives without a mark that are found in the chosen
+    folder: those their recorded folder does not hold came with the disk.
+    """
+    if held is None:
+        return spot
+    folder = str(spot.folder)
+    former = {record.directory for record in _of_marked_disk(held, spot.marker)}
+    if spot.marker is not None and spot.marker == held.destination_id:
+        former.add(held.destination)
+    former.discard(folder)
+    unmarked = tuple(
+        sorted(
+            (record.directory, record.name)
+            for record in held.archives
+            if record.kind == KIND_DESTINATION
+            and record.destination_id == ""
+            and record.directory != folder
+            and spot.found.get(record.name) == record.size
+        )
+    )
+    if not former and not unmarked:
+        return spot
+    directories = tuple(sorted(former))
+    looked = bounded_look(
+        ("former", folder, spot.marker or "", *directories, *(x for row in unmarked for x in row)),
+        partial(_look_back, spot.folder, directories, spot.marker, unmarked),
+        seconds=ASKED_LOOK_SECONDS,
+    )
+    if looked is None:
+        return spot
+    return replace(spot, copied=looked[0], unheld=looked[1])
+
+
+def _is_other_disk(held: BackupProfile, spot: _Spot) -> bool:
+    """Whether the stored path now leads elsewhere than to the folder prepared."""
+    return (
+        held.destination == str(spot.folder)
+        and bool(held.destination_id)
+        and spot.marker != held.destination_id
+        and not holds_its_archives(held, spot.found)
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Chosen:
+    """A choice as it would be stored, computed from the request and this computer."""
+
+    spot: _Spot
+    key: str
+    sources: VaultSources
+    settings: Settings
+    previous: BackupProfile | None
+    replaced: list[tuple[str, BackupProfile]]
+    held: BackupProfile | None
+    read_hash: str
+    # Whether a program could send the folder away, as far as its path tells.
+    question: bool
+    answered: bool
+    uploads: bool | None
+    synced: bool
+    with_history: bool
+    interval_hours: int
+    local_refused: bool
+    # Read only for a synced folder, and then always said.
+    git: bool | None
+
+    @property
+    def other_disk(self) -> bool:
+        """Whether the stored path now leads elsewhere than to the folder prepared."""
+        return self.held is not None and _is_other_disk(self.held, self.spot)
+
+    @property
+    def known(self) -> bool:
+        """Whether the chosen folder is the one the held answers are about."""
+        held = self.held
+        return (
+            held is not None and held.destination == str(self.spot.folder) and not self.other_disk
+        )
+
+    @property
+    def light(self) -> bool:
+        return self.synced and not self.with_history and not self.local_refused
+
+    @property
+    def review(self) -> str:
+        """A digest of what the person reads before the yes; a change asks again."""
+        sources = self.sources
+        facts = [
+            # Whose backup it is: the window may have been left on another vault.
+            self.key,
+            str(sources.vault_root),
+            str(sources.memory_base),
+            sorted(str(folder) for folder in sources.write_folders),
+            str(sources.runbook_vault),
+            str(self.spot.folder),
+            self.other_disk,
+            self.synced,
+            sources.include_documents,
+            self.with_history,
+            self.git,
+            # A former folder that stops answering changes what a save would do.
+            _moved(self),
+            _left_in_former(self),
+        ]
+        return hashlib.sha256(json.dumps(facts).encode("utf-8")).hexdigest()
+
+
+def _gather(vault_root: Path, memory_root: Path | None, request: _Request, locale: str) -> _Chosen:
+    """Compute what saving ``request`` would store; nothing is written."""
+    settings = api._settings_bound_to(vault_root, memory_root)
+    sources, _notices = discover_sources(vault_root, settings.memory_root, settings)
+    profiles, read_hash, unreadable = settings_for_choice()
+    if unreadable:
+        raise BackupError("backup.error.settings_invalid", path=str(backup_config_path()))
+    key = profile_key(sources.memory_base)
+    previous = profiles.get(key)
+    replaced = migrated_backups(profiles, sources)
+    held = previous or (replaced[-1][1] if replaced else None)
+    roots = [sources.vault_root, sources.memory_base]
+    names = (
+        () if held is None else tuple(r.name for r in held.archives if r.kind == KIND_DESTINATION)
+    )
+    spot = _with_copies(held, _spot(request.destination, roots, names, locale))
+    folder = str(spot.folder)
+    answered = request.answered_for == folder
+    uploads = request.uploads if answered else None
+    recognised = is_synced_for_panel(spot.folder)
+    known = held is not None and held.destination == folder and not _is_other_disk(held, spot)
+    # A folder declared synced stays so until an answer given for it says otherwise.
+    declared = held is not None and known and held.synced
+    synced = recognised or (declared if uploads is None else uploads)
+    documents = request.documents if answered else None
+    if documents is None:
+        documents = held.include_documents if held else left_out(sources) is not None
+    kept = kept_options(held, known, synced, None, None, documents)
+    sources = replace(sources, include_documents=documents)
+    local_refused = synced and not kept.with_history and local_copy_refused(key, roots)
+    return _Chosen(
+        spot=spot,
+        key=key,
+        sources=sources,
+        settings=settings,
+        previous=previous,
+        replaced=replaced,
+        held=held,
+        read_hash=read_hash,
+        question=not recognised,
+        answered=answered,
+        uploads=uploads,
+        synced=synced,
+        with_history=kept.with_history,
+        interval_hours=kept.interval_hours,
+        local_refused=local_refused,
+        git=holds_git_history(sources) if synced else None,
+    )
+
+
+def _kind(chosen: _Chosen) -> str:
+    if chosen.synced:
+        return "synced"
+    if is_network_path(chosen.spot.folder):
+        return "network"
+    if chosen.spot.same_disk:
+        return "same_disk"
+    # A letter that is no volume of a disk is never called one.
+    return "disk" if chosen.spot.other_disk else "other"
+
+
+def _moved(chosen: _Chosen) -> bool:
+    """Whether the folder is the held one under another path, by the marker it carries."""
+    held = chosen.held
+    return (
+        held is not None
+        and str(chosen.spot.folder) != held.destination
+        and chosen.spot.marker is not None
+        and chosen.spot.marker == held.destination_id
+        and held.destination not in chosen.spot.copied
+    )
+
+
+def _carried(chosen: _Chosen) -> frozenset[str]:
+    """Name the archives of the disk of the chosen folder that are found in it."""
+    held = chosen.held
+    if held is None:
+        return frozenset()
+    spot = chosen.spot
+    unmarked = [record for record in held.archives if record.name in spot.unheld]
+    return frozenset(
+        record.name
+        for record in (*_of_marked_disk(held, spot.marker), *unmarked)
+        if record.directory not in spot.copied and spot.found.get(record.name) == record.size
+    )
+
+
+def _left_in_former(chosen: _Chosen) -> dict[str, Any] | None:
+    """Count the archives that stay in each former folder, the newest folder first."""
+    held = chosen.held
+    if held is None:
+        return None
+    carried = _carried(chosen)  # those came with the disk
+    records = [
+        record for record in left_behind(held, chosen.spot.folder) if record.name not in carried
+    ]
+    folders: dict[str, int] = {}
+    for record in sorted(records, key=lambda record: record.sequence, reverse=True):
+        folders[record.directory] = folders.get(record.directory, 0) + 1
+    if not folders:
+        return None
+    first, *others = [
+        {"count": count, "folder": printable(folder)} for folder, count in folders.items()
+    ]
+    return {**first, "others": others} if others else first
+
+
+def _not_in_this_disk(chosen: _Chosen) -> dict[str, int] | None:
+    """Count the recorded archives that another disk under the stored path does not hold."""
+    if chosen.held is None or not chosen.other_disk:
+        return None
+    count = len(written_there(chosen.held))
+    return {"count": count} if count else None
+
+
+def _documents(chosen: _Chosen) -> dict[str, Any] | None:
+    """Return what the box for the other files of the vault says, when it has a choice.
+
+    A scope kept from before is said even when nothing is left out today: a file added
+    later goes too.
+    """
+    sources = chosen.sources
+    if replace(sources, include_documents=False).takes_everything:
+        return None
+    found = left_out(sources)
+    held = chosen.held
+    if found is None and not (sources.include_documents or (held and held.include_documents)):
+        return None
+    count, total = found or (0, 0)
+    return {"count": count, "bytes": total, "chosen": sources.include_documents}
+
+
+def _local_stay(chosen: _Chosen) -> str | None:
+    """Return the folder whose complete copies stay, when none will be added to it."""
+    held = chosen.held
+    if chosen.light or held is None:
+        return None
+    local = [record for record in held.archives if record.kind == KIND_LOCAL]
+    if not local:
+        return None
+    # Where they are: those of a replaced backup are under its own key.
+    return printable(max(local, key=lambda record: record.sequence).directory)
+
+
+def _replaced_names(chosen: _Chosen) -> list[str]:
+    return [
+        printable(profile.memory_root or profile.vault_root) for _key, profile in chosen.replaced
+    ]
+
+
+def _review(chosen: _Chosen) -> dict[str, Any]:
+    """Return the facts to read before a yes; no sentence, the page words them."""
+    sources = chosen.sources
+    # What goes to the folder: a synced one without the history sends no former version.
+    count, total, _problems = measure_run(
+        sources, history=not (chosen.synced and not chosen.with_history)
+    )
+    return {
+        "folder": str(chosen.spot.folder),
+        "exists": chosen.spot.exists,
+        "kind": _kind(chosen),
+        "question": chosen.question,
+        "uploads": chosen.uploads,
+        "synced": chosen.synced,
+        "moved": _moved(chosen),
+        "files": count,
+        "bytes": total,
+        "kept": DAILY_KEPT + WEEKLY_KEPT,
+        "documents": _documents(chosen),
+        "git": chosen.git,
+        "secrets": count_secrets(sources, chosen.settings) if chosen.synced else None,
+        "with_history": chosen.with_history,
+        "light": chosen.light,
+        "local_folder": str(local_backups_dir(chosen.key)) if chosen.light else None,
+        "local_refused": chosen.local_refused,
+        "needs_yes": chosen.synced,
+        "left_behind": _left_in_former(chosen),
+        "other_disk": _not_in_this_disk(chosen),
+        "local_stay": _local_stay(chosen),
+        "replaced": _replaced_names(chosen),
+        "settings_hash": chosen.read_hash,
+        "review": chosen.review,
+    }
+
+
+def _prepare(folder: Path, locale: str) -> str:
+    """Create the last level of ``folder`` if needed and return the id it carries."""
+    try:
+        folder.mkdir(exist_ok=True)
+        return mark_destination(folder)
+    except (OSError, BackupError) as exc:
+        raise _refusal(
+            "folder_refused", locale, field=_DESTINATION_FIELD, path=str(folder)
+        ) from exc
+
+
+def _store(chosen: _Chosen, locale: str) -> None:
+    """Prepare the folder and store the choice, while no backup of the vault runs."""
+    held = chosen.held
+    # A yes stands for what was shown: cleartext, and the git histories with it.
+    acknowledged = chosen.synced or (
+        held is not None and chosen.known and held.cleartext_acknowledged
+    )
+    histories = chosen.synced or histories_accepted(held, known=chosen.known)
+    archives = [] if held is None else held.archives
+    with backups.backing_up(chosen.key, archives) as free:
+        if not free:
+            raise _refusal(
+                "busy",
+                locale,
+                status=HTTPStatus.CONFLICT,
+                sentence="backup_checking_choose",
+            )
+        try:
+            with hold_run_lock(chosen.key):
+                if read_profiles()[1] != chosen.read_hash:
+                    raise BackupError(
+                        "backup.error.settings_changed", path=str(backup_config_path())
+                    )
+                marker = _prepare(chosen.spot.folder, locale)
+                choice = Choice(
+                    folder=chosen.spot.folder,
+                    with_history=chosen.with_history,
+                    synced=chosen.synced,
+                    acknowledged=acknowledged,
+                    interval_hours=chosen.interval_hours,
+                    destination_id=marker,
+                    include_documents=chosen.sources.include_documents,
+                    git_acknowledged=histories,
+                )
+                store_choice(
+                    chosen.key,
+                    chosen.sources,
+                    choice,
+                    now=datetime.now(UTC),
+                    expected_hash=chosen.read_hash,
+                    replacing=[old for old, _profile in chosen.replaced],
+                    same_folder=chosen.known or _moved(chosen),
+                    another_disk=chosen.other_disk,
+                    carried=_carried(chosen),
+                )
+        except VaultLockBusyError as exc:
+            raise _refusal(
+                "busy",
+                locale,
+                status=HTTPStatus.CONFLICT,
+                sentence="backup_running_choose",
+            ) from exc
+
+
+def _save(
+    vault_root: Path, memory_root: Path | None, request: _Request, locale: str
+) -> dict[str, Any]:
+    chosen = _gather(vault_root, memory_root, request, locale)
+    if request.settings_hash != chosen.read_hash:
+        raise BackupError("backup.error.settings_changed", path=str(backup_config_path()))
+    if chosen.question and chosen.uploads is None:
+        raise _refusal("answer_required", locale, field=_UPLOADS_FIELD)
+    if request.review != chosen.review:
+        raise _refusal("choice_changed", locale, status=HTTPStatus.CONFLICT)
+    if chosen.synced and not (request.accept and chosen.answered):
+        raise _refusal("yes_required", locale, field=_ACCEPT_FIELD, status=HTTPStatus.CONFLICT)
+    # Read before the save: the folder carries the held marker only until then.
+    moved, former = _moved(chosen), _left_in_former(chosen)
+    _store(chosen, locale)
+    return {
+        "status": "saved",
+        "folder": str(chosen.spot.folder),
+        "synced": chosen.synced,
+        "moved": moved,
+        "left_behind": former,
+        "replaced": _replaced_names(chosen),
+    }
+
+
+def _for_change(profile_path: Path | None) -> tuple[Path, Path | None, str]:
+    """Return the vault, its memory vault and the language of a request that may write."""
+    snapshot = read_companion_profile(profile_path)
+    locale = api.companion_locale(profile_path)
+    vault_root, settings = api._build_runtime_settings(snapshot.profile)
+    api._require_valid_profile(snapshot, locale)
+    api._require_writable_companion(settings, locale)
+    api._require_folders_present(settings, vault_root, locale)
+    return api._require_vault(vault_root, locale), settings.memory_root, locale
+
+
+async def check_backup_destination(
+    payload: Mapping[str, Any],
+    *,
+    profile_path: Path | None = None,
+) -> dict[str, Any]:
+    """Say what would be saved in the folder of the request; nothing is written."""
+    vault_root, memory_root, locale = _for_change(profile_path)
+    request = _read_request(payload, locale)
+
+    def work() -> dict[str, Any]:
+        return _review(_gather(vault_root, memory_root, request, locale))
+
+    try:
+        return await asyncio.to_thread(work)
+    except BackupError as exc:
+        raise _backup_refusal(exc, locale) from exc
+
+
+async def save_backup_destination(
+    payload: Mapping[str, Any],
+    *,
+    profile_path: Path | None = None,
+) -> dict[str, Any]:
+    """Store the folder of the request as where the backups go."""
+    vault_root, memory_root, locale = _for_change(profile_path)
+    request = _read_request(payload, locale)
+    try:
+        return await asyncio.to_thread(_save, vault_root, memory_root, request, locale)
+    except BackupError as exc:
+        raise _backup_refusal(exc, locale) from exc
+
+
+def _rows(
+    roots: Sequence[Path], current: str | None
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Return the proposals that a check would accept, and what the policy refuses."""
+    rows: list[dict[str, Any]] = []
+    count, allowed = 0, ""
+    for item in panel_suggestions(roots, seconds=ASKED_LOOK_SECONDS):
+        try:
+            check_destination(item.path, roots)
+        except BackupError as exc:
+            if exc.key == "backup.error.outside_allowed_roots":
+                count, allowed = count + 1, printable(str(exc.params["roots"]))
+            continue
+        except OSError:
+            continue
+        path = str(item.path)
+        rows.append(
+            {
+                "kind": item.kind,
+                "path": path,
+                "synced": is_synced_for_panel(item.path),
+                "current": path == current,
+            }
+        )
+    return rows, {"count": count, "roots": allowed} if count else None
+
+
+async def list_backup_destinations(
+    _query: Mapping[str, Any] | None = None,
+    *,
+    profile_path: Path | None = None,
+) -> dict[str, Any]:
+    """Propose folders for the backups; only Windows has disks to propose."""
+    snapshot = read_companion_profile(profile_path)
+    locale = api.companion_locale(profile_path)
+    vault_root, settings = api._build_runtime_settings(snapshot.profile)
+    if vault_root is None:
+        raise ValueError(t("companion.errors.vault_required", locale=locale))
+    base = settings.memory_root or vault_root
+    found = api._found_backup(base)
+    current = None if found is None else found[1].destination
+    windows = _platform() == "win32"
+    rows, refused = (
+        await asyncio.to_thread(_rows, [vault_root, base], current) if windows else ([], None)
+    )
+    return {
+        "current": None
+        if found is None
+        else {
+            "path": found[1].destination,
+            "synced": found[1].synced or is_synced_for_panel(Path(found[1].destination)),
+        },
+        "rows": rows,
+        "refused": refused,
+        "look_again": windows,
+        "example": _example(),
+    }

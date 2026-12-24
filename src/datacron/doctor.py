@@ -35,9 +35,9 @@ import yaml
 from pydantic import ValidationError
 
 from datacron import __version__
-from datacron.backup import printable
+from datacron.backup import BackupError, printable
 from datacron.backup.status import describe_emptied, describe_last_error
-from datacron.backup_health import configure_command, read_backup_health
+from datacron.backup_health import configure_command, find_profile, read_backup_health
 from datacron.core.config import (
     DEFAULT_VAULT_LOCK_TIMEOUT_SECONDS,
     SIDECAR_DIR_NAME,
@@ -1555,6 +1555,15 @@ _BACKUP_WARNING_STATES: Final[frozenset[str]] = frozenset(
 )
 
 
+def _has_archives(memory_base: Path) -> bool:
+    """Whether the backup of the vault lists an archive; unreadable settings list none."""
+    try:
+        found = find_profile(memory_base)
+    except (BackupError, OSError, ValueError):
+        return False
+    return found is not None and bool(found[1].archives)
+
+
 def _check_backup(
     vault_root: Path, memory_root: Path | None, *, locale: str = DEFAULT_LOCALE
 ) -> DoctorCheck:
@@ -1591,7 +1600,11 @@ def _check_backup(
             values["date"] = status.last_success or never
             values["count"] = health.problems
     state = health.state
-    summary = t(f"doctor_check.backup_{state}_summary", locale=locale, **values)
+    # A folder chosen again has had no run, which is not to have saved nothing.
+    said: str = state
+    if state == "waiting" and _has_archives(memory_root or vault_root):
+        said = "waiting_again"
+    summary = t(f"doctor_check.backup_{said}_summary", locale=locale, **values)
     # An incomplete backup can also be late, and each needs saying.
     if state == "incomplete" and status is not None and status.late:
         summary += " " + t("doctor_check.backup_also_late", locale=locale)

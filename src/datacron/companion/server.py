@@ -58,6 +58,11 @@ from datacron.companion.backups import (
     list_companion_backups,
     verify_companion_backup,
 )
+from datacron.companion.destination import (
+    check_backup_destination,
+    list_backup_destinations,
+    save_backup_destination,
+)
 from datacron.companion.folders import CompanionRefusalError
 from datacron.companion.inbox import (
     InboxError,
@@ -148,6 +153,8 @@ _POST_ROUTES: Final[dict[str, PostHandler]] = {
     "/api/sync": run_companion_sync,
     "/api/backup": run_companion_backup,
     "/api/backup/verify": verify_companion_backup,
+    "/api/backup/destination": save_backup_destination,
+    "/api/backup/destination/check": check_backup_destination,
     "/api/migrate": run_companion_migration,
     "/api/notes": list_companion_notes,
     "/api/search": run_companion_search,
@@ -163,6 +170,7 @@ _GET_ROUTES: Final[dict[str, PostHandler]] = {
     "/api/audit/export": export_companion_audit,
     "/api/backup/archives": list_companion_backups,
     "/api/backup/check": get_companion_backup_check,
+    "/api/backup/destinations": list_backup_destinations,
     "/api/doctor": get_companion_doctor,
     "/api/inbox": list_companion_inbox,
     "/api/inbox/diff": get_companion_inbox_diff,
@@ -178,6 +186,7 @@ _EXCLUSIVE_ROUTES: Final[frozenset[str]] = frozenset(
         "/api/vault-config",
         "/api/sync",
         "/api/backup",
+        "/api/backup/destination",
         "/api/migrate",
         "/api/compact-memory",
         "/api/mcp-setup",

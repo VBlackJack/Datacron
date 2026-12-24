@@ -270,6 +270,17 @@ input:disabled, textarea:disabled, select:disabled {
 #backup-list-summary:empty, #backup-verify-result:empty { position: absolute; }
 #backup-restore-command, #mcp-assistants-text { overflow-wrap: anywhere; }
 #backup-list-rows li > * { margin-right: 8px; }
+#backup-destination, #backup-review-facts, #backup-review-title,
+#backup-yes-label, #backup-docs-label, #backup-dest-hint { overflow-wrap: anywhere; }
+#backup-choice, #backup-review, #backup-dest-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#backup-dest-status:empty { position: absolute; }
+#backup-review-facts { padding-left: 20px; }
+#backup-question { border: 0; padding: 0; min-width: 0; }
+.choice-btn { width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .nowrap { white-space: nowrap; }
 .step-done::before { content: "\\2713  "; }
 body[data-stopped] [data-retry-btn] { display: none; }
@@ -363,9 +374,10 @@ summary h2 { display: inline; }
   gap: 8px;
   cursor: pointer;
 }
-.check-row input[type="checkbox"] {
+.check-row input[type="checkbox"], .check-row input[type="radio"] {
   width: 18px;
   height: 18px;
+  flex: none;
   accent-color: var(--accent);
 }
 .input-compact { width: 180px; max-width: 100%; }
@@ -501,6 +513,7 @@ _HTML_BODY: Final[str] = """
           <span id="backup-badge" class="badge" hidden></span>
         </div>
         <p id="backup-status"></p>
+        <p id="backup-destination" hidden></p>
         <p id="backup-last" hidden></p>
         <p id="backup-scope" hidden></p>
         <p class="mono-box" id="backup-docs-command" hidden></p>
@@ -517,9 +530,65 @@ _HTML_BODY: Final[str] = """
         <p class="hint" id="backup-command-where" data-i18n="home.backup_where" hidden></p>
         <div class="row" id="row-backup-run">
           <button class="btn" id="btn-backup-run" data-i18n="home.backup_run" hidden></button>
+          <button type="button" class="btn" id="btn-backup-accept" aria-expanded="false"
+            aria-controls="backup-choice" data-i18n="home.backup_accept" hidden></button>
+          <button type="button" class="btn" id="btn-backup-choose" aria-expanded="false"
+            aria-controls="backup-choice" hidden></button>
         </div>
         <p class="hint" id="why-backup" hidden></p>
         <p id="backup-result" role="status"></p>
+        <div id="backup-choice" hidden>
+          <h3 id="backup-choice-title" tabindex="-1" data-i18n="backups.choose_title"></h3>
+          <p class="hint" data-i18n="backups.choose_intro"></p>
+          <div id="backup-dest-rows" tabindex="-1"></div>
+          <p class="hint" id="backup-dest-none" hidden></p>
+          <div class="row">
+            <button type="button" class="btn" id="btn-backup-dest-again"
+              data-i18n="backups.choose_again" hidden></button>
+          </div>
+          <label for="inp-backup-dest" data-i18n="backups.folder_label"></label>
+          <input type="text" id="inp-backup-dest" spellcheck="false" autocomplete="off"
+            aria-describedby="backup-dest-hint err-inp-backup-dest">
+          <p class="hint" id="backup-dest-hint" hidden></p>
+          <p class="field-error" id="err-inp-backup-dest" hidden></p>
+          <div class="row">
+            <button type="button" class="btn" id="btn-backup-dest-check"
+              data-i18n="backups.check_folder"></button>
+            <button type="button" class="btn" id="btn-backup-dest-cancel"
+              data-i18n="backups.cancel"></button>
+          </div>
+          <p id="backup-dest-status" role="status"></p>
+          <div id="backup-review" hidden>
+            <h3 id="backup-review-title" tabindex="-1"></h3>
+            <ul id="backup-review-facts"></ul>
+            <div id="row-backup-docs" hidden>
+              <label class="check-row"><input type="checkbox" id="chk-backup-docs"
+                aria-describedby="backup-docs-hint"><span id="backup-docs-label"></span></label>
+              <p class="hint" id="backup-docs-hint" data-i18n="backups.docs_hint"></p>
+            </div>
+            <fieldset id="backup-question" hidden>
+              <legend data-i18n="backups.uploads_question"></legend>
+              <label class="check-row"><input type="radio" name="backup-uploads"
+                id="rad-backup-uploads-yes"
+                aria-describedby="err-rad-backup-uploads-yes"><span
+                data-i18n="backups.uploads_yes"></span></label>
+              <label class="check-row"><input type="radio" name="backup-uploads"
+                id="rad-backup-uploads-no"
+                aria-describedby="err-rad-backup-uploads-yes"><span
+                data-i18n="backups.uploads_no"></span></label>
+              <p class="field-error" id="err-rad-backup-uploads-yes" hidden></p>
+            </fieldset>
+            <div id="row-backup-yes" hidden>
+              <label class="check-row"><input type="checkbox" id="chk-backup-yes"
+                aria-describedby="err-chk-backup-yes"><span id="backup-yes-label"></span></label>
+              <p class="field-error" id="err-chk-backup-yes" hidden></p>
+            </div>
+            <div class="row">
+              <button type="button" class="btn btn-primary" id="btn-backup-dest-save"
+                data-i18n="backups.use_folder"></button>
+            </div>
+          </div>
+        </div>
         <div class="row" id="row-backup-list" hidden>
           <button type="button" class="btn" id="btn-backup-list" aria-expanded="false"
             aria-controls="backup-list-view" data-i18n="backups.show"></button>
@@ -1063,6 +1132,8 @@ function progressText(path, method, body) {
   // The backup button has said its own sentence before the request, and the check of
   // an archive writes its own under the list.
   if (path === "/api/backup" || path === "/api/backup/verify") return "";
+  if (path === "/api/backup/destination/check") return i18nText("backups.checking_folder");
+  if (path === "/api/backup/destination") return i18nText("backups.saving_folder");
   if (path === "/api/compact-memory" && !data.dry_run) return i18nText("app.progress_compaction");
   if (method === "GET" || READING_PATHS.includes(path)) return i18nText("app.loading");
   return ACTION_LABEL
@@ -1104,7 +1175,9 @@ function showPanelStopped(key) {
   // No step can be taken from here: none is highlighted.
   showNextStep("");
   document.getElementById("home-cta-retry").hidden = true;
-  document.getElementById("btn-backup-run").className = "btn";
+  ["btn-backup-run", "btn-backup-accept", "btn-backup-choose"].forEach((id) => {
+    document.getElementById(id).className = "btn";
+  });
   document.getElementById("home-restart").hidden = true;
   // "Up to date" was true of the last answer, not of now.
   setBadge(document.getElementById("backup-badge"), "info", "");
@@ -1205,7 +1278,11 @@ const BACKUP_CHECK_LOCKED_IDS = [
   "btn-backup-verify",
   "btn-backup-run",
   "btn-backup-list",
-  "btn-backup-list-refresh"
+  "btn-backup-list-refresh",
+  "btn-backup-accept",
+  "btn-backup-choose",
+  "btn-backup-dest-check",
+  "btn-backup-dest-save"
 ];
 // The check buttons of the rows now drawn, locked as the other check button is.
 let ROW_CHECKS = [];
@@ -1407,6 +1484,10 @@ function setLockExplanation(el, reasonKey) {
 function clearLockExplanation(el) {
   el.removeAttribute("title");
   el.removeAttribute("aria-describedby");
+  // A description the page had given the control comes back with it.
+  if (el.dataset && el.dataset.describedBy) {
+    el.setAttribute("aria-describedby", el.dataset.describedBy);
+  }
   if (el.id === "btn-compact-apply") showLockHint("");
 }
 
@@ -1884,7 +1965,10 @@ const FIELD_INPUTS = {
   memory_vault_path: "inp-mem-vault",
   extra_read_vaults: "inp-extra-vaults",
   excluded_folders: "txt-excluded",
-  query_expansion: "txt-query-exp"
+  query_expansion: "txt-query-exp",
+  destination: "inp-backup-dest",
+  uploads: "rad-backup-uploads-yes",
+  accept: "chk-backup-yes"
 };
 
 function setFieldError(inputId, text) {
@@ -1984,6 +2068,11 @@ async function runAction(btn, fn) {
     document.getElementById("lang-select"),
     document.getElementById("chk-inbox-unreviewed"),
     document.getElementById("sel-inbox-since"),
+    // An answer changed now would be shown and not saved.
+    document.getElementById("rad-backup-uploads-yes"),
+    document.getElementById("rad-backup-uploads-no"),
+    document.getElementById("chk-backup-docs"),
+    document.getElementById("chk-backup-yes"),
     ...Array.from(document.querySelectorAll(".nav-btn, .list-item"))
   ].filter((el) => el && !el.disabled);
   extraControls.forEach((el) => { el.disabled = true; });
@@ -2004,6 +2093,9 @@ async function runAction(btn, fn) {
   } finally {
     buttons.forEach((b) => { b.disabled = false; });
     extraControls.forEach((el) => { el.disabled = false; });
+    // A proposal that arrived during the action was drawn locked.
+    const drawn = document.getElementById("backup-dest-rows");
+    if (drawn) Array.from(drawn.children || []).forEach((b) => { b.disabled = false; });
     if (btn && origText !== null && btn.textContent === pendingText) {
       btn.textContent = origText;
     }
@@ -4680,8 +4772,9 @@ function newerSentence(newer) {
 // The complete run that is newer than the copy named, and why it cannot be restored.
 function lostSentence(lost) {
   if (!lost) return "";
-  const key = lost.why === "missing"
+  let key = lost.why === "missing"
     ? "home.backup_last_missing" : "home.backup_last_refused";
+  if (lost.why === "other_disk") key = "home.backup_last_elsewhere";
   return formatText(i18nText(key),
     { date: formatWhen(lost.date), folder: lost.folder, why: backupWhy(lost.why) });
 }
@@ -4696,11 +4789,25 @@ function backupLastCopy(view) {
       { folder: view.earlier.folder });
   }
   const copy = view.last_copy;
-  // A new destination that holds nothing yet still has the copies of the earlier one.
-  const elsewhere = view.state === "waiting" && view.new_destination && copy;
-  if (!elsewhere && !BACKUP_COPY_STATES.includes(view.state)) return "";
+  // Waiting for a first run since the choice, a copy made before it is still on a disk.
+  const earlierCopy = view.state === "waiting" && copy;
+  if (!earlierCopy && !BACKUP_COPY_STATES.includes(view.state)) return "";
+  // A folder that is away cannot be looked into: the settings of this computer say what
+  // was written there last. A complete copy that is still found elsewhere comes first.
+  const usable = copy && !copy.why && !copy.missing && !copy.older;
+  const known = backupIsAway(view) && !(copy && copy.check_failed) && !usable &&
+    view.last_known;
+  if (known && known.other_disk) {
+    return formatText(i18nText("home.backup_last_elsewhere_away"),
+      { date: copyWhen(known.date), folder: known.folder });
+  }
+  if (known) {
+    return formatText(i18nText(known.only_local
+      ? "home.backup_last_local" : "home.backup_last_in"),
+    { date: copyWhen(known.date), folder: known.folder });
+  }
   if (copy) {
-    const words = { date: formatWhen(copy.date), folder: copy.folder,
+    const words = { date: copyWhen(copy.date), folder: copy.folder,
       light: copy.light_folder, why: copy.why ? backupWhy(copy.why) : "" };
     let key = copy.only_local ? "home.backup_last_local" : "home.backup_last_in";
     if (copy.without_history) key = "home.backup_last_light";
@@ -4710,6 +4817,7 @@ function backupLastCopy(view) {
       if (copy.light_folder) key = "home.backup_older_full_light";
     }
     if (copy.why) key = "home.backup_last_refused";
+    if (copy.why === "other_disk") key = "home.backup_last_elsewhere";
     if (copy.missing) key = "home.backup_last_missing";
     const failed = copy.check_failed && !copy.check_failed.said
       ? formatText(i18nText("home.backup_check_failed_copy"),
@@ -4721,7 +4829,7 @@ function backupLastCopy(view) {
       .filter(Boolean).join(" ");
   }
   if (view.last_complete) {
-    return formatText(i18nText("home.backup_last"), { date: formatWhen(view.last_complete) });
+    return formatText(i18nText("home.backup_last"), { date: copyWhen(view.last_complete) });
   }
   return i18nText("home.backup_last_none");
 }
@@ -4763,7 +4871,8 @@ function holdingSentence(holding) {
 const COPY_BADGES = {
   failed_check: ["error", "check_failed"], missing: ["warn", "missing"],
   unreachable: ["warn", "unreachable"], unknown: ["warn", "silent"],
-  unseen: ["warn", "silent"], denied: ["warn", "denied"], incomplete: ["warn", "incomplete"]
+  unseen: ["warn", "silent"], denied: ["warn", "denied"], incomplete: ["warn", "incomplete"],
+  other_disk: ["warn", "other_disk"]
 };
 
 function backupBadge(view) {
@@ -4776,7 +4885,9 @@ function backupBadge(view) {
     // below.
     if (view.state === "ok" && why) return COPY_BADGES[why];
   }
-  return [BACKUP_BADGES[view.state], view.state];
+  // A folder chosen again has had no run, which is not to have never run.
+  const again = view.state === "waiting" && view.has_archives;
+  return [BACKUP_BADGES[view.state], again ? "waiting_again" : view.state];
 }
 
 function setLine(id, text) {
@@ -4812,22 +4923,93 @@ function backupMissingNames(missing) {
   return formatText(i18nText("home.backup_missing_names"), { names: names });
 }
 
+// The date of a copy, with its age once it is no longer of today or yesterday.
+function copyWhen(value) {
+  const when = new Date(value);
+  const said = formatWhen(value);
+  if (!value || Number.isNaN(when.getTime())) return said;
+  const day = (date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const days = Math.round((day(new Date()) - day(when)) / 86400000);
+  return days < 2 ? said : pluralText("home.backup_when", days, { date: said });
+}
+
+// The folder is not there, whatever the reason: one state, and no alarm. An incomplete
+// backup keeps its own, which says what is missing.
+function backupIsAway(view) {
+  return Boolean(view.away) && view.state !== "incomplete";
+}
+
+// What to do about a folder that is not there, then what is known about it. No sentence
+// names a button that the card does not show.
+function backupAwayText(view, runShown, choosable) {
+  let key = "home.backup_away_plain";
+  if (runShown) key = choosable ? "home.backup_away" : "home.backup_away_run";
+  const light = view.destination && view.destination.light;
+  let fact = "";
+  if (view.away.normal) fact = i18nText("home.backup_away_normal");
+  else if (view.away.tried_at) {
+    fact = formatText(i18nText(light
+      ? "home.backup_away_tried_light" : "home.backup_away_tried"),
+    { date: formatWhen(view.away.tried_at) });
+  }
+  return [i18nText(key), fact].filter(Boolean).join(" ");
+}
+
+function backupDestinationText(view) {
+  const destination = view.destination;
+  if (!destination) return "";
+  let key = destination.synced ? "home.backup_to_synced" : "home.backup_to";
+  if (destination.light) key = "home.backup_to_light";
+  return formatText(i18nText(key),
+    { folder: destination.path, local: destination.local_folder });
+}
+
+// What a run did not find is there again: a fact of the past, and no alarm.
+function backupBackText(view) {
+  const light = view.destination && view.destination.light;
+  return [formatText(i18nText(light
+    ? "home.backup_away_tried_light" : "home.backup_away_tried"),
+  { date: formatWhen(view.back.tried_at) }), i18nText("home.backup_back")].join(" ");
+}
+
 function renderBackup(backup, readOnly) {
   const view = backup || { state: "none" };
   // Hidden until a state is read: a title over an empty card would say nothing.
   document.getElementById("backup-card").hidden = false;
   const status = document.getElementById("backup-status");
+  const away = backupIsAway(view);
+  const back = !away && view.state === "failed" && Boolean(view.back);
   // Only a failed run interrupts a screen reader; the other states are information.
-  if (view.state === "failed") status.setAttribute("role", "alert");
+  if (view.state === "failed" && !away && !back) status.setAttribute("role", "alert");
   else status.removeAttribute("role");
+  // Read-only mode refuses a choice; the server says when the card cannot offer one.
+  const choosable = Boolean(view.can_choose && !readOnly);
+  const wayOut = view.state === "failed" && !away ? view.way_out : null;
+  // With a button for it, the card gives no command to choose with.
+  const byButton = choosable && view.state === "none";
+  // The server refuses the run in read-only mode, and the banner says why. A run that
+  // cannot succeed before another choice is not offered either.
+  const runHidden = Boolean(view.command || view.command_hidden || view.state === "no_vault" ||
+    readOnly || wayOut === "accept" || wayOut === "destination" || view.unaccepted);
   let text;
-  if (view.state === "incomplete") {
+  if (away) {
+    text = backupAwayText(view, !runHidden, choosable);
+  } else if (back) {
+    text = backupBackText(view);
+  } else if (byButton) {
+    text = i18nText("home.backup_none_choose");
+  } else if (view.state === "incomplete") {
     text = pluralText("home.backup_incomplete", view.problems || 0, {
       date: backupDate(view.last_success) });
     if (view.late) text += " " + i18nText("home.backup_also_late");
     if (view.missing) text += " " + backupMissingNames(view.missing);
-  } else if (view.state === "waiting" && view.new_destination && view.last_copy) {
+    if (view.away) text += " " + backupAwayText(view, !runHidden, choosable);
+  } else if (view.state === "waiting" && view.new_destination &&
+    (view.last_copy || view.has_archives)) {
     text = i18nText("home.backup_new_destination");
+  } else if (view.state === "waiting" && view.new_destination === false) {
+    // The folder has records: that it holds archives is said only when one was seen in it.
+    text = i18nText(view.holds_here ? "home.backup_again" : "home.backup_none_since");
   } else {
     // The badge already says that a backup is up to date.
     const key = view.command_hidden ? view.state + "_no_command" : view.state;
@@ -4835,52 +5017,440 @@ function renderBackup(backup, readOnly) {
     text = said ? "" : formatText(i18nText("home.backup_" + key), {
       date: backupDate(view.last_error_at), reason: view.reason || "", old: view.old || "" });
   }
+  if (view.unaccepted) {
+    text = [text, i18nText("home.backup_unaccepted")].filter(Boolean).join(" ");
+  }
   // Writing the same text again would make a screen reader repeat the alert.
   if (status.textContent !== text) status.textContent = text;
-  const [kind, word] = backupBadge(view);
+  // A failed check of a copy stays in the badge: it is true with the disk away too.
+  const quiet = (away && "away") || (back && "back");
+  const [kind, word] = quiet && !(view.last_copy && view.last_copy.check_failed)
+    ? ["info", quiet] : backupBadge(view);
   setBadge(document.getElementById("backup-badge"), kind || "info",
     kind && !PANEL_STOPPED ? i18nText("home.backup_badge_" + word) : "");
-  document.getElementById("backup-card").setAttribute("data-state", view.state);
+  document.getElementById("backup-card").setAttribute("data-state", away ? "away" : view.state);
+  setLine("backup-destination", backupDestinationText(view));
   setLine("backup-last", backupLastCopy(view));
   let scope = view.documents_pending ? i18nText("home.backup_docs_pending") : "";
   if (view.documents_excluded) {
     scope = [i18nText(view.left_out_by_last_run
       ? "home.backup_docs_left_out" : "home.backup_docs_excluded"),
-    view.docs_command ? i18nText("home.backup_docs_run") : ""].filter(Boolean).join(" ");
+    view.docs_command
+      ? i18nText(choosable ? "home.backup_docs_choose" : "home.backup_docs_run") : ""]
+      .filter(Boolean).join(" ");
   }
   setLine("backup-scope", scope);
-  setDocsCommand(view.docs_command || "");
+  const docsCommand = choosable ? "" : view.docs_command || "";
+  setDocsCommand(docsCommand);
   const emptied = document.getElementById("backup-emptied");
   emptied.textContent = (view.emptied || []).join(" ");
   emptied.hidden = !emptied.textContent;
   const command = document.getElementById("backup-command");
-  command.textContent = view.command || "";
-  command.hidden = !view.command;
+  const shownCommand = byButton ? "" : view.command || "";
+  command.textContent = shownCommand;
+  command.hidden = !shownCommand;
   // A folder name that cannot be shown gives a notice in place of the command.
-  const copyable = Boolean(view.command) && !view.command_is_notice;
-  const docsCopyable = Boolean(view.docs_command) && !view.docs_command_is_notice;
+  const copyable = Boolean(shownCommand) && !view.command_is_notice;
+  const docsCopyable = Boolean(docsCommand) && !view.docs_command_is_notice;
   document.getElementById("btn-copy-backup-command").hidden = !copyable;
   document.getElementById("btn-copy-docs-command").hidden = !docsCopyable;
   document.getElementById("backup-command-where").hidden = !(copyable || docsCopyable);
   document.getElementById("backup-help-link").setAttribute("href", BACKUP_HELP_URL.replace(
     "{lang}", document.documentElement.lang === "fr" ? "fr" : "en"));
   const run = document.getElementById("btn-backup-run");
-  // The server refuses the run in read-only mode, and the banner says why.
-  run.hidden = Boolean(
-    view.command || view.command_hidden || view.state === "no_vault" || readOnly);
-  run.textContent = i18nText(view.state === "failed" ? "home.backup_retry" : "home.backup_run");
-  run.className = BACKUP_ATTENTION.includes(view.state) || view.documents_pending
+  run.hidden = runHidden;
+  const retry = view.state === "failed" && !away && !back;
+  run.textContent = i18nText(retry ? "home.backup_retry" : "home.backup_run");
+  // A folder chosen and never written to: running is the next thing to do.
+  const due = BACKUP_ATTENTION.includes(view.state) || view.state === "waiting";
+  run.className = !away && (due || view.documents_pending) ? "btn btn-primary" : "btn";
+  // What to do with the disk is read with the button, before it is pressed.
+  if (view.away) {
+    run.dataset.describedBy = "backup-status";
+    run.setAttribute("aria-describedby", "backup-status");
+  } else if (run.dataset.describedBy) {
+    delete run.dataset.describedBy;
+    run.removeAttribute("aria-describedby");
+  }
+  const accept = document.getElementById("btn-backup-accept");
+  accept.hidden = !(choosable && (wayOut === "accept" || view.unaccepted));
+  accept.className = "btn btn-primary";
+  const choose = document.getElementById("btn-backup-choose");
+  choose.hidden = !choosable;
+  const chooseKey = view.state === "none" ? "home.backup_choose" : "home.backup_change";
+  choose.setAttribute("data-i18n", chooseKey);
+  choose.textContent = i18nText(chooseKey);
+  choose.className = view.state === "none" || wayOut === "destination"
     ? "btn btn-primary" : "btn";
+  // An open block would keep its yes box with no button left to close it.
+  if (!choosable) forgetBackupChoice();
   // A row whose button is hidden would still leave its gap in the card.
   const listable = BACKUP_LIST_STATES.includes(view.state);
   document.getElementById("row-backup-list").hidden = !listable;
   // An open list would keep its rows and command with no button left to close it.
   if (!listable) forgetBackupList();
-  ["copy-docs-command", "copy-backup-command", "backup-run"].forEach((name) => {
+  ["copy-docs-command", "copy-backup-command"].forEach((name) => {
     document.getElementById("row-" + name).hidden =
       document.getElementById("btn-" + name).hidden;
   });
+  document.getElementById("row-backup-run").hidden =
+    run.hidden && accept.hidden && choose.hidden;
   if (STATE_OLD && !PANEL_STOPPED) markBackupOld();
+}
+
+// Where the backups go, chosen from the card. The server decides and stores; the page
+// shows the facts of one folder and sends the answers given for that folder only.
+let BACKUP_CHOICE = null;
+let BACKUP_REVIEW = null;
+let BACKUP_CHOICE_ASKED = 0;
+// A check answers only for the screen it was asked from.
+let BACKUP_REVIEW_ASKED = 0;
+let BACKUP_CHOICE_OPENER = "btn-backup-choose";
+const BACKUP_OPENERS = ["btn-backup-accept", "btn-backup-choose"];
+// The check is no longer that of the settings: it runs again and asks for a new yes.
+const BACKUP_CHECK_AGAIN = ["choice_changed", "backup_settings_changed"];
+
+function forgetBackupReview() {
+  BACKUP_REVIEW = null;
+  BACKUP_REVIEW_ASKED += 1;
+  document.getElementById("backup-review").hidden = true;
+  ["chk-backup-yes", "chk-backup-docs", "rad-backup-uploads-yes", "rad-backup-uploads-no"]
+    .forEach((id) => { document.getElementById(id).checked = false; });
+  document.getElementById("backup-dest-status").textContent = "";
+}
+
+function forgetBackupChoice() {
+  BACKUP_CHOICE = null;
+  BACKUP_CHOICE_ASKED += 1;
+  forgetBackupReview();
+  document.getElementById("backup-choice").hidden = true;
+  BACKUP_OPENERS.forEach((id) => {
+    document.getElementById(id).setAttribute("aria-expanded", "false");
+  });
+  document.getElementById("inp-backup-dest").value = "";
+  document.getElementById("backup-dest-rows").replaceChildren();
+  document.getElementById("btn-backup-dest-again").hidden = true;
+}
+
+function closeBackupChoice() {
+  forgetBackupChoice();
+  const opener = document.getElementById(BACKUP_CHOICE_OPENER);
+  (opener.hidden ? document.getElementById("btn-backup-choose") : opener).focus();
+}
+
+function openBackupChoice(openerId) {
+  const view = (APP_STATE && APP_STATE.backup) || {};
+  forgetBackupChoice();
+  BACKUP_CHOICE_OPENER = openerId;
+  ["inp-backup-dest", "rad-backup-uploads-yes", "chk-backup-yes"].forEach(clearFieldError);
+  const field = document.getElementById("inp-backup-dest");
+  field.value = view.destination ? view.destination.path : "";
+  document.getElementById("backup-choice").hidden = false;
+  BACKUP_OPENERS.forEach((id) => {
+    document.getElementById(id).setAttribute("aria-expanded", "true");
+  });
+  loadBackupProposals();
+  // The same folder, to be accepted: it is looked at without another press.
+  if (openerId === "btn-backup-accept") runAction(null, () => checkBackupFolder(false));
+  else document.getElementById("backup-choice-title").focus();
+}
+
+// Outside the lock of the actions: a silent drive can hold this answer for a long time,
+// and the field stays usable meanwhile. "again" says aloud a search the person asked for.
+async function loadBackupProposals(again) {
+  BACKUP_CHOICE_ASKED += 1;
+  const asked = BACKUP_CHOICE_ASKED;
+  const status = document.getElementById("backup-dest-status");
+  BACKUP_CHOICE = null;
+  renderBackupProposals();
+  if (again) status.textContent = i18nText("backups.choose_loading");
+  let out;
+  try {
+    out = await apiCall("/api/backup/destinations", "GET", null, true);
+  } catch (err) {
+    if (asked === BACKUP_CHOICE_ASKED) {
+      if (again) status.textContent = i18nText("app.load_failed");
+      // Kept: a card drawn again must not say that a search is still running.
+      BACKUP_CHOICE = { failed: true };
+      renderBackupProposals();
+    }
+    return;
+  }
+  if (asked !== BACKUP_CHOICE_ASKED) return;
+  BACKUP_CHOICE = out;
+  renderBackupProposals();
+  if (!again) return;
+  status.textContent = out.rows.length
+    ? pluralText("backups.choose_found", out.rows.length, {})
+    : backupRefusedSentence(out) || i18nText("backups.choose_none");
+}
+
+// What the policy refuses is said: a list without it would send the person after disks.
+function backupRefusedSentence(list) {
+  if (!list.refused) return "";
+  const count = list.refused.count;
+  const words = { roots: list.refused.roots };
+  // Beside proposals, what is refused is not on the screen.
+  return list.rows.length
+    ? pluralText("backups.choose_refused_more", count, words)
+    : pluralText("backups.choose_refused", count, words);
+}
+
+function backupProposal(row) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn choice-btn";
+  button.textContent = formatText(i18nText(row.current
+    ? "backups.choose_row_current" : "backups.choose_row"),
+  { kind: i18nText("backups.kind_" + row.kind), path: row.path });
+  button.disabled = BUSY;
+  button.addEventListener("click", () => {
+    // A folder written under a running check would not be the one it answers for.
+    if (BUSY) {
+      setStatus(i18nText("app.busy"));
+      return;
+    }
+    // What was read of another folder is gone before anything else happens.
+    forgetBackupReview();
+    document.getElementById("inp-backup-dest").value = row.path;
+    runAction(button, () => checkBackupFolder(false));
+  });
+  return button;
+}
+
+function renderBackupProposals() {
+  const list = BACKUP_CHOICE;
+  const box = document.getElementById("backup-dest-rows");
+  if (list && list.failed) {
+    renderLoadFailure(box, loadBackupProposals);
+    document.getElementById("btn-backup-dest-again").removeAttribute("aria-disabled");
+    setLine("backup-dest-none", "");
+    setLine("backup-dest-hint", "");
+    return;
+  }
+  if (list) box.replaceChildren(...list.rows.map(backupProposal));
+  else box.textContent = i18nText("backups.choose_loading");
+  // A locked disk is left out of the list without a word: say what to do about one.
+  const refused = list ? backupRefusedSentence(list) : "";
+  let none = "";
+  if (list && list.look_again) {
+    if (list.rows.length) none = i18nText("backups.choose_missing");
+    else if (!refused) none = i18nText("backups.choose_none");
+  }
+  setLine("backup-dest-none", [refused, none].filter(Boolean).join(" "));
+  // Kept while a search runs: a button that goes takes the keyboard focus with it.
+  const again = document.getElementById("btn-backup-dest-again");
+  if (list) {
+    again.hidden = !list.look_again;
+    again.removeAttribute("aria-disabled");
+  } else {
+    again.setAttribute("aria-disabled", "true");
+  }
+  setLine("backup-dest-hint", list
+    ? formatText(i18nText("backups.folder_hint"), { example: list.example }) : "");
+}
+
+function backupUploadsAnswer() {
+  if (document.getElementById("rad-backup-uploads-yes").checked) return true;
+  return document.getElementById("rad-backup-uploads-no").checked ? false : null;
+}
+
+// "keep" checks the folder on screen again with the answers given for it; anything else
+// is a folder for which nothing has been answered.
+async function checkBackupFolder(keep) {
+  const field = document.getElementById("inp-backup-dest");
+  const last = keep ? BACKUP_REVIEW : null;
+  const body = {
+    destination: last ? last.folder : field.value,
+    answered_for: last ? last.folder : null,
+    uploads: last ? backupUploadsAnswer() : null,
+    documents: last && last.documents
+      ? document.getElementById("chk-backup-docs").checked : null
+  };
+  forgetBackupReview();
+  const asked = BACKUP_REVIEW_ASKED;
+  field.disabled = true;
+  let out;
+  try {
+    out = await apiCall("/api/backup/destination/check", "POST", body);
+  } finally {
+    field.disabled = false;
+  }
+  // Closed meanwhile: another vault, or read-only mode.
+  if (document.getElementById("backup-choice").hidden || asked !== BACKUP_REVIEW_ASKED) return;
+  BACKUP_REVIEW = out;
+  renderBackupReview();
+  document.getElementById("backup-dest-status").textContent =
+    i18nText("backups.checked_folder");
+  focusAfterAction(document.getElementById("backup-review-title"));
+  bringIntoView("backup-review-title");
+}
+
+// One sentence for each former folder, with its own count.
+function leftBehindSentences(left) {
+  return (left ? [left, ...(left.others || [])] : []).map((place) =>
+    pluralText("backups.review_left_behind", place.count, { folder: place.folder }));
+}
+
+// Each sentence only when it is true of this folder.
+function backupReviewFacts(review) {
+  const say = (key, words) => formatText(i18nText(key), words || {});
+  const facts = [
+    review.exists ? "" : say("backups.review_create"),
+    review.moved ? say("backups.review_moved") : "",
+    review.other_disk
+      ? pluralText("backups.review_other_disk", review.other_disk.count, {}) : "",
+    pluralText("backups.review_files", review.files, { size: archiveSize(review.bytes) }),
+    say("backups.review_kept", { count: review.kept }),
+    say("backups.review_" + review.kind)
+  ];
+  if (review.synced) {
+    // Always said: the yes covers the histories, found today or later.
+    facts.push(say(review.git ? "backups.review_git_found" : "backups.review_git_none"));
+    if (review.light) {
+      facts.push(say("backups.review_light", { local: review.local_folder }));
+    } else if (review.local_refused) {
+      facts.push(say("backups.review_local_refused"));
+    } else if (review.with_history) {
+      facts.push(say("backups.review_history"));
+    }
+    facts.push(review.secrets
+      ? pluralText("backups.review_secrets", review.secrets, {})
+      : say("backups.review_secrets_none"), say("backups.review_searched"));
+  }
+  const documents = review.documents;
+  if (review.synced && documents && documents.chosen && !documents.count) {
+    facts.push(say("backups.review_docs_later"));
+  }
+  facts.push(...leftBehindSentences(review.left_behind));
+  if (review.local_stay) {
+    facts.push(say("backups.review_local_stay", { local: review.local_stay }));
+  }
+  if (review.replaced.length) {
+    facts.push(say("backups.review_replaced", { vaults: review.replaced.join(", ") }));
+  }
+  return facts.filter(Boolean);
+}
+
+function renderBackupReview() {
+  const review = BACKUP_REVIEW;
+  document.getElementById("backup-review").hidden = !review;
+  if (!review) return;
+  document.getElementById("backup-review-title").textContent =
+    formatText(i18nText("backups.review_title"), { folder: review.folder });
+  document.getElementById("backup-review-facts").replaceChildren(
+    ...backupReviewFacts(review).map((fact) => {
+      const line = document.createElement("li");
+      line.textContent = fact;
+      return line;
+    }));
+  const documents = review.documents;
+  document.getElementById("row-backup-docs").hidden = !documents;
+  if (documents) {
+    document.getElementById("chk-backup-docs").checked = documents.chosen;
+    document.getElementById("backup-docs-label").textContent = documents.count
+      ? pluralText("backups.docs_label", documents.count,
+        { size: archiveSize(documents.bytes) })
+      : i18nText("backups.docs_label_none");
+  }
+  document.getElementById("backup-question").hidden = !review.question;
+  document.getElementById("rad-backup-uploads-yes").checked = review.uploads === true;
+  document.getElementById("rad-backup-uploads-no").checked = review.uploads === false;
+  document.getElementById("row-backup-yes").hidden = !review.needs_yes;
+  // Never ticked in advance, and unticked again whenever its sentence is written anew.
+  document.getElementById("chk-backup-yes").checked = false;
+  document.getElementById("backup-yes-label").textContent =
+    formatText(i18nText("backups.yes_label"), { folder: review.folder });
+}
+
+async function saveBackupFolder() {
+  const review = BACKUP_REVIEW;
+  if (!review) return;
+  // What is saved is what the screen shows: an answer changed since the check is checked.
+  const documentsShown = document.getElementById("chk-backup-docs").checked;
+  if ((review.question && backupUploadsAnswer() !== review.uploads) ||
+      (review.documents && documentsShown !== review.documents.chosen)) {
+    await checkBackupFolder(true);
+    return;
+  }
+  if (review.question && review.uploads === null) {
+    setFieldError("rad-backup-uploads-yes", i18nText("backups.answer_required"));
+    return;
+  }
+  const yes = document.getElementById("chk-backup-yes");
+  if (review.needs_yes && !yes.checked) {
+    setFieldError("chk-backup-yes", i18nText("backups.yes_required"));
+    return;
+  }
+  let out;
+  try {
+    out = await apiCall("/api/backup/destination", "POST", {
+      destination: review.folder,
+      answered_for: review.folder,
+      uploads: review.uploads,
+      documents: review.documents ? review.documents.chosen : null,
+      accept: Boolean(review.needs_yes && yes.checked),
+      settings_hash: review.settings_hash,
+      review: review.review
+    });
+  } catch (err) {
+    if (BACKUP_CHECK_AGAIN.includes(err.code)) {
+      await refreshState();
+      // Another vault has closed the block: there is no folder left to check again.
+      if (BACKUP_REVIEW && !document.getElementById("backup-choice").hidden) {
+        await checkBackupFolder(true);
+      }
+      err.warn = true;
+    }
+    throw err;
+  }
+  let stale = "";
+  try {
+    await refreshState();
+  } catch (err) {
+    stale = i18nText("vaults.page_not_reloaded");
+  }
+  forgetBackupChoice();
+  const said = [formatText(i18nText("backups.saved"), { folder: out.folder }),
+    out.moved ? i18nText("backups.review_moved") : "",
+    ...leftBehindSentences(out.left_behind)].filter(Boolean).join(" ");
+  document.getElementById("backup-result").textContent = said;
+  const short = formatText(i18nText("backups.saved_short"), { folder: out.folder });
+  setStatus([short, stale].filter(Boolean).join(" "), stale ? "warn" : undefined);
+  const run = document.getElementById("btn-backup-run");
+  focusAfterAction(run.hidden ? document.getElementById("btn-backup-choose") : run);
+}
+
+function wireBackupChoice() {
+  BACKUP_OPENERS.forEach((id) => {
+    document.getElementById(id).addEventListener("click", () => {
+      if (!BUSY) openBackupChoice(id);
+    });
+  });
+  const field = document.getElementById("inp-backup-dest");
+  const check = document.getElementById("btn-backup-dest-check");
+  check.addEventListener("click", () => runAction(check, () => checkBackupFolder(false)));
+  field.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter") return;
+    ev.preventDefault();
+    runAction(check, () => checkBackupFolder(false));
+  });
+  // The facts on screen are those of the folder that was typed before.
+  field.addEventListener("input", forgetBackupReview);
+  ["chk-backup-docs", "rad-backup-uploads-yes", "rad-backup-uploads-no"].forEach((id) => {
+    document.getElementById(id).addEventListener("change",
+      () => runAction(null, () => checkBackupFolder(true)));
+  });
+  document.getElementById("chk-backup-yes").addEventListener("change",
+    () => clearFieldError("chk-backup-yes"));
+  const save = document.getElementById("btn-backup-dest-save");
+  save.addEventListener("click", () => runAction(save, saveBackupFolder));
+  const again = document.getElementById("btn-backup-dest-again");
+  again.addEventListener("click", () => {
+    if (again.getAttribute("aria-disabled") !== "true") loadBackupProposals(true);
+  });
+  document.getElementById("btn-backup-dest-cancel")
+    .addEventListener("click", closeBackupChoice);
 }
 
 // The list of archives of the backup card. The folders are looked at by the server only for
@@ -4893,7 +5463,8 @@ const STATUS_MAX_CHARS = 200;
 const BACKUP_ROWS_SHOWN = 5;
 const BACKUP_LIST_STATES = ["ok", "late", "failed", "incomplete", "waiting"];
 const PRESENCE_BADGES = {
-  present: "ok", missing: "error", unreachable: "warn", denied: "warn", unknown: "info"
+  present: "ok", missing: "error", unreachable: "warn", denied: "warn", unknown: "info",
+  other_disk: "info"
 };
 // Steps of 1024, as "datacron backup list" counts them: one archive has one size.
 const SIZE_STEP = 1024;
@@ -5370,8 +5941,11 @@ async function runBackupNow() {
   }
   // The card shows the command with its copy button: the answer of the run says the fact.
   const command = APP_STATE && APP_STATE.backup && APP_STATE.backup.docs_command;
+  const short = document.getElementById("btn-backup-choose").hidden
+    ? "home.backup_documents_left_out_short" : "home.backup_documents_left_out_choose";
   const notices = (out.notices || []).map((notice) => command && notice.includes(command)
-    ? i18nText("home.backup_documents_left_out_short") : notice);
+    ? i18nText(short) : notice);
+  if (out.eject) notices.push(i18nText("home.backup_eject"));
   result.textContent = [text, ...notices].join(" ");
   setStatus(text);
 }
@@ -5487,6 +6061,7 @@ function renderState(state) {
     });
     emptyResultsList();
     forgetBackupList();
+    forgetBackupChoice();
     REPAIRED.clear();
   }
   // Another vault has another journal: the count of the previous one does not follow.
@@ -5867,7 +6442,9 @@ async function savePreferences(preferences) {
 }
 
 // The card mixes catalog sentences with ones the server wrote: it is asked for them again.
-async function redrawBackup() {
+// "language" draws the open block again too. The end of a check does not: it would take
+// the focus from a proposal and untick the yes of a review that has not changed.
+async function redrawBackup(language) {
   // This can run beside an action: a late answer must not cover a newer state.
   const shown = APP_STATE;
   try {
@@ -5886,6 +6463,11 @@ async function redrawBackup() {
   // Written in the previous language.
   document.getElementById("backup-result").textContent = "";
   renderBackup(APP_STATE.backup, APP_STATE.read_only);
+  if (language && !document.getElementById("backup-choice").hidden) {
+    document.getElementById("backup-dest-status").textContent = "";
+    renderBackupProposals();
+    renderBackupReview();
+  }
 }
 
 // The language chosen in this window when saving it was refused.
@@ -5947,7 +6529,7 @@ async function applyLanguage(res, lang) {
     renderHome(APP_STATE);
     renderMemoryHint(APP_STATE);
     renderVersion(APP_STATE);
-    await redrawBackup();
+    await redrawBackup(true);
     populateAllChoiceSelects(APP_STATE, true);
     applyDurabilityLocks(serverGates());
     if (MCP_SETUP_CACHE) renderMcpSetup(MCP_SETUP_CACHE);
@@ -6785,6 +7367,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!BUSY) setStatus(i18nText("home.backup_running"));
     runAction(backupBtn, runBackupNow);
   });
+  wireBackupChoice();
   const listBtn = document.getElementById("btn-backup-list");
   listBtn.addEventListener("click", () => {
     // A second press closes the view: no folder is looked at for that.
