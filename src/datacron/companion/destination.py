@@ -41,6 +41,7 @@ from datacron.backup.configure import (
     count_secrets,
     histories_accepted,
     holds_git_history,
+    holds_its_archives,
     kept_options,
     left_behind,
     left_out,
@@ -49,6 +50,7 @@ from datacron.backup.configure import (
     migrated_backups,
     settings_for_choice,
     store_choice,
+    written_there,
 )
 from datacron.backup.destinations import (
     ASKED_LOOK_SECONDS,
@@ -202,6 +204,8 @@ class _Spot:
     found: dict[str, int]
     # The former folders that still answer with the mark of this one: it is a copy.
     copied: frozenset[str] = frozenset()
+    # The archives without a mark that the folder they are recorded in does not hold.
+    unheld: frozenset[str] = frozenset()
 
 
 def _first_missing(folder: Path) -> Path:
@@ -307,17 +311,6 @@ def _example() -> str:
     return _EXAMPLE_PARENTS.get(_platform(), _EXAMPLE_PARENT_OTHER) + BACKUPS_SUBFOLDER
 
 
-def _written_there(held: BackupProfile) -> list[ArchiveRecord]:
-    """Return the archives recorded in the folder prepared for the held backup."""
-    return [
-        record
-        for record in held.archives
-        if record.kind == KIND_DESTINATION
-        and record.directory == held.destination
-        and record.destination_id in ("", held.destination_id)
-    ]
-
-
 def _of_marked_disk(held: BackupProfile, marker: str | None) -> list[ArchiveRecord]:
     """Return the archives written in the folder that carries ``marker``, wherever recorded.
 
@@ -340,8 +333,17 @@ def _of_marked_disk(held: BackupProfile, marker: str | None) -> list[ArchiveReco
     ]
 
 
-def _still_answering(folder: Path, directories: tuple[str, ...], marker: str) -> frozenset[str]:
-    """Name the former folders that carry ``marker`` while ``folder`` carries it too."""
+def _look_back(
+    folder: Path,
+    directories: tuple[str, ...],
+    marker: str | None,
+    unmarked: tuple[tuple[str, str], ...],
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Look at the folders where archives of ``folder`` are recorded.
+
+    Return those of ``directories`` that carry ``marker`` while ``folder`` carries it
+    too, and the names of ``unmarked``, directory and name, that are not where recorded.
+    """
     answering: set[str] = set()
     for directory in directories:
         try:
@@ -350,38 +352,60 @@ def _still_answering(folder: Path, directories: tuple[str, ...], marker: str) ->
                 answering.add(directory)
         except (OSError, ValueError):  # not there, or a locked volume
             continue
-    return frozenset(answering)
+    unheld: set[str] = set()
+    for directory, name in unmarked:
+        try:
+            held = (Path(directory) / name).is_file()
+        except (OSError, ValueError):
+            held = False
+        if not held:
+            unheld.add(name)
+    return frozenset(answering), frozenset(unheld)
 
 
 def _with_copies(held: BackupProfile | None, spot: _Spot) -> _Spot:
-    """Look for the former folders that the chosen one is only a copy of."""
-    if held is None or spot.marker is None:
+    """Look for the former folders that the chosen one is only a copy of.
+
+    The same look asks for the archives without a mark that are found in the chosen
+    folder: those their recorded folder does not hold came with the disk.
+    """
+    if held is None:
         return spot
+    folder = str(spot.folder)
     former = {record.directory for record in _of_marked_disk(held, spot.marker)}
-    if spot.marker == held.destination_id:
+    if spot.marker is not None and spot.marker == held.destination_id:
         former.add(held.destination)
-    former.discard(str(spot.folder))
-    if not former:
+    former.discard(folder)
+    unmarked = tuple(
+        sorted(
+            (record.directory, record.name)
+            for record in held.archives
+            if record.kind == KIND_DESTINATION
+            and record.destination_id == ""
+            and record.directory != folder
+            and spot.found.get(record.name) == record.size
+        )
+    )
+    if not former and not unmarked:
         return spot
     directories = tuple(sorted(former))
-    copied = bounded_look(
-        ("former", str(spot.folder), spot.marker, *directories),
-        partial(_still_answering, spot.folder, directories, spot.marker),
+    looked = bounded_look(
+        ("former", folder, spot.marker or "", *directories, *(x for row in unmarked for x in row)),
+        partial(_look_back, spot.folder, directories, spot.marker, unmarked),
         seconds=ASKED_LOOK_SECONDS,
     )
-    return replace(spot, copied=copied or frozenset())
+    if looked is None:
+        return spot
+    return replace(spot, copied=looked[0], unheld=looked[1])
 
 
 def _is_other_disk(held: BackupProfile, spot: _Spot) -> bool:
-    """Whether the stored path now leads elsewhere than to the folder prepared.
-
-    A folder that only lost its mark still holds its archives.
-    """
+    """Whether the stored path now leads elsewhere than to the folder prepared."""
     return (
         held.destination == str(spot.folder)
         and bool(held.destination_id)
         and spot.marker != held.destination_id
-        and not any(record.name in spot.found for record in _written_there(held))
+        and not holds_its_archives(held, spot.found)
     )
 
 
@@ -442,6 +466,9 @@ class _Chosen:
             sources.include_documents,
             self.with_history,
             self.git,
+            # A former folder that stops answering changes what a save would do.
+            _moved(self),
+            _left_in_former(self),
         ]
         return hashlib.sha256(json.dumps(facts).encode("utf-8")).hexdigest()
 
@@ -524,11 +551,12 @@ def _carried(chosen: _Chosen) -> frozenset[str]:
     held = chosen.held
     if held is None:
         return frozenset()
-    found = chosen.spot.found
+    spot = chosen.spot
+    unmarked = [record for record in held.archives if record.name in spot.unheld]
     return frozenset(
         record.name
-        for record in _of_marked_disk(held, chosen.spot.marker)
-        if record.directory not in chosen.spot.copied and found.get(record.name) == record.size
+        for record in (*_of_marked_disk(held, spot.marker), *unmarked)
+        if record.directory not in spot.copied and spot.found.get(record.name) == record.size
     )
 
 
@@ -556,7 +584,7 @@ def _not_in_this_disk(chosen: _Chosen) -> dict[str, int] | None:
     """Count the recorded archives that another disk under the stored path does not hold."""
     if chosen.held is None or not chosen.other_disk:
         return None
-    count = len(_written_there(chosen.held))
+    count = len(written_there(chosen.held))
     return {"count": count} if count else None
 
 

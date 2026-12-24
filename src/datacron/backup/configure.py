@@ -18,7 +18,7 @@ Nothing here prints or asks: the command and the panel each say it in their own 
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -26,7 +26,13 @@ from typing import Final
 
 from datacron.backup import BackupError
 from datacron.backup.archive import Problem, holds_git
-from datacron.backup.destinations import check_destination, is_network_path, require_marked
+from datacron.backup.destinations import (
+    check_destination,
+    is_network_path,
+    mark_destination,
+    marker_of,
+    require_marked,
+)
 from datacron.backup.layout import (
     VaultSources,
     iter_history,
@@ -314,6 +320,47 @@ def left_behind(profile: BackupProfile, folder: Path) -> list[ArchiveRecord]:
     ]
 
 
+def written_there(held: BackupProfile) -> list[ArchiveRecord]:
+    """Return the archives recorded in the folder prepared for the held backup."""
+    return [
+        record
+        for record in held.archives
+        if record.kind == "destination"
+        and record.directory == held.destination
+        and record.destination_id in ("", held.destination_id)
+    ]
+
+
+def holds_its_archives(held: BackupProfile, found: Mapping[str, int]) -> bool:
+    """Whether a folder where ``found`` sizes were read holds an archive written in it.
+
+    A folder that only lost its mark still holds its archives: it is the same folder.
+    """
+    return any(found.get(record.name) == record.size for record in written_there(held))
+
+
+def mark_chosen(held: BackupProfile | None, folder: Path) -> tuple[str, bool | None]:
+    """Mark ``folder`` and return its id, with whether it is known to be the held one.
+
+    Read before the mark is written: a folder that only lost it is still the same.
+    """
+    same = True if _only_lost_its_mark(held, folder) else None
+    return mark_destination(folder), same
+
+
+def _only_lost_its_mark(held: BackupProfile | None, folder: Path) -> bool:
+    """Whether ``folder`` is the held one without its mark, its archives still in it."""
+    if held is None or held.destination != str(folder) or marker_of(folder) is not None:
+        return False
+    found: dict[str, int] = {}
+    for record in written_there(held):
+        try:
+            found[record.name] = (folder / record.name).stat().st_size
+        except OSError:  # not there, or a locked volume
+            continue
+    return holds_its_archives(held, found)
+
+
 def _still_expected(profile: BackupProfile, sources: VaultSources) -> list[str]:
     """Keep what is known to hold files, for the same vault and the folders still listed."""
     memory = None if sources.memory_root is None else str(sources.memory_root)
@@ -360,9 +407,10 @@ def _configured(
         for record in there:
             if record.destination_id == profile.destination_id:
                 record.destination_id = chosen.destination_id
-    for record in profile.archives:  # found on the same disk under its new path
+    for record in profile.archives:  # found in the chosen folder, recorded elsewhere
         if record.kind == "destination" and record.name in carried:
             record.directory = str(chosen.folder)
+            record.destination_id = chosen.destination_id
     if same_folder is None:
         same_folder = profile.destination == str(chosen.folder)
     if not same_folder:

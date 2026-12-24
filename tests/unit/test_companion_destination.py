@@ -1417,6 +1417,29 @@ def test_the_diagnosis_does_not_say_that_a_backup_with_archives_saved_nothing(
     assert _card(panel)["has_archives"] is True
 
 
+# What the command line, the page load and the save say of the same disk
+
+
+@pytest.mark.parametrize("stamped", [True, False])
+def test_the_command_keeps_the_archives_of_a_folder_that_lost_its_mark(
+    vaults: Vaults, panel: Path, tmp_path: Path, stamped: bool
+) -> None:
+    folder, moved = _folders(tmp_path, "disk", "letter")
+    _configure(vaults, folder)
+    _back_up(panel)
+    if not stamped:
+        _strip_marks()
+    (folder / destinations.MARKER_NAME).unlink()
+
+    _configure(vaults, folder)
+    _swap(folder, tmp_path / "drawer")
+
+    assert _card(panel)["last_known"]["other_disk"] is False
+
+    _swap(tmp_path / "drawer", moved)
+    assert _answered(panel, moved, uploads=False)["left_behind"] is None
+
+
 def test_the_card_knows_the_other_disk_after_a_run_that_failed_otherwise(
     vaults: Vaults, panel: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1440,3 +1463,42 @@ def test_the_card_knows_the_other_disk_after_a_run_that_failed_otherwise(
 
     assert view["state"] == "failed"
     assert view["last_copy"]["newer"]["why"] == "other_disk"
+
+
+def test_a_save_after_the_original_left_is_not_the_reviewed_one(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    former, copy = _folders(tmp_path, "disk", "bigger")
+    _configure(vaults, former)
+    _back_up(panel)
+    shutil.copytree(former, copy)
+    review = _answered(panel, copy, uploads=False)
+    _swap(former, tmp_path / "drawer")
+
+    refusal = _refused(lambda: _save(panel, review))
+
+    assert refusal.code == "choice_changed"
+    assert _directories() == [str(former)]
+
+
+@pytest.mark.parametrize("original", [False, True])
+def test_archives_without_a_mark_follow_a_disk_left_before(
+    vaults: Vaults, panel: Path, tmp_path: Path, original: bool
+) -> None:
+    former, between, moved = _folders(tmp_path, "e", "between", "f")
+    _configure(vaults, former)
+    _back_up(panel)
+    _choose_folder(panel, between)
+    _strip_marks()  # as an earlier version left them
+    if original:  # the former folder still holds it: the chosen one is a copy
+        shutil.copytree(former, moved)
+    else:
+        former.rename(moved)
+
+    review = _answered(panel, moved, uploads=False)
+    saved = _save(panel, review)
+
+    left = {"count": 1, "folder": str(former)} if original else None
+    assert review["left_behind"] == saved["left_behind"] == left
+    assert _directories() == [str(former if original else moved)]
+    assert _card(panel)["new_destination"] is original

@@ -54,6 +54,7 @@ from datacron.backup.configure import (
     left_behind,
     left_out,
     local_copy_refused,
+    mark_chosen,
     marked_destination,
     measure_run,
     migrated_backups,
@@ -66,7 +67,6 @@ from datacron.backup.destinations import (
     Suggestion,
     is_network_path,
     is_synced,
-    mark_destination,
     require_marked,
     resolve_destination,
     same_volume,
@@ -952,7 +952,7 @@ def configure_command(
         _confirm_picked(folder, picked=picked and not assume_yes)
         if unreadable:
             _set_aside_unreadable()
-        marker = mark_destination(folder)
+        marker, same_folder = mark_chosen(held, folder)
         chosen = Choice(
             folder,
             with_history,
@@ -970,6 +970,7 @@ def configure_command(
             now=datetime.now(UTC),
             expected_hash=read_hash,
             replacing=[old for old, _profile in replaced],
+            same_folder=same_folder,
         )
         typer.echo(t("cli.backup.configured", path=folder))
         _warn_dropped_folders(previous, sources)
