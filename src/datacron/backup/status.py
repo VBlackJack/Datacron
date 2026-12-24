@@ -29,6 +29,7 @@ from typing import Final, Literal
 from datacron.backup import BackupError, printable
 from datacron.backup.destinations import is_absent_winerror
 from datacron.backup.settings import (
+    DEFAULT_INTERVAL_HOURS,
     MAX_INTERVAL_HOURS,
     BackupProfile,
     EmptiedRecord,
@@ -50,6 +51,7 @@ __all__ = [
     "late_after_hours",
     "note_error",
     "profiles_of_documents",
+    "reminder_chosen",
     "status_of",
     "way_out",
 ]
@@ -241,8 +243,22 @@ def is_absent_folder_error(status: BackupStatus) -> bool:
     )
 
 
-def late_after_hours(profile: BackupProfile) -> int:
-    """Return the hours without a complete backup after which one is late."""
+def reminder_chosen(profile: BackupProfile) -> bool:
+    """Whether the person chose the delay: a stored reminder, or their own interval."""
+    return profile.reminder_days is not None or profile.interval_hours != DEFAULT_INTERVAL_HOURS
+
+
+def late_after_hours(profile: BackupProfile) -> int | None:
+    """Return the hours without a complete backup after which one is late; None for never.
+
+    A stored reminder counts from a complete backup. Before the first one, the rule of
+    the interval still says that a folder was chosen and never used.
+    """
+    days = profile.reminder_days
+    if days == 0:
+        return None
+    if days is not None and profile.last_complete is not None:
+        return days * 24
     hours = min(profile.interval_hours, MAX_INTERVAL_HOURS)  # an earlier build stored any
     return _LATE_INTERVALS * hours
 
@@ -250,9 +266,11 @@ def late_after_hours(profile: BackupProfile) -> int:
 def status_of(profile: BackupProfile, now: datetime) -> BackupStatus:
     """Judge one profile. A backup never completed is measured from its configuration."""
     reference = profile.last_complete or profile.configured_at
-    allowed = timedelta(hours=late_after_hours(profile))
+    hours = late_after_hours(profile)
     age = None if reference is None else now - datetime.fromisoformat(reference)
-    late = age is None or age > allowed or age < -_CLOCK_TOLERANCE
+    late = hours is not None and (
+        age is None or age > timedelta(hours=hours) or age < -_CLOCK_TOLERANCE
+    )
     error, params = _stored_error(profile)
     return BackupStatus(
         vault=profile.memory_root or profile.vault_root,

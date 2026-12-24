@@ -1614,6 +1614,9 @@ def _check_backup(
         summary = " ".join([summary, *sentences])
     command = configure_command(vault_root, memory_root)
     fix_key = f"doctor_check.backup_{state}_fix"
+    # Somebody who chose a delay is not told to run the backup every day.
+    if state == "late" and health.chosen:
+        fix_key = "doctor_check.backup_late_chosen_fix"
     if command is None and state in _BACKUP_UNCONFIGURED_STATES:
         fix_key = "backup.notice.invisible_name"
     return DoctorCheck(

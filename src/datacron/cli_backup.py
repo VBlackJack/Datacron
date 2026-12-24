@@ -97,6 +97,7 @@ from datacron.backup.settings import (
     MAX_INTERVAL_HOURS,
     ArchiveRecord,
     BackupProfile,
+    forget_reminders,
     local_backups_dir,
     profile_key,
     read_profiles,
@@ -952,7 +953,7 @@ def configure_command(
         _confirm_picked(folder, picked=picked and not assume_yes)
         if unreadable:
             _set_aside_unreadable()
-        marker, same_folder = mark_chosen(held, folder)
+        marker, same_folder, carried = mark_chosen(held, folder)
         chosen = Choice(
             folder,
             with_history,
@@ -962,6 +963,7 @@ def configure_command(
             marker,
             sources.include_documents,
             histories,
+            None if held is None else held.reminder_days,
         )
         profile = store_choice(
             key,
@@ -971,6 +973,7 @@ def configure_command(
             expected_hash=read_hash,
             replacing=[old for old, _profile in replaced],
             same_folder=same_folder,
+            carried=carried,
         )
         typer.echo(t("cli.backup.configured", path=folder))
         _warn_dropped_folders(previous, sources)
@@ -1597,6 +1600,8 @@ def schedule_command(
             else:
                 scheduler.register_task(at, runner=_SCHEDULE_RUNNER)
                 typer.echo(t("cli.backup.scheduled", name=scheduler.TASK_NAME, at=at))
+                # A daily run must be seen to stop: the daily rule applies again.
+                forget_reminders()
             return
         if remove:
             typer.echo(t("cli.backup.remove_manually"))
@@ -1604,6 +1609,7 @@ def schedule_command(
         key = "cli.backup.launchd_entry" if _platform() == "darwin" else "cli.backup.cron_entry"
         typer.echo(t(key))
         typer.echo(scheduler.manual_entry(at, _platform()))
+        forget_reminders()
 
 
 def restore_command() -> None:

@@ -18,15 +18,19 @@ Nothing here prints or asks: the command and the panel each say it in their own 
 
 from __future__ import annotations
 
+import os
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Final
 
 from datacron.backup import BackupError
 from datacron.backup.archive import Problem, holds_git
 from datacron.backup.destinations import (
+    ASKED_LOOK_SECONDS,
+    bounded_look,
     check_destination,
     is_network_path,
     mark_destination,
@@ -60,9 +64,11 @@ from datacron.secret_scan import read_bounded_note_bytes, scan_note_bytes_for_se
 __all__ = [
     "Choice",
     "KeptOptions",
+    "carried_names",
     "checked_folder",
     "count_secrets",
     "dropped_folders",
+    "former_look",
     "histories_accepted",
     "holds_git_history",
     "kept_options",
@@ -72,6 +78,7 @@ __all__ = [
     "marked_destination",
     "measure_run",
     "migrated_backups",
+    "of_marked_disk",
     "settings_for_choice",
     "store_choice",
     "yes_needed",
@@ -94,6 +101,8 @@ class Choice:
     destination_id: str
     include_documents: bool
     git_acknowledged: bool
+    # Taken only by a vault that had no backup; a stored one is changed from the card.
+    reminder_days: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -339,13 +348,18 @@ def holds_its_archives(held: BackupProfile, found: Mapping[str, int]) -> bool:
     return any(found.get(record.name) == record.size for record in written_there(held))
 
 
-def mark_chosen(held: BackupProfile | None, folder: Path) -> tuple[str, bool | None]:
-    """Mark ``folder`` and return its id, with whether it is known to be the held one.
+def mark_chosen(
+    held: BackupProfile | None, folder: Path
+) -> tuple[str, bool | None, frozenset[str]]:
+    """Mark ``folder`` and return its id, whether it is known to be the held one, and
+    the archives recorded elsewhere that came with its disk.
 
-    Read before the mark is written: a folder that only lost it is still the same.
+    Read before the mark is written: a folder that only lost it is still the same, and
+    a new mark would tell nothing of a moved disk.
     """
     same = True if _only_lost_its_mark(held, folder) else None
-    return mark_destination(folder), same
+    carried = _moved_with_the_folder(held, folder)
+    return mark_destination(folder), same, carried
 
 
 def _only_lost_its_mark(held: BackupProfile | None, folder: Path) -> bool:
@@ -359,6 +373,130 @@ def _only_lost_its_mark(held: BackupProfile | None, folder: Path) -> bool:
         except OSError:  # not there, or a locked volume
             continue
     return holds_its_archives(held, found)
+
+
+def of_marked_disk(held: BackupProfile, marker: str | None) -> list[ArchiveRecord]:
+    """Return the archives written in the folder that carries ``marker``, wherever recorded.
+
+    One without a mark is of the folder in use, when it is recorded there.
+    """
+    if marker is None:
+        return []
+    return [
+        record
+        for record in held.archives
+        if record.kind == "destination"
+        and (
+            record.destination_id == marker
+            or (
+                record.destination_id == ""
+                and record.directory == held.destination
+                and marker == held.destination_id
+            )
+        )
+    ]
+
+
+def _look_back(
+    folder: Path,
+    directories: tuple[str, ...],
+    marker: str | None,
+    unmarked: tuple[tuple[str, str], ...],
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Look at the folders where archives of ``folder`` are recorded.
+
+    Return those of ``directories`` that carry ``marker`` while ``folder`` carries it
+    too, and the names of ``unmarked``, directory and name, that are not where recorded.
+    """
+    answering: set[str] = set()
+    for directory in directories:
+        try:
+            # The same folder by another spelling is no copy.
+            if marker_of(Path(directory)) == marker and not os.path.samefile(directory, folder):
+                answering.add(directory)
+        except (OSError, ValueError):  # not there, or a locked volume
+            continue
+    unheld: set[str] = set()
+    for directory, name in unmarked:
+        try:
+            held = (Path(directory) / name).is_file()
+        except (OSError, ValueError):
+            held = False
+        if not held:
+            unheld.add(name)
+    return frozenset(answering), frozenset(unheld)
+
+
+def former_look(
+    held: BackupProfile, folder: Path, marker: str | None, found: Mapping[str, int]
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Look, for a set time, at the former folders of the archives found in ``folder``.
+
+    ``found`` gives the size of each recorded name read in ``folder``. Return the former
+    folders that ``folder`` is only a copy of, and the archives without a mark that
+    their recorded folder does not hold: those came with the disk. A look without an
+    answer in time returns neither.
+    """
+    chosen = str(folder)
+    former = {record.directory for record in of_marked_disk(held, marker)}
+    if marker is not None and marker == held.destination_id:
+        former.add(held.destination)
+    former.discard(chosen)
+    unmarked = tuple(
+        sorted(
+            (record.directory, record.name)
+            for record in held.archives
+            if record.kind == "destination"
+            and record.destination_id == ""
+            and record.directory != chosen
+            and found.get(record.name) == record.size
+        )
+    )
+    nothing: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset())
+    if not former and not unmarked:
+        return nothing
+    directories = tuple(sorted(former))
+    looked = bounded_look(
+        ("former", chosen, marker or "", *directories, *(x for row in unmarked for x in row)),
+        partial(_look_back, folder, directories, marker, unmarked),
+        seconds=ASKED_LOOK_SECONDS,
+    )
+    return nothing if looked is None else looked
+
+
+def carried_names(
+    held: BackupProfile,
+    marker: str | None,
+    found: Mapping[str, int],
+    copied: Collection[str],
+    unheld: Collection[str],
+) -> frozenset[str]:
+    """Name the archives of the disk of the chosen folder that are found in it."""
+    unmarked = [record for record in held.archives if record.name in unheld]
+    return frozenset(
+        record.name
+        for record in (*of_marked_disk(held, marker), *unmarked)
+        if record.directory not in copied and found.get(record.name) == record.size
+    )
+
+
+def _moved_with_the_folder(held: BackupProfile | None, folder: Path) -> frozenset[str]:
+    """Name the archives recorded elsewhere that came with the disk of ``folder``."""
+    if held is None:
+        return frozenset()
+    found: dict[str, int] = {}
+    for record in held.archives:
+        if record.kind != "destination":
+            continue
+        try:
+            found[record.name] = (folder / record.name).stat().st_size
+        except (OSError, ValueError):  # not there, or a locked volume
+            continue
+    if not found:  # no former folder is looked at for nothing
+        return frozenset()
+    marker = marker_of(folder)
+    copied, unheld = former_look(held, folder, marker, found)
+    return carried_names(held, marker, found, copied, unheld)
 
 
 def _still_expected(profile: BackupProfile, sources: VaultSources) -> list[str]:
@@ -391,6 +529,8 @@ def _configured(
     carried: Collection[str],
 ) -> BackupProfile:
     profile = current or BackupProfile(vault_root="", memory_root=None, destination="")
+    if current is None:
+        profile.reminder_days = chosen.reminder_days
     profile.held_folders = _still_expected(profile, sources)
     profile.emptied = [row for row in profile.emptied if row.folder in profile.held_folders]
     # Before the path or the mark changes: an earlier version recorded no mark, and

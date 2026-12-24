@@ -38,12 +38,15 @@ from datacron.core.vault_writer import VaultLockBusyError, hold_sidecar_lock
 
 __all__ = [
     "DEFAULT_INTERVAL_HOURS",
+    "DEFAULT_REMINDER_DAYS",
     "ENV_BACKUP_CONFIG",
     "MAX_INTERVAL_HOURS",
+    "REMINDER_DAYS",
     "ArchiveRecord",
     "BackupProfile",
     "EmptiedRecord",
     "backup_config_path",
+    "forget_reminders",
     "hold_run_lock",
     "key_digest",
     "local_backups_dir",
@@ -58,6 +61,10 @@ ENV_BACKUP_CONFIG: Final[str] = "DATACRON_BACKUP_CONFIG"
 DEFAULT_INTERVAL_HOURS: Final[int] = 24
 # One year: anything longer is not a regular backup, and a huge value overflows dates.
 MAX_INTERVAL_HOURS: Final[int] = 8760
+# What a first choice made in the panel stores, and the days the panel offers.
+DEFAULT_REMINDER_DAYS: Final[int] = 30
+REMINDER_DAYS: Final[tuple[int, ...]] = (7, DEFAULT_REMINDER_DAYS, 90)
+_MAX_REMINDER_DAYS: Final[int] = 365
 _FILENAME: Final[str] = "backup.json"
 _LOCAL_DIR_NAME: Final[str] = "backups"
 _SETTINGS_LOCK_KEY: Final[str] = "backup-settings"
@@ -70,6 +77,7 @@ _LEFT_OUT_KEY: Final[str] = "documents_left_out"
 # from every key it holds.
 _MARKS_KEY: Final[str] = "archive_destinations"
 _MARKED_KIND: Final[str] = "destination"
+_REMINDERS_KEY: Final[str] = "reminder_days"
 _KEY_DIGEST_CHARS: Final[int] = 8
 _ASIDE_STAMP: Final[str] = "%Y%m%dT%H%M%S%fZ"
 _Row = TypeVar("_Row")
@@ -143,6 +151,9 @@ class BackupProfile:
     git_acknowledged: bool = False
     # Files the last successful run did not take; None when no run has recorded it.
     documents_left_out: int | None = None
+    # Days without a complete backup before the person is reminded; 0 is never, and
+    # None leaves the rule of the interval.
+    reminder_days: int | None = None
 
 
 def backup_config_path() -> Path:
@@ -199,6 +210,7 @@ def _stored(profile: BackupProfile) -> dict[str, Any]:
     """Render one profile. A false new setting is left out: older versions refuse the key."""
     value = asdict(profile)
     del value[_LEFT_OUT_KEY]
+    del value[_REMINDERS_KEY]
     for name in ("include_documents", "git_acknowledged"):
         if not value[name]:
             del value[name]
@@ -235,6 +247,15 @@ def _read_left_out(profiles: dict[str, BackupProfile], stored: object) -> None:
         profile.documents_left_out = count if type(count) is int and count >= 0 else None
 
 
+def _read_reminders(profiles: dict[str, BackupProfile], stored: object) -> None:
+    """Give each profile its reminder; anything but a number of days means none stored."""
+    reminders = stored if isinstance(stored, dict) else {}
+    for key, profile in profiles.items():
+        days = reminders.get(key)
+        usable = type(days) is int and 0 <= days <= _MAX_REMINDER_DAYS
+        profile.reminder_days = days if usable else None
+
+
 def _read(path: Path) -> tuple[dict[str, BackupProfile], str]:
     try:
         raw = path.read_bytes()
@@ -247,6 +268,7 @@ def _read(path: Path) -> tuple[dict[str, BackupProfile], str]:
         profiles = {key: _profile(value) for key, value in payload["vaults"].items()}
         _read_left_out(profiles, payload.get(_LEFT_OUT_KEY))
         _read_marks(profiles, payload.get(_MARKS_KEY))
+        _read_reminders(profiles, payload.get(_REMINDERS_KEY))
     except (UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError) as exc:
         if isinstance(exc, BackupError):
             raise
@@ -300,6 +322,18 @@ def remove_profile(key: str, *, expected_hash: str | None = None) -> None:
     _rewrite(lambda profiles: profiles.pop(key, None), expected_hash)
 
 
+def forget_reminders() -> None:
+    """Forget the stored reminder of every vault; a file without one is not rewritten."""
+    if all(profile.reminder_days is None for profile in read_profiles()[0].values()):
+        return
+
+    def mutate(profiles: dict[str, BackupProfile]) -> None:
+        for profile in profiles.values():
+            profile.reminder_days = None
+
+    _rewrite(mutate, None)
+
+
 def _rewrite(
     mutate: Callable[[dict[str, BackupProfile]], object], expected_hash: str | None
 ) -> dict[str, BackupProfile]:
@@ -330,6 +364,13 @@ def _rewrite(
             marks = {name: found for name, value in profiles.items() if (found := _marks(value))}
             if marks:
                 payload[_MARKS_KEY] = marks
+            reminders = {
+                name: value.reminder_days
+                for name, value in profiles.items()
+                if value.reminder_days is not None
+            }
+            if reminders:
+                payload[_REMINDERS_KEY] = reminders
             rendered = json.dumps(payload, indent=2, sort_keys=True) + "\n"
             atomic_durable_write(path, rendered.encode("utf-8"))
     except VaultLockBusyError as exc:
