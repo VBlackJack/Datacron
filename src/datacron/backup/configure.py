@@ -65,15 +65,18 @@ __all__ = [
     "dropped_folders",
     "histories_accepted",
     "holds_git_history",
+    "holds_its_archives",
     "kept_options",
     "left_behind",
     "left_out",
     "local_copy_refused",
+    "mark_chosen",
     "marked_destination",
     "measure_run",
     "migrated_backups",
     "settings_for_choice",
     "store_choice",
+    "written_there",
     "yes_needed",
 ]
 

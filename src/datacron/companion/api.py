@@ -532,6 +532,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_last_full_light",
             "backup_last_refused",
             "backup_last_elsewhere",
+            "backup_last_elsewhere_away",
             "backup_check_failed_copy",
             "backup_badge_check_failed",
             "backup_badge_unreachable",

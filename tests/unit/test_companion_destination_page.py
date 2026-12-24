@@ -143,7 +143,7 @@ out.described.push(run.getAttribute("aria-describedby"));
     assert out["last"].startswith("Last complete copy: ")
     assert "days ago), in H:/Saved." in out["last"]
     assert "not offered" not in out["last"]
-    assert out["tried"][0].startswith(_HOME["backup_away"] + " A backup tried on ")
+    assert out["tried"][0].startswith(_HOME["backup_away"] + " A backup tried (")
     assert out["tried"][0].endswith("did not find this folder and saved nothing.")
     assert "WinError" not in out["tried"][0]
     assert out["tried"][1:] == quiet
@@ -618,7 +618,8 @@ out.read = [said("backup-status"), said("backup-badge"), byId("backup-badge").cl
     )
 
     text, badge, kind, role, run = out["read"]
-    assert text.startswith("A backup tried on ")
+    assert text.startswith("A backup tried (")
+    assert "({date})" in _HOME["backup_away_tried_light"]
     assert text.endswith(_HOME["backup_back"])
     assert "WinError" not in text
     assert (badge, kind, role) == ("Folder found", "badge", None)
@@ -701,7 +702,7 @@ out.away = said("backup-last");
 
     assert out["elsewhere"] == [_HOME["backup_none_since"], _HOME["backup_badge_waiting_again"]]
     assert out["never"] == _HOME["backup_badge_waiting"]
-    assert _HOME["backup_last_elsewhere"].split("{folder}")[1] in out["away"]
+    assert _HOME["backup_last_elsewhere_away"].split("{folder}")[1] in out["away"]
 
 
 def test_the_proposals_refused_by_the_organization_are_said(tmp_path: Path) -> None:
@@ -826,7 +827,41 @@ out.lost = said("backup-last");
 
     start = _HOME["backup_last_elsewhere"].split("{date}")[0]
     end = _HOME["backup_last_elsewhere"].split("{folder}")[1]
+    away = out.pop("away")
     for name, line in out.items():
         assert start in line, name
         assert f"H:/Saved{end}" in line, name
         assert _WORDS["why_other_disk"] not in line, name
+    assert _HOME["backup_last_elsewhere_away"].split("{folder}")[1] in away
+    assert "there now" not in away
+
+
+def test_a_search_asked_again_that_fails_is_said_aloud(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        """
+show(card());
+await click("btn-backup-choose");
+routes["/api/backup/destinations"] = () => [500, { error: "no list" }];
+await click("btn-backup-dest-again");
+out.said = said("backup-dest-status");
+""",
+    )
+
+    assert out["said"] == _APP["load_failed"]
+
+
+def test_a_folder_that_waits_for_its_first_backup_shows_the_next_action(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        """
+show(card({ state: "waiting" }));
+out.waiting = buttons();
+show(card({ state: "waiting", place: "absent", away: { normal: true, tried_at: null } }));
+out.away = buttons()[0];
+""",
+    )
+
+    change = [_HOME["backup_change"], "btn"]
+    assert out["waiting"] == [[_HOME["backup_run"], "btn btn-primary"], None, change]
+    assert out["away"] == [_HOME["backup_run"], "btn"]
