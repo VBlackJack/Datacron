@@ -13,6 +13,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 - **The Companion lets you choose where the backups go**, from the backup card of the Home page: proposals (your OneDrive accounts and, on Windows, other disks and removable disks) or a typed path, then what would be saved there before you confirm. For a folder that is not recognised as synced, it asks whether a program sends it to the internet. A synced folder is saved only after you tick the box that accepts unencrypted archives there. Choosing deletes no archive. When you choose the same disk under another letter, the archives found there stay with the backup under the new path.
 - **The card says where the backups go**, how old the last complete copy is, and, after a backup on another disk, that you can eject it.
+- **A reminder to back up, chosen on the backup card**: after 7, 30 or 90 days without a complete backup, or never. The first folder chosen in the Companion sets 30 days and says so before you confirm. The card says a due reminder calmly; it also shows in Diagnostics, in `datacron backup list` and to connected assistants. Nothing opens by itself. `datacron backup schedule` brings the daily rule back.
 
 ### Changed
 
@@ -21,10 +22,12 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - **The Companion does not start a backup when the disk or share of its folder is not there**: an unplugged or locked disk is said as such and no failure is recorded. A folder missing from a disk that is there is still reported as a failed backup. A synced folder that keeps a complete copy on this computer still gets that copy.
 - **The Companion words the refusals of a backup for the panel**, without a command to type: a synced folder that has not been accepted, a folder that is not there or is not the prepared one, a folder refused by your organization.
 - **The Companion does not send to a folder it knows as synced and that was never accepted**, such as one under `Library/CloudStorage` configured from the command line: the card offers to see what would be sent. The command line does not change.
+- **The advice for a late backup no longer proposes a daily run to somebody who chose a delay**, by the reminder or by `--interval-hours`. With the default interval, it also names the reminder.
 
 ### Fixed
 
 - **The Companion no longer says that all is well after it has met a damaged search index**: when an update, a search or a diagnosis finds the damage, the Home and Vaults & Index pages name it without a Refresh, and an earlier result of Diagnostics is no longer kept. The panel forgets this damage when it closes, when the index is rebuilt, when the index file has changed and a full check finds nothing, or, for damage that only a check had found, when a new diagnosis finds nothing.
+- **`datacron backup configure` follows a disk that came back under another letter**: the archives found there are recorded under the new path and rotated again, as when the folder is chosen in the Companion.
 
 ## [2026.1224.00] - 2026-12-24
 
