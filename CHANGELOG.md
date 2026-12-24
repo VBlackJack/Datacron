@@ -11,7 +11,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ### Added
 
-- **The Companion lets you choose where the backups go**, from the backup card of the Home page: proposals (your OneDrive accounts and, on Windows, other disks and removable disks) or a typed path, then what would be saved there before you confirm. For a folder that is not recognised as synced, it asks whether a program sends it to the internet. A synced folder is saved only after you tick the box that accepts unencrypted archives there. Choosing deletes no archive.
+- **The Companion lets you choose where the backups go**, from the backup card of the Home page: proposals (your OneDrive accounts and, on Windows, other disks and removable disks) or a typed path, then what would be saved there before you confirm. For a folder that is not recognised as synced, it asks whether a program sends it to the internet. A synced folder is saved only after you tick the box that accepts unencrypted archives there. Choosing deletes no archive. When you choose the same disk under another letter, the archives found there stay with the backup under the new path.
 - **The card says where the backups go**, how old the last complete copy is, and, after a backup on another disk, that you can eject it.
 
 ### Changed

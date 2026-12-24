@@ -423,6 +423,7 @@ The panel says so, gives the reason, and shows no command.
 
 - File not found, or folder not reachable or refused: plug in the disk, or reconnect the share or
   the synced folder, then click **Refresh the list**.
+- On another disk: another disk now sits under the same path. Plug in the one that holds the copy.
 - Failed check: do not restore that copy. You can check it again from its row.
 - Incomplete: see [When an archive is incomplete](#when-an-archive-is-incomplete).
 
@@ -477,7 +478,8 @@ format a new or empty disk, and check its name and size before you do.
   disk unplugged, or another disk under that letter, the run fails and writes nothing there.
 - Windows can give the disk another letter. The run then fails: give the disk its former letter
   again, or run `configure --destination` with the new path. Archives recorded under the former path
-  are no longer rotated.
+  are no longer rotated. Choosing the new path on the backup card of the Companion instead records
+  the archives found there under that path, and they are rotated as before.
 - Archives are not encrypted: encrypt the disk itself, with BitLocker or another disk encryption.
   Keep the recovery key somewhere else than on this computer.
 

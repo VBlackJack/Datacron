@@ -452,6 +452,7 @@ Le panneau le dit, en donne la raison, et n'affiche aucune commande.
 
 - Fichier introuvable, dossier inaccessible ou refusé : branche le disque, ou reconnecte le partage
   ou le dossier synchronisé, puis clique sur **Actualiser la liste**.
+- Sur un autre disque : un autre disque occupe le même chemin. Branche celui qui porte la copie.
 - Vérification en échec : ne restaure pas cette copie. Tu peux la vérifier à nouveau depuis sa
   ligne.
 - Incomplète : voir [Quand une archive est incomplète](#quand-une-archive-est-incomplète).
@@ -510,7 +511,9 @@ fonctionne déjà. Ne formate qu'un disque neuf ou vide, et vérifie avant son n
   échoue et n'y écrit rien.
 - Windows peut donner au disque une autre lettre. Le passage échoue alors : redonne au disque son
   ancienne lettre, ou relance `configure --destination` avec le nouveau chemin. Les archives
-  enregistrées sous l'ancien chemin ne sont plus purgées.
+  enregistrées sous l'ancien chemin ne sont plus purgées. Choisir le nouveau chemin sur la carte
+  **Sauvegarde** du Companion inscrit au contraire sous ce chemin les archives qui s'y trouvent, et
+  elles sont purgées comme avant.
 - Les archives ne sont pas chiffrées : chiffre le disque lui-même, avec BitLocker ou un autre
   chiffrement de disque. Garde la clé de récupération ailleurs que sur cet ordinateur.
 
