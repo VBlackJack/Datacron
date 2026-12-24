@@ -675,15 +675,19 @@ out.said = byId("status-message").textContent + byId("status-error").textContent
 # --- a save the page could not be reloaded after ------------------------------------
 
 _SAVE_THEN_NO_STATE: Final[str] = r"""
+// As the server answers: what was not sent is what the file already held.
 const saved = { present: true, valid: true, content_hash: "sha256:saved", errors: [],
-  values: { excluded_folders: ["private"], archive_tags: [], query_expansion: {} } };
+  values: Object.assign({}, STATE.vault_config_snapshot.values,
+    { excluded_folders: ["private"] }) };
 routes["/api/vault-config"] = () => {
   STATE.vault_config_snapshot = Object.assign({}, saved);
   routes["/api/state"] = () => [503, { error: "busy" }];
   return [200, { vault_config_snapshot: saved }];
 };
-routes["/api/preferences"] = () => [200, {
-  i18n: STATE.i18n, profile_snapshot: STATE.profile_snapshot }];
+routes["/api/preferences"] = (body) => {
+  STATE.profile_snapshot.profile.durability = body.preferences.durability;
+  return [200, { i18n: STATE.i18n, profile_snapshot: STATE.profile_snapshot }];
+};
 routes["/api/sync"] = () => [200, {}];
 const answer = () => { routes["/api/state"] = () => [200, copy(STATE)]; };
 """
@@ -735,6 +739,161 @@ out.sent = calls.filter((c) => c[0] === "/api/sync").length;
     )
 
     assert out["sent"] == 1
+
+
+# The panel answers the next read of the state again, and every question is refused.
+_REFRESH_AND_SAY_NO: Final[str] = r"""
+answer();
+window.confirm = (message) => { window.asked.push(message); return false; };
+window.asked.length = 0;
+await click("btn-global-refresh");
+out.asked = window.asked.slice();
+"""
+
+_MODE_SAVE_THEN_NO_STATE: Final[str] = r"""
+const accept = routes["/api/preferences"];
+routes["/api/preferences"] = (body) => {
+  routes["/api/state"] = () => [503, { error: "busy" }];
+  return accept(body);
+};
+"""
+
+
+@needs_node
+def test_a_folder_typed_after_the_mode_alone_was_saved_is_an_edit(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _SAVE_THEN_NO_STATE
+        + _MODE_SAVE_THEN_NO_STATE
+        + r"""
+byId("sel-durability").value = "strict";
+await click("btn-save-vault-cfg");
+byId("txt-excluded").value = "typed";
+"""
+        + _REFRESH_AND_SAY_NO
+        + 'out.text = byId("txt-excluded").value;\n',
+    )
+
+    question = t("companion.app.discard_edits_confirm", locale="en")
+    assert out == {"asked": [question], "text": "typed"}
+
+
+@needs_node
+@pytest.mark.parametrize("mode_refused", [False, True], ids=["not-sent", "refused"])
+def test_a_mode_that_was_not_saved_stays_an_edit_without_a_reload(
+    tmp_path: Path, mode_refused: bool
+) -> None:
+    # Not sent: chosen after the save. Refused: chosen before it, and the profile refused it.
+    before = 'byId("sel-durability").value = "strict";\n'
+    refusal = 'routes["/api/preferences"] = () => [503, { error: "busy" }];\n'
+    out = _run_page(
+        tmp_path,
+        _SAVE_THEN_NO_STATE
+        + (refusal + before if mode_refused else "")
+        + 'byId("txt-archive-tags").value = "old";\n'
+        + 'await click("btn-save-vault-cfg");\n'
+        + ("" if mode_refused else before)
+        + _REFRESH_AND_SAY_NO
+        + 'out.mode = byId("sel-durability").value;\n',
+    )
+
+    question = t("companion.app.discard_edits_confirm", locale="en")
+    assert out == {"asked": [question], "mode": "strict"}
+
+
+@needs_node
+def test_what_is_typed_while_a_save_runs_stays_an_edit(tmp_path: Path) -> None:
+    out = _run_page(
+        tmp_path,
+        _SAVE_THEN_NO_STATE
+        + _MODE_SAVE_THEN_NO_STATE
+        + r"""
+const write = routes["/api/vault-config"];
+routes["/api/vault-config"] = () => {
+  byId("txt-excluded").value = "private\nlater";
+  byId("txt-archive-tags").value = "later";
+  return write();
+};
+const mode = routes["/api/preferences"];
+routes["/api/preferences"] = (body) => {
+  byId("sel-durability").value = "best-effort";
+  return mode(body);
+};
+byId("txt-excluded").value = "private";
+byId("sel-durability").value = "strict";
+await click("btn-save-vault-cfg");
+"""
+        + _REFRESH_AND_SAY_NO
+        + 'out.fields = ["txt-excluded", "txt-archive-tags", "sel-durability"]'
+        + ".map((id) => byId(id).value);\n",
+    )
+
+    question = t("companion.app.discard_edits_confirm", locale="en")
+    assert out == {"asked": [question], "fields": ["private\nlater", "later", "best-effort"]}
+
+
+@needs_node
+@pytest.mark.parametrize("snapshot", ["saved", "{}"], ids=["spelled-by-the-file", "no-snapshot"])
+def test_what_was_saved_is_no_edit_without_a_reload(tmp_path: Path, snapshot: str) -> None:
+    out = _run_page(
+        tmp_path,
+        _SAVE_THEN_NO_STATE
+        + r"""
+routes["/api/vault-config"] = () => {
+  STATE.vault_config_snapshot = Object.assign({}, saved);
+  routes["/api/state"] = () => [503, { error: "busy" }];
+  return [200, { vault_config_snapshot: SNAPSHOT }];
+};
+byId("txt-excluded").value = "private\n";
+await click("btn-save-vault-cfg");
+""".replace("SNAPSHOT", snapshot)
+        + _REFRESH_AND_SAY_NO
+        + 'out.text = byId("txt-excluded").value;\n',
+    )
+
+    assert out == {"asked": [], "text": "private"}
+
+
+@needs_node
+@pytest.mark.parametrize("lang", ["en", "fr"])
+@pytest.mark.parametrize("second", ["reloaded", "not-reloaded", "update-failed"])
+def test_the_message_speaks_of_the_last_reload_only(tmp_path: Path, lang: str, second: str) -> None:
+    sync = {
+        "reloaded": "answer(); return [200, {}];",
+        "not-reloaded": "return [200, {}];",
+        "update-failed": 'return [503, { error: "no room" }];',
+    }[second]
+    out = _run_page(
+        tmp_path,
+        _SAVE_THEN_NO_STATE
+        + f"STATE.i18n = {json.dumps(companion_i18n_bundle(lang))};\n"
+        + f'STATE.profile_snapshot.profile.ui_language = "{lang}";\n'
+        + "STATE.readiness.index_stats.note_count = 3;\n"
+        + 'await click("btn-global-refresh");\n'
+        + f'routes["/api/sync"] = () => {{ {sync} }};\n'
+        + r"""
+byId("txt-excluded").value = "private";
+await click("btn-save-vault-cfg");
+out.said = byId("status-message").textContent;
+out.warned = byId("status-error").textContent;
+""",
+    )
+
+    def said(key: str, **values: Any) -> str:
+        return t(f"companion.{key}", locale=lang, **values)
+
+    saved = said("settings.saved")
+    reload_sentence = said("vaults.page_not_reloaded")
+    if second == "reloaded":
+        updated = said("vaults.index_updated_other", count=3)
+        assert out == {"said": f"{saved} {updated}", "warned": ""}
+        return
+    if second == "not-reloaded":
+        message = f"{saved} {said('vaults.index_updated_uncounted')} {reload_sentence}"
+    else:
+        failure = said("vaults.index_not_updated", message="no room.")
+        message = f"{saved} {reload_sentence} {failure}"
+    assert out == {"said": "", "warned": said("app.warning_status", message=message)}
 
 
 # --- the check of the tables, not paid at each refresh -----------------------------
