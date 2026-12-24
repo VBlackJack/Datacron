@@ -45,6 +45,7 @@ __all__ = [
     "ForeignFileRefusal",
     "foreign_file_check",
     "foreign_file_refusal",
+    "keep_backup",
     "replace_foreign_file",
 ]
 
@@ -139,32 +140,42 @@ def _dated_backups(first: Path) -> list[Path]:
     )
 
 
-def _keep_backup(path: Path, first: Path) -> None:
-    """Copy ``path`` aside before it is replaced.
+def keep_backup(path: Path, first: Path | None = None) -> Path:
+    """Copy ``path`` aside before it is replaced or removed, and return the copy.
 
     The first backup holds the file as the user wrote it, so it is never
     overwritten: a second real change used to replace it with Datacron's own
     rewrite. Later versions get a dated name, and only the newest ones are kept.
     """
+    first = first or path.with_name(f"{path.name}{BACKUP_SUFFIX}")
     target = first
     if os.path.lexists(first):
         content = path.read_bytes()
         dated = _dated_backups(first)
         newest = dated[-1] if dated else first
-        if first.read_bytes() == content or newest.read_bytes() == content:
-            return
+        if first.read_bytes() == content:
+            return first
+        if newest.read_bytes() == content:
+            return newest
         stamp = datetime.now(UTC).strftime(_BACKUP_TIMESTAMP)
         target = first.with_name(f"{first.name}.{stamp}")
         attempt = 0
         while os.path.lexists(target):
             attempt += 1
             target = first.with_name(f"{first.name}.{stamp}-{attempt}")
-    shutil.copy2(path, target)
+    try:
+        shutil.copy2(path, target)
+    except OSError:
+        # A cut copy under the name of the original would be kept for good.
+        with suppress(OSError):
+            target.unlink(missing_ok=True)
+        raise
     # The copy inherits a read-only attribute, which would block pruning it later.
     os.chmod(target, stat.S_IMODE(os.stat(target).st_mode) | stat.S_IWRITE)
     for outdated in _dated_backups(first)[:-DATED_BACKUPS_KEPT]:
         with suppress(OSError):
             outdated.unlink()
+    return target
 
 
 def replace_foreign_file(
@@ -175,6 +186,7 @@ def replace_foreign_file(
     expected_bytes: bytes | None = None,
     expect_absent: bool = False,
     locale: str = DEFAULT_LOCALE,
+    on_backup: Callable[[Path], None] | None = None,
 ) -> bool:
     """Write ``payload`` to ``path`` unless it already holds exactly those bytes.
 
@@ -192,6 +204,7 @@ def replace_foreign_file(
         expected_bytes: Exact bytes the caller read before preparing ``payload``.
         expect_absent: Require ``path`` not to exist before writing.
         locale: Catalog locale of the refusal messages.
+        on_backup: Told the path of the copy that holds the previous content.
 
     Raises:
         Exception: Whatever ``error`` builds, when ``path`` is a link, cannot
@@ -205,6 +218,7 @@ def replace_foreign_file(
     exists = path.exists()
     if expect_absent and exists:
         raise error(t("installers.foreign_files.appeared", locale=locale, path=path))
+    previous: Path | None = None
     if expected_bytes is not None:
         if not exists:
             raise error(t("installers.foreign_files.disappeared", locale=locale, path=path))
@@ -213,10 +227,12 @@ def replace_foreign_file(
             raise error(t("installers.foreign_files.changed", locale=locale, path=path))
         if current_bytes == payload:
             return False
-        _keep_backup(path, backup_path)
+        previous = keep_backup(path, backup_path)
     elif exists:
         if path.read_bytes() == payload:
             return False
-        _keep_backup(path, backup_path)
+        previous = keep_backup(path, backup_path)
+    if previous is not None and on_backup is not None:
+        on_backup(previous)
     atomic_durable_write(path, payload)
     return True

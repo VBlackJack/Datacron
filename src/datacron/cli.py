@@ -44,7 +44,7 @@ from rich.progress import Progress, TaskID, TextColumn
 
 from datacron import __version__, cli_support
 from datacron.backup_health import moved_notice
-from datacron.bootstrap import initialize_vault
+from datacron.bootstrap import ConfigCopyError, initialize_vault
 from datacron.cli_backup import refuse_backup_run, register_backup_commands
 from datacron.cli_enterprise import register_enterprise_commands
 from datacron.cli_help import (
@@ -96,6 +96,8 @@ from datacron.core.scope import LinkedPathError, SingleTenantVaultScope
 from datacron.core.vault import (
     MIGRATED_ULID_SIDECAR_FILENAME,
     ULID_SIDECAR_FILENAME,
+    DuplicateNoteIdentityError,
+    IdentitySidecarError,
     build_configured_reader,
     has_pending_batch_receipt,
 )
@@ -567,7 +569,7 @@ def init(
         result = initialize_vault(vault_path, force=force, memory_root=sidecar_memory_root)
     except ConfigPendingBatchError as exc:
         _error(t("config_contract.pending_batch"), exit_code=exc.exit_code)
-    except (NotADirectoryError, LinkedPathError, VaultLockBusyError) as exc:
+    except (NotADirectoryError, LinkedPathError, VaultLockBusyError, ConfigCopyError) as exc:
         _error(str(exc))
 
     if not result.created:
@@ -581,6 +583,8 @@ def init(
     _print(t("cli.init.sidecar_line", path=result.sidecar_path))
     _print(t("cli.init.config_line", path=result.config_path))
     _print(t("cli.init.vault_id_line", vault_id=result.vault_id))
+    if result.previous_copy is not None:
+        _print(t("cli.config.previous_copy", name=result.previous_copy.name))
     _log_completion("init", started)
 
 
@@ -1440,6 +1444,28 @@ def _regex_backend_label(settings: Settings) -> str:
     return t("cli.status.regex_fallback", path=resolution.path)
 
 
+def _unusable_index_label(db_path: Path, exc: Exception) -> str:
+    """Name what stopped the read, and so which command, if any, repairs it."""
+    from datacron.indexing.fts5_store import (  # noqa: PLC0415
+        is_index_unreadable,
+        is_index_without_tables,
+    )
+
+    # An empty file holds no table at all: "Update the index" fills it.
+    if is_index_without_tables(exc):
+        return t("cli.status.index_empty")
+    # A busy or unauthorized file is not a corrupt one (OperationalError is a subclass of
+    # DatabaseError). Sending the operator to `datacron reindex` for a lock points at the
+    # one remedy that cannot help.
+    if isinstance(exc, OSError) or (
+        isinstance(exc, sqlite3.DatabaseError) and not is_index_unreadable(exc)
+    ):
+        _LOGGER.warning("Cannot open the index at %s: %s", db_path, exc)
+        return t("cli.status.index_unavailable")
+    _LOGGER.warning("Index at %s is not readable as SQLite: %s", db_path, exc)
+    return t("cli.status.index_corrupt")
+
+
 async def _index_status_label(db_path: Path) -> str:
     """Describe the index without touching it.
 
@@ -1457,18 +1483,8 @@ async def _index_status_label(db_path: Path) -> str:
     try:
         await store.open(db_path, read_only=True)
         stats = await store.stats()
-    except sqlite3.OperationalError as exc:
-        # Raised before DatabaseError below: OperationalError is one of its subclasses,
-        # and a busy or unauthorized file is not a corrupt one. Sending the operator to
-        # `datacron reindex` for a lock points at the one remedy that cannot help.
-        _LOGGER.warning("Cannot open the index at %s: %s", db_path, exc)
-        return t("cli.status.index_unavailable")
-    except sqlite3.DatabaseError as exc:
-        _LOGGER.warning("Index at %s is not readable as SQLite: %s", db_path, exc)
-        return t("cli.status.index_corrupt")
-    except OSError as exc:
-        _LOGGER.warning("Cannot open the index at %s: %s", db_path, exc)
-        return t("cli.status.index_unavailable")
+    except (OSError, ValueError, sqlite3.DatabaseError) as exc:
+        return _unusable_index_label(db_path, exc)
     finally:
         await store.close()
 
@@ -1477,14 +1493,52 @@ async def _index_status_label(db_path: Path) -> str:
     return t("cli.status.index_empty")
 
 
+def _refuse_identity(
+    vault_root: Path, exc: DuplicateNoteIdentityError | IdentitySidecarError
+) -> NoReturn:
+    """Say which notes or which identity file stopped the index, which is not at fault."""
+    _LOGGER.error("cli index refused a note identity (vault=%s): %s", vault_root, exc)
+    if isinstance(exc, DuplicateNoteIdentityError):
+        first, second = exc.paths
+        _error(t("cli.index.duplicate_id", note_id=exc.note_id, first=first, second=second))
+    _error(t("cli.index.identity_damaged", detail=exc))
+
+
+def _refuse_busy_index(vault_root: Path, exc: BaseException) -> NoReturn:
+    _LOGGER.error("cli index found the index busy (vault=%s): %s", vault_root, exc)
+    _error(t("cli.index.busy"))
+
+
 @app.command(help=t("cli.index.help"))
 def index(
     vault: Path | None = typer.Option(None, "--vault", "-v", help=VAULT_ROOT_HELP),
     memory_vault: Path | None = typer.Option(None, "--memory-vault", help=MEMORY_VAULT_HELP),
 ) -> None:
     """Build or refresh the FTS5 index for the vault."""
+    from datacron.indexing.fts5_store import (  # noqa: PLC0415
+        IndexMetaError,
+        is_index_busy,
+        is_index_damaged,
+    )
+
     vault_root, settings = _bind_cli_vault(vault, memory_vault, require_existing=True)
-    asyncio.run(_run_index(vault_root, drop_first=False, settings=settings))
+    try:
+        asyncio.run(_run_index(vault_root, drop_first=False, settings=settings))
+    except (DuplicateNoteIdentityError, IdentitySidecarError) as exc:
+        _refuse_identity(vault_root, exc)
+    except (sqlite3.DatabaseError, IndexMetaError) as exc:
+        if is_index_busy(exc):
+            _refuse_busy_index(vault_root, exc)
+        if isinstance(exc, sqlite3.DatabaseError) and not is_index_damaged(exc):
+            raise
+        _LOGGER.error("cli.index refused a damaged index (vault=%s): %s", vault_root, exc)
+        typer.secho(t("cli.index.damaged"), fg=typer.colors.RED, err=True)
+        dedicated = settings.memory_root
+        for line in cli_support.command_lines(
+            _REINDEX_COMMAND, _vault_options(vault_root, dedicated)
+        ):
+            typer.echo(line, err=True)
+        raise typer.Exit(code=1) from exc
 
 
 @app.command(help=t("cli.reindex.help"))
@@ -1493,8 +1547,21 @@ def reindex(
     memory_vault: Path | None = typer.Option(None, "--memory-vault", help=MEMORY_VAULT_HELP),
 ) -> None:
     """Build, validate, and atomically publish a complete FTS5 replacement."""
+    from datacron.indexing.fts5_store import is_index_busy  # noqa: PLC0415
+    from datacron.indexing.rebuild import IndexRebuildError  # noqa: PLC0415
+
     vault_root, settings = _bind_cli_vault(vault, memory_vault, require_existing=True)
-    asyncio.run(_run_index(vault_root, drop_first=True, settings=settings))
+    try:
+        asyncio.run(_run_index(vault_root, drop_first=True, settings=settings))
+    except (DuplicateNoteIdentityError, IdentitySidecarError) as exc:
+        _refuse_identity(vault_root, exc)
+    except sqlite3.OperationalError as exc:
+        if not is_index_busy(exc):
+            raise
+        _refuse_busy_index(vault_root, exc)
+    except IndexRebuildError as exc:
+        _LOGGER.error("cli.reindex failed (vault=%s): %s", vault_root, exc)
+        _error(t("cli.reindex.failed", detail=exc))
 
 
 _REORGANIZE_DRY_RUN_HELP: Final[str] = t("cli.reorganize.dry_run_help")
@@ -2310,6 +2377,7 @@ def setup(
     Runs interactively by default, asking for the vault location and each
     option not supplied as a flag. With ``--reset``, the generated index and
     all custom ``VAULT.yaml`` settings are removed, then setup recreates them.
+    The previous ``VAULT.yaml`` is first copied beside itself.
     The index is rebuilt unless ``--no-index`` leaves its recreated directory
     empty. Note identities, audit data, sidecar logs, and Markdown files remain
     unchanged. Pass ``--yes`` for an unattended run that accepts the defaults,
@@ -2437,7 +2505,7 @@ def setup(
     from datacron.installers.claude_desktop import ClaudeDesktopConfigError  # noqa: PLC0415
 
     try:
-        result = asyncio.run(run_setup(plan))
+        result = _run_setup_naming_copies(plan)
     except (
         ResetGuardError,
         ResetExecutionError,
@@ -2445,6 +2513,7 @@ def setup(
         NotADirectoryError,
         LinkedPathError,
         SystemPolicyError,
+        ConfigCopyError,
     ) as exc:
         # A pending batch is refused with the exit code `config set` uses.
         _error(str(exc), exit_code=getattr(exc, "exit_code", 1))
@@ -2465,6 +2534,17 @@ def setup(
     _log_completion("setup", started)
     if protocol_failed or clients_failed:
         raise typer.Exit(code=1)
+
+
+def _run_setup_naming_copies(plan: SetupPlan) -> SetupResult:
+    """Run setup; when it fails, still name the copies of VAULT.yaml it had made."""
+    copies: list[Path] = []
+    try:
+        return asyncio.run(run_setup(replace(plan, on_copy_kept=copies.append)))
+    except BaseException:
+        for copy in copies:
+            _print(t("cli.config.previous_copy", name=copy.name))
+        raise
 
 
 def _run_setup_protocol(client: str, scope: str) -> bool:
@@ -3220,9 +3300,10 @@ def _render_setup_index(result: SetupResult) -> None:
             )
     elif result.index_error is not None:
         _print(t("cli.setup.summary_index_deferred", error=result.index_error))
-        _print(t("cli.setup.summary_index_action"))
+        action = "summary_index_damaged" if result.index_damaged else "summary_index_action"
+        _print(t(f"cli.setup.{action}"))
         _print_command(
-            _INDEX_COMMAND,
+            _REINDEX_COMMAND if result.index_damaged else _INDEX_COMMAND,
             _vault_options(result.bootstrap.vault_path, result.memory_vault_path),
         )
     else:
@@ -3266,6 +3347,13 @@ def _render_setup_result(result: SetupResult, *, failed: bool = False) -> None:
             else t("cli.setup.reset_index_absent")
         )
         _print(t("cli.setup.summary_reset", config=config_status, index=index_status))
+        if result.reset_result.previous_copy is not None:
+            _print(t("cli.config.previous_copy", name=result.reset_result.previous_copy.name))
+    if result.previous_copy is not None:
+        name = Path(result.previous_copy).name
+        _print(t("cli.config.previous_copy_comments", name=name))
+    if result.bootstrap.previous_copy is not None:
+        _print(t("cli.config.previous_copy", name=result.bootstrap.previous_copy.name))
     _render_setup_index(result)
     suffix = _unapplied_suffix(result)
     if result.write_paths:
@@ -4211,6 +4299,7 @@ def config_set_cmd(
         merge_companion_profile_values,
         read_companion_profile,
         read_values_file_text,
+        read_vault_config_snapshot,
         write_companion_profile_cas,
         write_vault_config_cas,
     )
@@ -4290,6 +4379,10 @@ def config_set_cmd(
     # The core merges the change onto the file's raw content and persists only what
     # differs. Merging the snapshot here used to send every default along, and on an
     # invalid file the snapshot carries nothing but defaults.
+    # A reset is what happened only if the file could not be used before the write.
+    was_invalid = reset_invalid and not (
+        read_vault_config_snapshot(vault_root, settings=settings).valid
+    )
     try:
         # Bound settings already carry the policy's force_read_only; `glossary import`
         # refuses in the same case. VAULT.yaml's own read_only key is not consulted, so
@@ -4311,6 +4404,11 @@ def config_set_cmd(
     except ConfigContractError as exc:
         typer.echo(say("cli.config.error_line", detail=exc), err=True)
         raise typer.Exit(code=exc.exit_code) from exc
+    except OSError as exc:
+        # A full disk or a refused folder, met while the file or its copy is written.
+        _LOGGER.error("cli.config set could not write (vault=%s): %s", vault_root, exc)
+        typer.echo(say("cli.config.error_line", detail=exc), err=True)
+        raise typer.Exit(code=1) from exc
 
     if as_json:
         _print(json.dumps(snap.to_dict(), indent=2, sort_keys=True))
@@ -4322,6 +4420,16 @@ def config_set_cmd(
             content_hash=snap.content_hash,
         )
     )
+    _print_previous_copy(snap.previous_copy, reset=was_invalid)
+
+
+def _print_previous_copy(previous_copy: str | None, *, reset: bool) -> None:
+    """Name the copy kept of VAULT.yaml, when one was made."""
+    if previous_copy is None:
+        return
+    # A reset says by itself that the content goes; an ordinary write does not.
+    key = "previous_copy" if reset else "previous_copy_comments"
+    _print(t(f"cli.config.{key}", name=Path(previous_copy).name))
 
 
 def _save_launch_vaults(

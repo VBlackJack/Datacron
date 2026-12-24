@@ -854,8 +854,8 @@ out.some = byId("compact-output").textContent;
     )
 
     assert out["nothing"] == (
-        "Nothing to archive: every journal note older than 30 days is already archived, "
-        "or there is none."
+        "Nothing to archive in _memory/journal, the only folder looked at: its notes older "
+        "than 30 days are already archived, or there are none."
     )
     some = out["some"]
     assert "2020-01: 1 note into a/journal-2020-01.md" in some
@@ -863,6 +863,15 @@ out.some = byId("compact-output").textContent;
     assert "j/two.md: locked" in some
     assert "NOTE-ID" not in some
     assert "=" not in some
+
+
+def test_an_empty_preview_names_the_only_folder_looked_at_in_french() -> None:
+    bundle = companion_api.companion_i18n_bundle("fr")["graph"]
+
+    assert bundle["compaction_nothing"] == (
+        "Rien à archiver dans _memory/journal, le seul dossier examiné : ses notes de plus "
+        "de {days} jours sont déjà archivées, ou il n'y en a pas."
+    )
 
 
 def test_the_archive_question_says_the_notes_stay() -> None:

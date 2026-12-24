@@ -122,6 +122,8 @@ class DuplicateNoteIdentityError(ValueError):
 
     def __init__(self, note_id: str, first: str, second: str) -> None:
         paths = sorted((first, second))
+        self.note_id = note_id
+        self.paths = (paths[0], paths[1])
         super().__init__(f"note ID {note_id} is claimed by {paths[0]!r} and {paths[1]!r}")
 
 

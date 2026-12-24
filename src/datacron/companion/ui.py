@@ -1964,7 +1964,8 @@ async function runAction(btn, fn) {
     await reloadIfFolderMissing(err);
     const kind = err && err.declined ? false : (err && err.warn ? "warn" : true);
     setStatus(err && err.message ? err.message : String(err), kind);
-    if (err && err.field) setFieldError(FIELD_INPUTS[err.field], err.message);
+    // The bar may hold a short sentence: the field keeps the whole one.
+    if (err && err.field) setFieldError(FIELD_INPUTS[err.field], err.detail || err.message);
   } finally {
     buttons.forEach((b) => { b.disabled = false; });
     extraControls.forEach((el) => { el.disabled = false; });
@@ -2060,6 +2061,11 @@ function homeStatus(state) {
   const dual = rdy.vault_mode === "dual";
   if (!dual && !rdy.vault_ready) {
     return locked("info", "home.status_unconfigured", "verdict_unconfigured",
+      "home-cta-vaults");
+  }
+  // Before the count: a damaged index counts nothing, which is not an empty one.
+  if (rdy.index_stats && rdy.index_stats.problem === "damaged") {
+    return locked("error", "home.status_index_damaged", "verdict_index_damaged",
       "home-cta-vaults");
   }
   if (rdy.index_stats && rdy.index_stats.note_count === 0) {
@@ -2455,7 +2461,7 @@ function renderHome(state) {
   [["stat-notes", "note_count"], ["stat-chunks", "chunk_count"]]
     .forEach(([id, name]) => {
       document.getElementById(id).textContent =
-        missing ? "-" : String(rdy.index_stats[name]);
+        missing || rdy.index_stats.problem ? "-" : String(rdy.index_stats[name]);
     });
   document.getElementById("stat-clients").textContent =
     missing ? "-" : String(configuredAssistants(state.mcp_targets));
@@ -3215,8 +3221,8 @@ function renderConfigInvalid(box) {
 }
 
 // The file is good again: a box that still blames it would read as a failed repair.
-function forgetConfigBlame() {
-  CONFIG_BLAMED.forEach((line, boxId) => {
+function forgetBlame(blamed) {
+  blamed.forEach((line, boxId) => {
     const box = document.getElementById(boxId);
     if (box.children[0] !== line) return;
     // Still marked as to be loaded: Refresh, or opening the page, asks again.
@@ -3228,7 +3234,7 @@ function forgetConfigBlame() {
     box.replaceChildren();
     showPanel(boxId, false);
   });
-  CONFIG_BLAMED.clear();
+  blamed.clear();
 }
 
 function pageButton(labelKey, tab) {
@@ -3239,6 +3245,22 @@ function pageButton(labelKey, tab) {
   button.textContent = i18nText(labelKey);
   button.addEventListener("click", () => activateTab(tab, true));
   return button;
+}
+
+// The boxes that blame the index, each with the line it was given.
+const INDEX_BLAMED = new Map();
+
+// Trying again cannot succeed until a rebuild: the box names the damage and leads there.
+// In read-only mode the rebuild is locked, so there is nowhere to send.
+function renderIndexDamaged(box) {
+  const readOnly = serverGates().readOnly;
+  const key = readOnly ? "home.verdict_index_damaged_read_only" : "home.verdict_index_damaged";
+  const line = document.createElement("p");
+  line.setAttribute("data-i18n", key);
+  line.textContent = i18nText(key);
+  INDEX_BLAMED.set(box.id, line);
+  if (readOnly) box.replaceChildren(line);
+  else box.replaceChildren(line, pageButton("nav.vaults", "vaults"));
 }
 
 // The boxes whose last load failed: nothing is held of them, so Refresh asks again.
@@ -3273,6 +3295,10 @@ async function loadInto(boxId, retry, load) {
     if (!FOLDER_REFUSAL_CODES.includes(err.code) && configStops(boxId)) {
       renderConfigInvalid(box);
       throw new Error(i18nText("app.config_invalid_page"));
+    }
+    if (err.code === "index_damaged") {
+      renderIndexDamaged(box);
+      throw err;
     }
     if (!FOLDER_REFUSAL_CODES.includes(err.code)) renderLoadFailure(box, retry);
     else if (boxId === "search-results-list") emptyResultsList();
@@ -4389,10 +4415,8 @@ function updateVaultCfgSaveState() {
   renderDurabilityHint();
   const btn = document.getElementById("btn-save-vault-cfg");
   if (!btn || BUSY) return;
-  const invalidConfig = Boolean(
-    VAULT_CFG_BASE && !VAULT_CFG_BASE.valid && !vaultCfgResetRequested() &&
-    !settingsPreferencesDirty()
-  );
+  const invalidConfig = vaultCfgUnusable() && !vaultCfgResetRequested() &&
+    !settingsPreferencesDirty();
   btn.disabled = invalidConfig || Boolean(btn.dataset.locked);
 }
 
@@ -4412,14 +4436,28 @@ function renderVaultCfgBadge(vcfg) {
   if (summary.kind === "ok" || summary.key === "settings.config_absent") el.hidden = true;
 }
 
+// The base of the fields is older than the file when typed text is kept over a change: the
+// last state alone says whether the file can be used now.
+function vaultCfgUnusable() {
+  return Boolean(VAULT_CFG_BASE && !VAULT_CFG_BASE.valid) && configInvalid();
+}
+
+// What is typed for a file that cannot be used is not saved unless its reset is asked for.
+function lockVaultCfgFields(missing) {
+  const unusable = vaultCfgUnusable() && !vaultCfgResetRequested();
+  VAULT_CFG_FIELDS.forEach((id) => {
+    // With no vault there is no file to fill: the badge says to choose a folder.
+    document.getElementById(id).disabled = missing || noVault() || unusable;
+  });
+}
+
 // With a folder gone the settings cannot be read: defaults must not pass for those of the
 // vault. Fields are emptied and locked, except what the person typed; once readable again, a
 // field not reloaded from the file gets its loaded value back.
 function showVaultCfgReadable(missing, kept) {
+  lockVaultCfgFields(missing);
   VAULT_CFG_FIELDS.forEach((id) => {
     const el = document.getElementById(id);
-    // With no vault there is no file to fill: the badge says to choose a folder.
-    el.disabled = missing || noVault();
     if (missing && !(id in kept)) {
       el.value = "";
       delete el.dataset.serverValue;
@@ -4500,6 +4538,7 @@ function fieldEdited(id) {
 const SAVED_SCOPES = {
   "topology": TOPOLOGY_FIELDS,
   "vault-config": VAULT_CFG_FIELDS,
+  "preferences": PREFERENCE_FIELDS,
   "settings": [...VAULT_CFG_FIELDS, ...PREFERENCE_FIELDS],
   "vault-paths": ["inp-vault", "inp-mem-vault"],
   "all": STATE_FIELDS
@@ -5276,7 +5315,8 @@ function renderState(state) {
   const kept = editedFieldValues();
   STATE_OLD = false;
   APP_STATE = state;
-  if (!configInvalid()) forgetConfigBlame();
+  if (!configInvalid()) forgetBlame(CONFIG_BLAMED);
+  if (!((state.readiness || {}).index_stats || {}).problem) forgetBlame(INDEX_BLAMED);
   const prof = state.profile_snapshot.profile;
   // A language that could not be saved still holds for this window.
   const language = WINDOW_LANG || prof.ui_language;
@@ -5315,6 +5355,12 @@ function renderState(state) {
     VAULT_CFG_FIELDS.some((id) => id in kept));
   if (keepVaultCfg) {
     renderVaultCfgBadge(state.vault_config_snapshot);
+    if (!configInvalid()) {
+      // Repaired: its errors and the offer to reset it are those of a file that is gone.
+      document.getElementById("vault-cfg-errors").hidden = true;
+      document.getElementById("row-vault-cfg-reset").hidden = true;
+      document.getElementById("chk-vault-cfg-reset").checked = false;
+    }
     document.getElementById("lbl-cas-hash").textContent =
       state.vault_config_snapshot.content_hash;
   } else {
@@ -5835,8 +5881,16 @@ async function applyLanguage(res, lang) {
   if (COMPACT_CACHE) renderCompaction(COMPACT_CACHE);
   if (HISTORY_CACHE) renderHistory(HISTORY_CACHE);
   if (STATS_CACHE) renderStats(STATS_CACHE);
-  if (DOCTOR_LOADED) await loadDoctor();
-  else renderDoctorEmptyHint();
+  if (DOCTOR_LOADED) {
+    try {
+      await loadDoctor();
+    } catch (err) {
+      // Like the figures below: the box of the checks says it, not the language change.
+      await reloadIfFolderMissing(err);
+    }
+  } else {
+    renderDoctorEmptyHint();
+  }
   // Read again, not only relabelled: the notes may have changed since they were counted.
   if (STATS_CACHE) {
     try {
@@ -5847,6 +5901,21 @@ async function applyLanguage(res, lang) {
       await reloadIfFolderMissing(err);
     }
   }
+}
+
+// The page could not be read again after a save: the answer of the save holds what the
+// file says now. Without it the fields keep an old base, and what is typed next is no edit.
+function loadSavedVaultCfg(written) {
+  const snapshot = written && written.vault_config_snapshot;
+  if (!snapshot || !snapshot.values || !snapshot.content_hash) return;
+  APP_STATE.vault_config_snapshot = Object.assign({ empty: false }, snapshot);
+  renderVaultCfg(APP_STATE.vault_config_snapshot);
+  VAULT_CFG_FIELDS.forEach((id) => {
+    const el = document.getElementById(id);
+    el.dataset.serverValue = fieldValue(el);
+  });
+  lockVaultCfgFields(false);
+  document.getElementById("vault-cfg-stale").hidden = true;
 }
 
 async function saveVaultConfig() {
@@ -5867,7 +5936,8 @@ async function saveVaultConfig() {
       }
     });
   } else if (!Object.keys(preferences).length) {
-    throw new Error(i18nText("settings.config_invalid"));
+    throw new Error(i18nText(configInvalid()
+      ? "settings.config_invalid" : "settings.values_not_from_vault"));
   }
   if (!Object.keys(edited).length && !Object.keys(preferences).length) {
     setStatus(i18nText("settings.nothing_to_save"));
@@ -5876,15 +5946,27 @@ async function saveVaultConfig() {
   if (reset && !window.confirm(i18nText(VAULT_CFG_BASE.empty
     ? "settings.reset_empty_confirm" : "settings.reset_confirm"))) return;
   let vaultConfigSaved = false;
+  let written = null;
+  // The server found that the file already says what was sent.
+  let unwritten = false;
   let nowhere = [];
+  // What the save says of the copy it kept of the previous VAULT.yaml, when it made one.
+  let copied = "";
   if (Object.keys(edited).length) {
-    const written = await apiCall("/api/vault-config", "POST", {
+    written = await apiCall("/api/vault-config", "POST", {
       expected_hash: VAULT_CFG_BASE.hash,
       values: edited,
       reset
     });
     nowhere = (written && written.folders_not_found) || [];
-    vaultConfigSaved = true;
+    if (written && written.previous_copy_name) {
+      // A reset has said in its question that the content goes: only the name is left.
+      copied = formatText(
+        i18nText(reset ? "settings.previous_copy" : "settings.previous_copy_comments"),
+        { name: written.previous_copy_name });
+    }
+    unwritten = Boolean(written && written.unchanged);
+    vaultConfigSaved = !unwritten;
   }
   if (Object.keys(preferences).length) {
     // VAULT.yaml and the per-user profile are two files: they cannot change together.
@@ -5897,23 +5979,57 @@ async function saveVaultConfig() {
       const reason = err && err.code === "settings_changed"
         ? i18nText("settings.partial_conflict_reason")
         : (err && err.message ? err.message : String(err));
-      const partial = formatText(i18nText("settings.partial_saved"), { error: reason });
+      const partial = [formatText(i18nText("settings.partial_saved"), { error: reason }),
+        copied].filter(Boolean).join(" ");
       try {
         await refreshState("vault-config");
       } catch (refreshErr) {
         // The partial-save message matters more than a failed refresh.
+        loadSavedVaultCfg(written);
       }
       setStatus(partial, true);
       return { text: partial, failed: true };
     }
   }
-  await refreshState("settings");
-  const said = [i18nText("settings.saved")];
+  // A VAULT.yaml that cannot be used took nothing: what was typed for it stays.
+  const unsent = !VAULT_CFG_BASE.valid && !reset;
+  const left = unsent && VAULT_CFG_FIELDS.some(fieldEdited);
+  const scope = unsent ? "preferences" : "settings";
+  let stale = "";
+  try {
+    await refreshState(scope);
+  } catch (err) {
+    // What was written stays written: say so, and do not keep it as a pending edit.
+    forgetEdits(scope);
+    loadSavedVaultCfg(written);
+    if (preferences.durability) {
+      APP_STATE.profile_snapshot.profile.durability = preferences.durability;
+      const select = document.getElementById("sel-durability");
+      select.dataset.serverValue = fieldValue(select);
+    }
+    stale = i18nText("vaults.page_not_reloaded");
+  }
+  // The pressed button can be locked again: the next step takes the focus.
+  if (unsent && configInvalid()) {
+    focusAfterAction(document.getElementById("chk-vault-cfg-reset"));
+  }
+  if (left) {
+    const kept = [i18nText(configInvalid() ? "settings.vault_config_not_saved"
+      : "settings.vault_config_repaired_not_saved"), stale].filter(Boolean).join(" ");
+    setStatus(kept, "warn");
+    return { text: kept, failed: "warn" };
+  }
+  const said = [];
+  if (!unwritten || Object.keys(preferences).length) said.push(i18nText("settings.saved"));
+  if (unwritten) said.push(i18nText("settings.nothing_written"));
+  if (copied) said.push(copied);
   if (nowhere.length) {
     said.push(formatText(i18nText("settings.folder_not_found"), { names: nowhere.join(", ") }));
   }
-  setStatus(said.join(" "));
-  return { text: said.join(" "), failed: false };
+  if (stale) said.push(stale);
+  const failed = unwritten || stale ? "warn" : false;
+  setStatus(said.join(" "), failed);
+  return { text: said.join(" "), failed };
 }
 
 function translateSourceVault(rawSource) {
@@ -6398,6 +6514,7 @@ async function runCleanupOnly() {
     refused.code = err.code;
     refused.field = err.field;
     refused.status = err.status;
+    refused.detail = err.message;
     throw refused;
   }
   await refreshState();
@@ -6749,8 +6866,10 @@ window.addEventListener("DOMContentLoaded", () => {
   inboxRevertBtn.addEventListener("click", () => runAction(inboxRevertBtn, revertInboxRow));
   const saveVaultCfgBtn = document.getElementById("btn-save-vault-cfg");
   saveVaultCfgBtn.addEventListener("click", () => runAction(saveVaultCfgBtn, saveSettings));
-  document.getElementById("chk-vault-cfg-reset").addEventListener("change",
-    updateVaultCfgSaveState);
+  document.getElementById("chk-vault-cfg-reset").addEventListener("change", () => {
+    lockVaultCfgFields(serverGates().folderMissing);
+    updateVaultCfgSaveState();
+  });
   document.getElementById("sel-durability").addEventListener("change", updateVaultCfgSaveState);
   window.addEventListener("keydown", (ev) => {
     // A pointer released outside the window never says so.

@@ -19,6 +19,7 @@ import asyncio
 import json
 import os
 import re
+import sqlite3
 import threading
 import time
 import zipfile
@@ -108,12 +109,21 @@ from datacron.core.sandbox import unwrap_vault_content
 from datacron.core.scope import NoteAdmissionError, admits_note_path
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import NoteAdmissionPolicy, build_configured_reader
-from datacron.doctor import run_doctor_async
+from datacron.doctor import quick_check_index, run_doctor_async
 from datacron.graph_health import analyze_vault_graph
 from datacron.i18n import DEFAULT_LOCALE, SUPPORTED_LOCALES, t
 from datacron.indexing.chunker import MarkdownChunker
-from datacron.indexing.fts5_store import SQLiteFTS5Store
-from datacron.indexing.rebuild import rebuild_index_atomic
+from datacron.indexing.fts5_store import (
+    SQLiteFTS5Store,
+    is_index_damaged,
+    is_index_unreadable,
+    is_index_without_tables,
+)
+from datacron.indexing.rebuild import (
+    IndexRebuildError,
+    has_sqlite_sidecars,
+    rebuild_index_atomic,
+)
 from datacron.indexing.reconcile import reconcile
 from datacron.indexing.ripgrep import RipgrepWrapper
 from datacron.installers.env_merge import (
@@ -141,6 +151,7 @@ from datacron.installers.mcp_clients import (
     read_datacron_env,
 )
 from datacron.mcp.server import DatacronApp, build_app
+from datacron.mcp.tools.payloads import collect_internal_causes
 from datacron.mcp.tools.read import list_notes_impl
 from datacron.mcp.tools.retrieval import protect_note_title
 from datacron.mcp.tools.search import search_regex_impl, search_text_impl
@@ -369,6 +380,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "status_single",
             "status_profile_invalid",
             "status_config_invalid",
+            "status_index_damaged",
             "status_assistant_unnamed",
             "status_folder_missing",
             "status_no_note",
@@ -462,6 +474,8 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "restart_pending",
             "restart_dismiss",
             "verdict_config_invalid",
+            "verdict_index_damaged",
+            "verdict_index_damaged_read_only",
             "cta_settings",
             "verdict_notes_one",
             "verdict_notes_other",
@@ -1235,6 +1249,11 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "query_expansion_lists",
             "query_expansion_invalid",
             "saved",
+            "previous_copy",
+            "previous_copy_comments",
+            "vault_config_not_saved",
+            "vault_config_repaired_not_saved",
+            "nothing_written",
             "partial_saved",
             "partial_conflict_reason",
             "nothing_to_save",
@@ -1664,23 +1683,108 @@ def _validate_runtime_topology(
         raise ConfigValidationError(message) from exc
 
 
-async def _read_index_stats(vault_root: Path | None, settings: Settings) -> dict[str, int]:
-    if vault_root is None:
-        return {"note_count": 0, "chunk_count": 0, "generation": 0}
-    db_path = sidecar_index_db(vault_root, settings=settings)
-    if not db_path.is_file():
-        return {"note_count": 0, "chunk_count": 0, "generation": 0}
+# The last index this process checked and found healthy: path to (size, mtime in ns).
+_HEALTHY_INDEX: dict[str, tuple[int, int]] = {}
+
+
+async def _read_index_stats(
+    vault_root: Path | None, settings: Settings, *, trust_last_check: bool = False
+) -> dict[str, Any]:
+    """Count what the index holds, or say that it is damaged (``problem``).
+
+    A damaged index must not take the whole state with it: the page that names the
+    repair is drawn from that state. A lock is not damage and is raised as it came.
+
+    The check of the tables takes seconds on a large index and holds a read lock
+    against the assistants: with ``trust_last_check``, a file that has not moved since
+    it was found healthy is only counted. A damaged verdict is never remembered.
+    """
+    empty: dict[str, Any] = {"note_count": 0, "chunk_count": 0, "generation": 0}
+    damaged: dict[str, Any] = {**empty, "problem": _INDEX_PROBLEM_DAMAGED}
+    db_path = None if vault_root is None else sidecar_index_db(vault_root, settings=settings)
+    if db_path is None or not db_path.is_file():
+        return empty
     store = SQLiteFTS5Store()
-    await store.open(db_path, read_only=True)
     try:
+        # Taken before the reads: a change during the check is seen the next time.
+        status = db_path.stat()
+        seen = (status.st_size, status.st_mtime_ns)
+        await store.open(db_path, read_only=True)
         stats = await store.stats()
+        # The counts read a few pages only: damage elsewhere would read as ready.
+        if not (trust_last_check and _HEALTHY_INDEX.get(str(db_path)) == seen):
+            if await asyncio.to_thread(quick_check_index, db_path) is not None:
+                _HEALTHY_INDEX.clear()
+                return damaged
+            _HEALTHY_INDEX.clear()
+            _HEALTHY_INDEX[str(db_path)] = seen
         return {
             "note_count": stats.note_count,
             "chunk_count": stats.chunk_count,
             "generation": stats.generation,
         }
+    except (ValueError, sqlite3.DatabaseError) as exc:
+        # A value that does not read is damage too.
+        if isinstance(exc, ValueError) or is_index_unreadable(exc):
+            _HEALTHY_INDEX.clear()
+            return damaged
+        # An empty file holds no index at all: an update creates it.
+        if is_index_without_tables(exc):
+            return empty
+        raise
     finally:
         await store.close()
+
+
+_INDEX_PROBLEM_DAMAGED: Final[str] = "damaged"
+
+
+def _index_damaged_key(settings: Settings) -> str:
+    """Name the sentence for a damaged index: no rebuild can be advised while read-only."""
+    if settings.read_only:
+        return "companion.home.verdict_index_damaged_read_only"
+    return "companion.errors.index_damaged"
+
+
+def _index_damaged_refusal(settings: Settings, locale: str) -> CompanionRefusalError:
+    return CompanionRefusalError(
+        t(_index_damaged_key(settings), locale=locale),
+        code="index_damaged",
+        http_status=HTTPStatus.CONFLICT,
+    )
+
+
+async def _refuse_damaged_index(vault_root: Path, settings: Settings, *, locale: str) -> None:
+    """Refuse with the cause and the way out when the index is proven damaged.
+
+    Any other failure of this read-only look is left to what comes next. A journal left
+    by a killed program refuses the look (``SQLITE_READONLY_ROLLBACK``), and only the
+    writable open of an update rolls it back.
+    """
+    try:
+        stats = await _read_index_stats(vault_root, settings)
+    except (OSError, sqlite3.Error) as exc:
+        _LOGGER.info("Companion could not look at the index first: %s", exc)
+        return
+    if "problem" in stats:
+        raise _index_damaged_refusal(settings, locale)
+
+
+def _is_undecodable_text(cause: BaseException) -> bool:
+    """Say whether a stored text is no longer UTF-8: SQLite gives that no error code."""
+    return (
+        isinstance(cause, sqlite3.DatabaseError)
+        and getattr(cause, "sqlite_errorcode", None) is None
+        and str(cause).startswith(_UNDECODABLE_TEXT_PREFIX)
+    )
+
+
+_UNDECODABLE_TEXT_PREFIX: Final[str] = "Could not decode to UTF-8"
+
+
+def companion_read_only(profile_path: Path | None = None) -> bool:
+    """Say whether this panel runs in read-only mode."""
+    return _build_runtime_settings(read_companion_profile(profile_path).profile)[1].read_only
 
 
 REGISTRATION_THIS_VAULT: Final[str] = "registered_this_vault"
@@ -1916,7 +2020,9 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
             errors=[],
         )
     )
-    index_stats = await _read_index_stats(vault_root if vault_ready else None, settings)
+    index_stats = await _read_index_stats(
+        vault_root if vault_ready else None, settings, trust_last_check=True
+    )
     is_dual = vault_root is not None and settings.memory_root is not None
     absent = _missing_folders(vault_root, settings.memory_root, is_folder)
     missing = absent[0] if absent else None
@@ -2720,6 +2826,11 @@ async def save_vault_config(
             raise
         raise CompanionRefusalError(str(exc), code="invalid_value", field=field) from exc
     saved: dict[str, Any] = {"vault_config_snapshot": vault_snap.to_dict()}
+    if current.present and vault_snap.content_hash == current.content_hash:
+        # The file already said this: the page must not announce a save.
+        saved["unchanged"] = True
+    if vault_snap.previous_copy is not None:
+        saved["previous_copy_name"] = Path(vault_snap.previous_copy).name
     listed = current.values.get("excluded_folders") or []
     added = [
         name
@@ -3020,19 +3131,28 @@ async def run_companion_sync(
     unreadable: set[str] = set()
     undecodable: set[str] = set()
     if full_rebuild:
-        rebuild_stats = await rebuild_index_atomic(
-            resolved_root,
-            settings,
-            vault_cfg,
-            unreadable_paths=unreadable,
-            undecodable_paths=undecodable,
-        )
+        try:
+            rebuild_stats = await rebuild_index_atomic(
+                resolved_root,
+                settings,
+                vault_cfg,
+                unreadable_paths=unreadable,
+                undecodable_paths=undecodable,
+            )
+        except IndexRebuildError:
+            # The general refusal advises an update first, which a damaged index cannot
+            # take. With a journal left beside it, that update is still the way: it
+            # rolls the journal back, which a rebuild will not go past.
+            if not has_sqlite_sidecars(sidecar_index_db(resolved_root, settings=settings)):
+                await _refuse_damaged_index(resolved_root, settings, locale=locale)
+            raise
         return {
             "mode": "rebuild",
             "stats": dict(rebuild_stats),
             "unreadable": _left_out_notes(unreadable, settings),
             "undecodable": _left_out_notes(undecodable, settings),
         }
+    await _refuse_damaged_index(resolved_root, settings, locale=locale)
     db_path = sidecar_index_db(resolved_root, settings=settings)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     reader = build_configured_reader(
@@ -3216,7 +3336,10 @@ def _word_checks_for_panel(report: dict[str, Any], locale: str, *, read_only: bo
     the command line.
     """
     offered = dict(_PANEL_DOCTOR_FIXES)
-    if not read_only:
+    if read_only:
+        # The command of this one is refused too while read-only mode is on.
+        offered["index_invalid_fix"] = "companion.doctor.fix_index_invalid_read_only"
+    else:
         offered.update(_PANEL_DOCTOR_BUTTON_FIXES)
     fixes = {t(f"doctor_check.{key}", locale=locale): value for key, value in offered.items()}
     summaries = {
@@ -3263,17 +3386,22 @@ def _word_machine_write(check: dict[str, Any], locale: str) -> None:
 
 def _word_write_folders(check: dict[str, Any], locale: str) -> None:
     details = check.get("details") or {}
-    count = len(details.get("write_paths") or [])
+    paths = details.get("write_paths") or []
+    count = len(paths)
+    folders = ", ".join(paths)
     if not count:
         return
     names = ", ".join(sorted({client_display_name(c) for c in details.get("clients") or []}))
     if check.get("summary") == t("doctor_check.write_ok_summary", locale=locale, count=count):
-        check["summary"] = t("companion.doctor.summary_write_ok", locale=locale, count=count)
+        check["summary"] = t("companion.doctor.summary_write_ok", locale=locale, folders=folders)
     elif check.get("summary") == t(
         "doctor_check.write_client_summary", locale=locale, count=count, clients=names
     ):
         check["summary"] = t(
-            "companion.doctor.summary_write_client", locale=locale, count=count, clients=names
+            "companion.doctor.summary_write_client",
+            locale=locale,
+            folders=folders,
+            clients=names,
         )
 
 
@@ -3972,7 +4100,8 @@ async def run_companion_search(
         ripgrep=RipgrepWrapper(per_note_limit=_SEARCH_PATTERN_LINES_PER_NOTE),
     )
     db_path = sidecar_index_db(resolved_root, settings=search_settings)
-    if not db_path.is_file():
+    # An empty file is no index either.
+    if not db_path.is_file() or not db_path.stat().st_size:
         raise ValueError(t("companion.errors.index_missing", locale=locale))
     cache_key = (str(resolved_root), str(db_path))
     db_mtime_ns = db_path.stat().st_mtime_ns
@@ -3988,25 +4117,26 @@ async def run_companion_search(
     # One result more than shown tells a full page from a cut one.
     probe_limit = limit + 1
     try:
-        if mode == "regex":
-            raw_result = await search_regex_impl(
-                app,
-                pattern=query,
-                glob=_folder_to_regex_glob(_typed_folder(folder)),
-                # Grouping by note needs the passages, not only the notes shown.
-                limit=probe_limit * _SEARCH_PATTERN_LINES_PER_NOTE,
-            )
-        else:
-            raw_result = await search_text_impl(
-                app,
-                query=query,
-                limit=probe_limit,
-                include_superseded=False,
-                folder=folder,
-                tags=None,
-                frontmatter=None,
-                group_by_note=True,
-            )
+        with collect_internal_causes() as causes:
+            if mode == "regex":
+                raw_result = await search_regex_impl(
+                    app,
+                    pattern=query,
+                    glob=_folder_to_regex_glob(_typed_folder(folder)),
+                    # Grouping by note needs the passages, not only the notes shown.
+                    limit=probe_limit * _SEARCH_PATTERN_LINES_PER_NOTE,
+                )
+            else:
+                raw_result = await search_text_impl(
+                    app,
+                    query=query,
+                    limit=probe_limit,
+                    include_superseded=False,
+                    folder=folder,
+                    tags=None,
+                    frontmatter=None,
+                    group_by_note=True,
+                )
         if app.repair_state.last_sweep_completed_at is not None:
             if (
                 cache_key not in _SEARCH_SWEEP_CACHE
@@ -4017,7 +4147,15 @@ async def run_companion_search(
                 db_mtime_ns,
                 app.repair_state.last_sweep_completed_at,
             )
-        if "error" not in raw_result:
+        if "error" in raw_result:
+            # The tool hides its cause: a damaged index has one, and a way out. What
+            # the search met counts first: damage inside the full-text index passes
+            # the check of the pages. The panel's own settings say if it is read-only,
+            # those of the search always are.
+            if any(is_index_damaged(cause) or _is_undecodable_text(cause) for cause in causes):
+                raise _index_damaged_refusal(settings, locale)
+            await _refuse_damaged_index(resolved_root, settings, locale=locale)
+        else:
             raw_result = await _present_search(
                 app,
                 raw_result,
