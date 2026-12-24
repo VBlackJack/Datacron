@@ -361,6 +361,29 @@ def expected_folders(root: Path) -> None:
         assert snapshot.problems.get(("docs", ".")) == "empty_folder", snapshot.problems
 
 
+def files_over_the_limit(root: Path) -> None:
+    """The restore counts the files a program without long paths cannot open."""
+    vaults, _ = _long_vault(root / "s", dual=False)
+    archive = root / "a.zip"
+    _export(vaults, archive)
+
+    result = import_archive(archive, root / "n", None, Settings())
+
+    restored = _wide(result.vault_root)
+    long = [
+        path
+        for path in restored.rglob("*")
+        if path.is_file() and len(str(path).removeprefix(_PREFIX)) >= _MAX_PATH
+    ]
+    assert long
+    assert result.over_path_limit == len(long), (result.over_path_limit, long)
+
+    short = make_vaults(root / "h")
+    with snapshot_vault(short.sources()) as snapshot:
+        write_archive(snapshot, root / "h.zip", include_history=True)
+    assert import_archive(root / "h.zip", root / "m", None, Settings()).over_path_limit == 0
+
+
 def _control(root: Path) -> None:
     """Turn long paths off, and show that a long plain path is refused from here on."""
     _turn_long_paths_off()
@@ -379,7 +402,7 @@ def main() -> None:
         _control(root)
         round_trip(root, dual=name.endswith("dual"))
     else:
-        early = (failed_import, long_archive_path, before_a_run)
+        early = (failed_import, long_archive_path, before_a_run, files_over_the_limit)
         # The vaults of the others are made while long paths are still on.
         late = (
             deep_memory_root,

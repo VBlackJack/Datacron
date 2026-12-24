@@ -2358,6 +2358,7 @@
       "same_volume": "{path} is on the same volume as the vault: a disk failure would take both.",
       "restored_pending": "The archive holds a pending operation, restored as is. Run 'datacron ops inspect' on the restored vault.",
       "restored_without_history": "This archive has no previous versions of notes: earlier changes can no longer be reverted.",
+      "long_paths": "Files restored with a path too long for this Windows: {count}; Datacron and other programs cannot open them until long paths are allowed, or import again into a shorter folder.",
       "index_failed": "Files are restored but the index was not built ({detail}). Run 'datacron reindex'.",
       "folders_merged": "{name} and {other} are one folder on this disk: their files were restored together.",
       "renamed": "{name} was restored as {restored}: this disk cannot hold both names.",

@@ -2358,6 +2358,7 @@
       "same_volume": "{path} est sur le même volume que le vault : une panne de disque emporterait les deux.",
       "restored_pending": "L'archive contient une opération en attente, restaurée telle quelle. Lancez 'datacron ops inspect' sur le vault restauré.",
       "restored_without_history": "Cette archive ne contient pas les versions précédentes des notes : les anciens changements ne pourront plus être annulés.",
+      "long_paths": "Fichiers restaurés avec un chemin trop long pour ce Windows : {count} ; Datacron et les autres programmes ne peuvent pas les ouvrir tant que les chemins longs ne sont pas autorisés, ou relancez l'import dans un dossier plus court.",
       "index_failed": "Les fichiers sont restaurés mais l'index n'a pas été construit ({detail}). Lancez 'datacron reindex'.",
       "folders_merged": "{name} et {other} sont un seul dossier sur ce disque : leurs fichiers ont été restaurés ensemble.",
       "renamed": "{name} a été restauré sous {restored} : ce disque ne peut pas contenir les deux noms.",

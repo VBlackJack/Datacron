@@ -130,7 +130,12 @@ from datacron.core.config import (
     unresolved_home_setting,
 )
 from datacron.core.logger import get_logger
-from datacron.core.paths import is_within, openable_path, sidecar_vault_config
+from datacron.core.paths import (
+    is_within,
+    openable_path,
+    sidecar_vault_config,
+    strip_prefix_from_error,
+)
 from datacron.core.security import SecretRedactor
 from datacron.core.vault_writer import VaultLockBusyError
 from datacron.indexing.rebuild import rebuild_index_atomic
@@ -345,9 +350,10 @@ def _reported() -> Iterator[None]:
     except BackupError as exc:
         fail(_text(exc.key, exc.params))
     except OSError as exc:
-        fail(t("backup.error.io", detail=str(exc)))
+        fail(t("backup.error.io", detail=strip_prefix_from_error(exc)))
     except ValueError as exc:  # settings or the enterprise policy that do not load
-        fail(t("backup.error.configuration", detail=printable(str(exc))))
+        detail = printable(strip_prefix_from_error(exc))
+        fail(t("backup.error.configuration", detail=detail))
 
 
 def _bound_sources(
@@ -477,7 +483,7 @@ def _rebuild(result: ImportResult) -> tuple[int | None, str | None]:
             rebuild_index_atomic(result.vault_root, settings, config or VaultConfig())
         )
     except Exception as exc:  # the restore succeeded; report and name the command to run
-        return None, str(exc)
+        return None, strip_prefix_from_error(exc)
     return int(stats["reindexed_notes"]), None
 
 
@@ -529,7 +535,9 @@ def _configure_client(result: ImportResult, client: str) -> tuple[list[str], boo
             )
         )
     except Exception as exc:  # whatever setup raises, the restored files stay
-        return [t("backup.error.client_setup", client=client, detail=str(exc))], True
+        return [
+            t("backup.error.client_setup", client=client, detail=strip_prefix_from_error(exc))
+        ], True
     failed = bool(setup.client_errors) or any(
         not outcome.installed for outcome in setup.client_installs
     )
@@ -570,6 +578,8 @@ def _show_import_warnings(result: ImportResult) -> None:
     for name, other in result.merged_folders:
         params = {"name": printable(name), "other": printable(other)}
         _warn([Notice("backup.notice.folders_merged", params)])
+    if result.over_path_limit:
+        _warn([Notice("backup.notice.long_paths", {"count": result.over_path_limit})])
     if manifest.pending_operation:
         _warn([Notice("backup.notice.restored_pending")])
         if result.restored:
@@ -663,6 +673,7 @@ def import_command(
                     "problems": _problem_rows(manifest.problems),
                     "renamed": [{"name": a, "restored_as": b} for a, b in result.renamed],
                     "merged_folders": [list(pair) for pair in result.merged_folders],
+                    "over_path_limit": result.over_path_limit,
                     "indexed_notes": notes,
                     "index_error": index_error,
                     "client_messages": client_messages,
@@ -1503,7 +1514,8 @@ def refuse_backup_run(error: Exception) -> NoReturn:
     except BackupError as exc:
         typer.secho(_text(exc.key, exc.params), fg=typer.colors.RED, err=True)
     except OSError as exc:
-        typer.secho(t("backup.error.io", detail=str(exc)), fg=typer.colors.RED, err=True)
+        detail = strip_prefix_from_error(exc)
+        typer.secho(t("backup.error.io", detail=detail), fg=typer.colors.RED, err=True)
     else:
         recorded = BackupError(refusal.key, **refusal.params, **{BEFORE_START_PARAM: "yes"})
         for key in profiles:

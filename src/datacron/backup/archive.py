@@ -523,7 +523,8 @@ def _writing_spool() -> Iterator[None]:
     try:
         yield
     except OSError as exc:
-        raise BackupError("backup.error.io", detail=str(exc)) from exc
+        detail = strip_prefix_from_error(exc)
+        raise BackupError("backup.error.io", detail=detail) from exc
 
 
 def _stable_read(
