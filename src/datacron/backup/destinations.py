@@ -36,7 +36,7 @@ from uuid import uuid4
 
 from datacron.backup import BackupError
 from datacron.backup.layout import ensure_allowed_path
-from datacron.core.paths import is_within
+from datacron.core.paths import is_within, strip_extended_length_prefix
 
 __all__ = [
     "ABSENT_WINERRORS",
@@ -446,6 +446,8 @@ def resolve_destination(raw: str, *, environ: Mapping[str, str] | None = None) -
     text = raw.strip()
     if not text:
         raise BackupError("backup.error.destination_empty")
+    # A typed extended-length prefix is dropped, so the folder is judged like the plain one.
+    text = str(strip_extended_length_prefix(Path(text)))
     if text.casefold() == ONEDRIVE_SHORTCUT:
         accounts = onedrive_accounts(environ)
         if not accounts:

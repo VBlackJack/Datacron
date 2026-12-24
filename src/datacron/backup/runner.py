@@ -58,6 +58,7 @@ from datacron.backup.settings import (
 )
 from datacron.backup.status import failure_of, note_error
 from datacron.core.config import Settings
+from datacron.core.paths import strip_prefix_from_error
 from datacron.core.vault_writer import VaultLockBusyError
 
 __all__ = [
@@ -274,7 +275,7 @@ def _rotate(
             notices.append(
                 Notice(
                     "backup.notice.rotation_failed",
-                    {"path": str(record.path), "detail": str(exc)},
+                    {"path": str(record.path), "detail": strip_prefix_from_error(exc)},
                 )
             )
             continue
@@ -463,7 +464,7 @@ def _run_locked(
             failure = (
                 exc
                 if isinstance(exc, BackupError)
-                else BackupError("backup.error.io", detail=str(exc))
+                else BackupError("backup.error.io", detail=strip_prefix_from_error(exc))
             )
             if kept is not None:
                 failure.notices = (Notice("backup.notice.local_kept", {"path": str(kept.path)}),)
@@ -525,7 +526,8 @@ def verify_named_archive(target: str) -> tuple[Path, Manifest]:
     try:
         manifest = verify_archive(path)
     except BackupError as exc:
-        if exc.key != "backup.error.archive_missing":
+        # An archive of a newer format is not damaged: this release cannot read it.
+        if exc.key not in {"backup.error.archive_missing", "backup.error.newer_format"}:
             mark(False)
         raise
     mark(True)

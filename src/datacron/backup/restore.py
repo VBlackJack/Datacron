@@ -48,7 +48,16 @@ from datacron.core.config import (
     Settings,
 )
 from datacron.core.durability import replace_with_windows_retry
-from datacron.core.paths import is_link_stat, is_within
+from datacron.core.paths import (
+    extended_length_path,
+    is_link_stat,
+    is_over_path_limit,
+    is_within,
+    long_paths_off,
+    openable_path,
+    strip_extended_length_prefix,
+    strip_prefix_from_error,
+)
 
 __all__ = ["ImportResult", "import_archive", "role_path"]
 
@@ -67,6 +76,8 @@ class ImportResult:
     restored: bool
     renamed: tuple[tuple[str, str], ...] = ()
     merged_folders: tuple[tuple[str, str], ...] = ()
+    # Restored files a program cannot open while long paths are off.
+    over_path_limit: int = 0
 
 
 def role_path(result: ImportResult, role: str, relative: str) -> Path:
@@ -77,17 +88,24 @@ def role_path(result: ImportResult, role: str, relative: str) -> Path:
 
 
 def _checked_target(target: Path, live_roots: Sequence[Path]) -> Path:
-    raw = target.expanduser()
+    # Before anything else: resolving or joining a path may drop the space or the dot.
+    _refuse_trailing_names(target)
+    raw = openable_path(target.expanduser())
     try:
         raw_stat = os.lstat(raw)
     except FileNotFoundError:
         raw_stat = None
     if raw_stat is not None and is_link_stat(raw_stat):
         raise BackupError("backup.error.link", path=str(raw))
-    resolved = raw.resolve()
-    if resolved == Path.home().resolve() or resolved == resolved.parent:
+    resolved = strip_extended_length_prefix(raw.resolve())
+    home = Path.home().resolve()
+    # A path that is not absolute would be restored under the current folder.
+    if not resolved.is_absolute() or resolved in (home, resolved.parent):
         raise BackupError("backup.error.target_unsafe", path=str(resolved))
-    if resolved.exists() and (not resolved.is_dir() or any(resolved.iterdir())):
+    # Again: a relative path or a junction can lead into such a folder.
+    _refuse_trailing_names(resolved)
+    on_disk = openable_path(resolved)
+    if on_disk.exists() and (not on_disk.is_dir() or any(on_disk.iterdir())):
         raise BackupError("backup.error.target_not_empty", path=str(resolved))
     live = next((root for root in live_roots if is_within(resolved, root)), None)
     if live is None:
@@ -95,7 +113,7 @@ def _checked_target(target: Path, live_roots: Sequence[Path]) -> Path:
             (
                 folder
                 for folder in resolved.parents
-                if (folder / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).is_file()
+                if openable_path(folder / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME).is_file()
             ),
             None,
         )
@@ -103,6 +121,26 @@ def _checked_target(target: Path, live_roots: Sequence[Path]) -> Path:
         raise BackupError("backup.error.target_in_vault", path=str(resolved), vault=str(live))
     ensure_allowed_path(resolved)
     return resolved
+
+
+def _refuse_trailing_names(target: Path) -> None:
+    """Refuse on Windows a folder name that ends with a space or a dot.
+
+    Windows drops them from a plain path: its programs would open the folder beside it.
+    The disk is not read: whether such a folder exists changes nothing.
+    """
+    names = target.parts[1:] if target.anchor else target.parts
+    if os.name == "nt" and any(name != ".." and name.endswith((" ", ".")) for name in names):
+        raise BackupError("backup.error.target_trailing", path=str(target))
+
+
+def _count_over_limit(extracted: Path, target: Path) -> int:
+    """Count the files under ``extracted`` whose path under ``target`` is over the limit."""
+    return sum(
+        is_over_path_limit(str(target / Path(folder).relative_to(extracted) / name))
+        for folder, _folders, names in os.walk(extracted)
+        for name in names
+    )
 
 
 def _create_parents(folder: Path, created: list[Path]) -> None:
@@ -177,11 +215,15 @@ def import_archive(
     committed = False
     renamed: list[tuple[str, str]] = []
     merged: list[tuple[str, str]] = []
+    over_limit = 0
+    # What is restored may lie over the path limit of Windows even when the target
+    # does not: every operation below goes through the form that has no limit.
+    places = [extended_length_path(target) for target in targets]
     try:
-        for target in targets:
-            _create_parents(target.parent, created)
-            remove_leftovers(target.parent, _TEMPORARY_NAME)
-            temporary = target.parent / (f"{_TEMPORARY_PREFIX}{uuid4().hex[:_TEMPORARY_ID_CHARS]}")
+        for place in places:
+            _create_parents(place.parent, created)
+            remove_leftovers(place.parent, _TEMPORARY_NAME)
+            temporary = place.parent / (f"{_TEMPORARY_PREFIX}{uuid4().hex[:_TEMPORARY_ID_CHARS]}")
             temporary.mkdir()
             temporaries.append(temporary)
         docs, memory = temporaries[0], temporaries[-1]
@@ -191,10 +233,16 @@ def import_archive(
             )
         except FileExistsError as exc:
             raise BackupError("backup.error.name_collision", path=str(exc.filename)) from exc
+        # Before the vault is completed: only the restored files are there.
+        if long_paths_off():
+            over_limit = sum(map(_count_over_limit, temporaries, targets))
         initialize_vault(memory, force=False)
         (memory / MEMORY_SUBFOLDER_NAME).mkdir(exist_ok=True)
-        _commit(list(zip(temporaries, targets, strict=True)))
+        _commit(list(zip(temporaries, map(openable_path, targets), strict=True)))
         committed = True
+    except OSError as exc:
+        strip_prefix_from_error(exc)
+        raise
     finally:
         if not committed:
             for temporary in temporaries:
@@ -209,4 +257,5 @@ def import_archive(
         restored=True,
         renamed=tuple(renamed),
         merged_folders=tuple(merged),
+        over_path_limit=over_limit,
     )

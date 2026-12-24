@@ -2396,6 +2396,11 @@
     "empty_filter": "Le filtre d'horodatage ne doit pas être vide."
   },
   "backup": {
+    "shortened_list": {
+      "intro": "Certains noms sont trop longs pour que Windows les affiche dans un ZIP : ces fichiers portent donc un nom plus court dans cette archive. Leur contenu est inchangé, et un import avec Datacron leur rend leur vrai nom.",
+      "stored": "Dans le ZIP : {name}",
+      "real": "Vrai nom : {name}"
+    },
     "error": {
       "output_is_folder": "{path} est un dossier. Donnez un nom de fichier, par exemple {example}",
       "read_only": "Le mode lecture seule est actif : une sauvegarde, un export ou un import doit écrire. Rien n'a été fait.",
@@ -2434,6 +2439,7 @@
       "memory_target_required": "Cette archive a un vault mémoire séparé : passez --memory-vault.",
       "memory_target_refused": "Cette archive contient un seul vault : importez-la avec --vault seul, puis utilisez 'migrate-memory' pour la scinder.",
       "target_unsafe": "Ce dossier ne peut pas recevoir le vault restauré : {path}. Donnez un dossier neuf et vide.",
+      "target_trailing": "Windows retire une espace ou un point à la fin d'un nom de dossier : ses programmes ouvriraient un autre dossier que celui-ci : {path}. Rien n'a été modifié. Donnez des noms de dossiers qui ne finissent ni par l'un ni par l'autre.",
       "target_not_empty": "La cible n'est pas un dossier vide : {path}. Rien n'a été modifié. Relancez l'import avec des dossiers neufs et vides (deux quand vous donnez --vault et --memory-vault). L'import n'écrase jamais.",
       "targets_overlap": "Les deux cibles ne doivent pas se contenir : {vault} et {memory}.",
       "bad_time": "'{value}' n'est pas une heure au format HH:MM.",
@@ -2469,6 +2475,7 @@
       "same_volume": "{path} est sur le même volume que le vault : une panne de disque emporterait les deux.",
       "restored_pending": "L'archive contient une opération en attente, restaurée telle quelle. Lancez 'datacron ops inspect' sur le vault restauré.",
       "restored_without_history": "Cette archive ne contient pas les versions précédentes des notes : les anciens changements ne pourront plus être annulés.",
+      "long_paths": "Fichiers restaurés avec un chemin trop long pour ce Windows : {count} ; Datacron et les autres programmes ne peuvent pas les ouvrir tant que les chemins longs ne sont pas autorisés, ou relancez l'import dans un dossier plus court.",
       "index_failed": "Les fichiers sont restaurés mais l'index n'a pas été construit ({detail}). Lancez 'datacron reindex'.",
       "folders_merged": "{name} et {other} sont un seul dossier sur ce disque : leurs fichiers ont été restaurés ensemble.",
       "renamed": "{name} a été restauré sous {restored} : ce disque ne peut pas contenir les deux noms.",

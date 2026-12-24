@@ -68,6 +68,60 @@ depuis.
 L'export et la sauvegarde sont refusés en mode lecture seule : une copie cohérente a besoin du
 verrou d'écriture placé dans `.datacron`.
 
+### Noms trop longs pour Windows
+
+Windows n'affiche le contenu d'un ZIP au double-clic que si les noms qu'il contient sont assez
+courts : au-delà de 259 octets (dossiers compris, une lettre accentuée comptant pour deux), il peut
+dire que le dossier n'est pas valide. Un fichier dont le nom dans l'archive serait plus long y est
+donc rangé sous un nom plus court, fait du début du nom, d'une marque de 8 caractères tirée du vrai
+nom et de l'extension : `docs/.../Début du nom (a8086a9b).docx`. La marque reste la même d'une
+archive à l'autre. Le contenu du fichier ne change pas.
+
+Une telle archive porte aussi, à sa racine, `NOMS-RACCOURCIS_SHORTENED-NAMES.txt`, qui donne le vrai
+nom de chaque nom raccourci, en français et en anglais. `import` rend à chaque fichier son vrai nom,
+et le Companion compte les notes par leurs vrais noms. La liste n'est jamais restaurée. Elle n'est
+omise que si elle devait dépasser 256 Mio, ce qui demande des centaines de milliers de noms
+raccourcis.
+
+Une archive qui contient un nom raccourci est au **format 2**. Datacron 2026.1224.00 et les versions
+antérieures ne savent pas le lire : ils disent qu'elle vient d'un Datacron plus récent, et un import
+n'écrit rien. Mets Datacron à jour avant de l'importer. Une vérification faite par l'une de ces
+versions (`backup verify`, ou le bouton de vérification du Companion) note aussi cette archive en
+échec alors qu'elle est saine : vérifie-la de nouveau après la mise à jour. Une archive sans nom
+raccourci reste au format 1, qu'ils lisent.
+
+**Les archives déjà écrites** gardent leurs noms longs : Datacron les vérifie et les restaure
+toujours. Pour en ouvrir une que Windows refuse, utilise Datacron, 7-Zip ou WinRAR, jamais la
+commande `tar` de Windows. La sauvegarde suivante porte les noms courts.
+
+### Les chemins longs sous Windows
+
+Un Windows laissé à ses réglages par défaut refuse un chemin complet d'environ 260 caractères ou
+plus (dossiers et nom du fichier compris), sauf si les chemins longs sont autorisés (le réglage
+système `LongPathsEnabled`, "Activer les chemins d'accès Win32 longs" dans les stratégies de
+groupe). Sous Windows, la sauvegarde et `import` atteignent ces fichiers quand même : ils sont
+copiés dans l'archive, puis restaurés, que le réglage soit actif ou non.
+
+Après une restauration, **les fichiers sont là, mais certains programmes ne peuvent pas les ouvrir**
+tant que les chemins longs ne sont pas autorisés. Sans les chemins longs :
+
+- l'index de Datacron laisse de côté les notes dont le chemin complet est trop long, et il n'est pas
+  construit du tout quand le dossier restauré est lui-même aussi long ;
+- Datacron ne peut pas y écrire une note ;
+- git a besoin de `core.longpaths`, réglé sur `true`, pour lire les fichiers longs d'un dépôt
+  restauré, et il peut encore échouer à entrer dans un dossier trop long.
+
+`import` dit alors combien de fichiers restaurés sont dans ce cas (`over_path_limit` avec
+`--json`).
+
+Pour l'éviter, restaure dans un dossier court comme `C:\Coffre`. Sinon autorise les chemins longs,
+redémarre, et lance `datacron reindex`.
+
+La destination d'une sauvegarde et d'un `export` doit être courte elle aussi : une archive est
+d'abord écrite sous un nom temporaire, plus long de 42 caractères que le sien. Sans les chemins
+longs, garde le dossier d'une sauvegarde régulière sous environ 160 caractères, et le chemin complet
+d'une archive d'`export` sous environ 210.
+
 ## Quand une archive est incomplète
 
 Datacron ne cache jamais qu'il manque quelque chose. Un fichier illisible, un lien, un nom que
@@ -165,6 +219,10 @@ Sur le nouvel ordinateur :
 datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Notes\memory --dry-run
 datacron import D:\datacron-move.zip --vault C:\Notes\docs --memory-vault C:\Notes\memory
 ```
+
+   Sous Windows, `import` refuse une cible dont un nom de dossier finit par une espace ou un point,
+   que ce dossier existe ou non : les autres programmes le retireraient et ouvriraient le dossier
+   voisin.
 
 5. Fais pointer tes clients sur les dossiers restaurés.
    - **Installé avec l'installeur Windows :** relance l'installeur.

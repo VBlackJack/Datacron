@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import IO, Any, Final, TypeAlias, TypeVar
 
 from datacron.backup import BackupError, powershell_quoted, printable, shows_as_is
-from datacron.backup.archive import MANIFEST_NAME, cloud_only
+from datacron.backup.archive import MANIFEST_NAME, MAX_MANIFEST_BYTES, cloud_only
 from datacron.backup.destinations import begin_look, marker_of, require_marked
 from datacron.backup.layout import DOCS_ROLE, LAYOUT_SINGLE, MEMORY_ROLE
 from datacron.backup.runner import KIND_DESTINATION, KIND_LOCAL, verify_named_archive
@@ -57,6 +57,7 @@ from datacron.core.config import (
     SIDECAR_DIR_NAME,
     get_settings,
 )
+from datacron.core.paths import strip_prefix_from_error
 from datacron.core.vault import SKIPPED_FOLDERS
 from datacron.i18n import SUPPORTED_LOCALES, t
 from datacron.setup_wizard import DEFAULT_WRITE_SUBFOLDERS
@@ -85,6 +86,8 @@ _RUNNING: Final[str] = "running"
 _WINERROR_ACCESS_DENIED: Final[int] = 5
 _WINERROR_NOT_READY: Final[int] = 21
 _ARCHIVE_MISSING_KEY: Final[str] = "backup.error.archive_missing"
+# An archive this release cannot read, which does not make it a damaged one.
+_NEWER_FORMAT_KEY: Final[str] = "backup.error.newer_format"
 # Why a copy is not offered for a restore, beside the presence words above.
 _INCOMPLETE: Final[str] = "incomplete"
 _FAILED_CHECK: Final[str] = "failed_check"
@@ -143,8 +146,9 @@ class _Check(threading.Thread):
         }
 
     def run(self) -> None:
+        damaging = True
         try:
-            _check(self.path, self.locale, self.outcome)
+            damaging = _check(self.path, self.locale, self.outcome)
             # Counted in the copy just read, whatever the list could count.
             if self.outcome.get("status") == "verified":
                 counted = _held(self.path, read=True)
@@ -156,7 +160,7 @@ class _Check(threading.Thread):
             # the panel holds the failure until the same copy passes.
             if status == "verified":
                 _FAILED.discard(self.path)
-            elif status != _MISSING:
+            elif status != _MISSING and damaging:
                 _FAILED.add(self.path)
         self.ended = datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -354,6 +358,16 @@ def _documents_prefix(folders: list[dict[str, str]]) -> str:
     return ""
 
 
+def _real_names(archive: zipfile.ZipFile) -> dict[str, str]:
+    """Return the real name of every member stored under a shorter one.
+
+    Only the rows of the files say it, so the whole manifest is read.
+    """
+    with archive.open(MANIFEST_NAME) as member:
+        rows = json.loads(member.read(MAX_MANIFEST_BYTES))["files"]
+    return {row["stored"]: f"{row['role']}/{row['path']}" for row in rows if "stored" in row}
+
+
 def _other_notes(path: Path) -> _Counted | None:
     """Count the person's other notes in the directory of an archive; None when not known.
 
@@ -367,6 +381,11 @@ def _other_notes(path: Path) -> _Counted | None:
                 manifest = _manifest_head(member)
         if manifest is None:
             return None
+        # Format 2 means that some names were shortened: count and compare the real ones.
+        if manifest["format_version"] > 1:
+            with zipfile.ZipFile(path) as archive:
+                real = _real_names(archive)
+            names = [real.get(name, name) for name in names]
         # In a single vault one root serves both roles: the role of a folder says nothing.
         single = manifest["layout"] == LAYOUT_SINGLE
         named = [*manifest["write_folders"], manifest["runbook_vault"]]
@@ -1052,8 +1071,11 @@ def _failure(key: str, params: Mapping[str, object], locale: str) -> dict[str, A
     return failure
 
 
-def _check(path: Path, locale: str, outcome: dict[str, Any]) -> None:
-    """Verify one archive with the code of ``backup verify``, which records the result."""
+def _check(path: Path, locale: str, outcome: dict[str, Any]) -> bool:
+    """Verify one archive with the code of ``backup verify``, which records the result.
+
+    Return False when a failure says nothing against the archive itself.
+    """
     try:
         _path, manifest = verify_named_archive(str(path))
     except BackupError as exc:
@@ -1061,8 +1083,10 @@ def _check(path: Path, locale: str, outcome: dict[str, Any]) -> None:
             outcome["status"] = _MISSING
         else:
             outcome.update(_failure(exc.key, exc.params, locale))
+        return exc.key != _NEWER_FORMAT_KEY
     except OSError as exc:
-        outcome.update(_failure("backup.error.io", {"detail": str(exc)}, locale))
+        detail = strip_prefix_from_error(exc)
+        outcome.update(_failure("backup.error.io", {"detail": detail}, locale))
     else:
         outcome.update(
             status="verified",
@@ -1072,6 +1096,7 @@ def _check(path: Path, locale: str, outcome: dict[str, Any]) -> None:
             missing_history=manifest.missing_history,
             emptied=len(manifest.emptied),
         )
+    return True
 
 
 async def verify_companion_backup(
