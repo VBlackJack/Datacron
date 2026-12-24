@@ -20,6 +20,7 @@ holds back, another action of the panel.
 
     {"blocked": "" | "read_only" | "profile_damaged" | "no_vault" | "folders_missing",
      "message": str,            # the sentence of "blocked", else ""
+     "detail": str,             # for a damaged profile: its path and error, else ""
      "folders": [{"path": str, "missing": bool}],   # one, or two when there are two
      "not_copied": [str],       # folders opened for reading only, never copied
      "disks": [{"id": str,      # given back to "start"
@@ -60,13 +61,17 @@ job::
      "seconds_left": int | null,
      "stalled_seconds": int,       # only while the disk is written or read; 0 under 30 s
      "can_stop": bool, "stopping": bool,
-     "disk": id, "disk_label": str, "folder": str}
+     "disk": id, "disk_label": str, "folder": str,
+     "removable": bool,            # false: the disk is perhaps inside this computer
+     "can_check": bool}            # this system can read the copy from the disk itself
 
 A ``done`` job adds ``archive`` (the file name), ``plain`` (Datacron refused the vault: a
 plain ZIP of every readable file), ``checked`` (compared after being read from the disk
-itself; never outside Windows), ``unlocked`` (an assistant was writing: the very last
-changes may be missing), ``installer``, ``text`` (the text was written), ``size``,
-``copied_files``, ``missing`` (first ones, ``{"name", "folder"}``), ``missing_total``
+itself; never outside Windows), ``not_copied`` (folders opened for reading only),
+``aside`` (files whose name the copy cannot take, put in ``aside_file`` beside it),
+``unlocked`` (an assistant was writing: the very last changes may be missing),
+``installer``, ``text`` (the text was written), ``size``, ``copied_files``, ``missing``
+(first ones, ``{"name", "folder"}``), ``missing_total``
 (above 0: on the disk but NOT complete), ``outside`` (write folders not copied) and
 ``detail`` (why the copy is plain).
 
@@ -100,6 +105,7 @@ from datacron.backup.destinations import (
     disks_in_reach,
 )
 from datacron.backup.emergency import (
+    PLAIN_NAME,
     CopyFailedError,
     CopyResult,
     CopyStoppedError,
@@ -121,7 +127,7 @@ from datacron.config_contract import read_companion_profile
 from datacron.core.config import Settings
 from datacron.core.durability import ReadOnlyModeError
 from datacron.core.logger import get_logger
-from datacron.core.paths import openable_path
+from datacron.core.paths import openable_path, strip_prefix_from_error
 from datacron.i18n import t
 
 __all__ = [
@@ -224,7 +230,10 @@ class _Job(threading.Thread):
                 created=asked.created,
                 not_copied=asked.not_copied,
             )
-            self.outcome = _done(result)
+            self.outcome = {
+                **_done(result),
+                "not_copied": [printable(path) for path in asked.not_copied],
+            }
             self.status = "done"
         except CopyStoppedError as exc:
             self.outcome = {"left": exc.left}
@@ -239,12 +248,12 @@ class _Job(threading.Thread):
                 "left": exc.left,
             }
             self.status = "failed"
-        except Exception:  # an unforeseen failure is never read as a copy that was made
+        except Exception as exc:  # an unforeseen failure is never read as a copy made
             _LOGGER.exception("Emergency copy failed unexpectedly")
             self.reason = "other"
             self.outcome = {
                 "reason": "other",
-                "detail": "",
+                "detail": printable(strip_prefix_from_error(exc)),
                 "needed": 0,
                 "free": 0,
                 "left": "folder",
@@ -283,11 +292,13 @@ class _Job(threading.Thread):
             "disk": str(self.asked.disk.root),
             "disk_label": self.asked.disk_label,
             "folder": self.asked.folder.name,
+            "removable": self.asked.disk.removable,
+            "can_check": sys.platform == "win32",
         }
         if not running:
             payload.update(self.outcome)
         if status == "failed":
-            payload["message"] = _reason_sentence(self.reason, payload["detail"], locale)
+            payload["message"] = _reason_sentence(self.reason, locale)
         return payload
 
 
@@ -308,6 +319,8 @@ def _done(result: CopyResult) -> dict[str, Any]:
         "missing_total": len(result.missing),
         "outside": [printable(path) for path in result.outside],
         "detail": printable(result.detail),
+        "aside": result.aside,
+        "aside_file": PLAIN_NAME,
     }
 
 
@@ -322,8 +335,8 @@ class _Slot:
 _SLOT: Final = _Slot()
 
 
-def _reason_sentence(reason: str, detail: str, locale: str) -> str:
-    return t(f"companion.errors.emergency_fail_{reason}", locale=locale, detail=detail)
+def _reason_sentence(reason: str, locale: str) -> str:
+    return t(f"companion.errors.emergency_fail_{reason}", locale=locale)
 
 
 def _refusal(
@@ -360,8 +373,6 @@ class _Context:
             return ""
         if self.blocked == "read_only":
             return t("companion.errors.read_only_policy", locale=self.locale)
-        if self.blocked == "profile_damaged":
-            return self.damage
         return t(f"companion.errors.emergency_{self.blocked}", locale=self.locale)
 
 
@@ -422,6 +433,7 @@ async def list_emergency_disks(
     return {
         "blocked": context.blocked,
         "message": context.message(),
+        "detail": printable(context.damage),
         "folders": [
             {"path": str(folder), "missing": not openable_path(folder).is_dir()}
             for folder in context.folders
@@ -510,10 +522,8 @@ def _start(context: _Context, vault: Path, settings: Settings, chosen: str) -> d
             folder = new_folder(disk.root, created)
         except OSError as exc:
             reason = failure_reason(exc, disk.root)
-            detail = printable(str(exc.strerror or reason))
-            raise _refusal(
-                reason, locale, message=_reason_sentence(reason, detail, locale)
-            ) from exc
+            _LOGGER.warning("No folder could be made: %s", strip_prefix_from_error(exc))
+            raise _refusal(reason, locale, message=_reason_sentence(reason, locale)) from exc
         job = _Job(
             _Asked(
                 vault=vault,

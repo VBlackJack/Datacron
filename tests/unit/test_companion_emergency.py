@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -595,3 +596,144 @@ def test_no_route_of_the_copy_waits_for_another_action() -> None:
 
     assert len(emergency) == 6
     assert not emergency & server._EXCLUSIVE_ROUTES
+
+
+# What the page is told
+
+
+def test_a_damaged_profile_is_said_in_plain_words_with_the_rest_apart(
+    panel: Path, stick: Path, disks: Disks
+) -> None:
+    panel.write_text("{not json", encoding="utf-8")
+
+    listed = _disks(panel)
+
+    locale = api.companion_locale(panel)
+    assert listed["message"] == t("companion.errors.emergency_profile_damaged", locale=locale)
+    assert str(panel) not in listed["message"]
+    assert str(panel) in listed["detail"]
+
+
+@pytest.mark.parametrize(("number", "reason"), [(1117, "disk"), (0, "other")])
+def test_a_failure_says_what_to_do_and_keeps_the_raw_error_apart(
+    panel: Path,
+    stick: Path,
+    disks: Disks,
+    monkeypatch: pytest.MonkeyPatch,
+    number: int,
+    reason: str,
+) -> None:
+    def fail(*_args: object, **_kwargs: object) -> None:
+        if number:
+            raise copying.CopyFailedError("disk", left="nothing", detail="RAW ERROR TEXT")
+        raise RuntimeError("RAW ERROR TEXT")
+
+    monkeypatch.setattr(panel_emergency, "make_copy", fail)
+
+    failed = copy_to(panel, stick)
+
+    assert failed["reason"] == reason
+    assert failed["message"] == t(f"companion.errors.emergency_fail_{reason}", locale="en")
+    assert "RAW" not in failed["message"]
+    assert "RAW ERROR TEXT" in failed["detail"]
+
+
+def test_a_done_job_says_what_was_not_copied_and_what_the_system_can_check(
+    vaults: Vaults, panel: Path, stick: Path, disks: Disks, tmp_path: Path
+) -> None:
+    done = copy_to(panel, stick)
+
+    assert done["not_copied"] == []
+    assert done["removable"] is True
+    assert done["can_check"] is (sys.platform == "win32")
+
+
+# Outside Windows, only what the system calls removable
+
+
+def _linux(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mounted: dict[str, tuple[str, str]]
+) -> None:
+    """Pretend ``{folder: (device, "usb1" or "ata1")}`` are mounted, with their ``/sys``."""
+    block = tmp_path / "sys-class-block"
+    lines = []
+    for folder, (name, bus) in mounted.items():
+        disk = tmp_path / "devices" / bus / name
+        (disk / f"{name}1").mkdir(parents=True)
+        (disk / "removable").write_text("0\n", encoding="ascii")
+        (disk / f"{name}1" / "partition").write_text("1\n", encoding="ascii")
+        block.mkdir(exist_ok=True)
+        lines.append(f"{tmp_path / 'dev' / (name + '1')} {folder} ext4 rw 0 0")
+    mounts = tmp_path / "mounts"
+    mounts.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    monkeypatch.setattr(destinations, "_platform", lambda: "linux")
+    monkeypatch.setattr(destinations, "_PROC_MOUNTS", mounts)
+    monkeypatch.setattr(
+        destinations,
+        "_sys_block",
+        lambda name: tmp_path / "devices" / mounted_bus(name) / name[:-1] / name,
+    )
+
+    def mounted_bus(name: str) -> str:
+        return next(bus for device, bus in mounted.values() if f"{device}1" == name)
+
+
+@pytest.mark.parametrize(("bus", "removable"), [("usb1", True), ("ata1", False)])
+def test_a_mounted_partition_is_removable_only_when_the_system_says_so(
+    panel: Path,
+    disks: Disks,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    bus: str,
+    removable: bool,
+) -> None:
+    mnt = tmp_path / "mnt"
+    (mnt / "data").mkdir(parents=True)
+    monkeypatch.setattr(destinations, "_MEDIA_ROOTS", (tmp_path / "media",))
+    monkeypatch.setattr(destinations, "_MANUAL_ROOT", mnt)
+    monkeypatch.setattr("os.path.ismount", lambda _folder: True)
+    _linux(monkeypatch, tmp_path, {str(mnt / "data"): ("sda", bus)})
+
+    listed = _disks(panel)
+
+    assert [row["removable"] for row in listed["disks"]] == [removable]
+    assert (listed["chosen"] is not None) is removable
+
+
+def test_a_partition_the_system_says_nothing_of_is_not_chosen(
+    panel: Path, disks: Disks, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mnt = tmp_path / "mnt"
+    (mnt / "data").mkdir(parents=True)
+    monkeypatch.setattr(destinations, "_platform", lambda: "linux")
+    monkeypatch.setattr(destinations, "_MEDIA_ROOTS", (tmp_path / "media",))
+    monkeypatch.setattr(destinations, "_MANUAL_ROOT", mnt)
+    monkeypatch.setattr(destinations, "_mount_table", lambda: {str(mnt / "data"): ("ext4", False)})
+    monkeypatch.setattr(destinations, "_PROC_MOUNTS", tmp_path / "no-mounts")
+    monkeypatch.setattr("os.path.ismount", lambda _folder: True)
+
+    listed = _disks(panel)
+
+    assert [row["removable"] for row in listed["disks"]] == [False]
+    assert listed["chosen"] is None
+
+
+@pytest.mark.parametrize(
+    ("answer", "removable"),
+    [
+        ("   Protocol:   USB\n   Removable Media:   Removable\n", True),
+        ("   Protocol:   SATA\n   Device Location:   Internal\n", False),
+        ("   Protocol:   Disk Image\n   Device Location:   External\n", False),
+        ("", None),
+    ],
+)
+def test_what_diskutil_says_of_a_disk(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, answer: str, removable: bool | None
+) -> None:
+    async def run(*_command: str) -> str:
+        return answer
+
+    monkeypatch.setattr(destinations, "_platform", lambda: "darwin")
+    monkeypatch.setattr(destinations, "_run_command", run)
+
+    assert destinations._system_says_portable(tmp_path) is removable
