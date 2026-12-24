@@ -343,3 +343,29 @@ def test_the_panel_does_not_hold_a_newer_format_as_failed(tmp_path: Path) -> Non
         assert record.path in backups._FAILED
     finally:
         backups._FAILED.discard(record.path)
+
+
+@pytest.mark.parametrize("prefix", [_PREFIX, f"{_PREFIX}UNC\\"], ids=["drive", "share"])
+def test_a_refusal_of_a_backup_holds_plain_paths(prefix: str) -> None:
+    rest = "C:\\deep\\a.zip" if prefix == _PREFIX else "server\\share\\a.zip"
+    plain = rest if prefix == _PREFIX else f"\\\\{rest}"
+
+    refusal = BackupError("backup.error.archive_missing", path=f"{prefix}{rest}")
+    given_as_a_path = BackupError("backup.error.output_exists", path=Path(f"{prefix}{rest}"))
+
+    assert refusal.params["path"] == plain
+    assert str(given_as_a_path.params["path"]) == plain
+    assert "?" not in str(refusal)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the prefix of Windows")
+@pytest.mark.parametrize("damaged", [False, True], ids=["missing", "damaged"])
+def test_an_archive_typed_with_the_prefix_is_named_plain(tmp_path: Path, damaged: bool) -> None:
+    archive = tmp_path / "a.zip"
+    if damaged:
+        archive.write_bytes(b"not a ZIP")
+
+    done = _invoke("backup", "verify", f"{_PREFIX}{archive}", expect=1)
+
+    assert str(archive) in done.output.replace("\n", "")
+    assert _PREFIX not in done.output

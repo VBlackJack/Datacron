@@ -96,7 +96,7 @@ def _checked_target(target: Path, live_roots: Sequence[Path]) -> Path:
     except FileNotFoundError:
         raw_stat = None
     if raw_stat is not None and is_link_stat(raw_stat):
-        raise BackupError("backup.error.link", path=str(strip_extended_length_prefix(raw)))
+        raise BackupError("backup.error.link", path=str(raw))
     resolved = strip_extended_length_prefix(raw.resolve())
     home = Path.home().resolve()
     # A path that is not absolute would be restored under the current folder.
@@ -131,8 +131,7 @@ def _refuse_trailing_names(target: Path) -> None:
     """
     names = target.parts[1:] if target.anchor else target.parts
     if os.name == "nt" and any(name != ".." and name.endswith((" ", ".")) for name in names):
-        shown = strip_extended_length_prefix(target)
-        raise BackupError("backup.error.target_trailing", path=str(shown))
+        raise BackupError("backup.error.target_trailing", path=str(target))
 
 
 def _count_over_limit(extracted: Path, target: Path) -> int:
@@ -233,7 +232,6 @@ def import_archive(
                 source, {DOCS_ROLE: docs, MEMORY_ROLE: memory}
             )
         except FileExistsError as exc:
-            strip_prefix_from_error(exc)
             raise BackupError("backup.error.name_collision", path=str(exc.filename)) from exc
         # Before the vault is completed: only the restored files are there.
         if long_paths_off():
