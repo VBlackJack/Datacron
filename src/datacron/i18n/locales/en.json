@@ -2068,6 +2068,8 @@
     "errors": {
       "emergency_job_running": "A copy is already running in this panel.",
       "emergency_disk_left": "This disk is no longer there, or can no longer receive the copy. Look for the disks again.",
+      "emergency_restore_running": "Your notes are being put back: wait until that has finished.",
+      "restore_job_running": "A copy or a restore is already running in this panel.",
       "emergency_no_vault": "No folder of notes is chosen yet: there is nothing to copy.",
       "emergency_folders_missing": "None of the folders of your notes can be found. Plug in the disk that holds them, or check that they were not renamed.",
       "emergency_fail_protected": "This disk is write-protected. Move the small switch on its side if it has one, or use another disk.",

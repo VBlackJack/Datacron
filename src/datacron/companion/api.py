@@ -73,7 +73,7 @@ from datacron.backup.status import (
 )
 from datacron.backup_health import configure_command, find_profile, read_backup_health
 from datacron.bootstrap import _format_vault_yaml, initialize_vault
-from datacron.companion import backups, emergency
+from datacron.companion import backups, emergency, restore
 from datacron.companion.folders import (
     CompanionRefusalError,
     FolderState,
@@ -2354,6 +2354,12 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
             ),
             "folders_missing": [{"field": field, "path": str(path)} for field, path in absent],
             "memory_root": str(settings.memory_root) if is_dual else None,
+            # Not the index count: it is 0 right after a restore. Bounded in time.
+            "note_files": (
+                None
+                if vault_root is None or absent
+                else await asyncio.to_thread(restore.note_files, vault_root, settings.memory_root)
+            ),
             "memory_source": memory_source if is_dual else _MEMORY_SOURCE_NONE,
             "memory_env_unused_root": _unused_env_memory_root(
                 profile,
@@ -2381,6 +2387,7 @@ async def get_companion_state(profile_override: Path | None = None) -> dict[str,
         "i18n": companion_i18n_bundle(effective_profile.ui_language),
         # Read from memory only: no disk is looked at when the page loads.
         "emergency": {"job": emergency.current_job(effective_profile.ui_language)},
+        "restore": {"job": restore.current_job()},
         "backup": _backup_view(
             None if profile_snap.present and not profile_snap.valid else vault_root,
             settings,

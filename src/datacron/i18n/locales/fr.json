@@ -2068,6 +2068,8 @@
     "errors": {
       "emergency_job_running": "Une copie est déjà en cours dans ce panneau.",
       "emergency_disk_left": "Ce disque n'est plus là, ou ne peut plus recevoir la copie. Cherchez à nouveau les disques.",
+      "emergency_restore_running": "Vos notes sont en train d'être remises : attendez la fin.",
+      "restore_job_running": "Une copie ou une restauration est déjà en cours dans ce panneau.",
       "emergency_no_vault": "Aucun dossier de notes n'est encore choisi : il n'y a rien à copier.",
       "emergency_folders_missing": "Aucun des dossiers de vos notes n'est trouvé. Branchez le disque qui les contient, ou vérifiez qu'ils n'ont pas été renommés.",
       "emergency_fail_protected": "Ce disque est protégé en écriture. Déplacez le petit interrupteur sur son côté s'il en a un, ou prenez un autre disque.",

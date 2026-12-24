@@ -42,7 +42,8 @@ holds back, another action of the panel.
                                  "folder": str, "opens_in_explorer": bool}}]}
 
 ``POST /api/emergency/start`` ``{"disk": id}`` -> job. 409 with ``code`` ``job_running``
-(follow that job), ``disk_left``, ``profile_damaged``, ``no_vault``, ``folders_missing``,
+(follow that job), ``restore_running``,
+``disk_left``, ``profile_damaged``, ``no_vault``, ``folders_missing``,
 or a reason of a failed job when the folder cannot be made on the disk; 403 in read-only
 mode. Every refusal carries ``error``, the sentence.
 
@@ -89,7 +90,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 from datacron.backup import printable
 from datacron.backup.destinations import (
@@ -311,12 +312,18 @@ def _done(result: CopyResult) -> dict[str, Any]:
     }
 
 
+class _Restore(Protocol):
+    status: str
+
+
 @dataclass(slots=True)
 class _Slot:
-    """The one job of the panel; ``lock`` guards who takes it."""
+    """The one job of the panel, a copy or a restore; ``lock`` guards who takes it."""
 
     lock: threading.Lock = field(default_factory=threading.Lock)
     job: _Job | None = None
+    # The job of :mod:`datacron.companion.restore`, kept apart: its answers differ.
+    restore: _Restore | None = None
 
 
 _SLOT: Final = _Slot()
@@ -503,6 +510,8 @@ def _start(context: _Context, vault: Path, settings: Settings, chosen: str) -> d
     with _SLOT.lock:
         if _SLOT.job is not None and _SLOT.job.status == "running":
             raise _refusal("job_running", locale)
+        if _SLOT.restore is not None and _SLOT.restore.status == "running":
+            raise _refusal("restore_running", locale)
         if disk is None:
             raise _refusal("disk_left", locale)
         created = datetime.now().astimezone()
