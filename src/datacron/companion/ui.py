@@ -5263,19 +5263,20 @@ function backupProposal(row) {
   button.className = "btn choice-btn";
   const words = { kind: i18nText("backups.kind_" + row.kind), path: row.path,
     label: row.label };
-  const chosen = row.current ? "_current" : "";
   if (row.label) {
     // A disk is named as File Explorer names it, its folder below.
     const name = document.createElement("span");
     name.className = "list-line";
-    name.textContent = formatText(i18nText("backups.choose_row_named" + chosen), words);
+    name.textContent = formatText(i18nText(row.current
+      ? "backups.choose_row_named_current" : "backups.choose_row_named"), words);
     const folder = document.createElement("span");
     folder.className = "list-line list-meta";
     folder.textContent = row.path;
     button.appendChild(name);
     button.appendChild(folder);
   } else {
-    button.textContent = formatText(i18nText("backups.choose_row" + chosen), words);
+    button.textContent = formatText(i18nText(row.current
+      ? "backups.choose_row_current" : "backups.choose_row"), words);
   }
   button.disabled = BUSY;
   button.addEventListener("click", () => {
@@ -6008,7 +6009,7 @@ const EMERGENCY = {
 const emergencyPause = () => new Promise((resolve) => setTimeout(resolve, EMERGENCY_POLL_MS));
 
 function emergencyText(key, params) {
-  return formatText(i18nText("emergency." + key), params || {});
+  return formatText(i18nText(key), params || {});
 }
 
 function emergencyError(err) {
@@ -6050,9 +6051,10 @@ function listedDisks() {
 }
 
 function diskRowText(disk) {
-  let row = emergencyText("disk_row", { label: disk.label, free: archiveSize(disk.free) });
-  if (!disk.removable) row = emergencyText("disk_inside", { row: row });
-  return disk.refused ? emergencyText("disk_refused",
+  let row = emergencyText("emergency.disk_row",
+    { label: disk.label, free: archiveSize(disk.free) });
+  if (!disk.removable) row = emergencyText("emergency.disk_inside", { row: row });
+  return disk.refused ? emergencyText("emergency.disk_refused",
     { row: row, why: i18nText("emergency.refused_" + disk.refused) }) : row;
 }
 
@@ -6085,7 +6087,7 @@ function renderEmergencyDisks(shown) {
       return label;
     }));
   }
-  Array.from(box.children).forEach((label) => {
+  Array.from(box.children || []).forEach((label) => {
     label.children[0].checked = label.children[0].value === chosen;
   });
 }
@@ -6098,7 +6100,8 @@ function emergencyDiskFacts(chosen) {
   if (!row) return facts;
   const disk = listedDisks().find((item) => item.id === chosen);
   if (row.may_not_fit) {
-    facts.push(emergencyText("may_" + row.may_not_fit, { free: archiveSize(disk.free) }));
+    facts.push(emergencyText("emergency.may_" + row.may_not_fit,
+      { free: archiveSize(disk.free) }));
   }
   const usual = row.usual;
   if (!usual) return facts;
@@ -6118,14 +6121,14 @@ function emergencyChoiceFacts() {
   const facts = [i18nText("emergency.what")];
   const present = look.folders.filter((folder) => !folder.missing);
   if (look.folders.length > 1 && present.length > 1) {
-    facts.push(emergencyText("two_folders",
+    facts.push(emergencyText("emergency.two_folders",
       { folders: present.map((folder) => folder.path).join(", ") }));
   }
   look.folders.filter((folder) => folder.missing).forEach((folder) => {
-    facts.push(emergencyText("folder_missing", { path: folder.path }));
+    facts.push(emergencyText("emergency.folder_missing", { path: folder.path }));
   });
   if (look.not_copied.length) {
-    facts.push(emergencyText("not_copied", { folders: look.not_copied.join(", ") }));
+    facts.push(emergencyText("emergency.not_copied", { folders: look.not_copied.join(", ") }));
   }
   if (listedDisks().some((disk) => disk.refused === "policy")) {
     facts.push(i18nText("emergency.policy_help"));
@@ -6140,11 +6143,12 @@ function emergencyChoiceFacts() {
       { size: archiveSize(measure.bytes) }));
     if (measure.minutes) {
       const [low, high] = measure.minutes;
-      facts.push(emergencyText(low === high ? "duration_about" : "duration",
+      facts.push(emergencyText(low === high ? "emergency.duration_about"
+        : "emergency.duration",
         { low: low, high: high }));
     }
     if (measure.temp.short) {
-      facts.push(emergencyText("temp_short", { needed: archiveSize(measure.temp.needed),
+      facts.push(emergencyText("emergency.temp_short", { needed: archiveSize(measure.temp.needed),
         free: archiveSize(measure.temp.free), folder: measure.temp.folder }));
     }
   }
@@ -6168,18 +6172,18 @@ function emergencyDoneFacts(job) {
   if (job.missing_total && !job.checked) facts.push(i18nText("emergency.done_unchecked"));
   facts.push(pluralText("emergency.where", job.copied_files,
     { size: archiveSize(job.size), folder: job.folder, disk: job.disk_label }));
-  if (job.plain) facts.push(emergencyText("plain", { file: job.archive }));
+  if (job.plain) facts.push(emergencyText("emergency.plain", { file: job.archive }));
   if (job.unlocked) facts.push(i18nText("emergency.unlocked"));
   if (job.outside.length) {
-    facts.push(emergencyText("outside", { paths: job.outside.join(", ") }));
+    facts.push(emergencyText("emergency.outside", { paths: job.outside.join(", ") }));
   }
   const notCopied = (EMERGENCY.disks || {}).not_copied || [];
   if (notCopied.length) {
-    facts.push(emergencyText("not_copied", { folders: notCopied.join(", ") }));
+    facts.push(emergencyText("emergency.not_copied", { folders: notCopied.join(", ") }));
   }
   if (!job.installer && !job.plain) facts.push(i18nText("emergency.no_installer"));
-  facts.push(job.text ? emergencyText("open_text", { file: EMERGENCY_TEXT_NAME })
-    : emergencyText("no_text", { file: job.archive }));
+  facts.push(job.text ? emergencyText("emergency.open_text", { file: EMERGENCY_TEXT_NAME })
+    : emergencyText("emergency.no_text", { file: job.archive }));
   facts.push(i18nText("emergency.eject"), i18nText("emergency.open_to_all"),
     i18nText("emergency.password"));
   return facts;
@@ -6188,7 +6192,7 @@ function emergencyDoneFacts(job) {
 function emergencyMissing(job) {
   if (!job.missing_total) return [];
   const rows = job.missing.map((item) => item.folder
-    ? emergencyText("missing_folder", { name: item.name }) : item.name);
+    ? emergencyText("emergency.missing_folder", { name: item.name }) : item.name);
   const more = job.missing_total - job.missing.length;
   if (more > 0) rows.push(pluralText("emergency.missing_more", more, {}));
   return rows;
@@ -6198,10 +6202,10 @@ function emergencyEndFacts(job) {
   if (job.status === "done") return emergencyDoneFacts(job);
   const facts = [];
   if (job.needed && job.free) {
-    facts.push(emergencyText("full_need",
+    facts.push(emergencyText("emergency.full_need",
       { needed: archiveSize(job.needed), free: archiveSize(job.free) }));
   }
-  facts.push(emergencyText("left_" + job.left, { folder: job.folder }));
+  facts.push(emergencyText("emergency.left_" + job.left, { folder: job.folder }));
   return facts;
 }
 
@@ -6215,12 +6219,12 @@ function emergencyProgress(job) {
     bar.removeAttribute("value");
   }
   if (job.stalled_seconds) {
-    return emergencyText("stalled_for", { seconds: job.stalled_seconds });
+    return emergencyText("emergency.stalled_for", { seconds: job.stalled_seconds });
   }
   if (!job.total) {
     return job.files ? pluralText("emergency.files", job.files, {}) : "";
   }
-  const parts = [emergencyText("amount",
+  const parts = [emergencyText("emergency.amount",
     { done: archiveSize(job.done), total: archiveSize(job.total) })];
   if (job.seconds_left !== null) {
     parts.push(job.seconds_left < 60 ? i18nText("emergency.left_short")
@@ -6250,7 +6254,7 @@ function renderEmergency() {
   setLine("emergency-title", job ? "" : i18nText("emergency.choose_title"));
   let now = "";
   if (running) {
-    now = emergencyText("step_" + job.step, { disk: job.disk_label });
+    now = emergencyText("emergency.step_" + job.step, { disk: job.disk_label });
   } else if (ended) {
     now = emergencyOutcome(job)[0];
   } else if (looking) {
@@ -6272,7 +6276,7 @@ function renderEmergency() {
   let facts = [];
   if (running) facts = [i18nText("emergency.keep_open")];
   else if (ended) facts = emergencyEndFacts(job);
-  else if (none) facts = [i18nText("emergency.none_hint")].concat(emergencyChoiceFacts());
+  else if (none) facts = [i18nText("emergency.none_hint")];
   else if (choosing && !looking) facts = emergencyChoiceFacts();
   emergencyLines("emergency-facts", facts);
   const missing = ended && job.status === "done" ? emergencyMissing(job) : [];
