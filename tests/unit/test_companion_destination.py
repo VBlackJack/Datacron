@@ -1415,3 +1415,28 @@ def test_the_diagnosis_does_not_say_that_a_backup_with_archives_saved_nothing(
         check = doctor._check_backup(vaults.vault, vaults.memory, locale=locale)
         assert check.summary == t("doctor_check.backup_waiting_again_summary", locale=locale)
     assert _card(panel)["has_archives"] is True
+
+
+def test_the_card_knows_the_other_disk_after_a_run_that_failed_otherwise(
+    vaults: Vaults, panel: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = (tmp_path / "disk").resolve()
+    _configure(vaults, folder)
+    _back_up(panel)
+    _swap(folder, tmp_path / "first-disk")
+    folder.mkdir()
+    _choose_folder(panel, folder)
+    _back_up(panel)
+
+    def full(*_args: Any, **_kwargs: Any) -> Any:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(runner, "write_archive", full)
+    with pytest.raises(BackupError):
+        _back_up_directly(vaults)
+    _swap(folder, tmp_path / "second-disk", tmp_path / "first-disk")
+
+    view = _card(panel)
+
+    assert view["state"] == "failed"
+    assert view["last_copy"]["newer"]["why"] == "other_disk"

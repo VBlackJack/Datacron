@@ -742,6 +742,8 @@ class DestinationLook:
     # None when no answer came in time.
     prepared: bool | None
     seen: dict[Path, str]
+    # The mark the folder carries, when it has one that was read.
+    mark: str | None = None
 
     @property
     def holds_archives(self) -> bool:
@@ -751,8 +753,9 @@ class DestinationLook:
 
 def _look_at_destination(
     folder: Path, identifier: str, records: list[ArchiveRecord]
-) -> tuple[bool, dict[str, str]]:
+) -> tuple[bool, dict[str, str], str | None]:
     """Read the mark of the destination, then what is at each of ``records``, by name."""
+    mark = marker_of(folder)
     try:
         require_marked(folder, identifier)
         prepared = True
@@ -761,7 +764,7 @@ def _look_at_destination(
     seen: dict[Path, str] = {}
     if records:
         _look_at(records, seen)
-    return prepared, {path.name: what for path, what in seen.items()}
+    return prepared, {path.name: what for path, what in seen.items()}, mark
 
 
 def begin_destination_look(profile: BackupProfile) -> Callable[[float], DestinationLook]:
@@ -780,9 +783,9 @@ def begin_destination_look(profile: BackupProfile) -> Callable[[float], Destinat
     def look(deadline: float) -> DestinationLook:
         if not answer:  # the first answer stands for the whole page load
             found = wait(max(0.0, deadline - time.monotonic()))
-            prepared, names = (None, dict[str, str]()) if found is None else found
+            prepared, names, mark = (None, dict[str, str](), None) if found is None else found
             seen = {r.path: names[r.name] for r in records if r.name in names}
-            answer.append(DestinationLook(profile.destination, prepared, seen))
+            answer.append(DestinationLook(profile.destination, prepared, seen, mark))
         return answer[0]
 
     return look
@@ -844,11 +847,14 @@ def card_copy(
     folders = {record.directory for record in newest} | {
         record.directory for record in complete if record.set_id == last.set_id
     }
+    mark = None
     if looked is not None:
         seen = dict(looked)
     else:
-        seen = _card_seen(profile, folders, ahead, deadline or card_deadline())
-    _name_other_disk(profile, seen)
+        deadline = deadline or card_deadline()
+        seen = _card_seen(profile, folders, ahead, deadline)
+        mark = None if ahead is None else ahead(deadline).mark
+    _name_other_disk(profile, seen, mark)
     choice = _choose(profile.archives, seen)
     if choice is None:
         return None
