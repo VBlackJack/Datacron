@@ -68,6 +68,7 @@ __all__ = [
     "checking",
     "get_companion_backup_check",
     "list_companion_backups",
+    "require_marked",
     "verify_companion_backup",
 ]
 

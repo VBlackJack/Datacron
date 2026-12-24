@@ -68,6 +68,7 @@ __all__ = [
     "record_failure",
     "run_backup",
     "verify_named_archive",
+    "write_archive",
 ]
 
 KIND_DESTINATION: Final[str] = "destination"
