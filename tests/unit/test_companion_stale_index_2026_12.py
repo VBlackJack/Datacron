@@ -24,7 +24,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Final
+from typing import IO, Any, Final
 
 import pytest
 
@@ -1046,23 +1046,30 @@ def test_a_diagnosis_that_could_not_read_makes_the_next_state_look_again(
     assert made == [False]
 
 
+def _set_range_lock(handle: IO[bytes], start: int, size: int, *, locked: bool) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        handle.seek(start)
+        mode = msvcrt.LK_NBLCK if locked else msvcrt.LK_UNLCK
+        msvcrt.locking(handle.fileno(), mode, size)
+    else:
+        raise NotImplementedError("byte-range locks are those of Windows")
+
+
 def _lock_page(db_path: Path, name: str) -> Iterator[None]:
     """Make Windows refuse every read of the first page of one table or index."""
-    import msvcrt
-
     connection = sqlite3.connect(db_path)
     size = connection.execute("PRAGMA page_size;").fetchone()[0]
     select = "SELECT rootpage FROM sqlite_master WHERE name = ?;"
     page = connection.execute(select, (name,)).fetchone()[0]
     connection.close()
     with db_path.open("r+b") as handle:
-        handle.seek((page - 1) * size)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, size)
+        _set_range_lock(handle, (page - 1) * size, size, locked=True)
         try:
             yield
         finally:
-            handle.seek((page - 1) * size)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, size)
+            _set_range_lock(handle, (page - 1) * size, size, locked=False)
 
 
 # An empty index gives the line of the page alone. The other one gives also the lines
