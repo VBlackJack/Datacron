@@ -39,6 +39,7 @@ from datacron.core.durability import ReadOnlyModeError
 from datacron.i18n import t
 
 from .backup_vaults import Vaults
+from .test_audit_20261221_companion import _profile as _panel_on
 from .test_backup_commands import (
     _flags,
     _invoke,
@@ -47,7 +48,6 @@ from .test_backup_commands import (
     _schedule_on,
     vaults,
 )
-from .test_backup_visibility import _profile as _panel_on
 from .test_companion_destination import (
     _answered,
     _card,
