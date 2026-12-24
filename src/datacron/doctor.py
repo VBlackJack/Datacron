@@ -25,7 +25,7 @@ import secrets
 import shutil
 import sqlite3
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -76,7 +76,7 @@ from datacron.core.runbook_scope import (
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import build_configured_reader
 from datacron.i18n import DEFAULT_LOCALE, t
-from datacron.indexing.fts5_store import SQLiteFTS5Store, is_index_busy
+from datacron.indexing.fts5_store import SQLiteFTS5Store, is_index_busy, is_index_unreadable
 from datacron.indexing.ripgrep import effective_ripgrep_path
 from datacron.installers.protocol import PROTOCOL_ALL, ProtocolInstallError
 from datacron.installers.protocol_status import protocol_status
@@ -108,6 +108,13 @@ _WALK_FTS_CREATE_SQL: Final[str] = (
     "CREATE VIRTUAL TABLE temp.fts_walk USING fts5vocab('main', 'chunks_fts', 'row');"
 )
 _WALK_FTS_READ_SQL: Final[str] = "SELECT COUNT(*) FROM temp.fts_walk;"
+# Lines of quick_check that are not exceptions, as SQLite writes them.
+_UNVALIDATED_FTS_FINDING: Final[str] = "unable to validate the inverted index"
+# The second form, from the list of free pages, gives no error code.
+_UNREAD_PAGE_FINDING: Final[re.Pattern[str]] = re.compile(
+    r"unable to get the page\. error code=(\d+)|failed to get page \d+"
+)
+_READ_ONLY_REFUSAL: Final[str] = "attempt to write a readonly database"
 _WRITE_SOURCE_ENVIRONMENT: Final[str] = "environment"
 _WRITE_SOURCE_CLIENT_CONFIG: Final[str] = "client_config"
 _PATH_HASH_KEYS: Final[frozenset[str]] = frozenset(
@@ -314,8 +321,46 @@ async def _read_index_count(db_path: Path) -> int:
         await store.close()
 
 
+def _is_unread_page(finding: str) -> bool:
+    """Say whether a line of ``quick_check`` says that a page could not be read."""
+    unread = _UNREAD_PAGE_FINDING.search(finding)
+    if unread is None:
+        return False
+    code = unread.group(1)
+    return code is None or (int(code) & 0xFF) not in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}
+
+
+def finding_is_damage(finding: str) -> bool:
+    """Say whether a line of ``quick_check`` reports damage.
+
+    SQLite also answers with an ordinary line when it could not look: a read error,
+    a refused access. That proves nothing about what the file holds.
+    """
+    return _UNVALIDATED_FTS_FINDING not in finding and not _is_unread_page(finding)
+
+
+def _quick_check_lines(connection: sqlite3.Connection, pragmas: list[str]) -> Iterator[str]:
+    """Yield the lines that the checks report, one finding each.
+
+    A check runs only when the lines of the checks before it have been taken.
+    """
+    for pragma in pragmas:
+        for (row,) in connection.execute(pragma).fetchall():
+            # An older SQLite puts several findings in one row, under a heading, one per "\n".
+            for finding in str(row).split("\n"):
+                if finding not in ("", "ok") and not finding.startswith("***"):
+                    yield finding
+
+
 def quick_check_index(db_path: Path, *, thorough: bool = False) -> str | None:
-    """Return the first problem SQLite finds in the pages of the index, or ``None``.
+    """Return the problem SQLite finds in the pages of the index, or ``None``.
+
+    Without ``thorough``, for a caller to which any line means damage, the first line
+    is returned and no other check runs. With it, a line that says a page could not be
+    read comes before every other one: the other lines can be its consequences, worded
+    like damage. Then a line that reports damage comes before one that only says SQLite
+    could not validate the full-text index. :func:`finding_is_damage` tells what a
+    returned line proves.
 
     Counting the notes reads one table, so damage anywhere else passed as healthy.
     Table by table leaves out the full-text content and the list of free pages, which
@@ -337,26 +382,40 @@ def quick_check_index(db_path: Path, *, thorough: bool = False) -> str | None:
                 'PRAGMA quick_check("{}");'.format(str(name).replace('"', '""'))
                 for (name,) in tables
             ]
-        for pragma in pragmas:
-            for (finding,) in connection.execute(pragma).fetchall():
-                if finding != "ok":
-                    return str(finding)
-        if thorough and sqlite3.sqlite_version_info < _QUICK_CHECK_FTS_VERSION:
-            # An older SQLite does not look inside the full-text index: walk its words.
+        damage: str | None = None
+        unlooked: str | None = None
+        walk = sqlite3.sqlite_version_info < _QUICK_CHECK_FTS_VERSION
+        for finding in _quick_check_lines(connection, pragmas):
+            if not thorough or _is_unread_page(finding):
+                return finding
+            if finding_is_damage(finding):
+                damage = damage or finding
+            # SQLite 3.44.0 to 3.45.0 cannot check a full-text index it opened
+            # read-only, whatever it holds.
+            elif _UNVALIDATED_FTS_FINDING in finding and finding.endswith(_READ_ONLY_REFUSAL):
+                walk = True
+            else:
+                unlooked = unlooked or finding
+        if damage is not None:
+            return damage
+        if thorough and walk:
+            # SQLite did not look inside the full-text index: walk its words.
             connection.execute(_WALK_FTS_CREATE_SQL)
             connection.execute(_WALK_FTS_READ_SQL).fetchall()
-        return None
+        return unlooked
     finally:
         connection.close()
 
 
-def _index_failure(db_path: Path, detail: str, locale: str) -> DoctorCheck:
+def index_failure(db_path: Path, detail: str, locale: str, *, damaged: bool) -> DoctorCheck:
+    """Build the ``search_index`` error of an index that is present."""
     return DoctorCheck(
         name="search_index",
         status="error",
         summary=t("doctor_check.index_invalid_summary", locale=locale, detail=detail),
         remediation=t("doctor_check.index_invalid_fix", locale=locale),
-        details={"db_path": str(db_path), "present": True},
+        # An index that only cannot be opened is in error too, and is not damaged.
+        details={"db_path": str(db_path), "present": True, "damaged": damaged},
     )
 
 
@@ -384,9 +443,10 @@ async def _check_search_index(
                 remediation=t("doctor_check.index_busy_fix", locale=locale),
                 details={"db_path": str(db_path), "present": True},
             )
-        return _index_failure(db_path, str(exc), locale)
+        damaged = isinstance(exc, ValueError) or is_index_unreadable(exc)
+        return index_failure(db_path, str(exc), locale, damaged=damaged)
     if finding is not None:
-        return _index_failure(db_path, finding, locale)
+        return index_failure(db_path, finding, locale, damaged=finding_is_damage(finding))
     return DoctorCheck(
         name="search_index",
         status="ok",

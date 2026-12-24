@@ -25,7 +25,7 @@ import time
 import zipfile
 import zlib
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
@@ -109,7 +109,12 @@ from datacron.core.sandbox import unwrap_vault_content
 from datacron.core.scope import NoteAdmissionError, admits_note_path
 from datacron.core.security import SecretRedactor
 from datacron.core.vault import NoteAdmissionPolicy, build_configured_reader
-from datacron.doctor import quick_check_index, run_doctor_async
+from datacron.doctor import (
+    finding_is_damage,
+    index_failure,
+    quick_check_index,
+    run_doctor_async,
+)
 from datacron.graph_health import analyze_vault_graph
 from datacron.i18n import DEFAULT_LOCALE, SUPPORTED_LOCALES, t
 from datacron.indexing.chunker import MarkdownChunker
@@ -1685,10 +1690,69 @@ def _validate_runtime_topology(
 
 # The last index this process checked and found healthy: path to (size, mtime in ns).
 _HEALTHY_INDEX: dict[str, tuple[int, int]] = {}
+# The indexes this process met damaged by a stronger look than the one of the state:
+# path to the (size, mtime in ns) the file had before that look.
+_DAMAGED_INDEX: dict[str, tuple[int, int]] = {}
+# Among them, those where a request failed on the damage, with what SQLite said. A check
+# can pass over what a request met, so a clean diagnosis of the same file does not end it.
+_MET_DAMAGE: dict[str, str] = {}
+# The version of the file could not be read: no file has this mark.
+_UNKNOWN_MARK: Final[tuple[int, int]] = (-1, -1)
+
+
+def _index_mark(db_path: Path) -> tuple[int, int]:
+    status = db_path.stat()
+    return status.st_size, status.st_mtime_ns
+
+
+def remember_companion_damage(detail: str, profile_path: Path | None = None) -> None:
+    """Remember that a request met damage in the index of the panel.
+
+    The mark is the one of the file as the failed request left it: what it wrote before
+    it failed has moved the file, and what SQLite met then is still there.
+    """
+    vault_root, settings = _build_runtime_settings(read_companion_profile(profile_path).profile)
+    if vault_root is None:
+        return
+    db_path = sidecar_index_db(vault_root, settings=settings)
+    seen = _UNKNOWN_MARK
+    with suppress(OSError):
+        seen = _index_mark(db_path)
+    _DAMAGED_INDEX[str(db_path)] = seen
+    _MET_DAMAGE[str(db_path)] = detail
+
+
+def _forget_damage(key: str) -> None:
+    _DAMAGED_INDEX.pop(key, None)
+    _MET_DAMAGE.pop(key, None)
+
+
+async def _still_damaged(db_path: Path, proven: tuple[int, int], seen: tuple[int, int]) -> bool:
+    """Say whether remembered damage holds for the file as it is now, or forget it."""
+    key = str(db_path)
+    # A file that has not moved is not checked again.
+    finding = None
+    if proven != seen:
+        finding = await asyncio.to_thread(quick_check_index, db_path, thorough=True)
+    _HEALTHY_INDEX.clear()
+    if proven == seen or finding is not None:
+        # A check that could not look proves nothing: the next read checks again.
+        if finding is None or finding_is_damage(finding):
+            _DAMAGED_INDEX[key] = seen
+        return True
+    # Another request may have met damage during this check: its mark stays.
+    if _DAMAGED_INDEX.get(key) == proven:
+        _forget_damage(key)
+    _HEALTHY_INDEX[key] = seen
+    return False
 
 
 async def _read_index_stats(
-    vault_root: Path | None, settings: Settings, *, trust_last_check: bool = False
+    vault_root: Path | None,
+    settings: Settings,
+    *,
+    trust_last_check: bool = False,
+    use_memory: bool = True,
 ) -> dict[str, Any]:
     """Count what the index holds, or say that it is damaged (``problem``).
 
@@ -1697,27 +1761,37 @@ async def _read_index_stats(
 
     The check of the tables takes seconds on a large index and holds a read lock
     against the assistants: with ``trust_last_check``, a file that has not moved since
-    it was found healthy is only counted. A damaged verdict is never remembered.
+    it was found healthy is only counted. For this read, any line of the check counts as
+    damage, one that only says SQLite could not read included. A damaged verdict of this
+    check is never remembered. Damage met by a stronger look is: this check can pass over it, so the
+    file is called damaged until it moves and a thorough check finds nothing. Without
+    ``use_memory`` only what this look finds counts.
     """
     empty: dict[str, Any] = {"note_count": 0, "chunk_count": 0, "generation": 0}
     damaged: dict[str, Any] = {**empty, "problem": _INDEX_PROBLEM_DAMAGED}
     db_path = None if vault_root is None else sidecar_index_db(vault_root, settings=settings)
     if db_path is None or not db_path.is_file():
         return empty
+    key = str(db_path)
     store = SQLiteFTS5Store()
     try:
         # Taken before the reads: a change during the check is seen the next time.
-        status = db_path.stat()
-        seen = (status.st_size, status.st_mtime_ns)
+        seen = _index_mark(db_path)
         await store.open(db_path, read_only=True)
         stats = await store.stats()
-        # The counts read a few pages only: damage elsewhere would read as ready.
-        if not (trust_last_check and _HEALTHY_INDEX.get(str(db_path)) == seen):
-            if await asyncio.to_thread(quick_check_index, db_path) is not None:
-                _HEALTHY_INDEX.clear()
+        # Only now: a journal left by a killed program stops the reads above, and the
+        # update that rolls it back must not be refused from memory.
+        proven = _DAMAGED_INDEX.get(key) if use_memory else None
+        if proven is not None:
+            if await _still_damaged(db_path, proven, seen):
                 return damaged
+        # The counts read a few pages only: damage elsewhere would read as ready.
+        elif not (trust_last_check and _HEALTHY_INDEX.get(key) == seen):
+            finding = await asyncio.to_thread(quick_check_index, db_path)
             _HEALTHY_INDEX.clear()
-            _HEALTHY_INDEX[str(db_path)] = seen
+            if finding is not None:
+                return damaged
+            _HEALTHY_INDEX[key] = seen
         return {
             "note_count": stats.note_count,
             "chunk_count": stats.chunk_count,
@@ -1727,6 +1801,9 @@ async def _read_index_stats(
         # A value that does not read is damage too.
         if isinstance(exc, ValueError) or is_index_unreadable(exc):
             _HEALTHY_INDEX.clear()
+            # An older SQLite raises from a thorough check: once per version of the file.
+            if key in _DAMAGED_INDEX:
+                _DAMAGED_INDEX[key] = seen
             return damaged
         # An empty file holds no index at all: an update creates it.
         if is_index_without_tables(exc):
@@ -1754,7 +1831,9 @@ def _index_damaged_refusal(settings: Settings, locale: str) -> CompanionRefusalE
     )
 
 
-async def _refuse_damaged_index(vault_root: Path, settings: Settings, *, locale: str) -> None:
+async def _refuse_damaged_index(
+    vault_root: Path, settings: Settings, *, locale: str, use_memory: bool = True
+) -> None:
     """Refuse with the cause and the way out when the index is proven damaged.
 
     Any other failure of this read-only look is left to what comes next. A journal left
@@ -1762,7 +1841,7 @@ async def _refuse_damaged_index(vault_root: Path, settings: Settings, *, locale:
     writable open of an update rolls it back.
     """
     try:
-        stats = await _read_index_stats(vault_root, settings)
+        stats = await _read_index_stats(vault_root, settings, use_memory=use_memory)
     except (OSError, sqlite3.Error) as exc:
         _LOGGER.info("Companion could not look at the index first: %s", exc)
         return
@@ -1780,6 +1859,18 @@ def _is_undecodable_text(cause: BaseException) -> bool:
 
 
 _UNDECODABLE_TEXT_PREFIX: Final[str] = "Could not decode to UTF-8"
+
+
+def _remember_search_damage(
+    causes: Iterable[BaseException], db_path: Path, seen: tuple[int, int]
+) -> bool:
+    """Remember the damage a search met among the causes it hid, and say if there is one."""
+    for cause in causes:
+        if is_index_damaged(cause) or _is_undecodable_text(cause):
+            _DAMAGED_INDEX[str(db_path)] = seen
+            _MET_DAMAGE[str(db_path)] = str(cause)
+            return True
+    return False
 
 
 def companion_read_only(profile_path: Path | None = None) -> bool:
@@ -3146,14 +3237,20 @@ async def run_companion_sync(
             if not has_sqlite_sidecars(sidecar_index_db(resolved_root, settings=settings)):
                 await _refuse_damaged_index(resolved_root, settings, locale=locale)
             raise
+        # The rebuild checked the new index thoroughly before it published it.
+        _forget_damage(str(sidecar_index_db(resolved_root, settings=settings)))
         return {
             "mode": "rebuild",
             "stats": dict(rebuild_stats),
             "unreadable": _left_out_notes(unreadable, settings),
             "undecodable": _left_out_notes(undecodable, settings),
         }
-    await _refuse_damaged_index(resolved_root, settings, locale=locale)
     db_path = sidecar_index_db(resolved_root, settings=settings)
+    # A journal left beside the index refuses a rebuild: the update that takes it away
+    # must not be refused from memory, or neither button would be left.
+    await _refuse_damaged_index(
+        resolved_root, settings, locale=locale, use_memory=not has_sqlite_sidecars(db_path)
+    )
     db_path.parent.mkdir(parents=True, exist_ok=True)
     reader = build_configured_reader(
         resolved_root,
@@ -4113,6 +4210,7 @@ async def run_companion_search(
         and (time.monotonic() - cached_sweep[1]) < search_settings.repair_min_interval_seconds
     ):
         app.repair_state.last_sweep_completed_at = cached_sweep[1]
+    seen = _index_mark(db_path)
     await app.store.open(db_path, read_only=True)
     # One result more than shown tells a full page from a cut one.
     probe_limit = limit + 1
@@ -4152,7 +4250,7 @@ async def run_companion_search(
             # the search met counts first: damage inside the full-text index passes
             # the check of the pages. The panel's own settings say if it is read-only,
             # those of the search always are.
-            if any(is_index_damaged(cause) or _is_undecodable_text(cause) for cause in causes):
+            if _remember_search_damage(causes, db_path, seen):
                 raise _index_damaged_refusal(settings, locale)
             await _refuse_damaged_index(resolved_root, settings, locale=locale)
         else:
@@ -4505,8 +4603,33 @@ async def get_companion_doctor(
     vault_root, settings = _build_runtime_settings(profile_snap.profile)
     _require_folders_present(settings, vault_root, locale)
     resolved_root = _require_vault(vault_root, locale)
+    db_path = sidecar_index_db(resolved_root, settings=settings)
+    key = str(db_path)
+    seen = _UNKNOWN_MARK
+    with suppress(OSError):
+        seen = _index_mark(db_path)
+    before = _DAMAGED_INDEX.get(key)
     report = await run_doctor_async(resolved_root, settings=settings, locale=locale)
     payload_dict = report.to_dict()
+    for check in payload_dict["checks"]:
+        details = check.get("details") or {}
+        # The diagnosis can check another index than the one of the panel.
+        if check["name"] != "search_index" or details.get("db_path") != key:
+            continue
+        if check["status"] == "error":
+            # The next read of the state looks, instead of trusting its last check.
+            _HEALTHY_INDEX.pop(key, None)
+        if details.get("damaged"):
+            _DAMAGED_INDEX[key] = seen
+        elif check["status"] == "ok":
+            held = _DAMAGED_INDEX.get(key)
+            if held == seen and key in _MET_DAMAGE:
+                # The diagnosis must not call readable what a request could not read.
+                failure = index_failure(db_path, _MET_DAMAGE[key], locale, damaged=True)
+                check.update(failure.to_dict())
+                payload_dict["overall"] = failure.status
+            elif held is not None and held == before:
+                _forget_damage(key)
     _word_manual_protocols(payload_dict, locale)
     _word_checks_for_panel(payload_dict, locale, read_only=settings.read_only)
     if SecretRedactor.retrieval_enabled(settings):

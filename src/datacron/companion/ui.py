@@ -1919,15 +1919,49 @@ function isFocusable(el) {
   return Boolean(el && el.isConnected && !el.disabled && !el.hidden);
 }
 
-// A refusal for a folder that is gone brings the state that shows it: badge, notice and
-// locks. Typed fields are kept, and a question about a new folder (409) is not one.
-async function reloadIfFolderMissing(err) {
-  if (!err || err.code !== "folder_missing" || err.status === 409) return;
+// Whether the page says now that the index is damaged. An old state says nothing of now.
+function shownDamage() {
+  const stats = ((APP_STATE && APP_STATE.readiness) || {}).index_stats || {};
+  return !STATE_OLD && stats.problem === "damaged";
+}
+
+// A read for a refusal or a diagnosis is not the result of an action: what earlier ones left
+// on the page stays, as do typed fields. A failed read stays quiet: what called for it
+// matters more.
+async function readStateAgain() {
+  const vault = LAST_VAULT_KEY;
+  const configured = MCP_SETUP_CACHE;
+  const backup = document.getElementById("backup-result");
+  const said = backup.textContent;
+  const reset = vaultCfgResetRequested();
+  const hash = reset ? APP_STATE.vault_config_snapshot.content_hash : null;
   try {
     await refreshState("");
   } catch (refreshErr) {
-    // The refusal matters more than a failed refresh.
+    return false;
   }
+  // None of it is about another vault.
+  if (LAST_VAULT_KEY !== vault) return true;
+  backup.textContent = said;
+  if (configured) {
+    MCP_SETUP_CACHE = configured;
+    renderMcpSetup(configured);
+  }
+  // The reset asked for is that of the file still on disk.
+  if (reset && configInvalid() && APP_STATE.vault_config_snapshot.content_hash === hash) {
+    document.getElementById("chk-vault-cfg-reset").checked = true;
+    lockVaultCfgFields(Boolean(APP_STATE.readiness.folder_missing));
+    updateVaultCfgSaveState();
+  }
+  return true;
+}
+
+// A refusal that denies what the page shows brings the state again: badge, notices and
+// locks. A question about a new folder (409) is not one. Says whether it was read.
+async function reloadIfDenied(err) {
+  const folder = err && err.code === "folder_missing" && err.status !== 409;
+  const index = err && err.code === "index_damaged" && !shownDamage();
+  return folder || index ? readStateAgain() : false;
 }
 
 async function runAction(btn, fn) {
@@ -1962,7 +1996,7 @@ async function runAction(btn, fn) {
   try {
     await fn();
   } catch (err) {
-    await reloadIfFolderMissing(err);
+    await reloadIfDenied(err);
     const kind = err && err.declined ? false : (err && err.warn ? "warn" : true);
     setStatus(err && err.message ? err.message : String(err), kind);
     // The bar may hold a short sentence: the field keeps the whole one.
@@ -3314,14 +3348,15 @@ async function loadInto(boxId, retry, load) {
       sayChooseFolder(box);
       return;
     }
+    // Before VAULT.yaml is blamed: the server reads that file before it can find damage.
+    if (err.code === "index_damaged") {
+      renderIndexDamaged(box);
+      throw err;
+    }
     // With a folder gone, which has its own notice, trying again would not answer.
     if (!FOLDER_REFUSAL_CODES.includes(err.code) && configStops(boxId)) {
       renderConfigInvalid(box);
       throw new Error(i18nText("app.config_invalid_page"));
-    }
-    if (err.code === "index_damaged") {
-      renderIndexDamaged(box);
-      throw err;
     }
     if (!FOLDER_REFUSAL_CODES.includes(err.code)) renderLoadFailure(box, retry);
     else if (boxId === "search-results-list") emptyResultsList();
@@ -3467,9 +3502,22 @@ function forgetChecks() {
   box.hidden = true;
 }
 
+// What a diagnosis proves of the index: damaged, not damaged, or nothing (null).
+function diagnosedDamage(report) {
+  const check = (report.checks || []).find((item) => item.name === "search_index");
+  if (!check) return null;
+  if (check.status === "ok") return false;
+  return (check.details || {}).damaged === true ? true : null;
+}
+
 async function loadDoctor() {
-  await loadInto("doctor-output", loadDiagnostics,
-    async () => renderDoctor(await fetchDiagnosis("/api/doctor")));
+  await loadInto("doctor-output", loadDiagnostics, async () => {
+    const report = await fetchDiagnosis("/api/doctor");
+    // Before the result is drawn: a state read again drops the one on screen.
+    const damaged = diagnosedDamage(report);
+    if (damaged !== null && damaged !== shownDamage()) await readStateAgain();
+    renderDoctor(report);
+  });
 }
 
 async function loadDiagnostics() {
@@ -5717,7 +5765,7 @@ async function indexSavedVault(created) {
     return { text: [first, ...problems, stale].filter(Boolean).join(" "),
       failed: problems.length > 0 && "warn" };
   } catch (err) {
-    await reloadIfFolderMissing(err);
+    await reloadIfDenied(err);
     return { text: formatText(i18nText("vaults.saved_not_indexed"),
       { message: asSentence(err.message) }),
     failed: err.code === "vault_config_invalid" && "warn" };
@@ -5744,10 +5792,10 @@ async function saveSettings() {
     failed = failed || (problems.length > 0 || (saved.stale && stale) ? "warn" : false);
     update = [first, ...problems, stale].filter(Boolean).join(" ");
   } catch (err) {
-    await reloadIfFolderMissing(err);
+    const reloaded = await reloadIfDenied(err);
     if (err.code === "vault_config_invalid" || saved.stale) failed = failed || "warn";
-    // The update did not reload the page: the reload of the save is still the last one.
-    update = [saved.stale, formatText(i18nText("vaults.index_not_updated"),
+    // Unless the page was read for this refusal, the reload of the save is the last one.
+    update = [reloaded ? "" : saved.stale, formatText(i18nText("vaults.index_not_updated"),
       { message: asSentence(err.message) })].filter(Boolean).join(" ");
   }
   setStatus(saved.text + " " + update, failed);
@@ -5820,8 +5868,17 @@ async function savePreferences(preferences) {
 
 // The card mixes catalog sentences with ones the server wrote: it is asked for them again.
 async function redrawBackup() {
+  // This can run beside an action: a late answer must not cover a newer state.
+  const shown = APP_STATE;
   try {
-    APP_STATE.backup = (await apiCall("/api/state")).backup;
+    const read = await apiCall("/api/state");
+    shown.backup = read.backup;
+    // The same answer can say that the index is damaged: the page must not deny it.
+    const stats = (read.readiness || {}).index_stats || {};
+    if (stats.problem) {
+      shown.readiness.index_stats = stats;
+      renderHome(APP_STATE);
+    }
   } catch (err) {
     // The card keeps what it had, and says that it is old.
     if (!PANEL_STOPPED) markStateOld();
@@ -5919,7 +5976,7 @@ async function applyLanguage(res, lang) {
       await loadDoctor();
     } catch (err) {
       // Like the figures below: the box of the checks says it, not the language change.
-      await reloadIfFolderMissing(err);
+      await reloadIfDenied(err);
     }
   } else {
     renderDoctorEmptyHint();
@@ -5931,7 +5988,7 @@ async function applyLanguage(res, lang) {
     } catch (err) {
       // The box of the figures shows the failure and its retry button: the change of
       // language still has its own result to say.
-      await reloadIfFolderMissing(err);
+      await reloadIfDenied(err);
     }
   }
 }
