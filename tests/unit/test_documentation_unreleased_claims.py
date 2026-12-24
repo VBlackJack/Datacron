@@ -135,8 +135,22 @@ def _flat(relative: str) -> str:
         ),
         (
             "The preview shows the words found in bold, without Markdown marks",
-            "except inside a passage the note already has in bold, and headings without their "
+            "unless bold text of the note itself gets in the way, and headings without their "
             "`#` marks",
+        ),
+        (
+            "except inside a passage the note already has in bold",
+            "The preview shows the words found in bold, unless bold text of the note itself",
+        ),
+        (
+            "names that button, also from the search",
+            "outside read-only mode, names that button on the Home and Vaults & Index pages, "
+            "also from the search",
+        ),
+        (
+            "after `--reset` or `--force`, it still names the copy",
+            "after `--reset`, `--force` or a team template (`--from-template`) replaced the "
+            "file, it still names the copy",
         ),
         (
             "says when it is still there. Linux",
@@ -259,6 +273,14 @@ def test_the_faq_gets_past_a_journal_the_update_cannot_remove(language: str, sai
 )
 def test_the_changelog_says_what_changed_in_the_settings(said: str) -> None:
     found = said in _flat("CHANGELOG.md")
+    assert found
+
+
+def test_the_changelog_says_the_diagnosis_is_run_again() -> None:
+    found = (
+        "changed something else it checks from the Companion, opening the page runs the "
+        "checks again"
+    ) in _flat("CHANGELOG.md")
     assert found
 
 
