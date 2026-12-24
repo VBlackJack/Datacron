@@ -407,6 +407,11 @@ sauvegarder. **Sauvegarder maintenant** ne démarre pas quand le disque ou le pa
 que tu peux l'éjecter. Le signalement d'une sauvegarde en retard suit toujours l'intervalle des
 réglages.
 
+**Un autre disque à la même place** est traité comme un autre dossier : la revue dit que les archives
+inscrites n'y sont pas, et elles restent inscrites pour le disque qui les porte. Un dossier que le
+Companion sait synchronisé, par exemple sous `Library/CloudStorage`, et qui n'a jamais été accepté
+ne reçoit rien de **Sauvegarder maintenant** tant que tu ne l'as pas accepté sur la carte.
+
 #### Quelle copie restaurer
 
 Le panneau propose une seule copie, marquée **proposée pour une restauration** : elle est complète,

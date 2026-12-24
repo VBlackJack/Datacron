@@ -381,6 +381,11 @@ the disk or the share cannot be reached, and records no failure. After a backup 
 the card says that you can eject it. The reminder of a late backup still follows the interval of
 the settings.
 
+**Another disk in the same place** is taken as another folder: the review says that the recorded
+archives are not in it, and they stay listed for the disk that holds them. A folder that the
+Companion knows as synced, such as one under `Library/CloudStorage`, and that was never accepted
+receives nothing from **Back up now** until you accept it on the card.
+
 #### Which copy to restore
 
 The panel offers one copy, marked **offered for a restore**: it is complete, its file is found, and

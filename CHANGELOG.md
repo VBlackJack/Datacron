@@ -20,6 +20,7 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 - **No "Try again" where it cannot succeed**: after the refusal of a synced folder that was accepted before git histories, the card offers to see what would be sent; where only another folder helps, it offers to change it.
 - **The Companion does not start a backup when the disk or share of its folder is not there**: an unplugged or locked disk is said as such and no failure is recorded. A folder missing from a disk that is there is still reported as a failed backup. A synced folder that keeps a complete copy on this computer still gets that copy.
 - **The Companion words the refusals of a backup for the panel**, without a command to type: a synced folder that has not been accepted, a folder that is not there or is not the prepared one, a folder refused by your organization.
+- **The Companion does not send to a folder it knows as synced and that was never accepted**, such as one under `Library/CloudStorage` configured from the command line: the card offers to see what would be sent. The command line does not change.
 
 ### Fixed
 
