@@ -198,8 +198,8 @@ class _Spot:
     marker: str | None
     same_disk: bool
     other_disk: bool
-    # Whether it holds an archive recorded for the folder of the held backup.
-    holds: bool
+    # The size of each file of the folder that bears the name of a recorded archive.
+    found: dict[str, int]
 
 
 def _first_missing(folder: Path) -> Path:
@@ -233,7 +233,9 @@ def _examine(text: str, roots: list[Path], names: tuple[str, ...], locale: str) 
         marker=None if mode is None else marker_of(folder),
         same_disk=any(same_volume(folder, root) for root in roots),
         other_disk=on_other_disk(folder, roots),
-        holds=mode is not None and any((folder / name).is_file() for name in names),
+        found={}
+        if mode is None
+        else {name: (folder / name).stat().st_size for name in names if (folder / name).is_file()},
     )
 
 
@@ -303,15 +305,22 @@ def _example() -> str:
     return _EXAMPLE_PARENTS.get(_platform(), _EXAMPLE_PARENT_OTHER) + BACKUPS_SUBFOLDER
 
 
-def _written_there(held: BackupProfile) -> list[ArchiveRecord]:
-    """Return the archives recorded in the folder prepared for the held backup."""
+def _of_this_disk(held: BackupProfile) -> list[ArchiveRecord]:
+    """Return the archives written in the folder prepared, wherever they are recorded."""
     return [
         record
         for record in held.archives
         if record.kind == KIND_DESTINATION
-        and record.directory == held.destination
-        and record.destination_id in ("", held.destination_id)
+        and (
+            (bool(held.destination_id) and record.destination_id == held.destination_id)
+            or (record.destination_id == "" and record.directory == held.destination)
+        )
     ]
+
+
+def _written_there(held: BackupProfile) -> list[ArchiveRecord]:
+    """Return the archives recorded in the folder prepared for the held backup."""
+    return [record for record in _of_this_disk(held) if record.directory == held.destination]
 
 
 def _is_other_disk(held: BackupProfile, spot: _Spot) -> bool:
@@ -323,7 +332,7 @@ def _is_other_disk(held: BackupProfile, spot: _Spot) -> bool:
         held.destination == str(spot.folder)
         and bool(held.destination_id)
         and spot.marker != held.destination_id
-        and not spot.holds
+        and not any(record.name in spot.found for record in _written_there(held))
     )
 
 
@@ -400,7 +409,7 @@ def _gather(vault_root: Path, memory_root: Path | None, request: _Request, local
     replaced = migrated_backups(profiles, sources)
     held = previous or (replaced[-1][1] if replaced else None)
     roots = [sources.vault_root, sources.memory_base]
-    names = () if held is None else tuple(record.name for record in _written_there(held))
+    names = () if held is None else tuple(record.name for record in _of_this_disk(held))
     spot = _spot(request.destination, roots, names, locale)
     folder = str(spot.folder)
     answered = request.answered_for == folder
@@ -458,14 +467,26 @@ def _moved(chosen: _Chosen) -> bool:
     )
 
 
+def _carried(chosen: _Chosen) -> frozenset[str]:
+    """Name the archives of a moved disk that are found in the folder chosen."""
+    held = chosen.held
+    if held is None or not _moved(chosen):
+        return frozenset()
+    found = chosen.spot.found
+    return frozenset(
+        record.name for record in _of_this_disk(held) if found.get(record.name) == record.size
+    )
+
+
 def _left_in_former(chosen: _Chosen) -> dict[str, Any] | None:
     """Count the archives that stay in each former folder, the newest folder first."""
     held = chosen.held
     if held is None:
         return None
-    records = left_behind(held, chosen.spot.folder)
-    if _moved(chosen):  # those of the disk itself came with it
-        records = [record for record in records if record.directory != held.destination]
+    carried = _carried(chosen)  # those came with the disk
+    records = [
+        record for record in left_behind(held, chosen.spot.folder) if record.name not in carried
+    ]
     folders: dict[str, int] = {}
     for record in sorted(records, key=lambda record: record.sequence, reverse=True):
         folders[record.directory] = folders.get(record.directory, 0) + 1
@@ -507,9 +528,11 @@ def _local_stay(chosen: _Chosen) -> str | None:
     held = chosen.held
     if chosen.light or held is None:
         return None
-    if not any(record.kind == KIND_LOCAL for record in held.archives):
+    local = [record for record in held.archives if record.kind == KIND_LOCAL]
+    if not local:
         return None
-    return str(local_backups_dir(chosen.key))
+    # Where they are: those of a replaced backup are under its own key.
+    return printable(max(local, key=lambda record: record.sequence).directory)
 
 
 def _replaced_names(chosen: _Chosen) -> list[str]:
@@ -607,6 +630,7 @@ def _store(chosen: _Chosen, locale: str) -> None:
                     replacing=[old for old, _profile in chosen.replaced],
                     same_folder=chosen.known or _moved(chosen),
                     another_disk=chosen.other_disk,
+                    carried=_carried(chosen),
                 )
         except VaultLockBusyError as exc:
             raise _refusal(

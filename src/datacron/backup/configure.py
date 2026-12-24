@@ -341,6 +341,7 @@ def _configured(
     now: datetime,
     same_folder: bool | None,
     another_disk: bool,
+    carried: Collection[str],
 ) -> BackupProfile:
     profile = current or BackupProfile(vault_root="", memory_root=None, destination="")
     profile.held_folders = _still_expected(profile, sources)
@@ -349,6 +350,9 @@ def _configured(
         for record in profile.archives:
             if record.kind == "destination" and record.directory == profile.destination:
                 record.destination_id = record.destination_id or profile.destination_id
+    for record in profile.archives:  # found on the same disk under its new path
+        if record.kind == "destination" and record.name in carried:
+            record.directory = str(chosen.folder)
     if same_folder is None:
         same_folder = profile.destination == str(chosen.folder)
     if not same_folder:
@@ -387,17 +391,21 @@ def store_choice(
     replacing: Collection[str],
     same_folder: bool | None = None,
     another_disk: bool = False,
+    carried: Collection[str] = (),
 ) -> BackupProfile:
     """Store ``choice`` as the backup of ``key``, unless the settings changed since read.
 
     ``now`` is an aware UTC time, and ``replacing`` names the backups this one replaces.
     ``same_folder`` says whether what the last run recorded is still about the folder
     chosen, by default when its path did not change. ``another_disk`` says that the
-    stored path now leads to another disk.
+    stored path now leads to another disk. ``carried`` names the archives of the former
+    path that were found in the folder chosen: they are recorded there from now on.
     """
     return update_profile(
         key,
-        lambda current: _configured(current, sources, choice, now, same_folder, another_disk),
+        lambda current: _configured(
+            current, sources, choice, now, same_folder, another_disk, carried
+        ),
         expected_hash=expected_hash,
         replacing=replacing,
     )

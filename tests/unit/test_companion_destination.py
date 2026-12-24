@@ -32,6 +32,7 @@ import pytest
 
 from datacron.backup import BackupError, destinations
 from datacron.backup.settings import (
+    ArchiveRecord,
     BackupProfile,
     backup_config_path,
     hold_run_lock,
@@ -812,8 +813,8 @@ def test_the_card_of_a_moved_disk_offers_what_is_in_it(
     assert view["last_copy"]["folder"] == str(moved)
     assert "why" not in view["last_copy"]
     assert view["last_known"]["folder"] == str(moved)
-    # The records themselves are not rewritten.
-    assert _profile().archives[0].directory == str(former)
+    # Stored with the choice: nothing has to follow the disk afterwards.
+    assert _profile().archives[0].directory == str(moved)
 
 
 def test_a_page_load_looks_at_the_destination_once(
@@ -884,6 +885,108 @@ def test_a_folder_back_after_a_failed_run_is_said_in_the_past(
     assert view["back"] == {"tried_at": view["last_error_at"]}
 
 
+# A disk that changed its letter
+
+
+def _moved_disk(vaults: Vaults, panel: Path, tmp_path: Path, runs: int = 1) -> tuple[Path, Path]:
+    """Back up to a folder, give its disk another path and choose that path."""
+    former = (tmp_path / "former").resolve()
+    _configure(vaults, former)
+    for _ in range(runs):
+        _back_up(panel)
+    moved = former.rename(tmp_path / "letter").resolve()
+    _save(panel, _answered(panel, moved, uploads=False))
+    return former, moved
+
+
+def _listed(panel: Path) -> dict[str, Any]:
+    return asyncio.run(backups.list_companion_backups(profile_path=panel))
+
+
+def test_a_moved_disk_is_stored_under_its_new_path(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    former, moved = _moved_disk(vaults, panel, tmp_path)
+
+    again = _answered(panel, moved, uploads=False)
+    third = _answered(panel, (tmp_path / "third").resolve(), uploads=False)
+
+    assert again["left_behind"] is None
+    assert third["left_behind"] == {"count": 1, "folder": str(moved)}
+    assert str(former) not in backup_config_path().read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("altered", [False, True])
+def test_an_archive_not_found_on_the_moved_disk_keeps_its_folder(
+    vaults: Vaults, panel: Path, tmp_path: Path, altered: bool
+) -> None:
+    former = (tmp_path / "former").resolve()
+    _configure(vaults, former)
+    _back_up(panel)
+    if altered:  # a file of another size under this name is not the archive
+        (former / "older.zip").write_bytes(b"not it")
+
+    def add_older(held: BackupProfile | None) -> BackupProfile:
+        assert held is not None
+        held.archives.insert(0, replace(held.archives[0], name="older.zip", set_id="older"))
+        return held
+
+    ((key, _held),) = read_profiles()[0].items()
+    update_profile(key, add_older)
+    moved = former.rename(tmp_path / "letter").resolve()
+
+    review = _answered(panel, moved, uploads=False)
+    saved = _save(panel, review)
+
+    left = {"count": 1, "folder": str(former)}
+    assert review["left_behind"] == saved["left_behind"] == left
+    assert [record.directory for record in _profile().archives] == [str(former), str(moved)]
+    assert _answered(panel, moved, uploads=False)["left_behind"] == left
+
+
+def test_the_card_keeps_the_new_path_after_the_list(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    _former, moved = _moved_disk(vaults, panel, tmp_path)
+
+    card = _listed(panel)["card"]
+
+    assert card["folder"] == str(moved)
+    assert "why" not in card
+
+
+def test_a_moved_disk_that_is_away_is_named_by_its_new_path(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    _former, moved = _moved_disk(vaults, panel, tmp_path)
+    _swap(moved, tmp_path / "drawer")
+
+    view = _card(panel)
+
+    assert view["last_known"]["folder"] == str(moved)
+    assert view["last_copy"]["folder"] == str(moved)
+
+
+def test_rotation_after_a_moved_disk_counts_and_removes_its_own_files(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    # Several archives of one day: the next run keeps the newest of them only.
+    former = (tmp_path / "former").resolve()
+    _configure(vaults, former)
+    _back_up(panel)
+    _back_up(panel)
+    foreign = former / "datacron-00000000-20000101T000000Z-00000000-full.zip"
+    foreign.write_bytes(b"someone else's")
+    moved = former.rename(tmp_path / "letter").resolve()
+    _save(panel, _answered(panel, moved, uploads=False))
+
+    _back_up(panel)
+
+    (kept,) = _profile().archives
+    assert kept.directory == str(moved)
+    assert sorted(path.name for path in moved.glob("*.zip")) == sorted([kept.name, foreign.name])
+
+
 # What an older version reads
 
 _FIRST_BACKUP_PROFILE_KEYS = frozenset(
@@ -915,3 +1018,27 @@ def test_the_first_version_with_backups_still_reads_the_settings_after_a_backup(
     assert [set(row) - _FIRST_BACKUP_RECORD_KEYS for row in stored["archives"]] == [set()]
     # The mark of the folder each archive was written in is kept all the same.
     assert _profile().archives[0].destination_id == _profile().destination_id != ""
+
+
+def test_the_complete_copies_of_a_replaced_backup_are_named_where_they_are(
+    panel: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    former = local_backups_dir("former")
+    record = ArchiveRecord(
+        name="former.zip",
+        directory=str(former),
+        size=1,
+        created="2026-12-01T10:00:00+00:00",
+        set_id="1",
+        kind="local",
+        history=True,
+        pending=False,
+    )
+    held = BackupProfile(
+        vault_root="v", memory_root=None, destination=str(tmp_path / "cloud"), archives=[record]
+    )
+    monkeypatch.setattr(destination, "migrated_backups", lambda *_args: [("former", held)])
+
+    review = _answered(panel, (tmp_path / "next").resolve(), uploads=False)
+
+    assert review["local_stay"] == str(former)
