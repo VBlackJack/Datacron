@@ -342,31 +342,25 @@ def finding_is_damage(finding: str) -> bool:
 def _quick_check_lines(connection: sqlite3.Connection, pragmas: list[str]) -> Iterator[str]:
     """Yield the lines that the checks report, one finding each.
 
-    A table that cannot be checked does not take back the damage another one showed.
+    A check runs only when the lines of the checks before it have been taken.
     """
-    damaged = False
     for pragma in pragmas:
-        try:
-            rows = connection.execute(pragma).fetchall()
-        except sqlite3.DatabaseError:
-            if not damaged:
-                raise
-            return
-        for (row,) in rows:
+        for (row,) in connection.execute(pragma).fetchall():
             # An older SQLite puts several findings in one row, under a heading.
             for finding in str(row).splitlines():
                 if finding != "ok" and not finding.startswith("***"):
-                    damaged = damaged or finding_is_damage(finding)
                     yield finding
 
 
 def quick_check_index(db_path: Path, *, thorough: bool = False) -> str | None:
     """Return the problem SQLite finds in the pages of the index, or ``None``.
 
-    A line that says a page could not be read comes before every other one: the other
-    lines can be its consequences, worded like damage. Then a line that reports damage
-    comes before one that only says SQLite could not validate the full-text index.
-    :func:`finding_is_damage` tells what a returned line proves.
+    Without ``thorough``, for a caller to which any line means damage, the first line
+    is returned and no other check runs. With it, a line that says a page could not be
+    read comes before every other one: the other lines can be its consequences, worded
+    like damage. Then a line that reports damage comes before one that only says SQLite
+    could not validate the full-text index. :func:`finding_is_damage` tells what a
+    returned line proves.
 
     Counting the notes reads one table, so damage anywhere else passed as healthy.
     Table by table leaves out the full-text content and the list of free pages, which
@@ -392,7 +386,7 @@ def quick_check_index(db_path: Path, *, thorough: bool = False) -> str | None:
         unlooked: str | None = None
         walk = sqlite3.sqlite_version_info < _QUICK_CHECK_FTS_VERSION
         for finding in _quick_check_lines(connection, pragmas):
-            if _is_unread_page(finding):
+            if not thorough or _is_unread_page(finding):
                 return finding
             if finding_is_damage(finding):
                 damage = damage or finding

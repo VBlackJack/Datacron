@@ -962,6 +962,42 @@ def test_the_lines_that_follow_a_page_not_read_are_not_damage(
     assert _problem(profile) == "damaged"
 
 
+def test_the_state_runs_no_check_after_the_first_line_it_finds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _vault, profile, db_path = _indexed(tmp_path)
+    connection = sqlite3.connect(db_path)
+    try:
+        (tables,) = connection.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND rootpage > 0;"
+        ).fetchone()
+    finally:
+        connection.close()
+    assert tables > 1
+    checked: list[str] = []
+
+    class Connection:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self._real = sqlite3.connect(*args, **kwargs)
+
+        def execute(self, sql: str) -> Any:
+            if not sql.startswith("PRAGMA quick_check"):
+                return self._real.execute(sql)
+            checked.append(sql)
+            row = _NEVER_USED if len(checked) == 1 else "ok"
+            return self._real.execute("VALUES (?);", (row,))
+
+        def close(self) -> None:
+            self._real.close()
+
+    monkeypatch.setattr(
+        doctor, "sqlite3", SimpleNamespace(**{**vars(sqlite3), "connect": Connection})
+    )
+
+    assert _problem(profile) == "damaged"
+    assert len(checked) == 1
+
+
 def test_a_table_that_cannot_be_checked_does_not_hide_the_damage_of_another(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -988,7 +1024,7 @@ def test_a_table_that_cannot_be_checked_does_not_hide_the_damage_of_another(
     )
 
     assert _problem(profile) == "damaged"
-    assert len(checked) == 2
+    assert len(checked) == 1
 
 
 def test_a_diagnosis_that_could_not_read_makes_the_next_state_look_again(
