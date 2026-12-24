@@ -219,6 +219,9 @@ programme. Rien n'est refusé.
 
 ### 1. Choisir où elles vont
 
+Tu peux le faire sans terminal depuis le Companion : voir
+[Choisir le dossier dans le Companion](#choisir-le-dossier-dans-le-companion). La commande est :
+
 ```powershell
 datacron backup configure --vault C:\Notes\docs --memory-vault C:\Notes\memory
 ```
@@ -375,6 +378,35 @@ Pour chaque copie, la liste donne sa date, sa taille et son dossier, puis :
 - combien de fichiers ont été laissés de côté, quand le dernier passage l'a enregistré ;
 - si elle a échoué à sa dernière vérification.
 
+#### Choisir le dossier dans le Companion
+
+La carte **Sauvegarde** dit toujours où vont les sauvegardes.
+
+1. Clique sur **Choisir où sauvegarder** (ou **Changer de dossier** quand une sauvegarde est déjà
+   en place).
+2. Clique sur une proposition, ou tape le chemin complet d'un dossier et clique sur **Vérifier ce
+   dossier**. Les propositions sont tes comptes OneDrive et, sous Windows, tes autres disques et
+   disques amovibles. Une lettre de lecteur qui n'est pas un disque (le lecteur d'un client cloud,
+   par exemple) n'est pas proposée.
+3. Lis ce qui serait sauvegardé.
+4. Pour un dossier qui n'est pas reconnu comme synchronisé, réponds si un programme l'envoie sur
+   internet. **Oui** le traite comme un dossier synchronisé.
+5. Pour un dossier synchronisé, coche la case qui accepte des archives non chiffrées à cet endroit.
+   Elle n'est jamais cochée d'avance, et un accord donné pour un dossier ne vaut pas pour un autre.
+6. Clique sur **Utiliser ce dossier**. Rien n'est encore sauvegardé : clique sur **Sauvegarder
+   maintenant**.
+
+Seul le dernier dossier du chemin est créé. Quand un dossier synchronisé a été accepté avant que les
+sauvegardes prennent les historiques git, la carte affiche **Voir ce qui serait envoyé** à la place
+d'un bouton pour réessayer. Choisir un dossier ne supprime aucune archive.
+
+**Un disque branché seulement pour sauvegarder.** Tant que le dossier n'est pas là, la carte ne
+donne pas d'alarme : elle dit de brancher le disque, de le déverrouiller si besoin, puis de
+sauvegarder. **Sauvegarder maintenant** ne démarre pas quand le disque ou le partage ne peut pas
+être atteint, et n'enregistre aucun échec. Après une sauvegarde sur un autre disque, la carte dit
+que tu peux l'éjecter. Le signalement d'une sauvegarde en retard suit toujours l'intervalle des
+réglages.
+
 #### Quelle copie restaurer
 
 Le panneau propose une seule copie, marquée **proposée pour une restauration** : elle est complète,
@@ -430,7 +462,7 @@ ce que le vault a perdu.
 4. Appuie sur Entrée.
 
 La commande se termine par `--dry-run` : rien n'est écrit tant qu'elle se termine ainsi. La
-configuration d'une sauvegarde et la restauration restent en ligne de commande.
+restauration reste en ligne de commande.
 
 ## Combien sont conservées
 
@@ -462,7 +494,8 @@ versions précédentes des notes : 3 complètes, jusqu'à 3 incomplètes, et cel
 ## Un disque externe comme destination
 
 Un disque réservé aux sauvegardes protège de la panne du disque qui porte le vault. Branche-le et
-donne un de ses dossiers à `configure`, par exemple `--destination E:\DatacronBackups`.
+donne un de ses dossiers à `configure`, par exemple `--destination E:\DatacronBackups`, ou
+choisis-le sur la carte **Sauvegarde** du Companion.
 
 **Formater un disque efface tout ce qu'il contient.** Ce n'est pas nécessaire pour un disque qui
 fonctionne déjà. Ne formate qu'un disque neuf ou vide, et vérifie avant son nom et sa taille.

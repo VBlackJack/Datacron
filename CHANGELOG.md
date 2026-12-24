@@ -9,8 +9,15 @@ prefixed with `v` (e.g. `v2026.0714.00`).
 
 ## [Unreleased]
 
+### Added
+
+- **The Companion lets you choose where the backups go**, from the backup card of the Home page: proposals (your OneDrive accounts and, on Windows, other disks and removable disks) or a typed path, then what would be saved there before you confirm. For a folder that is not recognised as synced, it asks whether a program sends it to the internet. A synced folder is saved only after you tick the box that accepts unencrypted archives there. Choosing deletes no archive.
+- **The card says where the backups go**, how old the last complete copy is, and, after a backup on another disk, that you can eject it.
+
 ### Changed
 
+- **A backup folder that is not there is no longer shown as a failure in the Companion**: the card says to connect the disk, unlock it if needed, then back up, and when a backup last did not find it.
+- **No "Try again" where it cannot succeed**: after the refusal of a synced folder that was accepted before git histories, the card offers to see what would be sent; where only another folder helps, it offers to change it.
 - **The Companion does not start a backup when the disk or share of its folder is not there**: an unplugged or locked disk is said as such and no failure is recorded. A folder missing from a disk that is there is still reported as a failed backup. A synced folder that keeps a complete copy on this computer still gets that copy.
 - **The Companion words the refusals of a backup for the panel**, without a command to type: a synced folder that has not been accepted, a folder that is not there or is not the prepared one, a folder refused by your organization.
 
