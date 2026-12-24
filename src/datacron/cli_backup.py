@@ -77,9 +77,8 @@ from datacron.backup.layout import (
     discover_sources,
     ensure_writable,
     memories_that_replaced,
-    read_client_environments,
 )
-from datacron.backup.restore import ImportResult, import_archive, role_path
+from datacron.backup.restore import ImportResult, import_archive, live_roots, role_path
 from datacron.backup.rotation import DAILY_KEPT, LOCAL_KEPT, WEEKLY_KEPT
 from datacron.backup.runner import (
     KIND_DESTINATION,
@@ -145,7 +144,6 @@ from datacron.core.paths import (
 )
 from datacron.core.vault_writer import VaultLockBusyError
 from datacron.indexing.rebuild import rebuild_index_atomic
-from datacron.installers.env_merge import ENV_MEMORY_ROOT, ENV_VAULT_ROOT
 from datacron.setup_wizard import (
     CLIENT_CHOICES,
     CLIENT_NONE,
@@ -547,24 +545,6 @@ def _configure_client(result: ImportResult, client: str) -> tuple[list[str], boo
     return [*setup.client_errors, *setup.warnings], failed
 
 
-def _live_roots() -> list[Path]:
-    """Return the folders of the vaults this computer is using, as far as it knows."""
-    roots: list[Path] = []
-    environments, _unreadable = read_client_environments(Path.cwd())
-    for env in environments:
-        for name in (ENV_VAULT_ROOT, ENV_MEMORY_ROOT):
-            value = env.get(name)
-            if isinstance(value, str) and value.strip():
-                roots.append(Path(value.strip()).expanduser().resolve())
-    try:
-        profiles = read_profiles()[0]
-    except BackupError:
-        return roots
-    for profile in profiles.values():
-        roots.extend(Path(folder) for folder in (profile.vault_root, profile.memory_root) if folder)
-    return roots
-
-
 def _show_missing_history(manifest: Manifest) -> None:
     if manifest.missing_history:
         _warn([Notice("backup.notice.missing_history", {"count": manifest.missing_history})])
@@ -646,7 +626,7 @@ def import_command(
         progress = _progress(quiet=as_json)
         progress("checking" if dry_run else "restoring")
         result = import_archive(
-            archive, vault, memory_vault, settings, dry_run=dry_run, live_roots=_live_roots()
+            archive, vault, memory_vault, settings, dry_run=dry_run, live_roots=live_roots()
         )
         manifest = result.manifest
         notes: int | None = None

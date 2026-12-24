@@ -2212,16 +2212,17 @@ def _make_git_folders(
 
 
 def extract_archive(
-    path: Path, roots: Mapping[str, Path]
+    path: Path, roots: Mapping[str, Path], *, check: Callable[[], None] = _no_check
 ) -> tuple[Manifest, list[tuple[str, str]], list[tuple[str, str]]]:
     """Verify and write every file under the folder of its role, restoring its mtime.
 
     ``roots`` are empty folders the caller created: every file is opened exclusively.
     Return the manifest, the files that had to be renamed and the folders merged.
+    ``check`` is called before each file, and may raise to stop.
     """
     with _opened(path) as archive:
         manifest = _read_members(archive)
-        written, renamed, merged = _verify_members(archive, manifest, roots)
+        written, renamed, merged = _verify_members(archive, manifest, roots, check)
     _make_git_folders(manifest.files, written)
     for entry, target in written.items():
         os.utime(target, ns=(entry.mtime_ns, entry.mtime_ns))
