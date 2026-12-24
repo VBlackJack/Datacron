@@ -369,7 +369,7 @@ La carte **Sauvegarde** de la page Accueil du Companion montre l'état de la sau
 Pour chaque copie, la liste donne sa date, sa taille et son dossier, puis :
 
 - si elle est complète, et si son fichier est trouvé maintenant ;
-- combien de vos autres notes elle contient : un nombre, aucune, ou inconnu. Ce sont les notes hors
+- combien de tes autres notes elle contient : un nombre, aucune, ou inconnu. Ce sont les notes hors
   de `_memory`, `_runbooks`, `_drafts` et `_journal`, comptées dans l'archive elle-même. Un nombre
   ne dit pas que toutes tes notes y sont ;
 - combien de fichiers ont été laissés de côté, quand le dernier passage l'a enregistré ;
@@ -389,16 +389,18 @@ elle est incomplète.
 #### Vérifier une copie
 
 1. Clique sur **Vérifier la dernière copie**. Quand la copie proposée est plus ancienne que la
-   sauvegarde la plus récente, le bouton devient **Vérifier la copie proposée**, et il peut aussi
-   donner une date.
+   sauvegarde la plus récente, le bouton devient **Vérifier la copie proposée**. Quand aucune copie
+   n'est proposée, il peut en nommer une plus ancienne par sa date : **Vérifier la copie (date)**.
 2. Attends. Toute l'archive est lue, ce qui peut être long. Tu peux aller sur les autres pages : la
    fin y est annoncée. Fermer le panneau arrête la vérification.
 3. Lis le résultat, sous les boutons.
 
-Le résultat nomme la copie qui a été lue :
+Quand la vérification réussit, le résultat dit quelle copie a été lue. Quand elle échoue, cette
+copie est marquée dans la liste comme ayant échoué à sa dernière vérification. Le résultat est l'un
+de ceux-ci :
 
 - elle se relit telle qu'elle a été écrite, puis ce qu'elle ne contient pas, quand il manque quelque
-  chose, et combien de vos autres notes elle contient ;
+  chose, et combien de tes autres notes elle contient ;
 - la vérification a échoué : ne restaure pas cette copie. **Détails techniques** peut en dire plus ;
 - rien n'a été vérifié : le fichier ou son dossier n'a pas pu être lu.
 

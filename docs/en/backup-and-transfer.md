@@ -365,12 +365,14 @@ It gives its date, its folder and its number of notes, and says if it is incompl
 #### Check a copy
 
 1. Click **Check the last copy**. When the offered copy is older than the newest backup, the button
-   reads **Check the offered copy**, and it can also give a date.
+   reads **Check the offered copy**. When no copy is offered, it may name an older one by its date:
+   **Check the copy (date)**.
 2. Wait. The whole archive is read, which can take a long time. You can use the other pages: the end
    is announced there. Closing the panel stops the check.
 3. Read the result, under the buttons.
 
-The result names the copy that was read:
+When the check passes, the result says which copy was read. When it fails, that copy is marked in
+the list as having failed its last check. The result is one of these:
 
 - it reads back as written, then what it does not hold, when something is missing, and how many of
   your other notes it holds;

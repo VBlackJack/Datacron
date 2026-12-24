@@ -121,6 +121,18 @@ def _flat(relative: str) -> str:
             "newest complete one; the other folders are looked at when you open or refresh the "
             "list.",
         ),
+        (
+            "It also says when the settings of an assistant cannot be read",
+            "The Home page also says when the settings of an assistant cannot be read",
+        ),
+        (
+            "the result names the copy read",
+            "when the check passes, the result says which copy was read",
+        ),
+        (
+            "appears under its buttons",
+            "appears under the two index buttons of the Vaults & Index page",
+        ),
     ],
 )
 def test_a_changelog_promise_keeps_its_limit(too_wide: str, limited: str) -> None:
@@ -129,6 +141,18 @@ def test_a_changelog_promise_keeps_its_limit(too_wide: str, limited: str) -> Non
     still_there, said = too_wide in changelog, limited in changelog
     assert not still_there
     assert said
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "It shows the state of `VAULT.yaml` only when something blocks saving",
+        "now says whether a folder name or a file name is expected",
+    ],
+)
+def test_the_changelog_says_what_changed_in_the_settings(said: str) -> None:
+    found = said in _flat("CHANGELOG.md")
+    assert found
 
 
 @pytest.mark.parametrize("name", ["scope_user", "scope_project", "scope_both"])

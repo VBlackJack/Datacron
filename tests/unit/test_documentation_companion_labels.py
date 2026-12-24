@@ -30,6 +30,8 @@ _ROOT = Path(__file__).resolve().parents[2]
 
 _INBOX_GUIDE = "user-guide.md"
 _BACKUP_GUIDE = "backup-and-transfer.md"
+_SETUP_GUIDE = "setup.md"
+_ADOPTION_GUIDE = "enterprise-adoption.md"
 
 _SECTIONS = {
     (_INBOX_GUIDE, "en"): "### Review what was written: the Companion memory inbox",
@@ -38,6 +40,10 @@ _SECTIONS = {
     ),
     (_BACKUP_GUIDE, "en"): "### 5. See them in the Companion",
     (_BACKUP_GUIDE, "fr"): "### 5. Les voir dans le Companion",
+    (_SETUP_GUIDE, "en"): "## 12. Datacron Companion, Dual-Vault migration & maintenance CLI",
+    (_SETUP_GUIDE, "fr"): "## 12. Datacron Companion, migration Dual-Vault et maintenance CLI",
+    (_ADOPTION_GUIDE, "en"): "## Fast evaluation and fleet diagnostics",
+    (_ADOPTION_GUIDE, "fr"): "## Évaluation rapide et diagnostic de parc",
 }
 
 _INBOX_LABELS = (
@@ -91,12 +97,28 @@ _BACKUP_LABELS = (
     "backups.details",
 )
 
+_SETUP_LABELS = (
+    "doctor.remediation_label",
+    "doctor.stats_title",
+    "settings.advanced",
+    "settings.excluded_folders_label",
+    "vaults.migrate_title",
+    "vaults.cleanup_only_button",
+)
+
+_ADOPTION_LABELS = ("doctor.remediation_label", "doctor.stats_title")
+
+# A field label whose bracket says how to fill it: the guide quotes its name only.
+_NAME_ONLY = ("settings.excluded_folders_label",)
+
 # The bulk button is quoted with a number, as an example.
 _EXAMPLE_COUNT = 50
 
 _CASES = [(_INBOX_GUIDE, key) for key in _INBOX_LABELS] + [
     (_BACKUP_GUIDE, key) for key in _BACKUP_LABELS
 ]
+_CASES += [(_SETUP_GUIDE, key) for key in _SETUP_LABELS]
+_CASES += [(_ADOPTION_GUIDE, key) for key in _ADOPTION_LABELS]
 
 
 def _section(guide: str, language: str) -> str:
@@ -104,6 +126,8 @@ def _section(guide: str, language: str) -> str:
     text = (_ROOT / "docs" / language / guide).read_text(encoding="utf-8")
     heading = _SECTIONS[guide, language]
     body = text.split(f"\n{heading}\n", 1)[1]
+    # A comment in a command block starts with "#" too, and does not end the section.
+    body = re.sub(r"^ *```.*?^ *```", "", body, flags=re.MULTILINE | re.DOTALL)
     return " ".join(re.split(r"^#{1,3} ", body, maxsplit=1, flags=re.MULTILINE)[0].split())
 
 
@@ -112,7 +136,8 @@ def _label(language: str, key: str) -> str:
     entry = json.loads(path.read_text(encoding="utf-8"))["companion"]
     for part in key.split("."):
         entry = entry[part]
-    return str(entry).replace("{count}", str(_EXAMPLE_COUNT))
+    text = str(entry).replace("{count}", str(_EXAMPLE_COUNT))
+    return text.partition(" (")[0] if key in _NAME_ONLY else text
 
 
 @pytest.mark.parametrize("language", ["en", "fr"])
@@ -144,9 +169,45 @@ def test_the_guide_quotes_the_panel_label(guide: str, key: str, language: str) -
             "fr/setup.md",
             "(`datacron compact-memory`)**, appelée **Archiver les anciennes notes de journal**",
         ),
+        # A failed check of the newest copy does not name it: the list does.
+        (
+            "en/backup-and-transfer.md",
+            "When the check passes, the result says which copy was read.",
+        ),
+        ("en/backup-and-transfer.md", "marked in the list as having failed its last check"),
+        (
+            "fr/backup-and-transfer.md",
+            "Quand la vérification réussit, le résultat dit quelle copie a été lue.",
+        ),
+        (
+            "fr/backup-and-transfer.md",
+            "marquée dans la liste comme ayant échoué à sa dernière vérification",
+        ),
+        # The dated button shows only when no copy is offered.
+        (
+            "en/backup-and-transfer.md",
+            "When no copy is offered, it may name an older one by its date: "
+            "**Check the copy (date)**.",
+        ),
+        (
+            "fr/backup-and-transfer.md",
+            "Quand aucune copie n'est proposée, il peut en nommer une plus ancienne par sa date : "
+            "**Vérifier la copie (date)**.",
+        ),
+        # The README names the page as the menu does.
+        ("../README.md", "Diagnostics with the figures of the vault (`GET /api/stats`)"),
+        ("../README.fr.md", "Diagnostics avec les chiffres du vault (`GET /api/stats`)"),
     ],
 )
 def test_the_guide_says_it_in_full(page: str, said: str) -> None:
     text = " ".join((_ROOT / "docs" / page).read_text(encoding="utf-8").split())
     found = said in text
     assert found
+
+
+@pytest.mark.parametrize("guide", [_BACKUP_GUIDE, _SETUP_GUIDE, _ADOPTION_GUIDE])
+def test_the_french_text_keeps_one_form_of_address(guide: str) -> None:
+    # A label of the panel keeps its "vous"; the guide itself says "tu".
+    body = re.sub(r"\*\*[^*]+\*\*", "", _section(guide, "fr"))
+    other_form = re.findall(r"\b(?:vous|votre|vos)\b", body, flags=re.IGNORECASE)
+    assert not other_form
