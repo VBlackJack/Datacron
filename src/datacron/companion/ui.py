@@ -5270,8 +5270,6 @@ function leftBehindSentences(left) {
 // Each sentence only when it is true of this folder.
 function backupReviewFacts(review) {
   const say = (key, words) => formatText(i18nText(key), words || {});
-  const view = (APP_STATE && APP_STATE.backup) || {};
-  const former = view.destination;
   const facts = [
     review.exists ? "" : say("backups.review_create"),
     review.moved ? say("backups.review_moved") : "",
@@ -5300,11 +5298,9 @@ function backupReviewFacts(review) {
     facts.push(say("backups.review_docs_later"));
   }
   facts.push(...leftBehindSentences(review.left_behind));
-  // A run to such a folder names both of its copies: the complete one is on this computer.
-  const copy = view.last_copy;
-  const stays = review.local_stay || (!review.light && former && former.light && copy &&
-    (copy.light_folder || copy.only_local) ? former.local_folder : "");
-  if (stays) facts.push(say("backups.review_local_stay", { local: stays }));
+  if (review.local_stay) {
+    facts.push(say("backups.review_local_stay", { local: review.local_stay }));
+  }
   if (review.replaced.length) {
     facts.push(say("backups.review_replaced", { vaults: review.replaced.join(", ") }));
   }

@@ -277,12 +277,19 @@ show(card({ destination: { path: "C:/Cloud", synced: true, light: true,
   folder: "C:/Local", light_folder: "C:/Cloud" } }));
 await click("btn-backup-choose");
 byId("inp-backup-dest").value = "E:/New";
+answer = (body) => [200, review(body.destination, { local_stay: "C:/Former" })];
 await click("btn-backup-dest-check");
-out.facts = facts();
+out.named = facts();
+// The server alone knows where the local copies are: the card adds none of its own.
+answer = (body) => [200, review(body.destination, { local_stay: null })];
+await click("btn-backup-dest-check");
+out.none = facts();
 """,
     )
 
-    assert _WORDS["review_local_stay"].format(local="C:/Local") in out["facts"]
+    assert _WORDS["review_local_stay"].format(local="C:/Former") in out["named"]
+    start = _WORDS["review_local_stay"].split("{local}")[0]
+    assert not [fact for fact in out["none"] if fact.startswith(start)]
 
 
 def test_a_folder_that_holds_backups_is_never_said_to_hold_nothing(tmp_path: Path) -> None:
