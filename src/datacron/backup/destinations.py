@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from functools import partial
 from itertools import pairwise
 from pathlib import Path, PurePath, PureWindowsPath
-from typing import Final, Literal
+from typing import Any, Final, Literal, TypeVar, cast
 from uuid import uuid4
 
 from datacron.backup import BackupError
@@ -46,6 +46,7 @@ __all__ = [
     "PAGE_LOOK_SECONDS",
     "FolderLook",
     "Suggestion",
+    "bounded_look",
     "check_destination",
     "fixed_drives",
     "is_network_path",
@@ -53,7 +54,10 @@ __all__ = [
     "is_synced_for_panel",
     "look_at_folder",
     "mark_destination",
+    "marker_of",
+    "off_system_disk",
     "on_disk_volume",
+    "on_other_disk",
     "onedrive_accounts",
     "panel_suggestions",
     "removable_drives",
@@ -61,6 +65,7 @@ __all__ = [
     "resolve_destination",
     "same_volume",
     "suggestions",
+    "unreachable_folder",
 ]
 
 BACKUPS_SUBFOLDER: Final[str] = "Datacron Backups"
@@ -98,14 +103,18 @@ _LETTER_DRIVE_CHARS: Final[int] = 2
 MARKER_NAME: Final[str] = ".datacron-backup-destination"
 _MARKER_PATTERN: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{32}")
 _DRIVE_LETTERS: Final[str] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+# Outside Windows, where disks are mounted: a folder there may be an empty mount point.
+_MOUNT_ROOTS: tuple[Path, ...] = tuple(map(Path, ("/Volumes", "/media", "/run/media", "/mnt")))
+_SYSTEM_ROOT: Path = Path("/")
 # How long a look is waited for: when a page loads, and when a person pressed a button.
 PAGE_LOOK_SECONDS: Final[float] = 3.0
 ASKED_LOOK_SECONDS: Final[float] = 20.0
 # The looks still running or last made, one per subject: a disk or a share that never
 # answers holds one thread, however often it is asked about.
-_LOOKS: dict[tuple[str, ...], tuple[threading.Thread, list[bool]]] = {}
+_LOOKS: dict[tuple[str, ...], tuple[threading.Thread, list[Any]]] = {}
 _LOOKS_LOCK: Final = threading.Lock()
 
+_Seen = TypeVar("_Seen")
 DriveLister = Callable[[], Sequence[Path]]
 FolderLook = Literal["ready", "absent", "unknown"]
 
@@ -248,18 +257,81 @@ def suggestions(
 
 
 def _begin_look(
-    subject: tuple[str, ...], probe: Callable[[], bool]
-) -> tuple[threading.Thread, list[bool]]:
+    subject: tuple[str, ...], probe: Callable[[], object]
+) -> tuple[threading.Thread, list[Any]]:
     """Start ``probe`` in its own thread, or join the one still running on ``subject``."""
     with _LOOKS_LOCK:
         held = _LOOKS.get(subject)
         if held is not None and held[0].is_alive():
             return held
-        found: list[bool] = []
+        found: list[Any] = []
         thread = threading.Thread(target=lambda: found.append(probe()), daemon=True)
         thread.start()
         _LOOKS[subject] = (thread, found)
     return thread, found
+
+
+def bounded_look(
+    subject: tuple[str, ...], probe: Callable[[], _Seen], *, seconds: float
+) -> _Seen | None:
+    """Return what ``probe`` saw, or ``None`` when no answer came within ``seconds``.
+
+    ``probe`` only reads, since it may go on after the wait, and returns what it could
+    not do rather than raising. One thread per ``subject`` runs at a time.
+    """
+    thread, found = _begin_look(subject, probe)
+    thread.join(seconds)
+    return cast("_Seen", found[0]) if found else None
+
+
+def _is_unreachable(folder: Path) -> bool:
+    try:
+        os.stat(folder)
+    except FileNotFoundError:
+        # A folder gone from a disk that answers is left for the run to report.
+        try:
+            os.stat(folder.anchor or folder)
+        except OSError:
+            return True
+    except OSError:  # a locked volume, a device that is not ready, a silent share
+        return True
+    return False
+
+
+def unreachable_folder(folder: Path, *, seconds: float) -> bool:
+    """Whether the disk or share of ``folder`` is clearly not there; never raises.
+
+    A look without an answer is no proof, and neither is a folder missing from a disk
+    that answers.
+    """
+    return bool(
+        bounded_look(("reach", str(folder)), partial(_is_unreachable, folder), seconds=seconds)
+    )
+
+
+def _under_mount_root(folder: Path) -> bool:
+    return any(folder.is_relative_to(root) and folder != root for root in _MOUNT_ROOTS)
+
+
+def off_system_disk(folder: Path) -> bool:
+    """Outside Windows, whether a folder under a mount root would sit on another disk.
+
+    ``True`` for every folder elsewhere and on Windows: only an empty mount point is
+    looked for.
+    """
+    if sys.platform != "win32" and _under_mount_root(folder):
+        return not same_volume(folder, _SYSTEM_ROOT)
+    return True
+
+
+def on_other_disk(folder: Path, vault_roots: Sequence[Path]) -> bool:
+    """Whether ``folder`` is on a disk of this computer that holds none of the vaults."""
+    if sys.platform == "win32":
+        if not on_disk_volume(folder):
+            return False
+    elif not (_under_mount_root(folder) and off_system_disk(folder)):
+        return False
+    return not any(same_volume(folder, root) for root in vault_roots)
 
 
 def _is_prepared(folder: Path, identifier: str) -> bool:
@@ -369,6 +441,11 @@ def _read_marker(folder: Path) -> str | None:
     except (OSError, UnicodeDecodeError):
         return None
     return text if _MARKER_PATTERN.fullmatch(text) else None
+
+
+def marker_of(folder: Path) -> str | None:
+    """Return the id ``folder`` carries, or ``None`` when it has none that can be read."""
+    return _read_marker(folder)
 
 
 def mark_destination(folder: Path) -> str:
