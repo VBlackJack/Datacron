@@ -54,6 +54,7 @@ from datacron.core.paths import (
     is_within,
     openable_path,
     strip_extended_length_prefix,
+    strip_prefix_from_error,
 )
 
 __all__ = ["ImportResult", "import_archive", "role_path"]
@@ -91,8 +92,12 @@ def _checked_target(target: Path, live_roots: Sequence[Path]) -> Path:
     if raw_stat is not None and is_link_stat(raw_stat):
         raise BackupError("backup.error.link", path=str(strip_extended_length_prefix(raw)))
     resolved = strip_extended_length_prefix(raw.resolve())
-    if resolved == Path.home().resolve() or resolved == resolved.parent:
+    home = Path.home().resolve()
+    # A path that is not absolute would be restored under the current folder.
+    if not resolved.is_absolute() or resolved in (home, resolved.parent):
         raise BackupError("backup.error.target_unsafe", path=str(resolved))
+    if os.name == "nt" and _makes_a_trailing_name(resolved):
+        raise BackupError("backup.error.target_trailing", path=str(resolved))
     on_disk = openable_path(resolved)
     if on_disk.exists() and (not on_disk.is_dir() or any(on_disk.iterdir())):
         raise BackupError("backup.error.target_not_empty", path=str(resolved))
@@ -110,6 +115,23 @@ def _checked_target(target: Path, live_roots: Sequence[Path]) -> Path:
         raise BackupError("backup.error.target_in_vault", path=str(resolved), vault=str(live))
     ensure_allowed_path(resolved)
     return resolved
+
+
+def _makes_a_trailing_name(target: Path) -> bool:
+    """Whether restoring would create a folder whose name ends with a space or a dot.
+
+    Windows drops them from a plain path: its programs would open the folder beside it.
+    """
+    for folder in (target, *target.parents):
+        if not folder.name.endswith((" ", ".")):
+            continue
+        try:
+            listed = os.listdir(extended_length_path(folder.parent))
+        except OSError:
+            return True
+        if folder.name not in listed:
+            return True
+    return False
 
 
 def _create_parents(folder: Path, created: list[Path]) -> None:
@@ -157,14 +179,6 @@ def _checked_targets(
     return vault_root, memory_root
 
 
-def _name_without_prefix(failure: OSError) -> None:
-    """Name the files of a failed restore the way the person knows them."""
-    for attribute in ("filename", "filename2"):
-        name = getattr(failure, attribute)
-        if name is not None:
-            setattr(failure, attribute, str(strip_extended_length_prefix(Path(name))))
-
-
 def import_archive(
     archive: Path,
     vault: Path,
@@ -208,14 +222,14 @@ def import_archive(
                 source, {DOCS_ROLE: docs, MEMORY_ROLE: memory}
             )
         except FileExistsError as exc:
-            _name_without_prefix(exc)
+            strip_prefix_from_error(exc)
             raise BackupError("backup.error.name_collision", path=str(exc.filename)) from exc
         initialize_vault(memory, force=False)
         (memory / MEMORY_SUBFOLDER_NAME).mkdir(exist_ok=True)
         _commit(list(zip(temporaries, map(openable_path, targets), strict=True)))
         committed = True
     except OSError as exc:
-        _name_without_prefix(exc)
+        strip_prefix_from_error(exc)
         raise
     finally:
         if not committed:

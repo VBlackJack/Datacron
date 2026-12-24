@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -91,6 +92,7 @@ __all__ = [
     "sidecar_vault_config",
     "strict_json_loads",
     "strip_extended_length_prefix",
+    "strip_prefix_from_error",
 ]
 
 AccessKind = Literal["read", "write"]
@@ -104,6 +106,8 @@ class PathConfinementError(PermissionError):
 _EXTENDED_LENGTH_PREFIX: Final = "\\\\?\\"
 _EXTENDED_LENGTH_UNC_PREFIX: Final = "\\\\?\\UNC\\"
 _DEVICE_PREFIX: Final = "\\\\.\\"
+# The prefix in a message, where a plain path follows it.
+_PREFIX_IN_TEXT: Final = re.compile(r"\\\\\?\\(?:(?=[A-Za-z]:)|((?i:UNC)\\))")
 # The shortest path a Windows with long paths off may refuse: a new folder must
 # leave room in it for a file name of the old eight-and-three form.
 _SHORT_PATH_CHARS: Final[int] = 248
@@ -229,11 +233,26 @@ def strip_extended_length_prefix(path: Path) -> Path:
     wedge recovery for the whole vault.
     """
     text = str(path)
-    if text.startswith(_EXTENDED_LENGTH_UNC_PREFIX):
-        return Path("\\\\" + text[len(_EXTENDED_LENGTH_UNC_PREFIX) :])
-    if text.startswith(_EXTENDED_LENGTH_PREFIX):
-        return Path(text[len(_EXTENDED_LENGTH_PREFIX) :])
-    return path
+    found = _PREFIX_IN_TEXT.match(text)
+    return path if found is None else Path(_plain_start(found) + text[found.end() :])
+
+
+def _plain_start(found: re.Match[str]) -> str:
+    """Return what takes the place of a prefix found before a plain path."""
+    return "\\\\" if found.group(1) else ""
+
+
+def strip_prefix_from_error(failure: OSError) -> None:
+    """Name the files of a filesystem failure the way the person knows them."""
+    for attribute in ("filename", "filename2"):
+        name = getattr(failure, attribute)
+        if name is not None:
+            setattr(failure, attribute, str(strip_extended_length_prefix(Path(name))))
+    # A refusal of Datacron's own holds its path inside its text.
+    failure.args = tuple(
+        _PREFIX_IN_TEXT.sub(_plain_start, part) if isinstance(part, str) else part
+        for part in failure.args
+    )
 
 
 def extended_length_path(path: Path) -> Path:

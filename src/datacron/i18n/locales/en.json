@@ -2322,6 +2322,7 @@
       "memory_target_required": "This archive has a separate memory vault: pass --memory-vault.",
       "memory_target_refused": "This archive is a single vault: import it with --vault only, then use 'migrate-memory' to split it.",
       "target_unsafe": "This folder cannot receive the restored vault: {path}. Give a new, empty folder.",
+      "target_trailing": "Windows drops a space or a dot at the end of a folder name, so its programs would open another folder than this one: {path}. Nothing was changed. Give folder names that end with neither.",
       "target_not_empty": "The target is not an empty folder: {path}. Nothing was changed. Run the import again with new, empty folders (two of them when you give --vault and --memory-vault). Import never overwrites.",
       "targets_overlap": "The two targets must not contain each other: {vault} and {memory}.",
       "bad_time": "'{value}' is not a time in HH:MM form.",

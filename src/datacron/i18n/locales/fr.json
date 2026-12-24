@@ -2322,6 +2322,7 @@
       "memory_target_required": "Cette archive a un vault mémoire séparé : passez --memory-vault.",
       "memory_target_refused": "Cette archive contient un seul vault : importez-la avec --vault seul, puis utilisez 'migrate-memory' pour la scinder.",
       "target_unsafe": "Ce dossier ne peut pas recevoir le vault restauré : {path}. Donnez un dossier neuf et vide.",
+      "target_trailing": "Windows retire une espace ou un point à la fin d'un nom de dossier : ses programmes ouvriraient un autre dossier que celui-ci : {path}. Rien n'a été modifié. Donnez des noms de dossiers qui ne finissent ni par l'un ni par l'autre.",
       "target_not_empty": "La cible n'est pas un dossier vide : {path}. Rien n'a été modifié. Relancez l'import avec des dossiers neufs et vides (deux quand vous donnez --vault et --memory-vault). L'import n'écrase jamais.",
       "targets_overlap": "Les deux cibles ne doivent pas se contenir : {vault} et {memory}.",
       "bad_time": "'{value}' n'est pas une heure au format HH:MM.",
