@@ -5710,13 +5710,15 @@ async function saveSettings() {
     const first = stale ? i18nText("vaults.index_updated_uncounted")
       : pluralText("vaults.index_updated", APP_STATE.readiness.index_stats.note_count, {});
     const problems = leftOutSentences(out);
-    failed = failed || (problems.length > 0 && "warn");
+    // A warning when this reload failed after the one of the save already had.
+    failed = failed || (problems.length > 0 || (saved.stale && stale) ? "warn" : false);
     update = [first, ...problems, stale].filter(Boolean).join(" ");
   } catch (err) {
     await reloadIfFolderMissing(err);
-    if (err.code === "vault_config_invalid") failed = failed || "warn";
-    update = formatText(i18nText("vaults.index_not_updated"),
-      { message: asSentence(err.message) });
+    if (err.code === "vault_config_invalid" || saved.stale) failed = failed || "warn";
+    // The update did not reload the page: the reload of the save is still the last one.
+    update = [saved.stale, formatText(i18nText("vaults.index_not_updated"),
+      { message: asSentence(err.message) })].filter(Boolean).join(" ");
   }
   setStatus(saved.text + " " + update, failed);
 }
@@ -5903,16 +5905,29 @@ async function applyLanguage(res, lang) {
   }
 }
 
-// The page could not be read again after a save: the answer of the save holds what the
-// file says now. Without it the fields keep an old base, and what is typed next is no edit.
-function loadSavedVaultCfg(written) {
+// The key of VAULT.yaml each of its fields holds.
+const VAULT_CFG_KEYS = {
+  "txt-excluded": "excluded_folders",
+  "txt-archive-tags": "archive_tags",
+  "txt-query-exp": "query_expansion"
+};
+
+// The page could not be read again after a save. A field that was really saved takes what it
+// held at the press as its reference, one that was not sent keeps its own, and text changed
+// since the press stays. No reference is dropped: without one, typed text is no edit.
+function keepSavedFields(written, noted, saved) {
+  saved.forEach((id) => { document.getElementById(id).dataset.serverValue = noted[id]; });
+  // The answer of the save holds what the file says now.
   const snapshot = written && written.vault_config_snapshot;
   if (!snapshot || !snapshot.values || !snapshot.content_hash) return;
+  const held = VAULT_CFG_FIELDS.map((id) => [id, document.getElementById(id).value]);
   APP_STATE.vault_config_snapshot = Object.assign({ empty: false }, snapshot);
   renderVaultCfg(APP_STATE.vault_config_snapshot);
-  VAULT_CFG_FIELDS.forEach((id) => {
+  held.forEach(([id, value]) => {
     const el = document.getElementById(id);
-    el.dataset.serverValue = fieldValue(el);
+    if (value !== noted[id]) el.value = value;
+    // The saved value as the file spells it: not an edit.
+    else if (saved.includes(id)) el.dataset.serverValue = el.value;
   });
   lockVaultCfgFields(false);
   document.getElementById("vault-cfg-stale").hidden = true;
@@ -5920,6 +5935,11 @@ function loadSavedVaultCfg(written) {
 
 async function saveVaultConfig() {
   if (!APP_STATE || !VAULT_CFG_BASE) return;
+  // What the fields held at the press: text typed while the save runs was not saved.
+  const noted = {};
+  SAVED_SCOPES.settings.forEach((id) => {
+    noted[id] = fieldValue(document.getElementById(id));
+  });
   const reset = vaultCfgResetRequested();
   const prof = APP_STATE.profile_snapshot.profile;
   const preferences = {};
@@ -5968,6 +5988,8 @@ async function saveVaultConfig() {
     unwritten = Boolean(written && written.unchanged);
     vaultConfigSaved = !unwritten;
   }
+  const savedFields = written
+    ? VAULT_CFG_FIELDS.filter((id) => VAULT_CFG_KEYS[id] in edited) : [];
   if (Object.keys(preferences).length) {
     // VAULT.yaml and the per-user profile are two files: they cannot change together.
     // When the second write fails, say which half was kept instead of a bare error.
@@ -5985,10 +6007,10 @@ async function saveVaultConfig() {
         await refreshState("vault-config");
       } catch (refreshErr) {
         // The partial-save message matters more than a failed refresh.
-        loadSavedVaultCfg(written);
+        keepSavedFields(written, noted, savedFields);
       }
       setStatus(partial, true);
-      return { text: partial, failed: true };
+      return { text: partial, stale: "", failed: true };
     }
   }
   // A VAULT.yaml that cannot be used took nothing: what was typed for it stays.
@@ -6000,13 +6022,11 @@ async function saveVaultConfig() {
     await refreshState(scope);
   } catch (err) {
     // What was written stays written: say so, and do not keep it as a pending edit.
-    forgetEdits(scope);
-    loadSavedVaultCfg(written);
     if (preferences.durability) {
       APP_STATE.profile_snapshot.profile.durability = preferences.durability;
-      const select = document.getElementById("sel-durability");
-      select.dataset.serverValue = fieldValue(select);
+      savedFields.push("sel-durability");
     }
+    keepSavedFields(written, noted, savedFields);
     stale = i18nText("vaults.page_not_reloaded");
   }
   // The pressed button can be locked again: the next step takes the focus.
@@ -6016,8 +6036,9 @@ async function saveVaultConfig() {
   if (left) {
     const kept = [i18nText(configInvalid() ? "settings.vault_config_not_saved"
       : "settings.vault_config_repaired_not_saved"), stale].filter(Boolean).join(" ");
+    // No index update follows: nothing of VAULT.yaml was sent.
     setStatus(kept, "warn");
-    return { text: kept, failed: "warn" };
+    return { text: kept, stale: "", failed: "warn" };
   }
   const said = [];
   if (!unwritten || Object.keys(preferences).length) said.push(i18nText("settings.saved"));
@@ -6026,10 +6047,11 @@ async function saveVaultConfig() {
   if (nowhere.length) {
     said.push(formatText(i18nText("settings.folder_not_found"), { names: nowhere.join(", ") }));
   }
-  if (stale) said.push(stale);
-  const failed = unwritten || stale ? "warn" : false;
-  setStatus(said.join(" "), failed);
-  return { text: said.join(" "), failed };
+  const text = said.join(" ");
+  const failed = unwritten ? "warn" : false;
+  setStatus([text, stale].filter(Boolean).join(" "), stale ? "warn" : failed);
+  // Apart from the text: an index update that follows reloads the page again.
+  return { text: text, stale: stale, failed: failed };
 }
 
 function translateSourceVault(rawSource) {

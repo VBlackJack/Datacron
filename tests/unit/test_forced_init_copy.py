@@ -110,18 +110,32 @@ def test_reset_then_force_names_one_copy_holding_the_first_content(tmp_path: Pat
     assert _said(result.output).count(_named()) == 1
 
 
-@pytest.mark.parametrize("flag", ["--reset", "--force"])
+@pytest.mark.parametrize(
+    ("flag", "step"),
+    [
+        ("--reset", "_apply_vault_overrides"),
+        ("--force", "_apply_vault_overrides"),
+        # The template rewrites the file itself: the step that fails comes after it.
+        ("--from-template", "_prepare_write_setup"),
+    ],
+    ids=["reset", "force", "template"],
+)
 def test_the_copy_is_named_when_a_later_step_of_setup_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str, step: str
 ) -> None:
     config = _hand_written(tmp_path)
+    extra = [flag]
+    if flag == "--from-template":
+        template = tmp_path / "team.yaml"
+        template.write_text("template_version: 1\nexcluded_folders: [private]\n", "utf-8")
+        extra.append(str(template))
 
     def fail(*_args: Any) -> str | None:
         raise ValueError("later step")
 
-    monkeypatch.setattr(setup_wizard, "_apply_vault_overrides", fail)
+    monkeypatch.setattr(setup_wizard, step, fail)
 
-    result = _runner.invoke(app, _setup(tmp_path, flag))
+    result = _runner.invoke(app, _setup(tmp_path, *extra))
 
     assert result.exit_code == 1, result.output
     assert config.with_name(_COPY_NAME).read_bytes() == _HAND_WRITTEN
