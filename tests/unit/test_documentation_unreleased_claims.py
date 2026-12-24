@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The changelog keeps the condition of each promise it makes about data and scripts.
+"""The changelog and the guides keep the condition of each promise about data and scripts.
 
 Each pair is a sentence that was wider than the program, and the words that limit
 it. The whole file is read, so the check survives the release that renames the
@@ -133,6 +133,49 @@ def _flat(relative: str) -> str:
             "appears under its buttons",
             "appears under the two index buttons of the Vaults & Index page",
         ),
+        (
+            "The preview shows the words found in bold, without Markdown marks",
+            "except inside a passage the note already has in bold, and headings without their "
+            "`#` marks",
+        ),
+        (
+            "says when it is still there. Linux",
+            "says when it is still there after the last backup is removed",
+        ),
+        (
+            "the date of the last complete copy, what is not saved",
+            "the folder of the last complete copy when it is known (and its date after a failed "
+            "backup too)",
+        ),
+        (
+            "One name is used for each thing",
+            'The button that updates the index is called "Update the index" everywhere',
+        ),
+        (
+            "An open change or search preview stays in view while you scroll the list.",
+            "In a window wide and tall enough, an open change or search preview stays in view",
+        ),
+        (
+            "must add `--reset-invalid`. -",
+            "`glossary import` on such a file now exits with code `1` until it is reset, and "
+            "`config get --json` answers `valid: false` for it",
+        ),
+        (
+            "(later copies get a date) and name it",
+            "(later copies get a date; the first one and the five newest are kept)",
+        ),
+        (
+            "before its comments are lost**: saving in the Companion",
+            "when the file holds comments, saving in the Companion",
+        ),
+        (
+            "the `status` values of `--json` and the exit code do not change",
+            "the `status` values of `--json` for a backup, and the exit code, do not change",
+        ),
+        (
+            "and a busy index alone no longer makes it exit with `1`",
+            "its `search_index` check is `error` with `--json`; a busy index is `warn`",
+        ),
     ],
 )
 def test_a_changelog_promise_keeps_its_limit(too_wide: str, limited: str) -> None:
@@ -141,6 +184,70 @@ def test_a_changelog_promise_keeps_its_limit(too_wide: str, limited: str) -> Non
     still_there, said = too_wide in changelog, limited in changelog
     assert not still_there
     assert said
+
+
+@pytest.mark.parametrize(
+    ("page", "too_wide", "limited"),
+    [
+        (
+            "docs/en/faq.md",
+            "To see which folders are open",
+            "the folders where the panel itself can change notes: this does not mean",
+        ),
+        (
+            "docs/fr/faq.md",
+            "Pour voir quels dossiers sont ouverts",
+            "les dossiers où le panneau lui-même peut modifier des notes",
+        ),
+        (
+            "docs/fr/faq.md",
+            "`datacron status` affiche `illisible`",
+            "`datacron index` dit `The search index is damaged`",
+        ),
+        (
+            "docs/fr/setup.md",
+            "(`unreadable` en anglais)",
+            "`The search index is damaged` (`L'index de recherche est endommagé`)",
+        ),
+        (
+            "docs/en/setup.md",
+            "No other folder is looked at",
+            "the count of superseded notes covers the whole `_memory` folder",
+        ),
+        (
+            "docs/fr/setup.md",
+            "Aucun autre dossier n'est regardé",
+            "le nombre de notes remplacées porte sur tout le dossier `_memory`",
+        ),
+        (
+            "docs/en/operational-health.md",
+            "a live `-wal` or `-shm` sidecar",
+            "a `-wal`, `-shm` or `-journal` file lies beside the index",
+        ),
+        (
+            "docs/fr/operational-health.md",
+            "un sidecar `-wal` ou `-shm` vivant",
+            "un fichier `-wal`, `-shm` ou `-journal` se trouve à côté de l'index",
+        ),
+    ],
+)
+def test_a_guide_promise_keeps_its_limit(page: str, too_wide: str, limited: str) -> None:
+    text = _flat(page)
+    still_there, said = too_wide in text, limited in text
+    assert not still_there
+    assert said
+
+
+@pytest.mark.parametrize(
+    ("language", "said"),
+    [
+        ("en", "delete the file `datacron.db-journal`, and only that one"),
+        ("fr", "supprime le fichier `datacron.db-journal`, et lui seul"),
+    ],
+)
+def test_the_faq_gets_past_a_journal_the_update_cannot_remove(language: str, said: str) -> None:
+    found = said in _flat(f"docs/{language}/faq.md")
+    assert found
 
 
 @pytest.mark.parametrize(

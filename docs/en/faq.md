@@ -50,10 +50,10 @@ From the graphical route, open Datacron Companion > MCP Clients, choose the assi
 _journal)**, click **Configure**, confirm, then restart the AI assistant. If the box is already
 ticked, the assistant you chose can already write.
 
-In Dual-Vault mode, `_memory` is in the memory vault. To see which folders are open, open
-**Diagnostics** in the Companion: among the passed checks, **Folders where writing is allowed**
-names the folders where notes can be changed. What each assistant can do is on the **MCP Clients**
-page.
+In Dual-Vault mode, `_memory` is in the memory vault. The **MCP Clients** page of the Companion
+says what each assistant can do. **Diagnostics** names, under **Folders where writing is allowed**,
+the folders where the panel itself can change notes: this does not mean that an assistant can write
+there.
 
 You can also enable writing later by running setup again, then restarting the AI assistant so it
 reloads the configuration:
@@ -189,7 +189,12 @@ datacron reindex --vault "VAULT_PATH"
 
 Read-only mode refuses the rebuild: turn it off first. If the rebuild names a file ending in
 `-journal`, a program was stopped while writing: run `datacron index` once with the same options,
-then rebuild again.
+then rebuild again. In the Companion, the message is `The index rebuild was not published`: with
+your assistants closed, click **Update the index** once, then rebuild again.
+
+If the index is still reported as damaged after that and the rebuild is still refused, delete the
+file `datacron.db-journal`, and only that one, in the `.datacron/index` folder of your vault (of
+the memory vault when the memory has its own), then rebuild.
 
 ## Why is my note not governed by the organization?
 

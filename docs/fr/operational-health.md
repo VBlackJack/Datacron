@@ -321,8 +321,8 @@ La publication utilise un remplacement atomique sur le même filesystem puis ten
 répertoire. Un flush échoué ou indisponible est journalisé comme dégradé ; la nouvelle génération
 peut donc être visible sans durabilité confirmée des métadonnées de répertoire. Un échec avant le
 remplacement préserve l'ancienne génération complète ; un échec après le remplacement expose la
-nouvelle génération complète. La commande échoue en mode fermé si un sidecar `-wal` ou `-shm`
-vivant existe. Exécute-la comme une opération de maintenance hors ligne, avec les écrivains de
+nouvelle génération complète. La commande échoue en mode fermé si un fichier `-wal`, `-shm` ou
+`-journal` se trouve à côté de l'index. Exécute-la comme une opération de maintenance hors ligne, avec les écrivains de
 notes au repos et une sauvegarde `.datacron` vérifiée hors du vault.
 
 ## Mesurer l'organisation en intégration continue

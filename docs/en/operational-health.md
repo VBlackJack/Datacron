@@ -291,7 +291,7 @@ Publication uses one same-filesystem atomic replacement and then attempts a dire
 failed or unavailable flush is logged as degraded; the new generation can therefore be visible
 without confirmed directory-metadata durability. A failure before replacement preserves the old
 complete generation; a failure after replacement exposes the new complete generation. The command
-fails closed if a live `-wal` or `-shm` sidecar exists. Run it as an offline maintenance operation
+fails closed if a `-wal`, `-shm` or `-journal` file lies beside the index. Run it as an offline maintenance operation
 with note writers quiesced and a verified `.datacron` backup outside the vault.
 
 ## Measuring organization in continuous integration

@@ -51,10 +51,10 @@ Par la voie graphique, ouvre Datacron Companion > Clients MCP, choisis l'assista
 _memory, _drafts et _journal)**, clique sur **Configurer**, confirme, puis redémarre l'assistant IA.
 Si la case est déjà cochée, l'assistant choisi peut déjà écrire.
 
-En mode Dual-Vault, `_memory` se trouve dans le vault mémoire. Pour voir quels dossiers sont
-ouverts, ouvre **Diagnostics** dans le Companion : parmi les vérifications réussies, **Dossiers où
-l'écriture est autorisée** nomme les dossiers où des notes peuvent être modifiées. Ce que chaque
-assistant peut faire est indiqué sur la page **Clients MCP**.
+En mode Dual-Vault, `_memory` se trouve dans le vault mémoire. La page **Clients MCP** du
+Companion dit ce que chaque assistant peut faire. **Diagnostics** nomme, sous **Dossiers où
+l'écriture est autorisée**, les dossiers où le panneau lui-même peut modifier des notes : cela ne
+veut pas dire qu'un assistant peut y écrire.
 
 Tu peux aussi activer l'écriture plus tard en relançant le setup, puis redémarrer l'assistant IA
 pour qu'il recharge la configuration :
@@ -180,9 +180,11 @@ l'index.
 Ce que tu peux voir :
 
 - le Companion dit `L'index de recherche est endommagé` ;
-- `datacron status` affiche `illisible` sur la ligne `index`, et `datacron index` dit que l'index
-  est endommagé ;
-- `datacron doctor` signale `L'index de recherche n'a pas pu être lu` ;
+- `datacron status` affiche `unreadable` (`illisible` avec `DATACRON_LANG=fr`) sur la ligne
+  `index`, et `datacron index` dit `The search index is damaged` (`L'index de recherche est
+  endommagé`) ;
+- `datacron doctor` signale `Search index could not be read` (`L'index de recherche n'a pas pu
+  être lu`) ;
 - ton assistant IA peut ne plus démarrer Datacron, ou sa recherche échouer.
 
 Ce qu'il faut faire :
@@ -201,7 +203,13 @@ datacron reindex --vault "CHEMIN_VAULT"
 
 Le mode lecture seule refuse la reconstruction : désactive-le d'abord. Si la reconstruction nomme
 un fichier qui finit par `-journal`, un programme a été arrêté pendant une écriture : lance une
-fois `datacron index` avec les mêmes options, puis reconstruis de nouveau.
+fois `datacron index` avec les mêmes options, puis reconstruis de nouveau. Dans le Companion, le
+message est `La reconstruction de l'index n'a pas été publiée` : assistants fermés, clique une fois
+sur **Mettre l'index à jour**, puis reconstruis de nouveau.
+
+Si l'index est encore signalé endommagé après cela et que la reconstruction est toujours refusée,
+supprime le fichier `datacron.db-journal`, et lui seul, dans le dossier `.datacron/index` de ton
+vault (du vault mémoire quand la mémoire a le sien), puis reconstruis.
 
 ## Pourquoi ma note n'est-elle pas gouvernée par l'organisation ?
 
