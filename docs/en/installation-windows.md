@@ -157,6 +157,9 @@ order.
 folder):
 
 - `datacron.exe`, the program itself (its folder is added to your user PATH);
+- `Datacron-Setup.exe`, a copy of the installer you ran. The
+  [emergency copy](backup-and-transfer.md#take-everything-with-you-now-the-emergency-copy) puts it
+  on the disk, for a computer with no internet;
 - `LICENSE.txt`, the Datacron licence (Apache 2.0), and `THIRD-PARTY-NOTICES.txt`, the
   licence texts of the Python packages and native libraries bundled in `datacron.exe`;
 - `ripgrep\rg.exe`, the upstream [ripgrep](https://github.com/BurntSushi/ripgrep) search tool

@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from datacron.backup.emergency import README_NAME
+from datacron.backup.emergency import INSTALLER_NAME, README_NAME
 from datacron.companion.api import _COMPANION_I18N_SECTIONS, companion_i18n_bundle
 from datacron.companion.ui import render_companion_html
 
@@ -150,6 +150,27 @@ def test_every_text_of_the_card_reaches_the_page_in_both_languages() -> None:
         assert not re.search(_TYPOGRAPHIC, french[key]), key
         for word in ("archive", "vault", "manifest", " git"):
             assert word not in f"{text} {french[key]}".lower(), key
+
+
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_the_guide_names_the_controls_as_the_card_does(language: str) -> None:
+    guide = (_LOCALES.parents[3] / "docs" / language / "backup-and-transfer.md").read_text("utf-8")
+    words = _words(language)
+
+    for key in ("title", "open", "disks_legend", "start"):
+        assert f"**{words[key]}**" in guide, key
+    assert README_NAME in guide
+
+
+def test_the_installer_keeps_a_copy_of_itself_where_the_copy_looks_for_it() -> None:
+    script = _LOCALES.parents[3] / "packaging" / "windows" / "datacron-installer.iss"
+    lines = script.read_text("utf-8").split("\n")
+    (kept,) = [line for line in lines if line.startswith('Source: "{srcexe}"')]
+
+    assert f'DestDir: "{{app}}"; DestName: "{INSTALLER_NAME}"' in kept
+    assert "external" in kept
+    assert "Check: InstallerRunsFromElsewhere" in kept
+    assert any(line.startswith("function InstallerRunsFromElsewhere") for line in lines)
 
 
 @needs_node

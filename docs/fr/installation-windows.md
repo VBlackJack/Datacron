@@ -166,6 +166,9 @@ L'installeur n'est pas signé. Tu peux vérifier que ta copie est bien celle qui
 autre dossier) :
 
 - `datacron.exe`, le programme lui-même (son dossier est ajouté à ton PATH utilisateur) ;
+- `Datacron-Setup.exe`, une copie de l'installeur que tu as lancé. La
+  [copie d'urgence](backup-and-transfer.md#tout-emporter-maintenant--la-copie-durgence) le met sur
+  le disque, pour un ordinateur sans internet ;
 - `LICENSE.txt`, la licence de Datacron (Apache 2.0), et `THIRD-PARTY-NOTICES.txt`, les
   textes de licence des paquets Python et des bibliothèques natives embarqués dans
   `datacron.exe` ;

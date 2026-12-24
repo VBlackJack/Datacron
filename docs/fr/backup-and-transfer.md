@@ -6,6 +6,40 @@ Datacron écrit un seul type d'archive, qui sert aux sauvegardes régulières et
 d'ordinateur. C'est un fichier ZIP ordinaire, lisible sans Datacron, avec un `manifest.json` qui
 liste chaque fichier, sa taille et son SHA-256.
 
+## Tout emporter maintenant : la copie d'urgence
+
+Pour quand il faut partir, changer d'ordinateur, ou remettre tes notes à quelqu'un d'autre. Il te
+faut une clé ou un disque USB, et le panneau de contrôle (**Datacron Companion**).
+
+1. Branche la clé ou le disque.
+2. Sur la page **Accueil**, dans **Copie d'urgence**, appuie sur
+   **Tout copier sur une clé ou un disque USB**.
+3. Vérifie le disque sous **Où copier**. S'il n'y en a qu'un que tu peux débrancher, il est déjà
+   choisi. Puis appuie sur **Lancer la copie**.
+4. Laisse le disque branché et Datacron ouvert jusqu'à ce que la page dise que la copie est
+   terminée. Ne ferme pas le capot de l'ordinateur.
+5. Éjecte le disque.
+
+**Toute personne qui a ce disque peut tout lire : tes notes ne sont pas verrouillées.** Si le
+disque demande un mot de passe quand tu le branches (BitLocker), il le demandera aussi sur l'autre
+ordinateur : garde ce mot de passe, ou sa clé de récupération, ailleurs que sur cet ordinateur.
+
+Ce qui est copié : tes notes et ce que tes assistants retiennent, avec leurs versions précédentes,
+leurs dépôts git et les autres fichiers de ces dossiers. Pas le reste de l'ordinateur, ni les
+dossiers que Datacron ne fait que lire.
+
+La copie va dans un nouveau dossier du disque. Rien de ce qui y est déjà n'est modifié, et tes
+sauvegardes régulières gardent leurs réglages. À côté de la copie, `LISEZ-MOI - READ ME.txt`
+explique comment lire les notes tout de suite en ouvrant le ZIP, sans rien installer.
+
+La page le dit en premier quand la copie n'est pas complète, et nomme ce qui manque. Quand Datacron
+ne peut pas faire son archive habituelle (un fichier de réglages abîmé, par exemple), il écrit un
+simple ZIP de tous les fichiers qu'il arrive à lire.
+
+**Pour retrouver les notes dans Datacron**, le panneau n'a pas encore de bouton : utilise la
+commande `datacron import` écrite dans le texte du disque, ou suis
+[Changer d'ordinateur](#changer-dordinateur).
+
 ## Ce que contient une archive
 
 | Inclus | Non inclus |
