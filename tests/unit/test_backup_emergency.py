@@ -129,6 +129,24 @@ def test_the_copy_holds_both_folders_their_history_and_git(
     assert restored.read_bytes() == (vaults.vault / "Adhérents.md").read_bytes()
 
 
+def test_the_command_of_the_text_restores_a_walker_with_one_folder(
+    stick: Path, tmp_path: Path
+) -> None:
+    walker = make_vaults(tmp_path / "walker")
+    for number in range(30):
+        walker.write(f"_memory/walk-{number}.md", f"# Walk {number}\n\nby the river\n")
+    panel = _profile(tmp_path, vault_path=str(walker.vault), ui_language="fr")
+
+    done = copy_to(panel, stick)
+    folder = only_folder(stick)
+
+    assert (done["status"], done["plain"]) == ("done", False)
+    assert "--memory-vault" not in _text(folder)
+    assert _text(folder).startswith("COPIE D'URGENCE")
+    _restore(folder, tmp_path / "other-computer")
+    assert (tmp_path / "other-computer" / "notes" / "_memory" / "walk-7.md").is_file()
+
+
 def test_a_second_copy_gets_its_own_folder_and_touches_nothing(panel: Path, stick: Path) -> None:
     copy_to(panel, stick)
     first = only_folder(stick)

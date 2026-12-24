@@ -28,7 +28,7 @@ holds back, another action of the panel.
                 "removable": bool,   # false: "perhaps inside this computer"
                 "refused": "" | "vault" | "read_only" | "policy" | "synced"}],
      "chosen": str | null,      # the only removable disk that can receive
-     "looking": bool,           # a disk has not answered yet: ask again
+     "looking": bool,           # a disk has not answered yet: ask again at once
      "job": job | null}
 
 ``POST /api/emergency/measure`` ``{}``, may be long; nothing waits for it::
@@ -121,6 +121,7 @@ from datacron.config_contract import read_companion_profile
 from datacron.core.config import Settings
 from datacron.core.durability import ReadOnlyModeError
 from datacron.core.logger import get_logger
+from datacron.core.paths import openable_path
 from datacron.i18n import t
 
 __all__ = [
@@ -199,8 +200,7 @@ class _Job(threading.Thread):
             self.moved = self.step_started = time.monotonic()
 
     def amount(self, done: int, total: int) -> None:
-        if done != self.done:
-            self.moved = time.monotonic()
+        self.moved = time.monotonic()
         self.done, self.total = done, total
 
     def files(self, count: int) -> None:
@@ -383,7 +383,8 @@ def _context(profile_path: Path | None) -> _Context:
         return _Context(locale, "no_vault")
     memory = settings.memory_root
     blocked = ""
-    if not any(folder.is_dir() for folder in (vault, memory) if folder is not None):
+    folders = (vault, memory)
+    if not any(openable_path(folder).is_dir() for folder in folders if folder is not None):
         blocked = "folders_missing"
     others = tuple(str(path) for path in settings.extra_read_vaults.values())
     return _Context(locale, blocked, "", vault, memory, settings, others)
@@ -422,7 +423,8 @@ async def list_emergency_disks(
         "blocked": context.blocked,
         "message": context.message(),
         "folders": [
-            {"path": str(folder), "missing": not folder.is_dir()} for folder in context.folders
+            {"path": str(folder), "missing": not openable_path(folder).is_dir()}
+            for folder in context.folders
         ],
         "not_copied": list(context.not_copied),
         "disks": [_disk_row(disk, context.locale) for disk in disks],
@@ -495,8 +497,9 @@ async def measure_emergency_copy(
 
 def _start(context: _Context, vault: Path, settings: Settings, chosen: str) -> dict[str, Any]:
     locale = context.locale
-    disks, _looking = disks_in_reach(context.folders, seconds=ASKED_LOOK_SECONDS)
-    disk = next((item for item in disks if str(item.root) == chosen and not item.refused), None)
+    # Only the chosen disk: a silent one elsewhere must not delay the start.
+    disks, _looking = disks_in_reach(context.folders, seconds=ASKED_LOOK_SECONDS, only=chosen)
+    disk = next((item for item in disks if not item.refused), None)
     with _SLOT.lock:
         if _SLOT.job is not None and _SLOT.job.status == "running":
             raise _refusal("job_running", locale)

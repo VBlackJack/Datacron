@@ -661,13 +661,14 @@ def _is_system_disk(root: Path) -> bool:
 
 
 def disks_in_reach(
-    vault_roots: Sequence[Path], *, seconds: float
+    vault_roots: Sequence[Path], *, seconds: float, only: str | None = None
 ) -> tuple[list[DiskInReach], bool]:
     """List the disks a copy can be taken away on, and whether some did not answer yet.
 
     On Windows, only a letter that is a volume of a disk is listed, so never a cloud
     drive or a share, and never the disk of Windows. Each is read in its own thread:
-    one that does not answer within ``seconds`` is listed when it is asked again.
+    one that does not answer within ``seconds`` is listed when it is asked again. With
+    ``only``, the folder of one disk, no other disk is read nor waited for.
     """
     if _platform() != "win32":
         look = bounded_look(
@@ -675,7 +676,8 @@ def disks_in_reach(
             partial(_mounted_disks, vault_roots),
             seconds=seconds,
         )
-        return (look or []), look is None
+        mounted = [disk for disk in look or [] if only is None or str(disk.root) == only]
+        return mounted, look is None
     listed = [(drive, True) for drive in removable_drives()]
     listed += [(drive, False) for drive in fixed_drives()]
     roots = tuple(str(root) for root in vault_roots)
@@ -685,7 +687,9 @@ def disks_in_reach(
             partial(_see_windows_disk, drive, vault_roots, stick=stick),
         )
         for drive, stick in listed
-        if not _is_system_disk(drive) and on_disk_volume(drive)
+        if (only is None or str(drive) == only)
+        and not _is_system_disk(drive)
+        and on_disk_volume(drive)
     ]
     deadline = time.monotonic() + seconds
     found: list[DiskInReach] = []

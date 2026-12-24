@@ -229,6 +229,31 @@ def test_a_slow_disk_does_not_hold_the_list_and_comes_with_the_next_look(
     assert (len(second["disks"]), second["looking"]) == (2, False)
 
 
+def test_a_silent_disk_elsewhere_does_not_delay_the_start(
+    panel: Path,
+    stick: Path,
+    disks: Disks,
+    monkeypatch: pytest.MonkeyPatch,
+    held: threading.Event,
+    tmp_path: Path,
+) -> None:
+    silent = tmp_path / "silent"
+    silent.mkdir()
+    disks.removable.append(silent)
+    asked: list[Path] = []
+
+    def name(root: Path) -> tuple[str, str, int]:
+        asked.append(root)
+        if root == silent:
+            held.wait(30)
+        return "", "NTFS", 0
+
+    monkeypatch.setattr(destinations, "volume_name", name)
+
+    assert copy_to(panel, stick)["status"] == "done"
+    assert asked == [stick]
+
+
 def test_outside_windows_the_mounted_disks_are_listed_and_no_network_folder(
     panel: Path, disks: Disks, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -410,7 +435,7 @@ def test_a_regular_backup_that_is_running_does_not_hold_the_copy(
     with hold_run_lock(profile_key(vaults.base)):
         done = copy_to(panel, stick)
 
-    assert done["status"] == "done"
+    assert (done["status"], done["plain"]) == ("done", False)
 
 
 def test_a_second_start_is_refused_and_the_state_carries_the_job(
@@ -460,6 +485,22 @@ def test_a_cancel_stops_the_copy_and_leaves_nothing(
     assert asked["stopping"] is True
     assert (stopped["status"], stopped["left"]) == ("stopped", "nothing")
     assert list(stick.iterdir()) == []
+
+
+def test_a_cancel_stops_the_gathering_before_the_next_file(
+    panel: Path, stick: Path, disks: Disks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gathered: list[int] = []
+
+    def first_file(job: Any, count: int) -> None:
+        gathered.append(count)
+        job.stop.set()
+
+    monkeypatch.setattr(panel_emergency._Job, "files", first_file)
+
+    stopped = copy_to(panel, stick)
+
+    assert (stopped["status"], gathered) == ("stopped", [1])
 
 
 def test_a_copy_that_has_its_final_name_is_not_stopped(

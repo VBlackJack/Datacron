@@ -553,6 +553,7 @@ def _copy_installer(source: Path, folder: Path, progress: Progress) -> str:
         with source.open("rb") as incoming, partial.open("xb") as stream:
             while chunk := incoming.read(CHUNK_BYTES):
                 progress.check()
+                progress.amount(0, 0)  # the disk is answering
                 stream.write(chunk)
                 digest.update(chunk)
             stream.flush()
@@ -725,7 +726,7 @@ def _other_half(failure: BaseException) -> tuple[str, Path] | None:
     }
     if isinstance(failure, BackupError) and failure.key in roles:
         other = Path(str(failure.params.get("path", "")))
-        if other.is_dir():
+        if openable_path(other).is_dir():
             return roles[failure.key], other
     return None
 
