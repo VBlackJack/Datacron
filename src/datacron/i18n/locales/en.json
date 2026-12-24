@@ -886,6 +886,7 @@
       "incomplete": "INCOMPLETE archive: {count} item(s) are missing from it.",
       "reason": {
         "unsafe_name": "name that cannot be restored on Windows",
+        "name_too_long": "a file or folder name over 255 bytes, which other systems cannot hold: shorten it to have it saved",
         "link": "link, not followed",
         "unreadable": "could not be read (locked or no permission)",
         "keeps_changing": "kept changing while being read",

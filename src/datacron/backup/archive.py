@@ -127,6 +127,7 @@ __all__ = [
     "git_repositories",
     "holds_git",
     "publish_file",
+    "refused_for_length_alone",
     "remove_partial_copies",
     "repositories_in",
     "shortened_list",
@@ -434,19 +435,33 @@ class Snapshot:
         )
 
 
+def _is_foreign_part(part: str) -> bool:
+    """Whether Windows cannot hold this file or folder name, its length apart."""
+    stem = part.split(".", 1)[0].rstrip(" ").casefold()
+    return (
+        not part
+        or part in {".", ".."}
+        or part.endswith((".", " "))
+        or stem in _WINDOWS_RESERVED_NAMES
+        or any(char in _WINDOWS_FORBIDDEN_CHARS for char in part)
+        or any(unicodedata.category(char) in {"Cc", "Cs"} for char in part)
+    )
+
+
+def _is_over_long_part(part: str) -> bool:
+    return len(part.encode("utf-8", "surrogatepass")) > _MAX_NAME_PART_BYTES
+
+
+def refused_for_length_alone(path: str) -> bool:
+    """Whether a shorter name would be enough for ``validate_entry_path`` to accept it."""
+    parts = path.split("/")
+    return any(map(_is_over_long_part, parts)) and not any(map(_is_foreign_part, parts))
+
+
 def validate_entry_path(path: str) -> None:
-    """Refuse a relative path that could escape a target or not exist on Windows."""
+    """Refuse a relative path that could escape a target or not exist on every system."""
     for part in path.split("/"):
-        stem = part.split(".", 1)[0].rstrip(" ").casefold()
-        if (
-            not part
-            or part in {".", ".."}
-            or part.endswith((".", " "))
-            or stem in _WINDOWS_RESERVED_NAMES
-            or any(char in _WINDOWS_FORBIDDEN_CHARS for char in part)
-            or any(unicodedata.category(char) in {"Cc", "Cs"} for char in part)
-            or len(part.encode("utf-8", "surrogatepass")) > _MAX_NAME_PART_BYTES
-        ):
+        if _is_foreign_part(part) or _is_over_long_part(part):
             raise BackupError("backup.error.unsafe_name", path=ascii(path)[1:-1])
 
 

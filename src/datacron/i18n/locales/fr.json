@@ -886,6 +886,7 @@
       "incomplete": "Archive INCOMPLÈTE : il lui manque {count} élément(s).",
       "reason": {
         "unsafe_name": "nom impossible à restaurer sous Windows",
+        "name_too_long": "nom de fichier ou de dossier de plus de 255 octets, que d'autres systèmes ne peuvent pas contenir : raccourcissez-le pour qu'il soit sauvegardé",
         "link": "lien, non suivi",
         "unreadable": "lecture impossible (verrouillé ou accès refusé)",
         "keeps_changing": "modifié sans cesse pendant la lecture",

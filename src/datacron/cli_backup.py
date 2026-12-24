@@ -44,6 +44,7 @@ from datacron.backup.archive import (
     archive_readable,
     git_repositories,
     holds_git,
+    refused_for_length_alone,
 )
 from datacron.backup.destinations import (
     ONEDRIVE_SHORTCUT,
@@ -58,6 +59,7 @@ from datacron.backup.destinations import (
     suggestions,
 )
 from datacron.backup.layout import (
+    REASON_UNSAFE_NAME,
     VaultSources,
     discover_sources,
     ensure_writable,
@@ -320,7 +322,11 @@ def _show_problems(problems: Sequence[Problem]) -> None:
 
 def _show_problem_rows(problems: Sequence[Problem]) -> None:
     for problem in problems:
-        reason = t(f"cli.backup.reason.{problem.reason}")
+        key = problem.reason
+        # The manifest keeps the reason older releases know; only the words differ.
+        if key == REASON_UNSAFE_NAME and refused_for_length_alone(problem.path):
+            key = "name_too_long"
+        reason = t(f"cli.backup.reason.{key}")
         typer.secho(f"  {printable(f'{problem.role}/{problem.path}')}: {reason}", err=True)
 
 

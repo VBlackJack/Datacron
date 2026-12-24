@@ -28,9 +28,11 @@ from typing import Any
 
 import pytest
 
+from datacron import cli_backup
 from datacron.backup import BackupError
 from datacron.backup import archive as archive_module
 from datacron.backup.archive import (
+    Problem,
     snapshot_vault,
     validate_entry_path,
     verify_archive,
@@ -523,3 +525,58 @@ def test_a_list_that_compresses_past_the_ceiling_is_stored(tmp_path: Path) -> No
 
     with zipfile.ZipFile(tmp_path / "list.zip") as opened:
         assert opened.getinfo(LIST_NAME).compress_type == zipfile.ZIP_STORED
+
+
+# 273 and 276 bytes: each name is under the 255 characters Windows allows.
+_JAPANESE_NAME = "\u8b70\u4e8b\u9332" * 30 + ".md"
+_FRENCH_NAME = "\u00e9" * 33 + "a" * 207 + ".md"
+# 256 bytes: one folder name, one over the limit.
+_LONG_PART = "\u00e9" * 128
+
+
+@pytest.mark.parametrize("name", [_JAPANESE_NAME, _FRENCH_NAME], ids=["japanese", "french"])
+@pytest.mark.skipif(sys.platform != "win32", reason="other systems cannot hold such a name")
+def test_an_export_says_why_it_leaves_out_a_name_over_255_bytes(tmp_path: Path, name: str) -> None:
+    assert len(name) <= 255 < len(name.encode())
+    source = _source(tmp_path / "s")
+    _put(source, f"Docs/{name}")
+
+    result = _invoke(
+        "export",
+        tmp_path / "a.zip",
+        "--vault",
+        source.vault,
+        "--memory-vault",
+        source.base,
+        "--include-docs",
+        expect=3,
+    )
+
+    assert t("cli.backup.reason.name_too_long") in result.output
+    assert t("cli.backup.reason.unsafe_name") not in result.output
+
+
+@pytest.mark.parametrize(
+    ("path", "reason"),
+    [
+        (f"Docs/{_JAPANESE_NAME}", "name_too_long"),
+        (f"{_LONG_PART}/note.md", "name_too_long"),
+        ("a" * 256, "name_too_long"),
+        # Shortening such a name would not be enough.
+        (f"{_LONG_PART}/what?.md", "unsafe_name"),
+        (f"{_LONG_PART}.", "unsafe_name"),
+        ("\u00e9" * 127 + "a", "unsafe_name"),
+    ],
+    ids=["file", "folder", "ascii", "also-forbidden", "also-dot", "at-the-limit"],
+)
+def test_a_refused_name_is_given_the_reason_that_applies(
+    path: str, reason: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cli_backup._show_problem_rows([Problem("docs", path, "unsafe_name")])
+
+    assert capsys.readouterr().err.rstrip("\n").endswith(f": {t(f'cli.backup.reason.{reason}')}")
+
+
+@pytest.mark.parametrize("locale", ["en", "fr"])
+def test_the_reason_of_a_name_over_255_bytes_is_written(locale: str) -> None:
+    assert "255" in t("cli.backup.reason.name_too_long", locale=locale)
