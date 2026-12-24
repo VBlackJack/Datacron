@@ -5139,8 +5139,10 @@ function renderBackupReminder() {
   list.replaceChildren(...reminder.options.map((line) => {
     const option = document.createElement("option");
     option.value = value(line.value);
+    // A line without days says that nothing is chosen.
     option.textContent = line.value === 0 ? i18nText("home.backup_remind_never")
-      : pluralText("home.backup_remind_days", line.days, {});
+      : line.days === null ? i18nText("home.backup_remind_unset")
+        : pluralText("home.backup_remind_days", line.days, {});
     return option;
   }));
   list.value = value(reminder.selected);
@@ -5153,6 +5155,8 @@ async function saveBackupReminder() {
   try {
     await apiCall("/api/backup/reminder", "POST", { days: days });
   } catch (err) {
+    // A backup removed elsewhere must leave the card; the refusal stays the answer.
+    if (err.code === "reminder_gone") await refreshState().catch(() => {});
     renderBackupReminder();
     throw err;
   }

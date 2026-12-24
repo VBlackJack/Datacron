@@ -83,6 +83,8 @@ from datacron.backup.settings import (
     read_profiles,
     update_profile,
 )
+from datacron.backup.status import DAILY_LATE_DAYS
+from datacron.backup_health import find_profile
 
 # The two modules import each other, as with the archives: taken as a module.
 from datacron.companion import api, backups
@@ -107,7 +109,7 @@ _UPLOADS_FIELD: Final[str] = "uploads"
 _ACCEPT_FIELD: Final[str] = "accept"
 _DAYS_FIELD: Final[str] = "days"
 # The lines of the list of the card: never, or one of the offered numbers of days.
-_REMINDER_CHOICES: Final[frozenset[int]] = frozenset({0, *REMINDER_DAYS})
+_REMINDER_CHOICES: Final[frozenset[int]] = frozenset({0, DAILY_LATE_DAYS, *REMINDER_DAYS})
 # Refusals of the backup package: their code, their status and the field to correct.
 _BACKUP_REFUSALS: Final[Mapping[str, tuple[str, HTTPStatus, str | None]]] = {
     "backup.error.inside_vault": ("inside_vault", HTTPStatus.BAD_REQUEST, _DESTINATION_FIELD),
@@ -716,15 +718,16 @@ async def save_backup_destination(
         raise _backup_refusal(exc, locale) from exc
 
 
-def _store_reminder(memory_base: Path, days: int | None) -> None:
+def _store_reminder(memory_base: Path, days: int | None, locale: str) -> None:
     """Change this one field of the stored backup, under the lock of the settings."""
-    found = api._found_backup(memory_base)
+    gone = _refusal("reminder_gone", locale, status=HTTPStatus.CONFLICT)
+    found = find_profile(memory_base)
     if found is None:
-        raise BackupError("backup.error.settings_changed", path=str(backup_config_path()))
+        raise gone
 
     def change(current: BackupProfile | None) -> BackupProfile:
         if current is None:
-            raise BackupError("backup.error.settings_changed", path=str(backup_config_path()))
+            raise gone
         current.reminder_days = days
         return current
 
@@ -743,7 +746,7 @@ async def save_backup_reminder(
     if _DAYS_FIELD not in payload or not offered:
         raise _refusal("reminder_invalid", locale)
     try:
-        await asyncio.to_thread(_store_reminder, memory_root or vault_root, days)
+        await asyncio.to_thread(_store_reminder, memory_root or vault_root, days, locale)
     except BackupError as exc:
         raise _backup_refusal(exc, locale) from exc
     return {"status": "saved"}

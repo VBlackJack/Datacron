@@ -164,3 +164,36 @@ out.facts = facts();
     )
 
     assert _WORDS["review_reminder"].format(count=30) in out["facts"]
+
+
+def test_the_list_says_that_no_delay_is_chosen(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        _REMINDED
+        + """
+const unset = reminder(null, 2);
+unset.options = [{ value: null, days: null }, { value: 2, days: 2 }, ...unset.options.slice(1)];
+show(card({ reminder: unset }));
+out.lines = [lines().slice(0, 2), list.value];
+""",
+    )
+
+    assert out["lines"] == [[["", _HOME["backup_remind_unset"]], ["2", "2 days"]], ""]
+
+
+def test_a_backup_that_is_gone_leaves_the_card(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        _REMINDED
+        + """
+routes["/api/backup/reminder"] = () => [409, { code: "reminder_gone", error: "Gone." }];
+show(card({ reminder: reminder(30) }));
+// What the server says once the backup was removed elsewhere.
+STATE.backup = { state: "none", can_choose: true };
+await pick("7");
+out.after = [row(), said("status-error")];
+""",
+    )
+
+    assert out["after"][0] is True
+    assert "Gone." in out["after"][1]

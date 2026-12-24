@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from datacron import doctor
 from datacron.backup.settings import (
     BackupProfile,
     backup_config_path,
@@ -38,6 +39,7 @@ from datacron.i18n import t
 
 from .backup_vaults import Vaults
 from .test_backup_commands import (
+    _flags,
     _invoke,
     _private_backup_settings,
     _profile,
@@ -130,7 +132,7 @@ def test_scheduling_after_a_first_choice_brings_the_daily_rule_back(
 # What the card is told
 
 
-def _lines(view: dict[str, Any]) -> tuple[list[tuple[int | None, int]], int | None]:
+def _lines(view: dict[str, Any]) -> tuple[list[tuple[int | None, int | None]], int | None]:
     reminder = view["reminder"]
     return [(row["value"], row["days"]) for row in reminder["options"]], reminder["selected"]
 
@@ -141,12 +143,14 @@ _FIXED = [(7, 7), (30, 30), (90, 90), (0, 0)]
 @pytest.mark.parametrize(
     ("interval", "stored", "lines", "selected"),
     [
-        (24, None, [(None, 2), *_FIXED], None),
-        (24, 30, [(None, 2), *_FIXED], 30),
+        (24, None, [(None, None), (2, 2), *_FIXED], None),
+        (24, 30, [(2, 2), *_FIXED], 30),
+        (24, 2, [(2, 2), *_FIXED], 2),
         (360, None, _FIXED, 30),
         (360, 7, _FIXED, 7),
         (720, None, [(None, 60), *_FIXED], None),
         (1, 0, [(None, 1), *_FIXED], 0),
+        (24, 45, [(45, 45), (2, 2), *_FIXED], 45),
     ],
 )
 def test_the_state_sends_the_lines_of_the_list(
@@ -155,7 +159,7 @@ def test_the_state_sends_the_lines_of_the_list(
     tmp_path: Path,
     interval: int,
     stored: int | None,
-    lines: list[tuple[int | None, int]],
+    lines: list[tuple[int | None, int | None]],
     selected: int | None,
 ) -> None:
     _choose(panel, tmp_path / "dest")
@@ -238,7 +242,7 @@ def test_a_folder_that_is_away_stays_due(
 # The route
 
 
-@pytest.mark.parametrize("days", [0, 7, 30, 90, None])
+@pytest.mark.parametrize("days", [0, 2, 7, 30, 90, None])
 def test_the_list_stores_its_line(panel: Path, tmp_path: Path, days: int | None) -> None:
     _choose(panel, tmp_path / "dest")
     _remind(panel, 7)
@@ -311,3 +315,69 @@ def test_the_check_sends_nothing_about_the_reminder_it_was_not_asked(
     _choose(panel, tmp_path / "dest")
 
     assert _check(panel, tmp_path / "dest")["reminder"] is None
+
+
+# The line of the daily delay
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_the_line_of_the_daily_delay_reminds_while_the_folder_is_away(
+    vaults: Vaults,
+    panel: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scheduled: bool,
+) -> None:
+    folder = tmp_path / "dest"
+    _choose(panel, folder)
+    if scheduled:
+        _schedule_on(monkeypatch, "win32")
+        _invoke("backup", "schedule")
+        _invoke("backup", "schedule", "--remove")
+    else:
+        _remind(panel, None)
+    _backed_up(vaults, days=3)
+    folder.rename(tmp_path / "in_the_drawer")
+    quiet = _card(panel)
+    # Nothing is stored: the list does not show a delay that does not remind.
+    assert _lines(quiet)[0][0] == (None, None)
+    assert (quiet["reminder"]["selected"], quiet["due"]) == (None, False)
+
+    _remind(panel, _lines(quiet)[0][1][0])
+
+    view = _card(panel)
+    assert (view["due"], view["away"]["normal"]) == (True, False)
+
+
+# A reminder of a backup that is gone
+
+
+def test_a_line_of_a_backup_that_is_gone_says_so(
+    vaults: Vaults, panel: Path, tmp_path: Path
+) -> None:
+    _choose(panel, tmp_path / "dest")
+    _invoke("backup", "configure", "--remove", *_flags(vaults))
+
+    with pytest.raises(CompanionRefusalError) as caught:
+        _remind(panel, 7)
+
+    assert (caught.value.code, caught.value.http_status) == ("reminder_gone", 409)
+    assert str(caught.value) == t("companion.errors.backup_reminder_gone", locale="en")
+
+
+@pytest.mark.parametrize("locale", ["en", "fr"])
+def test_read_only_diagnostics_names_no_list_that_is_hidden(
+    vaults: Vaults, panel: Path, tmp_path: Path, locale: str
+) -> None:
+    _choose(panel, tmp_path / "dest")
+    _change(vaults, lambda profile: setattr(profile, "reminder_days", None))
+    _backed_up(vaults, days=9)
+
+    found = doctor._check_backup(vaults.vault, vaults.memory, locale=locale, read_only=True)
+    check = {"name": "backup", "status": "warn", "remediation": found.remediation}
+    api._word_checks_for_panel({"checks": [check]}, locale, read_only=True)
+
+    said = str(check["remediation"])
+    assert "datacron backup run" in said
+    assert "datacron backup schedule" in said
+    assert "Companion" not in said

@@ -57,6 +57,7 @@ from datacron.backup.destinations import (
 )
 from datacron.backup.runner import KIND_DESTINATION, STATUS_DONE, run_backup
 from datacron.backup.settings import (
+    DEFAULT_INTERVAL_HOURS,
     REMINDER_DAYS,
     ArchiveRecord,
     BackupProfile,
@@ -64,6 +65,7 @@ from datacron.backup.settings import (
     read_profiles,
 )
 from datacron.backup.status import (
+    DAILY_LATE_DAYS,
     BackupStatus,
     describe_emptied,
     describe_last_error,
@@ -576,6 +578,7 @@ _COMPANION_I18N_SECTIONS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "backup_remind_never",
             "backup_remind_hint",
             "backup_remind_saved",
+            "backup_remind_unset",
             "backup_remind_due",
         ),
     ),
@@ -3151,8 +3154,10 @@ def _reminder_view(
 ) -> dict[str, Any]:
     """Return the lines of the reminder list, the selected one, and whether it is due.
 
-    A line without a value follows the interval of the settings; 0 days is never. An
-    incomplete backup is never due: it has its own sentences.
+    A line without a value follows the interval of the settings; 0 days is never. With
+    the default interval, such a line does not remind of anything: it is shown only
+    while nothing is stored, without days, and the daily delay has a line of its own.
+    An incomplete backup is never due: it has its own sentences.
     """
     passed = late and reminder_chosen(profile)
     # Nothing is normal about a disk that is away once the chosen delay has passed.
@@ -3161,12 +3166,16 @@ def _reminder_view(
     interval_hours = late_after_hours(replace(profile, reminder_days=None)) or 0
     followed = interval_hours // 24 if interval_hours % 24 == 0 else None
     stored = profile.reminder_days
-    days = [*REMINDER_DAYS, 0]
+    daily = profile.interval_hours == DEFAULT_INTERVAL_HOURS
+    days = [*([DAILY_LATE_DAYS] if daily else []), *REMINDER_DAYS, 0]
     if stored is not None and stored not in days:
         days.insert(0, stored)
     options: list[dict[str, int | None]] = [{"value": value, "days": value} for value in days]
     selected = stored
-    if followed in REMINDER_DAYS:
+    if daily:
+        if stored is None:
+            options.insert(0, {"value": None, "days": None})
+    elif followed in REMINDER_DAYS:
         selected = followed if stored is None else stored
     else:
         options.insert(0, {"value": None, "days": -(-interval_hours // 24)})
