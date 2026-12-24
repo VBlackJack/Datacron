@@ -95,21 +95,27 @@ _BACKUP_LABELS = (
     "backups.verify_row",
     "backups.offered",
     "backups.details",
+    "backups.verify_dated",
 )
 
 _SETUP_LABELS = (
     "doctor.remediation_label",
     "doctor.stats_title",
+    "doctor.problems_title",
     "settings.advanced",
     "settings.excluded_folders_label",
     "vaults.migrate_title",
     "vaults.cleanup_only_button",
 )
 
-_ADOPTION_LABELS = ("doctor.remediation_label", "doctor.stats_title")
+_ADOPTION_LABELS = (
+    "doctor.remediation_label",
+    "doctor.stats_title",
+    "doctor.problems_title",
+)
 
 # A field label whose bracket says how to fill it: the guide quotes its name only.
-_NAME_ONLY = ("settings.excluded_folders_label",)
+_NAME_ONLY = ("settings.excluded_folders_label", "doctor.problems_title")
 
 # The bulk button is quoted with a number, as an example.
 _EXAMPLE_COUNT = 50
@@ -136,7 +142,7 @@ def _label(language: str, key: str) -> str:
     entry = json.loads(path.read_text(encoding="utf-8"))["companion"]
     for part in key.split("."):
         entry = entry[part]
-    text = str(entry).replace("{count}", str(_EXAMPLE_COUNT))
+    text = str(entry).replace("{count}", str(_EXAMPLE_COUNT)).replace("{date}", "date")
     return text.partition(" (")[0] if key in _NAME_ONLY else text
 
 
