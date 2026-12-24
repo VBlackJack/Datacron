@@ -344,8 +344,8 @@ class SetupPlan:
         keep_own_memory_vaults: Set by setup itself when the existing entries
             disagree on the memory vault: each entry keeps its own, and a
             client with no entry for this vault is not registered.
-        on_copy_kept: Told each copy of ``VAULT.yaml`` made by the reset or the
-            forced initialization, as soon as it is made.
+        on_copy_kept: Told each copy of ``VAULT.yaml`` made by the reset, the
+            forced initialization or a team template, as soon as it is made.
     """
 
     vault_path: Path
@@ -1348,6 +1348,8 @@ async def run_setup(plan: SetupPlan) -> SetupResult:
         vault_root, memory_root=memory_root or vault_root, locale=plan.locale
     )
     previous_copy = _apply_vault_overrides(plan, settings, vault_root, memory_root)
+    if previous_copy is not None and plan.on_copy_kept is not None:
+        plan.on_copy_kept(Path(previous_copy))
 
     write_paths, machine_write_env = _prepare_write_setup(plan, vault_root, memory_root, warnings)
 
