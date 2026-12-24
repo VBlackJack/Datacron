@@ -83,6 +83,26 @@ before you import it. An archive without a shortened name stays in format 1, whi
 open one that Windows refuses, use Datacron, 7-Zip or WinRAR, never the `tar` command of Windows.
 The next backup holds the short names.
 
+### Long paths on Windows
+
+A Windows left at its default refuses a full path of about 260 characters or more (folders and file
+name together), unless long paths are allowed (the `LongPathsEnabled` system setting, "Enable Win32
+long paths" in the group policies). On Windows, a backup and `import` reach such files anyway: they
+are copied into the archive, and restored, whether the setting is on or off.
+
+After a restore, **the files are there, but some programs cannot open them** until long paths are
+allowed. With long paths off:
+
+- Datacron's index leaves out the notes whose full path is too long, and it is not built at all when
+  the restored folder itself is that long;
+- Datacron cannot write a note there;
+- git needs `core.longpaths`, set to `true`, to read the long files of a restored repository, and it
+  may still fail to enter a folder that is too long;
+- `export` cannot write its archive to a path that long.
+
+To avoid it, restore into a short folder such as `C:\Vault`. Otherwise allow long paths, restart, and
+run `datacron reindex`.
+
 ## When an archive is incomplete
 
 Datacron never hides that something is missing. A file it cannot read, a link, a name that

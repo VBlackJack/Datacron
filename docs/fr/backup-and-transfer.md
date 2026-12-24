@@ -90,6 +90,27 @@ format 1, qu'ils lisent.
 toujours. Pour en ouvrir une que Windows refuse, utilise Datacron, 7-Zip ou WinRAR, jamais la
 commande `tar` de Windows. La sauvegarde suivante porte les noms courts.
 
+### Les chemins longs sous Windows
+
+Un Windows laissé à ses réglages par défaut refuse un chemin complet d'environ 260 caractères ou
+plus (dossiers et nom du fichier compris), sauf si les chemins longs sont autorisés (le réglage
+système `LongPathsEnabled`, "Activer les chemins d'accès Win32 longs" dans les stratégies de
+groupe). Sous Windows, la sauvegarde et `import` atteignent ces fichiers quand même : ils sont
+copiés dans l'archive, puis restaurés, que le réglage soit actif ou non.
+
+Après une restauration, **les fichiers sont là, mais certains programmes ne peuvent pas les ouvrir**
+tant que les chemins longs ne sont pas autorisés. Sans les chemins longs :
+
+- l'index de Datacron laisse de côté les notes dont le chemin complet est trop long, et il n'est pas
+  construit du tout quand le dossier restauré est lui-même aussi long ;
+- Datacron ne peut pas y écrire une note ;
+- git a besoin de `core.longpaths`, réglé sur `true`, pour lire les fichiers longs d'un dépôt
+  restauré, et il peut encore échouer à entrer dans un dossier trop long ;
+- `export` ne peut pas écrire son archive à un chemin aussi long.
+
+Pour l'éviter, restaure dans un dossier court comme `C:\Coffre`. Sinon autorise les chemins longs,
+redémarre, et lance `datacron reindex`.
+
 ## Quand une archive est incomplète
 
 Datacron ne cache jamais qu'il manque quelque chose. Un fichier illisible, un lien, un nom que
