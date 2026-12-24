@@ -4772,8 +4772,9 @@ function newerSentence(newer) {
 // The complete run that is newer than the copy named, and why it cannot be restored.
 function lostSentence(lost) {
   if (!lost) return "";
-  const key = lost.why === "missing"
+  let key = lost.why === "missing"
     ? "home.backup_last_missing" : "home.backup_last_refused";
+  if (lost.why === "other_disk") key = "home.backup_last_elsewhere";
   return formatText(i18nText(key),
     { date: formatWhen(lost.date), folder: lost.folder, why: backupWhy(lost.why) });
 }
@@ -4797,8 +4798,8 @@ function backupLastCopy(view) {
   const known = backupIsAway(view) && !(copy && copy.check_failed) && !usable &&
     view.last_known;
   if (known && known.other_disk) {
-    return formatText(i18nText("home.backup_last_refused"),
-      { date: copyWhen(known.date), folder: known.folder, why: backupWhy("other_disk") });
+    return formatText(i18nText("home.backup_last_elsewhere"),
+      { date: copyWhen(known.date), folder: known.folder });
   }
   if (known) {
     return formatText(i18nText(known.only_local
@@ -4816,6 +4817,7 @@ function backupLastCopy(view) {
       if (copy.light_folder) key = "home.backup_older_full_light";
     }
     if (copy.why) key = "home.backup_last_refused";
+    if (copy.why === "other_disk") key = "home.backup_last_elsewhere";
     if (copy.missing) key = "home.backup_last_missing";
     const failed = copy.check_failed && !copy.check_failed.said
       ? formatText(i18nText("home.backup_check_failed_copy"),
@@ -5002,7 +5004,8 @@ function renderBackup(backup, readOnly) {
     if (view.late) text += " " + i18nText("home.backup_also_late");
     if (view.missing) text += " " + backupMissingNames(view.missing);
     if (view.away) text += " " + backupAwayText(view, !runHidden, choosable);
-  } else if (view.state === "waiting" && view.new_destination && view.last_copy) {
+  } else if (view.state === "waiting" && view.new_destination &&
+    (view.last_copy || view.has_archives)) {
     text = i18nText("home.backup_new_destination");
   } else if (view.state === "waiting" && view.new_destination === false) {
     // The folder has records: that it holds archives is said only when one was seen in it.
@@ -5183,8 +5186,13 @@ async function loadBackupProposals(again) {
 
 // What the policy refuses is said: a list without it would send the person after disks.
 function backupRefusedSentence(list) {
-  return list.refused ? pluralText("backups.choose_refused", list.refused.count,
-    { roots: list.refused.roots }) : "";
+  if (!list.refused) return "";
+  const count = list.refused.count;
+  const words = { roots: list.refused.roots };
+  // Beside proposals, what is refused is not on the screen.
+  return list.rows.length
+    ? pluralText("backups.choose_refused_more", count, words)
+    : pluralText("backups.choose_refused", count, words);
 }
 
 function backupProposal(row) {

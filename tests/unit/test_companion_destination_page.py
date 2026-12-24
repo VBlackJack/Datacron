@@ -701,7 +701,7 @@ out.away = said("backup-last");
 
     assert out["elsewhere"] == [_HOME["backup_none_since"], _HOME["backup_badge_waiting_again"]]
     assert out["never"] == _HOME["backup_badge_waiting"]
-    assert _WORDS["why_other_disk"] in out["away"]
+    assert _HOME["backup_last_elsewhere"].split("{folder}")[1] in out["away"]
 
 
 def test_the_proposals_refused_by_the_organization_are_said(tmp_path: Path) -> None:
@@ -773,3 +773,60 @@ out.reread = sent("/api/state").length;
     assert out["reread"] >= 1
     assert out["same"] is True
     assert out["ticked"] is True
+
+
+def test_a_refusal_beside_proposals_is_about_the_folders_not_shown(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        """
+routes["/api/backup/destinations"] = () => [200, { current: null, look_again: true,
+  example: "E:/x", rows: [{ kind: "removable", path: "D:/Saved", synced: false,
+    current: false }], refused: { count: 1, roots: "D:/" } }];
+show(card());
+await click("btn-backup-choose");
+out.said = said("backup-dest-none");
+""",
+    )
+
+    words = companion_i18n_bundle("en")["backups"]
+    assert out["said"].startswith(words["choose_refused_more_one"].format(roots="D:/"))
+    assert words["choose_refused_one"].format(roots="D:/") not in out["said"]
+
+
+def test_a_backup_with_archives_is_never_said_to_have_saved_nothing(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        """
+show(card({ state: "waiting", new_destination: true, has_archives: true, last_copy: null }));
+out.status = said("backup-status");
+""",
+    )
+
+    assert out["status"] == _HOME["backup_new_destination"]
+
+
+def test_a_copy_not_in_the_folder_there_now_is_not_placed_in_it(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        """
+const when = "2026-12-20T10:00:00+00:00";
+const copy = (more) => Object.assign({ date: when, folder: "H:/Saved" }, more);
+show(card({ state: "waiting", new_destination: false, has_archives: true,
+  away: { normal: false, tried_at: null }, last_copy: copy({ why: "unreachable" }),
+  last_known: { date: when, folder: "H:/Saved", only_local: false, other_disk: true } }));
+out.away = said("backup-last");
+show(card({ state: "waiting", new_destination: false, has_archives: true,
+  last_copy: copy({ why: "other_disk" }) }));
+out.named = said("backup-last");
+show(card({ state: "ok", last_copy: copy({ folder: "C:/Local", older: true,
+  lost: { date: when, folder: "H:/Saved", why: "other_disk" } }) }));
+out.lost = said("backup-last");
+""",
+    )
+
+    start = _HOME["backup_last_elsewhere"].split("{date}")[0]
+    end = _HOME["backup_last_elsewhere"].split("{folder}")[1]
+    for name, line in out.items():
+        assert start in line, name
+        assert f"H:/Saved{end}" in line, name
+        assert _WORDS["why_other_disk"] not in line, name
