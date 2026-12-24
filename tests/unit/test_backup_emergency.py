@@ -39,6 +39,7 @@ from datacron.cli import app
 from datacron.companion import emergency as panel_emergency
 from datacron.companion.folders import CompanionRefusalError
 from datacron.core.durability import VaultLockBusyError
+from datacron.core.paths import extended_length_path
 from datacron.i18n import t
 
 from .backup_vaults import Vaults, make_vaults
@@ -675,6 +676,7 @@ def test_a_list_that_cannot_be_written_never_costs_the_plain_copy(
     assert entries[_NOTE]
 
 
+@pytest.mark.usefixtures("swept")
 def test_the_list_of_a_plain_copy_promises_no_import(
     vaults: Vaults, panel: Path, stick: Path
 ) -> None:
@@ -699,6 +701,7 @@ def _raw(path: Path) -> Path:
     return Path("\\\\?\\" + str(path)) if sys.platform == "win32" else path
 
 
+@pytest.mark.usefixtures("swept")
 def test_twins_that_end_with_a_space_or_a_dot_keep_their_own_content(
     vaults: Vaults, panel: Path, stick: Path
 ) -> None:
@@ -717,6 +720,13 @@ def test_twins_that_end_with_a_space_or_a_dot_keep_their_own_content(
     assert done["missing_total"] == 0
 
 
+@pytest.fixture
+def swept(vaults: Vaults) -> Iterator[None]:
+    """Remove the names that an ordinary deletion of Windows cannot."""
+    yield
+    shutil.rmtree(extended_length_path(vaults.vault), ignore_errors=True)
+
+
 def _refused_names(vaults: Vaults) -> dict[str, bytes]:
     """Readable files whose name the usual copy cannot take."""
     name = "é" * 130 + ".md" if sys.platform == "win32" else "Pourquoi ?.md"
@@ -726,6 +736,7 @@ def _refused_names(vaults: Vaults) -> dict[str, bytes]:
     return {f"docs/{name}": b"a long question", "docs/sorties./lac.md": b"the lake"}
 
 
+@pytest.mark.usefixtures("swept")
 def test_the_usual_copy_leaves_no_readable_file_out_for_its_name(
     vaults: Vaults, panel: Path, stick: Path
 ) -> None:
@@ -746,6 +757,7 @@ def test_the_usual_copy_leaves_no_readable_file_out_for_its_name(
     assert "WARNING" not in _text(folder)
 
 
+@pytest.mark.usefixtures("swept")
 def test_files_that_cannot_be_put_aside_stay_named(
     vaults: Vaults, panel: Path, stick: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
