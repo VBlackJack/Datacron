@@ -94,6 +94,12 @@ raccourci reste au format 1, qu'ils lisent.
 toujours. Pour en ouvrir une que Windows refuse, utilise Datacron, 7-Zip ou WinRAR, jamais la
 commande `tar` de Windows. La sauvegarde suivante porte les noms courts.
 
+Cela vaut pour le nom complet dans l'archive, pas pour un seul nom de fichier ou de dossier. Un nom
+de fichier ou de dossier de plus de 255 octets en UTF-8 (environ 85 caractères japonais ou 127
+lettres accentuées) est un nom que d'autres systèmes ne peuvent pas contenir : le fichier est
+**laissé hors** de l'archive, qui est signalée incomplète. Raccourcis le nom pour qu'il soit
+sauvegardé.
+
 ### Les chemins longs sous Windows
 
 Un Windows laissé à ses réglages par défaut refuse un chemin complet d'environ 260 caractères ou

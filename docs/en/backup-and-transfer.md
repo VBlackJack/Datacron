@@ -86,6 +86,11 @@ again after the update. An archive without a shortened name stays in format 1, w
 open one that Windows refuses, use Datacron, 7-Zip or WinRAR, never the `tar` command of Windows.
 The next backup holds the short names.
 
+This applies to the whole name in the archive, not to one file or folder name. A file or folder name
+over 255 bytes in UTF-8 (about 85 Japanese characters or 127 accented letters) is one that other
+systems cannot hold: the file is **left out** of the archive, which is reported as incomplete.
+Shorten the name to have it saved.
+
 ### Long paths on Windows
 
 A Windows left at its default refuses a full path of about 260 characters or more (folders and file
