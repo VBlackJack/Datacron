@@ -8039,7 +8039,6 @@ function renderState(state) {
       renderEmergency();
     }
     LOCKED.made = null;
-    if (lockedRunning()) LOCKED.former = true;
     if (!LOCKED.job) {
       forgetLocked();
       renderLocked();
@@ -8440,6 +8439,14 @@ async function savePreferences(preferences) {
   return res;
 }
 
+// The reason of a failure is a sentence of the panel: it is taken again for the same copy.
+// A running job, and one that the panel no longer has, stay as they are.
+function retellFailure(view, fresh) {
+  const job = view.job;
+  if (!job || job.status !== "failed" || !fresh || fresh.status !== "failed") return;
+  if (fresh.reason === job.reason && fresh.folder === job.folder) job.message = fresh.message;
+}
+
 // The card mixes catalog sentences with ones the server wrote: it is asked for them again.
 // "language" draws the open block again too. The end of a check does not: it would take
 // the focus from a proposal and untick the yes of a review that has not changed.
@@ -8449,6 +8456,11 @@ async function redrawBackup(language) {
   try {
     const read = await apiCall("/api/state");
     shown.backup = read.backup;
+    // The reason of an ended copy was written in the former language.
+    if (language) {
+      retellFailure(EMERGENCY, (read.emergency || {}).job);
+      retellFailure(LOCKED, (read.locked || {}).job);
+    }
     // The same answer can say that the index is damaged: the page must not deny it.
     const stats = (read.readiness || {}).index_stats || {};
     if (stats.problem) {

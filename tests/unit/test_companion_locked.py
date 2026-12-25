@@ -897,3 +897,47 @@ def test_a_request_body_is_never_logged(
     assert (broken[0], crashed[0], crashed_restore[0]) == (400, 500, 500)
     for said in (caplog.text, broken[1], crashed[1], crashed_restore[1]):
         assert words.split()[0] + " " + words.split()[1] not in said
+
+
+def test_the_look_and_the_done_job_name_the_folders_only_read(
+    vaults: Vaults, place: Path, tmp_path: Path
+) -> None:
+    reference = tmp_path / "reference"
+    reference.mkdir()
+    panel = _profile(
+        tmp_path,
+        vault_path=str(vaults.vault),
+        memory_vault_path=str(vaults.memory or ""),
+        extra_read_vaults={"ref": str(reference)},
+        ui_language="en",
+    )
+
+    looked = call(panel_locked.look_for_places, panel)
+    _start(panel, place, _words(panel))
+    done = _finished(panel)
+
+    assert [Path(path) for path in looked["not_copied"]] == [reference.resolve()]
+    assert done["not_copied"] == looked["not_copied"]
+
+
+def test_a_done_job_says_whether_it_is_of_the_notes_folders_in_use(
+    panel: Path, place: Path, vaults: Vaults, tmp_path: Path
+) -> None:
+    _start(panel, place, _words(panel))
+    done = _finished(panel)
+
+    assert done["current"] is True
+    assert panel_locked.state("en", vaults.base)["job"]["current"] is True
+    assert call(panel_locked.look_for_places, panel)["job"]["current"] is True
+
+    other = make_vaults(tmp_path / "other", dual=True)
+    _profile(
+        tmp_path,
+        vault_path=str(other.vault),
+        memory_vault_path=str(other.memory or ""),
+        ui_language="en",
+    )
+
+    assert call(panel_locked.get_locked_progress, panel)["current"] is False
+    assert panel_locked.state("en", other.base)["job"]["current"] is False
+    assert call(panel_locked.look_for_places, panel)["job"]["current"] is False

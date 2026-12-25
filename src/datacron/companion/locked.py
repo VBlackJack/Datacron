@@ -28,6 +28,7 @@ Contract. Every route takes the session token; none is exclusive.
                  "same": str}],     # "last" only
      "refused": {"count": int, "roots": str} | null,   # places the organization refuses
      "example": str,
+     "not_copied": [str],           # folders opened for reading only, never copied
      "looking": bool,               # a place has not answered yet: ask again
      "job": job | null}
 
@@ -90,9 +91,11 @@ job::
      "folder": str,                 # full path
      "online": "yes" | "maybe" | "no"}
 
-A ``done`` job adds ``name``, ``date`` (when the copy was made, the ``locked.last.date`` of
-``/api/state`` for that copy), ``sheet``, ``size``, ``copied_files``, ``missing`` (first
-ones, ``{"name", "folder"}``), ``missing_total``, ``checked``, ``in_use``, ``text`` and
+A ``done`` job adds ``current`` (whether the notes folder of the profile, where the last
+copy is kept, is still that of the job), ``not_copied`` (as in ``look``), ``name``,
+``date`` (when the copy was made, the ``locked.last.date`` of ``/api/state`` for that
+copy), ``sheet``, ``size``, ``copied_files``, ``missing`` (first ones,
+``{"name", "folder"}``), ``missing_total``, ``checked``, ``in_use``, ``text`` and
 ``outside``. A ``failed`` job adds ``reason`` (``protected``, ``denied``, ``full``,
 ``fat32``, ``gone``, ``differs``, ``disk``, ``no_folder``, ``refused``, ``other``),
 ``message``, ``detail``, ``needed``, ``free``, ``where`` (``computer``, ``place`` or
@@ -106,7 +109,7 @@ import os
 import shutil
 import tempfile
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
@@ -188,6 +191,7 @@ class _Asked:
     system: str
     locale: str
     created: datetime
+    not_copied: tuple[str, ...]
 
 
 class _Job(emergency.PanelJob):
@@ -222,7 +226,7 @@ class _Job(emergency.PanelJob):
             _LOGGER.warning(
                 "The last copy could not be remembered: %s", strip_prefix_from_error(exc)
             )
-        return _done(result)
+        return {**_done(result), "not_copied": [printable(path) for path in asked.not_copied]}
 
     def _failed(self, failure: CopyFailedError) -> dict[str, Any]:
         self.where = failure.where
@@ -234,7 +238,8 @@ class _Job(emergency.PanelJob):
     def _still_to_come(self) -> int:
         return _CHECK_READINGS * self.total
 
-    def answer(self, locale: str) -> dict[str, Any]:
+    def answer(self, locale: str, folder_now: Callable[[], Path | None]) -> dict[str, Any]:
+        """Say the job; ``folder_now`` gives the notes folder of now, asked of a done job."""
         payload: dict[str, Any] = {
             "kind": "locked",
             **self.progress(),
@@ -243,9 +248,15 @@ class _Job(emergency.PanelJob):
         }
         if payload["status"] != "running":
             payload.update(self.outcome)
+        if payload["status"] == "done":
+            payload["current"] = _same_folder(folder_now(), self.asked.memory or self.asked.vault)
         if payload["status"] == "failed":
             payload["message"] = _reason_sentence(self.reason, self.where, locale)
         return payload
+
+
+def _same_folder(one: Path | None, other: Path) -> bool:
+    return one is not None and os.path.normcase(str(one)) == os.path.normcase(str(other))
 
 
 def _when(created: datetime) -> str:
@@ -500,10 +511,10 @@ def _job() -> _Job | None:
     return job if isinstance(job, _Job) else None
 
 
-def current_job(locale: str) -> dict[str, Any] | None:
+def current_job(locale: str, folder_now: Callable[[], Path | None]) -> dict[str, Any] | None:
     """Return the locked copy of this panel, running or ended and not yet closed."""
     job = _job()
-    return None if job is None else job.answer(locale)
+    return None if job is None else job.answer(locale, folder_now)
 
 
 def _last(memory_base: Path | None) -> LastCopy | None:
@@ -518,7 +529,7 @@ def state(locale: str, memory_base: Path | None) -> dict[str, Any]:
     """Return what ``/api/state`` says of the locked copy; no disk is looked at."""
     last = _last(memory_base)
     return {
-        "job": current_job(locale),
+        "job": current_job(locale, lambda: memory_base),
         "last": None
         if last is None
         else {
@@ -644,7 +655,8 @@ async def look_for_places(
         "message": context.message(),
         "detail": printable(context.damage),
         "example": _example(),
-        "job": current_job(context.locale),
+        "not_copied": [printable(path) for path in context.not_copied],
+        "job": current_job(context.locale, partial(_base, context)),
         **found,
     }
 
@@ -737,7 +749,12 @@ def _refuse_if_busy(locale: str) -> None:
 
 
 def _start(
-    context: emergency._Context, vault: Path, settings: Settings, raw: str, phrase: Phrase
+    context: emergency._Context,
+    vault: Path,
+    settings: Settings,
+    raw: str,
+    phrase: Phrase,
+    folder_now: Callable[[], Path | None],
 ) -> dict[str, Any]:
     locale = context.locale
     # Before the looks, which may be long; asked again under the lock.
@@ -756,12 +773,13 @@ def _start(
                 system=judged.system,
                 locale=locale,
                 created=datetime.now().astimezone(),
+                not_copied=context.not_copied,
             ),
             phrase,
         )
         job.start()
         emergency._SLOT.locked = job
-    return job.answer(locale)
+    return job.answer(locale, folder_now)
 
 
 async def start_locked_copy(
@@ -785,14 +803,22 @@ async def start_locked_copy(
     vault, settings = context.vault, context.settings
     if vault is None or settings is None:
         raise _refusal("no_vault", t("companion.errors.emergency_no_vault", locale=context.locale))
-    return await asyncio.to_thread(_start, context, vault, settings, _text(payload), phrase)
+    folder_now = partial(_folder_now, profile_path)
+    return await asyncio.to_thread(
+        _start, context, vault, settings, _text(payload), phrase, folder_now
+    )
+
+
+def _folder_now(profile_path: Path | None) -> Path | None:
+    return _base(emergency._context(profile_path))
 
 
 async def get_locked_progress(
     _query: Mapping[str, Any] | None = None, *, profile_path: Path | None = None
 ) -> dict[str, Any]:
     """Say where the job is."""
-    return current_job(api.companion_locale(profile_path)) or dict(_NONE)
+    folder_now = partial(_folder_now, profile_path)
+    return current_job(api.companion_locale(profile_path), folder_now) or dict(_NONE)
 
 
 async def cancel_locked_copy(

@@ -61,7 +61,7 @@ const done = (more) => job(Object.assign({ status: "done", step: "finishing",
   can_stop: false, name: "Datacron-locked-copy.zip", date: new Date().toISOString(),
   sheet: 4827, size: 2048,
   copied_files: 40, missing: [], missing_total: 0, checked: true, in_use: false,
-  text: true, outside: [] }, more || {}));
+  text: true, outside: [], current: true }, more || {}));
 const failed = (reason, more) => job(Object.assign({ status: "failed", can_stop: false,
   reason: reason, message: "The copy was refused.", detail: "", needed: 0, free: 0,
   where: "", left: "nothing" }, more || {}));
@@ -1929,7 +1929,7 @@ if ("{when}" === "starting") {{
   await make();
   await elsewhere();
 }}
-progress = [done()];
+progress = [done({{ current: false }})];
 await settle();
 out.ended = LOCKED.job.status;
 out.made = LOCKED.made;
@@ -2123,3 +2123,122 @@ out.looks = sent("/api/locked/look").length - before;
     )
     assert "Already." not in out["facts"]
     assert out["looks"] == 0
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_the_folders_only_read_are_named_before_and_after_the_copy(
+    tmp_path: Path, language: str
+) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        r"""
+look = looked({ not_copied: ["D:/Reference", "D:/Books"] });
+folder = (body) => folderSays({ folder: body.folder, online: "yes" });
+// Every line the live region takes, once: the same text written again is not said again.
+const heard = [];
+const write = sayLine;
+sayLine = (id, text) => {
+  if (id === "locked-said" && text && heard[heard.length - 1] !== text) heard.push(text);
+  write(id, text);
+};
+await open();
+await settle();
+out.before = said("locked-facts");
+await pick(1);
+out.second = said("locked-facts");
+out.heard = heard;
+await click("btn-locked-next");
+await click("btn-locked-next");
+progress = [done({ not_copied: ["D:/Reference", "D:/Books"] })];
+await type("inp-locked-words", SPOKEN);
+await click("btn-locked-make");
+await settle();
+out.end = said("locked-facts");
+""",
+    )
+
+    sentence = _fill(
+        companion_i18n_bundle(language)["emergency"]["not_copied"],
+        folders="D:/Reference, D:/Books",
+    )
+    assert sentence in out["before"]
+    assert sentence in out["second"]
+    assert sum(line.count(sentence) for line in out["heard"]) == 1
+    assert sentence in out["end"]
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_the_folders_only_read_are_said_after_the_files_left_out(
+    tmp_path: Path, language: str
+) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        r"""
+await finish(done({ missing_total: 1, not_copied: ["D:/Reference"],
+  missing: [{ name: "a.pdf", folder: false }] }));
+out.facts = screen().facts;
+""",
+    )
+
+    emergency = companion_i18n_bundle(language)["emergency"]
+    missing = _fill(_words(language)["missing_emergency"], card=emergency["title"])
+    sentence = _fill(emergency["not_copied"], folders="D:/Reference")
+    facts = out["facts"]
+    assert missing in facts
+    assert facts.index(missing) < facts.index(sentence)
+    assert facts.endswith(sentence)
+
+
+@needs_node
+def test_a_change_of_language_takes_the_reason_of_a_failed_copy_again(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        "en",
+        _switch("fr")
+        + r"""
+await finish(failed("gone", { message: "The disk left." }));
+out.before = said("locked-now");
+focused.length = 0;
+STATE.locked = { job: failed("gone", { message: "Le disque est parti." }), last: null };
+await toOther();
+out.after = said("locked-now");
+out.focused = focused.slice();
+STATE.locked = { job: null, last: null };
+await toOther();
+out.gone = [said("locked-now"), shown("locked-view")];
+""",
+    )
+
+    assert out == {
+        "before": "The disk left.",
+        "after": "Le disque est parti.",
+        "focused": [],
+        "gone": ["Le disque est parti.", True],
+    }
+
+
+@needs_node
+def test_a_copy_of_other_folders_found_after_a_reload_is_not_the_last_one(
+    tmp_path: Path,
+) -> None:
+    out = _page(
+        tmp_path,
+        "en",
+        r"""
+progress = [done({ current: false })];
+STATE.locked = { job: job({ step: "writing" }), last: null };
+await click("btn-global-refresh");
+await settle();
+await settle();
+out.ended = LOCKED.job.status;
+STATE.locked = { job: null, last: null };
+await click("btn-locked-close");
+out.last = said("locked-last");
+""",
+    )
+
+    assert out == {"ended": "done", "last": ""}

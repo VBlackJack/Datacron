@@ -150,7 +150,9 @@ def export_archive(
     """
     ensure_writable(settings)
     target = export_target(output, sources)
-    openable_path(target.parent).mkdir(parents=True, exist_ok=True)
+    # Only ``publish`` writes by the long form: a plain export must refuse here, at once.
+    folder = target.parent if publish is None else openable_path(target.parent)
+    folder.mkdir(parents=True, exist_ok=True)
     sources = replace(sources, include_documents=include_documents)
     spaced = hold_run_lock(profile_key(sources.memory_base)) if watch is None else nullcontext()
     with (

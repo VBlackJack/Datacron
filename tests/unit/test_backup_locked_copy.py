@@ -1087,3 +1087,56 @@ def test_a_copy_is_made_in_a_deep_folder_with_long_paths_off(tmp_path: Path, len
         assert "scenario passed" in done.stdout
     finally:
         shutil.rmtree(f"\\\\?\\{root}", ignore_errors=True)
+
+
+_DEEP_EXPORT = """
+import sys
+from pathlib import Path
+
+from datacron.backup import runner
+from tests.unit import backup_default_windows_child as windows
+from tests.unit.backup_vaults import make_vaults
+
+root, folder = Path(sys.argv[1]), Path(sys.argv[2])
+vaults = make_vaults(root / "s", dual=True)
+windows._control(root / "control")
+
+
+def gathered(*_args: object, **_kwargs: object) -> None:
+    raise AssertionError("the notes were gathered")
+
+
+runner.snapshot_vault = gathered
+try:
+    runner.export_archive(folder / "a.zip", vaults.sources(), vaults.settings)
+except OSError:
+    print("refused at once")
+assert not windows._wide(folder).exists()
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the path limit of Windows")
+def test_a_plain_export_to_a_folder_too_deep_is_refused_at_once(tmp_path: Path) -> None:
+    root = Path(tempfile.gettempdir()).resolve() / "plain262"
+    folder = root / ("z" * 60) / ("y" * (262 - len(str(root)) - 62))
+    done = subprocess.run(
+        [sys.executable, "-c", _DEEP_EXPORT, str(root), str(folder)],
+        cwd=Path(__file__).resolve().parents[2],
+        env={
+            **os.environ,
+            "PYTHONPATH": str(Path(locked_copy.__file__).resolve().parents[2]),
+            "PYTHONUTF8": "1",
+            "TEMP": str(tmp_path),
+            "TMP": str(tmp_path),
+        },
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
+    try:
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert "refused at once" in done.stdout
+    finally:
+        shutil.rmtree(f"\\\\?\\{root}", ignore_errors=True)

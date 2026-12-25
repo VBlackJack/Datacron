@@ -39,6 +39,10 @@ _SAID = {
         "installer": "the Datacron installer is not put beside it",
         "disks": "a second disk of the computer",
         "window": "the 7-Zip window",
+        "read_only": "the page names them, before the copy and at the end",
+        "tried_command": 'tar -xf "copy.zip" --passphrase "the 8 words"',
+        "history": "The terminal can keep this line, with your words",
+        "onedrive": "your OneDrive accounts (on Windows)",
     },
     "fr": {
         "retry": "supprime le fichier `.zip` qui vient de sortir (pas la copie), puis recommence. "
@@ -50,6 +54,10 @@ _SAID = {
         "installer": "l'installeur de Datacron n'est pas posé à côté",
         "disks": "second disque de l'ordinateur",
         "window": "la fenêtre de 7-Zip",
+        "read_only": "la page les nomme, avant la copie et à la fin",
+        "tried_command": 'tar -xf "copy.zip" --passphrase "les 8 mots"',
+        "history": "Le terminal peut garder cette ligne, avec tes mots",
+        "onedrive": "tes comptes OneDrive (sous Windows)",
     },
 }
 
@@ -108,14 +116,14 @@ def test_the_french_guide_puts_the_installer_remark_beside_the_installer() -> No
             "en",
             "For one copy, testing a guess against it costs more than trying the lock itself.",
             "sort the same guess among all of them at once by the sheet number, "
-            "a gain of at most 13 bits on 80.",
+            "a gain of about 13 bits on 80.",
         ),
         (
             "fr",
             "Pour une seule copie, tester un mot de passe contre ce numéro coûte plus cher "
             "qu'essayer le verrou lui-même.",
             "trier un même essai parmi toutes d'un seul coup grâce au numéro de feuille, "
-            "soit un gain d'au plus 13 bits sur 80.",
+            "soit un gain d'environ 13 bits sur 80.",
         ),
     ],
 )

@@ -1261,3 +1261,31 @@ out.looks = sent("/api/emergency/disks").length - before;
 
     step = _words("fr")["step_writing"].replace("{disk}", "USB stick (E:)")
     assert out == {"now": step, "looks": 0}
+
+
+@needs_node
+def test_a_change_of_language_takes_the_reason_of_a_failed_copy_again(tmp_path: Path) -> None:
+    out = _page(
+        tmp_path,
+        "en",
+        _switch("fr")
+        + """
+const broken = (message) => job({ status: "failed", reason: "gone", message: message,
+  needed: 0, free: 0, left: "nothing", can_stop: false });
+routes["/api/emergency/start"] = () => [200, broken("The disk left.")];
+await copying();
+out.before = said("emergency-now");
+STATE.emergency = { job: broken("Le disque est parti.") };
+await toOther();
+out.after = said("emergency-now");
+STATE.emergency = { job: null };
+await toOther();
+out.gone = [said("emergency-now"), shown("emergency-view")];
+""",
+    )
+
+    assert out == {
+        "before": "The disk left.",
+        "after": "Le disque est parti.",
+        "gone": ["Le disque est parti.", True],
+    }

@@ -192,8 +192,6 @@ const LOCKED = {
   made: null,
   error: "", starting: false, drawing: false, stopping: false, following: false,
   lost: false, busy: false, drawn: "", clicks: true,
-  // The notes folders changed under the copy: it is not the last one of the new ones.
-  former: false,
   // The folder accepted at "Continue", the one a second press is asked for, and what is
   // said above a copy that was already running.
   accepted: "", again: "", notice: [],
@@ -290,7 +288,7 @@ function forgetLocked() {
   LOCKED.folderAsked += 1;
   clearLockedWords();
   LOCKED.open = LOCKED.kept = LOCKED.keepSheet = LOCKED.starting = LOCKED.drawing = false;
-  LOCKED.busy = LOCKED.former = false;
+  LOCKED.busy = false;
   LOCKED.job = LOCKED.look = LOCKED.picked = LOCKED.folder = LOCKED.measure = null;
   LOCKED.pending = null;
   LOCKED.screen = "place";
@@ -310,7 +308,7 @@ function forgetTold() {
 const lockedSentences = (lines) => lines.flatMap((line) => line.split(/(?<=[.!?])\s+/));
 
 // The sentences of the facts not said yet, for the live line. What was said of another
-// folder is said again for this one, save the places that are not offered.
+// folder is said again for this one, save what is true of every place.
 function lockedToSay(folder, facts, everywhere) {
   const told = LOCKED.told;
   if (told.folder !== folder) {
@@ -434,6 +432,10 @@ function lockedDoneFacts(job) {
   if (job.missing_total) {
     facts.push(lockedText("locked.missing_emergency", { card: i18nText("emergency.title") }));
   }
+  // Said last: between two sentences about the copy, it would take their place
+  // as what "these files" points to.
+  const notCopied = job.not_copied || (LOCKED.look || {}).not_copied || [];
+  if (notCopied.length) facts.push(lockedNotCopied(notCopied));
   return facts;
 }
 
@@ -466,11 +468,22 @@ function lockedRefusedPlaces() {
     ? [pluralText("locked.refused", refused.count, { roots: refused.roots })] : [];
 }
 
+// The sentence of the emergency card, for the folders that are only read.
+function lockedNotCopied(folders) {
+  return emergencyText("emergency.not_copied", { folders: folders.join(", ") });
+}
+
+// What is true of every place: said once, whatever the folder chosen.
+function lockedEverywhere() {
+  const folders = (LOCKED.look || {}).not_copied || [];
+  return (folders.length ? [lockedNotCopied(folders)] : []).concat(lockedRefusedPlaces());
+}
+
 // Said before going on: what is true of the folder chosen.
 function lockedPlaceFacts(chosen) {
   const look = LOCKED.look;
   if (!look || look.blocked) return [];
-  const facts = lockedRefusedPlaces();
+  const facts = lockedEverywhere();
   const answer = lockedAnswer(chosen);
   if (!answer || answer.state === "refused") return facts;
   if (answer.state === "missing") facts.push(i18nText("locked.folder_new"));
@@ -619,7 +632,7 @@ function renderLocked() {
   const speaks = screen === "place" && judged && LOCKED.awaited !== chosen;
   // Asked even when silent: another folder forgets what was said of the former one.
   const line = screen === "place"
-    ? lockedToSay(chosen, speaks ? facts : [], lockedRefusedPlaces()) : "";
+    ? lockedToSay(chosen, speaks ? facts : [], lockedEverywhere()) : "";
   sayLine("locked-said", speaks ? line : "");
   if (!speaks) LOCKED.told.line = "";
   setLine("locked-sheet-number",
@@ -877,7 +890,8 @@ function adoptLockedJob(job) {
 }
 
 function lockedMadeNow(job) {
-  if (job.status !== "done" || LOCKED.former) return;
+  // A copy of folders that are no longer in use is not the last one of those of now.
+  if (job.status !== "done" || !job.current) return;
   LOCKED.made = { date: job.date, folder: job.folder, sheet: job.sheet };
 }
 
@@ -1027,11 +1041,10 @@ async function makeLocked() {
   const typed = field.value;
   const folder = LOCKED.accepted;
   const asked = LOCKED.asked;
-  const vault = LAST_VAULT_KEY;
   const stale = () => asked !== LOCKED.asked || field.value !== typed;
   clearTimeout(LOCKED.checkTimer);
   LOCKED.starting = true;
-  LOCKED.busy = LOCKED.former = false;
+  LOCKED.busy = false;
   LOCKED.error = "";
   LOCKED.notice = [];
   // The buttons are about to be disabled: the focus would be lost with them.
@@ -1077,7 +1090,6 @@ async function makeLocked() {
   LOCKED.stopping = false;
   LOCKED.asked += 1;
   LOCKED.good = "";
-  LOCKED.former = vault !== LAST_VAULT_KEY;
   adoptLockedJob(job);
   lockedElement("locked-now").focus();
   // A very small copy can have ended before its first answer.
