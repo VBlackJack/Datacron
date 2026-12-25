@@ -394,6 +394,16 @@ launchd à installer et ne modifie rien. `--remove` supprime la tâche Windows. 
 passage qui dure plus de deux heures, sans qu'aucune erreur soit enregistrée : `backup list` montre
 alors seulement **EN RETARD**. Fais le premier passage d'un gros vault à la main.
 
+Une fois la tâche enregistrée, ou la ligne affichée, `schedule` oublie le rappel choisi dans le
+Companion, pour tous les vaults : une sauvegarde est de nouveau en retard après deux fois
+l'intervalle, pour qu'un passage quotidien qui s'arrête se voie. Tu peux à nouveau choisir un rappel
+sur la carte.
+
+Seul `schedule` fait cela. Quand la tâche passe déjà chaque jour et que tu choisis ensuite le premier
+dossier d'un autre vault dans le Companion, ce vault reçoit les 30 jours d'un premier choix : une
+tâche qui s'arrête ne se voit donc pour lui qu'après 30 jours. Prends **2 jours** sur sa carte pour le
+voir après deux.
+
 Si ton poste est administré et que la tâche ne peut pas être enregistrée, tes réglages sont
 conservés et la commande à lancer autrement est affichée. Une politique d'entreprise qui restreint
 `allowed_write_roots` refuse une destination située ailleurs : un administrateur doit l'ajouter.
@@ -410,7 +420,8 @@ datacron backup verify datacron-1a2b3c4d-20261221T123000Z-5e6f7a8b-full.zip
 ```
 
 `list` montre, par vault, la dernière sauvegarde complète, le dernier succès, la dernière erreur,
-et **EN RETARD** quand aucune sauvegarde complète n'a eu lieu depuis deux intervalles. Il cherche
+et **EN RETARD** quand aucune sauvegarde complète n'a eu lieu depuis deux intervalles, ou depuis le
+délai du rappel choisi dans le Companion. Il cherche
 aussi la dernière archive complète : il dit quand elle est absente ou a échoué à son contrôle, et ce
 qui reste, ou que la destination n'est pas branchée ou n'est pas le dossier préparé. Une copie
 complète plus récente présente sur cet ordinateur est nommée en premier. La date seule n'est que
@@ -472,8 +483,20 @@ d'un bouton pour réessayer. Choisir un dossier ne supprime aucune archive.
 donne pas d'alarme : elle dit de brancher le disque, de le déverrouiller si besoin, puis de
 sauvegarder. **Sauvegarder maintenant** ne démarre pas quand le disque ou le partage ne peut pas
 être atteint, et n'enregistre aucun échec. Après une sauvegarde sur un autre disque, la carte dit
-que tu peux l'éjecter. Le signalement d'une sauvegarde en retard suit toujours l'intervalle des
-réglages.
+que tu peux l'éjecter.
+
+**Le rappel.** La liste **Me rappeler quand la dernière sauvegarde a plus de**, sur la carte
+**Sauvegarde**, propose 7, 30 ou 90 jours sans sauvegarde complète, ou **Ne jamais me le
+rappeler**. Le choix est enregistré dès que tu prends une ligne. Avec l'intervalle par défaut, la liste propose aussi **2 jours**, le délai
+d'un passage quotidien, et affiche **Aucun délai choisi** tant que rien n'est enregistré. Le premier dossier que tu choisis
+dans le Companion règle 30 jours, et la revue le dit. La carte affiche alors **Il est temps de
+sauvegarder.** Le rappel s'affiche quand tu ouvres le Companion, dans Diagnostics et dans
+`datacron backup list`, et un assistant IA connecté à ce vault peut t'en parler. Rien ne s'ouvre
+tout seul : ni fenêtre, ni message. Sans choix dans cette liste, et avant
+la première sauvegarde réussie, une sauvegarde est en retard après deux fois l'intervalle des
+réglages, deux jours par défaut, ce qui convient à un passage quotidien. Quand toutes les sauvegardes
+faites jusque-là sont incomplètes, le délai choisi compte depuis la dernière qui a réussi. Quand tu as réglé ton propre intervalle, la liste montre le
+délai qu'il donne.
 
 **Un autre disque à la même place** est traité comme un autre dossier : la revue dit que les archives
 inscrites n'y sont pas, et elles restent inscrites pour le disque qui les porte. Un dossier que le
@@ -579,10 +602,9 @@ fonctionne déjà. Ne formate qu'un disque neuf ou vide, et vérifie avant son n
   `.datacron-backup-destination`. Disque débranché, ou autre disque sous cette lettre : le passage
   échoue et n'y écrit rien.
 - Windows peut donner au disque une autre lettre. Le passage échoue alors : redonne au disque son
-  ancienne lettre, ou relance `configure --destination` avec le nouveau chemin. Les archives
-  enregistrées sous l'ancien chemin ne sont plus purgées. Choisir le nouveau chemin sur la carte
-  **Sauvegarde** du Companion inscrit au contraire sous ce chemin les archives qui s'y trouvent, et
-  elles sont purgées comme avant.
+  ancienne lettre, ou relance `configure --destination` avec le nouveau chemin, ou choisis le
+  nouveau chemin sur la carte **Sauvegarde** du Companion. Les archives trouvées dans ce dossier
+  sont alors inscrites sous le nouveau chemin et purgées comme avant.
 - Les archives ne sont pas chiffrées : chiffre le disque lui-même, avec BitLocker ou un autre
   chiffrement de disque. Garde la clé de récupération ailleurs que sur cet ordinateur.
 

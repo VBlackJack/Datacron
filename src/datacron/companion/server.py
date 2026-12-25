@@ -62,6 +62,7 @@ from datacron.companion.destination import (
     check_backup_destination,
     list_backup_destinations,
     save_backup_destination,
+    save_backup_reminder,
 )
 from datacron.companion.folders import CompanionRefusalError
 from datacron.companion.inbox import (
@@ -155,6 +156,7 @@ _POST_ROUTES: Final[dict[str, PostHandler]] = {
     "/api/backup/verify": verify_companion_backup,
     "/api/backup/destination": save_backup_destination,
     "/api/backup/destination/check": check_backup_destination,
+    "/api/backup/reminder": save_backup_reminder,
     "/api/migrate": run_companion_migration,
     "/api/notes": list_companion_notes,
     "/api/search": run_companion_search,
@@ -187,6 +189,7 @@ _EXCLUSIVE_ROUTES: Final[frozenset[str]] = frozenset(
         "/api/sync",
         "/api/backup",
         "/api/backup/destination",
+        "/api/backup/reminder",
         "/api/migrate",
         "/api/compact-memory",
         "/api/mcp-setup",

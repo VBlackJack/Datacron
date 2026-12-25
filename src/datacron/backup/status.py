@@ -29,6 +29,7 @@ from typing import Final, Literal
 from datacron.backup import BackupError, printable
 from datacron.backup.destinations import is_absent_winerror
 from datacron.backup.settings import (
+    DEFAULT_INTERVAL_HOURS,
     MAX_INTERVAL_HOURS,
     BackupProfile,
     EmptiedRecord,
@@ -39,6 +40,7 @@ from datacron.i18n import t
 
 __all__ = [
     "BEFORE_START_PARAM",
+    "DAILY_LATE_DAYS",
     "BackupStatus",
     "WayOut",
     "backup_status",
@@ -51,6 +53,7 @@ __all__ = [
     "late_after_hours",
     "note_error",
     "profiles_of_documents",
+    "reminder_chosen",
     "status_of",
     "way_out",
 ]
@@ -97,6 +100,8 @@ _STORED_KEY: Final[re.Pattern[str]] = re.compile(
 
 # A backup is late once this many intervals passed without a complete one.
 _LATE_INTERVALS: Final[int] = 2
+# The days that rule gives a daily run, which is the default interval.
+DAILY_LATE_DAYS: Final[int] = _LATE_INTERVALS * DEFAULT_INTERVAL_HOURS // 24
 # Further ahead than this, the clock moved and the reference says nothing.
 _CLOCK_TOLERANCE: Final[timedelta] = timedelta(hours=1)
 
@@ -243,18 +248,40 @@ def is_absent_folder_error(status: BackupStatus) -> bool:
     )
 
 
-def late_after_hours(profile: BackupProfile) -> int:
-    """Return the hours without a complete backup after which one is late."""
+def reminder_chosen(profile: BackupProfile) -> bool:
+    """Whether the person chose the delay: a stored reminder, or their own interval."""
+    return profile.reminder_days is not None or profile.interval_hours != DEFAULT_INTERVAL_HOURS
+
+
+def late_after_hours(profile: BackupProfile) -> int | None:
+    """Return the hours without a complete backup after which one is late; None for never.
+
+    A stored reminder counts from the last complete backup, or from the last success
+    while there is none. Before the first successful run, the rule of the interval
+    still says that a folder was chosen and never used.
+    """
+    days = profile.reminder_days
+    if days == 0:
+        return None
+    if days is not None and (profile.last_complete or profile.last_success) is not None:
+        return days * 24
     hours = min(profile.interval_hours, MAX_INTERVAL_HOURS)  # an earlier build stored any
     return _LATE_INTERVALS * hours
 
 
 def status_of(profile: BackupProfile, now: datetime) -> BackupStatus:
-    """Judge one profile. A backup never completed is measured from its configuration."""
-    reference = profile.last_complete or profile.configured_at
-    allowed = timedelta(hours=late_after_hours(profile))
+    """Judge one profile.
+
+    A backup never completed is measured from its configuration, or from its last
+    success when the person chose the delay.
+    """
+    success = profile.last_success if reminder_chosen(profile) else None
+    reference = profile.last_complete or success or profile.configured_at
+    hours = late_after_hours(profile)
     age = None if reference is None else now - datetime.fromisoformat(reference)
-    late = age is None or age > allowed or age < -_CLOCK_TOLERANCE
+    late = hours is not None and (
+        age is None or age > timedelta(hours=hours) or age < -_CLOCK_TOLERANCE
+    )
     error, params = _stored_error(profile)
     return BackupStatus(
         vault=profile.memory_root or profile.vault_root,

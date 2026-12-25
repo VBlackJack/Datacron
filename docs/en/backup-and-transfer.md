@@ -366,6 +366,14 @@ cron line or launchd entry to install and changes nothing. `--remove` deletes th
 Windows stops a run that lasts more than two hours, and no error is recorded: `backup list` then
 only shows **LATE**. Do the first run of a large vault by hand.
 
+Once the task is registered, or the line printed, `schedule` forgets the reminder chosen in the
+Companion, for every vault: a backup is late again after twice the interval, so a daily run that
+stops is seen. You can choose a reminder on the card again.
+
+Only `schedule` does this. When the task already runs every day and you then choose the first folder
+of another vault in the Companion, that vault gets the 30 days of a first choice, so a task that stops
+is seen for it after 30 days only. Pick **2 days** on its card to see it after two.
+
 If your computer is managed and the task cannot be registered, your settings are kept and the
 command to run by other means is printed. An enterprise policy that restricts
 `allowed_write_roots` refuses a destination outside those folders: an administrator has to add it.
@@ -382,7 +390,8 @@ datacron backup verify datacron-1a2b3c4d-20261221T123000Z-5e6f7a8b-full.zip
 ```
 
 `list` shows, per vault, the last complete backup, the last success, the last error, and **LATE**
-when no complete backup happened within twice the interval. It also looks for the last complete
+when no complete backup happened within twice the interval, or within the reminder chosen in the
+Companion. It also looks for the last complete
 archive: it says when that archive is missing or failed its check, and what is left, or that the
 destination is not connected or is not the folder that was prepared. A newer complete copy on this
 computer is named first. The date alone is only the recorded one. It reads only the table of contents
@@ -440,8 +449,18 @@ Choosing a folder deletes no archive.
 **A disk plugged in only for a backup.** While the folder is not there, the card shows no alarm: it
 says to connect the disk, unlock it if needed, then back up. **Back up now** does not start when
 the disk or the share cannot be reached, and records no failure. After a backup on another disk,
-the card says that you can eject it. The reminder of a late backup still follows the interval of
-the settings.
+the card says that you can eject it.
+
+**The reminder.** The list **Remind me when the last backup is older than**, on the backup card,
+takes 7, 30 or 90 days without a complete backup, or **Never remind me**. It is saved as soon as you
+pick a line. With the default interval, the list also takes **2 days**, the delay of a daily run, and
+shows **No delay chosen** while nothing is stored. The first folder you choose in the Companion sets 30 days, and the review says so. Then
+the card says **It is time to back up.** The reminder shows when you open the Companion, in
+Diagnostics and in `datacron backup list`, and an AI assistant connected to this vault may mention
+it. Nothing opens by itself: no window, no message. Without a choice in this list, and before the
+first successful backup, a backup is late after twice the interval of the settings, two days by
+default, which suits a daily run. When every backup so far is incomplete, the delay you chose counts
+from the last one that succeeded. When you set your own interval, the list shows the delay it gives.
 
 **Another disk in the same place** is taken as another folder: the review says that the recorded
 archives are not in it, and they stay listed for the disk that holds them. A folder that the
@@ -540,9 +559,9 @@ format a new or empty disk, and check its name and size before you do.
 - A run refuses the folder unless it holds the marker file `.datacron-backup-destination`. With the
   disk unplugged, or another disk under that letter, the run fails and writes nothing there.
 - Windows can give the disk another letter. The run then fails: give the disk its former letter
-  again, or run `configure --destination` with the new path. Archives recorded under the former path
-  are no longer rotated. Choosing the new path on the backup card of the Companion instead records
-  the archives found there under that path, and they are rotated as before.
+  again, or run `configure --destination` with the new path, or choose the new path on the backup
+  card of the Companion. The archives found in that folder are then recorded under the new path and
+  rotated as before.
 - Archives are not encrypted: encrypt the disk itself, with BitLocker or another disk encryption.
   Keep the recovery key somewhere else than on this computer.
 
