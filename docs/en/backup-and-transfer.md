@@ -55,10 +55,10 @@ Drive...) or on a USB stick, without whoever finds them being able to read them.
 file, opened by 8 words. It needs the control panel (**Datacron Companion**).
 
 1. On the **Home** page, in **Locked copy**, press **Make a locked copy**.
-2. Choose where to put it, then press **Continue**. The panel proposes the last place used, your
-   OneDrive accounts, your other disks (a stick, a USB disk, a second disk of the computer) and the
-   Downloads folder of this computer (to send the file afterwards with your web browser).
-   **Another folder** takes a path you type.
+2. Choose where to put it, then press **Continue**. The panel proposes the last place used, your OneDrive accounts (on Windows), your other disks (a stick, a USB disk, a second disk of the
+   computer) and the Downloads folder of this computer (to send the file afterwards with your web
+   browser). **Another folder** takes a path you type: on a Mac or on Linux, it is the way to your
+   OneDrive folder.
 3. The first time, press **Create 8 new words**. Press **Print the sheet**, or copy the 8 words and
    the 4-digit sheet number by hand. Then press **I have kept my words**.
 4. Type or paste the 8 words, then press **Make the copy**.
@@ -78,13 +78,14 @@ type or paste them at each copy.
 
 **What is in it:** the same as in the [emergency copy](#take-everything-with-you-now-the-emergency-copy):
 your notes, what your assistants remember, their earlier versions and the other files of these
-folders. Not the folders that Datacron only reads. Three differences:
+folders. Not the folders that Datacron only reads: the page names
+them, before the copy and at the end. Three differences:
 
 - a file whose name is too long, or has `?` or `:` in it, is **not** in the copy, nor put beside it:
   the page names it as missing, as it does a file that could not be read;
 - the Datacron installer is not put beside it: on a new computer, download it;
-- when Datacron cannot make the copy, nothing readable is written instead: the page then points to
-  the emergency copy.
+- when Datacron cannot make its archive (a damaged settings file, for example), nothing readable
+  is written instead: the page then points to the emergency copy.
 
 **What can be seen without the words:** the name of the file (date, time and sheet number), its size,
 and that it is a Datacron locked copy. Not your notes, nor their names.
@@ -101,7 +102,7 @@ reminder to back up does not count them.
 
 ### Open a locked copy without Datacron
 
-On Windows, a double click is not enough: Windows cannot open this file.
+On Windows, a double click is not enough: File Explorer cannot open this file.
 
 1. Download the copy to the computer, if it is on the internet.
 2. Install [7-Zip](https://www.7-zip.org).
@@ -109,6 +110,19 @@ On Windows, a double click is not enough: Windows cannot open this file.
    **Extract Here**.
 4. Type the 8 words: in small letters, without accents, with one space between two words.
 5. A second `.zip` file comes out. Open it: it asks for no password.
+
+If you cannot install 7-Zip, Windows has a tool of its own, `tar`, which is used by typing a line.
+Open the folder of the copy, right-click an empty space and choose **Open in Terminal** (Windows 11).
+Type this line, with the name of your file in place of `copy.zip` and your words in place of
+`the 8 words`, keeping the quotation marks, then press **Enter**:
+
+```
+tar -xf "copy.zip" --passphrase "the 8 words"
+```
+
+The second `.zip` file comes out in the same folder. **The terminal can keep this line, with your
+words, even after you close it:** do not do this on someone else's computer. The printed sheet does
+not name this tool, but it is part of Windows: you can type your words there.
 
 On a Mac or on Linux, use a program that opens ZIP files protected by a password (AES-256), for
 example Keka or PeaZip.
@@ -165,8 +179,9 @@ read. Keep the copy until you have seen your notes.
 already knows. On Windows, the disk of Windows is not searched; on macOS and Linux, the disks
 mounted under `/Volumes`, `/media`, `/run/media` and `/mnt` are.
 
-**Locked copies** are also looked for in Downloads, on the Desktop, in your OneDrive folders (at
-their top and in the folders named `Datacron ...`) and at the top of the disks you can unplug. In
+**Locked copies** are also looked for in Downloads, on the Desktop, at the top of the disks you can
+unplug and, on Windows, in your OneDrive folders (at their top and in the folders named
+`Datacron ...`). On a Mac or on Linux, type the path of a copy that is in OneDrive (see below). In
 the list, one reads **Locked copy**, with its sheet number. Its words are checked before anything
 is restored, and the whole copy is checked before anything is put back. If the words are wrong,
 the page says what it can: a word that is not in the list, a missing word, two words perhaps

@@ -231,7 +231,7 @@ of the compressed notes), the ZIP comment (format number and sheet number), the 
 inside, which says the language, and its time. The sheet number is computed from the words (scrypt),
 so copies made with the same words show the same number. For one copy, testing a guess against it
 costs more than trying the lock itself. Someone who holds the copies of many different people can
-sort the same guess among all of them at once by the sheet number, a gain of at most 13 bits on 80.
+sort the same guess among all of them at once by the sheet number, a gain of about 13 bits on 80.
 The text left beside the copy says that it is a Datacron locked copy and how to open it; it holds no
 words and no path.
 

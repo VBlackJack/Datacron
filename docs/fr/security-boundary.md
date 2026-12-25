@@ -244,7 +244,7 @@ feuille), le nom de l'entrée qu'il contient, qui dit la langue, et son heure. L
 est calculé à partir des mots (scrypt) : les copies faites avec les mêmes mots portent le même
 numéro. Pour une seule copie, tester un mot de passe contre ce numéro coûte plus cher qu'essayer le
 verrou lui-même. Qui détient les copies de nombreuses personnes différentes peut trier un même essai
-parmi toutes d'un seul coup grâce au numéro de feuille, soit un gain d'au plus 13 bits sur 80. Le
+parmi toutes d'un seul coup grâce au numéro de feuille, soit un gain d'environ 13 bits sur 80. Le
 texte laissé à côté de la copie dit que c'est une copie verrouillée de Datacron et comment l'ouvrir ;
 il ne contient ni mot ni chemin.
 

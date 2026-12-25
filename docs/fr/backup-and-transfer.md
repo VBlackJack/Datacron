@@ -59,9 +59,10 @@ fichier, ouvert par 8 mots. Il te faut le panneau de contrôle (**Datacron Compa
 1. Sur la page **Accueil**, dans **Copie verrouillée**, appuie sur
    **Faire une copie verrouillée**.
 2. Choisis où la poser, puis appuie sur **Continuer**. Le panneau propose le dernier endroit
-   utilisé, tes comptes OneDrive, tes autres disques (clé, disque USB, second disque de
+   utilisé, tes comptes OneDrive (sous Windows), tes autres disques (clé, disque USB, second disque de
    l'ordinateur) et le dossier Téléchargements de cet ordinateur (pour envoyer ensuite le fichier
-   avec ton navigateur). **Autre dossier** prend un chemin que tu tapes.
+   avec ton navigateur). **Autre dossier** prend un chemin que tu tapes : sur Mac ou Linux, c'est le
+   moyen d'atteindre ton dossier OneDrive.
 3. La première fois, appuie sur **Créer 8 nouveaux mots**. Appuie sur **Imprimer la feuille**, ou
    recopie à la main les 8 mots et le numéro de feuille à 4 chiffres. Puis appuie sur
    **J'ai gardé mes mots**.
@@ -84,13 +85,14 @@ tu les tapes ou les colles à chaque copie.
 
 **Ce qu'elle contient :** la même chose que la [copie d'urgence](#tout-emporter-maintenant--la-copie-durgence) :
 tes notes, ce que tes assistants retiennent, leurs versions précédentes et les autres fichiers de
-ces dossiers. Pas les dossiers que Datacron ne fait que lire. Trois différences :
+ces dossiers. Pas les dossiers que Datacron ne fait que lire : la page
+les nomme, avant la copie et à la fin. Trois différences :
 
 - un fichier dont le nom est trop long, ou contient `?` ou `:`, n'est **pas** dans la copie, ni
   posé à côté : la page le nomme comme manquant, comme un fichier qui n'a pas pu être lu ;
 - l'installeur de Datacron n'est pas posé à côté : sur un nouvel ordinateur, télécharge-le ;
-- quand Datacron ne peut pas faire la copie, rien de lisible n'est écrit à la place : la page
-  renvoie alors à la copie d'urgence.
+- quand Datacron ne peut pas faire son archive (un fichier de réglages abîmé, par exemple), rien
+  de lisible n'est écrit à la place : la page renvoie alors à la copie d'urgence.
 
 **Ce qui se voit sans les mots :** le nom du fichier (date, heure et numéro de feuille), sa taille,
 et le fait que c'est une copie verrouillée de Datacron. Ni tes notes, ni leurs noms.
@@ -107,7 +109,8 @@ anciennes, et le rappel de sauvegarde ne les compte pas.
 
 ### Ouvrir une copie verrouillée sans Datacron
 
-Sous Windows, un double clic ne suffit pas : Windows ne sait pas ouvrir ce fichier.
+Sous Windows, un double clic ne suffit pas : l'Explorateur de fichiers ne sait pas ouvrir ce
+fichier.
 
 1. Si la copie est sur internet, télécharge-la sur l'ordinateur.
 2. Installe [7-Zip](https://www.7-zip.org).
@@ -115,6 +118,20 @@ Sous Windows, un double clic ne suffit pas : Windows ne sait pas ouvrir ce fichi
    **7-Zip**, puis **Extraire Ici**.
 4. Tape les 8 mots : en minuscules, sans accents, avec un seul espace entre deux mots.
 5. Un second fichier `.zip` sort. Ouvre-le : il ne demande aucun mot de passe.
+
+Si tu ne peux pas installer 7-Zip, Windows a son propre outil, `tar`, qui s'utilise en tapant une
+ligne. Ouvre le dossier de la copie, fais un clic droit dans un espace vide et choisis
+**Ouvrir dans le Terminal** (Windows 11). Tape cette ligne, avec le nom de ton fichier à la place de
+`copy.zip` et tes mots à la place de `les 8 mots`, en gardant les guillemets, puis appuie sur
+**Entrée** :
+
+```
+tar -xf "copy.zip" --passphrase "les 8 mots"
+```
+
+Le second fichier `.zip` sort dans le même dossier. **Le terminal peut garder cette ligne, avec tes
+mots, même après sa fermeture :** ne le fais pas sur l'ordinateur de quelqu'un d'autre. La feuille
+imprimée ne cite pas cet outil, mais il fait partie de Windows : tu peux y taper tes mots.
 
 Sur Mac ou Linux, prends un programme qui ouvre les fichiers ZIP protégés par mot de passe
 (AES-256), par exemple Keka ou PeaZip.
@@ -173,9 +190,10 @@ dossier ; la copie est seulement lue. Garde la copie tant que tu n'as pas vu tes
 sauvegarde que cet ordinateur connaît déjà. Sous Windows, le disque de Windows n'est pas fouillé ;
 sous macOS et Linux, les disques montés sous `/Volumes`, `/media`, `/run/media` et `/mnt` le sont.
 
-**Les copies verrouillées** sont aussi cherchées dans Téléchargements, sur le Bureau, dans tes
-dossiers OneDrive (à leur racine et dans les dossiers nommés `Datacron ...`) et à la racine des
-disques que tu peux débrancher. Dans la liste, une telle copie se lit **Copie verrouillée**, avec
+**Les copies verrouillées** sont aussi cherchées dans Téléchargements, sur le Bureau, à la racine des disques que tu
+peux débrancher et, sous Windows, dans tes dossiers OneDrive (à leur racine et dans les dossiers
+nommés `Datacron ...`). Sur Mac ou Linux, tape le chemin d'une copie rangée dans OneDrive (voir
+plus bas). Dans la liste, une telle copie se lit **Copie verrouillée**, avec
 son numéro de feuille. Ses mots sont vérifiés avant toute restauration, et la copie entière est
 contrôlée avant que quoi que ce soit soit remis en place. Si les mots ne conviennent pas, la page
 dit ce qu'elle peut : un mot qui n'est pas dans la liste, un mot qui manque, deux mots peut-être
