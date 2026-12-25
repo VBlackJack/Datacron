@@ -191,6 +191,10 @@ _DISK_SYSTEMS: Final[frozenset[str]] = frozenset(
     }
 )
 _MOUNT_COMMAND: Final[str] = "/sbin/mount"
+_DISKUTIL_COMMAND: Final[str] = "/usr/sbin/diskutil"
+_PROC_MOUNTS: Path = Path("/proc/mounts")
+# A part of a path of ``/sys`` that says the disk hangs on a USB port.
+_USB_PART: Final[re.Pattern[str]] = re.compile(r"usb\d+")
 _MOUNT_SECONDS: Final[float] = 5.0
 # Device, folder, file system and options.
 _MOUNT_FIELDS: Final[int] = 4
@@ -589,10 +593,10 @@ def _see_windows_disk(
         return None
 
 
-async def _run_mount() -> str:
-    """Return what the ``mount`` command of macOS says."""
+async def _run_command(*command: str) -> str:
+    """Return what a command of macOS says."""
     process = await asyncio.create_subprocess_exec(
-        _MOUNT_COMMAND, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
+        *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
     )
     try:
         out, _err = await asyncio.wait_for(process.communicate(), _MOUNT_SECONDS)
@@ -607,13 +611,13 @@ def _mount_table() -> dict[str, tuple[str, bool]]:
     table: dict[str, tuple[str, bool]] = {}
     try:
         if _platform() == "darwin":
-            for line in asyncio.run(_run_mount()).split("\n"):
+            for line in asyncio.run(_run_command(_MOUNT_COMMAND)).split("\n"):
                 found = _MAC_MOUNT_LINE.match(line)
                 if found:
                     options = [part.strip() for part in found.group(2).split(",")]
                     table[found.group(1)] = (options[0], "read-only" in options)
         else:
-            for line in Path("/proc/mounts").read_text(errors="replace").split("\n"):
+            for line in _PROC_MOUNTS.read_text(errors="replace").split("\n"):
                 fields = line.split(" ")
                 if len(fields) >= _MOUNT_FIELDS:
                     folder = _MOUNT_ESCAPE.sub(lambda code: chr(int(code.group(1), 8)), fields[1])
@@ -621,6 +625,82 @@ def _mount_table() -> dict[str, tuple[str, bool]]:
     except (OSError, TimeoutError):
         return {}
     return table
+
+
+def _sys_block(name: str) -> Path:
+    """Return the folder of ``/sys`` that describes the block device ``name``."""
+    return Path("/sys/class/block") / name
+
+
+def _device_of(folder: Path) -> str | None:
+    """Return the device Linux mounted on ``folder``, the last one when stacked."""
+    try:
+        lines = _PROC_MOUNTS.read_text(errors="replace").split("\n")
+    except OSError:
+        return None
+    device = None
+    for line in lines:
+        fields = line.split(" ")
+        if len(fields) >= _MOUNT_FIELDS:
+            mounted = _MOUNT_ESCAPE.sub(lambda code: chr(int(code.group(1), 8)), fields[1])
+            if mounted == str(folder):
+                device = fields[0]
+    return device
+
+
+def _mac_says_portable(folder: Path) -> bool | None:
+    try:
+        said = asyncio.run(_run_command(_DISKUTIL_COMMAND, "info", str(folder)))
+    except (OSError, TimeoutError):
+        return None
+    facts = {
+        key.strip(): value.strip()
+        for key, _colon, value in (line.partition(":") for line in said.split("\n"))
+    }
+    if facts.get("Protocol") == "Disk Image":
+        return False
+    if (
+        facts.get("Protocol") == "USB"
+        or facts.get("Device Location") == "External"
+        or facts.get("Removable Media") == "Removable"
+    ):
+        return True
+    known = {"Protocol", "Device Location", "Removable Media"}
+    return False if known & set(facts) else None
+
+
+def _system_says_portable(folder: Path) -> bool | None:
+    """Return whether the system calls the disk on ``folder`` removable; ``None`` unknown."""
+    if _platform() == "darwin":
+        return _mac_says_portable(folder)
+    device = _device_of(folder)
+    if device is None or not Path(device).is_absolute():
+        return None
+    node = _sys_block(os.path.basename(os.path.realpath(device)))
+    try:
+        # An encrypted disk is a mapping: the disk that carries it is under "slaves".
+        below = node / "slaves"
+        while below.is_dir() and (carriers := sorted(below.iterdir())):
+            node, below = carriers[0], carriers[0] / "slaves"
+        node = node.resolve()
+        if (node / "partition").exists():
+            node = node.parent
+        flag = (node / "removable").read_text(encoding="ascii", errors="replace").strip()
+    except OSError:
+        return None
+    return flag == "1" or any(_USB_PART.fullmatch(part) for part in node.parts)
+
+
+def _can_be_taken_away(folder: Path) -> bool:
+    """Whether the disk mounted on ``folder`` may be chosen for the person.
+
+    What the system says wins. When it says nothing, only a disk that the desktop of
+    Linux mounted by itself counts; anything else is "perhaps inside this computer".
+    """
+    said = _system_says_portable(folder)
+    if said is not None:
+        return said
+    return any(folder.is_relative_to(root) for root in _MEDIA_ROOTS)
 
 
 def _children(folder: Path) -> list[Path]:
@@ -649,9 +729,12 @@ def _mounted_disks(vault_roots: Sequence[Path]) -> list[DiskInReach]:
         try:
             free = shutil.disk_usage(folder).free
             refused = _refusal_of(folder, vault_roots, read_only=held[1])
+            removable = _can_be_taken_away(folder)
         except (OSError, ValueError):
             continue
-        found.append(DiskInReach(folder, folder.name, "", held[0], free, True, refused))
+        found.append(DiskInReach(folder, folder.name, "", held[0], free, removable, refused))
+    # Those that can be taken away first.
+    found.sort(key=lambda disk: not disk.removable)
     return found
 
 

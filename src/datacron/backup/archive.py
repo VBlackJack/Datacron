@@ -1678,18 +1678,21 @@ def _cut_name(stem: str, mark: str, suffix: str) -> str:
     return f"{head}{space}({mark}){suffix}"
 
 
-def shortened_list(short: Mapping[str, str]) -> bytes:
-    """Return the text that gives the real name of every short one, in both languages."""
+def shortened_list(short: Mapping[str, str], intro: str = "backup.shortened_list.intro") -> bytes:
+    """Return the text that gives the real name of every short one, in both languages.
+
+    A real name that is not valid text is written with its escapes.
+    """
     lines: list[str] = []
     for locale in _SHORTENED_LIST_LOCALES:
-        lines += [t("backup.shortened_list.intro", locale=locale), ""]
+        lines += [t(intro, locale=locale), ""]
         for real, stored in sorted(short.items(), key=lambda pair: pair[1]):
             lines += [
                 t("backup.shortened_list.stored", locale=locale, name=stored),
                 t("backup.shortened_list.real", locale=locale, name=real),
                 "",
             ]
-    return "\r\n".join(lines).encode("utf-8-sig")
+    return "\r\n".join(lines).encode("utf-8-sig", "backslashreplace")
 
 
 def _zip_info(entry: ArchiveEntry) -> zipfile.ZipInfo:
@@ -1707,7 +1710,7 @@ def _zip_info(entry: ArchiveEntry) -> zipfile.ZipInfo:
     return info
 
 
-def _compression(snapshot: Snapshot, item: _Staged) -> int:
+def _compression(snapshot: Snapshot, item: _Staged, check: Callable[[], None] = _no_check) -> int:
     """Store a file that compresses past the ceiling, so that an import accepts it."""
     size = item.entry.size
     if size < _RATIO_PROBE_MIN_BYTES:
@@ -1715,6 +1718,7 @@ def _compression(snapshot: Snapshot, item: _Staged) -> int:
     probe = zlib.compressobj()
     packed = 0
     for chunk in snapshot.chunks(item):
+        check()
         view = memoryview(chunk)
         for start in range(0, len(view), _PROBE_SLICE_BYTES):
             packed += len(probe.compress(view[start : start + _PROBE_SLICE_BYTES]))
@@ -1792,15 +1796,17 @@ def write_archive(
         problems=snapshot.listed_problems(),
         emptied=tuple(snapshot.emptied),
     )
+    check = _no_check if watch is None else watch.check
     with zipfile.ZipFile(target, "x", compression=zipfile.ZIP_DEFLATED) as archive:
         for item, entry in zip(staged, entries, strict=True):
-            if watch is not None:
-                watch.check()
+            check()
             info = _zip_info(entry)
-            info.compress_type = _compression(snapshot, item)
+            info.compress_type = _compression(snapshot, item, check)
             info.file_size = item.entry.size
             with archive.open(info, "w") as member:
                 for chunk in snapshot.chunks(item):
+                    # Between chunks too: one large file must not hold a cancel back.
+                    check()
                     member.write(chunk)
         text = shortened_list(short) if short else b""
         # The list only helps a person: past what a reader accepts, it is left out, and
@@ -1810,10 +1816,7 @@ def write_archive(
         archive.writestr(MANIFEST_NAME, manifest.to_bytes())
     if on_phase is not None:
         on_phase("checking")
-    if watch is None:
-        verify_archive(target)
-    else:
-        verify_archive(target, check=watch.check)
+    verify_archive(target, check=check)
     return manifest
 
 
@@ -1994,7 +1997,12 @@ def _is_checked_sidecar(entry: ArchiveEntry) -> bool:
     return entry.role == MEMORY_ROLE and entry.path in _ESSENTIAL_PATHS
 
 
-def _copy_member(archive: zipfile.ZipFile, entry: ArchiveEntry, stream: IO[bytes] | None) -> bytes:
+def _copy_member(
+    archive: zipfile.ZipFile,
+    entry: ArchiveEntry,
+    stream: IO[bytes] | None,
+    check: Callable[[], None] = _no_check,
+) -> bytes:
     """Stream one member, verifying size and hash, into ``stream`` when given.
 
     Return the bytes of a file that is checked afterwards, else nothing.
@@ -2007,6 +2015,7 @@ def _copy_member(archive: zipfile.ZipFile, entry: ArchiveEntry, stream: IO[bytes
     try:
         with archive.open(entry.member) as source:
             while chunk := source.read(_CHUNK_BYTES):
+                check()
                 size += len(chunk)
                 if size > entry.size:
                     break
@@ -2136,14 +2145,14 @@ def _verify_members(
     for entry in manifest.files:
         check()
         if roots is None:
-            content = _copy_member(archive, entry, None)
+            content = _copy_member(archive, entry, None, check)
         else:
             root = roots[entry.role]
             pairs: list[tuple[str, str]] = []
             target, stream = _create(root, entry.path, made.setdefault(root, {}), pairs)
             merged.extend((f"{entry.role}/{a}", f"{entry.role}/{b}") for a, b in pairs)
             with stream:
-                content = _copy_member(archive, entry, stream)
+                content = _copy_member(archive, entry, stream, check)
             written[entry] = target
             landed = target.relative_to(roots[entry.role]).as_posix()
             if landed != entry.path:
@@ -2184,7 +2193,7 @@ def archive_readable(path: Path) -> bool | None:
 def verify_archive(path: Path, *, check: Callable[[], None] = _no_check) -> Manifest:
     """Prove every file, name, hash, and the journal, configuration and identities.
 
-    ``check`` is called before each file, and may raise to stop.
+    ``check`` is called before each file and each of its chunks, and may raise to stop.
     """
     with _opened(path) as archive:
         manifest = _read_members(archive)

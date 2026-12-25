@@ -767,3 +767,241 @@ out.row = byId("backup-dest-rows").children[0].children.map((line) => line.textC
     name = words["choose_row_named_current"].replace("{kind}", words["kind_removable"])
 
     assert out["row"] == [name.replace("{label}", "SAVE (H:)"), "H:/Datacron Backups"]
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+@pytest.mark.parametrize("looking", [True, False])
+def test_an_inner_disk_alone_never_passes_for_a_stick(
+    tmp_path: Path, language: str, looking: bool
+) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        f"""
+disks = [listed([other({{ id: "D:/", letter: "D:", label: "Data (D:)",
+  removable: false }})], {{ looking: {str(looking).lower()} }})];
+EMERGENCY_POLL_MS = 100;
+click("btn-emergency-open");
+await new Promise((resolve) => setTimeout(resolve, 30));
+out.screen = screen();
+out.rows = radios().length;
+await pick(0);
+out.picked = screen();
+EMERGENCY_POLL_MS = 1;
+progress = [done({{ removable: false }})];
+await click("btn-emergency-start");
+await settle();
+out.end = screen();
+""",
+    )
+    words = _words(language)
+
+    assert out["screen"]["now"] == words["looking" if looking else "none"]
+    assert words["inside_only"] in out["screen"]["facts"]
+    assert (out["rows"], out["screen"]["start"]) == (1, False)
+    assert out["picked"]["start"] is True
+    assert words["what"] in out["picked"]["facts"]
+    facts = out["end"]["facts"].split("\n")
+    assert words["eject_inside"] in facts
+    assert words["eject"] not in facts
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+@pytest.mark.parametrize(
+    ("refused", "keys"),
+    [("vault", []), ("read_only", ["switch_hint"]), ("synced", [])],
+)
+def test_when_no_disk_can_receive_the_card_says_what_to_do(
+    tmp_path: Path, language: str, refused: str, keys: list[str]
+) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        f"""
+disks = [listed([stick({{ refused: "{refused}" }})])];
+await click("btn-emergency-open");
+out.screen = screen();
+""",
+    )
+    words = _words(language)
+
+    expected = " ".join(words[key] for key in ["all_refused", *keys])
+    assert out["screen"]["now"] == expected
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_the_end_of_the_search_is_said_aloud(tmp_path: Path, language: str) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        """
+EMERGENCY_POLL_MS = 100;
+disks = [listed([], { looking: true }), listed([stick()], { looking: true }),
+  listed([stick(), other()])];
+await click("btn-emergency-open");
+out.said = [said("emergency-now")];
+await new Promise((resolve) => setTimeout(resolve, 150));
+out.said.push(said("emergency-now"));
+await new Promise((resolve) => setTimeout(resolve, 150));
+out.said.push(said("emergency-now"));
+""",
+    )
+    words = _words(language)
+
+    assert out["said"] == [
+        words["looking"],
+        words["chosen_disk"].replace("{disk}", "USB stick (E:)"),
+        words["choose_disk"].replace("{count}", "2"),
+    ]
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_a_panel_that_no_longer_answers_promises_no_end(tmp_path: Path, language: str) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        """
+progress = [job({ step: "writing", done: 1024, total: 4096, seconds_left: 60 })];
+await copying();
+routes["/api/emergency/progress"] = () => [503, { error: "Gone." }];
+await new Promise((resolve) => setTimeout(resolve, 100));
+await settle();
+out.screen = screen();
+out.shown = [shown("emergency-bar"), shown("emergency-amount"), shown("btn-emergency-stop"),
+  shown("btn-emergency-again")];
+""",
+    )
+    words = _words(language)
+
+    assert out["screen"]["now"] == words["lost"].replace("{folder}", "Datacron 2026-12-24 16h05")
+    assert out["screen"]["facts"] == ""
+    assert out["shown"] == [False, False, False, True]
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_a_copy_the_system_cannot_check_from_the_disk_ends_calmly(
+    tmp_path: Path, language: str
+) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        """
+progress = [job({ step: "checking", done: 1, total: 2, can_check: false })];
+await copying();
+out.step = said("emergency-now");
+progress = [done({ checked: false, can_check: false, not_copied: ["C:/Reference"] })];
+await settle();
+out.screen = screen();
+out.status = [said("status-message"), said("status-error")];
+""",
+    )
+    words = _words(language)
+
+    assert out["step"] == words["step_rereading"]
+    assert out["screen"]["now"] == words["done_reread"]
+    assert out["status"] == [words["done_reread"], ""]
+    facts = out["screen"]["facts"].split("\n")
+    assert words["done_unchecked"] not in facts
+    # Said by the job itself, so that a reloaded page says it too.
+    assert words["not_copied"].replace("{folders}", "C:/Reference") in facts
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_a_damaged_profile_keeps_its_raw_words_under_the_details(
+    tmp_path: Path, language: str
+) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        """
+disks = [listed([], { blocked: "profile_damaged", message: "Cannot be read.",
+  detail: "companion.json line 1" })];
+await click("btn-emergency-open");
+out.screen = screen();
+out.detail = [shown("emergency-detail"), said("emergency-detail-text")];
+""",
+    )
+
+    assert out["screen"]["now"] == "Cannot be read."
+    assert "companion.json" not in out["screen"]["facts"]
+    assert out["detail"] == [True, "companion.json line 1"]
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+@pytest.mark.parametrize("reason", ["disk", "other"])
+def test_a_failure_without_a_known_cause_shows_its_details(
+    tmp_path: Path, language: str, reason: str
+) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        f"""
+progress = [job({{ status: "failed", reason: "{reason}", message: "Said by the server.",
+  detail: "RAW", needed: 0, free: 0, left: "nothing", can_stop: false }})];
+await copying();
+await settle();
+out.detail = [shown("emergency-detail"), said("emergency-detail-text")];
+""",
+    )
+
+    assert out["detail"] == [True, "RAW"]
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_a_typed_folder_is_offered_only_when_the_backup_card_takes_one(
+    tmp_path: Path, language: str
+) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        """
+disks = [listed([])];
+byId("btn-backup-choose").hidden = false;
+byId("backup-card").hidden = false;
+await click("btn-emergency-open");
+out.offered = [shown("emergency-typed"), said("emergency-typed")];
+byId("btn-backup-choose").hidden = true;
+await click("btn-emergency-again");
+out.not = shown("emergency-typed");
+""",
+    )
+    words = _words(language)
+
+    assert out["offered"] == [True, words["typed_folder"]]
+    assert out["not"] is False
+    assert words["typed_folder"] not in words["none_hint"]
+
+
+@needs_node
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_files_put_beside_the_copy_are_said(tmp_path: Path, language: str) -> None:
+    out = _page(
+        tmp_path,
+        language,
+        """
+progress = [done({ aside: 3, aside_file: "Datacron-files.zip" })];
+await copying();
+await settle();
+out.screen = screen();
+""",
+    )
+    words = _words(language)
+    said = words["aside_other"].replace("{count}", "3").replace("{file}", "Datacron-files.zip")
+
+    assert said in out["screen"]["facts"].split("\n")
+
+
+@pytest.mark.parametrize("language", _LANGUAGES)
+def test_a_text_that_was_not_written_does_not_call_the_copy_good(language: str) -> None:
+    text = _words(language)["no_text"].lower()
+
+    assert "good" not in text
+    assert "bonne" not in text

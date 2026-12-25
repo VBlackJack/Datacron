@@ -36,7 +36,7 @@ import time
 import unicodedata
 import zipfile
 import zlib
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -66,6 +66,7 @@ from datacron.backup.layout import (
     REASON_EMPTIED_MEMORY,
     REASON_EMPTY_FOLDER,
     REASON_MISSING_FOLDER,
+    REASON_UNSAFE_NAME,
     VaultSources,
     discover_sources,
 )
@@ -75,6 +76,7 @@ from datacron.core.config import SIDECAR_DIR_NAME, Settings
 from datacron.core.durability import durable_flush_directory, replace_with_windows_retry
 from datacron.core.logger import get_logger
 from datacron.core.paths import (
+    extended_length_path,
     is_link_stat,
     openable_path,
     strip_extended_length_prefix,
@@ -124,6 +126,10 @@ _PARTIAL_SUFFIX: Final[str] = ".partial"
 _GONE_LOOK_SECONDS: Final[float] = 3.0
 _LANGUAGES: Final[tuple[str, ...]] = ("fr", "en")
 _SEPARATOR: Final[str] = "=" * 70
+_NOTES_FOLDER: Final[str] = "C:\\Datacron\\notes"
+_MEMORY_FOLDER: Final[str] = "C:\\Datacron\\memory"
+# How many of the names that are not in the copy the text on the disk gives.
+_MISSING_NAMED: Final[int] = 20
 # The duration said before the start: reading this computer, writing the disk, reading it.
 _GATHER_BYTES_PER_SECOND: Final[int] = 16 * 1024**2
 _SLOW_WRITE_BYTES_PER_SECOND: Final[int] = 4 * 1024**2
@@ -234,6 +240,11 @@ class CopyResult:
     outside: list[str] = field(default_factory=list)
     # Why Datacron could not make its usual copy, for the details.
     detail: str = ""
+    # Files put in a ZIP beside the usual copy, which cannot take their names.
+    aside: int = 0
+    # The folders inside the copy, and those of this computer they were taken from.
+    roles: list[str] = field(default_factory=list)
+    sources: list[str] = field(default_factory=list)
 
 
 def new_folder(root: Path, now: datetime) -> Path:
@@ -356,7 +367,10 @@ class _Found:
 def _walk_plain(
     roots: Sequence[tuple[str, Path]], missing: list[tuple[str, bool]]
 ) -> Iterator[_Found]:
-    """Yield every file of the folders; say in ``missing`` what cannot be listed."""
+    """Yield every file of the folders; say in ``missing`` what cannot be listed.
+
+    The folders are given as they are opened, see :func:`_openable_roots`.
+    """
     seen: set[str] = set()
     every = {os.path.normcase(folder) for _role, folder in roots}
     for role, root in roots:
@@ -369,7 +383,7 @@ def _walk_plain(
                 continue
             seen.add(key)
             try:
-                with os.scandir(openable_path(current)) as scan:
+                with os.scandir(current) as scan:
                     entries = sorted(scan, key=lambda entry: entry.name)
             except OSError:
                 missing.append(("/".join(parts), True))
@@ -391,6 +405,30 @@ def _walk_plain(
                     yield _Found(
                         "/".join(below), current / entry.name, status.st_size, status.st_mtime
                     )
+
+
+def _openable_roots(roots: Sequence[tuple[str, Path]]) -> list[tuple[str, Path]]:
+    """Return the folders in the form under which Windows keeps every name as it is.
+
+    By its plain path, a name that ends with a space or a dot opens its neighbour. Only
+    the folder is converted: converting a name below it would cut that last character.
+    """
+    return [(role, extended_length_path(folder)) for role, folder in roots]
+
+
+def _found_under(name: str, path: Path, missing: list[tuple[str, bool]]) -> list[_Found] | None:
+    """Return the files of one entry that was refused; ``None`` when it cannot be taken."""
+    try:
+        status = os.lstat(path)
+    except OSError:
+        return None
+    if is_link_stat(status):
+        return None
+    if stat.S_ISDIR(status.st_mode):
+        return list(_walk_plain([(name, path)], missing))
+    if stat.S_ISREG(status.st_mode):
+        return [_Found(name, path, status.st_size, status.st_mtime)]
+    return None
 
 
 def _safe_part(part: str) -> str:
@@ -454,7 +492,8 @@ def _zip_entry(name: str, mtime: float) -> zipfile.ZipInfo:
 
 
 def _source_chunks(path: Path) -> Iterator[bytes]:
-    with openable_path(path).open("rb") as stream:
+    # As the walk found it: any conversion here could cut the end of a name.
+    with path.open("rb") as stream:
         while chunk := stream.read(CHUNK_BYTES):
             yield chunk
 
@@ -470,16 +509,26 @@ def _unread_list(missing: Sequence[tuple[str, bool]]) -> bytes:
     return "\r\n".join(lines).encode("utf-8-sig")
 
 
+def _add_list(archive: zipfile.ZipFile, name: str, build: Callable[[], bytes]) -> None:
+    """Add a list that only helps a person: failing to make it never fails the ZIP."""
+    try:
+        content = build()
+    except Exception as exc:  # whatever it is, the files are already in the ZIP
+        _LOGGER.warning("A list could not be made: %s", type(exc).__name__)
+        return
+    archive.writestr(_zip_entry(name, time.time()), content)
+
+
 def _pack_plain(
     sink: _Sink,
-    roots: Sequence[tuple[str, Path]],
-    result: CopyResult,
+    found: Sequence[_Found],
+    missing: list[tuple[str, bool]],
     progress: Progress,
-) -> None:
-    found = list(_walk_plain(roots, result.missing))
+) -> int:
+    """Write ``found`` as a ZIP; say in ``missing`` what fails. Return the files held."""
     names = _plain_names([item.name for item in found])
     total = sum(item.size for item in found)
-    done = 0
+    done = count = 0
     progress.amount(0, total)
     with zipfile.ZipFile(cast("IO[bytes]", sink), "w") as archive:
         for item in found:
@@ -488,7 +537,7 @@ def _pack_plain(
             try:
                 chunk = next(chunks, b"")
             except OSError:
-                result.missing.append((item.name, False))
+                missing.append((item.name, False))
                 continue
             info = _zip_entry(names[item.name], item.mtime)
             with archive.open(info, "w", force_zip64=item.size > _ZIP64_ABOVE_BYTES) as member:
@@ -500,39 +549,65 @@ def _pack_plain(
                         chunk = next(chunks, b"")
                     except OSError:
                         # What was read stays in the copy, and the file is named.
-                        result.missing.append((item.name, False))
+                        missing.append((item.name, False))
                         break
-            result.files += 1
+            count += 1
         renamed = {real: stored for real, stored in names.items() if real != stored}
         if renamed:
-            archive.writestr(_zip_entry(SHORTENED_LIST_NAME, time.time()), shortened_list(renamed))
-        if result.missing:
-            archive.writestr(
-                _zip_entry(UNREAD_LIST_NAME, time.time()), _unread_list(result.missing)
+            _add_list(
+                archive,
+                SHORTENED_LIST_NAME,
+                lambda: shortened_list(renamed, "backup.shortened_list.intro_plain"),
             )
+        if missing:
+            _add_list(archive, UNREAD_LIST_NAME, lambda: _unread_list(missing))
+    return count
 
 
 def _write_plain(
     target: Path,
-    roots: Sequence[tuple[str, Path]],
-    result: CopyResult,
+    found: Sequence[_Found],
+    missing: list[tuple[str, bool]],
     *,
     fat: bool,
     watch: Watch,
     progress: Progress,
-) -> None:
+) -> int:
     partial = target.with_name(f".{target.name}.{uuid4().hex}{_PARTIAL_SUFFIX}")
     progress.step("writing")
     try:
         with partial.open("xb") as stream:
             sink = _Sink(stream, fat=fat, progress=progress)
-            _pack_plain(sink, roots, result, progress)
+            count = _pack_plain(sink, found, missing, progress)
             sink.flush_to_disk()
         watch.on_read = lambda done: _read_back(progress, done, sink.size)
         publish_partial(partial, target, sink.digest.hexdigest(), watch)
     finally:
         with suppress(OSError):
             partial.unlink(missing_ok=True)
+    return count
+
+
+class _Quiet:
+    """Follow a small write made once the copy is sealed: no step nor amount changes."""
+
+    def __init__(self, progress: Progress) -> None:
+        self._progress = progress
+
+    def check(self) -> None:
+        self._progress.check()
+
+    def step(self, name: str) -> None:
+        """Stay in the step of the copy."""
+
+    def amount(self, done: int, total: int) -> None:
+        self._progress.amount(0, 0)  # the disk is answering
+
+    def files(self, count: int) -> None:
+        """Nothing is counted."""
+
+    def sealed(self) -> None:
+        """The copy is sealed already."""
 
 
 def _read_back(progress: Progress, done: int, total: int) -> None:
@@ -604,6 +679,7 @@ def readme(
         def say(key: str, _language: str = language, **params: object) -> str:
             return t(f"backup.emergency.{key}", locale=_language, **params)
 
+        held = ", ".join(f'"{role}"' for role in result.roles or [DOCS_ROLE])
         lines = [
             say("readme_title"),
             "",
@@ -617,26 +693,38 @@ def readme(
             "",
             say("readme_at_once_title"),
             "",
-            say("readme_plain" if result.plain else "readme_at_once", file=result.archive),
+            say(
+                "readme_plain" if result.plain else "readme_at_once",
+                file=result.archive,
+                folders=held,
+            ),
             "",
             say("readme_open_to_all"),
         ]
         if result.missing:
-            listed = UNREAD_LIST_NAME if result.plain else "manifest.json"
-            lines += ["", say("readme_missing", count=len(result.missing), list=listed)]
+            folder = say("unread_folder")
+            lines += ["", say("readme_missing", count=len(result.missing))]
+            lines += [
+                f"  {printable(name)} ({folder})" if is_dir else f"  {printable(name)}"
+                for name, is_dir in result.missing[:_MISSING_NAMED]
+            ]
+            more = len(result.missing) - _MISSING_NAMED
+            if more > 0:
+                lines.append(say("readme_missing_more", count=more))
+        if result.aside:
+            lines += ["", say("readme_aside", count=result.aside, file=PLAIN_NAME)]
         if not_copied:
             lines += ["", say("readme_not_copied")]
             lines += [f"  {printable(folder)}" for folder in not_copied]
-        if not result.plain:
-            installer = (
-                say("readme_installer", installer=INSTALLER_NAME)
-                if result.installer
-                else say(
-                    "readme_download",
-                    installer=INSTALLER_NAME,
-                    version=__version__,
-                    address=_RELEASES_ADDRESS,
-                )
+        if result.plain:
+            if result.installer:
+                lines += ["", say("readme_plain_installer", installer=INSTALLER_NAME)]
+        else:
+            installer = say(
+                "readme_installer" if result.installer else "readme_download",
+                installer=INSTALLER_NAME,
+                version=__version__,
+                address=_RELEASES_ADDRESS,
             )
             drive = result.folder.drive or "E:"
             copied = f"{drive}\\{result.folder.name}\\{result.archive}"
@@ -644,10 +732,10 @@ def readme(
                 "datacron import",
                 powershell_quoted(copied),
                 "--vault",
-                powershell_quoted("C:\\Datacron\\notes"),
+                powershell_quoted(_NOTES_FOLDER),
             ]
             if dual:
-                command += ["--memory-vault", powershell_quoted("C:\\Datacron\\memory")]
+                command += ["--memory-vault", powershell_quoted(_MEMORY_FOLDER)]
             lines += [
                 "",
                 say("readme_install_title"),
@@ -659,10 +747,16 @@ def readme(
                 "",
                 f"    {' '.join(command)}",
                 "",
-                say("readme_nothing_lost"),
+                say("readme_update"),
+                say(
+                    "readme_show_two" if dual else "readme_show",
+                    notes=_NOTES_FOLDER,
+                    memory=_MEMORY_FOLDER,
+                ),
                 "",
-                say("readme_other_system"),
+                say("readme_nothing_lost"),
             ]
+        lines += ["", say("readme_other_system")]
         texts.append("\n".join(lines))
     text = f"\n\n{_SEPARATOR}\n\n".join(texts) + "\n"
     return "\r\n".join(text.split("\n")).encode("utf-8-sig")
@@ -718,16 +812,19 @@ def _plain_roots(
 
 
 def _other_half(failure: BaseException) -> tuple[str, Path] | None:
-    """Return the half of a pair that the panel does not know, with its role."""
+    """Return the half of a pair that the panel does not know, with its role.
+
+    It is returned even when its folder is not there, so that it is named as missing.
+    """
     roles = {
         "backup.error.memory_vault_missing": MEMORY_ROLE,
         # The folder of the panel is then the memory: the documents get their own name.
         "backup.error.docs_vault_missing": f"{DOCS_ROLE}-2",
     }
     if isinstance(failure, BackupError) and failure.key in roles:
-        other = Path(str(failure.params.get("path", "")))
-        if openable_path(other).is_dir():
-            return roles[failure.key], other
+        other = str(failure.params.get("path", ""))
+        if other:
+            return roles[failure.key], Path(other)
     return None
 
 
@@ -754,6 +851,8 @@ class _Copy:
         self._installed = ""
         # The size of the archive, once it is about to be sent.
         self._sent = 0
+        # Readable files whose name the usual copy cannot take, as they are opened.
+        self._refused: list[tuple[str, Path]] = []
         self._watch = Watch(
             check=progress.check,
             on_send=self._on_send,
@@ -805,7 +904,8 @@ class _Copy:
         self.progress.sealed()
         self.progress.step("finishing")
         self.result.checked = self._watch.from_disk
-        self.result.size = _reopen(self.folder / self.result.archive)
+        size = _reopen(self.folder / self.result.archive)
+        self.result.size = size + self._put_aside()
         self.result.installer = bool(self._installed) and _installer_sound(
             self.folder, self._installed
         )
@@ -832,6 +932,62 @@ class _Copy:
         self.result.files = len(manifest.files)
         self.result.missing = _listed_missing(manifest, sources)
         self.result.unlocked = self._watch.unlocked
+        self.result.roles = sorted({entry.role for entry in manifest.files})
+        self.result.sources = [str(path) for path in (vault, memory) if path is not None]
+        roots = {MEMORY_ROLE: sources.memory_base, DOCS_ROLE: sources.vault_root}
+        self._refused = [
+            (
+                f"{problem.role}/{problem.path}",
+                extended_length_path(roots[problem.role]).joinpath(*problem.path.split("/")),
+            )
+            for problem in manifest.problems
+            if problem.reason == REASON_UNSAFE_NAME
+        ]
+
+    def _put_aside(self) -> int:
+        """Put beside the copy, under safe names, what it left out for its name.
+
+        Return the size of that ZIP. The copy is sealed: a failure here only leaves
+        those files named as not copied.
+        """
+        found: list[_Found] = []
+        taken: set[str] = set()
+        unread: list[tuple[str, bool]] = []
+        for name, path in self._refused:
+            files = _found_under(name, path, unread)
+            if files is not None:
+                taken.add(name)
+                found += files
+        target = self.folder / PLAIN_NAME
+        watch = Watch(check=self.progress.check)
+        count = size = 0
+        if found:
+            try:
+                count = _write_plain(
+                    target,
+                    found,
+                    unread,
+                    fat=self._fat,
+                    watch=watch,
+                    progress=_Quiet(self.progress),
+                )
+                size = target.stat().st_size
+            except Exception as exc:  # a courtesy never fails the copy
+                _LOGGER.warning(
+                    "Files could not be put beside the copy: %s", strip_prefix_from_error(exc)
+                )
+                return 0
+            if count:
+                self.result.checked = self.result.checked and watch.from_disk
+            else:
+                _remove(target)
+                size = 0
+        self.result.aside = count
+        self.result.files += count
+        self.result.missing = [
+            item for item in self.result.missing if item[0] not in taken
+        ] + unread
+        return size
 
     def _plain(self, vault: Path, memory: Path | None, refusal: Exception) -> None:
         detail = _detail_of(refusal, self.locale)
@@ -841,12 +997,16 @@ class _Copy:
         present, result.missing = _plain_roots(vault, memory, _other_half(refusal))
         if not present:
             raise CopyRefusedError("no_folder")
-        total = sum(item.size for item in _walk_plain(present, []))
+        result.roles = [role for role, _folder in present]
+        result.sources = [str(folder) for _role, folder in present]
+        opened = _openable_roots(present)
+        total = sum(item.size for item in _walk_plain(opened, []))
         self._put_installer(shutil.disk_usage(self.folder).free - total)
-        _write_plain(
+        found = list(_walk_plain(opened, result.missing))
+        result.files = _write_plain(
             self.folder / PLAIN_NAME,
-            present,
-            result,
+            found,
+            result.missing,
             fat=self._fat,
             watch=self._watch,
             progress=self.progress,
@@ -888,7 +1048,7 @@ def make_copy(
             free=exc.free if isinstance(exc, CopyRefusedError) else 0,
         ) from exc
     result = copy.result
-    result.text = _leave_text(folder, result, locale, created, vault, memory, not_copied)
+    result.text = _leave_text(folder, result, locale, created, memory is not None, not_copied)
     return result
 
 
@@ -911,19 +1071,17 @@ def _leave_text(
     result: CopyResult,
     locale: str,
     created: datetime,
-    vault: Path,
-    memory: Path | None,
+    dual: bool,
     not_copied: Sequence[str],
 ) -> bool:
     """Write the text last; a copy without it is still a good copy, unless the disk left."""
-    folders = [str(path) for path in (vault, memory) if path is not None]
     try:
         content = readme(
             locale=locale,
             created=created,
             result=result,
-            folders=folders,
-            dual=memory is not None,
+            folders=result.sources,
+            dual=dual,
             not_copied=not_copied,
         )
         _write_text(folder, content)
@@ -963,7 +1121,7 @@ def measure(vault: Path, memory: Path | None) -> tuple[int, int]:
     if not roots:
         raise FileNotFoundError(str(vault))
     count = size = 0
-    for item in _walk_plain(roots, []):
+    for item in _walk_plain(_openable_roots(roots), []):
         count += 1
         size += item.size
     return count, size

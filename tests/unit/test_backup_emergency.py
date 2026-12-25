@@ -39,6 +39,8 @@ from datacron.cli import app
 from datacron.companion import emergency as panel_emergency
 from datacron.companion.folders import CompanionRefusalError
 from datacron.core.durability import VaultLockBusyError
+from datacron.core.paths import extended_length_path
+from datacron.i18n import t
 
 from .backup_vaults import Vaults, make_vaults
 from .emergency_disks import (
@@ -640,3 +642,286 @@ def test_the_read_from_the_disk_gives_the_ordinary_digest(tmp_path: Path, size: 
     assert digest == hashlib.sha256(path.read_bytes()).hexdigest()
     assert direct is (sys.platform == "win32")
     assert (read[-1] if read else 0) == size
+
+
+# Names a plain ZIP must survive
+
+
+def test_a_name_that_is_not_text_does_not_cost_the_plain_copy(
+    vaults: Vaults, panel: Path, stick: Path
+) -> None:
+    _config(vaults).unlink()
+    (vaults.vault / "vieille photo \udce9t\udce9.jpg").write_bytes(b"old picture")
+
+    _done, entries = _plain(panel, stick)
+
+    assert entries[_NOTE]
+    assert b"old picture" in entries.values()
+    assert "\\udce9" in entries[SHORTENED_LIST_NAME].decode("utf-8-sig")
+
+
+def test_a_list_that_cannot_be_written_never_costs_the_plain_copy(
+    vaults: Vaults, panel: Path, stick: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _config(vaults).unlink()
+    (vaults.vault / "CON.notes.md").write_text("reserved", encoding="utf-8")
+
+    def fail(*_args: object, **_kwargs: object) -> bytes:
+        raise ValueError("unforeseen")
+
+    monkeypatch.setattr(copying, "shortened_list", fail)
+
+    _done, entries = _plain(panel, stick)
+
+    assert entries[_NOTE]
+
+
+@pytest.mark.usefixtures("swept")
+def test_the_list_of_a_plain_copy_promises_no_import(
+    vaults: Vaults, panel: Path, stick: Path
+) -> None:
+    _config(vaults).unlink()
+    (vaults.vault / ("é" * 140 + ".md")[-120:]).write_text("long", encoding="utf-8")
+    _raw(vaults.vault / "nom très long ").mkdir()
+    _raw(vaults.vault / "nom très long " / "a.md").write_text("in", encoding="utf-8")
+    if sys.platform != "win32":
+        (vaults.vault / "why?.md").write_text("q", encoding="utf-8")
+    else:
+        (vaults.vault / ("très " * 40 + "long.md")).write_text("q", encoding="utf-8")
+
+    _done, entries = _plain(panel, stick)
+
+    listed = entries[SHORTENED_LIST_NAME].decode("utf-8-sig")
+    assert "import" not in listed
+    assert "too long" not in listed
+
+
+def _raw(path: Path) -> Path:
+    """The form under which Windows keeps a last space or dot."""
+    return Path("\\\\?\\" + str(path)) if sys.platform == "win32" else path
+
+
+@pytest.mark.usefixtures("swept")
+def test_twins_that_end_with_a_space_or_a_dot_keep_their_own_content(
+    vaults: Vaults, panel: Path, stick: Path
+) -> None:
+    _config(vaults).unlink()
+    _raw(vaults.vault / "twin").write_bytes(b"THE FIRST FILE")
+    _raw(vaults.vault / "twin ").write_bytes(b"THE SECOND FILE")
+    for folder, name, content in (("out", "a.txt", b"PLAIN"), ("out.", "b.txt", b"DOTTED")):
+        _raw(vaults.vault / folder).mkdir()
+        _raw(vaults.vault / folder / name).write_bytes(content)
+
+    done, entries = _plain(panel, stick)
+
+    held = sorted(entries.values())
+    for content in (b"THE FIRST FILE", b"THE SECOND FILE", b"PLAIN", b"DOTTED"):
+        assert held.count(content) == 1, content
+    assert done["missing_total"] == 0
+
+
+@pytest.fixture
+def swept(vaults: Vaults) -> Iterator[None]:
+    """Remove the names that an ordinary deletion of Windows cannot."""
+    yield
+    shutil.rmtree(extended_length_path(vaults.vault), ignore_errors=True)
+
+
+def _refused_names(vaults: Vaults) -> dict[str, bytes]:
+    """Readable files whose name the usual copy cannot take."""
+    name = "é" * 130 + ".md" if sys.platform == "win32" else "Pourquoi ?.md"
+    (vaults.vault / name).write_bytes(b"a long question")
+    _raw(vaults.vault / "sorties.").mkdir()
+    _raw(vaults.vault / "sorties." / "lac.md").write_bytes(b"the lake")
+    return {f"docs/{name}": b"a long question", "docs/sorties./lac.md": b"the lake"}
+
+
+@pytest.mark.usefixtures("swept")
+def test_the_usual_copy_leaves_no_readable_file_out_for_its_name(
+    vaults: Vaults, panel: Path, stick: Path
+) -> None:
+    refused = _refused_names(vaults)
+
+    done = copy_to(panel, stick)
+    folder = only_folder(stick)
+    aside = readable(folder, copying.PLAIN_NAME)
+
+    assert (done["status"], done["plain"]) == ("done", False), done
+    assert (done["missing"], done["missing_total"]) == ([], 0)
+    assert (done["aside"], done["aside_file"]) == (len(refused), copying.PLAIN_NAME)
+    for content in refused.values():
+        assert content in aside.values()
+    for name in aside:
+        archiving.validate_entry_path(name)
+    assert copying.PLAIN_NAME in _text(folder)
+    assert "WARNING" not in _text(folder)
+
+
+@pytest.mark.usefixtures("swept")
+def test_files_that_cannot_be_put_aside_stay_named(
+    vaults: Vaults, panel: Path, stick: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refused = _refused_names(vaults)
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise OSError(errno.ENOSPC, "no room")
+
+    monkeypatch.setattr(copying, "_write_plain", fail)
+
+    done = copy_to(panel, stick)
+
+    assert (done["status"], done["aside"]) == ("done", 0)
+    assert done["missing_total"] >= 1
+    assert readable(only_folder(stick), copying.ARCHIVE_NAME)
+    assert refused
+
+
+# The other half that a client declares
+
+
+@pytest.mark.parametrize("half", ["memory", "documents"])
+def test_a_declared_half_that_is_not_there_is_said_to_be_missing(
+    vaults: Vaults, stick: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, half: str
+) -> None:
+    client = {"DATACRON_VAULT_ROOT": str(vaults.vault), "DATACRON_MEMORY_ROOT": str(vaults.base)}
+    monkeypatch.setattr(
+        "datacron.backup.layout.read_client_environments", lambda _vault: ([client], 0)
+    )
+    known, gone = (vaults.vault, vaults.base) if half == "memory" else (vaults.base, vaults.vault)
+    panel = _profile(tmp_path, vault_path=str(known), ui_language="en")
+    gone.rename(gone.with_name("unplugged"))
+
+    done, _entries = _plain(panel, stick)
+
+    assert done["missing"] == [{"name": str(gone), "folder": True}]
+    text = _text(only_folder(stick))
+    assert "WARNING" in text
+    assert str(gone) in text
+
+
+# The words of the text on the disk
+
+
+def test_the_text_names_only_the_folders_that_are_in_the_copy(
+    vaults: Vaults, stick: Path, tmp_path: Path, installer: Path
+) -> None:
+    single = make_vaults(tmp_path / "single")
+    single.write("_memory/walk.md", "# Walk\n\nby the river\n")
+    (single.base / ".datacron" / "VAULT.yaml").write_text("{ not: [yaml", encoding="utf-8")
+    panel = _profile(tmp_path, vault_path=str(single.vault), ui_language="en")
+
+    _done, entries = _plain(panel, stick)
+
+    text = _text(only_folder(stick))
+    assert {name.split("/")[0] for name in entries} == {"docs"}
+    assert '"memory"' not in text
+    assert '"docs"' in text
+    # The installer beside the text is said, and so are the other systems.
+    assert copying.INSTALLER_NAME in text
+    assert "ON A MAC OR ON LINUX" in text
+
+
+def test_the_text_leads_to_the_notes_with_the_words_of_the_installer(
+    panel: Path, stick: Path
+) -> None:
+    copy_to(panel, stick)
+    text = _text(only_folder(stick))
+    packaging = Path(__file__).resolve().parents[2] / "packaging" / "windows"
+    iss = (packaging / "datacron-installer.iss").read_text("utf-8").split("\n")
+    french = (packaging / "datacron-french.isl").read_text("utf-8-sig").split("\n")
+
+    for key in ("VaultPageCaption", "MemoryCheck", "KeepConfig"):
+        for prefix, lines in (("english.", iss), ("", french)):
+            (line,) = [item for item in lines if item.startswith(f"{prefix}{key}=")]
+            assert f'"{line.split("=", 1)[1].strip()}"' in text, key
+    assert "C:\\Datacron\\memory" in text
+    assert "update Datacron" in text
+    assert "mettre Datacron à jour" in text
+
+
+@pytest.mark.parametrize("on_disk", [True, False])
+def test_the_text_always_gives_the_address_of_the_installer(
+    panel: Path, stick: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, on_disk: bool
+) -> None:
+    made = tmp_path / copying.INSTALLER_NAME
+    made.write_bytes(b"setup")
+    monkeypatch.setattr(copying, "installer_here", lambda: made if on_disk else None)
+
+    copy_to(panel, stick)
+    text = _text(only_folder(stick))
+
+    assert "releases/latest" in text
+    assert "other hands" not in text
+    assert ("trust the person who gave you this disk" in text) is on_disk
+
+
+def test_the_text_names_what_is_missing_itself(vaults: Vaults, stick: Path, tmp_path: Path) -> None:
+    result = copying.CopyResult(stick)
+    result.missing = [(f"docs/{number:02}.md", False) for number in range(23)]
+    result.roles = ["docs"]
+
+    text = copying.readme(
+        locale="en",
+        created=datetime.now().astimezone(),
+        result=result,
+        folders=[str(vaults.vault)],
+        dual=False,
+        not_copied=[],
+    ).decode("utf-8-sig")
+
+    assert "docs/00.md" in text
+    assert "docs/19.md" in text
+    assert "docs/20.md" not in text
+    assert "3" in text.split("docs/19.md")[1].split("\r\n")[1]
+    assert "manifest" not in text
+
+
+# Stopping while one large file is packed or read
+
+
+def test_a_cancel_stops_the_packing_of_one_large_file(
+    vaults: Vaults, panel: Path, stick: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (vaults.vault / "film.bin").write_bytes(os.urandom(12 * 1024**2))
+    real = archiving.Snapshot.chunks
+    after: list[int] = []
+
+    def chunks(snapshot: Any, item: Any) -> Iterator[bytes]:
+        for chunk in real(snapshot, item):
+            job = panel_emergency._SLOT.job
+            if item.entry.path == "film.bin" and job is not None and job.current == "packing":
+                if job.stop.is_set():
+                    after.append(len(chunk))
+                job.stop.set()
+            yield chunk
+
+    monkeypatch.setattr(archiving.Snapshot, "chunks", chunks)
+
+    stopped = copy_to(panel, stick)
+
+    assert stopped["status"] == "stopped"
+    assert len(after) <= 2, len(after)
+
+
+def test_the_check_of_an_archive_can_stop_inside_one_large_file(tmp_path: Path) -> None:
+    made = make_vaults(tmp_path / "source")
+    (made.vault / "film.bin").write_bytes(os.urandom(5 * 1024**2))
+    out = tmp_path / "out.zip"
+    result = CliRunner().invoke(
+        app, ["export", str(out), "--vault", str(made.vault), "--include-docs"]
+    )
+    assert result.exit_code == 0, result.output
+    asked: list[int] = []
+
+    archiving.verify_archive(out, check=lambda: asked.append(1))
+
+    assert len(asked) > 5 + len(archiving.read_manifest(out)[0].files)
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_the_sentences_name_no_cause_nor_system_they_cannot_know(language: str) -> None:
+    unlocked = t("companion.emergency.unlocked", locale=language)
+    denied = t("companion.errors.emergency_fail_denied", locale=language)
+
+    assert "assistant" not in unlocked.casefold()
+    assert "Windows" not in denied
