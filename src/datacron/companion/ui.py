@@ -7377,8 +7377,8 @@ function useRestored() {
     renderRestore();
     try {
       if (!APP_STATE) throw new Error(i18nText("app.no_answer"));
-      const saved = await saveTopology(
-        { vault_path: result.vault, memory_vault_path: result.memory || "" });
+      RESTORED_FOLDERS = { vault_path: result.vault, memory_vault_path: result.memory || "" };
+      const saved = await saveTopology();
       if (!saved) {
         RESTORE.error = i18nText("restore.not_changed");
         return;
@@ -7805,9 +7805,11 @@ function acceptSavedTopology(draft) {
   if (savedFoldersChanged(before, APP_STATE)) INDEX_PENDING = true;
 }
 
-// "restored" replaces the two folders of the stored profile; the fields are not read.
-async function saveTopology(restored) {
-  const folders = restored || null;
+// When set, these replace the two folders of the stored profile; the fields are not read.
+let RESTORED_FOLDERS = null;
+async function saveTopology() {
+  const folders = RESTORED_FOLDERS;
+  RESTORED_FOLDERS = null;
   const draft = folders ? Object.assign({ extra_read_vaults: {} },
     APP_STATE.profile_snapshot.profile,
     { ui_language: document.getElementById("lang-select").value }, folders)
