@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
+from datacron.core.paths import strip_extended_length_prefix, strip_prefix_from_text
+
 __all__ = [
     "BackupError",
     "Notice",
@@ -48,10 +50,19 @@ def powershell_quoted(path: Path | str) -> str:
     return f"'{doubled}'"
 
 
+def _plain(value: object) -> object:
+    """Return a parameter of a refusal with its paths as the person knows them."""
+    if isinstance(value, Path):
+        return strip_extended_length_prefix(value)
+    return strip_prefix_from_text(value) if isinstance(value, str) else value
+
+
 class BackupError(ValueError):
     """A refusal or failure, carried as a catalog key so the caller picks the language."""
 
     def __init__(self, key: str, **params: object) -> None:
+        # A path typed or handed over with the extended-length prefix is shown without it.
+        params = {name: _plain(value) for name, value in params.items()}
         super().__init__(f"{key} {params}" if params else key)
         self.key = key
         self.params = params

@@ -120,6 +120,7 @@ from datacron.core.paths import (
     is_within,
     sidecar_index_db,
     sidecar_vault_config,
+    strip_prefix_from_error,
 )
 from datacron.core.policy import EnterprisePolicy, SystemPolicyError, load_system_policy
 from datacron.core.sandbox import unwrap_vault_content
@@ -3430,7 +3431,8 @@ async def run_companion_backup(
         parts += [_message(notice.key, notice.params) for notice in exc.notices]
         raise ValueError(" ".join(parts)) from exc
     except OSError as exc:
-        raise ValueError(_message("backup.error.io", {"detail": str(exc)})) from exc
+        detail = strip_prefix_from_error(exc)
+        raise ValueError(_message("backup.error.io", {"detail": detail})) from exc
     notices = [_message(notice.key, notice.params) for notice in outcome.notices]
     if outcome.documents_left_out:
         form = "one" if outcome.documents_left_out == 1 else "other"

@@ -21,7 +21,10 @@ configured roots is rejected before it reaches the filesystem.
 
 from __future__ import annotations
 
+import ctypes
 import json
+import os
+import re
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -68,14 +71,18 @@ __all__ = [
     "canonical_memory_root_rel_path",
     "effective_extra_read_vaults",
     "effective_memory_root",
+    "extended_length_path",
     "inspect_unlinked_host_path",
     "is_link_stat",
     "is_memory_rel_path",
     "is_memory_root_folder",
     "is_memory_root_rel_path",
+    "is_over_path_limit",
     "is_within",
+    "long_paths_off",
     "normalize_rel_path_key",
     "note_source_vault",
+    "openable_path",
     "read_ulid_mappings",
     "read_ulid_sidecar_strict",
     "reject_duplicate_json_keys",
@@ -88,6 +95,8 @@ __all__ = [
     "sidecar_vault_config",
     "strict_json_loads",
     "strip_extended_length_prefix",
+    "strip_prefix_from_error",
+    "strip_prefix_from_text",
 ]
 
 AccessKind = Literal["read", "write"]
@@ -100,6 +109,15 @@ class PathConfinementError(PermissionError):
 
 _EXTENDED_LENGTH_PREFIX: Final = "\\\\?\\"
 _EXTENDED_LENGTH_UNC_PREFIX: Final = "\\\\?\\UNC\\"
+_DEVICE_PREFIX: Final = "\\\\.\\"
+# The prefix in a message, where a plain path follows it: as it is, or with each
+# backslash doubled by the quotes of repr, which the text of an OSError uses.
+_PREFIX_IN_TEXT: Final = re.compile(r"(\\{1,2})\1\?\1(?:(?=[A-Za-z]:)|((?i:UNC))\1)")
+# The longest full path a program without long paths opens, in UTF-16 units.
+_MAX_PLAIN_PATH_UNITS: Final[int] = 259
+# The shortest path a Windows with long paths off may refuse: a new folder must
+# leave room in it for a file name of the old eight-and-three form.
+_SHORT_PATH_UNITS: Final[int] = 248
 ASCII_CONTROL_CHAR_BOUNDARY: Final[int] = 32
 WINDOWS_RESERVED_NAMES: Final[frozenset[str]] = frozenset(
     {
@@ -222,10 +240,84 @@ def strip_extended_length_prefix(path: Path) -> Path:
     wedge recovery for the whole vault.
     """
     text = str(path)
-    if text.startswith(_EXTENDED_LENGTH_UNC_PREFIX):
-        return Path("\\\\" + text[len(_EXTENDED_LENGTH_UNC_PREFIX) :])
-    if text.startswith(_EXTENDED_LENGTH_PREFIX):
-        return Path(text[len(_EXTENDED_LENGTH_PREFIX) :])
+    found = _PREFIX_IN_TEXT.match(text)
+    return path if found is None else Path(_plain_start(found) + text[found.end() :])
+
+
+def _plain_start(found: re.Match[str]) -> str:
+    """Return what takes the place of a prefix found before a plain path."""
+    return found.group(1) * 2 if found.group(2) else ""
+
+
+def strip_prefix_from_error(failure: BaseException) -> str:
+    """Name the files of a failure the way the person knows them, and return its words.
+
+    Every failure that becomes a message goes through here.
+    """
+    if isinstance(failure, OSError):
+        for attribute in ("filename", "filename2"):
+            name = getattr(failure, attribute)
+            if name is not None:
+                setattr(failure, attribute, str(strip_extended_length_prefix(Path(name))))
+    # A refusal of Datacron's own holds its path inside its text.
+    failure.args = tuple(
+        strip_prefix_from_text(part) if isinstance(part, str) else part for part in failure.args
+    )
+    return strip_prefix_from_text(str(failure))
+
+
+def strip_prefix_from_text(text: str) -> str:
+    """Return ``text`` with every path it names written without the extended-length prefix."""
+    return _PREFIX_IN_TEXT.sub(_plain_start, text)
+
+
+def is_over_path_limit(path: str) -> bool:
+    """Whether a full path is too long for a program on a Windows with long paths off."""
+    return _path_units(path) > _MAX_PLAIN_PATH_UNITS
+
+
+def _path_units(path: str) -> int:
+    """Length of ``path`` as Windows counts it: two units for some characters, as an emoji."""
+    return len(path.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def long_paths_off() -> bool:
+    """Whether Windows refuses this process a path over its limit; False when it cannot be told."""
+    # Only Windows has the loader, and the question came after its first releases.
+    loader = getattr(ctypes, "WinDLL", None)
+    if loader is None:
+        return False
+    enabled = getattr(loader("ntdll"), "RtlAreLongPathsEnabled", None)
+    if enabled is None:
+        return False
+    enabled.restype = ctypes.c_ubyte
+    return not enabled()
+
+
+def extended_length_path(path: Path) -> Path:
+    """Return ``path`` in the form Windows opens whatever its length, long paths on or off.
+
+    For a folder under which files are reached. Elsewhere, ``path`` unchanged. Never
+    show the result to a person: see :func:`strip_extended_length_prefix`.
+    """
+    # Not sys.platform, which mypy narrows: one branch would be unreachable to it.
+    if os.name != "nt":
+        return path
+    text = os.path.abspath(path)
+    if text.startswith((_EXTENDED_LENGTH_PREFIX, _DEVICE_PREFIX)):
+        return Path(text)
+    if text.startswith("\\\\"):
+        return Path(_EXTENDED_LENGTH_UNC_PREFIX + text[2:])
+    return Path(_EXTENDED_LENGTH_PREFIX + text)
+
+
+def openable_path(path: Path) -> Path:
+    """Return ``path`` as it can be handed to one file operation, however long it is.
+
+    A short path stays as it is; a long one takes the form of :func:`extended_length_path`.
+    """
+    if os.name == "nt" and _path_units(os.path.abspath(path)) >= _SHORT_PATH_UNITS:
+        return extended_length_path(path)
     return path
 
 

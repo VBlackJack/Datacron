@@ -34,6 +34,7 @@ from datacron.backup.settings import (
     EmptiedRecord,
     read_profiles,
 )
+from datacron.core.paths import strip_prefix_from_error
 from datacron.i18n import t
 
 __all__ = [
@@ -134,10 +135,11 @@ def failure_of(exc: Exception) -> tuple[str, dict[str, str]]:
     if isinstance(exc, BackupError):
         return exc.key, {name: str(value) for name, value in exc.params.items()}
     if isinstance(exc, OSError):
-        return _IO_KEY, {"detail": str(exc)}
+        return _IO_KEY, {"detail": strip_prefix_from_error(exc)}
     if isinstance(exc, ValueError):
-        return _CONFIGURATION_KEY, {"detail": str(exc)}
-    return _UNEXPECTED_KEY, {"detail": f"{type(exc).__name__}: {exc}"}
+        return _CONFIGURATION_KEY, {"detail": strip_prefix_from_error(exc)}
+    words = strip_prefix_from_error(exc)
+    return _UNEXPECTED_KEY, {"detail": f"{type(exc).__name__}: {words}"}
 
 
 def note_error(profile: BackupProfile, error: str, params: dict[str, str], at: str) -> None:
