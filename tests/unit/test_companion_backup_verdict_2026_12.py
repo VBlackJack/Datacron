@@ -40,6 +40,7 @@ from .test_companion_backups_2026_12 import (
     _Machine,
     _manifest,
     _private_machine,
+    _short_wait,
 )
 from .test_companion_backups_use_2026_12 import _LISTED, _change
 
@@ -69,8 +70,8 @@ def _long_check(
         return _manifest()
 
     monkeypatch.setattr(runner, "verify_archive", slow)
-    monkeypatch.setattr(backups, "_VERIFY_SECONDS", 0.2)
-    assert machine.verify(name) == {"status": "running"}
+    with _short_wait(monkeypatch):
+        assert machine.verify(name) == {"status": "running"}
     return release, reads
 
 

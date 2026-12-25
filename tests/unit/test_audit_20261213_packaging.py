@@ -216,3 +216,118 @@ def test_native_override_texts_are_committed(key: str) -> None:
 def test_emscripten_marker_skip_is_conservative(marker: str | None, skipped: bool) -> None:
     generator = _load(GENERATOR, "generate_python_notices_marker_test")
     assert generator._is_emscripten_only(marker) is skipped
+
+
+def _write_extras_lock(path: Path) -> None:
+    path.write_text(
+        """
+[[package]]
+name = "datacron"
+version = "0.0.0"
+dependencies = [{ name = "asker" }, { name = "plain" }]
+
+[package.optional-dependencies]
+dev = [{ name = "devtool" }]
+
+[[package]]
+name = "plain"
+version = "1.0"
+dependencies = [{ name = "token" }]
+
+[[package]]
+name = "asker"
+version = "1.0"
+dependencies = [{ name = "token", extra = ["Crypto_Ext", "missing"] }]
+
+[[package]]
+name = "token"
+version = "1.0"
+
+[package.optional-dependencies]
+crypto-ext = [
+    { name = "cipher" },
+    { name = "browser-only", marker = "sys_platform == 'emscripten'" },
+]
+unused = [{ name = "never" }]
+
+[[package]]
+name = "cipher"
+version = "1.0"
+dependencies = [{ name = "ffi" }]
+
+[[package]]
+name = "ffi"
+version = "1.0"
+
+[[package]]
+name = "browser-only"
+version = "1.0"
+
+[[package]]
+name = "never"
+version = "1.0"
+
+[[package]]
+name = "devtool"
+version = "1.0"
+""",
+        encoding="utf-8",
+    )
+
+
+def _extras_closure_names(tmp_path: Path) -> list[str]:
+    lock = tmp_path / "uv.lock"
+    _write_extras_lock(lock)
+    generator = _load(GENERATOR, "generate_python_notices_extras_test")
+    return [name for name, _version in generator._runtime_dependency_closure(lock)]
+
+
+def test_requested_extra_is_followed_transitively(tmp_path: Path) -> None:
+    # The walk takes "plain" first, so "token" is already visited without its extra when
+    # "asker" requests it.
+    names = _extras_closure_names(tmp_path)
+    assert {"token", "cipher", "ffi"} <= set(names)
+    assert names.count("token") == 1
+    assert names == sorted(names)
+
+
+def test_unrequested_extra_is_not_followed(tmp_path: Path) -> None:
+    names = _extras_closure_names(tmp_path)
+    assert "never" not in names
+    assert "devtool" not in names
+
+
+def test_emscripten_entry_in_extra_and_unknown_extra_are_ignored(tmp_path: Path) -> None:
+    names = _extras_closure_names(tmp_path)
+    assert names == ["asker", "cipher", "ffi", "plain", "token"]
+
+
+def _package_section(name: str) -> str:
+    text = NOTICES.read_text(encoding="utf-8")
+    start = text.index(f"=== PACKAGE: {name} VERSION: ")
+    end = text.find("\n=== ", start + 1)
+    return text[start:] if end == -1 else text[start:end]
+
+
+def test_committed_notices_carry_cryptography_and_cffi_license_texts() -> None:
+    cryptography = _package_section("cryptography")
+    assert "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION" in cryptography
+    assert "Redistribution and use in source and binary forms" in cryptography
+    assert "Permission is hereby granted, free of charge" in _package_section("cffi")
+
+
+def test_frozen_build_packages_are_locked_and_listed() -> None:
+    generator = _load(GENERATOR, "generate_python_notices_frozen_test")
+    locked = generator._locked_packages(ROOT / "uv.lock")
+    text = NOTICES.read_text(encoding="utf-8")
+    assert set(generator._FROZEN_BUILD_PACKAGES) == {"packaging", "pytest", "setuptools"}
+    for name in generator._FROZEN_BUILD_PACKAGES:
+        assert name in locked
+        assert f"=== PACKAGE: {name} VERSION: " in text
+
+
+def test_committed_notices_have_no_duplicate_package_section() -> None:
+    generator = _load(GENERATOR, "generate_python_notices_duplicate_test")
+    found = generator._PACKAGE_MARKER_RE.findall(NOTICES.read_text(encoding="utf-8"))
+    names = [name for name, _version in found]
+    assert len(names) == len(set(names))
