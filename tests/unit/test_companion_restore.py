@@ -424,7 +424,9 @@ def test_a_copy_moved_elsewhere_is_found_by_its_file_or_its_folder(
     by_file = _look(panel, f'"{renamed}"')
 
     assert by_folder["also"] == {"path": str(folder), "kind": "folder"}
-    assert len(by_folder["copies"]) == 2
+    # The two of that folder, the renamed one too, and the copy of the stick.
+    assert len(by_folder["copies"]) == 3
+    assert str(renamed) in [row["path"] for row in by_folder["copies"]]
     assert (by_file["also"]["kind"], by_file["chosen"]) == ("file", str(renamed))
     assert _look(panel, str(folder / "no"))["also"]["kind"] == "missing"
 
@@ -712,7 +714,10 @@ def test_a_folder_that_cannot_receive_the_notes_is_refused(
         monkeypatch.setenv(ENV_POLICY_FILE, str(policy))
         reset_settings_cache()
 
-    assert _failed(_restore(panel, copy, given), "target") == {"path": given}
+    expected: dict[str, Any] = {"path": given}
+    if case == "policy":
+        expected["allowed"] = [str(vaults.vault.parent)]
+    assert _failed(_restore(panel, copy, given), "target") == expected
     assert not (target / "notes").exists()
     assert not (vaults.vault / "inside").exists()
     unchanged()

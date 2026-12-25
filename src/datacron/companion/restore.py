@@ -13,8 +13,9 @@
 # limitations under the License.
 """Getting the notes back from a copy: the look, one job with its progress, a cancel.
 
-Nothing is ever written in a folder in use, nor on the disk of the copy: the files go to
-a new folder, and the configured folders change only when the page saves them.
+Nothing is ever written in a folder in use, nor on a disk that can be unplugged and holds
+the copy: the files go to a new folder, and the configured folders change only when the
+page saves them.
 
 Contract. Every route takes the session token; none is exclusive. The server sends codes
 and facts, the page writes the sentences.
@@ -26,13 +27,21 @@ field, a copy or a folder; quotes of "Copy as path" are removed). Answers within
     {"blocked": "" | "read_only",
      "copies": [row],               # newest first
      "chosen": str | null,          # the "path" of the row chosen in advance
-     "target": str,                 # the new folder, to fill the field with
+     "target": str,                 # the new folder, to fill the field with; may be ""
      "looking": bool,               # a place has not answered yet: offer to look again
      "also": null | {"path": str, "kind": "file" | "folder" | "missing"},
      "waiting": null | {"folder": str, "vault": str, "memory": str | null},
      "job": job | null}
 
-``waiting`` is a finished restore, found in the home folder, that the panel does not use.
+``copies`` are every ZIP, whatever its name, of the "Datacron ..." folders at the top of
+a disk, of the folders of the backups and of the folder typed; a ZIP that is no copy is
+left out, and a copy kept online only is listed for the typed folder alone.
+
+``target`` is ``Datacron``, ``Datacron 2``... of the home folder, or else of a folder the
+organization allows; ``""`` when none can receive, or when it could not be told in time.
+
+``waiting`` is the last finished restore that was never used (nothing was indexed there),
+found in the home folder or an allowed one, and not older than the restore in use.
 
 row (only ``state`` "ok" can be chosen)::
 
@@ -46,6 +55,7 @@ row (only ``state`` "ok" can be chosen)::
      "version": str,                # the Datacron that made it
      "installer": str | null,       # Datacron-Setup.exe beside it
      "explorer_opens": bool,        # false: needs 7-Zip or WinRAR
+     "unreadable": bool,            # "damaged": the disk refused to read it
      "plain_folders": [str]}        # "plain": the folders it holds at its top
 
 ``POST /api/restore/start`` ``{"archive": str, "target": str}`` -> job, at once. 409
@@ -72,27 +82,36 @@ A ``done`` job adds ``result``::
 
     {"folder": str, "vault": str, "memory": str | null, "files": int,
      "missing": {"count": int, "names": [str]},   # already missing from the copy
+     "renamed": {"count": int, "names": [str]},   # restored under another name
      "too_long": int}               # in place, but too long for this Windows
 
 "Use these notes" saves ``vault_path`` = ``vault`` and ``memory_vault_path`` = ``memory``
 or ``""`` through ``/api/topology``, both folders in ``accept_settings``.
 
-A ``failed`` job adds ``reason`` and ``params``. Nothing was changed, whatever it is:
+A ``failed`` or ``stopped`` job adds ``left``, a folder, only when a program held a file
+and some of what was written is still in it.
+
+A ``failed`` job adds ``reason`` and ``params``. No folder in use and no copy was changed,
+whatever it is:
 
 - ``gone``: ``{path}``, the copy is not there, or left on the way;
 - ``online``: ``{path}``, the copy is kept online only and was not downloaded;
-- ``room``: ``{folder, needed, free}``, in bytes;
+- ``room``: ``{folder, needed, free, filled}``, in bytes; ``filled``: the disk filled up
+  on the way although ``free`` says there is room now, so give no figures;
 - ``newer``: ``{path, date, version, current, installer | null, url}``; the copy is good;
-- ``damaged``: ``{path, file ("" when unknown), explorer_opens}``;
+- ``damaged``: ``{path, file ("" when unknown), explorer_opens, unreadable}``;
+  ``unreadable``: the disk, or another program, refused to read the copy;
 - ``plain``: ``{path, target, folders}``, a plain ZIP of files; ``folders`` are what to
   type on the Vaults page once Windows has extracted it into ``target``;
 - ``foreign``: ``{path}``, not a Datacron copy;
-- ``target``: ``{path}``, this folder cannot receive the notes;
+- ``target``: ``{path, allowed?}``, this folder cannot receive the notes; ``allowed``
+  lists the folders of the organization, when the refusal comes from its policy;
 - ``other``: ``{detail}``.
 """
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import errno
 import lzma
@@ -140,7 +159,13 @@ from datacron.backup.destinations import (
 )
 from datacron.backup.emergency import ARCHIVE_NAME, INSTALLER_NAME, PLAIN_NAME
 from datacron.backup.layout import REASON_DAMAGED_JOURNAL
-from datacron.backup.restore import ImportResult, check_target, import_archive, live_roots
+from datacron.backup.restore import (
+    ImportResult,
+    check_target,
+    import_archive,
+    live_roots,
+    temporary_folders,
+)
 from datacron.backup.runner import is_backup_name
 from datacron.backup.settings import read_profiles
 
@@ -149,6 +174,8 @@ from datacron.companion import api, backups, emergency
 from datacron.companion.folders import CompanionRefusalError, clean_folder_text
 from datacron.config_contract import read_companion_profile
 from datacron.core.config import (
+    INDEX_DB_FILENAME,
+    INDEX_DIR_NAME,
     SIDECAR_DIR_NAME,
     VAULT_CONFIG_FILENAME,
     Settings,
@@ -158,6 +185,7 @@ from datacron.core.config import (
 from datacron.core.durability import ReadOnlyModeError
 from datacron.core.logger import get_logger
 from datacron.core.paths import is_within, openable_path, strip_prefix_from_error
+from datacron.core.policy import load_system_policy
 from datacron.core.vault import SKIPPED_FOLDERS
 from datacron.i18n import t
 
@@ -175,8 +203,16 @@ _LOGGER = get_logger(__name__)
 
 # One common limit for all the places looked at together.
 _LOOK_SECONDS: Final[float] = 20.0
-# How long "is the copy still there" waits, before and after a failure.
+# The part of it given to the disks to say what they are: a silent one must leave the
+# others the time to be read.
+_DISKS_SHARE: Final[float] = 0.25
+# How long "is the copy still there" waits after a failure. Before the job, a disk that
+# sleeps has as long as for a look.
 _THERE_SECONDS: Final[float] = 3.0
+# Between two questions of a wait that can be cancelled.
+_POLL_SECONDS: Final[float] = 0.2
+# What a program still holds after a failure is waited for, then told.
+_CLEAN_SECONDS: Final[float] = 5.0
 # The page loads with this look: a disk that sleeps is not waited for.
 _NOTES_SECONDS: Final[float] = 1.5
 # A scanner or an indexer may hold one of the files just written.
@@ -191,9 +227,15 @@ _COPY_FOLDER_PREFIX: Final[str] = "datacron "
 _NOTES_NAME: Final[str] = "notes"
 _MEMORY_NAME: Final[str] = "memory"
 _NOTE_SUFFIX: Final[str] = ".md"
+_ZIP_SUFFIX: Final[str] = ".zip"
+_ZIP_SIGNATURE: Final[bytes] = b"PK\x03\x04"
+_READ_BYTES: Final[int] = 1024 * 1024
 _DOWNLOAD_ADDRESS: Final[str] = "https://github.com/VBlackJack/datacron/releases/latest"
 _WINERROR_FULL: Final[frozenset[int]] = frozenset({39, 112})
-_WINERROR_BAD_READ: Final[int] = 23
+# A device that is not ready, a bad sector, a sector not found, a device error and a
+# damaged file system. Python reads through the C runtime, which often gives an errno only.
+_WINERROR_BAD_READ: Final[frozenset[int]] = frozenset({21, 23, 27, 1117, 1392})
+_ERRNO_BAD_READ: Final[frozenset[int]] = frozenset({errno.EACCES, errno.EINVAL, errno.EIO})
 _ZIP_ERRORS: Final = (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError)
 _UNREADABLE: Final = (*_ZIP_ERRORS, ValueError, RuntimeError, RecursionError)
 # Refusals of a settings or journal file: a newer copy gives them too, and is good.
@@ -220,7 +262,8 @@ _TARGET_REFUSALS: Final[frozenset[str]] = frozenset(
         "backup.error.targets_overlap",
     }
 )
-_FILE_IN_MESSAGE: Final[re.Pattern[str]] = re.compile(r"for file '(.*)'")
+# ``zipfile`` names the file as Python writes a string, with either quotes.
+_FILE_IN_MESSAGE: Final[re.Pattern[str]] = re.compile(r"""for file ('.*'|".*")""")
 
 
 class _StoppedError(Exception):
@@ -244,6 +287,42 @@ def _is_file(path: Path) -> bool:
         return openable_path(path).is_file()
     except (OSError, ValueError):
         return False
+
+
+def _expanded(text: str) -> Path | None:
+    """Return the path typed, ``None`` when it names a person nobody knows."""
+    try:
+        return Path(text).expanduser()
+    except RuntimeError:
+        return None
+
+
+def _allowed_roots() -> tuple[Path, ...]:
+    """Return the folders the organization allows to write in; none means everywhere."""
+    _, policy = load_system_policy()
+    return () if policy is None else policy.allowed_write_roots
+
+
+def _looks_zip(path: Path) -> bool:
+    """Whether a file that does not open was meant to be a ZIP."""
+    if path.suffix.casefold() == _ZIP_SUFFIX:
+        return True
+    try:
+        with openable_path(path).open("rb") as stream:
+            return stream.read(len(_ZIP_SIGNATURE)) == _ZIP_SIGNATURE
+    except OSError:
+        return True
+
+
+def _readable(path: Path) -> bool:
+    """Whether every byte of ``path`` can be read."""
+    try:
+        with openable_path(path).open("rb") as stream:
+            while stream.read(_READ_BYTES):
+                pass
+    except OSError:
+        return False
+    return True
 
 
 def _there(path: Path) -> bool:
@@ -290,6 +369,7 @@ def _describe(path: Path, *, counted: bool = True) -> dict[str, Any] | None:
         "version": "",
         "installer": None,
         "explorer_opens": True,
+        "unreadable": False,
         "plain_folders": [],
     }
     installer = path.with_name(INSTALLER_NAME)
@@ -298,12 +378,16 @@ def _describe(path: Path, *, counted: bool = True) -> dict[str, Any] | None:
     if cloud_only(status):
         row["state"] = "online"
         return row
+    # Until the directory has been listed, nothing says that Windows can open it.
+    row["explorer_opens"] = False
     try:
         head = _directory(path, row)
     except OSError:
-        return None
+        row["state"], row["unreadable"] = "damaged", True
+        return row if _is_file(path) else None  # None: the disk left
     except _UNREADABLE:
-        row["state"], row["explorer_opens"] = "damaged", False
+        other = row["kind"] == "other" and not _looks_zip(path)
+        row["state"] = "foreign" if other else "damaged"
         return row
     if row["state"] == "ok":
         _read_head(path, row, head, counted=counted)
@@ -403,20 +487,26 @@ def _listing(folder: Path) -> list[os.DirEntry[str]]:
         return []
 
 
-def _in_folder(folder: Path) -> list[dict[str, Any]]:
-    """Return the copies of one folder, told by the names Datacron gives them."""
+def _in_folder(folder: Path, *, online: bool = False) -> list[dict[str, Any]]:
+    """Return the copies of one folder, whatever their names.
+
+    ``online`` keeps those that are kept online only.
+    """
     rows = (
-        _describe(folder / entry.name) for entry in _listing(folder) if _kind(entry.name) != "other"
+        _describe(folder / entry.name)
+        for entry in _listing(folder)
+        if entry.name.casefold().endswith(_ZIP_SUFFIX)
     )
-    return [row for row in rows if row is not None and row["state"] != "online"]
+    left_out = {"foreign"} if online else {"foreign", "online"}
+    return [row for row in rows if row is not None and row["state"] not in left_out]
 
 
-def _under(root: Path) -> list[dict[str, Any]]:
+def _under(root: Path, *, online: bool = False) -> list[dict[str, Any]]:
     """Return the copies in the folders of Datacron at the top of ``root``."""
     rows: list[dict[str, Any]] = []
     for entry in _listing(root):
         if entry.name.casefold().startswith(_COPY_FOLDER_PREFIX):
-            rows += _in_folder(root / entry.name)
+            rows += _in_folder(root / entry.name, online=online)
     return rows
 
 
@@ -427,8 +517,8 @@ def _on_disk(disk: DiskInReach, locale: str) -> list[dict[str, Any]]:
 
 def _typed(text: str) -> tuple[str, list[dict[str, Any]]]:
     """Return what was typed, ``file``, ``folder`` or ``missing``, and its copies."""
-    path = Path(text).expanduser()
-    if not path.is_absolute():
+    path = _expanded(text)
+    if path is None or not path.is_absolute():
         return "missing", []
     if _is_file(path):
         row = _describe(path)
@@ -439,38 +529,55 @@ def _typed(text: str) -> tuple[str, list[dict[str, Any]]]:
         folder = False
     if not folder:
         return "missing", []
-    return "folder", _in_folder(path) + _under(path)
+    return "folder", _in_folder(path, online=True) + _under(path, online=True)
 
 
 def _same(first: Path, second: Path) -> bool:
     return is_within(first, second) and is_within(second, first)
 
 
-def _waiting(current: Sequence[Path]) -> tuple[dict[str, str | None] | None]:
-    """Find the newest finished restore of the home folder that the panel does not use."""
-    home = Path.home()
+def _places() -> list[Path]:
+    """Where a restore is proposed, and looked for again."""
+    return list(dict.fromkeys((Path.home(), *_allowed_roots())))
+
+
+def _used(host: Path) -> bool:
+    """Whether notes of ``host`` were ever indexed: a restore leaves no index."""
+    return _is_file(host / SIDECAR_DIR_NAME / INDEX_DIR_NAME / INDEX_DB_FILENAME)
+
+
+def _waiting(in_use: Sequence[Path]) -> tuple[dict[str, str | None] | None]:
+    """Find the last finished restore that was never used.
+
+    One older than the restore in use is not given: it would bring old notes back.
+    """
     found: list[tuple[float, dict[str, str | None]]] = []
-    for entry in _listing(home):
-        if not _NEW_FOLDER_NAME.fullmatch(entry.name):
-            continue
-        folder = home / entry.name
-        notes, memory = folder / _NOTES_NAME, folder / _MEMORY_NAME
-        # The memory is moved into place last: its settings file says all has arrived.
-        for host in (memory, notes):
-            config = host / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME
-            try:
-                if not (_is_file(config) and notes.is_dir()):
-                    continue
-                stamp = config.stat().st_mtime
-            except OSError:
+    current = 0.0
+    for place in _places():
+        for entry in _listing(place):
+            if not _NEW_FOLDER_NAME.fullmatch(entry.name):
                 continue
-            second = str(memory) if host == memory else None
-            if not any(_same(part, used) for part in (notes, host) for used in current):
-                found.append(
-                    (stamp, {"folder": str(folder), "vault": str(notes), "memory": second})
-                )
-            break
-    return (max(found, key=lambda item: item[0])[1] if found else None,)
+            folder = place / entry.name
+            notes, memory = folder / _NOTES_NAME, folder / _MEMORY_NAME
+            # The memory is moved into place last: its settings file says all has arrived.
+            for host in (memory, notes):
+                config = host / SIDECAR_DIR_NAME / VAULT_CONFIG_FILENAME
+                try:
+                    if not (_is_file(config) and notes.is_dir()):
+                        continue
+                    # Changed by the final move; the files keep the dates of the copy.
+                    stamp = folder.stat().st_mtime
+                except OSError:
+                    continue
+                second = str(memory) if host == memory else None
+                if any(_same(part, used) for part in (notes, host) for used in in_use):
+                    current = max(current, stamp)
+                elif not (_used(notes) or _used(host)):
+                    row = {"folder": str(folder), "vault": str(notes), "memory": second}
+                    found.append((stamp, row))
+                break
+    later = [item for item in found if item[0] >= current]
+    return (max(later, key=lambda item: item[0])[1] if later else None,)
 
 
 def _touches(folder: Path, in_use: Sequence[Path]) -> bool:
@@ -478,11 +585,16 @@ def _touches(folder: Path, in_use: Sequence[Path]) -> bool:
 
 
 def _proposal(in_use: Sequence[Path]) -> str:
-    """Return the first ``Datacron``, ``Datacron 2``... of the home folder that is free."""
-    home = Path.home()
-    for number in range(1, _PROPOSALS):
-        folder = home / (_NEW_FOLDER if number == 1 else f"{_NEW_FOLDER} {number}")
-        if not os.path.lexists(folder) and not _touches(folder, in_use):
+    """Return the first free ``Datacron``, ``Datacron 2``... that can receive the notes."""
+    for place in _places():
+        for number in range(1, _PROPOSALS):
+            folder = place / (_NEW_FOLDER if number == 1 else f"{_NEW_FOLDER} {number}")
+            if os.path.lexists(folder) or _touches(folder, in_use):
+                continue
+            try:
+                _checked_folder(str(folder), in_use)
+            except _FailedError:
+                break  # nothing can be made there
             return str(folder)
     return ""
 
@@ -497,6 +609,8 @@ class _Context:
     # The folders of the profile of the panel.
     current: tuple[Path, ...]
     extras: tuple[Path, ...]
+    # The profile cannot be read: which folders are in use is not all known.
+    damaged: bool = False
 
     def in_use(self) -> list[Path]:
         """Every folder in use: those of the panel, and those of the computer."""
@@ -513,6 +627,7 @@ def _context(profile_path: Path | None) -> _Context:
         settings,
         tuple(folder for folder in current if folder is not None),
         tuple(settings.extra_read_vaults.values()),
+        not snapshot.valid,
     )
 
 
@@ -526,7 +641,12 @@ def _known_folders() -> list[Path]:
 
 def _look(context: _Context, typed: str) -> dict[str, Any]:
     deadline = time.monotonic() + _LOOK_SECONDS
-    disks, looking = disks_in_reach((), seconds=min(ASKED_LOOK_SECONDS, _LOOK_SECONDS))
+    # Both resolve every folder in use, and one on a share may never answer.
+    subject = (str(Path.home()), *map(str, context.current))
+    propose = begin_look(("restore_proposal", *subject), lambda: _proposal(context.in_use()))
+    unused = begin_look(("restore_waiting", *subject), lambda: _waiting(context.in_use()))
+    disks, looking = disks_in_reach((), seconds=_LOOK_SECONDS * _DISKS_SHARE)
+    listed = {os.path.normcase(str(disk.root)) for disk in disks}
     looks: list[Callable[[float], list[dict[str, Any]] | None]] = [
         begin_look(("restore_disk", str(disk.root)), partial(_on_disk, disk, context.locale))
         for disk in disks
@@ -534,12 +654,13 @@ def _look(context: _Context, typed: str) -> dict[str, Any]:
     looks += [
         begin_look(("restore_folder", str(folder)), partial(_in_folder, folder))
         for folder in _known_folders()
+        # The look at its disk reads it already.
+        if not (
+            folder.name.casefold().startswith(_COPY_FOLDER_PREFIX)
+            and os.path.normcase(str(folder.parent)) in listed
+        )
     ]
     named = begin_look(("restore_typed", typed), partial(_typed, typed)) if typed else None
-    unused = begin_look(
-        ("restore_waiting", str(Path.home()), *map(str, context.current)),
-        partial(_waiting, context.current),
-    )
 
     def left() -> float:
         return max(0.0, deadline - time.monotonic())
@@ -561,10 +682,13 @@ def _look(context: _Context, typed: str) -> dict[str, Any]:
         for row in found:
             rows.setdefault(os.path.normcase(row["path"]), row)
     unused_found = unused(left())
+    target = propose(left())
+    if target is None:
+        looking = True
     copies = sorted(rows.values(), key=_instant, reverse=True)
     chosen = _chosen(copies)
     if also is not None and also["kind"] == "file":
-        path = os.path.normcase(str(Path(typed).expanduser()))
+        path = os.path.normcase(str(_expanded(typed)))
         named_row = rows.get(path)
         usable = named_row is not None and named_row["state"] == "ok"
         chosen = str(rows[path]["path"]) if usable else None
@@ -572,7 +696,7 @@ def _look(context: _Context, typed: str) -> dict[str, Any]:
         "blocked": "read_only" if context.settings.read_only else "",
         "copies": copies,
         "chosen": chosen,
-        "target": _proposal(context.in_use()),
+        "target": target or "",
         "looking": looking,
         "also": also,
         "waiting": None if unused_found is None else unused_found[0],
@@ -655,11 +779,29 @@ def _unpacked(archive: Path) -> tuple[int, int]:
     return len(sizes), sum(math.ceil(size / _CLUSTER_BYTES) * _CLUSTER_BYTES for size in sizes)
 
 
+def _on_the_stick(archive: Path, folder: Path) -> bool:
+    """Whether ``folder`` is on the disk of the copy, and that disk can be unplugged."""
+    disks, _looking = disks_in_reach((), seconds=_THERE_SECONDS)
+    return any(
+        disk.removable and is_within(archive, disk.root) and is_within(folder, disk.root)
+        for disk in disks
+    )
+
+
+def _beside_notes(folder: Path) -> bool:
+    """Whether the folder that would hold ``folder`` already holds notes."""
+    parent = _existing(folder.parent)
+    # A disk, the home folder and what holds it have notes somewhere without being one.
+    if parent == Path(parent.anchor) or is_within(Path.home(), parent):
+        return False
+    return _find_note([parent])[0] is True
+
+
 def _checked_folder(text: str, in_use: Sequence[Path]) -> Path:
     """Return the new folder, refused when it could touch a folder in use or be uploaded."""
     refused = _FailedError("target", path=text)
-    path = Path(text).expanduser()
-    if not text or not path.is_absolute():
+    path = _expanded(text)
+    if not text or path is None or not path.is_absolute():
         raise refused
     # Before anything is read: a share may never answer, a cloud letter is no disk.
     if sys.platform == "win32" and (is_network_path(path) or not on_disk_volume(path)):
@@ -669,6 +811,8 @@ def _checked_folder(text: str, in_use: Sequence[Path]) -> Path:
     try:
         resolved = check_target(path, in_use)
     except (BackupError, OSError, ValueError) as exc:
+        if isinstance(exc, BackupError) and exc.key == "backup.error.outside_allowed_roots":
+            refused.params["allowed"] = [str(root) for root in _allowed_roots()]
         raise refused from exc
     # A folder in use that is gone leaves its parent empty, or absent.
     if _touches(resolved, in_use) or is_synced_for_panel(resolved):
@@ -678,17 +822,35 @@ def _checked_folder(text: str, in_use: Sequence[Path]) -> Path:
 
 def _reserve(base: Path, created: list[Path]) -> Path:
     """Create the new folder and ``notes`` in it: from now on, its name is taken."""
-    missing = [path for path in (base, *base.parents) if not path.exists()]
-    for path in reversed(missing):
-        path.mkdir(exist_ok=True)
-        created.append(path)
+    refused = _FailedError("target", path=str(base))
     notes = base / _NOTES_NAME
     try:
+        missing = [path for path in (base, *base.parents) if not path.exists()]
+        for path in reversed(missing):
+            path.mkdir(exist_ok=True)
+            created.append(path)
         notes.mkdir()
     except FileExistsError as exc:
-        raise _FailedError("target", path=str(base)) from exc
+        raise refused from exc
+    except OSError as exc:
+        # No right to write there, or a path too long for this Windows.
+        if _disk_full(exc):
+            raise
+        raise refused from exc
     created.append(notes)
     return notes
+
+
+def _sweep(base: Path) -> bool:
+    """Remove what a failed restore extracted into ``base``; say whether some stays."""
+    deadline = time.monotonic() + _CLEAN_SECONDS
+    while left := temporary_folders(base):
+        if time.monotonic() >= deadline:
+            return True
+        time.sleep(_POLL_SECONDS)
+        for folder in left:
+            shutil.rmtree(folder, ignore_errors=True)
+    return False
 
 
 def _give_back(created: list[Path]) -> None:
@@ -711,6 +873,7 @@ class _Job(threading.Thread):
         self.done = self.total = self.needed = 0
         self.version = self.created = ""
         self.installer: str | None = None
+        self.left = ""
         self.stop = threading.Event()
         self.final = False
         self.outcome: dict[str, Any] = {}
@@ -739,16 +902,32 @@ class _Job(threading.Thread):
         except _FailedError as exc:
             self.outcome = {"reason": exc.reason, "params": exc.params}
         except Exception as exc:  # whatever it is, the person is told something true
-            _LOGGER.warning("The restore failed: %s", strip_prefix_from_error(exc))
+            detail = strip_prefix_from_error(exc)
+            _LOGGER.warning("The restore failed: %s", detail)
+            # Told as it is, should naming it fail too.
+            self.outcome = {"reason": "other", "params": {"detail": printable(detail)}}
             reason, params = self._reason(exc)
             self.outcome = {"reason": reason, "params": params}
         finally:
             emergency._keep_awake(False)
             self.status = status
 
+    def _awake(self, archive: Path) -> bool:
+        """Ask for the copy, giving a sleeping disk the time to start; a cancel ends it."""
+        wait = begin_look(("restore_there", str(archive)), partial(_is_file, archive))
+        deadline = time.monotonic() + ASKED_LOOK_SECONDS
+        while (answer := wait(_POLL_SECONDS)) is None:
+            if self.stop.is_set():
+                raise _StoppedError
+            if time.monotonic() >= deadline:
+                return False
+        return answer
+
     def _restore(self) -> dict[str, Any]:
-        archive = Path(self.archive).expanduser()
-        if not self.archive or not archive.is_absolute() or not _there(archive):
+        archive = _expanded(self.archive)
+        if not self.archive or archive is None or not archive.is_absolute():
+            raise _FailedError("gone", path=self.archive)
+        if not self._awake(archive):
             raise _FailedError("gone", path=self.archive)
         row = _describe(archive, counted=False)
         if row is None:
@@ -760,14 +939,20 @@ class _Job(threading.Thread):
         self.total = 2 * count
         in_use = self.context.in_use()
         base = _checked_folder(self.target, in_use)
+        if _on_the_stick(archive, base) or (self.context.damaged and _beside_notes(base)):
+            raise _FailedError("target", path=self.target)
         free = shutil.disk_usage(_existing(base)).free
         if self.needed > free:
-            raise _FailedError("room", folder=str(base), needed=self.needed, free=free)
+            raise _FailedError(
+                "room", folder=str(base), needed=self.needed, free=free, filled=False
+            )
         if self.stop.is_set():
             raise _StoppedError
         created: list[Path] = []
+        taken = False
         try:
             notes = _reserve(base, created)
+            taken = True  # from here on, what is extracted in ``base`` is ours
             memory = base / _MEMORY_NAME if row["layout"] == "dual" else None
             result = import_archive(
                 archive,
@@ -780,6 +965,8 @@ class _Job(threading.Thread):
                 between_moves=self.between,
             )
         except BaseException:
+            if taken and _sweep(base):
+                self.left = str(base)
             _give_back(created)
             raise
         self.final = True
@@ -794,7 +981,11 @@ class _Job(threading.Thread):
             raise _FailedError("newer", **self._newer(self.version))
         if state == "damaged":
             raise _FailedError(
-                "damaged", path=self.archive, file="", explorer_opens=row["explorer_opens"]
+                "damaged",
+                path=self.archive,
+                file="",
+                explorer_opens=row["explorer_opens"],
+                unreadable=row["unreadable"],
             )
         if state == "plain":
             target = self.target or _proposal(self.context.in_use())
@@ -818,10 +1009,10 @@ class _Job(threading.Thread):
 
     def _reason(self, failure: Exception) -> tuple[str, dict[str, Any]]:
         """Name a failure. The copy is looked for first: a disk that left reads as damage."""
-        archive = Path(self.archive).expanduser()
+        archive = _expanded(self.archive)
         key = failure.key if isinstance(failure, BackupError) else ""
         params: dict[str, Any]
-        if not _there(archive) or key == "backup.error.archive_missing":
+        if archive is None or not _there(archive) or key == "backup.error.archive_missing":
             reason, params = "gone", {"path": self.archive}
         elif _disk_full(failure):
             reason, params = "room", self._room()
@@ -831,11 +1022,9 @@ class _Job(threading.Thread):
             reason, params = "newer", self._newer(self.version)
         elif key in _TARGET_REFUSALS:
             reason, params = "target", {"path": self.target}
-        elif (
-            key in _DAMAGED
-            or isinstance(failure, _ZIP_ERRORS)
-            or getattr(failure, "winerror", None) == _WINERROR_BAD_READ
-        ):
+        elif isinstance(failure, OSError) and self._refused_read(failure, archive):
+            reason, params = "damaged", {**self._damage(archive, failure), "unreadable": True}
+        elif key in _DAMAGED or isinstance(failure, _ZIP_ERRORS):
             reason, params = "damaged", self._damage(archive, failure)
         else:
             detail = (
@@ -846,13 +1035,31 @@ class _Job(threading.Thread):
             reason, params = "other", {"detail": printable(detail)}
         return reason, params
 
+    def _refused_read(self, failure: OSError, archive: Path) -> bool:
+        """Whether reading the copy is what failed, and not writing the notes."""
+        if not (
+            getattr(failure, "winerror", None) in _WINERROR_BAD_READ
+            or failure.errno in _ERRNO_BAD_READ
+        ):
+            return False
+        if failure.filename is not None:  # an opening: it names its file
+            return os.path.normcase(str(failure.filename)) == os.path.normcase(str(archive))
+        # The first pass only reads. Later, only the copy itself can tell.
+        return self.current == "checking" or not _readable(archive)
+
     def _room(self) -> dict[str, Any]:
         base = Path(self.target).expanduser()
         try:
             free = shutil.disk_usage(_existing(base)).free
         except OSError:
             free = 0
-        return {"folder": str(base), "needed": self.needed, "free": free}
+        filled = free >= self.needed
+        return {
+            "folder": str(base),
+            "needed": self.needed,
+            "free": free,
+            "filled": filled,
+        }
 
     def _damage(self, archive: Path, failure: Exception) -> dict[str, Any]:
         params = failure.params if isinstance(failure, BackupError) else {}
@@ -860,12 +1067,14 @@ class _Job(threading.Thread):
         if getattr(failure, "key", "") == "backup.error.content_differs":
             name = str(params.get("path", ""))
         elif found := _FILE_IN_MESSAGE.search(str(params.get("detail", failure))):
-            name = found.group(1)
+            with suppress(ValueError, SyntaxError):
+                name = str(ast.literal_eval(found.group(1)))
         row = _describe(archive, counted=False)
         return {
             "path": self.archive,
             "file": printable(name),
             "explorer_opens": row is not None and row["explorer_opens"],
+            "unreadable": False,
         }
 
     def answer(self) -> dict[str, Any]:
@@ -884,6 +1093,8 @@ class _Job(threading.Thread):
         }
         if not running:
             payload.update(self.outcome)
+            if self.left:
+                payload["left"] = self.left
         return payload
 
 
@@ -899,6 +1110,10 @@ def _done(base: Path, result: ImportResult) -> dict[str, Any]:
         "memory": None if result.memory_root is None else str(result.memory_root),
         "files": len(result.manifest.files),
         "missing": {"count": len(missing), "names": missing[:_NAMES_SHOWN]},
+        "renamed": {
+            "count": len(result.renamed),
+            "names": [printable(new) for _old, new in result.renamed[:_NAMES_SHOWN]],
+        },
         "too_long": result.over_path_limit,
     }
 
@@ -940,8 +1155,8 @@ def _start(context: _Context, archive: str, target: str) -> dict[str, Any]:
                 http_status=HTTPStatus.CONFLICT,
             )
         job = _Job(context, archive, target)
-        emergency._SLOT.restore = job
         job.start()
+        emergency._SLOT.restore = job
     return job.answer()
 
 
