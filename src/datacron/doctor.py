@@ -1565,7 +1565,11 @@ def _has_archives(memory_base: Path) -> bool:
 
 
 def _check_backup(
-    vault_root: Path, memory_root: Path | None, *, locale: str = DEFAULT_LOCALE
+    vault_root: Path,
+    memory_root: Path | None,
+    *,
+    locale: str = DEFAULT_LOCALE,
+    read_only: bool = False,
 ) -> DoctorCheck:
     """Report the regular backup of the memory vault, never as an error.
 
@@ -1614,6 +1618,12 @@ def _check_backup(
         summary = " ".join([summary, *sentences])
     command = configure_command(vault_root, memory_root)
     fix_key = f"doctor_check.backup_{state}_fix"
+    # Somebody who chose a delay is not told to run the backup every day.
+    if state == "late" and health.chosen:
+        fix_key = "doctor_check.backup_late_chosen_fix"
+    # The Companion hides its reminder list in read-only mode: no advice may name it.
+    elif state == "late" and read_only:
+        fix_key = "doctor_check.backup_late_read_only_fix"
     if command is None and state in _BACKUP_UNCONFIGURED_STATES:
         fix_key = "backup.notice.invisible_name"
     return DoctorCheck(
@@ -1704,7 +1714,11 @@ async def run_doctor_async(
         locale=active_locale,
     )
     backup_check = await asyncio.to_thread(
-        _check_backup, resolved_vault, check_memory, locale=active_locale
+        _check_backup,
+        resolved_vault,
+        check_memory,
+        locale=active_locale,
+        read_only=active.read_only,
     )
 
     checks = (

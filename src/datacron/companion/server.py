@@ -62,6 +62,7 @@ from datacron.companion.destination import (
     check_backup_destination,
     list_backup_destinations,
     save_backup_destination,
+    save_backup_reminder,
 )
 from datacron.companion.emergency import (
     cancel_emergency_copy,
@@ -170,6 +171,7 @@ _POST_ROUTES: Final[dict[str, PostHandler]] = {
     "/api/backup/verify": verify_companion_backup,
     "/api/backup/destination": save_backup_destination,
     "/api/backup/destination/check": check_backup_destination,
+    "/api/backup/reminder": save_backup_reminder,
     # The emergency copy lasts minutes and is never exclusive: nothing waits for it.
     "/api/emergency/disks": list_emergency_disks,
     "/api/emergency/measure": measure_emergency_copy,
@@ -215,6 +217,7 @@ _EXCLUSIVE_ROUTES: Final[frozenset[str]] = frozenset(
         "/api/sync",
         "/api/backup",
         "/api/backup/destination",
+        "/api/backup/reminder",
         "/api/migrate",
         "/api/compact-memory",
         "/api/mcp-setup",

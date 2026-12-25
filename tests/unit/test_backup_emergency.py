@@ -647,6 +647,7 @@ def test_the_read_from_the_disk_gives_the_ordinary_digest(tmp_path: Path, size: 
 # Names a plain ZIP must survive
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS refuses a name that is not UTF-8")
 def test_a_name_that_is_not_text_does_not_cost_the_plain_copy(
     vaults: Vaults, panel: Path, stick: Path
 ) -> None:

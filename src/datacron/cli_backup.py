@@ -19,6 +19,7 @@ import asyncio
 import ctypes
 import json
 import os
+import sqlite3
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
@@ -43,6 +44,7 @@ from datacron.backup.archive import (
     Problem,
     archive_readable,
     git_repositories,
+    refused_for_length_alone,
 )
 from datacron.backup.configure import (
     Choice,
@@ -73,6 +75,7 @@ from datacron.backup.destinations import (
     suggestions,
 )
 from datacron.backup.layout import (
+    REASON_UNSAFE_NAME,
     VaultSources,
     discover_sources,
     ensure_writable,
@@ -96,6 +99,7 @@ from datacron.backup.settings import (
     MAX_INTERVAL_HOURS,
     ArchiveRecord,
     BackupProfile,
+    forget_reminders,
     local_backups_dir,
     profile_key,
     read_profiles,
@@ -138,12 +142,15 @@ from datacron.core.config import (
 )
 from datacron.core.logger import get_logger
 from datacron.core.paths import (
+    is_over_path_limit,
+    long_paths_off,
+    sidecar_index_db,
     sidecar_vault_config,
     strip_extended_length_prefix,
     strip_prefix_from_error,
 )
 from datacron.core.vault_writer import VaultLockBusyError
-from datacron.indexing.rebuild import rebuild_index_atomic
+from datacron.indexing.rebuild import longest_rebuild_path, rebuild_index_atomic
 from datacron.setup_wizard import (
     CLIENT_CHOICES,
     CLIENT_NONE,
@@ -174,6 +181,7 @@ _LOGGER = get_logger("cli.backup")
 EXIT_BACKUP_INCOMPLETE: Final[int] = 3
 # Another run held the vault: nothing was written, and nothing failed.
 EXIT_BACKUP_BUSY: Final[int] = 4
+_INDEX_PATH_TOO_LONG: Final[str] = "backup.notice.index_path_too_long"
 _PRINTED_CLIENT: Final[str] = "all"
 _PRINTED_SCOPE: Final[str] = "user"
 _SIZE_UNITS: Final[tuple[str, ...]] = ("bytes", "kilobytes", "megabytes", "gigabytes")
@@ -321,7 +329,11 @@ def _show_problems(problems: Sequence[Problem]) -> None:
 
 def _show_problem_rows(problems: Sequence[Problem]) -> None:
     for problem in problems:
-        reason = t(f"cli.backup.reason.{problem.reason}")
+        key = problem.reason
+        # The manifest keeps the reason older releases know; only the words differ.
+        if key == REASON_UNSAFE_NAME and refused_for_length_alone(problem.path):
+            key = "name_too_long"
+        reason = t(f"cli.backup.reason.{key}")
         typer.secho(f"  {printable(f'{problem.role}/{problem.path}')}: {reason}", err=True)
 
 
@@ -475,6 +487,17 @@ def _restored_settings(result: ImportResult) -> Settings:
     )
 
 
+def _index_path_too_long(result: ImportResult) -> bool:
+    """Whether this Windows leaves the index of the restored vault no room."""
+    if not long_paths_off():
+        return False
+    database = sidecar_index_db(
+        result.vault_root, memory_root=result.memory_root or result.vault_root
+    )
+    paths = (result.vault_root, longest_rebuild_path(database))
+    return any(is_over_path_limit(str(path)) for path in paths)
+
+
 def _rebuild(result: ImportResult) -> tuple[int | None, str | None]:
     """Build the index of the restored vault; a failure leaves the restored files in place."""
     try:
@@ -484,6 +507,8 @@ def _rebuild(result: ImportResult) -> tuple[int | None, str | None]:
             rebuild_index_atomic(result.vault_root, settings, config or VaultConfig())
         )
     except Exception as exc:  # the restore succeeded; report and name the command to run
+        if isinstance(exc, OSError | sqlite3.Error) and _index_path_too_long(result):
+            return None, t(_INDEX_PATH_TOO_LONG)
         return None, strip_prefix_from_error(exc)
     return int(stats["reindexed_notes"]), None
 
@@ -562,7 +587,8 @@ def _show_import_warnings(result: ImportResult) -> None:
         params = {"name": printable(name), "other": printable(other)}
         _warn([Notice("backup.notice.folders_merged", params)])
     if result.over_path_limit:
-        _warn([Notice("backup.notice.long_paths", {"count": result.over_path_limit})])
+        key = "long_paths" if result.restored else "long_paths_expected"
+        _warn([Notice(f"backup.notice.{key}", {"count": result.over_path_limit})])
     if manifest.pending_operation:
         _warn([Notice("backup.notice.restored_pending")])
         if result.restored:
@@ -583,7 +609,10 @@ def _show_restored(
     if index_error is None:
         typer.echo(t("cli.backup.indexed", count=notes))
     else:
-        _warn([Notice("backup.notice.index_failed", {"detail": index_error})])
+        # The cause Datacron names itself is a whole sentence; anything else is a detail.
+        named = index_error == t(_INDEX_PATH_TOO_LONG)
+        failed = Notice("backup.notice.index_failed", {"detail": index_error})
+        _warn([Notice(_INDEX_PATH_TOO_LONG) if named else failed])
         _show_command(("datacron", "reindex"), result.vault_root, result.memory_root)
     for message in client_messages:
         typer.secho(message, fg=typer.colors.YELLOW, err=True)
@@ -947,7 +976,7 @@ def configure_command(
         _confirm_picked(folder, picked=picked and not assume_yes)
         if unreadable:
             _set_aside_unreadable()
-        marker, same_folder = mark_chosen(held, folder)
+        marker, same_folder, carried = mark_chosen(held, folder)
         chosen = Choice(
             folder,
             with_history,
@@ -957,6 +986,7 @@ def configure_command(
             marker,
             sources.include_documents,
             histories,
+            None if held is None else held.reminder_days,
         )
         profile = store_choice(
             key,
@@ -966,6 +996,7 @@ def configure_command(
             expected_hash=read_hash,
             replacing=[old for old, _profile in replaced],
             same_folder=same_folder,
+            carried=carried,
         )
         typer.echo(t("cli.backup.configured", path=folder))
         _warn_dropped_folders(previous, sources)
@@ -1593,6 +1624,8 @@ def schedule_command(
             else:
                 scheduler.register_task(at, runner=_SCHEDULE_RUNNER)
                 typer.echo(t("cli.backup.scheduled", name=scheduler.TASK_NAME, at=at))
+                # A daily run must be seen to stop: the daily rule applies again.
+                forget_reminders()
             return
         if remove:
             typer.echo(t("cli.backup.remove_manually"))
@@ -1600,6 +1633,7 @@ def schedule_command(
         key = "cli.backup.launchd_entry" if _platform() == "darwin" else "cli.backup.cron_entry"
         typer.echo(t(key))
         typer.echo(scheduler.manual_entry(at, _platform()))
+        forget_reminders()
 
 
 def restore_command() -> None:

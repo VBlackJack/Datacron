@@ -18,10 +18,8 @@ from __future__ import annotations
 import hashlib
 import sys
 import zipfile
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
@@ -162,10 +160,8 @@ def test_a_linked_folder_met_by_a_lock_is_named_without_the_prefix(
 ) -> None:
     source = make_vaults(tmp_path / "s")
 
-    @contextmanager
-    def linked(*_args: Any, **_kwargs: Any) -> Iterator[None]:
+    def linked(*_args: Any, **_kwargs: Any) -> NoReturn:
         raise LinkedPathError(f"Linked path component is forbidden: {_PREFIX}C:\\Documents")
-        yield
 
     monkeypatch.setattr(archive_module, "hold_sidecar_lock", linked)
 

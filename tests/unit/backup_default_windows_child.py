@@ -19,8 +19,8 @@ Windows left at its default gives every program. The registry is never touched.
 
 from __future__ import annotations
 
-import _winapi
 import ctypes
+import json
 import os
 import sys
 import zipfile
@@ -28,6 +28,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
 from datacron.backup import BackupError
 from datacron.backup import restore as restore_module
@@ -35,9 +36,11 @@ from datacron.backup.archive import snapshot_vault, verify_archive, write_archiv
 from datacron.backup.layout import discover_sources
 from datacron.backup.restore import import_archive
 from datacron.backup.runner import verify_named_archive
+from datacron.cli import app
 from datacron.cli_backup import _count_secrets, _say_what_a_run_takes
 from datacron.core.config import Settings
 from datacron.core.paths import is_over_path_limit
+from datacron.i18n import t
 from datacron.migration import TOMBSTONE_PREFIX
 
 from .backup_vaults import Vaults, make_vaults
@@ -50,12 +53,20 @@ _PEB_BIT_FIELD = 3
 
 
 def _turn_long_paths_off() -> None:
-    ntdll = ctypes.WinDLL("ntdll")
-    ntdll.RtlGetCurrentPeb.restype = ctypes.c_void_p
-    ntdll.RtlAreLongPathsEnabled.restype = ctypes.c_ubyte
-    field = ctypes.c_ubyte.from_address(ntdll.RtlGetCurrentPeb() + _PEB_BIT_FIELD)
-    field.value &= ~_LONG_PATHS_BIT & 0xFF
-    assert ntdll.RtlAreLongPathsEnabled() == 0
+    if sys.platform == "win32":
+        ntdll = ctypes.WinDLL("ntdll")
+        ntdll.RtlGetCurrentPeb.restype = ctypes.c_void_p
+        ntdll.RtlAreLongPathsEnabled.restype = ctypes.c_ubyte
+        field = ctypes.c_ubyte.from_address(ntdll.RtlGetCurrentPeb() + _PEB_BIT_FIELD)
+        field.value &= ~_LONG_PATHS_BIT & 0xFF
+        assert ntdll.RtlAreLongPathsEnabled() == 0
+
+
+def _junction(link: Path, target: Path) -> None:
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
 
 
 def _wide(path: Path) -> Path:
@@ -198,7 +209,7 @@ def long_archive_path(root: Path) -> None:
     verify_named_archive(str(far))
     # A link given as a target is seen, however long its path.
     link = root / ("z" * 120) / ("j" * 130)
-    _winapi.CreateJunction(str(_wide(root / "s")), str(_wide(link)))
+    _junction(_wide(link), _wide(root / "s"))
     with pytest.raises(BackupError) as refused:
         import_archive(far, link, None, Settings())
     os.rmdir(_wide(link))
@@ -422,6 +433,34 @@ def two_unit_characters(root: Path) -> None:
     assert refused.value.key == "backup.error.target_not_empty"
 
 
+def index_too_long(root: Path) -> None:
+    """A restored folder that leaves the search index no room is named as the cause."""
+    vaults = make_vaults(root / "s")
+    vaults.write("_memory/short.md", "# Short\n")
+    archive = root / "a.zip"
+    with snapshot_vault(vaults.sources()) as snapshot:
+        write_archive(snapshot, archive, include_history=False)
+
+    # No room for the index file and its temporary name, then the folder itself too long.
+    for stem, length in (("b", 200), ("c", 300)):
+        for form in ("text", "json"):
+            target = root / f"{stem}-{form}"
+            target = target / ("d" * (length - len(str(target)) - 1))
+            assert len(str(target)) == length
+            arguments = ["import", str(archive), "--vault", str(target)]
+            if form == "json":
+                arguments.append("--json")
+
+            done = CliRunner().invoke(app, arguments)
+
+            assert done.exit_code == 0, (done.output, done.exception)
+            sentence = t("backup.notice.index_path_too_long")
+            if form == "json":
+                assert json.loads(done.stdout)["index_error"] == sentence, done.stdout
+            else:
+                assert sentence in done.output, done.output
+
+
 def _control(root: Path) -> None:
     """Turn long paths off, and show that a long plain path is refused from here on."""
     _turn_long_paths_off()
@@ -440,7 +479,13 @@ def main() -> None:
         _control(root)
         round_trip(root, dual=name.endswith("dual"))
     else:
-        early = (failed_import, long_archive_path, before_a_run, files_over_the_limit)
+        early = (
+            failed_import,
+            long_archive_path,
+            before_a_run,
+            files_over_the_limit,
+            index_too_long,
+        )
         # The vaults of the others are made while long paths are still on.
         late = (
             deep_memory_root,

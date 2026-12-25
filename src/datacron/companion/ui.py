@@ -672,6 +672,11 @@ _HTML_BODY: Final[str] = """
         </div>
         <p class="hint" id="why-backup" hidden></p>
         <p id="backup-result" role="status"></p>
+        <div id="row-backup-remind" hidden>
+          <label for="sel-backup-remind" data-i18n="home.backup_remind_label"></label>
+          <select id="sel-backup-remind" aria-describedby="backup-remind-hint"></select>
+          <p class="hint" id="backup-remind-hint" data-i18n="home.backup_remind_hint"></p>
+        </div>
         <div id="backup-choice" hidden>
           <h3 id="backup-choice-title" tabindex="-1" data-i18n="backups.choose_title"></h3>
           <p class="hint" data-i18n="backups.choose_intro"></p>
@@ -2214,6 +2219,7 @@ async function runAction(btn, fn) {
     document.getElementById("rad-backup-uploads-no"),
     document.getElementById("chk-backup-docs"),
     document.getElementById("chk-backup-yes"),
+    document.getElementById("sel-backup-remind"),
     ...Array.from(document.querySelectorAll(".nav-btn, .list-item"))
   ].filter((el) => el && !el.disabled);
   extraControls.forEach((el) => { el.disabled = true; });
@@ -4940,7 +4946,7 @@ function backupLastCopy(view) {
   const known = backupIsAway(view) && !(copy && copy.check_failed) && !usable &&
     view.last_known;
   if (known && known.other_disk) {
-    return formatText(i18nText("home.backup_last_elsewhere"),
+    return formatText(i18nText("home.backup_last_elsewhere_away"),
       { date: copyWhen(known.date), folder: known.folder });
   }
   if (known) {
@@ -5120,6 +5126,8 @@ function renderBackup(backup, readOnly) {
   document.getElementById("backup-card").hidden = false;
   const status = document.getElementById("backup-status");
   const away = backupIsAway(view);
+  // The server alone says when the reminder the person chose is due.
+  const due = Boolean(view.due);
   const back = !away && view.state === "failed" && Boolean(view.back);
   // Only a failed run interrupts a screen reader; the other states are information.
   if (view.state === "failed" && !away && !back) status.setAttribute("role", "alert");
@@ -5134,7 +5142,10 @@ function renderBackup(backup, readOnly) {
   const runHidden = Boolean(view.command || view.command_hidden || view.state === "no_vault" ||
     readOnly || wayOut === "accept" || wayOut === "destination" || view.unaccepted);
   let text;
-  if (away) {
+  if (due) {
+    text = [i18nText("home.backup_remind_due"),
+      away ? backupAwayText(view, !runHidden, choosable) : ""].filter(Boolean).join(" ");
+  } else if (away) {
     text = backupAwayText(view, !runHidden, choosable);
   } else if (back) {
     text = backupBackText(view);
@@ -5165,12 +5176,14 @@ function renderBackup(backup, readOnly) {
   // Writing the same text again would make a screen reader repeat the alert.
   if (status.textContent !== text) status.textContent = text;
   // A failed check of a copy stays in the badge: it is true with the disk away too.
-  const quiet = (away && "away") || (back && "back");
+  // A due reminder is no failure: it is said as calmly as a folder that is not there.
+  const quiet = (due && "late") || (away && "away") || (back && "back");
   const [kind, word] = quiet && !(view.last_copy && view.last_copy.check_failed)
     ? ["info", quiet] : backupBadge(view);
   setBadge(document.getElementById("backup-badge"), kind || "info",
     kind && !PANEL_STOPPED ? i18nText("home.backup_badge_" + word) : "");
-  document.getElementById("backup-card").setAttribute("data-state", away ? "away" : view.state);
+  document.getElementById("backup-card").setAttribute("data-state",
+    (due && "due") || (away && "away") || view.state);
   setLine("backup-destination", backupDestinationText(view));
   setLine("backup-last", backupLastCopy(view));
   let scope = view.documents_pending ? i18nText("home.backup_docs_pending") : "";
@@ -5203,8 +5216,11 @@ function renderBackup(backup, readOnly) {
   run.hidden = runHidden;
   const retry = view.state === "failed" && !away && !back;
   run.textContent = i18nText(retry ? "home.backup_retry" : "home.backup_run");
-  run.className = !away && (BACKUP_ATTENTION.includes(view.state) || view.documents_pending)
-    ? "btn btn-primary" : "btn";
+  // A folder chosen and never written to: running is the next thing to do. A reminder
+  // that is due makes it so with the disk away too.
+  const next = BACKUP_ATTENTION.includes(view.state) || view.state === "waiting" ||
+    view.documents_pending;
+  run.className = due || (!away && next) ? "btn btn-primary" : "btn";
   // What to do with the disk is read with the button, before it is pressed.
   if (view.away) {
     run.dataset.describedBy = "backup-status";
@@ -5227,6 +5243,8 @@ function renderBackup(backup, readOnly) {
   if (!choosable) forgetBackupChoice();
   // A row whose button is hidden would still leave its gap in the card.
   const listable = BACKUP_LIST_STATES.includes(view.state);
+  BACKUP_REMINDER = (choosable && listable && view.reminder) || null;
+  renderBackupReminder();
   document.getElementById("row-backup-list").hidden = !listable;
   // An open list would keep its rows and command with no button left to close it.
   if (!listable) forgetBackupList();
@@ -5250,6 +5268,55 @@ let BACKUP_CHOICE_OPENER = "btn-backup-choose";
 const BACKUP_OPENERS = ["btn-backup-accept", "btn-backup-choose"];
 // The check is no longer that of the settings: it runs again and asks for a new yes.
 const BACKUP_CHECK_AGAIN = ["choice_changed", "backup_settings_changed"];
+// The lines of the reminder list of the card and the one selected, when it can be changed.
+let BACKUP_REMINDER = null;
+
+// The page computes no delay: the server sends the lines to show.
+function renderBackupReminder() {
+  const reminder = BACKUP_REMINDER;
+  // A change while a folder is under review would ask for that review again.
+  document.getElementById("row-backup-remind").hidden =
+    !reminder || !document.getElementById("backup-choice").hidden;
+  if (!reminder) return;
+  const value = (days) => days === null ? "" : String(days);
+  const list = document.getElementById("sel-backup-remind");
+  list.replaceChildren(...reminder.options.map((line) => {
+    const option = document.createElement("option");
+    option.value = value(line.value);
+    // A line without days says that nothing is chosen.
+    option.textContent = line.value === 0 ? i18nText("home.backup_remind_never")
+      : line.days === null ? i18nText("home.backup_remind_unset")
+        : pluralText("home.backup_remind_days", line.days, {});
+    return option;
+  }));
+  list.value = value(reminder.selected);
+}
+
+// Saved on change, as the language is: a refusal puts the former line back.
+async function saveBackupReminder() {
+  const list = document.getElementById("sel-backup-remind");
+  const days = list.value === "" ? null : Number(list.value);
+  try {
+    await apiCall("/api/backup/reminder", "POST",
+      { days: days, vault: BACKUP_REMINDER.vault });
+  } catch (err) {
+    // A backup removed elsewhere, or a panel moved to other notes: the card is read
+    // again, and the refusal stays the answer.
+    if (err.code === "reminder_gone" || err.code === "reminder_other_vault") {
+      await refreshState().catch(() => {});
+    }
+    renderBackupReminder();
+    throw err;
+  }
+  let stale = "";
+  try {
+    await refreshState();
+  } catch (err) {
+    stale = i18nText("vaults.page_not_reloaded");
+  }
+  setStatus([i18nText("home.backup_remind_saved"), stale].filter(Boolean).join(" "),
+    stale ? "warn" : undefined);
+}
 
 function forgetBackupReview() {
   BACKUP_REVIEW = null;
@@ -5271,6 +5338,7 @@ function forgetBackupChoice() {
   document.getElementById("inp-backup-dest").value = "";
   document.getElementById("backup-dest-rows").replaceChildren();
   document.getElementById("btn-backup-dest-again").hidden = true;
+  renderBackupReminder();
 }
 
 function closeBackupChoice() {
@@ -5287,6 +5355,7 @@ function openBackupChoice(openerId) {
   const field = document.getElementById("inp-backup-dest");
   field.value = view.destination ? view.destination.path : "";
   document.getElementById("backup-choice").hidden = false;
+  renderBackupReminder();
   BACKUP_OPENERS.forEach((id) => {
     document.getElementById(id).setAttribute("aria-expanded", "true");
   });
@@ -5310,7 +5379,7 @@ async function loadBackupProposals(again) {
     out = await apiCall("/api/backup/destinations", "GET", null, true);
   } catch (err) {
     if (asked === BACKUP_CHOICE_ASKED) {
-      if (again) status.textContent = "";
+      if (again) status.textContent = i18nText("app.load_failed");
       // Kept: a card drawn again must not say that a search is still running.
       BACKUP_CHOICE = { failed: true };
       renderBackupProposals();
@@ -5457,6 +5526,7 @@ function backupReviewFacts(review) {
       ? pluralText("backups.review_other_disk", review.other_disk.count, {}) : "",
     pluralText("backups.review_files", review.files, { size: archiveSize(review.bytes) }),
     say("backups.review_kept", { count: review.kept }),
+    review.reminder ? say("backups.review_reminder", { count: review.reminder }) : "",
     say("backups.review_" + review.kind)
   ];
   if (review.synced) {
@@ -5577,6 +5647,8 @@ async function saveBackupFolder() {
 }
 
 function wireBackupChoice() {
+  document.getElementById("sel-backup-remind").addEventListener("change",
+    () => runAction(null, saveBackupReminder));
   BACKUP_OPENERS.forEach((id) => {
     document.getElementById(id).addEventListener("click", () => {
       if (!BUSY) openBackupChoice(id);
