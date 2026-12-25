@@ -420,6 +420,7 @@
       "port_help": "Port TCP localhost (0 choisit un port libre éphémère).",
       "no_window_help": "Démarre le serveur Companion sans ouvrir de fenêtre de bureau.",
       "preset_vault_help": "Vault qui remplit un profil Companion qui n'en désigne encore aucun ; un vault enregistré est conservé. Avec --memory-vault, le vault mémoire est rempli en même temps.",
+      "preset_language_help": "Langue (en ou fr) du panneau tant que son profil n'en désigne aucune ; une langue choisie dans le panneau est conservée. DATACRON_LANG passe avant.",
       "preset_conflict": "--vault et --preset-vault ne peuvent pas être combinés.",
       "switch_to_preset_help": "Avec --preset-vault : remplace aussi un vault enregistré s'il est différent.",
       "switch_requires_preset": "--switch-to-preset exige --preset-vault.",

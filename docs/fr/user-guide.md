@@ -426,6 +426,21 @@ un peu :
 
 Les messages MCP sont toujours en anglais. Le Companion a son propre réglage de langue.
 
+## Langue du Companion
+
+Choisis-la dans la liste **Langue** du panneau : le choix est enregistré et l'emporte
+toujours, en lecture seule aussi. Tant que le profil Companion ne désigne aucune langue, le
+panneau prend la première de celles-ci, et l'anglais quand aucune ne dit le français :
+
+1. `DATACRON_LANG`, quand elle est définie ;
+2. la langue de l'installeur Windows, quand le panneau est ouvert par son raccourci ou sa
+   dernière page ;
+3. la langue du système : la langue d'affichage de Windows, ou `LC_ALL`, `LC_MESSAGES` ou
+   `LANG` ailleurs.
+
+Ouvrir le panneau n'écrit rien pour cela. Quand le profil est enregistré, au lancement qui
+retient ton vault par exemple, il garde la langue affichée.
+
 ## Pour aller plus loin
 
 - [Guide d'installation et de configuration](setup.md)
