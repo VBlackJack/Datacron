@@ -203,6 +203,9 @@ Source: "..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; DestName: "THIRD-PARTY-N
 Source: "{#RipgrepPath}"; DestDir: "{app}\ripgrep"; DestName: "rg.exe"; Flags: ignoreversion
 Source: "{#RipgrepNoticesPath}"; DestDir: "{app}\ripgrep"; DestName: "THIRD-PARTY-NOTICES.txt"; Flags: ignoreversion
 #endif
+; The installer keeps a copy of itself: the emergency copy puts it on the disk, for a computer
+; with no network. The uninstaller removes it with the other files.
+Source: "{srcexe}"; DestDir: "{app}"; DestName: "Datacron-Setup.exe"; Flags: external ignoreversion; Check: InstallerRunsFromElsewhere
 
 [Icons]
 Name: "{group}\Datacron Companion"; Filename: "{app}\datacron.exe"; Parameters: "{code:CompanionShortcutParameters}"
@@ -318,6 +321,13 @@ function GetFinalPathNameByHandleW(
 
 function CloseHandle(ObjectHandle: THandle): BOOL;
   external 'CloseHandle@kernel32.dll stdcall';
+
+{ False when this installer is the kept copy itself: a file cannot be copied over itself. }
+function InstallerRunsFromElsewhere: Boolean;
+begin
+  Result := CompareText(ExpandConstant('{srcexe}'),
+    ExpandConstant('{app}\Datacron-Setup.exe')) <> 0;
+end;
 
 function CommandLineSwitchPresent(const Name: String): Boolean;
 var

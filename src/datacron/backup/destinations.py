@@ -20,13 +20,16 @@ server, is never waited for longer than a set time.
 
 from __future__ import annotations
 
+import asyncio
 import ctypes
 import os
 import re
+import shutil
 import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
 from itertools import pairwise
@@ -34,21 +37,28 @@ from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any, Final, Literal, TypeVar, cast
 from uuid import uuid4
 
-from datacron.backup import BackupError
+from datacron.backup import BackupError, printable
 from datacron.backup.layout import ensure_allowed_path
 from datacron.core.paths import is_within, strip_extended_length_prefix
+from datacron.i18n import t
 
 __all__ = [
     "ABSENT_WINERRORS",
     "ASKED_LOOK_SECONDS",
     "BACKUPS_SUBFOLDER",
+    "FAT_SYSTEMS",
+    "KIND_DRIVE",
+    "KIND_REMOVABLE",
     "MARKER_NAME",
     "ONEDRIVE_SHORTCUT",
+    "DiskInReach",
     "FolderLook",
     "Suggestion",
     "begin_look",
     "bounded_look",
     "check_destination",
+    "disk_label",
+    "disks_in_reach",
     "fixed_drives",
     "is_absent_winerror",
     "is_network_path",
@@ -67,6 +77,7 @@ __all__ = [
     "same_volume",
     "suggestions",
     "unreachable_folder",
+    "volume_name",
 ]
 
 BACKUPS_SUBFOLDER: Final[str] = "Datacron Backups"
@@ -141,6 +152,76 @@ _UNSIGNED_MASK: Final[int] = 0xFFFFFFFF
 _Seen = TypeVar("_Seen")
 DriveLister = Callable[[], Sequence[Path]]
 FolderLook = Literal["ready", "absent", "unknown"]
+
+# The file systems of a stick that cannot hold a file above 4 GiB.
+FAT_SYSTEMS: Final[frozenset[str]] = frozenset({"FAT", "FAT32", "MSDOS", "VFAT"})
+# Buses of a disk that a person can unplug: IEEE 1394, USB and SD. MMC is left out: it
+# is the inner disk of small tablets.
+_PORTABLE_BUSES: Final[frozenset[int]] = frozenset({4, 7, 12})
+_IOCTL_STORAGE_QUERY_PROPERTY: Final[int] = 0x002D1400
+_BUS_TYPE_OFFSET: Final[int] = 28
+_DESCRIPTOR_BYTES: Final[int] = 1024
+_QUERY_BYTES: Final[int] = 12
+_FILE_SHARE_READ_WRITE: Final[int] = 0x3
+_OPEN_EXISTING: Final[int] = 3
+_VOLUME_NAME_CHARS: Final[int] = 261
+_FILE_READ_ONLY_VOLUME: Final[int] = 0x00080000
+# Outside Windows, the file systems of a real disk. A network share and a cloud drive
+# mounted as a folder have others, and are never listed.
+_DISK_SYSTEMS: Final[frozenset[str]] = frozenset(
+    {
+        "apfs",
+        "btrfs",
+        "exfat",
+        "ext2",
+        "ext3",
+        "ext4",
+        "f2fs",
+        "fuseblk",
+        "hfs",
+        "hfsplus",
+        "iso9660",
+        "msdos",
+        "ntfs",
+        "ntfs3",
+        "udf",
+        "ufs",
+        "vfat",
+        "xfs",
+    }
+)
+_MOUNT_COMMAND: Final[str] = "/sbin/mount"
+_DISKUTIL_COMMAND: Final[str] = "/usr/sbin/diskutil"
+_PROC_MOUNTS: Path = Path("/proc/mounts")
+# A part of a path of ``/sys`` that says the disk hangs on a USB port.
+_USB_PART: Final[re.Pattern[str]] = re.compile(r"usb\d+")
+_MOUNT_SECONDS: Final[float] = 5.0
+# Device, folder, file system and options.
+_MOUNT_FIELDS: Final[int] = 4
+_MAC_MOUNT_LINE: Final[re.Pattern[str]] = re.compile(r"^.+? on (.+) \(([^)]*)\)$")
+# How /proc/mounts writes a space, a tab, a newline and a backslash.
+_MOUNT_ESCAPE: Final[re.Pattern[str]] = re.compile(r"\\([0-7]{3})")
+# Where each person's disks are mounted, one level below; "/Volumes" on a Mac.
+_MEDIA_ROOTS: tuple[Path, ...] = (Path("/media"), Path("/run/media"))
+_VOLUMES_ROOT: Path = Path("/Volumes")
+_MANUAL_ROOT: Path = Path("/mnt")
+
+
+@dataclass(frozen=True, slots=True)
+class DiskInReach:
+    """A disk of this computer that could be taken away with a copy on it."""
+
+    root: Path
+    # The name a person gave to the disk; empty when it has none.
+    name: str
+    # The drive letter with its colon; empty outside Windows.
+    letter: str
+    system: str
+    free: int
+    # Whether it can be unplugged; otherwise it is perhaps inside this computer.
+    removable: bool
+    # ``vault``, ``read_only``, ``policy``, ``synced``, or empty when it can receive.
+    refused: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -406,6 +487,305 @@ def _onedrive_rows(environ: Mapping[str, str]) -> list[Suggestion]:
                 seen.add(_spelled(item.path))
                 rows.append(Suggestion(item.kind, item.path / BACKUPS_SUBFOLDER))
     return rows
+
+
+def _platform() -> str:
+    return sys.platform
+
+
+def volume_name(root: Path) -> tuple[str, str, int] | None:
+    """Return the name, file system and flags of a Windows volume, or ``None``."""
+    if sys.platform == "win32":
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        name = ctypes.create_unicode_buffer(_VOLUME_NAME_CHARS)
+        system = ctypes.create_unicode_buffer(_VOLUME_NAME_CHARS)
+        flags = ctypes.c_uint32()
+        if kernel32.GetVolumeInformationW(
+            f"{root.drive}\\",
+            name,
+            _VOLUME_NAME_CHARS,
+            None,
+            None,
+            ctypes.byref(flags),
+            system,
+            _VOLUME_NAME_CHARS,
+        ):
+            return name.value, system.value, flags.value
+    return None
+
+
+def _bus_type(root: Path) -> int:
+    """Return the bus of the disk behind a letter, 0 when unknown; no right is needed."""
+    if sys.platform == "win32":
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.restype = ctypes.c_void_p
+        handle = kernel32.CreateFileW(
+            f"\\\\.\\{root.drive}",
+            0,
+            _FILE_SHARE_READ_WRITE,
+            None,
+            _OPEN_EXISTING,
+            0,
+            None,
+        )
+        if handle is None or handle == ctypes.c_void_p(-1).value:
+            return 0
+        try:
+            # StorageDeviceProperty, PropertyStandardQuery.
+            query = ctypes.create_string_buffer(_QUERY_BYTES)
+            answer = ctypes.create_string_buffer(_DESCRIPTOR_BYTES)
+            returned = ctypes.c_uint32()
+            if kernel32.DeviceIoControl(
+                ctypes.c_void_p(handle),
+                _IOCTL_STORAGE_QUERY_PROPERTY,
+                query,
+                _QUERY_BYTES,
+                answer,
+                _DESCRIPTOR_BYTES,
+                ctypes.byref(returned),
+                None,
+            ):
+                field = answer.raw[_BUS_TYPE_OFFSET : _BUS_TYPE_OFFSET + 4]
+                return int.from_bytes(field, "little")
+        finally:
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+    return 0
+
+
+def disk_label(name: str, letter: str, *, removable: bool, locale: str) -> str:
+    """Name a disk as File Explorer does: "BACKUP (H:)", "USB stick (E:)" without a name."""
+    kind = "disk_stick" if removable else "disk_unnamed"
+    shown = printable(name) or t(f"backup.emergency.{kind}", locale=locale)
+    return f"{shown} ({letter})" if letter else shown
+
+
+def _refusal_of(root: Path, vault_roots: Sequence[Path], *, read_only: bool) -> str:
+    if any(same_volume(root, vault) for vault in vault_roots):
+        return "vault"
+    if read_only:
+        return "read_only"
+    try:
+        check_destination(root, vault_roots)
+    except BackupError:
+        return "policy"
+    return "synced" if is_synced_for_panel(root) else ""
+
+
+def _see_windows_disk(
+    root: Path, vault_roots: Sequence[Path], *, stick: bool
+) -> DiskInReach | None:
+    """Read one disk; ``None`` for one that is empty, locked or otherwise unreadable."""
+    try:
+        facts = volume_name(root)
+        if facts is None:
+            return None
+        name, system, flags = facts
+        return DiskInReach(
+            root=root,
+            name=name,
+            letter=root.drive,
+            system=system,
+            free=shutil.disk_usage(root).free,
+            removable=stick or _bus_type(root) in _PORTABLE_BUSES,
+            refused=_refusal_of(root, vault_roots, read_only=bool(flags & _FILE_READ_ONLY_VOLUME)),
+        )
+    except (OSError, ValueError):
+        return None
+
+
+async def _run_command(*command: str) -> str:
+    """Return what a command of macOS says."""
+    process = await asyncio.create_subprocess_exec(
+        *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
+    )
+    try:
+        out, _err = await asyncio.wait_for(process.communicate(), _MOUNT_SECONDS)
+    finally:
+        with suppress(ProcessLookupError):
+            process.kill()
+    return out.decode("utf-8", "replace")
+
+
+def _mount_table() -> dict[str, tuple[str, bool]]:
+    """Return ``{folder: (file system, read only)}`` of what is mounted, outside Windows."""
+    table: dict[str, tuple[str, bool]] = {}
+    try:
+        if _platform() == "darwin":
+            for line in asyncio.run(_run_command(_MOUNT_COMMAND)).split("\n"):
+                found = _MAC_MOUNT_LINE.match(line)
+                if found:
+                    options = [part.strip() for part in found.group(2).split(",")]
+                    table[found.group(1)] = (options[0], "read-only" in options)
+        else:
+            for line in _PROC_MOUNTS.read_text(errors="replace").split("\n"):
+                fields = line.split(" ")
+                if len(fields) >= _MOUNT_FIELDS:
+                    folder = _MOUNT_ESCAPE.sub(lambda code: chr(int(code.group(1), 8)), fields[1])
+                    table[folder] = (fields[2], "ro" in fields[3].split(","))
+    except (OSError, TimeoutError):
+        return {}
+    return table
+
+
+def _sys_block(name: str) -> Path:
+    """Return the folder of ``/sys`` that describes the block device ``name``."""
+    return Path("/sys/class/block") / name
+
+
+def _device_of(folder: Path) -> str | None:
+    """Return the device Linux mounted on ``folder``, the last one when stacked."""
+    try:
+        lines = _PROC_MOUNTS.read_text(errors="replace").split("\n")
+    except OSError:
+        return None
+    device = None
+    for line in lines:
+        fields = line.split(" ")
+        if len(fields) >= _MOUNT_FIELDS:
+            mounted = _MOUNT_ESCAPE.sub(lambda code: chr(int(code.group(1), 8)), fields[1])
+            if mounted == str(folder):
+                device = fields[0]
+    return device
+
+
+def _mac_says_portable(folder: Path) -> bool | None:
+    try:
+        said = asyncio.run(_run_command(_DISKUTIL_COMMAND, "info", str(folder)))
+    except (OSError, TimeoutError):
+        return None
+    facts = {
+        key.strip(): value.strip()
+        for key, _colon, value in (line.partition(":") for line in said.split("\n"))
+    }
+    if facts.get("Protocol") == "Disk Image":
+        return False
+    if (
+        facts.get("Protocol") == "USB"
+        or facts.get("Device Location") == "External"
+        or facts.get("Removable Media") == "Removable"
+    ):
+        return True
+    known = {"Protocol", "Device Location", "Removable Media"}
+    return False if known & set(facts) else None
+
+
+def _system_says_portable(folder: Path) -> bool | None:
+    """Return whether the system calls the disk on ``folder`` removable; ``None`` unknown."""
+    if _platform() == "darwin":
+        return _mac_says_portable(folder)
+    device = _device_of(folder)
+    if device is None or not Path(device).is_absolute():
+        return None
+    node = _sys_block(os.path.basename(os.path.realpath(device)))
+    try:
+        # An encrypted disk is a mapping: the disk that carries it is under "slaves".
+        below = node / "slaves"
+        while below.is_dir() and (carriers := sorted(below.iterdir())):
+            node, below = carriers[0], carriers[0] / "slaves"
+        node = node.resolve()
+        if (node / "partition").exists():
+            node = node.parent
+        flag = (node / "removable").read_text(encoding="ascii", errors="replace").strip()
+    except OSError:
+        return None
+    return flag == "1" or any(_USB_PART.fullmatch(part) for part in node.parts)
+
+
+def _can_be_taken_away(folder: Path) -> bool:
+    """Whether the disk mounted on ``folder`` may be chosen for the person.
+
+    What the system says wins. When it says nothing, only a disk that the desktop of
+    Linux mounted by itself counts; anything else is "perhaps inside this computer".
+    """
+    said = _system_says_portable(folder)
+    if said is not None:
+        return said
+    return any(folder.is_relative_to(root) for root in _MEDIA_ROOTS)
+
+
+def _children(folder: Path) -> list[Path]:
+    try:
+        return sorted(
+            child for child in folder.iterdir() if child.is_dir() and not child.is_symlink()
+        )
+    except OSError:
+        return []
+
+
+def _mounted_disks(vault_roots: Sequence[Path]) -> list[DiskInReach]:
+    """List the disks mounted under the usual folders of macOS or Linux, one level."""
+    if _platform() == "darwin":
+        parents = [_VOLUMES_ROOT]
+    else:
+        # /media and /run/media hold one folder per person, that person's disks below.
+        parents = [child for root in _MEDIA_ROOTS for child in _children(root)]
+        parents.append(_MANUAL_ROOT)
+    table = _mount_table()
+    found: list[DiskInReach] = []
+    for folder in (child for parent in parents for child in _children(parent)):
+        held = table.get(str(folder))
+        if held is None or held[0] not in _DISK_SYSTEMS or not os.path.ismount(folder):
+            continue
+        try:
+            free = shutil.disk_usage(folder).free
+            refused = _refusal_of(folder, vault_roots, read_only=held[1])
+            removable = _can_be_taken_away(folder)
+        except (OSError, ValueError):
+            continue
+        found.append(DiskInReach(folder, folder.name, "", held[0], free, removable, refused))
+    # Those that can be taken away first.
+    found.sort(key=lambda disk: not disk.removable)
+    return found
+
+
+def _is_system_disk(root: Path) -> bool:
+    system = os.environ.get("SYSTEMDRIVE", "C:")
+    return str(root).rstrip("\\/").casefold() == system.casefold()
+
+
+def disks_in_reach(
+    vault_roots: Sequence[Path], *, seconds: float, only: str | None = None
+) -> tuple[list[DiskInReach], bool]:
+    """List the disks a copy can be taken away on, and whether some did not answer yet.
+
+    On Windows, only a letter that is a volume of a disk is listed, so never a cloud
+    drive or a share, and never the disk of Windows. Each is read in its own thread:
+    one that does not answer within ``seconds`` is listed when it is asked again. With
+    ``only``, the folder of one disk, no other disk is read nor waited for.
+    """
+    if _platform() != "win32":
+        look = bounded_look(
+            ("mounted", *map(str, vault_roots)),
+            partial(_mounted_disks, vault_roots),
+            seconds=seconds,
+        )
+        mounted = [disk for disk in look or [] if only is None or str(disk.root) == only]
+        return mounted, look is None
+    listed = [(drive, True) for drive in removable_drives()]
+    listed += [(drive, False) for drive in fixed_drives()]
+    roots = tuple(str(root) for root in vault_roots)
+    looks = [
+        _begin_look(
+            ("disk", str(drive), *roots),
+            partial(_see_windows_disk, drive, vault_roots, stick=stick),
+        )
+        for drive, stick in listed
+        if (only is None or str(drive) == only)
+        and not _is_system_disk(drive)
+        and on_disk_volume(drive)
+    ]
+    deadline = time.monotonic() + seconds
+    found: list[DiskInReach] = []
+    waiting = False
+    for thread, answer in looks:
+        thread.join(max(0.0, deadline - time.monotonic()))
+        if not answer:
+            waiting = True
+        elif answer[0] is not None:
+            found.append(answer[0])
+    # Those that can be taken away first.
+    found.sort(key=lambda disk: (not disk.removable, str(disk.root)))
+    return found, waiting
 
 
 def panel_suggestions(

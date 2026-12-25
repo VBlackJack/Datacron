@@ -23,6 +23,7 @@ from collections.abc import Mapping
 from importlib import resources
 from typing import Final
 
+from datacron.backup.emergency import README_NAME
 from datacron.companion.theme import DARK_THEME_COLORS, LAYOUT_TOKENS
 from datacron.companion.wording import ACTOR_CLIENT_NAMES, ACTOR_WORD_KEYS
 from datacron.core.config import INBOX_DEFAULT_LIMIT, INBOX_MAX_LIMIT
@@ -282,6 +283,21 @@ input:disabled, textarea:disabled, select:disabled {
 #backup-question { border: 0; padding: 0; min-width: 0; }
 .choice-btn { width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .nowrap { white-space: nowrap; }
+#emergency-card { overflow-wrap: anywhere; }
+#emergency-view, #emergency-facts, #emergency-disk-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#emergency-disks { border: 0; padding: 0; min-width: 0; }
+#emergency-disk-rows { align-items: flex-start; gap: 4px; }
+#emergency-bar { width: 100%; }
+#emergency-missing { padding-left: 20px; }
+#emergency-now:empty, #emergency-stalled:empty, #emergency-error:empty { position: absolute; }
+#emergency-title:focus-visible, #emergency-now:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
 .step-done::before { content: "\\2713  "; }
 body[data-stopped] [data-retry-btn] { display: none; }
 .mono-box {
@@ -504,6 +520,51 @@ _HTML_BODY: Final[str] = """
           <div class="stat-box">
             <div class="stat-label" data-i18n="home.card_mode"></div>
             <div class="stat-value" id="stat-mode">-</div>
+          </div>
+        </div>
+      </div>
+      <div class="card" id="emergency-card">
+        <h2 data-i18n="emergency.title"></h2>
+        <p class="hint" data-i18n="emergency.intro"></p>
+        <div class="row">
+          <button type="button" class="btn" id="btn-emergency-open" data-always="1"
+            aria-expanded="false"
+            aria-controls="emergency-view" data-i18n="emergency.open"></button>
+        </div>
+        <p id="emergency-read-only" data-i18n="emergency.read_only" hidden></p>
+        <p class="hint" id="why-emergency" hidden></p>
+        <div id="emergency-view" hidden>
+          <h3 id="emergency-title" tabindex="-1"></h3>
+          <p id="emergency-now" class="verdict" role="status" tabindex="-1"></p>
+          <p id="emergency-stalled" role="status"></p>
+          <p id="emergency-error" class="field-error" role="alert"></p>
+          <progress id="emergency-bar" aria-labelledby="emergency-now" hidden></progress>
+          <p id="emergency-amount" hidden></p>
+          <fieldset id="emergency-disks" hidden>
+            <legend data-i18n="emergency.disks_legend"></legend>
+            <div id="emergency-disk-rows"></div>
+          </fieldset>
+          <p id="emergency-missing-title" hidden></p>
+          <ul id="emergency-missing" hidden></ul>
+          <div id="emergency-facts" hidden></div>
+          <p class="hint" id="emergency-typed" hidden></p>
+          <details id="emergency-detail" hidden>
+            <summary data-i18n="backups.details"></summary>
+            <p id="emergency-detail-text"></p>
+          </details>
+          <div class="row">
+            <button type="button" class="btn btn-primary" id="btn-emergency-start" data-always="1"
+              data-i18n="emergency.start" hidden></button>
+            <button type="button" class="btn" id="btn-emergency-stop" data-always="1"
+              hidden></button>
+            <button type="button" class="btn" id="btn-emergency-retry" data-always="1"
+              data-i18n="emergency.retry" hidden></button>
+            <button type="button" class="btn" id="btn-emergency-folders" data-always="1"
+              data-i18n="emergency.folders" hidden></button>
+            <button type="button" class="btn" id="btn-emergency-again" data-always="1"
+              data-i18n="emergency.again" hidden></button>
+            <button type="button" class="btn" id="btn-emergency-close" data-always="1"
+              data-i18n="emergency.close" hidden></button>
           </div>
         </div>
       </div>
@@ -1321,7 +1382,7 @@ const READ_ONLY_REASON_KEY = "app.disabled_read_only";
 // Where the way out of read-only mode is written, each beside the buttons it locks.
 const READ_ONLY_WHY_IDS = [
   "banner-read-only-way", "why-home", "why-backup", "why-backup-verify", "why-vaults",
-  "why-migrate", "why-compaction", "why-inbox", "why-settings"
+  "why-migrate", "why-compaction", "why-inbox", "why-settings", "why-emergency"
 ];
 const PREVIEW_REQUIRED_REASON_KEY = "app.disabled_preview_required";
 const BACKSLASH = "\\\\";
@@ -2067,7 +2128,9 @@ async function runAction(btn, fn) {
   const staleError = document.getElementById("status-error");
   if (staleError) staleError.textContent = "";
   const activeEl = document.activeElement;
-  const buttons = Array.from(document.querySelectorAll("button.btn"));
+  // The emergency copy is never held back by another action.
+  const buttons = Array.from(document.querySelectorAll("button.btn"))
+    .filter((b) => !(b.dataset && b.dataset.always));
   buttons.forEach((b) => { b.disabled = true; });
   const extraControls = [
     document.getElementById("lang-select"),
@@ -5268,9 +5331,23 @@ function backupProposal(row) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "btn choice-btn";
-  button.textContent = formatText(i18nText(row.current
-    ? "backups.choose_row_current" : "backups.choose_row"),
-  { kind: i18nText("backups.kind_" + row.kind), path: row.path });
+  const words = { kind: i18nText("backups.kind_" + row.kind), path: row.path,
+    label: row.label };
+  if (row.label) {
+    // A disk is named as File Explorer names it, its folder below.
+    const name = document.createElement("span");
+    name.className = "list-line";
+    name.textContent = formatText(i18nText(row.current
+      ? "backups.choose_row_named_current" : "backups.choose_row_named"), words);
+    const folder = document.createElement("span");
+    folder.className = "list-line list-meta";
+    folder.textContent = row.path;
+    button.appendChild(name);
+    button.appendChild(folder);
+  } else {
+    button.textContent = formatText(i18nText(row.current
+      ? "backups.choose_row_current" : "backups.choose_row"), words);
+  }
   button.disabled = BUSY;
   button.addEventListener("click", () => {
     // A folder written under a running check would not be the one it answers for.
@@ -5991,6 +6068,604 @@ async function followBackupCheck(name, ask, fromRow) {
   }
 }
 
+// The emergency copy. Its card is in the page whatever the state answers, and its buttons
+// work while another action runs: nothing here goes through runAction, which leaves alone
+// a button marked data-always.
+let EMERGENCY_POLL_MS = 1000;
+// How many times a slow disk is asked for again, and a silent panel before giving up.
+const EMERGENCY_LOOKS = 20;
+const EMERGENCY_LOST_AFTER = 5;
+const EMERGENCY = {
+  open: false, disks: null, measure: null, picked: null, job: null, asked: 0, error: "",
+  starting: false, stopping: false, following: false, lost: false, drawn: ""
+};
+const emergencyPause = () => new Promise((resolve) => setTimeout(resolve, EMERGENCY_POLL_MS));
+
+function emergencyText(key, params) {
+  return formatText(i18nText(key), params || {});
+}
+
+function emergencyError(err) {
+  return err && err.status ? err.message : i18nText("app.no_answer");
+}
+
+// A live line is written only when its words change: it is announced once.
+function sayLine(id, text) {
+  const line = document.getElementById(id);
+  if (line.textContent !== text) line.textContent = text;
+}
+
+function emergencyShow(id, shown) {
+  document.getElementById(id).hidden = !shown;
+}
+
+function emergencyLines(id, lines) {
+  const box = document.getElementById(id);
+  box.replaceChildren(...lines.map((text) => {
+    const line = document.createElement(id === "emergency-missing" ? "li" : "p");
+    line.textContent = text;
+    return line;
+  }));
+  box.hidden = !lines.length;
+}
+
+function chosenDisk() {
+  const rows = ((EMERGENCY.disks || {}).disks || []).filter((disk) => !disk.refused);
+  const has = (id) => rows.some((disk) => disk.id === id);
+  if (has(EMERGENCY.picked)) return EMERGENCY.picked;
+  const offered = (EMERGENCY.disks || {}).chosen;
+  return has(offered) ? offered : null;
+}
+
+// A disk that is perhaps inside the computer and cannot receive the copy is not listed.
+function listedDisks() {
+  return ((EMERGENCY.disks || {}).disks || [])
+    .filter((disk) => disk.removable || !disk.refused);
+}
+
+function diskRowText(disk) {
+  let row = emergencyText("emergency.disk_row",
+    { label: disk.label, free: archiveSize(disk.free) });
+  if (!disk.removable) row = emergencyText("emergency.disk_inside", { row: row });
+  return disk.refused ? emergencyText("emergency.disk_refused",
+    { row: row, why: i18nText("emergency.refused_" + disk.refused) }) : row;
+}
+
+// Drawn again only when a row changes: a radio that holds the focus is left alone.
+function renderEmergencyDisks(shown) {
+  const disks = shown ? listedDisks() : [];
+  emergencyShow("emergency-disks", Boolean(disks.length));
+  const chosen = chosenDisk();
+  const drawn = JSON.stringify(disks.map((disk) => [disk.id, diskRowText(disk)]));
+  const box = document.getElementById("emergency-disk-rows");
+  if (drawn !== EMERGENCY.drawn) {
+    EMERGENCY.drawn = drawn;
+    box.replaceChildren(...disks.map((disk) => {
+      const label = document.createElement("label");
+      label.className = "check-row";
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "emergency-disk";
+      radio.value = disk.id;
+      radio.disabled = Boolean(disk.refused);
+      radio.addEventListener("change", () => {
+        EMERGENCY.picked = disk.id;
+        EMERGENCY.error = "";
+        renderEmergency();
+      });
+      const text = document.createElement("span");
+      text.textContent = diskRowText(disk);
+      label.appendChild(radio);
+      label.appendChild(text);
+      return label;
+    }));
+  }
+  Array.from(box.children || []).forEach((label) => {
+    label.children[0].checked = label.children[0].value === chosen;
+  });
+}
+
+// Only these may pass for the stick or disk that was plugged in.
+function removableDisks() {
+  return listedDisks().filter((disk) => disk.removable);
+}
+
+// Whether one of them can receive the copy.
+function removableReceives() {
+  return removableDisks().some((disk) => !disk.refused);
+}
+
+// Said aloud once the search has ended: what was found, or what to do. A disk inside the
+// computer never hides that no removable one can receive.
+function emergencyFound(chosen) {
+  const removable = removableDisks();
+  if (removable.length && !removableReceives()) {
+    const words = [i18nText("emergency.all_refused")];
+    if (removable.some((disk) => disk.refused === "read_only")) {
+      words.push(i18nText("emergency.switch_hint"));
+    }
+    return words.join(" ");
+  }
+  const usable = listedDisks().filter((disk) => !disk.refused);
+  if (chosen) {
+    return emergencyText("emergency.chosen_disk",
+      { disk: usable.find((disk) => disk.id === chosen).label });
+  }
+  return usable.length ? emergencyText("emergency.choose_disk", { count: usable.length }) : "";
+}
+
+// The typed folder is offered only when the backup card below does take one.
+function typedFolderOffered() {
+  return !document.getElementById("backup-card").hidden &&
+    !document.getElementById("btn-backup-choose").hidden;
+}
+
+// What is true of the chosen disk, when its measure has come.
+function emergencyDiskFacts(chosen) {
+  const facts = [];
+  const measure = EMERGENCY.measure || {};
+  const row = (measure.disks || []).find((item) => item.id === chosen);
+  if (!row) return facts;
+  const disk = listedDisks().find((item) => item.id === chosen);
+  if (row.may_not_fit) {
+    facts.push(emergencyText("emergency.may_" + row.may_not_fit,
+      { free: archiveSize(disk.free) }));
+  }
+  const usual = row.usual;
+  if (!usual) return facts;
+  const date = new Date(usual.date)
+    .toLocaleDateString(document.documentElement.lang || "en");
+  const held = usual.age_days < 1 ? i18nText("emergency.usual_today")
+    : pluralText("emergency.usual", usual.age_days, { date: date });
+  facts.push(held + " " +
+    i18nText("emergency.usual_" + (usual.opens_in_explorer ? "take" : "closed")));
+  return facts;
+}
+
+// Said before the start: what will be copied, and what the person must know.
+function emergencyChoiceFacts() {
+  const look = EMERGENCY.disks;
+  if (!look || look.blocked) return [];
+  const facts = [i18nText("emergency.what")];
+  const present = look.folders.filter((folder) => !folder.missing);
+  if (look.folders.length > 1 && present.length > 1) {
+    facts.push(emergencyText("emergency.two_folders",
+      { folders: present.map((folder) => folder.path).join(", ") }));
+  }
+  look.folders.filter((folder) => folder.missing).forEach((folder) => {
+    facts.push(emergencyText("emergency.folder_missing", { path: folder.path }));
+  });
+  if (look.not_copied.length) {
+    facts.push(emergencyText("emergency.not_copied", { folders: look.not_copied.join(", ") }));
+  }
+  if (listedDisks().some((disk) => disk.refused === "policy")) {
+    facts.push(i18nText("emergency.policy_help"));
+  }
+  const measure = EMERGENCY.measure;
+  if (!measure) {
+    facts.push(i18nText("emergency.measuring"));
+  } else if (!measure.measured) {
+    facts.push(i18nText("emergency.not_measured"));
+  } else {
+    facts.push(pluralText("emergency.size", measure.files,
+      { size: archiveSize(measure.bytes) }));
+    if (measure.minutes) {
+      const [low, high] = measure.minutes;
+      facts.push(emergencyText(low === high ? "emergency.duration_about"
+        : "emergency.duration",
+        { low: low, high: high }));
+    }
+    if (measure.temp.short) {
+      facts.push(emergencyText("emergency.temp_short", { needed: archiveSize(measure.temp.needed),
+        free: archiveSize(measure.temp.free), folder: measure.temp.folder }));
+    }
+  }
+  const chosen = chosenDisk();
+  if (chosen) facts.push(...emergencyDiskFacts(chosen));
+  facts.push(i18nText("emergency.open_to_all"), i18nText("emergency.password"));
+  return facts;
+}
+
+// The first line of an ended copy, and how the status bar says it.
+function emergencyOutcome(job) {
+  if (job.status === "stopped") return [i18nText("emergency.stopped"), false];
+  if (job.status === "failed") return [job.message, true];
+  if (job.missing_total) return [i18nText("emergency.done_incomplete"), "warn"];
+  if (job.checked) return [i18nText("emergency.done"), false];
+  // A system that cannot read from the disk itself has nothing to warn of.
+  return job.can_check === false ? [i18nText("emergency.done_reread"), false]
+    : [i18nText("emergency.done_unchecked"), "warn"];
+}
+
+function emergencyDoneFacts(job) {
+  const facts = [];
+  // Where the disk cannot be read directly, nothing is said of the reading of an
+  // incomplete copy: it would sound finished.
+  if (job.missing_total && !job.checked && job.can_check !== false) {
+    facts.push(i18nText("emergency.done_unchecked"));
+  }
+  facts.push(pluralText("emergency.where", job.copied_files,
+    { size: archiveSize(job.size), folder: job.folder, disk: job.disk_label }));
+  if (job.plain) facts.push(emergencyText("emergency.plain", { file: job.archive }));
+  if (job.aside) {
+    facts.push(pluralText("emergency.aside", job.aside, { file: job.aside_file }));
+  }
+  if (job.aside_stopped) facts.push(i18nText("emergency.aside_stopped"));
+  if (job.unlocked) facts.push(i18nText("emergency.unlocked"));
+  if (job.outside.length) {
+    facts.push(emergencyText("emergency.outside", { paths: job.outside.join(", ") }));
+  }
+  const notCopied = job.not_copied || (EMERGENCY.disks || {}).not_copied || [];
+  if (notCopied.length) {
+    facts.push(emergencyText("emergency.not_copied", { folders: notCopied.join(", ") }));
+  }
+  if (!job.installer && !job.plain) facts.push(i18nText("emergency.no_installer"));
+  facts.push(job.text ? emergencyText("emergency.open_text", { file: EMERGENCY_TEXT_NAME })
+    : emergencyText("emergency.no_text", { file: job.archive }));
+  facts.push(i18nText(job.removable === false ? "emergency.eject_inside" : "emergency.eject"),
+    i18nText("emergency.open_to_all"),
+    i18nText("emergency.password"));
+  return facts;
+}
+
+function emergencyMissing(job) {
+  if (!job.missing_total) return [];
+  const rows = job.missing.map((item) => item.folder
+    ? emergencyText("emergency.missing_folder", { name: item.name }) : item.name);
+  const more = job.missing_total - job.missing.length;
+  if (more > 0) rows.push(pluralText("emergency.missing_more", more, {}));
+  return rows;
+}
+
+function emergencyEndFacts(job) {
+  if (job.status === "done") return emergencyDoneFacts(job);
+  const facts = [];
+  if (job.needed && job.free) {
+    facts.push(emergencyText("emergency.full_need",
+      { needed: archiveSize(job.needed), free: archiveSize(job.free) }));
+  }
+  facts.push(emergencyText("emergency.left_" + job.left, { folder: job.folder }));
+  return facts;
+}
+
+// What the running copy says: the step aloud, the numbers quietly.
+function emergencyProgress(job) {
+  const bar = document.getElementById("emergency-bar");
+  if (job.total) {
+    bar.setAttribute("max", job.total);
+    bar.setAttribute("value", job.done);
+  } else {
+    bar.removeAttribute("value");
+  }
+  if (job.stalled_seconds) {
+    return emergencyText("emergency.stalled_for", { seconds: job.stalled_seconds });
+  }
+  if (!job.total) {
+    return job.files ? pluralText("emergency.files", job.files, {}) : "";
+  }
+  const parts = [emergencyText("emergency.amount",
+    { done: archiveSize(job.done), total: archiveSize(job.total) })];
+  if (job.seconds_left !== null) {
+    parts.push(job.seconds_left < 60 ? i18nText("emergency.left_short")
+      : pluralText("emergency.left", Math.round(job.seconds_left / 60), {}));
+  }
+  return parts.join(" ");
+}
+
+function renderEmergency() {
+  const job = EMERGENCY.job;
+  const look = EMERGENCY.disks || {};
+  const readOnly = Boolean(APP_STATE && APP_STATE.read_only) || look.blocked === "read_only";
+  const shown = EMERGENCY.open && (Boolean(job) || !(APP_STATE && APP_STATE.read_only));
+  const running = Boolean(job) && job.status === "running";
+  const ended = Boolean(job) && !running;
+  const choosing = shown && !job;
+  const open = document.getElementById("btn-emergency-open");
+  open.hidden = readOnly || shown;
+  open.setAttribute("aria-expanded", shown ? "true" : "false");
+  emergencyShow("emergency-read-only", readOnly && !job);
+  emergencyShow("emergency-view", shown);
+  const looking = choosing && !EMERGENCY.error &&
+    (!EMERGENCY.disks || (look.looking && !removableReceives()));
+  const searched = choosing && !looking && Boolean(EMERGENCY.disks) && !look.blocked;
+  const none = searched && !removableDisks().length;
+  const refused = searched && !none && !removableReceives();
+  // Disks that are perhaps inside this computer: listed only when they can receive.
+  const inner = listedDisks().some((disk) => !disk.removable);
+  const lost = running && EMERGENCY.lost;
+  const chosen = choosing && !look.blocked ? chosenDisk() : null;
+  // An ended or running copy is introduced by its own first line.
+  setLine("emergency-title", job ? "" : i18nText("emergency.choose_title"));
+  let now = "";
+  if (lost) {
+    now = emergencyText("emergency.lost", { folder: job.folder });
+  } else if (running) {
+    const step = job.step === "checking" && job.can_check === false ? "rereading" : job.step;
+    now = emergencyText("emergency.step_" + step, { disk: job.disk_label });
+  } else if (ended) {
+    now = emergencyOutcome(job)[0];
+  } else if (looking) {
+    now = i18nText("emergency.looking");
+  } else if (choosing && look.blocked) {
+    now = look.message;
+  } else if (none) {
+    now = i18nText("emergency.none");
+  } else if (choosing && EMERGENCY.disks) {
+    now = emergencyFound(chosen);
+  }
+  sayLine("emergency-now", now);
+  sayLine("emergency-stalled",
+    running && !lost && job.stalled_seconds ? i18nText("emergency.stalled") : "");
+  sayLine("emergency-error", EMERGENCY.error);
+  emergencyShow("emergency-bar", running && !lost);
+  const amount = running && !lost ? emergencyProgress(job) : "";
+  document.getElementById("emergency-amount").textContent = amount;
+  emergencyShow("emergency-amount", Boolean(amount));
+  renderEmergencyDisks(choosing && !look.blocked);
+  let facts = [];
+  if (running) {
+    facts = lost ? [] : [i18nText("emergency.keep_open")];
+  } else if (ended) {
+    facts = emergencyEndFacts(job);
+  } else if (none || ((looking || refused) && inner)) {
+    // No removable disk to take: the stick to plug in first, then what the rows are.
+    facts = none ? [i18nText("emergency.none_hint")] : [];
+    if (inner) facts.push(i18nText("emergency.inside_only"));
+    if (chosen) {
+      facts.push(...emergencyChoiceFacts());
+    } else if (refused && listedDisks().some((disk) => disk.refused === "policy")) {
+      facts.push(i18nText("emergency.policy_help"));
+    }
+  } else if (choosing && !looking) {
+    facts = emergencyChoiceFacts();
+  }
+  emergencyLines("emergency-facts", facts);
+  setLine("emergency-typed", none && !chosen && typedFolderOffered()
+    ? i18nText("emergency.typed_folder") : "");
+  const missing = ended && job.status === "done" ? emergencyMissing(job) : [];
+  setLine("emergency-missing-title",
+    missing.length ? pluralText("emergency.missing", job.missing_total, {}) : "");
+  emergencyLines("emergency-missing", missing);
+  const blocked = choosing && look.blocked ? look.detail || "" : "";
+  const detail = ended ? job.detail || "" : blocked;
+  // The sentence of another failure names its cause already.
+  emergencyShow("emergency-detail", Boolean(detail) && (!ended || job.status === "done" ||
+    ["disk", "other"].includes(job.reason)));
+  document.getElementById("emergency-detail-text").textContent = detail;
+  const start = document.getElementById("btn-emergency-start");
+  start.hidden = !(choosing && !look.blocked && listedDisks().length);
+  start.disabled = EMERGENCY.starting || !chosenDisk();
+  emergencyShow("btn-emergency-again",
+    (choosing && Boolean(EMERGENCY.disks || EMERGENCY.error)) || (running && EMERGENCY.lost));
+  const stop = document.getElementById("btn-emergency-stop");
+  stop.hidden = !(running && !lost && (job.can_stop || job.stopping));
+  stop.disabled = running && (job.stopping || EMERGENCY.stopping);
+  // Beside a finished copy, the button stops only the files that are being added.
+  const beside = running && job.step === "aside";
+  const word = beside ? "emergency.cancel_aside" : "emergency.cancel";
+  const waiting = beside ? "emergency.cancelling_aside" : "emergency.cancelling";
+  stop.textContent = i18nText(stop.disabled ? waiting : word);
+  emergencyShow("btn-emergency-retry", ended && job.status !== "done");
+  emergencyShow("btn-emergency-folders", choosing &&
+    ["profile_damaged", "no_vault", "folders_missing"].includes(look.blocked));
+  emergencyShow("btn-emergency-close", shown && !running);
+}
+
+async function measureEmergency(asked) {
+  let measure;
+  try {
+    measure = await apiCall("/api/emergency/measure", "POST", {}, true);
+  } catch (_err) {
+    // A courtesy: the copy never waits for it.
+    measure = { measured: false };
+  }
+  if (asked !== EMERGENCY.asked) return;
+  EMERGENCY.measure = measure;
+  renderEmergency();
+}
+
+// The disks first, at once; a slow one is asked for again. "kept" is a refusal to leave said.
+async function lookForDisks(kept) {
+  const asked = ++EMERGENCY.asked;
+  EMERGENCY.disks = EMERGENCY.measure = null;
+  EMERGENCY.error = kept || "";
+  renderEmergency();
+  let measuring = false;
+  try {
+    for (let look = 0; look < EMERGENCY_LOOKS; look += 1) {
+      const answer = await apiCall("/api/emergency/disks", "POST", {}, true);
+      if (asked !== EMERGENCY.asked) return;
+      // The last answers of a slow disk are the last word on "looking".
+      if (look === EMERGENCY_LOOKS - 1) answer.looking = false;
+      EMERGENCY.disks = answer;
+      if (answer.job) {
+        adoptEmergencyJob(answer.job);
+        return;
+      }
+      if (!measuring && !answer.blocked) {
+        measuring = true;
+        measureEmergency(asked);
+      }
+      renderEmergency();
+      if (!answer.looking) return;
+      await emergencyPause();
+      if (asked !== EMERGENCY.asked) return;
+    }
+  } catch (err) {
+    if (asked !== EMERGENCY.asked) return;
+    EMERGENCY.error = emergencyError(err);
+    renderEmergency();
+  }
+}
+
+function adoptEmergencyJob(job) {
+  EMERGENCY.job = job;
+  EMERGENCY.open = true;
+  renderEmergency();
+  if (job.status === "running") followEmergency();
+}
+
+function emergencyHoldsFocus() {
+  return document.getElementById("emergency-card").contains(document.activeElement);
+}
+
+// The end is said wherever the person is; the focus moves only if it was in the card.
+async function announceEmergencyEnd(inside) {
+  if (inside) document.getElementById("emergency-now").focus();
+  while (BUSY) await backupPause();
+  if (!EMERGENCY.job || EMERGENCY.job.status === "running") return;
+  const [text, kind] = emergencyOutcome(EMERGENCY.job);
+  setStatus(text, kind);
+}
+
+async function followEmergency() {
+  if (EMERGENCY.following) return;
+  EMERGENCY.following = true;
+  EMERGENCY.lost = false;
+  let failures = 0;
+  let inside = false;
+  while (EMERGENCY.job && EMERGENCY.job.status === "running") {
+    await emergencyPause();
+    let answer = null;
+    try {
+      answer = await apiCall("/api/emergency/progress", "GET", null, true);
+      failures = 0;
+      EMERGENCY.error = "";
+    } catch (err) {
+      failures += 1;
+      EMERGENCY.error = emergencyError(err);
+    }
+    if (!EMERGENCY.job) break;
+    inside = emergencyHoldsFocus();
+    if (answer && answer.status === "none") {
+      EMERGENCY.job = null;
+      EMERGENCY.open = false;
+    } else if (answer) {
+      EMERGENCY.job = answer;
+    }
+    EMERGENCY.lost = failures >= EMERGENCY_LOST_AFTER;
+    renderEmergency();
+    if (EMERGENCY.lost) break;
+  }
+  EMERGENCY.following = false;
+  if (EMERGENCY.job && EMERGENCY.job.status !== "running") {
+    await announceEmergencyEnd(inside);
+  }
+}
+
+async function startEmergency() {
+  const disk = chosenDisk();
+  if (EMERGENCY.starting || !disk) return;
+  EMERGENCY.starting = true;
+  EMERGENCY.error = "";
+  renderEmergency();
+  let job = null;
+  try {
+    job = await apiCall("/api/emergency/start", "POST", { disk: disk }, true);
+  } catch (err) {
+    EMERGENCY.starting = false;
+    if (err.code === "job_running") {
+      // The disks answer names the job: it is followed from there.
+      await lookForDisks();
+    } else if (["disk_left", "profile_damaged", "no_vault", "folders_missing"]
+      .includes(err.code)) {
+      await lookForDisks(emergencyError(err));
+    } else {
+      EMERGENCY.error = emergencyError(err);
+      renderEmergency();
+    }
+    // The button lost the focus while it was disabled.
+    const start = document.getElementById("btn-emergency-start");
+    if (!EMERGENCY.job) {
+      (start.hidden || start.disabled
+        ? document.getElementById("emergency-title") : start).focus();
+    }
+    return;
+  }
+  EMERGENCY.starting = false;
+  EMERGENCY.stopping = false;
+  EMERGENCY.asked += 1;
+  adoptEmergencyJob(job);
+  document.getElementById("emergency-now").focus();
+  // A very small copy can have ended before its first answer.
+  if (job.status !== "running") await announceEmergencyEnd(false);
+}
+
+async function stopEmergency() {
+  // The button is about to be disabled: the focus would be lost with it.
+  document.getElementById("emergency-now").focus();
+  EMERGENCY.stopping = true;
+  renderEmergency();
+  try {
+    const answer = await apiCall("/api/emergency/cancel", "POST", {}, true);
+    // The end is left to the loop that follows the copy: it announces it.
+    if (answer.status === "running") EMERGENCY.job = answer;
+  } catch (err) {
+    EMERGENCY.error = emergencyError(err);
+  }
+  EMERGENCY.stopping = false;
+  renderEmergency();
+}
+
+function forgetEmergency() {
+  EMERGENCY.asked += 1;
+  EMERGENCY.open = false;
+  EMERGENCY.job = EMERGENCY.disks = EMERGENCY.measure = EMERGENCY.picked = null;
+  EMERGENCY.error = "";
+}
+
+// An ended copy is forgotten by the panel too; a running one stays and is shown.
+async function dropEmergencyJob() {
+  if (!EMERGENCY.job) return true;
+  try {
+    const answer = await apiCall("/api/emergency/close", "POST", {}, true);
+    if (answer.status !== "none") {
+      adoptEmergencyJob(answer);
+      return false;
+    }
+  } catch (err) {
+    EMERGENCY.error = emergencyError(err);
+    renderEmergency();
+    return false;
+  }
+  return true;
+}
+
+async function closeEmergency() {
+  if (!await dropEmergencyJob()) return;
+  forgetEmergency();
+  renderEmergency();
+  const open = document.getElementById("btn-emergency-open");
+  if (!open.hidden) open.focus();
+}
+
+function openEmergency() {
+  forgetEmergency();
+  EMERGENCY.open = true;
+  lookForDisks();
+  document.getElementById("emergency-title").focus();
+}
+
+function wireEmergency() {
+  const on = (id, act) => document.getElementById(id).addEventListener("click", act);
+  on("btn-emergency-open", openEmergency);
+  on("btn-emergency-start", startEmergency);
+  on("btn-emergency-stop", stopEmergency);
+  on("btn-emergency-close", closeEmergency);
+  on("btn-emergency-again", () => {
+    const held = Boolean(EMERGENCY.job);
+    if (held) followEmergency();
+    else lookForDisks();
+    document.getElementById(held ? "emergency-now" : "emergency-title").focus();
+  });
+  on("btn-emergency-retry", async () => {
+    if (!await dropEmergencyJob()) return;
+    openEmergency();
+  });
+  on("btn-emergency-folders", () => activateTab("vaults", true));
+  renderEmergency();
+}
+
 async function runBackupNow() {
   forgetBackupList();
   const result = document.getElementById("backup-result");
@@ -6055,6 +6730,10 @@ function renderState(state) {
   // The line of an earlier run can contradict the card that was just read again.
   document.getElementById("backup-result").textContent = "";
   renderBackup(state.backup, state.read_only);
+  // A copy under way or ended is shown again after a reload of the page.
+  const copying = (state.emergency || {}).job;
+  if (copying && !EMERGENCY.following) adoptEmergencyJob(copying);
+  else renderEmergency();
   renderProfileBanner(state.profile_snapshot);
   renderHome(state);
 
@@ -6133,6 +6812,11 @@ function renderState(state) {
     emptyResultsList();
     forgetBackupList();
     forgetBackupChoice();
+    // The disks and the sizes read were those of the other folders.
+    if (!EMERGENCY.job) {
+      forgetEmergency();
+      renderEmergency();
+    }
     REPAIRED.clear();
   }
   // Another vault has another journal: the count of the previous one does not follow.
@@ -7439,6 +8123,7 @@ window.addEventListener("DOMContentLoaded", () => {
     runAction(backupBtn, runBackupNow);
   });
   wireBackupChoice();
+  wireEmergency();
   const listBtn = document.getElementById("btn-backup-list");
   listBtn.addEventListener("click", () => {
     // A second press closes the view: no folder is looked at for that.
@@ -7774,6 +8459,7 @@ def render_companion_html(
         f"const OTHER_I18N = {_script_json(dict(other_i18n or {}))};\n"
         f"const BACKUP_HELP_URL = {_script_json(_BACKUP_HELP_URL)};\n"
         f"const RELEASES_URL = {_script_json(_RELEASES_URL)};\n"
+        f"const EMERGENCY_TEXT_NAME = {_script_json(README_NAME)};\n"
         f"const INBOX_MARK_MAX = {INBOX_MAX_LIMIT};\n"
         f"const INBOX_PAGE_SIZE = {INBOX_DEFAULT_LIMIT};\n"
         f"const ACTOR_CLIENT_NAMES = {json.dumps(ACTOR_CLIENT_NAMES)};\n"

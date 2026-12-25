@@ -64,6 +64,14 @@ from datacron.companion.destination import (
     save_backup_destination,
     save_backup_reminder,
 )
+from datacron.companion.emergency import (
+    cancel_emergency_copy,
+    close_emergency_copy,
+    get_emergency_progress,
+    list_emergency_disks,
+    measure_emergency_copy,
+    start_emergency_copy,
+)
 from datacron.companion.folders import CompanionRefusalError
 from datacron.companion.inbox import (
     InboxError,
@@ -157,6 +165,12 @@ _POST_ROUTES: Final[dict[str, PostHandler]] = {
     "/api/backup/destination": save_backup_destination,
     "/api/backup/destination/check": check_backup_destination,
     "/api/backup/reminder": save_backup_reminder,
+    # The emergency copy lasts minutes and is never exclusive: nothing waits for it.
+    "/api/emergency/disks": list_emergency_disks,
+    "/api/emergency/measure": measure_emergency_copy,
+    "/api/emergency/start": start_emergency_copy,
+    "/api/emergency/cancel": cancel_emergency_copy,
+    "/api/emergency/close": close_emergency_copy,
     "/api/migrate": run_companion_migration,
     "/api/notes": list_companion_notes,
     "/api/search": run_companion_search,
@@ -174,6 +188,7 @@ _GET_ROUTES: Final[dict[str, PostHandler]] = {
     "/api/backup/check": get_companion_backup_check,
     "/api/backup/destinations": list_backup_destinations,
     "/api/doctor": get_companion_doctor,
+    "/api/emergency/progress": get_emergency_progress,
     "/api/inbox": list_companion_inbox,
     "/api/inbox/diff": get_companion_inbox_diff,
     "/api/state": _state_route,

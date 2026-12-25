@@ -6,6 +6,48 @@ Datacron writes one kind of archive, used both for regular backups and to move t
 computer. It is an ordinary ZIP file that you can read without Datacron, with a `manifest.json`
 listing every file, its size and its SHA-256.
 
+## Take everything with you now: the emergency copy
+
+For when you have to leave, change computers, or hand your notes to someone else. It needs a USB
+stick or disk, and the control panel (**Datacron Companion**).
+
+1. Plug in the stick or disk.
+2. On the **Home** page, in **Emergency copy**, press **Copy everything to a USB stick or disk**.
+3. Check the disk under **Where to copy**. When there is only one you can unplug, it is already
+   chosen. Then press **Start the copy**.
+4. Leave the disk plugged in and Datacron open until the page says that the copy is finished. Do
+   not close the lid of the computer.
+5. Eject the disk.
+
+**Whoever has this disk can read everything on it: your notes are not locked.** If the disk asks
+for a password when you plug it in (BitLocker), it asks for it on the other computer too: keep that
+password, or its recovery key, somewhere else than on this computer.
+
+What is copied: your notes and what your assistants remember, with their previous versions, their
+git repositories and the other files of these folders. Not the rest of the computer, and not the
+folders that Datacron only reads.
+
+The copy goes into a new folder of the disk. Nothing already there is changed, and your regular
+backups keep their settings. Beside the copy, `LISEZ-MOI - READ ME.txt` says how to read the notes
+at once by opening the ZIP, without installing anything.
+
+The page says it first when the copy is not complete, and names what is missing. When Datacron
+cannot make its usual archive (a damaged settings file, for example), it writes a plain ZIP of
+every file it can read.
+
+A file whose name the usual archive cannot take (a very long name, or `?` or `:` in it) is not left
+out: it goes into `Datacron-files.zip`, beside the copy, under a name every computer can write.
+When the disk has no room for it, or if you choose to leave these files out, the page and the text
+on the disk name them as not copied.
+
+On macOS and Linux, a disk is chosen for you only when the system says that it can be removed; when
+the system says nothing, a disk mounted under `/media` or `/run/media` counts too. The others say
+that they are perhaps inside this computer. The copy is read again after it is written, but not
+from the disk itself.
+
+**To get the notes back in Datacron**, the panel has no button yet: use the `datacron import`
+command written in the text on the disk, or follow [Move to another computer](#move-to-another-computer).
+
 ## What an archive holds
 
 | Included | Not included |
